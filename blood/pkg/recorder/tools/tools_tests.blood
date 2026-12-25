@@ -111,9 +111,8 @@ test "derivations need one stack, and a proven one" {
 }
 
 test "sizes are told by part and by table" {
-    let parts: record.file.PartBytes = record.file.PartBytes {}
-    parts.add(.Changes, 30)
-    let report = SizeReport { hours: 4, runs: 1, length: 100, hidden: 5, parts: parts.clone(), tables: [TableSize { name: "Clock", bytes: 30, parts: parts.clone() }] }
+    let parts: Vec<(str, u64)> = [("changes after an epoch's start", 30)]
+    let report = SizeReport { hours: 4, runs: 1, length: 100, hidden: 5, counted: 30, parts: parts.clone(), tables: [TableSize { name: "Clock", bytes: 30, parts }] }
     let text = report.text()
     assert text.starts_with("hours=4 runs=1 file_bytes=100 bytes_per_hour=25.0 recorder_hidden_bytes=5\n") && text.ends_with("table bytes bytes_per_hour\nClock 30 7.5")
     let value = report.json()
@@ -159,7 +158,7 @@ priv fn at_the_clock() -> WitnessClock { WitnessClock { game_state: 1, campaign:
 priv fn ship_reference(number: u64) -> u64 { number << 32 | engine.ship.Ship.HANDLE_TYPE.to_u64() }
 priv fn witnessed_ship(number: u64, task_force: u64, name: str) -> WitnessShip { WitnessShip { reference: ship_reference(number), task_force, cache: .Read { bytes: std.bytes.of_str(name) } } }
 priv fn recorded_ship(number: u64, task_force: u64, name: record.rows.Recorded<Option<Vec<u8>>>) -> record.tables.domains.naval.ShipRow {
-    record.tables.domains.naval.ShipRow { id: ship_reference(number), task_force, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: 0, acquired_manpower: .NotRecorded, required_manpower: .NotRecorded, name, naming: .NotRecorded }
+    record.tables.domains.naval.ShipRow { id: ship_reference(number), task_force, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: 0, acquired_manpower: .NotRecorded, required_manpower: .NotRecorded, name: name.clone(), naming: .NotRecorded }
 }
 priv fn witness_of(ships: [WitnessShip]) -> WitnessReport {
     WitnessReport {
@@ -184,7 +183,7 @@ test "a witness says itself why it proves nothing" {
     provide { std.sys.Host } {
         // No folders were expected, which proves nothing about their order.
         let unproved = "content mount membership or priority unproved"
-        assert witness_of([witnessed_ship(1, 7, "AB")]).all_refusals() == [unproved]
+        assert witness_of([witnessed_ship(1, 7, "AB")]).all_refusals() == [unproved.clone()]
         let odd = witness_of([witnessed_ship(1, 7, "AB"), witnessed_ship(1, 7, "AB")])
         odd.method = "x"
         odd.paused_by_operator = false

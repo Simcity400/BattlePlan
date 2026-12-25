@@ -80,18 +80,18 @@ fn allocation_fault(value: str) -> recorder.session.AllocationFault fails { publ
     if parts.len() < 2 { fail failed("--alloc-fault requires <phase>:<positive allocation ordinal>[:<committed-hours>]") }
     let after_hours: u64 = 0
     if parts.len() > 2 {
-        let hours = std.text.join([part.to_owned() for part in parts.view_of()[2..]], ":")
+        let hours = std.text.join([part.clone() for part in parts.view_of()[2..]], ":")
         after_hours = number_in(hours, "--alloc-fault requires a nonnegative committed-hours count")?
     }
     let ordinal = number_in(parts[1], "--alloc-fault requires a positive allocation ordinal")?
     if ordinal == 0 { fail failed("--alloc-fault requires a positive allocation ordinal") }
     if parts[0].is_empty() { fail failed("--alloc-fault requires a phase name") }
-    recorder.session.AllocationFault { phase: parts[0].to_owned(), ordinal, after_hours }
+    recorder.session.AllocationFault { phase: parts[0].clone(), ordinal, after_hours }
 }
 
 /// What the commands are and take.
 fn usage(oracle_usage: str) -> str {
-    let commands = [
+    let commands: Vec<str> = [
         "BattlePlan command-line recorder"
         ""
         "battleplan-cli dev record [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault <phase>:<ordinal>[:<committed-hours>]]"
@@ -101,13 +101,13 @@ fn usage(oracle_usage: str) -> str {
         "battleplan-cli dev inspect <campaign.battleplan>"
         "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]"
         "battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>"
-        CLOCK_USAGE
-        METRICS_USAGE
-        oracle_usage
-        MOVEMENT_USAGE
-        WITNESS_USAGE
-        SIZES_USAGE
-        DERIVED_USAGE
+        CLOCK_USAGE.clone()
+        METRICS_USAGE.clone()
+        oracle_usage.clone()
+        MOVEMENT_USAGE.clone()
+        WITNESS_USAGE.clone()
+        SIZES_USAGE.clone()
+        DERIVED_USAGE.clone()
         "Environment: BATTLEPLAN_CACHE names the recorder content cache. --cache-dir overrides it for a recording."
         "Environment: BATTLEPLAN_WORKER_SAMPLER (comma-separated off, interval_us=<n>)"
         "  Forwarded verbatim to collector attach; a nonempty value requires collector feature worker_sampler."
@@ -137,7 +137,7 @@ pub fn command(args: [str], oracle_usage: str, version: str, folders: sys.proces
     match name {
         "inspect" => return if rest.len() == 1 { publish.inspect.recording(rest[0], { line => say(line) })? } else { inspect_characters(rest, help)? }
         "commands" => return player_commands(rest)?
-        "features" => return say("features: ${std.text.join(FEATURES, ", ")}")
+        "features" => return say("features: ${std.text.join(FEATURES.to_vec(), ", ")}")
         "movement-oracle" => return movement_oracle(rest, folders)?
         "ship-name-witness" => return ship_name_witness(rest, version, folders)?
         "metrics" => return metrics(rest)?

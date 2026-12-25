@@ -76,6 +76,15 @@ fn Helper.abort(move helper: Helper) needs { System } {
     child.abort()
 }
 
+/// A helper where there may be none, as a list with at most one: the compiler lets nobody put what has to be closed back into a field
+/// that is an `Option`.
+fn one_helper(move helper: Helper) -> Vec<Helper> {
+    let held = Vec.new_linear<Helper>()
+    held.push_linear(move helper)
+    held
+}
+fn close_helpers(move held: Vec<Helper>) needs { System } { held.drain_with({ move helper => helper.close() }) }
+
 /// One order in a helper of its own, for what is done now and then. What it says before its answer goes to `heard`; false there ends it.
 fn ask_once(order: Order) -> News needs { System } fails { publish.Failed } {
     let helper = Helper.start()?

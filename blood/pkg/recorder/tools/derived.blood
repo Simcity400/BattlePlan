@@ -22,7 +22,10 @@ fn DerivedOptions.parse(args: [str]) -> DerivedOptions fails { publish.Failed } 
 
 fn check_derivations(args: [str], folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
     let options = DerivedOptions.parse(args)?
-    with_recording(options.path, { opened => try check_opened(opened, options, folders) })?
+    let opened = Opened.open(options.path)?
+    let done = try check_opened(opened, options, folders)
+    opened.close()
+    done?
 }
 
 /// What the checks take out of the game's files.

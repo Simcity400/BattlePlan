@@ -23,7 +23,7 @@ priv const QUIET: u64 = 600 * recorder.session.SECOND
 
 /// Signs that a recording is being ended: when its files were written last, how long two of them are, and what its recorder does.
 @derive(Copy, Eq)
-priv struct Signs { collector: Option<i64>, finalization: Option<i64>, work: Option<u64>, passes: Option<u64>, activity: Option<recorder.session.Activity> }
+struct Signs { collector: Option<i64>, finalization: Option<i64>, work: Option<u64>, passes: Option<u64>, activity: Option<recorder.session.Activity> }
 priv fn Signs.of(session: str, recorder_process: publish.games.Process) -> Signs needs { recorder.session.Helping } {
     let (finalization, work) = (written(session, "finalization-progress.json"), length(session, "finalization-work"))
     let is_finalizing = finalization.is_some() || work.is_some() || recorder.session.is_there(recorder.session.path_in(session, "history-requests/detached"))
@@ -40,7 +40,7 @@ priv fn later(one: Option<i64>, other: Option<i64>) -> Option<i64> {
 }
 
 /// Follows the signs.
-priv struct EndWatch { before: Signs, moved: u64, active: u64 }
+struct EndWatch { before: Signs, moved: u64, active: u64 }
 fn EndWatch.new(now: u64) -> EndWatch { EndWatch { before: Signs { collector: .None, finalization: .None, work: .None, passes: .None, activity: .None }, moved: now, active: now } }
 priv fn grew(next: Option<u64>, before: Option<u64>) -> bool { if next is .Some(count) { if before is .Some(old) { count > old } else { true } } else { false } }
 /// Whether nothing has moved for so long that waiting is of no use.

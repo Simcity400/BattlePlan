@@ -79,26 +79,27 @@ priv fn reconcile_discards(places: publish.session.Places, dropped: [str]) needs
 
 /// Signs that the end gets on, for whoever waits for it in another program. Written once a second.
 struct FinishProgress { session: str, records: u64, written: u64, told_work: bool, told_progress: bool }
-fn FinishProgress.begin(session: str) -> FinishProgress needs { Helping } {
+fn FinishProgress.begin(session: str) -> FinishProgress needs { publish.Outside } {
     let progress = FinishProgress { session: session.clone(), records: 0, written: std.sys.Clock.now(), told_work: false, told_progress: false }
     progress.publish()
     progress
 }
-fn FinishProgress.advance(mut progress: FinishProgress) needs { Helping } {
+/// Asked from within the saving, where only what may be used from every task is there.
+fn FinishProgress.advance(mut progress: FinishProgress) needs { publish.Outside } {
     progress.records += 1
     let now = std.sys.Clock.now()
     if now.saturating_sub(progress.written) < SECOND { return }
     progress.written = now
     progress.publish()
 }
-priv fn FinishProgress.publish(mut progress: FinishProgress) needs { Helping } {
+priv fn FinishProgress.publish(mut progress: FinishProgress) needs { publish.Outside } {
     let work = path_in(progress.session, "finalization-work")
     if (try append_count(work, progress.records)) is .Err(refused) {
         if !progress.told_work { std.sys.Stdio.eprintln("Finalization work signal unavailable at $work: ${refused.why}; the detach watch also follows recorder CPU and I/O.") }
         progress.told_work = true
     }
     let path = path_in(progress.session, "finalization-progress.json")
-    let told = game.json.object([("recorder_pid", game.json.of_u64(std.sys.Process.pid().to_u64())), ("records", game.json.of_u64(progress.records))])
+    let told = game.json.object([("recorder_pid", game.json.of_u64(sys.places.process().to_u64())), ("records", game.json.of_u64(progress.records))])
     if (try publish.session.write_json(path, told)) is .Err(refused) {
         if !progress.told_progress { std.sys.Stdio.eprintln("Finalization progress unavailable at $path: ${refused.why}; replay finalization continues with the independent work signal.") }
         progress.told_progress = true
@@ -258,7 +259,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
         }
     }
     for entry in saved_now { listed.push(entry.clone()) }
-    if !spooled.is_empty() { publish.session.write_session_end(places, .Waiting, game.json.object([("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(listed))]))? }
+    if !spooled.is_empty() { publish.session.write_session_end(places, .Waiting, game.json.object([("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move listed))]))? }
 
     // Campaigns that were let in and wrote nothing: what waits of them from before is saved.
     let recordings: Vec<str> = []
@@ -325,7 +326,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     }
     let members = terminal_members(terminal)
     for member in [
-        ("replays", game.json.of_texts(saved)), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(entries))
+        ("replays", game.json.of_texts(saved)), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move entries))
         ("discarded_campaign", of_optional_text(if is_discarding { current } else { Option<str>.None })), ("omitted", omissions_json(finalized.omitted)), ("detach_requested", game.json.of_bool(order.requested_detach))
     ] { members.push((member.0.clone(), member.1.clone())) }
     FinishedNews {
@@ -346,7 +347,11 @@ priv fn add_findings_to(path: str, stop: record.write.Stop) needs { Helping } fa
     let made = try recorder.after.work_out(on, .None, stop)
     on.close()
     match move made {
-        .Ok(worked) => if !worked.is_empty() { let _ = publish.live.revise(path, worked.added())? }
+        .Ok(worked) => {
+            if worked.is_empty() { return }
+            let added = recorder.after.WorkedOut.added(move worked)
+            let _ = publish.live.revise(path, added) catch { why => fail failed(why.text()) }
+        }
         .Err(why) => fail failed(why.text())
     }
 }

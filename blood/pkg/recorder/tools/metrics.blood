@@ -9,7 +9,10 @@ const ROW_FORMAT: u64 = 1
 fn metrics(args: [str]) needs { recorder.session.Helping } fails { publish.Failed } {
     if args.len() != 4 { fail failed(METRICS_USAGE) }
     let (branch, first, last) = (number_in(args[1], METRICS_USAGE)?, hour_in(args[2], METRICS_USAGE)?, hour_in(args[3], METRICS_USAGE)?)
-    with_recording(args[0], { opened => try measure(opened, branch, first, last) })?
+    let opened = Opened.open(args[0])?
+    let done = try measure(opened, branch, first, last)
+    opened.close()
+    done?
 }
 priv fn measure(opened: Opened, branch: u64, first: i32, last: i32) needs { recorder.session.Helping } fails { publish.Failed } {
     check_stretch(opened.campaign, branch, first, last)?

@@ -74,7 +74,7 @@ priv fn unlist_locked(session: str, campaign: str) needs { System } fails { publ
     let .Some(completed) = read_status(path) else { fail failed_at(path, "unreadable") }
     if has_list(completed, "waiting") {
         let kept = [entry.clone() for entry in list_at(completed, "waiting") if game.json.text_at(entry, "campaign") != .Some(campaign.clone())]
-        let _ = game.json.put(mut completed, "waiting", game.json.list(kept))
+        let _ = game.json.put(mut completed, "waiting", game.json.list(move kept))
     }
     publish.session.write_json(path, completed)?
 }
@@ -154,7 +154,11 @@ pub fn WaitingLock.discard(waiting: WaitingLock, folders: sys.process.Folders) n
 /// helper reads once and keeps, so there is one of these for as long as somebody looks at the list. It has to be closed, but isn't marked
 /// `linear`: the compiler lends no value with that mark to a task.
 pub struct WaitingNames { priv folders: sys.process.Folders, priv held: Mutex<NamesHeld> }
-priv struct NamesHeld { helper: Option<Helper>, installation: KnownInstallation }
+priv struct NamesHeld { helpers: Vec<Helper>, installation: KnownInstallation }
+priv fn NamesHeld.let_go(mut held: NamesHeld) needs { System } {
+    let gone = std.mem.replace(mut held.helpers, Vec.new_linear<Helper>())
+    close_helpers(move gone)
+}
 
 @derive(Eq)
 pub struct Named {
@@ -164,11 +168,11 @@ pub struct Named {
 }
 
 /// Costs nothing until the first question.
-pub fn WaitingNames.new(folders: sys.process.Folders) -> WaitingNames { WaitingNames { folders: folders.clone(), held: Mutex.new<NamesHeld>(NamesHeld { helper: .None, installation: KnownInstallation.nothing() }) } }
+pub fn WaitingNames.new(folders: sys.process.Folders) -> WaitingNames { WaitingNames { folders: folders.clone(), held: Mutex.new<NamesHeld>(NamesHeld { helpers: Vec.new_linear<Helper>(), installation: KnownInstallation.nothing() }) } }
 pub fn WaitingNames.close(move names: WaitingNames) needs { System } {
     let WaitingNames { held, .. } = move names
-    let NamesHeld { helper, .. } = Mutex.into_inner(move held)
-    if move helper is .Some(helper) { helper.close() }
+    let NamesHeld { helpers, .. } = Mutex.into_inner(move held)
+    close_helpers(move helpers)
 }
 /// One answer for each session and campaign, in their order. The first question takes seconds, the next ones some milliseconds each; never
 /// ask on the thread that draws.
@@ -184,38 +188,27 @@ pub fn WaitingNames.predict(names: WaitingNames, waiting: [(str, str)]) -> Vec<N
 priv fn NamesHeld.ask(mut held: NamesHeld, asked: Vec<CampaignOf>, settings: str, folders: sys.process.Folders) -> Vec<Named> needs { System } {
     let unknown = [Named { name: .None, retry: true } for _ in asked]
     let order = Order.Names(NamesOrder { waiting: asked.clone(), settings: settings.clone(), installation: held.installation.get(folders) })
-    let kept = std.mem.replace(mut held.helper, .None)
-    let helper = match move kept {
-        .Some(helper) => move helper
-        .None => {
-            let started = try Helper.start()
-            match move started {
-                .Ok(helper) => move helper
-                .Err(refused) => {
-                    std.sys.Stdio.eprintln(refused.why)
-                    return unknown
-                }
+    if held.helpers.is_empty() {
+        let started = try Helper.start()
+        match move started {
+            .Ok(helper) => held.helpers.push_linear(move helper)
+            .Err(refused) => {
+                std.sys.Stdio.eprintln(refused.why)
+                return unknown
             }
         }
     }
-    let _ = helper.tell(order)
-    match helper.wait() {
-        .Said(.Named(names)) => {
-            held.helper = .Some(move helper)
-            if names.len() != asked.len() { return unknown }
-            [Named { name: one.name.clone(), retry: one.retry } for one in names]
-        }
-        .Said(_) => {
-            held.helper = .Some(move helper)
-            unknown
-        }
+    let _ = held.helpers[0].tell(order)
+    match held.helpers[0].wait() {
+        .Said(.Named(names)) => if names.len() == asked.len() { [Named { name: one.name.clone(), retry: one.retry } for one in names] } else { unknown }
+        .Said(_) => unknown
         .Gone(why) => {
             std.sys.Stdio.eprintln(why)
-            helper.close()
+            held.let_go()
             unknown
         }
         .Quiet => {
-            helper.close()
+            held.let_go()
             unknown
         }
     }
