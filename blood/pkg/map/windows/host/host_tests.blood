@@ -30,7 +30,7 @@ struct Bench { interface: map.gui.files.Interface, texts: content.texts.localisa
 fn bench_interface(windows: str) -> map.gui.files.Interface {
     let numbered: Vec<(u32, str)> = []
     let number: u32 = 100
-    for word in "${map.gui.files.WORDS} smoothlistboxtype bordersize pdx_tooltip".split(" ") {
+    for word in "${map.gui.files.WORDS} smoothlistboxtype bordersize pdx_tooltip positiontype".split(" ") {
         numbered.push((number, word.clone()))
         number += 1
     }
@@ -140,6 +140,9 @@ test "a window waits for the pictures that it names, and appears whole when they
             let art = art_of(bench.art)
             let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
             form.begin(given, "Late", WindowView {})
+            // Nothing of it can be found yet, and asking for it does no harm.
+            assert form.window() is .None && form.element("one") is .None && form.rect("one") is .None && form.place(given, "one") is .None && form.holder("one") is .None && form.absent().is_empty()
+            form.picture(form.place(given, "one"), Still { picture: map.gui.files.PictureId { at: 1 }, size: [1, 1] })
             assert form.finish(given)? == .Waits && form.composition() is .None
             let wanted = form.take_wanted()
             assert wanted.sprites.len() == 1 && wanted.sprites.contains(b"GFX_late")
@@ -149,7 +152,7 @@ test "a window waits for the pictures that it names, and appears whole when they
             let art = art_of(bench.art)
             let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
             form.begin(given, "Late", WindowView {})
-            assert form.finish(given)? == .New && whole_of(form).size == [12, 14]
+            assert form.window() is .Some(_) && form.finish(given)? == .New && whole_of(form).size == [12, 14]
             // A row waits for its window too.
             form.begin(given, "Popup", WindowView {})
             form.sprite(given, "picture", "GFX_late")

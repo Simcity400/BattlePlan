@@ -35,7 +35,8 @@ struct Lit { path: str, at: Vec<u64>, over: map.gui.sprites.Batch, down: map.gui
 
 /// One window in another one, in the order of painting: a row, or the scrollbar of a list behind all rows.
 @derive(Copy)
-priv struct Turn { before: u32, turn: u64, row: Option<u64>, list: u64 }
+priv struct Turn { before: u32, turn: u64, row: Option<u64>, list: u64, holder: map.gui.files.Holder, place: [i32; 2], is_silent: bool }
+priv const LAST: u64 = 1 << 63
 
 /// Ends the filling in of a window or a row. What comes of it is worked out anew if anything is another one.
 fn Form.close(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
@@ -61,13 +62,18 @@ fn Form.close(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowA
 
 /// Takes the elements out of the layout that are not to be there, unless they are out already.
 priv fn Form.empty_outs(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } {
-    let same = form.taken.len() == form.now.outs.len()
+    let same = form.taken.len() == form.now.outs.len() && form.is_bare == form.now.is_bare
     if same { for at in 0..form.taken.len() { if form.taken[at].0 != form.now.outs[at] { same = false } } }
     if same { return }
-    if form.taken.len() > 0 {
+    if form.taken.len() > 0 || form.is_bare {
         form.instance[0].laid.known = false
         let _ = form.instance[0].lay(given, form.kit.windows[form.template.to_u64()], map.gui.files.LayFor { regions: true, stamp: form.stamp.art, flag_stamp: .Some(form.stamp.flags) }, mut form.kit.walk)
         form.taken.clear()
+        form.is_bare = false
+    }
+    if form.now.is_bare {
+        for spot in form.backgrounds() { form.instance[0].laid.layout.unpaint(spot) }
+        form.is_bare = true
     }
     for spot in form.now.outs {
         let gone = form.instance[0].laid.layout.blank(spot)
@@ -90,9 +96,10 @@ priv fn Form.turns(form: Form) -> Vec<Turn> {
     let turns: Vec<Turn> = []
     for at in 0..form.rows.len() {
         let own = form.rows[at].stands
-        if own.place is .Some(_) && form.rows[at].form.is_laid { turns.push(Turn { before: std.num.min(own.holder.before, most), turn: own.turn, row: .Some(at), list: 0 }) }
+        if own.place is .Some(place) && form.rows[at].form.is_laid { turns.push(Turn { before: std.num.min(own.holder.before, most), turn: own.turn, row: .Some(at), list: 0, holder: own.holder, place, is_silent: form.rows[at].is_silent }) }
     }
-    for at in 0..form.lists.len() { if form.lists[at].rows.range > 0 { turns.push(Turn { before: std.num.min(form.lists[at].holder.before, most), turn: form.rows.len() + at, row: .None, list: at }) } }
+    for own in form.now.copies { if form.rows[own.row].form.is_laid { turns.push(Turn { before: std.num.min(own.holder.before, most), turn: own.turn, row: .Some(own.row), list: 0, holder: own.holder, place: own.place, is_silent: true }) } }
+    for at in 0..form.lists.len() { if form.lists[at].rows.range > 0 { turns.push(Turn { before: std.num.min(form.lists[at].holder.before, most), turn: LAST | at, row: .None, list: at, holder: form.lists[at].holder, place: [0, 0], is_silent: true }) } }
     turns.sort_by { a, b => if a.before != b.before { a.before.cmp(b.before) } else { a.turn.cmp(b.turn) } }
     turns
 }
@@ -103,14 +110,13 @@ priv fn Form.place_turns(mut form: Form, turns: Vec<Turn>) {
     let slot: u64 = 0
     for at in 0..turns.len() {
         let own = turns[at]
-        let holder = if own.row is .Some(row) { form.rows[row].stands.holder } else { form.lists[own.list].holder }
         if at == 0 || turns[at - 1].before != own.before {
-            form.instance[0].laid.layout.holders.push(map.gui.files.Holder { before: own.before, ..holder })
+            form.instance[0].laid.layout.holders.push(map.gui.files.Holder { before: own.before, ..own.holder })
             slot = form.instance[0].laid.layout.holders.len() - 1
         }
         if own.row is .Some(row) {
-            form.instance[0].laid.layout.place_by(slot, holder, form.rows[row].stands.place ?? [0, 0], form.rows[row].form.instance[0].laid.layout, true)
-        } else { form.instance[0].laid.layout.place_by(slot, holder, [0, 0], form.lists[own.list].rows.scrollbar, form.lists[own.list].rows.clipped) }
+            form.instance[0].laid.layout.place_by(slot, own.holder, own.place, form.rows[row].form.instance[0].laid.layout, true)
+        } else { form.instance[0].laid.layout.place_by(slot, own.holder, own.place, form.lists[own.list].rows.scrollbar, form.lists[own.list].rows.clipped) }
     }
 }
 
@@ -142,6 +148,7 @@ priv fn Form.gather_seen(mut form: Form, given: map.gui.files.Given<map.gui.spri
     }
     for own in turns {
         let .Some(row) = own.row else { continue }
+        if own.is_silent { continue }
         for at in 0..form.rows[row].form.whole.seen.len() {
             let below = form.rows[row].form.whole.seen[at].clone()
             let raised = form.raised(row, below)
@@ -281,7 +288,7 @@ priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sp
     for row in 0..form.rows.len() {
         let stands = form.rows[row].stands
         let .Some(place) = stands.place else { continue }
-        if !form.rows[row].form.is_laid { continue }
+        if !form.rows[row].form.is_laid || form.rows[row].is_silent { continue }
         for at in 0..form.rows[row].form.whole.extras.len() {
             let below = form.rows[row].form.whole.extras[at].clone()
             let raised = form.raised(row, below)
@@ -302,8 +309,9 @@ fn raised_rect(holder: map.gui.files.Holder, place: [i32; 2], rect: [f32; 4]) ->
 ///     form.picture(form.place(given, "header_container/leader_attacker"), portrait)
 pub fn Form.place(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<[f32; 4]> {
     if form.rect(path) is .Some(rect) { return .Some(rect) }
-    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    // While the window's pictures are missing there is no window to look in.
     let spot = form.look_up(path)?
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let around = form.rect_of(window.element(window.parent(spot)?).known)?
     let button = window.element(spot).button()?
     let art = given.pictures.art
@@ -337,8 +345,9 @@ priv fn Form.gather_words(mut form: Form) {
     for own in form.now.warnings { form.whole.warnings.push(own.clone()) }
     for own in undrawn { form.whole.warnings.push(own.clone()) }
     for own in form.instance[0].laid.layout.diagnostics { form.whole.noted.push(noted_line(form.name, own)) }
-    for row in form.rows {
-        if row.stands.place is .None { continue }
+    for at in 0..form.rows.len() {
+        let row: view Row = form.rows[at]
+        if row.stands.place is .None && !std.slice.any(form.now.copies, { own => own.row == at }) { continue }
         let below: view Whole = row.form.whole
         for own in below.said { form.whole.said.push(Said { path: "${row.name}/${own.path}", ..own.clone() }) }
         for own in below.warnings { form.whole.warnings.push(own.clone()) }

@@ -61,6 +61,10 @@ pub struct Form {
     /// Somebody worked on the instance himself, so that nobody knows whether it would be the same again.
     is_touched: bool
     was_touched: bool
+    /// Its movements are over by now, so that `lay` lets no clock run.
+    is_settled: bool
+    /// The layout lacks the pictures behind the whole window.
+    is_bare: bool
     /// The places that the last layout has for other windows, and the elements that were taken out of it, with where they were.
     holders: Vec<map.gui.files.Holder>
     taken: Vec<(map.gui.files.Spot, Option<[f32; 4]>)>
@@ -71,6 +75,8 @@ pub struct Form {
     row_at: u64
     lists: Vec<KeptList>
     list_at: u64
+    /// The list that was asked for last, if it has rows.
+    listed: Option<u64>
     grids: Vec<KeptGrid>
     is_waiting: bool
     /// What came of all this, and a number for it.
@@ -85,8 +91,8 @@ pub struct Form {
 pub fn Form.new() -> Form {
     Form {
         kit: Kit.new(), fault: .None, finished: [], name: "", number: map.gui.files.NOTHING, template: map.gui.files.NOTHING, stamp: NO_STAMP, room: VIEWPORT, prefix: "", instance: [], former: []
-        writes: [], at: 0, is_same: false, states: [], set: [], done: 0, is_fresh: false, is_laid: false, is_touched: false, was_touched: false, holders: [], taken: [], now: Notes {}, last: Notes {}
-        rows: [], row_at: 0, lists: [], list_at: 0, grids: [], is_waiting: false, whole: Whole {}, is_changed: true, version: 0, shown: 0, made: 0, batch: map.gui.sprites.Batch.new(), lit: []
+        writes: [], at: 0, is_same: false, states: [], set: [], done: 0, is_fresh: false, is_laid: false, is_touched: false, was_touched: false, is_settled: false, is_bare: false, holders: [], taken: [], now: Notes {}, last: Notes {}
+        rows: [], row_at: 0, lists: [], list_at: 0, listed: .None, grids: [], is_waiting: false, whole: Whole {}, is_changed: true, version: 0, shown: 0, made: 0, batch: map.gui.sprites.Batch.new(), lit: []
     }
 }
 
@@ -108,6 +114,9 @@ struct Notes {
     covers: Vec<map.gui.files.Spot> = []
     /// Elements that are taken out.
     outs: Vec<map.gui.files.Spot> = []
+    /// Without the pictures behind the whole window. They can still be hit.
+    is_bare: bool = false
+    copies: Vec<Copied> = []
     extras: Vec<Extra> = []
     pictures: Vec<Pictured> = []
     missing: Vec<Missing> = []
@@ -145,6 +154,7 @@ fn Form.open(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowAr
     form.is_waiting = false
     form.row_at = 0
     form.list_at = 0
+    form.listed = .None
     form.grids.clear()
     form.now = Notes {}
     form.was_touched = form.is_touched
@@ -332,16 +342,22 @@ pub fn Form.lay(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Windo
     if form.fault is .Some(_) || form.instance.is_empty() { return }
     form.is_fresh = false
     form.was_touched = false
-    form.instance[0].tick(given, form.kit.windows[form.template.to_u64()], SETTLES, mut form.kit.walk)
-    form.instance[0].tick(given, form.kit.windows[form.template.to_u64()], STANDS, mut form.kit.walk)
+    if !form.is_settled { form.settle(given) }
     form.lay_once(given)
     form.is_same = true
+}
+/// Lets all movements end.
+priv fn Form.settle(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
+    form.instance[0].tick(given, form.kit.windows[form.template.to_u64()], SETTLES, mut form.kit.walk)
+    form.instance[0].tick(given, form.kit.windows[form.template.to_u64()], STANDS, mut form.kit.walk)
+    form.is_settled = true
 }
 /// Another instance with all writes. The last one is kept until it is known whether they look the same.
 priv fn Form.renew(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
     if form.is_laid && form.former.is_empty() { std.mem.swap(mut form.instance, mut form.former) }
     form.instance.clear()
     form.is_laid = false
+    form.is_settled = false
     form.set.clear()
     form.done = 0
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
@@ -396,9 +412,10 @@ priv fn Form.lay_once(mut form: Form, given: map.gui.files.Given<map.gui.sprites
         return
     }
     form.is_laid = true
-    let stands = form.former.len() > 0 && form.taken.is_empty() && looks_alike(form.former[0].laid.layout, form.holders, form.instance[0].laid.layout)
+    let stands = form.former.len() > 0 && form.taken.is_empty() && !form.is_bare && looks_alike(form.former[0].laid.layout, form.holders, form.instance[0].laid.layout)
     if stands { std.mem.swap(mut form.former[0].laid.layout, mut form.instance[0].laid.layout) } else {
         form.is_changed = true
+        form.is_bare = false
         form.taken.clear()
         form.holders.clear()
         for own in form.instance[0].laid.layout.holders { form.holders.push(own) }
@@ -461,6 +478,8 @@ fn container_holder(layout: map.gui.files.Layout, window: map.gui.files.Window, 
         clip: own.clip, opacity: 1.0, before: before.to_u32(), position: .None, within: map.gui.files.NOTHING
     })
 }
+/// The window as the files have it, made ready. None as long as its pictures are missing.
+pub fn Form.window(form: Form) -> Option<view map.gui.files.Window> from { form } { if form.template == map.gui.files.NOTHING { .None } else { form.kit.windows.get_view(form.template.to_u64()) } }
 /// An element as the files have it.
 pub fn Form.element(form: Form, path: str) -> Option<view map.gui.files.Element> from { form } { if form.look_up(path) is .Some(spot) { .Some(form.kit.windows[form.template.to_u64()].element(spot)) } else { .None } }
 
@@ -485,6 +504,17 @@ pub fn Form.placeholder(mut form: Form, path: str, instead: Option<[f32; 4]>, it
     form.say(called, item, .Err(missing))
     if spot is .Some(own) { form.now.outs.push(own) }
     form.now.missing.push(Missing { spot, path: called, instead, item: item.clone() })
+}
+/// The pictures behind the whole window, as the layout names them.
+fn Form.backgrounds(form: Form) -> Vec<map.gui.files.Spot> {
+    if form.template == map.gui.files.NOTHING { return [] }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    [window.elements[at.to_u64()].known for at in window.elements[0].backgrounds]
+}
+/// Another sprite for each of them.
+fn Form.background(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) {
+    form.kit.want_sprite(given, name)
+    for spot in form.backgrounds() { form.write(spot, .Sprite, name) }
 }
 /// Takes an element out of the window without a word. `rect` still tells where it was.
 fn Form.take_out(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.outs.push(spot) } }
@@ -533,14 +563,7 @@ pub fn Form.absent(form: Form) -> Vec<str> { form.whole.absent.clone() }
 ///         sizes[at] = fit(mut instance, given, window, .Ship, size, is_escaping, { name => hidden.contains(name) }, mut walk, mut refused)
 ///     }
 pub fn Form.within(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, change: (map.gui.files.Window, mut map.gui.files.Instance, mut map.gui.files.Walk) -> ()) {
-    form.is_touched = true
-    if form.fault is .Some(_) || form.template == map.gui.files.NOTHING { return }
-    if !form.is_fresh {
-        form.writes.truncate(form.at)
-        form.renew(given)
-    }
-    form.apply_rest(given)
-    if form.instance.is_empty() { return }
+    if !form.is_ready_for(given) { return }
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     change(window, mut form.instance[0], mut form.kit.walk)
     // What he set himself is what the next `change` begins with.
@@ -552,4 +575,21 @@ pub fn Form.within(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     }
     form.set.clear()
     for own in form.states { form.set.push(own) }
+}
+/// The same behind all its movements: a container is scrolled there, which the next clock would only glide to. Nothing is written after it.
+fn Form.settled(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, change: (map.gui.files.Window, mut map.gui.files.Instance) -> ()) needs { sys.maths.C, sys.maths.C64 } {
+    if !form.is_ready_for(given) { return }
+    form.settle(given)
+    change(form.kit.windows[form.template.to_u64()], mut form.instance[0])
+}
+/// Gives the instance all that was written, for somebody who goes on with it himself.
+priv fn Form.is_ready_for(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> bool {
+    form.is_touched = true
+    if form.fault is .Some(_) || form.template == map.gui.files.NOTHING { return false }
+    if !form.is_fresh {
+        form.writes.truncate(form.at)
+        form.renew(given)
+    }
+    form.apply_rest(given)
+    !form.instance.is_empty()
 }
