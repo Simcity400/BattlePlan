@@ -305,7 +305,7 @@ priv fn target_kind(row: record.tables.domains.naval.NavalMissionTaskForceRow) -
     if needed(row.raiding_transport_invasion, "convoy spotting transport invasion flag is unavailable")? != 0 { 2 } else { 1 }
 }
 /// What a modifier of a task force comes to.
-priv fn CardMissions.term(mut missions: CardMissions, given: CardGiven, at: u64, term: u64) -> i64 fails { record.Invalid } {
+fn CardMissions.term(mut missions: CardMissions, given: CardGiven, at: u64, term: u64) -> i64 fails { record.Invalid } {
     let ground = card_ground(given, missions.bonds)?
     missions.facts.combined(at, term, ground)?
 }

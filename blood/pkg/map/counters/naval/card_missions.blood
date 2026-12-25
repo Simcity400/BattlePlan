@@ -77,9 +77,9 @@ fn CardMissions.gather(mut missions: CardMissions, frame: record.derive.Frame, r
     for id in registered { if fleets.find(id) is .Some(at) { wanted.push(fleets.number(at).to_u64()) } }
     wanted.sort()
     wanted.dedup()
-    let (is_in, engagement) = (try frame.loose_column(.TaskForceCounterInputs, "is_in_regions"), try frame.loose_column(.TaskForceCounterInputs, "engagement_rule"))
+    let (is_in, engagement) = (try frame.column(.TaskForceCounterInputs, "is_in_regions"), try frame.column(.TaskForceCounterInputs, "engagement_rule"))
     frame.check_complete(.TaskForceMissions)?
-    // `Frame.column` is for numbers and ends the program for a column of lists.
+    // `Frame.column` is for numbers that every row has: it ends the program for a column of lists.
     let (currents, lists) = (frame.column(.TaskForceMissions, "current_region")?, frame.loose_column(.TaskForceMissions, "regions")?)
     for at in 0..fleets.len() {
         if !holds_unit(wanted, fleets.number(at).to_u64()) { continue }
@@ -148,7 +148,7 @@ priv fn row_cells(frame: record.derive.Frame, table: record.tables.Table, names:
     for _ in 0..places.len() * names.len() { out.push(.NotRecorded) }
     for number in 0..names.len() {
         let column = frame.loose_column(table, names[number])?
-        for at in 0..places.len() { out[at * names.len() + number] = column.recorded(places[at]) }
+        for at in 0..places.len() { out[at * names.len() + number] = column.recorded(places[at])? }
     }
 }
 
@@ -219,7 +219,8 @@ priv fn CardMissions.gather_commanders(mut missions: CardMissions, frame: record
     wanted.dedup()
     frame.check_complete(.SliceReads)?
     let slices = frame.column(.SliceReads, "sample_hour")?
-    let first = frame.column(.NavalMissionCommanders, "coordination")?
+    // Many commanders have none, for which `Frame.column` would refuse the table.
+    let first = frame.loose_column(.NavalMissionCommanders, "coordination")?
     let names: Vec<str> = []
     for term in 0..UNIT_TERMS { names.push(TERM_NAMES[term].clone()) }
     let (cells, places): (Vec<record.rows.Recorded<Option<i64>>>, Vec<u64>) = ([], [])
@@ -262,7 +263,7 @@ priv fn CardMissions.gather_rules(mut missions: CardMissions, frame: record.deri
 }
 
 /// The word of a token in the column of words. `is_whole` says whether the hour has all of them.
-priv fn word_in(words: record.derive.Column, is_whole: bool, token: u32) -> Result<str, content.tables.table_access.TokenError> {
+priv fn word_in(words: record.derive.LooseColumn, is_whole: bool, token: u32) -> Result<str, content.tables.table_access.TokenError> {
     if token == 0 { return .Err(.Rejected) }
     let .Some(at) = words.find(token.to_u64()) else { return .Err(if is_whole { .Absent(token) } else { .Missing(token) }) }
     if spelling_in(words.bytes(at)) is .Some(text) { .Ok(text) } else { .Err(.NotText(token)) }
@@ -275,11 +276,9 @@ fn CardMissions.learn_word(mut missions: CardMissions, frame: record.derive.Fram
     missions.facts.words.sort_by { a, b => a.0.cmp(b.0) }
 }
 
-/// Whether a task force can do its mission in a region.
-fn CardMissions.is_active(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, mut ways: SeaWays) -> bool fails { record.Invalid } {
+/// Whether a task force can do its mission in a region. `moves` says who may pass a strait: whoever asks for several forces reads it once.
+fn CardMissions.is_active(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> bool fails { record.Invalid } {
     let land = sea_map(given.world) catch { refused => fail withheld_rows(refused) }
-    let content = move_content(given.world) catch { refused => fail withheld_rows(refused) }
-    let moves = try map.reads.moves.Moves.read(given.frame, given.links, given.scripts, content)
     let ground = card_ground(given, missions.bonds)?
     missions.facts.is_active(at, area, ground, land, mut ways, { rule, owner, is_submarine => (try passes(moves, land, rule, owner, is_submarine)).map_err({ move refused => refused.why }) })?
 }
@@ -307,14 +306,14 @@ priv fn CardMissions.design_power(missions: CardMissions, given: CardGiven, at: 
 }
 
 /// What a task force gives to the dominance of a region by its mission there.
-fn CardMissions.power(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, mut ways: SeaWays) -> i64 fails { record.Invalid } {
+fn CardMissions.power(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
     let force = missions.facts.forces[at]
     if missions.facts.ships_of(at)?.is_empty() { return 0 }
     let .Some(inputs) = force.inputs else { fail record.Invalid { why: "naval dominance task force ${record.derive.hex(force.id)} active state unavailable" } }
     if inputs.0 == 0 || !missions.areas[at].contains(area) { return 0 }
     let factor: i64 = 100_000
     if force.mission == PATROLS { if force.current != area { return 0 } } else if force.mission == STRIKERS {
-        if force.fleet != 0 { factor = missions.share_active(given, force.fleet, area, mut ways)? }
+        if force.fleet != 0 { factor = missions.share_active(given, force.fleet, area, moves, mut ways)? }
     } else if force.mission == RAIDERS || force.mission == ESCORTS { factor = missions.efficiency(given, at, force.mission)? } else { return 0 }
     missions.design_power(given, at, card_ground(given, missions.bonds)?.rules.dominance)?.wrapping_mul(factor) / 100_000
 }
@@ -324,16 +323,16 @@ fn CardMissions.efficiency(mut missions: CardMissions, given: CardGiven, at: u64
     if mission == RAIDERS { missions.facts.raiding(at, ground)? } else { missions.facts.escort(at, ground)? }
 }
 /// Which part of a fleet's task forces gets to a region.
-priv fn CardMissions.share_active(mut missions: CardMissions, given: CardGiven, fleet: u64, area: u32, mut ways: SeaWays) -> i64 fails { record.Invalid } {
+priv fn CardMissions.share_active(mut missions: CardMissions, given: CardGiven, fleet: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
     let members: Vec<u64> = []
     for own in missions.facts.fleets { if own.0 == fleet { members.push(own.1.to_u64()) } }
     let reached: i64 = 0
-    for at in members { if missions.is_active(given, at, area, mut ways)? { reached += 100_000 } }
+    for at in members { if missions.is_active(given, at, area, moves, mut ways)? { reached += 100_000 } }
     if members.is_empty() { 0 } else { reached.wrapping_mul(100_000) / (members.len().to_i64() * 100_000) }
 }
 
 /// What a strike force gives to a region: less the more regions it watches.
-fn CardMissions.strike(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, mut ways: SeaWays) -> i64 fails { record.Invalid } {
-    let power = missions.power(given, at, area, mut ways)?
+fn CardMissions.strike(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
+    let power = missions.power(given, at, area, moves, mut ways)?
     record.derive.naval.strike_effect(power, missions.areas[at].len().to_i32(), card_ground(given, missions.bonds)?.rules.dominance)
 }

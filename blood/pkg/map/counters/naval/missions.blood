@@ -218,7 +218,7 @@ fn list_missions(area: u32, members: Vec<u32>, forces: Vec<MissionForce>, prides
 priv fn SeaMissions.decorate(mut out: SeaMissions, given: map.layers.run.LayerGiven, engagements: Vec<Result<bool, str>>) fails { map.hour.Withheld } {
     let hour = given.hour
     let parts = given.world.naval_counters()?
-    let rules: view MissionRules = match parts.missions { .Ok(own) => own, .Err(why) => fail map.hour.Withheld { why: why.clone() } }
+    let rules = parts.mission_rules() catch { record.Invalid { why } => fail map.hour.Withheld { why } }
     let still = given.world.counters()?
     out.facts.gather_orders(hour, out.bonds)?
     let land = try sea_map(given.world)

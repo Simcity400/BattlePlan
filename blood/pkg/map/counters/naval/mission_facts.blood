@@ -294,7 +294,7 @@ priv fn modifier_in(block: content.script.modifiers.Modifiers, key: str, terrain
     for own in block.values { if content.parser.same_word(std.bytes.of_str(own.name), std.bytes.of_str(key)) { return .Some(own.value) } }
     .None
 }
-priv fn MissionFacts.word(facts: MissionFacts, token: u32) -> Result<str, content.tables.table_access.TokenError> {
+fn MissionFacts.word(facts: MissionFacts, token: u32) -> Result<str, content.tables.table_access.TokenError> {
     let at = std.slice.partition_point(facts.words, { own => own.0 < token })
     if at < facts.words.len() && facts.words[at].0 == token { facts.words[at].1.clone() } else { .Err(.Absent(token)) }
 }

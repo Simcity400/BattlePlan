@@ -241,7 +241,8 @@ priv fn tell_raiders(given: CardGiven, words: script.texts.variants.Words, area:
         let at = missions.facts.place(id)?
         if missions.facts.forces[at].mission == RAIDERS { raiders.push((at, missions.efficiency(given, at, RAIDERS)?)) }
     }
-    let efficiency = record.derive.naval.raiding_ledger([own.1 for own in raiders])
+    let shares = [own.1 for own in raiders]
+    let efficiency = record.derive.naval.raiding_ledger(shares)
     if efficiency < 100_000 { say_line(words, mut out, false, 0, "TOO_MANY_REGIONS_FOR_CONVOY_RAID_WARNING", []) }
     tell_assigned(words, mut out, entry, 2)
     tell_active(words, mut out, entry.total, entry.total, 1)
@@ -461,12 +462,16 @@ pub fn air_mission_card(given: CardGiven, made: AirMissions, hit: AirMissionHit)
     let words = words_of(given)
     let nothing = map.base.Tooltip.default()
     match hit.part {
-        .Supply => if made.all_supply { supply_card(words, (if made.find(hit.area) is .Some(own) { own.supply } else { .None }) ?? NO_SUPPLY) } else { nothing }
+        .Supply => if made.all_supply { supply_card(words, supply_of(made, hit.area)) } else { nothing }
         .GroundCrews => if made.find(hit.area) is .Some(own) && own.ground_crews is .Some(button) { crews_card(given, words, hit.area, button) } else { nothing }
         .Mission(kind) => if made.find(hit.area) is .Some(own) && kind.to_u64() < record.derive.air.MISSIONS && own.counts[kind.to_u64()] >= 0 {
             air_work_card(words, kind, own.has_alert(kind), try mission_efficiency(given, made, hit.area, kind), made.doubt_about(hit.area, kind))
         } else { nothing }
     }
+}
+priv fn supply_of(made: AirMissions, area: u32) -> record.tables.domains.air.AirSupplySummary {
+    if made.find(area) is .Some(own) && own.supply is .Some(told) { return told }
+    NO_SUPPLY
 }
 /// Only the card of a mission looks at rows.
 pub fn air_mission_card_reads() -> Vec<record.derive.Reads> {
@@ -673,13 +678,19 @@ pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads
     missions.gather(given.frame, handles)?
     missions.begin_ways(given, mut ways)?
     let still = card_still(given)?
+    let content_ = move_content(given.world) catch { refused => fail withheld_rows(refused) }
+    // `Moves` keeps what it is given, so it gets one of its own.
+    let scripts = script.triggers.Given { battle: .None, ..given.scripts }
+    // Only strike forces have to pass straits. The hour is read once for all of them.
+    let has_strikers = missions.facts.forces.any({ own => own.mission == STRIKERS })
+    let moves: Result<map.reads.moves.Moves, record.Invalid> = if has_strikers { try map.reads.moves.Moves.read(given.frame, given.links, scripts, content_) } else { .Err(record.Invalid { why: "no strike force works here" }) }
     let (patrol, friends, raiding, strikes): (i64, i64, i64, i64) = (0, 0, 0, 0)
     for at in 0..registers.len() { for id in registers[at].1 {
         let place = missions.facts.place(id)?
         let force = missions.facts.forces[place]
         if at == 0 {
-            if force.mission == PATROLS { patrol = patrol.wrapping_add(missions.power(given, place, area, mut ways)?) } else if force.mission == STRIKERS { friends = friends.wrapping_add(missions.strike(given, place, area, mut ways)?) }
-        } else if force.mission == RAIDERS && still.region(force.province) == .Some(area) { raiding = raiding.wrapping_add(missions.power(given, place, area, mut ways)?) } else if force.mission == STRIKERS { strikes = strikes.wrapping_add(missions.strike(given, place, area, mut ways)?) }
+            if force.mission == PATROLS { patrol = patrol.wrapping_add(missions.power(given, place, area, moves, mut ways)?) } else if force.mission == STRIKERS { friends = friends.wrapping_add(missions.strike(given, place, area, moves, mut ways)?) }
+        } else if force.mission == RAIDERS && still.region(force.province) == .Some(area) { raiding = raiding.wrapping_add(missions.power(given, place, area, moves, mut ways)?) } else if force.mission == STRIKERS { strikes = strikes.wrapping_add(missions.strike(given, place, area, moves, mut ways)?) }
     } }
     map.reads.counters.DominanceSources { patrol, strike_multiplier: 100_000i64.wrapping_add(friends), enemy_raiding: 100_000i64.wrapping_add(strikes).wrapping_mul(raiding) / 100_000 }
 }

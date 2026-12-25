@@ -67,8 +67,8 @@ priv fn wings_over(given: CardGiven, area: u32) -> Vec<u64> fails { record.Inval
     let ours: Vec<(u32, u32, u64)> = []
     for own in registered {
         let .Some(at) = owners.find(own.wing) else { fail record.Invalid { why: "Air patrol registration has no wing" } }
-        if given.links.slot((owners.optional(at) ?? 0).to_u32()) != .Some(given.vision.seen.ours) { continue }
-        let .Some(where_) = areas.optional(at) else { fail record.Invalid { why: "Air patrol registration has no region" } }
+        if given.links.slot((owners.optional(at)? ?? 0).to_u32()) != .Some(given.vision.seen.ours) { continue }
+        let .Some(where_) = areas.optional(at)? else { fail record.Invalid { why: "Air patrol registration has no region" } }
         ours.push((where_.to_u32(), own.ordinal, own.wing))
     }
     ours.sort()

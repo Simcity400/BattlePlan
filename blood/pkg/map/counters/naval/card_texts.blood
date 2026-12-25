@@ -5,7 +5,8 @@
 namespace map.counters.naval
 
 /// The texts of a card, and the language of the recording, in which names that the game wrote into it stand.
-fn words_of(given: CardGiven) -> script.texts.variants.Words from { given } { script.texts.variants.Words { localisation: given.world.basis().texts, recorded: given.world.basis().language } }
+fn words_of(given: CardGiven) -> script.texts.variants.Words from { given } { words_in(given.world.basis()) }
+priv fn words_in(basis: map.world.Basis) -> script.texts.variants.Words from { basis } { script.texts.variants.Words { localisation: basis.texts, recorded: basis.language } }
 
 /// What stands in place of a name in a text.
 enum CardValue {
