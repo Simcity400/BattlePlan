@@ -363,7 +363,7 @@ def uncommitted():
 
 
 WRITERS = ((("blood/parity/S1/rows.py", "--check"), None), (("blood/apps/parity/M1/parts.py", ".", "--check"), None),
-           (("blood/parity/R1/rows.py", "--check"), "crates/replay-data"), (("blood/parity/M3/reads.py", "--check"), "crates/viewer-layers"))
+           (("blood/parity/R1/rows.py", "--check"), "crates/replay-data"), (("blood/parity/M3/reads.py", "--check"), "crates/viewer-layer-core"))
 
 
 def written():
