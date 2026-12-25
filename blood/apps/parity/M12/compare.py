@@ -13,8 +13,9 @@ torn   a mod of the recording with broken art: pictures cut off, empty, or no pi
        whose files are not there, flags of another size
 look   the same mod only shown over the recording: the recording's own art takes the place of what is broken, and because its font for names has
        no letters the map takes the whole interface from the recording
-shader the same with broken shader files: one that is no script, one without techniques, one that lacks a technique, one whose code does not
-       compile. The recording's own take their place, and a case that says so of none compares nothing and counts as a difference
+shader the same with whole fonts and with broken shader files: one that is no script, one without techniques, one that lacks a technique, one
+       whose code does not compile. The recording's own take their place, and a case that says so of none compares nothing and counts as a
+       difference
 skin   the same with whole fonts, so that the map shows its interface; read as the map does it, without a registry of the recording beside it
 arrow  as skin, and the file of the arrows is no script
 """
@@ -92,7 +93,7 @@ def broken_stacks(work, stacks, game):
         enabled = name not in SHOWN
         mod = user / "mod/m12"
         for path, how in BROKEN.items():
-            if name in ("skin", "arrow") and path.startswith("gfx/fonts/"):
+            if name in ("shader", "skin", "arrow") and path.startswith("gfx/fonts/"):
                 continue
             put(mod / path, how if isinstance(how, bytes) else (game / path).read_bytes()[:how])
         put(mod / "interface/m12.gfx", SPRITES.encode())
