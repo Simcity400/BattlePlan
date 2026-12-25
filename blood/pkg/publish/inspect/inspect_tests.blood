@@ -1,6 +1,6 @@
 namespace publish.inspect
 
-priv fn is_said(lines: [str], start: str) -> bool { lines.view_of().any({ line => line.starts_with(start) }) }
+priv fn is_said(lines: [str], start: str) -> bool { lines.any({ line => line.starts_with(start) }) }
 
 test "a recording is told of line by line" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {

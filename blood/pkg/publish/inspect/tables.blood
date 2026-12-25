@@ -31,7 +31,7 @@ priv fn count_table(on: record.file.Recording, kept: record.hour.Kept, held: rec
             let (stand, until) = stand_at(run, directory, hour)
             let last = std.num.min(until, span.last_hour)
             if changed is .Some(reason) && stand.has_rows() {
-                counted.tell(span.branch, hour, last, .Unavailable { reason })
+                counted.tell(span.branch, hour, last, .Unavailable { reason: reason.clone() })
             } else if lacking is .Some(reason) && stand.has_rows() {
                 counted.tell_rows(on, kept, id, span, hour, last, stand, reason)
             } else {

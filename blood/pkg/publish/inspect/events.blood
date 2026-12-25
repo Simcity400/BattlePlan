@@ -10,11 +10,11 @@ priv fn each_hour<T: record.rows.Row + record.derive.Tabled>(
     kept: record.hour.Kept,
     mode: record.file.CaptureMode,
     span: record.session.Span,
-    hear: (i32, [T], Option<str>) -> () fails E,
-) needs { record.file.Reading, std.tasks.Tasks } fails { E } {
+    hear: (i32, [T], Option<str>) -> (),
+) needs { record.file.Reading, std.tasks.Tasks } {
     let table = record.derive.Tabled.table<T>()
     if !table.is_recorded_in(mode) {
-        for hour in span.first_hour..=span.last_hour { hear(hour, [], .Some("hour $hour ${table.name()} is not recorded in a ${if mode == .Full { "full" } else { "map" }} recording"))? }
+        for hour in span.first_hour..=span.last_hour { hear(hour, [], .Some("hour $hour ${table.name()} is not recorded in a ${if mode == .Full { "full" } else { "map" }} recording")) }
         return
     }
     let columns = table.columns()
@@ -34,8 +34,8 @@ priv fn each_hour<T: record.rows.Row + record.derive.Tabled>(
             }
             let read: Result<Vec<T>, record.Invalid> = try rows_in<T>(table, planes, columns, mut cells)
             match move read {
-                .Ok(rows) => hear(hour, rows, .None)?
-                .Err(record.Invalid { why }) => hear(hour, [], .Some("hour $hour ${table.name()} $why"))?
+                .Ok(rows) => hear(hour, rows, .None)
+                .Err(record.Invalid { why }) => hear(hour, [], .Some("hour $hour ${table.name()} $why"))
             }
         }
         if last >= span.last_hour { return }
@@ -89,6 +89,7 @@ priv fn place_of(mut all: Vec<Scripts>, branch: u64) -> u64 {
 /// Follows the scripts through all runs. The refusals are told as they come.
 fn say_scripts(on: record.file.Recording, kept: record.hour.Kept, held: record.session.RecordedCampaign, say: str -> ()) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
     let all: Vec<Scripts> = []
+    let stopped: Option<str> = .None
     for number in 0..held.spans.len() {
         let span = held.spans[number]
         say("run branch=${span.branch} hours=${span.first_hour}..=${span.last_hour} run=${span.run}")
@@ -97,7 +98,10 @@ fn say_scripts(on: record.file.Recording, kept: record.hour.Kept, held: record.s
             if before.branch == span.branch && twice <= std.num.min(before.last_hour, span.last_hour) { fail record.Invalid { why: "duplicate hour on branch ${span.branch} at hour $twice" } }
         }
         let at = place_of(mut all, span.branch)
-        each_hour<record.tables.domains.events.EventFeedHistoryRow>(on, kept, held.capture_mode, span) { hour, rows, refusal => all[at].hear(hour, rows, refusal, say)? }?
+        each_hour<record.tables.domains.events.EventFeedHistoryRow>(on, kept, held.capture_mode, span) { hour, rows, refusal =>
+            if stopped.is_none() && (try all[at].hear(hour, rows, refusal, say)) is .Err(record.Invalid { why }) { stopped = .Some(why.clone()) }
+        }
+        if stopped is .Some(why) { fail record.Invalid { why: why.clone() } }
     }
     for scripts in all { if scripts.is_known { say_state(scripts.branch, scripts.state, say) } }
     for scripts in all { if scripts.refused is .Some(refused) { say("event_feed_owner_refusals branch=${scripts.branch} delayed=${refused.0} decisions=${refused.1}") } }
