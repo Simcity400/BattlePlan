@@ -1,0 +1,114 @@
+/// What an army headquarters costs in command power and how long it takes to be ready, and the words on the button that saves a template.
+namespace map.windows.division
+
+priv const NO_HQ_COMMAND_POWER: str = "Saving an army headquarters costs or refunds, for each of the country's armies deploying it, the difference between its command power cost and what that army paid, so the game's label for it is not chosen"
+const NO_EDIT_COMMAND_POWER: str = "An edited army headquarters' command power cost is the sum of its sub-units' deployment costs, which is not calculated while the template cannot be edited"
+priv const NO_DEPLOY_DEFINES: str = "The deployment time is set by NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY, _MIN, _REFERENCE_MANPOWER and _MANPOWER_EXPONENT, which the recording's definitions do not give"
+/// `UnitLeaderRow.kind` of a commander of land units, and how many of its categories lead armies and army groups.
+priv const ARMY_LEADER: i64 = 1
+priv const ARMY_CATEGORIES: u32 = 2
+
+priv fn unnamed(why: str) -> str { "$NO_HQ_COMMAND_POWER: $why" }
+priv fn predates(field: str) -> str { unnamed("the recording predates $field") }
+priv fn unknown_army(army: u64) -> str { unnamed("army $army is missing from the armies at this hour") }
+
+/// How much more command power all armies pay that use the headquarters, once it costs `cost`. Nothing for a headquarters that no army has.
+fn command_power_change(frame: record.derive.Frame, owner: u32, template: u64, cost: Result<i64, str>) -> Result<i64, str> {
+    let read = try leaders_of(frame, owner)
+    let leaders = match move read { .Ok(own) => own, .Err(refused) => return .Err(unnamed("the unit leaders are missing at this hour (${refused.why})")) }
+    let total: i64 = 0
+    let has_armies = false
+    for leader in leaders {
+        let army: u64 = match leader.army {
+            .Value(.Some(own)) => own.to_u64()
+            .Value(.None) => return .Err(unnamed("the army leader ${leader.id} leads was not readable when recorded"))
+            .NotRecorded => return .Err(predates("each leader's army"))
+        }
+        if army == 0 { continue }
+        if !has_armies {
+            if (try frame.check_complete(.OrdersGroups)) is .Err(refused) { return .Err(unnamed("the armies are missing at this hour (${refused.why})")) }
+            if (try frame.check_complete(.OrdersGroupCounterInputs)) is .Err(refused) { return .Err(unnamed("the armies' headquarters are missing at this hour (${refused.why})")) }
+            has_armies = true
+        }
+        let inputs: Result<Option<record.tables.domains.presentation.OrdersGroupCounterInputRow>, record.Invalid> = try frame.find_by(army)
+        let .Ok(.Some(row)) = inputs else { return .Err(unknown_army(army)) }
+        let headquarters: record.tables.base.TemplateHqContext = match row.template_context {
+            .Value(.Some(own)) => own.clone()
+            .Value(.None) => return .Err(unnamed("the headquarters of army $army was not readable at this hour"))
+            .NotRecorded => return .Err(predates("each army's headquarters template"))
+        }
+        if headquarters.target != template { continue }
+        if headquarters.deployed == 0 && headquarters.queued == 0 {
+            let group: Result<Option<record.tables.domains.land.OrdersGroupRow>, record.Invalid> = try frame.find_by(army)
+            let .Ok(.Some(own)) = group else { return .Err(unknown_army(army)) }
+            if own.leader == 0 || own.hq_provider == 0 { continue }
+        }
+        let paid: i64 = match leader.paid {
+            .Value(.Some(own)) => own
+            .Value(.None) => return .Err(unnamed("what army $army paid was not readable when recorded"))
+            .NotRecorded => return .Err(predates("what each army paid for its headquarters"))
+        }
+        let own = match cost { .Ok(held) => held, .Err(why) => return .Err(unnamed(why)) }
+        total = total.wrapping_add(own.wrapping_sub(paid))
+    }
+    .Ok(total)
+}
+/// A commander of the country's armies. `paid`: the command power that his army gave for its headquarters.
+priv struct Leader { id: u64, army: record.rows.Recorded<Option<i64>>, paid: record.rows.Recorded<Option<i64>> }
+priv fn leaders_of(frame: record.derive.Frame, owner: u32) -> Vec<Leader> fails { record.Invalid } {
+    let (owners, kinds, categories) = (frame.column(.UnitLeaders, "owner")?, frame.column(.UnitLeaders, "kind")?, frame.column(.UnitLeaders, "category")?)
+    let armies = frame.loose_column(.UnitLeaders, "formation_reference")?
+    let paid = frame.loose_column(.UnitLeaders, "deployment_command_power")?
+    let leaders: Vec<Leader> = []
+    for place in 0..owners.len() {
+        if owners.number(place).to_u32() != owner || kinds.number(place) != ARMY_LEADER || categories.number(place).to_u32() >= ARMY_CATEGORIES { continue }
+        leaders.push(Leader { id: owners.keys()[place].low >> 32, army: armies.recorded(place)?, paid: paid.recorded(place)? })
+    }
+    leaders
+}
+
+/// The game's rules for the time until a headquarters is ready.
+@derive(Copy, Eq)
+struct DeployRules { cooldown: i32, least: i32, reference: i64, exponent: i64 }
+priv fn deploy_rules() -> Result<DeployRules, str> needs { facts.kit.Content } {
+    let cooldown = deploy_whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY")?
+    let least = deploy_whole("UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY_MIN")?
+    let reference = deploy_fixed("UNIT_LEADER_MODIFIER_COOLDOWN_REFERENCE_MANPOWER")?
+    let exponent = deploy_fixed("UNIT_LEADER_MODIFIER_COOLDOWN_MANPOWER_EXPONENT")?
+    .Ok(DeployRules { cooldown, least, reference, exponent })
+}
+priv fn deploy_whole(name: str) -> Result<i32, str> needs { facts.kit.Content } { match facts.kit.Content.define("NMilitary", name) { .Ok(own) => .Ok(own), .Err(why) => .Err("$NO_DEPLOY_DEFINES: $name: $why") } }
+priv fn deploy_fixed(name: str) -> Result<i64, str> needs { facts.kit.Content } { match facts.kit.Content.define_fixed5("NMilitary", name) { .Ok(own) => .Ok(own), .Err(why) => .Err("$NO_DEPLOY_DEFINES: $name: $why") } }
+/// How many days a headquarters with so many men takes, as the game reckons: it rounds halves away from zero.
+@overflow(wrap)
+fn DeployRules.days(rules: DeployRules, manpower: i32) -> i32 {
+    if rules.cooldown < 1 { return 0 }
+    if manpower <= 0 || rules.reference <= 0 { return rules.cooldown }
+    let ratio = manpower.to_i64() * 10_000_000_000 / rules.reference
+    let scaled = rules.cooldown.to_i64() * game.number.power(ratio, rules.exponent)
+    let (whole, part) = (scaled / 100_000, scaled % 100_000)
+    let days = if part >= 50_000 { whole + 1 } else if part <= -50_000 { whole - 1 } else { whole }
+    std.num.max(days.to_i32(), rules.least)
+}
+/// The days for a template, or why they can't be told.
+fn deploy_days(manpower: Result<i64, str>) -> Result<i32, str> needs { facts.kit.Content } {
+    let men = match manpower { .Ok(own) => own, .Err(why) => return .Err(why.clone()) }
+    if men < std.i32.MIN.to_i64() || men > std.i32.MAX.to_i64() { return .Err("The template's manpower $men is not a whole number") }
+    if !has_definitions() { return .Err(NO_DEPLOY_DEFINES) }
+    let rules = deploy_rules()?
+    .Ok(rules.days(men.to_i32()))
+}
+
+/// What the button says that saves the template: what it costs in experience, and for headquarters in command power, or what comes back.
+fn save_label(texts: content.texts.localisation.Localisation, experience: Result<i64, str>, command_power: Result<i64, str>) -> Result<str, str> {
+    let power = command_power.clone()?
+    let points: content.texts.localisation.Argument = if experience is .Ok(own) { .Fixed5(own) } else { .Text("") }
+    if power == 0 { return .Ok(filled_text(texts, "DESIGNER_ARMY_SAVE", [("VALUE", points)])) }
+    if power > 0 { return .Ok(filled_text(texts, "DESIGNER_ARMY_SAVE_HQ", [("XP", points), ("CP", .Fixed5(power))])) }
+    .Ok(filled_text(texts, "DESIGNER_ARMY_SAVE_HQ_REFUND", [("XP", points), ("CP", .Fixed5(if power == std.i64.MIN { std.i64.MAX } else { - power }))]))
+}
+/// What the equipment of a division costs, or from what to what. None for one that costs nothing.
+fn production_text(texts: content.texts.localisation.Localisation, cost: (i64, i64)) -> Option<str> {
+    if cost.0 <= 0 || cost.1 <= 0 { return .None }
+    .Some(if cost.0 == cost.1 { filled_text(texts, "DIVISION_PRODUCTION_COST_SINGLE_VAL", [("VALUE", .Fixed5(cost.0))]) } else { filled_text(texts, "DIVISION_PRODUCTION_COST_VAL", [("MINVALUE", .Fixed5(cost.0)), ("MAXVALUE", .Fixed5(cost.1))]) })
+}

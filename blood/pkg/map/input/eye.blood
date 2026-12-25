@@ -1,0 +1,237 @@
+/// From where a map is seen: its own camera, whoever walks or flies, and the way from one to the other (Rust: crates/viewer/src/app.rs).
+namespace map.input
+
+/// A camera moves no farther in a picture than in this many seconds.
+priv const LONGEST_MOTION: f64 = 0.05
+/// A wheel goes by a clock of its own, however fast the pictures come.
+priv const WHEEL_STEP: f32 = 0.016666668f32
+
+struct MapEye {
+    /// The map's own camera. One, once there was a picture.
+    map: Vec<map.base.Camera> = []
+    motion: map.view.steering.CameraMotion = map.view.steering.CameraMotion {}
+    /// One, or none where the files don't say how it moves.
+    law: Vec<map.view.steering.CameraLaw> = []
+    /// Whether the user has put it where it is. Until then nothing is kept.
+    is_manual: bool = false
+    /// Whether it still goes somewhere.
+    moves: bool = false
+    /// Where it stood before the map was lent to the window of a battle, and which one that is.
+    before_battle: Option<(map.base.Placement, bool)> = .None
+    battle: Option<u64> = .None
+    mode: settings.map.CameraMode = .Map
+    /// Whether the interface stays there while somebody walks or flies.
+    has_overlays: bool = false
+    pick: map.input.steer.StartPick = .Idle
+    passage: map.input.steer.Passage = map.input.steer.Passage {}
+    walk: map.input.steer.Walk = map.input.steer.Walk {}
+    flying: map.input.steer.Flying = map.input.steer.Flying {}
+    hint: map.input.steer.Hint = map.input.steer.Hint {}
+    /// The camera of the last picture.
+    last: Vec<map.base.Camera> = []
+    /// Whether whoever walks or flies without a plane has moved in this picture, or a key or the pointer still moves him; and how high the ground or the water lies below a walker.
+    is_stepping: bool = false
+    below: f32 = 0.0f32
+    /// Whether a place to begin was chosen for this picture.
+    starts: bool = false
+    /// Where the pointer is while a place is chosen, in pixels.
+    marker: Option<[f32; 2]> = .None
+    seconds: Option<f64> = .None
+    /// A place that somebody else than the user's hand has asked for.
+    wish: Option<settings.map.Place> = .None
+}
+
+/// What moves it in this picture. Points are in pixels.
+@derive(Copy)
+struct EyeHand {
+    size: [u32; 2]
+    /// The pointer where the map has it, and whether the keyboard is the map's.
+    pointer: Option<[f32; 2]>
+    is_led: bool
+    lines: [f32]
+    pulls: [([f32; 2], [f32; 2])]
+    keys: [map.input.heard.KeyDown]
+    seconds: f64
+    scale: f32
+}
+
+fn MapEye.camera(eye: MapEye) -> Option<map.base.Camera> { if eye.map.is_empty() { .None } else { .Some(eye.map[0]) } }
+/// Whether somebody walks or flies, and has begun.
+fn MapEye.is_free(eye: MapEye) -> bool { eye.mode != .Map && eye.pick != .Choosing }
+fn MapEye.is_choosing(eye: MapEye) -> bool { eye.pick == .Choosing }
+/// Where the user has put it, for what is kept.
+fn MapEye.place(eye: MapEye) -> Option<settings.map.Place> {
+    if eye.before_battle is .Some((placement, was_manual)) { return if was_manual { place_of(placement) } else { .None } }
+    if !eye.is_manual || eye.map.is_empty() { return .None }
+    place_of(eye.map[0].placement())
+}
+fn MapEye.moving(eye: MapEye) -> bool { eye.moves || eye.passage.is_going() }
+
+/// Puts the map's camera somewhere at once.
+fn MapEye.put(mut eye: MapEye, camera: map.base.Camera) {
+    eye.map = [camera]
+    eye.motion.reset()
+    eye.moves = false
+}
+
+/// Remembers where it stood when the map goes into the window of a battle, and goes back there when it leaves it. True: it has just come to this window, so the search is to show the battle.
+fn MapEye.follow_battle(mut eye: MapEye, at: MapAt) -> bool {
+    let .Some(camera) = eye.camera() else { return false }
+    if at is .Battle { window, .. } {
+        if eye.battle == .Some(window) { return false }
+        if eye.before_battle is .None { eye.before_battle = .Some((camera.placement(), eye.is_manual)) }
+        eye.battle = .Some(window)
+        return true
+    }
+    if eye.battle is .None { return false }
+    eye.battle = .None
+    if eye.before_battle is .Some((placement, was_manual)) {
+        eye.put(placement.on(camera.map, camera.defines))
+        eye.is_manual = was_manual
+    }
+    eye.before_battle = .None
+    false
+}
+/// Goes where the small map or the search sends it.
+fn MapEye.go_to(mut eye: MapEye, wish: map.windows.controls.CameraWish, land: map.base.PickedLand) {
+    let .Some(camera) = eye.camera() else { return }
+    for _ in 0..wish.notches.unsigned_abs() { eye.motion.zoom_step(mut camera, wish.notches > 0, land) }
+    eye.motion.place(mut camera, wish.center, wish.height, land)
+    eye.map = [camera]
+    eye.is_manual = true
+}
+/// Another plane is to be flown: where it begins is chosen anew.
+fn MapEye.change_plane(mut eye: MapEye, is_reduced: bool) {
+    if eye.mode != .Fly { return }
+    eye.pick = .Choosing
+    eye.flying.leave(.None)
+    if is_reduced { eye.passage.stop() } else if !eye.last.is_empty() { eye.passage.leave_from(eye.last[0]) }
+}
+
+/// Another way to look was chosen. `standing`: over which place he was who walked or flew before.
+fn MapEye.look_as(mut eye: MapEye, mode: settings.map.CameraMode, has_overlays: bool, is_reduced: bool, figure: f32) {
+    eye.has_overlays = has_overlays
+    if mode == eye.mode { return }
+    let standing: Option<[f32; 2]> = match eye.mode {
+        .Map => .None
+        .Walk => if eye.walk.walker.is_empty() { eye.pick.at() } else { .Some([eye.walk.walker[0].feet[0], eye.walk.walker[0].feet[2]]) }
+        .Fly => eye.flying.above()
+    }
+    if standing is .None { standing = eye.pick.at() }
+    if mode == .Map || is_reduced { eye.passage.stop() } else if !eye.last.is_empty() { eye.passage.leave_from(eye.last[0]) }
+    let came_from: Option<map.input.steer.EyePose> = if eye.mode == .Walk && mode == .Fly { eye.walk.eye_pose(figure) } else { .None }
+    eye.mode = mode
+    eye.pick = if mode == .Map { .Idle } else if standing is .Some(at) { .At(at) } else { .Choosing }
+    eye.walk.leave()
+    eye.flying.leave(came_from)
+    if mode == .Map { eye.hint.close() } else if standing is .Some(_) { eye.hint.open() }
+}
+/// A place to walk or to fly from was chosen, on the ground that the last picture showed.
+fn MapEye.start_at(mut eye: MapEye, at: [f32; 2], is_reduced: bool) {
+    eye.pick = .At(at)
+    if is_reduced { eye.passage.stop() } else if !eye.last.is_empty() { eye.passage.leave_from(eye.last[0]) }
+    eye.hint.open()
+    eye.starts = true
+}
+
+/// Moves the map's own camera by hand: dragged with the middle button, by the wheel, by keys and at the edges of the picture. True: it moved.
+fn MapEye.steer_map(mut eye: MapEye, basis: map.world.Basis, keymap: settings.keys.Keymap, steering: map.input.steer.Steering, hand: EyeHand) -> bool needs { sys.maths.C } {
+    let .Some(before) = eye.camera() else { return false }
+    let passed = (if eye.seconds is .Some(last) { (hand.seconds - last).max(0.0).min(LONGEST_MOTION) } else { 0.0 }).to_f32()
+    eye.seconds = .Some(hand.seconds)
+    let camera = before
+    let land = basis.picked_land()
+    if eye.wish is .Some(place) {
+        eye.motion.reset()
+        camera = map.base.Placement.over([place.x, place.z], place.height).on(camera.map, camera.defines)
+        eye.is_manual = true
+        eye.wish = .None
+    }
+    let is_ours = !eye.is_free()
+    if is_ours {
+        for (from_, to) in hand.pulls {
+            let was = camera.center
+            camera.pan(from_, to, hand.size)
+            eye.motion.shift([camera.center[0] - was[0], camera.center[1] - was[1]])
+            eye.is_manual = true
+        }
+    }
+    let stepped = false
+    if !eye.law.is_empty() {
+        let law = eye.law[0]
+        if is_ours && hand.is_led {
+            for key in hand.keys {
+                let (zooms_in, zooms_out) = (key.means(keymap, .ZoomIn), key.means(keymap, .ZoomOut))
+                if !zooms_in && !zooms_out { continue }
+                let goal = eye.motion.target()
+                eye.motion.key(mut camera, law, zooms_in, land)
+                eye.is_manual = true
+                if eye.motion.target() != goal { stepped = true }
+            }
+        }
+        if is_ours && hand.pointer is .Some(at) && !hand.lines.is_empty() {
+            let notches: Vec<i32> = []
+            eye.motion.add_notches(hand.lines, mut notches)
+            if !notches.is_empty() {
+                let ground = map.base.motion_ground_point(camera, at, hand.size, land) catch { _ => .None }
+                if eye.motion.wheel(camera, law, WHEEL_STEP, notches, ground, land) { stepped = true }
+            }
+        }
+        let keys = map.view.steering.PanKeys {
+            up: steering.holds(keymap, .PanUp), down: steering.holds(keymap, .PanDown), left: steering.holds(keymap, .PanLeft), right: steering.holds(keymap, .PanRight)
+        }
+        let held = map.view.steering.Hand { pointer: if is_ours && hand.is_led { hand.pointer } else { .None }, keys: if is_ours && hand.is_led { keys } else { map.view.steering.PanKeys {} } }
+        if eye.motion.step(camera, law, passed, hand.size, held, land) { stepped = true }
+        let eased = eye.motion.ease(mut camera, law, passed, hand.size, land)
+        eye.moves = stepped || eased
+        if eye.moves { eye.is_manual = true }
+    }
+    // Over the map's seam it goes on at the other side, together with its goal.
+    let shift = map.base.seam_shift(camera, hand.size)
+    if shift != 0.0f32 {
+        camera.center[0] += shift
+        eye.motion.shift([shift, 0.0f32])
+    }
+    eye.map = [camera]
+    camera != before
+}
+/// What whoever walks or flies is given besides his hands.
+@derive(Copy)
+struct EyeBody { figure: f32, plane: map.input.steer.Plane, wheel: f32 }
+
+/// The camera of this picture, once the map's own has moved.
+fn MapEye.look(mut eye: MapEye, basis: map.world.Basis, keymap: settings.keys.Keymap, steering: map.input.steer.Steering, hand: EyeHand, body: EyeBody) -> Option<map.base.Camera> needs { sys.maths.C } {
+    let own = eye.camera()?
+    let to = own
+    eye.is_stepping = false
+    if eye.is_free() {
+        let on = map.input.steer.Footing.of(own, basis.heights())
+        if eye.mode == .Walk {
+            let before = first_walker(eye.walk.walker)
+            to = eye.walk.step(steering, keymap, body.wheel, own, eye.pick.at() ?? own.center, body.figure, on)
+            let after = first_walker(eye.walk.walker)
+            eye.is_stepping = before != after || steering.has_moved()
+            if after is .Some(walker) { eye.below = on.floor(walker.feet[0], walker.feet[2]) }
+        } else {
+            let before = first_walker(eye.flying.free)
+            to = eye.flying.step(steering, keymap, map.input.steer.FlyingGiven { from_map: own, at: eye.pick.at(), on, plane: body.plane, wheel: body.wheel })
+            eye.is_stepping = before != first_walker(eye.flying.free) || steering.has_moved()
+        }
+    }
+    let seen = eye.passage.step(to, hand.size, hand.seconds, eye.starts, eye.is_choosing())
+    eye.starts = false
+    eye.last = [seen]
+    .Some(seen)
+}
+
+fn first_walker(list: [map.input.steer.Walker]) -> Option<map.input.steer.Walker> { if list.is_empty() { .None } else { .Some(list[0]) } }
+
+/// The figure that is seen of whoever walks or flies.
+fn MapEye.person(eye: MapEye, infantry: Option<map.units.EntityId>, plane: Option<map.units.EntityId>, figure: f32) -> Option<map.view.PersonFigure> needs { sys.maths.C } {
+    if !eye.is_free() { return .None }
+    if eye.mode == .Walk {
+        if eye.walk.walker.is_empty() || eye.walk.walker[0].view_ == .First { return .None }
+        return .Some(map.view.PersonFigure { entity: infantry?, is_plane: false, instance: eye.walk.walker[0].instance(figure) })
+    }
+    .Some(map.view.PersonFigure { entity: plane?, is_plane: true, instance: eye.flying.shown? })
+}

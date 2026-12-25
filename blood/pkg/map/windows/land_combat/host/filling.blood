@@ -1,0 +1,397 @@
+/// The rows of a window: which there are, what stands in them, and where each one lies in its grid or list (the first half of Rust's `Retained::prepare`).
+namespace map.windows.land_combat.host
+
+/// How an entry of the window at sea is put into its box.
+@derive(Copy, Eq)
+struct NavalPlace { layout: NavalLayout, offset: Option<[f32; 2]>, size: [f32; 2] }
+/// What the entry of a battle at sea is fitted for.
+@derive(Copy, Eq)
+struct Fitting { layout: NavalLayout, size: [i32; 2], is_escaping: bool }
+
+/// Where a row has its values: among the entries of a widget, the groups that were handed in, the divisions, the ships or the tactics. It stands as long as the window's version.
+@derive(Copy, Eq)
+enum RowAt { Entry(u64, u64), Given(u64, u64), Division(u64, u64), Ship(u64), Tactic(u64) }
+struct GroupAt { path: str, rows: Vec<RowAt> }
+
+/// Everything that a window shows, lent for one picture. A row of a window is one with nothing but its values.
+@derive(Copy)
+struct Lent {
+    own: view Values
+    /// What the caller hands in besides.
+    groups: Option<[Group]> = .None
+    /// The ships of a battle, and its lists of divisions where it has them.
+    battle: Option<view Bindings> = .None
+    has_divisions: bool = false
+    menu: Option<view TacticsMenu> = .None
+}
+fn Lent.of(own: Values) -> Lent from { own } { Lent { own } }
+fn Lent.values(all: Lent, at: RowAt) -> view Values from { all } {
+    let (first, second) = at.places()
+    if at is .Given(_, _) && all.groups is .Some(groups) { return given_row(groups, first, second).lent() }
+    if at is .Tactic(_) && all.menu is .Some(menu) { return menu.row(second) }
+    if all.battle is .Some(bindings) {
+        if at is .Division(_, _) { return bindings.division(first, second).lent() }
+        if at is .Ship(_) { return bindings.ship(second).lent() }
+    }
+    all.own.widget_at(first).entry_at(second).lent()
+}
+/// The list that a row stands in, where there are several, and its place there.
+priv fn RowAt.places(at: RowAt) -> (u64, u64) { match at { .Entry(first, second) | .Given(first, second) | .Division(first, second) => (first, second), .Ship(second) | .Tactic(second) => (0, second) } }
+// Each lends one step: the compiler refuses to lend through two lists at once.
+priv fn Values.widget_at(values: Values, at: u64) -> view Widget from { values } { values.widgets[at] }
+priv fn Widget.entry_at(widget: Widget, at: u64) -> view Entry from { widget } { widget.entries[at] }
+priv fn Entry.lent(entry: Entry) -> view Values from { entry } { entry.values }
+priv fn given_row(groups: [Group], group: u64, at: u64) -> view Row from { groups } { groups[group].row_at(at) }
+priv fn Group.row_at(group: Group, at: u64) -> view Row from { group } { group.rows[at] }
+priv fn Row.lent(row: Row) -> view Values from { row } { row.values }
+priv fn Row.name(row: Row) -> view str from { row } { row.template }
+priv fn TacticsMenu.row(menu: TacticsMenu, at: u64) -> view Values from { menu } { menu.entries[at] }
+priv fn Bindings.division(bindings: Bindings, side: u64, at: u64) -> view DivisionEntry from { bindings } {
+    let list: view Vec<DivisionEntry> = bindings.entries[side]
+    list[at]
+}
+priv fn DivisionEntry.lent(entry: DivisionEntry) -> view Values from { entry } { entry.values }
+priv fn Bindings.ship(bindings: Bindings, at: u64) -> view NavalEntry from { bindings } { bindings.naval_entries[at] }
+priv fn NavalEntry.lent(entry: NavalEntry) -> view Values from { entry } { entry.values }
+/// The window of the files that a row is.
+fn Lent.template(all: Lent, at: RowAt) -> view str from { all } {
+    let (first, second) = at.places()
+    if at is .Given(_, _) && all.groups is .Some(groups) { return given_row(groups, first, second).name() }
+    if at is .Division(_, _) { return division_row(first) }
+    if at is .Ship(_) { return "navalcombat_ship_entry" }
+    if at is .Tactic(_) { return "tactics_list_entry" }
+    if all.own.widget_at(first).entry_at(second).template_view() is .Some(own) { return own }
+    all.own.widget_at(first).template_view() ?? ""
+}
+priv fn Entry.template_view(entry: Entry) -> Option<view str> from { entry } { match entry.template { .Some(own) => .Some(own), .None => .None } }
+priv fn Widget.template_view(widget: Widget) -> Option<view str> from { widget } { match widget.entry_template { .Some(own) => .Some(own), .None => .None } }
+/// Names a row from hour to hour, so that its clocks go on.
+fn Lent.key(all: Lent, at: RowAt) -> u64 {
+    let (first, second) = at.places()
+    if at is .Given(_, _) && all.groups is .Some(groups) { return groups[first].rows[second].key }
+    if at is .Division(_, _) && all.battle is .Some(bindings) { return bindings.entries[first][second].unit }
+    second
+}
+priv fn Lent.naval(all: Lent, at: RowAt) -> Option<NavalPlace> {
+    let (.Ship(index), .Some(bindings)) = (at, all.battle) else { return .None }
+    let own: view NavalEntry = bindings.naval_entries[index]
+    .Some(NavalPlace { layout: own.layout, offset: own.offset, size: own.size })
+}
+/// The rows of all grids and lists: first those that the window's code fills, then those that widgets have (Rust: `repeated`).
+fn Lent.rows(all: Lent) -> Vec<GroupAt> {
+    let out: Vec<GroupAt> = []
+    if all.groups is .Some(groups) { for group in 0..groups.len() { out.push(GroupAt { path: groups[group].path.clone(), rows: Vec.from_fn(groups[group].rows.len()) { index => RowAt.Given(group, index) } }) } }
+    if all.battle is .Some(bindings) {
+        if all.has_divisions { for side in 0u64..4 { out.push(GroupAt { path: DIVISION_LISTS[side].clone(), rows: Vec.from_fn(bindings.entries[side].len()) { index => RowAt.Division(side, index) } }) } }
+        for index in 0..bindings.naval_entries.len() {
+            let grid: view str = bindings.naval_entries[index].grid
+            let at = out.find_index({ group => group.path == grid }) ?? out.len()
+            if at == out.len() { out.push(GroupAt { path: grid.to_owned(), rows: [] }) }
+            out[at].rows.push(.Ship(index))
+        }
+    }
+    if all.menu is .Some(menu) { out.push(GroupAt { path: TACTICS_GRID.clone(), rows: Vec.from_fn(menu.entries.len()) { index => RowAt.Tactic(index) } }) }
+    for at in all.own.order {
+        let widget = at.to_u64()
+        if all.own.widgets[widget].entry_template is .None { continue }
+        out.push(GroupAt { path: all.own.names[widget].clone(), rows: Vec.from_fn(all.own.widgets[widget].entries.len()) { index => RowAt.Entry(widget, index) } })
+    }
+    out
+}
+
+/// Which way the entries of a grid are placed. All of one grid go the same way.
+@derive(Copy, Eq)
+priv enum Placement { Authored, AutomaticNaval, ExplicitNaval }
+priv fn Placement.name(own: Placement) -> str { match own { .Authored => "Authored", .AutomaticNaval => "AutomaticNaval", .ExplicitNaval => "ExplicitNaval" } }
+priv fn Lent.placement(all: Lent, at: RowAt) -> Placement {
+    let .Some(own) = all.naval(at) else { return .Authored }
+    if own.offset is .Some(_) { .ExplicitNaval } else { .AutomaticNaval }
+}
+
+/// The rows of a group that have a place, in the order in which they are painted.
+struct Places { group: u64, grid: map.gui.files.Spot, rows: Vec<PlacedRow> }
+/// `row` is its place in the group, `piece` that among the window's pieces.
+@derive(Copy, Eq)
+struct PlacedRow { row: u64, piece: u64, at: [i32; 2] }
+/// A row that was made and written: `size` is what the entry of a battle at sea was fitted to.
+@derive(Copy)
+priv struct MadeRow { row: u64, piece: u64, template: u64, size: Option<[i32; 2]> }
+
+/// How far a piece has come: not wanted any more, made, and with a place.
+priv const IDLE: u8 = 0
+priv const TAKEN: u8 = 1
+priv const PLACED: u8 = 2
+
+/// Lays the window out as it stands without a pointer, unless it is.
+fn Piece.lay(mut piece: Piece, kit: Kit, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    if piece.instance.lay(kit.now.given, kit.templates[piece.template].window, kit.laying(), mut walk) {
+        piece.is_fresh = true
+        piece.is_pointed = false
+    }
+}
+
+/// Makes and writes the rows of all groups, and finds their places. `write` comes before it.
+fn Piece.fill(mut piece: Piece, kit: Kit, all: Lent, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    let own: view Template = kit.templates[piece.template]
+    let window: view map.gui.files.Window = own.window
+    let is_first = piece.filled is .None
+    piece.filled = .Some(kit.stamp())
+    piece.has_new = false
+    piece.told = std.BTreeMap.new()
+    piece.places.clear()
+    piece.lay(kit, mut walk)
+    piece.is_failed = piece.instance.layout() is .None
+    if piece.is_failed {
+        map.gui.sprites.count_refused(mut piece.told, window.element(window.root()).path, piece.instance.refused())
+        piece.rows.clear()
+        piece.seats.clear()
+        piece.over = .None
+        return
+    }
+    let use_: Vec<u8> = Vec.filled(piece.rows.len(), IDLE)
+    let (named, around): (Vec<u32>, Vec<str>) = ([], [])
+    let groups = all.rows()
+    for index in 0..groups.len() {
+        let group: view GroupAt = groups[index]
+        let .Some(spot) = window.named_path(group.path) else {
+            piece.tell_path(group.path, "bound holder is absent from the native window")
+            continue
+        }
+        named.push(spot.at)
+        if piece.place_rows(kit, all, group.path, index, group.rows, spot, mut use_, mut walk) { note_around(window, spot, group.path, mut around) }
+    }
+    // A grid that nobody fills is empty.
+    for at in 1..window.len() {
+        if !(window.elements[at].kind is .Grid) || named.contains(at.to_u32()) { continue }
+        let path: view str = own.paths[at]
+        let .Some(spot) = window.named_path(path) else { continue }
+        if piece.place_rows(kit, all, path, groups.len(), [], spot, mut use_, mut walk) { note_around(window, spot, path, mut around) }
+    }
+    piece.groups = groups
+    piece.drop_rows(use_)
+    // The scrollbars around a grid follow what it holds. If nothing was written since the last time they stand as they were.
+    if is_first || piece.instance.revision() != piece.settled_at {
+        around.sort()
+        around.dedup()
+        for path in around {
+            let .Some(spot) = window.named_path(path) else { continue }
+            let done = try piece.instance.synchronize_scroll(kit.now.given, window, spot, true, mut walk)
+            if done is .Err(refused) { map.gui.sprites.count_refused(mut piece.told, own.name, refused.all) }
+        }
+        piece.settled_at = piece.instance.revision()
+    }
+}
+/// Notes the path of the container around a grid.
+priv fn note_around(window: map.gui.files.Window, spot: map.gui.files.Spot, path: str, mut around: Vec<str>) {
+    if !(window.element(spot).kind is .Grid) { return }
+    let bytes: [u8] = path
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != '/' { end -= 1 }
+    around.push(if end == 0 { "" } else { path[..end - 1].clone() })
+}
+priv fn Piece.tell_path(mut piece: Piece, path: str, why: str) { map.gui.sprites.count_note(mut piece.told, gui_line(path, why), 1) }
+
+/// Whether a path leads into something that is hidden (Rust: `hidden_path`).
+priv fn Piece.is_hidden(piece: Piece, window: map.gui.files.Window, values: Values, path: str) -> bool {
+    let bytes: [u8] = path
+    for end in 1..bytes.len() + 1 {
+        if end < bytes.len() && bytes[end] != '/' { continue }
+        let .Some(spot) = window.named_path(path[..end]) else { continue }
+        let element: view map.gui.files.Element = window.element(spot)
+        let said = piece.widget_of[element.known.at.to_u64()]
+        let is_hidden = if said == NO_WIDGET { element.hide } else { values.widgets[said.to_u64()].hidden }
+        if is_hidden { return true }
+    }
+    false
+}
+fn holder_of(instance: map.gui.files.Instance, path: map.gui.files.Spot) -> Option<map.gui.files.Holder> {
+    let .Some(layout) = instance.layout() else { return .None }
+    for holder in layout.holders { if holder.path == path { return .Some(holder) } }
+    .None
+}
+
+/// Makes the rows of one grid, list or place, and gives them their places. True when they have them, also when there are none.
+priv fn Piece.place_rows(mut piece: Piece, kit: Kit, all: Lent, path: str, group: u64, rows: [RowAt], spot: map.gui.files.Spot, mut use_: Vec<u8>, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C } {
+    let window: view map.gui.files.Window = kit.templates[piece.template].window
+    let grid: view map.gui.files.Element = window.element(spot)
+    let .Some(holder) = holder_of(piece.instance, grid.known) else {
+        if !piece.is_hidden(window, all.own, path) { piece.tell_path(path, "bound holder has no native layout geometry") }
+        return false
+    }
+    let made: Vec<MadeRow> = Vec.with_capacity(rows.len())
+    let way: Option<Placement> = .None
+    for at in 0..rows.len() {
+        let row = rows[at]
+        let placement = all.placement(row)
+        if grid.kind is .Grid && way is .Some(first) && first != placement {
+            piece.tell_path(grid.path, "mixed grid placements: expected ${first.name()}, found ${placement.name()}; entry withheld")
+            continue
+        }
+        let .Some(template) = kit.template_of(all, row) else {
+            piece.tell_path(path, kit.why_missing(all.template(row).to_owned()))
+            continue
+        }
+        let .Some(own) = piece.row_for(kit, template, grid.known, all.key(row), path, mut use_, mut walk) else { continue }
+        let size = piece.rows[own].write_row(kit, all.values(row), all.naval(row), mut walk)
+        if way is .None { way = .Some(placement) }
+        made.push(MadeRow { row: at, piece: own, template, size })
+    }
+    let places: Vec<PlacedRow> = []
+    let is_placed = if grid.kind is .Grid { piece.place_in_grid(kit, all, path, spot, holder, rows, made, way, mut places) } else if grid.list() is .Some(list) { piece.place_in_list(kit, path, list, holder, made, mut places) } else if grid.position_type() is .Some(own) {
+        for one in made { places.push(PlacedRow { row: one.row, piece: one.piece, at: holder.position ?? own.position }) }
+        true
+    } else {
+        piece.tell_path(path, "is a ${grid.kind.keyword()}, not a native grid, overlapping list or position")
+        false
+    }
+    if !is_placed { return false }
+    for one in places {
+        use_[one.piece] = PLACED
+        // What a row shows is seen as much as the grid is.
+        let row: view Piece = piece.rows[one.piece]
+        if !(grid.kind is .Grid) || !row.has_new && row.instance.opacity() == holder.opacity { continue }
+        let inner: view map.gui.files.Window = kit.templates[row.template].window
+        piece.rows[one.piece].instance.set_opacity(inner, inner.root(), holder.opacity, true)
+    }
+    if places.len() > 0 { piece.places.push(Places { group, grid: grid.known, rows: places }) }
+    true
+}
+fn Kit.why_missing(kit: Kit, name: str) -> str {
+    for own in kit.missing { if own.0 == name { return own.1.clone() } }
+    absent_window(name)
+}
+fn absent_window(name: str) -> str { "the content stack declares no $name template" }
+
+/// The piece of a row: that of the last time, so that its clocks go on, or a new one.
+priv fn Piece.row_for(mut piece: Piece, kit: Kit, template: u64, grid: map.gui.files.Spot, key: u64, path: str, mut use_: Vec<u8>, mut walk: map.gui.files.Walk) -> Option<u64> {
+    for at in 0..piece.rows.len() {
+        let own: view Piece = piece.rows[at]
+        if use_[at] == IDLE && own.key == key && own.grid == grid && own.template == template {
+            use_[at] = TAKEN
+            return .Some(at)
+        }
+    }
+    let window: view map.gui.files.Window = kit.templates[template].window
+    let instance = map.gui.files.Instance.new(kit.now.given, window, piece.instance.viewport(), mut walk) catch { map.gui.files.Unmade { why } => {
+        piece.tell_path(path, why)
+        return .None
+    } }
+    instance.gui_show(window, window.root())
+    piece.rows.push(Piece.new(template, grid, key, instance))
+    use_.push(TAKEN)
+    .Some(piece.rows.len() - 1)
+}
+/// Writes a row, and fits the entry of a battle at sea: the answer is its size then (Rust: `Retained::bind`).
+priv fn Piece.write_row(mut piece: Piece, kit: Kit, values: Values, naval: Option<NavalPlace>, mut walk: map.gui.files.Walk) -> Option<[i32; 2]> {
+    let wrote = piece.write(kit, values, mut walk)
+    let .Some(own) = naval else { return .None }
+    let asked = Fitting { layout: own.layout, size: whole(own.size), is_escaping: is_shown_in(values, "escape_icon_left") || is_shown_in(values, "escape_icon_right") }
+    if !wrote && piece.fitted is .Some(last) && last.0 == asked { return .Some(last.1) }
+    let refused: Vec<(str, str)> = []
+    let window: view map.gui.files.Window = kit.templates[piece.template].window
+    let size = map.windows.naval_combat.fit(mut piece.instance, kit.now.given, window, asked.layout, asked.size, asked.is_escaping, { part => is_hidden_in(values, part) }, mut walk, mut refused)
+    piece.unfit = [gui_line(one.0, one.1) for one in refused]
+    piece.fitted = .Some((asked, size))
+    .Some(size)
+}
+priv fn is_shown_in(values: Values, path: str) -> bool { if values.get(path) is .Some(own) { !own.hidden } else { false } }
+priv fn is_hidden_in(values: Values, path: str) -> bool { if values.get(path) is .Some(own) { own.hidden } else { false } }
+
+/// Where the entries of a grid lie. False: nobody knows.
+priv fn Piece.place_in_grid(
+    mut piece: Piece, kit: Kit, all: Lent, path: str, spot: map.gui.files.Spot, holder: map.gui.files.Holder, rows: [RowAt], made: Vec<MadeRow>, way: Option<Placement>, mut out: Vec<PlacedRow>
+) -> bool {
+    let own: view Template = kit.templates[piece.template]
+    let grid: view map.gui.files.Element = own.window.element(spot)
+    // Where each entry's window lies by its own file, and its size there.
+    let frames: Vec<map.gui.files.Frame> = Vec.with_capacity(made.len())
+    for one in made {
+        let window: view map.gui.files.Window = kit.templates[one.template].window
+        match (try window.frame(window.root(), piece.instance.viewport())) {
+            .Ok(frame) => frames.push(frame)
+            .Err(refused) => {
+                if way == .Some(.ExplicitNaval) { piece.tell_path(grid.path, refused.detail) } else { map.gui.sprites.count_refused(mut piece.told, own.name, [refused]) }
+                return false
+            }
+        }
+    }
+    let laid = map.gui.files.GridLayout.default()
+    if way == .Some(.ExplicitNaval) {
+        let entries: Vec<(map.gui.files.Frame, [i32; 2])> = Vec.with_capacity(made.len())
+        for at in 0..made.len() { entries.push((frames[at], size_of(all, rows, made[at]))) }
+        let boxes = map.windows.naval_combat.rectangles(own.window, spot, holder.content, entries) catch { map.gui.files.Refusals { all } => {
+            for refused in all { piece.tell_path(grid.path, refused.detail) }
+            return false
+        } }
+        match move (try piece.instance.finalize_grid_resolved(own.window, holder, boxes)) {
+            .Ok(done) => laid = done
+            .Err(refused) => return piece.unplaced(own.name, refused.all)
+        }
+    } else {
+        let items = [map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .None } for frame in frames]
+        match move (try piece.instance.finalize_grid(own.window, holder, items)) {
+            .Ok(done) => laid = done
+            .Err(refused) => return piece.unplaced(own.name, refused.all)
+        }
+        if way == .Some(.AutomaticNaval) {
+            let boxes: Vec<([i32; 2], [i32; 2])> = Vec.with_capacity(made.len())
+            for at in 0..std.num.min(made.len(), laid.items.len()) { boxes.push((laid.items[at], size_of(all, rows, made[at]))) }
+            match move (try piece.instance.finalize_grid_resolved(own.window, holder, boxes)) {
+                .Ok(done) => laid = done
+                .Err(refused) => return piece.unplaced(own.name, refused.all)
+            }
+        } else if all.own.get(path) is .Some(widget) && widget.trait_row is .Some(shown) && grid.grid() is .Some(box_) {
+            let done = try map.gui.files.overlap_trait_row(box_, holder.content, mut laid, shown, grid.path)
+            if done is .Err(missing) { piece.tell_path(grid.path, missing.why) }
+        }
+    }
+    for at in 0..made.len() { if at < laid.items.len() { out.push(PlacedRow { row: made[at].row, piece: made[at].piece, at: laid.place(at) }) } else { piece.tell_path(path, "entry exceeds the authored grid slots") } }
+    true
+}
+priv fn size_of(all: Lent, rows: [RowAt], made: MadeRow) -> [i32; 2] {
+    if made.size is .Some(size) { return size }
+    if all.naval(rows[made.row]) is .Some(own) { whole(own.size) } else { [0, 0] }
+}
+priv fn Piece.unplaced(mut piece: Piece, name: str, refused: [map.gui.files.Refusal]) -> bool {
+    map.gui.sprites.count_refused(mut piece.told, name, refused)
+    false
+}
+/// Where the entries of a list lie that may cover one another, in the order in which they are painted.
+priv fn Piece.place_in_list(mut piece: Piece, kit: Kit, path: str, list: content.gui.native.List, holder: map.gui.files.Holder, made: Vec<MadeRow>, mut out: Vec<PlacedRow>) -> bool {
+    let size: [i32; 2] = [0, 0]
+    if made.len() > 0 {
+        let window: view map.gui.files.Window = kit.templates[made[0].template].window
+        match (try window.frame(window.root(), piece.instance.viewport())) {
+            .Ok(frame) => { size = frame.size }
+            .Err(refused) => {
+                piece.tell_path(window.element(window.root()).path, refused.detail)
+                return false
+            }
+        }
+    }
+    for (index, at) in map.gui.files.list_places(list, holder.content, size, made.len(), holder.position) {
+        if index < made.len() { out.push(PlacedRow { row: made[index].row, piece: made[index].piece, at }) } else { piece.tell_path(path, "positioned entry has no bound row") }
+    }
+    true
+}
+
+/// Lets go of the pieces that have no place, and keeps what was wrong with their values.
+priv fn Piece.drop_rows(mut piece: Piece, use_: Vec<u8>) {
+    if std.slice.all(use_, { own => own == PLACED }) { return }
+    let moved: Vec<u64> = Vec.filled(use_.len(), 0u64)
+    let kept: Vec<Piece> = []
+    let at: u64 = 0
+    for row in move std.mem.replace(mut piece.rows, []) {
+        if use_[at] == PLACED {
+            moved[at] = kept.len()
+            kept.push(row)
+        } else if use_[at] == TAKEN { row.tell_values(mut piece.told) }
+        at += 1
+    }
+    piece.rows = kept
+    for places in mut piece.places { for one in mut places.rows { one.piece = moved[one.piece] } }
+    // What the last picture showed goes on under the new numbers.
+    piece.seats.retain { own => own.row < use_.len() && use_[own.row] == PLACED }
+    for own in mut piece.seats { own.row = moved[own.row] }
+    if piece.over is .Some(row) { piece.over = if row < use_.len() && use_[row] == PLACED { .Some(moved[row]) } else { .None } }
+}

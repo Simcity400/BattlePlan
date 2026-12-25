@@ -255,6 +255,8 @@ pub fn Plain.draw_step(plain: Plain, along: [f32; 2]) -> [f32; 2] { match plain.
 fn Plain.new() -> Plain {
     Plain { texture: [], frames: 1, animations: [], default_animation_time: 1.0, effect_file: default_effect(), transparence_check: false, transparence_check_set: false, click_sound: [], always_transparent: false, can_be_lowres: false, frame_direction: 0, frame_step: [0.0, 0.0], flip_u: false, texture_id: -1, masking_texture: [], legacy_lazy_load: true, dx_offset: [-0.5, 0.5], anchor: [0.0, 0.0], stretch: 1.0, v_scale: 1.0, generate_mip_maps: false }
 }
+/// A sprite that no file declares and that only shows one picture file, as the game's code makes some.
+pub fn SpriteFacts.of_file(name: [u8], texture: [u8]) -> SpriteFacts { SpriteFacts { name: name.to_vec(), load_type: 0, kind: .Plain(Box.new(Plain { texture: texture.to_vec(), ..Plain.new() })), refusals: [] } }
 priv fn new_animation() -> AnimationData {
     AnimationData { mask_file: [], texture_file: [], rotation: 0.0, looping: true, time: 1.0, delay: 0.0, texture_scale: [1.0, 1.0], rotation_offset: [0.0, 0.0], kind: 0, blend_mode: 0, frames: std.u32.MAX, trigger_frames: 0, texture_size: [0, 0] }
 }

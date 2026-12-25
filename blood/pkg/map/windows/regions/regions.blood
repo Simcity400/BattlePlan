@@ -1,13 +1,327 @@
-/// The windows of states and regions. Unit M21 writes it.
+/// The windows of a state, an air region and a sea region, and the card of the terrain. Unit M21 writes it.
+///
+/// The windows stand in the window of `map.windows.land_combat.host` (M19), which reads the rows, keeps them from hour to hour, lays out, paints and answers the pointer. This folder has what they show:
+/// the columns they are read from, and for each of the three a function that fills M19's `Bindings`. All of it runs on the thread of the `WindowRoom` beside the pictures; in a picture only `air_action`,
+/// `click_air` and `draw_chart` are called.
+///
+/// ```blood
+/// match ask.selection {
+///     .State(province) => bind_state(mut out, desk, mut speech, province)
+///     .NavalRegion(area) => bind_naval(mut out, desk, mut speech, area)
+///     .AirRegion(area) => {
+///         let read = air_read(desk, area)                                  // goes back to the menu with the hour
+///         bind_air(mut out, desk_with(read), mut speech, area)             // a desk whose `asked.air` has the answer in it already
+///     }
+///     ..
+/// }
+/// ```
 namespace map.windows.regions
 
-/// What it holds of the game's files, and on the card.
-pub struct Regions {}
+/// How strong the codes of a country are: `threshold` is what it takes to break them.
+@derive(Copy, Eq)
+struct CipherRules { base: i64, upgrade: i64 }
 
-pub fn Regions.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Regions needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// What it holds of the game's files: the rules and modifiers that only these windows tell. Nothing lies on the card.
+/// What cannot be read costs only the lines that need it.
+pub struct Regions {
+    seas: Result<map.windows.naval_combat.Seas, str>
+    /// How many shared slots a state can have at most.
+    shared_slots: Result<i32, str>
+    /// Which part of its people a state gives that is no core of its owner.
+    non_core_manpower: Result<i64, str>
+    /// How much is known of enemy ships and convoys: the most that counts, then from where on, until where, and how wide a guess is.
+    ship_intel: Result<[i64; 4], str>
+    convoy_intel: Result<[i64; 3], str>
+    most_mines: Result<i64, str>
+    /// What planes without fuel still do.
+    fuel_penalty: Result<i64, str>
+    cipher: Result<CipherRules, str>
+    /// What broken codes give, and what a state's owner has to bear: `OWNER_MODIFIERS`.
+    cipher_modifiers: Result<content.script.modifiers.Modifiers, str>
+    owner_modifiers: Result<Vec<content.script.modifiers.Modifiers>, str>
+    /// Those of the weather in the order of M20's `WEATHERS`, those that seas have of their own, and those that the window of a state has a picture for, by their names.
+    weather_modifiers: Vec<Result<content.script.modifiers.Modifiers, str>>
+    sea_modifiers: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>>
+    icon_modifiers: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>>
+    weather: Result<content.weather.ProvinceModifierRules, str>
+    laws: Result<content.politics.occupation_laws.Laws, str>
+    dynamic_modifiers: Result<content.politics.dynamic_modifiers.Database, str>
+    /// Which provinces lie in the air regions, for the targets of planes.
+    areas: map.reads.air.AreaContent
+}
+
+/// What the owner of a state has to bear: in a land that is no core of his, in one that is none of its controller, and under resistance.
+const OWNER_MODIFIERS: [str; 3] = ["non_core", "non_core_controller", "resistance_effect_base"]
+priv const CIPHER_MODIFIER: str = "passive_decryption_modifier"
+
+priv fn worded<T>(move read: Result<T, content.Failure>) -> Result<T, str> { read.map_err({ move failure => failure.why }) }
+/// The part, or why it is not there.
+fn part_of(world: map.world.World) -> view Regions from { world } fails { content.Refused } { world.regions() catch { map.hour.Withheld { why } => fail map.cards.refused(why) } }
+
+pub fn Regions.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut _notes: Vec<str>) -> Regions needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Regions.read(given.basis) }
+/// Notes on the weather's modifiers come from M20's part, which reads the same ones.
+fn Regions.read(basis: map.world.Basis) -> Regions needs { content.Reading } {
+    let layers = basis.layers()
+    let most_mines = worded(try most_mines_of(basis.rules))
+    // The static modifiers are read once for all that need some of them: each reading goes through the whole folder.
+    let seas = sea_modifier_names(basis)
+    let icons = icon_modifier_names(basis)
+    let wanted: Vec<str> = []
+    for name in map.windows.naval_combat.WEATHERS { wanted.push(name.clone()) }
+    for name in seas { wanted.push(name.clone()) }
+    wanted.push(CIPHER_MODIFIER.clone())
+    for name in OWNER_MODIFIERS { wanted.push(name.clone()) }
+    for name in icons { wanted.push(name.clone()) }
+    let read = try content.politics.static_modifiers.read_blocks(layers, basis.names.names, wanted)
+    let blocks = Blocks.of(read)
+    let weathers = map.windows.naval_combat.WEATHERS.len()
+    let (cipher_at, owner_at) = (weathers + seas.len(), weathers + seas.len() + 1)
+    let icon_at = owner_at + OWNER_MODIFIERS.len()
+    let laws = worded(try content.politics.occupation_laws.read(layers, basis.names.names))
+    let dynamic = worded(try content.politics.dynamic_modifiers.read(layers, basis.names.names))
+    Regions {
+        seas: seas_of(basis), shared_slots: map.cards.whole_define(basis.rules, "NBuildings", "MAX_SHARED_SLOTS"), non_core_manpower: map.cards.fixed_define(basis.rules, "NCountry", "LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR")
+        ship_intel: worded(try ship_intel_of(basis.rules)), convoy_intel: worded(try convoy_intel_of(basis.rules)), fuel_penalty: map.cards.fixed_define(basis.rules, "NAir", "MISSION_EFFICIENCY_MULT_AT_LACK_OF_FUEL")
+        cipher: worded(try cipher_of(basis.rules)), cipher_modifiers: blocks.one(cipher_at), owner_modifiers: blocks.several(owner_at, OWNER_MODIFIERS.len())
+        weather_modifiers: [blocks.named(at, wanted[at]) for at in 0..weathers], sea_modifiers: blocks.by_name(weathers, seas), icon_modifiers: blocks.by_name(icon_at, icons)
+        weather: worded(try content.weather.province_modifier_rules(layers)), laws: move laws, dynamic_modifiers: move dynamic
+        areas: map.reads.air.AreaContent.of(basis.regions, basis.provinces, if most_mines is .Ok(own) { own } else { 0 }), most_mines: move most_mines
+    }
+}
+priv fn seas_of(basis: map.world.Basis) -> Result<map.windows.naval_combat.Seas, str> {
+    let units: view Option<content.script.sub_units.SubUnits> = basis.names.names.sub_units
+    match units {
+        .Some(own) => (try map.windows.naval_combat.Seas.of(own, basis.rules)).map_err({ move refusal => refusal.why })
+        .None => .Err("the recorded sub-units are not loaded")
+    }
+}
+priv fn most_mines_of(defines: content.defines_values.Defines) -> i64 fails { content.Failure } { std.num.max(defines.fixed5("NNavy", "NAVAL_MINES_IN_REGION_MAX")?, map.cards.ONE) }
+priv fn ship_intel_of(defines: content.defines_values.Defines) -> [i64; 4] fails { content.Failure } {
+    let most = defines.fixed5_array("NIntel", "COUNTRY_LEVEL_INTEL_MAXIMUMS")?
+    if most.is_empty() { fail content.Failure.content("NIntel.COUNTRY_LEVEL_INTEL_MAXIMUMS is empty") }
+    [most[0], defines.fixed5("NIntel", "NAVY_SHIP_COUNT_INTEL_MIN")?, defines.fixed5("NIntel", "NAVY_SHIP_COUNT_INTEL_MAX")?, defines.fixed5("NIntel", "NAVY_SHIP_COUNT_INTEL_RANGE_AT_LOWEST_INTEL")?]
+}
+priv fn convoy_intel_of(defines: content.defines_values.Defines) -> [i64; 3] fails { content.Failure } {
+    [defines.fixed5("NIntel", "CIVILIAN_CONVOYS_RANGE_INTEL_MIN")?, defines.fixed5("NIntel", "CIVILIAN_MIN_INTEL_TO_SHOW_CONVOYS_GRAPH")?, defines.fixed5("NIntel", "CIVILIAN_CONVOYS_INTEL_RANGE_AT_LOWEST_INTEL")?]
+}
+priv fn cipher_of(defines: content.defines_values.Defines) -> CipherRules fails { content.Failure } {
+    CipherRules { base: defines.fixed5("NOperatives", "CRYPTO_BASE_CRYPTO_LEVEL")?, upgrade: defines.fixed5("NOperatives", "CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE")? }
+}
+
+/// The modifiers that seas have of their own, each once, rising.
+priv fn sea_modifier_names(basis: map.world.Basis) -> Vec<str> {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    basis.regions.for_each { _, area => for name in area.static_modifier_names { let _ = names.insert(name.clone()) } }
+    names.to_vec_cloned()
+}
+/// The modifiers that the window of a state has a picture for: `NAME_icon`.
+priv fn icon_modifier_names(basis: map.world.Basis) -> Vec<str> {
+    let names: Vec<str> = []
+    if Sheet.of(basis.interface, STATE_WINDOW) is .Some(sheet) { for at in custom_icons(sheet) { if icon_modifier(sheet.elements[at]) is .Some(name) { names.push(name) } } }
+    names
+}
+
+/// Static modifiers as they were read, by their place among the asked names. `whole` is why there are none at all.
+priv struct Blocks { blocks: Vec<Result<content.script.modifiers.Modifiers, content.script.modifiers.Refusal>>, whole: Option<str> }
+priv fn Blocks.of(read: Result<content.politics.static_modifiers.Blocks, content.Failure>) -> Blocks { match read { .Ok(own) => Blocks { blocks: own.blocks.clone(), whole: .None }, .Err(failure) => Blocks { blocks: [], whole: .Some(failure.why.clone()) } } }
+priv fn Blocks.one(own: Blocks, at: u64) -> Result<content.script.modifiers.Modifiers, str> {
+    if own.whole is .Some(why) { return .Err(why.clone()) }
+    match own.blocks[at] { .Ok(block) => .Ok(block.clone()), .Err(refusal) => .Err("${refusal.modifier} in ${refusal.file}: ${refusal.reason}") }
+}
+/// The same where the reason also names the modifier when nothing could be read.
+priv fn Blocks.named(own: Blocks, at: u64, name: str) -> Result<content.script.modifiers.Modifiers, str> { if own.whole is .Some(why) { .Err("$name: $why") } else { own.one(at) } }
+priv fn Blocks.by_name(own: Blocks, first: u64, names: [str]) -> std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>> {
+    let out: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>> = std.BTreeMap.new()
+    for at in 0..names.len() { out.insert(names[at].clone(), own.named(first + at, names[at])) }
+    out
+}
+/// All of them, or the reason of the first that is not there.
+priv fn Blocks.several(own: Blocks, first: u64, count: u64) -> Result<Vec<content.script.modifiers.Modifiers>, str> {
+    let out: Vec<content.script.modifiers.Modifiers> = []
+    for at in 0..count { match own.one(first + at) { .Ok(block) => out.push(block.clone()), .Err(why) => return .Err(why.clone()) } }
+    .Ok(out)
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Regions.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Regions.programs(_given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
-pub fn Regions.release(part: Regions) needs { wgpu.Gpu } { sys.missing() }
+pub fn Regions.release(_part: Regions) needs { wgpu.Gpu } {}
+
+/// The windows of the files that these three are made of, their rows with them.
+priv const WINDOWS: [str; 14] = [
+    "strategicairview", "air_combat_damage_received", STATE_WINDOW, STATE_BUILDING, SHARED_SLOT, PROVINCE_BUILDING, LANDMARK, DYNAMIC_MODIFIER, STRATEGIC_LOCATION, RESOURCE_ENTRY, STAKEHOLDER, RESISTANCE_ENTRY, COMPLIANCE_ENTRY
+    SEA_WINDOW
+]
+/// Everything that the three windows and their rows show of the interface, for `Sprites.read_asked` after the first picture: then a window appears whole when it is opened. Once a load, never in a frame.
+pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) {
+    let assets = map.gui.files.Assets.new()
+    for name in WINDOWS { let _ = assets.add_window(basis.interface, basis.texts, name) }
+    let _ = assets.add_window(basis.interface, basis.texts, map.windows.naval_combat.MODIFIER_ENTRY)
+    let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    for name in sprites.to_vec_cloned() { let _ = out.sprites.insert(name.clone()) }
+    for name in fonts.to_vec_cloned() { let _ = out.fonts.insert(name.clone()) }
+    for name in textures.to_vec_cloned() { let _ = out.textures.insert(name.clone()) }
+    // Pictures that the code names and no window does.
+    for name in [SLOT_STRIP, NO_BUILDING, NO_INTEL] { let _ = out.sprites.insert(std.bytes.of_str(name)) }
+}
+
+/// What these windows work out once and go on from: temperatures from the hour before, distances over the sea. One for each `WindowRoom`, in its `Speech`, as long as its recording is open.
+pub struct RegionRoom {
+    temperatures: map.cards.Temperatures
+    ways: map.counters.naval.SeaWays
+}
+pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(), ways: map.counters.naval.SeaWays.new() } }
+
+/// The columns of the window of a state, besides those that names of countries, resources and temperatures need.
+priv const STATE_READS: [record.derive.Reads; 28] = [
+    record.derive.Reads { table: .Provinces, columns: "state owner controller victory_points" }, record.derive.Reads { table: .ProvinceNames, columns: "name" }
+    record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population marked_owners" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .StateBuildings, columns: "*" }, record.derive.Reads { table: .ProvinceBuildings, columns: "*" }, record.derive.Reads { table: .StateBuildingInputs, columns: "*" }
+    record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
+    record.derive.Reads { table: .RailCooldowns, columns: "building_bound" }, record.derive.Reads { table: .RailEdges, columns: "level" }
+    record.derive.Reads { table: .RaidTargetStatuses, columns: "scope.building_type scope.building_location scope.building_flags scope.building_country detected" }
+    record.derive.Reads { table: .StateResistance, columns: "country level compliance active" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }
+    record.derive.Reads { table: .OccupationSettings, columns: "default_law_present law group_laws fallback_law" }, record.derive.Reads { table: .StateGarrisons, columns: "garrison_required" }
+    record.derive.Reads { table: .CountryTemplateState, columns: "garrisons" }, record.derive.Reads { table: .DivisionTemplateIcons, columns: "priority_unit_name custom_icon custom_icon_nato country display_name" }
+    record.derive.Reads { table: .StateDynamicModifiers, columns: "token scope_country" }, record.derive.Reads { table: .StateCores, columns: "*" }
+    record.derive.Reads { table: .StateBaseResources, columns: "amount" }, record.derive.Reads { table: .StateResources, columns: "pool" }, record.derive.Reads { table: .StateResourceInputs, columns: "gate" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "*" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
+    record.derive.Reads { table: .Factions, columns: "name template_token" }, record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+]
+/// Those of the window of a sea region, besides the lists of dominance and mines.
+priv const SEA_READS: [record.derive.Reads; 16] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .NavalRegionAccess, columns: "mode" }
+    record.derive.Reads { table: .NavalProvinceCombats, columns: "combats kinds" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
+    record.derive.Reads { table: .Clock, columns: "speed" }, record.derive.Reads { table: .ConvoyClients, columns: "category owner other route_class route_country route_other convoys_assigned" }
+    record.derive.Reads { table: .ResourceOrigins, columns: "list convoys_assigned" }, record.derive.Reads { table: .TradeRoutes, columns: "kind from to path" }, record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .NavalMissionLedgers, columns: "task_forces" }, record.derive.Reads { table: .CountryIntel, columns: "civilian" }, record.derive.Reads { table: .RaidAirScores, columns: "friendly enemy" }
+    record.derive.Reads { table: .AirCountryRelations, columns: "other" }, record.derive.Reads { table: .NavalSupremacy, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask weather_suspend" }
+]
+/// Those of the window of an air region, besides the lists of detection, wings and their targets.
+priv const AIR_READS: [record.derive.Reads; 21] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .AirCountryRelations, columns: "other" }
+    record.derive.Reads { table: .VolunteerHosts, columns: "host" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard air_efficiency" }
+    record.derive.Reads { table: .States, columns: "controller" }, record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Reads { table: .StateBuildings, columns: "healthy_level" }
+    record.derive.Reads { table: .Cryptology, columns: "amount_raw bonus_active ordinal" }, record.derive.Reads { table: .RaidIntelInputs, columns: "crypto_strength" }, record.derive.Reads { table: .AirWings, columns: "*" }
+    record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }, record.derive.Reads { table: .RaidAirScores, columns: "friendly enemy menu" }, record.derive.Reads { table: .AirRegionCombat, columns: "own foreign" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "*" }, record.derive.Reads { table: .VariantStats, columns: "*" }, record.derive.Reads { table: .VariantUpgrades, columns: "level" }
+    record.derive.Reads { table: .AirNavalPatrolHistories, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask weather_suspend" }, record.derive.Reads { table: .CountryAppearance, columns: "name_tag" }
+    record.derive.Reads { table: .RelationLinks, columns: "links" }
+]
+
+/// The columns that the window of a selection is read from, besides `map.windows.land_combat.host.DESK_READS`. Nothing for a selection that is none of the three. A list made anew with each call: for the
+/// thread that reads, never for the loop of a frame.
+///
+/// The window of a state that holds a province of a strait's rule needs `strait_reads` as well. The window of a sea region also asks when NavalSupremacy was read, which no column tells: whoever makes the frame
+/// notes it at each hour (`record.derive.note_sampled`), or who rules the sea is refused.
+///
+/// ```blood
+/// let asked = reads(.State(province))          // provinces, states, buildings, resistance, weather and so on
+/// ```
+pub fn reads(selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    match selection {
+        .State(_) => {
+            map.cards.join_reads(mut out, STATE_READS)
+            map.cards.join_reads(mut out, record.derive.names.READS)
+            map.cards.join_reads(mut out, map.base.sight.STATE_AMOUNT_READS)
+            map.cards.join_reads(mut out, map.base.sight.RESOURCE_WORD_READS)
+            map.cards.join_reads(mut out, map.cards.TEMPERATURE_READS)
+            map.cards.join_reads(mut out, map.cards.TEMPLATE_READS)
+            map.cards.join_reads(mut out, map.windows.naval_combat.sky_reads())
+        }
+        .NavalRegion(_) => {
+            map.cards.join_reads(mut out, SEA_READS)
+            map.cards.join_reads(mut out, record.derive.names.READS)
+            map.cards.join_reads(mut out, map.cards.CLOCK_READS)
+            map.cards.join_reads(mut out, map.cards.DOMINANCE_READS)
+            map.cards.join_reads(mut out, map.cards.MINE_SHARE_READS)
+            map.cards.join_reads(mut out, map.base.sight.MINE_READS)
+            map.cards.join_reads(mut out, [record.derive.naval.MINE_READS])
+            map.cards.join_reads(mut out, record.derive.naval.CONTROL_READS)
+            map.cards.join_reads(mut out, record.derive.wars.READS)
+            map.cards.join_reads(mut out, map.counters.naval.dominance_reads())
+            map.cards.join_reads(mut out, map.windows.naval_combat.sky_reads())
+        }
+        .AirRegion(_) => {
+            map.cards.join_reads(mut out, AIR_READS)
+            map.cards.join_reads(mut out, record.derive.names.READS)
+            map.cards.join_reads(mut out, map.cards.CLOCK_READS)
+            map.cards.join_reads(mut out, map.cards.REGIONAL_DETECTION_READS)
+            map.cards.join_reads(mut out, map.reads.air.DETECTION_READS)
+            map.cards.join_reads(mut out, map.reads.air.RANGE_READS)
+            map.cards.join_reads(mut out, map.reads.air.TARGET_READS)
+            map.cards.join_reads(mut out, record.derive.air.BASE_READS)
+            map.cards.join_reads(mut out, record.derive.air.SORTIE_READS)
+            map.cards.join_reads(mut out, record.derive.air.MENU_READS)
+            map.cards.join_reads(mut out, record.derive.wars.READS)
+            map.cards.join_reads(mut out, record.derive.visibility.FAMILY_READS)
+            map.cards.join_reads(mut out, [record.derive.visibility.WAR_READS])
+            map.cards.join_reads(mut out, script.texts.variants.READS)
+        }
+        .Land(_) | .Naval(_) | .NavalResult(_) => ()
+    }
+    out
+}
+/// What the hover about a strait's rule reads besides, when the province of the window belongs to one: who is at war and who lets whom through. Nothing for every other window, so that a state's window
+/// stands for more than its hour. A look through the few rules.
+///
+/// ```blood
+/// map.cards.join_reads(mut asked, strait_reads(given.world, ask.selection))
+/// ```
+pub fn strait_reads(world: map.world.World, selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    let .State(province) = selection else { return out }
+    if !(required_rule(world, province) is .Ok(.Some(_))) { return out }
+    map.cards.join_reads(mut out, map.reads.moves.MOVE_READS)
+    map.cards.join_reads(mut out, map.base.sight.NATIVE_READS)
+    map.cards.join_reads(mut out, record.derive.wars.READS)
+    map.cards.join_reads(mut out, record.derive.visibility.FAMILY_READS)
+    map.cards.join_reads(mut out, record.derive.visibility.SHARED_READS)
+    map.cards.join_reads(mut out, record.derive.visibility.INTEL_READS)
+    map.cards.join_reads(mut out, record.derive.visibility.ZERO_READS)
+    map.cards.join_reads(mut out, [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS])
+    out
+}
+
+/// Whether the window tells something out of scripts, so that the room has to read their world of eighty tables. Ask when the rows of the hour are there, and before the `Desk` is made:
+/// - a sea region always: `dominance_of` asks for the ways through straits;
+/// - a state when the clicked province belongs to a rule of `map/adjacency_rules.txt`, when `viewer` holds the state against resistance (the conditions of its occupation law), or when the files show a kind
+///   of building only under a condition that the facts of the campaign do not settle;
+/// - an air region, and a selection that is none of the three, never.
+///
+/// When in doubt it says yes. A few searches in the rows, no memory.
+///
+/// ```blood
+/// if wants_scripts(RowsGiven { world, frame: room.frame, links: room.links }, viewer.ours, ask.selection) { .. }
+/// ```
+pub fn wants_scripts(rows: map.cards.RowsGiven, viewer: u32, selection: map.reads.combat.Selection) -> bool {
+    let province = match selection {
+        .NavalRegion(_) => return true
+        .State(own) => own
+        .AirRegion(_) | .Land(_) | .Naval(_) | .NavalResult(_) => return false
+    }
+    if required_rule(rows.world, province) is .Ok(.Some(_)) { return true }
+    if map.cards.there_in(rows.world.basis().names.buildings) is .Some(own) && has_conditions(own) { return true }
+    // Without its rows nobody can say who holds the state: then the window refuses those lines anyway.
+    (try holds_against_resistance(rows, viewer, province)).ok() ?? false
+}
+priv fn has_conditions(buildings: content.names.buildings.Buildings) -> bool {
+    for name in buildings.declaration_order { if buildings.types.get_view(name) is .Some(kind) && !kind.dlc_allowed.is_empty() { return true } }
+    false
+}
+priv fn holds_against_resistance(rows: map.cards.RowsGiven, viewer: u32, province: u32) -> bool fails { content.Refused } {
+    let .Some(place) = map.cards.told(try rows.frame.find_by<record.tables.domains.world.ProvinceRow>(province.to_u64()))? else { return false }
+    let .Some(state) = map.cards.told(try rows.frame.find_by<record.tables.domains.world.StateRow>(place.state.to_u64()))? else { return false }
+    let .Some(resistance) = map.cards.told(try rows.frame.find_by<record.tables.domains.politics.StateResistanceRow>(place.state.to_u64()))? else { return false }
+    resistance.active != 0 && rows.links.slot(state.controller) == .Some(viewer)
+}
+/// The first rule that a province has to be held for, or why the rules are not known.
+fn required_rule(world: map.world.World, province: u32) -> Result<Option<view content.map.adjacency_rules.AdjacencyRule>, str> from { world } {
+    if province == 0 { return .Ok(.None) }
+    let ways = map.cards.ways_of(world) catch { content.Refused { why } => return .Err(why.clone()) }
+    let rules = ways.graph.rules()
+    for at in 0..rules.len() { if rules[at].required_provinces.contains(province) { return .Ok(.Some(rules[at])) } }
+    .Ok(.None)
+}

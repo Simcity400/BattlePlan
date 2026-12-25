@@ -1,0 +1,122 @@
+/// The elements of a window by their names, and what the three windows do with all elements of a name (Rust: `paths_named`, `text_named`, `withhold_named` and their neighbours).
+namespace map.windows.regions
+
+/// A window of the files with every element in it: its path from the window on, such as `resistance_container/select_law_icon`, its name, and the element. Made once for each window that is written; Rust goes
+/// through the whole window again for every name.
+struct Sheet { paths: Vec<str> = [], names: Vec<str> = [], elements: Vec<view content.gui.native.Element> = [] }
+
+/// None: the files have no such window.
+fn Sheet.of(interface: map.gui.files.Interface, window: str) -> Option<Sheet> from { interface } {
+    let .Some(number) = interface.number(window) else { return .None }
+    let sheet = Sheet {}
+    gather(interface.window(number), "", mut sheet)
+    .Some(sheet)
+}
+/// A parent before what lies in it, in the order of the file. The window itself has no name here.
+priv fn gather(element: content.gui.native.Element, path: str, mut out: Sheet) {
+    let parts = element.nested()
+    for at in 0..parts.len() {
+        let child: view content.gui.native.Element = parts[at]
+        let name = child.name()
+        let own = if path.is_empty() { name.clone() } else { "$path/$name" }
+        out.paths.push(own.clone())
+        out.names.push(name)
+        out.elements.push(child)
+        gather(child, own, mut out)
+    }
+}
+/// The paths of all elements of a name.
+fn Sheet.named(sheet: Sheet, name: str) -> Vec<str> { [sheet.paths[at].clone() for at in 0..sheet.names.len() if sheet.names[at] == name] }
+/// The place of the first element of a name.
+fn Sheet.first(sheet: Sheet, name: str) -> Option<u64> { std.slice.find_index(sheet.names, { own => own == name }) }
+/// The place of a `positionType` that the files declare by itself, or none.
+fn place_named(interface: map.gui.files.Interface, name: str) -> Option<[i32; 2]> {
+    let .Some(number) = interface.number(name) else { return .None }
+    if interface.window(number).position_type() is .Some(own) { .Some(own.position) } else { .None }
+}
+
+/// Puts `what` before a reason, as the report shows it.
+fn about<T>(what: str, move answer: Result<T, content.Refused>) -> Result<T, content.Refused> { answer.map_err({ move refusal => map.cards.refused("$what: ${refusal.why}") }) }
+/// A text of the game by its key. A refusal names the key, behind `prefix`.
+fn said(desk: map.windows.land_combat.host.Desk, prefix: str, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } {
+    let text = map.base.localised(desk.words.texts, key, arguments) catch { content.Refused { why } => fail map.cards.refused("$prefix$key: $why") }
+    desk.words.checked(text)?
+}
+
+/// Gives every text box and button the text that the file names. What `own` answers for a key counts instead of its text.
+fn seed(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, sheet: Sheet, not_text: str, prefix: str, own: str -> Option<str>) {
+    for at in 0..sheet.paths.len() {
+        let element: view content.gui.native.Element = sheet.elements[at]
+        let key: Vec<u8> = []
+        if element.text_box() is .Some(field) { key = field.text.clone() } else if element.button() is .Some(button) { key = button.text.clone() } else { continue }
+        let word = std.text.from_utf8_slice(key) catch {
+            std.Malformed { .. } => {
+                out.bind(sheet.paths[at], .Text(.Err(map.cards.refused(not_text))))
+                continue
+            }
+        }
+        let fixed = if word.is_empty() { Option.Some("") } else { own(word) }
+        let text: Result<str, content.Refused> = if fixed is .Some(text) { .Ok(text) } else { try said(desk, prefix, word, []) }
+        out.bind(sheet.paths[at], .Text(text))
+    }
+}
+
+fn show_text(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, value: Result<str, content.Refused>) { for path in sheet.named(name) { out.bind(path, .Text(value.clone())) } }
+fn show_sprite(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, value: Result<str, content.Refused>) { for path in sheet.named(name) { out.bind(path, .Sprite(value.clone())) } }
+fn hide_named(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str) { for path in sheet.named(name) { out.values.hide(path) } }
+/// Hides all elements of these names for one reason. Nothing is counted when the window has none of them.
+fn withhold_named(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, names: [str], why: str) {
+    let paths: Vec<str> = []
+    for name in names { for path in sheet.named(name) { paths.push(path.clone()) } }
+    if !paths.is_empty() { out.withhold(paths, why) }
+}
+/// Decides about the hover of all elements of a name. A refusal counts once for each of them.
+fn hover_named(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, text: Result<str, content.Refused>) { for path in sheet.named(name) { out.bind_hover(path, text.clone(), .Ok("")) } }
+
+/// The two texts of a hover: what comes at once, and what comes later.
+@derive(Eq)
+struct Told { main: str, later: str }
+/// The same with both texts. None leaves the hover as the file has it.
+fn tell_named(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, told: Result<Option<Told>, content.Refused>) { for path in sheet.named(name) { tell(mut out, path, told) } }
+fn tell(mut out: map.windows.land_combat.host.Bindings, path: str, told: Result<Option<Told>, content.Refused>) {
+    match told {
+        .Ok(.Some(own)) => out.values.set_hover(path, .Some(own.main.clone()), .Some(own.later.clone()))
+        .Ok(.None) => ()
+        .Err(refusal) => out.bind_hover(path, .Err(refusal.clone()), .Ok(""))
+    }
+}
+/// The same, but the file's own hover still counts where these say nothing.
+fn suggest_named(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, told: Result<Option<Told>, content.Refused>) {
+    for path in sheet.named(name) {
+        if told is .Ok(.Some(own)) {
+            let (main, later) = (map.windows.land_combat.texts.trimmed(own.main), map.windows.land_combat.texts.trimmed(own.later))
+            out.values.change(path, { mut widget =>
+                widget.tooltip = main.clone()
+                widget.tooltip_description = later.clone()
+            })
+        } else { tell(mut out, path, told) }
+    }
+}
+
+/// Fills all grids of a name with the same rows, each a window called `template`.
+fn fill_grid(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, template: str, rows: [map.windows.land_combat.host.Values]) {
+    for path in sheet.named(name) {
+        let entries = [map.windows.land_combat.host.Entry { values: row.clone() } for row in rows]
+        out.values.change(path, { mut own =>
+            own.entry_template = .Some(template.clone())
+            own.entries = entries.clone()
+        })
+    }
+}
+
+/// Which frame of a picture the game shows for its own number, which counts from 1. Below 1 the number goes round, and the picture shows nothing.
+fn frame_of(native: i64) -> u32 { native.to_u32().wrapping_sub(1) }
+/// The text with one line end behind it, if there is any text.
+fn end_line(text: str) -> str { map.base.with_newlines(text, 1) }
+
+/// A look at something that was read, or its refusal once more.
+fn read_of<T>(answer: Result<T, content.Refused>) -> view T from { answer } fails { content.Refused } {
+    if answer is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    let .Ok(own) = answer else { fail map.cards.refused("") }
+    own
+}

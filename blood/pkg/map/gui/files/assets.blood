@@ -13,10 +13,14 @@ pub fn Assets.new() -> Assets { Assets { sprites: std.BTreeSet.new(), fonts: std
 /// What a window needs, with the scrollbars that it takes from other windows and the icons in its texts.
 pub fn Assets.add_window(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, name: str) -> bool {
     let .Some(number) = interface.number(name) else { return false }
+    assets.add_numbered(interface, texts, number)
+    true
+}
+/// The same for a number of the interface's.
+pub fn Assets.add_numbered(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, number: u32) {
     let _ = assets.sprites.insert(std.bytes.of_str(FALLBACK_SPRITE))
     let seen: std.BTreeSet<str> = std.BTreeSet.new()
     assets.gather(interface, texts, interface.window(number), mut seen)
-    true
 }
 /// The icons that a text shows.
 pub fn Assets.add_text(mut assets: Assets, text: str) {

@@ -1,0 +1,119 @@
+/// The army experience that a change of a template costs, as the game reckons it: per grid, what is there now against what was recorded. All amounts are
+/// in 1/100,000. Sums wrap and products are cut as in the game.
+namespace map.windows.division
+
+priv const ONE: i64 = 100_000
+
+/// The game's rules out of its defines.
+@derive(Copy, Eq)
+struct CostRules { change: i64, group: i64, support: i64, regimental: i64 }
+
+/// What the cost asks of a unit. The template's window answers from the hour, a test from its own list.
+trait Price {
+    /// The country's modifier for the cost of this unit.
+    fn factor(own: Self, unit: Unit) -> Result<i64, str>
+    fn group(own: Self, unit: Unit) -> Result<u32, str>
+}
+
+@overflow(wrap)
+priv fn scaled_by(factor: i64, base: i64) -> i64 { (std.num.max(factor, -ONE) + ONE) * base / ONE }
+
+/// The units of a grid, column after column.
+fn units_in(grid: record.tables.base.TemplateGrid) -> Vec<Unit> {
+    let units: Vec<Unit> = []
+    for column in 0..grid.columns { for row in 0..grid.rows { if cell_at(grid, column, row) is .Some(own) { units.push(own) } } }
+    units
+}
+
+/// How many of each unit a grid has, in the order in which they are met, and their groups.
+priv struct Tally { units: Vec<(Unit, i64)>, groups: Vec<u32> }
+priv fn tally<P: Price>(grid: record.tables.base.TemplateGrid, price: P) -> Result<Tally, str> {
+    let own = Tally { units: [], groups: [] }
+    for unit in units_in(grid) {
+        if std.slice.find_index(own.units, { held => held.0.token == unit.token }) is .Some(at) { own.units[at].1 += 1 } else { own.units.push((unit, 1)) }
+        let group = price.group(unit)?
+        if !own.groups.contains(group) { own.groups.push(group) }
+    }
+    .Ok(own)
+}
+@overflow(wrap)
+priv fn battalions_cost<P: Price>(before: record.tables.base.TemplateGrid, after: record.tables.base.TemplateGrid, price: P, rules: CostRules) -> Result<i64, str> {
+    let was = tally(before, price)?
+    let now = tally(after, price)?
+    let (kept, all_before, all_after): (i64, i64, i64) = (0, 0, 0)
+    for at in 0..std.num.max(was.units.len(), now.units.len()) {
+        if at < was.units.len() {
+            let (unit, count) = was.units[at]
+            let factor = price.factor(unit)?
+            if std.slice.find_index(now.units, { held => held.0.token == unit.token }) is .Some(still) { kept += scaled_by(factor, std.num.min(count, now.units[still].1) * rules.change) }
+            all_before += scaled_by(factor, count * rules.change)
+        }
+        if at < now.units.len() {
+            let (unit, count) = now.units[at]
+            let factor = price.factor(unit)?
+            all_after += scaled_by(factor, count * rules.change)
+        }
+    }
+    let groups: i64 = 0
+    for group in now.groups { if !was.groups.contains(group) { groups += 1 } }
+    // The first group of an empty template costs nothing.
+    if was.groups.is_empty() && groups > 0 { groups -= 1 }
+    .Ok(std.num.max(all_after, all_before) - kept + groups * rules.group)
+}
+@overflow(wrap)
+priv fn support_cost<P: Price>(before: record.tables.base.TemplateGrid, after: record.tables.base.TemplateGrid, price: P, rules: CostRules) -> Result<i64, str> {
+    let (was, now) = (units_in(before), units_in(after))
+    let (kept, all_before, all_after): (i64, i64, i64) = (0, 0, 0)
+    for at in 0..std.num.max(was.len(), now.len()) {
+        if at < was.len() {
+            let unit = was[at]
+            let square = scaled_by(price.factor(unit)?, rules.support)
+            if std.slice.any(now, { held => held.token == unit.token }) { kept += square }
+            all_before += square
+        }
+        if at < now.len() { all_after += scaled_by(price.factor(now[at])?, rules.support) }
+    }
+    .Ok(std.num.max(all_after, all_before) - kept)
+}
+/// Here a unit counts as kept only in the square where it was.
+@overflow(wrap)
+priv fn regimental_cost<P: Price>(before: record.tables.base.TemplateGrid, after: record.tables.base.TemplateGrid, price: P, rules: CostRules) -> Result<i64, str> {
+    let (kept, all_before, all_after): (i64, i64, i64) = (0, 0, 0)
+    for column in 0..after.columns { for row in 0..after.rows {
+        let (was, now) = (cell_at(before, column, row), cell_at(after, column, row))
+        if was is .Some(unit) { all_before += scaled_by(price.factor(unit)?, rules.support) * rules.regimental / ONE }
+        if now is .Some(unit) {
+            let square = scaled_by(price.factor(unit)?, rules.support) * rules.regimental / ONE
+            all_after += square
+            if was is .Some(old) && old.token == unit.token { kept += square }
+        }
+    } }
+    .Ok(std.num.max(all_after, all_before) - kept)
+}
+
+/// What the changes in one grid cost.
+fn cost_of_grid<P: Price>(kind: u8, recorded: record.tables.base.TemplateLayout, edited: record.tables.base.TemplateLayout, price: P, rules: CostRules) -> Result<i64, str> {
+    if kind == LINE { battalions_cost(recorded.regiments, edited.regiments, price, rules) } else if kind == SUPPORT { support_cost(recorded.support, edited.support, price, rules) } else if kind == REGIMENTAL { regimental_cost(recorded.regimental_support, edited.regimental_support, price, rules) } else { .Ok(0) }
+}
+/// What all changes together cost.
+fn cost_of<P: Price>(recorded: record.tables.base.TemplateLayout, edited: record.tables.base.TemplateLayout, price: P, rules: CostRules) -> Result<i64, str> {
+    let sum: i64 = 0
+    for kind in [LINE, SUPPORT, REGIMENTAL] {
+        let own = cost_of_grid(kind, recorded, edited, price, rules)?
+        sum = sum.wrapping_add(own)
+    }
+    .Ok(sum)
+}
+/// How much more one change costs than the template as it is now.
+fn cost_of_step<P: Price>(kind: u8, recorded: record.tables.base.TemplateLayout, current: record.tables.base.TemplateLayout, proposed: record.tables.base.TemplateLayout, price: P, rules: CostRules) -> Result<i64, str> {
+    let after = cost_of_grid(kind, recorded, proposed, price, rules)?
+    let before = cost_of_grid(kind, recorded, current, price, rules)?
+    .Ok(after.wrapping_sub(before))
+}
+/// Yellow for nothing, red for what the country cannot pay, green for the rest.
+fn cost_colour(cost: i64, total: Result<i64, str>, funds: Result<i64, str>) -> Result<str, str> {
+    if cost == 0 { return .Ok("Y") }
+    let all = total.clone()?
+    let held = funds.clone()?
+    .Ok(if held < all.wrapping_add(cost) { "R" } else { "G" })
+}

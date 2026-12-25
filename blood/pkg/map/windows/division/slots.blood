@@ -1,0 +1,249 @@
+/// The squares of a template: what stands in each, what a click on it does with and without keys held down, and what it says.
+namespace map.windows.division
+
+priv const REGIMENT_ENTRY: str = "designer_division_regiment_slot_entry"
+priv const SUPPORT_ENTRY: str = "designer_division_support_slot_entry"
+priv const NEW_SLOT: str = "GFX_new_regiment_slot"
+priv const LOCKED_SLOT: str = "GFX_locked_icon"
+priv const BLOCKED_SLOT: str = "GFX_blocked_icon"
+pub const NO_DOCTRINE_SOURCES: str = "What would open this battalion row is listed from the recorded mod stack's doctrines that raise the country's division brigade height modifier"
+/// A square can be hit wherever it shows something.
+priv const SQUARE_PARTS: [str; 3] = ["unit_icon", "invisible_icon", "Background"]
+
+/// What a square says beside the unit in it.
+@derive(Eq)
+enum Hint {
+    /// Texts of the game, one below the other.
+    Keys(Vec<str>)
+    /// Another battalion like this one, at headquarters.
+    AddLike(Option<str>)
+    /// The template is locked: only a copy can be changed.
+    Duplicate
+    /// `battalions`: how many the column needs, where that is known.
+    Blocked { kind: u8, battalions: Option<u32> }
+}
+@derive(Eq)
+struct SlotPlan { state: State, press: Option<map.windows.host.Press>, hint: Hint }
+
+priv fn shows(edit: Edit) -> map.windows.host.Act { .Show(edit.text()) }
+priv const SHIFT: map.windows.host.Modifiers = map.windows.host.Modifiers { shift: true }
+priv const CTRL: map.windows.host.Modifiers = map.windows.host.Modifiers { ctrl: true }
+priv const CTRL_SHIFT: map.windows.host.Modifiers = map.windows.host.Modifiers { shift: true, ctrl: true }
+
+/// What a square of the changed template is and does. Without `editing` nothing can be changed.
+fn plan_of(squares: Squares, slot: Slot) -> SlotPlan from {} {
+    let .Some(own) = squares.editing else {
+        let is_filled = if grid_of(squares.layout, slot.kind) is .Some(grid) { cell_at(grid, slot.column.to_u32(), slot.row.to_u32()) is .Some(_) } else { false }
+        return SlotPlan { state: if is_filled { .Filled } else { .Empty }, press: .None, hint: .Keys([]) }
+    }
+    let state = own.state(squares.layout, slot)
+    let plan = if own.limits.can_edit && squares.edit.open is .None { acting_plan(squares, slot, state) } else { SlotPlan { state, press: .None, hint: .Keys([]) } }
+    if (state == .Locked || state == .Blocked) && !own.limits.can_edit { plan.hint = .Duplicate } else if state == .Blocked {
+        let battalions: Option<u32> = .None
+        if slot.kind == REGIMENTAL && own.limits.regimental is .Some(needed_) && slot.row.to_u64() < needed_.len() { battalions = .Some(needed_[slot.row.to_u64()]) }
+        plan.hint = .Blocked { kind: slot.kind, battalions }
+    }
+    plan
+}
+priv fn acting_plan(squares: Squares, slot: Slot, state: State) -> SlotPlan from {} {
+    let .Some(editing) = squares.editing else { return SlotPlan { state, press: .None, hint: .Keys([]) } }
+    let (edit, layout): (view Edit, view record.tables.base.TemplateLayout) = (squares.edit, squares.layout)
+    let is_line = slot.kind == LINE
+    let opens = shows(edit.opened(slot, .None))
+    let stays: map.windows.host.Act = .Show(squares.current.to_owned())
+    if editing.limits.is_hq && is_line && slot.row > 0 {
+        // At headquarters a click adds or takes out at once: all battalions are the same.
+        if state == .Filled { return SlotPlan { state, press: .Some(map.windows.host.Press { act: shows(edit.picked(slot, .None)) }), hint: .Keys(["DESIGNER_HQ_REMOVE"]) } }
+        if state == .Addable {
+            let above = copied_into(layout, slot)
+            let press: Option<map.windows.host.Press> = if above is .Some(unit) { .Some(map.windows.host.Press { act: shows(edit.picked(slot, .Some(unit))) }) } else { .None }
+            return SlotPlan { state, press, hint: .AddLike(if above is .Some(unit) { editing.key_of(unit.token) } else { .None }) }
+        }
+    }
+    if state == .Filled {
+        let gone = shows(edit.picked(slot, .None))
+        let keys: Vec<str> = ["DESIGNER_CHANGE", "DESIGNER_CHANGE_REMOVE"]
+        let modified: Vec<(map.windows.host.Modifiers, map.windows.host.Act)> = [(SHIFT, gone.clone())]
+        if is_line && slot.row == 0 {
+            let regiment = shows(edit.without_column(layout, slot.column))
+            modified.push((CTRL, regiment.clone()))
+            modified.push((CTRL_SHIFT, regiment))
+            keys.push("DESIGNER_REMOVE_REGIMENT")
+        } else { modified.push((CTRL_SHIFT, gone)) }
+        return SlotPlan { state, press: .Some(map.windows.host.Press { act: opens, modified }), hint: .Keys(keys) }
+    }
+    if state != .Addable { return SlotPlan { state, press: .None, hint: .Keys([]) } }
+    let keys: Vec<str> = ["DESIGNER_ADD"]
+    let modified: Vec<(map.windows.host.Modifiers, map.windows.host.Act)> = []
+    let source = copied_into(layout, slot)
+    if source is .Some(unit) {
+        let filled = shows(editing.fill_column(edit, slot, unit, layout.regiments.rows))
+        modified.push((SHIFT, shows(edit.picked(slot, .Some(unit)))))
+        if slot.row > 0 { modified.push((CTRL, filled.clone())) }
+        modified.push((CTRL_SHIFT, filled))
+    } else {
+        // There is nothing to copy.
+        modified.push((SHIFT, stays.clone()))
+        modified.push((CTRL_SHIFT, stays))
+    }
+    if is_line && slot.row == 0 {
+        modified.push((CTRL, shows(edit.filling(slot))))
+        keys.push("DESIGNER_ADD_FILL_REGIMENT_FROM_PICK")
+        if source is .Some(_) { for key in ["DESIGNER_ADD_COPY_LEFT_REGIMENT", "DESIGNER_ADD_FILL_REGIMENT_FROM_LEFT"] { keys.push(key.clone()) } }
+    } else if is_line && source is .Some(_) { for key in ["DESIGNER_ADD_COPY_ABOVE", "DESIGNER_ADD_FILL_REGIMENT"] { keys.push(key.clone()) } }
+    SlotPlan { state, press: .Some(map.windows.host.Press { act: opens, modified }), hint: .Keys(keys) }
+}
+
+/// Whether a row of battalions is closed that the country could open: only then somebody has to find out how.
+fn has_closed_row(editing: Editing, layout: record.tables.base.TemplateLayout) -> bool {
+    if !editing.limits.can_edit { return false }
+    for column in 0..layout.regiments.columns { for row in 0..layout.regiments.rows { if state_of(layout, LINE, column, row, editing.limits) == .Blocked { return true } } }
+    false
+}
+/// The name of the modifier for the rows of battalions at the hour, for whoever looks for what raises it.
+fn row_modifier(frame: record.derive.Frame) -> Result<str, str> {
+    let index = record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT
+    let called = record.derive.hex(index.to_u64())
+    let read: Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid> = try frame.find_by(index.to_u64())
+    let token: u32 = match read {
+        .Err(refused) => return .Err("$NO_DOCTRINE_SOURCES: ${refused.why}")
+        .Ok(.None) => return .Err("$NO_DOCTRINE_SOURCES: the recording's modifier definitions hold no modifier $called")
+        .Ok(.Some(row)) => row.token
+    }
+    if (try frame.check_complete(.LexicalTokens)) is .Err(refused) { return .Err("$NO_DOCTRINE_SOURCES: ${refused.why}") }
+    if map.windows.host.word_of(frame, token) is .Some(name) { .Ok(name) } else { .Err("$NO_DOCTRINE_SOURCES: lexical tokens do not spell modifier $called") }
+}
+
+/// Why nothing can be put into a square. None where something can.
+fn shut_hover(texts: content.texts.localisation.Localisation, hint: Hint, sources: Result<Vec<str>, str>) -> Option<map.windows.host.Hover> {
+    let blocked = map.windows.equipment.text_or_key(texts, "DESIGNER_BLOCKED")
+    let unhandled = "DESIGNER_BLOCKED_BY_NOT_HANDLED"
+    match hint {
+        .Keys(_) | .AddLike(_) => .None
+        .Duplicate => .Some(map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, "DESIGNER_DUPLICATE_TO_MODIFY") })
+        .Blocked { kind, battalions } => {
+            if kind == LINE {
+                return .Some(match sources {
+                    .Err(why) => map.windows.host.Hover { title: blocked, missing: [why.clone()] }
+                    .Ok(all) => map.windows.host.Hover { title: blocked, body: .Some(if all.is_empty() { map.windows.equipment.text_or_key(texts, unhandled) } else { filled_text(texts, "DESIGNER_BLOCKED_BY_TECH", [("TECH", .Text(std.text.join(["\n$own" for own in all], "")))]) }) }
+                })
+            }
+            if kind != REGIMENTAL { return .Some(map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, unhandled) }) }
+            let title = map.windows.equipment.text_or_key(texts, "DESIGNER_BLOCKED_REGIMENTAL_SUPPORT")
+            let .Some(count) = battalions else { return .Some(map.windows.host.Hover { title, missing: [NO_REGIMENTAL] }) }
+            let number = std.num.min(count, std.i32.MAX.to_u32()).to_i32()
+            .Some(map.windows.host.Hover { title, body: .Some(filled_text(texts, "DESIGNER_BLOCKED_BY_REGIMENT_BATTALIONS", [("NUM_BATTALIONS", .Int32(number))])) })
+        }
+    }
+}
+/// What clicks on a square do.
+fn hint_text(texts: content.texts.localisation.Localisation, tag: str, hint: Hint) -> Option<str> {
+    let words: str = match hint {
+        .Keys(keys) => std.text.join([map.windows.equipment.text_or_key(texts, key) for key in keys], "\n")
+        .AddLike(.Some(unit)) => filled_text(texts, "DESIGNER_HQ_ADD_COPY_ABOVE", [("UNIT", .Text(short_name(texts, tag, unit)))])
+        _ => ""
+    }
+    if words.is_empty() { .None } else { .Some(words) }
+}
+
+/// The picture of a unit, if the game has one.
+fn unit_sprite(form: map.windows.host.Form, given: DivisionGiven, key: str) -> Option<str> {
+    let .Ok(sheets) = given.content.sheets else { return .None }
+    let unit = sheets.subunit(key)?
+    form.first_sprite(given.given, content.names.unit_leader.sub_unit_needs.counter_sprites(unit.key, unit.sprite))
+}
+
+/// What the squares are drawn from.
+@derive(Copy)
+struct Squares { given: DivisionGiven, edit: view Edit, editing: Option<view Editing>, layout: view record.tables.base.TemplateLayout, tag: view str, current: view str, sources: view Result<Vec<str>, str> }
+
+/// All squares, in the form that a division or an army headquarters has.
+fn write_squares(mut form: map.windows.host.Form, squares: Squares, is_hq: bool) needs { sys.maths.C, sys.maths.C64 } {
+    let line = squares_of(squares.layout.regiments, LINE)
+    let support = squares_of(squares.layout.support, SUPPORT)
+    if !is_hq {
+        write_grid(mut form, squares, "subunits/regiments_grid", REGIMENT_ENTRY, line, false)
+        write_grid(mut form, squares, "subunits/support_grid", SUPPORT_ENTRY, support, false)
+        write_grid(mut form, squares, "subunits/regiment_support_grid", REGIMENT_ENTRY, squares_of(squares.layout.regimental_support, REGIMENTAL), false)
+        return
+    }
+    // The first battalion stands apart.
+    let lead = std.num.min(line.len(), 1)
+    write_grid(mut form, squares, "subunits_hq/regiments_grid_lead", REGIMENT_ENTRY, line[..lead].to_vec(), true)
+    write_grid(mut form, squares, "subunits_hq/regiments_grid", REGIMENT_ENTRY, line[lead..].to_vec(), true)
+    write_grid(mut form, squares, "subunits_hq/support_grid", SUPPORT_ENTRY, support, true)
+}
+priv fn squares_of(grid: record.tables.base.TemplateGrid, kind: u8) -> Vec<Slot> {
+    let all: Vec<Slot> = []
+    for column in 0..grid.columns { for row in 0..grid.rows { all.push(Slot { kind, column: column.to_u8(), row: row.to_u8() }) } }
+    all
+}
+/// A square that is drawn: its number in the grid, and the unit in it, by name or why it has none.
+priv struct Drawn { at: u64, slot: Slot, unit: Option<Result<str, str>>, plan: SlotPlan }
+
+priv fn write_grid(mut form: map.windows.host.Form, squares: Squares, path: str, entry: str, all: Vec<Slot>, in_a_row: bool) needs { sys.maths.C, sys.maths.C64 } {
+    if all.is_empty() || !takes_rows(mut form, path, "the slots") { return }
+    let given = squares.given
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let drawn: Vec<Drawn> = []
+    for at in 0..all.len() {
+        let slot = all[at]
+        let .Some(grid) = grid_of(squares.layout, slot.kind) else { continue }
+        let unit: Option<Result<str, str>> = if cell_at(grid, slot.column.to_u32(), slot.row.to_u32()) is .Some(own) { .Some(unit_name(given.hour.frame, own)) } else { .None }
+        let plan = plan_of(squares, slot)
+        if unit is .None && plan.state == .Empty { continue }
+        drawn.push(Drawn { at, slot, unit, plan })
+    }
+    for own in drawn {
+        let item = "$path:${own.at}"
+        if own.unit is .Some(.Ok(key)) {
+            form.say(item, "Sub-unit", .Ok(map.windows.equipment.text_or_key(texts, key)))
+            if unit_sprite(form, given, key) is .None { form.warn("$item: the sub-unit's icon is not in the installed interface or the recorded mods.") }
+        } else if own.unit is .Some(.Err(why)) { form.say(item, "Sub-unit", .Err(why.clone())) }
+    }
+    let rows = std.num.max(if grid_of(squares.layout, all[0].kind) is .Some(grid) { grid.rows.to_u64() } else { 1 }, 1)
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$path:${own.at}", of: .Window(entry.clone()), place: .Slot(if in_a_row { [own.at.to_i32(), 0] } else { [(own.at / rows).to_i32(), (own.at % rows).to_i32()] }) } for own in drawn]
+    form.rows(given.given, path, asks) { at, mut row => write_square(mut row, squares, drawn[at]) }
+}
+priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Drawn) {
+    let given = squares.given
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    row.hide("unit_icon_hq_remove")
+    let change = hint_text(texts, squares.tag, own.plan.hint)
+    // Also behind a unit: that a company stands there doesn't tell whether its row is open.
+    if own.plan.state == .Unknown { row.hover("Background", unknown_hover(if own.slot.kind == REGIMENTAL { NO_REGIMENTAL } else { ROW_LIMIT })) }
+    if own.plan.press is .Some(press) { for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.press(part, press.clone()) } } }
+    if own.unit is .Some(unit) {
+        row.hide("invisible_icon")
+        let name: str = match unit { .Ok(key) => map.windows.equipment.text_or_key(texts, key), .Err(why) => why.clone() }
+        let sprite: Option<str> = if unit is .Ok(key) { unit_sprite(row, given, key) } else { .None }
+        if sprite is .Some(picture) {
+            row.hide("name")
+            row.sprite(given.given, "unit_icon", picture)
+            row.frame("unit_icon", 1)
+            row.hover("unit_icon", map.windows.host.Hover { title: name, body: change })
+        } else {
+            row.text(given.given, "name", name)
+            row.hide("unit_icon")
+        }
+        return
+    }
+    row.text(given.given, "name", "")
+    write_free(mut row, given, own.slot.kind, own.plan.state)
+    let hover = shut_hover(texts, own.plan.hint, squares.sources)
+    if hover is .None && change is .Some(words) { hover = .Some(map.windows.host.Hover { title: words }) }
+    if hover is .Some(said) { for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.hover(part, said.clone()) } } }
+}
+/// The sign in a square without a unit, as far as the game has it.
+priv fn write_free(mut row: map.windows.host.Form, given: DivisionGiven, kind: u8, state: State) {
+    let sign: Option<str> = match state { .Addable => .Some(NEW_SLOT), .Locked => .Some(LOCKED_SLOT), .Blocked => .Some(BLOCKED_SLOT), _ => .None }
+    let has_sign = if sign is .Some(own) { row.first_sprite(given.given, [own.clone()]) is .Some(_) } else { false }
+    if state == .Addable && has_sign {
+        row.hide("unit_icon")
+        row.unhide("invisible_icon")
+        row.sprite(given.given, "invisible_icon", NEW_SLOT)
+        return
+    }
+    row.hide("invisible_icon")
+    if !has_sign { row.hide("unit_icon") } else { row.sprite(given.given, "unit_icon", if state == .Blocked && kind != REGIMENTAL { BLOCKED_SLOT } else { LOCKED_SLOT }) }
+}

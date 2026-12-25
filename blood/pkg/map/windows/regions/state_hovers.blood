@@ -1,0 +1,192 @@
+/// The hovers of the window of a state that belong to no other part of it: the province, its land and its weather, and why some have none (Rust: `state_view/hovers.rs`).
+namespace map.windows.regions
+
+priv const POPULATION_HOVER: str = "state view population hover: its manpower breakdown lists the sources of the state's recruitable population and growth modifiers for its owner, which are not recorded"
+priv const SLOTS_HOVER: str = "state view shared slots hover: its modifier breakdown is not recorded"
+priv const WITHOUT_HOVER: [(str, str); 3] = [("population_icon", POPULATION_HOVER), ("manpower", POPULATION_HOVER), ("shared_slot_count", SLOTS_HOVER)]
+/// The modifiers that make units lose strength. In peace they do not, and the hover says so.
+priv const ATTRITION: [u32; 5] = [
+    game.values.modifier_keys.WINTER_ATTRITION, game.values.modifier_keys.WINTER_ATTRITION_FACTOR, game.values.modifier_keys.HEAT_ATTRITION, game.values.modifier_keys.HEAT_ATTRITION_FACTOR
+    game.values.modifier_keys.ATTRITION
+]
+
+/// The hovers that the recording cannot tell: they are taken away, and the reason counts once for each name.
+fn withhold_state_hovers(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet) {
+    for own in WITHOUT_HOVER {
+        let paths = sheet.named(own.0)
+        if paths.is_empty() { continue }
+        out.values.refuse_hovers(paths)
+        out.refuse(own.1)
+    }
+}
+/// Names in one line. An empty one at the beginning leaves no mark, a later one does.
+fn joined_names(names: [str]) -> str {
+    let joined = ""
+    for name in names { joined = if joined.is_empty() { name.clone() } else { "$joined & $name" } }
+    joined
+}
+
+fn Facts.show_state_hovers(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech) {
+    let sheet = facts.sheet
+    let none = try facts.no_resources_text()
+    if !(none is .Ok(.None)) {
+        let text: Result<str, content.Refused> = match none { .Ok(own) => .Ok(own.clone() ?? ""), .Err(refusal) => .Err(refusal.clone()) }
+        for name in ["state_resources", "state_resources_entries"] { hover_named(mut out, sheet, name, about("state view resources hover", text.clone())) }
+    }
+    let points = try facts.say("STATE_VIEW_WICTORY_POINTS_DESC", [])
+    hover_named(mut out, sheet, "victory_points", about("state view victory points hover", points))
+    let place = try facts.province_hover(mut speech.names)
+    hover_named(mut out, sheet, "province", about("state view province hover", place))
+    let refused: Vec<str> = []
+    let terrain = try province_text(facts.desk, facts.province.id, mut refused)
+    for why in refused { out.refuse("state view terrain hover: $why") }
+    hover_named(mut out, sheet, "terrain_picture", about("state view terrain hover", terrain))
+    let energy = try facts.energy_hover()
+    hover_named(mut out, sheet, "energy_text", about("state view energy hover", energy))
+    let mud = try facts.mud_hover()
+    suggest_named(mut out, sheet, "modifiers_mud_icon", about("state view mud hover", mud))
+    let snow = try facts.snow_hover()
+    suggest_named(mut out, sheet, "modifiers_snow_icons", about("state view snow hover", snow))
+    let heat = try facts.temperature_hover(mut speech)
+    tell_named(mut out, sheet, "temperature_icons", about("state view temperature hover", heat))
+    facts.show_custom_hovers(mut out)
+    let sky = try facts.region_hover()
+    tell_named(mut out, sheet, "modifiers_weather_icons", about("state view weather hover", sky))
+    withhold_state_hovers(mut out, sheet)
+}
+
+/// None: the state has some.
+priv fn Facts.no_resources_text(facts: Facts) -> Option<str> fails { content.Refused } {
+    if !facts.has_no_resources()? { return .None }
+    .Some(facts.say("STATE_NO_RESOURCES", [("STATE", .Text(facts.state_name()?))])?)
+}
+priv fn Facts.province_hover(facts: Facts, mut names: map.cards.CountryWords) -> str fails { content.Refused } {
+    let controller = facts.slot(facts.province.controller)?
+    let key = if facts.slot(facts.state.owner)? == controller { "STATE_PROVINCE_DESC" } else { "STATE_PROVINCE_OCCUPIED_DESC" }
+    facts.say(key, [("CONTROLLER", .Text(names.name(facts.frame(), facts.desk.words.texts, controller)?))])?
+}
+priv fn Facts.energy_hover(facts: Facts) -> str fails { content.Refused } {
+    let controller = facts.slot(facts.state.controller)?
+    let sees = facts.desk.vision.seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
+    if sees { fail map.cards.refused("the state's factory energy usage breakdown is not recorded") }
+    facts.say("PRODUCTION_NO_INTEL_ON_POWER", [])?
+}
+
+// Weather
+
+priv fn Facts.weather_row(facts: Facts) -> Option<record.tables.domains.weather.WeatherProvinceRow> fails { content.Refused } {
+    map.cards.told(try facts.frame().find_by<record.tables.domains.weather.WeatherProvinceRow>(facts.province.id.to_u64()))?
+}
+priv fn Facts.heading(facts: Facts, name: str) -> str fails { content.Refused } { facts.say("HEADER", [("KEY", .Text(name.clone()))])? }
+/// Fails where the recording has no modifiers.
+priv fn Facts.check_definitions(facts: Facts) fails { content.Refused } { if facts.desk.definitions.gap() is .Some(why) { fail map.cards.refused(why) } }
+priv fn Facts.lines(facts: Facts, block: map.windows.land_combat.texts.Block) -> str fails { content.Refused } { block.describe(facts.desk.definitions, facts.desk.words, map.windows.land_combat.texts.Describing {})? }
+
+/// All that the weather does in the province, below the name of the mud or the snow.
+priv fn Facts.ground_hover(facts: Facts, key: Option<str>) -> Told fails { content.Refused } {
+    let main = if key is .Some(own) { facts.heading(facts.say(own, [])?)? } else { "" }
+    facts.check_definitions()?
+    Told { main, later: ground_of(facts.desk).weather_lines(facts.province.id)? }
+}
+priv fn Facts.mud_hover(facts: Facts) -> Option<Told> fails { content.Refused } {
+    if facts.weather_row()? is .None { return .None }
+    .Some(facts.ground_hover(.Some(content.weather.MUD_MODIFIER.clone()))?)
+}
+priv fn Facts.snow_hover(facts: Facts) -> Option<Told> fails { content.Refused } {
+    let rules = map.cards.lent(part_of(facts.desk.world)?.weather)?
+    let .Some(row) = facts.weather_row()? else { return .None }
+    let key: Option<str> = if snow_depth(rules, row) is .Some(depth) { .Some(content.weather.GROUND_SNOW_MODIFIERS[depth.to_u64()].clone()) } else { .None }
+    .Some(facts.ground_hover(key)?)
+}
+
+priv fn Facts.temperature_hover(facts: Facts, mut speech: map.windows.land_combat.host.Speech) -> Option<Told> fails { content.Refused } {
+    let .Some(row) = facts.weather_row()? else { return .None }
+    let block = weather_block(row)?
+    facts.check_definitions()?
+    if !block.kept(facts.desk.definitions)? { return .Some(Told { main: "", later: "" }) }
+    let main = facts.heading(joined_names(facts.weather_names(mut speech, row)?))?
+    let later = facts.lines(block)?
+    if facts.adds_attrition(block)? { later = "${map.base.with_newlines(later, 2)}${facts.peacetime()?}" }
+    .Some(Told { main, later })
+}
+/// The name of the temperature, then those of the modifiers that lie on the province.
+priv fn Facts.weather_names(facts: Facts, mut speech: map.windows.land_combat.host.Speech, row: record.tables.domains.weather.WeatherProvinceRow) -> Vec<str> fails { content.Refused } {
+    let known = map.cards.lent(map.cards.cards_of(facts.desk.world)?.temperature_ranges)?
+    let temperature = facts.temperature(mut speech)?
+    let names: Vec<str> = []
+    for at in 0..known.ranges.len() {
+        let range: view content.weather.TemperatureRange = known.ranges[at]
+        if temperature < range.lower || temperature >= range.upper { continue }
+        names.push(if range.modifier is .Some(key) { facts.say(key, [])? } else { "" })
+        break
+    }
+    for entry in static_modifiers(row)? {
+        let name = std.text.from_utf8_slice(entry.name) catch { std.Malformed { .. } => fail map.cards.refused("static modifier ${std.text.from_utf8_lossy(entry.name)} is not named in UTF-8") }
+        names.push(facts.say(name, [])?)
+    }
+    names
+}
+priv fn Facts.adds_attrition(facts: Facts, block: map.windows.land_combat.texts.Block) -> bool fails { content.Refused } {
+    for key in ATTRITION { if block.value(facts.desk.definitions, key)? > 0 { return true } }
+    false
+}
+priv fn Facts.peacetime(facts: Facts) -> str fails { content.Refused } { "\u{11}g${facts.say("WEATHER_PEACETIME", [])?}\u{11}!" }
+
+/// The hovers of the signs that the window's file has for single modifiers. Where the signs themselves could not be told, nothing is said twice.
+priv fn Facts.show_custom_hovers(facts: Facts, mut out: map.windows.land_combat.host.Bindings) {
+    let read = try facts.weather_row()
+    let .Ok(.Some(row)) = read else { return }
+    let held = try static_modifiers(row)
+    let .Ok(entries) = held else { return }
+    for at in custom_icons(facts.sheet) {
+        let .Some(name) = icon_modifier(facts.sheet.elements[at]) else { continue }
+        for entry in entries {
+            if entry.name.view_of() != std.bytes.of_str(name).view_of() { continue }
+            let told = try facts.custom_hover(name, entry.days)
+            tell(mut out, facts.sheet.paths[at], about("state view custom icon hover", told))
+            break
+        }
+    }
+}
+/// The answer is always there; it is an option for `tell`.
+priv fn Facts.custom_hover(facts: Facts, name: str, days: i32) -> Option<Told> fails { content.Refused } {
+    facts.check_definitions()?
+    let main = facts.heading(facts.say(name, [])?)?
+    if days > 0 { main = "$main${facts.say("TIMED_PROVINCE_MODIFIER", [("NUM", .Int32(days))])?}" }
+    let own = part_of(facts.desk.world)?
+    let .Some(read) = own.icon_modifiers.get_view(name) else { fail map.cards.refused("static modifier $name was not read with the custom icons") }
+    let (block, _) = map.windows.land_combat.texts.Block.build(facts.desk.definitions, map.cards.lent(read)?)?
+    main = "$main${facts.lines(block)?}"
+    .Some(Told { main, later: if facts.adds_attrition(block)? { facts.peacetime()? } else { "" } })
+}
+
+/// The weather of the strategic region, with what it and the sea's own modifiers do together.
+priv fn Facts.region_hover(facts: Facts) -> Option<Told> fails { content.Refused } {
+    let (desk, area) = (facts.desk, facts.area()?)
+    let .Some(row) = map.cards.told(try facts.frame().find_by<record.tables.domains.weather.WeatherRegionRow>(area.to_u64()))? else { return .None }
+    let flags: [u8; 6] = [row.light_rain, row.heavy_rain, row.snow, row.blizzard, row.sandstorm, row.arctic_water]
+    let names: Vec<str> = []
+    for at in 0..6u64 { if flags[at] != 0 { names.push(facts.say(map.windows.naval_combat.WEATHERS[at], [])?) } }
+    let name = if names.is_empty() { facts.say("weather_none", [])? } else { std.text.join(names, ", ") }
+    let main = if name.is_empty() { "" } else { facts.heading(name)? }
+    facts.check_definitions()?
+    let own = part_of(desk.world)?
+    let sum = map.windows.land_combat.texts.Block.default()
+    for at in 0..6u64 { if flags[at] != 0 { facts.add_modifiers(mut sum, own.weather_modifiers[at], map.windows.naval_combat.WEATHERS[at])? } }
+    let .Some(region_) = desk.world.basis().regions.get_view(area) else { fail map.cards.refused("strategic region $area has no content template") }
+    let special: view Vec<str> = region_.static_modifier_names
+    if !special.is_empty() {
+        let values = map.windows.naval_combat.region_custom_sea(desk, area, row)?
+        if values.len() != special.len() { fail map.cards.refused("the region's recorded custom weather values do not match its content modifiers") }
+        for at in 0..special.len() {
+            if values[at] == 0 { continue }
+            let .Some(read) = own.sea_modifiers.get_view(special[at]) else { fail map.cards.refused("static modifier ${special[at]} has no block") }
+            facts.add_modifiers(mut sum, read, special[at])?
+        }
+    }
+    .Some(Told { main, later: facts.lines(sum)? })
+}
+priv fn Facts.add_modifiers(facts: Facts, mut sum: map.windows.land_combat.texts.Block, read: Result<content.script.modifiers.Modifiers, str>, name: str) fails { content.Refused } {
+    let (block, _) = map.windows.land_combat.texts.Block.build(facts.desk.definitions, map.cards.lent(read)?)?
+    sum.add(block, name)?
+}

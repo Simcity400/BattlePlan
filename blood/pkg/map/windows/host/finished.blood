@@ -1,0 +1,182 @@
+/// A finished window: how large it is, what can be hit in it, and what it says to those who can't see it. All places are pixels of the
+/// interface, counted from the upper left corner of what is drawn.
+namespace map.windows.host
+
+/// What `Form.finish` has made. It stays as it is until the next one is whole, so the picture on the card, the pointer and a screen reader
+/// always mean the same window.
+pub struct Composition {
+    /// Another number whenever anything of it is another.
+    pub version: u64
+    /// Of all that is drawn. A window appears once, at this size.
+    pub size: [u32; 2]
+    /// Where the drawn part begins in the window's own layout.
+    pub origin: [i32; 2]
+    /// In the order of painting: of several under the pointer the last one counts.
+    pub regions: Vec<Region>
+    pub texts: Vec<Said>
+    pub placeholders: Vec<Placeholder>
+    /// The paths of what lights up under the pointer.
+    pub lights: Vec<str>
+    pub told: Told
+    pub warnings: Vec<str>
+    /// What is not shown for want of recorded values, each once: of what, and why.
+    pub withheld: Vec<(str, str)>
+}
+
+/// What a window tells about itself (`Form.tell`).
+@derive(Eq)
+pub struct Told {
+    pub title: Option<str> = .None
+    /// The hour whose values it shows, where that is not the asked one.
+    pub read_hour: Option<i32> = .None
+    /// From where its artwork is. None: from the current installation.
+    pub art_label: Option<str> = .None
+    /// Where Escape leads before it closes the window.
+    pub back: Option<Act> = .None
+    /// Of a designer: whether the shown design was changed, and whether the installed window lacks the button for a copy, so that the app shows one.
+    pub is_edited: bool = false
+    pub lacks_design_button: bool = false
+}
+
+/// A line for screen readers and agents: what it is, and its words or why there are none.
+@derive(Eq)
+pub struct Said { pub path: str, pub label: str, pub value: Result<str, str> }
+
+/// Stands where a picture is missing. The app draws it, not the game.
+@derive(Eq)
+pub struct Placeholder { pub path: str, pub rect: [f32; 4], pub label: str }
+
+/// A place that the pointer or the keyboard can reach.
+@derive(Eq)
+pub struct Region {
+    /// The element's, behind the name of its row: `option:0/event_option_entry.Name`.
+    pub path: str
+    pub rect: [f32; 4]
+    pub clip: Option<[f32; 4]> = .None
+    pub is_disabled: bool = false
+    /// It has a tooltip or a list, but a click goes to what lies below.
+    pub lets_through: bool = false
+    pub label: Option<str> = .None
+    pub press: Option<Press> = .None
+    /// The state that is shown while the pointer rests on it, by the text that `WindowView.sub_view` takes.
+    pub preview: Option<str> = .None
+    pub hover: Option<Hover> = .None
+    pub scroll: Option<Scroll> = .None
+    /// Where in the rectangle it is hit: some buttons only where their picture is not transparent.
+    area: Option<map.gui.files.HitArea> = .None
+}
+
+/// What a click does. Everything that is no wish to the app is another state of the same window.
+@derive(Eq)
+pub enum Act {
+    Close
+    /// Another tab, menu or design, by the text that `WindowView.sub_view` takes.
+    Show(str)
+    Duplicate
+    Rename
+    Save
+    Reset
+    OpenTemplate(u64)
+    OpenOrganisation(u64)
+}
+priv const PLAIN_ACTS: [(str, Act); 5] = [("close", .Close), ("designer:duplicate", .Duplicate), ("designer:rename", .Rename), ("designer:save", .Save), ("designer:reset", .Reset)]
+priv const TEMPLATE: str = "designer:template:"
+priv const ORGANISATION: str = "designer:organisation:"
+/// As the Rust app writes it, for names and scripts: `designer:save`, `designer:template:7`, or the text of `Show`.
+pub fn Act.text(act: Act) -> str {
+    match act {
+        .Show(text) => text.clone()
+        .OpenTemplate(id) => "$TEMPLATE$id"
+        .OpenOrganisation(id) => "$ORGANISATION$id"
+        .Close => "close", .Duplicate => "designer:duplicate", .Rename => "designer:rename", .Save => "designer:save", .Reset => "designer:reset"
+    }
+}
+pub fn Act.of(text: str) -> Act {
+    for (name, act) in PLAIN_ACTS { if text == name { return act.clone() } }
+    if number_behind(text, TEMPLATE) is .Some(id) { return .OpenTemplate(id) }
+    if number_behind(text, ORGANISATION) is .Some(id) { return .OpenOrganisation(id) }
+    .Show(text.clone())
+}
+priv fn number_behind(text: str, prefix: str) -> Option<u64> { if std.text.starts_with(text, prefix) { (try std.num.parse_u64(text[prefix.len()..])).ok() } else { .None } }
+
+@derive(Copy, Eq, Hash)
+pub struct Modifiers { pub shift: bool = false, pub ctrl: bool = false }
+
+@derive(Eq)
+pub struct Press {
+    pub act: Act
+    /// What it does instead with keys held down.
+    pub modified: Vec<(Modifiers, Act)> = []
+}
+pub fn Press.with(press: Press, modifiers: Modifiers) -> Act {
+    if modifiers != (Modifiers {}) { for (held, act) in press.modified { if held == modifiers { return act.clone() } } }
+    press.act.clone()
+}
+
+/// A tooltip. All texts may hold the game's colours, icons and flags.
+///
+///     Hover { title: "Seen By 3 Countries", body: .Some("Germany, Italy, Japan") }
+///     Hover { title: ship, later: .Some(all_its_guns), is_beside: true }          // the sea window: beside it, and the longer text after the game's delay
+@derive(Eq)
+pub struct Hover {
+    pub title: str = ""
+    pub body: Option<str> = .None
+    pub detail: Option<str> = .None
+    /// Comes after the game's longer delay, below a line.
+    pub later: Option<str> = .None
+    pub shortcut: Option<str> = .None
+    /// Why something of it is not known. It is not shown, it goes into `Composition.withheld`.
+    pub missing: Vec<str> = []
+    /// Beside the window and not at the pointer.
+    pub is_beside: bool = false
+}
+/// Without the delayed text, a line for each part. None if it says nothing.
+pub fn Hover.line(hover: Hover) -> Option<str> {
+    let out = ""
+    add_line(mut out, hover.title)
+    if hover.body is .Some(body) { add_line(mut out, body) }
+    if hover.detail is .Some(detail) { add_line(mut out, detail) }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+priv fn add_line(mut out: str, words: str) {
+    if game.text.trim(words).is_empty() { return }
+    if !out.is_empty() { out.push("\n") }
+    out.push(words)
+}
+
+@derive(Copy, Eq)
+pub enum ScrollPart {
+    /// The list itself: wheel and arrow keys.
+    List
+    Step(i32)
+    Track
+    Thumb { travel: i32, thumb: i32 }
+}
+/// What a region does to a list. Positions are pixels, or rows in a list of the old kind.
+@derive(Eq)
+pub struct Scroll { pub list: str, pub is_vertical: bool, pub at: f32, pub range: f32, pub step: f32, pub page: f32, pub part: ScrollPart }
+
+/// The region under a point, by its place in `regions`. `for_wheel` prefers the list that lies there. A few comparisons a region, no memory: in
+/// every frame.
+pub fn Composition.region_at(own: Composition, art: map.gui.sprites.Art, at: [f32; 2], for_wheel: bool) -> Option<u64> {
+    if for_wheel { for back in 0..own.regions.len() {
+        let which = own.regions.len() - 1 - back
+        if own.regions[which].is_list() && own.regions[which].covers(art, at) { return .Some(which) }
+    } }
+    for back in 0..own.regions.len() {
+        let which = own.regions.len() - 1 - back
+        if !own.regions[which].lets_through && own.regions[which].covers(art, at) { return .Some(which) }
+    }
+    .None
+}
+priv fn Region.is_list(own: Region) -> bool { match own.scroll { .Some(scroll) => scroll.part == .List, .None => false } }
+priv fn holds(rect: [f32; 4], at: [f32; 2]) -> bool { at[0] >= rect[0] && at[1] >= rect[1] && at[0] < rect[0] + rect[2] && at[1] < rect[1] + rect[3] }
+/// Whether a point hits it. A picture decides by the middle of the pixel in which the point lies, counted from the rectangle's corner.
+priv fn Region.covers(own: Region, art: map.gui.sprites.Art, at: [f32; 2]) -> bool {
+    if !holds(own.rect, at) || own.clip is .Some(clip) && !holds(clip, at) { return false }
+    let .Some(area) = own.area else { return true }
+    let middle = [own.rect[0] + (at[0] - own.rect[0]).floor() + 0.5f32, own.rect[1] + (at[1] - own.rect[1]).floor() + 0.5f32]
+    area.contains(map.gui.sprites.WindowArt { art }, middle)
+}
+/// A region by its path, for the keyboard and for scripts.
+pub fn Composition.region_of(own: Composition, path: str) -> Option<u64> { std.slice.find_index(own.regions, { one => one.path == path }) }

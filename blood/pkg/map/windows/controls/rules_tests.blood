@@ -1,0 +1,232 @@
+/// The rules of the controls on plain numbers. Every expected value is worked out by hand from the Rust code.
+namespace map.windows.controls
+
+priv fn stock(own: map.modes.Stock) -> map.modes.MapMode { .Stock(own) }
+priv fn keys(ctrl: bool, alt: bool, shift: bool) -> HeldKeys { HeldKeys { ctrl, alt, shift } }
+
+test "every control has a key that leads back to it" {
+    let all: Vec<Control> = [
+        .Slot(0), .Slot(10), .All, .Entry("supply"), .Entry("scripted:coal"), .SlotEntry(6), .Default, .FindView, .Minimap(.World), .Minimap(.Handle), .Minimap(.OffensivePing), .Minimap(.DefensivePing)
+        .Find(.Field), .Find(.Result(4)), .Find(.Find), .Find(.Home), .Find(.Back), .Find(.Window), .Window
+    ]
+    for toggle in TOGGLES { all.push(.Toggle(toggle)) }
+    for control in all { assert Control.of_key(control.key()) == .Some(control.clone()) }
+    assert Control.Slot(3).key() == "slot:3" && Control.Find(.Result(4)).key() == "find:result:4" && Control.Toggle(.Fog).key() == "toggle:button_fog" && Control.SlotEntry(5).key() == "slot-entry:5"
+    for wrong in ["", "slot:", "slot:-1", "slot:x", "toggle:fog", "entry:", "minimap:", "find:result:", "find:nothing", "nothing"] { assert Control.of_key(wrong) is .None }
+}
+test "how the files write keys" {
+    assert KeyChord.parse("Ctrl+F") == .Some(KeyChord { ctrl: true, shift: false, alt: false, key: "f" }) && KeyChord.parse(" control + SHIFT + F10 ") == .Some(KeyChord { ctrl: true, shift: true, alt: false, key: "f10" })
+    assert KeyChord.parse(",") == KeyChord.parse("comma") && KeyChord.parse("ESC") == KeyChord.parse("escape") && KeyChord.parse("Return") == KeyChord.parse("enter") && KeyChord.parse("numpad3") == KeyChord.parse("3")
+    for wrong in ["", "ctrl", "f+", "f36", "f01", "pageup", "digit12", "nonsense"] { assert KeyChord.parse(wrong) is .None }
+}
+
+// Map modes
+
+test "which slots may be changed" {
+    assert slots_within([6, 10]) == [6, 11] && slots_within([-3, 99]) == [0, 11] && slots_within([20, 2]) == [11, 3]
+    assert may_change([6, 11], 6) && may_change([6, 11], 10) && !may_change([6, 11], 11) && !may_change([6, 11], 5) && !may_change([11, 3], 2)
+}
+test "the player's modes take the slots that he may change" {
+    let own = modes_in([6, 11], ["supply", "nonsense", "scripted:coal"], { mode => mode is .Stock(_) })
+    assert own.len() == 11 && own[0] == stock(.Default) && own[5] == stock(.Terrain) && own[6] == stock(.Supply) && own[7] == stock(.Compliance) && own[8] == stock(.Resources)
+    assert modes_in([6, 11], ["scripted:coal"], { _ => true })[6] == map.modes.MapMode.Scripted("coal")
+}
+test "which modes the list has" {
+    let four = modes_listed(3, true, ["coal"])
+    let three = modes_listed(3, false, ["coal"])
+    assert four.len() == 15 && four[0] == stock(.Operatives) && three.len() == 14 && three[0] == stock(.States) && three[13] == map.modes.MapMode.Scripted("coal")
+    // The fixed slots are the plain map, the seas and the air: each once.
+    let all = choosable(3, false, move three)
+    assert all.len() == 17 && all[1] == stock(.StrategicNavy) && all[3] == stock(.States)
+    assert has_fourth_button(.None) && has_fourth_button(.Some(0x20)) && !has_fourth_button(.Some(0x1f)) && !has_pings(.None) && has_pings(.Some(8))
+}
+test "which button a slot has" {
+    assert button_of_slot(3, true) == .Some(3) && button_of_slot(3, false) is .None && button_of_slot(4, false) == .Some(4)
+    assert button_name(0, false) == "mapmode_button_1" && button_name(10, true) == "mapmode_button_11_s"
+    assert bar_control("4_button_mapmode/mapmode_button_4_s", true) == .Some(.Slot(3)) && bar_control("3_button_mapmode/mapmode_button_4", false) is .None && bar_control("mapmode_button_12", true) is .None
+    assert bar_control("mapmodes_all", true) == .Some(.All) && bar_control("open_find_view_button", true) == .Some(.FindView) && bar_control("button_radar", true) == .Some(.Toggle(.Radar)) && bar_control("bg", true) is .None
+}
+test "what a click on the bar and its lists does" {
+    let (slots, changeable): (Vec<map.modes.MapMode>, [u64; 2]) = (modes_in([6, 11], [], { _ => true }), [6, 11])
+    let open = OpenList.Closed
+    assert open.press(slots, changeable, .Slot(1), false) == .Mode(stock(.StrategicNavy)) && open.press(slots, changeable, .Slot(11), false) == .Nothing
+    // The second button opens the list only for a slot that can be changed.
+    assert open.press(slots, changeable, .Slot(2), true) == .Nothing && open == .Closed && open.press(slots, changeable, .Slot(7), true) == .Nothing && open == .Assign(7)
+    assert open.press(slots, changeable, .SlotEntry(8), false) == .Nothing && open == .Assign(8) && open.press(slots, changeable, .SlotEntry(2), false) == .Nothing && open == .Assign(8)
+    assert open.press(slots, changeable, .Entry("supply"), false) == .Slots(["resistance", "compliance", "supply", "raids", "factions"]) && open == .Closed
+    assert open.press(slots, changeable, .All, false) == .Nothing && open == .All
+    // A mode of the list is chosen and the list stays; the second button closes it.
+    assert open.press(slots, changeable, .Entry("terrain"), false) == .Mode(stock(.Terrain)) && open == .All && open.press(slots, changeable, .Entry("nonsense"), false) == .Nothing
+    assert open.press(slots, changeable, .Entry("terrain"), true) == .Mode(stock(.Terrain)) && open == .Closed
+    assert open.press(slots, changeable, .Default, false) == .Slots([]) && open.press(slots, changeable, .Toggle(.Fog), false) == .Toggle(.Fog) && open.press(slots, changeable, .Window, false) == .Nothing
+}
+test "why a mode has nothing to show" {
+    let raids = RaidsShown { is_none_under_way: false, has_icons: true, heights: .Some([100.0, 300.0]) }
+    assert raid_hint(raids, .Some(301.0)) == .Some(.Far) && raid_hint(raids, .Some(99.0)) == .Some(.Near) && raid_hint(raids, .Some(300.0)) is .None && raid_hint(raids, .None) is .None
+    assert raid_hint(RaidsShown { is_none_under_way: true, ..raids }, .None) == .Some(.Nothing) && raid_hint(RaidsShown { has_icons: false, ..raids }, .Some(301.0)) is .None
+    let facts = HintFacts { resources_far: true, quiet: .Some(.Occupies(3)), raids: .Some(.Near) }
+    assert facts.words(stock(.Resources), stock(.Resources), "Chile") == .Some(RESOURCES_HIDDEN) && facts.words(stock(.Resistance), stock(.Resistance), "Chile") == .Some("Chile occupies no states")
+    assert facts.words(stock(.Compliance), stock(.Resistance), "Chile") is .None && facts.words(stock(.Raids), stock(.Default), "Chile") == .Some(RAIDS_NEAR)
+}
+test "the hover of a mode" {
+    let mode = ModeButton { mode: stock(.Raids), token: "raids", frame: .Some(16), sprite: .None, unavailable: .None, name: "Raids", tooltip: "Shows raids", description: "" }
+    assert mode_hover_text(mode, .None, "Click") == "Shows raids\nClick" && mode_hover_text(mode, .Some(NO_RAIDS), "Click") == "Shows raids\nNo raids are under way\nClick" && mode_hover_text(mode, .None, "") == "Shows raids"
+    mode.unavailable = .Some("Not in this recording")
+    assert mode_hover_text(mode, .Some(NO_RAIDS), "Click") == "Shows raids\nNot in this recording"
+}
+test "how far the list grows for modes of mods" {
+    let slot = content.gui.native.Coordinate.pixels(28)
+    assert grown_by(slot, 3, "list")? == 84 && (try grown_by(slot, 100_000_000, "list")) is .Err(_) && (try grown_by(slot, std.u64.MAX, "list")) is .Err(_)
+    slot.percent = true
+    assert (try grown_by(slot, 3, "list")) is .Err(_)
+}
+test "the bar grows from the corner that it stands in" {
+    let .Some(corner) = corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 1.5) else { assert false; return }
+    assert corner.pivot == [1900.0, 1060.0] && corner.scale == 1.5 && corner.point([1500.0, 900.0]) == [1300.0, 820.0]
+    // As far as there is room, but never smaller than the game has it.
+    let .Some(tight) = corner_zoom([0.0, 0.0, 1600.0, 100.0], [1920.0, 1080.0], 2.0) else { assert false; return }
+    assert tight.pivot == [0.0, 0.0] && tight.scale == 1.2f32
+    assert corner_zoom([0.0, 0.0, 1919.0, 100.0], [1000.0, 1080.0], 2.0) is .None && corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 1.0) is .None
+    let .Some(small) = corner_zoom([1500.0, 900.0, 1900.0, 1060.0], [1920.0, 1080.0], 0.5) else { assert false; return }
+    assert small.scale == 0.5
+}
+
+// The small map
+
+test "the small map slides and turns round halfway" {
+    provide { sys.maths.C } {
+        let rules = SlideRules { duration: 0.5, shift: 300 }
+        let slide = SlideState.new()
+        assert slide.offset(1.0, rules) == 0
+        slide.toggle(1.0, rules.duration)
+        assert !slide.is_open && slide.offset(1.0, rules) == 0 && slide.offset(1.25, rules) == 277 && slide.start is .Some(_)
+        slide.toggle(1.25, rules.duration)
+        assert slide.is_open && slide.offset(1.25, rules) == 277 && slide.offset(2.0, rules) == 0 && slide.start is .None
+        slide.toggle(3.0, rules.duration)
+        assert slide.offset(3.5, rules) == 300 && slide.offset(9.0, rules) == 300
+    }
+}
+test "the camera's frame on the world" {
+    let ground: [[f32; 2]; 5] = [[1600.0, 1600.0], [2400.0, 1600.0], [1600.0, 1200.0], [2400.0, 1200.0], [2000.0, 1400.0]]
+    let .Some(frame) = camera_frame(ground, [5632, 2048], [0, 0, 352, 128]) else { assert false; return }
+    assert frame.lines[0] == (FrameLine { at: [100, 41], length: 24 }) && frame.lines[1] == (FrameLine { at: [149, 41], length: 24 }) && frame.lines[2] == (FrameLine { at: [125, 28], length: 49 }) && frame.lines[3] == (FrameLine { at: [125, 52], length: 49 })
+    // The same once more at the other end of the world.
+    assert frame.lines[4] == (FrameLine { at: [-203, 41], length: 24 }) && frame.lines[5] == (FrameLine { at: [-227, 28], length: 49 }) && frame.lines[6] == (FrameLine { at: [-227, 52], length: 49 })
+    for at in 0u64..4 { ground[at][1] = 1200.0 }
+    assert camera_frame(ground, [5632, 2048], [0, 0, 352, 128]) is .None
+}
+test "which point of the map lies under the pointer" {
+    let image: [i32; 4] = [1500, 900, 352, 128]
+    assert world_point([1676.0, 964.0], image, [5632, 2048]) == .Some([2816.0, 1024.0]) && world_point([1412.0, 964.0], image, [5632, 2048]) == .Some([4224.0, 1024.0])
+    assert world_point([1676.0, 2000.0], image, [5632, 2048]) == .Some([2816.0, 0.0]) && world_point([1676.0, 964.0], [1500, 900, 0, 128], [5632, 2048]) is .None && world_point([std.f32.NAN, 964.0], image, [5632, 2048]) is .None
+}
+test "when the small map slides away by itself" {
+    assert !crowds([400, 200], [1920, 1080]) && crowds([1000, 200], [1920, 1080]) && crowds([400, 361], [1920, 1080])
+    assert meets_corner([1400.0, 850.0, 200.0, 100.0], [400, 200], [1920, 1080]) && !meets_corner([1400.0, 850.0, 100.0, 100.0], [400, 200], [1920, 1080]) && !meets_corner([1600.0, 900.0, 0.0, 100.0], [400, 200], [1920, 1080])
+}
+test "which ping is chosen" {
+    assert ping_of(.None, keys(true, false, true)) is .None && ping_of(.None, keys(true, true, false)) == .Some(.Defensive) && ping_of(.None, keys(true, true, true)) == .Some(.Offensive)
+    assert ping_of(.Some(.Offensive), keys(false, false, false)) == .Some(.Offensive) && ping_of(.Some(.Defensive), keys(false, false, true)) == .Some(.Offensive)
+}
+test "presses drag the small map or put a ping" {
+    let own = SmallMap.new()
+    let down = MapPress { at: [0.0, 0.0], is_down: true, keys: keys(false, false, false), is_free: true }
+    let up = MapPress { is_down: false, ..down }
+    assert !own.press(.Some(.Minimap(.World)), down, true) && own.is_dragging && !own.press(.None, up, true) && !own.is_dragging
+    own.arm(.Defensive)
+    // Without the addition to the game, or over a window, the ping stays chosen.
+    assert !own.press(.None, down, false) && own.armed == .Some(.Defensive) && !own.press(.None, MapPress { is_free: false, ..down }, true) && own.armed == .Some(.Defensive)
+    assert !own.press(.None, down, true) && own.armed is .None && own.press(.None, up, true) && !own.press(.None, up, true)
+    own.arm(.Offensive)
+    assert !own.press(.Some(.Minimap(.World)), down, true) && own.armed is .None && !own.is_dragging
+}
+
+// The search
+
+test "the field of the search" {
+    let field = FindField.open(1.0)
+    assert field.caret_at(1.0) == .Some(0) && field.caret_at(1.6) is .None && field.caret_at(2.25) == .Some(0)
+    field.insert("Kl\n\u{7f}n", 2.0)
+    field.edit(.Left, 2.0)
+    field.edit(.Left, 2.0)
+    field.insert("\u{f6}", 3.0)
+    assert field.text == "K\u{f6}ln" && field.caret == 2 && field.caret_at(3.0) == .Some(2)
+    field.edit(.Backspace, 3.0)
+    assert field.text == "Kln" && field.caret == 1
+    field.edit(.Delete, 3.0)
+    field.edit(.End, 3.0)
+    field.edit(.Delete, 3.0)
+    field.edit(.Right, 3.0)
+    assert field.text == "Kn" && field.caret == 2
+    field.edit(.Home, 3.0)
+    field.edit(.Backspace, 3.0)
+    field.press(9, 4.0)
+    assert field.text == "Kn" && field.caret == 2
+    field.focus(false, 5.0)
+    assert field.caret_at(5.0) is .None
+}
+test "a dragged window stays on the screen" {
+    assert dragged_to([10, 10], [100, 50], [-20, 5], [800, 600]) == [0, 15] && dragged_to([10, 10], [100, 50], [691, 541], [800, 600]) == [700, 550] && dragged_to([10, 10], [100, 50], [5, -11], [800, 600]) == [15, 0]
+}
+priv fn letters() -> Result<exe.folding.Table, str> { .Ok(exe.folding.Table { letters: [(0xd6u32, 'O'), (0xe9, 'e')] }) }
+test "letters with marks count as plain ones" {
+    assert folded("Orl\u{e9}ans \u{d6}", letters()) == .Some(std.bytes.of_str("orleans o")) && folded("\u{df}", letters()) == .Some(std.bytes.of_str("\u{df}"))
+    // Without the game's table a letter is unknown, and any other sign is itself.
+    assert folded("\u{e9}", .Err("lost")) is .None && folded("A\u{2013}b", .Err("lost")) == .Some(std.bytes.of_str("a\u{2013}b"))
+}
+priv fn entry(name: str, secondary: str, target: FindTarget) -> FindEntry { FindEntry.of(name, secondary, name, target, letters()) }
+test "the nearest to the beginning comes first" {
+    let names: Vec<FindEntry> = [entry("Orl\u{e9}ans", "1", .State(1)), entry("New Orleans", "2", .State(2)), entry("Germany", "GER", .Country(.Some(64)))]
+    let towns: Vec<FindEntry> = [entry("Orly", "", .Province(7))]
+    assert found_in(names, towns, "ORL", letters())? == [(0, 0), (1, 0), (0, 1)] && found_in(names, towns, "ger", letters())? == [(0, 2)] && found_in(names, towns, "2", letters())? == [(0, 1)]
+    for query in ["r", "", "xy"] { assert found_in(names, towns, query, letters())?.is_empty() }
+    assert (try found_in(names, towns, "\u{e9}", .Err("lost"))) is .Err(_)
+    assert place_of("abcabd", "abd") == .Some(3) && place_of("ab", "abc") is .None && place_of("ab", "") == .Some(0)
+}
+test "a click on a result sends the camera and closes the search" {
+    let at = record.file.RunHour { run: 1, hour: 10 }
+    let index = SearchIndex {
+        at, viewer: 3, held: record.hour.Held { from: 5, until: 20 }, entries: [entry("Germany", "GER", .Country(.Some(64))), entry("Gera", "9", .State(9))], capital: .Some(64), letters: letters(), refused: std.BTreeMap.new(), error: .None
+    }
+    let box = FindBox.new()
+    assert !box.wants(at, 3)
+    box.toggle(1.0)
+    assert box.is_open && box.is_typing() && box.is_reading() && box.wants(at, 3)
+    box.take_index(move index)
+    assert !box.wants(record.file.RunHour { hour: 19, ..at }, 3) && box.wants(record.file.RunHour { hour: 20, ..at }, 3) && box.wants(record.file.RunHour { run: 2, ..at }, 3) && box.wants(at, 4)
+    box.field.insert("ger", 1.0)
+    box.search()
+    assert box.results.len() == 2 && box.results[0].name == "Germany"
+    box.press(.Result(5))
+    assert box.is_open && !box.is_going()
+    box.press(.Home)
+    assert box.is_open && box.pending == .Some(.State(64))
+    box.press(.Result(1))
+    assert !box.is_open && box.pending == .Some(.State(9))
+    // The same province asked for twice counts once.
+    box.pending = .None
+    box.show_province(.Some(7))
+    assert box.pending == .Some(.Province(7))
+    box.pending = .None
+    box.show_province(.Some(7))
+    assert !box.is_going()
+}
+test "the camera takes the shorter way round the world" { assert nearest_turn([100.0, 50.0], 5700.0, 5632.0) == [5732.0, 50.0] && nearest_turn([100.0, 50.0], 120.0, 5632.0) == [100.0, 50.0] && nearest_turn([5600.0, 50.0], 10.0, 5632.0) == [-32.0, 50.0] }
+
+// The keyboard
+
+test "how the keyboard goes through the controls" {
+    assert group_of(.All) == .Some((.Modes, 0)) && group_of(.Slot(4)) == .Some((.Modes, 5)) && group_of(.Default) == .Some((.Slots, std.u64.MAX)) && group_of(.Find(.Back)) == .Some((.FindButtons, 2))
+    assert group_of(.Minimap(.World)) is .None && group_of(.Minimap(.Handle)) == .Some((.Minimap, 0)) && group_of(.Window) is .None && group_of(.Find(.Window)) is .None
+    assert Control.Entry("supply").pane() == .Some(.Modes) && Control.Find(.Field).pane() == .Some(.Find) && Control.Slot(1).pane() is .None
+}
+test "elements without a text are called by their names" { assert spoken("goto_home_button") == "Goto Home" && spoken("mapmodes_all") == "Mapmodes All" && spoken("day_night_toggle") == "Day Night" }
+test "the question closes with a key of its file" {
+    let question = Confirmation.new()
+    assert !question.is_open() && !question.contains([1.0, 1.0])
+    question.ask("Title", "Text")
+    let .Some(accept) = KeyChord.parse("return") else { assert false; return }
+    assert question.is_open() && !question.key(accept)
+    question.keys = [accept.clone()]
+    assert question.key(accept) && !question.is_open() && !question.key(accept)
+}

@@ -1,0 +1,132 @@
+/// The map that a person sees and steers: the live map of the app, in whichever place it is shown, and a film's (Rust: crates/viewer, crates/app-render/src/map.rs). It puts M2's view,
+/// the counters, the game's windows, raids, the map's own controls, walking, flying and the cards under the pointer together, and says what the app has to know of it.
+///
+/// Whoever runs the turn owns the still map (`map.world.Basis`, `Parts`), what is held of the recording (`map.view.Held`) and the card, and lends them. A `LiveMap` reads no file and
+/// waits for nothing: what takes longer than a picture goes out as a `MapJob` and comes back as a `MapDone` (jobs.blood).
+///
+/// ```blood
+/// // step 3 of a turn: what the router says for the map's place, an `ui.route.Sense.INNER`
+/// for own in told { if own is .Into { key, what } && key == MAP { let is_used = live.hear(what, area, seconds) } }
+/// if live.stands().has_steering { live.steer(events, seconds) }
+/// // step 6
+/// let gone = live.go(given, source, now, wants, mut card, mut ring)?
+/// while live.next_change() is .Some(change) { app.act(.Map(place, .Changed(settings.map.Changed { token, generation, change }))) }
+/// // step 10
+/// if gone != .Same { live.draw(given, source, card, mut ring)? }
+/// // step 11: before `Picture.draw`, and in it when it is the turn of the map's step
+/// live.send(card, mut ring, mut frame)?
+/// live.paint(given, card, mut frame, area)
+/// live.sent(sent)                                                      // or `live.lost()`
+/// // step 12
+/// while live.next_job(given, source) is .Some(job) { .. }
+/// // step 13
+/// let has_more = live.finish_ahead(given, card)?
+/// ```
+namespace map.input
+
+/// Where the map is shown. It decides who may steer it, which windows have room and what is told.
+@derive(Copy, Eq)
+pub enum MapAt {
+    Page
+    PopOut
+    /// In a widget of a page. A window of the game that has no room there is told by `LiveMap.cut_by` instead of being shown.
+    Tile
+    /// In the pane of a battle's window, at the battle's own time. The camera goes there once for each `window`, and when the map is shown elsewhere again it stands where it stood before.
+    /// `combat`: 0 where only a result was recorded.
+    Battle { window: u64, province: u32, combat: u64, is_at_sea: bool }
+    /// A picture of a film, a preview or a still: no control, no card, no notice, and nothing left of the picture before when it `starts`. Whoever draws it goes on only when
+    /// `MapStands.is_whole`, and stops with `LiveMap.refused_layers` when there are some.
+    Film(FilmStep)
+}
+
+/// How a film goes on. `starts`: its first picture, or the first behind a cut. `projection_scale`: that of the preview it was framed in (`settings.map.Kept`), or none for the game's own.
+@derive(Copy, Eq)
+pub struct FilmStep { pub hours_per_second: f64, pub starts: bool, pub projection_scale: Option<f32> = .None }
+
+/// One picture. Making it costs nothing.
+///
+/// `sample`: the hour and how far it has gone, of the campaign or of a battle; `is_scrubbing`: somebody drags the line of time. `seconds`: a clock that never goes back, for a film its own.
+/// `size`: of the map's box in pixels, `scale`: how many of them a point has. `is_led`: the keyboard is in it, and nothing lies over it that would keep the pointer away.
+@derive(Copy)
+pub struct MapNow {
+    pub at: MapAt
+    pub sample: game.time.Sample
+    pub is_scrubbing: bool = false
+    pub seconds: f64
+    pub size: [u32; 2]
+    pub scale: f32
+    pub is_led: bool = false
+    pub refresh: map.view.Refresh = map.view.Refresh {}
+}
+
+/// What the app wants of the map. All of it is lent and given in every picture; the map finds out by itself what is another than before, in 1 us and without memory.
+///
+/// `options`: `settings.app.App.map_options()`; for a battle's pane and a film whoever shows them fills his own, with `picker_hidden`. `settings`: what the game is set to with the user's
+/// choices over it. `camera`: `App.map().camera()`. `keymap`: `App.keymap()`.
+///
+/// `interface_scale`: how many pixels one of the game's interface has, the user's or `game_scale(..)`, and `scale_note`: why the game's is not known, for the report. `text_scale`: how large
+/// he wants the texts of windows. `is_noted`: the list of what the map leaves out is wanted (`settings.map.diagnostics`). `is_reduced`: nothing glides for its own sake. `reveal`: in how many
+/// seconds the first picture fades in.
+///
+/// ```blood
+/// let options = app.map_options()                                      // kept until `App.changes` is another number
+/// let wants = MapWants { options, settings, camera: app.map().camera(), keymap: app.keymap(), interface_scale: 1.25f32, is_muted: true }
+/// ```
+@derive(Copy)
+pub struct MapWants {
+    pub options: view settings.map.ViewerOptions
+    pub settings: view content.settings.map_display.ResolvedMapSettings
+    pub camera: view settings.map.Camera
+    pub keymap: view settings.keys.Keymap
+    pub interface_scale: f32
+    pub scale_note: Option<view str> = .None
+    pub text_scale: f32 = 1.0f32
+    pub is_muted: bool = false
+    pub is_noted: bool = false
+    pub is_reduced: bool = false
+    pub reveal: f32 = 0.0f32
+}
+
+/// The hour that is on the screen, by the number of its history. `is_stale`: somebody has asked for another one since.
+@derive(Copy, Eq)
+pub struct MapShown { pub branch: u64, pub hour: i32, pub is_stale: bool }
+
+/// How the map stands after `go`. Copied: ask it as often as you like.
+///
+/// `is_loading`: the first whole picture is not there yet, or a part of the still map is still read. `is_whole`: everything that belongs to this hour is in the picture, so that a report,
+/// a script or a film may take it. `is_new`: the picture differs from the one that was sent last, so its whole box is news for `draw.card.News`. `next_due`: in how many seconds it looks
+/// different although nobody does anything, 0 for the next picture.
+///
+/// `viewer`: the slot of the country that looks at this hour, for `map.view.LineAsk.countries`. `place`: where the user has put the camera, for what is kept; none while nobody has moved it or it walks. `drawn_from`: where the picture was drawn from.
+///
+/// `holds_pointer`: it wants the whole pointer (`window.Ask.Hold`), for looking around. `has_steering`: keys that are held down mean something in it, so it wants `steer`. `has_keys`: the
+/// keyboard rests on one of its controls: ask it after `Inner.Tab`, and let the router go on (`Router.leave`) if not. `is_typing`: letters go into its search, with the caret at `caret`,
+/// for `window.Ask.Write`. `keeps_play_keys`: Space and the digits are its own now. `ring`: the control that has the keyboard, if it was led there by keys. Both boxes are in points of the
+/// window.
+@derive(Copy, Eq)
+pub struct MapStands {
+    pub shown: Option<MapShown> = .None
+    pub is_loading: bool = true
+    pub is_whole: bool = false
+    pub is_new: bool = false
+    pub next_due: Option<f32> = .None
+    pub viewer: Option<u32> = .None
+    pub place: Option<settings.map.Place> = .None
+    pub drawn_from: Option<settings.map.Place> = .None
+    pub holds_pointer: bool = false
+    pub has_steering: bool = false
+    pub has_keys: bool = false
+    pub is_typing: bool = false
+    pub keeps_play_keys: bool = false
+    pub ring: Option<draw.marks.Rect> = .None
+    pub caret: Option<draw.marks.Rect> = .None
+}
+
+/// How the pointer looks over the map: one of the system's, or one of the game's own with its hot spot, which some change by themselves in `next` seconds. The Rust app works the game's
+/// out for every picture and shows the system's arrow all the same; the game shows its own.
+@derive(Copy)
+pub enum PointerLook { Plain(window.Cursor), Game { picture: view content.image.Cursor, next: Option<f64> } }
+
+/// The card under the pointer, its text cut into lines without the game's colours. `is_whole`: nothing of it is still being written.
+@derive(Eq)
+pub struct MapCard { pub lines: Vec<str>, pub is_whole: bool }

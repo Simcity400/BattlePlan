@@ -1,0 +1,266 @@
+/// Resistance and compliance in the window of a state, and for its holder the law and the garrison of the land (Rust: `state_view/occupation.rs`).
+namespace map.windows.regions
+
+fn Facts.show_occupation(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech) {
+    let sheet = facts.sheet
+    let read = try facts.resistance()
+    let .Ok(resistance) = read else {
+        withhold_named(mut out, sheet, ["resistance_container"], "state view resistance: ${map.cards.why_of(read) ?? ""}")
+        return
+    }
+    if resistance.active == 0 {
+        hide_named(mut out, sheet, "resistance_container")
+        return
+    }
+    facts.show_level(mut out, "resistance_status_pos", RESISTANCE_ENTRY, resistance.level)
+    facts.show_level(mut out, "compliance_status_pos", COMPLIANCE_ENTRY, resistance.compliance)
+    let holder = try facts.slot(facts.state.controller)
+    let .Ok(controller) = holder else {
+        withhold_named(mut out, sheet, ["law_and_template_container"], "state view occupation law and garrison: ${map.cards.why_of(holder) ?? ""}")
+        return
+    }
+    if controller != facts.ours() {
+        hide_named(mut out, sheet, "law_and_template_container")
+        return
+    }
+    facts.show_law(mut out, mut speech, resistance)
+    facts.show_garrison(mut out, resistance)
+}
+
+/// A bar from 0 to 100, as a window of its own in its place.
+priv fn Facts.show_level(facts: Facts, mut out: map.windows.land_combat.host.Bindings, position: str, template: str, value: i64) {
+    let share = std.num.clamp(content.tables.fixed_round(value).to_i32(), 0, 100)
+    let values = map.windows.land_combat.host.Values.new()
+    values.set_frame("progress", std.num.max(share, 1).to_u32() - 1)
+    values.set_text("progress_text", game.values.fixed5.fixed5_percent(share.to_i64() * 100_000, 0, false))
+    if Sheet.of(facts.desk.world.basis().interface, template) is .Some(entry) {
+        let markers = [name.clone() for name in ["modifier_container", "resistance_target"] if !entry.named(name).is_empty()]
+        if !markers.is_empty() { out.withhold_in(mut values, markers, "state view $template markers: the occupation modifier threshold markers and the suppression target are not ported to the state view") }
+    }
+    fill_grid(mut out, facts.sheet, position, template, [values])
+}
+
+// The law of the land
+
+/// The law that holds, and whether it was set for this very country: only then the window tells of it.
+priv struct Picked { token: str, paired: Result<bool, str> }
+priv fn Facts.declared(facts: Facts, token: str) -> view content.politics.occupation_laws.Law from { facts } fails { content.Refused } {
+    let .Some(law) = facts.laws()?.find(token)? else { fail map.cards.refused("occupation law $token has no content declaration") }
+    law
+}
+
+priv fn Facts.show_law(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech, resistance: record.tables.domains.politics.StateResistanceRow) {
+    let picked = try facts.law(resistance)
+    let hover = try facts.law_hover(mut speech, picked, resistance)
+    let icon = try facts.law_icon(picked)
+    match icon {
+        .Ok(own) => {
+            // Whoever asks for a picture has it read when it is not there yet.
+            let _ = facts.desk.has_sprite(own.sprite)
+            show_icon(mut out, facts.sheet, "select_law_icon", own)
+        }
+        .Err(refusal) => withhold_named(mut out, facts.sheet, ["select_law_icon"], "state view occupation law: ${refusal.why}")
+    }
+    tell_named(mut out, facts.sheet, "select_law_button", about("state view occupation law hover", hover))
+}
+/// A picture and its frame, counted from 0.
+priv struct Icon { sprite: str, frame: u32 }
+priv fn show_icon(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name: str, icon: Icon) {
+    for path in sheet.named(name) { out.values.change(path, { mut own =>
+        own.hidden = false
+        own.sprite = .Some(icon.sprite.clone())
+        own.retain_sprite = false
+        own.frame = .Some(icon.frame)
+    }) }
+}
+priv fn Facts.law_icon(facts: Facts, picked: Result<Picked, content.Refused>) -> Icon fails { content.Refused } {
+    let law = facts.declared(read_of(picked)?.token)?
+    if law.frame < 1 { fail map.cards.refused("occupation law ${law.token}'s icon frame is not positive") }
+    Icon { sprite: law.sprite.clone(), frame: law.frame.to_u32() - 1 }
+}
+
+priv fn Facts.laws(facts: Facts) -> view content.politics.occupation_laws.Laws from { facts } fails { content.Refused } { map.cards.lent(part_of(facts.desk.world)?.laws)? }
+/// The last law that was set for this state under this holder, and why such laws may be missing.
+priv fn Facts.own_law(facts: Facts, controller: u32, occupied: u32) -> (Option<Vec<u8>>, Option<str>) {
+    let read = try facts.frame().complete<record.tables.domains.politics.StateOccupationLawRow>()
+    match read {
+        .Err(refusal) => (.None, .Some(refusal.why.clone()))
+        .Ok(rows) => {
+            let found: Option<Vec<u8>> = .None
+            for row in rows { if row.state == facts.state.id && facts.is_slot(row.controller, controller) && facts.is_slot(row.occupied, occupied) { found = .Some(row.name.clone()) } }
+            (found, .None)
+        }
+    }
+}
+priv fn Facts.law(facts: Facts, resistance: record.tables.domains.politics.StateResistanceRow) -> Picked fails { content.Refused } {
+    let laws = facts.laws()?
+    let controller = facts.slot(facts.state.controller)?
+    let occupied = facts.slot(resistance.country)?
+    let (state_law, overrides_missing) = facts.own_law(controller, occupied)
+    let mine: Vec<record.tables.domains.politics.OccupationSettingsRow> = []
+    for row in map.cards.told(try facts.frame().complete<record.tables.domains.politics.OccupationSettingsRow>())? { if facts.is_slot(row.country, controller) { mine.push(row.clone()) } }
+    if mine.len() > 1 { fail map.cards.refused("occupation settings hold two rows for the occupier") }
+    let scope: Option<u32> = .None
+    let group = script.texts.rules.GroupLaw.Unknown("The occupier's occupation settings are missing")
+    let paired: Result<bool, str> = .Ok(false)
+    let fallback: Result<Vec<u8>, str> = .Err("The native database fallback law is missing")
+    let chosen: Option<(bool, Vec<u8>)> = .None
+    for row in mine {
+        chosen = .Some((row.default_law_present != 0, row.law.clone()))
+        match row.group_laws {
+            .NotRecorded => { group = .Unknown("the law the occupier set for the occupied country is not recorded") }
+            .Value(.None) => { group = .Unknown("The occupation laws for this country could not be read") }
+            .Value(.Some(groups)) => {
+                group = .Missing
+                for own in groups {
+                    if !facts.is_slot(own.occupied, occupied) { continue }
+                    scope = own.scope_country
+                    paired = .Ok(true)
+                    group = .Law(own.law.clone())
+                    break
+                }
+            }
+        }
+        fallback = match row.fallback_law {
+            .Value(.Some(bytes)) => .Ok(bytes.clone())
+            .Value(.None) => .Err("The default occupation law could not be read")
+            .NotRecorded => .Err("The default occupation law was not recorded")
+        }
+    }
+    if group is .Unknown(why) { paired = .Err(why.clone()) }
+    let inputs = script.texts.rules.LawInputs { state: state_law, key_resolved: true, overrides_missing, group, default: chosen, fallback }
+    let token = inputs.law({ name => try facts.may_have(laws, name, scope, controller) })?
+    let _ = facts.declared(token)?
+    Picked { token, paired }
+}
+/// Whether the holder may have a law here. A law without conditions, or one in his own land that everybody sees, needs no scripts.
+priv fn Facts.may_have(facts: Facts, laws: content.politics.occupation_laws.Laws, name: str, scope: Option<u32>, controller: u32) -> bool fails { content.Refused } {
+    let .Some(law) = laws.find(name)? else { fail map.cards.refused("occupation law $name has no content declaration") }
+    if law.visible.is_empty() && law.available.is_empty() { return true }
+    let scoped = facts.slot(map.cards.present(scope, "the occupied-country scope is not captured")?)?
+    if law.visible.is_empty() && controller == scoped { return true }
+    let e = script.triggers.Evaluator.new()
+    let texts = facts.desk.texts()?
+    script.texts.rules.law_admitted(texts.given, mut e, law, controller, scoped) catch { failure => fail map.cards.refused(failure.message) }
+}
+
+/// What the law does. None where it was not set for this country: then the file's own hover counts.
+priv fn Facts.law_hover(facts: Facts, mut speech: map.windows.land_combat.host.Speech, picked: Result<Picked, content.Refused>, resistance: record.tables.domains.politics.StateResistanceRow) -> Option<Told> fails { content.Refused } {
+    let own = read_of(picked)?
+    match own.paired {
+        .Ok(false) => return .None
+        .Ok(true) => ()
+        .Err(why) => fail map.cards.refused(why.clone())
+    }
+    let controller = facts.slot(facts.state.controller)?
+    let occupied = facts.slot(resistance.country)?
+    .Some(Told { main: facts.law_text(mut speech, facts.declared(own.token)?, controller, occupied)?, later: "" })
+}
+priv fn Facts.law_text(facts: Facts, mut speech: map.windows.land_combat.host.Speech, law: content.politics.occupation_laws.Law, controller: u32, occupied: u32) -> str fails { content.Refused } {
+    let text = map.base.with_newlines("\u{11}H${facts.say(law.token, [])?}\u{11}!", 2)
+    if !law.tooltip.is_empty() { text = "$text${facts.say(law.tooltip, [])?}" }
+    text = map.base.with_newlines(text, 2)
+    if !law.available.is_empty() {
+        let occupier = script.triggers.EventScope.of(.Country(controller))
+        occupier.r#from = .Scope(1)
+        let target = script.triggers.EventScope.of(.Country(occupied))
+        target.root = .Scope(0)
+        let conditions = conditions_text(facts.desk, mut speech, law.available, [occupier, target], controller, 0, 1, "its availability trigger")?
+        text = map.base.with_newlines("$text$conditions", 2)
+    }
+    let definitions = facts.desk.definitions
+    if definitions.gap() is .Some(why) { fail map.cards.refused(why) }
+    let own = facts.modifier_lines(law.state_modifier)?
+    text = map.base.with_newlines("$text${facts.say("OCCUPATION_POLICY_STATE_MODIFIER", [])?}\n$own", 2)
+    if law.suppressed_state_modifier is .Some(items) {
+        let suppressed = facts.modifier_lines(items)?
+        text = map.base.with_newlines("$text${facts.say("OCCUPATION_POLICY_SUPRESSED_STATE_MODIFIER", [])?}\n$suppressed", 2)
+    }
+    text
+}
+priv fn Facts.modifier_lines(facts: Facts, items: [content.parser.Item]) -> str fails { content.Refused } {
+    let (block, _) = map.windows.land_combat.texts.Block.build(facts.desk.definitions, content.script.modifiers.values(items))?
+    block.describe(facts.desk.definitions, facts.desk.words, map.windows.land_combat.texts.Describing { prefix: "  ", precision: 3 })?
+}
+/// The conditions of a script in the game's words, told to a country. `scopes` is whom they stand for, the first of them asks; `what` stands before the reason where a line cannot be told.
+fn conditions_text(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, items: [content.parser.Item], scopes: Vec<script.triggers.EventScope>, country: u32, indent: u64, mode: u8, what: str) -> str fails { content.Refused } {
+    let texts = desk.texts()?.about(country).seen_by(country)
+    let e = script.triggers.Evaluator.new()
+    let _ = e.bind(script.triggers.EventScopes.new(scopes.clone()))
+    let asked = e.event_scopes(0) catch { failure => fail map.cards.refused(failure.message) }
+    let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let text = e.describe_text(texts.given, items, script.texts.Teller { texts }, mut speech.expander, desk.words.texts, asked, indent, mode, mut refusals)?
+    if refusals.first_key_value_cloned() is .Some((why, _)) { fail map.cards.refused("$what: $why") }
+    desk.words.checked(text)?
+}
+
+// The garrison
+
+priv fn Facts.show_garrison(facts: Facts, mut out: map.windows.land_combat.host.Bindings, resistance: record.tables.domains.politics.StateResistanceRow) {
+    let sheet = facts.sheet
+    let icon = try facts.garrison_icon(resistance)
+    match icon {
+        .Ok(own) => show_icon(mut out, sheet, "template_garrison", own)
+        .Err(refusal) => withhold_named(mut out, sheet, ["template_garrison"], "state view garrison template: ${refusal.why}")
+    }
+    let text = try facts.garrison_text(resistance)
+    hover_named(mut out, sheet, "template_garrison_button", about("state view garrison template hover", text))
+    let need = try facts.garrison_need()
+    show_text(mut out, sheet, "template_need_text", about("state view garrison need", need))
+}
+/// The template that was chosen for the state, else for the country, else for all.
+fn selected_template(selections: [record.tables.domains.land.GarrisonTemplateSelection], state: u32, is_occupied: (u32) -> bool) -> Option<u64> {
+    let steps: [(bool, bool); 3] = [(true, true), (false, true), (false, false)]
+    for step in steps {
+        for own in selections {
+            let is_place = if step.0 { own.state == .Some(state) } else { own.state is .None }
+            let is_group = if own.occupied is .Some(raw) { step.1 && is_occupied(raw) } else { !step.1 }
+            if !is_place || !is_group { continue }
+            // The first of a step decides about it, also when it holds no template.
+            if own.template is .Some(_) { return own.template }
+            break
+        }
+    }
+    .None
+}
+priv fn Facts.garrison_template(facts: Facts, resistance: record.tables.domains.politics.StateResistanceRow) -> u64 fails { content.Refused } {
+    let controller = facts.slot(facts.state.controller)?
+    let occupied = facts.slot(resistance.country)?
+    map.cards.told(try facts.frame().check_complete(.CountryTemplateState))?
+    let found: Option<record.tables.domains.land.CountryTemplateStateRow> = .None
+    for raw in facts.desk.links.raws_of(controller) { if found is .None { found = map.cards.told(try facts.frame().find_by<record.tables.domains.land.CountryTemplateStateRow>(raw.to_u64()))? } }
+    let row = map.cards.present(found, "the occupier has no CountryTemplateState row")?
+    let selections = match row.garrisons {
+        .Value(.Some(own)) => own.clone()
+        .Value(.None) => fail map.cards.refused("the occupier's garrison template selections were refused when recorded")
+        .NotRecorded => fail map.cards.refused("the occupier's garrison template selections are not recorded")
+    }
+    map.cards.present(selected_template(selections, facts.state.id, { raw => facts.is_slot(raw, occupied) }), "no selection is set, and the game's last fallback template is not recorded")?
+}
+priv fn Facts.garrison_icon(facts: Facts, resistance: record.tables.domains.politics.StateResistanceRow) -> Icon fails { content.Refused } {
+    let template = facts.garrison_template(resistance)?
+    let nato = facts.desk.asked.nato
+    let row = map.cards.present(map.cards.told(try facts.frame().find_by<record.tables.domains.presentation.DivisionTemplateIconRow>(template))?, "template $template has no DivisionTemplateIcons row")?
+    if map.base.custom_icon_index(map.base.counter_custom_icon(row.custom_icon, row.custom_icon_nato, nato)) is .Some(index) {
+        let sprite = "GFX_div_templ_${index}_large"
+        if facts.desk.has_sprite(sprite) { return Icon { sprite, frame: 0 } }
+    }
+    let sprite = "GFX_unit_${std.text.from_utf8_lossy(row.priority_unit_name)}_icon_medium"
+    if !facts.desk.has_sprite(sprite) { fail map.cards.refused("the content declares no $sprite, so the game keeps the previous icon") }
+    Icon { sprite, frame: if nato { 1 } else { 0 } }
+}
+priv fn Facts.garrison_text(facts: Facts, resistance: record.tables.domains.politics.StateResistanceRow) -> str fails { content.Refused } {
+    let template = facts.garrison_template(resistance)?
+    let name = map.cards.template_name(facts.desk.words.texts, facts.frame(), template)?
+    facts.say("OCCUPATION_CHANGE_GARRISON_STATE_TEMPLATE_TOOLTIP", [("SELECTED_TEMPLATE", .Text(name)), ("OCCUPIED_STATE", .Text(facts.state_name()?))])?
+}
+priv fn Facts.garrison_need(facts: Facts) -> str fails { content.Refused } {
+    let controller = facts.slot(facts.state.controller)?
+    map.cards.told(try facts.frame().check_complete(.StateGarrisons))?
+    for raw in facts.desk.links.raws_of(controller) {
+        let row = map.cards.told(try facts.frame().find<record.tables.domains.politics.StateGarrisonRow>(record.derive.pair_key(raw, facts.state.id)))?
+        if row is .Some(own) { return need_text(own.garrison_required) }
+    }
+    fail map.cards.refused("state ${facts.state.id} has no StateGarrisons row for its controller")
+}
+fn need_text(amount: i64) -> str { if amount < 0 { "\u{11}R ! \u{11}!" } else if amount == 0 { " - " } else { game.values.fixed5.fixed5_to_string(amount, 2) } }

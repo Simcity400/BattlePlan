@@ -1,0 +1,231 @@
+/// The recorded hour as the division designer reads it, and what it comes to around one template.
+namespace map.windows.division
+
+/// What the window reads. Of the tables without a column it only has to know whether they are whole.
+priv const READS: [record.derive.Reads; 24] = [
+    record.derive.Reads { table: .DivisionTemplates, columns: "owner name name_key" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "priority_unit_name custom_icon subunits country model_category model_entity excluded_variants model_unreadable base_width layout settings" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SubunitDesigns, columns: "listing cost_modifier adjusters" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name classifier_flags display_name variant_name explicit_entity archetype_token icon_active icon_kind icon" }
+    record.derive.Reads { table: .VariantStats, columns: "" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "" }
+    record.derive.Reads { table: .VariantModules, columns: "" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "variant" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .LogisticsEquipment, columns: "token available_raw" }
+    record.derive.Reads { table: .EquipmentAvailability, columns: "token state" }
+    record.derive.Reads { table: .CountryExperience, columns: "army_raw" }
+    record.derive.Reads { table: .LendLeaseAgreements, columns: "receiver monthly" }
+    record.derive.Reads { table: .DesignCountryModifiers, columns: "value" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "token" }
+    record.derive.Reads { table: .Divisions, columns: "roster_owner template" }
+    record.derive.Reads { table: .StockByVariant, columns: "amount" }
+    record.derive.Reads { table: .CountryLocalSubunits, columns: "requirements" }
+    record.derive.Reads { table: .UnitLeaders, columns: "category kind owner formation_reference deployment_command_power" }
+    record.derive.Reads { table: .OrdersGroups, columns: "leader hq_provider" }
+    record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "template_context" }
+]
+/// The same as `campaign.art.DESIGN_READS`, which this package doesn't know.
+priv const PICTURE_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .CountryAppearance, columns: "original_tag_reference original_tag graphical_culture_2d" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "original_tag_reference original_tag dynamic_tag_boundary" }
+]
+priv fn all_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = []
+    for own in READS { reads.push(own.clone()) }
+    for own in record.derive.names.MODEL_READS { reads.push(own.clone()) }
+    for own in PICTURE_READS { reads.push(own.clone()) }
+    reads
+}
+
+/// What the window reads of the recording at an hour. One serves all windows of divisions that show this hour.
+pub struct DivisionHour {
+    /// The hours in which nothing of it changes: until then nobody has to bring or show anything again.
+    pub held: record.hour.Held
+    /// Also with what `campaign.art.DesignHour.read` wants, for whoever answers `DesignSource`.
+    pub frame: record.derive.Frame
+    /// For the game's own calculation (`facts.land.designer_reads`).
+    tables: facts.kit.Tables
+    /// The state of the world that scripts ask about: one while the lists of names are open.
+    world: Vec<script.triggers.World>
+    run: Option<u32>
+    /// The hours in which nothing changes in the frame.
+    same_frame: record.hour.Held
+    /// Another number whenever something was read.
+    version: u64
+}
+/// Before the first hour.
+pub fn DivisionHour.nothing() -> DivisionHour { DivisionHour { held: record.hour.Held.NEVER, frame: record.derive.Frame.empty(0), tables: facts.kit.Tables.none(), world: [], run: .None, same_frame: record.hour.Held.NEVER, version: 0 } }
+
+/// Whether the lists of names are open in a view. Nothing else needs scripts.
+pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool { if (try Edit.read(view_.sub_view)) is .Ok(edit) { edit.menu == .Some(.Names) } else { false } }
+
+/// Takes it to an hour, of this run or another, with what the view needs: scripts decide while the lists of names are open, and they read more. Only what
+/// has changed is read. A `sub_view` that is no text of this window counts as none here; `show` refuses it.
+///
+/// Fails when the recording was written anew since it was opened. Never in a frame: the first time some thirty tables, milliseconds (my guess); a click
+/// costs a look at which columns are there.
+pub fn DivisionHour.bring(mut own: DivisionHour, on: record.file.Recording, kept: record.hour.Kept, layers: content.layers.Layers, view_: map.windows.host.WindowView, at: record.file.RunHour) needs { content.Reading, record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if own.run != .Some(at.run) || !own.same_frame.holds(at.hour) {
+        let (frame, held) = record.derive.read_frame(on, kept, all_reads(), at)
+        own.frame = move frame
+        own.same_frame = held
+        own.version += 1
+    }
+    // What is told of a table names the hour.
+    own.frame.hour = at.hour
+    let fields = facts.land.designer_reads()
+    // Before the first hour there are no tables that could be asked.
+    let was_there = if own.run == .Some(at.run) { own.tables.held(fields).holds(at.hour) } else { false }
+    let brought = try own.tables.bring(on, kept, facts.kit.wanted(fields), at)
+    if brought is .Err(why) {
+        own = DivisionHour { version: own.version + 1, ..DivisionHour.nothing() }
+        fail why
+    }
+    if !was_there { own.version += 1 }
+    own.run = .Some(at.run)
+    own.held = own.same_frame.and(own.tables.held(fields))
+    if !asks_scripts(view_) {
+        own.world.clear()
+        return
+    }
+    // The world does not say how long it stands.
+    own.held = own.held.and(record.hour.Held.at(at.hour))
+    let before: Option<script.triggers.World> = (try own.world.pop()).ok()
+    let earlier: script.triggers.World = match move before { .Some(own) => own, .None => script.triggers.World.of(script.triggers.Rows.empty(at.hour)) }
+    let world = script.triggers.World.after(move earlier, on, kept, at, std.i32.MIN)
+    // Names whose condition asks for a role.
+    world.learn_roles(layers)
+    own.world.push(move world)
+}
+
+priv const INCOMPLETE: str = "Designer stats need every sub-unit and equipment design table in full at this hour"
+priv const DESIGN_TABLES: [record.tables.Table; 9] = [.SubunitDesigns, .VariantDefinitions, .VariantStats, .VariantUpgrades, .VariantModules, .AvailableEquipmentVariants, .SimulationFeatures, .LexicalTokens, .CountryLinks]
+/// Why nothing can be reckoned at this hour, if that is so.
+priv fn gap_of(frame: record.derive.Frame) -> Option<str> {
+    for table in DESIGN_TABLES { if (try frame.check_complete(table)) is .Err(refused) { return .Some("$INCOMPLETE: ${refused.why}") } }
+    .None
+}
+
+/// What the hour says of one kind of unit.
+struct KnownUnit {
+    unit: Unit
+    /// The group in which the choice of units has it, 0 for none, and its categories.
+    group: u32
+    types: u64
+    /// The types of equipment that it needs.
+    wants: Vec<u32>
+    /// Its place in the country's own list, and whether the country may use it.
+    listing: Option<(u32, bool)>
+    cost_modifier: record.rows.Recorded<u32>
+    adjusters: record.rows.Recorded<record.tables.domains.economy.SubunitAdjusters>
+}
+/// All units that every country has, then those that this one has changed for itself, each list by token.
+struct KnownUnits { all: Vec<KnownUnit>, shared: u64 }
+fn KnownUnits.read(frame: record.derive.Frame, designer: facts.land.Designer, tables: facts.kit.Tables, country: u32) -> KnownUnits {
+    let own = KnownUnits { all: [], shared: 0 }
+    own.add(frame, designer, tables, record.tables.domains.economy.SubunitDesignRow.GLOBAL, 0)
+    own.shared = own.all.len()
+    own.add(frame, designer, tables, country, 1)
+    own
+}
+priv fn KnownUnits.add(mut units: KnownUnits, frame: record.derive.Frame, designer: facts.land.Designer, tables: facts.kit.Tables, country: u32, local: u8) {
+    let read: Result<Vec<record.tables.domains.economy.SubunitDesignRow>, record.Invalid> = try frame.of_first(country)
+    let .Ok(rows) = read else { return }
+    for row in rows {
+        let .Some(design) = designer.subunit(tables, country, row.token) else { continue }
+        units.all.push(KnownUnit {
+            unit: Unit { token: row.token, local }, group: design.group, types: design.types, wants: [need.archetype_token for need in design.requirements]
+            listing: if row.listing is .Value(listing) { .Some((listing.ordinal, listing.unlocked)) } else { .None }, cost_modifier: row.cost_modifier, adjusters: row.adjusters.clone()
+        })
+    }
+}
+/// Only one that the hour has.
+fn KnownUnits.find(units: KnownUnits, unit: Unit) -> Option<view KnownUnit> from { units } {
+    let (first, last): (u64, u64) = if unit.local == 0 { (0, units.shared) } else { (units.shared, units.all.len()) }
+    let at = first + std.slice.partition_point(units.all.view_of()[first..last], { own => own.unit.token < unit.token })
+    if at < last && units.all[at].unit.token == unit.token { .Some(units.all[at]) } else { .None }
+}
+
+/// Everything that a click or a letter of the name leaves as it is: what the hour says of the template, its country and the country's equipment. It is kept as
+/// long as the hour holds.
+struct Around {
+    run: Option<u32>
+    version: u64
+    template: Template
+    tag: str
+    gap: Option<str>
+    units: KnownUnits
+    /// The country's modifiers that designs ask for, and why there are none.
+    modifiers: Vec<record.tables.domains.economy.DesignCountryModifierRow>
+    modifiers_gap: Option<str>
+    /// The country's modifier for the rows of battalions, if the recording means by its number what the game does.
+    height: Option<i64>
+    /// The country's army experience, in 1/100,000.
+    funds: Result<i64, str>
+    supplies: Supplies
+    /// What the country can equip a unit with, once somebody asked: one or none.
+    supply: Vec<Supply>
+    /// The designs that the country may use, once a menu showed them.
+    designs: Vec<record.tables.domains.economy.VariantDefinitionRow>
+    knows_designs: bool
+    /// What would open a closed row of battalions, once somebody asked: one or none.
+    raised: Vec<Result<Vec<str>, str>>
+}
+priv const NO_EXPERIENCE: str = "Whether the country can afford a change is read against its army experience, which the recording does not hold for this country at this hour"
+fn Around.read(given: DivisionGiven, designer: facts.land.Designer, id: u64) -> Around fails { map.windows.host.Unshown } {
+    let hour: view DivisionHour = given.hour
+    let frame: view record.derive.Frame = hour.frame
+    let template = Template.read(frame, id)?
+    let modifiers: Result<Vec<record.tables.domains.economy.DesignCountryModifierRow>, record.Invalid> = try frame.of_first(template.locals_of)
+    let (rows, modifiers_gap): (Vec<record.tables.domains.economy.DesignCountryModifierRow>, Option<str>) = match move modifiers { .Ok(own) => (own, .None), .Err(refused) => ([], .Some(refused.why.clone())) }
+    let units = KnownUnits.read(frame, designer, hour.tables, template.locals_of)
+    let supplies = Supplies.read(frame, template.id, template.owner)
+    let around = Around {
+        run: hour.run, version: hour.version, tag: tag_of(frame, template.owner), gap: gap_of(frame), units, modifiers: rows, modifiers_gap
+        funds: funds_of(frame, template.owner), supplies, supply: [], designs: [], knows_designs: false, raised: [], height: .None, template
+    }
+    let names: Option<Vec<str>> = match (try given.content.words.keyword_table()) { .Ok(tables) => .Some(tables.modifier_names.clone()), .Err(_) => .None }
+    let checked = try record.derive.modifiers.check_recording(frame, record.derive.modifiers.DIVISION_BRIGADE_HEIGHT, record.derive.modifiers.ModifierNames { held: names })
+    if checked is .Ok(_) && around.modifier(record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT, false, "") is .Ok(height) { around.height = .Some(height) }
+    around
+}
+fn Around.is_of(around: Around, hour: DivisionHour, id: u64) -> bool { around.run == hour.run && around.version == hour.version && around.template.id == id }
+priv fn funds_of(frame: record.derive.Frame, country: u32) -> Result<i64, str> {
+    let read: Result<Option<record.tables.domains.politics.CountryExperienceRow>, record.Invalid> = try frame.find_by(country.to_u64())
+    match read {
+        .Err(refused) => .Err("$NO_EXPERIENCE: ${refused.why}")
+        .Ok(.None) => .Err(NO_EXPERIENCE)
+        .Ok(.Some(row)) => if map.windows.equipment.experience_points(row.army_raw) is .Some(points) { .Ok(points) } else { .Err(NO_EXPERIENCE) }
+    }
+}
+
+/// Looks up what the country can equip units with, unless that is known.
+fn Around.learn_supply(mut around: Around, frame: record.derive.Frame) { if around.supply.is_empty() { around.supply.push(Supply.read(frame, around.template.owner)) } }
+/// The list of the best designs of each type repeats what the others have.
+priv const BEST_LIST: u64 = 2
+/// Reads the designs that the country may use, in the order of its lists, unless they are known.
+fn Around.learn_designs(mut around: Around, frame: record.derive.Frame) {
+    if around.knows_designs { return }
+    around.knows_designs = true
+    let first = around.template.owner.to_u64() << 2
+    let last = first | 3
+    let read: Result<Vec<record.tables.domains.economy.AvailableEquipmentVariantRow>, record.Invalid> = try frame.between(record.file.Key { high: first >> 32, low: first << 32 }, record.file.Key { high: last >> 32, low: last << 32 | std.u32.MAX.to_u64() })
+    let .Ok(listed) = read else { return }
+    for own in listed {
+        if own.roster_kind.to_u64() == BEST_LIST { continue }
+        let found: Result<Option<record.tables.domains.economy.VariantDefinitionRow>, record.Invalid> = try frame.find_by(own.variant)
+        if found is .Ok(.Some(design)) { around.designs.push(design) }
+    }
+}
+
+/// One of the country's modifiers. `is_implied`: one that the recorder left out counts as 0 as long as it has written the country's others.
+fn Around.modifier(around: Around, key: u32, is_implied: bool, missing: str) -> Result<i64, str> {
+    if around.modifiers_gap is .Some(why) { return .Err("$missing: $why") }
+    if std.slice.find_index(around.modifiers, { row => row.modifier == key }) is .Some(at) { return if around.modifiers[at].value is .Some(value) { .Ok(value) } else { .Err("$missing: the country's modifier ${record.derive.hex(key.to_u64())} was not readable at this hour") } }
+    if is_implied && std.slice.any(around.modifiers, { row => row.modifier == record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT }) { return .Ok(0) }
+    .Err(missing.clone())
+}

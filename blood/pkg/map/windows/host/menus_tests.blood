@@ -1,0 +1,156 @@
+/// What designers need of the host: lists that a drop-down opens, rows that are one place for the pointer, and elements that only the pointer finds.
+namespace map.windows.host
+
+const CHOICE: str = "
+	containerWindowType = { name = Choice size = { width = 200 height = 100 } clipping = no
+		background = { name = plate quadTextureSprite = GFX_plain }
+		buttonType = { name = under quadTextureSprite = GFX_button position = { x = 30 y = 40 } }
+		buttonType = { name = beside quadTextureSprite = GFX_button position = { x = 150 y = 0 } }
+		iconType = { name = secret spriteType = GFX_plain position = { x = 100 y = 80 } hide = yes }
+		dropDownBoxType = { name = roles position = { x = 10 y = 10 } clipping = no
+			expandButton = { name = open quadTextureSprite = GFX_button }
+			expandedWindow = { name = list size = { width = 60 height = 50 } clipping = no
+				gridboxType = { name = entries size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 1 }
+			}
+		}
+		dropDownBoxType = { name = closed position = { x = 10 y = 70 } expandButton = { name = open_other quadTextureSprite = GFX_button } }
+	}
+	containerWindowType = { name = Line size = { width = 20 height = 15 } buttonType = { name = one quadTextureSprite = GFX_button } }
+	containerWindowType = { name = Board size = { width = 200 height = 100 } clipping = no
+		iconType = { name = back spriteType = GFX_plain }
+		gridboxType = { name = grid position = { x = 10 y = 20 } size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 2 add_horizontal = yes }
+	}
+	windowType = { name = Old size = { x = 30 y = 40 } }"
+
+/// The place with that name among all that the pointer can hit.
+priv fn region_named(form: Form, name: str) -> Option<Region> {
+    let all: view Vec<Region> = whole_of(form).regions
+    for at in 0..all.len() { if std.text.ends_with(all[at].path, name) { return .Some(all[at].clone()) } }
+    .None
+}
+
+test "what a drop-down opens is a window by itself: its rows are named as if they lay in the window around it, and nothing below it can be hit" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of(CHOICE)?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        for is_open in [false, true, true] {
+            form.begin(given, "Choice", WindowView {})
+            for name in ["under", "beside"] { form.press(name, Press { act: .Show(name.clone()) }) }
+            if is_open {
+                form.row(given, "roles", RowAsk { name: "roles", of: .DropDown("roles"), place: .At([5, 20]), is_over: true }) { mut menu =>
+                    menu.rows(given, "entries", [RowAsk { name: "a", of: .Window("Line") }, RowAsk { name: "b", of: .Window("Line"), is_disabled: true }]) { at, mut row => row.press("one", Press { act: .Show("role:$at") }) }
+                }
+            }
+            let _ = form.finish(given)?
+            let names = [own.path.clone() for own in whole_of(form).regions.view_of()]
+            assert names == if is_open { ["Choice.beside", "a/Line.one", "b/Line.one"] } else { ["Choice.under", "Choice.beside"] }
+        }
+        let (.Some(first), .Some(second)) = (region_named(form, "a/Line.one"), region_named(form, "b/Line.one")) else { assert false }
+        assert first.path == "a/Line.one" && first.press == .Some(Press { act: .Show("role:0") }) && !first.is_disabled && second.press == .Some(Press { act: .Show("role:1") }) && second.is_disabled
+        assert second.rect[1] - first.rect[1] == 15.0f32 && second.rect[0] == first.rect[0]
+        // Elements that open nothing leave the window as it is, as in the Rust app, and nobody fills anything in.
+        for name in ["closed", "under"] {
+            let other = Form.new()
+            let filled: u64 = 0
+            other.begin(given, "Choice", WindowView {})
+            other.press("beside", Press { act: .Close })
+            other.row(given, name, RowAsk { name: "x", of: .DropDown(name.clone()), place: .At([0, 0]) }) { mut _menu => filled += 1 }
+            assert other.finish(given)? == .New && filled == 0
+            assert [own.path.clone() for own in whole_of(other).regions.view_of()] == ["Choice.beside"]
+        }
+    }
+}
+
+test "windows that drop-downs open have numbers behind the named ones, and paths of their own" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of(CHOICE)?
+        let interface: view map.gui.files.Interface = bench.interface
+        let .Some(number) = interface.number("Choice") else { assert false }
+        let window = map.gui.files.Window.numbered(map.gui.files.Given.of(interface, bench.texts, art_of(bench.art)), number)?
+        let (.Some(roles), .Some(under)) = (window.named_path("roles"), window.named_path("under")) else { assert false }
+        let .Some(opened) = interface.opened_by(roles) else { assert false }
+        assert opened.to_u64() == interface.len() && interface.name(opened) == b"list" && interface.opened_by(under) is .None
+        let own = map.gui.files.Window.numbered(map.gui.files.Given.of(interface, bench.texts, art_of(bench.art)), opened)?
+        assert own.named_path("entries") is .Some(spot) && std.text.ends_with(interface.path(spot), "entries") && own.number == opened
+    }
+}
+
+test "a row can be one place for the pointer, closed to it, and show another state while it rests there" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of(CHOICE)?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Board", WindowView {})
+        form.rows(given, "grid", [RowAsk { name: "a", of: .Window("Line") }, RowAsk { name: "b", of: .Window("Line"), is_disabled: true }]) { at, mut row =>
+            row.press_all(given, Press { act: .Show("pick:$at") })
+            row.hover_all(given, Hover { title: "Row $at" })
+            row.label_all(given, "Row $at")
+            if at == 0 { row.preview("one", "look") }
+        }
+        assert form.finish(given)? == .New
+        // The row itself and the button in it.
+        let regions: view Vec<Region> = whole_of(form).regions
+        assert [own.path.clone() for own in regions.view_of()] == ["a/Line", "a/Line.one", "b/Line", "b/Line.one"]
+        for place in 0u64..4 {
+            let at = place / 2
+            assert regions[place].press == .Some(Press { act: .Show("pick:$at") }) && regions[place].hover == .Some(Hover { title: "Row $at" }) && regions[place].label == .Some("Row $at") && regions[place].is_disabled == (at == 1)
+        }
+        assert regions[1].preview == .Some("look") && regions[0].preview is .None && regions[3].preview is .None
+        // Another state to look at is another window.
+        let version = whole_of(form).version
+        form.begin(given, "Board", WindowView {})
+        form.rows(given, "grid", [RowAsk { name: "a", of: .Window("Line") }, RowAsk { name: "b", of: .Window("Line"), is_disabled: true }]) { at, mut row =>
+            row.press_all(given, Press { act: .Show("pick:$at") })
+            row.hover_all(given, Hover { title: "Row $at" })
+            row.label_all(given, "Row $at")
+            if at == 0 { row.preview("one", "other") }
+        }
+        assert form.finish(given)? == .New && whole_of(form).version != version
+    }
+}
+
+test "the pointer finds backgrounds by their names, a whole window can be covered, and an element that was hidden can be shown again" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of(CHOICE)?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Choice", WindowView {})
+        form.press("plate", Press { act: .Close })
+        assert form.finish(given)? == .New && form.absent().is_empty()
+        assert [own.path.clone() for own in whole_of(form).regions.view_of()] == ["Choice.plate"]
+        assert whole_of(form).regions[0].press == .Some(Press { act: .Close })
+        form.begin(given, "Choice", WindowView {})
+        for name in ["under", "beside", "plate"] { form.press(name, Press { act: .Show(name.clone()) }) }
+        form.cover("")
+        assert form.finish(given)? == .New && whole_of(form).regions.is_empty()
+        form.begin(given, "Choice", WindowView {})
+        form.lay(given)
+        assert form.rect("secret") is .None && form.rect("beside") == .Some([150.0, 0.0, 20.0, 10.0])
+        // What was hidden before is shown again. What the files hide with `hide = yes` stays hidden whatever shows it, in the game as in the Rust app.
+        for (shows, seen) in [(false, false), (true, true)] {
+            form.begin(given, "Choice", WindowView {})
+            form.hide("beside")
+            if shows { form.unhide("beside") }
+            form.unhide("secret")
+            form.lay(given)
+            assert form.rect("beside") is .Some(_) == seen && form.rect("secret") is .None
+        }
+    }
+}
+
+test "pages are called as the code calls them, also where an element has the name, and a window of the old kind has a size" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of(CHOICE)?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Board", WindowView { scroll: [("grid", 2.0)] })
+        assert form.steps("grid", [0.0, 0.0, 10.0, 10.0], 5, 3) == 2
+        assert form.finish(given)? == .New && whole_of(form).regions[0].scroll is .Some(own) && own.list == "grid" && own.at == 2.0f32
+        assert form.size_of(given, "Old") == .Some([30, 40]) && form.size_of(given, "Line") == .Some([20, 15]) && form.size_of(given, "Nothing") is .None
+    }
+}

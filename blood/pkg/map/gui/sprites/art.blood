@@ -44,6 +44,8 @@ struct Shown {
     animations: Vec<map.gui.files.AnimationRecord>
     /// Which texels of its picture let the pointer through. One, for a sprite that is hit by its texels.
     alpha: Vec<map.gui.files.AlphaMask>
+    /// Of a line chart: half as wide as its lines.
+    half_width: f32 = 0.0
     /// A picture of it could not be read for now.
     again: bool = false
 }
@@ -68,8 +70,12 @@ pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
 pub fn Art.name(art: Art, sprite: map.gui.files.SpriteId) -> [u8] from { art } { if sprite.at.to_u64() < art.names.len() { art.names[sprite.at.to_u64()] } else { art.no_name } }
 fn Art.quoted(art: Art, sprite: map.gui.files.SpriteId) -> str { game.text.quoted(std.text.from_utf8_lossy(art.name(sprite))) }
 
-/// The number of a name that a file declares.
+/// The number of a name that a file declares, or that stands for a file.
 pub fn Art.find(art: Art, name: [u8]) -> Option<map.gui.files.SpriteId> {
+    if art.find_exactly(name) is .Some(found) { return .Some(found) }
+    if written_small(name) is .Some(own) { art.find_exactly(own) } else { .None }
+}
+priv fn Art.find_exactly(art: Art, name: [u8]) -> Option<map.gui.files.SpriteId> {
     let (low, high): (u64, u64) = (0, art.declared)
     while low < high {
         let middle = (low + high) / 2
@@ -111,6 +117,9 @@ fn has_bits(cells: Vec<std.sync.Atomic<u32>>) -> bool {
     false
 }
 
+/// Whether a sprite is declared whose picture was not read yet, so that it can be here later.
+pub fn Art.is_awaited(art: Art, sprite: map.gui.files.SpriteId) -> bool { sprite.at.to_u64() < art.places.len() && art.places[sprite.at.to_u64()] == ABSENT }
+
 /// The sprites that were looked for in vain since the last time.
 pub fn Art.take_asked(art: Art) -> Vec<map.gui.files.SpriteId> {
     let out: Vec<map.gui.files.SpriteId> = []
@@ -133,6 +142,12 @@ pub fn Art.animations(art: Art, sprite: map.gui.files.SpriteId) -> [map.gui.file
 pub fn Art.alpha(art: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.AlphaMask> from { art } {
     if art.shown(sprite) is .Some(own) && own.alpha.len() > 0 { return .Some(own.alpha[0]) }
     .None
+}
+/// What the lines of a chart are drawn with: the shader and half their width. None for any other sprite, and for one that is not here.
+pub fn Art.line_chart(art: Art, sprite: map.gui.files.SpriteId) -> Option<(map.gui.files.EffectId, f32)> {
+    let own = art.shown(sprite)?
+    if !(own.info.kind is .LineChart { .. }) { return .None }
+    if own.info.effect is .Ok(effect) { .Some((effect, own.half_width)) } else { .None }
 }
 fn Art.pair(art: Art, sprite: map.gui.files.SpriteId) -> Option<(Sheet, Sheet)> {
     let own = art.shown(sprite)?

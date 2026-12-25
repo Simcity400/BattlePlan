@@ -1,0 +1,185 @@
+/// What a changed template comes to: which units stand where once the game's rules have been applied, what it costs, and its figures.
+namespace map.windows.division
+
+const NO_DEFINITIONS: str = "The recording's definitions are not open, so the template cannot be edited"
+const NO_RULES: str = "Which sub-units a slot takes is read from the recorded mod stack's sub-unit definitions, which are not readable"
+const NO_REGIMENTAL: str = "How many regimental support rows a column opens is set by NMilitary REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS, which the recording's definitions do not give"
+const ROW_LIMIT: str = "Whether this country may field a fifth battalion row depends on the country's division brigade height modifier (modifier 0x264 of its modifier accumulator) and NMilitary MIN_ and MAX_DIVISION_BRIGADE_HEIGHT, which the recording does not hold for this country at this hour"
+const NOT_GROUPED: str = "The template's recorded sub-units do not follow from its recorded layout, so an edit of it is not calculated"
+priv const EDIT_COST: str = "The army experience an edit costs scales each sub-unit's change by the country's design cost modifier named by that sub-unit, which the recording does not hold for this country at this hour"
+priv const NO_COST_KEY: str = "The army experience an edit costs scales each sub-unit's change by the country modifier the sub-unit names, and the recording predates that name"
+priv const NO_COST_DEFINES: str = "The army experience an edit costs is set by NMilitary BASE_DIVISION_BRIGADE_CHANGE_COST, BASE_DIVISION_BRIGADE_GROUP_COST, BASE_DIVISION_SUPPORT_SLOT_COST and REGIMENTAL_SUPPORT_SLOT_COST_MULTIPLIER, which the recording's definitions do not give"
+/// Why the manpower, the training time and the command power of a changed template are not told.
+const CONTENT_GAPS: [str; 3] = [
+    "The recorded mod stack's sub-units do not add up to this template's recorded manpower, so an edited template's manpower is left blank"
+    "The recorded mod stack's sub-units do not give this template's recorded training time, so an edited template's training time is left blank"
+    "The recorded mod stack's sub-units' deployment costs do not add up to this army headquarters' recorded command power cost, so an edited one's is left blank"
+]
+const MANPOWER: u64 = 0
+const TRAINING: u64 = 1
+const COMMAND_POWER: u64 = 2
+priv const DEFINES: str = "NMilitary"
+
+/// Why the files' units can't be asked.
+fn no_sheets(why: str) -> str { "Sub-unit definitions are not readable from the recorded mod stack: $why" }
+/// Whether the recording's definitions are open at all.
+fn has_definitions() -> bool needs { facts.kit.Content } { !(facts.kit.Content.define(DEFINES, "MIN_DIVISION_BRIGADE_HEIGHT") is .Err(why) && why == facts.rules.NOT_OPENED) }
+
+/// A template that can be changed: what the hour and the files allow. Made for each writing of the window; what is dear in it is kept in `Around`.
+struct Editing {
+    given: DivisionGiven
+    around: view Around
+    recorded: view record.tables.base.TemplateLayout
+    /// The designs that it forbids now.
+    excluded: Vec<u64>
+    limits: Limits
+    /// The units that the open choice may offer, or why none can be. Empty while none is open: every one of them has to be spelled.
+    listed: Result<Vec<Listed>, str>
+    /// Whether the files' units come to what was recorded of manpower, training time and command power, so that they can be asked for a changed template.
+    is_sure: [bool; 3]
+    rules: Result<CostRules, str>
+}
+/// `recorded`: the template's own layout; `listed`: what `offered` says while a choice is open. Only at an hour whose tables are whole.
+/// It may not take the designer itself: a build counts what this lends as lent by every parameter, and nobody could reckon with the designer beside it.
+fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base.TemplateLayout, move listed: Result<Vec<Listed>, str>, edit: Edit, view_: map.windows.host.WindowView) -> Editing from { given, around, recorded } needs { facts.kit.Content } {
+    let editing = Editing {
+        given, around, recorded, excluded: excluded_now(edit, around.template), limits: limits_of(around, recorded, view_.is_draft)
+        listed, is_sure: [false, false, false], rules: cost_rules()
+    }
+    if editing.content_totals(recorded) is .Some(totals) && around.template.settings is .Ok(settings) {
+        editing.is_sure = [totals[MANPOWER] == settings.total_manpower.to_i64(), totals[TRAINING] == settings.training_time.to_i64(), totals[COMMAND_POWER] == settings.command_power_cost]
+    }
+    editing
+}
+/// The designs that the template forbids with the changes.
+fn excluded_now(edit: Edit, template: Template) -> Vec<u64> { if edit.excluded is .Some(own) { own.clone() } else { template.excluded.clone() } }
+fn offered(given: DivisionGiven, around: Around, designer: facts.land.Designer, unlocked_only: bool) -> Result<Vec<Listed>, str> {
+    let support = designer.support_category()?
+    let listed = listing(around.units, around.template.locals_of, support, unlocked_only, { token => designer.word(given.hour.tables, token) })?
+    // Without that every unit counts as one that can be equipped.
+    if unlocked_only && !around.supply.is_empty() { for own in mut listed { own.fielding = around.supply[0].fielding(own.wants) } }
+    .Ok(listed)
+}
+priv fn cost_rules() -> Result<CostRules, str> needs { facts.kit.Content } {
+    let change = cost_define("BASE_DIVISION_BRIGADE_CHANGE_COST")?
+    let group = cost_define("BASE_DIVISION_BRIGADE_GROUP_COST")?
+    let support = cost_define("BASE_DIVISION_SUPPORT_SLOT_COST")?
+    let regimental = cost_define("REGIMENTAL_SUPPORT_SLOT_COST_MULTIPLIER")?
+    .Ok(CostRules { change, group, support, regimental })
+}
+priv fn cost_define(name: str) -> Result<i64, str> needs { facts.kit.Content } { match facts.kit.Content.define_fixed5(DEFINES, name) { .Ok(own) => .Ok(own), .Err(why) => .Err("$NO_COST_DEFINES: $name: $why") } }
+
+// How far a template can grow
+
+/// A number of rows out of the game's defines. None for one that is no such number.
+priv fn rows_define(name: str) -> Option<u32> needs { facts.kit.Content } { if facts.kit.Content.define(DEFINES, name) is .Ok(own) && own >= 0 { .Some(own.to_u32()) } else { .None } }
+priv fn limits_of(around: Around, recorded: record.tables.base.TemplateLayout, is_draft: bool) -> Limits needs { facts.kit.Content } {
+    let brigade_rows = open_rows(recorded, rows_define("MIN_DIVISION_BRIGADE_HEIGHT"), rows_define("MAX_DIVISION_BRIGADE_HEIGHT"), around.height)
+    Limits { can_edit: is_draft || !around.template.is_locked(), is_hq: around.template.is_hq(), brigade_rows, regimental: battalions_needed() }
+}
+/// How many battalions open each row of regimental support, if all of these are whole numbers.
+priv fn battalions_needed() -> Option<Vec<u32>> needs { facts.kit.Content } {
+    let .Ok(all) = facts.kit.Content.define_fixed5_list(DEFINES, "REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS") else { return .None }
+    let needed_: Vec<u32> = []
+    for own in all {
+        if own < 0 || own % 100_000 != 0 || own / 100_000 > std.u32.MAX.to_i64() { return .None }
+        needed_.push((own / 100_000).to_u32())
+    }
+    .Some(needed_)
+}
+/// How many rows of battalions are open, as far as that is known: at least and at most. `height`: the country's modifier.
+fn open_rows(recorded: record.tables.base.TemplateLayout, least: Option<u32>, most: Option<u32>, height: Option<i64>) -> [u32; 2] {
+    let rows = recorded.regiments.rows
+    if least is .Some(low) && most is .Some(high) && height is .Some(raw) {
+        let own = std.num.min(brigade_height(raw, low, high), rows)
+        return [own, own]
+    }
+    let high = std.num.min(most ?? rows, rows)
+    guessed_rows(recorded, std.num.min(least ?? rows, high), high)
+}
+fn brigade_height(raw: i64, least: u32, most: u32) -> u32 {
+    let height = least.to_i64().saturating_add(game.number.div_euclid(raw, 100_000))
+    if height < least.to_i64() { least } else { std.num.min(height, most.to_i64()).to_u32() }
+}
+
+// Asked by the costs and the choice
+
+impl Price for Editing {
+    fn factor(own: Editing, unit: Unit) -> Result<i64, str> {
+        let .Some(known) = own.around.units.find(unit) else { return .Err("$EDIT_COST: the recording holds no sub-unit design for token ${unit.token}") }
+        match known.cost_modifier {
+            .Value(key) => own.around.modifier(key, true, EDIT_COST)
+            .NotRecorded => .Err(NO_COST_KEY)
+        }
+    }
+    fn group(own: Editing, unit: Unit) -> Result<u32, str> { if own.group_of(unit) is .Some(group) { .Ok(group) } else { .Err("$EDIT_COST: the recording holds no group for sub-unit token ${unit.token}") } }
+}
+impl Know for Editing {
+    fn group_of(own: Editing, unit: Unit) -> Option<u32> { if own.around.units.find(unit) is .Some(known) { .Some(known.group) } else { .None } }
+    fn key_of(own: Editing, token: u32) -> Option<str> { map.windows.host.word_of(own.given.hour.frame, token) }
+    fn rules_of(own: Editing, key: str) -> Option<Rules> {
+        let .Ok(sheets) = own.given.content.sheets else { return .None }
+        if sheets.subunit(key) is .Some(unit) { .Some(Rules.of(unit.sheet)) } else { .None }
+    }
+}
+
+/// The recorded template with the changes, one after the other, each with what follows from it.
+fn Editing.layout(editing: Editing, edit: Edit) -> record.tables.base.TemplateLayout {
+    let layout: record.tables.base.TemplateLayout = editing.recorded.to_owned()
+    for (slot, unit) in edit.changes {
+        if !change_layout(mut layout, slot, unit) { continue }
+        if slot.kind == LINE && unit is .Some(_) { even_out(mut layout.regiments, editing.limits.is_hq, { own => editing.group_of(own) }) }
+        settle(mut layout, editing.limits.regimental, { now, own, column => editing.keeps(now, own, column) })
+    }
+    layout
+}
+/// Whether a company may still stand beside the battalions of its column. One that nobody knows may.
+priv fn Editing.keeps(editing: Editing, layout: record.tables.base.TemplateLayout, unit: Unit, column: u32) -> bool {
+    let .Some(key) = editing.key_of(unit.token) else { return true }
+    let .Some(rules) = editing.rules_of(key) else { return true }
+    fits_column(rules, layout, column, editing)
+}
+fn Editing.state(editing: Editing, layout: record.tables.base.TemplateLayout, slot: Slot) -> State { state_of(layout, slot.kind, slot.column.to_u32(), slot.row.to_u32(), editing.limits) }
+/// The unit in every free battalion's place of a column, from a square on.
+fn Editing.fill_column(editing: Editing, edit: Edit, r#from: Slot, unit: Unit, rows: u32) -> Edit { edit.filled(r#from, unit, rows, { next, slot => editing.state(editing.layout(next), slot) == .Addable }) }
+
+fn Editing.cost(editing: Editing, layout: record.tables.base.TemplateLayout) -> Result<i64, str> {
+    match editing.rules { .Ok(rules) => cost_of(editing.recorded, layout, editing, rules), .Err(why) => .Err(why.clone()) }
+}
+fn Editing.step_cost(editing: Editing, kind: u8, current: record.tables.base.TemplateLayout, proposed: record.tables.base.TemplateLayout) -> Result<i64, str> {
+    match editing.rules { .Ok(rules) => cost_of_step(kind, editing.recorded, current, proposed, editing, rules), .Err(why) => .Err(why.clone()) }
+}
+
+// The figures
+
+fn Editing.units(editing: Editing, layout: record.tables.base.TemplateLayout) -> facts.land.TemplateUnits { facts.land.TemplateUnits { subunits: facts.land.grouped(layout), locals_of: editing.around.template.locals_of, owner: editing.around.template.owner, excluded: editing.excluded.clone() } }
+fn figures_of(mut designer: facts.land.Designer, hour: DivisionHour, units: facts.land.TemplateUnits) -> Result<facts.land.DesignerFigures, str> needs { facts.kit.Content } { match (try designer.figures(hour.tables, units)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) } }
+/// The figures with what a division costs: at least and at most.
+struct Reckoned { figures: facts.land.DesignerFigures, cost: Result<(i64, i64), str> }
+fn reckon(mut designer: facts.land.Designer, hour: DivisionHour, units: facts.land.TemplateUnits) -> Result<Reckoned, str> needs { facts.kit.Content } {
+    let figures = figures_of(mut designer, hour, units)?
+    let cost: Result<(i64, i64), str> = match (try designer.cost_range(hour.tables, units, figures)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
+    .Ok(Reckoned { figures, cost })
+}
+
+/// What the files say that all units together have of manpower, training time and command power.
+fn Editing.content_totals(editing: Editing, layout: record.tables.base.TemplateLayout) -> Option<[i64; 3]> {
+    let .Ok(sheets) = editing.given.content.sheets else { return .None }
+    let totals: [i64; 3] = [0, 0, 0]
+    for unit in facts.land.grouped(layout) {
+        let key = editing.key_of(unit.token)?
+        let known = sheets.subunit(key)?
+        let count = unit.count.to_i64()
+        totals[MANPOWER] = totals[MANPOWER].wrapping_add(known.sheet.manpower.to_i64().wrapping_mul(count))
+        totals[TRAINING] = std.num.max(totals[TRAINING], known.sheet.training_time.to_i64())
+        totals[COMMAND_POWER] = totals[COMMAND_POWER].wrapping_add(known.sheet.deployment_cost.wrapping_mul(count))
+    }
+    .Some(totals)
+}
+/// The same as far as it is sure.
+fn Editing.totals(editing: Editing, layout: record.tables.base.TemplateLayout) -> [Option<i64>; 3] {
+    let totals: [Option<i64>; 3] = [.None, .None, .None]
+    let .Some(own) = editing.content_totals(layout) else { return totals }
+    for at in 0..3u64 { if editing.is_sure[at] { totals[at] = .Some(own[at]) } }
+    totals
+}

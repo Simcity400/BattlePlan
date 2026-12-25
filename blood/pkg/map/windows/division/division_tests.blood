@@ -1,0 +1,58 @@
+/// The division designer, called as A5 calls it. Never run, because a window needs the game: the compiler looks into a signature only once somebody
+/// calls it (host/examples_tests.blood does the same). What can be asked without the game is in rules_tests.blood.
+namespace map.windows.division
+
+/// Answers as a campaign without pictures.
+struct NoPictures { asked: u64 }
+impl map.windows.equipment.DesignSource for NoPictures {
+    fn refusal(own: NoPictures) -> Option<str> { if own.asked == 0 { .Some("Equipment icon rules are unavailable: no files") } else { .None } }
+    fn find(mut own: NoPictures, icon: map.windows.host.Icon) -> map.windows.equipment.Finding {
+        own.asked += 1
+        if icon is .File(path) { .Missing(path.clone()) } else { .NotYet }
+    }
+    fn picture(own: NoPictures, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> { if own.asked > design.id { .Err("no picture of $equipment") } else { .Ok(.None) } }
+    fn pictures(own: NoPictures, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> { .Err("no pictures of $equipment for $country at ${own.asked}") }
+    fn models(own: NoPictures, country: u32, equipment: str) -> Result<Vec<str>, str> { .Err("no models of $equipment for $country at ${own.asked}") }
+    fn idea_name(own: NoPictures, ask: map.windows.equipment.IdeaAsk) -> Result<Option<map.windows.equipment.IdeaText>, str> { .Err("no name of ${ask.token} at ${own.asked}") }
+}
+/// Answers as a recording whose game files are not open.
+priv layer NoGame: facts.kit.Content {}
+
+test "the division designer can be read, shown and kept as its examples say" {
+    if std.u64.black_box(0) == 1 {
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, NoGame } { let _ = one_window(sys.missing(), sys.missing()) }
+    }
+}
+
+/// The worker's part, beside the pictures.
+priv fn is_brought(mut hour: DivisionHour, layers: content.layers.Layers, view_: map.windows.host.WindowView) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let on: record.file.Recording = sys.missing()
+    let brought = try hour.bring(on, sys.missing(), layers, view_, sys.missing())
+    on.close()
+    brought is .Ok(_) && hour.held.holds(48) && hour.frame.hour == 48
+}
+
+/// `other`: the same views, as a designer of equipment has them.
+priv fn one_window(other: map.windows.equipment.EquipmentGiven, layers: content.layers.Layers) -> u64 needs { sys.maths.C, sys.maths.C64, content.Reading, record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let shown = shown_of("template:7") catch { _ => return 0 }
+    let view_ = map.windows.host.WindowView { unlocked_only: true, is_draft: true, sub_view: .Some("{\"menu\":\"Names\"}") }
+    let hour = DivisionHour.nothing()
+    if !is_brought(mut hour, layers, view_) { return 1 }
+    let files = DivisionFiles.read(layers)
+    let given = DivisionGiven { given: other.given, files, designs: other.files, content: other.content, hour, facts: other.scripts.given.facts }
+    let source = NoPictures { asked: 0 }
+    let portraits = map.windows.equipment.Portraits.new()
+    let window = DivisionWindow.new()
+    let done = try window.show(given, mut source, mut portraits, shown, view_) { country, modifier => if country == 0 { .Err("no country") } else { .Ok(["$modifier +1"]) } }
+    let open: Vec<map.windows.AnyWindow> = [.Division(Box.new(window))]
+    let whole: u64 = source.asked + portraits.take_wanted().len()
+    for own in open { if done is .Ok(.New) && own.form().composition() is .Some(_) { whole += 1 } }
+    whole
+}
+
+test "a row names its template with the figures that it showed, and any other names none" {
+    let own = shown_of("template:7\u{1f}1200\u{1f}hardness=+12.5")?
+    assert own.template == 7 && own.hour == 1200 && own.stats == [("hardness", .Ok("12.5"))]
+    let other = try shown_of("design:7")
+    assert other is .Err(why) && why == map.windows.host.Unshown.Refused("That row names no division template.")
+}

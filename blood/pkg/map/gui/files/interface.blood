@@ -23,7 +23,12 @@ pub struct Windows {
     names: Vec<Vec<u8>>
     /// The names of all text boxes that make sprites of their names, as the files spell them.
     text_boxes: std.BTreeSet<Vec<u8>>
+    /// The windows that drop-downs open. They lie in other windows but are laid out by themselves, so each has a number behind those of the names.
+    opened: Vec<Opened>
 }
+/// A drop-down by its window and its place in there, as a `Spot` counts it.
+@derive(Copy)
+priv struct Opened { window: u32, at: u32 }
 
 /// The size of the interface that lies over a picture: it is drawn larger or smaller by `ui_scale`.
 pub fn gui_viewport(size: [u32; 2], ui_scale: f32) -> [i32; 2] {
@@ -138,7 +143,25 @@ pub fn Windows.of(move guis: content.gui.native.Guis, viewport: [i32; 2]) -> Win
     }
     let sorted: Vec<Vec<u8>> = []
     names.for_each { name => sorted.push(name.clone()) }
-    Windows { viewport, guis, names: sorted, text_boxes }
+    let opened: Vec<Opened> = []
+    for at in 0..sorted.len() {
+        if guis.template(sorted[at]) is .Some(own) && has_drop_down(own) {
+            let next: u32 = 0
+            gather_opened(own, at.to_u32(), mut next, mut opened)
+        }
+    }
+    Windows { viewport, guis, names: sorted, text_boxes, opened }
+}
+priv fn has_drop_down(element: content.gui.native.Element) -> bool {
+    if element.drop_down() is .Some(_) { return true }
+    for own in element.children { if has_drop_down(own) { return true } }
+    false
+}
+/// In the order in which a window numbers its elements.
+priv fn gather_opened(element: content.gui.native.Element, window: u32, mut next: u32, mut out: Vec<Opened>) {
+    if element.drop_down() is .Some(own) && own.expanded_window is .Some(_) { out.push(Opened { window, at: next }) }
+    next += 1
+    for own in element.nested() { gather_opened(own, window, mut next, mut out) }
 }
 priv fn gather_text_boxes(element: content.gui.native.Element, mut out: std.BTreeSet<Vec<u8>>) {
     if element.kind is .TextSprite { let _ = out.insert(element.name_bytes().to_vec()) }
@@ -164,13 +187,40 @@ pub fn Interface.number(interface: Interface, name: [u8]) -> Option<u32> {
     }
     .None
 }
+/// The number of the window that a drop-down opens. None for one that opens none, and for everything else.
+pub fn Interface.opened_by(interface: Interface, drop_down: Spot) -> Option<u32> {
+    let opened: view Vec<Opened> = interface.windows.opened
+    for at in 0..opened.len() { if opened[at].window == drop_down.window && opened[at].at == drop_down.at { return .Some((interface.windows.names.len() + at).to_u32()) } }
+    .None
+}
+/// How many windows have a name.
 pub fn Interface.len(interface: Interface) -> u64 { interface.windows.names.len() }
-pub fn Interface.name(interface: Interface, number: u32) -> [u8] from { interface } { interface.windows.names[number.to_u64()] }
+pub fn Interface.name(interface: Interface, number: u32) -> [u8] from { interface } { if number.to_u64() < interface.windows.names.len() { interface.windows.names[number.to_u64()] } else { interface.window(number).name_bytes() } }
 /// A window as the files declare it.
 pub fn Interface.window(interface: Interface, number: u32) -> view content.gui.native.Element from { interface } {
-    let .Some(own) = interface.windows.guis.template(interface.windows.names[number.to_u64()]) else { assert false }
+    let named = interface.windows.names.len()
+    if number.to_u64() < named { return interface.windows.named(number) }
+    let own = interface.windows.opened[number.to_u64() - named]
+    let left = own.at.to_u64()
+    let .Some(window) = opened_in(interface.windows.named(own.window), mut left) else { assert false }
+    window
+}
+priv fn Windows.named(windows: Windows, number: u32) -> view content.gui.native.Element from { windows } {
+    let .Some(own) = windows.guis.template(windows.names[number.to_u64()]) else { assert false }
     own
 }
+/// The window that the drop-down opens which stands `left` places behind an element.
+priv fn opened_in(element: content.gui.native.Element, mut left: u64) -> Option<view content.gui.native.Element> from { element } {
+    if left == 0 { return if element.drop_down() is .Some(own) { lent_window(own.expanded_window) } else { .None } }
+    for own in element.nested() {
+        left -= 1
+        if opened_in(own, mut left) is .Some(found) { return .Some(found) }
+        if left == 0 { return .None }
+    }
+    .None
+}
+priv fn lent_window(part: Option<Box<content.gui.native.Element>>) -> Option<view content.gui.native.Element> from { part } { match lent_box(part) { .Some(own) => .Some(own.view()), .None => .None } }
+priv fn lent_box(part: Option<Box<content.gui.native.Element>>) -> Option<view Box<content.gui.native.Element>> from { part } { match part { .Some(own) => .Some(own), .None => .None } }
 fn Interface.has_text_box(interface: Interface, name: [u8]) -> bool { interface.windows.text_boxes.contains(name.to_vec()) }
 /// The path of an element, for messages and for those who look for faults.
 pub fn Interface.path(interface: Interface, spot: Spot) -> str {

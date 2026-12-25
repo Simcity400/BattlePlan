@@ -1,0 +1,144 @@
+/// What a window and all rows in it use in turn: whoever is being written has it, and hands it back.
+namespace map.windows.host
+
+struct Kit {
+    walk: map.gui.files.Walk
+    wanted: map.gui.sprites.Wanted
+    /// The windows of the files that were made ready, with the pictures of `stamp`.
+    windows: Vec<map.gui.files.Window>
+    stamp: Stamp
+    view_: WindowView
+}
+fn Kit.new() -> Kit { Kit { walk: map.gui.files.Walk.new(), wanted: map.gui.sprites.Wanted.nothing(), windows: [], stamp: NO_STAMP, view_: WindowView {} } }
+
+/// Which pictures and flags there are, and how large the interface is on the screen, which decides where the pointer hits.
+@derive(Copy, Eq)
+struct Stamp { art: u64, flags: u64, screen: [i32; 2] }
+const NO_STAMP: Stamp = Stamp { art: 0xffff_ffff_ffff_ffff, flags: 0, screen: [0, 0] }
+priv fn Stamp.of(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Stamp {
+    let flags: u64 = 0
+    if given.pictures.flags is .Some(own) {
+        let page: u64 = if own.small.on_card.len() > 0 { own.small.on_card[0].at.to_u64() } else { 0 }
+        flags = ((page + 1) << 32) | ((own.small.version + own.large.version) & 0xffff_ffff)
+    }
+    Stamp { art: given.pictures.art.version, flags, screen: given.pictures.physical_viewport ?? [0, 0] }
+}
+
+/// Begins a window. Windows that were made with other pictures go.
+fn Kit.begin(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, view_: WindowView) {
+    let stamp = Stamp.of(given)
+    if kit.stamp != stamp {
+        kit.windows.clear()
+        kit.stamp = stamp
+    }
+    if kit.view_ != view_ { kit.view_ = view_.clone() }
+    if kit.wants() { kit.wanted = map.gui.sprites.Wanted.nothing() }
+}
+
+/// Whether something was asked for that is not there.
+fn Kit.wants(kit: Kit) -> bool { !kit.wanted.sprites.is_empty() || !kit.wanted.fonts.is_empty() || !kit.wanted.textures.is_empty() }
+
+/// Whether the files declare a sprite whose picture was not read yet. One that no file declares can't be waited for.
+priv fn is_absent(art: map.gui.sprites.Art, name: [u8]) -> bool { if art.find(name) is .Some(id) { art.places[id.at.to_u64()] == map.gui.sprites.ABSENT } else { false } }
+
+fn Kit.want_sprite(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { if is_absent(given.pictures.art, name) { let _ = kit.wanted.sprites.insert(std.bytes.of_str(name)) } }
+/// Of a file that names a picture. True if it is there, or known to be broken.
+fn Kit.want_file(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> bool {
+    if given.pictures.art.texture_file(path) is .Some(_) { return true }
+    let _ = kit.wanted.textures.insert(std.bytes.of_str(path))
+    false
+}
+/// The icons in a text.
+fn Kit.want_text(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, words: str) {
+    let bytes: [u8] = words
+    if std.bytes.find_byte(bytes, 0, bytes.len(), map.gui.files.ICON_MARK.to_u8()) >= bytes.len() { return }
+    let assets = map.gui.files.Assets.new()
+    assets.add_text(words)
+    let _ = kit.want(given, assets)
+}
+/// Notes what of all these is not there yet. True if anything is not.
+priv fn Kit.want(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, assets: map.gui.files.Assets) -> bool {
+    let (sprites, fonts, files): (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [], [])
+    assets.sprites.for_each { name => if is_absent(given.pictures.art, name) { sprites.push(name.clone()) } }
+    assets.fonts.for_each { name => if given.pictures.art.find_font(name) is .None && given.interface.registry.fonts.get_or_fallback(name) is .Some(_) { fonts.push(name.clone()) } }
+    assets.textures.for_each { path => if given.pictures.art.texture_file(path) is .None { files.push(path.clone()) } }
+    let lacks = !sprites.is_empty() || !fonts.is_empty() || !files.is_empty()
+    for name in move sprites { let _ = kit.wanted.sprites.insert(name) }
+    for name in move fonts { let _ = kit.wanted.fonts.insert(name) }
+    for path in move files { let _ = kit.wanted.textures.insert(path) }
+    lacks
+}
+
+/// The place in `windows` of one of the files' windows. None while its pictures or letters are not there, which are wanted then.
+fn Kit.window_of(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32) -> Option<u32> fails { Unshown } {
+    for at in 0..kit.windows.len() { if kit.windows[at].number == number { return .Some(at.to_u32()) } }
+    let assets = map.gui.files.Assets.new()
+    assets.add_numbered(given.interface, given.texts, number)
+    if kit.want(given, assets) { return .None }
+    let made = map.gui.files.Window.numbered(given, number) catch { map.gui.files.Unmade { why } => fail Unshown.Failed(why) }
+    kit.windows.push(made)
+    .Some((kit.windows.len() - 1).to_u32())
+}
+
+/// An element of a window that was made ready.
+fn Kit.element_of(kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, path: str) -> Option<view map.gui.files.Element> from { kit } {
+    let number = given.interface.number(name)?
+    for at in 0..kit.windows.len() {
+        if kit.windows[at].number != number { continue }
+        let window: view map.gui.files.Window = kit.windows[at]
+        return .Some(window.element(find_path(window, path)?))
+    }
+    .None
+}
+
+/// An element at names divided by `/`, as the game's own code asks for one: what a drop-down shows lies right in it. The empty name is the
+/// window itself.
+fn find_path(window: map.gui.files.Window, path: str) -> Option<map.gui.files.Spot> {
+    if path.is_empty() { return .Some(window.root()) }
+    let bytes: [u8] = path
+    let (at, from): (u64, u64) = (0, 0)
+    loop {
+        let end = std.bytes.find_byte(bytes, from, bytes.len(), '/')
+        let found = child_called(window, at, bytes[from..end])
+        if found == map.gui.files.NOTHING { return .None }
+        at = found.to_u64()
+        if end >= bytes.len() { break }
+        from = end + 1
+    }
+    .Some(window.elements[at].spot)
+}
+priv fn child_called(window: map.gui.files.Window, around: u64, name: [u8]) -> u32 {
+    let own: view map.gui.files.Element = window.elements[around]
+    for at in own.children { if content.parser.same_word(window.elements[at.to_u64()].name, name) { return at } }
+    if !(own.kind is .DropDown) { return map.gui.files.NOTHING }
+    let (expand, inner) = (own.parts[0], own.parts[2])
+    if expand != map.gui.files.NOTHING && content.parser.same_word(window.elements[expand.to_u64()].name, name) { return expand }
+    if inner != map.gui.files.NOTHING { for at in window.elements[inner.to_u64()].children { if content.parser.same_word(window.elements[at.to_u64()].name, name) { return at } } }
+    map.gui.files.NOTHING
+}
+/// The same, also among the backgrounds of a container and the parts of bars and drop-downs: what the pointer meets, not what the game's code
+/// writes to.
+fn find_any(window: map.gui.files.Window, path: str) -> Option<map.gui.files.Spot> {
+    if find_path(window, path) is .Some(found) { return .Some(found) }
+    window.named_path(path)
+}
+/// Whether an element of the window lies in another one, or is it. `around` is named as the layout names it, by the first of its path.
+fn lies_in(window: map.gui.files.Window, spot: map.gui.files.Spot, around: map.gui.files.Spot) -> bool {
+    if spot.window != window.number || spot.at >= window.count { return false }
+    let at = spot.at
+    while at != map.gui.files.NOTHING {
+        if window.elements[at.to_u64()].known.at == around.at { return true }
+        at = window.objects[at.to_u64()].parent
+    }
+    false
+}
+
+/// A scale as windows are drawn with it: in hundredths, and never smaller than a half or larger than three.
+fn even_scale(scale: f32) -> f32 {
+    if !scale.is_finite() { return 1.0 }
+    if scale < 0.5f32 { return 0.5 }
+    if scale > 3.0f32 { return 3.0 }
+    (scale * 100.0f32).round() / 100.0f32
+}
+/// Several reasons in one line.
+fn refusals_text(refusals: [map.gui.files.Refusal]) -> str { std.text.join([own.text() for own in refusals], "; ") }

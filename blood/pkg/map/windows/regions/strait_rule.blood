@@ -1,0 +1,123 @@
+/// The rule of a strait or a canal that the clicked province belongs to: who may pass, how we stand to it and why (Rust: `state_view/rule.rs`).
+namespace map.windows.regions
+
+/// The ends of the keys, in the order of `AdjacencyRule.permissions`.
+priv const STANDINGS: [str; 4] = ["_CONTESTED", "_ENEMY", "_FRIEND", "_NEUTRAL"]
+priv const NO_TRIGGER: str = "the contested relation has no trigger of its own"
+priv fn standing_of(verdict: content.map.adjacency_rules.Verdict) -> u64 { match verdict { .Contested => 0, .Enemy => 1, .Friend => 2, .Neutral => 3 } }
+
+fn Facts.show_rule(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech) {
+    // Without the rules the icon says why, and a province without one has no hover.
+    let .Ok(.Some(rule)) = required_rule(facts.desk.world, facts.province.id) else { return }
+    let told = try facts.rule_hover(mut speech, rule)
+    tell_named(mut out, facts.sheet, "province_required_rule", about("state view required rule hover", told))
+}
+/// The answer is always there; it is an option for `tell_named`.
+priv fn Facts.rule_hover(facts: Facts, mut speech: map.windows.land_combat.host.Speech, rule: content.map.adjacency_rules.AdjacencyRule) -> Option<Told> fails { content.Refused } {
+    let relation = facts.rule_relation(rule)?
+    let why = facts.rule_reason(mut speech, rule, relation)?
+    let standing: Option<u64> = if relation.verdict() is .Some(verdict) { .Some(standing_of(verdict)) } else { .None }
+    let head = facts.say("HEADER", [("KEY", .Text(facts.say(rule.name, [])?))])?
+    .Some(Told { main: "$head${facts.permissions(rule.permissions, standing, why, true)?}", later: facts.permissions(rule.permissions, standing, why, false)? })
+}
+/// How we stand to the rule at this hour.
+priv fn Facts.rule_relation(facts: Facts, rule: content.map.adjacency_rules.AdjacencyRule) -> content.units.unit_path.RuleReason fails { content.Refused } {
+    let texts = facts.desk.texts()?
+    let scripts = texts.given
+    let ways = map.cards.ways_of(facts.desk.world)?
+    // `Moves` keeps views of what it is given, so no `try` here: that would put it into a `Result` of its own, which the compiler refuses.
+    let moves = map.reads.moves.Moves.read(facts.desk.frame, facts.desk.links, scripts, ways) catch { record.Invalid { why } => fail map.cards.refused(why) }
+    moves.rule_relation(rule, facts.ours())?
+}
+
+priv fn Facts.answer(facts: Facts, set: bool) -> str fails { content.Refused } { "\u{11}${if set { "G" } else { "R" }}${facts.say(if set { "YES" } else { "NO" }, [])?}\u{11}!" }
+/// What may pass, a yes or no for each kind.
+priv fn Facts.permission_list(facts: Facts, bits: u8) -> str fails { content.Refused } {
+    let army = facts.answer(bits & content.map.adjacency_rules.ARMY != 0)?
+    let navy = facts.answer(bits & content.map.adjacency_rules.NAVY != 0)?
+    let submarines = facts.answer(bits & content.map.adjacency_rules.SUBMARINE != 0)?
+    let trade = facts.answer(bits & content.map.adjacency_rules.TRADE != 0)?
+    facts.say("PERMISSION_DESC", [("ARMY", .Text(army)), ("NAVY", .Text(navy)), ("SUBMARINES", .Text(submarines)), ("TRADE", .Text(trade))])?
+}
+/// What holds for our standing (`current`), or for the three others.
+priv fn Facts.permissions(facts: Facts, permissions: [u8; 4], standing: Option<u64>, reason: str, current: bool) -> str fails { content.Refused } {
+    let text = if standing is .None && current { reason.clone() } else { "" }
+    for at in 0..STANDINGS.len() {
+        let is_ours = standing == .Some(at)
+        if is_ours != current { continue }
+        let name = facts.say("PERMISSION${STANDINGS[at]}", [])?
+        let head = facts.say(if is_ours { "PERMISSION_CURRENT_HEADER" } else { "PERMISSION_HEADER" }, [("PERMISSION", .Text(name))])?
+        text = "$text$head\n${if is_ours { "$reason\n" } else { "" }}${facts.permission_list(permissions[at])?}\n"
+    }
+    text
+}
+
+/// Why we stand to it as we do.
+priv fn Facts.rule_reason(facts: Facts, mut speech: map.windows.land_combat.host.Speech, rule: content.map.adjacency_rules.AdjacencyRule, relation: content.units.unit_path.RuleReason) -> str fails { content.Refused } {
+    match relation {
+        .Disabled => facts.disabled_text(mut speech, rule)?
+        .Contested(first, second) => {
+            let one = facts.rule_side(mut speech, first)?
+            let other = facts.rule_side(mut speech, second)?
+            facts.say("PERMISSION_CONTESTED_DESC", [("SIDE1", .Text(one)), ("SIDE2", .Text(other))])?
+        }
+        .Enemy(country) => facts.say("PERMISSION_ENEMY_DESC", [("ENEMY", .Text(speech.names.name(facts.frame(), facts.desk.words.texts, country)?))])?
+        .Friend(country) => facts.say("PERMISSION_FRIEND_DESC", [("FRIEND", .Text(speech.names.name(facts.frame(), facts.desk.words.texts, country)?))])?
+        .Neutral => "${facts.say("PERMISSION_NEUTRAL_UNNAMED_DESC", [])?}."
+        .Held(verdict) => "${facts.say(stands_key(verdict)?, [])?}:\n${facts.condition(mut speech, rule, verdict, 1)?}"
+        .Excluded(.Neutral) => facts.failed(mut speech, rule, .Neutral, [.Enemy, .Friend])?
+        .Excluded(.Friend) => facts.failed(mut speech, rule, .Friend, [.Enemy, .Neutral])?
+        .Excluded(.Enemy) => facts.failed(mut speech, rule, .Enemy, [.Friend, .Neutral])?
+        .Excluded(.Contested) => fail map.cards.refused("Excluded(Contested) does not describe the rule's triggers")
+        .NotEnemy => facts.failed(mut speech, rule, .Neutral, [.Enemy])?
+        .NotFriendly => facts.failed(mut speech, rule, .Neutral, [.Friend])?
+        .NotNeutral => facts.failed(mut speech, rule, .Enemy, [.Neutral])?
+    }
+}
+/// The key that says that somebody stands so, and the one that says that he does not.
+priv fn stands_key(verdict: content.map.adjacency_rules.Verdict) -> str fails { content.Refused } {
+    match verdict { .Enemy => "PERMISSION_ENEMY_UNNAMED_DESC", .Friend => "PERMISSION_FRIEND_UNNAMED_DESC", .Neutral => "PERMISSION_NEUTRAL_UNNAMED_DESC", .Contested => fail map.cards.refused(NO_TRIGGER) }
+}
+priv fn fails_key(verdict: content.map.adjacency_rules.Verdict) -> str fails { content.Refused } {
+    match verdict { .Enemy => "PERMISSION_NOT_ENEMY_DESC", .Friend => "PERMISSION_NOT_FRIENDLY_DESC", .Neutral => "PERMISSION_NOT_NEUTRAL_DESC", .Contested => fail map.cards.refused(NO_TRIGGER) }
+}
+/// We stand so because these conditions do not hold for us.
+priv fn Facts.failed(facts: Facts, mut speech: map.windows.land_combat.host.Speech, rule: content.map.adjacency_rules.AdjacencyRule, shown: content.map.adjacency_rules.Verdict, conditions: [content.map.adjacency_rules.Verdict]) -> str fails { content.Refused } {
+    let text = "${facts.say(stands_key(shown)?, [])?}:\n  "
+    for verdict in conditions {
+        let head = facts.say(fails_key(verdict)?, [])?
+        let lines = facts.condition(mut speech, rule, verdict, 2)?
+        text = "$text$head:\n$lines"
+    }
+    text
+}
+/// The conditions of a standing in the game's words.
+priv fn Facts.condition(facts: Facts, mut speech: map.windows.land_combat.host.Speech, rule: content.map.adjacency_rules.AdjacencyRule, verdict: content.map.adjacency_rules.Verdict, indent: u64) -> str fails { content.Refused } {
+    let items: view Vec<content.parser.Item> = match verdict { .Enemy => rule.is_enemy, .Friend => rule.is_friend, .Neutral => rule.is_neutral, .Contested => fail map.cards.refused(NO_TRIGGER) }
+    conditions_text(facts.desk, mut speech, items.view_of(), [script.triggers.EventScope.of(.Country(facts.ours()))], facts.ours(), indent, 0, "its triggers")?
+}
+
+/// A side of a contested strait: its faction, or the country alone.
+priv fn Facts.rule_side(facts: Facts, mut speech: map.windows.land_combat.host.Speech, slot: u32) -> str fails { content.Refused } {
+    let frame = facts.frame()
+    map.cards.told(try frame.check_complete(.FactionMembers))?
+    for raw in facts.desk.links.raws_of(slot) {
+        let member = map.cards.told(try frame.find_by<record.tables.domains.world.FactionMemberRow>(raw.to_u64()))?
+        if member is .Some(own) { return facts.desk.texts()?.faction_name(mut speech.expander, own.faction)? }
+    }
+    speech.names.name(frame, facts.desk.words.texts, slot)?
+}
+/// Why nobody may pass at all, in the words of the file.
+priv fn Facts.disabled_text(facts: Facts, mut speech: map.windows.land_combat.host.Speech, rule: content.map.adjacency_rules.AdjacencyRule) -> str fails { content.Refused } {
+    let desk = facts.desk
+    let key = map.cards.lent(rule.disabled_reason)?
+    if key.is_empty() { return facts.say("PERMISSION_BLOCKED", [])? }
+    let text = desk.words.texts.localise_with(key.view_of(), []) catch { refused => fail map.cards.refused(refused.why()) }
+    if text.contains("[") {
+        let ours = facts.ours()
+        let scopes = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(ours))])
+        text = desk.texts()?.about(ours).seen_by(ours).expand_without_seed(mut speech.expander, text, scopes, "the disabled rule's reason")?
+    }
+    if text.is_empty() { return facts.say("PERMISSION_BLOCKED", [])? }
+    facts.say("PERMISSION_BLOCKED_DUE_TO", [("REASON", .Text(desk.words.checked(text)?))])?
+}

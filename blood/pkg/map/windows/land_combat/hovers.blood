@@ -1,0 +1,329 @@
+/// The hovers of the window of a battle on land: its bar, widths, tactics, planes, and the levels of both commanders (Rust: the land half of `tooltips`, and `land_terrain`).
+namespace map.windows.land_combat
+
+/// The hovers that are missing for one reason, with how often it came. They are told together.
+struct Omissions { counts: std.BTreeMap<str, u64> }
+fn Omissions.new() -> Omissions { Omissions { counts: std.BTreeMap.new() } }
+/// The text, or none and its reason noted.
+fn Omissions.take(mut omissions: Omissions, move text: Result<str, content.Refused>) -> Option<str> {
+    match move text {
+        .Ok(own) => .Some(own)
+        .Err(refusal) => {
+            map.windows.land_combat.texts.tally(mut omissions.counts, refusal.why)
+            .None
+        }
+    }
+}
+priv fn Omissions.tell(omissions: Omissions, id: u64, mut out: map.windows.land_combat.host.Bindings) { for (why, count) in omissions.counts.entries_cloned() { out.warnings.push("Land combat $id: $count hovers are omitted: $why.") } }
+
+const NULL_TACTIC: str = "nullCombatTactic"
+priv const PLANE_PARTS: [str; 3] = ["air_text", "air_count", "air_icon"]
+priv const SIDE_PARTS: [str; 9] = ["tactic", "countered_tactic_overlay", "leader_skill", "leader_skill_bg", "leader_army_hq_icon", "leader_initiative_overlay_glow", "air_text", "air_count", "air_icon"]
+priv fn refuse_parts(mut out: map.windows.land_combat.host.Bindings, prefix: str, parts: [str]) { for part in parts { out.values.set_hover("${prefix}_$part", .None, .None) } }
+
+/// Writes them all (Rust: `tooltips::bind`).
+fn Land.bind_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    let (id, words) = (battle.id, land.words())
+    if battle.details.is_empty() {
+        out.warnings.push("Land combat $id: no LandCombatDetails row, so the tactic, commander skill, HQ badge, CAS, balance and combat width hovers are omitted.")
+        out.values.refuse_hovers(["tactics_list_button", "combat_width", "combat_progress", "land_battle_progress_frame"])
+        for side in 0u64..2 { refuse_parts(mut out, side_name(side), SIDE_PARTS) }
+        return
+    }
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let omissions = Omissions.new()
+    let list = omissions.take(try words.say("TACTICS_LIST_DESC", []))
+    out.values.set_hover("tactics_list_button", list, .None)
+    let width: Option<str> = .None
+    match (try land.width_text(detail.province)) {
+        .Ok(text) => { width = .Some(text.clone()) }
+        .Err(refusal) => out.warnings.push("Land combat $id: the combat width hover is omitted: ${refusal.why}.")
+    }
+    out.values.set_hover("combat_width", width, .None)
+    let balance = omissions.take((try land.balance_text(battle)).map_err({ move refusal => content.Refused { why: "Land combat $id balance hover is omitted: ${refusal.why}" } }))
+    let story = omissions.take(try words.say("COMBAT_PROGRESS_DESC", []))
+    for path in ["combat_progress", "land_battle_progress_frame"] { out.values.set_hover(path, balance, story) }
+    for side in 0u64..2 {
+        land.bind_tactic_hover(mut out, battle, side)
+        land.bind_level_hovers(mut out, battle, side, mut omissions)
+        let glow = "${side_name(side)}_leader_initiative_overlay_glow"
+        let glows = out.values.get(glow) is .Some(widget) && !widget.hidden
+        let text: Option<str> = if glows { omissions.take(try words.say("LEADER_HAS_INITIATIVE", [])) } else { .None }
+        out.values.set_hover(glow, text, .None)
+        land.bind_plane_hovers(mut out, battle, side, mut omissions)
+    }
+    omissions.tell(id, mut out)
+}
+
+priv fn Land.width_text(land: Land, province: u32) -> str fails { content.Refused } {
+    let (words, terrain): (map.windows.land_combat.texts.Wording, view map.base.TerrainContent) = (land.words(), land.part.terrain)
+    let .Some(kind) = terrain.combat_terrain.get_view(province) else { fail content.Refused { why: "province $province has no terrain category in the content" } }
+    let .Some(widths) = terrain.combat_widths(kind) else { fail content.Refused { why: "terrain $kind is not a content terrain category" } }
+    let head = words.say("COMBAT_COMBAT_WIDTH_DESC", [])?
+    let name = words.header(words.token(kind, [])?)?
+    "$head\n\n$name${words.say("TERRAIN_COMBAT_WIDTH", [("VALUE", .Fixed5(widths[0]))])?}\n${words.say("TERRAIN_ADDITIONAL_WIDTH", [("VALUE", .Fixed5(widths[1]))])?}"
+}
+/// How the battle goes and how long it may last.
+priv fn Land.balance_text(land: Land, battle: Battle) -> str fails { content.Refused } {
+    if battle.combats.is_empty() { fail content.Refused { why: "LandCombats lacks combat ${battle.id}" } }
+    if battle.sides.is_empty() { fail content.Refused { why: "LandCombatSides lacks combat ${battle.id}" } }
+    let member = land.membership(battle.sides[0])?
+    map.windows.land_combat.texts.outlook(land.words(), land.scores_of(battle)?, member)?
+}
+/// How long both sides hold out. The words name the gap as the app does.
+fn Land.scores_of(land: Land, battle: Battle) -> [i64; 2] fails { content.Refused } {
+    let defines = land.part.scores()?
+    battle.scores(land.frame(), defines) catch { gap => fail content.Refused { why: "survival estimate: ${gap_name(gap)}" } }
+}
+priv fn gap_name(gap: map.reads.combat.ScoreGap) -> str {
+    match gap {
+        .Division(division) => "Division($division)"
+        .MaximumStrength(division) => "MaximumStrength($division)"
+        .Member { side, division } => "Member { side: $side, division: $division }"
+        .Numbers { side, division } => "Numbers { side: $side, division: $division }"
+    }
+}
+/// On which sides the country that looks takes part (Rust: `membership`).
+fn Land.membership(land: Land, row: record.tables.domains.land.LandCombatSideRow) -> [bool; 2] fails { content.Refused } { [land.is_among(row.attacker_primary, row.attacker_secondary)?, land.is_among(row.defender_primary, row.defender_secondary)?] }
+priv fn Land.is_among(land: Land, first: [u32], second: [u32]) -> bool fails { content.Refused } {
+    let unknown: Option<u32> = .None
+    for countries in [first, second] {
+        for country in countries {
+            let slot = land.desk.links.slot(country)
+            if slot == .Some(land.desk.viewer.ours) { return true }
+            if slot is .None && unknown is .None { unknown = .Some(country) }
+        }
+    }
+    if unknown is .Some(country) { fail content.Refused { why: "CountryLinks lacks participant $country" } }
+    false
+}
+
+// Tactics
+
+priv fn Land.bind_tactic_hover(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64) {
+    let (id, prefix) = (battle.id, side_name(side))
+    let sides: view [record.tables.domains.land.LandCombatSideDetails; 2] = battle.details[0].sides
+    let own: view record.tables.domains.land.LandCombatSideDetails = sides[side]
+    if own.tactic_kind == 1 && land.words().texts.get(NULL_TACTIC) is .None {
+        out.warnings.push("Land combat $id $prefix tactic: the content has no localisation $NULL_TACTIC, used by the null tactic name; the game shows the key itself, and so does the hover.")
+    }
+    let (text, later): (Option<str>, Option<str>) = (.None, .None)
+    match (try land.tactic_text(own, is_countered(own, sides[other_side(side)]), side == 0)) {
+        .Ok(found) => {
+            text = .Some(found.clone())
+            if own.tactic_kind != 0 {
+                match (try land.words().say("TACTIC_DESC", [])) {
+                    .Ok(own_text) => { later = .Some(own_text.clone()) }
+                    .Err(refusal) => out.warnings.push("Land combat $id $prefix tactic tooltip: its delayed description is omitted: ${refusal.why}.")
+                }
+            }
+        }
+        .Err(refusal) => out.warnings.push("Land combat $id $prefix tactic tooltip is omitted: ${refusal.why}.")
+    }
+    for part in ["tactic", "countered_tactic_overlay"] { out.values.set_hover("${prefix}_$part", text, later) }
+}
+priv fn Land.tactic_text(land: Land, own: record.tables.domains.land.LandCombatSideDetails, is_undone: bool, attacks: bool) -> str fails { content.Refused } {
+    match own.tactic_kind {
+        0 => land.words().say("NO_TACTIC", [])?
+        1 => tactic_lines(land.words(), std.bytes.of_str(NULL_TACTIC), if is_undone { .None } else { .Some(TacticEffects.default()) }, attacks)?
+        2 => {
+            // The name is refused before the tactic itself.
+            let _ = land.words().token(own.tactic_token, [])?
+            let effects: Option<TacticEffects> = if is_undone { .None } else { .Some(land.part.tactics.effects(own.tactic_id, own.tactic_token)?) }
+            tactic_lines(land.words(), own.tactic_token, effects, attacks)?
+        }
+        kind => fail content.Refused { why: "the recorded tactic kind $kind is none of the absent pointer (0), present null tactic (1) and content tactic (2)" }
+    }
+}
+/// What a tactic does (Rust: `tactic_description`). Without effects: that the other side undoes it. `attacks`: whether the attacker uses it.
+fn tactic_lines(words: map.windows.land_combat.texts.Wording, token: [u8], effects: Option<TacticEffects>, attacks: bool) -> str fails { content.Refused } {
+    let text = words.header(words.token(token, [])?)?
+    let .Some(own) = effects else { return "$text${words.say("TACTIC_CURRENTLY_COUNTERED", [])?}" }
+    let lines: [(i64, str, bool); 6] = [
+        (own.width, "TACTICS_COMBATWIDTH", true), (own.movement, "TACTICS_MOVEMENTSPEED_ATTACKER", attacks), (own.attacker, "TACTICS_DAMAGE_ATTACKER", attacks)
+        (own.attacker_organisation, "TACTICS_ATTACKER_ORG_DAMAGE_MODIFIER", attacks), (own.defender, "TACTICS_DAMAGE_DEFENDER", !attacks), (own.defender_organisation, "TACTICS_DEFENDER_ORG_DAMAGE_MODIFIER", attacks)
+    ]
+    for at in 0u64..6 {
+        let (value, label, is_good) = lines[at]
+        if value == 0 { continue }
+        let format = if at == 0 { "TACTICS_WIDTH_VALUE" } else if (value > 0) == is_good { "TACTICS_VALUE_POSITIVE" } else { "TACTICS_VALUE_NEGATIVE" }
+        text = "$text${words.say(label, [])?} ${words.say(format, [("VALUE", .Fixed5(value))])?}\n"
+    }
+    text
+}
+/// What the tactics of both sides do to the organisation, if they still add up to the damage that was recorded.
+@overflow(wrap)
+fn Land.organisation_effects(land: Land, battle: Battle) -> [i64; 2] fails { content.Refused } {
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    if battle.sides.is_empty() { fail content.Refused { why: "the combat's LandCombatSides row is missing" } }
+    for (side, countries) in [("attacker", battle.sides[0].attacker_primary.view_of()), ("defender", battle.sides[0].defender_primary.view_of())] {
+        if countries.is_empty() { fail content.Refused { why: "the $side's primary country set is empty" } }
+        if countries[0] == 0 { fail content.Refused { why: "the $side's first primary country is null" } }
+    }
+    let (damage, organisation): ([i64; 2], [i64; 2]) = ([0, 0], [0, 0])
+    for side in 0u64..2 {
+        let own: view record.tables.domains.land.LandCombatSideDetails = detail.sides[side]
+        if own.tactic_kind <= 1 || is_countered(own, detail.sides[other_side(side)]) { continue }
+        if own.tactic_kind != 2 { fail content.Refused { why: "side $side's tactic kind ${own.tactic_kind} is not a combat tactic" } }
+        let effects = land.part.tactics.effects(own.tactic_id, own.tactic_token)?
+        damage[0] += effects.attacker
+        damage[1] += effects.defender
+        organisation[0] += effects.attacker_organisation
+        organisation[1] += effects.defender_organisation
+    }
+    if damage != [detail.attacker_bonus, detail.defender_bonus] {
+        fail content.Refused { why: "the content tactics' damage sums [${damage[0]}, ${damage[1]}] differ from the recorded [${detail.attacker_bonus}, ${detail.defender_bonus}], so the side membership they were rebuilt for is not this hour's" }
+    }
+    organisation
+}
+
+// Levels of the commanders
+
+/// The numbers of the two modifiers that the hover of a commander's level lists.
+priv const SKILL_KEYS: [u32; 2] = [0x5f, 0x60]
+priv const NO_PROGRESS: i64 = record.tables.domains.land.LandCombatSideInputs.NO_PROGRESS
+priv const UNREAD_PROGRESS: i64 = record.tables.domains.land.LandCombatSideInputs.UNREAD_PROGRESS
+priv fn Land.bind_level_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64, mut omissions: Omissions) {
+    let (id, prefix) = (battle.id, side_name(side))
+    let own: view record.tables.domains.land.LandCombatSideDetails = battle.details[0].sides[side]
+    if own.commander == 0 {
+        refuse_parts(mut out, prefix, ["leader_skill", "leader_skill_bg", "leader_army_hq_icon"])
+        return
+    }
+    let text: Option<str> = .None
+    match (try land.level_text(battle.details[0], side)) {
+        .Ok(found) => {
+            text = .Some(found.clone())
+            match (try land.level_lines(battle.details[0], side)) {
+                .Ok(lines) => { text = .Some("$found$lines") }
+                .Err(refusal) => out.refuse("Land combat $id $prefix leader skill hover's offence and defence lines are omitted: ${refusal.why}")
+            }
+        }
+        .Err(refusal) => out.warnings.push("Land combat $id $prefix leader skill tooltip is omitted: ${refusal.why}.")
+    }
+    for part in ["leader_skill", "leader_skill_bg"] { out.values.set_hover("${prefix}_$part", text, .None) }
+    let badge = omissions.take(try land.badge_text(own.commander_name_token))
+    out.values.set_hover("${prefix}_leader_army_hq_icon", badge, .None)
+}
+priv fn Land.badge_text(land: Land, name: [u8]) -> str fails { content.Refused } {
+    let own = land.words().token(name, []) catch { content.Refused { why } => fail content.Refused { why: "the commander's recorded name: $why" } }
+    land.words().say("ARMY_HQ_BADGE_TOOLTIP", [("NAME", .Text(own))])?
+}
+priv fn Land.level_text(land: Land, detail: record.tables.domains.land.LandCombatDetailsRow, side: u64) -> str fails { content.Refused } {
+    let own: view record.tables.domains.land.LandCombatSideDetails = detail.sides[side]
+    let words = land.words()
+    let is_ours = land.is_viewers(own.commander_country) catch { content.Refused { why } =>
+        fail content.Refused { why: "whether the commander is the viewing country's, whose commander alone shows the skill progress, is unknown: $why" }
+    }
+    let skill = own.commander_skill
+    if !is_ours { return "${words.say("LEADER_SKILL_DESC", [("S", .Int32(skill))])?}\n" }
+    let .Some(inputs) = side_inputs(detail, side) else { fail content.Refused { why: "the viewing country's commander's skill progress is not recorded in this recording: $NO_SIDE_INPUTS" } }
+    let progress = inputs.skill_progress
+    if progress == UNREAD_PROGRESS { fail content.Refused { why: "the viewing country's commander's next skill level, which its skill progress divides by, could not be read at capture" } }
+    let text = if progress == NO_PROGRESS { words.say("LEADER_SKILL_AT_CAP", [("SKILL", .Int32(skill))])? } else { words.say("LEADER_SKILL_WITH_PROGRESS", [("SKILL", .Int32(skill)), ("PROGRESS", .Fixed5(progress))])? }
+    "$text\n"
+}
+/// What his level adds in attack and in defence.
+priv fn Land.level_lines(land: Land, detail: record.tables.domains.land.LandCombatDetailsRow, side: u64) -> str fails { content.Refused } {
+    let .Some(inputs) = side_inputs(detail, side) else { fail content.Refused { why: "the skill hover's offence and defence lines (keys 0x5F and 0x60 of the selected leader block) are not recorded in this recording: $NO_SIDE_INPUTS" } }
+    let .Some(values) = inputs.skill_modifiers else {
+        fail content.Refused { why: "the skill hover's offence and defence lines (keys 0x5F and 0x60 of the leader block selected for the chosen unit) could not be read at capture" }
+    }
+    let block = map.windows.land_combat.texts.Block.of_values([(SKILL_KEYS[0], values[0]), (SKILL_KEYS[1], values[1])])
+    block.describe(land.desk.definitions, land.words(), map.windows.land_combat.texts.Describing {}) catch { content.Refused { why } => fail content.Refused { why: "the skill hover's offence and defence lines: $why" } }
+}
+
+// Planes
+
+priv fn Land.bind_plane_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64, mut omissions: Omissions) {
+    let (id, prefix) = (battle.id, side_name(side))
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let .Some(shot) = detail.cas_inputs(other_side(side)) else {
+        map.windows.land_combat.texts.tally(mut omissions.counts, "the CAS hover's prevented damage and anti-air effectiveness (STR_PREVENT, ORG_PREVENT, AA_EFFECTIVENESS over the side's anti-air cache and prevented-damage fields) are not recorded in this recording")
+        refuse_parts(mut out, prefix, PLANE_PARTS)
+        return
+    }
+    let rules = land.rules() catch { content.Refused { why } => {
+        out.warnings.push("Land combat $id $prefix CAS tooltip is omitted: the land combat defines are unavailable ($why).")
+        refuse_parts(mut out, prefix, PLANE_PARTS)
+        return
+    } }
+    let (text, later): (Option<str>, Option<str>) = (.None, .None)
+    match (try land.plane_text(battle, side, shot, rules)) {
+        .Ok(found) => {
+            text = .Some(found.clone())
+            match (try land.plane_details(battle, side, rules)) {
+                .Ok(own) => { later = .Some(own.clone()) }
+                .Err(refusal) => out.warnings.push("Land combat $id $prefix CAS tooltip: its delayed detail is omitted: ${refusal.why}.")
+            }
+        }
+        .Err(refusal) => out.warnings.push("Land combat $id $prefix CAS tooltip is omitted: ${refusal.why}.")
+    }
+    for part in PLANE_PARTS { out.values.set_hover("${prefix}_$part", text, later) }
+}
+/// How much the anti-air of the enemy lowers the damage of planes.
+@overflow(wrap)
+priv fn anti_air_effect(anti_air: i64, rules: LandRules) -> i64 fails { content.Refused } {
+    let defence = game.values.movement.air_defense_value(anti_air, rules.air_superiority[0], rules.air_superiority[1]) catch { game.Refused { why } => fail content.Refused { why: "the opposing anti-air defence cannot be evaluated: $why" } }
+    std.num.min(map.windows.land_combat.texts.times(defence, rules.anti_air[0]), rules.anti_air[1])
+}
+/// `shot`: the anti-air of the enemy, and the damage that it prevented.
+@overflow(wrap)
+priv fn Land.plane_text(land: Land, battle: Battle, side: u64, shot: (i64, [i64; 2]), rules: LandRules) -> str fails { content.Refused } {
+    let words = land.words()
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let enemy: view record.tables.domains.land.LandCombatSideDetails = detail.sides[other_side(side)]
+    let (strength, organisation): (i64, i64) = (0, 0)
+    for unit in enemy.committed {
+        let .Some(state) = told(try map.reads.combat.condition_of(land.frame(), unit))? else { fail content.Refused { why: "opposing committed ${map.reads.combat.condition_gap(land.frame(), unit)}" } }
+        strength += state.strength
+        organisation += state.organisation
+    }
+    let effect = anti_air_effect(shot.0, rules)?
+    let role = words.say(if side == 0 { "ATTACKING" } else { "DEFENDING" }, [])?
+    words.say("LAND_COMBAT_CAS_INFO_TOOLTIP", [
+        ("NUM", .Int32(planes_of(detail.sides[side]))), ("SIDE", .Text(role)), ("STR", .Fixed5(enemy.damage[0])), ("STR_MAX", .Fixed5(strength)), ("ORG", .Fixed5(enemy.damage[1])), ("ORG_MAX", .Fixed5(organisation))
+        ("KILL", .Int32(enemy.air_kills.to_i32())), ("STR_PREVENT", .Fixed5(shot.1[0])), ("ORG_PREVENT", .Fixed5(shot.1[1])), ("AA_EFFECTIVENESS", .Fixed5(effect))
+    ])?
+}
+/// How many planes find room over the enemy.
+@overflow(wrap)
+priv fn Land.plane_details(land: Land, battle: Battle, side: u64, rules: LandRules) -> str fails { content.Refused } {
+    let sum: i64 = 0
+    for unit in battle.details[0].sides[other_side(side)].committed {
+        // The app looks a division up by its number alone; the last row of it counts.
+        let member = battle.member(1, unit) ?? battle.member(0, unit) ?? std.u64.MAX
+        if member == std.u64.MAX { fail content.Refused { why: "opposing committed division $unit has no LandCombatDivisions row" } }
+        let .Some(width) = division_width(battle.row(member)) else { fail content.Refused { why: "opposing committed division $unit's width modifiers have an unsupported eligibility callback" } }
+        sum += width
+    }
+    land.words().say("LAND_COMBAT_CAS_INFO_TOOLTIP_DETAIL", [("MAX_PLANES", .Int32(map.windows.land_combat.texts.rounded(map.windows.land_combat.texts.times(sum, rules.planes_per_width))))])?
+}
+
+// The ground (Rust: `land_terrain::bind`)
+
+/// What the ground does, over its picture.
+fn Land.bind_ground_hover(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    let id = battle.id
+    let dropped: Vec<str> = []
+    let (title, body): (Option<str>, Option<str>) = (.None, .None)
+    match (try land.ground_text(mut out, battle, mut dropped)) {
+        .Ok(found) => {
+            title = .Some(found.0.clone())
+            body = .Some(found.1.clone())
+        }
+        .Err(refusal) => out.refuse("Land combat $id terrain hover is omitted: ${refusal.why}.")
+    }
+    for name in dropped { out.refuse("Land combat $id terrain modifier $name is not registered; its hover line is omitted.") }
+    out.values.set_hover("terrain_picture", title, body)
+}
+priv fn Land.ground_text(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle, mut dropped: Vec<str>) -> (str, str) fails { content.Refused } {
+    if battle.combats.is_empty() { fail content.Refused { why: "LandCombats row is unavailable" } }
+    let .Some(name) = land.part.terrain.combat_terrain.get_view(battle.combats[0].province) else { fail content.Refused { why: "the combat province has no content terrain category" } }
+    let kinds: view content.script.terrain.TerrainDefinitions = land.desk.world.basis().terrain
+    let .Some(at) = kinds.category(name) else { fail content.Refused { why: "content terrain category $name is absent" } }
+    for why in kinds.skipped { out.refuse("Land terrain reader: $why") }
+    let title = land.words().token(kinds.categories[at].name, [])?
+    land.desk.definitions.check()?
+    (title, map.windows.land_combat.texts.terrain_effects(land.words(), kinds.categories[at], land.desk.definitions, mut dropped)?)
+}

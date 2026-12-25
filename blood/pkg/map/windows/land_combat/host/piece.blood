@@ -1,0 +1,416 @@
+/// A window of the interface that is filled from values, as it stands from picture to picture: the one that was opened, or a row of it (Rust: `Retained` in gui.rs).
+///
+/// A picture goes through it in this order: `write` puts the values into its elements; `fill` makes its rows and finds their places (filling.blood); `show` asks what the pointer does, lets its clocks run and
+/// lays it out with its rows (showing.blood). Each step does only what differs from the last picture.
+namespace map.windows.land_combat.host
+
+/// A window of the files made ready for all pieces that are made of it.
+struct Template {
+    name: str
+    window: map.gui.files.Window
+    /// By the number of an element: its path counted from the window, such as `attacker_window/list`, and the number behind the last element that lies in it.
+    paths: Vec<str>
+    ends: Vec<u32>
+    /// What can be scrolled where the path of an element leads.
+    scrolls: Vec<Scrolls>
+    /// A font that it names was not there yet when it was made, so it is made anew once more pictures and fonts have come.
+    lacks_font: bool
+}
+@derive(Copy, Eq)
+struct Scrolls { sideways: bool, upright: bool, text: bool }
+
+fn Template.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Template fails { map.gui.files.Unmade } { Template.changed(given, name, [])? }
+/// `container`: one that takes the place of the window's own, or none.
+fn Template.changed(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, container: [content.gui.native.Container]) -> Template fails { map.gui.files.Unmade } {
+    let window = map.gui.files.Window.new(given, name)?
+    for own in container { window.elements[0].fields = .Container(Box.new(own.clone())) }
+    let count = window.len()
+    let paths: Vec<str> = Vec.with_capacity(count)
+    let ends: Vec<u32> = Vec.with_capacity(count)
+    for at in 0..count {
+        let around = if at == 0 { 0u64 } else { window.objects[at].parent.to_u64() }
+        let own = std.text.from_utf8_lossy(window.elements[at].name)
+        let path: str = if at == 0 { "" } else if paths[around].is_empty() { own } else { "${paths[around]}/$own" }
+        paths.push(path)
+        ends.push(at.to_u32() + 1)
+    }
+    // What lies in an element has the numbers right behind it.
+    for back in 1..count {
+        let at = count - back
+        let around = window.objects[at].parent.to_u64()
+        if ends[at] > ends[around] { ends[around] = ends[at] }
+    }
+    let scrolls: Vec<Scrolls> = Vec.with_capacity(count)
+    for path in paths { scrolls.push(scrolls_at(window, path)) }
+    let lacks_font = lacks_a_font(given, window)
+    Template { name: name.clone(), window, paths, ends, scrolls, lacks_font }
+}
+priv fn scrolls_at(window: map.gui.files.Window, path: str) -> Scrolls {
+    let .Some(spot) = window.named_path(path) else { return Scrolls { sideways: false, upright: false, text: false } }
+    let element: view map.gui.files.Element = window.element(spot)
+    let (sideways, upright): (bool, bool) = (false, false)
+    if element.container() is .Some(own) {
+        sideways = !own.horizontal_scrollbar.is_empty()
+        upright = !own.vertical_scrollbar.is_empty()
+    }
+    Scrolls { sideways, upright, text: element.text_box() is .Some(box_) && !box_.scrollbar_type.is_empty() }
+}
+priv fn lacks_a_font(given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window) -> bool {
+    let art: view map.gui.sprites.Art = given.pictures.art
+    for element in window.elements {
+        if element.text_box() is .Some(own) && !own.font.is_empty() && art.find_font(own.font) is .None { return true }
+        if element.button() is .Some(own) && !own.font.is_empty() && art.find_font(own.font) is .None { return true }
+    }
+    false
+}
+/// Whether pictures of a window of the files are still to come. Asking has them read.
+fn lacks_art(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> bool {
+    let assets = map.gui.files.Assets.new()
+    if !assets.add_window(given.interface, given.texts, name) { return false }
+    let art: view map.gui.sprites.Art = given.pictures.art
+    let lacks = false
+    for own in assets.sprites.to_vec_cloned() { if art.find(own) is .Some(id) && art.sprite(id) is .None { lacks = true } }
+    // Letters that the files declare come with `want_later`. A font that no file has never comes.
+    for own in assets.fonts.to_vec_cloned() { if art.find_font(own) is .None && given.interface.registry.fonts.get_or_fallback(own) is .Some(_) { lacks = true } }
+    lacks
+}
+
+/// What the work of a picture has at hand. `missing` has the windows that the files do not have, each with the reason.
+@derive(Copy)
+struct Kit { now: Presented, templates: [Template], missing: [(str, str)] }
+/// The window that a row is made of, among those that are ready.
+fn Kit.template_of(kit: Kit, all: Lent, row: RowAt) -> Option<u64> {
+    for at in 0..kit.templates.len() { if kit.templates[at].name == all.template(row) { return .Some(at) } }
+    .None
+}
+/// Which values and which art a picture shows. Equal ones need not be looked at again.
+fn Kit.stamp(kit: Kit) -> (u64, u64, u64) { (kit.now.version, kit.now.art_stamp, kit.now.flag_stamp) }
+fn Kit.laying(kit: Kit) -> map.gui.files.LayFor { map.gui.files.LayFor { regions: true, stamp: kit.now.art_stamp, flag_stamp: .Some(kit.now.flag_stamp) } }
+
+struct Piece {
+    /// Its window among the templates.
+    template: u64
+    /// For a row: the grid that it stands in, and what names it there.
+    grid: map.gui.files.Spot
+    key: u64
+    instance: map.gui.files.Instance
+    pointer: map.gui.files.PointerState
+    rows: Vec<Piece> = []
+    /// Where the rows lie, group by group, and those that the last layout shows.
+    places: Vec<Places> = []
+    seats: Vec<Seat> = []
+
+    /// The paths of the last values, which widget speaks for which element (`NO_WIDGET`: none), and the paths that lead nowhere.
+    names: Vec<str> = []
+    widget_of: Vec<u32> = []
+    absent: Vec<str> = []
+    /// What was written into each element.
+    knows: Vec<Written> = []
+    looks: Vec<Look> = []
+    /// The art that it was written with, and the values and art that its rows were filled with.
+    art: Option<(u64, u64)> = .None
+    filled: Option<(u64, u64, u64)> = .None
+    /// Whether anything was written since the rows were filled.
+    has_new: bool = false
+    /// The entry of a battle at sea: what it was fitted for, and its size then.
+    fitted: Option<(Fitting, [i32; 2])> = .None
+    /// The elements that show a picture which is still to come.
+    waiting: Vec<u32> = []
+
+    /// What it cannot show: by element, of the entry's fitting, of its rows, and of the last layout.
+    faults: Vec<Fault> = []
+    unfit: Vec<str> = []
+    told: std.BTreeMap<str, u64>
+    moment: std.BTreeMap<str, u64>
+
+    /// It cannot be laid out at all with these values.
+    is_failed: bool = false
+    /// Whether the last picture showed it.
+    is_laid: bool = false
+    /// Whether its layout is another one than that which the rows were put into.
+    is_fresh: bool = false
+    /// Rises with every other layout. It begins at `first_number`, so that no row is taken for one that stood there before it.
+    made: u64
+    /// The revision of the instance when its rows were filled.
+    settled_at: u64 = 0
+    /// The rows that its grids and lists were filled with.
+    groups: Vec<GroupAt> = []
+
+    /// Where the pointer was in the last picture, whether its button was down, the row that it was over, and whether the layout shows what it does.
+    pointed_at: Option<map.gui.files.PointerPlace> = .None
+    is_held: bool = false
+    over: Option<u64> = .None
+    is_pointed: bool = false
+}
+@derive(Copy, Eq)
+enum Written { Nothing, Bare, Said }
+/// Why an element does not show what it was given.
+struct Fault { element: u32, line: str }
+const NO_WIDGET: u32 = 0xffff_ffff
+
+fn Piece.new(template: u64, grid: map.gui.files.Spot, key: u64, move instance: map.gui.files.Instance) -> Piece {
+    Piece { template, grid, key, instance, pointer: map.gui.files.PointerState.new(), told: std.BTreeMap.new(), moment: std.BTreeMap.new(), made: first_number() }
+}
+/// The line of the report about an element (Rust: `count`).
+fn gui_line(path: str, why: str) -> str { "Combat GUI $path: $why" }
+
+/// What of a widget is written into its element. Its hovers are not: the pointer asks the widget itself.
+@derive(Eq)
+struct Look {
+    text: Option<str> = .None
+    text_scroll_lines: bool = false
+    sprite: Option<str> = .None
+    retain_sprite: bool = false
+    flag: Option<str> = .None
+    fill: Option<f32> = .None
+    progress: Option<i32> = .None
+    frame: Option<u32> = .None
+    rotation: Option<f32> = .None
+    stretch: Option<f32> = .None
+    scale: Option<f32> = .None
+    caret: Option<u64> = .None
+    opacity: Option<f32> = .None
+    color: Option<[f32; 4]> = .None
+    enabled: Option<bool> = .None
+    hidden: bool = false
+    size: Option<[f32; 2]> = .None
+    offset: [f32; 2] = [0.0, 0.0]
+}
+fn Widget.look(widget: Widget) -> Look {
+    Look {
+        text: widget.text.clone(), text_scroll_lines: widget.text_scroll_lines, sprite: widget.sprite.clone(), retain_sprite: widget.retain_sprite, flag: widget.flag.clone(), fill: widget.fill, progress: widget.progress
+        frame: widget.frame, rotation: widget.rotation, stretch: widget.stretch, scale: widget.scale, caret: widget.caret, opacity: widget.opacity, color: widget.color, enabled: widget.enabled, hidden: widget.hidden
+        size: widget.size, offset: widget.offset
+    }
+}
+/// Whether a widget still looks like this.
+fn Look.fits(look: Look, widget: Widget) -> bool {
+    look.hidden == widget.hidden && look.text == widget.text && look.sprite == widget.sprite && look.frame == widget.frame && look.fill == widget.fill && look.progress == widget.progress && look.flag == widget.flag
+        && look.color == widget.color && look.opacity == widget.opacity && look.offset == widget.offset && look.enabled == widget.enabled && look.rotation == widget.rotation && look.stretch == widget.stretch
+        && look.scale == widget.scale && look.size == widget.size && look.caret == widget.caret && look.retain_sprite == widget.retain_sprite && look.text_scroll_lines == widget.text_scroll_lines
+}
+
+/// Puts the values into the elements that show something else (Rust: `apply`, which writes every element at each new hour). True when anything was written.
+///
+/// What lies in a container is written with it, because showing or hiding a container goes through all of it. With other pictures or flags everything is written: a name may stand for something now.
+fn Piece.write(mut piece: Piece, kit: Kit, values: Values, mut walk: map.gui.files.Walk) -> bool {
+    let own: view Template = kit.templates[piece.template]
+    let count = own.window.len()
+    let art = (kit.now.art_stamp, kit.now.flag_stamp)
+    let is_new = piece.art != .Some(art)
+    piece.art = .Some(art)
+    if piece.knows.len() != count {
+        piece.knows = Vec.filled(count, Written.Nothing)
+        piece.looks = Vec.from_fn(count) { _ => Look {} }
+    }
+    piece.find_widgets(own.window, values)
+    let wrote = false
+    let forced: u64 = 0
+    // The window itself is shown and hidden by whoever has it.
+    for at in 1..count {
+        if own.paths[at].is_empty() { continue }
+        let said = piece.widget_of[own.window.elements[at].known.at.to_u64()]
+        if !is_new && at >= forced && piece.stands(at, said, values) { continue }
+        piece.write_element(kit.now.given, own, at, values, said, mut walk)
+        let end = own.ends[at].to_u64()
+        if end > at + 1 && end > forced { forced = end }
+        wrote = true
+    }
+    if wrote { piece.has_new = true }
+    wrote
+}
+/// Whether an element shows what is said of it. A frame of an animation runs on, so it is set again each time.
+priv fn Piece.stands(piece: Piece, at: u64, said: u32, values: Values) -> bool {
+    match piece.knows[at] {
+        .Nothing => false
+        .Bare => said == NO_WIDGET
+        .Said => {
+            if said == NO_WIDGET || !piece.looks[at].fits(values.widgets[said.to_u64()]) { return false }
+            piece.looks[at].frame is .None || piece.instance.nodes[at].runtime.clock is .None
+        }
+    }
+}
+/// Finds which widget speaks for which element. The paths are mostly those of the last time.
+priv fn Piece.find_widgets(mut piece: Piece, window: map.gui.files.Window, values: Values) {
+    let is_same = piece.widget_of.len() > 0 && piece.names.len() == values.names.len()
+    if is_same { for at in 0..piece.names.len() { if piece.names[at] != values.names[at] { is_same = false } } }
+    if is_same { return }
+    piece.names = values.names.clone()
+    piece.absent.clear()
+    piece.widget_of = Vec.filled(window.len(), NO_WIDGET)
+    // Of several paths that lead to one element the last counts.
+    for at in values.order {
+        let path: view str = values.names[at.to_u64()]
+        if window.named_path(path) is .Some(spot) { piece.widget_of[window.element(spot).known.at.to_u64()] = at } else { piece.absent.push(path.to_owned()) }
+    }
+}
+
+priv const NO_TEXT: str = "—"
+priv fn Piece.write_element(mut piece: Piece, given: map.gui.files.Given<map.gui.sprites.WindowArt>, own: Template, at: u64, values: Values, said: u32, mut walk: map.gui.files.Walk) {
+    let window: view map.gui.files.Window = own.window
+    let element: view map.gui.files.Element = window.elements[at]
+    let (spot, number) = (element.spot, at.to_u32())
+    piece.faults.retain { fault => fault.element != number }
+    piece.waiting.retain { other => other != number }
+    let has_words = element.text_box() is .Some(_) || element.button() is .Some(button) && !button.font.is_empty()
+    if said == NO_WIDGET {
+        if has_words {
+            piece.instance.control(window, spot, { mut one => one.resolved_flags = false })
+            piece.instance.set_text(given, window, spot, NO_TEXT, mut walk)
+        }
+        piece.set_own_sprite(given, window, at)
+        piece.instance.set_hide_flag(window, spot, element.hide)
+        if element.hide { piece.instance.hide(window, spot) } else { piece.instance.gui_show(window, spot) }
+        piece.instance.control(window, spot, { mut one =>
+            one.progress = .None
+            one.frame = .None
+            one.offset = .None
+            one.rotation = .None
+            one.stretch = .None
+            one.scale = .None
+            one.caret = .None
+            one.color = .None
+            one.shield = .None
+            one.texture = .None
+            one.enabled = .None
+        })
+        piece.knows[at] = .Bare
+        return
+    }
+    let widget: view Widget = values.widgets[said.to_u64()]
+    let path: view str = own.paths[at]
+    if has_words || widget.text is .Some(_) {
+        let is_said = widget.text is .Some(_)
+        piece.instance.control(window, spot, { mut one => one.resolved_flags = is_said })
+        if widget.text is .Some(text) { piece.instance.set_text(given, window, spot, text.clone(), mut walk) } else { piece.instance.set_text(given, window, spot, NO_TEXT, mut walk) }
+        if widget.text_scroll_lines {
+            let lines = if widget.text is .Some(text) { line_ends(text) } else { 0u64 }
+            let done = try piece.instance.set_text_scroll_lines(given, window, spot, lines, mut walk)
+            if done is .Err(refused) { for why in refused.all { piece.fault(number, path, why.detail) } }
+        }
+    }
+    if !widget.retain_sprite {
+        if widget.sprite is .Some(name) {
+            piece.instance.set_sprite(given, window, spot, name, setter_of(element))
+            let art: view map.gui.sprites.Art = given.pictures.art
+            if art.find(name) is .Some(id) && art.sprite(id) is .None { piece.waiting.push(number) }
+        } else { piece.set_own_sprite(given, window, at) }
+    }
+    piece.instance.set_hide_flag(window, spot, widget.hidden)
+    if widget.hidden { piece.instance.hide(window, spot) } else { piece.instance.gui_show(window, spot) }
+    if widget.opacity is .Some(opacity) && element.container() is .Some(_) { piece.instance.set_opacity(window, spot, opacity, true) }
+    if widget.frame is .Some(frame) { piece.instance.set_frame(window, spot, frame.wrapping_add(1).to_i32()) } else { piece.instance.control(window, spot, { mut one => one.frame = .None }) }
+    let kind = sprite_kind(given.pictures.art, element, widget)
+    let progress = piece.progress_of(number, path, widget, kind)
+    let (shield, texture) = piece.flag_of(given.pictures, window, spot, path, widget, kind)
+    let color: Option<[f32; 4]> = if widget.color is .Some(_) { widget.color } else if widget.opacity is .Some(opacity) { .Some([1.0, 1.0, 1.0, opacity]) } else { .None }
+    piece.instance.control(window, spot, { mut one =>
+        one.progress = progress
+        one.offset = .Some(whole(widget.offset))
+        one.rotation = widget.rotation
+        one.stretch = widget.stretch
+        one.scale = widget.scale
+        one.caret = widget.caret
+        one.color = color
+        one.shield = shield
+        one.texture = texture
+        one.enabled = widget.enabled
+    })
+    if widget.size is .Some(_) && widget.flag is .None && element.container() is .None { piece.fault(number, path, "runtime drawable size has no native setter binding") }
+    piece.knows[at] = .Said
+    piece.looks[at] = widget.look()
+}
+priv fn Piece.fault(mut piece: Piece, element: u32, path: str, why: str) { piece.faults.push(Fault { element, line: gui_line(path, why) }) }
+priv fn line_ends(text: str) -> u64 {
+    let bytes: [u8] = text
+    let count: u64 = 0
+    for letter in bytes { if letter == '\n' { count += 1 } }
+    count
+}
+/// A point in whole pixels, cut as the game cuts it.
+fn whole(at: [f32; 2]) -> [i32; 2] { [content.parser.truncate_f32(at[0]), content.parser.truncate_f32(at[1])] }
+/// The text of an option, lent.
+fn lent(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
+
+priv fn setter_of(element: map.gui.files.Element) -> map.gui.files.SpriteSetter { if element.kind is .Icon { .Icon } else { .ButtonStandard } }
+/// Puts the sprite of the file back.
+priv fn Piece.set_own_sprite(mut piece: Piece, given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window, at: u64) {
+    let element: view map.gui.files.Element = window.elements[at]
+    if element.icon() is .Some(icon) { piece.instance.set_sprite(given, window, element.spot, icon.sprite, setter_of(element)) } else if element.button() is .Some(button) { piece.instance.set_sprite(given, window, element.spot, button.sprite, setter_of(element)) }
+}
+/// What kind of picture an element shows with a widget. None: it has none, or it is not there.
+priv fn sprite_kind(art: map.gui.sprites.Art, element: map.gui.files.Element, widget: Widget) -> Option<map.gui.files.SpriteKind> {
+    let id: Option<map.gui.files.SpriteId> = if widget.sprite is .Some(name) { art.find(name) } else if element.icon() is .Some(icon) { art.find(icon.sprite) } else if element.button() is .Some(button) { art.find(button.sprite) } else { .None }
+    let .Some(own) = id else { return .None }
+    let .Some(info) = art.sprite(own) else { return .None }
+    .Some(info.kind)
+}
+/// How many steps of its bar an element shows.
+priv fn Piece.progress_of(mut piece: Piece, element: u32, path: str, widget: Widget, kind: Option<map.gui.files.SpriteKind>) -> Option<i32> {
+    let steps: Option<i32> = if kind is .Some(.Progress { steps: own, .. }) { .Some(own) } else { .None }
+    if widget.progress is .Some(value) {
+        if steps is .Some(_) { return .Some(value) }
+        piece.fault(element, path, "bound integer progress has no native progress-bar drawable")
+    } else if widget.fill is .Some(fill) {
+        if steps is .Some(many) { return .Some(content.parser.truncate_f32(fill * many.to_f32())) }
+        piece.fault(element, path, "bound progress value has no native progress-bar drawable")
+    }
+    .None
+}
+/// The flag of an element: a country's number for a shield with a mask, else a picture. One that is not there hides the element.
+priv fn Piece.flag_of(
+    mut piece: Piece, art: map.gui.sprites.WindowArt, window: map.gui.files.Window, spot: map.gui.files.Spot, path: str, widget: Widget, kind: Option<map.gui.files.SpriteKind>
+) -> (Option<i32>, Option<map.gui.files.Texture>) {
+    let .Some(key) = lent(widget.flag) else { return (.None, .None) }
+    if kind is .Some(.MaskedShield { .. }) {
+        let shield = shield_of(art, key)
+        if shield is .Some(_) { return (shield, .None) }
+        piece.fault(spot.at, path, "resolved flag $key was not included in this combat presentation")
+    } else {
+        let found: Option<map.gui.files.Texture> = if art.flags is .Some(flags) { flags.small.cell(key, true) } else { .None }
+        if found is .Some(cell) { return (.None, .Some(if widget.size is .Some(size) { map.gui.files.Texture { size: whole(size), ..cell } } else { cell })) }
+        piece.fault(spot.at, path, "resolved flag atlas key $key is unavailable")
+    }
+    piece.instance.hide(window, spot)
+    (.None, .None)
+}
+/// The number of a country that shows the flag with a key: the best of its flags that there is a picture of.
+priv fn shield_of(art: map.gui.sprites.WindowArt, key: str) -> Option<i32> {
+    let .Some(flags) = art.flags else { return .None }
+    for at in 0..flags.countries.slots.len() {
+        let .Some(country) = flags.countries.slots[at] else { continue }
+        for own in country.keys {
+            if !flags.large.contains(own) { continue }
+            if own == key { return .Some(at.to_i32()) }
+            break
+        }
+    }
+    .None
+}
+
+/// Whether something of it runs by itself.
+fn Piece.is_active(piece: Piece, templates: [Template]) -> bool { piece.instance.active(templates[piece.template].window) || piece.pointer.is_changing() || piece.rows.any({ row => row.is_active(templates) }) }
+fn Piece.is_holding(piece: Piece) -> bool { piece.pointer.is_holding() || piece.rows.any({ row => row.is_holding() }) }
+fn Piece.is_pointing(piece: Piece) -> bool { piece.pointer.is_changing() || piece.rows.any({ row => row.is_pointing() }) }
+fn Piece.is_waiting(piece: Piece) -> bool { !piece.waiting.is_empty() || piece.rows.any({ row => row.is_waiting() }) }
+/// The element that lights up under the pointer, that of a row before the window's own.
+fn Piece.highlighted(piece: Piece, templates: [Template]) -> Option<str> {
+    for row in piece.rows { if row.highlighted(templates) is .Some(path) { return .Some(path) } }
+    if piece.pointer.highlighted() is .Some(spot) { .Some(templates[piece.template].window.element(spot).path.clone()) } else { .None }
+}
+
+/// Adds every line about what it cannot show, those of its rows with it.
+fn Piece.tell(piece: Piece, templates: [Template], mut out: std.BTreeMap<str, u64>) {
+    let window: view map.gui.files.Window = templates[piece.template].window
+    piece.tell_values(mut out)
+    piece.told.for_each { line, count => map.gui.sprites.count_note(mut out, line, count) }
+    piece.moment.for_each { line, count => map.gui.sprites.count_note(mut out, line, count) }
+    if piece.is_laid && piece.instance.layout() is .Some(layout) { map.gui.sprites.count_noted(mut out, window.element(window.root()).path, layout.diagnostics) }
+    for row in piece.rows { row.tell(templates, mut out) }
+}
+/// Those about its values alone.
+fn Piece.tell_values(piece: Piece, mut out: std.BTreeMap<str, u64>) {
+    for own in piece.faults { map.gui.sprites.count_note(mut out, own.line, 1) }
+    for path in piece.absent { map.gui.sprites.count_note(mut out, gui_line(path, "bound element is absent from the native window"), 1) }
+    for line in piece.unfit { map.gui.sprites.count_note(mut out, line, 1) }
+}

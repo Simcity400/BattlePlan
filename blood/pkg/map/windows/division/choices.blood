@@ -1,0 +1,230 @@
+/// Which units a country can put into a square: its own list, what the files allow, and whether it can equip them.
+namespace map.windows.division
+
+const NO_LIST: str = "The recording holds no list of this country's own sub-units at this hour"
+const NO_SUBUNITS: str = "The recording holds no sub-units at this hour"
+priv const NO_STOCK: str = "Whether the country holds this equipment in its stockpile is read from its daily logistics row, which the recording does not hold for this country at this hour"
+priv const UNMAPPED: str = "The country receives lend-lease of a design the recording holds no definition of, so whether its monthly shipments name this equipment type is not known"
+priv const UNDECIDED_STOCK: str = "Whether the country holds this equipment is its convoy pool's free convoys, which the game had yet to count when the recording read the country's stockpile"
+priv const NO_INCOMING: str = "Whether the country receives this equipment through lend-lease is read from the recorded lend-lease agreements, which are not complete at this hour"
+
+/// Whether the country can equip a unit.
+@derive(Eq)
+enum Fielding { Fielded, Lacking, Unknown(str) }
+
+/// A unit that may be offered.
+@derive(Eq)
+struct Listed { unit: Unit, key: str, group: u32, group_key: str, is_support: bool, wants: Vec<u32>, fielding: Fielding }
+
+/// The types of equipment that a country can get: from its designs, its stock, and what others send it every month.
+struct Supply {
+    available: Set<u32>
+    /// What the recorder said of each type that the country has, if it wrote that. It may be a day old (ADR 0902).
+    states: Map<u32, u8>
+    knows_states: bool
+    /// Else from the daily rows.
+    stock: Vec<record.tables.domains.economy.LogisticsEquipmentRow>
+    stock_gap: Option<str>
+    incoming: Set<u32>
+    has_unmapped: bool
+    incoming_gap: Option<str>
+}
+fn Supply.read(frame: record.derive.Frame, country: u32) -> Supply {
+    let supply = Supply { available: Set.new(), states: Map.new(), knows_states: false, stock: [], stock_gap: .None, incoming: Set.new(), has_unmapped: false, incoming_gap: .None }
+    let kinds = try frame.column(.VariantDefinitions, "archetype_token")
+    // The first of the country's lists has what it may build.
+    let first = country.to_u64() << 2
+    let roster: Result<Vec<record.tables.domains.economy.AvailableEquipmentVariantRow>, record.Invalid> = try frame.between(record.file.Key { high: first >> 32, low: first << 32 }, record.file.Key { high: first >> 32, low: first << 32 | std.u32.MAX.to_u64() })
+    if roster is .Ok(rows) && kinds is .Ok(column) { for row in rows { if column.find(row.variant) is .Some(at) { let _ = supply.available.insert(column.number(at).to_u32()) } } }
+    let states: Result<Vec<record.tables.domains.economy.EquipmentAvailabilityRow>, record.Invalid> = try frame.of_first(country)
+    if states is .Ok(rows) {
+        supply.knows_states = true
+        for row in rows { supply.states.insert(row.token, row.state) }
+    }
+    let stock: Result<Vec<record.tables.domains.economy.LogisticsEquipmentRow>, record.Invalid> = try frame.of_first(country)
+    match move stock { .Ok(rows) => { supply.stock = rows }, .Err(refused) => { supply.stock_gap = .Some(refused.why.clone()) } }
+    let sent = try supply.add_incoming(frame, country)
+    if sent is .Err(refused) { supply.incoming_gap = .Some(refused.why.clone()) }
+    supply
+}
+priv fn Supply.add_incoming(mut supply: Supply, frame: record.derive.Frame, country: u32) fails { record.Invalid } {
+    let receivers = frame.column(.LendLeaseAgreements, "receiver")?
+    let pools = frame.loose_column(.LendLeaseAgreements, "monthly")?
+    let kinds = frame.column(.VariantDefinitions, "archetype_token")?
+    for place in 0..receivers.len() {
+        if receivers.number(place).to_u32() != country { continue }
+        let monthly: record.tables.domains.economy.MarketPool = pools.nested(place)?
+        for item in monthly.items { if kinds.find(item.variant) is .Some(at) { let _ = supply.incoming.insert(kinds.number(at).to_u32()) } else { supply.has_unmapped = true } }
+    }
+}
+priv fn Supply.is_stocked(supply: Supply, kind: u32) -> Result<bool, str> {
+    if supply.knows_states {
+        let state = supply.states.get_cloned(kind)
+        if state == .Some(record.tables.domains.economy.EquipmentAvailabilityRow.UNDECIDED) { return .Err(UNDECIDED_STOCK) }
+        return .Ok(state == .Some(record.tables.domains.economy.EquipmentAvailabilityRow.AVAILABLE))
+    }
+    if supply.stock_gap is .Some(why) { return .Err("$NO_STOCK: $why") }
+    let at = std.slice.find_index(supply.stock, { row => row.token == kind }) ?? supply.stock.len()
+    if at < supply.stock.len() && supply.stock[at].available_raw is .Value(.Some(held)) { .Ok(held > 0) } else { .Err(NO_STOCK) }
+}
+priv fn Supply.gets(supply: Supply, kind: u32) -> Result<bool, str> {
+    if supply.available.contains(kind) { return .Ok(true) }
+    let stocked = supply.is_stocked(kind)
+    let sent: Result<bool, str> = if supply.incoming_gap is .Some(why) { .Err("$NO_INCOMING: $why") } else if supply.incoming.contains(kind) { .Ok(true) } else if supply.has_unmapped { .Err(UNMAPPED) } else { .Ok(false) }
+    if stocked == .Ok(true) || sent == .Ok(true) { return .Ok(true) }
+    if stocked is .Err(why) { return .Err(why.clone()) }
+    sent
+}
+fn Supply.fielding(supply: Supply, wants: [u32]) -> Fielding {
+    let unknown: Option<str> = .None
+    for kind in wants {
+        match supply.gets(kind) {
+            .Ok(gets) => if !gets { return .Lacking }
+            .Err(why) => if unknown is .None { unknown = .Some(why) }
+        }
+    }
+    if unknown is .Some(why) { .Unknown(why) } else { .Fielded }
+}
+
+/// The units that the choice may offer: the country's own in the order of its list, and without `unlocked_only` the others behind them. `word` spells a
+/// token.
+fn listing(units: KnownUnits, country: u32, support_category: u64, unlocked_only: bool, word: (u32) -> Result<str, str>) -> Result<Vec<Listed>, str> {
+    let own: Vec<(u32, u64)> = []
+    if country != record.tables.domains.economy.SubunitDesignRow.GLOBAL { for at in units.shared..units.all.len() { if units.all[at].listing is .Some(place) { own.push((place.0, at)) } } }
+    if unlocked_only && own.is_empty() { return .Err(NO_LIST) }
+    own.sort()
+    let chosen: Vec<u64> = []
+    for (_, at) in own { if !unlocked_only || units.all[at].listing is .Some(place) && place.1 { chosen.push(at) } }
+    if !unlocked_only {
+        let shared: Vec<(u32, u64)> = []
+        for at in 0..units.shared {
+            let token = units.all[at].unit.token
+            if units.all[at].group == 0 || own.any({ held => units.all[held.1].unit.token == token }) { continue }
+            shared.push((if units.all[at].listing is .Some(place) { place.0 } else { std.u32.MAX }, at))
+        }
+        shared.sort()
+        for (_, at) in shared { chosen.push(at) }
+        if chosen.is_empty() { return .Err(NO_SUBUNITS) }
+    }
+    let listed: Vec<Listed> = Vec.with_capacity(chosen.len())
+    for at in chosen {
+        let known: view KnownUnit = units.all[at]
+        let key = word(known.unit.token)?
+        let group_key: str = if known.group == 0 { "" } else { word(known.group)? }
+        listed.push(Listed { unit: known.unit, key, group: known.group, group_key, is_support: known.types & support_category != 0, wants: known.wants.clone(), fielding: .Fielded })
+    }
+    .Ok(listed)
+}
+
+/// What the files say about where a unit may stand.
+@derive(Eq)
+struct Rules {
+    in_army_hq: bool = false
+    in_division: bool = true
+    divisional: bool = true
+    regimental: bool = true
+    /// The groups of battalions beside which a company may stand; all, when there are none.
+    battalion_groups: Vec<str> = []
+    /// Other companies, or words, of which a template may hold one at a time.
+    support_types: Vec<str> = []
+}
+/// A word of the sheet, the last one of that name.
+fn said_in(sheet: script.texts.sub_units.Sheet, name: str) -> Option<view str> from { sheet } {
+    for back in 0..sheet.words.len() {
+        let at = sheet.words.len() - 1 - back
+        if std.text.eq_ignore_ascii_case(sheet.words[at].0, name) { return .Some(sheet.words[at].1) }
+    }
+    .None
+}
+fn says_yes(sheet: script.texts.sub_units.Sheet, name: str, unsaid: bool) -> bool { if said_in(sheet, name) is .Some(own) { std.text.eq_ignore_ascii_case(own, "yes") } else { unsaid } }
+fn Rules.of(sheet: script.texts.sub_units.Sheet) -> Rules {
+    Rules {
+        in_army_hq: says_yes(sheet, "allow_in_army_hq", false), in_division: says_yes(sheet, "allow_in_non_army_hq", true), divisional: says_yes(sheet, "divisional", true), regimental: says_yes(sheet, "regimental", true)
+        battalion_groups: sheet.battalion_groups.clone(), support_types: [own.1.clone() for own in sheet.words if std.text.eq_ignore_ascii_case(own.0, "same_support_type")]
+    }
+}
+priv fn Rules.takes(rules: Rules, is_hq: bool) -> bool { if is_hq { rules.in_army_hq } else { rules.in_division } }
+priv fn Rules.names(rules: Rules, key: str) -> bool { rules.support_types.any({ own => std.text.eq_ignore_ascii_case(own, key) }) }
+fn clashes(key: str, rules: Rules, other_key: str, other: Rules) -> bool { std.text.eq_ignore_ascii_case(key, other_key) || rules.names(other_key) || other.names(key) || rules.support_types.any({ own => other.names(own) }) }
+
+/// What the choice asks about units that stand in the template.
+trait Know {
+    fn group_of(own: Self, unit: Unit) -> Option<u32>
+    fn key_of(own: Self, token: u32) -> Option<str>
+    fn rules_of(own: Self, key: str) -> Option<Rules>
+}
+
+fn fits_column<K: Know>(rules: Rules, layout: record.tables.base.TemplateLayout, column: u32, know: K) -> bool {
+    if rules.battalion_groups.is_empty() { return true }
+    for row in 0..layout.regiments.rows {
+        let .Some(battalion) = cell_at(layout.regiments, column, row) else { continue }
+        let .Some(group) = know.group_of(battalion) else { continue }
+        let .Some(key) = know.key_of(group) else { continue }
+        if rules.battalion_groups.any({ allowed => std.text.eq_ignore_ascii_case(allowed, key) }) { return true }
+    }
+    false
+}
+/// The other companies that can't stand beside this one, by their places.
+fn exclusive(listed: [Listed], rules: [Rules], at: u64) -> Vec<u64> { [other for other in 0..listed.len() if other != at && listed[other].is_support && clashes(listed[at].key, rules[at], listed[other].key, rules[other])] }
+
+/// An entry of the choice: take the unit out, open a group, or a unit. The numbers are places in the list.
+@derive(Copy, Eq)
+enum Entry { Remove, Group(u64), Unit(u64) }
+struct Picker { slot: Slot, current: Option<Unit>, entries: Vec<Entry> }
+
+/// The group of all listed battalions, or of all companies, if they have only one.
+priv fn only_group(listed: [Listed], is_support: bool) -> Option<u32> {
+    let first: Option<u32> = .None
+    for own in listed {
+        if own.is_support != is_support || own.group == 0 { continue }
+        if first is .None { first = .Some(own.group) } else if first != .Some(own.group) { return .None }
+    }
+    first
+}
+/// What the choice of units for a square offers. `rules` go with `listed`.
+fn picker_of<K: Know>(slot: Slot, group: Option<u32>, layout: record.tables.base.TemplateLayout, listed: [Listed], rules: [Rules], is_hq: bool, know: K) -> Picker {
+    let picker = Picker { slot, current: .None, entries: [] }
+    let .Some(grid) = grid_of(layout, slot.kind) else { return picker }
+    let (column, row) = (slot.column.to_u32(), slot.row.to_u32())
+    picker.current = cell_at(grid, column, row)
+    if picker.current is .Some(_) { picker.entries.push(.Remove) }
+    // Below the first row the group is that of the first.
+    let decided: Option<u32> = if row > 0 { if cell_at(grid, column, 0) is .Some(first) { know.group_of(first) } else { .None } } else { only_group(listed, slot.kind != LINE) }
+    if slot.kind == LINE {
+        let wanted: Option<u32> = if group is .Some(_) { group } else { decided }
+        let groups: Vec<u32> = []
+        for at in 0..listed.len() {
+            let own: view Listed = listed[at]
+            if own.is_support || own.group == 0 || !rules[at].takes(is_hq) || own.fielding is .Lacking { continue }
+            if wanted is .Some(only) { if own.group == only { picker.entries.push(.Unit(at)) } } else if !groups.contains(own.group) {
+                groups.push(own.group)
+                picker.entries.push(.Group(at))
+            }
+        }
+        return picker
+    }
+    let .Some(only) = decided else { return picker }
+    let placed = placed_beside(slot, grid, picker.current, know)
+    for at in 0..listed.len() {
+        let own: view Listed = listed[at]
+        if !own.is_support || own.group != only || !rules[at].takes(is_hq) || own.fielding is .Lacking { continue }
+        let is_allowed = if slot.kind == SUPPORT { rules[at].divisional } else { rules[at].regimental && fits_column(rules[at], layout, column, know) }
+        if !is_allowed || picker.current is .Some(current) && current.token == own.unit.token { continue }
+        if placed.any({ other => clashes(own.key, rules[at], other.0, other.1) }) { continue }
+        picker.entries.push(.Unit(at))
+    }
+    picker
+}
+/// The companies that stay beside the one that is chosen: of the whole grid for a division's, of the column for a regiment's.
+priv fn placed_beside<K: Know>(slot: Slot, grid: record.tables.base.TemplateGrid, current: Option<Unit>, know: K) -> Vec<(str, Rules)> {
+    let placed: Vec<(str, Rules)> = []
+    for across in 0..grid.columns { for down in 0..grid.rows {
+        if slot.kind != SUPPORT && (across != slot.column.to_u32() || down == slot.row.to_u32()) { continue }
+        let .Some(own) = cell_at(grid, across, down) else { continue }
+        if slot.kind == SUPPORT && current is .Some(chosen) && chosen.token == own.token { continue }
+        let .Some(key) = know.key_of(own.token) else { continue }
+        let rules = know.rules_of(key) ?? Rules {}
+        placed.push((key, rules))
+    } }
+    placed
+}

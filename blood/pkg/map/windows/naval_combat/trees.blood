@@ -1,0 +1,92 @@
+/// Where a modifier comes from: the trees that the recording keeps of countries, commanders, terrain and weather, as lines of a hover (Rust: `naval_trees.rs`).
+namespace map.windows.naval_combat
+
+/// The trees of an hour. Made once for all hovers of a window, because the check of their numbers looks at every modifier of the family.
+struct Trees { sea: Sea, gap: Option<str> }
+fn Trees.read(sea: Sea) -> Trees from { sea } {
+    let gap: Option<str> = match sea.frame().table(.NavalModifierTrees) {
+        .None => .Some("the naval source trees are not available this hour (NavalModifierTrees: ${record.derive.NOT_SELECTED})")
+        .Some(held) => match held.stand {
+            .Complete => match (try sea.check_family(record.derive.modifiers.NAVAL_TREES)) { .Ok(_) => .None, .Err(refusal) => .Some(refusal.why.clone()) }
+            .Truncated { missing } => .Some("NavalModifierTrees is truncated this hour ($missing rows not reached)")
+            .Unavailable { reason } => .Some("the naval source trees are not available this hour (NavalModifierTrees: $reason)")
+            .NotRecorded { capture } => .Some("the naval source trees are not recorded in a ${mode_name(capture)} recording")
+        }
+    }
+    Trees { sea, gap }
+}
+/// The definition of a modifier by its number.
+fn Trees.definition(trees: Trees, key: u32) -> record.tables.domains.politics.ModifierDefinitionRow fails { content.Refused } {
+    trees.sea.whole_definitions()?
+    let row: Option<record.tables.domains.politics.ModifierDefinitionRow> = trees.sea.row(key.to_u64())?
+    let .Some(own) = row else { fail content.Refused { why: "modifier ${record.derive.hex(key.to_u64())} has no recorded definition" } }
+    own
+}
+fn Sea.whole_definitions(sea: Sea) fails { content.Refused } { if !sea.is_whole(.ModifierDefinitions) { fail refused("ModifierDefinitions is incomplete") } }
+
+/// The nodes of a tree, none in it where the owner has no tree for the modifier. None: the owner has no row at all.
+priv fn Trees.nodes(trees: Trees, owner: game.values.naval_modifier_trees.Owner, key: u32) -> Option<Vec<game.values.modifier_breakdown.Node>> fails { content.Refused } {
+    let place = record.tables.domains.land.naval_tree_key(owner)
+    let row: Option<record.tables.base.NavalModifierTreeRow> = told(try trees.sea.frame().find(record.file.Key { high: place.shr(64).low_u64(), low: place.low_u64() }))?
+    let .Some(own) = row else { return .None }
+    for tree in own.trees { if tree.key == key { return .Some(tree.nodes.clone()) } }
+    .Some([])
+}
+
+/// Adds the lines of a side's sources for a modifier, and answers what they come to.
+fn Trees.side(trees: Trees, detail: record.tables.domains.land.NavalCombatDetailsRow, side: u64, key: u32, prefix: str, mut out: str) -> i64 fails { content.Refused } {
+    if trees.gap is .Some(why) { fail content.Refused { why: why.clone() } }
+    let definition = trees.definition(key)?
+    let total = 0i64
+    for source in record.tables.domains.land.side_sources(key) {
+        let .Some(owner) = record.tables.domains.land.side_source(detail.combat, detail.sides[side], detail.sides[1 - side], source) else { continue }
+        let found = trees.nodes(owner, key)?
+        if source == .Weather && found is .None { continue }
+        let nodes = found ?? []
+        if !nodes.is_empty() { total = total.wrapping_add(nodes[0].value) }
+        out.push(breakdown(trees.sea.words(), nodes, definition, ONE, prefix, .Some(trees.sea.part.labels))?)
+        if source != .Country { end_line(mut out) }
+    }
+    total
+}
+/// Adds the lines of a ship's sources for a modifier.
+fn Trees.ship(trees: Trees, row: record.tables.domains.land.NavalCombatShipRow, key: u32, prefix: str, mut out: str) fails { content.Refused } {
+    if trees.gap is .Some(why) { fail content.Refused { why: why.clone() } }
+    let definition = trees.definition(key)?
+    let context: view record.tables.domains.land.NavalShipWeaponContext = row.weapon_context
+    for source in context.sources {
+        let .Some(owner) = record.tables.domains.land.ship_source(row.ship, context, source) else { continue }
+        let place = "side ${row.side} slot ${row.battle_slot}"
+        let .Some(is_told) = is_tree_told(context, key, source.r#scope, source.index) else { fail content.Refused { why: "$place support source ${source.r#scope}:${source.index} selection is unavailable" } }
+        if !is_told { continue }
+        let .Some(scale) = tree_scale(context, source.r#scope, source.index) else { fail content.Refused { why: "$place source ${source.r#scope}:${source.index} scale is unavailable" } }
+        let found = trees.nodes(owner, key)?
+        let nodes = found ?? []
+        // Who supports a ship is told without a name.
+        let labels: Option<view map.base.RecordedLabels> = if source.r#scope >= 12 && source.r#scope <= 15 { .None } else { .Some(trees.sea.part.labels) }
+        out.push(breakdown(trees.sea.words(), nodes, definition, scale, prefix, labels)?)
+    }
+}
+
+/// The lines of a recorded tree of modifiers, each value multiplied with `scale` (Rust: `naval_trees::breakdown`). Without `labels` the lines have no names.
+///
+/// ```blood
+/// breakdown(words, nodes, definitions.row(index)?, 100_000, "  ", .Some(cards.labels))?       // "  Admiral: +5%\n"
+/// ```
+pub fn breakdown(words: map.windows.land_combat.texts.Wording, nodes: [game.values.modifier_breakdown.Node], definition: record.tables.domains.politics.ModifierDefinitionRow, scale: i64, prefix: str, labels: Option<view map.base.RecordedLabels>) -> str fails { content.Refused } {
+    if nodes.is_empty() { return "" }
+    script.texts.breakdown(nodes, -1, prefix, "", { node => leaf_text(words, node, definition, scale, labels)? }) catch {
+        record.Invalid { why } => fail content.Refused { why }
+        _ => ?
+    }
+}
+priv fn leaf_text(words: map.windows.land_combat.texts.Wording, node: game.values.modifier_breakdown.Node, definition: record.tables.domains.politics.ModifierDefinitionRow, scale: i64, labels: Option<view map.base.RecordedLabels>) -> str fails { content.Refused } {
+    let text = ""
+    if labels is .Some(own) {
+        let name = own.text(words.texts, node.name, "naval modifier source")?
+        text = words.checked(name) catch { content.Refused { why } => fail content.Refused { why: "naval modifier source holds $why" } }
+    }
+    if !text.is_empty() { text.push(": ") }
+    text.push(map.windows.land_combat.texts.value_text(words, definition, times(node.value, scale), 2, false, false)?)
+    text
+}

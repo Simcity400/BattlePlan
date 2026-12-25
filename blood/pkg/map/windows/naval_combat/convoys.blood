@@ -1,0 +1,688 @@
+/// How strong the weapons of a convoy may be at least and at most (Rust: `convoy_weapon_bound_*` of `naval_environment.rs`). The recording has the weapons of ships but not those of convoys. Where even
+/// the whole number that is shown could be another one, the window shows none.
+namespace map.windows.naval_combat
+
+priv const WEAPON_STATS: [str; 4] = ["lg_attack", "hg_attack", "torpedo_attack", "sub_attack"]
+/// The numbers of the weapons among the stats of equipment.
+priv fn weapon_stats(words: content.script.Vocabulary) -> Vec<u64> fails { content.Refused } {
+    let stats: Vec<u64> = []
+    for name in WEAPON_STATS { if content.script.equipment_stats.stat_index(words, name)? is .Some(index) { stats.push(index) } }
+    stats
+}
+priv fn is_among(stats: [u64], stat: u64) -> bool { std.slice.any(stats, { own => own == stat }) }
+/// The stats that decide about the weapons: the reliability too, where weapons are scaled by it.
+priv fn deciding_stats(stats: [u64], equipment: content.names.equipment.Equipment) -> Vec<u64> {
+    let out = stats.to_vec()
+    for term in equipment.scaled_by_reliability { if is_among(stats, term.index) && !out.contains(content.script.equipment_stats.RELIABILITY_STAT) { out.push(content.script.equipment_stats.RELIABILITY_STAT) } }
+    out
+}
+priv fn changes_weapons(group: content.names.equipment.design.StatGroup, stats: [u64]) -> bool {
+    for terms in [group.add.view_of(), group.average.view_of(), group.multiply.view_of()] { for term in terms { if is_among(stats, term.index) { return true } } }
+    for term in group.unread { if is_among(stats, term.0) { return true } }
+    false
+}
+priv fn unread_among(terms: [(u64, str)], stats: [u64]) -> Option<str> {
+    for term in terms { if is_among(stats, term.0) { return .Some(term.1.clone()) } }
+    .None
+}
+
+/// From the game's files alone: what the kinds of convoys can have, with every module that they may carry. Read once.
+fn convoy_bound_of_files(words: content.script.Vocabulary, database: content.names.equipment.Database) -> [i64; 2] fails { content.Refused } {
+    if database.lost is .Some(lost) { fail content.Refused { why: lost.clone() } }
+    let stats = weapon_stats(words)?
+    let range: [i64; 2] = [0, 0]
+    for equipment in database.equipment {
+        if database.category(equipment) & 1 == 0 { continue }
+        let name = "convoy equipment ${std.text.from_utf8_lossy(equipment.name)}"
+        let upgraded = upgrades_change_weapons(database, equipment, stats)
+        if unread_of(database, equipment, deciding_stats(stats, equipment))? is .Some(why) { fail content.Refused { why: "$name: $why" } }
+        if upgraded { fail content.Refused { why: "$name admits weapon-modifying upgrades, so convoy weapon bounds cannot be determined from equipment types alone" } }
+        if !equipment.module_slots.is_empty() && modules_change_weapons(database, equipment, stats) {
+            fail content.Refused { why: "$name defines module slots whose modules or dynamic stat terms can change convoy weapon stats, so convoy weapon bounds cannot be determined from equipment types alone" }
+        }
+        for stat in stats {
+            let own = stat_range(database, equipment, stat) catch { std.Overflow {} => fail content.Refused { why: "$name overflows fixed-point weapon stat bounds, so convoy weapon bounds cannot be determined safely" } }
+            range = widened(range, own)
+        }
+    }
+    range
+}
+priv fn widened(range: [i64; 2], own: [i64; 2]) -> [i64; 2] { [std.num.min(range[0], own[0]), std.num.max(range[1], own[1])] }
+
+/// Whether an upgrade of the equipment, or of one that it is built on, changes a weapon.
+priv fn upgrades_change_weapons(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, stats: [u64]) -> bool {
+    for upgrade in equipment.upgrades { if database.upgrade_stats(upgrade) is .Some(group) && changes_weapons(group, stats) { return true } }
+    let seen: Vec<u64> = []
+    let next = equipment.archetype
+    while next is .Some(at) {
+        if seen.contains(at) { return false }
+        seen.push(at)
+        for upgrade in database.equipment[at].upgrades { if database.upgrade_stats(upgrade) is .Some(group) && changes_weapons(group, stats) { return true } }
+        next = database.equipment[at].archetype
+    }
+    false
+}
+/// The first number of the files that could not be read and that the weapons rest on.
+priv fn unread_of(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, feeding: [u64]) -> Option<str> fails { content.Refused } {
+    let lineage = database.lineage(equipment)?
+    if unread_among(equipment.unread_terms, feeding) is .Some(why) { return .Some(why) }
+    for (_, module) in equipment.default_modules { if database.module_stats(module) is .Some(group) && unread_among(group.unread, feeding) is .Some(why) { return .Some(why) } }
+    for held in lineage { for upgrade in held.upgrades { if database.upgrade_stats(upgrade) is .Some(group) && unread_among(group.unread, feeding) is .Some(why) { return .Some(why) } } }
+    for (_, module) in equipment.default_modules { if database.module_stats(module) is .Some(group) && unread_among(equipment.unread_multipliers_for(group), feeding) is .Some(why) { return .Some(why) } }
+    .None
+}
+/// Whether a module that the equipment carries, or could carry, changes a weapon.
+priv fn modules_change_weapons(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, stats: [u64]) -> bool {
+    if !equipment.module_add_stats_multiplier.is_empty() || !equipment.module_multiply_stats_multiplier.is_empty() || !equipment.scaled_by_reliability.is_empty() { return true }
+    let reachable: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for (_, module) in equipment.default_modules {
+        if database.module_stats(module) is .Some(group) && changes_weapons(group, stats) { return true }
+        if database.module(module) is .Some(own) { let _ = reachable.insert(content.parser.lower(own)) }
+    }
+    // Which categories each slot takes. A module may open a slot for more of them.
+    let slots: Vec<(Vec<u8>, Vec<Vec<u8>>)> = []
+    for at in 0..std.num.min(equipment.module_slots.len(), equipment.module_slot_rules.len()) {
+        let name = content.parser.lower(equipment.module_slots[at])
+        let place = slots.find_index({ own => own.0 == name }) ?? slots.len()
+        if place == slots.len() { slots.push((name, [])) }
+        for category in equipment.module_slot_rules[at].categories { if !slots[place].1.contains(category) { slots[place].1.push(category.clone()) } }
+    }
+    let modules = database.all_module_designs()
+    let changed = true
+    while changed {
+        changed = false
+        for module in modules {
+            if !reachable.contains(module.name) && !std.slice.any(slots, { own => own.1.contains(module.design.category) }) { continue }
+            if changes_weapons(module.stats, stats) { return true }
+            if reachable.insert(module.name.to_owned()) { changed = true }
+            for (slot, category) in module.design.allowed_module_categories {
+                let .Some(place) = slots.find_index({ own => own.0 == slot }) else { continue }
+                if slots[place].1.contains(category) { continue }
+                slots[place].1.push(category.clone())
+                changed = true
+            }
+        }
+    }
+    false
+}
+
+// The range of one stat over every choice of the equipment's own modules: each may be there or not.
+//
+// A stat is (its base + what modules add + the mean of what they average) times (1 + what they multiply). Modules that do one of these alone are taken together. Those that do several at once are tried
+// one by one while there are few, and otherwise bounded.
+
+/// Fails where a number no longer fits as one of the game's.
+priv fn fits(value: i64) fails { std.Overflow } { let _ = value.checked_mul(ONE)? }
+priv fn grown(sum: i64, more: i64) -> i64 fails { std.Overflow } {
+    let own = sum.checked_add(more)?
+    fits(own)?
+    own
+}
+/// The mean of so many numbers. `count` is above 0.
+priv fn mean_of(sum: i64, count: i64) -> i64 fails { std.Overflow } { sum.checked_mul(ONE)? / count.checked_mul(ONE)? }
+/// Widens a range by a number that may be there or not.
+priv fn maybe(range: [i64; 2], value: i64) -> [i64; 2] fails { std.Overflow } { [range[0].checked_add(std.num.min(value, 0))?, range[1].checked_add(std.num.max(value, 0))?] }
+priv fn plus_range(a: [i64; 2], b: [i64; 2]) -> [i64; 2] fails { std.Overflow } { [a[0].checked_add(b[0])?, a[1].checked_add(b[1])?] }
+/// The least and the greatest product of two ranges.
+priv fn product_range(value: [i64; 2], factor: [i64; 2]) -> [i64; 2] fails { std.Overflow } {
+    let first = value[0].checked_mul(factor[0])? / ONE
+    let out = [first, first]
+    for one in [(value[0], factor[1]), (value[1], factor[0]), (value[1], factor[1])] {
+        let own = one.0.checked_mul(one.1)? / ONE
+        out = widened(out, [own, own])
+    }
+    out
+}
+
+/// Equal modules that change a stat in more than one way.
+@derive(Copy)
+priv struct Mixed { add: i64, multiply: i64, sum: i64, terms: i64, count: i64, gains: i64, losses: i64 }
+/// Modules that only add and average, for `coupled_bound`.
+@derive(Copy)
+priv struct Averaging { add: i64, sum: i64, count: u64 }
+/// What the equipment's modules do to one stat.
+priv struct Effects {
+    add: [i64; 2]
+    multiply: [i64; 2]
+    /// Modules that only average, by their mean: the sum and the number of what they average.
+    means: Vec<(i64, i64)>
+    /// The same by their sum: how many modules have it.
+    sums: Vec<(i64, u64)>
+    gains: i64
+    losses: i64
+    mixed: Vec<Mixed>
+}
+
+priv fn factor_for(terms: [content.names.equipment.design.StatValue], stat: u64) -> i64 fails { std.Overflow } {
+    for term in terms { if term.index == stat { return ONE.checked_add(term.value)? } }
+    ONE
+}
+priv fn effects_of(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, stat: u64) -> Effects fails { std.Overflow } {
+    let add_factor = factor_for(equipment.module_add_stats_multiplier, stat)?
+    let multiply_factor = factor_for(equipment.module_multiply_stats_multiplier, stat)?
+    let out = Effects { add: [equipment.stats[stat], equipment.stats[stat]], multiply: [0, 0], means: [], sums: [], gains: 0, losses: 0, mixed: [] }
+    for (_, module) in equipment.default_modules {
+        let .Some(group) = database.module_stats(module) else { continue }
+        let (add, multiply) = (0i64, 0i64)
+        for term in group.add { if term.index == stat { add = add.checked_add(add_factor.checked_mul(term.value)? / ONE)? } }
+        for term in group.multiply { if term.index == stat { multiply = multiply.checked_add(multiply_factor.checked_mul(term.value)? / ONE)? } }
+        let (sum, terms, gains, losses) = (0i64, 0i64, 0i64, 0i64)
+        for term in group.average {
+            if term.index != stat { continue }
+            let own = add_factor.checked_mul(term.value)? / ONE
+            sum = sum.checked_add(own)?
+            terms += 1
+            if own > 0 { gains = grown(gains, own)? } else if own < 0 { losses = grown(losses, own)? }
+        }
+        if terms > 0 {
+            fits(sum)?
+            fits(terms)?
+        }
+        if add == 0 && multiply == 0 {
+            if terms == 0 { continue }
+            out.gains = grown(out.gains, gains)?
+            out.losses = grown(out.losses, losses)?
+            out.add_mean(sum, terms)?
+        } else if multiply == 0 && terms == 0 { out.add = maybe(out.add, add)? } else if add == 0 && terms == 0 { out.multiply = maybe(out.multiply, multiply)? } else {
+            let place = out.mixed.find_index({ own => own.add == add && own.multiply == multiply && own.sum == sum && own.terms == terms }) ?? out.mixed.len()
+            if place == out.mixed.len() { out.mixed.push(Mixed { add, multiply, sum, terms, count: 0, gains: 0, losses: 0 }) }
+            let own = out.mixed[place]
+            out.mixed[place] = Mixed { count: own.count + 1, gains: grown(own.gains, gains)?, losses: grown(own.losses, losses)?, ..own }
+        }
+    }
+    for term in equipment.scaled_by_reliability {
+        if term.index != stat { continue }
+        fits(term.value)?
+        out.add = maybe(out.add, term.value)?
+    }
+    // Two means are compared by cross products, so nothing is rounded.
+    out.means.sort_by { a, b => wide(a.0).wrapping_mul(wide(b.1)).cmp(wide(b.0).wrapping_mul(wide(a.1))) }
+    out.sums.sort_by_key { own => own.0 }
+    out.mixed.sort_by { a, b => a.add.cmp(b.add).then(a.multiply.cmp(b.multiply)).then(a.sum.cmp(b.sum)).then(a.terms.cmp(b.terms)) }
+    out
+}
+/// Takes in a module that only averages. Modules with the same mean are taken together.
+priv fn Effects.add_mean(mut effects: Effects, sum: i64, terms: i64) fails { std.Overflow } {
+    let place = effects.means.find_index({ own => wide(own.0).wrapping_mul(wide(terms)) == wide(sum).wrapping_mul(wide(own.1)) }) ?? effects.means.len()
+    if place == effects.means.len() { effects.means.push((sum, terms)) } else { effects.means[place] = (grown(effects.means[place].0, sum)?, grown(effects.means[place].1, terms)?) }
+    let known = effects.sums.find_index({ own => own.0 == sum }) ?? effects.sums.len()
+    if known == effects.sums.len() { effects.sums.push((sum, 1)) } else { effects.sums[known] = (sum, effects.sums[known].1 + 1) }
+}
+
+/// How many choices are tried one by one.
+priv const MOST_CHOICES: i64 = 4096
+/// How many choices there are of how many modules of each group, or none if there are more than are tried.
+priv fn choices(groups: [Mixed]) -> Option<i64> {
+    let all = 1i64
+    for own in groups {
+        all = all.checked_mul(own.count + 1) catch { std.Overflow {} => return .None }
+        if all > MOST_CHOICES { return .None }
+    }
+    .Some(all)
+}
+/// What a choice comes to: so many modules of each group.
+@derive(Copy)
+priv struct Choice { add: i64, multiply: i64, sum: i64, terms: i64 }
+priv fn chosen(groups: [Mixed], number: i64) -> Choice fails { std.Overflow } {
+    let out = Choice { add: 0, multiply: 0, sum: 0, terms: 0 }
+    let rest = number
+    for own in groups {
+        let times_taken = rest % (own.count + 1)
+        rest = rest / (own.count + 1)
+        if times_taken == 0 { continue }
+        out.add = out.add.checked_add(own.add.checked_mul(times_taken)?)?
+        out.multiply = out.multiply.checked_add(own.multiply.checked_mul(times_taken)?)?
+        out.sum = out.sum.checked_add(own.sum.checked_mul(times_taken)?)?
+        out.terms = out.terms.checked_add(own.terms.checked_mul(times_taken)?)?
+    }
+    out
+}
+
+priv fn stat_range(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, stat: u64) -> [i64; 2] fails { std.Overflow } {
+    let own = effects_of(database, equipment, stat)?
+    if choices(own.mixed) is .Some(all) { return own.tried(all)? }
+    own.bounded()?
+}
+/// Few groups: every choice of them, each with the best and the worst mean that the others can make of it.
+priv fn Effects.tried(effects: Effects, all: i64) -> [i64; 2] fails { std.Overflow } {
+    let best: Option<[i64; 2]> = .None
+    for number in 0..all {
+        let own = chosen(effects.mixed, number)?
+        let begin = if own.terms > 0 { mean_of(own.sum, own.terms)? } else { 0 }
+        let means = [begin, begin]
+        // The best mean has the highest ones and the worst the lowest, so it is enough to add them from both ends.
+        for backwards in [false, true] {
+            let (sum, terms) = (own.sum, own.terms)
+            for at in 0..effects.means.len() {
+                let one = effects.means[if backwards { effects.means.len() - 1 - at } else { at }]
+                sum = sum.checked_add(one.0)?
+                terms = terms.checked_add(one.1)?
+                let mean = mean_of(sum, terms)?
+                means = widened(means, [mean, mean])
+            }
+        }
+        let value = plus_range(plus_range(effects.add, [own.add, own.add])?, means)?
+        let factor = plus_range(plus_range(effects.multiply, [own.multiply, own.multiply])?, [ONE, ONE])?
+        let range = product_range(value, factor)?
+        best = .Some(if best is .Some(known) { widened(known, range) } else { range })
+    }
+    best ?? [0, 0]
+}
+/// Many groups: those that multiply are tried one by one if that is possible, the others are bounded.
+priv fn Effects.bounded(effects: Effects) -> [i64; 2] fails { std.Overflow } {
+    let multiplying = [own for own in effects.mixed if own.multiply != 0]
+    let others = [own for own in effects.mixed if own.multiply == 0]
+    let averaging = [Averaging { add: 0, sum: own.0, count: own.1 } for own in effects.sums]
+    let (gains, losses, terms) = (effects.gains, effects.losses, 0i64)
+    let pure: Option<[i64; 2]> = .None
+    for (sum, count) in effects.means {
+        terms = grown(terms, count)?
+        let mean = mean_of(sum, count)?
+        pure = .Some(if pure is .Some(known) { widened(known, [mean, mean]) } else { [mean, mean] })
+    }
+    // What the others add when none of them is there, and when some are.
+    let cases: Vec<([i64; 2], Option<[i64; 2]>)> = [([0, 0], .None)]
+    if !others.is_empty() {
+        let (low, high, least, most) = (0i64, 0i64, std.i64.MAX, std.i64.MIN)
+        let mean_range: Option<[i64; 2]> = .None
+        for own in others {
+            let total = own.add.checked_mul(own.count)?
+            if own.add < 0 { low = low.checked_add(total)? } else if own.add > 0 { high = high.checked_add(total)? }
+            least = std.num.min(least, own.add)
+            most = std.num.max(most, own.add)
+            gains = grown(gains, own.gains)?
+            losses = grown(losses, own.losses)?
+            terms = grown(terms, own.terms.checked_mul(own.count)?)?
+            let mean = mean_of(own.sum, own.terms)?
+            mean_range = .Some(if mean_range is .Some(known) { widened(known, [mean, mean]) } else { [mean, mean] })
+            averaging.push(Averaging { add: own.add, sum: own.sum, count: own.count.to_u64() })
+        }
+        cases.push(([if least < 0 { low } else { least }, if most > 0 { high } else { most }], mean_range))
+    }
+    if choices(multiplying) is .Some(all) { return effects.tried_with(multiplying, averaging, all, [gains, losses, terms])? }
+    let (add, multiply): ([i64; 2], [i64; 2]) = ([0, 0], effects.multiply)
+    let means: Option<[i64; 2]> = .None
+    for own in multiplying {
+        add = maybe(add, own.add.checked_mul(own.count)?)?
+        multiply = maybe(multiply, own.multiply.checked_mul(own.count)?)?
+        gains = grown(gains, own.gains)?
+        losses = grown(losses, own.losses)?
+        terms = grown(terms, own.terms.checked_mul(own.count)?)?
+        if own.terms > 0 {
+            let mean = mean_of(own.sum, own.terms)?
+            means = .Some(if means is .Some(known) { widened(known, [mean, mean]) } else { [mean, mean] })
+        }
+    }
+    let factor = plus_range(multiply, [ONE, ONE])?
+    let values: Vec<[i64; 2]> = [plus_range(plus_range(effects.add, coupled_bound(averaging, 0, 0, true)?)?, add)?]
+    if means is .Some(own) {
+        for one in cases {
+            let range = own
+            if one.1 is .Some(more) { range = widened(range, more) }
+            if pure is .Some(more) { range = widened(range, more) }
+            values.push(plus_range(plus_range(plus_range(effects.add, one.0)?, add)?, range)?)
+        }
+    }
+    let best: Option<[i64; 2]> = .None
+    for value in values {
+        let range = product_range(value, factor)?
+        best = .Some(if best is .Some(known) { widened(known, range) } else { range })
+    }
+    best ?? [0, 0]
+}
+/// Every choice of the modules that multiply, with a bound on the others. `sums` are the gains, losses and terms of the others, which must fit together with the chosen ones.
+priv fn Effects.tried_with(effects: Effects, multiplying: [Mixed], averaging: [Averaging], all: i64, sums: [i64; 3]) -> [i64; 2] fails { std.Overflow } {
+    let known_bounds: Vec<((i64, i64), [i64; 2])> = []
+    let best: Option<[i64; 2]> = .None
+    for number in 0..all {
+        let own = chosen(multiplying, number)?
+        let (gains, losses, terms, rest) = (sums[0], sums[1], sums[2], number)
+        for group in multiplying {
+            let taken = rest % (group.count + 1)
+            rest = rest / (group.count + 1)
+            if taken == 0 { continue }
+            gains = grown(gains, group.gains)?
+            losses = grown(losses, group.losses)?
+            terms = grown(terms, group.terms.checked_mul(taken)?)?
+        }
+        let place = known_bounds.find_index({ one => one.0 == (own.sum, own.terms) }) ?? known_bounds.len()
+        if place == known_bounds.len() {
+            // Only the first sixteen may take their time.
+            let made = coupled_bound(averaging, own.sum, own.terms, known_bounds.len() < 16)?
+            known_bounds.push(((own.sum, own.terms), made))
+        }
+        let value = plus_range(plus_range(effects.add, [own.add, own.add])?, known_bounds[place].1)?
+        let factor = plus_range(plus_range(effects.multiply, [own.multiply, own.multiply])?, [ONE, ONE])?
+        let range = product_range(value, factor)?
+        best = .Some(if best is .Some(known) { widened(known, range) } else { range })
+    }
+    best ?? [0, 0]
+}
+
+// Modules that add and average at once. For each number of modules the best sum of `add + mean` is a choice between them. A linear search gives it but for the rounding, which goes toward zero and so
+// depends on the sign of the mean. Whether a choice with the needed sign exists is searched for, and where that is not decided the wider bound counts.
+
+priv fn wide(value: i64) -> game.number.Wide { game.number.Wide.from_i64(value) }
+priv fn wide_count(value: u64) -> game.number.Wide { game.number.Wide.from_u64(value) }
+priv fn is_below(a: game.number.Wide, b: game.number.Wide) -> bool { a.cmp(b) == .Less }
+priv fn negated(a: game.number.Wide) -> game.number.Wide { game.number.Wide.ZERO.wrapping_sub(a) }
+priv fn magnitude(a: game.number.Wide) -> game.number.Wide { if a.is_negative() { negated(a) } else { a } }
+priv const WIDE_ONE: game.number.Wide = game.number.Wide.from_i64(1)
+
+/// Takes `need` items from the lowest, or from the highest: what they come to with `begin`.
+priv fn extreme_sum(items: [(game.number.Wide, u64)], need: u64, begin: i64, highest: bool) -> game.number.Wide fails { std.Overflow } {
+    let (rest, sum) = (need, wide(begin))
+    for at in 0..items.len() {
+        if rest == 0 { break }
+        let own = items[if highest { items.len() - 1 - at } else { at }]
+        let taken = std.num.min(rest, own.1)
+        sum = sum.checked_add(own.0.checked_mul(wide_count(taken))?)?
+        rest -= taken
+    }
+    sum
+}
+/// The quotient toward zero, and whether it was rounded down or up.
+priv fn rounded_quotient(value: game.number.Wide, count: game.number.Wide) -> (game.number.Wide, game.number.Wide) fails { std.Overflow } {
+    let quotient = value.checked_div(count)?
+    let rest = value.checked_rem(count)?
+    let below = if rest.is_negative() { quotient.wrapping_sub(WIDE_ONE) } else { quotient }
+    let above = if !rest.is_negative() && rest != game.number.Wide.ZERO { quotient.wrapping_add(WIDE_ONE) } else { quotient }
+    (below, above)
+}
+
+/// The least and the greatest that a choice of `groups` adds to a stat, when `base_terms` numbers with the sum `base_sum` are averaged already. `patient` allows the long way for many modules.
+priv fn coupled_bound(groups: [Averaging], base_sum: i64, base_terms: i64, patient: bool) -> [i64; 2] fails { std.Overflow } {
+    let begin = if base_terms > 0 { mean_of(base_sum, base_terms)? } else { 0 }
+    let best = [begin, begin]
+    if groups.is_empty() { return best }
+    let all: u64 = 0
+    for own in groups { all = all.checked_add(own.count)? }
+    if all > 256 || !(patient || all.saturating_mul(groups.len()) <= 4096) { return rough_bound(groups, base_terms, begin)? }
+    let by_sum = [(wide(own.sum), own.count) for own in groups]
+    by_sum.sort_by { a, b => a.0.cmp(b.0) }
+    for need in 1..=all {
+        let terms = wide(base_terms).checked_add(wide_count(need))?
+        let lowest = extreme_sum(by_sum, need, base_sum, false)?
+        let highest = extreme_sum(by_sum, need, base_sum, true)?
+        let weighted: Vec<(game.number.Wide, u64)> = Vec.with_capacity(groups.len())
+        for own in groups { weighted.push((terms.checked_mul(wide(own.add))?.checked_add(wide(own.sum))?, own.count)) }
+        weighted.sort_by { a, b => a.0.cmp(b.0) }
+        let (low_below, low_above) = rounded_quotient(extreme_sum(weighted, need, base_sum, false)?, terms)?
+        let (high_below, high_above) = rounded_quotient(extreme_sum(weighted, need, base_sum, true)?, terms)?
+        let never_above = !is_below(game.number.Wide.ZERO, highest)
+        let never_below = !lowest.is_negative()
+        let low = if never_above || low_below == low_above { low_above } else if never_below { low_below } else if is_sign_impossible(groups, need, terms, wide(base_sum), low_above, false) { low_above } else { low_below }
+        let high = if never_below || high_below == high_above { high_below } else if never_above { high_above } else if is_sign_impossible(groups, need, terms, wide(base_sum), high_below, true) { high_below } else { high_above }
+        best = widened(best, [low.to_i64()?, high.to_i64()?])
+    }
+    best
+}
+/// Without looking at how many there are: all that take or all that add, with the least and the greatest single mean.
+priv fn rough_bound(groups: [Averaging], base_terms: i64, begin: i64) -> [i64; 2] fails { std.Overflow } {
+    let (low, high, least, most) = (0i64, 0i64, std.i64.MAX, std.i64.MIN)
+    let means: Option<[i64; 2]> = if base_terms > 0 { .Some([begin, begin]) } else { .None }
+    for own in groups {
+        let total = own.add.checked_mul(wide_count(own.count).to_i64()?)?
+        if own.add < 0 { low = low.checked_add(total)? } else if own.add > 0 { high = high.checked_add(total)? }
+        least = std.num.min(least, own.add)
+        most = std.num.max(most, own.add)
+        means = .Some(if means is .Some(known) { widened(known, [own.sum, own.sum]) } else { [own.sum, own.sum] })
+    }
+    let range = means ?? [0, 0]
+    widened([begin, begin], [(if least < 0 { low } else { least }).checked_add(range[0])?, (if most > 0 { high } else { most }).checked_add(range[1])?])
+}
+
+/// What one more module of a group brings: `reward` has to reach a goal while `cost` stays below another.
+@derive(Copy)
+priv struct Item { reward: game.number.Wide, cost: game.number.Wide }
+@derive(Copy)
+priv struct Goal { need: u64, reward: game.number.Wide, cost: game.number.Wide }
+@derive(Copy, Eq)
+priv enum Answer { Yes, No, Unknown }
+@derive(Copy)
+priv enum Step { Said(Answer), Split { at: u64, below: u64 } }
+/// How many of each item the three choices of a search take.
+priv struct Scratch { rich: Vec<u64>, cheap: Vec<u64>, middle: Vec<u64> }
+
+/// Whether it is proven that no choice of `need` modules goes beyond `target` with a mean of the sign for which the rounding would let it. `upper` asks above, otherwise below.
+priv fn is_sign_impossible(groups: [Averaging], need: u64, terms: game.number.Wide, base_sum: game.number.Wide, target: game.number.Wide, upper: bool) -> bool {
+    let made = try sign_question(groups, need, terms, base_sum, target, upper)
+    let .Ok((items, goal)) = made else { return false }
+    let caps = [own.count for own in groups]
+    let scratch = Scratch { rich: Vec.filled(groups.len(), 0u64), cheap: Vec.filled(groups.len(), 0u64), middle: Vec.filled(groups.len(), 0u64) }
+    let budget: u64 = 4096
+    search(items, mut caps, goal, mut budget, mut scratch) == .No
+}
+priv fn sign_question(groups: [Averaging], need: u64, terms: game.number.Wide, base_sum: game.number.Wide, target: game.number.Wide, upper: bool) -> (Vec<Item>, Goal) fails { std.Overflow } {
+    let limit = terms.checked_mul(target)?
+    let goal = if upper { Goal { need, reward: limit.checked_add(WIDE_ONE)?.checked_sub(base_sum)?, cost: negated(WIDE_ONE).checked_sub(base_sum)? } } else { Goal { need, reward: base_sum.checked_sub(limit)?.checked_add(WIDE_ONE)?, cost: base_sum.checked_sub(WIDE_ONE)? } }
+    let items: Vec<Item> = Vec.with_capacity(groups.len())
+    for own in groups {
+        let reward = terms.checked_mul(wide(own.add))?.checked_add(wide(own.sum))?
+        items.push(if upper { Item { reward, cost: wide(own.sum) } } else { Item { reward: game.number.Wide.ZERO.checked_sub(reward)?, cost: negated(wide(own.sum)) } })
+    }
+    (items, goal)
+}
+
+/// The `need` items that are best by `q * reward - p * cost`, or by the cost alone where `q` is 0: what they reward and cost. `taken` says how many of each.
+priv fn best_by(items: [Item], caps: [u64], need: u64, p: game.number.Wide, q: game.number.Wide, mut taken: Vec<u64>) -> (game.number.Wide, game.number.Wide) fails { std.Overflow } {
+    let by_cost = q == game.number.Wide.ZERO
+    let scored: Vec<(game.number.Wide, game.number.Wide, u64)> = []
+    for at in 0..items.len() {
+        taken[at] = 0
+        if caps[at] == 0 { continue }
+        let less = negated(items[at].cost)
+        if by_cost { scored.push((less, items[at].reward, at)) } else { scored.push((q.checked_mul(items[at].reward)?.checked_sub(p.checked_mul(items[at].cost)?)?, less, at)) }
+    }
+    scored.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let (rest, reward, cost) = (need, game.number.Wide.ZERO, game.number.Wide.ZERO)
+    for back in 0..scored.len() {
+        if rest == 0 { break }
+        let at = scored[scored.len() - 1 - back].2
+        let own = std.num.min(rest, caps[at])
+        taken[at] = own
+        reward = reward.checked_add(items[at].reward.checked_mul(wide_count(own))?)?
+        cost = cost.checked_add(items[at].cost.checked_mul(wide_count(own))?)?
+        rest -= own
+    }
+    (reward, cost)
+}
+priv fn reaches(reward: game.number.Wide, cost: game.number.Wide, goal: Goal) -> bool { !is_below(reward, goal.reward) && !is_below(goal.cost, cost) }
+priv fn answered(yes: bool) -> Step { .Said(if yes { .Yes } else { .No }) }
+
+/// Looks at one node of the search: decided, not decidable, or which item to divide.
+priv fn look(items: [Item], caps: [u64], goal: Goal, mut scratch: Scratch) -> Step { look_closely(items, caps, goal, mut scratch) catch { std.Overflow {} => .Said(.Unknown) } }
+priv fn look_closely(items: [Item], caps: [u64], goal: Goal, mut scratch: Scratch) -> Step fails { std.Overflow } {
+    let zero = game.number.Wide.ZERO
+    if goal.need == 0 { return answered(reaches(zero, zero, goal)) }
+    let all: u64 = 0
+    for own in caps { all += own }
+    if all < goal.need { return answered(false) }
+    if all == goal.need {
+        let (reward, cost) = (zero, zero)
+        for at in 0..items.len() {
+            reward = reward.checked_add(items[at].reward.checked_mul(wide_count(caps[at]))?)?
+            cost = cost.checked_add(items[at].cost.checked_mul(wide_count(caps[at]))?)?
+        }
+        return answered(reaches(reward, cost, goal))
+    }
+    let rich = best_by(items, caps, goal.need, zero, WIDE_ONE, mut scratch.rich)?
+    if is_below(rich.0, goal.reward) { return answered(false) }
+    if !is_below(goal.cost, rich.1) { return answered(true) }
+    let cheap = best_by(items, caps, goal.need, WIDE_ONE, zero, mut scratch.cheap)?
+    if is_below(goal.cost, cheap.1) { return answered(false) }
+    if !is_below(cheap.0, goal.reward) { return answered(true) }
+    // The richest choice costs too much and the cheapest brings too little: the line between both leads to one between them.
+    for _ in 0..32 {
+        let more = rich.0.checked_sub(cheap.0)?
+        let dearer = rich.1.checked_sub(cheap.1)?
+        if !is_below(zero, more) || !is_below(zero, dearer) { break }
+        let divisor = common_divisor(more, dearer)?
+        let (p, q) = (more.checked_div(divisor)?, dearer.checked_div(divisor)?)
+        let middle = best_by(items, caps, goal.need, p, q, mut scratch.middle)?
+        let certain = q.checked_mul(middle.0.checked_sub(goal.reward)?)?.checked_sub(p.checked_mul(middle.1.checked_sub(goal.cost)?)?)?
+        if certain.is_negative() { return answered(false) }
+        if reaches(middle.0, middle.1, goal) { return answered(true) }
+        let further = q.checked_mul(middle.0.checked_sub(rich.0)?)?.checked_sub(p.checked_mul(middle.1.checked_sub(rich.1)?)?)?
+        if !is_below(zero, further) { break }
+        if is_below(goal.cost, middle.1) {
+            rich = middle
+            std.mem.swap(mut scratch.rich, mut scratch.middle)
+        } else {
+            cheap = middle
+            std.mem.swap(mut scratch.cheap, mut scratch.middle)
+        }
+    }
+    let split: Option<u64> = .None
+    for at in 0..items.len() {
+        if caps[at] == 0 || scratch.rich[at] == scratch.cheap[at] { continue }
+        if split is .Some(best) && !is_heavier(items[at], items[best]) { continue }
+        split = .Some(at)
+    }
+    let .Some(at) = split else { return .Said(.Unknown) }
+    .Split { at, below: (scratch.rich[at] + scratch.cheap[at]) / 2 }
+}
+priv fn is_heavier(a: Item, b: Item) -> bool { magnitude(a.cost).cmp(magnitude(b.cost)).then(magnitude(a.reward).cmp(magnitude(b.reward))) == .Greater }
+/// Of two numbers above 0.
+priv fn common_divisor(a: game.number.Wide, b: game.number.Wide) -> game.number.Wide fails { std.Overflow } {
+    let (high, low) = (a, b)
+    while low != game.number.Wide.ZERO {
+        let rest = high.checked_rem(low)?
+        high = low
+        low = rest
+    }
+    high
+}
+
+/// Whether some choice reaches the goal. `budget` is how many nodes it may still look at.
+priv fn search(items: [Item], mut caps: Vec<u64>, goal: Goal, mut budget: u64, mut scratch: Scratch) -> Answer {
+    if budget == 0 { return .Unknown }
+    budget -= 1
+    let step = look(items, caps, goal, mut scratch)
+    if step is .Said(answer) { return answer }
+    let .Split { at, below } = step else { return .Unknown }
+    let whole = caps[at]
+    caps[at] = below
+    let first = search(items, mut caps, goal, mut budget, mut scratch)
+    caps[at] = whole
+    if first != .No { return first }
+    let forced = below + 1
+    if forced > goal.need { return .No }
+    let made = try goal.without(items[at], forced)
+    let .Ok(rest) = made else { return .Unknown }
+    caps[at] = whole - forced
+    let second = search(items, mut caps, rest, mut budget, mut scratch)
+    caps[at] = whole
+    second
+}
+/// What is left to reach once so many of an item are taken.
+priv fn Goal.without(goal: Goal, item: Item, count: u64) -> Goal fails { std.Overflow } {
+    Goal { need: goal.need - count, reward: goal.reward.checked_sub(item.reward.checked_mul(wide_count(count))?)?, cost: goal.cost.checked_sub(item.cost.checked_mul(wide_count(count))?)? }
+}
+
+// The designs of an hour
+
+/// The bound with the designs of the hour, which may be better than what the files say.
+fn Sea.convoy_bound(sea: Sea) -> [i64; 2] fails { content.Refused } {
+    let range = lent(sea.part.convoy_bound)?.to_owned()
+    let database = sea.equipment() catch { content.Refused { .. } => fail refused("equipment database is unavailable") }
+    if !sea.is_whole(.VariantDefinitions) { fail refused("VariantDefinitions is incomplete, so convoy variant bonuses and upgrades are unknown") }
+    if !sea.is_whole(.LexicalTokens) { fail refused("LexicalTokens is incomplete, so convoy variant tokens are unknown") }
+    let stats = weapon_stats(sea.basis().layers().words())?
+    let frame = sea.frame()
+    // Of most designs only the kind is looked at.
+    let tokens = map.cards.column_in(frame, .VariantDefinitions, "equipment_token")?
+    let bits = map.cards.column_in(frame, .VariantDefinitions, "classifier_flags")?
+    let kinds: Map<u32, (u64, bool)> = Map.new()
+    for place in 0..tokens.len() {
+        let id = tokens.keys()[place].low
+        let token = tokens.number(place).to_u32()
+        if !kinds.contains(token) { kinds.insert(token, sea.convoy_kind(database, id, token)?) }
+        let (at, is_convoy) = kinds.get_cloned(token) ?? (0u64, false)
+        if !is_convoy && bits.number(place) & 1 == 0 { continue }
+        range = widened(range, sea.design_range(database, database.equipment[at], id, stats)?)
+    }
+    range
+}
+/// The place of a design's equipment, and whether that is a convoy.
+priv fn Sea.convoy_kind(sea: Sea, database: content.names.equipment.Database, id: u64, token: u32) -> (u64, bool) fails { content.Refused } {
+    let spelling = sea.spelling(token, "variant $id equipment token $token has no recorded spelling")?
+    let .Some(at) = database.get(spelling) else { fail content.Refused { why: "variant $id equipment ${std.text.from_utf8_lossy(spelling)} is absent from recorded content" } }
+    (at, database.category(database.equipment[at]) & 1 != 0)
+}
+priv fn Sea.spelling(sea: Sea, token: u32, absent: str) -> Vec<u8> fails { content.Refused } {
+    let row: Option<record.tables.domains.politics.LexicalTokenRow> = sea.row(token.to_u64())?
+    let .Some(own) = row else { fail refused(absent) }
+    own.literal.clone()
+}
+/// Adds a cause to a refusal of the sums of a design.
+priv fn summed(move answer: Result<(), content.Refused>, what: str) fails { content.Refused } { if answer is .Err(refusal) { fail content.Refused { why: "$what: ${refusal.why}" } } }
+
+priv fn Sea.design_range(sea: Sea, database: content.names.equipment.Database, kind: content.names.equipment.Equipment, id: u64, stats: [u64]) -> [i64; 2] fails { content.Refused } {
+    let what = "convoy variant $id"
+    let words = sea.basis().layers().words()
+    let feeding = deciding_stats(stats, kind)
+    let row: Option<record.tables.domains.economy.VariantDefinitionRow> = sea.row(id)?
+    let .Some(definition) = row else { fail content.Refused { why: "$what design is unavailable: VariantDefinitions.design not recorded" } }
+    let recorded = try definition.design.require("VariantDefinitions.design")
+    if recorded is .Err(refusal) { fail content.Refused { why: "$what design is unavailable: ${refusal.why}" } }
+    let .Ok(state) = recorded else { fail refused(what) }
+    if !state.named_bonuses.is_empty() { return kept_range(state, stats, what)? }
+    if unread_among(kind.unread_terms, feeding) is .Some(why) { fail content.Refused { why: "$what: $why" } }
+    if !sea.is_whole(.VariantUpgrades) { fail refused("VariantUpgrades is incomplete, so convoy variant upgrades are unknown") }
+    if !sea.is_whole(.VariantModules) { fail refused("VariantModules is incomplete, so convoy variant modules are unknown") }
+    let parts = content.names.equipment.design.StatComponents.base(kind.stats)
+    if !state.bonus_sources.is_empty() || !state.named_sources.is_empty() {
+        if !sea.is_whole(.VariantBonusSnapshots) { fail refused("VariantBonusSnapshots is incomplete, so applied convoy variant bonuses are unknown") }
+        for sources in [state.bonus_sources.view_of(), state.named_sources.view_of()] {
+            for source in sources {
+                let found: Option<record.tables.domains.economy.VariantBonusSnapshotRow> = sea.row(source)?
+                let .Some(bonus) = found else { fail content.Refused { why: "$what references unrecorded bonus snapshot $source" } }
+                for entry in bonus.source.stats { summed(try parts.applied(words, false, entry.index.to_u64(), entry.value), "$what bonus snapshot $source")? }
+            }
+        }
+    }
+    for entry in state.design_team_bonus {
+        let name = sea.spelling(entry.index, "$what design-team bonus token ${entry.index} has no recorded spelling")?
+        let .Some(stat) = content.script.equipment_stats.stat_index(words, content.parser.lower(content.parser.c_string(name)))? else { fail content.Refused { why: "$what design-team bonus ${std.text.from_utf8_lossy(name)} is not an equipment stat" } }
+        summed(try parts.applied(words, stat >= 0x25 && stat <= 0x27, stat, entry.value), "$what design-team bonus")?
+    }
+    let (first, last) = (record.file.Key { high: id >> 32, low: id << 32 }, record.file.Key { high: id >> 32, low: id << 32 | 0xffff_ffff })
+    for upgrade in told(try sea.frame().between<record.tables.domains.economy.VariantUpgradeRow>(first, last))? {
+        if upgrade.definition_token < 0 { fail content.Refused { why: "$what has negative upgrade token ${upgrade.definition_token}" } }
+        let name = sea.spelling(upgrade.definition_token.to_u32(), "$what upgrade token ${upgrade.definition_token} has no recorded spelling")?
+        let own = "$what upgrade ${std.text.from_utf8_lossy(name)}"
+        let .Some(group) = database.upgrade_stats(name) else { fail content.Refused { why: "$own has no content stat group" } }
+        if unread_among(group.unread, feeding) is .Some(why) { fail content.Refused { why: "$own: $why" } }
+        summed(try parts.apply(group, upgrade.level.to_i64() * ONE), own)?
+    }
+    for module in told(try sea.frame().between<record.tables.domains.economy.VariantModuleRow>(first, last))? {
+        if module.definition_active == 0 { continue }
+        let name = sea.spelling(module.definition_token, "$what module token ${module.definition_token} has no recorded spelling")?
+        let own = "$what module ${std.text.from_utf8_lossy(name)}"
+        let .Some(group) = database.module_stats(name) else { fail content.Refused { why: "$own has no content stat group" } }
+        if unread_among(group.unread, feeding) is .Some(why) { fail content.Refused { why: "$own: $why" } }
+        if unread_among(kind.unread_multipliers_for(group), feeding) is .Some(why) { fail content.Refused { why: "$own: $why" } }
+        summed(try parts.apply_module(group, kind), own)?
+    }
+    let values = parts.finish_for(kind) catch { content.Refused { why } => fail content.Refused { why: "$what stat finish failed: $why" } }
+    // 0 lies in every bound already.
+    let range: [i64; 2] = [0, 0]
+    for stat in stats { range = widened(range, [values[stat], values[stat]]) }
+    range
+}
+/// A design with bonuses that have names carries its finished stats.
+priv fn kept_range(state: game.values.equipment.VariantDesignState<u64>, stats: [u64], what: str) -> [i64; 2] fails { content.Refused } {
+    // One more than equipment has here: the newest build's own stat stands behind the others in every recording of it.
+    let kept: Vec<Option<i64>> = Vec.filled(game.values.native.equipment_variant.MAX_STAT_COUNT, .None)
+    for entry in state.stat_cache {
+        if entry.index.to_u64() >= kept.len() { fail content.Refused { why: "$what named bonus residual index ${entry.index} outside native metadata" } }
+        kept[entry.index.to_u64()] = .Some(entry.value)
+    }
+    let range: Option<[i64; 2]> = .None
+    for stat in stats {
+        let .Some(own) = kept[stat] else { fail content.Refused { why: "$what named bonus residuals omit weapon stat $stat" } }
+        range = .Some(if range is .Some(known) { widened(known, [own, own]) } else { [own, own] })
+    }
+    range ?? [0, 0]
+}

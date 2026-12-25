@@ -1,0 +1,157 @@
+/// Carriers and their planes: how well the planes get off, and what they do for the positioning of their side (Rust: `naval_air_groups.rs`). None: the recording lacks something that the number needs.
+namespace map.windows.naval_combat
+
+/// The ship that carries a plane's base, as it is at the hour.
+@derive(Copy)
+struct CarrierHost { ship: u64, organisation: i64, maximum_organisation: i64, pool: u64 }
+fn Sea.host(sea: Sea, plane: record.tables.domains.land.NavalCombatPlane) -> Option<CarrierHost> {
+    if !sea.is_whole(.AirBases) || !sea.is_whole(.Ships) { return .None }
+    let base = (try sea.frame().find_by<record.tables.domains.air.AirBaseRow>(plane.air_base)).ok() ?? .None
+    let ship = base?.host
+    if ship == 0 { return .None }
+    let live = (try sea.frame().find_by<record.tables.domains.naval.ShipRow>(ship)).ok() ?? .None
+    let organisation = live?.organisation
+    let model = sea.model(ship)?
+    let .Some(counter) = model.counter else { return .None }
+    .Some(CarrierHost { ship, organisation, maximum_organisation: counter.maximum_organisation, pool: counter.positive_equipment_flags })
+}
+/// The place of a carrier among the ships of its battle. None: it is not there, or twice.
+fn member_at(ships: [record.tables.domains.land.NavalCombatShipRow], side: u64, group: u32, ship: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..ships.len() {
+        if ships[at].member_source != 0 || ships[at].side.to_u64() != side || ships[at].group_index != group || ships[at].ship != ship { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(at)
+    }
+    found
+}
+/// The carrier that a plane is linked to.
+fn Sea.carrier_of(sea: Sea, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane) -> Option<u64> {
+    if !sea.is_whole(.NavalCombatShips) { return .None }
+    member_at(battle.ships, side, plane.group_index, sea.host(plane)?.ship)
+}
+
+/// A recorded modifier of the planes by the place of its definition: 0 weather and the province's night, 1 the country's at night, 2 and 3 sorties of all planes and of fighters.
+fn plane_modifier(own: record.tables.domains.land.NavalCombatAirEfficiency, place: u64, raw: i64) -> Option<i64> {
+    let (flags, selector) = (own.modifier_metadata[place][0], own.modifier_metadata[place][1])
+    if selector != 0 {
+        if own.eligibility_callback == 0 { return .Some(0) }
+        if own.eligibility_callback != 1 { return .None }
+        if selector & own.feature_flags == 0 { return .Some(0) }
+    }
+    .Some(game.values.modifiers.clamped(flags, raw))
+}
+/// The recorded ones: 0 the country's at night, 1 the weather's, 2 the province's at night. One that is not there is 0.
+priv fn recorded_term(own: record.tables.domains.land.NavalCombatAirEfficiency, index: u64) -> Option<i64> { if own.modifiers[index].present == 0 { .Some(0) } else { plane_modifier(own, if index == 0 { 1 } else { 0 }, own.modifiers[index].raw) } }
+
+/// What weather, night and crowding do to a plane, for its hover. The refusal names the modifier.
+fn sortie_of(own: record.tables.domains.land.NavalCombatAirEfficiency) -> Sortie fails { content.Refused } {
+    let terms: [i64; 3] = [0, 0, 0]
+    for index in [1u64, 2, 0] {
+        let .Some(value) = recorded_term(own, index) else { fail content.Refused { why: "plane carrier efficiency modifier $index metadata is unavailable" } }
+        terms[index] = value
+    }
+    Sortie {
+        crowding: if own.container_present != 0 { own.base_crowding } else { 0 }, weather: terms[1], province_night: if own.modifiers[2].present != 0 { .Some(terms[2]) } else { .None }
+        country_night: terms[0], darkness: own.night
+    }
+}
+
+/// What the ships around a carrier add to its sorties. `lane` 0 is for all planes, 1 for fighters.
+fn sortie_screening(part: NavalCombat, carrier: record.tables.domains.land.NavalCombatShipRow, pool: u64, plane: record.tables.domains.land.NavalCombatPlane, side: record.tables.domains.land.NavalCombatSideDetails, lane: u64) -> Option<i64> {
+    let column = column_of(carrier, pool)
+    if !(column is .Some(.Battle) | .Some(.Carrier)) { return .Some(0) }
+    let sum = 0i64
+    if side.capital_screening > 0 { sum = times(side.capital_screening, plane_modifier(plane.efficiency, 2 + lane, part.sortie_screening[lane]?)?) }
+    if column is .Some(.Carrier) {
+        let combined = recorded_combined(side)
+        if combined > 0 { sum = sum.wrapping_add(times(plane_modifier(plane.efficiency, 2 + lane, part.sortie_screening[2 + lane]?)?, combined)) }
+    }
+    .Some(sum)
+}
+/// How well carriers are covered by both lines, by the numbers of the recording.
+fn recorded_combined(side: record.tables.domains.land.NavalCombatSideDetails) -> i64 { ONE.wrapping_sub(times(ONE.wrapping_sub(side.carrier_screening), ONE.wrapping_sub(side.capital_screening))) }
+/// Fighters and heavy fighters.
+const FIGHTERS: u64 = 0x1_0000_0400
+const SORTIE_KEYS: [u32; 2] = [game.values.modifier_keys.SORTIE_EFFICIENCY, game.values.modifier_keys.FIGHTER_SORTIE_EFFICIENCY]
+
+/// How well planes get off: before their carrier's organisation counts, afterwards, and what of that organisation there is.
+@derive(Copy)
+struct Efficiency { sortie: i64, whole: i64, organisation: i64 }
+fn Sea.efficiency(sea: Sea, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane) -> Option<Efficiency> {
+    let own: view record.tables.domains.land.NavalCombatAirEfficiency = plane.efficiency
+    if own.source == 0 { return .Some(Efficiency { sortie: 0, whole: 0, organisation: ONE }) }
+    if own.source is 1 | 2 { return .Some(Efficiency { sortie: ONE, whole: ONE, organisation: ONE }) }
+    if own.source != 3 || sea.part.defines.is_empty() { return .None }
+    let host = sea.host(plane)?
+    let defines: view content.tables.naval_combat_defines.Defines = sea.part.defines[0]
+    let base = defines.base_carrier_sortie_efficiency
+    if battle.detail.duration < defines.selected_sortie_initial_time {
+        let factor = defines.mission_factor(own.mission)?
+        base = if side == 0 { factor } else { ONE.wrapping_sub(factor) }
+    }
+    if plane.carrier_member_present != 0 {
+        if !sea.is_whole(.NavalCombatShips) { return .None }
+        let carrier: view record.tables.domains.land.NavalCombatShipRow = battle.ships[member_at(battle.ships, side, plane.group_index, host.ship)?]
+        if carrier.live_ship == 0 || source_of(carrier.weapon_context, 26) is .None { return .None }
+        if plane.carrier_slot >= 0 && carrier.battle_slot != plane.carrier_slot.to_u32() { return .None }
+        for lane in 0u64..2 {
+            if lane == 1 && own.pool_type_flags & FIGHTERS == 0 { continue }
+            base = base.wrapping_add(modifier(carrier.weapon_context, SORTIE_KEYS[lane])?).wrapping_add(sortie_screening(sea.part, carrier, host.pool, plane, battle.detail.sides[side], lane)?)
+        }
+    }
+    // By day nobody asks what the country's modifier at night says, so it may be unreadable.
+    let sortie = Sortie {
+        crowding: if own.container_present != 0 { own.base_crowding } else { 0 }, weather: recorded_term(own, 1)?, province_night: .Some(recorded_term(own, 2)?)
+        country_night: if own.night > 0 { recorded_term(own, 0)? } else { 0 }, darkness: own.night
+    }
+    let left = std.num.max(times(sortie.night_factor(), times(sortie.weather_factor(), times(base, times(sortie.crowding, ONE)))), 0)
+    let organisation = game.number.fraction(host.organisation, host.maximum_organisation) catch { game.number.Trapped {} => return .None }
+    .Some(Efficiency { sortie: left, whole: std.num.max(times(organisation, left), 0), organisation })
+}
+
+/// How many planes stand on each base, counted from the wings that the recording has of it.
+struct Decks { counts: Map<u64, i32> }
+/// None: a table is not whole, or a wing is missing.
+fn Sea.decks(sea: Sea, bases: [u64]) -> Option<Decks> {
+    if !sea.is_whole(.NavalCombatAirBaseWingHandles) || !sea.is_whole(.AirWings) { return .None }
+    let planes = sea.frame().loose_column(.AirWings, "planes") catch { record.Invalid { .. } => return .None }
+    let counts: Map<u64, i32> = Map.new()
+    for base in bases {
+        if counts.contains(base) { continue }
+        let row = (try sea.frame().find_by<record.tables.domains.land.NavalCombatAirBaseWingHandlesRow>(base)).ok()?
+        let .Some(own) = row else { continue }
+        if base == 0 { return .None }
+        let sum = 0i32
+        for wing in own.wings {
+            let place = planes.find(wing)?
+            let count = (try planes.optional(place)).ok()?
+            sum = sum.wrapping_add((count ?? 0).to_i32())
+        }
+        counts.insert(base, sum)
+    }
+    .Some(Decks { counts })
+}
+
+/// What the planes of a side weigh in its positioning.
+@derive(Copy, Default)
+struct AirWeight { planes: i64, base_fill: i64 }
+fn Sea.air_weight(sea: Sea, battle: Battle, side: u64, decks: Option<view Decks>) -> Option<AirWeight> {
+    let (planes, fills, counted) = (0i64, 0i64, 0i32)
+    for plane in battle.detail.sides[side].planes {
+        if plane.source != 0 || plane.group_index == std.u32.MAX || plane.flags[1] != 0 { continue }
+        let efficiency = sea.efficiency(battle, side, plane)?.whole
+        planes = planes.wrapping_add(plane.current_planes.to_i64().wrapping_mul(efficiency).wrapping_mul(ONE) / ONE)
+        let fill = 0i64
+        if plane.efficiency.source is 2 | 3 {
+            let .Some(own) = decks else { return .None }
+            let count = own.counts.get_cloned(plane.air_base)?
+            if sea.part.defines.is_empty() { return .None }
+            let enough = sea.part.defines[0].summary_fixed[12]
+            fill = if enough == 0 { EXCEPTIONAL } else { count.to_i64().wrapping_mul(10_000_000_000).checked_div(enough) catch { std.Overflow {} => return .None, std.DivByZero {} => return .None } }
+        }
+        fills = fills.wrapping_add(times(std.num.min(fill, ONE), efficiency))
+        counted = counted.wrapping_add(1)
+    }
+    .Some(AirWeight { planes, base_fill: if counted > 0 { share_of(fills, counted.to_i64() * ONE) } else { fills } })
+}

@@ -1,0 +1,769 @@
+/// A design as the window shows it: what the hour recorded, and what comes of the changes that somebody made.
+namespace map.windows.equipment
+
+/// What is in a slot, or why nobody knows.
+@derive(Eq)
+enum Fitted { Module { name: str, category: str, gui_category: str }, Unknown(str) }
+/// `unplaced`: a fitted module whose slot nobody can name, and why.
+@derive(Eq)
+enum Modules { Known { slots: std.BTreeMap<str, Fitted>, unplaced: Option<str> }, Unknown(str) }
+/// The levels of the upgrades that the equipment can have.
+@derive(Eq)
+enum Levels { Known { entries: Vec<(str, Option<u8>)>, unspelled: Option<str> }, Unknown { keys: Vec<str>, why: str } }
+/// The recorded or worked out values: ten in lanes of their own, the others by their number.
+struct Stats { lanes: Option<[Option<i64>; 10]>, gap: str, others: Vec<Option<i64>> }
+/// Why a value has none although the design's row is there.
+priv const WITHHELD: str = "Not recorded: this stat was withheld or not recorded for this design at this hour."
+fn Stats.lane(stats: Stats, lane: u64) -> Option<i64> { if stats.lanes is .Some(own) { own[lane] } else { .None } }
+fn Stats.other(stats: Stats, index: u64) -> Option<i64> { if index < stats.others.len() { stats.others[index] } else { .None } }
+/// What of a design has to stand beside it to mark what a tried module changes.
+struct Compared { stats: Stats, figures: Option<Figures>, manpower: Option<i32> }
+@derive(Eq)
+struct ResourceNeed { key: Option<str>, token: u32, amount: i64 }
+/// Each part of the design that gives something to a value, by the number of the value.
+struct Sources { by_stat: Vec<Vec<(SourceName, content.names.equipment.design.StatContribution)>> }
+
+struct Design {
+    /// The equipment, which another role changes, and the number of the one that is worked with.
+    key: str
+    at: u64
+    archetype: str
+    categories: u64
+    air_frame: i32
+    name: str
+    suffix: str
+    shows_version: bool
+    is_automatic: Option<bool>
+    names_group: Option<str>
+    niche: Option<i32>
+    company: Company
+    /// None: this game has no such companies.
+    teams: Option<Vec<Team>>
+    /// The company, if it would give more than it did.
+    renewable: Result<Option<u64>, str>
+    /// The equipment's slots, each with the name of its picture.
+    slots: Vec<(str, str)>
+    modules: Modules
+    deltas: Vec<(u32, Vec<(u64, i64)>)>
+    levels: Levels
+    stats: Stats
+    figures: Option<Figures>
+    manpower: Option<i32>
+    build_cost: Option<i64>
+    conversion: Option<(i64, str)>
+    resources: Option<Vec<ResourceNeed>>
+    unit: Option<Result<UnitPart, str>>
+    sources: Result<Sources, str>
+    naval: Option<Seaworthy>
+    save: Result<i64, str>
+    upgrade_save: Option<Result<UpgradeSave, str>>
+    warnings: Vec<str>
+
+    // What was changed
+    edit: Edit
+    tried: Option<Tried>
+    compared: Vec<Compared>
+    /// The company that is no change.
+    unchanged_team: Option<u64>
+    recorded: std.BTreeMap<str, str>
+    recorded_levels: std.BTreeMap<str, u8>
+    /// All values before the levels were changed, for the older designers.
+    original: Vec<Option<i64>>
+    /// Where the buttons beside a level lead, down and up.
+    steps: std.BTreeMap<str, Step>
+    unlocked: Option<Result<Vec<str>, str>>
+    /// What the button for newer modules leads to.
+    newer: Option<Result<Option<str>, str>>
+    /// Why the changed design can't be worked out.
+    refusal: Option<str>
+}
+struct Step { down: Option<str>, up: Result<str, str> }
+
+/// Things that were worked out once and serve every change of the design.
+struct Kept {
+    units: Vec<(u32, UnitBonuses)>
+    teams: Vec<(str, Vec<Team>, Vec<str>)>
+    grown: Vec<(str, Result<bool, str>)>
+    tokens: Map<str, Option<u32>>
+    ideas: Map<str, Result<IdeaText, str>>
+    variants: Map<u64, Option<record.tables.domains.economy.VariantDefinitionRow>>
+}
+fn Kept.nothing() -> Kept { Kept { units: [], teams: [], grown: [], tokens: Map.new(), ideas: Map.new(), variants: Map.new() } }
+/// The tokens of words. All that were not asked for yet are looked for together.
+fn Kept.numbers_of(mut kept_: Kept, site: Site, names: [str]) -> Vec<Option<u32>> {
+    let wanted: Vec<str> = []
+    for name in names { if !kept_.tokens.contains(name) && !wanted.contains(name) { wanted.push(name.clone()) } }
+    if wanted.len() > 0 {
+        let found = scan_tokens(site.given.frame, wanted)
+        for at in 0..wanted.len() { kept_.tokens.insert(wanted[at].clone(), found[at]) }
+    }
+    [kept_.tokens.get_cloned(name) ?? .None for name in names]
+}
+fn Kept.variant(mut kept_: Kept, site: Site, id: u64) -> Option<record.tables.domains.economy.VariantDefinitionRow> {
+    if kept_.variants.get_cloned(id) is .Some(own) { return own }
+    let read: Result<Option<record.tables.domains.economy.VariantDefinitionRow>, record.Invalid> = try site.given.frame.find_by(id)
+    let found: Option<record.tables.domains.economy.VariantDefinitionRow> = if read is .Ok(own) { own } else { .None }
+    kept_.variants.insert(id, found.clone())
+    found
+}
+
+/// The number of the picture on the map: the equipment's own, else that of what it was made from.
+fn air_frame_of(database: content.names.equipment.Database, key: str, at: u64) -> i32 {
+    let own = database.equipment[at].air_map_icon_frame
+    if own > 0 { return own }
+    let bytes: [u8] = key
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] >= '0' && bytes[end - 1] <= '9' { end -= 1 }
+    while end > 0 && bytes[end - 1] == '_' { end -= 1 }
+    if end > 0 && end < bytes.len() && database.named(bytes[..end]) is .Some(base) && base.air_map_icon_frame > 0 { return base.air_map_icon_frame }
+    let line = line_above(database, at)
+    for own_at in line { if database.equipment[own_at].air_map_icon_frame > 0 { return database.equipment[own_at].air_map_icon_frame } }
+    0
+}
+/// An equipment and all that it takes over from: its parents, and at the end of them their archetype.
+priv fn line_above(database: content.names.equipment.Database, at: u64) -> Vec<u64> {
+    let out: Vec<u64> = [at]
+    let visited: Vec<u64> = []
+    let current = at
+    loop {
+        let parent = database.equipment[current].parent
+        let next: Option<u64> = .None
+        if parent != current && !visited.contains(parent) { next = .Some(parent) } else if database.equipment[current].archetype is .Some(archetype) && archetype != current && !visited.contains(archetype) { next = .Some(archetype) }
+        let .Some(above) = next else { break }
+        if above >= database.equipment.len() { break }
+        visited.push(above)
+        out.push(above)
+        current = above
+    }
+    out
+}
+priv fn upgrades_of(database: content.names.equipment.Database, at: u64) -> Vec<str> {
+    for own in line_above(database, at) { if !database.equipment[own].upgrades.is_empty() { return [std.text.from_utf8_lossy(name) for name in database.equipment[own].upgrades] } }
+    []
+}
+
+/// The design as it was recorded.
+fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
+    let (hour, database) = (site.hour, site.database)
+    let row: view record.tables.domains.economy.VariantDefinitionRow = hour.design
+    let warnings: Vec<str> = []
+    let ask = UnitAsk.recorded(site)
+    let stats = site.recorded_stats(mut warnings)
+    let modules = site.recorded_modules(mut warnings)
+    let levels = site.recorded_levels(mut warnings)
+    let equipment: view content.names.equipment.Equipment = database.equipment[hour.at]
+    let slots: Vec<(str, str)> = []
+    for at in 0..equipment.module_slots.len() {
+        let gfx = if at < equipment.module_slot_rules.len() { (try std.text.from_utf8_slice(equipment.module_slot_rules[at].gfx)).ok() ?? "" } else { "" }
+        slots.push((std.text.from_utf8_lossy(equipment.module_slots[at]), gfx))
+    }
+    let (manpower, resources): (Option<i32>, Option<Vec<ResourceNeed>>) = (.None, .None)
+    let (group, niche, automatic): (Option<str>, Option<i32>, Option<bool>) = (.None, .None, .None)
+    if hour.state() is .Some(state) {
+        manpower = .Some(state.manpower)
+        niche = .Some(std.num.max(state.role_icon_index, 1))
+        automatic = .Some(state.auto_upgraded != 0)
+        if state.division_names_group is .Some(name) { group = readable(name) }
+        let needs: Vec<ResourceNeed> = []
+        for entry in state.build_resources {
+            if entry.value <= 0 { continue }
+            let key = site.word(entry.index)
+            if key is .None { warnings.push("Not recorded: resource token ${entry.index} is not spelled in LexicalTokens.") }
+            needs.push(ResourceNeed { key, token: entry.index, amount: entry.value })
+        }
+        resources = .Some(needs)
+    }
+    if group is .Some(name) && site.given.files.ship_names.get_cloned(std.text.ascii_lower_str(name)) is .Some(text) { group = .Some(text) }
+    let unit: Option<Result<UnitPart, str>> = .None
+    if hour.kind.is_modular() {
+        unit = match (hour.modules, hour.units) {
+            (.Err(why), _) => .Some(.Err("the sub-unit the design fits, whose modules are missing at this hour ($why)"))
+            (_, .Err(why)) => .Some(.Err("the sub-unit the design fits, from sub-units missing at this hour ($why)"))
+            _ => site.unit_part(mut kept_.units, ask)
+        }
+    }
+    let figures: Option<Figures> = if hour.modules is .Ok(_) && hour.units is .Ok(_) { site.figures(hour.kind, ask) } else { .None }
+    Design {
+        key: hour.key.clone(), at: hour.at, archetype: hour.archetype.clone(), categories: row.classifier_flags, air_frame: air_frame_of(database, hour.key, hour.at)
+        name: readable(row.display_name) ?? "", suffix: readable(row.variant_name) ?? "", shows_version: row.append_variant_name != 0, is_automatic: automatic, names_group: group, niche
+        company: site.recorded_company(), teams: .None, renewable: .Ok(.None), slots, modules, deltas: if hour.state() is .Some(_) { ask.deltas() } else { [] }, levels
+        build_cost: stats.lane(record.tables.domains.economy.VariantStatsRow.BUILD_COST_IC), stats, figures, manpower, conversion: .None, resources, unit
+        sources: .Err("The design's stat sources have not been worked out"), naval: .None, save: .Ok(0), upgrade_save: .None, warnings
+        edit: Edit.default(), tried: .None, compared: [], unchanged_team: .None, recorded: std.BTreeMap.new(), recorded_levels: std.BTreeMap.new(), original: site.original_stats()
+        steps: std.BTreeMap.new(), unlocked: .None, newer: .None, refusal: .None
+    }
+}
+priv fn Site.recorded_stats(site: Site, mut warnings: Vec<str>) -> Stats {
+    let hour = site.hour
+    let count = stat_count(site.words())
+    let others: Vec<Option<i64>> = [Option<i64>.None for _ in 0..count]
+    if hour.state() is .Some(state) && (hour.kind is .Ship | .Sea || !state.named_bonuses.is_empty()) {
+        for entry in state.stat_cache {
+            if entry.index.to_u64() < count { others[entry.index.to_u64()] = .Some(entry.value) } else { warnings.push("Design residual stat index ${entry.index} exceeds recorded stat metadata ($count); ignored.") }
+        }
+    }
+    match hour.stats {
+        .Ok(.Some(row)) => Stats { lanes: .Some(row.values()), gap: WITHHELD, others }
+        .Ok(.None) => Stats { lanes: .None, gap: "Not recorded: this design has no variant stats row at this hour.", others }
+        .Err(why) => Stats { lanes: .None, gap: "Not recorded: variant stats are unavailable at this hour ($why).", others }
+    }
+}
+/// What the older designers compare a raised level with.
+priv fn Site.original_stats(site: Site) -> Vec<Option<i64>> {
+    if site.hour.kind.is_modular() { return [] }
+    let out: Vec<Option<i64>> = [Option<i64>.None for _ in 0..game.values.native.equipment_variant.MAX_STAT_COUNT]
+    if site.hour.stats is .Ok(.Some(row)) {
+        let lanes = row.values()
+        for lane in 0..10u64 { if lanes[lane] is .Some(own) { out[record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane].to_u64()] = .Some(own) } }
+    }
+    if site.hour.state() is .Some(state) { for entry in state.stat_cache { if entry.index.to_u64() < out.len() { out[entry.index.to_u64()] = .Some(entry.value) } } }
+    out
+}
+priv fn Site.fitted(site: Site, name: str) -> Fitted {
+    let design = site.database.module_design(name)
+    let (category, gui): (str, str) = ("", "")
+    if design is .Some(own) {
+        category = std.text.ascii_lower_str(std.text.from_utf8_lossy(own.category))
+        gui = std.text.ascii_lower_str(std.text.from_utf8_lossy(own.gui_category))
+    }
+    .Module { name: name.clone(), category, gui_category: gui }
+}
+priv fn Site.recorded_modules(site: Site, mut warnings: Vec<str>) -> Modules {
+    match site.hour.modules {
+        .Err(why) => .Unknown(why.clone())
+        .Ok(rows) => {
+            let slots: std.BTreeMap<str, Fitted> = std.BTreeMap.new()
+            let unplaced: Option<str> = .None
+            for row in rows {
+                if row.definition_active == 0 { continue }
+                let .Some(slot) = site.word(row.slot) else {
+                    let why = "Not recorded: active module row slot token ${row.slot} is not spelled in LexicalTokens."
+                    warnings.push(why.clone())
+                    if unplaced is .None { unplaced = .Some(why) }
+                    continue
+                }
+                if site.word(row.definition_token) is .Some(module) { slots.insert(slot, site.fitted(module)) } else {
+                    let why = "Not recorded: fitted module token ${row.definition_token} in slot '$slot' is not spelled in LexicalTokens."
+                    warnings.push(why.clone())
+                    slots.insert(slot, .Unknown(why))
+                }
+            }
+            .Known { slots, unplaced }
+        }
+    }
+}
+priv fn Site.recorded_levels(site: Site, mut warnings: Vec<str>) -> Levels {
+    let keys = upgrades_of(site.database, site.hour.at)
+    match site.hour.upgrades {
+        .Err(why) => .Unknown { keys, why: why.clone() }
+        .Ok(rows) => {
+            let held: Map<str, u8> = Map.new()
+            let unspelled: Option<str> = .None
+            for row in rows {
+                let name: Option<str> = if row.definition_token >= 0 { site.word(row.definition_token.to_u32()) } else { .None }
+                if name is .Some(own) { held.insert(std.text.ascii_lower_str(own), row.level) } else {
+                    let why = "Not recorded: upgrade token ${row.definition_token} is not spelled in LexicalTokens."
+                    warnings.push(why.clone())
+                    if unspelled is .None { unspelled = .Some(why) }
+                }
+            }
+            let entries: Vec<(str, Option<u8>)> = []
+            for key in keys {
+                let level = held.get_cloned(std.text.ascii_lower_str(key))
+                entries.push((key.clone(), if level is .None && unspelled is .None { .Some(0u8) } else { level }))
+            }
+            .Known { entries, unspelled }
+        }
+    }
+}
+/// The company that the design names, else the one that its values were worked out with.
+fn Site.company_id(site: Site) -> Option<u64> {
+    if site.hour.state() is .Some(state) && state.design_team != 0 { return .Some(state.design_team) }
+    if site.hour.stats is .Ok(.Some(row)) && row.organisation != 0 { .Some(row.organisation) } else { .None }
+}
+priv fn Site.recorded_company(site: Site) -> Company {
+    let .Some(id) = site.company_id() else { return .None }
+    let traits: Option<i32> = .None
+    if site.hour.stats is .Ok(.Some(row)) && row.organisation != 0 && row.organisation_trait_count >= 0 { traits = .Some(row.organisation_trait_count) }
+    if traits is .None && site.hour.state() is .Some(state) && state.design_team != 0 && state.design_team_traits >= 0 { traits = .Some(state.design_team_traits) }
+    let read: Result<Option<record.tables.domains.economy.IndustrialOrganisationRow>, content.Refused> = try witnessed(site.given.frame, id)
+    match read {
+        .Ok(.Some(row)) => .Known(CompanyLook.of(site, row, traits))
+        .Ok(.None) => .Unknown { id, traits, why: "Not recorded: manufacturer #$id is absent from IndustrialOrganisations at this hour." }
+        .Err(why) => .Unknown { id, traits, why: "Not recorded: IndustrialOrganisations is unavailable at this hour (${why.why})." }
+    }
+}
+/// The recorded module of each slot that is known.
+fn Modules.fit(modules: Modules) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if modules is .Known { slots, .. } { slots.for_each { slot, held => if held is .Module { name, .. } { out.insert(slot.clone(), name.clone()) } } }
+    out
+}
+fn Design.module_in(design: Design, slot: str) -> Option<str> { design.edit.module(slot, design.recorded.get_cloned(slot)) }
+
+// With the changes
+
+/// The design with the changes of `edit`. `with_teams`: the companies are listed or changed, so all of them are worked out.
+fn Site.edited(site: Site, recorded: Design, edit: Edit, with_teams: bool, unlocked_only: bool, mut kept_: Kept) -> Design {
+    let (hour, database, kind) = (site.hour, site.database, site.hour.kind)
+    let design = recorded.clone()
+    let is_licensed = hour.design.origin_link != 0
+    design.edit = edit.clone()
+    design.recorded = design.modules.fit()
+    if design.levels is .Known { entries, unspelled } {
+        let changed: Vec<(str, Option<u8>)> = []
+        for (key, level) in entries {
+            let name = std.text.ascii_lower_str(key)
+            if level is .Some(own) { design.recorded_levels.insert(name.clone(), own) }
+            changed.push((key.clone(), if edit.levels.get_cloned(name) is .Some(own) { .Some(own) } else { level }))
+        }
+        design.levels = .Known { entries: changed, unspelled: unspelled.clone() }
+    }
+    if edit.niche is .Some(own) { design.niche = .Some(own) }
+    design.shows_version = edit.shows_version ?? design.shows_version
+    if edit.is_automatic is .Some(own) { design.is_automatic = .Some(own) }
+    design.categories = site.categories_with(edit, design.recorded, is_licensed)
+
+    let recorded_flags = hour.design.classifier_flags
+    let changes_role = design.categories != recorded_flags
+    let role: Result<u64, str> = .Ok(hour.at)
+    if changes_role { role = if role_equipment(database, hour.at, design.categories, design.categories & ~recorded_flags) is .Some(own) { .Ok(own) } else { .Err("The game has no equipment of this chassis for that role") } }
+    if role is .Ok(own) && own != hour.at {
+        design.at = own
+        if (try database.equipment[own].name_str()) is .Ok(name) {
+            design.key = name.clone()
+            design.air_frame = air_frame_of(database, name, own)
+        }
+    }
+    let archetype_token = site.archetype_token(design.at, mut kept_)
+
+    if hour.state() is .Some(state) && site.has_dlc(game.values.native.dlc_feature.ARMS_AGAINST_TYRANNY) { site.change_company(mut design, state.design_team, changes_role, with_teams, mut kept_) }
+    let grown: Result<bool, str> = .Ok(false)
+    let can_be_raised: Result<bool, str> = if kind.is_modular() { .Ok(false) } else { kept(try site.can_be_raised(recorded)) }
+    if design.edit.team is .Some(_) { grown = .Ok(true) } else if design.teams is .Some(_) || !kind.is_modular() && can_be_raised != .Ok(true) { grown = site.has_grown(design.key, mut kept_) }
+    if design.teams is .Some(_) && design.edit.team is .None { design.renewable = match grown { .Ok(changes) => .Ok(if changes { site.company_id() } else { .None }), .Err(why) => .Err(why.clone()) } }
+    if kind == .Tank && family_archetype(database, hour.at) is .Some(base) { design.archetype = base }
+
+    let made: Result<Ingredients, str> = if role is .Err(why) { .Err(why.clone()) } else { kept(try site.ingredients(design, mut kept_)) }
+    if kind.is_modular() && made is .Ok(target) { match (try site.conversion(design, target, mut kept_)) { .Ok(cost) => { design.conversion = cost }, .Err(why) => design.warnings.push("Conversion cost: ${why.why}") } }
+    design.sources = match made { .Ok(own) => kept(try site.sources_of(design.at, own)), .Err(why) => .Err(why.clone()) }
+    design.save = if role is .Err(why) { .Err(why.clone()) } else { kept(try site.save_cost_of(design, archetype_token, mut kept_)) }
+    if !kind.is_modular() {
+        let has_dlc: Result<bool, str> = match hour.dlc_mask { .Ok(mask) => .Ok(mask & game.values.native.dlc_feature.ARMS_AGAINST_TYRANNY != 0), .Err(why) => .Err("the recording's DLC, which the upgrade designer's Save label turns on ($why)") }
+        design.upgrade_save = .Some(kept(try upgrade_save(can_be_raised, grown, has_dlc, design.save)))
+    }
+    if design.edit.is_edited() {
+        if !kind.is_modular() && site.plain_values(design, recorded, mut kept_) is .Some(own) { design.original = own }
+        site.fit_modules(mut design)
+        let applied: Result<(), str> = match made { .Ok(own) => kept(try site.apply(mut design, own, archetype_token, mut kept_)), .Err(why) => .Err(why.clone()) }
+        if applied is .Err(why) {
+            design.stats = Stats { lanes: .None, gap: "Not recorded: variant stats are unavailable at this hour ($why).", others: [] }
+            design.figures = .None
+            design.build_cost = .None
+            design.resources = .None
+            design.sources = .Err(why.clone())
+            design.refusal = .Some(why.clone())
+        }
+    }
+    if design.edit.pick is .Some(_) && unlocked_only { design.unlocked = .Some(kept(try site.unlocked_modules())) }
+    if kind.is_modular() && !is_licensed && design.edit.pick is .None && design.edit.menu is .None && !design.edit.is_role_list_open { design.newer = .Some(kept(try site.newer_modules(design))) }
+    site.set_steps(mut design, unlocked_only)
+    if kind == .Ship { design.naval = .Some(site.seaworthy(design)) }
+    design
+}
+
+/// The categories of a design after its changes: a tank takes the chosen role, a plane the one that its first weapon gives it.
+priv fn Site.categories_with(site: Site, edit: Edit, recorded: std.BTreeMap<str, str>, is_licensed: bool) -> u64 {
+    let (hour, database) = (site.hour, site.database)
+    let own = hour.design.classifier_flags
+    if hour.kind == .Tank { return if !is_licensed && edit.role is .Some(role) { role } else { own } }
+    if hour.kind != .Plane { return own }
+    let equipment: view content.names.equipment.Equipment = database.equipment[hour.at]
+    let slot = std.text.from_utf8_lossy(equipment.type_override)
+    let allowed: u64 = 0
+    if equipment.archetype is .Some(at) {
+        if slot.is_empty() { slot = std.text.from_utf8_lossy(database.equipment[at].type_override) }
+        allowed = database.equipment[at].allowed_types
+    }
+    if slot.is_empty() { return own }
+    let .Some(module) = edit.fit.get_cloned(slot) else { return own }
+    own & ~added_by(database, recorded.get_cloned(slot), allowed) | added_by(database, module, allowed)
+}
+priv fn added_by(database: content.names.equipment.Database, module: Option<str>, allowed: u64) -> u64 {
+    let mask: u64 = if module is .Some(name) { database.module_category(name) ?? 0 } else { 0 }
+    if allowed == 0 { mask } else { mask & allowed }
+}
+/// The token of the archetype of an equipment, or the recorded one if nobody knows it.
+priv fn Site.archetype_token(site: Site, at: u64, mut kept_: Kept) -> u32 {
+    let own = site.hour.design.archetype_token
+    let .Some(archetype) = site.database.equipment[at].archetype else { return own }
+    let name = std.text.from_utf8_lossy(content.parser.c_string(site.database.equipment[archetype].name))
+    if site.word(own) is .Some(word) && std.text.eq_ignore_ascii_case(word, name) { return own }
+    kept_.numbers_of(site, [name])[0] ?? own
+}
+fn selected(design: Design, id: u64) -> u64 fails { content.Refused } {
+    if design.teams is .Some(teams) && teams.find_index({ team => team.id == id }) is .Some(at) { return at }
+    fail refused("MIO $id is unavailable for this equipment at the recorded hour")
+}
+priv fn Site.change_company(site: Site, mut design: Design, recorded_team: u64, changes_role: bool, with_teams: bool, mut kept_: Kept) {
+    let teams: Vec<Team> = []
+    if with_teams || changes_role && recorded_team != 0 {
+        let at = kept_.teams.find_index({ own => own.0 == design.key })
+        if at is .None {
+            let notes: Vec<str> = []
+            let made = site.teams_for(design.key, mut notes)
+            kept_.teams.push((design.key.clone(), made, notes))
+        }
+        let place = at ?? kept_.teams.len() - 1
+        teams = kept_.teams[place].1.clone()
+        for line in kept_.teams[place].2 { design.warnings.push(line.clone()) }
+    }
+    design.teams = .Some(teams)
+    let is_unchanged = recorded_team == 0
+    if !is_unchanged && !changes_role && (try selected(design, recorded_team)) is .Ok(at) && design.teams is .Some(all) { is_unchanged = site.matches_recorded(all[at]) }
+    if is_unchanged {
+        design.unchanged_team = .Some(recorded_team)
+        if design.edit.team == design.unchanged_team { design.edit.team = .None }
+    }
+    let wanted: Option<u64> = if design.edit.team is .Some(id) { .Some(id) } else if changes_role { .Some(recorded_team) } else { .None }
+    let .Some(id) = wanted else { return }
+    design.company = .None
+    if id == 0 { return }
+    match (try selected(design, id)) {
+        .Ok(at) => if design.teams is .Some(all) { design.company = .Known(all[at].look.clone()) }
+        .Err(why) => design.warnings.push(why.why.clone())
+    }
+}
+priv fn Site.has_grown(site: Site, key: str, mut kept_: Kept) -> Result<bool, str> {
+    if kept_.grown.find_index({ own => own.0 == key }) is .Some(at) { return kept_.grown[at].1.clone() }
+    let made = kept(try site.company_has_grown(key))
+    kept_.grown.push((key.clone(), made.clone()))
+    made
+}
+/// Whether any level of the recorded design can be raised.
+priv fn Site.can_be_raised(site: Site, recorded: Design) -> bool fails { content.Refused } {
+    match recorded.levels {
+        .Unknown { why, .. } => fail refused(why)
+        .Known { entries, unspelled } => {
+            let undecided = unspelled.clone()
+            for (key, level) in entries {
+                let .Some(own) = level else {
+                    if undecided is .None { undecided = .Some("the level of the upgrade $key, which the recording does not hold") }
+                    continue
+                }
+                match (try can_raise(site.database.upgrade_design(key), own, site.hour.researched)) {
+                    .Ok(true) => return true
+                    .Ok(false) => ()
+                    .Err(why) => if undecided is .None { undecided = .Some("whether the upgrade $key can be raised (${why.why})") }
+                }
+            }
+            if undecided is .Some(why) { fail refused(why) }
+            false
+        }
+    }
+}
+
+/// What the changed design is made of.
+priv fn Site.ingredients(site: Site, design: Design, mut kept_: Kept) -> Ingredients fails { content.Refused } {
+    let .Some(state) = site.hour.state() else { fail refused("The design's state is missing, so its stats cannot be worked out from their sources") }
+    match design.modules {
+        .Unknown(why) => fail refused(why)
+        .Known { slots, unplaced } => {
+            if unplaced is .Some(why) { fail refused(why) }
+            let unknown: Option<str> = .None
+            slots.for_each { slot, held => if unknown is .None && held is .Unknown(why) && !design.edit.fit.contains(slot) { unknown = .Some(why.clone()) } }
+            if unknown is .Some(why) { fail refused(why) }
+        }
+    }
+    let slots: Vec<(str, str)> = []
+    for (slot, _) in design.slots { if design.module_in(slot) is .Some(module) { slots.push((slot.clone(), module)) } }
+    let upgrades: Vec<(str, u8)> = []
+    match design.levels {
+        .Unknown { why, .. } => fail refused(why)
+        .Known { entries, unspelled } => {
+            if unspelled is .Some(why) { fail refused(why) }
+            for (key, level) in entries { if level is .Some(own) { upgrades.push((std.text.ascii_lower_str(key), own)) } else { fail refused("An upgrade level is missing") } }
+        }
+    }
+    let team: Option<Vec<(u64, i64)>> = .None
+    let wanted: Option<u64> = if design.edit.team is .Some(id) { .Some(id) } else if design.teams is .Some(_) && design.categories != site.hour.design.classifier_flags && state.design_team != 0 { .Some(state.design_team) } else { .None }
+    if wanted is .Some(id) {
+        team = .Some([])
+        if id != 0 || design.edit.team is .None {
+            let at = selected(design, id)?
+            if design.teams is .Some(all) { team = .Some(all[at].stats.clone()) }
+        }
+    }
+    site.gathered(state, slots, upgrades, team, mut kept_)?
+}
+/// The same for any design, with what its state says of bonuses and company. `team`: another company's bonuses.
+fn Site.gathered(site: Site, state: game.values.equipment.VariantDesignState<u64>, slots: Vec<(str, str)>, upgrades: Vec<(str, u8)>, team: Option<Vec<(u64, i64)>>, mut kept_: Kept) -> Ingredients fails { content.Refused } {
+    let (bonuses, names): (Vec<Vec<(u64, i64)>>, Vec<SourceName>) = ([], [])
+    let ids = state.bonus_sources.clone()
+    for id in state.named_sources { ids.push(id) }
+    for id in ids {
+        let found: Option<record.tables.domains.economy.VariantBonusSnapshotRow> = site.given.frame.find_by(id) catch { record.Invalid { why } => fail refused("The design's bonuses are missing at this hour: $why") }
+        let .Some(row) = found else { fail refused("The design's bonus $id is missing") }
+        bonuses.push([(entry.index.to_u64(), entry.value) for entry in row.source.stats])
+        names.push(kept_.source_name(row))
+    }
+    let organisation: Vec<(u64, i64)> = []
+    if team is .Some(own) { organisation = own.clone() } else {
+        for entry in state.design_team_bonus {
+            let .Some(name) = site.word(entry.index) else { fail refused("The design team's bonus ${entry.index} has no recorded spelling") }
+            let .Some(index) = stat_at(site.words(), std.text.ascii_lower_str(name)) else { fail refused("The design team's bonus $name is not an equipment stat") }
+            organisation.push((index, entry.value))
+        }
+    }
+    // The game adds modules up in the order of the numbers of their slots.
+    let names_: Vec<str> = [own.0.clone() for own in slots]
+    let tokens = kept_.numbers_of(site, names_)
+    let order = [at for at in 0..slots.len()]
+    order.sort_by_key { at => tokens[at] ?? std.u32.MAX }
+    let modules = [slots[at].1.clone() for at in order]
+    Ingredients { bonuses, names, organisation, upgrades: upgrades.clone(), slots: slots.clone(), modules }
+}
+priv fn Kept.source_name(kept_: Kept, row: record.tables.domains.economy.VariantBonusSnapshotRow) -> SourceName {
+    if row.source.named is .Some(named) { return .Named { name: named.name.clone(), prefix: named.description.clone() } }
+    if row.source.idea is .Some(idea) {
+        let token = std.text.from_utf8_lossy(content.parser.c_string(idea))
+        return .Idea(kept_.ideas.get_cloned(token) ?? .Err("the idea $token, whose name the game takes from the recorded ideas, which this window has not opened"))
+    }
+    match row.trait_name {
+        .Value(.Some(name)) => .Trait(name.clone())
+        .Value(.None) => .Unnamed("an equipment bonus with neither an idea nor a trait's name")
+        .NotRecorded => .Unnamed("a trait's equipment bonus, whose name the recording does not hold")
+    }
+}
+
+/// What each part gives to each value, for the hovers.
+priv fn Site.sources_of(site: Site, at: u64, made: Ingredients) -> Sources fails { content.Refused } {
+    let count = game.values.native.equipment_variant.STAT_COUNT
+    let parts = parts_of(site.database, at, made, count)?
+    let equipment = site.database.equipment[at].name_str() catch { why => fail refused(why.why()) }
+    let by_stat: Vec<Vec<(SourceName, content.names.equipment.design.StatContribution)>> = Vec.with_capacity(count)
+    for index in 0..count {
+        let line: Vec<(SourceName, content.names.equipment.design.StatContribution)> = []
+        for (source, part) in content.names.equipment.design.StatComponents.sources(site.words(), parts, index)? {
+            let name: SourceName = match source {
+                .Equipment => .Content(equipment.clone())
+                .Bonus(which) => made.names[which].clone()
+                .DesignTeam => .Team
+                .Upgrade(which) => .Content(made.upgrades[which].0.clone())
+                .Module(which) => .Content(made.modules[which].clone())
+                .Reliability => .Reliability
+            }
+            line.push((name, part))
+        }
+        by_stat.push(line)
+    }
+    Sources { by_stat }
+}
+
+/// Puts the changed modules into their slots.
+priv fn Site.fit_modules(site: Site, mut design: Design) {
+    if design.modules is .Known { slots, unplaced } {
+        let changed = slots.clone()
+        design.edit.fit.for_each { slot, module => if module is .Some(name) { changed.insert(slot.clone(), site.fitted(name)) } else { let _ = changed.remove(slot) } }
+        design.modules = .Known { slots: changed, unplaced: unplaced.clone() }
+    }
+}
+/// Works out all values of the changed design.
+priv fn Site.apply(site: Site, mut design: Design, made: Ingredients, archetype_token: u32, mut kept_: Kept) fails { content.Refused } {
+    let (hour, words, database) = (site.hour, site.words(), site.database)
+    let plane_mask = game.values.native.equipment_type.PLANE_MASK
+    let is_plane = hour.design.classifier_flags & plane_mask != 0
+    let modular: u64 = if hour.dlc_mask is .Ok(mask) { content.names.equipment.families.modular_categories(words, mask)? } else { 0 }
+    let plane: Option<PlaneRules> = .None
+    if hour.design.classifier_flags & modular & plane_mask != 0 {
+        let agility = site.fixed("NAir", "THRUST_WEIGHT_AGILITY_FACTOR")?
+        let defines = site.defines()?
+        let single = defines.boolean("NAir", "USE_SINGLE_NAVAL_ARMAMENT_CATEGORY") catch { failure => fail refused(failure.why) }
+        plane = .Some(PlaneRules { thrust_agility: agility, single_naval_armament: single })
+    }
+    let most = site.fixed("NProduction", "MAX_EQUIPMENT_RESOURCES_NEED")? / SCALE
+    let summed = composed(words, database, design.at, made, stat_count(words), is_plane, plane, std.num.max(most, 0).to_u64())?
+    let lanes: [Option<i64>; 10] = [.None; 10]
+    for lane in 0..10u64 { lanes[lane] = .Some(summed.stats[record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane].to_u64()]) }
+    let is_unit_shown = hour.kind is .Tank | .Plane
+    design.stats = Stats { lanes: .Some(lanes), gap: WITHHELD, others: if is_unit_shown { [] } else { [Option<i64>.Some(own) for own in summed.stats] } }
+    design.build_cost = .Some(summed.stats[content.script.equipment_stats.BUILD_COST_IC_STAT])
+    design.resources = .Some([ResourceNeed { key: .Some(own.0.clone()), token: 0, amount: own.1 } for own in summed.resources])
+    design.manpower = site.manpower_of(design.at, made)?
+    if !hour.kind.is_modular() { return }
+    let ask = UnitAsk { archetype: archetype_token, categories: design.categories, modules: [], lanes: .Some(lanes), cache: [], missions: [(own.mask, own.stats.clone()) for own in summed.missions], has_state: true }
+    for index in 0..summed.stats.len() { ask.cache.push((index, summed.stats[index])) }
+    let fitted: Vec<str> = [own.1.clone() for own in made.slots]
+    for token in kept_.numbers_of(site, fitted) { if token is .Some(own) && own != 0 { ask.modules.push(own) } }
+    design.deltas = ask.deltas()
+    if hour.units is .Err(why) {
+        design.figures = .None
+        design.unit = .Some(.Err("the sub-unit the design fits, from sub-units missing at this hour ($why)"))
+        return
+    }
+    design.figures = site.figures(hour.kind, ask)
+    design.unit = site.unit_part(mut kept_.units, ask)
+}
+@overflow(wrap)
+priv fn Site.manpower_of(site: Site, at: u64, made: Ingredients) -> Option<i32> fails { content.Refused } {
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[at]
+    let sum: i64 = 0
+    if equipment.manpower is .Some(own) { sum = men_in(own)? } else if equipment.archetype is .Some(archetype) && site.database.equipment[archetype].manpower is .Some(own) { sum = men_in(own)? }
+    for (_, module) in made.slots { if site.database.module_design(module) is .Some(design) && design.manpower is .Some(own) {
+        let men = men_in(own)?
+        sum += men
+    } }
+    let whole = sum / SCALE
+    if whole > std.i32.MAX.to_i64() || whole < std.i32.MIN.to_i64() { .None } else { .Some(whole.to_i32()) }
+}
+priv fn men_in(own: Result<i64, str>) -> i64 fails { content.Refused } { match own { .Ok(men) => men, .Err(why) => fail refused(why) } }
+/// The values of the design with its recorded levels, worked out in the same way as the changed ones. None: they can't be.
+priv fn Site.plain_values(site: Site, design: Design, recorded: Design, mut kept_: Kept) -> Option<Vec<Option<i64>>> {
+    let plain = design.clone()
+    plain.levels = recorded.levels.clone()
+    plain.edit = Edit.default()
+    let made = (try site.ingredients(plain, mut kept_)).ok()?
+    let applied = try site.apply(mut plain, made, site.hour.design.archetype_token, mut kept_)
+    if applied is .Ok(_) { .Some(plain.stats.others) } else { .None }
+}
+
+/// What it costs to save the design with its changes.
+priv fn Site.save_cost_of(site: Site, design: Design, archetype_token: u32, mut kept_: Kept) -> i64 fails { content.Refused } {
+    let (hour, database) = (site.hour, site.database)
+    let equipment: view content.names.equipment.Equipment = database.equipment[design.at]
+    let unresolved: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let unknown: Option<str> = .None
+    match design.modules {
+        .Unknown(why) => { unknown = .Some(why.clone()) }
+        .Known { slots, unplaced } => {
+            slots.for_each { slot, held => if held is .Unknown(why) { unresolved.insert(slot.clone(), why.clone()) } }
+            unknown = unplaced.clone()
+        }
+    }
+    let slots: Vec<(str, Option<str>, Option<str>)> = []
+    for name in equipment.module_slots {
+        let slot = std.text.from_utf8_lossy(name)
+        let before = design.recorded.get_cloned(slot)
+        if unknown is .Some(why) && before is .None && !unresolved.contains(slot) { unresolved.insert(slot.clone(), why.clone()) }
+        slots.push((slot.clone(), before.clone(), design.edit.module(slot, before)))
+    }
+    let (upgrades, upgrades_missing): (Vec<(str, Option<u8>, Option<u8>)>, Option<str>) = ([], .None)
+    match design.levels {
+        .Unknown { why, .. } => { upgrades_missing = .Some(why.clone()) }
+        .Known { entries, unspelled } => {
+            upgrades_missing = unspelled.clone()
+            for (key, level) in entries {
+                let name = std.text.ascii_lower_str(key)
+                upgrades.push((name.clone(), design.recorded_levels.get_cloned(name), level))
+            }
+        }
+    }
+    let archetype = if equipment.archetype is .Some(at) && (try database.equipment[at].name_str()) is .Ok(name) { name } else { site.word(archetype_token) ?? "" }
+    let is_licensed = hour.design.origin_link > 0 && hour.design.origin_link <= std.i32.MAX.to_u32()
+    let saving = Saving { slots, unresolved, upgrades, upgrades_missing, changes_levels: !design.edit.levels.is_empty(), is_licensed, category: design.categories, archetype }
+    let token: Option<u32> = .None
+    if (try equipment.name_str()) is .Ok(name) { token = if site.word(hour.design.equipment_token) is .Some(word) && std.text.eq_ignore_ascii_case(word, name) { .Some(hour.design.equipment_token) } else { kept_.numbers_of(site, [name])[0] } }
+    let costs = Costs { site, equipment: [token, if archetype_token != 0 { .Some(archetype_token) } else { .None }] }
+    let cost: Result<i64, content.Refused> = if !hour.kind.is_modular() {
+        try upgrade_save_cost(saving, costs, database, match hour.dlc_mask { .Ok(mask) => .Ok(mask), .Err(_) => .Err("the recording's DLC is missing at this hour") })
+    } else { try site.save_with_company(design, saving, costs) }
+    match move cost { .Ok(own) => own, .Err(why) => fail refused("The experience saving this design costs is not known: ${why.why}") }
+}
+priv fn Site.save_with_company(site: Site, design: Design, saving: Saving, costs: Costs) -> i64 fails { content.Refused } {
+    let change: Result<i64, str> = .Ok(0)
+    if design.edit.team is .Some(id) {
+        if id == 0 {
+            let .Some(state) = site.hour.state() else { fail refused("Missing original design team") }
+            let terms = site.terms_of(state.design_team, design.key, { _ => true })?
+            change = terms.change_xp.clone()
+        } else {
+            let at = selected(design, id)?
+            if design.teams is .Some(all) { change = all[at].change_xp.clone() }
+        }
+    }
+    match change { .Ok(xp) => save_cost(saving, costs, site.database, xp)?, .Err(why) => fail refused(why) }
+}
+
+/// The modules that the country knows: recorded by themselves, or in older recordings out of its technologies and what its designs have.
+priv fn Site.unlocked_modules(site: Site) -> Vec<str> fails { content.Refused } {
+    let numbers: Vec<u32> = match site.hour.links { .Ok(own) => own.clone(), .Err(why) => fail refused(why) }
+    let row = site.known_modules(numbers) catch { content.Refused { why } => fail refused("The country's unlocked modules are missing at this hour: $why") }
+    if row is .Some(own) {
+        let out: Vec<str> = []
+        for token in own.unlocked { if site.word(token) is .Some(name) { out.push(std.text.ascii_lower_str(name)) } else { fail refused("An unlocked module (token $token) has no recorded spelling") } }
+        return out
+    }
+    let out: Vec<str> = []
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    match (site.hour.researched, site.given.content.technologies) {
+        (.Err(why), _) => fail refused(why)
+        (_, .Err(why)) => fail refused(why.to_owned())
+        (.Ok(names), .Ok(catalog)) => {
+            let all: Vec<str> = []
+            names.for_each { name => all.push(name.clone()) }
+            for name in all {
+                let found = catalog.get(name)?
+                let .Some(technology) = found else { continue }
+                for item in technology.modules { if item.key is .None && item.value.scalar_str() is .Some(module) && seen.insert(std.text.ascii_lower_str(module)) { out.push(std.text.ascii_lower_str(module)) } }
+            }
+        }
+    }
+    let designs: Vec<record.tables.domains.economy.VariantDefinitionRow> = all_rows(site.given.frame)?
+    let own: std.BTreeSet<u64> = std.BTreeSet.new()
+    for design in designs { if numbers.contains(design.creator_link) { let _ = own.insert(design.id) } }
+    let fitted: Vec<record.tables.domains.economy.VariantModuleRow> = all_rows(site.given.frame)?
+    for module in fitted { if module.definition_active != 0 && own.contains(module.variant) && site.word(module.definition_token) is .Some(name) && seen.insert(std.text.ascii_lower_str(name)) { out.push(std.text.ascii_lower_str(name)) } }
+    out
+}
+/// None: this recording doesn't list them, or lists none for the country.
+priv fn Site.known_modules(site: Site, numbers: [u32]) -> Option<record.tables.domains.economy.CountryEquipmentModuleRow> fails { content.Refused } {
+    let .Some(held) = site.given.frame.table(.CountryEquipmentModules) else { fail refused(record.derive.NOT_SELECTED) }
+    match held.stand {
+        .NotRecorded { .. } => return .None
+        .Truncated { .. } => fail refused("the unlocked equipment modules were read only in part")
+        .Unavailable { reason } => if reason.ends_with(record.tables.NOT_IN_SESSION) { return .None } else { fail refused(reason.clone()) }
+        .Complete => ()
+    }
+    for number in numbers {
+        let found: Option<record.tables.domains.economy.CountryEquipmentModuleRow> = site.given.frame.find_by(number.to_u64()) catch { record.Invalid { why } => fail refused(why) }
+        if found is .Some(_) { return found }
+    }
+    .None
+}
+/// The design with the newest module of each line that it has an older one of. None: it has the newest of all.
+priv fn Site.newer_modules(site: Site, design: Design) -> Option<str> fails { content.Refused } {
+    let numbers: Vec<u32> = match site.hour.links { .Ok(own) => own.clone(), .Err(why) => fail refused(why) }
+    let found = site.known_modules(numbers)?
+    let .Some(row) = found else { fail refused("No module list for this country at this hour") }
+    let better: Map<str, str> = Map.new()
+    for token in row.newest {
+        let .Some(word) = site.word(token) else { fail refused("Unknown module token $token") }
+        let name = std.text.ascii_lower_str(word)
+        if site.database.module_design(name) is .None { fail refused("Unknown module $name") }
+        for parent in ancestors(site.database, name) {
+            let old = std.text.ascii_lower_str(parent)
+            if !better.contains(old) { better.insert(old, name.clone()) }
+        }
+    }
+    let edit = design.edit.clone()
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[design.at]
+    design.modules.fit().for_each { slot, current =>
+        if better.get_cloned(std.text.ascii_lower_str(current)) is .Some(name) && slot_rule(equipment, slot) is .Some(rule) && site.database.module_design(name) is .Some(module) && is_allowed(rule, module.category) { edit = edit.fitting(slot, .Some(name), design.recorded.get_cloned(slot)) }
+    }
+    if edit == design.edit { .None } else { .Some(edit.text()) }
+}
+/// Where the buttons beside the levels lead. The older designers can't take back what was recorded.
+priv fn Site.set_steps(site: Site, mut design: Design, unlocked_only: bool) {
+    let entries: Vec<(str, Option<u8>)> = if design.levels is .Known { entries: own, .. } { own.clone() } else { [] }
+    let researched: Option<Result<std.BTreeSet<str>, str>> = if unlocked_only { .Some(site.hour.researched.clone()) } else { .None }
+    for (key, level) in entries {
+        let .Some(own) = level else { continue }
+        let name = std.text.ascii_lower_str(key)
+        let before = design.recorded_levels.get_cloned(name)
+        let floor: u8 = if site.hour.kind.is_modular() { 0 } else { before ?? 0 }
+        let down: Option<str> = if own > floor { .Some(design.edit.leveled(name, own - 1, before).text()) } else { .None }
+        let up: Result<str, str> = .Err("The upgrade is at its highest level")
+        if own < 255 { up = match (try reach(site.database.upgrade_design(key), own + 1, researched)) { .Ok(_) => .Ok(design.edit.leveled(name, own + 1, before).text()), .Err(why) => .Err(why.why.clone()) } }
+        design.steps.insert(name, Step { down, up })
+    }
+}

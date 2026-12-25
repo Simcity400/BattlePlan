@@ -1,0 +1,350 @@
+/// What this folder writes of the window of a battle at sea and of its result: title, header, commanders and their hovers, with M20's steps in between (Rust: the naval halves of `binding`, `details`,
+/// `presentation`, `tooltips` and `commander_tooltips`).
+namespace map.windows.land_combat
+
+/// Fills the window of a battle at sea, step by step as the app does.
+fn bind_battle_at_sea(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, id: u64) {
+    if (try bind_fleets(mut out, desk, id)) is .Err(refusal) { out.refuse("Naval combat $id: ${refusal.why}.") }
+    let held: Vec<record.tables.domains.land.NavalCombatDetailsRow> = []
+    match move (try desk.frame.find_available<record.tables.domains.land.NavalCombatDetailsRow>(id)) {
+        .Ok(found) => if move found is .Some(row) { held.push(row) }
+        .Err(refused) => out.refuse("Naval combat $id: ${refused.why}.")
+    }
+    let detail: Option<view record.tables.domains.land.NavalCombatDetailsRow> = first_of(held)
+    out.values.hide("header_container/disengage")
+    if detail is .Some(own) { bind_header(mut out, desk, own) }
+    map.windows.naval_combat.bind_environment(mut out, desk, mut speech, id)
+    map.windows.naval_combat.bind_details(mut out, desk, mut speech, .Naval(id))
+    bind_admirals(mut out, desk, id, detail)
+    bind_sea_hovers(mut out, desk, mut speech, id, detail)
+    let .Some(battle) = detail else { return }
+    for side in 0u64..2 { if lent(battle.sides[side].commander_inputs) is .Some(commander) { bind_admiral_hovers(mut out, desk, "header_container/traits_grid_${side_name(side)}", commander) } }
+    for side in 0u64..2 {
+        if lent(battle.sides[side].commander_inputs) is .Some(commander) && commander.commander != 0 { bind_admiral_skills(mut out, desk, "header_container/${side_name(side)}_stats", commander) }
+    }
+}
+fn first_of<T>(held: Vec<T>) -> Option<view T> from { held } { if held.len() > 0 { .Some(held[0]) } else { .None } }
+
+/// Fills the window of the result of such a battle.
+fn bind_result_at_sea(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, id: u64) {
+    if (try bind_result_head(mut out, desk, id)) is .Err(refusal) { out.refuse("Naval result $id: ${refusal.why}.") }
+    map.windows.naval_combat.bind_details(mut out, desk, mut speech, .NavalResult(id))
+    let held: Vec<record.tables.domains.land.NavalCombatResultDetailsRow> = []
+    match move (try desk.frame.find_available<record.tables.domains.land.NavalCombatResultDetailsRow>(id)) {
+        .Ok(found) => if move found is .Some(row) { held.push(row) }
+        .Err(refused) => out.refuse("Naval result $id: ${refused.why}.")
+    }
+    let detail: Option<view record.tables.domains.land.NavalCombatResultDetailsRow> = first_of(held)
+    bind_result_admirals(mut out, desk, id, detail)
+    if detail is .Some(result) {
+        for side in 0u64..2 { if lent(result.sides[side].commander_context) is .Some(commander) { bind_admiral_hovers(mut out, desk, "${side_name(side)}_leader/traits_grid", commander) } }
+    }
+    // No table holds the name that the game gave the battle, so the window shows a dash.
+    if out.values.get("name") is .Some(own) && own.hidden { return }
+    out.refuse("Battle name source unavailable")
+    out.bind("name", .Text(.Ok(DASH.clone())))
+}
+priv fn bind_result_head(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
+    for path in ["attacker_details", "defender_details", "attacker_hq_leader", "defender_hq_leader"] { out.values.hide(path) }
+    out.bind("dismiss_button", .Text((try desk.words.say("BUTTON_DISMISS", [])).map_err({ move refusal => content.Refused { why: "Naval result $id dismiss button text is hidden: ${refusal.why}." } })))
+    if desk.frame.spot(.NavalResults, number_key(id)) is .None {
+        out.withhold(["name", "attacker_leader/flag", "defender_leader/flag"], "Naval result $id is absent from NavalResults at hour ${desk.frame.hour}; its name and flags are hidden.")
+    } else {
+        let countries: Vec<record.tables.domains.weather.NavalResultCountryRow> = told(try rows_between(desk.frame, .NavalResultCountries, result_key(id, 0), result_key(id, 0xff_ffff_ffff), { row => row.result == id }))?
+        for side in 0u64..2 {
+            let first: Option<record.tables.domains.weather.NavalResultCountryRow> = .None
+            for row in countries { if row.list.to_u64() == side && (if first is .Some(own) { row.ordinal < own.ordinal } else { true }) { first = .Some(row) } }
+            let flag: Result<str, content.Refused> = if first is .Some(own) { try desk.flags.key(own.country) } else { .Err(content.Refused { why: "NavalResultCountries lists no country for the side" }) }
+            out.bind("${side_name(side)}_leader/flag", .Flag((move flag).map_err({ move refusal => content.Refused { why: "Naval result $id ${side_name(side)} flag is hidden: ${refusal.why}." } })))
+        }
+    }
+    out.warnings.push("Retained naval results use their recorded sides, members, hit vectors and commander snapshots. Results-window acceptance and fresh-save verification remain unverified.")
+}
+/// The key of a country in a result: the result above 40 bits, the side, the country.
+priv fn result_key(id: u64, rest: u64) -> record.file.Key { record.file.Key { high: id >> 24, low: id << 40 | rest } }
+
+// The battle as older recordings have it too (Rust: `Bindings::naval`)
+
+priv const NOT_BOUND_AT_SEA: str = "Combat UI: NavalCombatDetails/"
+priv fn bind_fleets(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
+    let frame = desk.frame
+    for part in ["progress_defender", "carrier_penalty_attacker", "carrier_penalty_defender", "attacker_stats", "defender_stats", "leader_attacker_ships_count", "leader_defender_ships_count"] { out.values.hide("header_container/$part") }
+    let found: Option<record.tables.domains.naval.NavalCombatRow> = told(try frame.find_available(id))?
+    let .Some(battle) = found else {
+        out.values.hide("header_container/naval_battle_title")
+        out.warnings.push("Naval combat $id is absent at hour ${frame.hour}. Absence is not a result event; no victory, defeat or losses are inferred.")
+        return
+    }
+    out.values.hide("header_container/terrain_background")
+    out.bind("header_container/naval_battle_title", .Text(try desk.naval_title(battle.province)))
+    let members: Vec<record.tables.domains.naval.NavalCombatParticipantRow> = told(try rows_between(frame, .NavalCombatParticipants, member_key(id, 0, 0), member_key(id, 1, std.u32.MAX), { row => row.combat == id }))?
+    let has_ships = map.windows.naval_combat.has_ship_rows(frame)
+    let strangers: u64 = 0
+    for side in 0u64..2 {
+        let wing = if side == 0 { "left" } else { "right" }
+        let owners: Vec<u32> = [row.owner for row in members if row.side.to_u64() == side]
+        if desk.flags.first(owners) is .Some(flag) { out.bind("header_container/flag_${side_name(side)}", .Flag((move flag).map_err({ move why => content.Refused { why } }))) }
+        let (positioning, anti_air) = if side == 0 { (battle.attacker_positioning, battle.attacker_anti_air) } else { (battle.defender_positioning, battle.defender_anti_air) }
+        out.values.set_text("header_container/${wing}_wnd/stat_positioning", game.values.fixed5.fixed5_percent(positioning, 0, true))
+        out.values.set_text("header_container/${wing}_wnd/stat_anti_air", game.values.fixed5.fixed5_to_string(anti_air, 1))
+        if has_ships { continue }
+        for row in members { if row.side.to_u64() == side { bind_member(mut out, desk, row, mut strangers)? } }
+    }
+    if strangers > 0 { out.refuse("Naval combat $id: $strangers ship entries have no recorded hull category (no Ships row or an unmapped category), so each stands in with the game's unknown-ship icon.") }
+    out.warnings.push("${NOT_BOUND_AT_SEA}NavalCombatShips are not bound in this recording. Screening, phase, fleet/commander identity, ship names/maxima/damage frames, escape progress and results are empty or dash. NavalCombatParticipants supplies side/slot/ship/owner; raw state is not treated as a damage percentage. State 8 reverses the ship frame and shows the escape widget; state 32 uses the sunk strip. Category boxes use sprite-height row spacing. Submarine reveal, damage/model grouping and inline flag placement require NavalCombatShips and remain unverified; legacy slots stay separate. Ship strength/organisation are absolute values and cannot fill bars without maxima.")
+}
+priv const HULL: u64 = record.derive.column_at(.Ships, "category")
+/// A ship of an older recording: which box it stands in, and its picture.
+priv fn bind_member(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, row: record.tables.domains.naval.NavalCombatParticipantRow, mut strangers: u64) fails { content.Refused } {
+    let hull: Option<u32> = if desk.frame.spot(.Ships, number_key(row.ship)) is .Some(own) { .Some(own.number(HULL).to_u32()) } else { .None }
+    let .Some(column) = column_of(row.state, hull, row.ship == 0) else {
+        out.warnings.push("Naval slot ${row.battle_slot}: state ${row.state} or category ${if hull is .Some(own) { "Some($own)" } else { "None" }} has no verified combat box; omitted.")
+        return
+    }
+    let kind = if row.ship == 0 { "convoy" } else { hull_name(hull) }
+    if kind.is_empty() { strangers += 1 }
+    let name = "GFX_navalcombat_ship_icon_${if kind.is_empty() { "unknown" } else { kind }}"
+    let .Some(size) = desk.sprite_size(name) else {
+        out.refuse("Naval combat ship entry: the content lacks sprite $name; the entry is omitted.")
+        return
+    }
+    let values = map.windows.land_combat.host.Values.new()
+    for part in ["icon_hidden", "escape_progress", "escape_icon_left", "escape_icon_right", "pride", "bar_str", "bar_org", "desc_left", "desc_right"] { values.hide(part) }
+    values.put("icon", map.windows.land_combat.host.Widget { sprite: .Some(name), frame: .Some(map.windows.naval_combat.icon_frame(row.side, row.state is 8 | 16)) })
+    map.windows.naval_combat.bind_labels(mut out, mut values, desk.flags, row.owner, 1, row.side)
+    if row.state == 8 {
+        values.put("escape_progress", map.windows.land_combat.host.Widget {})
+        values.put(if row.side == 0 { "escape_icon_left" } else { "escape_icon_right" }, map.windows.land_combat.host.Widget {})
+    }
+    let is_sunk = column == .Sunk
+    out.naval_entries.push(map.windows.land_combat.host.NavalEntry {
+        layout: if is_sunk { .Sunk } else { .Ship }, side: row.side, grid: column.grid(row.side), offset: if is_sunk { .None } else { .Some([0.0f32, 0.0f32]) }, size, values
+    })
+}
+/// The kind of a ship in the name of its picture. Empty: nobody knows it.
+priv fn hull_name(hull: Option<u32>) -> str {
+    match hull ?? 0 { 2 => "submarine", 3 => "destroyer", 5 => "light_cruiser", 6 => "heavy_cruiser", 8 => "battle_cruiser", 9 => "battleship", 10 => "carrier", _ => "" }
+}
+/// The box that a ship stands in, by its state and what it is.
+priv fn column_of(state: u32, hull: Option<u32>, is_convoy: bool) -> Option<map.windows.naval_combat.Column> {
+    if state == 32 { return .Some(.Sunk) }
+    if state is 4 | 16 { return .Some(.Reserve) }
+    if !(state is 1 | 2 | 8) { return .None }
+    if is_convoy { return .Some(.Carrier) }
+    match hull ?? 0 { 2 => .Some(.Hidden), 3 | 5 => .Some(.Screen), 6 | 8 | 9 => .Some(.Battle), 10 => .Some(.Carrier), _ => .None }
+}
+
+// The header (Rust: `details::naval`)
+
+priv fn bind_header(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, battle: record.tables.domains.land.NavalCombatDetailsRow) {
+    let id = battle.combat
+    out.warnings.retain({ line => !line.starts_with(NOT_BOUND_AT_SEA) })
+    match (try disengage_state(desk, battle)) {
+        .Ok(found) => if found is .Some(enabled) {
+            out.values.change("header_container/disengage", { mut own =>
+                own.hidden = false
+                own.enabled = .Some(enabled)
+            })
+        }
+        .Err(refusal) => out.refuse("Naval combat $id Disengage button is hidden: ${refusal.why}.")
+    }
+    match (try map.windows.land_combat.host.viewing_side(battle.sides[1].summary.countries, "defender", desk.links, desk.viewer.ours)) {
+        .Ok(side) => bind_progress(mut out.values, if side == 0 { "progress_defender" } else { "progress_attacker" }, battle.progress)
+        .Err(refusal) => out.withhold(["header_container/progress_attacker", "header_container/progress_defender"], "Naval combat $id progress skin is hidden: ${refusal.why}.")
+    }
+    let figures = map.windows.naval_combat.SeaFigures.read(desk, battle)
+    for line in figures.notes { out.warnings.push(line.clone()) }
+    for side in 0u64..2 {
+        let (label, wing) = (side_name(side), if side == 0 { "left" } else { "right" })
+        match figures.screening[side] {
+            .Ok(own) => {
+                out.values.set_text("${wing}_wnd_capital_screening_efficiency", game.values.fixed5.fixed5_percent(own.capital, 0, true))
+                out.values.set_text("${wing}_wnd_carrier_screening_efficiency", game.values.fixed5.fixed5_percent(own.carrier, 0, true))
+            }
+            .Err(why) => out.withhold(["${wing}_wnd_capital_screening_efficiency", "${wing}_wnd_carrier_screening_efficiency"], "Naval combat $id $label screening is hidden: $why.")
+        }
+        let positioning: Result<str, content.Refused> = match figures.positioning[side] { .Ok(own) => .Ok(game.values.fixed5.fixed5_percent(own.value, 0, true)), .Err(why) => .Err(content.Refused { why: "Naval combat $id $label positioning is hidden: $why." }) }
+        out.bind("header_container/${wing}_wnd/stat_positioning", .Text(positioning))
+        let anti_air: Result<str, content.Refused> = match figures.anti_air[side] { .Ok(own) => .Ok(game.values.fixed5.fixed5_to_string(own, 1)), .Err(why) => .Err(content.Refused { why: "Naval combat $id $label anti-air is hidden: $why." }) }
+        out.bind("header_container/${wing}_wnd/stat_anti_air", .Text(anti_air))
+        let flag = try header_flag(desk, battle.sides[side].summary.countries)
+        out.bind("header_container/flag_$label", .Flag((move flag).map_err({ move refusal => content.Refused { why: "Naval combat $id $label flag is hidden: ${refusal.why}." } })))
+        bind_admiral_name(mut out, desk, id, battle.sides[side], label)
+    }
+    out.warnings.push("Naval: the perspective progress skin, recomputed screening, positioning and AA, ordered side flags and commander name/skills are bound. Forward active air groups and their carrier-grid entries are bound from recorded variants and the stacked equipment registry. Hover capture gaps are reported as counted refusals beside their affected widgets. Phase has no separate scalar widget in navalcombat.gui; retreat/engagement operands are not relabelled as a guessed phase.")
+}
+/// The country whose flag a side shows: that of whoever looks where he fights, else the first.
+priv fn header_flag(desk: map.windows.land_combat.host.Desk, countries: [u32]) -> str fails { content.Refused } {
+    let unresolved: Option<u32> = .None
+    for country in countries {
+        let slot = desk.links.slot(country)
+        if slot == .Some(desk.viewer.ours) && desk.viewer.ours != 0 {
+            if unresolved is .Some(raw) { fail content.Refused { why: "primary country $raw has no CountryLinks row" } }
+            return desk.flags.key(country)?
+        }
+        if slot is .None && country != 0 && unresolved is .None { unresolved = .Some(country) }
+    }
+    if unresolved is .Some(raw) { fail content.Refused { why: "primary country $raw has no CountryLinks row" } }
+    if countries.is_empty() { fail content.Refused { why: "NavalCombatDetails lists no country for the side" } }
+    desk.flags.key(countries[0])?
+}
+/// Whether the country that looks could break the battle off. None: it does not fight there.
+priv fn disengage_state(desk: map.windows.land_combat.host.Desk, battle: record.tables.domains.land.NavalCombatDetailsRow) -> Option<bool> fails { content.Refused } {
+    let sides: [Result<u64, content.Refused>; 2] = [
+        try map.windows.land_combat.host.viewing_side(battle.sides[0].summary.countries, "attacker", desk.links, desk.viewer.ours)
+        try map.windows.land_combat.host.viewing_side(battle.sides[1].summary.countries, "defender", desk.links, desk.viewer.ours)
+    ]
+    let can = [battle.sides[0].retreating == 0, battle.sides[1].retreating == 0]
+    if sides[0] is .Ok(own) && own == 0 { return .Some(can[0]) }
+    let defends = sides[1] is .Ok(other) && other == 0
+    if defends && (sides[0] is .Ok(_) || can[0] == can[1]) { return .Some(can[1]) }
+    for side in sides { if side is .Err(refusal) { fail content.Refused { why: refusal.why.clone() } } }
+    .None
+}
+/// The bar has one look for whoever attacks and one for whoever defends; only one of them is shown.
+@overflow(wrap)
+priv fn bind_progress(mut values: map.windows.land_combat.host.Values, shown: str, progress: i64) {
+    values.hide("header_container/${if shown == "progress_attacker" { "progress_defender" } else { "progress_attacker" }}")
+    values.change("header_container/$shown", { mut own =>
+        own.hidden = false
+        own.fill = .Some(progress.to_f32() / 100_000.0f32)
+        own.progress = .Some(map.windows.land_combat.texts.rounded(progress * 100))
+    })
+}
+priv const ADMIRAL_SKILLS: [str; 4] = ["attack", "defense", "maneuvering", "coordination"]
+priv const UNKNOWN_LEADER: str = "GFX_leader_unknown"
+priv fn bind_admiral_name(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64, side: record.tables.domains.land.NavalCombatSideDetails, label: str) {
+    let path = "header_container/leader_${label}_name"
+    if side.commander == 0 {
+        out.bind(path, .Text((try desk.words.say("UNIT_LEADER_NO_LEADER", [])).map_err({ move refusal => content.Refused { why: "Naval combat $id $label commander name is hidden: ${refusal.why}." } })))
+        let picture: Result<str, content.Refused> = if desk.has_sprite(UNKNOWN_LEADER) { .Ok(UNKNOWN_LEADER.clone()) } else { .Err(content.Refused { why: "Naval combat $id $label commander portrait is hidden: the content lacks sprite $UNKNOWN_LEADER." }) }
+        out.bind("header_container/leader_$label", .Sprite(picture))
+        return
+    }
+    let .Some(commander) = lent(side.commander_inputs) else {
+        out.withhold([path], "Naval combat $id $label commander name and skills are hidden: NavalCombatDetails holds no inputs for commander ${side.commander}.")
+        return
+    }
+    show(mut out.values, "header_container/${label}_stats")
+    out.bind(path, .Text((try admiral_name(desk, commander.name)).map_err({ move refusal => content.Refused { why: "Naval combat $id $label commander name is hidden: ${refusal.why}." } })))
+    for at in 0u64..4 { out.values.set_text("header_container/${label}_stats/leader_stat_${ADMIRAL_SKILLS[at]}_text", "${commander.skills[at + 1]}") }
+}
+priv fn admiral_name(desk: map.windows.land_combat.host.Desk, bytes: [u8]) -> str fails { content.Refused } {
+    let name = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail content.Refused { why: "it is not UTF-8" } }
+    desk.words.checked(name)?
+}
+
+// Hovers (Rust: `naval_hovers`)
+
+priv fn bind_sea_hovers(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, id: u64, detail: Option<view record.tables.domains.land.NavalCombatDetailsRow>) {
+    let words = desk.words
+    if desk.world.basis().interface.number("navalcombat_ship_entry") is .Some(_) {
+        for at in 0..out.naval_entries.len() {
+            let has_pride = out.naval_entries[at].values.get("pride") is .Some(own) && !own.hidden
+            if !has_pride { continue }
+            let text = counted(mut out, "Naval combat $id ship pride hover is withheld: ", try words.say("NAVY_CONTAINS_PRIDE_OF_FLEET_WITHOUT_NAME", []))
+            out.naval_entries[at].values.set_hover("pride", text, .None)
+        }
+    }
+    let balance = counted(mut out, "Naval combat $id progress hover is omitted: ", try map.windows.land_combat.texts.outlook(words, [0, 0], [false, false]))
+    let story = counted(mut out, "Naval combat $id delayed progress hover is omitted: ", try words.say("COMBAT_PROGRESS_DESC", []))
+    for part in ["progress_attacker", "progress_defender"] { out.values.set_hover("header_container/$part", balance, story) }
+    for wing in ["left", "right"] {
+        let text = counted(mut out, "Naval combat $id $wing anti-air hover is omitted: ", try words.say("combat_stat_anti_air", []))
+        for part in ["stat_anti_air", "stat_anti_air_bg"] { out.values.set_hover("header_container/${wing}_wnd/$part", text, .None) }
+    }
+    if detail is .Some(battle) {
+        for side in 0u64..2 { bind_admiral_hover(mut out, desk, id, battle.sides[side], side_name(side)) }
+        for side in 0u64..2 { bind_flag_hover(mut out, desk, mut speech, battle, side) }
+    } else { out.refuse("Naval combat $id commander hovers are withheld: NavalCombatDetails has no combat row.") }
+    for side in 0u64..2 {
+        let text: Option<str> = .None
+        match (try penalty_text(words, out.naval_penalties[side])) {
+            .Ok(own) => { text = .Some(own.clone()) }
+            .Err(refusal) => out.refuse("Naval combat $id ${side_name(side)} carrier-penalty hover is withheld: ${refusal.why}.")
+        }
+        out.values.set_hover("header_container/carrier_penalty_${side_name(side)}", text, .None)
+    }
+    map.windows.naval_combat.bind_summary_hovers(mut out, desk, id)
+    map.windows.naval_combat.bind_ship_hovers(mut out, desk, mut speech, id)
+}
+/// The text, or none and its reason refused behind `before`.
+priv fn counted(mut out: map.windows.land_combat.host.Bindings, before: str, text: Result<str, content.Refused>) -> Option<str> {
+    match text {
+        .Ok(own) => .Some(own.clone())
+        .Err(refusal) => {
+            out.refuse("$before${refusal.why}")
+            .None
+        }
+    }
+}
+priv fn penalty_text(words: map.windows.land_combat.texts.Wording, penalty: Option<Result<map.windows.land_combat.host.CarrierPenalty, str>>) -> str fails { content.Refused } {
+    let .Some(read) = lent(penalty) else { fail content.Refused { why: "the carrier laurel was not evaluated" } }
+    match read { .Ok(own) => map.windows.land_combat.texts.carrier_penalty_text(words, own.multiplier, own.enemy_fleet, own.minimum)?, .Err(why) => fail content.Refused { why: why.clone() } }
+}
+priv fn bind_admiral_hover(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64, side: record.tables.domains.land.NavalCombatSideDetails, label: str) {
+    let (text, later): (Option<str>, Option<str>) = (.None, .None)
+    if side.commander != 0 {
+        if lent(side.commander_inputs) is .Some(commander) {
+            match (try admiral_texts(desk, commander)) {
+                .Ok(own) => {
+                    text = .Some(own.0.clone())
+                    later = .Some(own.1.clone())
+                }
+                .Err(refusal) => out.refuse("Naval combat $id $label commander hover is withheld: ${refusal.why}.")
+            }
+        } else { out.refuse("Naval combat $id $label commander hover is withheld: NavalCombatDetails has no commander inputs.") }
+    }
+    out.values.set_hover("header_container/leader_$label", text, later)
+}
+priv fn admiral_texts(desk: map.windows.land_combat.host.Desk, commander: record.tables.domains.land.NavalCommanderInputs) -> (str, str) fails { content.Refused } {
+    let learning: Vec<map.windows.land_combat.texts.LearningTrait> = []
+    match (try country_slot(desk, commander.country)) {
+        .Ok(slot) => if slot == .Some(desk.viewer.ours) {
+            for own in commander.learning_traits { if map.windows.land_combat.texts.learned(own.token, own.experience, own.required_experience, commander.learning_threshold)? is .Some(shown) { learning.push(shown) } }
+        }
+        .Err(refusal) => if !commander.learning_traits.is_empty() { fail content.Refused { why: "whether learning traits belong to the viewing country is unresolved: ${refusal.why}" } }
+    }
+    let ask = map.windows.land_combat.texts.PortraitAsk { name: commander.name.clone(), category: commander.category, skill: commander.skills[0], learning, tag: desk.viewing_tag() }
+    let text = map.windows.land_combat.texts.portrait_text(desk.words, ask)?
+    let later = desk.words.token(commander.description, []) catch { content.Refused { why } => fail content.Refused { why: "the commander's description: $why" } }
+    (text, later)
+}
+/// The hover of a side's flag: a country, and the damage that the side did.
+priv fn bind_flag_hover(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: record.tables.domains.land.NavalCombatDetailsRow, side: u64) {
+    let (id, label) = (battle.combat, side_name(side))
+    let (text, later): (Option<str>, Option<str>) = (.None, .None)
+    let dealt = map.windows.naval_combat.Dealt.of_sides(battle.sides[side], battle.sides[other_side(side)], { token => try unit_name(desk, token) })
+    match (try map.windows.naval_combat.flag_description(desk.words, dealt)) {
+        .Ok(own) => { later = .Some(own.clone()) }
+        .Err(refusal) => out.refuse("Naval combat $id $label flag delayed damage summary is withheld: ${refusal.why}.")
+    }
+    match (try flag_country_text(desk, mut speech, battle)) {
+        .Ok(own) => { text = .Some(own.clone()) }
+        .Err(refusal) => out.refuse("Naval combat $id $label flag hover is withheld: ${refusal.why}.")
+    }
+    out.values.set_hover("header_container/flag_$label", text, later)
+}
+/// The name of a kind of unit by the recording's word for it, as the country that looks calls it.
+priv fn unit_name(desk: map.windows.land_combat.host.Desk, source: u32) -> str fails { content.Refused } {
+    let units = desk.commanders()?.unit_kinds()?
+    let token = content.parser.Token.Rejected
+    if source != 0 { token = content.parser.Token.register(map.windows.naval_combat.Sea.of(desk)?.token(source)?) }
+    map.base.country_localised(desk.words.texts, desk.viewing_tag(), units.token_name(token)?)?
+}
+/// The game names the attacker's country over both flags: that of whoever looks where he attacks, else the first.
+priv fn flag_country_text(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: record.tables.domains.land.NavalCombatDetailsRow) -> str fails { content.Refused } {
+    let countries: view Vec<u32> = battle.sides[0].summary.countries
+    if countries.is_empty() { fail content.Refused { why: "the side lists no country" } }
+    let slot = desk.viewer.ours
+    let side = map.windows.land_combat.host.viewing_side(countries.view_of(), "attacker", desk.links, slot) catch { content.Refused { .. } => {
+        let missing = countries[0]
+        for at in 0..countries.len() { if desk.links.slot(countries[countries.len() - 1 - at]) is .None { missing = countries[countries.len() - 1 - at] } }
+        fail content.Refused { why: "naval flag side country $missing has no CountryLinks row" }
+    } }
+    if side != 0 {
+        let .Some(own) = desk.links.slot(countries[0]) else { fail content.Refused { why: "first side country ${countries[0]} has no CountryLinks row" } }
+        slot = own
+    }
+    desk.words.checked("\u{11}H${speech.names.name(desk.frame, desk.words.texts, slot)?}\u{11}!")?
+}

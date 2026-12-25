@@ -1,0 +1,495 @@
+/// The rules of the host, each on windows and pictures that were made up. No text is drawn in them, because letters need a compiled shader; what
+/// windows look like is compared by apps/parity/N1.
+namespace map.windows.host
+
+const MADE: str = "
+	containerWindowType = { name = Popup size = { width = 100 height = 60 } clipping = no
+		iconType = { name = picture spriteType = GFX_plain position = { x = 5 y = 6 } }
+		buttonType = { name = ok quadTextureSprite = GFX_button position = { x = 30 y = 6 } }
+		buttonType = { name = leave quadTextureSprite = GFX_button position = { x = 60 y = 16 } }
+	}
+	containerWindowType = { name = Late size = { width = 20 height = 20 } iconType = { name = one spriteType = GFX_late } }
+	containerWindowType = { name = Told size = { width = 20 height = 20 } iconType = { name = one spriteType = GFX_plain pdx_tooltip = MADE_TEXT } }
+	containerWindowType = { name = Row size = { width = 20 height = 15 } buttonType = { name = one quadTextureSprite = GFX_alpha position = { x = 2 y = 3 } } }
+	containerWindowType = { name = Board size = { width = 200 height = 100 } clipping = no
+		iconType = { name = back spriteType = GFX_plain }
+		gridboxType = { name = grid position = { x = 10 y = 20 } size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 2 add_horizontal = yes }
+		smoothListboxType = { name = roll position = { x = 100 y = 0 } size = { x = 30 y = 40 } }
+	}
+	containerWindowType = { name = Menu size = { width = 100 height = 60 } clipping = no
+		buttonType = { name = under quadTextureSprite = GFX_button position = { x = 0 y = 0 } }
+		buttonType = { name = beside quadTextureSprite = GFX_button position = { x = 60 y = 0 } }
+		containerWindowType = { name = menu size = { width = 40 height = 40 } buttonType = { name = entry quadTextureSprite = GFX_button position = { x = 2 y = 20 } } }
+	}
+	containerWindowType = { name = Design size = { width = 100 height = 60 } clipping = no
+		buttonType = { name = duplicate_button quadTextureSprite = GFX_button }
+		buttonType = { name = reset_button quadTextureSprite = GFX_button position = { x = 30 y = 0 } }
+	}"
+
+struct Bench { interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, art: map.gui.sprites.Art }
+fn bench_interface(windows: str) -> map.gui.files.Interface {
+    let numbered: Vec<(u32, str)> = []
+    let number: u32 = 100
+    for word in "${map.gui.files.WORDS} smoothlistboxtype bordersize pdx_tooltip positiontype dropdownboxtype expandbutton expandedwindow".split(" ") {
+        numbered.push((number, word.clone()))
+        number += 1
+    }
+    let none = content.script.Vocabulary.none()
+    let words = content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(numbered, [], true, [])), none.registries.clone(), .Ok(none.auxiliary.clone()), none.variables.clone())
+    let gui = content.gui.native.read(words, "guiTypes = { $windows }")
+    assert gui.refusals().is_empty()
+    map.gui.files.Interface { registry: content.gui.native.resources.Registry.from_files([]), recorded: .None, windows: map.gui.files.Windows.of(content.gui.native.Guis.new([("made.gui", gui)]), VIEWPORT), sees: .Recorded, warnings: [] }
+}
+fn shown_sprite(texture: [i32; 2], frames: i32, number: u32) -> map.gui.sprites.Shown {
+    let info = map.gui.files.SpriteInfo { texture, frames, ..map.gui.sprites.bare(.Plain, .Ok(map.gui.files.EffectId { at: 0 })) }
+    map.gui.sprites.Shown { info, sheet: map.gui.sprites.Sheet { picture: map.gui.files.PictureId { at: number }, frames: frames.to_u32(), size: [texture[0].to_u32(), texture[1].to_u32()] }, second: .None, masking: .None, animations: [], alpha: [] }
+}
+fn delivery_of(move shown: Vec<(u32, map.gui.sprites.Shown)>, is_first: bool) -> map.gui.sprites.Delivery { map.gui.sprites.Delivery { first: is_first, shown, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() } }
+fn Bench.new() -> Bench fails { content.Failure } { Bench.of(MADE)? }
+fn Bench.of(windows: str) -> Bench fails { content.Failure } {
+    let art = map.gui.sprites.Art.empty()
+    // In the order of their names. The third one is declared and was not read yet.
+    art.names = [b"GFX_alpha", b"GFX_button", b"GFX_late", b"GFX_plain"]
+    art.declared = 4
+    let alpha = shown_sprite([4, 2], 1, 1)
+    alpha.info.hit = .Alpha
+    // Of its four columns the last two are transparent.
+    alpha.alpha = [map.gui.files.AlphaMask { width: 4, transparent: [0, 0, 1, 1, 0, 0, 1, 1] }]
+    art.take(delivery_of([(0, alpha), (1, shown_sprite([60, 10], 3, 2)), (3, shown_sprite([20, 10], 1, 3))], true))
+    art.font_names.push((b"made", 0))
+    art.fonts.push(map.gui.files.Sample.new().font.clone())
+    Bench { interface: bench_interface(windows), texts: map.gui.files.sample_texts()?, art }
+}
+fn art_of(art: map.gui.sprites.Art) -> map.gui.sprites.WindowArt from { art } { map.gui.sprites.WindowArt { art, flags: .None, physical_viewport: .Some(VIEWPORT) } }
+fn whole_of(form: Form) -> view Composition from { form } {
+    let .Some(own) = form.composition() else { assert false }
+    own
+}
+
+/// A window with a picture that tells what it is, a button that leads on, and one that closes.
+fn write_popup(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, is_small: bool) -> Finish needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
+    form.begin(given, "Popup", WindowView {})
+    form.hover("picture", Hover { title: "A picture", missing: ["Not recorded: its name"] })
+    form.press("ok", Press { act: .Show("next") })
+    form.label("ok", "Next")
+    form.closes("leave")
+    form.lights("ok")
+    if is_small { form.hide("leave") }
+    form.finish(given)?
+}
+
+test "a window is as large as what is drawn of it, stays the same while the same is written, and is another one otherwise" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        assert form.composition() is .None && write_popup(mut form, given, false)? == .New
+        let version = whole_of(form).version
+        {
+            let own: view Composition = whole_of(form)
+            assert own.size == [75, 20] && own.origin == [5, 6] && own.regions.len() == 3
+            assert own.regions[0].rect == [0.0, 0.0, 20.0, 10.0] && own.regions[1].rect == [25.0, 0.0, 20.0, 10.0] && own.regions[2].rect == [55.0, 10.0, 20.0, 10.0]
+            assert own.regions[0].press is .None && own.regions[1].press == .Some(Press { act: .Show("next") }) && own.regions[1].label == .Some("Next") && own.regions[2].press == .Some(Press { act: .Close })
+            assert own.withheld == [("A picture", "Not recorded: its name")] && own.lights == [own.regions[1].path.clone()]
+            assert form.batch.now.quads.len() == 3 && form.lit.len() == 1 && form.lit[0].at.len() == 1 && form.lit[0].over.now.quads.len() == 1 && form.lit[0].down.now.quads.len() == 1
+        }
+        assert write_popup(mut form, given, false)? == .Same && whole_of(form).version == version
+        // Without its last button it is smaller, and with it again nothing of the hour between is left.
+        assert write_popup(mut form, given, true)? == .New && whole_of(form).size == [45, 10] && whole_of(form).regions.len() == 2 && whole_of(form).version != version
+        assert write_popup(mut form, given, false)? == .New && whole_of(form).size == [75, 20] && whole_of(form).regions.len() == 3
+        // Only what it says is another one.
+        form.begin(given, "Popup", WindowView {})
+        form.press("ok", Press { act: .Show("other") })
+        assert form.finish(given)? == .New && whole_of(form).size == [75, 20] && whole_of(form).regions.len() == 1 && form.absent().is_empty()
+    }
+}
+
+test "two windows of one name are never taken for each other, and of what is said twice of an element the last counts" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let (one, other) = (Form.new(), Form.new())
+        one.begin(given, "Popup", WindowView {})
+        one.say("picture", "Title", .Ok("Anschluss"))
+        one.hover("picture", Hover { title: "first" })
+        one.hover("picture", Hover { title: "last" })
+        other.begin(given, "Popup", WindowView {})
+        other.say("picture", "Title", .Ok("Munich"))
+        assert one.finish(given)? == .New && other.finish(given)? == .New && whole_of(one).version != whole_of(other).version
+        assert whole_of(one).regions.len() == 1 && whole_of(one).regions[0].hover == .Some(Hover { title: "last" })
+    }
+}
+
+test "a window that was refused has no rows to ask about" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Board", WindowView {})
+        form.lay(given)
+        form.fail_with(.Refused("one"))
+        let first = form.row_at
+        form.rows(given, "grid", [RowAsk { name: "a", of: .Window("Row") }]) { _, mut row => row.hide("one") }
+        assert form.rows.is_empty() && !form.is_row_laid(first) && form.row_rect(first, "one") is .None && form.row_element(first, "one") is .None
+    }
+}
+
+test "a window that the files lack is refused, and an element that they lack is told and changes nothing" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "nothing", WindowView {})
+        form.hide("picture")
+        let refused = try form.finish(given)
+        assert refused is .Err(why) && why == no_window("nothing") && why.why().contains("not declared")
+        form.begin(given, "Popup", WindowView {})
+        form.hide("nowhere/one")
+        form.move_to("picture", [6, 6])
+        form.warn("a line")
+        assert form.finish(given)? == .New && form.absent() == ["nowhere/one"] && whole_of(form).warnings == ["a line"] && whole_of(form).size == [74, 20]
+        // The first reason counts, and the last whole window stays.
+        form.begin(given, "Popup", WindowView {})
+        form.fail_with(.Refused("one"))
+        form.fail_with(.Failed("two"))
+        let failed = try form.finish(given)
+        assert failed is .Err(first) && first == Unshown.Refused("one") && whole_of(form).size == [74, 20]
+        form.begin(given, "Popup", WindowView {})
+        form.wait()
+        assert form.finish(given)? == .Waits && whole_of(form).size == [74, 20]
+    }
+}
+
+test "a window waits for the pictures that it names, and appears whole when they came" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let form = Form.new()
+        {
+            let art = art_of(bench.art)
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            form.begin(given, "Late", WindowView {})
+            // Nothing of it can be found yet, and asking for it does no harm.
+            assert form.window() is .None && form.element("one") is .None && form.rect("one") is .None && form.place(given, "one") is .None && form.holder("one") is .None && form.absent().is_empty()
+            form.picture(form.place(given, "one"), Still { picture: map.gui.files.PictureId { at: 1 }, size: [1, 1] })
+            assert form.finish(given)? == .Waits && form.composition() is .None
+            let wanted = form.take_wanted()
+            assert wanted.sprites.len() == 1 && wanted.sprites.contains(b"GFX_late")
+        }
+        bench.art.take(delivery_of([(2, shown_sprite([12, 14], 1, 4))], false))
+        {
+            let art = art_of(bench.art)
+            let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+            form.begin(given, "Late", WindowView {})
+            assert form.window() is .Some(_) && form.finish(given)? == .New && whole_of(form).size == [12, 14]
+            // A row waits for its window too.
+            form.begin(given, "Popup", WindowView {})
+            form.sprite(given, "picture", "GFX_late")
+            assert form.finish(given)? == .New && whole_of(form).size == [75, 20]
+        }
+    }
+}
+
+test "an element without words of its code has those of the files" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Told", WindowView {})
+        assert form.finish(given)? == .New && whole_of(form).regions.len() == 1 && whole_of(form).regions[0].hover == .Some(Hover { title: "ab cd" })
+        form.begin(given, "Told", WindowView {})
+        form.hover("one", Hover { title: "own" })
+        assert form.finish(given)? == .New && whole_of(form).regions[0].hover == .Some(Hover { title: "own" })
+    }
+}
+
+/// Rows of a grid that are called so.
+fn write_board(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, names: [str]) -> Finish needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
+    form.begin(given, "Board", WindowView {})
+    let asks: Vec<RowAsk> = [RowAsk { name: name.clone(), of: .Window("Row") } for name in names]
+    form.rows(given, "grid", asks) { at, mut row => row.press("one", Press { act: .OpenTemplate(at) }) }
+    form.finish(given)?
+}
+
+test "rows stand in the slots of their grid, are known by their names, and are hit where their pictures are not transparent" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        assert write_board(mut form, given, ["a", "b", "c"])? == .New
+        {
+            let own: view Composition = whole_of(form)
+            assert own.regions.len() == 3 && own.regions[0].path.starts_with("a/") && own.regions[1].path.starts_with("b/") && own.regions[2].path.starts_with("c/")
+            let (a, b, c) = (own.regions[0].rect, own.regions[1].rect, own.regions[2].rect)
+            assert b[0] - a[0] == 20.0f32 && b[1] == a[1] && c[0] == a[0] && c[1] - a[1] == 15.0f32 && a[2] == 4.0f32 && a[3] == 2.0f32
+            assert own.region_at(bench.art, [a[0] + 0.5, a[1] + 0.5], false) == .Some(0) && own.region_at(bench.art, [a[0] + 2.5, a[1] + 0.5], false) is .None
+        }
+        assert write_board(mut form, given, ["a", "b", "c"])? == .Same
+        // Others go, and one that stays is no other window, wherever it stands now.
+        let version = form.rows[2].form.version
+        assert write_board(mut form, given, ["c", "b"])? == .New && form.rows.len() == 2 && form.rows[0].name == "c" && whole_of(form).regions.len() == 2 && whole_of(form).regions[0].path.starts_with("c/")
+        assert version == 1 && form.rows[1].form.version == 1
+    }
+}
+
+test "a picture that is missing in a row is written there by the app, and is no gap of the recording" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Board", WindowView {})
+        form.rows(given, "grid", [RowAsk { name: "a", of: .Window("Row") }]) { _, mut row =>
+            row.placeholder("one", .None, "Armour", "GFX_armour", "not installed")
+            row.say("why", "Speed", .Err("Not recorded: speed"))
+        }
+        assert form.finish(given)? == .New
+        let own: view Composition = whole_of(form)
+        assert own.placeholders.len() == 1 && own.placeholders[0].path.starts_with("a/") && own.placeholders[0].label == "Armour" && own.placeholders[0].rect[2] == 4.0f32
+        assert own.texts.len() == 2 && own.texts[0] == Said { path: own.placeholders[0].path.clone(), label: "Armour", value: .Err("GFX_armour: not installed") } && own.texts[1].path == "a/why"
+        assert own.warnings == ["Armour: GFX_armour: not installed"] && own.withheld == [("Speed", "Not recorded: speed")]
+        assert own.regions.len() == 1 && own.regions[0].is_disabled && own.regions[0].hover == .Some(Hover { title: "Armour" })
+    }
+}
+
+test "where a picture is missing the window is the same in the next hour, and a menu over it can be hit" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        for is_over in [false, true] {
+            let form = Form.new()
+            for wanted in [Finish.New, .Same] {
+                form.begin(given, "Menu", WindowView {})
+                form.placeholder("under", .None, "Armour", "GFX_armour", "not installed")
+                form.rows(given, "menu", [RowAsk { name: "list", of: .Window("Row"), place: .At([0, 0]), is_over }]) { _, mut row => row.press("one", Press { act: .Show("entry") }) }
+                assert form.finish(given)? == wanted
+            }
+            assert whole_of(form).placeholders.len() == 1 && std.slice.any(whole_of(form).regions, { own => own.path.starts_with("list/") })
+        }
+    }
+}
+
+test "what lies under an open menu can't be hit" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        for is_open in [false, true] {
+            form.begin(given, "Menu", WindowView {})
+            for name in ["under", "beside", "menu/entry"] { form.press(name, Press { act: .Show(name.clone()) }) }
+            if is_open { form.cover("menu") }
+            assert form.finish(given)? == .New && whole_of(form).regions.len() == if is_open { 2 } else { 3 }
+        }
+        assert whole_of(form).regions[0].press == .Some(Press { act: .Show("beside") })
+        // By the middle of a place, and only below the menu.
+        let covers: Vec<(u32, [f32; 4])> = [(4u32, [0.0, 0.0, 40.0, 40.0])]
+        assert is_covered(covers, 3, [30.0, 30.0, 18.0, 18.0]) && !is_covered(covers, 3, [30.0, 30.0, 20.0, 20.0]) && !is_covered(covers, 4, [0.0, 0.0, 10.0, 10.0])
+    }
+}
+
+test "a picture stands where a hidden button would, and what lies in an element can have its tooltips beside the window" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Menu", WindowView {})
+        form.lay(given)
+        let shown = form.place(given, "menu/entry")
+        assert shown == form.rect("menu/entry") && shown == .Some([2.0, 20.0, 20.0, 10.0])
+        form.begin(given, "Menu", WindowView {})
+        for name in ["under", "menu/entry"] { form.hover(name, Hover { title: "words" }) }
+        form.tells_beside("menu")
+        form.hide("beside")
+        form.lay(given)
+        assert form.rect("beside") is .None && form.place(given, "beside") == .Some([60.0, 0.0, 20.0, 10.0]) && form.place(given, "nowhere") is .None
+        assert form.finish(given)? == .New
+        for own in whole_of(form).regions { assert own.hover == .Some(Hover { title: "words", is_beside: own.path.ends_with("entry") }) }
+        form.begin(given, "Board", WindowView {})
+        form.tells_beside("grid")
+        form.rows(given, "grid", [RowAsk { name: "a", of: .Window("Row") }]) { _, mut row => row.hover("one", Hover { title: "words" }) }
+        assert form.finish(given)? == .New && whole_of(form).regions[0].hover == .Some(Hover { title: "words", is_beside: true })
+    }
+}
+
+test "of a scrolled list only the rows that can be seen are asked for" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Board", WindowView {})
+        let .Some(roll) = form.element("roll") else { assert false }
+        let list = roll.path.clone()
+        let steps: Vec<(f32, Vec<u64>)> = [(0.0, [0, 1]), (25.0, [1, 2, 3]), (5000.0, [8, 9])]
+        for (position, wanted) in steps {
+            form.begin(given, "Board", WindowView { scroll: [(list.clone(), position)] })
+            let seen = form.list(given, "roll", .Uniform { size: [20, 20], count: 10 })
+            assert [own.0 for own in seen] == wanted && seen[1].1[1] - seen[0].1[1] == 20 && form.scrolled(list) == position && form.lists[0].range == 160.0f32
+        }
+        form.begin(given, "Board", WindowView {})
+        let seen = form.list(given, "roll", .Each([[20, 10], [20, 30], [20, 30]]))
+        assert [own.0 for own in seen] == [0u64, 1] && seen[1].1[1] - seen[0].1[1] == 10 && form.lists[0].range == 30.0f32
+        assert form.list(given, "roll", .Each([])).is_empty() && form.list(given, "grid", .Uniform { size: [20, 20], count: 1 }).is_empty()
+        let refused = try form.finish(given)
+        assert refused is .Err(why) && why.why().contains("not a list box")
+    }
+}
+
+test "a list of the old kind is scrolled by rows, and pages of the code's own as well" {
+    let fields = content.gui.native.ListBox { offset: [0, 0], size: [30, 45], position: [0, 0], border_size: [0, 0], parent: [], scrollbar_type: b"bar", priority: .None, horizontal: 0, background: [], drop_down: [], heading: [], spacing: 1, orientation: [], member_name: [], always_transparent: false, clipping: true, scrollbar_side: 1 }
+    assert list_overflow(false, true, fields, .Uniform { size: [20, 20], count: 10 }) == 8 && list_overflow(true, true, fields, .Uniform { size: [20, 20], count: 10 }) == 155 && list_overflow(true, true, fields, .Uniform { size: [20, 20], count: 2 }) == 0
+    assert seen_range(false, true, fields, [20, 20], 10, 3.0) == (3u64, 5u64) && seen_range(false, true, fields, [20, 20], 10, 9.0) == (9u64, 10u64) && seen_range(true, true, fields, [20, 20], 10, 30.0) == (1u64, 5u64)
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Popup", WindowView { scroll: [("pages", 7.6)] })
+        assert form.steps("pages", [0.0, 0.0, 10.0, 10.0], 5, 3) == 5 && form.steps("others", [0.0, 0.0, 10.0, 10.0], 0, 3) == 0
+        assert form.finish(given)? == .New && whole_of(form).regions.len() == 1
+        assert whole_of(form).regions[0].scroll == .Some(Scroll { list: "pages", is_vertical: true, at: 5.0, range: 5.0, step: 1.0, page: 3.0, part: .List })
+        // The wheel finds the list, a click goes through it.
+        let own: view Composition = whole_of(form)
+        let at = [own.regions[0].rect[0] + 1.0f32, own.regions[0].rect[1] + 1.0f32]
+        assert own.region_at(bench.art, at, true) == .Some(0) && own.region_at(bench.art, at, false) is .None
+    }
+}
+
+test "the buttons of a design are open as far as they lead somewhere" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        for is_draft in [false, true] {
+            let buttons = DesignButtons { is_draft, is_edited: false, is_choosing: false }
+            form.begin(given, "Design", WindowView {})
+            buttons.write(mut form)
+            assert !buttons.lacks_button(form) && form.finish(given)? == .New && whole_of(form).regions.len() == 2
+            let (copy, reset): (view Region, view Region) = (whole_of(form).regions[0], whole_of(form).regions[1])
+            assert copy.is_disabled == is_draft && reset.is_disabled != is_draft && copy.press is .Some(_) != is_draft && reset.press is .Some(_) == is_draft
+            assert copy.hover == .Some(Hover { title: "Duplicate", body: .Some("Create a custom draft from this design.") })
+        }
+        form.begin(given, "Popup", WindowView {})
+        assert (DesignButtons { is_draft: false, is_edited: false, is_choosing: false }).lacks_button(form) && !(DesignButtons { is_draft: false, is_edited: false, is_choosing: true }).lacks_button(form)
+    }
+}
+
+fn no_host(move host: Host) { let Host { .. } = move host }
+const SECOND: u64 = 1_000_000_000
+
+test "a tooltip comes when the game's delay is over, a button lights up at once, and both rest again" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let form = Form.new()
+        let Bench { interface, texts, art } = move bench
+        let host = Host { interface, art, rules: .Ok(map.gui.sprites.TooltipDefines { offsets: [0, 0, 0, 0], timing: [0.5, 2.0, 0.25] }), tip: .Err("made up without one"), stills: [], warnings: [] }
+        // Whatever goes wrong in here, the host has to be let go.
+        let told = try pointed_at(host, texts, mut form)
+        no_host(move host)
+        assert told is .Ok(_)
+    }
+}
+priv fn pointed_at(host: Host, texts: content.texts.localisation.Localisation, mut form: Form) needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
+    let art = host.window_art(.None, 1.0)
+    let given = host.given(texts, art)
+    let _ = write_popup(mut form, given, false)?
+    let shown = whole_of(form)
+    let pointing = Pointing.new()
+    let away = PointerNow { at: .None, is_down: false, origin: [100.0, 100.0], screen: [800.0, 600.0], now: 0 }
+    let on_picture = PointerNow { at: .Some([1.0, 1.0]), ..away }
+    if pointing.step(host, given, shown, on_picture) || !pointing.waits() || pointing.light(0) is .Some(_) { fail Unshown.Failed("it comes at once") }
+    if !pointing.step(host, given, shown, PointerNow { now: SECOND, ..on_picture }) || pointing.tip_refusal() != .Some((0u64, "made up without one")) { fail Unshown.Failed("it does not come") }
+    if pointing.step(host, given, shown, PointerNow { now: SECOND + 1, ..on_picture }) { fail Unshown.Failed("it comes twice") }
+    // It stays for a moment after the pointer left.
+    if pointing.step(host, given, shown, PointerNow { now: SECOND + 2, ..away }) || pointing.tip_refusal() is .None { fail Unshown.Failed("it goes at once") }
+    if !pointing.step(host, given, shown, PointerNow { now: 2 * SECOND, ..away }) || pointing.tip_refusal() is .Some(_) { fail Unshown.Failed("it stays") }
+    let on_button = PointerNow { at: .Some([26.0, 1.0]), now: 3 * SECOND, ..away }
+    if !pointing.step(host, given, shown, on_button) || pointing.light(3 * SECOND) != .Some(Light { which: 0, is_down: false, seconds: 0.0 }) || pointing.next_change(3 * SECOND) != .Some(0) { fail Unshown.Failed("no light") }
+    if pointing.step(host, given, shown, PointerNow { now: 5 * SECOND, ..on_button }) || pointing.light(5 * SECOND) != .Some(Light { which: 0, is_down: false, seconds: 1.0 }) || pointing.next_change(5 * SECOND) is .Some(_) { fail Unshown.Failed("the light goes on") }
+    if !pointing.step(host, given, shown, PointerNow { now: 5 * SECOND, is_down: true, ..on_button }) || pointing.light(5 * SECOND) != .Some(Light { which: 0, is_down: true, seconds: 0.0 }) { fail Unshown.Failed("the button is not down") }
+    // The keyboard's region tells what it is without a delay.
+    if !pointing.step(host, given, shown, PointerNow { focused: .Some(0), now: 6 * SECOND, ..away }) || pointing.light(6 * SECOND) is .Some(_) || pointing.tip_refusal() is .None { fail Unshown.Failed("the keyboard says nothing") }
+}
+
+test "a light takes the place of the sprites that it lights up, with its clock running" {
+    provide { sys.maths.C } {
+        let (plain, over) = (map.gui.sprites.Batch.new(), map.gui.sprites.Batch.new())
+        plain.clear()
+        for own in [(1.0f32, 5.0f32), (2.0, 6.0)] { plain.made_up([own.0, own.0], own.1, false) }
+        over.clear()
+        over.made_up([3.0, 3.0], 7.0, false)
+        let rest = plain.told(1)
+        let wanted = over.told(0)
+        light_up(mut plain, Lit { path: "ok", at: [0], over, down: map.gui.sprites.Batch.new() }, Light { which: 0, is_down: false, seconds: 0.5 })
+        assert plain.now.quads.len() == 2 && plain.told(0) == wanted && plain.told(1) == rest
+        let .Some(exact) = plain.now.quads[0].exact else { assert false }
+        let from = plain.now.draws[exact.draw.to_u64()].constants.start()
+        assert plain.now.constants[from + 24] == plain.now.constants[from + 25] + 0.5f32
+    }
+}
+
+fn composition_of(move regions: Vec<Region>) -> Composition { Composition { version: 1, size: [100, 100], origin: [0, 0], regions, texts: [], placeholders: [], lights: [], told: Told {}, warnings: [], withheld: [] } }
+
+test "of several places under the pointer the last painted counts, within its clip" {
+    let art = map.gui.sprites.Art.empty()
+    let own = composition_of([
+        Region { path: "one", rect: [0.0, 0.0, 50.0, 50.0] }
+        Region { path: "two", rect: [10.0, 10.0, 50.0, 50.0], clip: .Some([10.0, 10.0, 5.0, 5.0]) }
+        Region { path: "three", rect: [0.0, 0.0, 100.0, 100.0], lets_through: true }
+    ])
+    assert own.region_at(art, [12.0, 12.0], false) == .Some(1) && own.region_at(art, [15.0, 12.0], false) == .Some(0) && own.region_at(art, [55.0, 55.0], false) is .None && own.region_at(art, [50.0, 1.0], false) is .None
+    assert own.region_of("three") == .Some(2) && own.region_of("four") is .None
+}
+
+test "what a click does has a text, and comes back from it" {
+    for own in [Act.Close, .Show("doctrine:3"), .Duplicate, .Rename, .Save, .Reset, .OpenTemplate(7), .OpenOrganisation(12)] { assert Act.of(own.text()) == own }
+    assert (Act.OpenTemplate(7)).text() == "designer:template:7" && Act.of("designer:template:x") == Act.Show("designer:template:x")
+    let press = Press { act: .Show("a"), modified: [(Modifiers { shift: true }, .Show("b"))] }
+    assert press.with(Modifiers {}) == Act.Show("a") && press.with(Modifiers { shift: true }) == Act.Show("b") && press.with(Modifiers { ctrl: true }) == Act.Show("a")
+}
+
+test "a tooltip's parts stand below one another, and one that says nothing is none" {
+    assert (Hover { title: "a", body: .Some("b"), detail: .Some("c"), later: .Some("d") }).line() == .Some("a\nb\nc") && (Hover { body: .Some("b") }).line() == .Some("b") && (Hover { title: " ", later: .Some("d") }).line() is .None
+    assert without_last_lines("ab\n\n") == "ab" && without_last_lines("\n") == "" && is_called("top.ok", "ok") && is_called("a/ok", "ok") && is_called("ok", "ok") && !is_called("book", "ok")
+}
+
+test "scales are hundredths within what the interface allows" {
+    assert even_scale(1.234) == 1.23f32 && even_scale(0.1) == 0.5f32 && even_scale(9.0) == 3.0f32 && even_scale(std.f32.NAN) == 1.0f32
+}
+
+test "what is not known is told once, and by the window's name where nothing else has one" {
+    let hovering = Region { path: "a", rect: [0.0, 0.0, 1.0, 1.0], hover: .Some(Hover { title: "Speed", missing: ["why"] }) }
+    let said: Vec<Said> = [Said { path: "b", label: "Speed", value: .Err("why") }, Said { path: "c", label: "", value: .Err("why") }, Said { path: "d", label: "Icon", value: .Err("file") }, Said { path: "e", label: "Name", value: .Ok("x") }]
+    assert withheld_of([hovering], said, ["d"], "Event") == [("Event", "why"), ("Speed", "why")]
+}
+
+test "a row names what it is about behind a prefix" {
+    assert subject_of("mio:17", "mio:", "organisation")? == "17"
+    let other = try subject_of("event:17", "mio:", "organisation")
+    let empty = try subject_of("mio:", "mio:", "organisation")
+    assert other is .Err(_) && empty is .Err(why) && why == Unshown.Refused("That row names no organisation.")
+}
+
+fn plain_flag(value: u8) -> content.image.Rgba { content.image.Rgba { width: 10, height: 7, pixels: Vec.filled(280, value) } }
+
+test "flags that a window names are found by their keys, and all have one size" {
+    let flags = flags_of([("GER", plain_flag(1)), ("eng", plain_flag(2))], 4096)?
+    assert flags.flags.len() == 2 && flags.flags.contains("GER") && flags.flags.contains("ENG") && !flags.flags.contains("ITA") && flags.countries.slots.len() == 2
+    assert flags.countries.slots[0] is .Some(first) && first.tag == "ENG" && flags.flags.page_count() == 1
+    let other = try flags_of([("GER", plain_flag(1)), ("ENG", content.image.Rgba { width: 1, height: 1, pixels: [0, 0, 0, 0] })], 4096)
+    assert other is .Err(_) && flags_of([], 4096)?.flags.len() == 0
+}
+
+test "equal pictures are known as one" {
+    let (one, same, other) = (content.image.Texture.from_rgba(plain_flag(1)), content.image.Texture.from_rgba(plain_flag(1)), content.image.Texture.from_rgba(plain_flag(2)))
+    assert digest_of(one) == digest_of(same) && digest_of(one) != digest_of(other)
+}

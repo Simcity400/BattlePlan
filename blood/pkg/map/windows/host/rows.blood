@@ -1,0 +1,496 @@
+/// Windows in a window: the rows of grids and lists, menus that lie over it, and whatever else its code puts somewhere. Each is a `Form` of its
+/// own, kept by its name, and can have rows itself. All of it comes behind `Form.lay`; in a row, which is laid out when it has rows of its own,
+/// behind all that is written into it.
+namespace map.windows.host
+
+@derive(Copy, Eq)
+pub enum RowPlace {
+    /// The grid's next free slot, or the list's next place. Rows that the grid has no slot for are left out. At a named position: there.
+    Next
+    /// Column and row of the grid.
+    Slot([i32; 2])
+    /// Pixels in the holder: what `Form.list` answers, or a place of the code's own in any container. At a named position counted from there.
+    At([i32; 2])
+    /// `Form.place_rows` says it, once all are filled in and their sizes are known.
+    Later
+}
+
+/// Which window of the files a row is.
+@derive(Eq)
+pub enum RowOf {
+    Window(str)
+    /// The one that a drop-down of this window opens, by the drop-down's path.
+    DropDown(str)
+}
+
+@derive(Eq)
+pub struct RowAsk {
+    /// By this it is known the next time, so take one that stays with what it shows. Its regions are called `name/..`.
+    pub name: str
+    pub of: RowOf
+    pub place: RowPlace = .Next
+    /// Laid out in the room of its holder, and not of the whole interface.
+    pub fits_holder: bool = false
+    /// Painted above the whole window, and the pointer reaches nothing below it: an open menu.
+    pub is_over: bool = false
+    /// The pointer reaches nothing below it, but it is painted where it lies and not above everything.
+    pub is_menu: bool = false
+    /// Every place in it is marked as disabled. It looks as ever.
+    pub is_disabled: bool = false
+    /// Laid out in a room of this size.
+    room: Option<[i32; 2]> = .None
+    /// Nothing of it can be hit.
+    is_silent: bool = false
+}
+
+/// A row as it stands. The first ones of `Form.rows` are those of this time, in the order in which they were asked for.
+struct Row {
+    name: str
+    form: Form
+    /// The element that holds it, how, and where it lies there.
+    spot: map.gui.files.Spot
+    stands: Stands
+    was: Stands
+    is_later: bool
+    is_silent: bool
+}
+/// Where a row is painted, and which one: `version` is its form's, `turn` its place among those at the same part (`turn_of`). Another one makes
+/// another window of the whole.
+@derive(Copy, Eq)
+struct Stands { version: u64, holder: map.gui.files.Holder, turn: u64, place: Option<[i32; 2]>, is_over: bool }
+priv const NO_HOLDER: map.gui.files.Holder = map.gui.files.Holder { path: map.gui.files.Spot { window: 0, at: 0 }, child: .None, content: [0, 0], origin: [0.0, 0.0], scale: 1.0, logical: [0, 0], clip: .None, opacity: 1.0, before: 0, position: .None, within: map.gui.files.NOTHING }
+priv const NOWHERE: Stands = Stands { version: 0, holder: NO_HOLDER, turn: 0, place: .None, is_over: false }
+
+/// Rows are painted in the order in which they were asked for, and the copies that belong to one right behind it.
+fn turn_of(row: u64, nth: u64) -> u64 { row << 32 | nth }
+/// A row painted once more, somewhere else: the many pieces of the lines in a tree are few windows. Nothing of it can be hit.
+@derive(Copy, Eq)
+struct Copied { row: u64, holder: map.gui.files.Holder, place: [i32; 2], turn: u64 }
+
+/// The slots that rows got in a grid, to move them over one another later.
+struct KeptGrid { spot: map.gui.files.Spot, holder: map.gui.files.Holder, layout: map.gui.files.GridLayout, rows: Vec<u64> }
+
+/// The place of the row with a name, which goes on from the last time if it was there.
+priv fn Form.seat(mut form: Form, name: str) -> u64 {
+    let at = form.row_at
+    form.row_at += 1
+    for other in at..form.rows.len() {
+        if form.rows[other].name == name {
+            if other != at { form.rows.swap(at, other) }
+            return at
+        }
+    }
+    let own = Form.new()
+    own.prefix = "${form.prefix}$name/"
+    form.rows.push(Row { name: name.clone(), form: own, spot: map.gui.files.Spot { window: 0, at: 0 }, stands: NOWHERE, was: NOWHERE, is_later: false, is_silent: false })
+    let last = form.rows.len() - 1
+    if last != at { form.rows.swap(at, last) }
+    form.is_changed = true
+    at
+}
+
+/// The number of the window that a row is.
+priv fn Form.number_of(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, of: RowOf) -> Option<u32> {
+    match of {
+        .Window(name) => {
+            let found = given.interface.number(name)
+            if found is .None { form.refuse(no_window(name)) }
+            found
+        }
+        .DropDown(path) => {
+            // While the window's own pictures are missing nothing in it can be found.
+            if form.template == map.gui.files.NOTHING { return .None }
+            // One that opens nothing leaves the window as it is (Rust: designer_menu.rs, dropdown).
+            if form.look_up(path) is .Some(spot) { given.interface.opened_by(spot) } else { .None }
+        }
+    }
+}
+
+/// Fills in rows, at the place `path`: a grid, a list, a named position, or any container, whose rows then lie above all that is in it.
+/// `fill` gets the number of the row and its form. Rows that are not asked for again go.
+///
+///     let asks: Vec<RowAsk> = [RowAsk { name: "option:$at", of: .Window("event_option_entry") } for at in 0..options.len()]
+///     form.rows(given, "bottom_Window/options_grid", asks) { at, mut row =>
+///         row.text(given, "Name", options[at])
+///     }
+///
+/// An unchanged row costs its name, its writes and 70 cycles; another one 5 to 27 thousand cycles (1 to 6 us), a new one 11 to 56 thousand.
+pub fn Form.rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, asks: [RowAsk], fill: (u64, mut Form) -> ()) needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    if form.fault is .Some(_) { return }
+    // While the window's own pictures are missing, its rows only tell what they need.
+    let (holder, spot) = (NO_HOLDER, map.gui.files.Spot { window: 0, at: 0 })
+    if form.template != map.gui.files.NOTHING {
+        let .Some(own) = form.spot_of(path) else { return }
+        let .Some(found) = form.holder_at(own) else { return }
+        holder = found
+        spot = own
+    }
+    let first = form.row_at
+    if form.fill_rows(given, spot, holder, asks, fill) && form.template != map.gui.files.NOTHING { form.place_all(given, spot, holder, first, asks) }
+}
+/// The same where the caller has worked out the holder himself, in the window's own layout: a place in one of its rows. Each has a place `.At`, or
+/// is only there for `paint_again`. Answers which row the first one is.
+fn Form.rows_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, holder: map.gui.files.Holder, asks: [RowAsk], fill: (u64, mut Form) -> ()) -> u64 needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    let first = form.row_at
+    if form.fault is .Some(_) || !form.fill_rows(given, map.gui.files.Spot { window: map.gui.files.NOTHING, at: 0 }, holder, asks, fill) { return first }
+    for at in 0..asks.len() { if asks[at].place is .At(to) { form.rows[first + at].stands.place = .Some(to) } }
+    first
+}
+/// Paints a row once more, as the `nth` behind the row `behind`.
+fn Form.paint_again(mut form: Form, row: u64, holder: map.gui.files.Holder, place: [i32; 2], behind: u64, nth: u64) { form.now.copies.push(Copied { row, holder, place, turn: turn_of(behind, nth + 1) }) }
+/// Fills in rows without giving them a place. False if the window can't be shown.
+priv fn Form.fill_rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, spot: map.gui.files.Spot, holder: map.gui.files.Holder, asks: [RowAsk], fill: (u64, mut Form) -> ()) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    for at in 0..asks.len() {
+        let ask: view RowAsk = asks[at]
+        let .Some(number) = form.number_of(given, ask.of) else { return false }
+        let own = form.seat(ask.name)
+        let room = ask.room ?? (if ask.fits_holder { holder.content } else { VIEWPORT })
+        if ask.of is .DropDown(_) && form.rows[own].form.prefix != form.prefix { form.rows[own].form.prefix = form.prefix.clone() }
+        std.mem.swap(mut form.kit, mut form.rows[own].form.kit)
+        form.rows[own].form.begin_row(given, number, ask, room)
+        fill(at, mut form.rows[own].form)
+        form.rows[own].form.close(given)
+        std.mem.swap(mut form.kit, mut form.rows[own].form.kit)
+        form.take_over(own, spot, holder, ask)
+        if form.fault is .Some(_) { return false }
+    }
+    true
+}
+/// One of them.
+pub fn Form.row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, ask: RowAsk, fill: (mut Form) -> ()) needs { sys.maths.C, sys.maths.C64 } { form.rows(given, path, [ask.clone()], { _, mut row => fill(mut row) }) }
+
+priv fn Form.begin_row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32, ask: RowAsk, room: [i32; 2]) {
+    form.fault = .None
+    let is_opened = ask.of is .DropDown(_)
+    if form.is_opened != is_opened || form.is_off != ask.is_disabled {
+        form.is_opened = is_opened
+        form.is_off = ask.is_disabled
+        form.is_changed = true
+    }
+    if form.number != number { form.name = match ask.of { .Window(name) => name.clone(), .DropDown(_) => std.text.from_utf8_lossy(given.interface.name(number)) } }
+    form.open(given, number, room)
+}
+/// Every place of a row that the pointer can hit, or the row itself where there is none. Behind all that is written into it.
+priv fn Form.places(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Vec<map.gui.files.Spot> needs { sys.maths.C, sys.maths.C64 } {
+    row.lay(given)
+    if row.fault is .Some(_) || !row.is_laid { return [] }
+    let out = [own.path for own in row.instance[0].laid.layout.regions]
+    if out.is_empty() { out.push(map.gui.files.Spot { window: row.number, at: 0 }) }
+    out
+}
+/// What a click anywhere in a row does, what a tooltip says everywhere in it, and what a screen reader calls each of its places.
+pub fn Form.press_all(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, press: Press) needs { sys.maths.C, sys.maths.C64 } { for own in row.places(given) { note_for(mut row.now.presses, own, press.clone()) } }
+pub fn Form.hover_all(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: Hover) needs { sys.maths.C, sys.maths.C64 } { for own in row.places(given) { note_for(mut row.now.hovers, own, hover.clone()) } }
+pub fn Form.label_all(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, label: str) needs { sys.maths.C, sys.maths.C64 } { for own in row.places(given) { note_for(mut row.now.labels, own, label.clone()) } }
+
+/// What comes before the names of a row's places and lines in the window around it.
+fn Row.prefix(row: Row) -> str { if row.form.is_opened { "" } else { "${row.name}/" } }
+/// Notes how a row stands that was just filled in.
+priv fn Form.take_over(mut form: Form, at: u64, spot: map.gui.files.Spot, holder: map.gui.files.Holder, ask: RowAsk) {
+    if form.rows[at].form.fault is .Some(why) { form.refuse(why.clone()) }
+    if form.rows[at].form.is_waiting { form.is_waiting = true }
+    form.rows[at].spot = spot
+    form.rows[at].is_later = ask.place == .Later
+    form.rows[at].is_silent = ask.is_silent
+    let own = holder
+    if ask.is_over && form.instance.len() > 0 { own.before = form.part_count() }
+    form.rows[at].stands = Stands { version: form.rows[at].form.version, holder: own, turn: turn_of(at, 0), place: .None, is_over: ask.is_over || ask.is_menu }
+}
+
+/// Gives the rows from `first` on their places in one holder.
+@overflow(wrap)
+priv fn Form.place_all(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, spot: map.gui.files.Spot, holder: map.gui.files.Holder, first: u64, asks: [RowAsk]) {
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let element: view map.gui.files.Element = window.element(spot)
+    let base: [i32; 2] = if element.position_type() is .Some(own) { holder.position ?? own.position } else { [0, 0] }
+    let path = element.path.clone()
+    let (is_grid, is_point, is_list_box) = (element.grid() is .Some(_), element.position_type() is .Some(_), element.list_box() is .Some(_))
+    let overlapping: Vec<content.gui.native.List> = []
+    if element.list() is .Some(own) { overlapping.push(own.to_owned()) }
+    let (slotted, next): (Vec<u64>, Vec<u64>) = ([], [])
+    for at in 0..asks.len() {
+        match asks[at].place {
+            .At(to) => { form.rows[first + at].stands.place = .Some([base[0] + to[0], base[1] + to[1]]) }
+            .Later => ()
+            .Slot(_) => slotted.push(at)
+            .Next => if is_point { form.rows[first + at].stands.place = .Some(base) } else if is_grid { slotted.push(at) } else { next.push(at) }
+        }
+    }
+    if slotted.len() > 0 && is_grid { form.place_slots(spot, holder, first, asks, slotted) } else if slotted.len() > 0 { form.refuse(.Failed("$path is not a gridBoxType")) }
+    if next.is_empty() { return }
+    // Their own sizes say where they lie in a list.
+    let sizes: Vec<[i32; 2]> = [form.size_of_row(first + at) for at in next]
+    if is_list_box {
+        for (which, to) in form.list_in(given, spot, .Each(sizes)) { form.rows[first + next[which]].stands.place = .Some(to) }
+    } else if overlapping.len() > 0 {
+        let turn = first
+        for (which, to) in map.gui.files.list_places(overlapping[0], holder.content, sizes[0], next.len(), holder.position) {
+            form.rows[first + next[which]].stands.place = .Some(to)
+            form.rows[first + next[which]].stands.turn = turn_of(turn, 0)
+            turn += 1
+        }
+    } else { for at in next { form.rows[first + at].stands.place = .Some([0, 0]) } }
+}
+/// Whether a row was asked for this time and is laid out. Once the window is refused its rows are filled in no more, so one that was asked for may
+/// not be there.
+fn Form.is_row_laid(form: Form, at: u64) -> bool { at < form.row_at && form.rows[at].form.is_laid }
+/// A row's window, its layout, and where an element lies in it. The first two only of one that is laid out.
+fn Form.row_window(form: Form, at: u64) -> view map.gui.files.Window from { form } { form.kit.windows[form.rows[at].form.template.to_u64()] }
+fn Form.row_layout(form: Form, at: u64) -> view map.gui.files.Layout from { form } {
+    let row: view Row = form.rows[at]
+    let own: view map.gui.files.Instance = row.form.instance[0]
+    own.laid.layout
+}
+fn Form.row_rect(form: Form, at: u64, path: str) -> Option<[f32; 4]> {
+    if at >= form.row_at || form.rows[at].form.template == map.gui.files.NOTHING { return .None }
+    let window: view map.gui.files.Window = form.row_window(at)
+    form.rows[at].form.rect_of(window.element(find_path(window, path)?).known)
+}
+fn Form.row_element(form: Form, at: u64, path: str) -> Option<view map.gui.files.Element> from { form } {
+    if at >= form.row_at || form.rows[at].form.template == map.gui.files.NOTHING { return .None }
+    let window: view map.gui.files.Window = form.row_window(at)
+    .Some(window.element(find_path(window, path)?))
+}
+/// Has a window of the files made ready, or asks for its pictures, so that nobody waits twice.
+fn Form.want_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { if given.interface.number(name) is .Some(number) { let _ = try form.kit.window_of(given, number) } }
+priv fn Form.size_of_row(form: Form, at: u64) -> [i32; 2] { if form.rows[at].form.is_laid { form.rows[at].form.instance[0].laid.layout.size } else { [0, 0] } }
+/// Rows in the slots of a grid, each as large as its window is by the files.
+priv fn Form.place_slots(mut form: Form, spot: map.gui.files.Spot, holder: map.gui.files.Holder, first: u64, asks: [RowAsk], which: Vec<u64>) {
+    let items: Vec<map.gui.files.GridItem> = []
+    for at in which {
+        // One that waits for its pictures has no size yet, and nothing is shown before it has.
+        let template = form.rows[first + at].form.template
+        if template == map.gui.files.NOTHING { return }
+        let own: view map.gui.files.Window = form.kit.windows[template.to_u64()]
+        let framed = try own.frame(own.root(), VIEWPORT)
+        match framed {
+            .Ok(frame) => items.push(map.gui.files.GridItem { at: frame.at, size: frame.size, slot: if asks[at].place is .Slot(slot) { .Some(slot) } else { .None } })
+            .Err(refused) => {
+                form.refuse(.Failed(refused.text()))
+                return
+            }
+        }
+    }
+    let element: view map.gui.files.Element = form.kit.windows[form.template.to_u64()].element(spot)
+    let .Some(grid) = element.grid() else { return }
+    let laid = try map.gui.files.grid_layout(grid, holder.content, items, holder.position, element.path)
+    match move laid {
+        .Ok(own) => {
+            form.grids.push(KeptGrid { spot, holder, layout: own, rows: [first + at for at in which] })
+            form.take_slots(form.grids.len() - 1)
+        }
+        .Err(missing) => form.refuse(.Failed(missing.why.clone()))
+    }
+}
+/// Rows that the grid has no slot for stay without a place.
+priv fn Form.take_slots(mut form: Form, which: u64) { for at in 0..form.grids[which].rows.len() { form.rows[form.grids[which].rows[at]].stands.place = if at < form.grids[which].layout.items.len() { .Some(form.grids[which].layout.place(at)) } else { .None } } }
+
+/// Puts the rows that were asked for with `.Later` into the grid: for each its place and its size, in their order. M20's sea window works them out
+/// from the sizes that its rows got.
+pub fn Form.place_rows(mut form: Form, path: str, rectangles: [([i32; 2], [i32; 2])]) {
+    if form.fault is .Some(_) { return }
+    let .Some(spot) = form.spot_of(path) else { return }
+    let .Some(holder) = form.holder_at(spot) else { return }
+    let element: view map.gui.files.Element = form.kit.windows[form.template.to_u64()].element(spot)
+    let .Some(grid) = element.grid() else {
+        form.refuse(.Failed("${element.path} is not a gridBoxType"))
+        return
+    }
+    let laid = try map.gui.files.grid_layout_resolved(grid, holder.content, rectangles, holder.position, element.path)
+    match move laid {
+        .Ok(own) => {
+            let next: u64 = 0
+            for at in 0..form.row_at {
+                if form.rows[at].spot != spot || !form.rows[at].is_later { continue }
+                form.rows[at].stands.place = if next < own.items.len() { .Some(own.place(next)) } else { .None }
+                next += 1
+            }
+        }
+        .Err(missing) => form.refuse(.Failed(missing.why.clone()))
+    }
+}
+/// Moves the rows of a grid over one another, so that they are as wide as `shown` of them: the traits of a commander. In place of the slots.
+pub fn Form.overlap(mut form: Form, path: str, shown: i32) {
+    if form.fault is .Some(_) { return }
+    let .Some(spot) = form.spot_of(path) else { return }
+    let grids = std.mem.replace(mut form.grids, [])
+    let why = ""
+    {
+        let element: view map.gui.files.Element = form.kit.windows[form.template.to_u64()].element(spot)
+        if element.grid() is .Some(grid) {
+            for own in mut grids {
+                if own.spot != spot { continue }
+                let content = own.holder.content
+                let moved = try map.gui.files.overlap_trait_row(grid, content, mut own.layout, shown, element.path)
+                if moved is .Err(missing) { why = missing.why.clone() }
+            }
+        }
+    }
+    form.grids = grids
+    if !why.is_empty() { form.refuse(.Failed(why)) }
+    for at in 0..form.grids.len() { if form.grids[at].spot == spot { form.take_slots(at) } }
+}
+
+@derive(Copy)
+pub enum RowSizes {
+    Uniform { size: [i32; 2], count: u64 }
+    Each([[i32; 2]])
+}
+/// A list as it was laid out last: for what, and what came of it.
+struct KeptList {
+    spot: map.gui.files.Spot
+    holder: map.gui.files.Holder
+    uniform: Option<([i32; 2], u64)>
+    sizes: Vec<[i32; 2]>
+    position: f32
+    range: f32
+    step: f32
+    is_vertical: bool
+    rows: map.gui.files.ListRows
+    /// Left, top, right and bottom of what can be seen of it.
+    bounds: [i32; 4]
+    seen: Vec<(u64, [i32; 2])>
+}
+
+/// The rows of a scrolled list that can be seen, each with its place, and beside them the scrollbar with its regions. The list stands where
+/// `WindowView.scroll` has it, or at its end. Only what it answers has to be filled in, however long the list is:
+///
+///     let seen = form.list(given, "policy_list_window/policy_list", .Uniform { size, count: policies.len() })
+///     let asks: Vec<RowAsk> = [RowAsk { name: "policy:${one.0}", of: .Window("policy_item"), place: .At(one.1) } for one in seen]
+///
+/// As long as what is seen, a few microseconds; with `.Each` one addition for every row.
+pub fn Form.list(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, sizes: RowSizes) -> Vec<(u64, [i32; 2])> needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    if form.fault is .Some(_) { return [] }
+    let .Some(spot) = form.spot_of(path) else { return [] }
+    form.list_in(given, spot, sizes)
+}
+priv fn Form.list_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, spot: map.gui.files.Spot, sizes: RowSizes) -> Vec<(u64, [i32; 2])> {
+    let .Some(holder) = form.holder_at(spot) else { return [] }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let element: view map.gui.files.Element = window.element(spot)
+    let .Some(fields) = element.list_box() else {
+        form.refuse(.Failed("${element.path} is not a list box"))
+        return []
+    }
+    let (uniform, count): (Option<([i32; 2], u64)>, u64) = match sizes { .Uniform { size, count } => (.Some((size, count)), count), .Each(own) => (.None, own.len()) }
+    if count == 0 { return [] }
+    let is_smooth = element.kind is .SmoothListBox
+    let is_vertical = !(is_smooth && fields.horizontal != 0)
+    let range = list_overflow(is_smooth, is_vertical, fields, sizes).to_f32()
+    let position = clamped(form.scrolled(element.path), 0.0, range)
+    let own = form.list_at
+    form.list_at += 1
+    form.now.extras.push(.List(own))
+    if own < form.lists.len() && form.lists[own].stands(spot, holder, uniform, sizes, position) { return form.lists[own].seen.clone() }
+    let current: Option<f32> = if position > 0.0f32 { .Some(position) } else { .None }
+    let (first, last): (u64, u64) = (0, count)
+    if uniform is .Some(same) {
+        let seen = seen_range(is_smooth, is_vertical, fields, same.0, count, position)
+        first = seen.0
+        last = seen.1
+    }
+    let laid: Result<map.gui.files.ListRows, map.gui.files.Refusals> = match sizes {
+        .Uniform { size, .. } => try map.gui.files.list_uniform_rows(given, window, spot, mut form.kit.walk, size, count, first, last, current, .Some(VIEWPORT), true, 0.0)
+        .Each(all) => try map.gui.files.list_rows(given, window, spot, mut form.kit.walk, all, current, .Some(VIEWPORT), true, 0.0)
+    }
+    match move laid {
+        .Err(refused) => {
+            form.refuse(.Failed(refusals_text(refused.all)))
+            []
+        }
+        .Ok(rows) => {
+            let kept = KeptList { spot, holder, uniform, sizes: if sizes is .Each(all) { all.to_vec() } else { [] }, position, range, step: list_step(is_smooth, is_vertical, sizes), is_vertical, rows, bounds: [0, 0, 0, 0], seen: [] }
+            kept.find_seen(first, sizes)
+            let seen = kept.seen.clone()
+            if own < form.lists.len() { form.lists[own] = move kept } else { form.lists.push(move kept) }
+            form.is_changed = true
+            seen
+        }
+    }
+}
+priv fn KeptList.stands(kept: KeptList, spot: map.gui.files.Spot, holder: map.gui.files.Holder, uniform: Option<([i32; 2], u64)>, sizes: RowSizes, position: f32) -> bool {
+    if kept.spot != spot || kept.holder != holder || kept.uniform != uniform || kept.position != position { return false }
+    if sizes is .Each(all) { kept.sizes.view_of() == all } else { true }
+}
+/// Which rows lie within what can be seen, and where that is.
+@overflow(wrap)
+priv fn KeptList.find_seen(mut kept: KeptList, first: u64, sizes: RowSizes) {
+    let (at, rect) = (kept.holder.logical, kept.rows.rect)
+    let own = [at[0] + rect[0], at[1] + rect[1], at[0] + rect[0] + rect[2], at[1] + rect[1] + rect[3]]
+    if kept.holder.clip is .Some(clip) { own = [std.num.max(own[0], clip[0]), std.num.max(own[1], clip[1]), std.num.min(own[2], clip[2]), std.num.min(own[3], clip[3])] }
+    kept.bounds = own
+    for row in 0..kept.rows.places.len() {
+        let .Some(place) = kept.rows.places[row] else { continue }
+        let size = match sizes { .Uniform { size, .. } => size, .Each(all) => all[row] }
+        let (x, y) = (at[0] + place[0], at[1] + place[1])
+        if x < own[2] && x + size[0] > own[0] && y < own[3] && y + size[1] > own[1] { kept.seen.push((first + row, place)) }
+    }
+}
+
+/// How far a list can be scrolled: in pixels, or in rows for an old one.
+@overflow(wrap)
+fn list_overflow(is_smooth: bool, is_vertical: bool, fields: content.gui.native.ListBox, sizes: RowSizes) -> i32 {
+    let axis: u64 = if is_vertical { 1 } else { 0 }
+    if is_smooth {
+        let run: i64 = 0
+        match sizes { .Uniform { size, count } => { run = size[axis].to_i64() * count.to_i64() }, .Each(all) => { for size in all { run += size[axis].to_i64() } } }
+        return std.num.max(0i64, std.num.min(run - fields.size[axis].to_i64(), std.i32.MAX.to_i64())).to_i32()
+    }
+    let (count, height): (u64, i32) = match sizes { .Uniform { size, count } => (count, size[1]), .Each(all) => (all.len(), if all.len() > 0 { all[all.len() - 1][1] } else { 0 }) }
+    let fit = if height > 0 { fields.size[1] / height } else { 0 }
+    std.num.max(count.to_i32().saturating_sub(fit), 0)
+}
+/// How far one turn of the wheel goes.
+priv fn list_step(is_smooth: bool, is_vertical: bool, sizes: RowSizes) -> f32 {
+    if !is_smooth { return 1.0 }
+    let first: Option<[i32; 2]> = match sizes { .Uniform { size, .. } => .Some(size), .Each(all) => if all.len() > 0 { .Some(all[0]) } else { .None } }
+    if first is .Some(size) { std.num.max(if is_vertical { size[1] } else { size[0] }, 1).to_f32() } else { 1.0 }
+}
+/// From which row of one size to which a list has to be laid out, so that none that can be seen is missing.
+fn seen_range(is_smooth: bool, is_vertical: bool, fields: content.gui.native.ListBox, size: [i32; 2], count: u64, position: f32) -> (u64, u64) {
+    let axis: u64 = if is_vertical { 1 } else { 0 }
+    let step = std.num.max(size[axis], 1)
+    let extent = std.num.max(fields.size[axis], 0)
+    if is_smooth {
+        let border = fields.border_size[0].to_f32()
+        let from = ((position - border) / step.to_f32()).floor().max(0.0f32).to_u64()
+        let to = ((position + extent.to_f32() - border) / step.to_f32()).ceil().max(0.0f32).to_u64()
+        let last = std.num.min(to.saturating_add(1), count)
+        return (std.num.min(std.num.min(from, count), last), last)
+    }
+    let fit = (extent / step).to_u64()
+    let from: u64 = if content.parser.c_string(fields.scrollbar_type).is_empty() { 0 } else { position.floor().to_u64() }
+    (std.num.min(from, count), std.num.min(from.saturating_add(fit), count))
+}
+fn clamped(value: f32, low: f32, high: f32) -> f32 { if value < low { low } else if value > high { high } else { value } }
+
+/// The same for rows that the code pages through itself, because the window has no list for them: which step is the first. `area` takes the wheel,
+/// `range` is the last step, `page` how many are seen at once. The list is called `path`, as it is given.
+pub fn Form.steps(mut form: Form, path: str, area: [f32; 4], range: u64, page: u64) -> u64 {
+    let most = range.to_f32()
+    let position = clamped(form.scrolled(path), 0.0, most).round()
+    if range > 0 { form.now.extras.push(.Own(Region { path: path.clone(), rect: area, lets_through: true, scroll: .Some(Scroll { list: "${form.prefix}$path", is_vertical: true, at: position, range: most, step: 1.0, page: std.num.max(page, 1).to_f32(), part: .List }) })) }
+    position.to_u64()
+}
+/// How far a list is scrolled, 0 for one that nobody has touched. In a row the row's name stands before the list's.
+pub fn Form.scrolled(form: Form, list: str) -> f32 { form.scrolled_behind(form.prefix, list) }
+/// The same by a name that stands for itself, also in a row.
+fn Form.scrolled_behind(form: Form, prefix: str, list: str) -> f32 {
+    for (name, at) in form.kit.view_.scroll { if name.len() == prefix.len() + list.len() && std.text.starts_with(name, prefix) && std.text.ends_with(name, list) { return if at.is_finite() { at } else { 0.0 } } }
+    0.0
+}
+/// How large a window of the files is with nothing written into it, to work out how many fit. None if there is none of that name.
+pub fn Form.size_of(_form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<[i32; 2]> {
+    let root = given.interface.window(given.interface.number(name)?)
+    if root.window() is .Some(old) {
+        let size: [i32; 2] = [0, 0]
+        for axis in 0u64..2 { size[axis] = match old.size[axis] { .Pixels(own) => own, .MaxResolution { less } => VIEWPORT[axis].wrapping_sub(less) } }
+        return .Some(size)
+    }
+    let container = root.container()?
+    let framed = try map.gui.files.container_frame(container, .Some(VIEWPORT), root.path)
+    if framed is .Ok(own) { .Some(own.size) } else { .None }
+}

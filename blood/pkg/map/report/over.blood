@@ -1,0 +1,344 @@
+/// What the app itself writes over a map, in its own look: the fade of the first picture, the box that is dragged, how to walk and to fly, and the notices (Rust: crates/viewer-chrome). M2's
+/// `map.view.MapOver` says what, this draws it as `draw.shapes`.
+///
+/// The live map does this by itself (`map.input.LiveMap.paint_over`); it stands here by itself for comparisons and for the banner.
+namespace map.report
+
+/// Where its buttons and its list lie, in points of the window. None: there are none. `most`: how far the list can be scrolled.
+@derive(Copy, Eq)
+pub struct OverParts { pub limits: Option<draw.marks.Rect> = .None, pub copy: Option<draw.marks.Rect> = .None, pub list: Option<draw.marks.Rect> = .None, pub most: f32 = 0.0f32 }
+
+/// How far the list of limitations is scrolled, and what of it the pointer is on. One for each map. `points`: how many points of the window a pixel of the game's interface has, by which all of
+/// this grows with it (Rust: `interface_points`).
+@derive(Copy, Eq)
+pub struct OverHeld { pub scrolled: f32 = 0.0f32, pub is_on_limits: bool = false, pub is_on_copy: bool = false, pub is_on_list: bool = false, pub points: f32 = 1.0f32 }
+
+/// The colours and the sizes of texts that all of it shares (Rust: chrome-controls, `Overlay`).
+@derive(Copy)
+priv struct OverInks { plate: draw.shapes.Ink, border: draw.shapes.Ink, ink: draw.shapes.Ink, quiet: draw.shapes.Ink, warning: draw.shapes.Ink, mark: draw.shapes.Ink, title: f32, body: f32, label: f32 }
+priv fn inks_of(look: ui.controls.Look) -> OverInks {
+    let c = look.c
+    OverInks {
+        plate: look.ink(c.overlay_plate), border: look.ink(c.overlay_edge), ink: look.ink(c.overlay_ink), quiet: look.ink(c.overlay_quiet_ink), warning: look.ink(c.warning_ink), mark: look.ink(c.warning_mark)
+        title: look.tokens.type_scale.get(.BodyStrong).size, body: look.tokens.type_scale.get(.Body).size, label: look.tokens.type_scale.get(.Label).size
+    }
+}
+
+/// A text of this frame, and how large it is.
+@derive(Copy)
+priv struct Laid { id: draw.shapes.LaidId, width: f32, height: f32 }
+priv fn lay_text(look: ui.controls.Look, mut letters: draw.shapes.Letters, text: draw.shapes.Text) -> Laid needs { glyph.shape.HarfBuzz } {
+    let id = letters.lay(text, look.scale)
+    let (width, height): (f32, f32) = size_of_laid(letters, id) catch { draw.shapes.Outdated {} => (0.0f32, 0.0f32) }
+    Laid { id, width, height }
+}
+priv fn size_of_laid(letters: draw.shapes.Letters, id: draw.shapes.LaidId) -> (f32, f32) fails { draw.shapes.Outdated } {
+    let laid = letters.laid(id)?
+    (laid.rect.width(), laid.rect.height())
+}
+/// In the interface's font as it is, no wider than `room`.
+priv fn lay(look: ui.controls.Look, mut letters: draw.shapes.Letters, words: str, size: f32, ink: draw.shapes.Ink, room: f32) -> Laid needs { glyph.shape.HarfBuzz } { lay_text(look, mut letters, draw.shapes.Text.plain(words, draw.shapes.Style { size, ink }, room)) }
+priv fn write(mut s: ui.controls.Sketch, x: f32, y: f32, laid: Laid, ink: draw.shapes.Ink) { s.add(.Words(draw.shapes.Words { at: draw.marks.Point { x, y }, laid: laid.id, ink })) }
+/// Corners are whole points.
+priv fn corners(radius: f32) -> draw.shapes.Corners { draw.shapes.Corners.all(radius.round().clamp(0.0f32, 255.0f32).to_u8()) }
+priv fn plate(mut s: ui.controls.Sketch, rect: draw.marks.Rect, radius: f32, fill: draw.shapes.Ink, line: draw.shapes.Line) { s.add(.Box(draw.shapes.Box { rect, corners: corners(radius), fill, line, side: .Inside })) }
+priv fn dot(mut s: ui.controls.Sketch, x: f32, y: f32, radius: f32, fill: draw.shapes.Ink) { s.add(.Circle(draw.shapes.Circle { centre: draw.marks.Point { x, y }, radius, fill })) }
+
+/// Draws it into `area`, in points of the window. `scale`: how many pixels of the screen a point of the window has: the places in `over` are in pixels of the map's picture. An `over` with nothing in it draws nothing.
+///
+/// ```blood
+/// let s = ui.controls.Sketch.new(area)
+/// let parts = map.report.paint_over(mut s, over, area, 1.25f32, OverHeld {}, look, mut letters)
+/// for own in s.shapes { painter.add(letters, own.0, own.1) }
+/// ```
+///
+/// 20 us for a card, 0.2 ms for a list of 60 lines: only while there is one.
+pub fn paint_over(mut s: ui.controls.Sketch, over: map.view.MapOver, area: draw.marks.Rect, scale: f32, held: OverHeld, look: ui.controls.Look, mut letters: draw.shapes.Letters) -> OverParts needs { glyph.shape.HarfBuzz } {
+    let clip = s.clip
+    s.clip = clip.clipped(.Some(area))
+    if over.drag_box is .Some(box) {
+        let rect = draw.marks.Rect.of(area.x0 + box[0] / scale, area.y0 + box[1] / scale, area.x0 + box[2] / scale, area.y0 + box[3] / scale)
+        s.add(.Box(draw.shapes.Box { rect, line: draw.shapes.Line { width: 2.0f32 / scale, ink: draw.shapes.Ink.of(255, 255, 255, 255) }, side: .Middle }))
+    }
+    let parts = OverParts {}
+    let notices: view Option<map.view.Notices> = over.notices
+    if notices is .Some(told) {
+        let diagnostics: view Option<map.view.Diagnostics> = told.diagnostics
+        if diagnostics is .Some(own) { parts = paint_notices(mut s, own, area, held, look, mut letters) }
+    }
+    let hud: view Option<map.view.Hud> = over.hud
+    if hud is .Some(own) { paint_hud(mut s, own, area, scale, held.points, look, mut letters) }
+    // The cover hides all of it, and the map.
+    if over.cover is .Some(cover) {
+        let canvas = draw.marks.Rgba.from_colour(look.tokens.colour.get(.SurfaceCanvas))
+        let left: f32 = match cover { .Loading => 1.0f32, .Revealing(own) => own }
+        s.add(.Box(draw.shapes.Box { rect: area, fill: draw.shapes.Ink.from_rgba(canvas).faded(left) }))
+    }
+    s.clip = clip
+    parts
+}
+
+// How to walk and to fly (Rust: viewer-chrome/src/hud.rs).
+
+priv fn paint_hud(mut s: ui.controls.Sketch, hud: map.view.Hud, area: draw.marks.Rect, scale: f32, points: f32, look: ui.controls.Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let inks = inks_of(look)
+    let p = points.max(c.map_hud_min_scale_ratio)
+    if hud.marker is .Some(at) {
+        let centre = draw.marks.Point { x: area.x0 + at[0] / scale, y: area.y0 + at[1] / scale }
+        if centre.x >= area.x0 && centre.x <= area.x1 && centre.y >= area.y0 && centre.y <= area.y1 {
+            s.add(.Circle(draw.shapes.Circle { centre, radius: c.map_hud_card_dot_slot * p, fill: inks.plate, line: draw.shapes.Line { width: p, ink: inks.ink } }))
+            dot(mut s, centre.x, centre.y, c.map_hud_dot_radius * p, inks.ink)
+        }
+    }
+    let bottom = area.y1 - c.map_hud_bottom * p
+    let pill: view Option<map.view.Pill> = hud.pill
+    if pill is .Some(own) {
+        let height = paint_pill(mut s, own, area, bottom, p, inks, look, mut letters)
+        if height > 0.0f32 { bottom -= height + c.map_hud_stack_gap * p }
+    }
+    let card: view Option<map.view.HudCard> = hud.card
+    if card is .Some(own) { paint_card(mut s, own, area, bottom, p, inks, look, mut letters) }
+}
+
+/// A line by itself, which fades. Answers how high it is.
+priv fn paint_pill(mut s: ui.controls.Sketch, pill: map.view.Pill, area: draw.marks.Rect, bottom: f32, p: f32, inks: OverInks, look: ui.controls.Look, mut letters: draw.shapes.Letters) -> f32 needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let (pad_x, pad_y) = (c.notice_pad_x * p, c.popover_compact_pad * p)
+    let ink = inks.ink.faded(pill.alpha)
+    let laid = lay(look, mut letters, pill.text, inks.body * p, ink, (area.width() - 4.0f32 * pad_x).max(c.map_hud_pill_text_min_width * p))
+    let lead = if pill.is_warning { pad_x } else { 0.0f32 }
+    let width = (laid.width + lead + 2.0f32 * pad_x).min(area.width() - 2.0f32 * pad_x)
+    let height = (laid.height + 2.0f32 * pad_y).max(c.button_small_height * p)
+    let rect = draw.marks.Rect.from_size(area.centre().x - width / 2.0f32, bottom - height, width, height)
+    plate(mut s, rect, look.tokens.radius.get(c.overlay_radius) * p, inks.plate.faded(pill.alpha), draw.shapes.Line { width: p, ink: inks.border.faded(pill.alpha) })
+    let x = rect.x0 + pad_x
+    if pill.is_warning {
+        let radius = c.map_hud_dot_radius * p
+        dot(mut s, x + radius, rect.centre().y, radius, inks.mark.faded(pill.alpha))
+        x += lead
+    }
+    write(mut s, x, rect.centre().y - laid.height / 2.0f32, laid, ink)
+    height
+}
+
+priv fn paint_card(mut s: ui.controls.Sketch, card: map.view.HudCard, area: draw.marks.Rect, bottom: f32, p: f32, inks: OverInks, look: ui.controls.Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let columns = std.num.max(c.map_hud_card_columns_count, 1).to_u64()
+    let is_wide = area.width() >= c.map_hud_card_two_column_min_width * p
+    let (pad, column_gap, row_gap, row_height, key_column) = (c.map_hud_card_pad * p, c.map_hud_card_column_gap * p, c.map_hud_card_row_gap * p, c.map_hud_card_row_height * p, c.map_hud_card_key_column * p)
+    let column = key_column + c.map_hud_card_label_column * p
+    let inner = if is_wide { (2.0f32 * column + column_gap).min(c.map_hud_card_max_width * p - 2.0f32 * pad) } else { column }
+    inner = inner.min((area.width() - c.map_hud_card_edge * p - 2.0f32 * pad).max(c.map_hud_card_min_width * p))
+    let count = if is_wide { (card.rows.len() + columns - 1) / columns } else { card.rows.len() }
+    let (head, head_gap) = (c.map_hud_card_head_height * p, c.map_hud_card_head_gap * p)
+    let grid = if count == 0 { 0.0f32 } else { count.to_f32() * row_height + (count - 1).to_f32() * row_gap }
+    let (width, height) = (inner + 2.0f32 * pad, pad + head + head_gap + grid + pad)
+    let rect = draw.marks.Rect.from_size(area.centre().x - width / 2.0f32, bottom - height, width, height)
+    plate(mut s, rect, c.map_hud_card_radius * p, inks.plate, draw.shapes.Line { width: p, ink: inks.border })
+    let (left, y) = (rect.x0 + pad, rect.y0 + pad)
+    let title = lay(look, mut letters, card.title, inks.title * p, inks.ink, draw.shapes.INFINITE)
+    write(mut s, left, y, title, inks.ink)
+    let reserve = 0.0f32
+    let metric: view Option<str> = card.metric
+    if metric is .Some(words) {
+        let laid = lay(look, mut letters, "$words", inks.body * p, inks.quiet, draw.shapes.INFINITE)
+        reserve = laid.width + c.map_hud_card_metric_gap * p
+        write(mut s, rect.x1 - pad - laid.width, y + p, laid, inks.quiet)
+    }
+    if !card.subtitle.is_empty() {
+        let x = left + title.width + c.map_hud_card_title_gap * p
+        let end = rect.x1 - pad - reserve
+        let slot = c.map_hud_card_dot_slot * p
+        if card.is_warning && x + slot < end {
+            let radius = c.map_hud_dot_radius * p
+            dot(mut s, x + radius, y + c.map_hud_card_dot_drop * p, radius, inks.mark)
+            x += slot
+        }
+        let room = (end - x).max(0.0f32)
+        if room >= c.map_hud_card_subtitle_min_width * p { write(mut s, x, y + p, lay_cut(look, mut letters, card.subtitle, inks.body * p, inks.quiet, room), inks.quiet) }
+    }
+    y += head + head_gap
+    let slot = if is_wide { (inner - column_gap) / 2.0f32 } else { inner }
+    for at in 0..card.rows.len() {
+        let (across, down): (u64, u64) = if is_wide { (at % columns, at / columns) } else { (0, at) }
+        paint_row(mut s, card.rows[at], left + across.to_f32() * (slot + column_gap), y + down.to_f32() * (row_height + row_gap), row_height, key_column, p, inks, look, mut letters)
+    }
+}
+
+priv fn paint_row(mut s: ui.controls.Sketch, row: map.view.HudRow, x: f32, y: f32, height: f32, key_column: f32, p: f32, inks: OverInks, look: ui.controls.Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let (next, middle, key_height) = (x, y + height / 2.0f32, c.map_hud_key_height * p)
+    for key in row.keys {
+        match key {
+            .Cap(words) => {
+                let laid = lay(look, mut letters, words, inks.label * p, inks.ink, draw.shapes.INFINITE)
+                let width = (laid.width + c.map_hud_key_pad_x * p).max(c.map_hud_key_min_width * p)
+                let cap = draw.marks.Rect.from_size(next, middle - key_height / 2.0f32, width, key_height)
+                plate(mut s, cap, c.map_hud_key_radius * p, look.ink(c.button_band), draw.shapes.Line { width: p, ink: look.ink(c.control_line) })
+                write(mut s, cap.centre().x - laid.width / 2.0f32, middle - laid.height / 2.0f32, laid, inks.ink)
+                next += width + c.map_hud_key_gap * p
+            }
+            .Note(words) => {
+                let laid = lay(look, mut letters, words, inks.label * p, inks.quiet, draw.shapes.INFINITE)
+                write(mut s, next + c.map_hud_note_lead * p, middle - laid.height / 2.0f32, laid, inks.quiet)
+                next += laid.width + c.map_hud_note_gap * p
+            }
+        }
+    }
+    let label = lay(look, mut letters, row.label, inks.body * p, inks.ink, draw.shapes.INFINITE)
+    write(mut s, (x + key_column).max(next + c.map_hud_label_gap * p), middle - label.height / 2.0f32, label, inks.ink)
+}
+
+/// A single row that ends with dots where it doesn't fit: as many letters as have room, without the blanks before the dots.
+priv fn lay_cut(look: ui.controls.Look, mut letters: draw.shapes.Letters, words: str, size: f32, ink: draw.shapes.Ink, room: f32) -> Laid needs { glyph.shape.HarfBuzz } {
+    let whole = lay(look, mut letters, words, size, ink, draw.shapes.INFINITE)
+    if whole.width <= room { return whole }
+    let (low, high) = (0u64, count_letters(words))
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if lay(look, mut letters, first_letters(words, middle), size, ink, draw.shapes.INFINITE).width <= room { low = middle } else { high = middle - 1 }
+    }
+    lay(look, mut letters, first_letters(words, low), size, ink, draw.shapes.INFINITE)
+}
+priv fn count_letters(words: str) -> u64 {
+    let count: u64 = 0
+    for _letter in words.chars() { count += 1 }
+    count
+}
+fn first_letters(words: str, count: u64) -> str {
+    let out = ""
+    let taken: u64 = 0
+    for letter in words.chars() {
+        if taken == count { break }
+        out.push_char(std.text.Char(letter))
+        taken += 1
+    }
+    "${game.text.trim_end(out)}…"
+}
+
+// The notices (Rust: viewer-chrome/src/notices.rs). They are the Rust app's library's own column of labels, in its plain dark look; so are the numbers here.
+
+/// Between two things below each other and beside each other, how high a row with buttons is at least, and how far a button reaches beyond its words.
+priv const BELOW: f32 = 3.0f32
+priv const BESIDE: f32 = 8.0f32
+priv const LEAST_ROW: f32 = 18.0f32
+priv const BUTTON_PAD: f32 = 4.0f32
+priv const NOTICE_TEXT: f32 = 13.0f32
+/// A list that has to scroll shows at least so much, and how its handle looks.
+priv const LEAST_LIST: f32 = 64.0f32
+priv const HANDLE: [f32; 2] = [2.0f32, 12.0f32]
+priv fn grey(share: u8) -> draw.shapes.Ink { draw.shapes.Ink.of(share, share, share, 255) }
+
+/// What is written below each other: where the next thing begins, and how wide the widest was.
+@derive(Copy)
+priv struct Column { x: f32, y: f32, room: f32, widest: f32 = 0.0f32, is_begun: bool = false, points: f32 }
+/// Makes room for something so large, and says where it begins.
+priv fn Column.take(mut own: Column, width: f32, height: f32) -> f32 {
+    if own.is_begun { own.y += BELOW * own.points }
+    let at = own.y
+    own.is_begun = true
+    own.widest = own.widest.max(width)
+    own.y += height
+    at
+}
+
+priv fn paint_notices(mut s: ui.controls.Sketch, told: map.view.Diagnostics, area: draw.marks.Rect, held: OverHeld, look: ui.controls.Look, mut letters: draw.shapes.Letters) -> OverParts needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let (inks, points) = (inks_of(look), held.points)
+    let inset = c.map_notice_inset * points
+    let height = (area.height() * c.map_notice_height_ratio).max(1.0f32)
+    let rect = draw.marks.Rect.from_size(area.x0 + inset, area.y0 + inset, (area.width() - 2.0f32 * inset).max(1.0f32), height)
+    // The library counts margins in whole points.
+    let margin = (c.map_notice_pad.round().clamp(-128.0f32, 127.0f32) * points).round() + points
+    let column = Column { x: rect.x0 + margin, y: rect.y0 + margin, room: rect.width() - 2.0f32 * margin, points }
+    // The plate lies below everything, and how large it is shows only at the end.
+    let over = ui.controls.Sketch.new(s.clip)
+    for own in told.warned { paint_warned(mut over, own.0, own.1, mut column, inks, look, mut letters) }
+    let software: view Option<str> = told.software
+    if software is .Some(words) { paint_line(mut over, "$words", mut column, inks.warning, look, mut letters) }
+    for line in told.lines { paint_line(mut over, line, mut column, inks.quiet, look, mut letters) }
+    let parts = OverParts {}
+    if !told.warnings.is_empty() {
+        let limits = lay(look, mut letters, "${told.warnings.len()} Data Limitations", NOTICE_TEXT * points, inks.ink, draw.shapes.INFINITE)
+        let copy = lay(look, mut letters, "Copy Details", NOTICE_TEXT * points, inks.ink, draw.shapes.INFINITE)
+        let pad = (BUTTON_PAD * points).round()
+        let (first, second) = (limits.width + 2.0f32 * pad, copy.width + 2.0f32 * pad)
+        let row = (LEAST_ROW * points).max(limits.height).max(copy.height)
+        let y = column.take(first + BESIDE * points + second, row)
+        parts.limits = .Some(paint_button(mut over, limits, column.x, y + row / 2.0f32, pad, held.is_on_limits, inks.ink))
+        parts.copy = .Some(paint_button(mut over, copy, column.x + first + BESIDE * points, y + row / 2.0f32, pad, held.is_on_copy, inks.ink))
+        if told.is_open {
+            let most = (height - c.map_notice_list_reserve * points).max(c.map_notice_list_min_height * points)
+            paint_list(mut over, told.warnings, mut column, most.min(rect.y1 - column.y), held, mut parts, inks.warning, look, mut letters)
+        }
+    }
+    let size = draw.marks.Rect.of(rect.x0, rect.y0, column.x + column.widest + margin, column.y + margin)
+    plate(mut s, size, c.map_notice_radius * points, inks.plate, draw.shapes.Line { width: points, ink: inks.border })
+    for own in move over.shapes { s.shapes.push(own) }
+    parts
+}
+
+/// A line of the column, in as many rows as it takes.
+priv fn paint_line(mut s: ui.controls.Sketch, words: str, mut column: Column, ink: draw.shapes.Ink, look: ui.controls.Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    let laid = lay(look, mut letters, words, NOTICE_TEXT * column.points, ink, column.room)
+    let y = column.take(laid.width, laid.height)
+    if y <= s.clip.y1 && y + laid.height >= s.clip.y0 { write(mut s, column.x, y, laid, ink) }
+}
+/// A title and its words, which go on beside it.
+priv fn paint_warned(mut s: ui.controls.Sketch, lead: str, words: str, mut column: Column, inks: OverInks, look: ui.controls.Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    let style = draw.shapes.Style { size: NOTICE_TEXT * column.points, ink: inks.warning, align: .Middle }
+    let whole = "$lead$words"
+    let sections: Vec<draw.shapes.Section> = [draw.shapes.Section { from: 0, to: lead.len(), style }, draw.shapes.Section { space: BESIDE * column.points, from: lead.len(), to: whole.len(), style }]
+    let laid = lay_text(look, mut letters, draw.shapes.Text { words: whole, sections, width: column.room, first_height: LEAST_ROW * column.points })
+    let y = column.take(laid.width, laid.height)
+    write(mut s, column.x, y, laid, inks.warning)
+}
+/// A small button around its words, whose middle lies at `middle`.
+priv fn paint_button(mut s: ui.controls.Sketch, words: Laid, x: f32, middle: f32, pad: f32, is_on: bool, ink: draw.shapes.Ink) -> draw.marks.Rect {
+    let rect = draw.marks.Rect.from_size(x, middle - words.height / 2.0f32, words.width + 2.0f32 * pad, words.height)
+    if is_on { plate(mut s, rect, 3.0f32, grey(70), draw.shapes.Line { width: 1.0f32, ink: grey(150) }) } else { plate(mut s, rect, 2.0f32, grey(60), draw.shapes.Line.NONE) }
+    write(mut s, rect.x0 + pad, rect.y0, words, ink)
+    rect
+}
+/// The limitations, as many as have room; the others by scrolling.
+priv fn paint_list(mut s: ui.controls.Sketch, lines: [str], mut column: Column, most: f32, held: OverHeld, mut parts: OverParts, ink: draw.shapes.Ink, look: ui.controls.Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    if column.is_begun { column.y += BELOW * column.points }
+    let (top, clip) = (column.y, s.clip)
+    // Laid out once, which the letters remember, to know how far it can be scrolled.
+    let probe = Column { x: column.x, y: 0.0f32, room: column.room, points: column.points }
+    for line in lines {
+        let laid = lay(look, mut letters, line, NOTICE_TEXT * column.points, ink, column.room)
+        let _ = probe.take(laid.width, laid.height)
+    }
+    let height = most.max(LEAST_LIST).min(probe.y)
+    let seen = draw.marks.Rect.of(column.x, top, column.x + probe.widest, top + height)
+    parts.most = (probe.y - height).max(0.0f32)
+    parts.list = .Some(seen)
+    s.clip = clip.clipped(.Some(seen))
+    let rows = Column { x: column.x, y: top - held.scrolled.clamp(0.0f32, parts.most), room: column.room, points: column.points }
+    for line in lines { paint_line(mut s, line, mut rows, ink, look, mut letters) }
+    if held.is_on_list && parts.most > 0.0f32 {
+        let (wide, least) = (HANDLE[0] * column.points, HANDLE[1] * column.points)
+        let long = (height * height / probe.y).max(least)
+        let from = top + (height - long) * (held.scrolled.clamp(0.0f32, parts.most) / parts.most)
+        s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect.from_size(seen.x1 - wide, from, wide, long), corners: corners(2.0f32), fill: grey(180).faded(0.6f32) }))
+    }
+    s.clip = clip
+    column.y = top + height
+    column.widest = column.widest.max(probe.widest)
+}
+
+/// The banner across the upper edge of a picture whose game files nobody has verified: "UNVERIFIED CONTENT", and `text` below. Answers how high it is. In the Rust app only the old window tool
+/// draws it. Once for a picture: 30 us.
+pub fn paint_banner(mut s: ui.controls.Sketch, text: str, width: f32, look: ui.controls.Look, mut letters: draw.shapes.Letters) -> f32 needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let ink = look.ink(c.notice_ink)
+    let band = look.tokens.colour.get(c.notice_band)
+    let laid = lay(look, mut letters, "UNVERIFIED CONTENT\n$text", c.map_export_banner_text_size, ink, (width - 2.0f32 * c.map_export_banner_pad_x).max(1.0f32))
+    let height = laid.height + 2.0f32 * c.map_export_banner_pad_y
+    let fill = draw.shapes.Ink.from_rgba(draw.marks.Rgba.from_colour(draw.style.Colour { alpha: band.alpha * c.notice_opacity, ..band }))
+    s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect.of(0.0f32, 0.0f32, width, height), fill }))
+    write(mut s, c.map_export_banner_pad_x, c.map_export_banner_pad_y, laid, ink)
+    height
+}

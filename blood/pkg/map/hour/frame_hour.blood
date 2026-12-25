@@ -1,0 +1,72 @@
+/// The rows of a frame as an hour of the map, for whoever has a frame in his hands and asks a rule that is written for the hour: the windows over
+/// the map.
+namespace map.hour
+
+/// It holds copies of the cells, so it is made beside the pictures.
+pub struct FrameHour { priv columns: HourColumns, priv history: History }
+
+/// `reads` names what the rule looks at. What the frame does not have of it counts as not read, and is refused by name when somebody asks.
+pub fn FrameHour.of(frame: record.derive.Frame, reads: [record.derive.Reads]) -> FrameHour fails { Withheld } {
+    let wanted = Wanted.nothing()
+    wanted.add_reads(reads)
+    let history = History.nothing()
+    let columns = HourColumns.of(history, wanted)
+    columns.begin(Moment { at: record.file.RunHour { run: ONLY_RUN, hour: frame.hour }, read_from: frame.hour })
+    for place in 0..columns.tables.len() { columns.take_table(place, frame)? }
+    FrameHour { columns, history }
+}
+pub fn FrameHour.look(own: FrameHour) -> Hour from { own } { own.columns.look(own.history) }
+
+/// Rows are numbered by run, and a frame has only one.
+priv const ONLY_RUN: u32 = 0
+
+priv fn HourColumns.take_table(mut columns: HourColumns, place: u64, frame: record.derive.Frame) fails { Withheld } {
+    let .Recorded(number) = columns.tables[place].table else { return }
+    let .Some(table) = record.tables.Table.of(number) else { return }
+    let .Some(held) = frame.table(table) else { return }
+    columns.tables[place].is_read = true
+    columns.tables[place].standing = standing_in(held.stand)
+    if !held.stand.has_rows() { return }
+    columns.tables[place].is_own = true
+    columns.tables[place].has_rows = true
+    columns.tables[place].own_rows = RowsOfTable.alone(.Recorded(number), ONLY_RUN, held.keys)
+    // Every row of a frame is there, and was read.
+    let there = record.file.Plane.with_capacity(.Number, held.len())
+    for row in 0..held.len() { there.put_number(row, 1) }
+    columns.columns[columns.tables[place].from].put(move there)
+    let (at, fields): (Vec<u64>, Vec<u16>) = ([], [])
+    for own in columns.tables[place].from + 2..columns.tables[place].to {
+        if columns.columns[own].column.field is .Value(field) && (held.mask >> field) & 1 == 1 {
+            at.push(own)
+            fields.push(field)
+        }
+    }
+    let (places, planes) = held.cells_of(fields)
+    let next: u64 = 0
+    for plane in move planes {
+        columns.columns[at[next]].put(in_order(places, move plane)?)
+        next += 1
+    }
+}
+priv fn ColumnHour.put(mut column: ColumnHour, move plane: record.file.Plane) {
+    column.is_read = true
+    column.form = .Plane
+    column.plane = plane
+}
+/// The cells in the order of the rows, as they mostly stand already.
+priv fn in_order(places: [u32], move plane: record.file.Plane) -> record.file.Plane fails { Withheld } {
+    let stands = true
+    for row in 0..places.len() { if places[row].to_u64() != row { stands = false } }
+    if stands { return plane }
+    let sorted = record.file.Plane.with_capacity(plane.kind, places.len())
+    for row in 0..places.len() { sorted.set_cell(row, plane, places[row].to_u64()) catch { refused => fail Withheld { why: refused.text() } } }
+    sorted
+}
+priv fn standing_in(stand: record.derive.Stand) -> record.hour.Standing {
+    match stand {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } => .Unavailable { reason: reason.clone() }
+        .NotRecorded { capture } => .NotRecorded { reason: "", capture }
+    }
+}

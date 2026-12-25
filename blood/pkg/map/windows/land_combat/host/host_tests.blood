@@ -1,0 +1,104 @@
+/// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
+namespace map.windows.land_combat.host
+
+/// The examples need a loaded map, so they are compiled and not run: whoever compares the windows runs the same calls.
+priv fn has_map() -> bool { false }
+
+priv fn weather_details(desk: Desk, mut speech: Speech) -> str fails { content.Refused } {
+    let lines = desk.definitions.gap() ?? ""
+    "${desk.texts()?.expand(mut speech.expander, "[THIS.GetName]")?}$lines${desk.commanders()?.skill(.Attack, 2, map.windows.land_combat.texts.ADMIRAL, desk.definitions, desk.words)?}"
+}
+/// A window as M20 and M21 write theirs.
+priv fn bind_example(mut out: Bindings, desk: Desk, mut speech: Speech, province: u32, owner: u32) {
+    out.bind("state_name", .Text(try desk.province_name(province)))
+    out.bind("owner_flag", .Flag(try desk.flags.key(owner)))
+    out.bind_hover("weather", try desk.words.say("WEATHER", []), try weather_details(desk, mut speech))
+    out.values.change("weather", { mut own => own.frame = .Some(3) })
+    if desk.sprite_size("GFX_navalcombat_ship_icon_carrier") is .Some(size) {
+        let row = Values.new()
+        out.bind_in(mut row, "icon", .Sprite(.Ok("GFX_navalcombat_ship_icon_carrier")))
+        row.set_hover("icon", .Some("HMS Hood"), .None)
+        out.naval_entries.push(NavalEntry { layout: .Ship, side: 0, grid: "battle_window/top_wnd/left_wnd/grid_carrier", size, values: row })
+    }
+    if desk.asked.nato { out.refuse("nothing to tell") }
+}
+
+/// A picture of the map with a window open, as M23 makes it.
+priv fn show_example(mut window: CombatWindow, move read: Vec<WindowHour>, now: WindowPicture, defines: map.gui.sprites.TooltipDefines, mut walk: map.gui.files.Walk, world: map.world.World, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> str needs { sys.maths.C, sys.maths.C64 } {
+    for made in move read { window.offer(move made) }
+    let on_screen = OnScreen { at: record.file.RunHour { run: 0, hour: 24 }, seek: 1 }
+    if window.ask(.Recorded, true, false) is .Some(_) && window.wants(on_screen, world) { return "a job for the thread that reads" }
+    if window.show(.Some(on_screen)) is .Kept | .Fresh {
+        let _ = window.present(now, mut walk)
+        window.paint(3, 0, art, mut batch)
+        if window.point(defines, .Some([10.0, 20.0]), .None, 5_000_000) { return window.tip_text().to_owned() }
+    }
+    window.not_shown() ?? ""
+}
+
+/// A window of the map's own buttons, as M21 makes them.
+priv fn button_example(given: map.gui.files.Given<map.gui.sprites.WindowArt>, art: map.gui.sprites.Art, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch, mut refused: std.BTreeMap<str, u64>) -> Option<[f32; 4]> needs { sys.maths.C, sys.maths.C64 } fails { map.gui.files.Unmade, map.gui.sprites.Lacking } {
+    let own = BoundWindow.new(given, "mapmode_picker", [1920, 1080], mut walk)?
+    let values = Values.new()
+    values.set_text("title", "Supply")
+    let now = Presented { given, tick: map.gui.files.Tick { time: 1.0, dt: 0.0 }, version: 1, art_stamp: 0, flag_stamp: 0 }
+    if own.present(now, values, [Group { path: "slots", rows: [Row { key: 0, template: "mapmode_slot", values: Values.new() }] }], mut walk, mut refused) {
+        own.paint(map.gui.sprites.WindowKey { view_: 4, id: 0 }, window_layer(0), .None, art, mut batch)?
+    }
+    own.rect_of("slots")
+}
+
+/// What nobody else calls yet: names of places and flags, the hovers of the files, and what a window tells of its last picture.
+priv fn reached(mut out: Bindings, desk: Desk, frame: record.derive.Frame, flags: map.gui.sprites.Flags, interface: map.gui.files.Interface, mut window: BoundWindow) -> str fails { content.Refused } {
+    let keys = FlagKeys.read(frame, flags)
+    let tag: str = match desk.viewing_tag() { .Ok(own) => own.clone(), .Err(why) => why.clone() }
+    let own: str = match own_tag(frame, 3) { .Ok(told) => told.clone(), .Err(why) => why.clone() }
+    bind_authored(mut out, desk.words, interface, .Land(1))
+    window.with_instance({ mut own, on => own.hide(on, on.root()) })
+    window.place_at([1, 2])
+    window.scroll(ScrollTarget { path: "list" }, 1, true)
+    let lines = [element.0.clone() for element in elements(window.window())]
+    if window.rect_of("list") is .Some(_) && window.hit_area("list") is .Some(_) && window.size() == [1, 1] { return window.highlighted() ?? "" }
+    if window.is_active() || window.is_holding() || window.is_pointing() || desk.has_sprite("GFX_made") { return std.text.join(lines, " ") }
+    "$tag$own${desk.naval_title(4)?}${keys.key(1)?}"
+}
+
+test "windows, pictures and buttons are written like this" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        if has_map() {
+            let (told, idle) = (Bindings.new(), sys.missing<BoundWindow>())
+            assert (try reached(mut told, sys.missing(), sys.missing(), sys.missing(), sys.missing(), mut idle)) is .Ok(_)
+            let (out, speech, walk, batch) = (Bindings.new(), Speech.new(), map.gui.files.Walk.new(), map.gui.sprites.Batch.new())
+            bind_example(mut out, sys.missing(), mut speech, 11, 3)
+            let window = CombatWindow.new()
+            window.open(.Land(7), .Some([400.0, 300.0]))
+            assert window.ask(.Recorded, true, false) is .Some(_)
+            assert show_example(mut window, [], sys.missing(), sys.missing(), mut walk, sys.missing(), sys.missing(), mut batch) == ""
+            let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            let place: Option<Option<[f32; 4]>> = try button_example(sys.missing(), sys.missing(), mut walk, mut batch, mut refused)
+            assert place is .Some(.Some(_))
+        }
+    }
+}
+
+test "each selection opens its window of the game's files" {
+    assert window_name(.Land(4)) == "landcombatview" && window_name(.Naval(4)) == "navalcombatview" && window_name(.NavalResult(4)) == "navalcombatresultswindow"
+    assert window_name(.AirRegion(4)) == "strategicairview" && window_name(.State(4)) == "countrystateview" && window_name(.NavalRegion(4)) == "navalregionview"
+}
+
+test "a region or a state is chosen without an hour, a battle is not" {
+    assert Selector.AirRegion(5).direct() == .Some(.AirRegion(5)) && Selector.State(6).direct() == .Some(.State(6)) && Selector.NavalRegion(7).direct() == .Some(.NavalRegion(7))
+    assert Selector.Id(1).direct() is .None && Selector.Province(1).direct() is .None
+}
+
+test "what nobody has filled is empty" {
+    let out = Bindings.new()
+    assert out.values.is_empty() && out.refused().is_empty() && out.entries[3].is_empty() && out.naval_penalties[1] is .None
+    assert Drawn.new().hovers.is_empty() && Stack.new().order().is_empty() && Focus.new().focused() is .None
+    assert flag_in_text("GER") == "\u{1f}GER"
+}
+
+test "a control that is out of reach says so" {
+    let stop = Stop { target: .Control("slot:3"), rect: [0.0, 0.0, 10.0, 10.0], group: .Modes, pane: .None, name: "Supply", held: .Some(.Unavailable("")), shortcut: .None, opens: .None, opens_secondary: .None, has_secondary: true }
+    assert stop.is_unavailable()
+}

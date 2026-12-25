@@ -1,0 +1,539 @@
+/// From what was written into a window to the window as a whole: its rows put into their places, what can be hit in the order in which it is
+/// painted, and how large all of it is.
+namespace map.windows.host
+
+/// What comes of a window or a row, in its own layout, for whoever has it: the places to hit in the order of painting and those that come
+/// behind them all, pictures, words and lines.
+struct Whole {
+    seen: Vec<Seen> = []
+    extras: Vec<Seen> = []
+    pictures: Vec<Over> = []
+    said: Vec<Said> = []
+    placeholders: Vec<Placeholder> = []
+    /// The paths of all pictures that are missing, also of those that have no place.
+    art: Vec<str> = []
+    warnings: Vec<str> = []
+    noted: Vec<Noted> = []
+    absent: Vec<str> = []
+}
+/// What a laid out window leaves out: which window, where in it, and why.
+struct Noted { window: str, path: str, detail: str }
+/// A place to hit. `at` has its rectangle, and where its picture lets the pointer through.
+struct Seen {
+    path: str
+    at: map.gui.files.Region
+    clip: Option<[f32; 4]> = .None
+    lets_through: bool = false
+    label: Option<str> = .None
+    press: Option<Press> = .None
+    preview: Option<str> = .None
+    hover: Option<Hover> = .None
+    scroll: Option<Scroll> = .None
+}
+/// A picture over the window, and two others for the pointer. `path` is that of a button.
+struct Over { rect: [f32; 4], still: Still, lit: Option<(Still, Still)>, path: str }
+/// What shows a light: which sprites of the window's batch, and what takes their place.
+struct Lit { path: str, at: Vec<u64>, over: map.gui.sprites.Batch, down: map.gui.sprites.Batch }
+
+/// One window in another one, in the order of painting: a row, or the scrollbar of a list behind all rows.
+@derive(Copy)
+priv struct Turn { before: u32, turn: u64, row: Option<u64>, list: u64, holder: map.gui.files.Holder, place: [i32; 2], is_silent: bool }
+priv const LAST: u64 = 1 << 63
+
+/// Ends the filling in of a window or a row. What comes of it is worked out anew if anything is another one.
+fn Form.close(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    if form.fault is .Some(_) || !form.is_laid { return }
+    if form.row_at < form.rows.len() {
+        form.rows.truncate(form.row_at)
+        form.is_changed = true
+    }
+    if form.list_at < form.lists.len() {
+        form.lists.truncate(form.list_at)
+        form.is_changed = true
+    }
+    for own in form.rows { if own.stands != own.was { form.is_changed = true } }
+    if !form.is_changed && form.now == form.last { return }
+    form.empty_outs(given)
+    form.compose(given)
+    std.mem.swap(mut form.now, mut form.last)
+    for own in mut form.rows { own.was = own.stands }
+    form.is_changed = false
+    form.version += 1
+}
+
+/// Takes the elements out of the layout that are not to be there, unless they are out already.
+priv fn Form.empty_outs(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } {
+    let same = form.taken.len() == form.now.outs.len() && form.is_bare == form.now.is_bare
+    if same { for at in 0..form.taken.len() { if form.taken[at].0 != form.now.outs[at] { same = false } } }
+    if same { return }
+    if form.taken.len() > 0 || form.is_bare {
+        form.instance[0].laid.known = false
+        let _ = form.instance[0].lay(given, form.kit.windows[form.template.to_u64()], map.gui.files.LayFor { regions: true, stamp: form.stamp.art, flag_stamp: .Some(form.stamp.flags) }, mut form.kit.walk)
+        form.taken.clear()
+        form.painted.clear()
+        form.is_bare = false
+    }
+    if form.now.is_bare || !form.now.outs.is_empty() { for at in 0..form.instance[0].laid.layout.own.parts { form.painted.push(form.instance[0].laid.layout.parts[at].path) } }
+    if form.now.is_bare {
+        for spot in form.backgrounds() { form.instance[0].laid.layout.unpaint(spot) }
+        form.is_bare = true
+    }
+    for spot in form.now.outs {
+        let gone = form.instance[0].laid.layout.blank(spot)
+        form.taken.push((spot, if gone is .Some(own) { .Some(own.rect) } else { .None }))
+    }
+}
+
+priv fn Form.compose(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
+    let turns = form.turns()
+    form.place_turns(turns)
+    form.whole = Whole {}
+    form.gather_seen(given, turns)
+    form.gather_extras(given)
+    form.gather_words()
+}
+
+/// Who is painted when: before which part of the window, and there in the order in which they were asked for.
+priv fn Form.turns(form: Form) -> Vec<Turn> {
+    let most = form.instance[0].laid.layout.own.parts.to_u32()
+    let turns: Vec<Turn> = []
+    for at in 0..form.rows.len() {
+        let own = form.rows[at].stands
+        if own.place is .Some(place) && form.rows[at].form.is_laid { turns.push(Turn { before: std.num.min(own.holder.before, most), turn: own.turn, row: .Some(at), list: 0, holder: own.holder, place, is_silent: form.rows[at].is_silent }) }
+    }
+    for own in form.now.copies { if form.rows[own.row].form.is_laid { turns.push(Turn { before: std.num.min(own.holder.before, most), turn: own.turn, row: .Some(own.row), list: 0, holder: own.holder, place: own.place, is_silent: true }) } }
+    for at in 0..form.lists.len() { if form.lists[at].rows.range > 0 { turns.push(Turn { before: std.num.min(form.lists[at].holder.before, most), turn: LAST | at, row: .None, list: at, holder: form.lists[at].holder, place: [0, 0], is_silent: true }) } }
+    turns.sort_by { a, b => if a.before != b.before { a.before.cmp(b.before) } else { a.turn.cmp(b.turn) } }
+    turns
+}
+/// Puts rows and scrollbars into the layout. Its holders are one for each part before which something is painted.
+priv fn Form.place_turns(mut form: Form, turns: Vec<Turn>) {
+    form.instance[0].laid.layout.clear_placed()
+    form.instance[0].laid.layout.holders.clear()
+    let slot: u64 = 0
+    for at in 0..turns.len() {
+        let own = turns[at]
+        if at == 0 || turns[at - 1].before != own.before {
+            form.instance[0].laid.layout.holders.push(map.gui.files.Holder { before: own.before, ..own.holder })
+            slot = form.instance[0].laid.layout.holders.len() - 1
+        }
+        if own.row is .Some(row) {
+            form.instance[0].laid.layout.place_by(slot, own.holder, own.place, form.rows[row].form.instance[0].laid.layout, true)
+        } else { form.instance[0].laid.layout.place_by(slot, own.holder, own.place, form.lists[own.list].rows.scrollbar, form.lists[own.list].rows.clipped) }
+    }
+}
+
+/// A place to hit with the place in the painting that it has.
+priv struct Ranked { slot: u32, rank: u32, own: Seen }
+/// All places to hit, those of the window behind what was painted last of them, those of rows where the rows are painted. What lies below a
+/// menu can't be hit.
+priv fn Form.gather_seen(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, turns: Vec<Turn>) {
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let most = form.instance[0].laid.layout.own.parts
+    let last: Vec<u32> = Vec.filled(window.count.to_u64(), 0u32)
+    for at in 0..most {
+        let path = form.instance[0].laid.layout.parts[at].path
+        if path.window == window.number && path.at < window.count { last[path.at.to_u64()] = at.to_u32() }
+    }
+    let ranked: Vec<Ranked> = []
+    let floor: u32 = 0
+    let has_root = form.is_opened
+    for own in form.instance[0].laid.layout.regions {
+        if form.is_opened { break }
+        if own.path == window.root() { has_root = true }
+        if form.speak(given, window, map.gui.files.Region { disabled: own.disabled || form.is_off, ..own }) is .Some(seen) {
+            floor = std.num.max(floor, last[own.path.at.to_u64()])
+            ranked.push(Ranked { slot: floor, rank: 1, own: seen })
+        }
+    }
+    if !has_root && (std.slice.any(form.now.hovers, { own => own.0 == window.root() }) || std.slice.any(form.now.presses, { own => own.0 == window.root() })) {
+        let size = form.instance[0].laid.layout.size
+        if form.speak(given, window, plain_region(window.root(), [0.0, 0.0, size[0].to_f32(), size[1].to_f32()], form.is_off)) is .Some(seen) { ranked.push(Ranked { slot: 0, rank: 0, own: seen }) }
+    }
+    for own in turns {
+        let .Some(row) = own.row else { continue }
+        if own.is_silent { continue }
+        for at in 0..form.rows[row].form.whole.seen.len() {
+            let below = form.rows[row].form.whole.seen[at].clone()
+            let raised = form.raised(row, below)
+            if form.is_beside(window, form.rows[row].spot) { stand_beside(mut raised.hover) }
+            ranked.push(Ranked { slot: own.before, rank: 0, own: raised })
+        }
+    }
+    ranked.sort_by { a, b => if a.slot != b.slot { a.slot.cmp(b.slot) } else { a.rank.cmp(b.rank) } }
+    let covers = form.covers()
+    for own in move ranked { if !is_covered(covers, own.slot, own.own.at.rect) { form.whole.seen.push(own.own) } }
+}
+priv fn plain_region(path: map.gui.files.Spot, rect: [f32; 4], is_disabled: bool) -> map.gui.files.Region { map.gui.files.Region { path, owner: .None, background: .None, scroll: .None, slide: .None, rect, clip: .None, disabled: is_disabled, hit: .None } }
+
+/// Above which part menus lie, and where.
+priv fn Form.covers(form: Form) -> Vec<(u32, [f32; 4])> {
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let layout: view map.gui.files.Layout = form.instance[0].laid.layout
+    let out: Vec<(u32, [f32; 4])> = []
+    for spot in form.now.covers {
+        if spot == window.root() {
+            out.push((layout.own.parts.to_u32(), form.rect_of(spot) ?? [0.0, 0.0, layout.size[0].to_f32(), layout.size[1].to_f32()]))
+            continue
+        }
+        let first: Option<u64> = .None
+        for at in 0..layout.own.parts { if first is .None && lies_in(window, layout.parts[at].path, spot) { first = .Some(at) } }
+        if first is .Some(above) && form.rect_of(spot) is .Some(rect) { out.push((above.to_u32(), rect)) }
+    }
+    for own in form.rows {
+        if own.stands.is_over && own.stands.place is .Some(place) && own.form.is_laid {
+            let (holder, size) = (own.stands.holder, own.form.instance[0].laid.layout.size)
+            // As it is painted (`turns`): with an element taken out the window has fewer parts, and a menu must not cover its own rows.
+            out.push((std.num.min(holder.before, layout.own.parts.to_u32()), [holder.origin[0] + holder.scale * place[0].to_f32(), holder.origin[1] + holder.scale * place[1].to_f32(), size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale]))
+        }
+    }
+    out
+}
+/// By its middle, as the Rust app has it.
+fn is_covered(covers: Vec<(u32, [f32; 4])>, slot: u32, rect: [f32; 4]) -> bool {
+    let (x, y) = (rect[0] + rect[2] / 2.0f32, rect[1] + rect[3] / 2.0f32)
+    std.slice.any(covers, { own => slot < own.0 && x >= own.1[0] && x < own.1[0] + own.1[2] && y >= own.1[1] && y < own.1[1] + own.1[3] })
+}
+
+/// A row's place to hit as it lies in this window.
+priv fn Form.raised(mut form: Form, row: u64, move own: Seen) -> Seen {
+    let place = form.rows[row].stands.place ?? [0, 0]
+    let at = form.instance[0].laid.layout.place_region(form.rows[row].stands.holder, place, form.rows[row].form.instance[0].laid.layout, own.at)
+    Seen { path: "${form.rows[row].prefix()}${own.path}", at, ..own }
+}
+
+/// What a place of the layout says and does. None for one that does neither.
+priv fn Form.speak(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window, own: map.gui.files.Region) -> Option<Seen> {
+    // What was borrowed from another window has no name in this one.
+    if !(own.rect[2] > 0.0f32) || !(own.rect[3] > 0.0f32) || own.path.window != window.number || own.path.at >= window.count { return .None }
+    let element: view map.gui.files.Element = window.element(own.path)
+    let told = std.slice.find_index(form.now.hovers, { one => one.0 == own.path })
+    let lets_through = own.hit is .Some(shape) && shape.form == .Through || is_transparent(element)
+    if lets_through && told is .None { return .None }
+    let press: Option<Press> = .None
+    if !lets_through {
+        if std.slice.find_index(form.now.presses, { one => one.0 == own.path }) is .Some(at) { press = .Some(form.now.presses[at].1.clone()) } else if std.slice.any(form.now.closes, { name => is_called(element.path, name) }) { press = .Some(Press { act: .Close }) }
+    }
+    let hover: Option<Hover> = if told is .Some(at) { .Some(form.now.hovers[at].1.clone()) } else { authored_hover(given, element, own.disabled) }
+    if press is .None && hover is .None { return .None }
+    if form.is_beside(window, own.path) { stand_beside(mut hover) }
+    let label: Option<str> = if std.slice.find_index(form.now.labels, { one => one.0 == own.path }) is .Some(at) { .Some(map.gui.sprites.strip_markup(form.now.labels[at].1)) } else { button_words(given, element) }
+    let preview: Option<str> = if std.slice.find_index(form.now.previews, { one => one.0 == own.path }) is .Some(at) { .Some(form.now.previews[at].1.clone()) } else { .None }
+    .Some(Seen { path: element.path.clone(), at: own, lets_through, label, press, preview, hover })
+}
+/// Whether an element lies in one whose tooltips stand beside the window.
+priv fn Form.is_beside(form: Form, window: map.gui.files.Window, spot: map.gui.files.Spot) -> bool { std.slice.any(form.now.beside, { around => lies_in(window, spot, around) }) }
+priv fn stand_beside(mut hover: Option<Hover>) { hover = match std.mem.replace(mut hover, .None) { .Some(own) => .Some(Hover { is_beside: true, ..own }), .None => .None } }
+priv fn is_transparent(element: map.gui.files.Element) -> bool {
+    if element.button() is .Some(own) { return own.always_transparent }
+    if element.icon() is .Some(own) { return own.always_transparent }
+    if element.text_box() is .Some(own) { return own.always_transparent }
+    false
+}
+/// Whether a path ends with a name.
+fn is_called(path: str, name: str) -> bool { path == name || path.len() > name.len() && std.text.ends_with(path, name) && std.bytes.of_str(path)[path.len() - name.len() - 1] is '.' | '/' }
+/// What a button says of itself.
+priv fn button_words(given: map.gui.files.Given<map.gui.sprites.WindowArt>, element: map.gui.files.Element) -> Option<str> {
+    let button = element.button()?
+    let read = try std.text.from_utf8_slice(content.parser.c_string(button.text))
+    let .Ok(key) = read else { return .None }
+    if key.is_empty() { return .None }
+    let words = if given.texts.get(key) is .Some(own) { map.gui.sprites.strip_markup(own) } else { key.clone() }
+    if words.is_empty() { .None } else { .Some(words) }
+}
+/// The tooltip that the files give an element.
+priv fn authored_hover(given: map.gui.files.Given<map.gui.sprites.WindowArt>, element: map.gui.files.Element, is_disabled: bool) -> Option<Hover> {
+    let tip = map.gui.sprites.AuthoredTip.read(element.path, element.common, is_disabled)?
+    let told = map.base.Tooltip.default()
+    tip.tell(given.texts, { name => icon_frames(given, name) }, mut told)
+    let missing: Vec<str> = []
+    told.refused.for_each { why, _ => missing.push(why.clone()) }
+    let (title, body) = (without_last_lines(told.title), without_last_lines(told.body))
+    let has_body = says(body)
+    if says(title) { return .Some(Hover { title, body: if has_body { .Some(body) } else { .None }, missing }) }
+    if has_body { .Some(Hover { title: body, missing }) } else { .None }
+}
+fn says(text: str) -> bool { !map.gui.sprites.strip_markup(text).is_empty() }
+fn without_last_lines(text: str) -> str {
+    let bytes: [u8] = text
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] == '\n' { end -= 1 }
+    text[..end].clone()
+}
+/// How many frames an icon in a text has, and which one is asked of it.
+priv fn icon_frames(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<(u32, i64)> {
+    let (names, frame) = content.texts.localisation.icon_lookup(name)
+    for own in names { if given.pictures.art.find(own) is .Some(id) && given.pictures.art.sprite(id) is .Some(info) { return .Some((std.num.max(info.frames, 1).to_u32(), (frame ?? 0).to_i64())) } }
+    .None
+}
+
+/// Places that no element has: those of lists and the code's own in their order, then those where a picture is missing, then the rows'.
+priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
+    let root = map.gui.files.Spot { window: form.number, at: 0 }
+    for own in form.now.pictures {
+        let rect = if own.rect is .Some(_) { own.rect } else { form.place(given, own.path) }
+        if rect is .Some(at) { form.whole.pictures.push(Over { rect: at, still: own.still, lit: own.lit, path: own.path.clone() }) }
+    }
+    for own in form.now.extras {
+        match own {
+            .List(at) => push_list(mut form.whole.extras, form.lists[at], mut form.instance[0].laid.layout, form.prefix, form.kit.windows[form.template.to_u64()])
+            .Own(place) => form.whole.extras.push(Seen {
+                path: place.path.clone(), at: plain_region(root, place.rect, place.is_disabled), clip: place.clip, lets_through: place.lets_through, label: place.label.clone(), press: place.press.clone(), preview: place.preview.clone(), hover: place.hover.clone(), scroll: place.scroll.clone()
+            })
+            .Picture { path, hover } => if form.place(given, path) is .Some(rect) { form.whole.extras.push(Seen { path: path.clone(), at: plain_region(root, rect, false), hover: hover.clone() }) }
+        }
+    }
+    for own in form.now.missing {
+        form.whole.art.push(own.path.clone())
+        let rect: Option<[f32; 4]> = .None
+        if own.spot is .Some(spot) { rect = form.rect_of(spot) }
+        if rect is .None { rect = own.instead }
+        let .Some(at) = rect else {
+            form.whole.warnings.push("${own.item}: not drawn at ${own.path}")
+            continue
+        }
+        form.whole.placeholders.push(Placeholder { path: own.path.clone(), rect: at, label: own.item.clone() })
+        form.whole.extras.push(Seen { path: own.path.clone(), at: plain_region(root, at, true), hover: .Some(Hover { title: own.item.clone() }) })
+    }
+    for row in 0..form.rows.len() {
+        let stands = form.rows[row].stands
+        let .Some(place) = stands.place else { continue }
+        if !form.rows[row].form.is_laid || form.rows[row].is_silent { continue }
+        for at in 0..form.rows[row].form.whole.extras.len() {
+            let below = form.rows[row].form.whole.extras[at].clone()
+            let raised = form.raised(row, below)
+            if form.is_beside(form.kit.windows[form.template.to_u64()], form.rows[row].spot) { stand_beside(mut raised.hover) }
+            form.whole.extras.push(raised)
+        }
+        for own in form.rows[row].form.whole.pictures { form.whole.pictures.push(Over { rect: raised_rect(stands.holder, place, own.rect), path: "${form.rows[row].prefix()}${own.path}", ..own.clone() }) }
+        for own in form.rows[row].form.whole.art { form.whole.art.push("${form.rows[row].prefix()}$own") }
+        for own in form.rows[row].form.whole.placeholders { form.whole.placeholders.push(Placeholder { path: "${form.rows[row].prefix()}${own.path}", rect: raised_rect(stands.holder, place, own.rect), label: own.label.clone() }) }
+    }
+}
+fn raised_rect(holder: map.gui.files.Holder, place: [i32; 2], rect: [f32; 4]) -> [f32; 4] {
+    let k = holder.scale
+    [holder.origin[0] + k * (place[0].to_f32() + rect[0]), holder.origin[1] + k * (place[1].to_f32() + rect[1]), k * rect[2], k * rect[3]]
+}
+/// Where an element lies, or would lie if the window did not hide it: a button by its file's place in what is around it.
+///
+///     form.picture(form.place(given, "header_container/leader_attacker"), portrait)
+@overflow(wrap)
+pub fn Form.place(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<[f32; 4]> {
+    if form.rect(path) is .Some(rect) { return .Some(rect) }
+    // While the window's pictures are missing there is no window to look in.
+    let spot = form.look_up(path)?
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let around = form.rect_of(window.element(window.parent(spot)?).known)?
+    let button = window.element(spot).button()?
+    let art = given.pictures.art
+    let info = art.sprite(art.find(button.sprite)?)?
+    let size = info.extent()
+    let from = map.gui.files.control_anchor(button.orientation ?? .UpperLeft, [around[2].to_i32(), around[3].to_i32()])
+    .Some([around[0] + (from[0] + button.position[0]).to_f32(), around[1] + (from[1] + button.position[1]).to_f32(), size[0].to_f32(), size[1].to_f32()])
+}
+
+/// The list itself, for wheel and arrow keys, then the parts of its scrollbar. Nothing for one that can't be scrolled.
+priv fn push_list(mut out: Vec<Seen>, list: KeptList, mut layout: map.gui.files.Layout, prefix: str, window: map.gui.files.Window) {
+    if list.rows.range <= 0 { return }
+    let path = window.element(list.spot).path.clone()
+    let scroll = Scroll { list: "$prefix$path", is_vertical: list.is_vertical, at: list.position, range: list.range, step: list.step, page: std.num.max(list.rows.page, 1).to_f32(), part: .List }
+    let own = list.bounds
+    out.push(Seen { path: path.clone(), at: plain_region(window.root(), [own[0].to_f32(), own[1].to_f32(), std.num.max(own[2].saturating_sub(own[0]), 0).to_f32(), std.num.max(own[3].saturating_sub(own[1]), 0).to_f32()], false), lets_through: true, scroll: .Some(scroll.clone()) })
+    for (does, place) in list.rows.controls {
+        let at = layout.place_region(list.holder, [0, 0], list.rows.scrollbar, place)
+        let part: ScrollPart = match does { .Step(by) => .Step(by), .Track => .Track, .Thumb(slide) => .Thumb { travel: slide.travel, thumb: slide.thumb } }
+        // The scrollbar's own hit areas count for nothing here: the app tests the rectangle.
+        out.push(Seen { path: "$path:scrollbar/${window.element(place.path).path}", at: map.gui.files.Region { hit: .None, ..at }, scroll: .Some(Scroll { part, ..scroll.clone() }) })
+    }
+}
+
+/// Words, lines and names that are missing, the window's own first.
+priv fn Form.gather_words(mut form: Form) {
+    for own in form.now.said { form.whole.said.push(own.clone()) }
+    for own in form.now.absent { form.whole.absent.push(own.clone()) }
+    // What was not drawn comes behind the other lines.
+    let undrawn = std.mem.replace(mut form.whole.warnings, [])
+    for own in form.now.warnings { form.whole.warnings.push(own.clone()) }
+    for own in undrawn { form.whole.warnings.push(own.clone()) }
+    for own in form.instance[0].laid.layout.diagnostics { form.whole.noted.push(noted_of(form.name, own)) }
+    for at in 0..form.rows.len() {
+        let row: view Row = form.rows[at]
+        if row.stands.place is .None && !std.slice.any(form.now.copies, { own => own.row == at }) { continue }
+        let below: view Whole = row.form.whole
+        for own in below.said { form.whole.said.push(Said { path: "${row.prefix()}${own.path}", ..own.clone() }) }
+        for own in below.warnings { form.whole.warnings.push(own.clone()) }
+        for own in below.noted { form.whole.noted.push(own.clone()) }
+        for own in below.absent {
+            let called = "${row.form.name}/$own"
+            if !form.whole.absent.contains(called) { form.whole.absent.push(called) }
+        }
+    }
+    for own in form.lists { for line in own.rows.scrollbar.diagnostics { form.whole.noted.push(noted_of(form.kit.windows[form.template.to_u64()].element(own.spot).path, line)) } }
+}
+priv fn noted_of(window: str, own: map.gui.files.Diagnostic) -> Noted { Noted { window: window.clone(), path: own.path.clone(), detail: own.detail.clone() } }
+
+/// Ends the filling in. When nothing changed it compares a number for each row, 70 cycles (100 rows: 2 us); else it makes the list of regions anew.
+pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Finish needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
+    if form.fault is .Some(why) { fail why.clone() }
+    if form.is_waiting || form.kit.wants() { return .Waits }
+    form.close(given)
+    if form.fault is .Some(why) { fail why.clone() }
+    if form.finished.len() > 0 && form.shown == form.version { return .Same }
+    // Tooltips may show pictures that nothing else shows.
+    for own in form.whole.seen { form.kit.want_hover(given, own.hover) }
+    for own in form.whole.extras { form.kit.want_hover(given, own.hover) }
+    if form.kit.wants() { return .Waits }
+    let extent = form.paint(given)?
+    let made = form.composed(given, extent)
+    form.finished.clear()
+    form.finished.push(made)
+    form.shown = form.version
+    .New
+}
+priv fn Kit.want_hover(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: Option<Hover>) {
+    let .Some(own) = hover else { return }
+    kit.want_text(given, own.title)
+    if own.body is .Some(words) { kit.want_text(given, words) }
+    if own.detail is .Some(words) { kit.want_text(given, words) }
+    if own.later is .Some(words) { kit.want_text(given, words) }
+    if own.shortcut is .Some(words) { kit.want_text(given, words) }
+}
+
+priv const PAINTED: map.gui.sprites.WindowKey = map.gui.sprites.WindowKey { view_: 0, id: 0 }
+/// Paints the window from the corner of what is drawn on, with the app's pictures over it. Answers left, top, width and height of what is drawn
+/// in the window's own layout, which the app's pictures don't make larger.
+priv fn Form.paint(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> [i32; 4] needs { sys.maths.C } fails { Unshown } {
+    let art = given.pictures.art
+    let layout: view map.gui.files.Layout = form.instance[0].laid.layout
+    if layout.parts.is_empty() { fail nothing_drawn(form.whole.noted) }
+    form.batch.clear()
+    form.batch.begin(art)
+    form.batch.window(PAINTED, 1, layout, [0, 0], art) catch { why => fail undrawn(given, why) }
+    form.batch.done()
+    let .Some(extent) = form.batch.bounds() else { fail nothing_drawn(form.whole.noted) }
+    let corner = [0i32.wrapping_sub(extent[0]), 0i32.wrapping_sub(extent[1])]
+    // The same sprites, only moved.
+    form.batch.begin(art)
+    form.batch.window(PAINTED, 1, layout, corner, art) catch { why => fail undrawn(given, why) }
+    form.batch.done()
+    form.lit.clear()
+    let first = form.batch.now.quads.len()
+    for own in form.whole.pictures {
+        let rect = [own.rect[0] - extent[0].to_f32(), own.rect[1] - extent[1].to_f32(), own.rect[2], own.rect[3]]
+        map.gui.sprites.draw_image(own.still.picture, rect, art, mut form.batch) catch { map.gui.files.NoEffect { why } => fail Unshown.Failed(why) }
+        if own.lit is .Some(pair) { form.lit.push(Lit { path: own.path.clone(), at: [form.batch.now.quads.len() - 1], over: image_batch(pair.0, rect, art)?, down: image_batch(pair.1, rect, art)? }) }
+    }
+    for spot in form.last.lights { form.light_button(given, spot, first, corner)? }
+    extent
+}
+priv fn image_batch(still: Still, rect: [f32; 4], art: map.gui.sprites.Art) -> map.gui.sprites.Batch needs { sys.maths.C } fails { Unshown } {
+    let out = map.gui.sprites.Batch.new()
+    out.clear()
+    map.gui.sprites.draw_image(still.picture, rect, art, mut out) catch { map.gui.files.NoEffect { why } => fail Unshown.Failed(why) }
+    out
+}
+/// A button as it looks under the pointer and held down. The rest of the window stands as it is, even where the button would change it.
+priv fn Form.light_button(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, spot: map.gui.files.Spot, painted: u64, corner: [i32; 2]) needs { sys.maths.C } fails { Unshown } {
+    let at: Vec<u64> = []
+    for quad in 0..painted { if form.batch.now.quads[quad].exact is .Some(exact) && exact.draw != map.gui.sprites.NO_DRAW && form.batch.now.draws[exact.draw.to_u64()].path == spot { at.push(quad) } }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let states: Vec<map.gui.sprites.Batch> = []
+    for is_down in [false, true] {
+        let pointer = map.gui.files.Pointer { at: [std.f32.NAN, std.f32.NAN], pressed: if is_down { .Some(spot) } else { .None }, over: .Some(spot), clip_at: .None, drawn: .None, drawn_boxes: [] }
+        let is_drawn = form.instance[0].lay_pointed(given, window, pointer, false, mut form.kit.walk) catch { map.gui.files.Refusals { all } => fail Unshown.Failed(refusals_text(all)) }
+        let out = map.gui.sprites.Batch.new()
+        out.clear()
+        if is_drawn {
+            let layout = form.kit.walk.layout()
+            for part in layout.parts() { if part.path == spot { map.gui.sprites.emit(layout, part, corner, given.pictures.art, mut out) catch { why => fail undrawn(given, why) } } }
+        }
+        states.push(out)
+    }
+    let path = window.element(spot).path.clone()
+    let down = states.pop() ?? map.gui.sprites.Batch.new()
+    let over = states.pop() ?? map.gui.sprites.Batch.new()
+    form.lit.push(Lit { path, at, over, down })
+}
+priv fn undrawn(given: map.gui.files.Given<map.gui.sprites.WindowArt>, own: map.gui.sprites.Lacking) -> Unshown { .Failed("Could not draw game window: ${map.gui.files.Refusal { path: given.interface.path(own.path), kind: own.kind, detail: own.detail.clone() }.text()}") }
+priv fn nothing_drawn(noted: Vec<Noted>) -> Unshown {
+    if noted.is_empty() { return .Refused("Game window produced no drawable art (missing artwork or unsupported interface layout).") }
+    let lines: Vec<str> = ["${noted[at].path}: ${noted[at].detail}" for at in 0..std.num.min(noted.len(), 4)]
+    .Refused("Game window produced no drawable art (${std.text.join(lines, "; ")}).")
+}
+
+/// The finished window out of all that was gathered, counted from the corner of what is drawn.
+priv fn Form.composed(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, extent: [i32; 4]) -> Composition {
+    let origin = [extent[0].to_f32(), extent[1].to_f32()]
+    let regions: Vec<Region> = []
+    for own in form.whole.seen {
+        let area: Option<map.gui.files.HitArea> = .None
+        if !own.lets_through && own.at.hit is .Some(shape) && shape.form == .Alpha {
+            area = form.instance[0].laid.layout.hit_area(own.at, [0i32.wrapping_sub(extent[0]), 0i32.wrapping_sub(extent[1])])
+        }
+        let place = own.placed(origin, area)
+        if area is .Some(shape) && !can_be_hit(given.pictures, shape, place) { continue }
+        regions.push(place)
+    }
+    for own in form.whole.extras { regions.push(own.placed(origin, .None)) }
+    let told = form.last.told.clone()
+    if told.title is .Some(title) { told.title = .Some(map.gui.sprites.strip_markup(title)) }
+    let warnings = form.whole.warnings.clone()
+    for own in form.whole.noted { warnings.push("${own.window} (${own.path}): ${own.detail}") }
+    let placeholders = [Placeholder { path: own.path.clone(), rect: [own.rect[0] - origin[0], own.rect[1] - origin[1], own.rect[2], own.rect[3]], label: own.label.clone() } for own in form.whole.placeholders]
+    let withheld = withheld_of(regions, form.whole.said, form.whole.art, told.title ?? form.name)
+    form.made += 1
+    let version = form.version_of(regions, told)
+    Composition { version, size: [extent[2].to_u32(), extent[3].to_u32()], origin: [extent[0], extent[1]], regions, texts: form.whole.said.clone(), placeholders, lights: [own.path.clone() for own in form.lit], told, warnings, withheld }
+}
+/// A number for the finished window. Two events have one name and were each made once when they open, so what they show counts too: a panel that
+/// goes from the one to the other would keep the first.
+priv fn Form.version_of(form: Form, regions: Vec<Region>, told: Told) -> u64 {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(form.made)
+    bytes.push_str(form.name)
+    if told.title is .Some(title) { bytes.push_str(title) }
+    for own in form.whole.said {
+        bytes.push_str(own.path)
+        match own.value { .Ok(words) | .Err(words) => bytes.push_str(words) }
+    }
+    for own in regions {
+        bytes.push_str(own.path)
+        for side in own.rect { bytes.push_u32_le(side.to_bits()) }
+        if own.hover is .Some(hover) && hover.line() is .Some(line) { bytes.push_str(line) }
+    }
+    for own in form.batch.now.quads { bytes.push_u32_le(own.picture.at) }
+    std.hash.xxh64(bytes.view_of(), 0)
+}
+priv fn Seen.placed(own: Seen, origin: [f32; 2], area: Option<map.gui.files.HitArea>) -> Region {
+    let rect = own.at.rect
+    let clip: Option<[f32; 4]> = .None
+    if own.at.clip is .Some(cut) { clip = .Some([cut[0].to_f32() - origin[0], cut[1].to_f32() - origin[1], (cut[2].to_f32() - cut[0].to_f32()).max(0.0f32), (cut[3].to_f32() - cut[1].to_f32()).max(0.0f32)]) } else if own.clip is .Some(cut) { clip = .Some([cut[0] - origin[0], cut[1] - origin[1], cut[2], cut[3]]) }
+    Region { path: own.path.clone(), rect: [rect[0] - origin[0], rect[1] - origin[1], rect[2], rect[3]], clip, is_disabled: own.at.disabled, lets_through: own.lets_through, label: own.label.clone(), press: own.press.clone(), preview: own.preview.clone(), hover: own.hover.clone(), scroll: own.scroll.clone(), area }
+}
+/// Whether the middle of any pixel of a place that is hit by its picture can be hit: else it is no place at all.
+priv fn can_be_hit(pictures: map.gui.sprites.WindowArt, area: map.gui.files.HitArea, own: Region) -> bool {
+    let low: [f32; 2] = [own.rect[0], own.rect[1]]
+    let high: [f32; 2] = [own.rect[0] + own.rect[2], own.rect[1] + own.rect[3]]
+    // Beyond the clip nothing is hit, so nobody has to look there.
+    if own.clip is .Some(clip) { for axis in 0u64..2 {
+        low[axis] = low[axis].max(clip[axis])
+        high[axis] = high[axis].min(clip[axis] + clip[axis + 2])
+    } }
+    let first = [(low[0] - own.rect[0]).floor().max(0.0f32).to_u32(), (low[1] - own.rect[1]).floor().max(0.0f32).to_u32()]
+    let last = [(high[0] - own.rect[0]).ceil().max(0.0f32).to_u32(), (high[1] - own.rect[1]).ceil().max(0.0f32).to_u32()]
+    for y in first[1]..last[1] { for x in first[0]..last[0] { if area.contains(pictures, [own.rect[0] + x.to_f32() + 0.5f32, own.rect[1] + y.to_f32() + 0.5f32]) { return true } } }
+    false
+}
+
+/// What is not known, once for each thing. What the installed art lacks is no gap of the recording.
+fn withheld_of(regions: Vec<Region>, said: Vec<Said>, art: Vec<str>, window: str) -> Vec<(str, str)> {
+    let all: std.BTreeSet<(str, str)> = std.BTreeSet.new()
+    for own in regions { if own.hover is .Some(hover) { for why in hover.missing { let _ = all.insert((if hover.title.is_empty() { window.clone() } else { hover.title.clone() }, why.clone())) } } }
+    for own in said {
+        if own.value is .Err(why) && !art.contains(own.path) { let _ = all.insert((if own.label.is_empty() { window.clone() } else { own.label.clone() }, why.clone())) }
+    }
+    let out: Vec<(str, str)> = []
+    all.for_each { own => out.push((own.0.clone(), own.1.clone())) }
+    out
+}
