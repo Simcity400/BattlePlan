@@ -1,0 +1,377 @@
+/// The state itself: it changes by an event in `step` and by an answer in `answer`, and lends what the page and the window show.
+/// `battle.blood` has what changes the battle, `fights.blood` what is read, fought, searched and put beside each other.
+namespace settings.simulator
+
+const NAME_IT: str = "Give the battle a name first."
+const NO_SHIPS: str = "Add ships to both sides first."
+pub const NOT_READ: str = "The game\u{2019}s ships are still being read."
+const FULL_COMPARE: str = "Compare holds four battles. Remove one first."
+pub const NOTHING_FOUND: str = "That fleet is no longer in the results."
+const NO_COUNTRY: str = "Choose a country first."
+const MOST_COMPARED: u64 = 4
+const MOST_UNDONE: u64 = 200
+
+@derive(Eq)
+enum Content { Unread, Reading(settings.machine.Token), Ready, Failed(str) }
+/// Where a navy on its way will go.
+@derive(Copy, Eq)
+enum Berth { Whole, Side(u8), Ally(u8) }
+@derive(Copy, Eq)
+struct Sailing { token: settings.machine.Token, berth: Berth }
+/// A report under a number, so that the last run and the compared battles share one instead of holding copies.
+@derive(Eq)
+struct Kept { number: u64, report: naval.setup.Report }
+/// `of`: the revision of the setup that the report is about.
+@derive(Eq)
+struct Run { token: Option<settings.machine.Token>, report: Option<u64>, of: u64, failed: Option<str> }
+fn Run.none() -> Run { Run { token: .None, report: .None, of: 0, failed: .None } }
+@derive(Eq)
+struct Searching { token: Option<settings.machine.Token>, request: Vec<naval.setup.Request>, progress: Vec<naval.setup.Progress>, failed: Option<str> }
+fn Searching.none() -> Searching { Searching { token: .None, request: [], progress: [], failed: .None } }
+/// A battle beside others. Its report is `Simulator.report_of`.
+@derive(Eq)
+pub struct Compared { pub name: str, pub setup: naval.setup.Setup, priv report: u64 }
+
+/// Which state each part is in. As long as a number stays the same, so does the part: whoever makes something of it keeps the number
+/// beside it and compares no contents. `any` moves with every change, also of the view and of what is on its way.
+@derive(Copy, Eq)
+pub struct Editions { pub any: u64, pub catalogue: u64, pub setup: u64, pub report: u64, pub progress: u64, pub recorded: u64, pub compared: u64, pub saved: u64 }
+
+/// Of `catalogue`, `recorded` and what a search holds there is one or none: an `Option` that large is copied by whoever looks into it.
+@derive(Eq)
+pub struct Simulator {
+    priv content: Content
+    priv catalogue: Vec<naval.setup.Catalogue>
+    /// The recording whose mods the catalogue has.
+    priv source: Option<settings.campaigns.RecordingId>
+    priv setup: naval.setup.Setup
+    /// Counts up with every other battle. A new name alone is none.
+    priv revision: u64
+    priv undo: Vec<naval.setup.Setup>
+    priv redo: Vec<naval.setup.Setup>
+    /// The step of the last change.
+    priv step: Option<str>
+    priv sailing: Vec<Sailing>
+    priv listing: Option<settings.machine.Token>
+    priv recorded: Vec<naval.setup.Recorded>
+    priv view: View
+    priv run: Run
+    priv reports: Vec<Kept>
+    priv hunt: Hunt
+    /// The user has set the limits of the search.
+    priv limited: bool
+    priv searching: Searching
+    priv compared: Vec<Compared>
+    priv shelf: settings.machine.Persisted<Shelf>
+    priv mint: settings.machine.Mint
+    priv editions: Editions
+}
+
+pub fn Simulator.new(move shelf: Shelf) -> Simulator {
+    let setup = shelf.current.clone() ?? naval.setup.Setup.usual()
+    Simulator {
+        content: .Unread, catalogue: [], source: .None, setup, revision: 0, undo: [], redo: [], step: .None, sailing: [], listing: .None, recorded: [], view: View.usual(), run: Run.none(), reports: []
+        hunt: Hunt.usual(), limited: false, searching: Searching.none(), compared: [], shelf: settings.machine.Persisted.loaded(move shelf), mint: settings.machine.Mint.new()
+        editions: Editions { any: 0, catalogue: 0, setup: 0, report: 0, progress: 0, recorded: 0, compared: 0, saved: 0 }
+    }
+}
+
+/// The game's ships and all the rest, once they are read.
+pub fn Simulator.catalogue(simulator: Simulator) -> Option<view naval.setup.Catalogue> from { simulator } { if simulator.catalogue.len() > 0 { .Some(simulator.catalogue[0]) } else { .None } }
+/// They are being read or are about to be.
+pub fn Simulator.is_reading(simulator: Simulator) -> bool { simulator.content is .Unread | .Reading(_) }
+/// Why they could not be read.
+pub fn Simulator.why_unread(simulator: Simulator) -> Option<view str> from { simulator } { if simulator.content is .Failed(why) { .Some(why) } else { .None } }
+
+pub fn Simulator.setup(simulator: Simulator) -> view naval.setup.Setup from { simulator } { simulator.setup }
+/// Both sides have ships or convoys.
+pub fn Simulator.is_ready(simulator: Simulator) -> bool { is_armed(simulator.setup.sides[0]) && is_armed(simulator.setup.sides[1]) }
+priv fn is_armed(side: naval.setup.Side) -> bool {
+    if side.convoys() > 0 { return true }
+    for nation in side.nations { for force in nation.forces { if force.ships.any({ group => group.count > 0 }) { return true } } }
+    false
+}
+pub fn Simulator.can_undo(simulator: Simulator) -> bool { simulator.undo.len() > 0 }
+pub fn Simulator.can_redo(simulator: Simulator) -> bool { simulator.redo.len() > 0 }
+pub fn Simulator.view(simulator: Simulator) -> View { simulator.view }
+pub fn Simulator.editions(simulator: Simulator) -> Editions { simulator.editions }
+
+/// Battles are being fought.
+pub fn Simulator.is_running(simulator: Simulator) -> bool { simulator.run.token.is_some() }
+/// What came of the battles, also while more are fought and after the setup has changed.
+pub fn Simulator.report(simulator: Simulator) -> Option<view naval.setup.Report> from { simulator } { if simulator.run.report is .Some(number) { .Some(simulator.reports[simulator.place_of(number)].report) } else { .None } }
+/// The report is about an earlier setup.
+pub fn Simulator.is_stale(simulator: Simulator) -> bool { simulator.run.report.is_some() && simulator.run.of != simulator.revision }
+/// Why the battles could not be fought.
+pub fn Simulator.why_not_fought(simulator: Simulator) -> Option<view str> from { simulator } { if simulator.run.failed is .Some(why) { .Some(why) } else { .None } }
+priv fn Simulator.place_of(simulator: Simulator, number: u64) -> u64 { simulator.reports.find_index({ kept => kept.number == number }) ?? 0 }
+
+pub fn Simulator.hunt(simulator: Simulator) -> view Hunt from { simulator } { simulator.hunt }
+pub fn Simulator.is_searching(simulator: Simulator) -> bool { simulator.searching.token.is_some() }
+/// What the search was asked for, and what it has found so far. Both go when the battle changes in what the search stands on.
+pub fn Simulator.request(simulator: Simulator) -> Option<view naval.setup.Request> from { simulator } { if simulator.searching.request.len() > 0 { .Some(simulator.searching.request[0]) } else { .None } }
+pub fn Simulator.progress(simulator: Simulator) -> Option<view naval.setup.Progress> from { simulator } { if simulator.searching.progress.len() > 0 { .Some(simulator.searching.progress[0]) } else { .None } }
+pub fn Simulator.why_not_searched(simulator: Simulator) -> Option<view str> from { simulator } { if simulator.searching.failed is .Some(why) { .Some(why) } else { .None } }
+
+/// The battles beside each other, four at most.
+pub fn Simulator.compared(simulator: Simulator) -> [Compared] from { simulator } { simulator.compared }
+/// The report of one of them.
+pub fn Simulator.report_of(simulator: Simulator, compared: Compared) -> view naval.setup.Report from { simulator } { simulator.reports[simulator.place_of(compared.report)].report }
+
+/// The fleets and battles of the open recording, at the hour of the last list.
+pub fn Simulator.recorded(simulator: Simulator) -> Option<view naval.setup.Recorded> from { simulator } { if simulator.recorded.len() > 0 { .Some(simulator.recorded[0]) } else { .None } }
+pub fn Simulator.is_listing(simulator: Simulator) -> bool { simulator.listing.is_some() }
+/// A navy is on its way from the game's files or the recording.
+pub fn Simulator.is_sailing(simulator: Simulator) -> bool { simulator.sailing.len() > 0 }
+/// The saved battles, and how they stand on the disk.
+pub fn Simulator.shelf(simulator: Simulator) -> view settings.machine.Persisted<Shelf> from { simulator } { simulator.shelf }
+
+/// The user is on the page, and this recording is shown. Reads the game's ships the first time and whenever it is another recording.
+pub fn Simulator.follow(mut simulator: Simulator, source: Option<view settings.campaigns.RecordingId>) -> Vec<SimulatorEffect> {
+    let is_same = if source is .Some(id) { simulator.source is .Some(own) && own == id } else { simulator.source.is_none() }
+    if is_same && !(simulator.content is .Unread) { return [] }
+    simulator.source = if source is .Some(id) { .Some(id.to_owned()) } else { .None }
+    if simulator.recorded.len() > 0 { simulator.editions.recorded += 1 }
+    simulator.recorded = []
+    simulator.listing = .None
+    simulator.editions.any += 1
+    simulator.read()
+}
+/// The game's folders have changed: its ships are read anew when the user comes to the page.
+pub fn Simulator.forget(mut simulator: Simulator) {
+    simulator.content = .Unread
+    simulator.catalogue = []
+    simulator.editions.catalogue += 1
+    simulator.editions.any += 1
+}
+
+/// All that can have changed although an event or an answer came to nothing.
+@derive(Copy, Eq)
+priv struct Around { view: View, sailing: u64, listing: Option<settings.machine.Token> }
+priv fn Simulator.around(simulator: Simulator) -> Around { Around { view: simulator.view, sailing: simulator.sailing.len(), listing: simulator.listing } }
+priv fn Simulator.count_change(mut simulator: Simulator, before: Around, did_apply: bool) { if did_apply || simulator.around() != before { simulator.editions.any += 1 } }
+
+pub fn Simulator.step(mut simulator: Simulator, event: SimulatorEvent) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    let before = simulator.around()
+    let outcome = try simulator.act(event)
+    simulator.count_change(before, outcome.is_ok())
+    outcome?
+}
+/// Takes what came of an effect.
+pub fn Simulator.answer(mut simulator: Simulator, move answer: SimulatorAnswer) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    let before = simulator.around()
+    let outcome = try simulator.receive(move answer)
+    simulator.count_change(before, outcome.is_ok())
+    outcome?
+}
+
+/// The place of a side in `sides`: 0 for the user's own, 1 for every other number.
+fn side_at(side: u8) -> u64 { if side == 0 { 0 } else { 1 } }
+/// Where a fleet goes that is asked for.
+priv fn berth_of(side: u8, ally: bool) -> Berth { if ally { .Ally(side_at(side).to_u8()) } else { .Side(side_at(side).to_u8()) } }
+
+priv fn Simulator.act(mut simulator: Simulator, event: SimulatorEvent) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    match event {
+        .Retry => {
+            if !(simulator.content is .Failed(_)) { fail .NotNow }
+            simulator.read()
+        }
+        .Tab(tab) => { simulator.view.tab = tab; [] }
+        .Panel(panel) => { simulator.view.panel = panel; [] }
+        .Nation(spot) => {
+            simulator.view.nation[side_at(spot.side)] = spot.at
+            simulator.settle()
+            []
+        }
+        .Design(spot) => {
+            simulator.view.design[side_at(spot.side)] = spot.at
+            simulator.settle()
+            []
+        }
+        .Hour(hour) => { simulator.view.hour = hour; [] }
+        .Change(next) => {
+            if next.setup == simulator.setup { fail .Unchanged }
+            simulator.put(next.setup.clone(), next.step)
+        }
+        .Undo => simulator.turn_back(false)?
+        .Redo => simulator.turn_back(true)?
+        .New => {
+            let conditions = naval.setup.Conditions { year: simulator.setup.conditions.year, ..naval.setup.Conditions.usual() }
+            simulator.view.panel = .None
+            simulator.sailing = []
+            simulator.change(naval.setup.Setup { conditions, ..naval.setup.Setup.usual() })?
+        }
+        .Country(asked) => {
+            let token = simulator.board(berth_of(asked.side, asked.ally))
+            [.Sail { token, side: side_at(asked.side).to_u8(), ally: asked.ally, tag: asked.tag.clone(), year: asked.year }]
+        }
+        .Enemy(at) => {
+            let .Some(enemy) = simulator.enemy(at) else { fail .NotNow }
+            let setup = simulator.setup.clone()
+            setup.sides[1] = enemy
+            simulator.relieve(1)
+            simulator.change(move setup)?
+        }
+        .List(asked) => {
+            if simulator.source.is_none() { fail .NotNow }
+            if simulator.listing.is_some() || (simulator.recorded() is .Some(held) && held.branch == asked.branch && held.hour == asked.hour) { fail .Unchanged }
+            let token = simulator.mint.next()
+            simulator.listing = .Some(token)
+            [.List { token, branch: asked.branch, hour: asked.hour }]
+        }
+        .TakeFleets(asked) => {
+            let .Some(listed) = simulator.listed_at() else { fail .NotNow }
+            let token = simulator.board(berth_of(asked.side, asked.ally))
+            [.TakeFleets { token, side: asked.side, ally: asked.ally, ids: asked.ids.clone(), branch: listed.0, hour: listed.1 }]
+        }
+        .TakeBattle(asked) => {
+            let .Some(listed) = simulator.listed_at() else { fail .NotNow }
+            let token = simulator.board(.Whole)
+            [.TakeBattle { token, battle: asked.battle, branch: listed.0, hour: asked.hour }]
+        }
+        .Run => {
+            simulator.check_can_fight()?
+            let effects: Vec<SimulatorEffect> = []
+            simulator.fight(mut effects)
+            effects
+        }
+        .Stop => {
+            let running = std.mem.replace(mut simulator.searching.token, .None)
+            if running is .Some(token) { [.Stop { token }] } else { [] }
+        }
+        .Hunt(hunt) => {
+            if hunt.limits != simulator.hunt.limits { simulator.limited = true }
+            simulator.hunt = hunt.clone()
+            simulator.follow_limits()
+            []
+        }
+        .Search => simulator.search()?
+        .UseFound(at) => simulator.use_found(at)?
+        .Compare => { simulator.compare()?; [] }
+        .Uncompare(at) => {
+            if simulator.compared.try_remove(at).is_none() { fail .NotNow }
+            simulator.editions.compared += 1
+            simulator.drop_reports()
+            []
+        }
+        .UseCompared(at) => {
+            if at >= simulator.compared.len() { fail .NotNow }
+            let setup = simulator.compared[at].setup.clone()
+            simulator.view.tab = .Battle
+            simulator.sailing = []
+            simulator.change(move setup)?
+        }
+        .Save(name) => simulator.save(name)?
+        .Load(at) => {
+            if at >= simulator.shelf.value().saved.len() { fail .NotNow }
+            let shared = simulator.shelf.value().saved[at].held.clone()
+            simulator.take(move shared)?
+        }
+        .Delete(at) => {
+            if at >= simulator.shelf.value().saved.len() { fail .NotNow }
+            let shelf = simulator.shelf.value().to_owned()
+            let _ = shelf.saved.try_remove(at)
+            simulator.editions.saved += 1
+            simulator.shelve(move shelf)
+        }
+        .Import(text) => [.Unpack(text.clone())]
+        .ShareBattle => [.Pack(.Battle(simulator.setup.clone()))]
+        .ShareFleet(side) => [.Pack(.Fleet(simulator.setup.sides[side_at(side)].clone()))]
+        .ShareDesign(spot) => {
+            let .Some(design) = simulator.design_at(spot) else { fail .NotNow }
+            [.Pack(.Design(design))]
+        }
+        .Write(own) => written(simulator.shelf.step(own)?)
+    }
+}
+
+priv fn Simulator.receive(mut simulator: Simulator, move answer: SimulatorAnswer) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    match move answer {
+        .Read { token, result } => {
+            if simulator.content != .Reading(token) { fail .Stale }
+            match move result {
+                .Ok(catalogue) => {
+                    simulator.content = .Ready
+                    simulator.catalogue.push(move catalogue)
+                    simulator.editions.catalogue += 1
+                    simulator.start()
+                }
+                .Err(why) => {
+                    simulator.content = .Failed(why)
+                    []
+                }
+            }
+        }
+        .Sailed { token, side, ally, result } => {
+            if !simulator.has_landed(token) { fail .Stale }
+            match move result {
+                .Ok(navy) => simulator.take_navy(side, ally, move navy)?
+                .Err(why) => fail settings.machine.refused(why)
+            }
+        }
+        .Listed { token, result } => {
+            if simulator.listing != .Some(token) { fail .Stale }
+            simulator.listing = .None
+            match move result {
+                .Ok(recorded) => {
+                    simulator.recorded = []
+                    simulator.recorded.push(move recorded)
+                    simulator.editions.recorded += 1
+                    []
+                }
+                .Err(why) => fail settings.machine.refused(why)
+            }
+        }
+        .Taken { token, result } => {
+            if !simulator.has_landed(token) { fail .Stale }
+            match move result {
+                .Ok(taken) => simulator.take_recorded(move taken)?
+                .Err(why) => fail settings.machine.refused(why)
+            }
+        }
+        .Fought { token, report } => {
+            if simulator.run.token != .Some(token) { fail .Stale }
+            simulator.keep_report(move report)
+            []
+        }
+        .Searched { token, progress } => {
+            if simulator.searching.token != .Some(token) { fail .Stale }
+            simulator.searching.progress = []
+            simulator.searching.progress.push(move progress)
+            simulator.editions.progress += 1
+            []
+        }
+        .Ended { token, failed } => {
+            if simulator.run.token == .Some(token) {
+                simulator.run.token = .None
+                simulator.run.failed = failed
+            } else if simulator.searching.token == .Some(token) {
+                simulator.searching.token = .None
+                simulator.searching.failed = failed
+            } else { fail .Stale }
+            []
+        }
+        .Unpacked(result) => {
+            match move result {
+                .Ok(shared) => simulator.take(move shared)?
+                .Err(error) => fail settings.machine.refused("The code was not used: ${error.text()}.")
+            }
+        }
+        .NotPacked(error) => fail settings.machine.refused("The code could not be made: ${error.text()}.")
+    }
+}
+
+/// The branch and the hour of the list of recorded fleets and battles.
+priv fn Simulator.listed_at(simulator: Simulator) -> Option<(u64, i32)> { if simulator.recorded() is .Some(held) { .Some((held.branch, held.hour)) } else { .None } }
+/// One of the ready-made enemies.
+priv fn Simulator.enemy(simulator: Simulator, at: u64) -> Option<naval.setup.Side> {
+    let .Some(catalogue) = simulator.catalogue() else { return .None }
+    if at < catalogue.enemies.len() { .Some(catalogue.enemies[at].1.clone()) } else { .None }
+}
+/// A design of the country that is shown on a side.
+priv fn Simulator.design_at(simulator: Simulator, spot: Spot) -> Option<naval.setup.Design> {
+    let side = side_at(spot.side)
+    let nation = simulator.view.nation[side]
+    if nation >= simulator.setup.sides[side].nations.len() { return .None }
+    simulator.setup.sides[side].nations[nation].designs.get_cloned(spot.at)
+}

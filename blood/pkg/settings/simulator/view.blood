@@ -1,0 +1,61 @@
+/// What the page of the simulator shows, and what the search is asked for.
+namespace settings.simulator
+
+@derive(Copy, Eq, Hash, game.json.Serde)
+pub enum Tab { Battle, Search, Compare, Advanced }
+pub const Tab.ALL: [Tab; 4] = [.Battle, .Search, .Compare, .Advanced]
+pub fn Tab.name(tab: Tab) -> str {
+    match tab {
+        .Battle => "Battle"
+        .Search => "Find Best Fleet"
+        .Compare => "Compare"
+        .Advanced => "Advanced"
+    }
+}
+
+/// What can be changed about a side, each in an editor of its own.
+@derive(Copy, Eq, Hash, game.json.Serde)
+pub enum Panel { Forces, Designs, Research, Doctrine, Admiral, Spirits, Planes, Situation }
+pub const Panel.ALL: [Panel; 8] = [.Forces, .Designs, .Research, .Doctrine, .Admiral, .Spirits, .Planes, .Situation]
+pub fn Panel.name(panel: Panel) -> str {
+    match panel {
+        .Forces => "Task Forces"
+        .Designs => "Ship Designs"
+        .Research => "Research"
+        .Doctrine => "Doctrine"
+        .Admiral => "Admiral"
+        .Spirits => "Spirits And Advisors"
+        .Planes => "Air Wings"
+        .Situation => "Sea And Air Support"
+    }
+}
+
+/// Where the user is on the page. `nation` and `design` are places in the setup's lists, for each side; they always name something that
+/// is there, or 0.
+@derive(Copy, Eq)
+pub struct View {
+    pub tab: Tab
+    /// The open editor and the side that it is about.
+    pub panel: Option<(u8, Panel)>
+    pub nation: [u64; 2]
+    pub design: [u64; 2]
+    /// The hour of the battle, if the user chose one. A report may have fewer: then its last hour is meant.
+    pub hour: Option<u64>
+}
+pub fn View.usual() -> View { View { tab: .Battle, panel: .None, nation: [0, 0], design: [0, 0], hour: .None } }
+
+/// What the search looks for and what it may change. Until the user changes `limits` they follow the side as it stands.
+@derive(Eq, game.json.Serde)
+pub struct Hunt {
+    /// The side whose fleet is looked for.
+    pub side: u8
+    pub goal: naval.setup.Goal
+    pub free: naval.setup.Free
+    pub limits: naval.setup.Limits
+    pub enemies: Vec<(str, naval.setup.Side)>
+    pub fleets: u32
+}
+pub fn Hunt.usual() -> Hunt {
+    let limits = naval.setup.Limits { production: 0, year: 1936, navy_experience: 0, rewards: 0, admiral_level: 1 }
+    Hunt { side: 0, goal: .Trade, free: naval.setup.Free.usual(), limits, enemies: [], fleets: 1000 }
+}

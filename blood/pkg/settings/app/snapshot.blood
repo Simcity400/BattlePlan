@@ -78,7 +78,7 @@ priv fn folders_view(folders: settings.choices.Folders) -> FoldersView { Folders
 @derive(Eq, game.json.Serde)
 pub struct SettingsView { pub folders: FoldersView, pub session: FoldersView, pub appearance: settings.choices.Appearance, pub map: settings.choices.MapSettings }
 @derive(Eq, game.json.Serde)
-pub struct Writes { pub settings: StateAndWhy, pub layouts: StateAndWhy, pub notes: StateAndWhy }
+pub struct Writes { pub settings: StateAndWhy, pub layouts: StateAndWhy, pub notes: StateAndWhy, pub simulator: StateAndWhy }
 @derive(Eq, game.json.Serde)
 pub struct ExportState { pub state: str, pub recording: Option<settings.campaigns.RecordingId>, pub why: Option<str>, pub output: Option<settings.paths.Path>, pub viewport: Option<[u32; 2]> }
 @derive(Eq, game.json.Serde)
@@ -130,6 +130,7 @@ pub fn App.awaiting(app: App) -> Vec<Awaited> {
     await(mut out, "Layouts", .None, app.layouts.awaited())
     await(mut out, "Settings", .None, app.settings.awaited())
     await(mut out, "Notes", .None, app.notes.awaited())
+    await(mut out, "Simulator", .None, app.simulator.shelf().awaited())
     for token in app.export.awaited() { await(mut out, "Export", .None, .Some(token)) }
     await(mut out, "Update", .None, app.update.awaited())
     await(mut out, "Files", .None, app.files.awaited())
@@ -250,7 +251,7 @@ pub fn App.snapshot(app: App) -> Snapshot {
         pages: [PageEntry { id: page.id.clone(), label: app.pages.label(page).to_owned(), unsaved: app.pages.is_dirty(page.id) } for page in document.pages], map: app.map_state(),
         popout: PopOutState { state: app.popout.kind(), why: popout_why, refused: if app.popout.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }, notices: [notice.clone() for notice in app.notices.shown()],
         settings: SettingsView { folders: folders_view(own.folders), session: folders_view(app.session), appearance: own.appearance.clone(), map: own.map.clone() }, unsaved: app.unsaved().items.to_vec_cloned(),
-        writes: Writes { settings: written(app.settings), layouts: written(app.layouts), notes: written(app.notes) }, export: app.export_state(), update: app.update_state(),
+        writes: Writes { settings: written(app.settings), layouts: written(app.layouts), notes: written(app.notes), simulator: written(app.simulator.shelf()) }, export: app.export_state(), update: app.update_state(),
         leaving: LeavingState { state: app.leaving.kind(), prompt: if app.prompt() is .Some(prompt) { .Some(PromptState { title: prompt.title, detail: prompt.detail }) } else { .None } },
         theme_editor: app.theme.kind(), files: app.files.kind(), input: InputState { state: app.input.kind(), focus: app.input.focus() }, awaiting: app.awaiting(),
     }

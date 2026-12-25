@@ -1,0 +1,20 @@
+/// The naval simulator as the app knows it: the battle the user puts together, what came of it, the search for a better fleet, the
+/// battles beside each other and the saved ones. Files, recordings, fighting and share codes are the host's work.
+namespace settings.simulator
+
+@derive(Eq, game.json.Serde)
+pub struct Saved { pub name: str, pub held: naval.setup.Shared }
+/// The document `naval-simulator.json`: the battle the user was at, and those saved under a name.
+@derive(Eq, game.json.Serde)
+pub struct Shelf {
+    @game.json.Serde(default: true) pub current: Option<naval.setup.Setup>
+    @game.json.Serde(default: true) pub saved: Vec<Saved>
+}
+pub fn Shelf.new() -> Shelf { Shelf { current: .None, saved: [] } }
+impl settings.machine.Document for Shelf {
+    fn name() -> str { "naval simulator battles" }
+    fn version() -> u32 { 1 }
+    fn converts(_version: u32) -> bool { false }
+    fn converted(move value: std.json.Value, _version: u32) -> std.json.Value { value }
+    fn check(_x: Shelf) fails { settings.machine.Undone } {}
+}
