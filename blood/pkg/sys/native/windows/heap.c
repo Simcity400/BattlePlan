@@ -88,6 +88,16 @@ void sys_heap_give(void *block) {
     else HeapFree(GetProcessHeap(), 0, (void *)from);
 }
 
+// Whoever puts or takes a block meanwhile finds none kept: only the exchange of the two is under the lock.
+void sys_heap_return_kept(void) {
+    AcquireSRWLockExclusive(&lock);
+    Pages gone[2] = {kept[0], kept[1]};
+    kept[0] = kept[1] = (Pages){0};
+    ReleaseSRWLockExclusive(&lock);
+    release(gone[0]);
+    release(gone[1]);
+}
+
 typedef struct Summary { DWORD cb; SIZE_T allocated, committed, reserved, most; } Summary;
 typedef BOOL(WINAPI *Summarise)(HANDLE, DWORD, Summary *);
 uint64_t sys_heap_committed(void) {
