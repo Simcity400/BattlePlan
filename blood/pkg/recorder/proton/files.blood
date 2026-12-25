@@ -92,7 +92,8 @@ priv fn copy_whole(from_: str, to: str, hash: [u8; 32], cache: str) needs { Syst
     errdefer remove_quietly(staged)
     // The library copies no link, and Rust what is behind it.
     let source = sys.files.canonical(from_) ?? from_.clone()
-    let copied = try std.sys.Fs.copy_file_with(source, staged, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })
+    // `Replace`, though nothing lies there: the other way needs a second name for a file, which not every disk has.
+    let copied = try std.sys.Fs.copy_file_with(source, staged, std.sys.CopyOptions { overwrite: .Replace, mode: .Default })
     if copied is .Err(refused) { fail not_prepared(cache, words(refused.kind)) }
     if !holds(staged, hash) { fail not_prepared(cache, "$from_ changed while preparing the Proton recorder") }
     let placed = try sys.places.replace(staged, to)

@@ -129,6 +129,8 @@ priv fn without_folder(tool: str) -> Refused { Refused { code: "dev.outRequired"
 /// Runs a tool to its end, prints what it prints, and gives its answer.
 fn followed(launch: Launch, command: str) -> std.json.Value needs { std.sys.Env, std.sys.Process, std.sys.Stdio, sys.files.Native } fails { Refused } {
     let asked = launch.raw()?
+    // As in every program of Rust: whoever reads our lines may stop (`| head`), and the recording still goes on to its end.
+    std.sys.Process.ignore_sigpipe()
     let child = std.sys.spawn_stdout_raw(asked, as_this_one()) catch { std.sys.IoError { kind, .. } => fail not_run(kind) }
     let answer: Option<std.json.Value> = .None
     let broken: Option<std.sys.IoKind> = .None
