@@ -348,7 +348,7 @@ priv fn later(why: str) -> Result<Image, Unavailable> { .Err(Unavailable { reaso
 priv fn Known.read(known: Known, mounted: Result<content.layers.Layers, content.Refused>, own: campaign.content.Content, fresh: [Need], group: [u64], stop: content.layers.Stop) -> Got needs { campaign.content.Reading } {
     let at = group[0]
     let need: view Need = fresh[at]
-    if need.what is .EquipmentUnresolved(why) { return Got.one(at, never(why)) }
+    if need.what is .EquipmentUnresolved(why) { return Got.one(at, never(why.clone())) }
     let art = match mounted { .Ok(held) => held, .Err(refused) => return Got.one(at, never("$NO_ART${refused.why}")) }
     let layers = art.stopped_by(stop)
     // What was not read may come in a moment.
@@ -356,10 +356,10 @@ priv fn Known.read(known: Known, mounted: Result<content.layers.Layers, content.
     let got: Got = match need.what {
         .Flag(candidates) => match known.cells {
             .Some(.Ok(cells)) => if need.in_shield { known.flag_in(layers, cells, at, need.key, candidates) } else { Got.one(at, flag_image(layers.recorded_only(), cells, need.key, candidates, [0, 1, 2])) }
-            .Some(.Err(why)) => Got.one(at, never(why))
+            .Some(.Err(why)) => Got.one(at, never(why.clone()))
             .None => Got {}
         }
-        .EquipmentPath(path) => Got.one(at, file_image(known.decode, layers, path))
+        .EquipmentPath(path) => Got.one(at, file_image(known.decode, layers, path.clone()))
         .Portrait { kind, identity } if kind == 1 => Got.one(at, file_image(known.decode, layers, std.text.from_utf8_lossy(clean_path(identity))))
         .Portrait { kind, .. } if kind > 1 => Got.one(at, never("Portrait kind $kind is not supported."))
         _ => {
@@ -374,7 +374,7 @@ priv fn Known.read(known: Known, mounted: Result<content.layers.Layers, content.
 }
 /// A flag as large as the game keeps it, ready to be drawn into the shield.
 priv fn Known.flag_in(known: Known, layers: content.layers.Layers, cells: [[u32; 2]; 3], at: u64, handle: str, candidates: [str]) -> Got needs { campaign.content.Reading } {
-    if known.shields.is_empty() { return Got.one(at, if known.no_shield.is_empty() { later(NOT_READ) } else { never(known.no_shield) }) }
+    if known.shields.is_empty() { return Got.one(at, if known.no_shield.is_empty() { later(NOT_READ) } else { never(known.no_shield.clone()) }) }
     let flag = flag_image(layers.recorded_only(), cells, handle, candidates, if known.shields[0].is_small { [2u64] } else { [0u64] })
     match move flag { .Ok(image) => Got { flags: [(at, image)] }, .Err(missing) => Got.one(at, .Err(missing)) }
 }
