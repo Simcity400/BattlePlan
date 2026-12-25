@@ -90,7 +90,11 @@ fn found_in(entries: [[FindEntry]], query: str, table: Result<exe.folding.Table,
         for at in 0..entries[list].len() {
             let own: view FindEntry = entries[list][at]
             match own.folded {
-                .Some(both) => if place_of(both[0], sought) ?? place_of(both[1], sought) is .Some(place) { found.push((place, list, at)) }
+                .Some(both) => {
+                    let place = place_of(both[0], sought)
+                    if place is .None { place = place_of(both[1], sought) }
+                    if place is .Some(first) { found.push((first, list, at)) }
+                }
                 .None => ()
             }
         }

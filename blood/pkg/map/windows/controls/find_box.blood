@@ -246,7 +246,7 @@ fn FindBox.search(mut own: FindBox) {
     let unfolded = unfolded_among(index.entries) + unfolded_among(own.towns)
     if unfolded > 0 { refused.insert(UNFOLDED_NAMES, unfolded) }
     let results: Vec<FindHit> = []
-    match (try found_in([index.entries.view_of(), own.towns.view_of()], own.field.text, index.letters)) {
+    match (try found_in([index.entries, own.towns], own.field.text, index.letters)) {
         .Ok(found) => for (list, at) in found {
             let entry: view FindEntry = if list == 0 { index.entries[at] } else { own.towns[at] }
             results.push(FindHit { name: entry.name.clone(), display: entry.display.clone(), target: entry.target })
@@ -377,8 +377,8 @@ priv fn FindBox.step_scrolls(mut own: FindBox) {
     if own.board[0].window.layout() is .Some(layout) {
         for click in own.board[0].window.clicks() {
             if click.row is .Some(_) || own.board[0].buttons.any({ button => button.path == click.path }) { continue }
-            for region in layout.regions {
-                if region.scroll is .Some(step) && own.board[0].window.window().element(region.path).path == click.path {
+            for part in layout.regions {
+                if part.scroll is .Some(step) && own.board[0].window.window().element(part.path).path == click.path {
                     steps.push(step)
                     break
                 }
@@ -402,7 +402,7 @@ priv fn FindBox.slide(mut own: FindBox, pointer: map.gui.files.PointerInput, pla
         let found: Option<map.gui.files.Slide> = .None
         if own.board[0].window.layout() is .Some(layout) {
             let origin = own.board[0].window.position()
-            for region in layout.regions { if region.slide is .Some(slide) && map.windows.land_combat.host.seen_part(region, origin) is .Some(rect) && map.base.rect_holds(rect, at.at) { found = .Some(slide) } }
+            for part in layout.regions { if part.slide is .Some(slide) && map.windows.land_combat.host.seen_part(part, origin) is .Some(rect) && map.base.rect_holds(rect, at.at) { found = .Some(slide) } }
         }
         if found is .Some(slide) { own.slider = .Some((pixel(at.at)[if slide.vertical { 1u64 } else { 0u64 }], slide)) }
     }

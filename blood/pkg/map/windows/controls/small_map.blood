@@ -140,8 +140,8 @@ struct SmallMap {
     turns: u64
     /// Whether the player has moved it once: from then on it stays where he put it.
     is_chosen: bool
-    /// The corner that it was laid to rest for, and whether a window lay there.
-    rested: Option<([i32; 2], bool)>
+    /// The screen and the corner that it was laid to rest for, and whether a window lay there.
+    rested: Option<([i32; 2], [i32; 2], bool)>
     armed: Option<Ping>
     ping: Option<Ping>
     is_dragging: bool
@@ -209,9 +209,9 @@ priv fn SmallMap.rest(mut own: SmallMap, frame: map.gui.files.Frame, view_: [i32
     if own.is_chosen { return }
     let size: [i32; 2] = [view_[0] - frame.at[0] - beside.round().to_i32(), view_[1] - frame.at[1]]
     let is_met = match window { .Some(ground) => ground.any({ rect => meets_corner(rect, size, view_) }), .None => false }
-    if own.rested == .Some((size, is_met)) { return }
+    if own.rested == .Some((view_, size, is_met)) { return }
     own.slide = SlideState { is_open: !crowds(size, view_) && !is_met, start: .None }
-    own.rested = .Some((size, is_met))
+    own.rested = .Some((view_, size, is_met))
 }
 
 /// Lays it out. `beside` is how far the larger bar pushes it. True when it has to be painted anew. `is_mine` says of a point whether nothing of the bar and the search lies over it.

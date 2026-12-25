@@ -249,7 +249,12 @@ pub fn ControlsView.present(mut own: ControlsView, given: ControlsGiven, now: ma
     if own.bar.present(given, now, find, mut walk) { is_fresh = true }
     // Without the bar the Rust app shows neither the small map nor the search.
     if own.bar.error is .Some(_) { return own.clear() || is_fresh }
-    if own.small.present(given, now, last_time, own.bar.beside, { at => !own.bar.covers(at) && !(find is .Some(rect) && map.base.rect_holds(rect, at)) }, mut walk) { is_fresh = true }
+    let over: Vec<[f32; 4]> = []
+    if now.input is .Some(pointer) && (pointer.place is .Some(_) || !pointer.buttons.is_empty()) {
+        own.bar.put_rects(mut over)
+        if find is .Some(rect) { over.push(rect) }
+    }
+    if own.small.present(given, now, last_time, own.bar.beside, { at => !over.any({ rect => map.base.rect_holds(rect, at) }) }, mut walk) { is_fresh = true }
     let lists: Vec<[f32; 4]> = if given.stack.above(.Modes, .Some(.Find)) { own.bar.lists() } else { [] }
     if own.find.present(given, now, { at => !lists.any({ rect => map.base.rect_holds(rect, at) }) }, mut walk) { is_fresh = true }
     if own.panes.view_of() != given.stack.order() {
@@ -604,8 +609,9 @@ pub fn ControlsView.mode_line(own: ControlsView, given: ControlsGiven) -> str {
     for at in 0..labels.slots.len() { if found is .None && labels.slots[at].mode == given.mode { found = .Some(labels.slots[at]) } }
     let .Some(button) = found else { return "" }
     let country = if given.quiet is .Some(quiet) { quiet.1.to_owned() } else { "" }
-    let why = button.unavailable.clone() ?? HintFacts.of(given).words(button.mode, given.mode, country) ?? ""
-    if why.is_empty() { "Map mode: ${button.name}" } else { "Map mode: ${button.name}. $why" }
+    let why = button.unavailable.clone()
+    if why is .None { why = HintFacts.of(given).words(button.mode, given.mode, country) }
+    if why is .Some(words) { "Map mode: ${button.name}. $words" } else { "Map mode: ${button.name}" }
 }
 /// The lines of the report about one part of the controls.
 fn tell(refused: std.BTreeMap<str, u64>, part: str, mut out: Vec<str>) { refused.for_each { why, count => out.push("$part: $why ($count refused)") } }

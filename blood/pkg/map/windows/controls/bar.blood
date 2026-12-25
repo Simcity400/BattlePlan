@@ -162,7 +162,10 @@ priv fn Bar.owner(own: Bar, art: map.gui.sprites.Art, point: [f32; 2]) -> Option
 /// The open lists as a whole, on the screen.
 fn Bar.lists(own: Bar) -> Vec<[f32; 4]> { [placed.rect for placed in own.popup if placed.control is .Window] }
 /// The rectangles of all its controls.
-fn Bar.covers(own: Bar, point: [f32; 2]) -> bool { own.placed.any({ placed => map.base.rect_holds(placed.rect, point) }) || own.popup.any({ placed => map.base.rect_holds(placed.rect, point) }) }
+fn Bar.put_rects(own: Bar, mut out: Vec<[f32; 4]>) {
+    for placed in own.placed { out.push(placed.rect) }
+    for placed in own.popup { out.push(placed.rect) }
+}
 
 /// What of the pointer belongs to one of the windows. `find` is where the open search lies, `is_find_above` whether it lies over the lists.
 priv fn Bar.input_of(own: Bar, part: BarPart, pointer: map.gui.files.PointerInput, art: map.gui.sprites.Art, find: Option<[f32; 4]>, is_find_above: bool) -> map.gui.files.PointerInput {

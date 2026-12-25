@@ -66,9 +66,9 @@ priv fn seen(input: Option<map.gui.files.PointerInput>) -> Option<view map.gui.f
 fn Board.place_buttons(own: Board, mut out: Vec<Placed>) {
     let .Some(layout) = own.window.layout() else { return }
     let origin = own.window.position()
-    for region in layout.regions {
-        let .Some(at) = own.buttons.find_index({ button => button.spot == region.path }) else { continue }
-        if Placed.of_region(own.buttons[at].control, layout, region, origin) is .Some(placed) { out.push(placed) }
+    for part in layout.regions {
+        let .Some(at) = own.buttons.find_index({ button => button.spot == part.path }) else { continue }
+        if Placed.of_region(own.buttons[at].control, layout, part, origin) is .Some(placed) { out.push(placed) }
     }
 }
 /// The rows that it was given and that are seen, each as the control that `control_of` makes of its key.

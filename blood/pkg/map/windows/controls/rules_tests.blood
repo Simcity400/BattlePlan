@@ -178,9 +178,9 @@ priv fn entry(name: str, secondary: str, target: FindTarget) -> FindEntry { Find
 test "the nearest to the beginning comes first" {
     let names: Vec<FindEntry> = [entry("Orl\u{e9}ans", "1", .State(1)), entry("New Orleans", "2", .State(2)), entry("Germany", "GER", .Country(.Some(64)))]
     let towns: Vec<FindEntry> = [entry("Orly", "", .Province(7))]
-    let all: [[FindEntry]] = [names.view_of(), towns.view_of()]
-    assert found_in(all, "ORL", letters())? == [(0, 0), (1, 0), (0, 1)] && found_in(all, "ger", letters())? == [(0, 2)] && found_in(all, "2", letters())? == [(0, 1)]
-    assert found_in(all, "r", letters())?.is_empty() && found_in(all, "", letters())?.is_empty() && found_in(all, "xy", letters())?.is_empty() && (try found_in(all, "\u{e9}", .Err("lost"))) is .Err(_)
+    assert found_in([names, towns], "ORL", letters())? == [(0, 0), (1, 0), (0, 1)] && found_in([names, towns], "ger", letters())? == [(0, 2)] && found_in([names, towns], "2", letters())? == [(0, 1)]
+    for query in ["r", "", "xy"] { assert found_in([names, towns], query, letters())?.is_empty() }
+    assert (try found_in([names, towns], "\u{e9}", .Err("lost"))) is .Err(_)
     assert place_of("abcabd", "abd") == .Some(3) && place_of("ab", "abc") is .None && place_of("ab", "") == .Some(0)
 }
 test "a click on a result sends the camera and closes the search" {
