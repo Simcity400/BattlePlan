@@ -1,0 +1,1024 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 04:27:53 +1100
+Subject: [PATCH 45/45] fix(own): a walk over a type looks at each type once,
+ however many a program has
+
+`key_has_origin` asks whether a type holds a scope, a task or a closure, and answered "yes" when it had seen 4096 types
+or followed a path of 64. Both are no nesting: they are the size of the program. Our app's own type passed them, and
+every function that has it and a callback was refused as `second_class_closure`. The walk that gives this refusal
+(`check_body_wrapped_closure_walk`) stopped at a path of 64 as well, and two more of the same kind
+(`sg_key_has_param`, `sg_key_has_unstorable_param`) counted every field they met, not every type.
+
+- All four are work lists now: each type once, no recursion, and no word about how long the path to it is.
+- `key_has_origin` settles everything it met in one walk, also when the answer is yes: until now a yes forgot what it
+  had looked at, and the next question of the same body began again. The limit had hidden that.
+- What can go on without end are generic instances only. They are cut 64 deep, as before, and at 65,536 of them.
+- `sg_ty_no_handle`, which looks at plain bits held by value, keeps its limit under a name of its own; so does
+  `flow_folds_open`, which is asked about types with parameters of their own.
+
+Places in tests that pinned the old limits (a chain of 65 types, 4100 tuples) expect the exact answer now, and four
+tests are new: 6000 types in a row with nothing and with a closure at the end, an instance without end, and what one
+walk settles.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/own/check/calls.blood     |   4 +-
+ compiler/own/guards_tests.blood    |   1 -
+ compiler/own/sig/evidence.blood    |   5 +-
+ compiler/own/sig/paths.blood       | 114 +++++-----
+ compiler/own/sig/widen.blood       |  79 +++----
+ compiler/own/sig_widen_tests.blood |  20 +-
+ compiler/own/types/queries.blood   | 343 +++++++++++++++++------------
+ compiler/own/types_p1_tests.blood  | 149 ++++++++++---
+ compiler/own/types_tests.blood     |   6 +-
+ 9 files changed, 430 insertions(+), 291 deletions(-)
+
+diff --git a/compiler/own/check/calls.blood b/compiler/own/check/calls.blood
+index 3da27cda..b13d0c95 100644
+--- a/compiler/own/check/calls.blood
++++ b/compiler/own/check/calls.blood
+@@ -120,9 +120,7 @@ priv fn check_write_may_borrow(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains
+     for s in steps { full.push(s) }
+     let memo = type_memo_new()
+     let key = own_project_key(g.header.hash, g.types, env, mut memo, ty, full) ?? return true
+-    let seen: Vec<u32> = []
+-    let visits: u64 = 0u64
+-    sg_key_has_unstorable_param(g, env, mut memo, key, mut seen, 0u32, mut visits)
++    sg_key_has_unstorable_param(g, env, mut memo, key)
+ }
+ 
+ /// The rows a spliced call's arguments are judged by: each argument's base place (or temp)
+diff --git a/compiler/own/guards_tests.blood b/compiler/own/guards_tests.blood
+index ba01c798..8cad1630 100644
+--- a/compiler/own/guards_tests.blood
++++ b/compiler/own/guards_tests.blood
+@@ -472,7 +472,6 @@ test "own guards: origin query fails closed on wrapped out-of-range variant" {
+     // The earlier `OriginRes.Cut` must roll back every active frame/node to `Unknown`.
+     for st in cache_ka.frames { assert st == ClosedState.Unknown }
+     assert closed_memo_get_node(cache_ka.nodes, OriginNodeKey { a: ArgKey { home: 0u32, ty: blood.Ordinal.of(0) }, want: scope_origin_slot(want).to_u8() }) == ClosedState.Unknown
+-    assert cache_ka.local_frames.len() == 0 && cache_ka.local_nodes.len() == 0
+ 
+     let plain_types = blood.Types { nodes: [
+         blood.TyNode.View { elem: blood.Ordinal.of(1) },
+diff --git a/compiler/own/sig/evidence.blood b/compiler/own/sig/evidence.blood
+index fa941677..e832872e 100644
+--- a/compiler/own/sig/evidence.blood
++++ b/compiler/own/sig/evidence.blood
+@@ -39,8 +39,11 @@ priv fn sg_frame_table_ok(env: blood.Sigs, m: TypeMemo, home: u32) -> bool {
+     }
+ }
+ 
++/// The types one `sg_ty_no_handle` opens: plain bits held by value, so a handful.
++priv const PLAIN_STATE_LIMIT: u64 = 4096u64
++
+ priv fn sg_ty_no_handle(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut m: TypeMemo, mut safe_frames: Set<u32>, mut visiting: Vec<u32>, mut safe_nodes: Set<ArgKey>, mut visits: u64, home: u32, ty: blood.TyId, depth: u32) -> bool {
+-    if depth >= MAX_TYPE_DEPTH || visits >= ORIGIN_VISIT_LIMIT || !sg_frame_table_ok(env, m, home) { return false }
++    if depth >= MAX_TYPE_DEPTH || visits >= PLAIN_STATE_LIMIT || !sg_frame_table_ok(env, m, home) { return false }
+     let a = try { tm_arg(dh, types, env, 0, m, home, ty)? } catch { blood.Unsupported { .. } => return false }
+     if !sg_frame_table_ok(env, m, a.home) { return false }
+     if safe_nodes.contains(a) { return true }
+diff --git a/compiler/own/sig/paths.blood b/compiler/own/sig/paths.blood
+index fb4178f9..250cc0a0 100644
+--- a/compiler/own/sig/paths.blood
++++ b/compiler/own/sig/paths.blood
+@@ -349,74 +349,72 @@ priv fn sg_ty_may_borrow(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains
+         return !type_param_storable(g.types, env, g.evidence, index)
+     }
+     let memo = type_memo_new()
+-    let seen: Vec<u32> = []
+-    let visits: u64 = 0u64
+-    sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: 0u32, ty }, mut seen, 0u32, mut visits)
++    sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: 0u32, ty })
+ }
+ /// Fail-closed reachability walk for `sg_ty_may_borrow`: true if `start` reaches any reference,
+ /// callable, scope-bound origin, unresolved/refused nominal, budget limit, or generic parameter
+ /// without a `std.Storable` bound in `g`.
+-priv fn sg_key_has_unstorable_param(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, start: ArgKey, mut seen: Vec<u32>, depth: u32, mut visits: u64) -> bool {
+-    if depth >= MAX_TYPE_DEPTH || visits >= ORIGIN_VISIT_LIMIT { return true }
+-    visits += 1u64
++/// Each type once, as in `key_has_origin_walk`.
++priv fn sg_key_has_unstorable_param(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, start: ArgKey) -> bool {
+     let dh = g.header.hash
+-    let raw_opt: Option<ArgKey> = try { .Some(tm_arg(dh, g.types, env, 0, memo, start.home, start.ty)?) } catch { blood.Unsupported { .. } => .None }
+-    let .Some(raw) = raw_opt else { return true }
+-    let .Some(a) = own_unwrap_refined(dh, g.types, env, mut memo, raw) else { return true }
+-    let node_opt: Option<blood.TyNode> = try { .Some(tm_node(dh, g.types, env, 0, memo, a.home, a.ty)?) } catch { blood.Unsupported { .. } => .None }
+-    let .Some(node) = node_opt else { return true }
+-    match node {
+-        blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str => false
+-        blood.TyNode.Param { index } => !(a.home == 0u32 && type_param_storable(g.types, env, g.evidence, index))
+-        blood.TyNode.View | blood.TyNode.Mut | blood.TyNode.Slice | blood.TyNode.Fn | blood.TyNode.Closure | blood.TyNode.Infer => true
+-        blood.TyNode.Buf { elem } | blood.TyNode.Array { elem, .. } =>
+-            sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: a.home, ty: elem }, mut seen, depth + 1u32, mut visits)
+-        blood.TyNode.Simd { lane, .. } =>
+-            sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: a.home, ty: lane }, mut seen, depth + 1u32, mut visits)
+-        blood.TyNode.Tuple { items } => for item in items {
+-            if sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: a.home, ty: item }, mut seen, depth + 1u32, mut visits) { break true }
+-        } else { false }
+-        blood.TyNode.Named | blood.TyNode.Variant => {
+-            let id_opt: Option<u32> = try { .Some(tm_open(dh, g.types, env, 0, mut memo, a)?) } catch { blood.Unsupported { .. } => .None }
+-            let .Some(id) = id_opt else { return true }
+-            if seen.contains(id) { return false }
+-            let fk = id.to_u64()
+-            let TypeTable.Sig { row } = memo.keys[fk].table else { return true }
+-            let r = row.to_u64()
+-            if r >= env.sig_count() { return true }
+-            let scope = memo.keys[fk].scope
+-            if env.shell(r) is .Some(facts) {
+-                if scope is VariantScope.One || !shell_within_depth(depth, facts) { return true }
+-                return facts.test(blood.SHELL_HOLDS_REF) != 0u8
+-            }
+-            let sig = env.sig_view(r)
+-            if memo.keys[fk].args.len() != sig.generics.len() { return true }
+-            seen.push(id)
+-            match sig.node {
+-                blood.SigNode.Struct { origin, fields, .. } => {
+-                    if scope is VariantScope.One || is_scope_ref_origin(origin) { return true }
+-                    for f in fields {
+-                        if sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: id, ty: f.ty }, mut seen, depth + 1u32, mut visits) { break true }
+-                    } else { false }
+-                }
+-                blood.SigNode.Enum { variants, .. } => {
+-                    if scope is VariantScope.One { index: v } && v >= variants.len() { return true }
+-                    for vi in 0..variants.len() {
+-                        if !(scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi)) { continue }
+-                        let hit = for f in variants[vi].fields {
+-                            if sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: id, ty: f.ty }, mut seen, depth + 1u32, mut visits) { break true }
+-                        } else { false }
+-                        if hit { break true }
+-                    } else { false }
++    let seen: Set<ArgKey> = Set.new()
++    let opened: Set<u32> = Set.new()
++    let instances = 0u64
++    let left: Vec<TypeStep> = [TypeStep { a: start, nest: 0u32, parent: std.u32.MAX }]
++    while left.len() != 0 {
++        let at = left.pop() ?? break
++        let raw_opt: Option<ArgKey> = try { .Some(tm_arg(dh, g.types, env, 0, memo, at.a.home, at.a.ty)?) } catch { blood.Unsupported { .. } => .None }
++        let .Some(raw) = raw_opt else { return true }
++        let .Some(a) = own_unwrap_refined(dh, g.types, env, mut memo, raw) else { return true }
++        let node_opt: Option<blood.TyNode> = try { .Some(tm_node(dh, g.types, env, 0, memo, a.home, a.ty)?) } catch { blood.Unsupported { .. } => .None }
++        let .Some(node) = node_opt else { return true }
++        match node {
++            blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str => ()
++            blood.TyNode.Param { index } => { if !(a.home == 0u32 && type_param_storable(g.types, env, g.evidence, index)) { return true } }
++            blood.TyNode.View | blood.TyNode.Mut | blood.TyNode.Slice | blood.TyNode.Fn | blood.TyNode.Closure | blood.TyNode.Infer => return true
++            blood.TyNode.Buf { elem } | blood.TyNode.Array { elem, .. } => { if seen.insert(a) { left.push(TypeStep { a: ArgKey { home: a.home, ty: elem }, nest: at.nest, parent: at.parent }) } }
++            blood.TyNode.Simd { lane, .. } => { if seen.insert(a) { left.push(TypeStep { a: ArgKey { home: a.home, ty: lane }, nest: at.nest, parent: at.parent }) } }
++            blood.TyNode.Tuple { items } => { if seen.insert(a) { for item in items { left.push(TypeStep { a: ArgKey { home: a.home, ty: item }, nest: at.nest, parent: at.parent }) } } }
++            blood.TyNode.Named | blood.TyNode.Variant => {
++                let id_opt: Option<u32> = try { .Some(tm_open(dh, g.types, env, 0, mut memo, a)?) } catch { blood.Unsupported { .. } => .None }
++                let .Some(id) = id_opt else { return true }
++                if opened.contains(id) { continue }
++                let fk = id.to_u64()
++                let TypeTable.Sig { row } = memo.keys[fk].table else { return true }
++                let r = row.to_u64()
++                if r >= env.sig_count() { return true }
++                let scope = memo.keys[fk].scope
++                if env.shell(r) is .Some(facts) {
++                    if scope is VariantScope.One || !shell_within_depth(at.nest, facts) || facts.test(blood.SHELL_HOLDS_REF) != 0u8 { return true }
++                    continue
+                 }
+-                blood.SigNode.Refined { base } => {
+-                    if scope is VariantScope.One { return true }
+-                    sg_key_has_unstorable_param(g, env, mut memo, ArgKey { home: id, ty: base }, mut seen, depth + 1u32, mut visits)
++                let sig = env.sig_view(r)
++                let args = memo.keys[fk].args.len()
++                if args != sig.generics.len() { return true }
++                let _ = opened.insert(id)
++                let .Some(nest) = type_step_into(args, at.nest, mut instances) else { return true }
++                match sig.node {
++                    blood.SigNode.Struct { origin, fields, .. } => {
++                        if scope is VariantScope.One || is_scope_ref_origin(origin) { return true }
++                        for f in fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: at.parent }) }
++                    }
++                    blood.SigNode.Enum { variants, .. } => {
++                        if scope is VariantScope.One { index: v } && v >= variants.len() { return true }
++                        for vi in 0..variants.len() {
++                            if !(scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi)) { continue }
++                            for f in variants[vi].fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: at.parent }) }
++                        }
++                    }
++                    blood.SigNode.Refined { base } => {
++                        if scope is VariantScope.One { return true }
++                        left.push(TypeStep { a: ArgKey { home: id, ty: base }, nest, parent: at.parent })
++                    }
++                    _ => return true
+                 }
+-                _ => true
+             }
+         }
+     }
++    false
+ }
+ priv fn sg_has_str(domains: BodyDomains, ty: blood.TyId) -> bool {
+     let i = blood.Ordinal.index(ty)
+diff --git a/compiler/own/sig/widen.blood b/compiler/own/sig/widen.blood
+index 1442559c..8c3b3f49 100644
+--- a/compiler/own/sig/widen.blood
++++ b/compiler/own/sig/widen.blood
+@@ -201,45 +201,48 @@ priv fn sg_trace_steps(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut
+     SgStepTrace { info, first_repeat, unproj_at, end_key: at }
+ }
+ 
+-priv fn sg_key_has_param(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut memo: TypeMemo, start: ArgKey, mut seen: Vec<u32>, depth: u32, mut visits: u64) -> bool {
+-    if depth >= MAX_TYPE_DEPTH || visits >= ORIGIN_VISIT_LIMIT { return true }
+-    visits += 1u64
+-    let .Some(a) = own_unwrap_refined(dh, types, env, mut memo, start) else { return true }
+-    let node_opt: Option<blood.TyNode> = try { .Some(tm_node(dh, types, env, 0, memo, a.home, a.ty)?) } catch { blood.Unsupported { .. } => .None }
+-    let .Some(node) = node_opt else { return true }
+-    match node {
+-        blood.TyNode.Param | blood.TyNode.Infer | blood.TyNode.Fn | blood.TyNode.Closure => true
+-        blood.TyNode.View { elem } | blood.TyNode.Mut { elem } | blood.TyNode.Slice { elem } | blood.TyNode.Buf { elem } | blood.TyNode.Array { elem, .. } =>
+-            sg_key_has_param(dh, types, env, mut memo, ArgKey { home: a.home, ty: elem }, mut seen, depth + 1u32, mut visits)
+-        blood.TyNode.Tuple { items } => for item in items {
+-            if sg_key_has_param(dh, types, env, mut memo, ArgKey { home: a.home, ty: item }, mut seen, depth + 1u32, mut visits) { break true }
+-        } else { false }
+-        blood.TyNode.Named | blood.TyNode.Variant => {
+-            let id_opt: Option<u32> = try { .Some(tm_open(dh, types, env, 0, mut memo, a)?) } catch { blood.Unsupported { .. } => .None }
+-            let .Some(id) = id_opt else { return true }
+-            if seen.contains(id) { return false }
+-            let TypeTable.Sig { row } = memo.keys[id.to_u64()].table else { return true }
+-            let r = row.to_u64()
+-            if r >= env.sig_count() { return true }
+-            let sig = env.sig_view(r)
+-            if memo.keys[id.to_u64()].args.len() != sig.generics.len() { return true }
+-            seen.push(id)
+-            match sig.node {
+-                blood.SigNode.Struct { fields, .. } => for f in fields {
+-                    if sg_key_has_param(dh, types, env, mut memo, ArgKey { home: id, ty: f.ty }, mut seen, depth + 1u32, mut visits) { break true }
+-                } else { false }
+-                blood.SigNode.Enum { variants, .. } => for v in variants {
+-                    let hit = for f in v.fields {
+-                        if sg_key_has_param(dh, types, env, mut memo, ArgKey { home: id, ty: f.ty }, mut seen, depth + 1u32, mut visits) { break true }
+-                    } else { false }
+-                    if hit { break true }
+-                } else { false }
+-                blood.SigNode.Refined { base } => sg_key_has_param(dh, types, env, mut memo, ArgKey { home: id, ty: base }, mut seen, depth + 1u32, mut visits)
+-                _ => true
++/// Whether `start` holds a generic parameter, a callable or a type that can't be resolved. Each type once,
++/// as in `key_has_origin_walk`.
++priv fn sg_key_has_param(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut memo: TypeMemo, start: ArgKey) -> bool {
++    let seen: Set<ArgKey> = Set.new()
++    let opened: Set<u32> = Set.new()
++    let instances = 0u64
++    let left: Vec<TypeStep> = [TypeStep { a: start, nest: 0u32, parent: std.u32.MAX }]
++    while left.len() != 0 {
++        let at = left.pop() ?? break
++        let .Some(a) = own_unwrap_refined(dh, types, env, mut memo, at.a) else { return true }
++        let node_opt: Option<blood.TyNode> = try { .Some(tm_node(dh, types, env, 0, memo, a.home, a.ty)?) } catch { blood.Unsupported { .. } => .None }
++        let .Some(node) = node_opt else { return true }
++        match node {
++            blood.TyNode.Param | blood.TyNode.Infer | blood.TyNode.Fn | blood.TyNode.Closure => return true
++            blood.TyNode.View { elem } | blood.TyNode.Mut { elem } | blood.TyNode.Slice { elem } | blood.TyNode.Buf { elem } | blood.TyNode.Array { elem, .. } => {
++                if seen.insert(a) { left.push(TypeStep { a: ArgKey { home: a.home, ty: elem }, nest: at.nest, parent: at.parent }) }
++            }
++            blood.TyNode.Tuple { items } => {
++                if seen.insert(a) { for item in items { left.push(TypeStep { a: ArgKey { home: a.home, ty: item }, nest: at.nest, parent: at.parent }) } }
++            }
++            blood.TyNode.Named | blood.TyNode.Variant => {
++                let id_opt: Option<u32> = try { .Some(tm_open(dh, types, env, 0, mut memo, a)?) } catch { blood.Unsupported { .. } => .None }
++                let .Some(id) = id_opt else { return true }
++                if !opened.insert(id) { continue }
++                let TypeTable.Sig { row } = memo.keys[id.to_u64()].table else { return true }
++                let r = row.to_u64()
++                if r >= env.sig_count() { return true }
++                let sig = env.sig_view(r)
++                let args = memo.keys[id.to_u64()].args.len()
++                if args != sig.generics.len() { return true }
++                let .Some(nest) = type_step_into(args, at.nest, mut instances) else { return true }
++                match sig.node {
++                    blood.SigNode.Struct { fields, .. } => { for f in fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: at.parent }) } }
++                    blood.SigNode.Enum { variants, .. } => { for v in variants { for f in v.fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: at.parent }) } } }
++                    blood.SigNode.Refined { base } => left.push(TypeStep { a: ArgKey { home: id, ty: base }, nest, parent: at.parent })
++                    _ => return true
++                }
+             }
++            _ => ()
+         }
+-        _ => false
+     }
++    false
+ }
+ 
+ /// Fail-closed check whether `start` is, holds, or may be instantiated to a `ScopeFrame` (bare
+@@ -255,9 +258,7 @@ priv fn sg_key_may_be_scope_frame(dh: blood.Hash, types: blood.Types, env: blood
+         _ => ()
+     }
+     if key_has_origin(dh, types, env, mut memo, mut cache, end_a, ScopeOriginKind.ScopeFrame, 0u32) { return true }
+-    let seen: Vec<u32> = []
+-    let visits: u64 = 0u64
+-    sg_key_has_param(dh, types, env, mut memo, end_a, mut seen, 0u32, mut visits)
++    sg_key_has_param(dh, types, env, mut memo, end_a)
+ }
+ 
+ priv fn sg_path_has_escape_handle(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut memo: TypeMemo, mut cache: OriginMemo, ty: Option<blood.TyId>, steps: Vec<blood.PathStep>) -> bool {
+diff --git a/compiler/own/sig_widen_tests.blood b/compiler/own/sig_widen_tests.blood
+index 49a1e2c0..48cc9369 100644
+--- a/compiler/own/sig_widen_tests.blood
++++ b/compiler/own/sig_widen_tests.blood
+@@ -1318,7 +1318,7 @@ test "R4 P0-5: sg_key_may_be_scope_frame fails closed on Fn, Closure, non-data S
+         blood.TyNode.Named { slot: blood.SlotPath { slots: [1] }, args: [] }, // 7: Svc (non-data)
+         blood.TyNode.Int { signed: true, bits: 64 },                          // 8: i64 (control)
+     ]
+-    // Build a 16-level shared-node tuple DAG (2^16 = 65536 > ORIGIN_VISIT_LIMIT = 4096) at index 9..24.
++    // A 16-level shared-node tuple DAG (2^16 paths over 16 nodes) at index 9..24: each node is looked at once.
+     for lv in 0..16u64 {
+         let prev: blood.TyId = blood.Ordinal.of(8 + lv)
+         r_nodes.push(blood.TyNode.Tuple { items: [prev, prev] })
+@@ -1344,20 +1344,22 @@ test "R4 P0-5: sg_key_may_be_scope_frame fails closed on Fn, Closure, non-data S
+     }
+     let env = blood.Sigs { slot: [0], defs: [blood.zero_hash(), blood.zero_hash(), blood.zero_hash()], sigs: [r_sig, svc_sig, cw_sig], edges: [[.Some(0), .Some(1), .Some(2)], [], []] }
+     let g = sw_min_cfg([blood.TyNode.Unit, blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }], [1], 0)
+-    // Fields 1..5 (fn_d, fn_w, cl_d, cl_w, svc) and 7 (dag) must all preserve trailing Deref.
+-    for fi in [1u32, 2u32, 3u32, 4u32, 5u32, 7u32] {
++    // Fields 1..5 (fn_d, fn_w, cl_d, cl_w, svc) must all preserve trailing Deref.
++    for fi in [1u32, 2u32, 3u32, 4u32, 5u32] {
+         let ws = sg_widen_state(g)
+         let nxt = empty_sig(1)
+         nxt.escapes = [blood.EscapeRow { into_param: 0, into_steps: [sw_f(0), sw_e(), sw_f(fi)], kind: blood.LoanKind.View, sources: [blood.OriginSource.Held { input: 0, steps: [] }] }]
+         let j = sg_join(g, env, empty_sig(1), nxt, false, true, mut ws)
+         assert j.escapes.len() == 1 && j.escapes[0].into_steps == [sw_f(0), sw_e(), sw_d()]
+     }
+-    // Plain i64 (field 6) drops cleanly without trailing Deref.
+-    let ws_ok = sg_widen_state(g)
+-    let nxt_ok = empty_sig(1)
+-    nxt_ok.escapes = [blood.EscapeRow { into_param: 0, into_steps: [sw_f(0), sw_e(), sw_f(6)], kind: blood.LoanKind.View, sources: [blood.OriginSource.Held { input: 0, steps: [] }] }]
+-    let j_ok = sg_join(g, env, empty_sig(1), nxt_ok, false, true, mut ws_ok)
+-    assert j_ok.escapes.len() == 1 && j_ok.escapes[0].into_steps == [sw_f(0), sw_e()]
++    // Plain i64 (field 6) and the DAG of them (7) drop cleanly without trailing Deref.
++    for fi in [6u32, 7u32] {
++        let ws_ok = sg_widen_state(g)
++        let nxt_ok = empty_sig(1)
++        nxt_ok.escapes = [blood.EscapeRow { into_param: 0, into_steps: [sw_f(0), sw_e(), sw_f(fi)], kind: blood.LoanKind.View, sources: [blood.OriginSource.Held { input: 0, steps: [] }] }]
++        let j_ok = sg_join(g, env, empty_sig(1), nxt_ok, false, true, mut ws_ok)
++        assert j_ok.escapes.len() == 1 && j_ok.escapes[0].into_steps == [sw_f(0), sw_e()]
++    }
+ }
+ 
+ test "R4 P1-8: 3-way and 4-way parameter rotations stay exact and keep sibling views live" {
+diff --git a/compiler/own/types/queries.blood b/compiler/own/types/queries.blood
+index f0d4fa0a..0e440a1c 100644
+--- a/compiler/own/types/queries.blood
++++ b/compiler/own/types/queries.blood
+@@ -284,8 +284,24 @@ priv fn matches_scope_origin(origin: blood.NominalOrigin, want: ScopeOriginKind)
+     }
+ }
+ 
+-/// Per-query visit cap for `key_has_origin_walk` (bounds polymorphic recursion under `MAX_TYPE_DEPTH`).
+-priv const ORIGIN_VISIT_LIMIT: u64 = 4096u64
++/// The most generic instances one walk over a type opens. A program declares finitely many types without
++/// parameters, and a walk visits each once however many there are; only instances can go on without end
++/// (`struct N<T> { a: Option<N<(T, u8)>>, b: Option<N<(u8, T)>> }`), and one inside the other at most
++/// `MAX_TYPE_DEPTH` deep.
++priv const ORIGIN_INSTANCE_LIMIT: u64 = 1u64 << 16u64
++
++/// What a walk over a type still has to look at: `nest` instances deep, reached from its entry `parent`.
++@derive(Copy)
++priv struct TypeStep { priv a: ArgKey, priv nest: u32, priv parent: u32 }
++
++/// Whether an instance with `args` arguments may still be opened, `nest` instances deep; counts it.
++/// Gives how deep what it holds lies.
++@inline
++priv fn type_step_into(args: u64, nest: u32, mut instances: u64) -> Option<u32> {
++    if args == 0u64 { return .Some(0u32) }
++    instances += 1u64
++    if instances > ORIGIN_INSTANCE_LIMIT || nest + 1u32 >= MAX_TYPE_DEPTH { .None } else { .Some(nest + 1u32) }
++}
+ 
+ @inline
+ priv fn scope_origin_slot(want: ScopeOriginKind) -> u64 {
+@@ -298,124 +314,163 @@ priv struct OriginNodeKey { priv a: ArgKey, priv want: u8 }
+ @derive(Copy)
+ priv enum OriginRes { Miss, Found, Cut }
+ 
+-/// Per-body closed-component reachability memo for `key_has_origin` (`O(V + E)`).
+-/// Each `(frame, want)` or compound `(ArgKey, want)` slot holds a `ClosedState`:
+-/// `Unknown`, permanently `Found`, permanently `Absent` — part of a closed `want`-free
+-/// subgraph at every depth — or `Visiting` in the active query, committed to `Absent` on
+-/// `Miss` or rolled back to `Unknown` on `Found`/`Cut` so truncated walks and non-witness
+-/// siblings are never poisoned.
++/// Per-body reachability memo for `key_has_origin`. One walk looks at everything not known yet that its start
++/// reaches, and settles all of it (`origin_settle`): `Found` leads to the origin asked for, `Absent` does not.
++/// What leads to a type that can't be resolved, or to instances without end, stays `Unknown`. So all
++/// questions of a body together look at each type once.
+ priv struct OriginMemo {
+     priv frames: Vec<ClosedState>
+     priv nodes: Map<OriginNodeKey, ClosedState>
+-    priv local_frames: Vec<u64>
+-    priv local_nodes: Vec<OriginNodeKey>
+ }
+ 
+ priv fn origin_memo_new() -> OriginMemo {
+-    OriginMemo { frames: [], nodes: Map.new(), local_frames: [], local_nodes: [] }
++    OriginMemo { frames: [], nodes: Map.new() }
+ }
+ 
+-@inline
+-priv fn origin_visit_full(cache: OriginMemo) -> bool {
+-    cache.local_frames.len() + cache.local_nodes.len() >= ORIGIN_VISIT_LIMIT
+-}
+-
+-@inline
+-priv fn origin_enter_node(mut cache: OriginMemo, key: OriginNodeKey) -> Option<OriginRes> {
+-    let st = closed_memo_get_node(cache.nodes, key)
+-    if st == ClosedState.Found { return Option<OriginRes>.Some(OriginRes.Found) }
+-    if st != ClosedState.Unknown { return Option<OriginRes>.Some(OriginRes.Miss) }
+-    if origin_visit_full(cache) { return Option<OriginRes>.Some(OriginRes.Cut) }
+-    cache.nodes.insert(key, ClosedState.Visiting)
+-    cache.local_nodes.push(key)
+-    Option<OriginRes>.None
++/// One type a walk met for the first time: its place in the `OriginMemo`.
++@derive(Copy)
++priv enum OriginMark { Frame { fk: u64 }, Node { key: OriginNodeKey } }
++
++/// One walk of `key_has_origin`: what it met, and who leads to whom.
++priv struct OriginWalk {
++    priv met: Vec<OriginMark> = []
++    priv frame_at: Map<u64, u32> = Map.new()
++    priv node_at: Map<OriginNodeKey, u32> = Map.new()
++    /// The last edge into each entry; an edge is where it comes from and the edge before it into the same entry.
++    priv into: Vec<u32> = []
++    priv edges: Vec<(u32, u32)> = []
++    /// The entries that lead straight to what was asked for, and to something that can't be followed. The start
++    /// itself counts as `std.u32.MAX`.
++    priv hits: Vec<u32> = []
++    priv cuts: Vec<u32> = []
++}
++
++priv fn OriginWalk.add(mut w: OriginWalk, mark: OriginMark, from: u32) -> u32 {
++    let me = w.met.len().to_u32()
++    w.met.push(mark)
++    w.into.push(std.u32.MAX)
++    w.lead(from, me)
++    me
++}
++
++priv fn OriginWalk.lead(mut w: OriginWalk, from: u32, to: u32) {
++    if from == std.u32.MAX { return }
++    w.edges.push((from, w.into[to.to_u64()]))
++    w.into[to.to_u64()] = (w.edges.len() - 1u64).to_u32()
++}
++
++/// Marks in `out` everything that leads to one of `seeds`; whether the start does.
++priv fn OriginWalk.back(w: OriginWalk, seeds: Vec<u32>, mut out: Vec<bool>) -> bool {
++    let left: Vec<u32> = seeds.clone()
++    let start = false
++    while left.len() != 0 {
++        let at = left.pop() ?? break
++        if at == std.u32.MAX { start = true; continue }
++        if out[at.to_u64()] { continue }
++        out[at.to_u64()] = true
++        let e = w.into[at.to_u64()]
++        while e != std.u32.MAX { left.push(w.edges[e.to_u64()].0); e = w.edges[e.to_u64()].1 }
++    }
++    start || (out.len() != 0u64 && out[0])
++}
++
++/// Writes down what the walk found out about each type it met.
++priv fn origin_settle(mut cache: OriginMemo, w: OriginWalk) -> OriginRes {
++    let found = Vec.filled(w.met.len(), false)
++    let cut = Vec.filled(w.met.len(), false)
++    let start_found = w.back(w.hits, mut found)
++    let start_cut = w.back(w.cuts, mut cut)
++    for i in 0..w.met.len() {
++        let st = if found[i] { ClosedState.Found } else if cut[i] { ClosedState.Unknown } else { ClosedState.Absent }
++        match w.met[i] {
++            OriginMark.Frame { fk } => closed_memo_write_frame(mut cache.frames, fk, st)
++            OriginMark.Node { key } => cache.nodes.insert(key, st)
++        }
++    }
++    if start_found { OriginRes.Found } else if start_cut { OriginRes.Cut } else { OriginRes.Miss }
+ }
+ 
++/// Whether anything `start` holds has the origin `want`. A work list and no recursion: how long the path
++/// to a type is says nothing about how deep it is nested.
+ priv fn key_has_origin_walk(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut memo: TypeMemo, mut cache: OriginMemo, start: ArgKey, want: ScopeOriginKind, depth: u32) -> OriginRes {
+-    if depth >= MAX_TYPE_DEPTH { return OriginRes.Cut }
+-    let a = try { tm_arg(dh, types, env, 0, memo, start.home, start.ty)? } catch { blood.Unsupported { .. } => return OriginRes.Cut }
+-    let table = memo.keys[a.home.to_u64()].table
+-    let ai = blood.Ordinal.index(a.ty)
+-    let sn = tm_shape_at(types, env, table, ai)
+-    if sn is ShapeNode.Missing { return OriginRes.Cut }
+     let wi = scope_origin_slot(want)
+-    match sn {
+-        ShapeNode.Closure => if want is ScopeOriginKind.Closure { OriginRes.Found } else { OriginRes.Miss }
+-        ShapeNode.Elem { elem } => {
+-            let nkey = OriginNodeKey { a, want: wi.to_u8() }
+-            if origin_enter_node(mut cache, nkey) is Option.Some(value) { return value }
+-            let res = key_has_origin_walk(dh, types, env, mut memo, mut cache, ArgKey { home: a.home, ty: elem }, want, depth + 1u32)
+-            if res is OriginRes.Found { cache.nodes.insert(nkey, ClosedState.Found) }
+-            res
+-        }
+-        ShapeNode.Tuple { len } => {
+-            let nkey = OriginNodeKey { a, want: wi.to_u8() }
+-            if origin_enter_node(mut cache, nkey) is Option.Some(value) { return value }
+-            let res = for idx in 0..len {
+-                let Option.Some(item) = tm_tuple_item(types, env, table, ai, idx) else { break OriginRes.Cut }
+-                let r = key_has_origin_walk(dh, types, env, mut memo, mut cache, ArgKey { home: a.home, ty: item }, want, depth + 1u32)
+-                if !(r is OriginRes.Miss) { break r }
+-            } else { OriginRes.Miss }
+-            if res is OriginRes.Found { cache.nodes.insert(nkey, ClosedState.Found) }
+-            res
+-        }
+-        ShapeNode.Nominal => {
+-            let id = try { tm_open(dh, types, env, 0, mut memo, a)? } catch { blood.Unsupported { .. } => return OriginRes.Cut }
+-            let fk = id.to_u64() * 3u64 + wi
+-            let st = if fk < cache.frames.len() { cache.frames[fk] } else { ClosedState.Unknown }
+-            if st == ClosedState.Found { return OriginRes.Found }
+-            if st != ClosedState.Unknown { return OriginRes.Miss }
+-            if origin_visit_full(cache) { return OriginRes.Cut }
+-            let TypeTable.Sig { row } = memo.keys[id.to_u64()].table else { return OriginRes.Cut }
+-            let r = row.to_u64()
+-            if r >= env.sig_count() { return OriginRes.Cut }
+-            let sig = env.sig_view(r)
+-            if memo.keys[id.to_u64()].args.len() != sig.generics.len() { return OriginRes.Cut }
+-            closed_memo_write_frame(mut cache.frames, fk, ClosedState.Visiting)
+-            cache.local_frames.push(fk)
+-            if sig_origin(sig) is Option.Some(origin) && is_scope_ref_origin(origin) {
+-                if matches_scope_origin(origin, want) {
+-                    cache.frames[fk] = ClosedState.Found
+-                    return OriginRes.Found
++    let w = OriginWalk {}
++    let left: Vec<TypeStep> = [TypeStep { a: start, nest: depth, parent: std.u32.MAX }]
++    let instances = 0u64
++    while left.len() != 0 {
++        let at = left.pop() ?? break
++        if at.nest >= MAX_TYPE_DEPTH { w.cuts.push(at.parent); continue }
++        let a = try { tm_arg(dh, types, env, 0, memo, at.a.home, at.a.ty)? } catch { blood.Unsupported { .. } => { w.cuts.push(at.parent); continue } }
++        let table = memo.keys[a.home.to_u64()].table
++        let ai = blood.Ordinal.index(a.ty)
++        let sn = tm_shape_at(types, env, table, ai)
++        match sn {
++            ShapeNode.Missing => w.cuts.push(at.parent)
++            ShapeNode.Closure => { if want is ScopeOriginKind.Closure { w.hits.push(at.parent) } }
++            ShapeNode.Elem | ShapeNode.Tuple => {
++                let key = OriginNodeKey { a, want: wi.to_u8() }
++                if w.node_at.get_cloned(key) is Option.Some(known) { w.lead(at.parent, known); continue }
++                let st = closed_memo_get_node(cache.nodes, key)
++                if st == ClosedState.Found { w.hits.push(at.parent) }
++                if st != ClosedState.Unknown { continue }
++                let me = w.add(OriginMark.Node { key }, at.parent)
++                w.node_at.insert(key, me)
++                if sn is ShapeNode.Elem { elem } { left.push(TypeStep { a: ArgKey { home: a.home, ty: elem }, nest: at.nest, parent: me }) }
++                if sn is ShapeNode.Tuple { len } {
++                    for idx in 0..len {
++                        if tm_tuple_item(types, env, table, ai, idx) is Option.Some(item) { left.push(TypeStep { a: ArgKey { home: a.home, ty: item }, nest: at.nest, parent: me }) }
++                        else { w.cuts.push(me) }
++                    }
+                 }
+-                return OriginRes.Miss
+             }
+-            let scope = memo.keys[id.to_u64()].scope
+-            let res = match sig.node {
+-                blood.SigNode.Struct { fields, .. } => for f in fields {
+-                    let r = key_has_origin_walk(dh, types, env, mut memo, mut cache, ArgKey { home: id, ty: f.ty }, want, depth + 1u32)
+-                    if !(r is OriginRes.Miss) { break r }
+-                } else { OriginRes.Miss }
+-                blood.SigNode.Enum { variants, .. } => if scope is VariantScope.One { index: v } && v >= variants.len() {
+-                    OriginRes.Cut
+-                } else {
+-                    let stop = Option<OriginRes>.None
+-                    for vi in 0..variants.len() {
+-                        if scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi) {
+-                            for f in variants[vi].fields {
+-                                let r = key_has_origin_walk(dh, types, env, mut memo, mut cache, ArgKey { home: id, ty: f.ty }, want, depth + 1u32)
+-                                if !(r is OriginRes.Miss) { stop = Option<OriginRes>.Some(r); break }
++            ShapeNode.Nominal => {
++                let id = try { tm_open(dh, types, env, 0, mut memo, a)? } catch { blood.Unsupported { .. } => { w.cuts.push(at.parent); continue } }
++                let fk = id.to_u64() * 3u64 + wi
++                if w.frame_at.get_cloned(fk) is Option.Some(known) { w.lead(at.parent, known); continue }
++                let st = if fk < cache.frames.len() { cache.frames[fk] } else { ClosedState.Unknown }
++                if st == ClosedState.Found { w.hits.push(at.parent) }
++                if st != ClosedState.Unknown { continue }
++                let TypeTable.Sig { row } = memo.keys[id.to_u64()].table else { w.cuts.push(at.parent); continue }
++                let r = row.to_u64()
++                if r >= env.sig_count() { w.cuts.push(at.parent); continue }
++                let sig = env.sig_view(r)
++                let args = memo.keys[id.to_u64()].args.len()
++                if args != sig.generics.len() { w.cuts.push(at.parent); continue }
++                let Option.Some(nest) = type_step_into(args, at.nest, mut instances) else {
++                    // Instances that branch without end: nothing met so far is settled, and the memo is as it was.
++                    if instances > ORIGIN_INSTANCE_LIMIT { return OriginRes.Cut }
++                    w.cuts.push(at.parent)
++                    continue
++                }
++                let me = w.add(OriginMark.Frame { fk }, at.parent)
++                w.frame_at.insert(fk, me)
++                if sig_origin(sig) is Option.Some(origin) && is_scope_ref_origin(origin) {
++                    if matches_scope_origin(origin, want) { w.hits.push(me) }
++                    continue
++                }
++                let scope = memo.keys[id.to_u64()].scope
++                match sig.node {
++                    blood.SigNode.Struct { fields, .. } => { for f in fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: me }) } }
++                    blood.SigNode.Enum { variants, .. } => {
++                        if scope is VariantScope.One { index: v } && v >= variants.len() { w.cuts.push(me); continue }
++                        for vi in 0..variants.len() {
++                            if scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi) {
++                                for f in variants[vi].fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: me }) }
+                             }
+                         }
+-                        if stop is Option.Some { break }
+                     }
+-                    stop ?? OriginRes.Miss
++                    blood.SigNode.Refined { base } => left.push(TypeStep { a: ArgKey { home: id, ty: base }, nest, parent: me })
++                    _ => ()
+                 }
+-                blood.SigNode.Refined { base } => key_has_origin_walk(dh, types, env, mut memo, mut cache, ArgKey { home: id, ty: base }, want, depth + 1u32)
+-                _ => OriginRes.Miss
+             }
+-            if res is OriginRes.Found { cache.frames[fk] = ClosedState.Found }
+-            res
++            ShapeNode.Other => ()
+         }
+-        _ => OriginRes.Miss
+     }
++    origin_settle(mut cache, w)
+ }
+ 
+ priv fn key_has_origin(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut memo: TypeMemo, mut cache: OriginMemo, start: ArgKey, want: ScopeOriginKind, depth: u32) -> bool {
+-    let closed = key_has_origin_walk(dh, types, env, mut memo, mut cache, start, want, depth) is OriginRes.Miss
+-    closed_memo_finish_frames(mut cache.frames, mut cache.local_frames, closed)
+-    closed_memo_finish_nodes(mut cache.nodes, mut cache.local_nodes, closed)
+-    !closed
++    !(key_has_origin_walk(dh, types, env, mut memo, mut cache, start, want, depth) is OriginRes.Miss)
+ }
+ 
+ @inline
+@@ -451,63 +506,61 @@ priv fn type_has_task(d: BodyDomains, ty: blood.TyId) -> bool {
+     ti < d.type_own.len() && d.type_own[ti].is_task
+ }
+ 
++/// Whether `start` holds a closure behind a `view`, a `mut`, a slice, an array or a `buf`. Each type once over
++/// all calls with the same `seen_frames` and `seen_nodes`, as in `key_has_origin_walk`.
+ priv fn check_body_wrapped_closure_walk(dh: blood.Hash, types: blood.Types, env: blood.Sigs, mut m: TypeMemo, mut om: OriginMemo, start: ArgKey, depth: u32, mut seen_frames: Vec<bool>, mut seen_nodes: Map<u64, bool>) -> bool {
+-    if depth >= MAX_TYPE_DEPTH { return true }
+-    let sk: u64 = (start.home.to_u64() << 32) | blood.Ordinal.index(start.ty)
+-    if seen_nodes.get_cloned(sk) is Option.Some { return false }
+-    seen_nodes.insert(sk, true)
+-    let a = try { tm_arg(dh, types, env, 0, m, start.home, start.ty)? } catch { blood.Unsupported { .. } => return true }
+-    let ak: u64 = (a.home.to_u64() << 32) | blood.Ordinal.index(a.ty)
+-    if ak != sk && seen_nodes.get_cloned(ak) is Option.Some { return false }
+-    seen_nodes.insert(ak, true)
+-    let table = m.keys[a.home.to_u64()].table
+-    let ai = blood.Ordinal.index(a.ty)
+-    match tm_shape_at(types, env, table, ai) {
+-        ShapeNode.Missing => true
+-        ShapeNode.Elem { elem } =>
+-            key_has_origin(dh, types, env, mut m, mut om, ArgKey { home: a.home, ty: elem }, ScopeOriginKind.Closure, 0u32)
+-        ShapeNode.Tuple { len } => {
+-            for idx in 0..len {
+-                let Option.Some(it) = tm_tuple_item(types, env, table, ai, idx) else { return true }
+-                if check_body_wrapped_closure_walk(dh, types, env, mut m, mut om, ArgKey { home: a.home, ty: it }, depth + 1u32, mut seen_frames, mut seen_nodes) { return true }
+-            }
+-            false
+-        }
+-        ShapeNode.Nominal => {
+-            let id = try { tm_open(dh, types, env, 0, mut m, a)? } catch { blood.Unsupported { .. } => return true }
+-            let iu = id.to_u64()
+-            compiler.grow_to(mut seen_frames, iu + 1u64, false)
+-            if seen_frames[iu] { return false }
+-            seen_frames[iu] = true
+-            let TypeTable.Sig { row } = m.keys[iu].table else { return false }
+-            let r = row.to_u64()
+-            if r >= env.sig_count() { return true }
+-            let sig = env.sig_view(r)
+-            match sig.node {
+-                blood.SigNode.Struct { fields, .. } => {
+-                    for f in fields {
+-                        if check_body_wrapped_closure_walk(dh, types, env, mut m, mut om, ArgKey { home: id, ty: f.ty }, depth + 1u32, mut seen_frames, mut seen_nodes) { return true }
+-                    }
+-                    false
++    let left: Vec<TypeStep> = [TypeStep { a: start, nest: depth, parent: std.u32.MAX }]
++    let instances = 0u64
++    while left.len() != 0 {
++        let at = left.pop() ?? break
++        if at.nest >= MAX_TYPE_DEPTH { return true }
++        let sk: u64 = (at.a.home.to_u64() << 32) | blood.Ordinal.index(at.a.ty)
++        if seen_nodes.get_cloned(sk) is Option.Some { continue }
++        seen_nodes.insert(sk, true)
++        let a = try { tm_arg(dh, types, env, 0, m, at.a.home, at.a.ty)? } catch { blood.Unsupported { .. } => return true }
++        let ak: u64 = (a.home.to_u64() << 32) | blood.Ordinal.index(a.ty)
++        if ak != sk && seen_nodes.get_cloned(ak) is Option.Some { continue }
++        seen_nodes.insert(ak, true)
++        let table = m.keys[a.home.to_u64()].table
++        let ai = blood.Ordinal.index(a.ty)
++        match tm_shape_at(types, env, table, ai) {
++            ShapeNode.Missing => return true
++            ShapeNode.Elem { elem } => { if key_has_origin(dh, types, env, mut m, mut om, ArgKey { home: a.home, ty: elem }, ScopeOriginKind.Closure, 0u32) { return true } }
++            ShapeNode.Tuple { len } => {
++                for idx in 0..len {
++                    let Option.Some(it) = tm_tuple_item(types, env, table, ai, idx) else { return true }
++                    left.push(TypeStep { a: ArgKey { home: a.home, ty: it }, nest: at.nest, parent: at.parent })
+                 }
+-                blood.SigNode.Enum { variants, .. } => {
+-                    let scope = m.keys[iu].scope
+-                    if scope is VariantScope.One { index: v } && v >= variants.len() { return true }
+-                    for vi in 0..variants.len() {
+-                        if !(scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi)) { continue }
+-                        for f in variants[vi].fields {
+-                            if check_body_wrapped_closure_walk(dh, types, env, mut m, mut om, ArgKey { home: id, ty: f.ty }, depth + 1u32, mut seen_frames, mut seen_nodes) { return true }
++            }
++            ShapeNode.Nominal => {
++                let id = try { tm_open(dh, types, env, 0, mut m, a)? } catch { blood.Unsupported { .. } => return true }
++                let iu = id.to_u64()
++                compiler.grow_to(mut seen_frames, iu + 1u64, false)
++                if seen_frames[iu] { continue }
++                seen_frames[iu] = true
++                let TypeTable.Sig { row } = m.keys[iu].table else { continue }
++                let r = row.to_u64()
++                if r >= env.sig_count() { return true }
++                let sig = env.sig_view(r)
++                let Option.Some(nest) = type_step_into(m.keys[iu].args.len(), at.nest, mut instances) else { return true }
++                match sig.node {
++                    blood.SigNode.Struct { fields, .. } => { for f in fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: at.parent }) } }
++                    blood.SigNode.Enum { variants, .. } => {
++                        let scope = m.keys[iu].scope
++                        if scope is VariantScope.One { index: v } && v >= variants.len() { return true }
++                        for vi in 0..variants.len() {
++                            if !(scope is VariantScope.Any || (scope is VariantScope.One { index: v } && v == vi)) { continue }
++                            for f in variants[vi].fields { left.push(TypeStep { a: ArgKey { home: id, ty: f.ty }, nest, parent: at.parent }) }
+                         }
+                     }
+-                    false
++                    blood.SigNode.Refined { base } => left.push(TypeStep { a: ArgKey { home: id, ty: base }, nest, parent: at.parent })
++                    _ => ()
+                 }
+-                blood.SigNode.Refined { base } =>
+-                    check_body_wrapped_closure_walk(dh, types, env, mut m, mut om, ArgKey { home: id, ty: base }, depth + 1u32, mut seen_frames, mut seen_nodes)
+-                _ => false
+             }
++            _ => ()
+         }
+-        _ => false
+     }
++    false
+ }
+ 
+ /// True when any instantiated type in `g.types` places a `TyNode.Closure` inside `view`, `mut`,
+diff --git a/compiler/own/types_p1_tests.blood b/compiler/own/types_p1_tests.blood
+index 65b209a6..31301182 100644
+--- a/compiler/own/types_p1_tests.blood
++++ b/compiler/own/types_p1_tests.blood
+@@ -186,8 +186,6 @@ priv fn p1_scope_sigs() -> blood.Sigs {
+ }
+ 
+ priv fn p1_assert_no_visiting(cache: OriginMemo) {
+-    assert cache.local_frames.len() == 0u64
+-    assert cache.local_nodes.len() == 0u64
+     for st in cache.frames { assert st != ClosedState.Visiting }
+ }
+ 
+@@ -234,13 +232,13 @@ test "own types P1: key_has_origin runs in linear time on a deep shared tuple DA
+     assert !key_has_origin(dh, types, env, mut memo, mut cache, kp, ScopeOriginKind.ScopeFrame, 24u32)
+     p1_assert_no_visiting(cache)
+ 
+-    // Fresh memo: truncated depth 24 fails closed and rolls back without poisoning depth 23.
++    // Fresh memo: a start too deep fails closed and leaves nothing behind; the 40 tuples below any other start are no depth.
+     let memo2 = type_memo_new()
+     let cache2 = origin_memo_new()
+-    assert key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, 24u32)
++    assert key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH)
+     assert closed_memo_get_node(cache2.nodes, OriginNodeKey { a: kp, want: 0u8 }) == ClosedState.Unknown
+     p1_assert_no_visiting(cache2)
+-    assert !key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, 23u32)
++    assert !key_has_origin(dh, types, env, mut memo2, mut cache2, kp, ScopeOriginKind.ScopeFrame, 24u32)
+     p1_assert_no_visiting(cache2)
+ }
+ 
+@@ -294,14 +292,12 @@ test "own types P1: key_has_origin runs in linear time on a deep shared nominal
+     let a40 = ArgKey { home: 0u32, ty: blood.Ordinal.of(0u64) }
+     let a5 = ArgKey { home: 0u32, ty: blood.Ordinal.of(1u64) }
+ 
+-    // Truncated A5 at depth 58 and 59 fails closed and rolls back every visited frame to unknown.
++    // A start too deep fails closed and rolls back every visited frame to unknown.
+     let memo = type_memo_new()
+     let cache = origin_memo_new()
+-    assert key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 59u32)
++    assert key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, MAX_TYPE_DEPTH)
+     for st in cache.frames { assert st == ClosedState.Unknown }
+-    assert key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 58u32)
+-    for st in cache.frames { assert st == ClosedState.Unknown }
+-    // Once proved closed at depth 57, A5 is permanently Absent (also false at 58 and 0).
++    // A path of six types says nothing about depth. Once proved closed, A5 is permanently Absent.
+     assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 57u32)
+     assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 58u32)
+     assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a5, ScopeOriginKind.ScopeFrame, 0u32)
+@@ -309,21 +305,19 @@ test "own types P1: key_has_origin runs in linear time on a deep shared nominal
+     assert !key_has_origin(dh, types, env_plain, mut memo, mut cache, a40, ScopeOriginKind.ScopeFrame, 23u32)
+     p1_assert_no_visiting(cache)
+ 
+-    // On a fresh memo, A40 at depth 23 cuts and rolls back, then depth 22 completes linearly.
++    // On a fresh memo, A40 from any start: its 41 types are no depth.
+     let memo_cut = type_memo_new()
+     let cache_cut = origin_memo_new()
+-    assert key_has_origin(dh, types, env_plain, mut memo_cut, mut cache_cut, a40, ScopeOriginKind.ScopeFrame, 23u32)
+-    for st in cache_cut.frames { assert st == ClosedState.Unknown }
++    assert !key_has_origin(dh, types, env_plain, mut memo_cut, mut cache_cut, a40, ScopeOriginKind.ScopeFrame, 23u32)
+     assert !key_has_origin(dh, types, env_plain, mut memo_cut, mut cache_cut, a40, ScopeOriginKind.ScopeFrame, 22u32)
+     p1_assert_no_visiting(cache_cut)
+ 
+-    // A 65-deep chain from depth 0 hits MAX_TYPE_DEPTH (Cut = true) and rolls back cleanly.
++    // A chain of more types than MAX_TYPE_DEPTH closes like a short one.
+     let env65 = p1_nominal_dag_env(65u64, false)
+     let types65 = blood.Types { nodes: [blood.TyNode.Named { slot: p1_slot(66u16), args: [] }] }
+     let memo65 = type_memo_new()
+     let cache65 = origin_memo_new()
+-    assert key_has_origin(dh, types65, env65, mut memo65, mut cache65, ArgKey { home: 0u32, ty: blood.Ordinal.of(0u64) }, ScopeOriginKind.ScopeFrame, 0u32)
+-    for st in cache65.frames { assert st == ClosedState.Unknown }
++    assert !key_has_origin(dh, types65, env65, mut memo65, mut cache65, ArgKey { home: 0u32, ty: blood.Ordinal.of(0u64) }, ScopeOriginKind.ScopeFrame, 0u32)
+     p1_assert_no_visiting(cache65)
+ 
+     // Same depth-40 DAG with ScopeFrame at the leaf returns true for ScopeFrame and false for Task.
+@@ -410,7 +404,7 @@ test "own types P1: key_has_origin handles cycles without poisoning non-witness
+     let kc = ArgKey { home: 0u32, ty: t3 }
+ 
+     // A explores B (back-edge to A), D (to B), and Clean before finding ScopeFrame.
+-    // Only A/ScopeFrame stay Found; B, D, and Clean must roll back to unknown (not Absent).
++    // A, ScopeFrame, B and D (both lead back to A) are Found, Clean is Absent, all by one walk.
+     assert key_has_origin(dh, types, env, mut memo, mut cache, ka, ScopeOriginKind.ScopeFrame, 0u32)
+     p1_assert_no_visiting(cache)
+     assert key_has_origin(dh, types, env, mut memo, mut cache, kd, ScopeOriginKind.ScopeFrame, 0u32)
+@@ -466,12 +460,11 @@ test "own types P1: key_has_origin closes cyclic DAGs in linear time across asce
+     }
+     p1_assert_no_visiting(cache)
+ 
+-    // On a fresh memo, C40 at depth 22 reaches C40 again at depth 64 (Cut), rolls back, then passes at 21.
++    // On a fresh memo, C40 reaches C40 again after 42 types: seen already, and no depth.
+     let memo_fresh = type_memo_new()
+     let cache_fresh = origin_memo_new()
+     let c40 = ArgKey { home: 0u32, ty: blood.Ordinal.of(40u64) }
+-    assert key_has_origin(dh, types40, env40, mut memo_fresh, mut cache_fresh, c40, ScopeOriginKind.ScopeFrame, 22u32)
+-    for st in cache_fresh.frames { assert st == ClosedState.Unknown }
++    assert !key_has_origin(dh, types40, env40, mut memo_fresh, mut cache_fresh, c40, ScopeOriginKind.ScopeFrame, 22u32)
+     assert !key_has_origin(dh, types40, env40, mut memo_fresh, mut cache_fresh, c40, ScopeOriginKind.ScopeFrame, 21u32)
+     p1_assert_no_visiting(cache_fresh)
+ 
+@@ -601,7 +594,7 @@ test "own types P1: key_has_origin resolves a 15-level 4-way nested cyclic diamo
+     p1_assert_no_visiting(cache_sf)
+ }
+ 
+-test "own types P1: key_has_origin fails closed and rolls back on visit limit and unresolved nominal" {
++test "own types P1: key_has_origin walks thousands of tuples and fails closed on an unresolved nominal" {
+     let env = p1_scope_sigs()
+     let dh = blood.zero_hash()
+     let nodes: Vec<blood.TyNode> = [blood.TyNode.Int { signed: false, bits: 64 }]
+@@ -621,9 +614,9 @@ test "own types P1: key_has_origin fails closed and rolls back on visit limit an
+     let cache = origin_memo_new()
+     let root = ArgKey { home: 0u32, ty: blood.Ordinal.of(root_idx) }
+     let leaf_tup = ArgKey { home: 0u32, ty: blood.Ordinal.of(1u64) }
+-    assert key_has_origin(dh, types, env, mut memo, mut cache, root, ScopeOriginKind.ScopeFrame, 0u32)
+-    assert closed_memo_get_node(cache.nodes, OriginNodeKey { a: root, want: 0u8 }) == ClosedState.Unknown
+-    assert closed_memo_get_node(cache.nodes, OriginNodeKey { a: leaf_tup, want: 0u8 }) == ClosedState.Unknown
++    assert !key_has_origin(dh, types, env, mut memo, mut cache, root, ScopeOriginKind.ScopeFrame, 0u32)
++    assert closed_memo_get_node(cache.nodes, OriginNodeKey { a: root, want: 0u8 }) == ClosedState.Absent
++    assert closed_memo_get_node(cache.nodes, OriginNodeKey { a: leaf_tup, want: 0u8 }) == ClosedState.Absent
+     p1_assert_no_visiting(cache)
+     assert !key_has_origin(dh, types, env, mut memo, mut cache, leaf_tup, ScopeOriginKind.ScopeFrame, 0u32)
+ 
+@@ -763,7 +756,7 @@ test "own types P1: special-origin wrong generic arity fails closed without cach
+     p1_assert_no_visiting(cache)
+ }
+ 
+-test "own types P1: special-origin instantiations charge ORIGIN_VISIT_LIMIT and roll back on Cut" {
++test "own types P1: thousands of special-origin instances are each looked at once" {
+     let sf = p1_struct_sig(blood.STD_TASKS_SCOPE_FRAME_ORIGIN, [], [], [], false)
+     let tk = p1_struct_sig(
+         blood.STD_TASKS_TASK_ORIGIN,
+@@ -791,13 +784,105 @@ test "own types P1: special-origin instantiations charge ORIGIN_VISIT_LIMIT and
+     let cache = origin_memo_new()
+     let root = ArgKey { home: 0u32, ty: blood.Ordinal.of(root_idx) }
+ 
+-    // 4100 distinct Task<T_i, u64> frames exceed ORIGIN_VISIT_LIMIT = 4096 -> Cut (true) with full rollback.
+-    assert key_has_origin(dh, types, env, mut memo, mut cache, root, ScopeOriginKind.ScopeFrame, 0u32)
+-    assert cache.local_frames.len() == 0u64
+-    assert cache.local_nodes.len() == 0u64
+-    assert closed_memo_get_node(cache.nodes, OriginNodeKey { a: root, want: 0u8 }) == ClosedState.Unknown
+-    assert cache.frames.len() >= 8190u64
+-    for st in cache.frames { assert st == ClosedState.Unknown }
++    // 4100 distinct Task<T_i, u64>: none of them is a ScopeFrame, and each is a Task.
++    assert !key_has_origin(dh, types, env, mut memo, mut cache, root, ScopeOriginKind.ScopeFrame, 0u32)
++    assert closed_memo_get_node(cache.nodes, OriginNodeKey { a: root, want: 0u8 }) == ClosedState.Absent
++    assert key_has_origin(dh, types, env, mut memo, mut cache, root, ScopeOriginKind.Task, 0u32)
++    p1_assert_no_visiting(cache)
++}
++
++/// `n` structs without parameters, each with a field of the next one and two numbers; the last holds `last`.
++priv fn p1_long_program(n: u64, last: blood.TyNode) -> blood.Sigs {
++    let sigs: Vec<blood.Sig> = []
++    let edges: Vec<Vec<Option<u32>>> = []
++    let names: Vec<str> = []
++    for i in 0..n {
++        let next = if i + 1u64 == n { last.clone() } else { blood.TyNode.Named { slot: p1_slot(0u16), args: [] } }
++        let nodes: Vec<blood.TyNode> = [blood.TyNode.Int { signed: false, bits: 64 }, move next]
++        sigs.push(p1_struct_sig(blood.NominalOrigin { a: 7000u64 + i, b: 1u64 }, move nodes, [], [p1_field("a", blood.Ordinal.of(0u64)), p1_field("next", blood.Ordinal.of(1u64)), p1_field("b", blood.Ordinal.of(0u64))], false))
++        edges.push([if i + 1u64 == n { Option<u32>.None } else { Option.Some((i + 1u64).to_u32()) }])
++        names.push("app.S$i")
++    }
++    p1_env(move sigs, move edges, move names)
++}
++
++test "own types P1: a program of more types than any limit is walked to its end" {
++    let types = blood.Types { nodes: [blood.TyNode.Named { slot: p1_slot(0u16), args: [] }] }
++    let dh = blood.zero_hash()
++    let root = ArgKey { home: 0u32, ty: blood.Ordinal.of(0u64) }
++    // One long path through 6000 types: neither their number nor the length of the path is a depth.
++    let plain = p1_long_program(6000u64, blood.TyNode.Int { signed: false, bits: 8 })
++    let memo = type_memo_new()
++    let cache = origin_memo_new()
++    for want in [ScopeOriginKind.ScopeFrame, ScopeOriginKind.Closure] { assert !key_has_origin(dh, types, plain, mut memo, mut cache, root, want, 0u32) }
++    assert !sg_key_has_param(dh, types, plain, mut memo, root)
++    // What stands at its very end is found, and everything on the way is known to reach it.
++    let held = p1_long_program(6000u64, blood.TyNode.Closure { params: [], ret: blood.Ordinal.of(0u64), forwards_fails: false })
++    let memo2 = type_memo_new()
++    let cache2 = origin_memo_new()
++    assert key_has_origin(dh, types, held, mut memo2, mut cache2, root, ScopeOriginKind.Closure, 0u32)
++    assert !key_has_origin(dh, types, held, mut memo2, mut cache2, root, ScopeOriginKind.ScopeFrame, 0u32)
++    assert sg_key_has_param(dh, types, held, mut memo2, root)
++    p1_assert_no_visiting(cache2)
++    let found = 0u64
++    for st in cache2.frames { if st == ClosedState.Found { found += 1u64 } }
++    assert found == 6000u64
++}
++
++priv fn p1_holds_one(k: u64, node: blood.TyNode) -> blood.Sig {
++    p1_struct_sig(blood.NominalOrigin { a: 71u64, b: k }, [node.clone()], [], [p1_field("x", blood.Ordinal.of(0u64))], false)
++}
++
++priv fn p1_holds_two(k: u64) -> blood.Sig {
++    let nodes: Vec<blood.TyNode> = [blood.TyNode.Named { slot: p1_slot(0u16), args: [] }, blood.TyNode.Named { slot: p1_slot(1u16), args: [] }]
++    p1_struct_sig(blood.NominalOrigin { a: 71u64, b: k }, move nodes, [], [p1_field("x", blood.Ordinal.of(0u64)), p1_field("y", blood.Ordinal.of(1u64))], false)
++}
++
++priv fn p1_count(cache: OriginMemo, want: ClosedState) -> u64 {
++    let n = 0u64
++    for st in cache.frames { if st == want { n += 1u64 } }
++    n
++}
++
++test "own types P1: one walk settles everything it met, also when the answer is yes" {
++    // struct Yes { c: closure }, struct No { n: u64 }, struct Both { yes: Yes, no: No }, struct Bad { x: unresolved }, struct All { bad: Bad, both: Both }
++    let t0: blood.TyId = blood.Ordinal.of(0u64)
++    let t1: blood.TyId = blood.Ordinal.of(1u64)
++    let u: blood.TyNode = blood.TyNode.Int { signed: false, bits: 64 }
++    let env = p1_env(
++        [p1_holds_one(0u64, blood.TyNode.Closure { params: [], ret: t0, forwards_fails: false }), p1_holds_one(1u64, u), p1_holds_two(2u64), p1_holds_one(3u64, blood.TyNode.Named { slot: p1_slot(9u16), args: [] }), p1_holds_two(4u64)],
++        [[], [], [Option.Some(0u32), Option.Some(1u32)], [], [Option.Some(3u32), Option.Some(2u32)]],
++        ["p.Yes", "p.No", "p.Both", "p.Bad", "p.All"],
++    )
++    let types = blood.Types { nodes: [blood.TyNode.Named { slot: p1_slot(4u16), args: [] }, blood.TyNode.Named { slot: p1_slot(1u16), args: [] }] }
++    let memo = type_memo_new()
++    let cache = origin_memo_new()
++    assert key_has_origin(blood.zero_hash(), types, env, mut memo, mut cache, ArgKey { home: 0u32, ty: t0 }, ScopeOriginKind.Closure, 0u32)
++    // All, Both and Yes lead to the closure; No is settled too; Bad can't be followed and stays open.
++    assert p1_count(cache, ClosedState.Found) == 3u64
++    assert p1_count(cache, ClosedState.Absent) == 1u64
++    let looked = memo.keys.len()
++    assert !key_has_origin(blood.zero_hash(), types, env, mut memo, mut cache, ArgKey { home: 0u32, ty: t1 }, ScopeOriginKind.Closure, 0u32)
++    assert memo.keys.len() == looked
++}
++
++test "own types P1: an instance that nests without end is still cut" {
++    // struct N<T> { next: buf<N<(T, T)>>, n: u64 }
++    let t0: blood.TyId = blood.Ordinal.of(0u64)
++    let nodes: Vec<blood.TyNode> = [
++        blood.TyNode.Param { index: 0u32 }
++        blood.TyNode.Tuple { items: [t0, t0] }
++        blood.TyNode.Named { slot: p1_slot(0u16), args: [blood.Ordinal.of(1u64)] }
++        blood.TyNode.Buf { elem: blood.Ordinal.of(2u64) }
++        blood.TyNode.Int { signed: false, bits: 64 }
++    ]
++    let sig = p1_struct_sig(blood.NominalOrigin { a: 7u64, b: 9u64 }, move nodes, [blood.SigGeneric { bounds: [] }], [p1_field("next", blood.Ordinal.of(3u64)), p1_field("n", blood.Ordinal.of(4u64))], false)
++    let env = p1_env([move sig], [[Option.Some(0u32)]], ["app.N"])
++    let types = blood.Types { nodes: [blood.TyNode.Int { signed: false, bits: 64 }, blood.TyNode.Named { slot: p1_slot(0u16), args: [t0] }] }
++    let memo = type_memo_new()
++    let cache = origin_memo_new()
++    assert key_has_origin(blood.zero_hash(), types, env, mut memo, mut cache, ArgKey { home: 0u32, ty: blood.Ordinal.of(1u64) }, ScopeOriginKind.Closure, 0u32)
++    p1_assert_no_visiting(cache)
+ }
+ 
+ priv fn p1_walk_feature_at(g: TypeGrants, types: blood.Types, env: blood.Sigs, mut m: TypeMemo, q: TypeQ, ty: blood.TyId, depth: u32) -> Option<blood.Feature> {
+diff --git a/compiler/own/types_tests.blood b/compiler/own/types_tests.blood
+index 10041152..c9e52e30 100644
+--- a/compiler/own/types_tests.blood
++++ b/compiler/own/types_tests.blood
+@@ -2797,12 +2797,12 @@ test "own types: collect_view_paths cut flag, unused-type vpath skip, and seed_o
+     assert !tt_has_catch_all(d_skip, blood.Ordinal.of(0))
+     assert !tt_has_catch_all(d_skip, blood.Ordinal.of(1))
+ 
+-    // Unused Cycle<view u64> (3) still warms pre_cl_om so a 62-deep wrapper does not cut at
+-    // MAX_TYPE_DEPTH into a catch-all root, while a used Cycle<Closure> (5) stays a catch-all.
++    // A 62-deep wrapper of Cycle<view u64> is no catch-all root, warm or cold, while a used
++    // Cycle<Closure> (5) stays one.
+     let g_deep = tt_empty_cfg_with_locals(move deep_nodes, [deep_ty, 5])?
+     let m_cold = type_memo_new()
+     let om_cold = origin_memo_new()
+-    assert key_has_origin(blood.zero_hash(), g_deep.types, env, mut m_cold, mut om_cold, ArgKey { home: 0u32, ty: blood.Ordinal.of(deep_ty) }, ScopeOriginKind.Closure, 0u32)
++    assert !key_has_origin(blood.zero_hash(), g_deep.types, env, mut m_cold, mut om_cold, ArgKey { home: 0u32, ty: blood.Ordinal.of(deep_ty) }, ScopeOriginKind.Closure, 0u32)
+     let d_deep = build_body_domains(g_deep, env)?
+     assert !tt_has_catch_all(d_deep, blood.Ordinal.of(0))
+     assert tt_has_catch_all(d_deep, blood.Ordinal.of(1))
+-- 
+2.52.0.windows.1
+

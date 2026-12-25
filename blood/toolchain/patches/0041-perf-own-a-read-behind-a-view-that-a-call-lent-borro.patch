@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 03:10:24 +1100
+Subject: [PATCH 41/45] perf(own): a read behind a view that a call lent
+ borrows when the call also got a bare variant, a bool or a text
+
+`world.rows(.States).states` as a slice, in a `for` or a `let` cloned the whole field: every argument that was no number
+and no view parameter counted as something that may lend. A value this body made of plain numbers or of nothing (an enum
+variant without fields, a worked out `bool`, a text literal) holds no loan and owns nothing, and a field that is worth a
+clone cannot lie in it. A receiver that is a `let` or another call, and a trait's method, still clone.
+
+Written by the round hidden-copies.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/own/plan/borrows/lent.blood | 36 +++++++++++++++++++++++++++-
+ compiler/own/plan_tests.blood        | 20 ++++++++++++++++
+ 2 files changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/own/plan/borrows/lent.blood b/compiler/own/plan/borrows/lent.blood
+index 36417044..90edec56 100644
+--- a/compiler/own/plan/borrows/lent.blood
++++ b/compiler/own/plan/borrows/lent.blood
+@@ -84,11 +84,45 @@ priv fn plan_view_def_loans_safe(env: blood.cfg.WriteEnv, g: blood.cfg.Cfg, drop
+     let blood.cfg.Op.Call { callee, args, evidence, conventions } = g.op_view(def_oi) else { return false }
+     if !plan_call_header_loans_ok(env, def_oi, callee, args, evidence, conventions) { return false }
+     for j in 0..args.len() {
+-        if !(plan_call_arg_loan(env, g, drops, args[j], conventions[j]) is CallArgLoan.Seen) { return false }
++        if plan_call_arg_loan(env, g, drops, args[j], conventions[j]) is CallArgLoan.Seen { continue }
++        if conventions[j] is blood.Binder.Mut { return false }
++        let blood.cfg.Arg.Temp { temp: given } = args[j] else { return false }
++        if !plan_temp_lends_nothing(env, g, defs, given) { return false }
+     }
+     true
+ }
+ 
++/// Whether `temp` is a value this body made of plain numbers or of nothing: the variant of an enum
++/// without fields (`world.rows(.States)`), a `bool` it worked out (`i > 3`), a text literal. Such a
++/// register holds no loan (`own_call_copy_reg` hands a result only the loans of its registers) and
++/// owns nothing, so no drop of it can end what the result borrows. Without this one enum among the
++/// arguments of a call that lends a view, every read behind that view (`world.rows(.States).states`
++/// as a slice, in a `for` or a `let`) cloned the whole field.
++priv fn plan_temp_lends_nothing(env: blood.cfg.WriteEnv, g: blood.cfg.Cfg, defs: Vec<Option<blood.cfg.OpId>>, temp: blood.cfg.TempId) -> bool {
++    let ti = blood.Ordinal.index(temp)
++    if ti >= defs.len() { return false }
++    let def_oi = defs[ti] ?? return false
++    match g.op_view(def_oi) {
++        blood.cfg.Op.Make { shape, parts, .. } => {
++            if !(shape is blood.cfg.Shape.Enum | blood.cfg.Shape.Struct | blood.cfg.Shape.Tuple) { return false }
++            for part in parts { if !plan_loan_free_bits(env, g.temp_ty(part)) { return false } }
++            true
++        }
++        blood.cfg.Op.Pure { scalar, args, .. } => {
++            if !(scalar is blood.cfg.Scalar.Lit | blood.cfg.Scalar.Text | blood.cfg.Scalar.Unary | blood.cfg.Scalar.Binary) { return false }
++            for arg in args {
++                let ty = match arg {
++                    blood.cfg.Arg.Temp { temp: one } => g.temp_ty(one)
++                    blood.cfg.Arg.Site { site } => g.place_view(g.use_site(site).place).ty
++                }
++                if !plan_loan_free_bits(env, ty) { return false }
++            }
++            true
++        }
++        _ => false
++    }
++}
++
+ /// Per temp, whether it is a computed thin shared view (`plan_is_thin_shared_view`) whose call
+ /// lends only what the source checker sees (`plan_view_def_loans_safe`): a read through its
+ /// `Deref` may then borrow the viewed storage in place (`plan_borrowed_place`,
+diff --git a/compiler/own/plan_tests.blood b/compiler/own/plan_tests.blood
+index ef05a24e..7871945f 100644
+--- a/compiler/own/plan_tests.blood
++++ b/compiler/own/plan_tests.blood
+@@ -729,6 +729,26 @@ test "own plan gate: a view call's argument its from leaves out, written while t
+     assert gate_loans_closed(local)
+ }
+ 
++/// View calls given what a body makes of numbers or of nothing: an enum variant without fields, a `bool` it worked out, a text.
++priv const PT_MADE: str = "enum Which { A, B }\nfn pick(x: Sig, w: Which) -> view Sig from { x } { x }\nfn named(x: Sig, n: str) -> view Sig from { x } { x }\n"
++
++test "own plan gate: a view call given a bare enum variant, a worked out bool or a text literal lends in place and verifies" {
++    for (src, want) in [
++        ("${PT_MADE}fn e(x: Sig) -> u64 { let t = pick(x, Which.B).items; t.len }", ".e"),
++        ("${PT_MADE}fn n(x: Sig) -> u64 { let t = named(x, \"ab\").items; t.len }", ".n"),
++        ("${PT_FLAG}fn b(x: Sig, n: u64) -> u64 { let t = first_b(x, n > 3u64).items; t.len }", ".b"),
++        ("${PT_MADE}fn m(x: Sig) -> u64 { match pick(x, Which.A).node { Node.Struct { fields } => fields.len, _ => 0u64 } }", ".m"),
++        ("${PT_MADE}fn l(x: Sig, n: u64) -> u64 { let acc = 0u64; for i: u64 in 0..n { let t = pick(x, Which.B).items; acc = acc + t.len + i }; acc }", ".l"),
++    ] {
++        let run = gate_run("${PT_VIEW_DEFS}$src", want)?
++        assert pt_counted_deref_copies(run) == 0 && pt_deref_reads(run) > 0
++        assert gate_loans_closed(run)
++    }
++    // An enum that holds something may hold what the checker does not see: the copy stays.
++    let v = pt_view_verdict("enum Held { Some { s: Sig }, None }\nfn pick(x: Sig, w: Held) -> view Sig from { x } { x }\nfn h(x: Sig) -> u64 { let t = pick(x, Held.Some { s: Sig { node: Node.Leaf { n: 1u64 }, items: \"y\" } }).items; t.len }", ".h")?
++    assert v.stage == "ok" && v.copies > 0
++}
++
+ /// Sources whose view call may hand its result loans the checker never sees, so the read
+ /// through it keeps its copy: a fallible call (lowered to a payload read), a `move` argument
+ /// holding a view of a later-written `o`, a `move` parameter taken while the read lives, a view
+-- 
+2.52.0.windows.1
+

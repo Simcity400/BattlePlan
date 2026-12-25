@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 02:46:01 +1100
+Subject: [PATCH 42/45] fix(rt): a trim waits for the thread at the shelf, and
+ a refused commit is remembered
+
+- slab_shelf_empty gave up without a word when another thread held the shelf at that moment, so a
+  trim or the last thread's exit left 4 to 64 MiB there. It now sleeps until the shelf is let go,
+  100 ms at most, and answers whether it got it. Nobody who makes or frees a block waits.
+- When the host refused the next part of a chunk, every small block asked for it again. A refusal,
+  of a part or of a whole chunk, is now left alone for 512 asks, a slab's worth of blocks. A thread
+  refused a chunk was cut off from slabs for good; it now comes back to them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ std/rt/buf.blood        |   2 +-
+ std/rt/slab.blood       |  71 +++++++++++++++++------
+ std/rt/slab_tests.blood | 122 ++++++++++++++++++++++++++++++++++------
+ 3 files changed, 161 insertions(+), 34 deletions(-)
+
+diff --git a/std/rt/buf.blood b/std/rt/buf.blood
+index 7c4112b9..dc8f75bc 100644
+--- a/std/rt/buf.blood
++++ b/std/rt/buf.blood
+@@ -1830,7 +1830,7 @@ pub fn buf_flush() {
+     if table >= 8u64 {
+         slab_abandon_all(table)
+         // What an ordinary thread shelved goes with it, a pool's worker shelves nothing.
+-        if (tls_get(TLS_FLAGS) & POOL_WORKER_BIT) == 0u64 { slab_shelf_empty() }
++        if (tls_get(TLS_FLAGS) & POOL_WORKER_BIT) == 0u64 { let _ = slab_shelf_empty() }
+     }
+     if table >= 8u64 && buf_cache_ext_unused(table) {
+         rt_free(table);
+diff --git a/std/rt/slab.blood b/std/rt/slab.blood
+index 3e6c9475..ab280231 100644
+--- a/std/rt/slab.blood
++++ b/std/rt/slab.blood
+@@ -132,8 +132,8 @@ pub const SLAB_FULL: u64 = 2u64;
+ /// Where `%BufCacheExt` keeps the slab heads, after its fifteen free-list heads.
+ pub const SLAB_CELLS_AT: u64 = BUF_CACHE_CLASSES * 8u64;
+ /// The rest of the thread's slab words in `%BufCacheExt`: the next slab of its chunk never handed
+-/// out and the chunk's end, the slabs it keeps and how many, [[SLAB_SPENT]] once the host
+-/// refused it a chunk, and the count of slabs (active + kept) currently owned by this thread.
++/// out and the chunk's end, the slabs it keeps and how many, how many asks it lets pass after the host
++/// refused it memory ([[SLAB_SPENT]]), and the count of slabs (active + kept) currently owned by this thread.
+ pub const SLAB_CURSOR_AT: u64 = SLAB_CELLS_AT + SLAB_CLASSES * 24u64;
+ pub const SLAB_LIMIT_AT: u64 = SLAB_CURSOR_AT + 8u64;
+ pub const SLAB_KEPT_AT: u64 = SLAB_CURSOR_AT + 16u64;
+@@ -483,17 +483,18 @@ priv fn slab_chunk_unmap(c: u64, scrub: bool) {
+     let _ = rt_atomic_add_i64(root_at(ROOT_SLAB_LIVE), 0u64, -1)
+ }
+ 
+-/// The [[SLAB_SPENT_AT]] word of a thread the host refused a chunk: it carves from the host from
+-/// then on, and never pays another failing `mmap` per slab.
+-pub const SLAB_SPENT: u64 = 1u64;
++/// The [[SLAB_SPENT_AT]] word of a thread the host just refused a chunk or the next part of one: so many
++/// slabs it asks for in vain without troubling the host, one for each small block it makes meanwhile, and
++/// those blocks come from `malloc`. That is a slab's worth of the smallest blocks, so a refused thread asks
++/// the host no more often than one that gets what it asks for, and it carves again once there is memory.
++pub const SLAB_SPENT: u64 = SLAB_BYTES >> 5u64;
+ 
+-/// Claims a chunk for `table`'s thread; false when none could be had. A host that refuses the
+-/// `mmap` spends the thread's chances for good ([[SLAB_SPENT]]); a full set of [[SLAB_CHUNKS]] spends
+-/// nothing, since another thread's chunk may go back meanwhile.
++/// Claims a chunk for `table`'s thread; false when none could be had. A host that refuses it is left alone
++/// for a while ([[SLAB_SPENT]]); a full set of [[SLAB_CHUNKS]] spends nothing, since that is no call to the
++/// host and another thread's chunk may go back meanwhile.
+ @cold
+ @overflow(trap)
+ priv fn slab_chunk_claim(table: u64) -> bool {
+-    if rt_load_u64(table, SLAB_SPENT_AT) == SLAB_SPENT { return false }
+     let full: bool = rt_atomic_load_u64(root_at(ROOT_SLAB_LIVE), 0u64) >= SLAB_CHUNKS
+     let at: u64 = if full { 0u64 } else { slab_chunk_new_with(slab_commit_step(rt_load_u64(table, SLAB_OWNED_AT))) }
+     if at == 0u64 {
+@@ -509,7 +510,9 @@ priv fn slab_chunk_claim(table: u64) -> bool {
+ /// The shelf: the empty slabs the process keeps that no thread owns, linked through `SLAB_NEXT`, the
+ /// first one's `SLAB_PREV` their count. A slab on it names no owner and keeps its class and its free
+ /// bits, so a late free of one of its blocks traps `double_free` as on any freed block. It is held for
+-/// a few loads and stores, and no thread ever waits for it: who finds it in use goes to the host.
++/// a few loads and stores, and no thread that makes or frees a block ever waits for it: who finds it in use
++/// goes to the host. Only [[slab_shelf_empty]] waits. The lock word is `0` when it is free, `1` when it is
++/// held and `2` when it is held and somebody may wait for it.
+ @inline
+ @overflow(trap)
+ priv fn slab_shelf_hold() -> bool {
+@@ -519,7 +522,29 @@ priv fn slab_shelf_hold() -> bool {
+ 
+ @inline
+ @overflow(trap)
+-priv fn slab_shelf_let_go() { std.rt.atomic_store_at<u32>(root_at(ROOT_SHELF_LOCK), 0u32, std.sync.Ordering.Release) }
++priv fn slab_shelf_let_go() {
++    if std.rt.atomic_swap_at<u32>(root_at(ROOT_SHELF_LOCK), 0u32, std.sync.Ordering.Release) == 2u32 { std.rt.wake_all_u32_raw(root_at(ROOT_SHELF_LOCK)) }
++}
++
++/// How long [[slab_shelf_hold_waiting]] waits at most: 100 ms, several of a scheduler's time slices. Who
++/// holds the shelf needs a few nanoseconds, or a slice or two when it was taken off its processor in the
++/// middle. Past that there is no such thread any more: the process is ending, or it is the copy that `fork()`
++/// made while another thread held the shelf.
++priv const SLAB_SHELF_WAIT_NS: u64 = 100_000_000u64;
++
++/// Holds the shelf, asleep until whoever has it lets it go; false when nobody did.
++@cold
++@overflow(trap)
++priv fn slab_shelf_hold_waiting() -> bool {
++    let lock: u64 = root_at(ROOT_SHELF_LOCK)
++    let from: u64 = std.rt.monotonic_ns()
++    loop {
++        if std.rt.atomic_swap_at<u32>(lock, 2u32, std.sync.Ordering.Acquire) == 0u32 { break true }
++        let gone: u64 = std.u64.saturating_sub(std.rt.monotonic_ns(), from)
++        if gone >= SLAB_SHELF_WAIT_NS { break false }
++        std.rt.park_u32_timeout_raw(lock, 2u32, SLAB_SHELF_WAIT_NS - gone)
++    }
++}
+ 
+ /// The shelf's first slab; without holding the shelf only a hint of whether there is one.
+ @inline
+@@ -576,10 +601,12 @@ priv fn slab_unshelve() -> u64 {
+ }
+ 
+ /// Hands the whole shelf back to the host. It is taken in one step, so who puts or takes a slab
+-/// meanwhile finds an empty shelf and waits for nothing.
++/// meanwhile finds an empty shelf and waits for nothing. False when the shelf could not be had
++/// ([[slab_shelf_hold_waiting]]) and what lies on it stays.
+ @overflow(trap)
+-priv fn slab_shelf_empty() {
+-    if slab_shelf_first() == 0u64 || !slab_shelf_hold() { return () }
++priv fn slab_shelf_empty() -> bool {
++    if slab_shelf_first() == 0u64 { return true }
++    if !slab_shelf_hold() && !slab_shelf_hold_waiting() { return false }
+     let all: u64 = slab_shelf_first()
+     slab_shelf_set_first(0u64)
+     slab_shelf_let_go()
+@@ -592,6 +619,7 @@ priv fn slab_shelf_empty() {
+         continue(next, n + 1)
+     }
+     if n > 0 { rt_prof_retain_slab_kept(-n) }
++    true
+ }
+ 
+ /// What `std.mem.trim_heap` gives back of the small blocks: this thread's free lists, its empty slabs
+@@ -606,7 +634,7 @@ priv fn slab_trim() {
+         for k: u64 in 0..SLAB_CLASSES { slab_sweep_full(table, k, scrub) }
+         slab_trim_kept(table, SLAB_KEEP_IDLE, scrub)
+     }
+-    slab_shelf_empty()
++    let _ = slab_shelf_empty()
+ }
+ 
+ /// Hands back every slab on class `k`'s filled ring all of whose blocks other threads have freed.
+@@ -628,7 +656,8 @@ priv fn slab_sweep_full(table: u64, k: u64, scrub: bool) {
+ }
+ 
+ /// A slab for `table`'s thread: one it kept, else one from the shelf, else its chunk's next, else a new
+-/// chunk's first; zero when no chunk could be had. A chunk a thread filled is given back whole ([[slab_chunk_unmap]]),
++/// chunk's first; zero when no chunk could be had, and for a while after the host refused one
++/// ([[SLAB_SPENT]]). A chunk a thread filled is given back whole ([[slab_chunk_unmap]]),
+ /// so its next one is new, and the only cursor left is one whose chunk has slabs still out: asking
+ /// the host for this process's pid here (a syscall since glibc 2.25) bought nothing a cursor inside
+ /// its own limit did not already say. A `fork()` copies the cursor and the chunk with it, so a child
+@@ -649,11 +678,19 @@ priv fn slab_page(table: u64) -> u64 {
+             rt_store_u64(table, SLAB_OWNED_AT, owned + 1u64)
+             return shelved
+         }
++        let spent: u64 = rt_load_u64(table, SLAB_SPENT_AT)
++        if spent != 0u64 {
++            rt_store_u64(table, SLAB_SPENT_AT, spent - 1u64)
++            return 0u64
++        }
+         let cur: u64 = rt_load_u64(table, SLAB_CURSOR_AT)
+         let mine: bool = cur != 0u64 && cur < rt_load_u64(table, SLAB_LIMIT_AT)
+         if mine || slab_chunk_claim(table) {
+             let at: u64 = rt_load_u64(table, SLAB_CURSOR_AT)
+-            if !slab_chunk_extend(at, owned) { return 0u64 }
++            if !slab_chunk_extend(at, owned) {
++                rt_store_u64(table, SLAB_SPENT_AT, SLAB_SPENT)
++                return 0u64
++            }
+             rt_store_u64(table, SLAB_CURSOR_AT, at + SLAB_BYTES)
+             rt_store_u64(table, SLAB_OWNED_AT, owned + 1u64)
+             at
+diff --git a/std/rt/slab_tests.blood b/std/rt/slab_tests.blood
+index 29e1ae02..fb62b786 100644
+--- a/std/rt/slab_tests.blood
++++ b/std/rt/slab_tests.blood
+@@ -328,23 +328,114 @@ test "a plain run marks a block a peer freed, so one block freed twice cannot em
+     slab_chunk_drop(at, 1u64)
+ }
+ 
+-/// A host that refuses a thread a chunk spends that thread's chances for good, so it carves from the
+-/// host from then on instead of paying a failing `mmap` per slab; a full set of [[SLAB_CHUNKS]]
+-/// spends nothing, since another thread's chunk may go back meanwhile.
+-test "a thread the host refuses a chunk is spent for good, and a full set of chunks spends nothing" {
+-    let table = cache_ext()
+-    let spent = rt_load_u64(table, SLAB_SPENT_AT)
+-    let cursor = rt_load_u64(table, SLAB_CURSOR_AT)
+-    let limit = rt_load_u64(table, SLAB_LIMIT_AT)
++/// A thread's empty slab table that no thread uses.
++priv fn scratch_table() -> u64 {
++    let table = rt_alloc(BUF_CACHE_EXT_BYTES)
++    assert table != 0u64
++    for i in 0..(BUF_CACHE_EXT_BYTES / 8u64) { rt_store_u64(table, i << 3u64, 0u64) }
++    table
++}
++
++/// A thread the host refused leaves it alone for so many asks and then gets its slab; a full set of
++/// [[SLAB_CHUNKS]] spends nothing, since another thread's chunk may go back meanwhile.
++test "a refused thread asks the host again after a while, and a full set of chunks spends nothing" {
++    if std.os.target() is .Wasm { return }
++    let table = scratch_table()
++    assert slab_shelf_empty()
+     let live = rt_atomic_load_u64(root_at(ROOT_SLAB_LIVE), 0u64)
+-    rt_store_u64(table, SLAB_SPENT_AT, 0u64)
+     rt_atomic_store_u64(root_at(ROOT_SLAB_LIVE), 0u64, SLAB_CHUNKS)
+-    assert !slab_chunk_claim(table) && rt_load_u64(table, SLAB_SPENT_AT) == 0u64
++    assert slab_page(table) == 0u64 && rt_load_u64(table, SLAB_SPENT_AT) == 0u64
+     assert slab_chunk_new() == 0u64 && rt_atomic_load_u64(root_at(ROOT_SLAB_LIVE), 0u64) == SLAB_CHUNKS
+     rt_atomic_store_u64(root_at(ROOT_SLAB_LIVE), 0u64, live)
+-    rt_store_u64(table, SLAB_SPENT_AT, SLAB_SPENT)
+-    assert !slab_chunk_claim(table) && rt_load_u64(table, SLAB_CURSOR_AT) == cursor && rt_load_u64(table, SLAB_LIMIT_AT) == limit
+-    rt_store_u64(table, SLAB_SPENT_AT, spent)
++    rt_store_u64(table, SLAB_SPENT_AT, 3u64)
++    for left in [2u64, 1, 0] { assert slab_page(table) == 0u64 && rt_load_u64(table, SLAB_SPENT_AT) == left && rt_load_u64(table, SLAB_CURSOR_AT) == 0u64 }
++    let s = slab_page(table)
++    assert s != 0u64 && rt_load_u64(table, SLAB_OWNED_AT) == 1u64
++    slab_release(s)
++    slab_abandon_all(table)
++    rt_free(table)
++}
++
++priv const WIN_MEM_PHYSICAL: u32 = 0x0040_0000u32
++
++/// A chunk of which Windows commits the first 64 KiB and refuses the rest, because that part is reserved for pages
++/// of another kind; zero when another thread took the addresses in between.
++priv fn chunk_refusing_the_rest() -> u64 {
++    if std.os.target() is .Windows {
++        provide { std.rt.WinRtSys } {
++            let span = win_opt_ptr_raw(std.rt.WinRtSys.virtual_alloc(std.Option.None, SLAB_CHUNK_BYTES * 2u64, WIN_MEM_RESERVE, WIN_PAGE_NOACCESS))
++            assert span != 0u64
++            let at = (span + SLAB_CHUNK_BYTES - 1u64) & SLAB_CHUNK_MASK
++            let _ = std.rt.WinRtSys.virtual_free(win_opt_ptr(span), 0u64, WIN_MEM_RELEASE)
++            let front = 4u64 * SLAB_BYTES
++            if win_opt_ptr_raw(std.rt.WinRtSys.virtual_alloc(win_opt_ptr(at), front, WIN_MEM_RESERVE | WIN_MEM_COMMIT, WIN_PAGE_READWRITE)) != at { return 0u64 }
++            if win_opt_ptr_raw(std.rt.WinRtSys.virtual_alloc(win_opt_ptr(at + front), SLAB_CHUNK_BYTES - front, WIN_MEM_RESERVE | WIN_MEM_PHYSICAL, WIN_PAGE_READWRITE)) != at + front {
++                let _ = std.rt.WinRtSys.virtual_free(win_opt_ptr(at), 0u64, WIN_MEM_RELEASE)
++                return 0u64
++            }
++            at
++        }
++    } else { 0u64 }
++}
++
++/// With the computer's memory all promised, every small block asked Windows for the same pages again.
++test "a refused commit is remembered for a slab's worth of blocks, and then the thread goes on in its chunk" {
++    if !(std.os.target() is .Windows) { return }
++    let at = 0u64
++    for _ in 0u64..100 { if at == 0u64 { at = chunk_refusing_the_rest() } }
++    assert at != 0u64
++    let table = scratch_table()
++    assert slab_shelf_empty()
++    let next = at + 4u64 * SLAB_BYTES
++    rt_store_u64(at, SLAB_CHUNK_COMMITTED, next)
++    rt_store_u64(table, SLAB_CURSOR_AT, next)
++    rt_store_u64(table, SLAB_LIMIT_AT, at + SLAB_CHUNK_BYTES)
++    assert slab_page(table) == 0u64 && rt_load_u64(table, SLAB_CURSOR_AT) == next && rt_load_u64(at, SLAB_CHUNK_COMMITTED) == next
++    // From here on the next slab could be had: who gets none did not ask.
++    rt_store_u64(at, SLAB_CHUNK_COMMITTED, at + SLAB_CHUNK_BYTES)
++    for _ in 0..SLAB_SPENT { assert slab_page(table) == 0u64 && rt_load_u64(table, SLAB_OWNED_AT) == 0u64 }
++    assert slab_page(table) == next && rt_load_u64(table, SLAB_OWNED_AT) == 1u64
++    rt_free(table)
++    if std.os.target() is .Windows {
++        provide { std.rt.WinRtSys } {
++            for part in [at, next] { let _ = std.rt.WinRtSys.virtual_free(win_opt_ptr(part), 0u64, WIN_MEM_RELEASE) }
++        }
++    }
++}
++
++/// A trim that met another thread at the shelf left all of it there, 4 to 64 MiB, and said nothing.
++test "who empties the shelf waits for the thread that holds it, and not for one that is gone" {
++    if std.os.target() is .Wasm { return }
++    assert slab_shelf_empty()
++    let at = slab_chunk_new()
++    assert at != 0u64
++    rt_atomic_store_u64(at, 0u64, 2u64)
++    let s = at + SLAB_BYTES
++    slab_clear(s)
++    slab_set_class(s, 0u64)
++    assert slab_shelve(s, 1u64)
++    let lock = root_at(ROOT_SHELF_LOCK)
++    assert slab_shelf_hold()
++    assert !slab_shelf_empty() && slab_shelf_first() == s
++    slab_shelf_let_go()
++    assert std.rt.atomic_load_at<u32>(lock, std.sync.Ordering.Acquire) == 0u32
++    assert slab_shelf_hold()
++    let (waited, emptied) = provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
++        scope {
++            let trims = fork { slab_shelf_empty() }
++            let until = std.rt.monotonic_ns() + 10_000_000_000u64
++            loop {
++                if std.rt.atomic_load_at<u32>(lock, std.sync.Ordering.Acquire) != 1u32 || std.rt.monotonic_ns() >= until { break }
++                std.rt.park_u32_timeout_raw(lock, 1u32, 1_000_000u64)
++            }
++            let waited = std.rt.atomic_load_at<u32>(lock, std.sync.Ordering.Acquire) == 2u32
++            slab_shelf_let_go()
++            (waited, trims.join_ok())
++        }
++    }
++    assert waited && emptied && slab_shelf_first() == 0u64
++    assert rt_atomic_load_u64(at, 0u64) == 1u64 && std.rt.atomic_load_at<u32>(lock, std.sync.Ordering.Acquire) == 0u32
++    slab_chunk_drop(at, 1u64)
+ }
+ 
+ /// A scrub run never gives a chunk back, so the chunks mapped at once are capped under the VMA count
+@@ -825,8 +916,7 @@ test "what an ordinary thread retires past its own few goes to the shelf, any th
+ 
+     // A fresh carve counts in SLAB_OWNED_AT, a kept slab carved again doesn't; one that goes to the shelf
+     // leaves the count and comes back into that of the thread that takes it.
+-    slab_shelf_empty()
+-    assert slab_shelf_first() == 0u64
++    assert slab_shelf_empty() && slab_shelf_first() == 0u64
+     let s0 = slab_page(scratch)
+     assert s0 != 0u64 && rt_load_u64(scratch, SLAB_OWNED_AT) == 1u64
+     slab_set_class(s0, 0u64)
+@@ -874,7 +964,7 @@ test "a chunk is committed in steps as large as what the thread holds" {
+     let scratch = rt_alloc(BUF_CACHE_EXT_BYTES)
+     assert scratch != 0u64
+     for i in 0..(BUF_CACHE_EXT_BYTES / 8u64) { rt_store_u64(scratch, i << 3u64, 0u64) }
+-    slab_shelf_empty()
++    assert slab_shelf_empty()
+     let steps: u64 = 0u64
+     let chunk: u64 = 0u64
+     let last: u64 = 0u64
+-- 
+2.52.0.windows.1
+
