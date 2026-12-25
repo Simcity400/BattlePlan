@@ -19,7 +19,7 @@ pub fn LentParts.compose(parts: LentParts, words: content.script.Vocabulary) -> 
     for (group, level) in parts.upgrades { raw.apply(group, level.to_i64() * 100_000)? }
     for group in parts.modules { raw.apply_module(group, parts.equipment)? }
     let stats = raw.finish_for(parts.equipment)?
-    let (speed, reliability) = (0x3e, content.script.equipment_stats.RELIABILITY_STAT)
+    let (speed, reliability) = (0x3eu64, content.script.equipment_stats.RELIABILITY_STAT)
     stats[speed] = std.num.max(stats[speed], 0)
     stats[reliability] = std.num.clamp(stats[reliability], 0, 100_000)
     stats

@@ -114,7 +114,7 @@ leader_defense_skills = { 1 = { type = navy modifier = { naval_defense_factor = 
 leader_maneuvering_skills = { 1 = { type = navy modifier = { positioning = 0.01 } } }
 leader_coordination_skills = { 1 = { type = navy modifier = { screening_efficiency = 0.01 } building_module_modifier = { naval_damage_factor = 0.7 } } }
 "
-priv const STATICS: str = "night = { naval_detection = -0.2 naval_hit_chance = -0.1 }
+priv const STATIC_MODIFIERS: str = "night = { naval_detection = -0.2 naval_hit_chance = -0.1 }
 screening_bonus = { naval_hit_chance = 0.17 }
 capital_screening_bonus = { naval_hit_chance = 0.07 }
 pride_of_the_fleet = { naval_damage_factor = 0.08 }
@@ -185,13 +185,13 @@ priv fn sample_defines() -> str fails { content.Failure } {
     let _ = simulator.battle.Rules.read_with({ section, key, kind =>
         let values = simulator.battle.sample_setting(key, kind)?
         let shown = match kind { .Whole => "${values[0]}", .Fixed => decimal(values[0]), .List => "{ ${std.text.join([decimal(value) for value in values], ", ")} }" }
-        text.push_str("NDefines.$section.$key = $shown\n")
+        text.push("NDefines.$section.$key = $shown\n")
         values
     })?
-    text.push_str("NDefines.NAir.CAPACITY_PENALTY = 2.0\nNDefines.NAir.THRUST_WEIGHT_AGILITY_FACTOR = 0.5\nNDefines.NAir.USE_SINGLE_NAVAL_ARMAMENT_CATEGORY = false\n")
-    text.push_str("NDefines.NGraphics.GMT_OFFSET = 0\nNDefines.NGraphics.SOUTH_POLE_OFFSET = 0.1\nNDefines.NGraphics.NORTH_POLE_OFFSET = 0.9\nNDefines.NGraphics.DAY_NIGHT_FEATHER = 0.05\n")
-    text.push_str("NDefines.NProduction.EQUIPMENT_MODULE_ADD_XP_COST = 4\nNDefines.NProduction.EQUIPMENT_MODULE_REPLACE_XP_COST = 3\nNDefines.NProduction.EQUIPMENT_MODULE_CONVERT_XP_COST = 2\n")
-    text.push_str("NDefines.NProduction.EQUIPMENT_MODULE_REMOVE_XP_COST = 1\nNDefines.NDoctrines.DEFAULT_REWARD_MASTERY = 110\n")
+    text.push("NDefines.NAir.CAPACITY_PENALTY = 0.5\nNDefines.NAir.THRUST_WEIGHT_AGILITY_FACTOR = 0.5\nNDefines.NAir.USE_SINGLE_NAVAL_ARMAMENT_CATEGORY = false\n")
+    text.push("NDefines.NGraphics.GMT_OFFSET = 0\nNDefines.NGraphics.SOUTH_POLE_OFFSET = 0.1\nNDefines.NGraphics.NORTH_POLE_OFFSET = 0.9\nNDefines.NGraphics.DAY_NIGHT_FEATHER = 0.05\n")
+    text.push("NDefines.NProduction.EQUIPMENT_MODULE_ADD_XP_COST = 4\nNDefines.NProduction.EQUIPMENT_MODULE_REPLACE_XP_COST = 3\nNDefines.NProduction.EQUIPMENT_MODULE_CONVERT_XP_COST = 2\n")
+    text.push("NDefines.NProduction.EQUIPMENT_MODULE_REMOVE_XP_COST = 1\nNDefines.NDoctrines.DEFAULT_REWARD_MASTERY = 110\n")
     text
 }
 priv fn sample_files() -> Vec<(str, str)> fails { content.Failure } {
@@ -207,7 +207,7 @@ priv fn sample_files() -> Vec<(str, str)> fails { content.Failure } {
         ("common/doctrines/grand_doctrines/zz.txt", "zz_long_watch = { folder = zz_naval_folder name = zz_long_watch xp_type = navy xp_cost = 23 tracks = { zz_gunline_track } positioning = 0.03 }\n")
         ("common/doctrines/subdoctrines/zz_naval/zz.txt", SCHOOL), ("common/unit_leader/zz.txt", LEADERS)
         ("common/characters/zz.txt", "characters = {\n${characters()}\n}\n"), ("common/terrain/zz.txt", "categories = { zz_deeps = { color = { 10 30 70 } movement_cost = 1 naval_terrain = yes naval_detection = -0.03 zz_battleship = { units = { attack = 0.1 movement = -0.2 } } } }\n")
-        ("common/modifiers/zz.txt", STATICS), ("common/unit_medals/zz.txt", "unit_medals = { zz_sea_cross = { frame = 1 icon = GFX_zz cost = 3 ship_modifiers = { naval_damage_factor = 0.06 } } }\n")
+        ("common/modifiers/zz.txt", STATIC_MODIFIERS), ("common/unit_medals/zz.txt", "unit_medals = { zz_sea_cross = { frame = 1 icon = GFX_zz cost = 3 ship_modifiers = { naval_damage_factor = 0.06 } } }\n")
         ("common/aces/zz.txt", "modifiers = { zz_steady_hand = { type = naval_bomber chance = 0.5 effect = { naval_strike_targetting_factor = 0.4 } } }\n")
         ("history/countries/ZZA - Zedland.txt", HISTORY), ("history/units/ZZA_fleet.txt", ORDERS)
     ]
@@ -315,7 +315,7 @@ fn nation_of(tag: str) -> naval.setup.Nation {
     }
 }
 /// Twelve kites on any deck, or on this ship.
-fn kites(own: Content, aboard: Option<str>) -> naval.setup.AirGroup fails { content.Refused } {
+fn kites(own: Content, move aboard: Option<str>) -> naval.setup.AirGroup fails { content.Refused } {
     let (modules, upgrades): (std.BTreeMap<str, str>, std.BTreeMap<str, u8>) = (std.BTreeMap.new(), std.BTreeMap.new())
     let group = own.air_group("Kites", Drawing { key: "zz_kite_1", modules, upgrades, bonuses: [], designer: [] }, false)?
     group.planes = 12
