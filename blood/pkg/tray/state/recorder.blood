@@ -1,9 +1,20 @@
 namespace tray.state
 
+/// Which game is to be started. The recorder may have stood for long, so whoever asks says which one is meant now; what is left out is what the recorder was told at its own start, or what it finds.
+@derive(Eq)
+pub struct Launch {
+    /// The game's folder, a full path.
+    pub game: Option<str> = .None
+    /// The player's folder of that game, a full path.
+    pub user: Option<str> = .None
+    /// It goes on with the last save.
+    pub resumes: bool = false
+}
+
 /// The recorder behind a panel and a pipe. Two programs give a layer of it:
 ///
 /// - Windows: `tray.program`, over `recorder.session` in the same program.
-/// - Linux: LX10 for the panel, over the pipe of the recorder that runs beside the game; LX9 in that recorder, if it answers with `tray.answers`.
+/// - Linux: `tray.linux` for the panel, over the pipe of the recorder that runs beside the game; `tray.program` in that recorder, as on Windows.
 ///
 /// Any task may ask at any time, so a layer makes its own locks (`let last: Mutex<Snapshot> = ..` in it); the compiler refuses one that is lent a `Mutex`. What such a layer shares with the
 /// thread that records lies in a service of its own that both need.
@@ -14,17 +25,17 @@ namespace tray.state
 pub shareable service Recorder {
     fn snapshot() -> Snapshot
     /// Records the campaign that is loaded, or the next one. Nothing when it records already.
-    fn begin()
+    fn begin() fails { Fault }
     /// The same, and waits until a campaign is being recorded or it failed, at most so many nanoseconds. Nothing: the time was over.
     fn begin_within(limit: u64) -> Option<Snapshot>
     /// No more tries to connect to this game, until somebody asks again.
-    fn stop_trying()
+    fn stop_trying() fails { Fault }
     /// Ends the session with this key, and refuses when it is another one by now or it is being saved already.
     fn stop(discard: bool, session_key: u64) fails { Fault }
     /// The same, and waits for how it ended. Nothing: the time was over.
     fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<Snapshot> fails { Fault }
     /// The questions up to this one (`Prompt.id`) are answered with no.
-    fn cancel(prompt: u64)
+    fn cancel(prompt: u64) fails { Fault }
     fn settings() -> SettingsView fails { Fault }
     /// The rest of them when `settings` was refused.
     fn remains() -> Remains
@@ -38,8 +49,8 @@ pub shareable service Recorder {
     /// Saves or discards hours that wait. Answers why its country is called by its tag, if it is.
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { Fault }
     fn open(what: Opens) fails { Fault }
-    /// Starts the game with the recorder in it. Only asked where `Can.launches` says so.
-    fn launch(resumes: bool) fails { Fault }
+    /// Starts the game with the recorder in it, the one that the user has chosen now unless `wish` names another. Only asked where `Can.launches` says so.
+    fn launch(wish: Launch) fails { Fault }
     /// Looks for a newer version, fetches it or installs it. Nothing after `Install`: the program leaves. Only asked where `Can.updates` says so.
     fn renew(action: update.Action) -> Option<update.State> fails { Fault }
 }

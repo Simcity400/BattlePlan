@@ -187,6 +187,8 @@ pub fn open_panel(move relaunch: std.sys.Command) needs { System } fails { Refus
     command.args.push("--recorder")
     if opened(.Words(move command)) is .Some(why) { fail unavailable("Cannot open BattlePlan Recorder: $why") }
 }
+/// Starts any program so, without the variables of `unset`: BattlePlan again, or the system's file manager. `who` stands in the words of a refusal.
+pub fn open_apart(program: str, args: [str], unset: [str], who: str) needs { System } fails { Refused } { open_beside(Launch { program: program.clone(), args: args.to_vec(), set: [], unset: unset.to_vec() }, who)? }
 /// Starts a program with its variables as one that outlives this one, and does not wait for it. It has no console, and hears no Ctrl+C from ours.
 fn open_beside(launch: Launch, who: str) needs { System } fails { Refused } {
     if opened(.Bytes(launch.raw()?)) is .Some(why) { fail unavailable("Cannot start the $who: $why") }

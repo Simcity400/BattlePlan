@@ -8,9 +8,10 @@
 /// | hub | the state behind one lock, and the services over it | every task |
 /// | watch, capture | looks for games, records one | a task of its own; while it records it keeps one place of the pool |
 /// | front, placing | the icon and the panel | a task of its own |
+/// | identity | the names by which others find the program | |
 /// | listing, library, names | the list, names, flags, the pass over finished recordings | the task that asks, and three that rest until something is wanted |
 /// | choices, targets, windows | settings, folders, the registry | the task that asks |
-/// | unseen | all of it without a window, for the native Linux game, which it launches | |
+/// | unseen, launching | all of it without a window, for the native Linux game, which it launches | |
 ///
 /// The main thread belongs to the desk (`window.Desk.run`) and to the window that hears the end of the session.
 namespace tray.program
@@ -45,19 +46,20 @@ pub fn run(args: [str], made: update.Made) -> u8 needs { System } {
     if is_with_replay && is_held_by_a_job() { return 0 }
     let name = update.recorder_name(made)
     if update.install.refused_during_setup(name) { return 0 }
-    match move (try publish.games.Claim.take(record.settings.RECORDER_INSTANCE)) {
+    let identity = Identity.read()
+    match move (try publish.games.Claim.take(identity.instance)) {
         .Ok(.None) => {
-            if !is_quiet && !window.tray.call_running(tray.icon.CLASS, tray.icon.SHOW) { std.sys.Stdio.eprintln("BattlePlan Recorder is already running, but its tray icon didn\u{2019}t answer.") }
+            if !is_quiet && !window.tray.call_running(identity.class, tray.icon.SHOW) { std.sys.Stdio.eprintln("BattlePlan Recorder is already running, but its tray icon didn\u{2019}t answer.") }
             0
         }
         .Ok(.Some(claim)) => {
-            let code = run_alone(name, made, folders, !is_quiet)
+            let code = run_alone(name, identity, made, folders, !is_quiet)
             claim.release()
             code
         }
         .Err(refused) => {
             std.sys.Stdio.eprintln("BattlePlan Recorder could not check for another instance: ${refused.why}")
-            run_alone(name, made, folders, !is_quiet)
+            run_alone(name, identity, made, folders, !is_quiet)
         }
     }
 }
@@ -76,9 +78,13 @@ fn dev_tool(args: [str], version: str, folders: sys.process.Folders) -> u8 needs
     if tool == "record" && (try recorder.tools.record_output(rest, folders)) is .Ok(.None) {
         return answered("dev $tool", agent.Reply.failed(agent.Failure.usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").with_hint("battleplan-cli dev record --out DIR")))
     }
-    let done: Result<(), publish.Failed> = if tool == "oracle" { checked(rest, folders) } else { try recorder.tools.command(args, oracle.USAGE, version, folders) }
+    let done: Result<Vec<(str, std.json.Value)>, publish.Failed> = if tool == "oracle" { if checked(rest, folders) is .Err(refused) { .Err(refused.clone()) } else { .Ok([]) } } else { try recorder.tools.command(args, oracle.USAGE, version, folders) }
     answered("dev $tool", match done {
-        .Ok(_) => agent.Reply.ok(game.json.object([("exitCode", game.json.of_u64(0))]))
+        .Ok(told) => {
+            let members: Vec<(str, std.json.Value)> = [("exitCode", game.json.of_u64(0))]
+            for own in told { members.push(own.clone()) }
+            agent.Reply.ok(game.json.object(move members))
+        }
         .Err(refused) => agent.Reply.failed(agent.Failure.failed("dev.failed", refused.why).with_details(game.json.object([("exitCode", game.json.of_u64(1))])))
     })
 }
@@ -101,20 +107,20 @@ priv fn checked(args: [str], folders: sys.process.Folders) -> Result<(), publish
 priv fn found(looked: Result<str, publish.Failed>) -> Result<str, str> { match looked { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) } }
 
 /// This is the only recorder of this person. `opens`: the panel comes up by itself.
-priv fn run_alone(name: str, made: update.Made, folders: sys.process.Folders, opens: bool) -> u8 needs { System } {
+priv fn run_alone(name: str, identity: Identity, made: update.Made, folders: sys.process.Folders, opens: bool) -> u8 needs { System } {
     let linux = recorder.proton.from_linux()
-    if linux.is_none() { mark_start_with_windows() }
+    if linux.is_none() { mark_start_with_windows(identity.run_value) }
     // The main thread has the icon and moves the window, and sleeps otherwise: it answers also while the game has every processor.
     if (try sys.process.set_level(.High)) is .Err(refused) { std.sys.Stdio.eprintln("The tray\u{2019}s thread keeps normal priority: ${sys.errors.text(refused.code)}") }
     let settings = record.settings.recorder_settings_path(folders) catch { none => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", none.why) }
     let data = folders.data() catch { none => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", none.why) }
     let done = update.session.Done.new() catch { refused => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", refused.why) }
     let has_updates = linux.is_none()
-    let places = Places { folders: folders.clone(), settings, linux, variables: std.sys.Env.snapshot(), name: name.clone(), version: made.version.clone() }
+    let places = Places { folders: folders.clone(), settings, linux, variables: std.sys.Env.snapshot(), identity: identity.clone(), name: name.clone(), version: made.version.clone() }
     let servers = std.sync.Channel.unbounded<update.control.Server>()
     let stoppers = Stoppers { control: .None }
     let control_error: Option<str> = .None
-    match move (try update.control.open_for(.Recorder, made)) {
+    match move (try identity.open_for_setup(made)) {
         .Ok(server) => {
             stoppers.control = .Some(server.stopper())
             // It has no limit, and nobody has closed it.
@@ -123,7 +129,7 @@ priv fn run_alone(name: str, made: update.Made, folders: sys.process.Folders, op
         .Err(refused) => control_error = .Some(refused.why.clone())
     }
     let setup = update.Setup { role: .Recorder, source: made.source(), target: update.install.Target.current(data), saved: try update.load_channel(data), data_dir: data, ways: window.download.Ways.read(), control_error, made: update.Made { version: made.version.clone(), releases: made.releases.clone(), min_native: made.min_native.clone() } }
-    let code = provide { Hub.Live(places.clone()) } { provide { Updated, Finishing } { provide { update.Updates.Live(move setup) } { provide { OfProgram } { run_desk(places, done, servers, stoppers, has_updates, opens) } } } }
+    let code = provide { Hub.Live(places.clone()) } { provide { Updated, Finishing } { provide { update.Updates.Live(move setup) } { provide { tray.answers.NotStanding, OfProgram } { run_desk(places, done, servers, stoppers, has_updates, opens) } } } }
     servers.close_drain { move server => server.close() }
     code
 }
@@ -136,7 +142,7 @@ priv fn tell(name: str, title: str, details: str) -> u8 needs { window.sdl.Sdl, 
 priv struct Stoppers { control: Option<update.control.Stopper> }
 
 /// The desk on this thread, and everything else beside it.
-priv fn run_desk(places: Places, done: update.session.Done, servers: std.sync.Channel<update.control.Server>, stoppers: Stoppers, has_updates: bool, opens: bool) -> u8 needs { System, Hub, tray.state.Recorder, update.Updates, update.Host, update.saving.Work } {
+priv fn run_desk(places: Places, done: update.session.Done, servers: std.sync.Channel<update.control.Server>, stoppers: Stoppers, has_updates: bool, opens: bool) -> u8 needs { System, Hub, tray.state.Recorder, tray.answers.Standing, update.Updates, update.Host, update.saving.Work } {
     let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
     let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
     let fonts: std.sync.Channel<glyph.InstalledFonts> = std.sync.Channel.unbounded()
@@ -153,7 +159,7 @@ priv fn run_desk(places: Places, done: update.session.Done, servers: std.sync.Ch
                 .Ok((_, follower)) => match move followers.send(move follower) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.release() }
                 .Err(refused) => std.sys.Stdio.eprintln("BattlePlan Recorder can\u{2019}t hear Windows end the session, so a sign-out or shutdown may not wait for its recording to be saved: ${refused.why}")
             }
-            match move (try listen()) {
+            match move (try places.identity.listen()) {
                 .Ok(listener) => {
                     match move endings.send(listener.stopper()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
                     match move callers.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
@@ -174,18 +180,11 @@ priv fn run_desk(places: Places, done: update.session.Done, servers: std.sync.Ch
     session.release()
     code
 }
-/// The name of the pipe; a test gives it another, so that the person's own recorder isn't asked.
-priv const PIPE_VARIABLE: str = "BATTLEPLAN_RECORDER_PIPE"
-fn pipe_name() -> str needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.channel.Broken } {
-    let own = std.sys.Env.var(PIPE_VARIABLE) ?? ""
-    if own.is_empty() { agent.channel.endpoint("recorder", [])? } else { own }
-}
-fn listen() -> agent.channel.Listener needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.channel.Broken } { agent.channel.Listener.bind(pipe_name()?)? }
 
 priv fn run_beside(
     desk: window.Desk, places: Places, done: update.session.Done, stoppers: Stoppers, has_updates: bool, opens: bool, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, fonts: std.sync.Channel<glyph.InstalledFonts>
     callers: std.sync.Channel<agent.channel.Listener>, endings: std.sync.Channel<agent.channel.Stopper>, session: std.sync.Channel<update.session.Told>, followers: std.sync.Channel<update.session.Follower>, servers: std.sync.Channel<update.control.Server>
-) -> u8 needs { System, Hub, tray.state.Recorder, update.Updates, update.Host, update.saving.Work } {
+) -> u8 needs { System, Hub, tray.state.Recorder, tray.answers.Standing, update.Updates, update.Host, update.saving.Work } {
     let bell = desk.bell
     let attendance = tray.answers.Attendance.new(std.sys.Clock.now())
     let whereabouts = glyph.fonts.Whereabouts.read()
@@ -201,7 +200,7 @@ priv fn run_beside(
         others.push_linear(fork { pass_on(told, session) })
         others.push_linear(fork { read_fonts(whereabouts, fonts, told) })
         others.push_linear(fork { follow_session(session, followers) })
-        others.push_linear(fork { answer_callers(callers, attendance) })
+        others.push_linear(fork { answer_callers(callers, places.data(), attendance) })
         others.push_linear(fork { answer_setup(servers) })
         others.push_linear(fork { if has_updates { update.Updates.poll() } })
         if (try desk.run()) is .Err(refused) {
@@ -258,9 +257,9 @@ priv fn follow_session(session: std.sync.Channel<update.session.Told>, followers
     }
     follower.release()
 }
-fn answer_callers(callers: std.sync.Channel<agent.channel.Listener>, attendance: tray.answers.Attendance) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+fn answer_callers(callers: std.sync.Channel<agent.channel.Listener>, profile: Option<str>, attendance: tray.answers.Attendance) needs { tray.state.Recorder, tray.answers.Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let .Ok(listener) = move callers.try_recv() else { return }
-    tray.answers.serve(mut listener, attendance)
+    tray.answers.serve(mut listener, profile, attendance)
     listener.close()
 }
 priv fn answer_setup(servers: std.sync.Channel<update.control.Server>) needs { update.Host, update.control.System, std.sys.Stdio } {

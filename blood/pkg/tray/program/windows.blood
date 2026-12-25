@@ -32,10 +32,10 @@ priv fn RunValue.of(command: str) -> RunValue {
     RunValue { kind: A_TEXT, data }
 }
 
-/// What starts the recorder when somebody signs in, or nothing.
-priv fn run_value() -> Option<RunValue> needs { Native, sys.errors.Native } fails { tray.state.Fault } {
+/// What starts the recorder when somebody signs in, or nothing. `value` is its name in the registry (`Identity.run_value`), here and below.
+priv fn run_value(value: str) -> Option<RunValue> needs { Native, sys.errors.Native } fails { tray.state.Fault } {
     if !(std.os.target() is .Windows) { return .None }
-    let (path, name) = (window.win32.wide(RUN_KEY), window.win32.wide(RUN_VALUE))
+    let (path, name) = (window.win32.wide(RUN_KEY), window.win32.wide(value))
     let room: u64 = 1024
     loop {
         let data: Vec<u8> = Vec.filled(room, 0u8)
@@ -49,42 +49,42 @@ priv fn run_value() -> Option<RunValue> needs { Native, sys.errors.Native } fail
         return .Some(RunValue { kind, data })
     }
 }
-priv fn write_run_value(value: Option<RunValue>) needs { Native, sys.errors.Native } fails { tray.state.Fault } {
+priv fn write_run_value(value: str, data: Option<RunValue>) needs { Native, sys.errors.Native } fails { tray.state.Fault } {
     if !(std.os.target() is .Windows) { fail tray.state.Fault { cause: .Unknown, details: .Some("Only Windows starts programs this way.") } }
-    let (path, name) = (window.win32.wide(RUN_KEY), window.win32.wide(RUN_VALUE))
-    let code: i32 = if value is .Some(own) { Native.set_registry(PERSON, path, name, own.kind, own.data, own.data.len().to_u32()) } else {
+    let (path, name) = (window.win32.wide(RUN_KEY), window.win32.wide(value))
+    let code: i32 = if data is .Some(own) { Native.set_registry(PERSON, path, name, own.kind, own.data, own.data.len().to_u32()) } else {
         let removed = Native.delete_registry(PERSON, path, name)
         if removed == NOT_FOUND { 0 } else { removed }
     }
     if code != 0 { fail tray.state.Fault { cause: .Unknown, details: .Some("Start with Windows couldn\u{2019}t be changed: ${sys.errors.text(code.to_u32())}") } }
 }
-fn starts_with_windows() -> bool needs { Native, sys.errors.Native } fails { tray.state.Fault } { run_value()?.is_some() }
+fn starts_with_windows(value: str) -> bool needs { Native, sys.errors.Native } fails { tray.state.Fault } { run_value(value)?.is_some() }
 priv fn own_program() -> str needs { std.sys.Process } fails { tray.state.Fault } {
     std.sys.Process.self_path() catch { refused => fail tray.state.Fault.of(refused, refused.kind.message()) }
 }
-priv fn set_start_with_windows(on: bool) needs { Native, sys.errors.Native, std.sys.Process } fails { tray.state.Fault } {
-    if !on { return write_run_value(.None)? }
-    write_run_value(.Some(RunValue.of("\"${own_program()?}\" $STARTUP")))?
+priv fn set_start_with_windows(value: str, on: bool) needs { Native, sys.errors.Native, std.sys.Process } fails { tray.state.Fault } {
+    if !on { return write_run_value(value, .None)? }
+    write_run_value(value, .Some(RunValue.of("\"${own_program()?}\" $STARTUP")))?
 }
 /// Sets it for as long as `save` goes well: when the settings beside it could not be written, it is as it was before.
-fn with_start<T>(on: Option<bool>, save: () -> Result<T, tray.state.Fault>) -> T needs { Native, sys.errors.Native, std.sys.Process, std.sys.Stdio } fails { tray.state.Fault } {
+fn with_start<T>(value: str, on: Option<bool>, save: () -> Result<T, tray.state.Fault>) -> T needs { Native, sys.errors.Native, std.sys.Process, std.sys.Stdio } fails { tray.state.Fault } {
     let .Some(wanted) = on else { return save()? }
-    let before = run_value()?
-    set_start_with_windows(wanted)?
+    let before = run_value(value)?
+    set_start_with_windows(value, wanted)?
     match move save() {
-        .Ok(value) => value
+        .Ok(saved) => saved
         .Err(fault) => {
-            if (try write_run_value(before)) is .Err(kept) { std.sys.Stdio.eprintln("Start with Windows couldn\u{2019}t be put back after the settings failed to save: ${kept.details ?? ""}") }
+            if (try write_run_value(value, before)) is .Err(kept) { std.sys.Stdio.eprintln("Start with Windows couldn\u{2019}t be put back after the settings failed to save: ${kept.details ?? ""}") }
             fail fault.clone()
         }
     }
 }
 /// Old versions wrote the program alone, which opens the panel at every sign-in.
-fn mark_start_with_windows() needs { Native, sys.errors.Native, std.sys.Process, std.sys.Stdio } {
+fn mark_start_with_windows(value: str) needs { Native, sys.errors.Native, std.sys.Process, std.sys.Stdio } {
     let .Ok(program) = try own_program() else { return }
-    let .Ok(held) = try run_value() else { return }
+    let .Ok(held) = try run_value(value) else { return }
     if held != .Some(RunValue.of("\"$program\"")) { return }
-    if (try set_start_with_windows(true)) is .Err(fault) { std.sys.Stdio.eprintln("Start with Windows still opens the panel at sign-in: ${fault.details ?? ""}") }
+    if (try set_start_with_windows(value, true)) is .Err(fault) { std.sys.Stdio.eprintln("Start with Windows still opens the panel at sign-in: ${fault.details ?? ""}") }
 }
 
 /// Whether the program runs in a job, which could end it together with whoever started it. True also when nobody can say.

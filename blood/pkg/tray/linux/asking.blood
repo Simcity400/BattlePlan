@@ -1,0 +1,102 @@
+/// BattlePlan's side of the recorder of the native Linux game: its window (`run`), `record ..` (`record`) and `dev ..` (`dev`). All three ask the one recorder that stands by for this person,
+/// at its pipe and in the words of `tray.answers`; none of them records, launches a game or keeps a state of its own.
+///
+/// `app.start` calls them, on Linux alone:
+///
+/// ```
+/// let words = std.os.args()                                                      // without the program's name
+/// if recorder_window(words) is .Some(data) { return tray.linux.run(data) }       // battleplan --recorder [--data DIR], on the main thread
+/// if words[0] == "dev" { if tray.linux.dev(words[1..], version) is .Some(code) { return code } }
+/// tray.linux.record(request, setup, { => asker.is_cancelled() }) ?? through_proton(request, setup)
+/// ```
+namespace tray.linux
+
+/// What asking takes from outside.
+pub bundle Asking = { agent.channel.System, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+
+/// Why no answer came.
+@derive(Eq)
+pub enum Silence {
+    /// Nobody listens there, so nothing was asked and it may be asked again.
+    Absent
+    /// The time was over.
+    Late
+    /// Whoever asked no longer wants to know.
+    TakenBack
+    /// It broke off. What was asked may have been done.
+    Broken(str)
+}
+pub fn Silence.why(silence: Silence) -> str {
+    match silence { .Absent => "it isn\u{2019}t running", .Late => "it said nothing in time", .TakenBack => "the request was taken back", .Broken(why) => why.clone() }
+}
+
+/// A request as the recorder takes it. `profile`: the folder of the settings that it is for. `generation`: only that run of the recorder may do it.
+pub fn request(command: str, profile: str, generation: Option<str>, move args: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("args", game.json.object(move args)), ("command", game.json.of_text(command)), ("profile", game.json.of_text(profile))]
+    if generation is .Some(own) { members.push(("generation", game.json.of_text(own))) }
+    game.json.object(move members)
+}
+
+priv enum Back { Note(std.json.Value), Answer(Result<std.json.Value, agent.channel.Broken>) }
+/// How often it is looked whether the time is over or the question taken back.
+priv const LOOK: u64 = 50_000_000
+/// How long the way to the other end may take.
+priv const CONNECTS: u64 = 5 * SECOND
+priv const SECOND: u64 = 1_000_000_000
+
+/// Asks and waits for the answer, `within` nanoseconds in all, or until `is_over` says so, and then hangs up at once, whatever the other end does. `is_over` is asked twenty times a second.
+pub fn ask_within(name: str, wire: std.json.Value, within: u64, is_over: () -> bool) -> std.json.Value needs { Asking } fails { Silence } { listen(name, wire, .Some(within), is_over, { _ => })? }
+/// The same with notes on the way, each given to `note` on this task. Without `within` it lasts until the other end says no more.
+fn listen(name: str, wire: std.json.Value, within: Option<u64>, is_over: () -> bool, note: std.json.Value -> ()) -> std.json.Value needs { Asking } fails { Silence } {
+    let stopper = agent.channel.Stopper.new() catch { broken => fail .Broken(broken.why.clone()) }
+    let ender = stopper.share()
+    let cancel = agent.channel.Cancel.new()
+    let back = std.sync.Channel.unbounded<Back>()
+    let heard = scope {
+        let asking = fork {
+            let answer = try agent.channel.ask_cancellable(name, wire, CONNECTS, .Some(stopper), cancel) { own => { let _ = back.send(.Note(own.clone())) } }
+            let _ = back.send(.Answer(answer))
+        }
+        let heard = try heard_from(back, within, is_over, note)
+        // The one who asks is in a read that nobody else ends.
+        ender.stop()
+        std.tasks.Task.join_ok(move asking)
+        heard
+    }
+    stopper.close()
+    back.release()
+    heard?
+}
+priv fn heard_from(back: std.sync.Channel<Back>, within: Option<u64>, is_over: () -> bool, note: std.json.Value -> ()) -> std.json.Value needs { std.sys.Clock } fails { Silence } {
+    let began = std.sys.Clock.now()
+    loop {
+        match move back.recv_timeout(LOOK) {
+            .Ok(.Answer(.Ok(answer))) => return answer
+            .Ok(.Answer(.Err(broken))) => fail if broken.kind == .NotFound { Silence.Absent } else { Silence.Broken(broken.why.clone()) }
+            .Ok(.Note(own)) => note(own)
+            .Err(_) => ()
+        }
+        if is_over() { fail .TakenBack }
+        if within is .Some(limit) { if std.sys.Clock.now().saturating_sub(began) >= limit { fail .Late } }
+    }
+}
+
+/// The folders that somebody chose in BattlePlan's settings, those of `--data` if it is given, for the calls here and for `recorder.proton`. Some small files.
+pub fn setup_of(data: Option<str>) -> recorder.proton.Setup needs { std.sys.Env, std.sys.Fs, sys.files.Native } fails { publish.Failed } {
+    let own = sys.process.Folders.from_env()
+    let setup = recorder.proton.Setup.new(own)
+    if data is .Some(folder) { setup.folders = sys.process.Folders.under(folder, folder) }
+    let config = setup.folders.config() catch { none => fail publish.Failed { why: none.why.clone() } }
+    match move settings.files.load<settings.choices.Settings>(settings.files.Documents.under(config).settings) {
+        .Missing => ()
+        .Read(document) => if document.folders.game is .Some(folder) { setup.game = .Some(folder.text.clone()) }
+        .Unreadable(.Damaged(why)) => fail publish.Failed { why }
+        .Unreadable(.UnknownVersion(number)) => fail publish.Failed { why: "its version $number is not one that this BattlePlan knows" }
+    }
+    let store = record.settings.FolderStore.of(setup.folders) catch { none => fail publish.Failed { why: none.why.clone() } }
+    let shared = store.peek() catch { refused => fail publish.Failed { why: refused.why.clone() } }
+    setup.user = shared.user.clone()
+    setup.recordings = shared.recordings.clone()
+    setup
+}
+fn failure_of(refused: recorder.proton.Refused) -> agent.Failure { agent.Failure.new(refused.code, if refused.kind is .Usage { .Usage } else { .Unavailable }, refused.why) }

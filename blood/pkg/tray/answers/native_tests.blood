@@ -1,0 +1,136 @@
+/// The words of the native game's recorder over one that only remembers what it was asked.
+namespace tray.answers
+
+priv const PROFILE: str = "/home/a/.config/battleplan"
+
+@derive(Copy)
+priv enum Way { Not, Over, Records, Fails }
+/// `begins`: what a start comes to. `ends`: what a stop comes to; nothing: the time is over.
+priv layer Stands(begins: Way, ends: Option<tray.state.Snapshot>, fault: Option<tray.state.Fault>, is_last: bool): Standing {
+    let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+
+    fn place() -> Option<Place> { .Some(Place { profile: PROFILE, generation: "7" }) }
+    fn launch(wish: tray.state.Launch, waits: bool) fails { tray.state.Fault } {
+        asked.with { mut asked => asked.push("launch ${wish.game.clone() ?? "?"} ${wish.resumes} $waits") }
+        if fault is .Some(own) { fail own.clone() }
+        // A launch that nobody told the game of would go unseen otherwise.
+        if wish.game != .Some("/games/b") || !wish.resumes || waits { fail tray.state.Fault.said("Another game.") }
+    }
+    fn start(_wish: tray.state.Launch) fails { tray.state.Fault } { if fault is .Some(own) { fail own.clone() } }
+    fn begun() -> Begun { match begins { .Not => .Not, .Over => .Over, .Records => .Recording(live()), .Fails => .Failed(tray.state.Snapshot { problem: .Some(tray.state.Notice.of(tray.state.NOT_LAUNCHED, tray.state.Fault.said("hoi4: this is no ELF file").with_code("recorder.nativeLayout"))) }) } }
+    fn stop(_discard: bool, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } {
+        if fault is .Some(own) { fail own.clone() }
+        ends.clone()
+    }
+    fn look(told: Seen) -> Look { Look { told } }
+    fn panel_came() -> u64 { 1 }
+    fn panel_went(_panel: u64) {}
+    fn is_leaving() -> bool { is_last }
+    fn is_over() -> bool { false }
+}
+/// What the pipe answers to this line.
+priv fn told(line: str) -> str needs { tray.state.Recorder, Standing, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let request = game.json.read(std.bytes.of_str(line)) ?? .Null
+    let own = Standing.place() ?? Place { profile: "", generation: "" }
+    let refusal = refused_at(request, own)
+    let reply = if refusal is .Some(refused) { agent.Reply.failed(refused.clone()) } else { answer_native(request) }
+    sys.json.text(reply.envelope(game.json.text_at(request, "command") ?? ""))
+}
+priv fn asked(command: str, args: str) -> str { "{\"command\":\"$command\",\"profile\":\"$PROFILE\",\"args\":$args}" }
+priv fn live() -> tray.state.Snapshot { tray.state.Snapshot { phase: .Recording, campaign: .Some("c"), session: .Some("/r/sessions/1"), hour: .Some(30), recorded_hour: .Some(24), coverage: .Some("Most of it."), missed_hours: .Some(2), session_key: .Some(1) } }
+
+test "none of the native game's words exists at the Windows clock" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None), NotStanding } {
+        assert Standing.place().is_none()
+        for word in ["record launch", FOLLOW, "panel begin", "panel stopTrying", "panel stop", "panel cancel", "panel settings", "panel change", "panel list", "panel finish"] {
+            let reply = answer(game.json.object([("args", game.json.object([])), ("command", game.json.of_text(word))]), .None)
+            assert reply.result is .Err(failure) && failure.code == "command.unknown"
+        }
+        let said = sys.json.text(status(live(), Around {}))
+        assert !said.contains("coverage") && !said.contains("missedHours") && said.contains("\"recorder\":\"running\"")
+    } }
+}
+
+test "another profile, another run and a recorder that ends are refused before anything is done" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(live(), 0, .None) } {
+        provide { Stands(Way.Not, .Some(tray.state.Snapshot { phase: .Discarded }), .None, false) } {
+            let other = told("{\"command\":\"record stop\",\"profile\":\"/other\",\"args\":{\"discard\":true}}")
+            assert other.contains("\"code\":\"recorder.busy\"") && other.contains("\"class\":\"busy\"") && other.contains(PROFILE)
+            assert told("{\"command\":\"record stop\",\"args\":{\"discard\":true}}").contains("\"code\":\"args.missing\"")
+            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"generation\":\"6\",\"args\":{}}").contains("was started again")
+            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"generation\":\"7\",\"args\":{}}").contains("\"ok\":true")
+        }
+        provide { Stands(Way.Not, .None, .None, true) } {
+            for word in ["record start", "record launch", "record settings", "panel list", FOLLOW] { assert told(asked(word, "{}")).contains("\"code\":\"$LEAVING\"") }
+            assert told(asked("record status", "{}")).contains("\"ok\":true")
+        }
+    } }
+}
+
+test "status says what is on its way, and nothing runs when nothing is" {
+    let idle = native_status(tray.state.Snapshot { phase: .Saved, is_game_running: true }, Around {})
+    assert sys.json.text(idle) == "{\"recorder\":\"notRunning\"}"
+    let broken = native_status(tray.state.Snapshot { problem: .Some(tray.state.Notice.of(tray.state.NOT_LAUNCHED, tray.state.Fault.said("No.").with_code("recorder.nativeLayout"))) }, Around {})
+    assert game.json.text_at(broken, "recorder") == .Some("notRunning") && game.json.text_at(game.json.copy_at(broken, "problem"), "code") == .Some("recorder.nativeLayout")
+    for (snapshot, phase) in [(tray.state.Snapshot { is_launching: true }, "starting"), (tray.state.Snapshot { phase: .WaitingForCampaign }, "waiting"), (tray.state.Snapshot { phase: .Connecting }, "waiting"), (tray.state.Snapshot { phase: .Saving }, "saving")] {
+        let said = native_status(snapshot, Around {})
+        assert game.json.text_at(said, "phase") == .Some(phase.clone()) && game.json.text_at(game.json.copy_at(said, "recording"), "state") == .Some(phase.clone()) && game.json.text_at(said, "coverage") is .Some(_)
+    }
+    let now = native_status(live(), Around {})
+    let recording = game.json.copy_at(now, "recording")
+    // Not the hour that the game is at, and the lost hours where #1949 has them.
+    assert game.json.u64_at(game.json.copy_at(recording, "last"), "hour") == .Some(24) && game.json.u64_at(recording, "missedHours") == .Some(2)
+    assert now.get_view("missedHours").is_none() && game.json.text_at(now, "coverage") == .Some("Most of it.")
+}
+
+test "a start is done with the first hour, and says why it failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(live(), 0, .None) } {
+        provide { Stands(Way.Records, .None, .None, false) } { let said = told(asked("record start", "{}")); assert said.contains("\"ok\":true") && said.contains("\"phase\":\"recording\"") }
+        provide { Stands(Way.Not, .None, .None, false) } { let said = told(asked("record start", "{\"timeout\":1}")); assert said.contains("\"class\":\"timeout\"") && said.contains("still starting") }
+        provide { Stands(Way.Over, .None, .None, false) } { assert told(asked("record start", "{}")).contains("closed before the request completed") }
+        provide { Stands(Way.Fails, .None, .None, false) } {
+            let said = told(asked("record start", "{}"))
+            assert said.contains("\"code\":\"recorder.nativeLayout\"") && said.contains("\"class\":\"unavailable\"") && said.contains("ELF")
+        }
+        provide { Stands(Way.Not, .None, .Some(tray.state.Fault.said("Quitting.").with_code(LEAVING)), false) } { assert told(asked("record start", "{}")).contains("\"code\":\"$LEAVING\"") }
+    } }
+}
+
+test "a stop says how it ended, also when there was no campaign yet" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(live(), 0, .None) } {
+        for (phase, discard, said) in [(tray.state.Phase.Saved, false, "saved"), (.Discarded, true, "discarded"), (.NotRecording, false, "stopped"), (.NoGame, true, "discarded")] {
+            provide { Stands(Way.Not, .Some(tray.state.Snapshot { phase, missed_hours: .Some(3) }), .None, false) } {
+                let reply = told(asked("record stop", "{\"discard\":$discard}"))
+                assert reply.contains("\"recorder\":\"notRunning\"") && reply.contains("\"phase\":\"$said\"") && reply.contains("\"discarded\":$discard") && reply.contains("\"missedHours\":3") && reply.contains("\"coverage\":\"")
+            }
+        }
+        provide { Stands(Way.Not, .Some(tray.state.Snapshot { phase: .Saved }), .None, false) } { assert told(asked("record stop", "{\"discard\":true}")).contains("already started saving") }
+        provide { Stands(Way.Not, .None, .None, false) } { assert told(asked("record stop", "{\"timeout\":1}")).contains("still stopping") }
+        provide { Stands(Way.Not, .None, .Some(tray.state.Fault.said("The native recorder is idle.").with_code(NOT_RUNNING)), false) } {
+            let idle = told(asked("record stop", "{}"))
+            assert idle.contains("\"code\":\"recorder.notRunning\"") && idle.contains("\"class\":\"unavailable\"")
+        }
+    } }
+}
+
+test "a launch names its game, and a setting without use on Linux is refused by its name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } { provide { Stands(Way.Not, .None, .None, false) } {
+        assert told(asked("record launch", "{\"game\":\"/games/b\",\"resumes\":true,\"waits\":false}")).contains("\"ok\":true")
+        assert told(asked("record launch", "{\"game\":\"/games/a\",\"resumes\":true,\"waits\":false}")).contains("Another game.")
+        for word in ["record launch", "record start"] { assert told(asked(word, "{\"game\":\"games\"}")).contains("game is a full folder path") && told(asked(word, "{\"user\":\"a\"}")).contains("user is a full folder path") }
+        for name in ["saveFolder", "gameUserFolder", "startWithWindows", "startWithBattlePlan", "showAfterSave"] { let said = told(asked("record settings", "{\"set\":{\"autoSave\":\"off\",\"$name\":\"on\"}}")); assert said.contains("\"code\":\"setting.value\"") && said.contains(name) }
+        assert told(asked("record settings", "{\"set\":{\"autoSave\":\"off\"}}")).contains("\"autoSave\":false")
+    } } }
+}
+
+test "news go over the pipe and come out the same" {
+    let flag = tray.state.Flag.of(2, 1, [1, 2, 3, 4, 5, 6, 7, 8])
+    let .Some(own) = move flag else { assert false; return }
+    let id = own.id
+    let note = game.json.object(news_of(Look { told: Seen {}, snapshot: .Some(live()), has_recordings: true, flags: [own] }))
+    let heard = Heard.read(game.json.read(std.bytes.of_str(sys.json.text(note)))?)?
+    assert heard.snapshot == .Some(live()) && heard.has_recordings && !heard.has_settings && heard.generation.is_none()
+    assert heard.flags.len() == 1 && heard.flags[0].id == id && heard.flags[0].pixels == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert news_of(Look { told: Seen {} }).is_empty()
+    assert (try Heard.read(game.json.read(std.bytes.of_str(r#"{"flags":[{"width":2,"height":2,"pixels":"AQID"}]}"#))?)).is_err()
+}

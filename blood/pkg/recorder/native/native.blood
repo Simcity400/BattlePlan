@@ -102,6 +102,32 @@ pub fn Errand.read(args: [str]) -> Errand fails { recorder.proton.Refused } {
     fail recorder.proton.Refused { code: "args.invalid", kind: .Usage, why: "Use $PROGRAM [$LAUNCH [$RESUMES]], or $PROGRAM dev .." }
 }
 
+/// The recorder's whole command line: `[--data DIR] [ERRAND]`. `data` is BattlePlan's own `--data`, the folder that holds one profile's settings: the recorder works for one
+/// profile, and refuses whoever asks for another one. None is the user's own.
+@derive(Eq)
+pub struct Begin { pub errand: Errand, pub data: Option<str> = .None }
+priv const DATA: str = "--data"
+pub fn Begin.args(begin: Begin) -> Vec<str> {
+    let words: Vec<str> = if begin.data is .Some(data) { [DATA, data.clone()] } else { [] }
+    words.append_cloned(begin.errand.args())
+    words
+}
+pub fn Begin.read(args: [str]) -> Begin fails { recorder.proton.Refused } {
+    if args.is_empty() || args[0] != DATA { return Begin { errand: Errand.read(args)? } }
+    if args.len() < 2 || !args[1].starts_with("/") { fail recorder.proton.Refused { code: "args.invalid", kind: .Usage, why: "Use $DATA once with a full directory path." } }
+    Begin { errand: Errand.read(args[2..])?, data: .Some(args[1].clone()) }
+}
+/// The folders of that profile, as BattlePlan has them.
+pub fn Begin.folders(begin: Begin) -> sys.process.Folders needs { std.sys.Env } { if begin.data is .Some(data) { sys.process.Folders.under(data, data) } else { sys.process.Folders.from_env() } }
+/// The `--data` behind the folders of a caller. Fails for folders that no `--data` gives.
+priv fn data_of(setup: recorder.proton.Setup) -> Option<str> fails { recorder.proton.Refused } {
+    if setup.folders == setup.own { return .None }
+    let config = setup.folders.config() catch { sys.process.NoFolder { why } => fail recorder.proton.unavailable(why) }
+    let data = game.text.parent_path(config) ?? ""
+    if sys.process.Folders.under(data, data) != setup.folders { fail recorder.proton.unavailable("The recorder can't be told where this profile keeps its settings: $config") }
+    .Some(data)
+}
+
 /// The recorder's program with these words, ready to be started. It and the library are laid into the cache first and run from there: an AppImage
 /// takes its files away when BattlePlan is closed, and the game would end with them.
 priv fn prepared(args: [str], setup: recorder.proton.Setup) -> recorder.proton.Launch needs { recorder.proton.System } fails { recorder.proton.Refused } {
@@ -123,7 +149,7 @@ priv fn hand_over(mut launch: recorder.proton.Launch, setup: recorder.proton.Set
 }
 
 /// Starts the recorder as a program that outlives this one, with this one's variables, and does not wait until it answers. From `setup` it takes
-/// `own`, whose cache the two files are laid into, and the folders of the game and the player that the user chose. Milliseconds when the files lie there
+/// `folders`, whose profile it works for, `own`, whose cache the two files are laid into, and the folders of the game and the player that the user chose. Milliseconds when the files lie there
 /// already, else a copy of both.
 ///
 /// One recorder serves one person. A second one finds that out, passes its errand on to the first and ends, so this may be called without asking
@@ -131,7 +157,7 @@ priv fn hand_over(mut launch: recorder.proton.Launch, setup: recorder.proton.Set
 ///
 ///     recorder.native.start(.Launch { resumes: false }, setup)?          // then wait until its pipe answers, as for the recorder on Windows
 pub fn start(errand: Errand, setup: recorder.proton.Setup) needs { recorder.proton.System } fails { recorder.proton.Refused } {
-    let launch = prepared(errand.args(), setup)?
+    let launch = prepared((Begin { errand, data: data_of(setup)? }).args(), setup)?
     hand_over(mut launch, setup)
     recorder.proton.open_beside(launch, WHO)?
 }
@@ -156,6 +182,7 @@ pub fn dev(tool: str, args: [str], here: str, setup: recorder.proton.Setup) -> O
         let is_ours = match tool {
             "record" => {
                 let .Some(own) = chosen_by(setup, value_of(words, "--game-dir"), value_of(words, "--user-dir"))? else { return .None }
+                refuse_unknown(words)?
                 for (flag, folder) in [("--game-dir", own.game.clone()), ("--user-dir", own.user.clone())] {
                     if value_of(words, flag).is_some() { continue }
                     words.push(flag.clone())
@@ -168,12 +195,49 @@ pub fn dev(tool: str, args: [str], here: str, setup: recorder.proton.Setup) -> O
             _ => false
         }
         if !is_ours { return .None }
+        if tool == "finalize" { return .Some(finalized(words, setup)?) }
     }
     let told: Vec<str> = ["dev", tool.clone()]
     told.append_cloned(words)
     let launch = prepared(told, setup)?
     hand_over(mut launch, setup)
     .Some(recorder.proton.followed(launch, "dev $tool", WHO)?)
+}
+
+/// What `record` knows on Linux: the flags with a folder, and these. The rest is refused by its own name, before any folder is made.
+priv const RECORD_FLAGS: [str; 6] = ["--once", "--continue-last-save", "--no-game-score", "--disable-operation-outcomes", "--disable-politics-capture", "--alloc-fault"]
+priv fn refuse_unknown(words: [str]) fails { recorder.proton.Refused } {
+    let at: u64 = 0
+    while at < words.len() {
+        let word = words[at].clone()
+        at += if FOLDER_FLAGS.any({ flag => flag == word }) || word == "--alloc-fault" { 2 } else { 1 }
+        if RECORD_FLAGS.any({ flag => flag == word }) || FOLDER_FLAGS.any({ flag => flag == word }) { continue }
+        fail recorder.proton.Refused { code: "args.invalid", kind: .Usage, why: recorder.tools.removed(word) ?? "Unsupported native recording argument $word" }
+    }
+}
+/// `finalize SESSION --out DIR`. The three other folders that it takes besides go to the recorder in its variables, where it looks for them.
+priv fn finalized(words: [str], setup: recorder.proton.Setup) -> std.json.Value needs { recorder.proton.System } fails { recorder.proton.Refused } {
+    let own: Vec<str> = [words[0].clone()]
+    let folders: Vec<(str, str)> = []
+    let at: u64 = 1
+    while at < words.len() {
+        match words[at] {
+            "--out" => { own.push("--out"); own.push(words[at + 1].clone()) }
+            "--game-dir" => folders.push((recorder.session.GAME_VARIABLE.clone(), words[at + 1].clone()))
+            "--user-dir" => folders.push((recorder.session.USER_VARIABLE.clone(), words[at + 1].clone()))
+            "--cache-dir" => folders.push((record.settings.CACHE_VARIABLE.clone(), words[at + 1].clone()))
+            _ => fail recorder.proton.Refused { code: "args.invalid", kind: .Usage, why: "Unsupported native recording argument ${words[at]}" }
+        }
+        at += 2
+    }
+    let told: Vec<str> = ["dev", "finalize"]
+    told.append_cloned(own)
+    let launch = prepared(told, setup)?
+    for named in folders { launch.set.push(named.clone()) }
+    for (name, folder) in [(recorder.session.GAME_VARIABLE, setup.game.clone()), (recorder.session.USER_VARIABLE, setup.user.clone())] {
+        if variable(name).is_none() && !folders.any({ one => one.0 == name }) && folder is .Some(chosen) { launch.set.push((name.clone(), chosen.clone())) }
+    }
+    recorder.proton.followed(launch, "dev finalize", WHO)?
 }
 
 priv const FOLDER_FLAGS: [str; 4] = ["--out", "--game-dir", "--user-dir", "--cache-dir"]

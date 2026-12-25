@@ -4,7 +4,7 @@ namespace tray.program
 priv fn Held.settings_view(held: Held, settings: record.settings.RecorderSettings) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
     let (folders, default, folders_unread) = held.places.shared(held.exit)
     let found: Option<str> = if folders.user.is_some() { folders.user.clone() } else { try publish.games.user_folder() }
-    tray.state.SettingsView { settings: settings.clone(), recordings_folder: folders.effective_recordings(default), user_folder: found, chosen_user_folder: folders.user.clone(), folders_unread, starts_with_windows: starts_with_windows()? }
+    tray.state.SettingsView { settings: settings.clone(), recordings_folder: folders.effective_recordings(default), user_folder: found, chosen_user_folder: folders.user.clone(), folders_unread, starts_with_windows: starts_with_windows(held.places.identity.run_value)? }
 }
 fn Held.settings(held: Held) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
     let settings = record.settings.RecorderSettings.load(held.places.settings) catch { refused => fail tray.state.Fault.of_settings(refused, held.places.settings) }
@@ -13,7 +13,7 @@ fn Held.settings(held: Held) -> tray.state.SettingsView needs { Outside } fails 
 /// The folders and the registry's value stand elsewhere than the settings, so one broken file hides only what is in it.
 fn Held.remains(held: Held) -> tray.state.Remains needs { Outside } {
     let (folders, default, folders_unread) = held.places.shared(held.exit)
-    let starts: Option<bool> = try starts_with_windows()
+    let starts: Option<bool> = try starts_with_windows(held.places.identity.run_value)
     let why = match (try record.settings.RecorderSettings.load(held.places.settings)) { .Err(refused) => refused.why.clone(), .Ok(_) => "Start with Windows couldn\u{2019}t be read" }
     tray.state.Remains { why, recordings_folder: folders.effective_recordings(default), chosen_user_folder: folders.user.clone(), folders_unread, starts_with_windows: starts }
 }
@@ -22,7 +22,7 @@ fn Held.remains(held: Held) -> tray.state.Remains needs { Outside } {
 fn Held.apply(held: Held, patch: tray.state.SettingsPatch) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
     patch.check()?
     let has_folders = patch.recordings_folder.is_some() || patch.user_folder.is_some()
-    if held.places.linux.is_some() && (has_folders || patch.start_with_windows.is_some()) { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
+    if held.places.is_battleplans() && (has_folders || patch.start_with_windows.is_some()) { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
     let receipt = held.admit(.Change)?
     let before = held.places.shared(held.exit).0
     let warnings: Vec<str> = []
@@ -46,7 +46,7 @@ priv fn Held.apply_parts(held: Held, patch: tray.state.SettingsPatch, mut warnin
     let path = held.places.settings
     let done = record.settings.hold_settings(held.exit, path, { own, leave =>
         // The registry's value and the file belong together, so both are changed while nobody else can.
-        let saved = try with_start(patch.start_with_windows, { => match (try own.update(leave, { mut settings => patch.apply(mut settings) })) {
+        let saved = try with_start(held.places.identity.run_value, patch.start_with_windows, { => match (try own.update(leave, { mut settings => patch.apply(mut settings) })) {
             .Ok(applied) => Result<Option<str>, tray.state.Fault>.Ok(applied.warning.clone())
             .Err(refused) => .Err(tray.state.Fault.of_settings(refused, path))
         } })
@@ -66,7 +66,7 @@ priv fn Held.choose_folder(held: Held, which: tray.state.ChosenFolder, folder: s
 }
 /// Somebody chose a folder in the system's dialog.
 fn Held.choose(held: Held, which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
-    if held.places.linux.is_some() { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
+    if held.places.is_battleplans() { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
     let receipt = held.admit(.Change)?
     let done = try held.choose_folder(which, folder)
     held.gives_back(move receipt)

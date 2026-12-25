@@ -43,13 +43,16 @@ fn settled(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
 
 /// What every command of the recorder answers beside its own.
 fn recorder_state(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let (phases, states): (Vec<str>, Vec<str>) = (["noGame", "notRecording", "connecting", "waitingForCampaign", "recording", "saving", "saved", "discarded", "unsaved"], ["recording", "saving"])
+    phases.append_cloned(more_phases())
+    states.append_cloned(more_states())
+    let recording: Vec<(str, std.json.Value)> = [
+        ("state", one_of(states)), ("campaign", maybe(text())), ("name", maybe(text())), ("first", maybe(time())), ("last", maybe(time())), ("spoolBytes", maybe(whole())), ("session", maybe(text())), ("stopping", truth()),
+    ]
+    for field in more_of_recording() { recording.push(field.clone()) }
     let shared: Vec<(str, std.json.Value)> = [
         ("recorder", one_of(["running", "notRunning"])), ("campaign?", maybe(text())),
-        ("phase?", one_of(["noGame", "notRecording", "connecting", "waitingForCampaign", "recording", "saving", "saved", "discarded", "unsaved"])),
-        ("recording?", maybe(object([
-            ("state", one_of(["recording", "saving"])), ("campaign", maybe(text())), ("name", maybe(text())), ("first", maybe(time())), ("last", maybe(time())),
-            ("spoolBytes", maybe(whole())), ("session", maybe(text())), ("stopping", truth()),
-        ]))),
+        ("phase?", one_of(phases)), ("recording?", maybe(object(move recording))),
         ("waiting?", list(object([
             ("campaign", text()), ("state", one_of(["waiting", "recovered", "saving"])), ("first", maybe(time())), ("last", maybe(time())), ("spoolBytes", maybe(whole())), ("session", text()), ("folder", text()),
         ]))),
@@ -60,6 +63,7 @@ fn recorder_state(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
         ("buildWarning?", text()),
     ]
     for field in move shared { fields.push(move field) }
+    for field in more_of_state() { fields.push(field.clone()) }
     object(move fields)
 }
 

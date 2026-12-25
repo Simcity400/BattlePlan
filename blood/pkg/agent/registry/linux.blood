@@ -1,0 +1,44 @@
+/// What the commands around the recorder say of themselves on Linux, in #1949's words: there the native game has a recorder without an icon that launches it, and the one for Windows runs under
+/// Proton. On Windows nothing here is asked, and schema and help are as they were.
+namespace agent.registry
+
+fn on_linux() -> bool { std.os.target() is .Linux }
+
+pub fn Command.summary(command: Command) -> str {
+    let own = COMMANDS[command.at].summary
+    if !on_linux() { return own.clone() }
+    match COMMANDS[command.at].name {
+        "record status" => "Reports the recorder state and current recording. On native Linux it also reports the capture phase and coverage."
+        "record start" => "Starts recording and waits for a captured campaign. The native Linux recorder launches the game."
+        "record stop" => "Stops the current recording, or with --waiting finishes one that was set aside. It is saved, or --discard throws it away."
+        "record settings" => "Reads the recorder's settings and which campaigns it records, or changes them with --set and --campaign."
+        "dev record" => "Records a campaign into --out for development and testing. Native Linux launches the game. Proton uses the running game."
+        "dev refresh" => "Asks the recorder writing into --out to read every scheduled table on the next game hour."
+        _ => own.clone()
+    }
+}
+pub fn Command.notes(command: Command) -> str {
+    let own = COMMANDS[command.at].notes
+    if !on_linux() { return own.clone() }
+    match COMMANDS[command.at].name {
+        "record start" => "For Proton, load the game through Steam first. For native Linux, keep Steam open and load a campaign in the game the recorder launches. Use record status to check coverage."
+        "record settings" => "Folders are chosen in BattlePlan's own settings. A campaign whose `record` is null follows recordEveryCampaign. A change applies from the next campaign loaded; the recording under way is not stopped."
+        "dev record" => "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.\nArguments: --out DIR (required) [--game-dir DIR] [--user-dir DIR] [--cache-dir DIR, default DIR/cache] [--continue-last-save] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault PHASE:ORDINAL[:HOURS]]\nNative Linux launches one game; --game-dir and --continue-last-save are for that. Refused while the recorder has a recording on its way."
+        _ => own.clone()
+    }
+}
+/// The errors that the native game's recorder has besides. They come first, for of equal codes the first counts.
+fn more_errors(name: str) -> Vec<Known> {
+    if !on_linux() { return [] }
+    let busy = known("recorder.busy", .Busy, "the recorder is working for another BattlePlan profile (--data); nothing was done")
+    match name {
+        "record start" => [known("recorder.unconfigured", .Unavailable, "choose the Steam game and Paradox user folders"), known("recorder.nativeLayout", .Unavailable, "native Linux game layout checks failed"), busy]
+        "record stop" | "record settings" => [busy]
+        _ => []
+    }
+}
+/// The phases of the native game's recorder beside those of the other.
+fn more_phases() -> Vec<str> { if on_linux() { ["starting", "waiting", "stopped"] } else { [] } }
+fn more_states() -> Vec<str> { if on_linux() { ["starting", "waiting"] } else { [] } }
+fn more_of_recording() -> Vec<(str, std.json.Value)> { if on_linux() { [("missedHours?", whole())] } else { [] } }
+fn more_of_state() -> Vec<(str, std.json.Value)> { if on_linux() { [("coverage?", text()), ("missedHours?", whole())] } else { [] } }

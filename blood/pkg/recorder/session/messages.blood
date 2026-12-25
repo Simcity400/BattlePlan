@@ -75,9 +75,10 @@ struct EndOrder { root: str, session: str, settings: str, installation: Installa
 struct NamesOrder { waiting: Vec<CampaignOf>, settings: str, installation: Installation }
 @derive(Eq, std.Json)
 struct CampaignOf { session: str, campaign: str }
-/// Look for a flag by these names in what a session was recorded with, or without a session in the game as it is installed now.
+/// Look for a flag by these names in what a session was recorded with, or without a session in the game as it is installed now. `start`: when that game
+/// was started, for it has the mods of that moment.
 @derive(Eq, std.Json)
-struct FlagOrder { session: Option<str>, keys: Vec<str>, installation: Installation }
+struct FlagOrder { session: Option<str>, start: Option<u64>, keys: Vec<str>, installation: Installation }
 /// `is_whole`: the pass over a finished recording, and otherwise only its findings.
 @derive(Eq, std.Json)
 struct TreatOrder { path: str, installation: Installation, is_whole: bool }
