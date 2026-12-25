@@ -565,7 +565,7 @@ priv fn Pose.hold_order(mut pose: Pose, moves: Moves, ranked: Set<draw.marks.Key
 /// Tied rows share out their places in the order they had.
 priv fn Pose.hold_ties(pose: Pose, moves: Moves, mut wanted: Map<draw.marks.Key, f32>) {
     let placed: Vec<(Ranked, f32)> = []
-    for own in moves.ranked { if wanted.lookup(own.row) is .Some(y) { placed.push((own.clone(), y)) } }
+    for own in moves.ranked { if wanted.lookup(own.row) is .Some(y) { placed.push((own, y)) } }
     placed.sort_by({ a, b => game.number.total_cmp(a.1.to_f64(), b.1.to_f64()) })
     let start: u64 = 0
     while start < placed.len() {
@@ -628,7 +628,7 @@ priv fn Pose.slide_all(mut pose: Pose, moves: Moves, step: Pace, mut rows: Vec<R
         let now = if step.laid { target } else { slid_step(was, target, step.glide, step.time.dt) }
         if was != now { moved = true }
         let _ = pose.slides.insert(own.key, pose.slid.len())
-        pose.slid.push((now, own.clone()))
+        pose.slid.push((now, own))
         let shown = slid_transform(own, now)
         if own.listed { rows.push(Row { key: own.key, at: now.y.position, target: own.at.y, offset: own.offset.y, transform: shown }) } else { let _ = sheet.set_transform(own.key, shown) }
     }
@@ -647,7 +647,7 @@ priv fn Pose.slide_all(mut pose: Pose, moves: Moves, step: Pace, mut rows: Vec<R
         let y: Option<(draw.marks.Key, f32)> = .None
         if going_along(leave.x, at) is .Some(key) && old_at.lookup(key) is .Some(j) { x = .Some((key, old[j].1.at.x)) }
         if going_along(leave.y, at) is .Some(key) && old_at.lookup(key) is .Some(j) { y = .Some((key, old[j].1.at.y)) }
-        gone.push(Gone { slide: slide.clone(), slid: old[i].0, along: (x, y) })
+        gone.push(Gone { slide, slid: old[i].0, along: (x, y) })
     }
     let ended: Vec<draw.marks.Key> = []
     for own in gone {
@@ -661,7 +661,7 @@ priv fn Pose.slide_all(mut pose: Pose, moves: Moves, step: Pace, mut rows: Vec<R
         if now != own.slid { moved = true }
         let _ = sheet.set_transform(own.slide.key, slid_transform(own.slide, now))
         let is_fitted = if leave.fit is .Some(fit) { rests_in(fit, now.sx.position, now.sy.position) } else { true }
-        if (now.x.position - x).abs() < 1.0 && (now.y.position - y).abs() < 1.0 && is_fitted { ended.push(own.slide.key) } else { pose.gone.push(Gone { slide: own.slide.clone(), slid: now, along: own.along }) }
+        if (now.x.position - x).abs() < 1.0 && (now.y.position - y).abs() < 1.0 && is_fitted { ended.push(own.slide.key) } else { pose.gone.push(Gone { slide: own.slide, slid: now, along: own.along }) }
     }
     sheet.end_exits(ended)
     moved
@@ -808,10 +808,10 @@ priv fn Pose.ease_marks(mut pose: Pose, moves: Moves, step: Pace, at_once: bool,
     for own in moves.eased {
         let (to, shade) = own.at(step.time.fraction)
         let was = before.remove(own.key)
-        let from: Option<Ease> = was.clone()
+        let from: Option<Ease> = was
         if was is .None && had_any && !at_once && own.enter is .Some(enter) {
             let fresh = ease_at(enter, shade)
-            if own.phases is .Some(phases) { fresh.phased = .Some(Phased { from: enter, phases: phases.clone(), age: 0.0 }) }
+            if own.phases is .Some(phases) { fresh.phased = .Some(Phased { from: enter, phases, age: 0.0 }) }
             from = .Some(fresh)
         }
         let now = ease_at(to, shade)

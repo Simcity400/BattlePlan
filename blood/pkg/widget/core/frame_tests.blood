@@ -5,8 +5,9 @@ priv fn paint() -> draw.marks.RectStyle { draw.marks.RectStyle.filled(draw.marks
 priv fn cx_of(kit: Kit) -> Cx { Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
 priv fn at_key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
 
-/// Builds a widget with a box that is the same picture as last time as long as `look` is. Answers how often it was drawn.
+@derive(Copy)
 priv struct SameLaid { look: u64 }
+/// Builds a widget with a box that is the same picture as last time as long as `look` is. Answers how often it was drawn.
 priv fn build_same(mut w: Widget, given: WidgetGiven, mut laid: Option<SameLaid>, look: u64, hour: i32, kit: Kit) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let drawn: u64 = 0
     w.build(given, mut laid, draw.marks.Fades.NONE, cx_of(kit), draw.style.Design.built_in(), { _, move before, _ =>

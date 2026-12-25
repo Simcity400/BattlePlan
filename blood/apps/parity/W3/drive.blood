@@ -56,6 +56,8 @@ priv fn take_model(mut s: Shown, mut g: Given) needs { value.missing.Met } {
 priv fn play(mut s: Shown, on: bool) {
     let is_changed = s.held.play(on)
     choose(mut s, is_changed)
+    // Rust builds then, also when time runs or stands again as before by the next build. Ours would see that nothing is another.
+    if is_changed { s.w.kept.is_due = true }
 }
 priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let key = draw.marks.Key {}
