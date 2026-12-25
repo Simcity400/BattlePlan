@@ -3,6 +3,7 @@ namespace script.triggers
 
 /// Whether the country has a division template of that name.
 fn Given.has_template(given: Given, mut notes: Notes, slot: u32, wanted: [u8]) -> bool fails { Failure } {
+    given.world.look_at(.DivisionTemplates)
     let world = given.world
     world.whole(mut notes, .DivisionTemplates)?
     let unknown: Option<Failure> = .None
@@ -26,6 +27,7 @@ fn Given.has_template(given: Given, mut notes: Notes, slot: u32, wanted: [u8]) -
 }
 /// The name that the game gives a template which nobody has named: one for the country, or one for all.
 priv fn Given.template_name(given: Given, mut notes: Notes, slot: u32, row: record.tables.base.DivisionTemplateRow) -> str fails { Failure } {
+    given.world.look_at(.DivisionTemplateIcons)
     let world = given.world
     let .Value(name_key) = row.name_key else { fail notes.input(.DivisionTemplates, "name_key", .Some(.Country(slot)), "name key of division templates not recorded") }
     if name_key.len() == 0 { return "" }
@@ -49,6 +51,10 @@ priv fn Given.template_name(given: Given, mut notes: Notes, slot: u32, row: reco
 
 /// Whether an advisor or idea of the country has the trait.
 fn World.idea_has_trait(world: World, facts: Facts, mut notes: Notes, slot: u32, name: str) -> bool fails { Failure } {
+    world.look_at(.HiredAdvisors)
+    world.look_at(.AdvisorRoles)
+    world.look_at(.CharacterRoleTraits)
+    world.look_at(.ActiveIdeas)
     let traits = facts.traits.of(mut notes)?
     let wanted = traits.leaders.first_ordinal(name) catch { gap => fail notes.refuse(gap.text()) }
     let .Some(ordinal) = wanted else { return false }

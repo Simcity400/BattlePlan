@@ -1,0 +1,120 @@
+/// For how long an answer holds: which tables a question looked at.
+namespace script.triggers
+
+/// A small world whose tables stand still for hours of their own: table `n` of `TABLES` from hour `n` on until hour 1000 + `n`, and links and
+/// countries for the longest time.
+priv fn standing_world() -> World {
+    let rows = Rows.empty(500)
+    for place in 0..TABLES.len() { rows.held[place] = record.hour.Held { from: place.to_i32(), until: 1000 + place.to_i32() } }
+    let link: record.tables.domains.world.CountryLinkRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    rows.country_links = [record.tables.domains.world.CountryLinkRow { canonical_slot: 3, ..link }]
+    let country: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    rows.countries = [record.tables.domains.world.CountryRow { canonical_slot: 3, tag: std.bytes.of_str("GER"), ..country }]
+    let word: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.from_u64(9))
+    rows.lexical_tokens = [record.tables.domains.politics.LexicalTokenRow { literal: std.bytes.of_str("nine"), ..word }]
+    World.of(move rows)
+}
+priv fn of_tables(tables: [record.tables.Table]) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for table in tables { held = held.and(record.hour.Held { from: place_of(table).to_i32(), until: 1000 + place_of(table).to_i32() }) }
+    held
+}
+
+test "an answer holds for as long as the tables stand still that it looked at" {
+    let world = standing_world()
+    let notes = Notes.new()
+    world.begin_looks()
+    assert world.holds_for() == record.hour.Held.EVER
+    assert world.slot(mut notes, 7) == .Some(3) && world.holds_for() == of_tables([.CountryLinks])
+    assert world.tag(mut notes, 3) is .Some(_) && world.holds_for() == of_tables([.CountryLinks, .Countries])
+    // Tables behind the 64th have their bits elsewhere.
+    world.look_at(.Clock)
+    assert world.holds_for() == of_tables([.CountryLinks, .Countries, .Clock])
+    world.begin_looks()
+    assert world.token(mut notes, 9)? is .Some(_) && world.holds_for() == of_tables([.LexicalTokens])
+}
+test "a list that an earlier question made is a look at its tables again" {
+    let world = standing_world()
+    let notes = Notes.new()
+    for _ in 0u64..2 {
+        world.begin_looks()
+        assert world.token_of(mut notes, b"NINE")? == .Some(9) && world.holds_for() == of_tables([.LexicalTokens])
+        world.begin_looks()
+        assert world.slot_tagged("GER") == .Some(3) && world.holds_for() == of_tables([.Countries])
+        world.begin_looks()
+        assert world.stray(.FactionMembers) is .None && world.holds_for() == of_tables([.FactionMembers, .CountryLinks])
+        world.begin_looks()
+        assert !world.has_members(1) && world.holds_for() == of_tables([.Provinces])
+        world.begin_looks()
+        assert world.follows_rosters() && world.holds_for() == of_tables([.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks])
+    }
+}
+test "what names the hour, and what nobody said, holds for one hour" {
+    let one = record.hour.Held.at(500)
+    let world = standing_world()
+    world.begin_looks()
+    assert world.hour() == 500 && world.holds_for() == one
+    world.begin_looks()
+    let _ = world.all_rows()
+    assert world.holds_for() == one
+    // Which wars go on depends on the hour, also when the list was made before.
+    for _ in 0u64..2 {
+        world.begin_looks()
+        assert world.stray(.WarRelations) is .None && world.holds_for() == one
+    }
+    // A table that is not whole is refused with the hour in the words.
+    let rows = world.rows.clone()
+    rows.set_state(.States, .Truncated { missing: 2 })
+    let torn = World.of(move rows)
+    torn.begin_looks()
+    let notes = Notes.new()
+    assert (try torn.whole(mut notes, .States)) is .Err(failure) && failure.message.contains("hour 500") && torn.holds_for() == one
+    torn.begin_looks()
+    assert !torn.is_complete(.States) && torn.holds_for() == of_tables([.States])
+}
+/// The tables of the rows that a function reads without saying so. `lines`: its text.
+priv fn unsaid(lines: Vec<str>) -> Vec<str> {
+    let faults: Vec<str> = []
+    let text = std.text.join(lines, "\n")
+    // Rows go by a name of their own in many functions.
+    let named = text.contains("let rows = world.rows\n") || text.contains("let rows = texts.given.world.rows\n")
+    for table in TABLES {
+        if text.contains("look_at(.${table.name()})") { continue }
+        let wanted = lossy(content.parser.lower(std.bytes.of_str(table.name())))
+        for part in text.split("rows.") {
+            let word: u64 = 0
+            while word < part.len() && (part.byte(word) == '_' || part.byte(word) >= 'a' && part.byte(word) <= 'z') { word += 1 }
+            let field = "${part[..word]}"
+            let bare = "${field.replace("_", "")}"
+            if bare != wanted { continue }
+            if named || text.contains("world.rows.$field") { faults.push("${lines[0].trim()} reads ${table.name()}") }
+        }
+    }
+    faults
+}
+test "a function of scripts and texts that reads rows says at its head of which tables" {
+    assert unsaid(["fn f(world: World) {", "    world.look_at(.States)", "    world.rows.states.len() + world.rows.country_links.len()", "}"]) == ["fn f(world: World) { reads CountryLinks"]
+    assert unsaid(["fn f(texts: Texts) {", "    let rows = texts.given.world.rows", "    rows.states[0]", "}"]).len() == 1
+    let faults: Vec<str> = []
+    let read: u64 = 0
+    for folder in ["pkg/script/triggers", "pkg/script/texts"] {
+        for name in provide { std.sys.Host } { [entry.name.clone() for entry in std.sys.Fs.list(folder)?] } {
+            if !name.ends_with(".blood") || name.ends_with("_tests.blood") { continue }
+            // What makes the rows and the worlds, and the balances, whose tables `Texts.range_property` has looked at.
+            if ["triggers/rows.blood", "triggers/reading.blood", "triggers/world.blood", "texts/content.blood"].any({ own => "$folder/$name".ends_with(own) }) { continue }
+            read += 1
+            let lines: Vec<str> = []
+            for line in std.text.from_utf8_lossy(provide { std.sys.Host } { std.sys.Fs.read("$folder/$name")? }).split("\n") {
+                // A function begins at the edge, or one step in from it inside an `impl`.
+                let start = line.trim()
+                if start.starts_with("fn ") || start.starts_with("pub fn ") || start.starts_with("priv fn ") || start.starts_with("test ") {
+                    if !lines.is_empty() { for fault in unsaid(lines) { faults.push(fault.clone()) } }
+                    lines = []
+                }
+                lines.push("$line")
+            }
+            if !lines.is_empty() { for fault in unsaid(lines) { faults.push(fault.clone()) } }
+        }
+    }
+    assert read > 30 && std.text.join(faults, "\n") == ""
+}

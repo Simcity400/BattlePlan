@@ -36,8 +36,8 @@ fn Told.keep(mut all: Told, key: str, held: record.hour.Held, answer: Result<str
 
 struct KeptTelling { worlds: Vec<Standing>, told: Told, expander: script.texts.Expander }
 
-/// What texts of the world were told with, kept from question to question: the worlds of the last hours, and each text with the hour that
-/// it was told for. One for each campaign and task; it needs no telling when the content grows.
+/// What texts of the world were told with, kept from question to question: the worlds of the last hours, and each text with the hours that
+/// it holds for. One for each campaign and task; it needs no telling when the content grows.
 pub linear struct Telling {
     /// How many worlds are kept. A world holds the rows of ninety tables, so there are few: one for the hour that is shown, one for what
     /// lists ask of other hours.
@@ -125,18 +125,18 @@ fn Content.tell_for(own: Content, telling: Telling, place: Place, hour: i32, ask
     }
 }
 
-/// What the game would show at the hour. It counts for this hour alone until the names of an hour (S2) and the triggers (S1) say which tables
-/// they looked at: right, but told anew for each hour.
+/// What the game would show at the hour. It counts for all hours around it in which no table changes that was looked at on the way.
 priv fn Telling.answer(telling: Telling, own: Content, means: Means, place: Place, at: record.file.RunHour, floor: i32, asked: Asked, key: str, text: str, choices: content.script.scripted_keys.ScriptedKey) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
     let code = script.triggers.Code.new(.Caller)
     telling.kept.with { mut kept =>
         let missing: Vec<Vec<u8>> = []
         let standing = kept.bring(telling.worlds, place, at, floor, means, mut missing)
         if !missing.is_empty() { own.asked.with { mut lacked => for file in missing { if !lacked.scripts.contains(file) { lacked.scripts.push(file.clone()) } } } }
+        kept.worlds[standing].world.begin_looks()
         let given = script.triggers.Given { world: kept.worlds[standing].world, facts: means.scripts.facts, words: means.words, battle: .None, code, texts: .Some(means.texts), no_texts: .None }
         let told = script.texts.Texts { given, content: means.scripts.texts, names: kept.worlds[standing].names, key_names: means.key_names, localisation: means.texts, country: 0, viewer: .None }
         let answer: Result<str, str> = match (try shown_as(told, mut kept.expander, asked, key, text, choices)) { .Ok(shown) => .Ok(shown.clone()), .Err(refused) => .Err(refused.why.clone()) }
-        Stood { answer, held: if missing.is_empty() { record.hour.Held.at(at.hour) } else { record.hour.Held.NEVER } }
+        Stood { answer, held: if missing.is_empty() { kept.worlds[standing].world.holds_for() } else { record.hour.Held.NEVER } }
     }
 }
 

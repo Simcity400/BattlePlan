@@ -85,8 +85,9 @@ priv fn Texts.event_object(texts: Texts, mut _x: Expander, this: script.triggers
     }
 }
 priv fn Texts.leader_object(texts: Texts, reference: u64, name: str) -> Object fails { content.Refused } {
-    let .Some(at) = script.triggers.at_key(texts.rows().unit_leaders, uint.U128.from_u64(reference)) else { fail refused("$name: unit leader ${script.triggers.hexed(reference)} is not recorded: unit leaders: ${texts.gap(.UnitLeaders)}") }
-    .Character(texts.rows().unit_leaders[at].character_id)
+    texts.look_at(.UnitLeaders)
+    let .Some(at) = script.triggers.at_key(texts.given.world.rows.unit_leaders, uint.U128.from_u64(reference)) else { fail refused("$name: unit leader ${script.triggers.hexed(reference)} is not recorded: unit leaders: ${texts.gap(.UnitLeaders)}") }
+    .Character(texts.given.world.rows.unit_leaders[at].character_id)
 }
 
 /// A country by its tag, a character by his name, a state by its number, or a target that an event saved.
@@ -166,12 +167,16 @@ priv fn Texts.saved_part(texts: Texts, mut x: Expander, scope: u64, name: str) -
 }
 
 /// Whether the hour has the state, and whether it has all of them.
-fn Texts.state_held(texts: Texts, id: u32) -> (bool, bool) { (script.triggers.at_number(texts.rows().states, id) is .Some(_), texts.is_complete(.States)) }
+fn Texts.state_held(texts: Texts, id: u32) -> (bool, bool) {
+    texts.look_at(.States)
+    (script.triggers.at_number(texts.given.world.rows.states, id) is .Some(_), texts.is_complete(.States))
+}
 
 /// The country that looks at the text.
 fn Texts.player(texts: Texts, mut x: Expander) -> u32 fails { content.Refused } {
+    texts.look_at(.LocalPlayer)
     if texts.viewer is .Some(own) { return own }
-    let rows = texts.rows()
+    let rows = texts.given.world.rows
     if !texts.is_complete(.LocalPlayer) { fail refused("the local player's country is not recorded this hour: local player: ${texts.gap(.LocalPlayer)}") }
     if rows.local_player.len() != 1 { fail refused("local player holds ${rows.local_player.len()} rows where the game state holds one local player") }
     let raw = if rows.local_player[0].country.to_i32() > 0 { rows.local_player[0].country } else { rows.local_player[0].observer_country }
@@ -195,13 +200,15 @@ fn Texts.row_or_none(texts: Texts, mut x: Expander, slot: u32, table: record.tab
 }
 
 priv fn Texts.capital(texts: Texts, mut x: Expander, slot: u32, original: bool) -> Object fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.Politics)
+    let rows = texts.given.world.rows
     let .Some(at) = texts.row_of(mut x, slot, rows.politics.len(), { at => rows.politics[at].country }) else { fail refused("the capital of country slot $slot is unknown: politics: ${texts.gap(.Politics)}") }
     let capital = if original && rows.politics[at].original_capital != 0 { rows.politics[at].original_capital } else { rows.politics[at].capital }
     .State(if capital > 0 { .Some(capital.to_u32()) } else { .None })
 }
 priv fn Texts.overlord(texts: Texts, mut x: Expander, slot: u32) -> Option<u32> fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.CountryAppearance)
+    let rows = texts.given.world.rows
     let .Some(at) = texts.row_of(mut x, slot, rows.country_appearance.len(), { at => rows.country_appearance[at].country }) else { fail refused("the overlord of country slot $slot is unknown: country appearance: ${texts.gap(.CountryAppearance)}") }
     let link = rows.country_appearance[at].overlord
     if link <= 0 { return .None }
@@ -209,13 +216,15 @@ priv fn Texts.overlord(texts: Texts, mut x: Expander, slot: u32) -> Option<u32> 
     fail refused("the overlord link $link of country slot $slot resolves to no country: country links: ${texts.gap(.CountryLinks)}")
 }
 priv fn Texts.state_country(texts: Texts, mut x: Expander, id: u32, owner: bool) -> Object fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.States)
+    let rows = texts.given.world.rows
     let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("state $id has no States row: ${texts.gap(.States)}") }
     let link = if owner { rows.states[at].owner } else { rows.states[at].controller }
     if texts.given.world.slot(mut x.notes, link) is .Some(slot) { .Country(slot) } else { fail refused("state $id's country link $link resolves to no country") }
 }
 /// Whose land the state is while somebody occupies it.
 priv fn Texts.state_occupied(texts: Texts, mut x: Expander, id: u32) -> Object fails { content.Refused } {
+    texts.look_at(.StateResistance)
     let world = texts.given.world
     if world.core_gap(mut x.notes) is .Some(gap) { fail told_failure(gap) }
     world.fresh(mut x.notes, .StateResistance) catch { why => fail told_failure(why) }
@@ -228,7 +237,8 @@ priv fn Texts.state_occupied(texts: Texts, mut x: Expander, id: u32) -> Object f
 
 /// The character's row.
 fn Texts.character(texts: Texts, id: u32) -> view record.tables.domains.intelligence.CharacterRow from { texts } fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.Characters)
+    let rows = texts.given.world.rows
     if script.triggers.at_number(rows.characters, id) is .Some(at) { rows.characters[at] } else { fail refused("character $id has no Characters row: ${texts.gap(.Characters)}") }
 }
 priv fn Texts.character_country(texts: Texts, mut x: Expander, id: u32) -> Object fails { content.Refused } {
@@ -238,6 +248,8 @@ priv fn Texts.character_country(texts: Texts, mut x: Expander, id: u32) -> Objec
 
 /// The character of a country that scripts call so.
 priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, part: str, this: script.triggers.EventObject) -> Option<u32> fails { content.Refused } {
+    texts.look_at(.Characters)
+    texts.look_at(.LexicalTokens)
     let country: Option<u32> = if object is .Country(slot) { .Some(slot) } else {
         match this {
             .Country(slot) => .Some(slot)
@@ -248,7 +260,8 @@ priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, par
             _ => return .None
         }
     }
-    let (world, rows) = (texts.given.world, texts.rows())
+    let world = texts.given.world
+    let rows = world.rows
     let links_whole = texts.is_complete(.CountryLinks)
     let numbers = if country is .Some(slot) { world.numbers_of(slot) } else { [] }
     if links_whole && world.spells_all() {

@@ -134,6 +134,10 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         costs_told(asked, read, layers, recording, kept, histories, (rules.clone(), numeric.clone()))?
         return
     }
+    if asked.groups.contains("#") {
+        holds_told(asked, read, layers, recording, kept, histories)?
+        return
+    }
     let done: std.BTreeSet<i32> = std.BTreeSet.new()
     let is_kept = asked.groups.contains("k")
     let keep = Keep.nothing()
@@ -154,9 +158,9 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
     }
 }
 /// The world and the names of an hour.
-priv struct Standing { world: script.triggers.World, names: script.texts.Names }
+struct Standing { world: script.triggers.World, names: script.texts.Names }
 /// They are made out of those of another hour if there are some.
-priv fn stand_at(move before: Option<Standing>, read: Read, layers: content.layers.Layers, recording: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Standing needs { content.Reading, record.file.Reading } {
+fn stand_at(move before: Option<Standing>, read: Read, layers: content.layers.Layers, recording: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Standing needs { content.Reading, record.file.Reading } {
     match move before {
         .Some(earlier) => {
             let Standing { world: old, names: old_names } = move earlier

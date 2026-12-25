@@ -3,7 +3,8 @@ namespace script.texts
 
 /// The faction's name: the one it was given, or the one of its template.
 pub fn Texts.faction_name(texts: Texts, mut x: Expander, id: u64) -> str fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.Factions)
+    let rows = texts.given.world.rows
     let .Some(at) = script.triggers.at_key(rows.factions, uint.U128.from_u64(id)) else { fail refused("faction $id has no Factions row: ${texts.gap(.Factions)}") }
     let template: Option<str> = .None
     if rows.factions[at].name.is_empty() && rows.factions[at].template_token is .Some(token) { template = .Some(texts.template_word(token)?) }
@@ -13,8 +14,9 @@ pub fn Texts.faction_name(texts: Texts, mut x: Expander, id: u64) -> str fails {
     }
 }
 priv fn Texts.template_word(texts: Texts, token: u32) -> str fails { content.Refused } {
+    texts.look_at(.LexicalTokens)
     texts.whole(.LexicalTokens) catch { content.Refused { why } => fail refused("lexical tokens is not recorded completely: $why") }
-    let rows = texts.rows()
+    let rows = texts.given.world.rows
     let .Some(at) = script.triggers.at_number(rows.lexical_tokens, token) else { fail refused("Faction template token $token has no lexical tokens spelling") }
     std.text.from_utf8_slice(rows.lexical_tokens[at].literal) catch { std.Malformed { .. } => fail refused("Faction template token $token is not UTF-8") }
 }
