@@ -258,6 +258,8 @@ pub fn SeaForces.build(mut out: SeaForces, given: map.layers.run.LayerGiven) nee
     out.clear(vision.seen.ours)
     for rule in still.aggression { out.aggression.push(rule) }
     out.ships_are_whole = is_whole(hour, .Ships)?
+    // The icons of bases ask for it as well, also where nobody asks for the ships in them.
+    out.are_bases_whole = is_whole(hour, .NavalBases)?
     if wants_ports { out.lay_ports(hour, still, basis, ground)? }
     let recorded_forces = recorded(hour, .TaskForces)?
     out.are_all_recorded = is_whole(hour, .TaskForces)?
@@ -311,7 +313,6 @@ priv fn SeaForces.clear(mut out: SeaForces, ours: u32) {
 
 /// The naval bases in view.
 priv fn SeaForces.lay_ports(mut out: SeaForces, hour: map.hour.Hour, still: map.counters.base.Counters, basis: map.world.Basis, ground: map.layers.run.Ground) fails { map.hour.Withheld } {
-    out.are_bases_whole = is_whole(hour, .NavalBases)?
     out.is_order_recorded = is_whole(hour, .ProvinceUnitOrder)?
     let .Some(bases) = recorded(hour, .NavalBases)? else { return }
     by_key(bases, mut out.room.rows)

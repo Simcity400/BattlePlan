@@ -220,6 +220,12 @@ fn NavyKit.write_held(kit: NavyKit, mut tile: NavyTile, own: Flotilla, opacity: 
     if tile.instance.opacity() != opacity { tile.instance.set_opacity(window, window.root(), opacity, true) }
 }
 
+/// Nobody can tell any more what the window of a counter shows. Whatever the game leaves in it as it was keeps it from being drawn until it is written.
+fn NavyTile.doubt(mut tile: NavyTile, why: str) {
+    for part in [Part.Supply, .TypeSprite, .CarrierSprite] { tile.gaps.refuse(part, why) }
+    tile.written = .None
+}
+
 /// Counts what a counter lacks, in every picture that shows it. Answers whether it is drawn.
 fn NavyTile.tell(tile: NavyTile, mut notes: SeaNotes) -> bool {
     for line in tile.lacking { notes.count(.Counters, line, 1) }
@@ -290,7 +296,7 @@ priv fn NavyKit.write_at_sea(kit: NavyKit, mut tile: NavyTile, own: Flotilla, as
         put_shown(mut tile.instance, window, spots.large_flag, large is .Some(_))
         if large is .Some(texture) { put_texture(mut tile.instance, window, spots.large_flag, texture) }
         for spot in [spots.strength, spots.portrait, spots.kind, spots.flag, spots.organisation, spots.no_orders, spots.overlay, spots.marker] { put_shown(mut tile.instance, window, spot, false) }
-        for part in [Part.Bars, .TypeSprite, .Marker, .Ideology] { tile.gaps.settle(part) }
+        for part in [Part.Bars, .TypeSprite, .Marker, .Ideology] { tile.gaps.hide(part) }
         return
     }
     if own.status.active is .Some(active) {
@@ -320,7 +326,7 @@ priv fn NavyKit.write_at_sea(kit: NavyKit, mut tile: NavyTile, own: Flotilla, as
         put_colour(mut tile.instance, window, spots.kind, ask.defines.type_colours.of(side))
     } else {
         put_shown(mut tile.instance, window, spots.kind, false)
-        tile.gaps.settle(.TypeSprite)
+        tile.gaps.hide(.TypeSprite)
     }
     kit.write_marker(mut tile, own, false)
     kit.write_orders(mut tile, own, false)
@@ -438,14 +444,17 @@ priv fn NavyKit.write_carrier(kit: NavyKit, mut tile: NavyTile, own: Flotilla, a
         .Ok(.None) => {
             tile.gaps.settle(.Carrier)
             put_either(mut tile, window, spot, false, flagged)
-            tile.gaps.settle(.CarrierSprite)
+            tile.gaps.hide(.CarrierSprite)
         }
         .Ok(.Some(icon)) => {
             tile.gaps.settle(.Carrier)
             put_either(mut tile, window, spot, true, flagged)
             let (given, name) = (ask.now.given(), icon.sprite())
             if spot is .Some(at) { tile.instance.set_sprite(given, window, at, std.bytes.of_str(name), .ButtonStandard) }
-            if map.gui.files.sprite_resolves(given, std.bytes.of_str(name)) { tile.gaps.settle(.CarrierSprite) } else { tile.lacking.push("$name$CARRIER_UNDEFINED") }
+            if map.gui.files.sprite_resolves(given, std.bytes.of_str(name)) { tile.gaps.settle(.CarrierSprite) } else {
+                tile.lacking.push("$name$CARRIER_UNDEFINED")
+                tile.gaps.keep(.CarrierSprite)
+            }
             put_frame(mut tile.instance, window, spot, icon.frame.to_i32() + 1)
         }
     }
@@ -538,7 +547,7 @@ priv fn NavyKit.write_unknown_kind(kit: NavyKit, mut tile: NavyTile, given: map.
     let .Some(spot) = kit.spots.kind else { return }
     let name = std.bytes.of_str(map.base.NO_INTEL_SPRITE)
     tile.instance.set_sprite(given, kit.window[0], spot, name, .Icon)
-    if map.gui.files.sprite_resolves(given, name) { tile.gaps.settle(.TypeSprite) }
+    if map.gui.files.sprite_resolves(given, name) { tile.gaps.settle(.TypeSprite) } else { tile.gaps.keep(.TypeSprite) }
 }
 /// The picture of the ship that stands for the counter. Where the files have none the window keeps the one it had.
 priv fn NavyKit.write_hull(kit: NavyKit, mut tile: NavyTile, own: Flotilla, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
@@ -546,14 +555,18 @@ priv fn NavyKit.write_hull(kit: NavyKit, mut tile: NavyTile, own: Flotilla, give
     match own.hull {
         .Unrecorded => tile.gaps.refuse(.TypeSprite, HULL_UNRECORDED)
         .Ambiguous => tile.gaps.refuse(.TypeSprite, HULL_AMBIGUOUS)
-        .Resolved(.None) => ()
+        .Resolved(.None) => tile.gaps.keep(.TypeSprite)
         .Resolved(.Some(name)) => {
-            if name.is_empty() { return }
+            if name.is_empty() {
+                tile.gaps.keep(.TypeSprite)
+                return
+            }
             let sprite: Vec<u8> = std.bytes.of_str(map.base.UNIT_PREFIX)
             for letter in name { sprite.push(letter) }
             for letter in std.bytes.of_str(map.base.UNIT_SUFFIX) { sprite.push(letter) }
             if !map.gui.files.sprite_resolves(given, sprite) {
                 tile.lacking.push("${std.text.from_utf8_lossy(sprite)}$HULL_UNDEFINED")
+                tile.gaps.keep(.TypeSprite)
                 return
             }
             tile.instance.set_sprite(given, kit.window[0], spot, sprite, .Button)
