@@ -233,10 +233,15 @@ pub fn Winter.read(basis: map.world.Basis) -> Winter needs { content.Reading } f
     let document = read_post_effects(basis.layers())?
     let names = post_effect_names(document)?
     let (_, boxes) = volumes(document, { name => names.contains(name) })?
+    Winter.of(basis, basis.rules, boxes)?
+}
+
+/// The same for whoever has read the boxes already. `rules` are those that go with the file they stand in.
+pub fn Winter.of(basis: map.world.Basis, rules: content.defines_values.Defines, boxes: [BoxVolume]) -> Winter fails { content.Failure } {
     let extents = extents_of(basis.provinces)
     let defines = SnowDefines {
-        per_province: [graphics_number(basis.rules, "POSTEFFECT_PER_PROVINCE_MIN_SNOW")?, graphics_number(basis.rules, "POSTEFFECT_PER_PROVINCE_MAX_SNOW")?]
-        total: [graphics_number(basis.rules, "POSTEFFECT_TOTAL_MIN_SNOW")?, graphics_number(basis.rules, "POSTEFFECT_TOTAL_MAX_SNOW")?]
+        per_province: [graphics_number(rules, "POSTEFFECT_PER_PROVINCE_MIN_SNOW")?, graphics_number(rules, "POSTEFFECT_PER_PROVINCE_MAX_SNOW")?]
+        total: [graphics_number(rules, "POSTEFFECT_TOTAL_MIN_SNOW")?, graphics_number(rules, "POSTEFFECT_TOTAL_MAX_SNOW")?]
     }
     Winter { defines, records: [records_under(volume, basis.regions, extents) for volume in boxes] }
 }
