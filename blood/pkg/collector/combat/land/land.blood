@@ -45,7 +45,7 @@ pub struct LandEvents {
     priv heard: Option<u64>
     /// How many words Rust's log would hold by now.
     priv cursor: u64
-    /// Both only ever grow. `epoch` goes up with everything that was lost and with every hour that doesn't follow the last one; it begins at 2, because Rust counts the placing of its hooks.
+    /// Both only ever grow. `epoch` goes up with everything that was lost and with every hour that doesn't follow the last one; it begins at 3, because Rust counts the placing of its hooks twice: the family is asked once to say what it places, and once more how that went.
     priv lost: u64
     priv epoch: u64
     /// Something was lost in the hour at hand.
@@ -61,7 +61,7 @@ pub struct LandEvents {
 
 pub fn LandEvents.new() -> LandEvents {
     LandEvents {
-        last: .None, last_hour: 0, is_open: false, heard: .None, cursor: 0, lost: 0, epoch: 2, has_lost: false, threads: Map.new(), under_way: [], hours_played: 0, damage: Damage.new(), pages: []
+        last: .None, last_hour: 0, is_open: false, heard: .None, cursor: 0, lost: 0, epoch: 3, has_lost: false, threads: Map.new(), under_way: [], hours_played: 0, damage: Damage.new(), pages: []
     }
 }
 
