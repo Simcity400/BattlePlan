@@ -221,6 +221,11 @@ priv fn say_now(mut lane: widget.timeline.Lane, slot: SlotPast, looks: HistoryLo
     }
     lane.sub = .Some(plain_words(if has_worked { "Closed" } else { "No Research Recorded" }))
 }
+/// What the folder of a technology is called; nothing where it has none, or where that is not known.
+priv fn category_of(names: Numbered, technology: u64) -> Option<value.Value<value.Text>> {
+    if names.text(facts.research.TECHNOLOGY_FOLDER_KEY, technology) is .Some(key) { if key.measured() is .Some(_) { return names.text(facts.research.TECHNOLOGY_FOLDER, technology) } }
+    .None
+}
 priv fn status_words(status: ResearchStatus) -> value.Value<value.Text> { match status { .InProgress => plain_words("In Progress"), .Completed => plain_words("Completed"), .Switched => plain_words("Switched"), .Untold => no_words(NO_OUTCOME_TOLD) } }
 /// A piece of research, cut where its readings change while it is still in work. `shade`: its place on the lane, by which two that follow each
 /// other look different.
@@ -230,7 +235,7 @@ priv fn push_research(run: Clipped, shade: u64, lane: value.RowKey, reads: [Stre
     let is_moment = run.end == .Some(run.start)
     let paint: Option<widget.core.Paint> = if looks.by_category && (status is .Completed | .InProgress) { looks.names.paint(technology) } else { .None }
     let tone: widget.timeline.RunTone = if looks.by_category || run.end is .None { .Full } else if shade % 2 == 0 { .Light } else { .Lighter }
-    let (name, art, folder) = (looks.names.name(technology), looks.names.art(technology), looks.names.text(facts.research.TECHNOLOGY_FOLDER, technology))
+    let (name, art, folder) = (looks.names.name(technology), looks.names.art(technology), category_of(looks.names, technology))
     let none: Vec<Stretch<SlotRead>> = []
     for piece in pieces(run.start, run.end, if status is .InProgress && !is_moment { reads } else { none.view_of() }, looks.hour) {
         let told: Vec<(str, value.Value<value.Text>)> = [("Status", status_words(status))]

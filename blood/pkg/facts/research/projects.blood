@@ -469,6 +469,9 @@ pub fn projects_descriptor() -> facts.all.Descriptor {
     }
 }
 
+/// The ids of a definition: its word, and its number, by which it has its colour: names are kept by the ids alone, and while the words cannot
+/// be read all definitions have the same one.
+priv const DEFINITION_IDS: u64 = 2
 /// The definitions that the run has seen by the hour, by their numbers in `low`, which `numbered_key` spells. No figures.
 pub fn project_definition_reads() -> Vec<facts.kit.Field> { [facts.kit.PROJECTS.rows(), facts.intelligence.WORDS] }
 /// A frame: nothing until a project is seen for the first time. An hour in which the projects are not whole keeps the rows beside the reason.
@@ -480,6 +483,7 @@ pub fn project_definitions(tables: facts.kit.Tables, at: record.file.RunHour, fo
         answer.keys.push(facts.kit.RowKey { high: 0, low: own.id.to_u64() })
         let word = answer.word(facts.intelligence.told_word(tables, own.id))
         answer.ids.push(word)
+        answer.ids.push(.Number(own.id.to_u64()))
     }
     let table: view facts.kit.TableAt = tables.at(facts.kit.PROJECTS)
     if !table.complete() { answer.missing = .Some(table.stand.refused("Special projects are")) }
@@ -489,7 +493,7 @@ pub fn project_definitions(tables: facts.kit.Tables, at: record.file.RunHour, fo
 pub fn project_definition_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.with(2, 1, 1, 0)
     for row in rows {
-        let ShownProject { name, art, specialization } = project_shown(word_of_id(answer, answer.ids[row.to_u64()]) ?? "", .None)
+        let ShownProject { name, art, specialization } = project_shown(word_of_id(answer, answer.ids[row.to_u64() * DEFINITION_IDS]) ?? "", .None)
         names.texts[0].push(.Some(name))
         names.texts[1].push(specialization)
         names.paints[0].push(series_paint(answer.keys[row.to_u64()].low))

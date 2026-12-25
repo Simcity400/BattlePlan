@@ -323,6 +323,8 @@ pub fn RaidEntry.put_lines(entry: RaidEntry, mut past: facts.sweep.Past, mut out
     let why: Option<u32> = if entry.broken_at(hour) is .Some(text) { .Some(out.why(text)) } else { .None }
     for line in changed { out.put(line, tally_reading(entry.count(line, hour), why)) }
     if !relist && !holders_moved { return }
+    // While nobody can say who holds a slot, the lines at zero stay as they were, as in the Rust app.
+    if !relist && !past.at(facts.kit.TAG_HOLDERS).complete() { return }
     let slots = facts.kit.held_slots(past.at(facts.kit.TAG_HOLDERS))
     for slot in slots { for part in [LAUNCHED, SUCCEEDED] { if entry.count(tally_key(slot, part), hour) == 0 { out.put(tally_key(slot, part), tally_reading(0, why)) } } }
     if relist { return }

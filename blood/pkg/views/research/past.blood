@@ -7,7 +7,8 @@ namespace views.research
 struct Stint { slot: u32, first: i32, last: i32 }
 /// The chosen country in the line. `first`: the first hour that is shown.
 struct Follower { first: i32, hour: i32, stints: Vec<Stint> }
-/// Whose history a widget shows, from its first hour on. Fails while no country is chosen, or when it never was, or when two had its tag.
+/// Whose history a widget shows, from its first hour on: the first question for spans. Fails while no country is chosen, or when it never was,
+/// or when two had its tag.
 ///
 /// In a frame: a look at who held what, unless somebody took or left a slot.
 fn followed_country(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Follower needs { facts.kit.Content } fails { views.shared.Fault } {
@@ -17,16 +18,20 @@ fn followed_country(options: views.shared.Options, on: views.shared.Ground, mut 
     let countries = work.tenancy[0].countries_of(tag)
     if countries.is_empty() { fail views.shared.country_absent() }
     if countries.len() > 1 { fail views.shared.shared_tag() }
-    let first = first_shown(options, on)
+    let first = first_shown(options, on, work.spans(0)?)
     if views.shared.trailing_hours(options) is .Some(_) { work.at_this_hour() }
     Follower { first, hour: on.hour(), stints: stints_of(work.tenancy[0], countries[0], first, on.hour()) }
 }
 /// The first hour of the line, or of the live window.
 ///
-/// Nobody tells a view where its line begins, so it is taken from who held what: somebody holds a slot from the first hour on.
-priv fn first_shown(options: views.shared.Options, on: views.shared.Ground) -> i32 {
+/// Nobody tells a view where its line begins, so it is the earliest hour of which anything is known: that somebody held a slot, that
+/// something was so in the history, or that it could not be told.
+priv fn first_shown(options: views.shared.Options, on: views.shared.Ground, history: facts.kit.Spans) -> i32 {
+    let first = on.hour()
     let tenures = on.tenures.list()
-    let first = if tenures.is_empty() { on.hour() } else { std.num.min(tenures[0].first, on.hour()) }
+    if !tenures.is_empty() { first = std.num.min(first, tenures[0].first) }
+    if !history.spans.is_empty() { first = std.num.min(first, history.spans[0].start) }
+    if !history.gaps.is_empty() { first = std.num.min(first, history.gaps[0].first) }
     if views.shared.trailing_hours(options) is .Some(hours) { std.num.max(first.to_i64(), on.hour().to_i64() - hours.to_i64() + 1).to_i32() } else { first }
 }
 priv fn stints_of(tenancy: views.shared.Tenancy, country: u32, from: i32, to: i32) -> Vec<Stint> {
