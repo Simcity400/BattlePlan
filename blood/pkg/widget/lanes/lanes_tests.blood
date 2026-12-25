@@ -195,21 +195,23 @@ test "a lane is put down where it is shown among headings that are scrolled" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let kit = Kit.new()
         let count: u64 = 0
-        for step in 0..60u64 {
+        // Which heading stands at the upper edge decides where the list ends with the lane that is held, and where without it.
+        for first in 3..14u64 { for step in 0..24u64 {
             let page = Page.of(some_lanes(20))
-            for i in [0u64, 1, 2, 9, 10, 15] { page.own.now.lanes[i] = Lane { key: value.RowKey.of("h$i"), name: words("Heading"), is_section: true } }
+            for i in [first, first + 1, first + 3] { page.own.now.lanes[i] = Lane { key: value.RowKey.of("h$i"), name: words("Heading"), is_section: true } }
             page.show(kit)
             let _ = page.w.list.scroll.follow(10_000.0, 10_000.0)
+            page.w.kept.is_due = true
             page.show(kit)
             let at = page.grab(18)
-            let to = draw.marks.Point { x: at.x, y: at.y - 20.0 - step.to_f32() * 9.0 }
+            let to = draw.marks.Point { x: at.x, y: at.y - 150.0 - step.to_f32() * 13.0 }
             page.tell(.Move { at: to, over: .None })
             page.show(kit)
             let shown: Vec<str> = if page.laid is .Some(l) { [l.work.names[i].clone() for i in l.order] } else { [] }
             page.tell(.Release { at: to, over: .None, button: .Primary })
             if page.state.order is .Some(asked) { count += 1; assert asked == shown }
-        }
-        assert count > 50
+        } }
+        assert count > 200
     }
 }
 test "the names of categories that the legend has no room for are said anew when they change" {
