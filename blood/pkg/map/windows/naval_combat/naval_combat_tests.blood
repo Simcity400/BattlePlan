@@ -231,6 +231,19 @@ test "the weapons of convoys change the whole number or not" {
     assert bounded_total(250_000, 2, .Some([0, 50_000])) == .None && bounded_total(250_000, 1, .None) == .None && bounded_total(std.i64.MAX, 1, .Some([0, 1])) == .None
 }
 
+test "a design with named bonuses has its finished stats, also with the one that the newest build adds" {
+    let state: game.values.equipment.VariantDesignState<u64> = record.rows.Value.zero()
+    let count = game.values.native.equipment_variant.MAX_STAT_COUNT.to_u32()
+    for index in 0u32..count { state.stat_cache.push(game.values.equipment.VariantStatEntry { index, value: index.to_i64() - 10 }) }
+    assert kept_range(state, [3, 40, 12], "a design")? == [-7, 30]
+    state.stat_cache.push(game.values.equipment.VariantStatEntry { index: count, value: 0 })
+    let outside = try kept_range(state, [3], "a design")
+    assert outside is .Err(first) && first.why == "a design named bonus residual index 79 outside native metadata"
+    state.stat_cache = [game.values.equipment.VariantStatEntry { index: 3, value: 5 }]
+    let lacking = try kept_range(state, [3, 4], "a design")
+    assert lacking is .Err(second) && second.why == "a design named bonus residuals omit weapon stat 4"
+}
+
 /// Every choice of the groups, one by one.
 priv fn tried_range(groups: [Averaging], base_sum: i64, base_terms: i64) -> [i64; 2] {
     let all: u64 = 1

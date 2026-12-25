@@ -673,7 +673,8 @@ priv fn Sea.design_range(sea: Sea, database: content.names.equipment.Database, k
 }
 /// A design with bonuses that have names carries its finished stats.
 priv fn kept_range(state: game.values.equipment.VariantDesignState<u64>, stats: [u64], what: str) -> [i64; 2] fails { content.Refused } {
-    let kept: [Option<i64>; 78] = [.None; 78]
+    // One more than equipment has here: the newest build's own stat stands behind the others in every recording of it.
+    let kept: Vec<Option<i64>> = Vec.filled(game.values.native.equipment_variant.MAX_STAT_COUNT, .None)
     for entry in state.stat_cache {
         if entry.index.to_u64() >= kept.len() { fail content.Refused { why: "$what named bonus residual index ${entry.index} outside native metadata" } }
         kept[entry.index.to_u64()] = .Some(entry.value)
