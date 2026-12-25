@@ -18,7 +18,8 @@ test "a text comes apart into runs of one colour" {
         .Piece(.Text("Costs ")), .Piece(.Colour('Y')), .Piece(.Text("5")), .Piece(.Text("0")), .Piece(.Colour('!')), .Piece(.Icon("pol_power")), .Piece(.Text("")), .Piece(.Colour('R'))
         .Open(script.effects.Link { kind: .Equipment, token: "gun", index: .Some(4) }), .Piece(.Text("Gu")), .Piece(.Flag("GER")), .Piece(.Colour('!')), .Piece(.Text("n")), .Close, .Piece(.Text(" now"))
     ]
-    assert told_runs(runs_of(spans)?) == "-:Costs  Y:50 <pol_power> [gun#4 R:Gu] @GER [gun#4 Y:n] Y: now"
+    // With one colour open, `!` puts the usual one on top of it, and that is what is there again behind the red.
+    assert told_runs(runs_of(spans)?) == "-:Costs  Y:50 <pol_power> [gun#4 R:Gu] @GER [gun#4 -:n] -: now"
     assert (try runs_of([.Close])) is .Err(_) && (try runs_of([.Piece(.Control14)])) is .Err(_)
 }
 test "an answer counts for its hours, and what nobody asks for goes" {
