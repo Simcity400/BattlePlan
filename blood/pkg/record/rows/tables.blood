@@ -22,14 +22,16 @@ fn in_column<T: Row>(key: uint.U128, column: u64, why: str) -> record.Invalid {
     record.Invalid { why: "row $key column ${columns[column].name}: $why" }
 }
 
-/// Refuses a row that can't tell all its columns.
-priv fn check_told<T: Row>(row: T, key: uint.U128) fails { record.Invalid } {
-    let lacking = Row.unrecorded(row)
+/// Refuses a row that can't tell one of the columns in `asked`.
+priv fn check_told<T: Row>(row: T, key: uint.U128, asked: u64) fails { record.Invalid } {
+    let lacking = Row.unrecorded(row) & asked
     if lacking != 0 { fail in_column<T>(key, lacking.trailing_zeros(), NOT_TOLD) }
 }
 
-/// Refuses rows of which one can't tell all its columns.
-pub fn check_all_told<T: Row>(rows: [T]) fails { record.Invalid } { for row in rows { check_told(row, Row.key(row))? } }
+/// Refuses rows of which one can't tell all its columns. `kept` is empty or has for each row the columns that say nothing.
+pub fn check_all_told<T: Row>(rows: [T], kept: [u64]) fails { record.Invalid } {
+    for i in 0..rows.len() { check_told(rows[i], Row.key(rows[i]), if kept.is_empty() { std.u64.MAX } else { ~kept[i] })? }
+}
 
 /// Appends the cells of one row, as `Row.put_cells` does. A refusal names the cell.
 pub fn put_row_cells<T: Row>(row: T, mask: u64, mut cells: Cells) fails { record.Invalid } {
@@ -60,7 +62,7 @@ pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Inva
     let before = uint.U128.ZERO
     for row in rows {
         let key = Row.key(row)
-        check_told(row, key)?
+        check_told(row, key, all)?
         cells.clear()
         put_row_cells(row, all, mut cells)?
         Row.check_read(row, all)?
@@ -175,7 +177,7 @@ pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out
     for change in changes.changed {
         let row = rows[change.row]
         let key = Row.key(row)
-        check_told(row, key)?
+        check_told(row, key, all)?
         Row.check_read(row, all)?
         check_key<T>(key)?
         past.clear()

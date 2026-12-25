@@ -67,6 +67,8 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
     for _ in 0..record.tables.TABLE_COUNT { spooled.push(given.u8() == 1) }
     let frames = record.frame.FrameWriter.new(spooled)
     let run = record.journal.RunWriter.new()
+    // The hour in which each table was told last, as its unit would know it.
+    let told: Vec<i32> = Vec.filled(record.tables.TABLE_COUNT, 0)
     let hours: u64 = 0
     let ordinal: u32 = 0
     while given.u8() == 1 {
@@ -85,7 +87,8 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
         let tables: Vec<record.frame.TableGiven> = []
         for id in 0..record.tables.TABLE_COUNT {
             metrics.table_ns.push(given.u64())
-            tables.push(given.table(std.arena.Ordinal.of(id), hour)?)
+            tables.push(given.table(std.arena.Ordinal.of(id), told[id])?)
+            if tables[id] is .Whole(_) | .Same { .. } | .Changed { .. } { told[id] = hour }
         }
         let whole = record.frame.HourGiven { branch, hour, mode, tables, metrics }
         let next = NextHour { restarts, session: session.clone(), session_id, start, branch, hour, witness, follows }
@@ -133,7 +136,7 @@ priv fn write_hour(mut run: record.journal.RunWriter, mut frames: record.frame.F
     if next.restarts { run = record.journal.RunWriter.new() }
     let not_taken = run.admit(mut given) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
     if !not_taken.is_empty() { fail Differs { why: "hour ${next.hour}: ${not_taken[0].0.name()}: ${not_taken[0].1}" } }
-    let made = run.frame(mut frames, move given, next.restarts) catch { record.frame.Refused { why } => fail Differs { why: "hour ${next.hour}: $why" } }
+    let made = run.frame(mut frames, move given) catch { record.frame.Refused { why } => fail Differs { why: "hour ${next.hour}: $why" } }
     if !made.not_taken.is_empty() { fail Differs { why: "hour ${next.hour}: ${made.not_taken[0].0.name()}: ${made.not_taken[0].1}" } }
     let ready = run.prepare(made) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
     watch.stop(mut spent)
@@ -164,16 +167,18 @@ priv fn write_hour(mut run: record.journal.RunWriter, mut frames: record.frame.F
     watch.stop(mut spent)
 }
 
-priv fn Given.table(mut given: Given, table: record.tables.Table, hour: i32) -> record.frame.TableGiven fails { Differs } {
+/// `since` is the hour in which it was told last.
+priv fn Given.table(mut given: Given, table: record.tables.Table, since: i32) -> record.frame.TableGiven fails { Differs } {
     match given.u8() {
         0 => .NotRecorded
         1 => .Whole(given.rows(table)?)
-        2 => .Same { since: hour - 1 }
-        3 => given.changed(table, hour - 1)?
+        2 => .Same { since }
+        3 => given.changed(table, since)?
         4 => {
             let missing = given.u32()
             .Truncated { rows: given.rows(table)?, missing }
         }
+        6 => .NotRead
         _ => .Unavailable { reason: std.text.from_utf8_lossy(given.field()) }
     }
 }

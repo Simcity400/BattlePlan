@@ -49,6 +49,13 @@ priv fn told(folder: str, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Fa
 
 priv fn tell(mut journal: Journal, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
     let words: Vec<str> = []
+    tell_on(mut journal, step, mut words)?
+    if journal.damage()? is .Some((segment, good)) { words.push("damage $segment $good") }
+    words
+}
+
+/// Tells what there is by now.
+priv fn tell_on(mut journal: Journal, step: u64, mut words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
     loop {
         let again = journal.record()?
         let .Some(next) = journal.record()? else { break }
@@ -72,8 +79,6 @@ priv fn tell(mut journal: Journal, step: u64) -> Vec<str> needs { std.sys.Fs } f
         })
         journal.advance()
     }
-    if journal.damage()? is .Some((segment, good)) { words.push("damage $segment $good") }
-    words
 }
 
 test "a capture is read as it was written" {
@@ -149,6 +154,21 @@ test "segments go when they are not needed any more" {
         assert journal.unread_bytes()? < left
         journal.finish()?
         assert segments(SESSION)? == [SegmentName { capture: 1, segment: 0 }]
+    }
+}
+
+test "a segment that nobody told of is damage only when it holds something" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        JournalWriter.create(SESSION, 0, b"identity", a_capture())?.close()
+        let next = std.path.join(SESSION, "columnar.0.1.h4j")
+        for length in 0..=MAGIC.len() {
+            std.sys.Fs.write(next, MAGIC[..length].to_vec())?
+            assert told(SESSION, 100)?.len() == 1
+        }
+        std.sys.Fs.write(next, b"H4JRNL01\x02".to_vec())?
+        let words = told(SESSION, 100)?
+        assert words.len() == 2 && words[1].starts_with("damage 0 ")
     }
 }
 

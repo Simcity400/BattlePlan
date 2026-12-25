@@ -90,10 +90,10 @@ pub fn TableRows.check(rows: TableRows) fails {{ record.Invalid }} {{
 {by_rows(lambda name, row: "record.rows.check_rows(held)?")}    }}
 }}
 
-/// Refuses rows that can't tell one of their columns.
-pub fn TableRows.check_told(rows: TableRows) fails {{ record.Invalid }} {{
+/// Refuses rows that can't tell one of their columns, as `record.rows.check_all_told` does.
+pub fn TableRows.check_told(rows: TableRows, kept: [u64]) fails {{ record.Invalid }} {{
     match rows {{
-{by_rows(lambda name, row: "record.rows.check_all_told(held)?")}    }}
+{by_rows(lambda name, row: "record.rows.check_all_told(held, kept)?")}    }}
 }}
 
 /// Brings every number to the step it is stored in.

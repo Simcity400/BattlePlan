@@ -21,9 +21,13 @@ fn inconsistent(why: str) -> record.file.Refused { .Inconsistent { why: why.clon
 
 /// The recorder's records of a recording, whole, and why each of its runs began.
 pub fn read_records(container: record.file.Container, mut unpacker: record.file.Unpacker) -> (record.records.CampaignRecords, Vec<RunStarted>) needs { record.file.Reading } fails { record.file.Refused } {
+    records_in(container.record_links(mut unpacker)?)?
+}
+
+priv fn records_in(links: [Vec<u8>]) -> (record.records.CampaignRecords, Vec<RunStarted>) fails { record.file.Refused } {
     let records = record.records.CampaignRecords.none()
     let runs: Vec<RunStarted> = []
-    for link in container.record_links(mut unpacker)? {
+    for link in links {
         let c = record.file.open_section(.Named, link)?
         if c.flag()? { let _before = record.file.Extent.read_link(mut c)? }
         let body = c.ahead(c.remaining())?
@@ -34,7 +38,12 @@ pub fn read_records(container: record.file.Container, mut unpacker: record.file.
 
 /// Reads all of it but the hours. Damage that leaves the hours readable is told in `warnings` and refuses nothing.
 pub fn RecordedCampaign.of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> RecordedCampaign needs { record.file.Reading } fails { record.file.Refused } {
-    let (records, runs) = read_records(recording.container, mut unpacker)?
+    RecordedCampaign.from_links(recording, recording.container.record_links(mut unpacker)?, mut unpacker)?
+}
+
+/// The same for whoever has the raw sections of the records already, `Container.record_links`, oldest first.
+pub fn RecordedCampaign.from_links(recording: record.file.Recording, links: [Vec<u8>], mut unpacker: record.file.Unpacker) -> RecordedCampaign needs { record.file.Reading } fails { record.file.Refused } {
+    let (records, runs) = records_in(links)?
     if records.sessions.is_empty() { fail inconsistent("the recording names no session") }
     let capture_mode = records.sessions[0].capture_mode
     if records.sessions.any({ session => session.capture_mode != capture_mode }) { fail inconsistent("the recording's sessions name different capture modes") }

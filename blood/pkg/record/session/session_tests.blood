@@ -234,27 +234,91 @@ test "whoever waits for the disk goes on when the game ends" {
     }
 }
 
-/// What a thread is told that follows the pace, and its level in between. Its own level comes back at the end.
-priv fn follow_twice(pace: Pace) -> (Option<str>, Option<str>, i32, bool) needs { std.sys.Clock, sys.process.Native, sys.files.Native } fails { sys.process.LevelRefused } {
-    let before = sys.process.held()
-    let worker = Worker.new()
-    let (first, again) = (worker.follow(pace), worker.follow(pace))
-    let level = sys.process.Native.level()
-    pace.promote()
-    // Linux gives nobody a higher level back who asks as a user.
-    let last = worker.follow(pace)
-    let is_told = last is .Some(line) && line.starts_with("Recorder worker priority transition failed: ")
-    let _ = try sys.process.leave(move before)
-    (first, again, level, last.is_none() || is_told)
+/// Pays for many pieces, as a thread that packs beside the game does. Answers how many bytes of memory that took.
+priv fn pay_often(pace: Pace, times: u64) -> u64 needs { std.sys.Clock } {
+    pace.spend(8 << 20)
+    let before = std.perf.heap_bytes()
+    for _ in 0..times { pace.spend(64 << 10) }
+    std.perf.heap_bytes() - before
 }
 
-test "a packing thread takes the level of the moment and says once when it may not" {
-    provide { std.tasks.PoolTasks, std.sys.Host, sys.process.Native, sys.files.Native } {
+test "waiting for the disk takes no memory" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
         let pace = Pace.new()
         errdefer pace.close()
-        let (first, again, level, is_right) = follow_twice(pace)?
-        assert first.is_none() && again.is_none() && level < 1 && is_right
-        assert !(std.os.target() is .Windows) || level == -1
+        let taken = scope {
+            let waits = fork { pay_often(pace, 100) }
+            waits.join_ok()
+        }
         pace.close()
+        assert taken == 0
+    }
+}
+
+/// Says after a while that the recorder fell behind, and then that it did not.
+priv fn catch_up_shortly(pace: Pace) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(100))
+    pace.set_behind(true)
+    pace.set_behind(true)
+}
+
+test "all who wait go on when the recorder falls behind, and wait again when it caught up" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let pace = Pace.new()
+        errdefer pace.close()
+        let (one, other) = scope {
+            let first = fork { time_to_spend(pace, 1 << 40) }
+            let second = fork { time_to_spend(pace, 1 << 40) }
+            let turns = fork { catch_up_shortly(pace) }
+            turns.join_ok()
+            (first.join_ok(), second.join_ok())
+        }
+        let manner = pace.manner()
+        pace.close()
+        assert one < 20_000_000_000 && other < 20_000_000_000 && manner == .CatchUp
+        let later = Pace.new()
+        errdefer later.close()
+        later.set_behind(true)
+        later.set_behind(false)
+        later.set_behind(false)
+        let waited = scope {
+            let waits = fork { time_to_spend(later, 12 << 20) }
+            waits.join_ok()
+        }
+        later.close()
+        assert waited >= 100_000_000 && waited < 20_000_000_000
+    }
+}
+
+/// Goes on with a recording: its next run, if it says so, and the section that names our run.
+priv fn go_on(path: str, begins: Option<u32>, ours: Option<u32>) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+    defer writer.close()
+    if begins is .Some(run) { let _ = writer.begin_run(run, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })? }
+    if ours is .Some(run) { writer.put_named(OURS_NAME, ours_section(run))? }
+    writer.commit()?
+}
+
+priv fn told_ours(path: str) -> (bool, bool) needs { record.file.Reading, sys.opened.Native } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    (is_ours(container, mut unpacker), is_still_recorded(path, container, mut unpacker)?)
+}
+
+test "a recording is ours as long as our recorder began its last run" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, sys.opened.Native } {
+        record.write.write_first("a", 1_100, true)?
+        assert told_ours("a")?.0 == false
+        go_on("a", .None, .Some(0))?
+        assert told_ours("a")?.0
+        // Somebody else's recorder begins the next one.
+        go_on("a", .Some(1), .None)?
+        assert told_ours("a")? == (false, true)
+        go_on("a", .None, .Some(1))?
+        assert told_ours("a")? == (true, true)
     }
 }
