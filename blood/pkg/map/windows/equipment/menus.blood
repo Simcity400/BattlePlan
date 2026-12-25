@@ -1,0 +1,48 @@
+/// The menus that the designers of equipment and of divisions (N3) share: entries in a grid or in an opened drop-down, some with the picture of a
+/// model, and the icons of a role. All of it comes behind `Form.lay` and only while the menu is open. Nothing here runs in a frame.
+///
+/// The rest of Rust's `designer_menu` is the form itself: `link` is `form.press`, `cover` is `form.cover`, `rect` is `form.rect`.
+namespace map.windows.equipment
+
+@derive(Eq)
+pub struct Choice {
+    pub name: str
+    pub does: ChoiceDoes
+    /// The model whose picture stands in the entry, in the place of its sprite.
+    pub model: Option<str> = .None
+}
+@derive(Eq)
+pub enum ChoiceDoes {
+    Press(map.windows.host.Act)
+    /// Nothing to click: a tooltip with these lines below the name.
+    Tell(Vec<str>)
+}
+
+/// Fills the grid at `path` with windows of the name `template`, a page at a time, with the wheel over it. `fill` writes what is more than the
+/// name, by the entry's place in `choices`; it is asked only for entries that can be seen.
+///
+///     let choices: Vec<Choice> = [Choice { name: "Symbol $id", does: .Press(.Show(with_symbol(id))) } for id in symbols]
+///     form.cover("div_templ_custom_icon_view")
+///     show_choices(mut form, given, "div_templ_custom_icon_view/symbols_grid", "div_templ_custom_icon_button", choices, mut portraits) { at, mut row =>
+///         row.sprite(given, "btn", sprites[at])
+///     }
+///
+/// 1 to 12 us for an entry that is new or another, nearly nothing for an equal one (N1's rows).
+pub fn show_choices(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, template: str, choices: [Choice], mut portraits: Portraits, fill: (u64, mut map.windows.host.Form) -> ()) needs { sys.maths.C } { sys.missing() }
+/// The same in the window that the drop-down at `path` opens, above everything else. `list` is the grid in that window.
+///
+///     show_drop_down(mut form, given, "division_names", "names_grid", "designer_div_name_group_entry", choices, mut portraits) { _, mut _row => () }
+pub fn show_drop_down(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, list: str, template: str, choices: [Choice], mut portraits: Portraits, fill: (u64, mut map.windows.host.Form) -> ()) needs { sys.maths.C } { sys.missing() }
+
+/// The icons that a role can have: the frames of the sprite of the button that opens them.
+///
+///     let niches = Niches.of(form, given, "niche_button", design.niche)           // behind `begin`
+///     if niches.can_open() { form.press("niche_button", Press { act: .Show(opened) }) }
+///     if is_open { niches.show(mut form, given) { frame => Edit { niche: .Some(frame), menu: .None, ..edit }.text() } }
+@derive(Eq)
+pub struct Niches { sprite: str, frames: i32, selected: Option<i32> }
+pub fn Niches.of(form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, button: str, selected: Option<i32>) -> Niches { sys.missing() }
+/// Whether there is anything to choose from, and a chosen one to begin with.
+pub fn Niches.can_open(niches: Niches) -> bool { sys.missing() }
+/// `view_of` gives the view that a frame leads to, the first being 1.
+pub fn Niches.show(niches: Niches, mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, view_of: (i32) -> str) needs { sys.maths.C } { sys.missing() }

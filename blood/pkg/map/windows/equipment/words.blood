@@ -1,0 +1,22 @@
+/// Small texts and numbers that the designers of equipment and of divisions (N3) write in the same way. Each is a search in the texts or less,
+/// asked while a window is written, never in a frame.
+namespace map.windows.equipment
+
+/// The game's text with the texts filled in that it names, or the key itself where there is none. A text that the recording withholds says so.
+pub fn text_or_key(texts: content.texts.localisation.Localisation, key: str) -> str { sys.missing() }
+/// A text with `VALUE` in it. None if the game has none of that name, or it can't be filled in.
+///
+///     stat_text(texts, "STAT_COMMON_ARMOR_DIFF", .Some(150_000))        // +1.5, in the game's colour
+pub fn stat_text(texts: content.texts.localisation.Localisation, key: str, value: Option<i64>) -> Option<str> { sys.missing() }
+
+/// The arrow behind a value that has changed, ready to be put at the end of a text, or nothing for a change of a thousandth or less. `is_good`:
+/// more of it is better, as `content.script.equipment_stats.stat_metadata` says.
+///
+///     row.text(given, "value", "$shown${change_mark(is_good, now - before)}")
+pub fn change_mark(is_good: bool, change: i64) -> str { sys.missing() }
+
+/// The frame of a badge for terrain or a mission: 1 for better, 2 for worse, 3 for neither.
+pub fn adjuster_frame(value: i64) -> i32 { sys.missing() }
+
+/// The recorded experience of a country in hundred-thousandths. None if it is out of the game's range.
+pub fn experience_points(raw: i64) -> Option<i64> { sys.missing() }

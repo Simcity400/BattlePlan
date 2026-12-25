@@ -3,6 +3,7 @@
 namespace map.windows
 
 pub enum AnyWindow {
+    Equipment(Box<map.windows.equipment.EquipmentWindow>)
     Event(Box<map.windows.event.EventWindow>)
     Organisation(Box<map.windows.organisation.OrganisationWindow>)
     Refusal(Box<map.windows.host.RefusalWindow>)

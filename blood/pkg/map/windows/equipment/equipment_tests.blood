@@ -1,0 +1,88 @@
+/// The examples of the designers' signatures, as A5 and N3 write them. Never run, because a window needs the game and a card: the compiler looks
+/// into a signature only once somebody calls it (host/examples_tests.blood does the same).
+namespace map.windows.equipment
+
+/// As A5 answers it from the campaign's content, and a comparison from the Rust app's words.
+struct Told { icon: str, wanted: Vec<map.windows.host.Icon> }
+impl DesignSource for Told {
+    fn refusal(own: Told) -> Option<str> { if own.icon.is_empty() { .Some("Equipment icon rules are unavailable: no files") } else { .None } }
+    fn find(mut own: Told, icon: map.windows.host.Icon) -> Finding {
+        if own.wanted.contains(icon) { return .Found { icon: icon.clone(), label: "Artwork from current installation (base game)" } }
+        own.wanted.push(icon.clone())
+        .NotYet
+    }
+    fn picture(own: Told, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> { if design.icon_active == 0 { .Err("no picture of $equipment") } else { .Ok(.Some(.Sprite(own.icon.clone()))) } }
+    fn pictures(own: Told, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> { if country == 0 { .Err("no pictures of $equipment") } else { .Ok([.Sprite(own.icon.clone())]) } }
+    fn models(own: Told, country: u32, equipment: str) -> Result<Vec<str>, str> { if country == 0 { .Err(own.icon.clone()) } else { .Ok(["${equipment}_entity"]) } }
+    fn idea_name(own: Told, ask: IdeaAsk) -> Result<Option<IdeaText>, str> { if ask.slot == 0 { .Err(own.icon.clone()) } else { .Ok(.Some(.Key(ask.token.clone()))) } }
+}
+
+/// Uses a value up that nobody made. It never comes back, as nobody ever comes here.
+priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
+
+test "every signature of the equipment designers can be called as its example says" {
+    if std.u64.black_box(0) == 1 {
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64 } {
+            let _ = designer(sys.missing(), sys.missing(), sys.missing())
+        }
+        provide { wgpu.Calls, wgpu.Memory } {
+            let host: map.windows.host.Host = sys.missing()
+            let uploads: map.base.Uploads = sys.missing()
+            let card: wgpu.Card = sys.missing()
+            on_the_card(mut host, card, mut uploads, sys.missing())
+            host.close()
+            uploads.discard()
+            swallow(move card)
+        }
+    }
+}
+
+/// A5: from a row to a finished window, and the pictures of models that it waits for.
+priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster) -> u64 needs { content.Reading, sys.maths.C, sys.maths.C64 } {
+    let edit = Edit { menu: .Some(.Teams(.ByName)), ..Edit.default() }
+    let view_ = map.windows.host.WindowView { sub_view: .Some(edit.text()), is_draft: true, design_name: .Some("Panther"), name_caret: .Some(3), unlocked_only: true }
+    let back = try Edit.read(view_.sub_view)
+    assert back is .Ok(_)
+    let tables = try reads_of(view_)
+    let design = try design_of("design:17")
+    let files = DesignFiles.read(layers, given.content)
+    let portraits = Portraits.new()
+    let window = EquipmentWindow.new()
+    let source = Told { icon: "GFX_x", wanted: [] }
+    let shown = try window.show(EquipmentGiven { files, ..given }, mut source, mut portraits, if design is .Ok(number) { number } else { 0 }, view_)
+    let drawn = draw_portraits(portraits.take_wanted(), layers, roster, content.image.Decode { force_pow2_textures: false })
+    let open: map.windows.AnyWindow = .Equipment(Box.new(window))
+    assert open.form().composition() is .Some(_) && files.resources is .Ok(_)
+    division(given.given, given.frame, roster, mut portraits)
+    let read: u64 = if tables is .Ok(own) { own.len() } else { 0 }
+    if shown is .Ok(.Waits) { drawn.len() + read } else { read }
+}
+
+/// N3: menus, icons of the role, the picture of a division's model, and small texts.
+priv fn division(given: map.gui.files.Given<map.gui.sprites.WindowArt>, frame: record.derive.Frame, roster: content.map.mesh.descriptors.Roster, mut portraits: Portraits) needs { sys.maths.C } {
+    let form = map.windows.host.Form.new()
+    form.begin(given, "countrydivisiondesignerview", map.windows.host.WindowView {})
+    let niches = Niches.of(form, given, "non_hq_view/niche_button", .Some(2))
+    form.lay(given)
+    let choices: Vec<Choice> = [Choice { name: "Symbol 1", does: .Press(.Show("{}")) }, Choice { name: "Forest", does: .Tell(["Attack: -10%"]) }, Choice { name: "Tank 1", does: .Press(.OpenTemplate(7)), model: .Some("GER_tank_entity") }]
+    show_choices(mut form, given, "div_templ_custom_icon_view/symbols_grid", "div_templ_custom_icon_button", choices, mut portraits) { at, mut row =>
+        row.sprite(given, "btn", "GFX_div_templ_${at}_large")
+    }
+    show_drop_down(mut form, given, "division_names", "names_grid", "designer_div_name_group_entry", choices, mut portraits) { at, mut row => if at == 0 { row.hide("name") } }
+    if niches.can_open() { niches.show(mut form, given) { frame => "{\"niche\":$frame}" } }
+    let ask = ModelAsk { model: "", unit: "infantry", sprite: .None, owner: 1, tag: "GER" }
+    let model = ask.name(frame, roster) catch { content.Refused { why } => return form.warn(why) }
+    if portraits.of(model, LARGE) is .Some(.Ok(still)) { form.picture(form.rect("border_container"), still) } else { form.wait() }
+    let name = "${text_or_key(given.texts, "MANPOWER")}${change_mark(true, 5_000)}"
+    form.text(given, "manpower", stat_text(given.texts, "STAT_COMMON_ARMOR_DIFF", .Some(150_000)) ?? name)
+    form.frame("movement", adjuster_frame(-1))
+    if experience_points(1 << 15) is .None { form.hide("experience") }
+}
+
+/// A5: what was drawn beside the pictures, between two of them.
+priv fn on_the_card(mut host: map.windows.host.Host, card: wgpu.Card, mut uploads: map.base.Uploads, move drawn: Vec<Drawn>) needs { wgpu.Gpu } {
+    let portraits = Portraits.new()
+    let came: Option<()> = try portraits.arrive(move drawn, mut host, card, mut uploads)
+    if came is .Some(_) { host.keep_only(portraits.stills()) }
+    portraits.forget()
+}
