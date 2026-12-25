@@ -1,0 +1,18 @@
+/// What the desktop app knows and keeps: the settings, the pages and the notes on campaigns as they lie on the disk, and the state
+/// of everything the user can see, which changes only by events. Files are read and written in `settings.files` alone.
+Package {
+    name: "settings"
+    caps: [.Env, .Fs, .Scheduler]
+    test_caps: [.Fs]
+    // The tests provide C's maths.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "uint", source: .Blood }
+        Dep { name: "value" }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "draw", caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "widget", caps: [.Env, .Fs, .Scheduler] }
+    ]
+}
