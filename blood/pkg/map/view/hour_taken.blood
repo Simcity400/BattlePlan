@@ -1,0 +1,233 @@
+/// What a view keeps of an hour besides its layers: stripes over the ground, the ways of chosen units, lines and rings of planes, and outlines. The Rust
+/// app makes them in its overlay (viewer-playback/src/overlay.rs, viewer/src/app.rs from 7081 on); here the view makes only those that are asked for.
+namespace map.view
+
+/// The versions of the layers that were handed on, so that nobody is given the same twice.
+struct Taken { versions: Vec<u64> = [] }
+
+/// The result of a layer at the hour that is shown. None where it is refused or not shown.
+fn HourSlot.out(slot: HourSlot, layer: map.layers.run.Layer) -> Option<view map.layers.run.LayerOut> from { slot } {
+    let .Some(own) = slot.layers.slot(layer) else { return .None }
+    if own.fault is .Some(_) || own.version == 0 { return .None }
+    .Some(own.out)
+}
+
+/// Another number for each result of a layer, 0 for none.
+fn HourSlot.version(slot: HourSlot, layer: map.layers.run.Layer) -> u64 { if slot.layers.slot(layer) is .Some(own) && own.fault is .None { own.version } else { 0 } }
+
+/// Whether the layer has another result than when this was asked last.
+fn Taken.is_new(mut taken: Taken, slot: HourSlot, layer: map.layers.run.Layer) -> bool {
+    while taken.versions.len() < map.layers.run.LAYER_COUNT { taken.versions.push(0) }
+    let version = slot.version(layer)
+    let is_new = taken.versions[layer.index()] != version
+    taken.versions[layer.index()] = version
+    is_new
+}
+
+/// Everything is handed on once more: to pipelines that were just opened.
+fn Taken.forget(mut taken: Taken) { for at in 0..taken.versions.len() { taken.versions[at] = std.u64.MAX } }
+
+struct HourShown {
+    stripes: map.modes.Stripes
+    fleets: map.modes.FleetChoice
+    ways: map.cards.WayArrows
+    missions: map.aircraft.AirOrders
+    transfers: map.aircraft.AirTransfers
+    rings: map.aircraft.RangeRings
+    outlines: map.lines.Outlines = map.lines.Outlines {}
+    /// What was chosen and pointed at when they were made.
+    marked: MarkedHeld
+    /// Whether ribbons of planes are among those that are drawn.
+    flies: bool = false
+    /// Why something of it is missing at this hour.
+    refused: Vec<str> = []
+    /// What is handed on where a layer has nothing.
+    no_painting: map.modes.Painting
+    no_names: map.names.Names
+    no_signs: map.aircraft.Symbols = map.aircraft.Symbols {}
+    no_labels: map.names.GroundTexts
+    no_snow: map.ground.SnowHour = map.ground.SnowHour {}
+}
+
+fn HourShown.new() -> HourShown {
+    HourShown {
+        stripes: map.modes.Stripes.nothing(), fleets: map.modes.FleetChoice.nothing(), ways: map.cards.WayArrows.new(), missions: map.aircraft.AirOrders {}, transfers: map.aircraft.AirTransfers {}, rings: map.aircraft.RangeRings {}
+        marked: MarkedHeld {}, no_painting: map.modes.Painting.nothing(), no_names: map.names.Names.nothing(), no_labels: map.names.GroundTexts.new()
+    }
+}
+
+/// What was marked, kept to see whether something else is marked now.
+struct MarkedHeld {
+    units: Vec<map.base.Unit> = []
+    fleets: Vec<u64> = []
+    wings: Vec<u64> = []
+    pointed_forces: Vec<u64> = []
+    pointed_bases: Vec<u64> = []
+    pointed_base: Option<(u32, i32)> = .None
+    pointed_radar: Option<(u32, u32)> = .None
+    pointed_province: Option<u32> = .None
+}
+
+/// Takes over what is marked. Answers whether units, whether something of the fleets or planes, and whether anything at all is another one.
+fn MarkedHeld.follow(mut held: MarkedHeld, marked: Marked) -> MarkedNews {
+    let news = MarkedNews {
+        units: held.units.view_of() != marked.units
+        air: held.wings.view_of() != marked.wings || held.pointed_forces.view_of() != marked.pointed_forces || held.pointed_bases.view_of() != marked.pointed_bases || held.pointed_base != marked.pointed_base
+        fleets: held.fleets.view_of() != marked.fleets, any: held.pointed_radar != marked.pointed_radar || held.pointed_province != marked.pointed_province
+    }
+    news.any = news.any || news.units || news.air || news.fleets
+    if !news.any { return news }
+    copy_into(mut held.units, marked.units)
+    copy_into(mut held.fleets, marked.fleets)
+    copy_into(mut held.wings, marked.wings)
+    copy_into(mut held.pointed_forces, marked.pointed_forces)
+    copy_into(mut held.pointed_bases, marked.pointed_bases)
+    held.pointed_base = marked.pointed_base
+    held.pointed_radar = marked.pointed_radar
+    held.pointed_province = marked.pointed_province
+    news
+}
+priv fn copy_into<T: std.Copy>(mut to: Vec<T>, from_: [T]) {
+    to.clear()
+    for own in from_ { to.push(own) }
+}
+
+@derive(Copy, Eq)
+struct MarkedNews { units: bool, air: bool, fleets: bool, any: bool }
+
+/// Whether what is marked is the same as when it was taken over last, the outlines too.
+fn HourShown.is_for(hour: HourShown, marked: Marked) -> bool {
+    let held: view MarkedHeld = hour.marked
+    if held.units.view_of() != marked.units || held.fleets.view_of() != marked.fleets || held.wings.view_of() != marked.wings { return false }
+    if held.pointed_forces.view_of() != marked.pointed_forces || held.pointed_bases.view_of() != marked.pointed_bases || held.pointed_base != marked.pointed_base { return false }
+    if held.pointed_radar != marked.pointed_radar || held.pointed_province != marked.pointed_province { return false }
+    is_ring(hour.outlines.pointed, marked.pointed_ring) && is_ring(hour.outlines.picked, marked.picked_ring)
+}
+
+priv fn is_ring(held: Option<map.lines.Outline>, ring: Option<Ringed>) -> bool {
+    let .Some(own) = ring else { return held is .None }
+    match held {
+        .Some(line) => line.color == own.color && line.provinces.view_of() == own.provinces
+        .None => false
+    }
+}
+priv fn ringed(ring: Option<Ringed>) -> Option<map.lines.Outline> { if ring is .Some(own) { .Some(map.lines.Outline { provinces: own.provinces.to_vec(), color: own.color }) } else { .None } }
+
+/// Takes over the areas with a line around them. Whether one is another one.
+fn HourShown.outline(mut hour: HourShown, marked: Marked) -> bool {
+    if is_ring(hour.outlines.pointed, marked.pointed_ring) && is_ring(hour.outlines.picked, marked.picked_ring) { return false }
+    hour.outlines = map.lines.Outlines { pointed: ringed(marked.pointed_ring), picked: ringed(marked.picked_ring) }
+    true
+}
+
+/// What the view reads out of an hour for itself.
+@derive(Copy)
+struct HourGiven {
+    world: map.world.World
+    hour: map.hour.Hour
+    viewer: Option<view map.reads.Viewer>
+    mode: view map.modes.MapMode
+    marked: Marked
+}
+
+/// Lays the stripes and the seas of chosen fleets. With the first half of a picture, for they lie on the ground.
+fn HourShown.lay_stripes(mut own: HourShown, given: HourGiven) {
+    own.refused.clear()
+    let parts: view map.world.Parts = given.world.parts
+    let basis = given.world.basis()
+    let done: Result<(), map.hour.Withheld> = .Ok(())
+    if parts.fills.is_empty() || given.viewer is .None {
+        own.stripes.clear()
+        own.fleets.seas.clear()
+        own.fleets.stripes.clear()
+        return
+    }
+    let .Some(viewer) = given.viewer else { return }
+    let modes: view map.modes.Modes = parts.fills[0].modes
+    if given.mode.is(.StrategicAir) { done = try own.stripes.of_air(given.hour, viewer, given.marked.wings, modes, basis) } else if given.mode.is(.Resistance) || given.mode.is(.Compliance) {
+        done = try own.stripes.of_occupation(given.hour, viewer, modes, basis)
+    } else { own.stripes.clear() }
+    if done is .Err(refused) {
+        own.stripes.clear()
+        own.refused.push(refused.why.clone())
+    }
+    let (units, fleets): ([map.base.Unit], [u64]) = if given.mode.is(.StrategicNavy) { (given.marked.units, given.marked.fleets) } else { ([], []) }
+    if (try own.fleets.read(given.hour, viewer, units, fleets, modes, basis)) is .Err(refused) {
+        own.fleets.seas.clear()
+        own.fleets.stripes.clear()
+        own.refused.push(refused.why.clone())
+    }
+}
+
+/// The stripes of this picture: those of the mode, or of the chosen fleets.
+fn HourShown.laid(own: HourShown, mode: map.modes.MapMode) -> view map.modes.Stripes from { own } { if mode.is(.StrategicNavy) { own.fleets.stripes } else { own.stripes } }
+
+/// Works out the ways of the chosen units. A look at the rows of each: under 0.1 ms for a hundred.
+fn HourShown.find_ways(mut own: HourShown, given: HourGiven) {
+    let basis = given.world.basis()
+    let done: Result<(), map.hour.Withheld> = .Ok(())
+    if given.viewer is .Some(viewer) { done = try own.ways.build(given.hour, given.world, viewer, given.marked.units, { province, kind => basis.stacks.at(province, kind) }) } else {
+        own.ways.arrows.clear()
+        own.ways.points.clear()
+        own.ways.refusals.clear()
+    }
+    if done is .Err(refused) {
+        own.ways.arrows.clear()
+        own.ways.points.clear()
+        own.refused.push(refused.why.clone())
+    }
+}
+
+/// Makes the lines and rings of planes for the air mode. In every other mode there are none.
+fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.maths.C } {
+    own.flies = false
+    own.rings.clear()
+    let parts: view map.world.Parts = given.world.parts
+    let .Some(viewer) = given.viewer else { return }
+    if !given.mode.is(.StrategicAir) || parts.aircraft.is_empty() || parts.arrows.is_empty() || parts.counters.is_empty() || parts.unit_rules.is_empty() { return }
+    let basis = given.world.basis()
+    let read = try parts.unit_rules[0].moves()
+    let .Ok(moves) = read else {
+        if read is .Err(refused) { own.refused.push(refused.why.clone()) }
+        return
+    }
+    let lines: view map.aircraft.AirLineDefines = parts.aircraft[0].lines
+    let types: view map.view.ribbons.ArrowTypes = parts.arrows[0].types
+    let counters: view map.counters.base.Counters = parts.counters[0]
+    let places = map.aircraft.AirPlaces { basis, sites: counters.sites, centers: basis.centers, topology: map.units.TradeTopology { graph: moves.provinces, geometry: moves.geometry, areas: moves.areas } }
+    own.flies = true
+    let missions = try own.missions.read(given.hour, viewer, lines, types, places, { area => counters.region_place(area) })
+    if missions is .Err(refused) {
+        own.missions.ribbons.clear()
+        own.refused.push(refused.why.clone())
+    }
+    let transfers = try own.transfers.read(given.hour, viewer, given.marked.wings, lines, types, places)
+    if transfers is .Err(refused) {
+        own.transfers.ribbons.clear()
+        own.transfers.signs.clear()
+        own.refused.push(refused.why.clone())
+    }
+    let ask = map.aircraft.RangeGiven { hour: given.hour, viewer: viewer.ours, defines: parts.aircraft[0].ranges, places }
+    let rings: Result<(), map.hour.Withheld> = if !given.marked.pointed_forces.is_empty() { try own.rings.of_forces(ask, given.marked.pointed_forces, given.marked.wings) } else if given.marked.pointed_base is .Some((state, kind)) {
+        try own.rings.of_base(ask, state, kind, given.marked.wings)
+    } else { try own.rings.of_wings(ask, given.marked.wings) }
+    if rings is .Err(refused) {
+        own.rings.clear()
+        own.refused.push(refused.why.clone())
+    }
+    // The lines of a base are drawn as chosen while its rings are shown or a pointer rests on it.
+    let bases = own.rings.bases.clone()
+    for base in given.marked.pointed_bases { if !bases.contains(base) { bases.push(base) } }
+    own.missions.choose(lines, bases)
+}
+
+/// The ribbons of all layers, for the view of the bands.
+fn HourShown.ribbons(own: HourShown, slot: HourSlot) -> map.aircraft.BandsGiven from { own, slot } {
+    map.aircraft.BandsGiven {
+        plans: if slot.out(.Orders) is .Some(out) { .Some(out.orders[0].plans.ribbons) } else { .None }
+        // Raids have no layer of their own yet: unit M22 brings one.
+        raids: .None
+        trade: if slot.out(.Convoys) is .Some(out) { .Some(out.convoys[0].routes.ribbons) } else { .None }
+        air: if own.flies { [.Some(own.missions.ribbons), .Some(own.transfers.ribbons)] } else { [.None, .None] }
+    }
+}

@@ -67,6 +67,10 @@ pub struct HourAsk {
     pub world: map.world.World
     /// What a view reads for itself. None for whoever only wants the layers.
     pub own: Option<view OwnReads> = .None
+    /// The scripts' world of this run and hour, once somebody has read it, with another number for each. The campaign's own needs no hour.
+    pub scripts: Option<script.triggers.Given> = .None
+    pub scripts_version: u64 = 0
+    pub campaign: Option<script.triggers.Given> = .None
 }
 
 /// Goes to an hour of the source's line and works out the layers. `part` splits it: `.Front` first for what the card's first half draws,
@@ -86,7 +90,10 @@ pub fn HourSlot.turn(mut slot: HourSlot, source: Source, hour: i32, ask: HourAsk
         .Front => go_to(mut slot.pair, source, hour, moment, slot.front)?
         .Beside => go_to(mut slot.pair, source, hour, moment, slot.beside)?
     }
-    let scene = map.layers.run.Scene { hour: slot.pair.shown.look(held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground, marks: .Some(held.past.marks) }
+    let scene = map.layers.run.Scene {
+        hour: slot.pair.shown.look(held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground, marks: .Some(held.past.marks), rosters: .Some(held.past.rosters), straits: .Some(held.past.straits)
+        scripts: ask.scripts, scripts_version: ask.scripts_version, campaign: ask.campaign
+    }
     slot.layers.build(scene, part)
     let viewer: Option<u32> = if slot.layers.slot(.Viewer) is .Some(own) && own.fault is .None && !own.out.viewer.is_empty() { .Some(own.out.viewer[0].ours) } else { .None }
     slot.shown = .Some(ShownHour { line: source.line.id, hour, viewer })

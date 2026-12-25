@@ -1,0 +1,189 @@
+/// The commands of a picture, written down from what stands there already: nothing of the view changes meanwhile, so another thread may do it, or
+/// somebody does it ahead while nobody waits (Rust: the encoder half of `render_frame`, scene.rs from 4167 on).
+///
+/// Order: what the light sees, what lies in shadow, the sea bed, the ground copy by copy with everything flat on it; then ribbons, signs, figures, texts,
+/// smoke, names and the sky. The sea bed comes behind the shadows of the same picture. In the Rust app it comes before them and shows those of
+/// the picture before, which is the same as soon as the camera rests.
+namespace map.view
+
+/// A far picture is sent in two halves, so that the card has the ground while the rest is worked out.
+@derive(Copy, Eq)
+enum Half { Whole, First, Rest }
+
+/// What decides about the commands of the ground, besides the numbers in buffers.
+@derive(Copy, Eq)
+struct GroundKey {
+    copies: u32 = 0
+    /// What the light sees: drawn, cleared, or left as it lies.
+    cast: CastStep = .Nothing
+    receives: bool = false
+    blurs: bool = false
+    /// Whether the one texel of a place in full light has to be written, which new targets do not have yet.
+    lights_up: bool = false
+    sea_bed: bool = false
+    trees: bool = false
+    water: bool = false
+    hatch: bool = false
+}
+
+/// The same for everything that comes behind the ground.
+@derive(Copy, Eq)
+struct OverKey {
+    copies: u32 = 0
+    cameras: u32 = 0
+    ribbons: bool = false
+    labels: bool = false
+    /// Radar, how far planes reach, and planes on their way to another base.
+    signs: [bool; 3] = [false; 3]
+    arrows: bool = false
+    texts: bool = false
+    smoke: bool = false
+    names: bool = false
+    sky: bool = false
+}
+
+/// Commands that were finished ahead fit every picture with an equal key, as long as nothing was tied or laid out anew since.
+@derive(Copy, Eq)
+struct ListKey { half: Half, ground: GroundKey = GroundKey {}, over: OverKey = OverKey {} }
+
+/// Commands that nobody has sent yet.
+linear struct AheadList { key: ListKey, commands: wgpu.CommandBuffer }
+
+@derive(Copy)
+struct Drawing {
+    world: map.world.World
+    passes: view PassSet
+    figures: view FiguresShown
+    targets: view Targets
+    constants: view map.base.Constants
+    key: ListKey
+}
+
+/// Writes the commands of the key down.
+fn Drawing.record(drawing: Drawing, card: wgpu.Card) -> wgpu.CommandBuffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    match drawing.key.half {
+        .Whole => {
+            drawing.shadows(mut encoder)
+            drawing.sea_bed(mut encoder)
+            let pass = drawing.targets.scene_pass("map world", .Clear, mut encoder)
+            drawing.ground(mut pass)
+            drawing.over(mut pass)
+            pass.end()
+            drawing.targets.resolve(mut encoder)
+        }
+        .First => {
+            drawing.shadows(mut encoder)
+            drawing.sea_bed(mut encoder)
+            let pass = drawing.targets.scene_pass("map world", .Clear, mut encoder)
+            drawing.ground(mut pass)
+            pass.end()
+        }
+        .Rest => {
+            let pass = drawing.targets.scene_pass("map world", .Load, mut encoder)
+            drawing.over(mut pass)
+            pass.end()
+            drawing.targets.resolve(mut encoder)
+        }
+    }
+    encoder.finish()?
+}
+
+/// The light is white where nothing stands, and a place in full light is red alone.
+priv const WHITE: wgpu.Color = wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+priv const FULL_LIGHT: wgpu.Color = wgpu.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
+
+priv fn Drawing.shadows(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let (targets, key, parts): (view Targets, GroundKey, view map.world.Parts) = (drawing.targets, drawing.key.ground, drawing.world.parts)
+    let passes: view PassSet = drawing.passes
+    if key.lights_up {
+        let lit = encoder.render("shadow buffer (clear value)", [wgpu.ColorAttachment { view: targets.picture(.Unshadowed).view_, load: .Clear, clear: FULL_LIGHT }], .None)
+        lit.end()
+    }
+    if key.cast is .Draw | .Clear {
+        let depth: Option<wgpu.DepthAttachment> = if targets.has(.LightDepth) { .Some(wgpu.DepthAttachment { view: targets.picture(.LightDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: .Some(wgpu.StencilOps { load: .Clear }) }) } else { .None }
+        let pass = encoder.render("shadow depth map", [wgpu.ColorAttachment { view: targets.picture(.Light).view_, load: .Clear, clear: WHITE }], depth)
+        if key.cast == .Draw {
+            drawing.figures.models.draw(drawing.figures.cast_list, drawing.arts(), drawing.constants, mut pass)
+            if key.trees { passes.trees[0].draw_casting(parts.trees[0], mut pass) }
+            for ribbons in passes.bands { for copy in 0u32..key.copies { ribbons.draw(.Shadow, copy, drawing.constants, mut pass) } }
+        }
+        pass.end()
+    }
+    if !key.receives { return }
+    let depth = wgpu.DepthAttachment { view: targets.picture(.ShadowDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear }) }
+    let pass = encoder.render("shadow buffer", [wgpu.ColorAttachment { view: targets.picture(.Shadow).view_, load: .Clear, clear: FULL_LIGHT }], .Some(depth))
+    if key.trees { passes.trees[0].draw_shadowed(parts.trees[0], drawing.constants, mut pass) }
+    if drawing.has_ground() { passes.ground[0].draw_shadowed(parts.ground[0], drawing.constants, mut pass) }
+    pass.end()
+    if key.blurs && !passes.finish.is_empty() && !parts.finish.is_empty() { passes.finish[0].blur_shadows(parts.finish[0], targets, mut encoder) }
+}
+
+priv fn Drawing.has_ground(drawing: Drawing) -> bool { !drawing.world.parts.ground.is_empty() && !drawing.passes.ground.is_empty() }
+
+priv fn Drawing.sea_bed(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if !drawing.key.ground.sea_bed || !drawing.has_ground() { return }
+    let targets: view Targets = drawing.targets
+    // Nobody reads its depth behind it.
+    let depth = wgpu.DepthAttachment { view: targets.picture(.SeaBedDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear, store: .Discard }) }
+    let pass = encoder.render("compiled underwater", [wgpu.ColorAttachment { view: targets.picture(.SeaBed).view_, load: .Clear, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }], .Some(depth))
+    drawing.passes.ground[0].draw_sea_bed(drawing.world.parts.ground[0], drawing.constants, mut pass)
+    pass.end()
+}
+
+/// Land, water and all lines on them, copy by copy.
+priv fn Drawing.ground(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let (key, parts, passes): (GroundKey, view map.world.Parts, view PassSet) = (drawing.key.ground, drawing.world.parts, drawing.passes)
+    let constants: view map.base.Constants = drawing.constants
+    let lines = map.lines.LinesOf.of(drawing.world)
+    let has_ground = drawing.has_ground()
+    for copy in 0u32..key.copies {
+        if has_ground { passes.ground[0].draw_land(parts.ground[0], constants, copy, mut pass) }
+        if has_ground && key.hatch { passes.ground[0].draw_hatch(copy, false, mut pass) }
+        passes.lines.draw_on_land(lines, constants, copy, mut pass)
+        if key.trees { passes.trees[0].draw_trees(parts.trees[0], constants, copy, mut pass) }
+        if has_ground && key.water {
+            passes.ground[0].draw_water(parts.ground[0], constants, copy, mut pass)
+            if key.hatch && passes.ground[0].water_shows_snow { passes.ground[0].draw_hatch(copy, true, mut pass) }
+        }
+        passes.lines.draw_on_sea(lines, constants, copy, mut pass)
+    }
+}
+
+/// Everything behind the ground.
+priv fn Drawing.over(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let (key, parts, passes): (OverKey, view map.world.Parts, view PassSet) = (drawing.key.over, drawing.world.parts, drawing.passes)
+    let (constants, figures): (view map.base.Constants, view FiguresShown) = (drawing.constants, drawing.figures)
+    drawing.ribbons(.Main, .Main, mut pass)
+    for kind in 0..3 { if key.signs[kind] { passes.signs[kind][0].draw(constants, mut pass) } }
+    let arts = drawing.arts()
+    for camera in 0u32..key.cameras {
+        if key.arrows { passes.moving[0].draw(camera, constants, mut pass) }
+        figures.models.draw(figures.solid_lists[camera.to_u64()], arts, constants, mut pass)
+    }
+    for camera in 0u32..key.cameras {
+        figures.models.draw(figures.clear_lists[camera.to_u64()], arts, constants, mut pass)
+        if key.texts { let _ = passes.texts[0].draw(camera, constants, mut pass) }
+        if key.smoke { passes.weather[0].draw_particles(parts.weather[0], constants, camera, mut pass) }
+    }
+    drawing.ribbons(.Seethrough, .Seethrough, mut pass)
+    drawing.ribbons(.Late, .Late, mut pass)
+    if key.names { passes.names[0].draw(constants, mut pass) }
+    if key.sky && drawing.has_ground() { passes.ground[0].draw_sky(parts.ground[0], constants, mut pass) }
+}
+
+/// The ribbons of a turn with the words beside them.
+priv fn Drawing.ribbons(drawing: Drawing, mode: map.aircraft.BandMode, turn: map.names.PlanTurn, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let (key, passes): (OverKey, view PassSet) = (drawing.key.over, drawing.passes)
+    if !key.ribbons { return }
+    for copy in 0u32..key.copies {
+        passes.bands[0].draw(mode, copy, drawing.constants, mut pass)
+        if key.labels { passes.labels[0].draw(turn, copy, drawing.constants, mut pass) }
+    }
+}
+
+/// The pictures and corners of all kinds of figures, by the numbers that `FiguresShown.list` gave them.
+priv fn Drawing.arts(drawing: Drawing) -> [view map.models.Art; 7] from { drawing } {
+    let (own, world): (view FiguresShown, map.world.World) = (drawing.figures, drawing.world)
+    [own.art(world, .Table), own.art(world, .Sprawl), own.art(world, .Buildings), own.art(world, .Units), own.art(world, .Bridges), own.art(world, .Aircraft), own.art(world, .Trains)]
+}

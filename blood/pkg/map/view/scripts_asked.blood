@@ -1,0 +1,115 @@
+/// The world that the game's scripts see at an hour: offers of raids and the chances of songs hang on it. It is read from 80 tables of the file, which takes
+/// longer than a picture may, so a view asks for it and shows what it has meanwhile (Rust: viewer-layers-political/src/scripts.rs).
+///
+/// ```blood
+/// if view_.asks_scripts(source) is .Some(asked) {
+///     let world = asked.read(on, layers)                   // on another thread
+///     view_.receive_scripts(move world)                    // between two pictures
+/// }
+/// ```
+///
+/// One at a time: until the answer is there the view asks for nothing more. A film and a picture by itself repeat it until nothing is asked for, and draw
+/// then.
+namespace map.view
+
+/// The worlds of a view: the one that its layers are lent, and the one before, of which the next one takes over what has not changed.
+struct ScriptsHeld {
+    now: Vec<script.triggers.World> = []
+    spare: Vec<script.triggers.World> = []
+    /// Of which run and hour the first one is, and another number for each that came.
+    at: Option<record.file.RunHour> = .None
+    version: u64 = 0
+    /// What is being read, since when by the clock of what glides, and how long the last one took.
+    asked: Option<record.file.RunHour> = .None
+    asked_at: Option<f32> = .None
+    took: f32 = 0.0f32
+    /// A world that has read nothing, for questions that hang on the campaign alone, and the place for the blocks of whoever asks.
+    nothing: script.triggers.World
+    code: script.triggers.Code
+}
+
+fn ScriptsHeld.new() -> ScriptsHeld { ScriptsHeld { nothing: script.triggers.World.of_held(0, []), code: script.triggers.Code.new(.Caller) } }
+
+/// The world of exactly this run and hour, or none.
+fn ScriptsHeld.given(held: ScriptsHeld, given: MapGiven, at: Option<record.file.RunHour>) -> Option<script.triggers.Given> from { held, given } {
+    if held.now.is_empty() || at is .None || held.at != at { return .None }
+    held.around(given, held.now[0])
+}
+fn ScriptsHeld.campaign(held: ScriptsHeld, given: MapGiven) -> Option<script.triggers.Given> from { held, given } { held.around(given, held.nothing) }
+
+priv fn ScriptsHeld.around(held: ScriptsHeld, given: MapGiven, world: script.triggers.World) -> Option<script.triggers.Given> from { held, given, world } {
+    let .Some(facts) = given.facts else { return .None }
+    let basis = given.world.basis()
+    .Some(script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code: held.code, texts: .Some(basis.texts) })
+}
+
+/// What has to be read, a plain value: it borrows nothing of the view.
+pub struct ScriptsAsked {
+    at: record.file.RunHour
+    /// The first hour whose values the run read on this line.
+    floor: i32
+    before: Vec<script.triggers.World>
+}
+
+/// Songs alone are asked for no more often than this, in seconds.
+priv const SONGS_WAIT: f32 = 0.25f32
+
+/// When the scripts of an hour are to be read.
+@derive(Copy)
+struct ScriptsTurn {
+    hour: i32
+    /// Hours a second while the campaign plays.
+    rate: Option<f64>
+    /// Whether the picture was a step of a drag: another hour than the one before, and nothing glides.
+    is_dragged: bool
+    /// Whether a layer that shows something asks for them, or only songs do.
+    is_seen: bool
+    clock: f32
+}
+
+/// For which hour the world is wanted. While the campaign plays that is the hour that will be shown when it has been read.
+fn ScriptsHeld.wants(held: ScriptsHeld, turn: ScriptsTurn) -> Option<i32> {
+    if held.asked is .Some(_) || turn.is_dragged { return .None }
+    if !turn.is_seen && held.asked_at is .Some(last) && turn.clock >= last && turn.clock - last < SONGS_WAIT { return .None }
+    let .Some(rate) = turn.rate else { return .Some(turn.hour) }
+    .Some(turn.hour + std.num.max((rate * held.took.to_f64()).ceil().to_i32(), 1))
+}
+
+/// Which scripts the view lacks for what it was last asked to show. It asks when the hour stands, and while playing for an hour ahead, never for a step of
+/// a drag, and for songs alone at most four times a second.
+pub fn View.asks_scripts(mut view_: View, source: Source, given: MapGiven) -> Option<ScriptsAsked> {
+    if given.facts is .None || view_.slot.layers.slot(.Scripts) is .None || view_.asked.len() != 1 { return .None }
+    let .Some((clocks, pace)) = view_.before else { return .None }
+    let graphics = view_.asked[0].options.graphics
+    let turn = ScriptsTurn { hour: view_.asked[0].hour, rate: pace.rate(), is_dragged: pace.jumps() && view_.is_dragged, is_seen: graphics.counter(graphics.raid_icons), clock: clocks.gliding }
+    let .Some(hour) = view_.scripts.wants(turn) else { return .None }
+    let moment = try map.hour.Moment.of(source.line, hour)
+    let .Ok(at) = moment else { return .None }
+    if view_.scripts.at == .Some(at.at) { return .None }
+    view_.scripts.asked = .Some(at.at)
+    view_.scripts.asked_at = .Some(clocks.gliding)
+    .Some(ScriptsAsked { at: at.at, floor: at.read_from, before: std.mem.replace(mut view_.scripts.spare, []) })
+}
+
+/// Reads the hour's rows, and the files in which commanders got their roles while the game ran. Tens of milliseconds for the first one, then only what has
+/// changed since the one before.
+pub fn ScriptsAsked.read(move asked: ScriptsAsked, on: record.file.Recording, layers: content.layers.Layers) -> script.triggers.World needs { record.file.Reading, content.Reading, std.tasks.Tasks } {
+    let ScriptsAsked { at, floor, before } = move asked
+    let kept = record.hour.Kept.nothing()
+    let world = script.triggers.World.of_held(at.hour, [])
+    if before.is_empty() { world = script.triggers.World.read(on, kept, at, floor) } else { for own in move before { world = script.triggers.World.after(move own, on, kept, at, floor) } }
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
+    world
+}
+
+/// Takes the world in. The layers that asked for it are made anew with the next picture that shows its hour.
+pub fn View.receive_scripts(mut view_: View, move world: script.triggers.World) {
+    let held = std.mem.replace(mut view_.scripts.now, [])
+    if !held.is_empty() { view_.scripts.spare = move held }
+    view_.scripts.now.push(move world)
+    view_.scripts.at = view_.scripts.asked
+    view_.scripts.asked = .None
+    view_.scripts.version += 1
+    if view_.scripts.asked_at is .Some(from_) && view_.before is .Some((clocks, _)) { view_.scripts.took = (clocks.gliding - from_).max(0.0f32) }
+}

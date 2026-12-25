@@ -1,0 +1,164 @@
+/// What a picture shows, worked out once before anything is drawn: what its camera sees and on which copies of the map, its clocks, and what is
+/// switched on.
+namespace map.view
+
+/// What follows from a camera and the size of its picture. A drag through the time leaves all of it as it is.
+struct Sight {
+    camera: map.base.Camera
+    size: [u32; 2]
+    /// From the world to the picture, and which boxes of the ground it shows.
+    matrix: [[f32; 4]; 4]
+    admission: map.base.Admission
+    /// How far to the east each copy of the ground lies that is drawn (`map.ground.copies_in_view`).
+    copies: Vec<f32>
+    /// The cameras for what stands on the ground (`map.base.views`). The first one stands over the map itself.
+    views: Vec<map.base.Camera>
+    /// How far to the east the map of each of them lies: seen from the camera, and from the first of them.
+    offsets: Vec<f32>
+    places: Vec<f32>
+    /// What each of them sees of arrows.
+    moving: Vec<MovingSight>
+    /// The ground in view with some room around it, and what the layers are told of it.
+    seen: Option<[f32; 4]>
+    ground: map.layers.run.Ground
+}
+
+/// How much ground is taken in around what is seen (viewer-gpu/src/line_lod.rs).
+priv const SEEN_MARGIN: f32 = 16.0f32
+/// The layers are told of whole squares of this side, so that they are not made again for each pixel that a camera moves.
+priv const GROUND_STEP: f32 = 128.0f32
+
+fn Sight.of(camera: map.base.Camera, size: [u32; 2]) -> Sight needs { sys.maths.C } {
+    let seen = camera.visible_ground(size, SEEN_MARGIN)
+    let sight = Sight { camera, size, matrix: camera.view_projection(size), admission: map.base.Admission.new(camera, size), copies: [], views: map.base.views(camera, size), offsets: [], places: [], moving: [], seen, ground: ground_told(seen) }
+    map.ground.copies_in_view(camera, size, mut sight.copies)
+    let first = sight.views[0]
+    for own in sight.views {
+        sight.offsets.push(camera.center[0] - own.center[0])
+        sight.places.push(first.center[0] - own.center[0])
+        sight.moving.push(MovingSight { matrix: own.view_projection(size), sides: map.base.side_planes(own, size) })
+    }
+    sight
+}
+
+/// Whole squares around what is seen. A camera that sees no ground shows none.
+fn ground_told(seen: Option<[f32; 4]>) -> map.layers.run.Ground {
+    let .Some(own) = seen else { return map.layers.run.Ground { west: 0.0f32, east: 0.0f32, south: 0.0f32, north: 0.0f32 } }
+    map.layers.run.Ground { west: below(own[0]), south: below(own[1]), east: above(own[2]), north: above(own[3]) }
+}
+priv fn below(at: f32) -> f32 { (at / GROUND_STEP).floor() * GROUND_STEP }
+priv fn above(at: f32) -> f32 { (at / GROUND_STEP).ceil() * GROUND_STEP }
+
+fn Sight.is_of(sight: Sight, camera: map.base.Camera, size: [u32; 2]) -> bool { sight.camera == camera && sight.size == size }
+
+/// Whether the camera sees a province. A look and a comparison of boxes.
+fn Sight.shows(sight: Sight, basis: map.world.Basis, province: u32) -> bool { if basis.box_of(province) is .Some(bounds) { sight.admission.admits(bounds) } else { false } }
+
+/// Where a picture stands in time.
+@derive(Copy, Eq)
+struct Times {
+    /// The clock of water, idle figures and smoke, and the one of everything that glides from hour to hour.
+    ambient: f32
+    gliding: f32
+    /// Seconds since the picture before by each of them, 0 where a clock went back.
+    waited: f32
+    glided: f32
+    /// Whether the clock of what glides went back.
+    went_back: bool
+    /// Whether everything stands where it ends up: in a step of a drag, and in a picture by itself.
+    jumps: bool
+    /// Whether the time begins to run with this picture, and whether it is the first of a film.
+    starts: bool
+    film_starts: bool
+}
+
+/// `before` is the picture before: its clocks and how its hour went on.
+fn Times.of(turn: ViewTurn, before: Option<(Clocks, Pace)>) -> Times {
+    let out = Times { ambient: turn.clocks.ambient, gliding: turn.clocks.gliding, waited: 0.0f32, glided: 0.0f32, went_back: false, jumps: turn.pace.jumps(), starts: turn.pace.starts(), film_starts: turn.pace.starts() }
+    if before is .Some((clocks, pace)) {
+        out.waited = (out.ambient - clocks.ambient).max(0.0f32)
+        out.glided = (out.gliding - clocks.gliding).max(0.0f32)
+        out.went_back = out.gliding < clocks.gliding
+        if turn.pace is .Runs(_) && !(pace is .Runs(_)) { out.starts = true }
+    }
+    out
+}
+
+priv fn Pace.starts(pace: Pace) -> bool { if pace is .Film { starts, .. } { starts } else { false } }
+
+/// Whether the time runs, and how many hours a second.
+fn Pace.rate(pace: Pace) -> Option<f64> {
+    match pace {
+        .Runs(rate) => .Some(rate)
+        .Film { hours_per_second, .. } => .Some(hours_per_second)
+        .Jumps | .Stands => .None
+    }
+}
+
+/// What a person wants to see and what is left out of a picture for a comparison, in one.
+fn LeaveOut.of(left: LeaveOut, graphics: content.settings.map_display.MapGraphics) -> content.settings.map_display.MapGraphics {
+    let out = graphics
+    if left.water { out.water = false }
+    if left.shadows { out.shadows = false }
+    if left.trees { out.trees = false }
+    if left.borders { out.borders = false }
+    if left.rivers { out.rivers = false }
+    if left.weather { out.weather = false }
+    if left.orders { out.battle_plans = false }
+    if left.models {
+        out.units = false
+        out.map_table = false
+    }
+    if left.sprawl { out.city_sprawl = false }
+    if left.buildings { out.buildings = false }
+    if left.rails { out.railways = false }
+    out
+}
+
+/// What of the map is drawn in a picture. The map mode, the player and the camera's height decide together.
+@derive(Copy)
+struct Shows {
+    graphics: content.settings.map_display.MapGraphics
+    mode: map.modes.Visibility
+    /// Whether the interface lies over the map: without it no border, arrow or text is.
+    interface: bool
+    fog: bool
+    has_gradient: bool
+    has_finish: bool
+    /// Trade routes and lines of planes have their own modes. In them ribbons are drawn also when battle plans are switched off.
+    is_air: bool
+    plans: bool
+    /// Whether the camera stands low enough for towns, and for planes with everything else that lies on the map.
+    near_towns: bool
+    near_objects: bool
+}
+
+fn Shows.of(turn: ViewTurn) -> Shows {
+    let graphics = turn.leave_out.of(turn.options.graphics)
+    let mode = turn.options.mode.shows()
+    let (camera, is_air) = (turn.camera, mode.priorities == .StrategicAir)
+    Shows {
+        graphics, mode, interface: turn.interface, fog: turn.options.fog && mode.fog_of_war, has_gradient: !turn.leave_out.gradient, has_finish: !turn.leave_out.finish
+        is_air, plans: turn.interface && (graphics.battle_plans || mode.trade_routes || is_air)
+        near_towns: camera.height - map.base.WATER_HEIGHT < camera.defines.sprawl_cutoff, near_objects: camera.height < camera.defines.map_objects_cutoff
+    }
+}
+
+/// Whether a person wants to see a ribbon (scene.rs, the filter of `orders.prepare`).
+fn Shows.ribbon(shows: Shows, is_air: bool, kind: content.settings.map_display.PlanKind) -> bool {
+    if is_air { return shows.is_air }
+    if kind == .TradeRoute { return shows.mode.trade_routes }
+    shows.graphics.plan(kind)
+}
+
+/// Whether nothing stands on the ground that the land would have to wait for: no figure, shadow, fog, rail or lamp. Then the card gets
+/// everything that lies flat on it before the rest is worked out.
+fn is_flat(camera: map.base.Camera, limits: map.layers.run.Limits, shows: Shows) -> bool {
+    if camera.is_free() || shows.mode.trade_routes { return false }
+    let defines = camera.defines
+    let standing: [f32; 9] = [
+        limits.units, limits.ships, limits.map_objects + map.base.WATER_HEIGHT, limits.sprawl + map.base.WATER_HEIGHT, limits.railways, limits.weather, limits.fog, defines.shadows[0], defines.fog[0]
+    ]
+    for limit in standing { if camera.height < limit { return false } }
+    true
+}

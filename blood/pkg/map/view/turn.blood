@@ -118,6 +118,8 @@ pub struct ViewTurn {
     pub marked: Marked
     /// Whether the interface lies over the map. Without it no floating text is drawn.
     pub interface: bool
+    /// Whether all radar stations show how far they reach, and not only the one under the pointer.
+    pub radar: bool = content.settings.map_display.option_defaults.RADAR
     pub leave_out: LeaveOut = LeaveOut {}
 }
 
@@ -127,6 +129,8 @@ pub struct MapGiven {
     pub world: map.world.World
     pub passes: view shade.Passes
     pub shaders: view shade.Store
+    /// What the campaign's files say to scripts, read once a campaign (`campaign.content.Lent.trigger_facts`). Without them layers say what they do not know.
+    pub facts: Option<view script.triggers.Facts> = .None
 }
 
 /// Where the hours come from.

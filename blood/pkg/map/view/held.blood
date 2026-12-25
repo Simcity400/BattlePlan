@@ -33,10 +33,42 @@ pub struct Held {
     /// The run of the first picture, whose battles are worked out first, and up to which hour those of each run are.
     first_run: u32
     marked: Vec<(u32, i32)>
+    /// What the memories of the line were worked out for. One, or none.
+    known: Vec<LineKnown> = []
 }
 
-/// Memories over the hours of a run. Layers are lent them, and say what they do not know yet.
-pub struct HeldPast { pub marks: map.reads.BattleMarks }
+/// Memories over many hours. Layers are lent them, and say what they do not know yet.
+pub struct HeldPast {
+    /// Of the hours of each run.
+    pub marks: map.reads.BattleMarks
+    /// Of a whole line (`Held.read_line`): when the game went through each country's losses in the air, and how the rules of straits stand.
+    pub rosters: map.cards.AirRosters
+    pub straits: map.reads.moves.StraitVerdicts
+}
+
+/// The line that is shown, and what its memories are worked out with.
+@derive(Copy)
+pub struct LineAsk {
+    pub line: view record.hour.Line
+    pub basis: view map.world.Basis
+    /// `MapGiven.facts`, and what finding a way takes from the files (`world.unit_rules()?.moves()?`). Without both nobody knows how straits stand.
+    pub facts: Option<view script.triggers.Facts> = .None
+    pub moves: Option<map.reads.moves.MoveContent> = .None
+    /// The slots of the countries that views look through.
+    pub countries: [u32]
+}
+
+/// What the memories of a line were worked out for.
+@derive(Eq)
+struct LineKnown { line: u64, through: i32, countries: Vec<u32>, has_straits: bool }
+
+priv fn LineAsk.known(ask: LineAsk) -> LineKnown {
+    let through = std.i32.MIN
+    for stretch in ask.line.stretches { through = std.num.max(through, stretch.last) }
+    let countries = ask.countries.to_vec()
+    countries.sort()
+    LineKnown { line: ask.line.id, through, countries, has_straits: ask.facts is .Some(_) && ask.moves is .Some(_) }
+}
 
 /// In this order.
 @derive(Copy, Eq)
@@ -49,6 +81,8 @@ pub enum HoldStep {
     Near
     /// What of battles only the hours before tell, one run after the other.
     Past
+    /// The memories of a line. `next` never names it: ask `lacks_line`, and read it before `Past`.
+    Line
 }
 
 /// What a step has read.
@@ -60,6 +94,9 @@ pub struct HeldNews {
     marks: Vec<map.reads.RunMarks>
     /// The run whose battles were worked out, and up to which hour.
     marked: Vec<(u32, i32)>
+    rosters: Vec<map.cards.AirRosters> = []
+    straits: Vec<map.reads.moves.StraitVerdicts> = []
+    known: Vec<LineKnown> = []
 }
 
 /// What is no longer needed. It holds much memory, so let another thread drop it.
@@ -87,7 +124,7 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
     wanted.add_all(own.beside)
     let (history, columns) = map.hour.History.at_first(on, wanted, moment)
     let held = Held {
-        history: move history, near: map.hour.Near.nothing(), past: HeldPast { marks: map.reads.BattleMarks.none() }, far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
+        history: move history, near: map.hour.Near.nothing(), past: HeldPast { marks: map.reads.BattleMarks.none(), rosters: map.cards.AirRosters.nothing(), straits: map.reads.moves.StraitVerdicts.nothing() }, far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
         left: [.Runs, .Far, .Near, .Past], first_run: moment.at.run, marked: []
     }
     held.ask(options, limits)
@@ -167,7 +204,33 @@ pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldN
             if map.reads.marks_of_run(on, run.run, run.first, run.through, !loaded && run.start.join is .Some(_), loaded, { => true }) is .Some(marks) { news.marks.push(marks) }
             news.marked.push((run.run, run.through))
         }
+        .Line => {}
     }
+    news
+}
+
+/// Whether the memories of this line, up to its last hour and for these countries, are still to be read.
+pub fn Held.lacks_line(held: Held, ask: LineAsk) -> bool { held.known.len() != 1 || held.known[0] != ask.known() }
+
+/// Reads them, on a task beside the pictures. For a line that has only grown it reads the hours that came.
+pub fn Held.read_line(held: Held, on: record.file.Recording, ask: LineAsk) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    let now = ask.known()
+    let news = HeldNews { step: .Line, followed: [], joined: [], near: [], marks: [], marked: [] }
+    let kept = record.hour.Kept.nothing()
+    let goes_on = held.known.len() == 1 && held.known[0].line == now.line
+    if goes_on {
+        let rosters = held.past.rosters.clone()
+        rosters.follow(on, kept, ask.line)
+        news.rosters.push(move rosters)
+    } else { news.rosters.push(map.cards.AirRosters.read(on, kept, ask.line)) }
+    if ask.facts is .Some(facts) && ask.moves is .Some(moves) {
+        if goes_on && held.known[0].has_straits && held.known[0].countries == now.countries {
+            let straits = held.past.straits.clone()
+            straits.follow(on, kept, ask.line, ask.basis, facts, moves)
+            news.straits.push(move straits)
+        } else { news.straits.push(map.reads.moves.StraitVerdicts.read(on, kept, ask.line, ask.basis, facts, moves, ask.countries)) }
+    } else { news.straits.push(map.reads.moves.StraitVerdicts.nothing()) }
+    news.known.push(now)
     news
 }
 
@@ -205,7 +268,7 @@ priv fn Held.next_marks(held: Held, on: record.file.Recording) -> Option<u64> {
 /// Takes in what was read: under 0.1 ms, no file and no copy. None when it no longer fits, because something else was taken in meanwhile: then
 /// read the step again, which `next` still names. Behind it every view shows its hour anew by itself.
 pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
-    let HeldNews { step, followed, joined, near, marks, marked } = move news
+    let HeldNews { step, followed, joined, near, marks, marked, rosters, straits, known } = move news
     for own in move followed {
         if !held.history.take(own) { return .None }
         // New hours may have brought battles.
@@ -213,6 +276,16 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
     }
     for own in move joined { if !held.history.join(own) { return .None } }
     for own in move marks { held.past.marks.take(own) }
+    // Whoever compares versions has to see that others are there now.
+    for own in move rosters {
+        own.version = std.num.max(own.version, held.past.rosters.version + 1)
+        held.past.rosters = move own
+    }
+    for own in move straits {
+        own.version = std.num.max(own.version, held.past.straits.version + 1)
+        held.past.straits = move own
+    }
+    if !known.is_empty() { held.known = known }
     // Without news of a run there is none that waits.
     let is_done = step != .Past || marked.is_empty()
     for own in marked {
