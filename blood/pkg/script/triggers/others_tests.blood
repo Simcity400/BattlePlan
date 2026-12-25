@@ -110,7 +110,7 @@ test "what an effect does to a temporary variable, for its tooltip" {
 }
 
 /// The attackers of a battle in a wood: two divisions with six battalions of infantry and two of these.
-priv fn attackers(kinds: Result<view content.script.sub_units.SubUnits, view str>, guns: str, move tactics: Tactics) -> Battle from { kinds } {
+fn attackers(kinds: Result<view content.script.sub_units.SubUnits, view str>, guns: str, move tactics: Tactics) -> Battle from { kinds } {
     let participants = [Participant { unit, missing: .None, hardness: .Some(hardness), categories: 1, parts: .Ok([(6, std.bytes.of_str("infantry")), (2, std.bytes.of_str(guns))]) } for (unit, hardness) in [(1u64, 30_000i64), (2, 60_000)]]
     Battle {
         country: .Ok(GER), attacks: true, phase: 2, has_reserves: false, skill: 4, other_skill: 2, traits: .Nobody, terrain: .Some(std.bytes.of_str("forest"))
@@ -180,7 +180,7 @@ test "one side of a battle" {
     }
     assert std.text.join(truths, " ") == "yes yes no no yes no yes yes yes no yes no yes no yes yes no yes no"
 }
-priv fn battle_words() -> content.script.Vocabulary {
+fn battle_words() -> content.script.Vocabulary {
     let registries = exe.registries.RegistryTables.empty()
     let words: Vec<(u32, str)> = []
     let next: u32 = 700

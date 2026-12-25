@@ -19,6 +19,8 @@ priv fn read_content(folder: str, scripted: str) -> Content needs { content.Read
     let own = Content.empty("english", 10)
     let keys = content.script.key_names.KeyNames.default()
     own.scripted = match (try content.texts.scripted_localisation.lazy_names(mount.layers(), .Some(keys))) { .Ok(names) => script.triggers.Part.of_value(names), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+    own.balance_files = match (try content.politics.power_balance.Sources.read(mount.layers())) { .Ok(files) => script.triggers.Part.of_value(files), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+    own.rules = .Ok([])
     let _ = mount.close()
     own
 }
@@ -134,6 +136,83 @@ test "brackets out of brackets are filled in as often as the game's rules say" {
             assert whole(try texts.expand(mut x, "[1.GetName]")) == told
             assert is_clean(x)
         }
+    }
+}
+
+test "a text in the description of a trigger is asked about the battle that the trigger is asked about" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = read_content(folder.join("small")?, "defined_text = { name = GetSide text = { trigger = { is_attacker = yes } localization_key = attacks } text = { localization_key = holds } }\n")?
+        let world = script.triggers.sample_world()
+        let facts = script.triggers.sample_facts()
+        let words = script.triggers.battle_words()
+        let code = script.triggers.Code.new(.Caller)
+        let names = Names.nothing()
+        let key_names = content.script.key_names.KeyNames.default()
+        let localisation = content.texts.localisation.Localisation.from_pairs("english", [("attacks", "they attack"), ("holds", "they hold"), ("TRIGGER_COMBATANT_HAVE_UNIT_TYPE", "[GetSide]"), ("TRIGGER_FULLFILLED_PREFIX", "+")])?
+        for (attacks, told) in [(true, "+they attack\n"), (false, "+they hold\n")] {
+            let battle = script.triggers.attackers(.Err("nobody asks"), "artillery", script.triggers.Tactics.default())
+            battle.attacks = attacks
+            let given = script.triggers.Given { world, facts, words, battle: .Some(battle), code }
+            // Whoever made the texts did not say that there is a battle.
+            let teller = Teller { texts: Texts { given: script.triggers.Given { battle: .None, ..given }, content: own, names, key_names, localisation, country: 1, viewer: .None } }
+            let x = Expander.new()
+            let e = script.triggers.Evaluator.new()
+            let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            let text = whole(try e.describe_text(given, script.triggers.sample_items("has_unit_type = artillery"), teller, mut x, localisation, script.triggers.Scopes.combat(), 0, 1, mut refusals))
+            let missed: Vec<str> = []
+            refusals.for_each { why, _ => missed.push(why.clone()) }
+            assert missed == []
+            assert text == told && is_clean(x)
+        }
+    }
+}
+
+/// A world with a balance of power, at an hour that has the modifiers with these words.
+priv fn with_modifiers(tokens: [u32]) -> script.triggers.World {
+    let rows = script.triggers.sample_rows()
+    let balance: record.tables.domains.politics.PowerBalanceRow = record.rows.Row.blank(uint.U128.from_u64(1))
+    balance.balance = std.bytes.of_str("made")
+    rows.power_balances.push(balance)
+    for at in 0..tokens.len() {
+        let own: record.tables.domains.politics.ModifierDefinitionRow = record.rows.Row.blank(uint.U128.from_u64(at))
+        own.token = tokens[at]
+        rows.modifier_definitions.push(own)
+    }
+    script.triggers.World.of(rows)
+}
+/// The modifiers that the balance's range brings.
+priv fn brought(names: Names) -> str {
+    if names.balances is .Some(held) {
+        return match (try lent(held.database, "nothing")) {
+            .Err(why) => why.why.clone()
+            .Ok(all) => if all.ranges("made") is .Some(ranges) { std.text.join([own.key.clone() for own in ranges[0].modifiers.values], " ") } else { "no range" }
+        }
+    }
+    "no balances"
+}
+test "balances of power come out of files that were read once, and are made anew when an hour has other modifiers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.join("small")?
+        put("${root.replace("\\", "/")}/game/common/bop/a.txt", "made = { range = { id = one modifier = { land = 0.1 steel = 0.2 } } }")?
+        let own = read_content(root, SCRIPTED)?
+        let words = script.triggers.sample_words()
+        let key_names = content.script.key_names.KeyNames.default()
+        let nobody = script.triggers.sample_world()
+        assert brought(Names.read(words, key_names, own, nobody)) == "no balances"
+        let names = Names.read(words, key_names, own, with_modifiers([104]))
+        assert brought(names) == "land"
+        let steps: Vec<(Vec<u32>, str)> = [([104, 106], "land steel"), ([104, 106], "land steel"), ([106], "steel"), ([], "")]
+        for (tokens, told) in steps {
+            names = Names.after(names, words, key_names, own, with_modifiers(tokens))
+            assert brought(names) == told
+        }
+        // An hour without a balance leaves them for the next one.
+        names = Names.after(Names.read(words, key_names, own, with_modifiers([106])), words, key_names, own, nobody)
+        assert brought(names) == "steel"
     }
 }
 

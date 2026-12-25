@@ -381,7 +381,8 @@ pub fn Held.place(held: Held, key: record.file.Key) -> Option<u64> {
     let at = held.keys.view_of().partition_point({ own => own < key })
     if at < held.keys.len() && held.keys[at] == key { .Some(at) } else { .None }
 }
-/// A single cell, without making its row. Nothing: it has no value, or the column holds something else.
+/// A single cell as the recording keeps it, without making its row: where the column has a `step`, the row's value is `step.value` of
+/// it. Nothing: it has no value, or the column holds something else.
 pub fn Held.number(held: Held, column: u64, at: u64) -> Option<i64> {
     if column >= held.columns.len() || held.columns[column].kind != .Number { return .None }
     let place = held.places[at].to_u64()
@@ -392,8 +393,8 @@ pub fn Held.bytes(held: Held, column: u64, at: u64) -> Option<[u8]> from { held 
     let place = held.places[at].to_u64()
     if held.columns[column].state(place) == .Value { .Some(held.columns[column].bytes(place)) } else { .None }
 }
-/// Adds up a column of numbers over the rows whose keys lie between the two, both included, without making the rows. Nothing: one of
-/// them has no value, or the column has none at all.
+/// Adds up a column of numbers over the rows whose keys lie between the two, both included, without making the rows. Each counts as the
+/// recording keeps it, as in `Held.number`. Nothing: one of them has no value, or the column has none at all.
 pub fn Held.sum(held: Held, column: u64, first: record.file.Key, last: record.file.Key) -> Option<i64> {
     if column >= held.columns.len() { return .None }
     let plane: view record.file.Plane = held.columns[column]
