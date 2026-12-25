@@ -2,7 +2,10 @@
 makes the hooks' own callbacks reachable for it.
 
 One fault of Rust's is repaired there, or most games would end at it: the reader of a contract's cost waits for a refusal in words that its reader never uses ("market selected
-destination differs" for "market selected destination variant differs"), and gives up all contracts. With `as-it-is` it stays."""
+destination differs" for "market selected destination variant differs"), and gives up all contracts. With `as-it-is` it stays.
+
+A second one is mended as well: today's collector doesn't say that a decision can be taken again when its waiting time was the last of the list, for the game goes past the tap that tells it (bugs-found.md, LX7). Where the game
+erases that timer it says so now, as the tap does."""
 from pathlib import Path
 import shutil
 import sys
@@ -55,6 +58,30 @@ text = source.read_text(encoding="utf-8")
 if "as-it-is" not in sys.argv and REPAIRED[1] not in text:
     assert REPAIRED[0] in text
     source.write_text(text.replace(*REPAIRED, 1), encoding="utf-8", newline="\n")
+
+
+scripts = crates / "collector-observers" / "src" / "script_event_observer"
+LAST = ("observe_erase_range(&memory, header, first, last, feed::decisions::retire)", '''observe_erase_range(&memory, header, first, last, |timer, swap, visited| {
+        if !visited {
+            feed::decisions::retire(timer, swap, visited);
+        } else if let Err(reason) = super::lifecycle::waiting_over(timer, REENABLE.get()) {
+            feed::refuse(reason);
+        }
+    })''')
+if "as-it-is" not in sys.argv and "waiting_over" not in (scripts / "decisions.rs").read_text(encoding="utf-8"):
+    text = (scripts / "decisions.rs").read_text(encoding="utf-8")
+    assert text.count(LAST[0]) == 1
+    (scripts / "decisions.rs").write_text(text.replace(*LAST), encoding="utf-8", newline="\n")
+    with open(scripts / "lifecycle.rs", "a", encoding="utf-8", newline="\n") as out:
+        out.write('''
+pub(super) fn waiting_over(timer: usize, status: usize) -> Result<(), &'static str> {
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let (definition, days) = cooldown_result(&memory, BASE.load(Ordering::Acquire), timer)?;
+    feed::decisions::retire(timer, true, true);
+    decision_result(EventFeedSource::DecisionReenabled, definition, owner(status)?, None, None, Some(days));
+    Ok(())
+}
+''')
 
 
 def list_behind(text, words):

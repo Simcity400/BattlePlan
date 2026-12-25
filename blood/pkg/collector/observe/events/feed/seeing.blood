@@ -259,13 +259,15 @@ priv fn erase_timers(mut aids: Aids, header: u64, first: u64, last: u64) needs {
     if first > std.u32.MAX.to_u64() { return refused("decision timer erase first differs")? }
     if last > std.u32.MAX.to_u64() { return refused("decision timer erase last differs")? }
     if first > last || last > list.count.to_u64() { return refused("decision timer erase range differs")? }
-    // A pass over the timers erases the one it has just counted down, which stands last by then.
+    // A pass over the timers erases the last place behind each one that it has counted down. Nothing lies there when that one was swapped for the last: the tap has seen it. If it was the last itself there is nothing to swap, the game goes past the
+    // tap, and only here one sees that the decision can be taken again (Rust forgets it).
     let status = collector.slots.Local.EventFeedReenable.load()
     let is_iteration = status != 0 && status.wrapping_add(engine.events.DecisionStatus.RE_ENABLE.offset) == header && last == list.count.to_u64() && first + 1 == last
     for ordinal in first.to_u32()..last.to_u32() {
         let .Some(at) = list.element(ordinal, 8) else { return refused("decision timer erase ordinal differs")? }
         let timer = value<u64>(at, 0)?
-        if timer != 0 { retired(mut aids, timer, is_iteration, is_iteration) }
+        if timer == 0 { continue }
+        if is_iteration { cooldown_over(mut aids, timer, status) } else { retired(mut aids, timer, false, false) }
     }
 }
 

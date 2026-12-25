@@ -89,6 +89,16 @@ why = "Rust has counted up to the failure, ours counts whole events. The numbers
 approved = true
 
 [[allowed]]
+where = "EventFeedHistory, `DecisionReenabled` of a decision whose waiting time was the last in its country's list"
+why = "Rust doesn't tell it: the game goes past the place where its tap lies, for there is nothing to swap the last timer for (bugs-found.md, LX7). In the game the decision is available again. The reference is mended for the made-up games (reference.py); in the recorded day such an event stands on our side alone."
+approved = true
+
+[[allowed]]
+where = "EventFeedHistory, a decision against a country, in a recording where the hooks of political power could not be placed"
+why = "In Rust that hook (0x77dab0) belongs to politics and is out with it, so what is told meanwhile has no cause, and the choice itself isn't told. Ours is the feed's own, and names the decision all the same (bugs-found.md)."
+approved = true
+
+[[allowed]]
 where = "EventFeedHistory, `counts.rejected` in the first row of a world"
 why = "What the game did before anybody knew the new world is refused. Rust counts every attempt of every hook, ours every event. Whether something was refused is compared, and in all other hours the count itself."
 approved = true

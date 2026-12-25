@@ -403,9 +403,13 @@ class Plot(Ground):
             at = 0
             while at < len(lists[REENABLE]):
                 if draw.random() < 0.3:
-                    one = lists[REENABLE][at]
-                    self.passes(0x777F51 if is_hourly else 0x77F59D, r8=one, rbp=status, r14=status)
-                    self.drop(country, REENABLE, at)
+                    one, last = lists[REENABLE][at], len(lists[REENABLE]) - 1
+                    if at < last:
+                        self.passes(0x777F51 if is_hourly else 0x77F59D, r8=one, rbp=status, r14=status)
+                        lists[REENABLE][at], lists[REENABLE][last] = lists[REENABLE][last], 0
+                        self.store(country, REENABLE)
+                    # The last one has nothing to be swapped for, so the game goes past that place and only erases it.
+                    self.call(0x77D750, status + LISTS[REENABLE], last, last + 1, inside=lambda: self.keep(country, REENABLE, last))
                     self.forget(one, 0x18)
                 else:
                     at += 1
