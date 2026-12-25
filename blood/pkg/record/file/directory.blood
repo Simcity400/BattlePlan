@@ -353,8 +353,14 @@ priv fn read_table(mut c: Cursor, coding: Coding) -> TableDirectory fails { Refu
     table
 }
 
+/// Room for as many as a list begins with. Most lists of a directory hold one, a recording has thousands of them, and a list that
+/// grows by itself begins with room for four. One that a page adds to grows by itself, or each page would copy it.
+fn begin<T>(mut list: Vec<T>, c: Cursor, count: u64) { if list.is_empty() { list.reserve(c.room_for(count)) } }
+
 priv fn read_key_blocks(mut c: Cursor, coding: Coding, mut blocks: Vec<KeyBlock>) fails { Refused } {
-    for _ in 0..c.count()? {
+    let added = c.count()?
+    begin(mut blocks, c, added)
+    for _ in 0..added {
         let first = c.count32()?
         let count = c.count32()?
         blocks.push(KeyBlock { first, count, section: SectionRef.read(mut c, coding, "a key block", "pack")? })
@@ -363,14 +369,18 @@ priv fn read_key_blocks(mut c: Cursor, coding: Coding, mut blocks: Vec<KeyBlock>
 
 /// Reads where a log table's rows and their later changes are.
 priv fn read_log(mut c: Cursor, coding: Coding, mut table: TableDirectory) fails { Refused } {
-    for _ in 0..c.count()? {
+    let blocks = c.count()?
+    begin(mut table.log_blocks, c, blocks)
+    for _ in 0..blocks {
         let first_row = c.varint()?
         let rows = c.count32()?
         let first = c.hour()?
         let last = c.hour()?
         table.log_blocks.push(LogBlock { first_row, rows, first, last, section: SectionRef.read(mut c, coding, "a log block", "pack")? })
     }
-    for _ in 0..c.count()? {
+    let amendments = c.count()?
+    begin(mut table.amendments, c, amendments)
+    for _ in 0..amendments {
         let first = c.hour()?
         let last = c.hour()?
         let low = c.varint()?
@@ -440,9 +450,10 @@ priv fn read_column(mut c: Cursor, table: TableId, coding: Coding) -> ColumnDire
 }
 
 priv fn read_standings(mut c: Cursor) -> Vec<StandingRun> fails { Refused } {
-    let runs: Vec<StandingRun> = []
+    let count = c.count()?
+    let runs: Vec<StandingRun> = Vec.with_capacity(c.room_for(count))
     let hour: i64 = 0
-    for _ in 0..c.count()? {
+    for _ in 0..count {
         hour = hour.wrapping_add(c.zigzag()?)
         let from = hour_of(hour, "a table standing", "names an hour out of range")?
         runs.push(StandingRun { from, standing: Standing.read(mut c)? })

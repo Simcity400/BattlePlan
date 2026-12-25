@@ -68,3 +68,41 @@ test "little of what is given back stays, and nothing when it is asked for" {
         }
     }
 }
+
+/// Makes some 16 MB of lists of all sizes from 1 to 30 KB, drops some of them meanwhile and all of them at the end.
+priv fn burst(mut state: u64) {
+    let held: Vec<Vec<u8>> = []
+    let bytes: u64 = 0
+    while bytes < 16_000_000 {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let size = 1_000 + (state >> 33) % 29_000
+        bytes += size
+        held.push(Vec.filled(size, 1))
+        if state >> 60 < 5 {
+            let gone = held.swap_remove((state >> 20) % held.len()) catch { std.NotFound {} => return }
+            bytes -= gone.len()
+        }
+    }
+}
+
+/// After some openings of a large recording Windows' heap kept all that was freed, and to compact it changed nothing about that.
+test "freed memory goes back also when Windows' heap has begun to hold on to it" {
+    provide { Native, std.sys.Host } {
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
+        burst(mut 1)
+        return_freed()
+        let .Some(before) = committed() else { return }
+        let state: u64 = 88_172_645_463_325_252
+        for _ in 0..300u64 {
+            burst(mut state)
+            let _ = std.mem.trim_heap()
+            let .Some(kept) = committed() else { assert false; return }
+            if kept < before + 10_000_000 { continue }
+            return_freed()
+            let .Some(after) = committed() else { assert false; return }
+            // Some pages stay behind single blocks that outlive a burst; without the asking nearly all of them do.
+            assert after <= before + (kept - before) / 2
+            return
+        }
+    }
+}

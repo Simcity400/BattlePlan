@@ -1,0 +1,33 @@
+namespace record.file
+
+priv fn four_events(masks: [u64]) -> EventChunk { EventChunk.of([KeyRun { row: 4, changes: 1, due: 1 }, KeyRun { row: 9, changes: 3, due: 3 }], [10, 11, 12, 13], masks, 0) }
+
+test "a chunk's events are told for every column of a wide bundle" {
+    let wide = four_events([1 << 0 | 1 << 31, 1 << 32, 1 << 31 | 1 << 63, 1 << 63 | 1 << 32])
+    let first = wide.column(0, 12)
+    assert first.hours == [10] && first.runs.len() == 1 && first.runs[0].row == 4
+    let last_of_half = wide.column(31, 12)
+    assert last_of_half.hours == [10, 12] && last_of_half.runs.len() == 2 && last_of_half.runs[1].row == 9
+    assert wide.column(32, 12).hours == [11, 13]
+    let last = wide.column(63, 12)
+    assert last.hours == [12, 13] && last.runs.len() == 1 && last.runs[0].changes == 2 && last.runs[0].due == 1
+}
+
+test "the events of a bundle with up to 32 columns hold four bytes of marks each" {
+    let narrow = four_events([1 << 0, 1 << 31, 1 << 5, 1 << 31])
+    assert narrow.first_masks.len() == 4 && narrow.later_masks.is_empty() && narrow.column(31, 13).hours == [11, 13]
+}
+
+test "a directory's short lists take the room of what they hold, and one that a page adds to grows by itself" {
+    let blocks: Vec<KeyBlock> = []
+    let c = Cursor.over([0, 0, 0])
+    begin(mut blocks, c, 1)
+    assert blocks.cap() == 1
+    blocks.push(KeyBlock { first: 0, count: 1, section: SectionRef { extent: Extent { offset: 0, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } })
+    begin(mut blocks, c, 3)
+    assert blocks.cap() == 1
+    // Never more than the bytes that are left can hold.
+    let many: Vec<KeyBlock> = []
+    begin(mut many, c, 1 << 40)
+    assert many.cap() >= 3 && many.cap() <= 4
+}

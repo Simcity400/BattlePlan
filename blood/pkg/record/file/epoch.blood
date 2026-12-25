@@ -118,12 +118,15 @@ struct SharedEvents {
 }
 
 /// The rows, hours and columns of a chunk's events.
-priv struct EventChunk {
+struct EventChunk {
     runs: Vec<KeyRun>
     /// By run the columns that any of its events changes.
     any: Vec<u64>
     hours: Vec<i32>
-    masks: Vec<u64>
+    /// By event a bit for each column that it changes: columns 0 to 31, and those after them only where the chunk changes one. A
+    /// reader holds the events of every chunk that it opens, some hundred thousand for each thread, and few bundles are wider.
+    first_masks: Vec<u32>
+    later_masks: Vec<u32>
     present: u64
     /// Where the states and numbers of its columns begin.
     planes: u64
@@ -170,17 +173,23 @@ priv fn EventChunk.read(body: Cursor, chunk: u64, events: u64, replay: Replay) -
     let hours = read_hours(mut c, mut runs, events, replay, BUNDLE)?
     let Varints { read, refused } = c.varints(events)
     if refused is .Some(why) { fail why }
-    let masks = move read
+    EventChunk.of(runs, hours, read, c.position())
+}
+
+/// `masks` has a bit by event for each column that it changes.
+fn EventChunk.of(move runs: Vec<KeyRun>, move hours: Vec<i32>, masks: [u64], planes: u64) -> EventChunk {
     let any: Vec<u64> = Vec.with_capacity(runs.len())
     let (present, from): (u64, u64) = (0, 0)
     for run in runs {
         let own: u64 = 0
-        for mask in masks.view_of()[from..from + run.changes] { own |= mask }
+        for mask in masks[from..from + run.changes] { own |= mask }
         present |= own
         any.push(own)
         from += run.changes
     }
-    EventChunk { runs, any, hours, masks, present, planes: c.position() }
+    let first_masks: Vec<u32> = [(mask & 0xffff_ffff).to_u32() for mask in masks]
+    let later_masks: Vec<u32> = if present >> 32 == 0 { [] } else { [(mask >> 32).to_u32() for mask in masks] }
+    EventChunk { runs, any, hours, first_masks, later_masks, present, planes }
 }
 
 /// Replays the changes of one column in a chunk of a bundle and returns how many there are.
@@ -229,9 +238,11 @@ struct ColumnEvents {
 }
 
 @overflow(wrap)
-priv fn EventChunk.column(events: EventChunk, wanted: u64, upto: i32) -> ColumnEvents {
+fn EventChunk.column(events: EventChunk, wanted: u64, upto: i32) -> ColumnEvents {
     // One place more, because an event of another column is written as well, and then written over.
     let own = ColumnEvents { runs: Vec.with_capacity(events.runs.len()), hours: Vec.filled(events.hours.len() + 1, 0i32) }
+    let masks = if wanted < 32 { events.first_masks.view_of() } else { events.later_masks.view_of() }
+    let bit = (wanted % 32).to_u32()
     let (from, picked): (u64, u64) = (0, 0)
     for i in 0..events.runs.len() {
         let to = from + events.runs[i].changes
@@ -239,7 +250,7 @@ priv fn EventChunk.column(events: EventChunk, wanted: u64, upto: i32) -> ColumnE
             let (begins, due): (u64, u64) = (picked, 0)
             for at in from..to {
                 let hour = events.hours[at]
-                let is_own = events.masks[at] >> wanted & 1
+                let is_own = (masks[at] >> bit & 1).to_u64()
                 own.hours[picked] = hour
                 picked += is_own
                 due += if hour <= upto { is_own } else { 0 }
