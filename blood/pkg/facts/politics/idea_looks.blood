@@ -105,11 +105,11 @@ priv fn category_of_seat(seat: str) -> SeatCategory needs { facts.kit.Content } 
 }
 /// Whether the game never shows an idea, by the category of its seat or of its slot.
 fn is_hidden_idea(token: str, seat: Option<str>) -> bool needs { facts.kit.Content } {
-    let slot: str = if seat is .Some(own) { own } else if facts.kit.Content.idea(token) is .Ok(.Some(idea)) { idea.slot } else { return false }
+    let slot: str = if seat is .Some(own) { own.clone() } else if facts.kit.Content.idea(token) is .Ok(.Some(idea)) { idea.slot.clone() } else { return false }
     if facts.kit.Content.idea_category_info(slot) is .Ok(.Some(category)) { category.hidden } else { false }
 }
 priv fn idea_art(token: str, character: Option<str>, country: Option<CountryLook>, short: str) -> value.Art needs { facts.kit.Content } {
-    let tag: Option<str> = if country is .Some(own) { .Some(own.tag) } else { .None }
+    let tag: Option<str> = if country is .Some(own) { .Some(own.tag.clone()) } else { .None }
     match facts.kit.Content.idea_icon(token, character, tag) {
         .Ok(.Some(asset)) => facts.shared.standing_in(facts.shared.asset_picture(asset, short), facts.shared.IDEA_UNKNOWN)
         .Ok(.None) => facts.shared.sprite(facts.shared.IDEA_UNKNOWN, short)

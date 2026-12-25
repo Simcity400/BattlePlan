@@ -157,7 +157,7 @@ fn research_summary(options: views.shared.Options, on: views.shared.Ground, mut 
     if list.has_gaps { table.warn("The recording has gaps. Only observed research is included.") }
     for own in grouped(list.items, list.names, by_slot) {
         let line = widget.table.Line.new(own.key)
-        line.put(group, widget.table.Who { name: own.name })
+        line.put(group, widget.table.Who { name: own.name.clone() })
         line.amount(done, count_figure(own.completed))
         line.amount(active, count_figure(own.active))
         if own.latest is .Some(last) {

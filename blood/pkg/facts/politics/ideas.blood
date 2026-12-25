@@ -281,7 +281,7 @@ pub fn active_ideas(tables: facts.kit.Tables, desk: facts.shared.Desk, at: recor
             let (country, held) = whose
             if shows_hidden || !is_hidden_idea(held.token, held.seat) {
                 answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: idea.to_u64() })
-                push_word(mut answer, .Some(held.token))
+                push_word(mut answer, .Some(held.token.clone()))
                 push_word(mut answer, held.seat)
                 answer.ids.push(if held.character is .Some(id) { .Number(id.to_u64()) } else { .Nothing })
                 answer.ids.push(.Number(country.to_u64()))

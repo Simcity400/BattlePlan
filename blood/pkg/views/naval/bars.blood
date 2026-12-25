@@ -48,7 +48,7 @@ fn picked_first<T: Clone>(bars: [T], picked: [u32], top: Option<u32>, area_of: T
     for bar in bars {
         if left == 0 { break }
         let own = area_of(bar)
-        if picked.find_index({ area => area == own }) is .Some(_) { continue }
+        if picked.contains(own) { continue }
         out.push(bar.clone())
         left -= 1
     }

@@ -262,8 +262,7 @@ pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pa
         let rest: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(look.unheld))
         let row = widget.matrix.Row { key: from.key.clone(), name: from.name.clone(), art: from.art.clone(), short: from.short.clone(), rest: .Figure(rest.clone()) }
         if from.slot is .Some(slot) {
-            let own = pairs.owners.view_of().partition_point({ owner => owner.0 < slot })
-            row.rest = .Figure(if own < pairs.owners.len() && pairs.owners[own].0 == slot { figure_at(source.answer, look.figure, pairs.owners[own].1.to_u64(), look.unread) } else { .Known(value.number.Fixed.ZERO) })
+            row.rest = .Figure(if pairs.own_row(slot) is .Some(own) { figure_at(source.answer, look.figure, own.to_u64(), look.unread) } else { .Known(value.number.Fixed.ZERO) })
             if !is_by_hand { row.tie = .Some(score_of(scores, slot)) }
             if look.total is .Some(_) { row.margin = .Some(source.total(pairs, slot)) }
             for at in 0..ends.len() {
@@ -285,6 +284,11 @@ pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pa
     let matrix = widget.matrix.Matrix { hour: on.hour(), spec, columns, rows }
     matrix.check() catch { why => fail not_built(why.why) }
     matrix
+}
+/// The row of a country alone.
+priv fn Pairs.own_row(pairs: Pairs, slot: u32) -> Option<u32> {
+    let at = pairs.owners.view_of().partition_point({ owner => owner.0 < slot })
+    if at < pairs.owners.len() && pairs.owners[at].0 == slot { .Some(pairs.owners[at].1) } else { .None }
 }
 /// A row and a column of the matrix: a country, or a tag that no country has.
 priv struct MatrixEnd { key: str, slot: Option<u32>, name: value.Value<value.Text>, art: Option<value.Art>, short: Option<str>, sorted_by: str }
