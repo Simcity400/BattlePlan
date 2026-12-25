@@ -1,0 +1,107 @@
+/// Which of the open panes lies above which, and how the keyboard goes through the controls of the map and of the open window.
+namespace map.windows.land_combat.host
+
+/// What opens over the map: the window of a battle, state or region, the list of map modes, the search.
+@derive(Copy, Eq, Hash)
+pub enum Pane { Window, Modes, Find }
+
+/// The open panes, the topmost last.
+@derive(Eq)
+pub struct Stack { order: Vec<Pane> = [] }
+pub fn Stack.new() -> Stack { Stack {} }
+/// Drops those that are closed and puts new ones on top.
+pub fn Stack.settle(mut stack: Stack, open: (Pane) -> bool) { sys.missing() }
+/// Puts an open pane on top.
+pub fn Stack.raise(mut stack: Stack, pane: Pane) { sys.missing() }
+pub fn Stack.order(stack: Stack) -> [Pane] from { stack } { stack.order }
+pub fn Stack.top(stack: Stack) -> Option<Pane> { sys.missing() }
+/// Whether a pane lies above another one, or above the map's own buttons.
+pub fn Stack.above(stack: Stack, pane: Pane, under: Option<Pane>) -> bool { sys.missing() }
+
+/// What the keyboard can rest on: one of M21's controls by its key, which stays the same from picture to picture (`slot:3`, `entry:supply`), or one of the open window's.
+@derive(Eq)
+pub enum FocusTarget { Control(str), Window(str) }
+
+/// Controls that belong together: Tab goes from group to group, the arrows go through one.
+@derive(Copy, Eq, Ord, Hash)
+pub enum FocusGroup { Modes, Options, Minimap, FindButton, Slots, Entries, Field, Results, FindButtons, Window }
+
+/// One of M21's controls as the keyboard sees it, in the order in which they are drawn.
+pub struct PlacedStop {
+    pub key: str
+    pub rect: [f32; 4]
+    pub group: FocusGroup
+    /// Its place in the group, where that is not where it lies: map modes by their number.
+    pub rank: u64 = 0
+    pub pane: Option<Pane> = .None
+    pub name: str
+    pub is_disabled: bool = false
+    /// Whether another control lies over its middle: then the keyboard passes it by.
+    pub is_covered: bool = false
+    /// Which pane a press opens, and which one the second button opens. A control that has nothing for the second button ignores it.
+    pub opens: Option<Pane> = .None
+    pub opens_secondary: Option<Pane> = .None
+    pub has_secondary: bool = false
+}
+
+/// A control of the open window: `Drawn.targets`.
+@derive(Eq)
+pub struct WindowTarget { pub key: str, pub path: str, pub rect: [f32; 4], pub name: str }
+/// The key of the button that closes the window.
+pub const CLOSE: str = "close"
+
+/// How a control stands, for whoever has it read to him.
+@derive(Eq)
+pub enum HeldState { Selected(bool), Toggled(bool), Unavailable(str) }
+
+/// A place where the keyboard can stop.
+@derive(Eq)
+pub struct Stop {
+    pub target: FocusTarget
+    pub rect: [f32; 4]
+    pub group: FocusGroup
+    pub pane: Option<Pane>
+    pub name: str
+    pub held: Option<HeldState>
+    pub shortcut: Option<str>
+    opens: Option<Pane>
+    opens_secondary: Option<Pane>
+    has_secondary: bool
+}
+pub fn Stop.is_unavailable(stop: Stop) -> bool { stop.held is .Some(.Unavailable(_)) }
+
+/// All stops in the order of Tab: the map's own buttons as one reads them, then the panes from the topmost down (Rust: `focus::order`).
+pub fn focus_order(placed: [PlacedStop], window: [WindowTarget], stack: Stack) -> Vec<Stop> { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum FocusKey { Tab, BackTab, Next, Previous, First, Last, Activate, Secondary, Escape }
+
+/// What a key asks for.
+@derive(Eq)
+pub enum FocusAct {
+    /// A press, with the second button or not. The window's go to `CombatWindow.press`.
+    Press { target: FocusTarget, secondary: bool }
+    Close(Pane)
+}
+/// Whether the key was for the map, and what follows from it.
+@derive(Eq)
+pub struct FocusAnswer { pub is_taken: bool, pub act: Option<FocusAct> = .None }
+
+/// Where the keyboard rests, and from where each pane was opened, so that it goes back there.
+@derive(Eq)
+pub struct Focus {
+    focused: Option<FocusTarget> = .None
+    openers: Vec<(Pane, FocusTarget)> = []
+    pending: Option<Pane> = .None
+    shown: Vec<Pane> = []
+}
+pub fn Focus.new() -> Focus { Focus {} }
+pub fn Focus.focused(focus: Focus) -> Option<FocusTarget> { focus.focused.clone() }
+/// The stop that it rests on, by its place among `stops`.
+pub fn Focus.stop(focus: Focus, stops: [Stop]) -> Option<u64> { sys.missing() }
+pub fn Focus.set(mut focus: Focus, target: Option<FocusTarget>) { sys.missing() }
+/// The keyboard comes to the map, `back` from behind.
+pub fn Focus.enter(mut focus: Focus, stops: [Stop], back: bool) { sys.missing() }
+/// Follows the stops of a new picture: into a pane that has just opened, back to where a closed one was opened.
+pub fn Focus.settle(mut focus: Focus, stops: [Stop]) { sys.missing() }
+pub fn Focus.key(mut focus: Focus, stops: [Stop], key: FocusKey) -> FocusAnswer { sys.missing() }

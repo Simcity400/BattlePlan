@@ -1,0 +1,236 @@
+/// Modifiers as the game writes them: one line each, with the name, the sign, the digits and the colour that its definition asks for.
+namespace map.windows.land_combat.texts
+
+/// The modifiers that somebody knows, each by its number and by its name. A recording has those of its game, the simulator lists its own.
+pub struct Definitions {
+    /// By number, rising.
+    rows: Vec<record.tables.domains.politics.ModifierDefinitionRow>
+    /// By name in small letters. None where the recording spells one name in two ways.
+    names: std.BTreeMap<Vec<u8>, Option<u32>>
+    /// Which additions to the game are switched on, as bits. None where the recording does not say.
+    features: Option<u32>
+    /// Why there are none.
+    gap: Option<str>
+}
+
+/// The columns that `Definitions.read` asks of a frame.
+pub const DEFINITION_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+/// The line stands there also when the value is 0.
+priv const SHOW_ZERO: u32 = 256
+
+/// Somebody's own list, with everything switched on. `names` gives the number of each name in small letters; the rows may come in any order.
+///
+/// ```blood
+/// let definitions = Definitions.listed([ModifierDefinitionRow { index: 7, name_key: .., flags: 0, category_mask: 1, precision: 2, .. }], [("sortie_efficiency", 7)])
+/// ```
+/// texts_tests.blood has it whole.
+pub fn Definitions.listed(move rows: Vec<record.tables.domains.politics.ModifierDefinitionRow>, names: [(str, u32)]) -> Definitions {
+    rows.sort_by_key { row => row.index }
+    let by_name: std.BTreeMap<Vec<u8>, Option<u32>> = std.BTreeMap.new()
+    for (name, index) in names { by_name.insert(content.parser.lower(name), .Some(index)) }
+    Definitions { rows, names: by_name, features: .Some(std.u32.MAX), gap: .None }
+}
+/// Those of a recording. Where one of its tables is not whole there are none: `gap` says why, and every question about them is refused with that reason.
+pub fn Definitions.read(frame: record.derive.Frame) -> Definitions {
+    definitions_of(frame) catch {
+        content.Refused { why } => Definitions { rows: [], names: std.BTreeMap.new(), features: .None, gap: .Some(why) }
+        record.Invalid { why } => Definitions { rows: [], names: std.BTreeMap.new(), features: .None, gap: .Some(why) }
+    }
+}
+priv fn definitions_of(frame: record.derive.Frame) -> Definitions fails { content.Refused, record.Invalid } {
+    if !frame.is_complete(.ModifierDefinitions) { fail content.Refused { why: "the recorded modifier definition table is incomplete" } }
+    if !frame.is_complete(.LexicalTokens) { fail content.Refused { why: "the recorded lexical dictionary is incomplete" } }
+    let rows: Vec<record.tables.domains.politics.ModifierDefinitionRow> = frame.complete()?
+    let literals = frame.loose_column(.LexicalTokens, "literal")?
+    // Of several definitions with one name the last counts.
+    let last: Map<u32, u32> = Map.new()
+    for row in rows { if row.token != 0 { last.insert(row.token, std.num.max(last.get_cloned(row.token) ?? 0, row.index)) } }
+    let names: std.BTreeMap<Vec<u8>, Option<u32>> = std.BTreeMap.new()
+    for row in rows {
+        if row.token == 0 || last.get_cloned(row.token) != .Some(row.index) { continue }
+        let .Some(place) = literals.find(row.token.to_u64()) else { fail content.Refused { why: "modifier definition ${row.index}'s token ${row.token} is not in the recorded lexical dictionary" } }
+        let name = content.parser.lower(literals.bytes(place))
+        let index: Option<u32> = if names.contains(name) { .None } else { .Some(row.index) }
+        names.insert(name, index)
+    }
+    Definitions { rows, names, features: recorded_features(frame)?, gap: .None }
+}
+/// The additions to the game that the recording says are switched on.
+priv fn recorded_features(frame: record.derive.Frame) -> Option<u32> fails { record.Invalid } {
+    if !frame.is_complete(.SimulationFeatures) { return .None }
+    let masks = frame.loose_column(.SimulationFeatures, "dlc_mask")?
+    if masks.len() != 1 { return .None }
+    let .Some(mask) = masks.optional(0)? else { return .None }
+    .Some(mask.to_u32())
+}
+pub fn Definitions.gap(definitions: Definitions) -> Option<str> { definitions.gap.clone() }
+/// Refuses where there are none, with the reason.
+pub fn Definitions.check(definitions: Definitions) fails { content.Refused } { if definitions.gap is .Some(why) { fail content.Refused { why: why.clone() } } }
+
+/// The number of a modifier, whatever the case of its letters. None: the recording has no such modifier.
+pub fn Definitions.index(definitions: Definitions, name: str) -> Option<u32> fails { content.Refused } {
+    definitions.check()?
+    let .Some(found) = definitions.names.get_cloned(content.parser.lower(name)) else { return .None }
+    if found is .None { fail content.Refused { why: "the recorded lexical tokens name the modifier $name twice in different cases, which the game's token table never holds (folded names are unique), so the recording is inconsistent" } }
+    found
+}
+/// The definition with a number.
+pub fn Definitions.row(definitions: Definitions, index: u32) -> view record.tables.domains.politics.ModifierDefinitionRow from { definitions } fails { content.Refused } {
+    definitions.check()?
+    let at = definitions.rows.view_of().partition_point({ row => row.index < index })
+    if at >= definitions.rows.len() || definitions.rows[at].index != index { fail content.Refused { why: "modifier definition $index has no recorded definition row" } }
+    definitions.rows[at]
+}
+/// Whether the additions that a modifier belongs to are switched on.
+priv fn is_eligible(definitions: Definitions, row: record.tables.domains.politics.ModifierDefinitionRow) -> bool fails { content.Refused } {
+    if row.feature_selector == 0 { return true }
+    if row.eligibility == 0 { return false }
+    let .Some(features) = definitions.features else {
+        fail content.Refused { why: "modifier ${row.index} (${std.text.from_utf8_lossy(row.name_key)}) is gated by feature mask ${record.derive.hex(row.feature_selector.to_u64())}, which needs the recorded DLC feature mask" }
+    }
+    features & row.feature_selector != 0
+}
+
+/// Refuses if the files read otherwise with a name that is a modifier of the recording, or if nobody knows whether it is one (Rust: `settle`).
+fn Definitions.check_conditions(definitions: Definitions, conditions: [content.names.unit_leader.Conditional]) fails { content.Refused } {
+    for condition in conditions {
+        if definitions.gap is .Some(why) { fail content.Refused { why: "${condition.text()}, and whether it is registered is unknown: $why" } }
+        let registered = definitions.index(condition.modifier) catch { content.Refused { why } => fail content.Refused { why: "${condition.text()}, and $why" } }
+        if registered is .Some(_) { fail content.Refused { why: "${condition.text()}, and ${condition.modifier} is a recorded modifier definition" } }
+    }
+}
+
+/// Modifiers with their values in 1/100,000, by number.
+@derive(Eq, Default)
+pub struct Block {
+    pub values: std.BTreeMap<u32, i64>
+    /// Those that the player does not see.
+    hidden: std.BTreeSet<u32>
+    /// Keys of texts that stand below the values.
+    custom_tooltips: Vec<Vec<u8>>
+    /// Whether other lists lie in it: then it is shown even when all values are 0.
+    added: bool
+}
+
+/// What a file lists, and the names in it that are no modifiers.
+pub fn Block.build(definitions: Definitions, authored: content.script.modifiers.Modifiers) -> (Block, Vec<str>) fails { content.Refused } {
+    definitions.check()?
+    let block = Block { values: std.BTreeMap.new(), hidden: std.BTreeSet.new(), custom_tooltips: text_keys(authored.tooltip_table()), added: !authored.children.is_empty() }
+    let dropped: Vec<str> = []
+    for modifier in authored.values {
+        let .Some(index) = definitions.index(modifier.name)? else {
+            dropped.push(modifier.key.clone())
+            continue
+        }
+        block.values.insert(index, modifier.value)
+        if authored.hidden.contains(modifier.name) { let _ = block.hidden.insert(index) }
+    }
+    (block, dropped)
+}
+/// The keys of a table of tooltips, in the order in which they lie in it.
+fn text_keys(table: content.script.modifiers.TooltipTable) -> Vec<Vec<u8>> { [std.bytes.of_str(key) for key in table.keys()] }
+/// Values that the recording holds by number.
+pub fn Block.of_values(values: [(u32, i64)]) -> Block {
+    let block = Block.default()
+    for (index, value) in values { block.values.insert(index, value) }
+    block
+}
+
+/// Adds another block, value by value (Rust: `state_view::hovers::add_block`). Refuses one with texts or lists of its own; `name` is what the refusal calls it.
+pub fn Block.add(mut block: Block, other: Block, name: str) fails { content.Refused } {
+    if !other.custom_tooltips.is_empty() || other.added { fail content.Refused { why: "static modifier $name holds custom tooltips or a child, whose merged order is not ported" } }
+    for (index, value) in other.values.entries_cloned() {
+        let before = block.values.get_cloned(index) ?? 0
+        block.values.insert(index, before.wrapping_add(value))
+    }
+    for index in other.hidden.to_vec_cloned() { let _ = block.hidden.insert(index) }
+}
+/// Gives every value another one.
+///
+/// ```blood
+/// block.change({ value => value * share / 100_000 })
+/// ```
+pub fn Block.change(mut block: Block, to: (i64) -> i64) {
+    for (index, value) in block.values.entries_cloned() { block.values.insert(index, to(value)) }
+}
+
+/// The value that counts: 0 where it is not there or not switched on, and within its bounds.
+pub fn Block.value(block: Block, definitions: Definitions, index: u32) -> i64 fails { content.Refused } {
+    definitions.check()?
+    let .Some(raw) = block.values.get_cloned(index) else { return 0 }
+    let row = definitions.row(index)?
+    if is_eligible(definitions, row)? { game.values.modifiers.clamped(row.flags, raw) } else { 0 }
+}
+/// Whether the game keeps the block at all.
+pub fn Block.kept(block: Block, definitions: Definitions) -> bool fails { content.Refused } {
+    definitions.check()?
+    if !block.custom_tooltips.is_empty() || block.added { return true }
+    for index in block.values.keys_cloned() { if is_eligible(definitions, definitions.row(index)?)? { return true } }
+    false
+}
+/// Whether it holds a value of the first category, those for battles at sea.
+pub fn Block.has_category_one(block: Block, definitions: Definitions) -> bool fails { content.Refused } {
+    definitions.check()?
+    for (index, raw) in block.values.entries_cloned() {
+        let row = definitions.row(index)?
+        if row.category_mask & 1 == 0 || game.values.modifiers.clamped(row.flags, raw) == 0 { continue }
+        if is_eligible(definitions, row)? { return true }
+    }
+    false
+}
+
+/// How a block is written.
+@derive(Eq)
+pub struct Describing {
+    /// What each value is multiplied with, in 1/100,000.
+    pub scale: i64 = 100_000
+    /// Stands before each line.
+    pub prefix: str = ""
+    /// Only modifiers with one of these categories.
+    pub mask: u32 = std.u32.MAX
+    pub precision: i32 = 2
+}
+/// The lines of a block, without a line end behind the last (Rust: `describe`, `describe_at`).
+///
+/// ```blood
+/// block.describe(definitions, words, Describing { prefix: "  - ", mask: 1 })?
+/// ```
+pub fn Block.describe(block: Block, definitions: Definitions, words: Wording, how: Describing) -> str fails { content.Refused } {
+    definitions.check()?
+    let text = ""
+    for (index, raw) in block.values.entries_cloned() {
+        let row = definitions.row(index)?
+        if !is_eligible(definitions, row)? { continue }
+        let value = times(game.values.modifiers.clamped(row.flags, raw), how.scale)
+        if (row.flags & SHOW_ZERO == 0 && value == 0) || row.category_mask & how.mask == 0 || block.hidden.contains(index) { continue }
+        if !text.is_empty() { text.push("\n") }
+        text.push(how.prefix)
+        text.push(name_text(words, row)?)
+        text.push(": ")
+        text.push(value_text(words, row, value, how.precision, false, false)?)
+    }
+    for key in block.custom_tooltips {
+        if key.is_empty() { continue }
+        text = map.base.with_newlines(text, 1)
+        text.push(words.token(key, [])?)
+    }
+    text
+}
+priv fn name_text(words: Wording, row: record.tables.domains.politics.ModifierDefinitionRow) -> str fails { content.Refused } {
+    let key = recorded_text(row, "name key", row.name_key)?
+    let argument = recorded_text(row, "argument", row.argument)?
+    if argument.is_empty() { words.say(key, [])? } else { words.say(key, [("ARG", .Text(argument))])? }
+}
+priv fn recorded_text(row: record.tables.domains.politics.ModifierDefinitionRow, what: str, bytes: [u8]) -> str fails { content.Refused } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "modifier definition ${row.index}'s recorded $what ${std.text.from_utf8_lossy(bytes)} is not UTF-8" } }
+}
+
+/// One value as its definition writes it. `plus` puts a sign before a gain, `invert` swaps the colours of gain and loss.
+pub fn value_text(words: Wording, row: record.tables.domains.politics.ModifierDefinitionRow, value: i64, precision: i32, plus: bool, invert: bool) -> str fails { content.Refused } {
+    script.texts.value_text(row, value, precision, plus, invert, { key, _ => words.token(key, [])? })?
+}

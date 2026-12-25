@@ -1,0 +1,95 @@
+/// Reads what a window shows at an hour, on a thread beside the pictures.
+namespace map.windows.land_combat.host
+
+/// What windows and the cards of battles are read from. It holds only views: copy it freely.
+@derive(Copy)
+pub struct WindowGiven {
+    pub on: view record.file.Recording
+    pub kept: view record.hour.Kept
+    pub line: view record.hour.Line
+    pub moment: map.hour.Moment
+    pub world: map.world.World
+    /// Who looks at that hour, what he sees and of which battles he is told, from the layers.
+    pub viewer: view map.reads.Viewer
+    pub vision: view map.reads.Vision
+    pub engagements: view map.reads.Engagements
+    /// What scripts and their texts need of the files, read once for the campaign, and the rules that `Facts.read` was given.
+    pub facts: view script.triggers.Facts
+    pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
+    pub scripts: view script.texts.Content
+}
+
+/// An hour of a window, ready to be shown.
+pub struct WindowHour {
+    pub ask: WindowAsk
+    pub at: record.file.RunHour
+    /// The jump that it was read after: set it before `CombatWindow.offer`.
+    pub seek: u64 = 0
+    /// The hours in which nothing changes that it was read from. A window that tells the time stands for its own hour.
+    pub held: record.hour.Held
+    read: WindowRead
+    air: Option<AirRead> = .None
+}
+/// What became of it.
+enum WindowRead {
+    /// The country that looks is not in the battle: the window closes.
+    Close
+    /// Nobody knows whether it is in the battle at sea: the window keeps what it last showed, or stays away.
+    Hold { battle: u64, undecided: Option<str> }
+    /// `is_shown` is false for a battle on land that the country is not told of.
+    Show { is_shown: bool, bindings: Box<Bindings> }
+    /// The hour cannot be read.
+    Refused(str)
+}
+
+/// The card of a battle or a division.
+@derive(Eq)
+pub struct BattleCard {
+    pub tip: map.base.Tooltip
+    /// The hours in which it stays as it is.
+    pub held: record.hour.Held
+}
+
+/// What stays from hour to hour, for one thread and one recording: the rows of the last hour, modifiers and commanders while the recording has the same ones, the world of the scripts.
+/// The next hour reads only the columns that changed.
+pub struct WindowRoom {
+    at: Option<record.file.RunHour> = .None
+    frame: record.derive.Frame
+    links: record.derive.Links
+    /// The columns that `frame` has.
+    read: Vec<record.derive.Wanted> = []
+    known: Known
+    flags: FlagKeys
+    speech: Speech
+}
+pub fn WindowRoom.new() -> WindowRoom { sys.missing() }
+
+/// Reads and writes a window. It never fails: what cannot be told stands in the answer.
+///
+/// It reads the file, so it takes milliseconds and memory: for a thread beside the pictures, 0 in a frame.
+pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+
+/// The card over the marker of a battle on land (Rust: `land_marker_tooltips::build`). A border war adds what its countries win and lose.
+pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+/// What the card of a division gets below M18's text: its numbers, its history, its experience and the template that it changes to (Rust: `division_panel`).
+pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+
+/// How somebody names a window without having clicked: by the number of a battle, by a province where one is fought, or a region or state itself.
+@derive(Copy, Eq)
+pub enum Selector { Id(u64), Province(u32), AirRegion(u32), State(u32), NavalRegion(u32) }
+/// What it means without looking at an hour.
+pub fn Selector.direct(selector: Selector) -> Option<map.reads.combat.Selection> {
+    match selector {
+        .AirRegion(area) => .Some(.AirRegion(area))
+        .State(province) => .Some(.State(province))
+        .NavalRegion(area) => .Some(.NavalRegion(area))
+        .Id(_) | .Province(_) => .None
+    }
+}
+pub const SELECTOR_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .LandCombats, columns: "province" }
+    record.derive.Reads { table: .NavalCombats, columns: "province" }
+    record.derive.Reads { table: .NavalResults, columns: "province result_hour" }
+]
+/// The battle it means at an hour, or the newest result where none is fought. Refuses when there is none, or more than one.
+pub fn Selector.resolve(selector: Selector, frame: record.derive.Frame) -> map.reads.combat.Selection fails { content.Refused } { sys.missing() }
