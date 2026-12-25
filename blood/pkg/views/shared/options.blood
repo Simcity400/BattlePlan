@@ -33,9 +33,48 @@ pub fn one_of(option: str, choices: [str]) -> settings.widgets.When { settings.w
 pub fn on(option: str) -> settings.widgets.When { settings.widgets.When { option: option.clone(), is_: .Toggle(true) } }
 pub fn off(option: str) -> settings.widgets.When { settings.widgets.When { option: option.clone(), is_: .Toggle(false) } }
 /// As the pages keep it, without the words for its choices.
-pub fn Offer.entry(offer: Offer) -> settings.widgets.OptionEntry { sys.missing() }
+pub fn Offer.entry(offer: Offer) -> settings.widgets.OptionEntry { settings.widgets.OptionEntry.new(offer.name, offer.label, offer.kind.saved(), offer.kind is .Country, offer.when.clone()) }
+priv fn OfferKind.saved(kind: OfferKind) -> settings.widgets.OptionKind {
+    match kind {
+        .Measure { choices, default } => .Choice { choices: names_in(choices), default: default.clone() }
+        .Choice { choices, default } => .Choice { choices: names_in(choices), default: default.clone() }
+        .Toggle { default } => .Toggle { default }
+        .Count { min, max, default } => .Count { min, max, default }
+        .Number { min, max } => .Number { min, max }
+        .Country => .Country
+        .Countries => .Countries
+        .Row(choices) => .Row { unset: choices.unset.saved() }
+        .Rows(choices) => .Rows { unset: choices.unset.saved() }
+        .Keys => .Keys
+        .Text { max } => .Text { max }
+    }
+}
+priv fn names_in(choices: [(str, str)]) -> Vec<str> { [choice.0.clone() for choice in choices] }
+priv fn Unset.saved(unset: Unset) -> settings.widgets.Unset { if unset.follows() { .Follow } else if unset is .Every { .Every } else { .Choose } }
+/// The choices of an option that has some, as they are saved and as people read them, and the first one.
+fn Offer.worded(offer: Offer) -> (Vec<(str, str)>, str) {
+    match offer.kind {
+        .Measure { choices, default } => (choices.clone(), default.clone())
+        .Choice { choices, default } => (choices.clone(), default.clone())
+        _ => ([], "")
+    }
+}
 /// The words for what is chosen: "Commanding Country".
-pub fn Offer.chosen_label(offer: Offer, options: Options) -> str { sys.missing() }
+pub fn Offer.chosen_label(offer: Offer, options: Options) -> str {
+    let (choices, default) = offer.worded()
+    let chosen = options.choice(offer.name)
+    for choice in choices { if choice.0 == chosen { return choice.1.clone() } }
+    for choice in choices { if choice.0 == default { return choice.1.clone() } }
+    ""
+}
+/// The rows that it chooses from.
+pub fn Offer.choices(offer: Offer) -> Option<view Choices> {
+    match offer.kind {
+        .Row(choices) => .Some(choices.view())
+        .Rows(choices) => .Some(choices.view())
+        _ => .None
+    }
+}
 
 /// Rows of a dataset that can be chosen, such as divisions or wars. Columns are named as in its descriptor.
 pub struct Choices {
@@ -62,6 +101,8 @@ pub enum Unset {
     /// The rows of the chosen countries. `country`: the column with the tag of each row. `automatic`: the words for it.
     Scoped { country: str, follow: Option<LeadRule>, automatic: str }
 }
+/// Whether a rule chooses while nobody does.
+pub fn Unset.follows(unset: Unset) -> bool { unset is .Follow(_) | .Scoped { follow: .Some(_), .. } }
 /// `pick` answers with the rows to show, the best first; a widget for one takes the first.
 pub struct LeadRule { pub pick: fn(Leading) -> Leads }
 /// What a rule sees: the answer with the choices, the slots of the countries, and all other answers of the view.
@@ -86,32 +127,160 @@ pub struct Options {
     pub look: Look
     /// Where the widget stands below its own subject, and what is kept there.
     pub drill: widget.core.Drilling
+    /// Lent where nothing is chosen.
+    nothing: Vec<str>
 }
-/// `given`: every option by its name. What the view does not offer at the moment gets its default, what it does not know is refused.
-/// `highlight`, `rankChanges` and `countryNames` go into the look.
-pub fn Options.of(sheet: Sheet, given: std.BTreeMap<str, settings.widgets.OptionValue>) -> Options fails { value.body.Failure } { sys.missing() }
-pub fn Options.defaults(offers: [Offer]) -> Options { sys.missing() }
+/// `given`: every option by its name. What the view does not have is left out, as the Rust app does it, and what it does not offer at the
+/// moment gets its default. A value that an option may not hold is refused. `highlight`, `rankChanges` and `countryNames` go into the look.
+pub fn Options.of(sheet: Sheet, given: std.BTreeMap<str, settings.widgets.OptionValue>) -> Options fails { value.body.Failure } {
+    let own = Options.defaults(sheet.offers)
+    for at in 0..sheet.offers.len() {
+        let offer: view Offer = sheet.offers[at]
+        let chosen: settings.widgets.OptionValue = offer.kind.saved().default_value()
+        if given.get_view(offer.name) is .Some(held) {
+            chosen = if held is .NoCountry { .Country(.None) } else { held.to_owned() }
+            if refusal(offer.kind, chosen) is .Some(why) { fail refused_value(offer.name, why) }
+        }
+        // A hidden option holds its default already when a later one asks for it.
+        if offer.when is .Some(when) {
+            let by = if at == 0 { .None } else { sheet.offers.find_index({ other => other.name == when.option }) }
+            let is_shown = if by is .Some(place) { place < at && own.holds(when) } else { false }
+            if !is_shown { continue }
+        }
+        let _ = own.values.insert(offer.name.clone(), chosen)
+    }
+    for look in sheet.looks() {
+        let .Some(held) = given.get_view(look.name) else { continue }
+        let .Toggle(is_on) = held else { fail refused_value(look.name, OTHER_KIND) }
+        if look.name == HIGHLIGHT { own.look.emphasis = is_on } else if look.name == COUNTRY_NAMES { own.look.names = is_on } else { own.look.cues = is_on }
+    }
+    own
+}
+priv fn Options.holds(options: Options, when: settings.widgets.When) -> bool { if options.values.get_view(when.option) is .Some(held) { when.holds(held) } else { false } }
+priv fn refused_value(option: str, why: str) -> value.body.Failure { value.body.Failure { reason: .None, detail: "option $option: $why" } }
+priv const OTHER_KIND: str = "a value of another kind"
+/// Why an option may not hold this, in Rust's words.
+priv fn refusal(kind: OfferKind, chosen: settings.widgets.OptionValue) -> Option<str> {
+    let own = kind.saved()
+    if own.holds(chosen) { return .None }
+    let why: str = match chosen {
+        .Choice(_) => if own is .Choice { .. } { "not one of its choices" } else { OTHER_KIND }
+        .Count(_) => if own is .Count { .. } { "outside its range" } else { OTHER_KIND }
+        .Number(_) => if own is .Number { .. } { "outside its range" } else { OTHER_KIND }
+        .Country(_) => if own is .Country { "a country needs a tag" } else { OTHER_KIND }
+        .Countries(_) => if own is .Countries { "a country needs a tag" } else { OTHER_KIND }
+        .Row(_) => if own is .Row { .. } { "a choice needs its row's key" } else { OTHER_KIND }
+        .Rows(_) => if own is .Rows { .. } { "a choice needs its row's key" } else if own is .Keys { "an entry needs its key" } else { OTHER_KIND }
+        .Text(_) => if own is .Text { .. } { "longer than it may be" } else { OTHER_KIND }
+        .Toggle(_) | .NoCountry => OTHER_KIND
+    }
+    .Some(why)
+}
+pub fn Options.defaults(offers: [Offer]) -> Options {
+    let values: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    for offer in offers { let _ = values.insert(offer.name.clone(), offer.kind.saved().default_value()) }
+    Options { values, look: Look {}, drill: widget.core.Drilling { root: [], label: .None, steps: [], kept: widget.core.Kept { opened: [], colours: [] } }, nothing: [] }
+}
 
-pub fn Options.has(options: Options, name: str) -> bool { sys.missing() }
+pub fn Options.has(options: Options, name: str) -> bool { options.values.contains(name) }
 /// Each of these answers with nothing, "" or false for an option that the view does not have.
-pub fn Options.choice(options: Options, name: str) -> view str from { options } { sys.missing() }
-pub fn Options.toggle(options: Options, name: str) -> bool { sys.missing() }
+pub fn Options.choice(options: Options, name: str) -> view str from { options } {
+    let .Some(held) = options.values.get_view(name) else { return "" }
+    if held is .Choice(chosen) { chosen } else { "" }
+}
+pub fn Options.toggle(options: Options, name: str) -> bool { options.toggle_or(name, false) }
 /// The same with an answer for a view without the option.
-pub fn Options.toggle_or(options: Options, name: str, absent: bool) -> bool { sys.missing() }
-pub fn Options.count(options: Options, name: str) -> Option<u32> { sys.missing() }
-pub fn Options.number(options: Options, name: str) -> Option<i64> { sys.missing() }
-pub fn Options.country(options: Options, name: str) -> Option<view str> from { options } { sys.missing() }
-pub fn Options.countries(options: Options, name: str) -> [str] from { options } { sys.missing() }
-pub fn Options.row(options: Options, name: str) -> Option<view str> from { options } { sys.missing() }
-pub fn Options.rows(options: Options, name: str) -> [str] from { options } { sys.missing() }
-pub fn Options.text(options: Options, name: str) -> view str from { options } { sys.missing() }
-/// Where the widget stands: the ids below its own subject, and that subject's.
-pub fn Options.drilled(options: Options) -> Vec<str> { sys.missing() }
-/// The only country that the widget is about: the one chosen, otherwise that of the header.
-pub fn Options.single_country(options: Options) -> Option<str> { sys.missing() }
+pub fn Options.toggle_or(options: Options, name: str, absent: bool) -> bool {
+    let .Some(held) = options.values.get_view(name) else { return absent }
+    if held is .Toggle(is_on) { is_on } else { absent }
+}
+pub fn Options.count(options: Options, name: str) -> Option<u32> {
+    let .Some(held) = options.values.get_view(name) else { return .None }
+    if held is .Count(count) { count } else { .None }
+}
+pub fn Options.number(options: Options, name: str) -> Option<i64> {
+    let .Some(held) = options.values.get_view(name) else { return .None }
+    if held is .Number(number) { number } else { .None }
+}
+pub fn Options.country(options: Options, name: str) -> Option<view str> from { options } {
+    let .Some(held) = options.values.get_view(name) else { return .None }
+    if held is .Country(.Some(tag)) { .Some(tag) } else { .None }
+}
+pub fn Options.countries(options: Options, name: str) -> [str] from { options } {
+    let .Some(held) = options.values.get_view(name) else { return options.nothing.view_of() }
+    if held is .Countries(tags) { tags.view_of() } else { options.nothing.view_of() }
+}
+pub fn Options.row(options: Options, name: str) -> Option<view str> from { options } {
+    let .Some(held) = options.values.get_view(name) else { return .None }
+    if held is .Row(.Some(key)) { .Some(key) } else { .None }
+}
+pub fn Options.rows(options: Options, name: str) -> [str] from { options } {
+    let .Some(held) = options.values.get_view(name) else { return options.nothing.view_of() }
+    if held is .Rows(keys) { keys.view_of() } else { options.nothing.view_of() }
+}
+pub fn Options.text(options: Options, name: str) -> view str from { options } {
+    let .Some(held) = options.values.get_view(name) else { return "" }
+    if held is .Text(text) { text } else { "" }
+}
+/// Where the widget stands: the ids of its own subject, then those below it.
+pub fn Options.drilled(options: Options) -> Vec<str> { options.drill.path() }
+/// The only country that the widget is about: the one chosen, otherwise that of the header, otherwise the followed one.
+pub fn Options.single_country(options: Options) -> Option<str> {
+    let chosen = options.countries(COUNTRIES)
+    if chosen.len() > 1 { return .None }
+    if chosen.len() == 1 { return .Some(chosen[0].clone()) }
+    if options.country(COUNTRY) is .Some(tag) { return .Some(tag.to_owned()) }
+    if options.country(FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+}
 /// The options with another row chosen, for a widget that follows a rule.
-pub fn Options.with_row(options: Options, name: str, key: str) -> Options { sys.missing() }
+pub fn Options.with_row(options: Options, name: str, key: str) -> Options {
+    let own = options.clone()
+    let is_one_of_several = if options.values.get_view(name) is .Some(held) { held is .Rows(_) } else { false }
+    if own.has(name) { own.values.insert(name.clone(), if is_one_of_several { .Rows([key.clone()]) } else { .Row(.Some(key.clone())) }) }
+    own
+}
 /// The same options without a limit of rows, for whoever wants all of them.
-pub fn Options.unranked(options: Options) -> Options { sys.missing() }
+pub fn Options.unranked(options: Options) -> Options {
+    let own = options.clone()
+    if own.has(TOP) { let _ = own.values.insert(TOP.clone(), .Count(.None)) }
+    own
+}
 /// Equal for equal options: a picture that was made with one is right for the other.
-pub fn Options.stamp(options: Options) -> draw.marks.Stamp { sys.missing() }
+pub fn Options.stamp(options: Options) -> draw.marks.Stamp {
+    let into = draw.marks.Digest.new()
+    options.values.for_each({ name, held =>
+        into.text(name)
+        feed_value(held, mut into)
+    })
+    let look: view Look = options.look
+    draw.marks.Keyed.feed((look.emphasis, look.cues, look.names, look.follows_header), mut into)
+    draw.marks.Keyed.feed(look.room, mut into)
+    if look.country_colours is .Some(colours) {
+        colours.for_each({ key, own =>
+            into.text(key)
+            for part in own { into.u8(part) }
+        })
+    }
+    feed_drill(options.drill, mut into)
+    into.stamp()
+}
+priv fn feed_drill(drill: widget.core.Drilling, mut into: draw.marks.Digest) {
+    draw.marks.Keyed.feed((drill.root.clone(), drill.label.clone()), mut into)
+    into.u64(drill.steps.len())
+    for step in drill.steps { draw.marks.Keyed.feed((step.ids.clone(), step.name.clone(), step.title.clone()), mut into) }
+    draw.marks.Keyed.feed((drill.kept.opened.clone(), drill.kept.colours.clone()), mut into)
+}
+priv fn feed_value(held: settings.widgets.OptionValue, mut into: draw.marks.Digest) {
+    match held {
+        .Choice(text) => { into.u8(0); into.text(text) }
+        .Toggle(is_on) => { into.u8(1); draw.marks.Keyed.feed(is_on, mut into) }
+        .Count(count) => { into.u8(2); draw.marks.Keyed.feed(count, mut into) }
+        .Number(number) => { into.u8(3); draw.marks.Keyed.feed(number, mut into) }
+        .Country(tag) => { into.u8(4); draw.marks.Keyed.feed(tag, mut into) }
+        .NoCountry => into.u8(5)
+        .Countries(tags) => { into.u8(6); draw.marks.Keyed.feed(tags, mut into) }
+        .Row(key) => { into.u8(7); draw.marks.Keyed.feed(key, mut into) }
+        .Rows(keys) => { into.u8(8); draw.marks.Keyed.feed(keys, mut into) }
+        .Text(text) => { into.u8(9); into.text(text) }
+    }
+}

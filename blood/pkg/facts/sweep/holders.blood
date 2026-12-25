@@ -34,6 +34,14 @@ pub fn Holders.held(holders: Holders, slot: u32) -> bool {
     let at = holders.slots.view_of().partition_point({ own => own < slot })
     at < holders.slots.len() && holders.slots[at] == slot
 }
+/// The numbers of the countries in a slot, in their order.
+pub fn Holders.ids_of(holders: Holders, slot: u32) -> Vec<u32> {
+    let ids: Vec<u32> = [place.id for place in holders.places if place.slot == slot]
+    ids.dedup()
+    ids
+}
+/// Every slot that somebody holds, in their order.
+pub fn Holders.slots(holders: Holders) -> Vec<u32> { holders.slots.clone() }
 /// The slots in which a country stands, in their order.
 pub fn Holders.slots_of(holders: Holders, id: u32) -> Vec<u32> {
     let slots: Vec<u32> = []

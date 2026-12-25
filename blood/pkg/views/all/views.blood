@@ -2,22 +2,22 @@
 namespace views.all
 
 @derive(Copy, Eq)
-pub enum AnyView {
+pub enum View {
     Diplomacy(views.diplomacy.DiplomacyView)
     Economy(views.economy.EconomyView)
     Players(views.players.PlayersView)
     Shared(views.shared.SharedView)
 }
 
-pub fn every_view() -> Vec<AnyView> {
-    let all: Vec<AnyView> = []
+pub fn every_view() -> Vec<View> {
+    let all: Vec<View> = []
     for view in views.diplomacy.DIPLOMACY_VIEWS { all.push(.Diplomacy(view)) }
     for view in views.economy.ECONOMY_VIEWS { all.push(.Economy(view)) }
     for view in views.players.PLAYERS_VIEWS { all.push(.Players(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
-pub fn AnyView.sheet(view: AnyView) -> views.shared.Sheet {
+pub fn View.sheet(view: View) -> views.shared.Sheet {
     match view {
         .Diplomacy(own) => own.sheet()
         .Economy(own) => own.sheet()
@@ -26,7 +26,7 @@ pub fn AnyView.sheet(view: AnyView) -> views.shared.Sheet {
     }
 }
 /// What the view wants to know at the hour of `on` with these options.
-pub fn AnyView.ask(view: AnyView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
     match view {
         .Diplomacy(own) => own.ask(options, on, mut asks)
         .Economy(own) => own.ask(options, on, mut asks)
@@ -35,7 +35,7 @@ pub fn AnyView.ask(view: AnyView, options: views.shared.Options, on: views.share
     }
 }
 /// The picture out of the answers (`views.shared.made` calls it).
-pub fn AnyView.make(view: AnyView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     match view {
         .Diplomacy(own) => own.make(options, on, mut work)?
         .Economy(own) => own.make(options, on, mut work)?
@@ -44,7 +44,7 @@ pub fn AnyView.make(view: AnyView, options: views.shared.Options, on: views.shar
     }
 }
 /// The view that a page names, or nothing when the app has it no longer.
-pub fn view_of(reference: settings.pages.ViewRef) -> Option<AnyView> {
+pub fn view_of(reference: settings.pages.ViewRef) -> Option<View> {
     for view in every_view() {
         let sheet = view.sheet()
         if sheet.kind == reference.kind && sheet.view == reference.view { return .Some(view) }

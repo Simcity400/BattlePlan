@@ -106,10 +106,11 @@ test "a treated recording holds the same cells, and tables that save too little 
         let bare = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
         assert bare.plain * 5 < bare.before * 4 && bare.after <= bare.plain / 100 * (100 + MOST_GROWN)
         let room = bare.plain / 100 * (100 + MOST_GROWN) - bare.after
-        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [large_table(room / 10 * 11)?], [], SHARES, Stop.new())?
+        let (beyond, within) = (large_table(room / 10 * 11)?, large_table(room / 10 * 7)?)
+        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [beyond], [], SHARES, Stop.new())?
         // Its name still stands among the forms.
         assert third.left_out == 1 && third.after < bare.after + 64 && told("e")? == ""
-        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [large_table(room / 10 * 7)?], [], SHARES, Stop.new())?
+        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [within], [], SHARES, Stop.new())?
         assert fourth.left_out == 0 && fourth.after <= bare.plain / 100 * (100 + MOST_GROWN)
     }
 }
@@ -387,5 +388,43 @@ test "a recording that was written on and then only packed is not laid out" {
         let tight = record.file.Container.open("c", .Today)?
         defer tight.close()
         assert is_tight(tight, mut unpacker) && laid_out_by(tight, mut unpacker) == .None
+    }
+}
+
+test "a table of this kind that somebody made in another way stays as it is" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        {
+            let container = record.file.Container.open("a", .Today)?
+            defer container.close()
+            let writer = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
+            defer writer.close()
+            let _ = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+            let _ = writer.declare(0, made_table(3, true))?
+            // It changes from hour to hour, which none that `add_found` writes does.
+            let form = writer.form(found_table("finding.one", false, 1)?.form())
+            let odd = made_table(0, false)
+            odd.table = .Form(form)
+            let _ = writer.declare(0, odd)?
+            for hour in 1_000..1_100i32 {
+                let row = writer.runs[0].states[1].born(record.file.Key { high: 0, low: 1 })?
+                writer.runs[0].states[1].set(row, 0, .Number(hour.to_i64()))?
+                write_hours(mut writer, hour, hour + 1)?
+            }
+            writer.finish_run(1, [])?
+        }
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let found = found_table("finding.one", false, 1)?
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [found], [], SHARES, Stop.new())?
+        assert treated.left_out == 0 && same_after("a", "b")?
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        let unpacker = laid.unpacker()
+        defer unpacker.close()
+        let directory = laid.run_directory(laid.runs[1], mut unpacker)?
+        assert directory.tables.len() == 2
+        let cells = record.write.hours.cells_at(laid, directory, 1, .Value(0), 1_077, mut unpacker)?
+        assert cells.numbers[0] == 1_077
     }
 }

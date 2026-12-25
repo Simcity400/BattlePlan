@@ -1,14 +1,20 @@
-/// Logs whose rows go on after a game was saved and loaded: each run's part is put together from its own finding and from what the run
-/// before had open.
+/// What is worked out once when a recording is opened, for datasets that need more than their finding: with the run before, such as a log
+/// whose rows go on after a game was saved and loaded, or with the game's files. It is kept in `Found` and never asked in a frame.
 namespace facts.all
 
-/// Whether the rows of a log go on from run to run, so that a page of it needs more than the findings.
-pub fn Dataset.is_joined(dataset: Dataset) -> bool { dataset == .EventChoices || dataset == .MarketLedger }
+/// Whether a dataset has something of that kind.
+pub fn Dataset.is_joined(dataset: Dataset) -> bool {
+    match dataset {
+        .EventChoices | .Decisions => true
+        _ => false
+    }
+}
+/// Whether it was worked out for this run already.
 pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
     match dataset {
         .EventChoices => found.choice_log is .Some(_)
-        .MarketLedger => found.deal_log is .Some(_)
-        _ => false
+        .Decisions => found.decision_prices is .Some(_)
+        _ => true
     }
 }
 
@@ -19,31 +25,24 @@ pub struct RunSpan { pub first: i32, pub last: i32, pub ends: bool }
 @derive(Copy)
 pub struct GoesOn { pub before: u64, pub hours: RunSpan, pub seam: facts.kit.Seam }
 
-/// Puts the part of a run together. The run before must have its part already.
+/// Works it out for the run at `place`. The run before must have its part already.
 pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
     match dataset {
-        .EventChoices => join_choices(mut found, place, hours, from)
-        .MarketLedger => join_deals(mut found, place, hours, from)
-        _ => {}
+        .EventChoices => { let log = joined_choices(found, place, hours, from); found[place].choice_log = move log }
+        .Decisions => {
+            let prices: Option<facts.politics.DecisionPrices> = if lent(found[place].decisions) is .Some(own) { .Some(facts.politics.decision_prices(own)) } else { .None }
+            found[place].decision_prices = move prices
+        }
+        _ => ()
     }
 }
-priv fn join_choices(mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
+priv fn joined_choices(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.politics.ChoiceLog> needs { facts.kit.Content } {
+    let .Some(events) = lent(found[place].choices) else { return .None }
     let start = facts.politics.Waiting.nothing()
-    if from is .Some(way) && found[way.before].choices is .Some(events) && found[way.before].choice_log is .Some(log) {
-        start = facts.politics.choices_at(events, log, facts.politics.ChoiceSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
+    if from is .Some(way) && lent(found[way.before].choices) is .Some(earlier) && lent(found[way.before].choice_log) is .Some(log) {
+        start = facts.politics.choices_at(earlier, log, facts.politics.ChoiceSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
         start.joins(way.seam)
         if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
     }
-    let own: Option<facts.politics.ChoiceLog> = if found[place].choices is .Some(events) { .Some(facts.politics.choice_log(events, facts.politics.ChoiceSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
-    found[place].choice_log = move own
-}
-priv fn join_deals(mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) {
-    let start = facts.economy.Dealing.nothing()
-    if from is .Some(way) && found[way.before].deals is .Some(deals) && found[way.before].deal_log is .Some(log) {
-        start = facts.economy.deals_at(deals, log, facts.economy.DealSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
-        start.joins(way.seam)
-        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
-    }
-    let own: Option<facts.economy.DealLog> = if found[place].deals is .Some(deals) { .Some(facts.economy.deal_log(deals, facts.economy.DealSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
-    found[place].deal_log = move own
+    .Some(facts.politics.choice_log(events, facts.politics.ChoiceSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start))
 }

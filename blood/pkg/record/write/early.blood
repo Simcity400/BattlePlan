@@ -58,7 +58,7 @@ priv fn Laying.fill_unrecorded(mut laying: Laying, container: record.file.Contai
     let epochs = all_epochs(container, table.columns[alive], mut unpacker) catch { why => fail .Held(why) }
     for stretch in stretches_of(epochs) {
         stop.check()?
-        let piece = unrecorded_epoch(container, stretch, column.kind, mut unpacker) catch { why => fail .Held(why) }
+        let piece = unrecorded_epoch(container, stretch, column.kind, mut unpacker, stop)?
         let ColumnPiece { first, through, rows, changes, raw, .. } = piece
         let extent = laying.block(.Final, raw)
         let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None } }
@@ -67,26 +67,37 @@ priv fn Laying.fill_unrecorded(mut laying: Laying, container: record.file.Contai
 }
 
 /// One epoch over a stretch of the column that tells which rows are there.
-priv fn unrecorded_epoch(container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> ColumnPiece needs { record.file.Reading } fails { record.file.Refused } {
-    let alive = Replay.of(container, epochs[0], .Number, LIVE_RULES.rare, mut unpacker)?
+priv fn unrecorded_epoch(container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker, stop: Stop) -> ColumnPiece needs { record.file.Reading } fails { NotWritten } {
+    let alive = Replay.of(container, epochs[0], .Number, LIVE_RULES.rare, mut unpacker, stop)?
+    alive.column.follows = true
     let column = Column.new(kind, LIVE_RULES.rare)
     let rows = epochs[0].entry.keys.to_u64()
-    for row in 0..rows { if is_there(mut alive, row.to_u32())? { let _ = column.set(row.to_u32(), .Unrecorded)? } }
+    begin_unrecorded(mut alive, mut column, rows) catch { why => fail .Held(why) }
     column.open_epoch(epochs[0].entry.first, rows)
     for number in 0..epochs.len() {
-        if number > 0 { let _ = alive.follow(container, epochs[number], mut unpacker)? }
-        for i in 0..alive.run.hours.len() {
-            let from = alive.next
-            let _ = alive.hour(i)?
-            for at in from..alive.next {
-                let row = alive.run.rows[at]
-                let _ = column.set(row, if is_there(mut alive, row)? { .Unrecorded } else { .Absent })?
-            }
-            column.apply(alive.run.hours[i], 0)?
-        }
+        if number > 0 { let _ = alive.follow(container, epochs[number], mut unpacker, stop)? }
+        follow_unrecorded(mut alive, mut column) catch { why => fail .Held(why) }
     }
-    let .Some(piece) = column.close(epochs[epochs.len() - 1].entry.last)? else { fail record.file.damaged("an epoch", "was never opened") }
+    let closed = column.close(epochs[epochs.len() - 1].entry.last) catch { why => fail .Held(why) }
+    let .Some(piece) = closed else { fail .Held(record.file.damaged("an epoch", "was never opened")) }
     piece
+}
+
+priv fn begin_unrecorded(mut alive: Replay, mut column: Column, rows: u64) fails { record.file.Refused } {
+    for row in 0..rows { if is_there(mut alive, row.to_u32())? { let _ = column.set(row.to_u32(), .Unrecorded)? } }
+}
+
+/// The changes of an epoch.
+priv fn follow_unrecorded(mut alive: Replay, mut column: Column) fails { record.file.Refused } {
+    for i in 0..alive.run.hours.len() {
+        let from = alive.next
+        let _ = alive.hour(i)?
+        for at in from..alive.next {
+            let row = alive.run.rows[at]
+            let _ = column.set(row, if is_there(mut alive, row)? { .Unrecorded } else { .Absent })?
+        }
+        column.apply(alive.run.hours[i], 0)?
+    }
 }
 
 priv fn is_there(mut alive: Replay, row: u32) -> bool fails { record.file.Refused } { alive.column.cell(row)?.state() == .Value }

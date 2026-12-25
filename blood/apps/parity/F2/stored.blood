@@ -8,7 +8,7 @@ fn open(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording 
 priv fn made(on: record.file.Recording, run: record.file.Run) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let unpacker = on.container.unpacker()
     defer unpacker.close()
-    facts.all.tables_for(on, run, facts.all.FINDINGS, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    facts.all.tables_for(on, run, facts.all.FINDINGS, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
 }
 fn hex(digest: [u8]) -> str {
     let out = std.bytes.Bytes.new()
@@ -79,19 +79,20 @@ fn check_same(path: str, copy: str) needs { std.sys.Stdio, record.file.Reading, 
     say("$compared findings, $bytes bytes: those in the copy are the ones that a sweep makes")?
 }
 
-fn cost(path: str, rounds: u32) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+/// The runs one after the other on this thread, so that the processor time is that of the work and nothing else.
+fn cost(path: str, rounds: u32, name: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = open(path, mut unpacker)?
     defer on.close()
-    for finding in facts.all.FINDINGS {
-        let told: str = ""
-        for _ in 0..rounds {
-            let (began, allocs) = (std.perf.now_ns(), std.perf.heap_allocs())
-            for run in on.runs { let _ = facts.all.find(on, run, [finding], mut unpacker) catch { why => fail Failed { message: why.text() } } }
-            told.push(" ${(std.perf.now_ns() - began) / 1000}")
-            let _ = allocs
-        }
-        say("${facts.all.name_of(finding)}:$told us")?
+    let wanted: Vec<facts.all.Finding> = [finding for finding in facts.all.FINDINGS if name == "all" || facts.all.name_of(finding) == name]
+    if wanted.is_empty() { fail Failed { message: "no finding is called $name" } }
+    let before = sys.process.memory()
+    let told: str = ""
+    for _ in 0..rounds {
+        let began = sys.process.process_ns()
+        for run in on.runs { let _ = facts.all.find(on, run, wanted, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } } }
+        told.push(" ${(sys.process.process_ns() - began) / 1_000_000}")
     }
+    say("$name:$told ms of processor time; ${(sys.process.memory().peak_private - before.private) / 1_000_000} MB at most")?
 }
