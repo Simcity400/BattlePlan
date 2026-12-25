@@ -33,7 +33,7 @@ pub fn EventShown.subject(event: EventShown) -> str {
     out.push_str(EVENT_SUBJECT)
     out.push_str(if event.is_news { "n" } else { "c" })
     if event.is_offered { out.push_str("o") }
-    for text in [event.title, event.description, event.picture] {
+    for text in [event.title.clone(), event.description.clone(), event.picture.clone()] {
         out.push_byte(FIELD_ENDS)
         put_marked(mut out, text)
     }
@@ -89,7 +89,7 @@ pub fn EventShown.of(subject: str) -> Option<EventShown> {
     }
     .Some(EventShown {
         is_news, is_offered, title: marked(fields[1])?, description: marked(fields[2])?, picture: marked(fields[3])?, options
-        note: if fields.len() == 7 { .Some(fields[6].clone()) } else { .None }, seen: [item for item in parted(fields[5], ITEM_ENDS) if !item.is_empty()]
+        note: if fields.len() == 7 { .Some(fields[6].clone()) } else { .None }, seen: [item.clone() for item in parted(fields[5], ITEM_ENDS) if !item.is_empty()]
     })
 }
 priv fn parted(text: str, by: u8) -> Vec<str> {

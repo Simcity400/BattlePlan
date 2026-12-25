@@ -270,7 +270,7 @@ impl facts.sweep.Sweep for SpendingSweep {
     }
 }
 
-priv fn SpendingSweep.say(mut sweep: SpendingSweep, text: str) -> u32 { sweep.texts.say(text) }
+fn SpendingSweep.say(mut sweep: SpendingSweep, text: str) -> u32 { sweep.texts.say(text) }
 
 /// Looks up who holds which slot when that may have changed. True when it did.
 priv fn SpendingSweep.look_at_holders(mut sweep: SpendingSweep, past: facts.sweep.Past) -> bool {

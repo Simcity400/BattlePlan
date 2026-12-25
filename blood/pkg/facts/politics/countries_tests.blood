@@ -41,7 +41,7 @@ test "a country votes when it holds elections and has land, and says why that is
 test "a last election that was never set is told by the game's own next one" {
     let politics = facts.kit.made_table([LAST_VOTE, VOTES, VOTE_INTERVAL, NEXT_VOTE], .Complete, [(facts.kit.key(0, 1), [.Number(game.model.elections.RESET_LAST_ELECTION.to_i64()), .Number(1), .Number(48), .Number(AN_HOUR.to_i64() + 240)])])
     let counters = facts.kit.made_table([OWNED_STATES], .Complete, [(facts.kit.key(0, 1), [.Number(30)])])
-    let tables = made_hour(elections_reads(), [politics, counters])
+    let tables = made_hour(elections_reads(), [politics.clone(), counters])
     let answer = elections(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], at_the_hour()), at_the_hour())
     assert answer.keys.len() == 1 && figure_words(answer, ELECTION_LAST, 0) == LAST_UNSET && figure_words(answer, ELECTION_NEXT, 0) == "${AN_HOUR + 240}"
     // Without the counters nobody knows whether it has land, so the reason of that table stands there.

@@ -84,10 +84,10 @@ priv const NOT_A_BALANCE: str = "This balance of power is not in the recording's
 
 /// A word that has to be there and readable, or why it is not.
 fn token_at(table: facts.kit.TableAt, field: facts.kit.Field, row: u32, missing: str, unreadable: str) -> Result<str, str> {
-    let .Some(bytes) = table.bytes(field, row) else { return .Err(missing) }
-    if bytes.is_empty() { return .Err(missing) }
+    let .Some(bytes) = table.bytes(field, row) else { return .Err(missing.clone()) }
+    if bytes.is_empty() { return .Err(missing.clone()) }
     let read = try std.text.from_utf8_slice(bytes)
-    if read is .Ok(text) { .Ok(text.clone()) } else { .Err(unreadable) }
+    if read is .Ok(text) { .Ok(text.clone()) } else { .Err(unreadable.clone()) }
 }
 
 /// Which slots have which balances: by slot, then by the balance's record, each once.
@@ -148,7 +148,7 @@ pub fn power_balance(tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
         let end = end_of_slot(pairs, from)
         for own in balances_in(tables.at(facts.kit.POWER_BALANCES), pairs.view_of()[from..end]) {
             let (first, words) = parts.remove(own.part) ?? (pairs[from].0, [])
-            if own.token is .Some(token) && !words.contains(token) { words.push(token) }
+            if own.token is .Some(token) && !words.contains(token) { words.push(token.clone()) }
             parts.insert(own.part, (first, words))
         }
         from = end
@@ -252,8 +252,9 @@ pub fn balance_ranges(text: str) -> Vec<BalanceRange> {
         let .Some(equals) = place_in(line, "=") else { continue }
         let bounds = line[..equals].clone()
         let .Some(dots) = place_in(bounds, "..") else { continue }
-        let (first, last) = (try std.num.parse_i64(bounds[..dots]), try std.num.parse_i64(bounds[dots + 2..]))
-        if first is .Ok(low) && last is .Ok(high) { ranges.push(BalanceRange { first: low, last: high, name: line[equals + 1..].clone() }) }
+        let first: Option<i64> = try std.num.parse_i64(bounds[..dots])
+        let last: Option<i64> = try std.num.parse_i64(bounds[dots + 2..])
+        if first is .Some(low) && last is .Some(high) { ranges.push(BalanceRange { first: low, last: high, name: line[equals + 1..].clone() }) }
     }
     ranges
 }

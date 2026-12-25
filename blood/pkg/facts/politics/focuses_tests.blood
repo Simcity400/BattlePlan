@@ -21,13 +21,15 @@ priv fn scene_tables(scene: Scene, fields: [facts.kit.Field]) -> facts.kit.Table
     let whole: facts.kit.Stand = if scene.readable { .Complete } else { .Unavailable }
     let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, GERMANY), [facts.kit.text("GER")])])
     let focus = facts.kit.made_table([FOCUS_CURRENT, FOCUS_CONTINUOUS, FOCUS_RAW, FOCUS_IS_PAUSED, FOCUS_COUNT], whole, [(facts.kit.key(0, GERMANY.to_u64()), [maybe_word(.Some("GER_four_year_plan")), maybe_word(.None), number_made(scene.progress), number_made(0), number_made(scene.done.to_i64())])])
-    let done = facts.kit.made_table([DONE_TOKEN], whole, [(of_germany(at), [facts.kit.text(DONE_WORDS[at])]) for at in 0..DONE_WORDS.len()])
+    let done_rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(of_germany(at), [facts.kit.text(DONE_WORDS[at])]) for at in 0..DONE_WORDS.len()]
+    let done = facts.kit.made_table([DONE_TOKEN], whole, done_rows)
     for at in (scene.done - scene.unlisted)..DONE_WORDS.len() { done = facts.kit.without(move done, at) }
-    let ideas = facts.kit.made_table([IDEA_TOKEN], whole, [(of_germany(at), [facts.kit.text(IDEA_WORDS[at])]) for at in 0..IDEA_WORDS.len()])
+    let idea_rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(of_germany(at), [facts.kit.text(IDEA_WORDS[at])]) for at in 0..IDEA_WORDS.len()]
+    let ideas = facts.kit.made_table([IDEA_TOKEN], whole, idea_rows)
     for at in 0..IDEA_WORDS.len() { if (scene.ideas >> at.to_u32()) & 1 == 0 { ideas = facts.kit.without(move ideas, at) } }
     let made: Vec<facts.kit.TableAt> = [holders]
     let wanted = facts.kit.wanted(fields)
-    for table in [focus, done, ideas] { if wanted.any({ own => own.table == table.table }) { made.push(table) } }
+    for table in [focus, done, ideas] { if wanted.any({ own => own.table == table.table }) { made.push(table.clone()) } }
     facts.kit.standing(scene.hour, fields, move made)
 }
 /// Leads a sweep through the scenes, with the hours that it asks for in between.
@@ -72,7 +74,7 @@ test "a focus is dated by the hour in which it came into the list, and its pace 
     let entry = FocusEntry.first(1000, .Some(found))
     assert entry.completed_at(found, GERMANY, 1000) == [Option.Some(1000i32)]
     assert entry.completed_at(found, GERMANY, 1047) == [Option.Some(1000i32)] && entry.completed_at(found, GERMANY, 1048) == [Option.Some(1000i32), .Some(1048)]
-    let gains = [entry.gain_at(found, GERMANY, hour).0 for hour in [1000, 1023, 1024, 1071, 1072, 1200]]
+    let gains: Vec<Option<i64>> = [entry.gain_at(found, GERMANY, hour).0 for hour in [1000i32, 1023, 1024, 1071, 1072, 1200]]
     assert gains == [Option<i64>.None, .None, .Some(A_DAY), .Some(A_DAY), .Some(0), .Some(0)]
     // It becomes 0 while nothing in the recording moves.
     assert entry.gain_at(found, GERMANY, 1050).1.until == 1072

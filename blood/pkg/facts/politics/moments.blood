@@ -35,7 +35,7 @@ pub const FEED_SWITCHES: [FeedSwitch; 19] = [
     FeedSwitch { option: "guaranteed", label: "Guaranteed", word: "Guaranteed", is_on: true }
 ]
 /// The kind that the log calls so, as `feed_kind` gives it. Nothing for a window or a step below an event.
-pub fn FeedKind.of_word(word: str) -> Option<FeedKind> { if FEED_SWITCHES.find_index({ switch => switch.word == word }) is .Some(at) { std.arena.Ordinal.of(at) } else { .None } }
+pub fn FeedKind.of_word(word: str) -> Option<FeedKind> { if FEED_SWITCHES.find_index({ switch => switch.word == word }) is .Some(at) { let kind: FeedKind = std.arena.Ordinal.of(at); .Some(kind) } else { .None } }
 pub fn FeedKind.switch(kind: FeedKind) -> FeedSwitch { FEED_SWITCHES[std.arena.Ordinal.index(kind)] }
 /// Events of a country, news of the world, and everything that happens between countries.
 @derive(Copy, Eq)

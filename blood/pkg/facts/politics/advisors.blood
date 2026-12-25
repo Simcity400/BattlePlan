@@ -26,7 +26,7 @@ priv const NO_TEXT_THERE: str = "The role recorded no text here"
 priv const BLANK_LINE: str = "The recording's localisation gives only blank text"
 
 pub fn advisor_modifiers_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
-    if desk.modifiers().refused() is .Some(why) { return .Some(why.clone()) }
+    if desk.modifiers().refused() is .Some(why) { return .Some(why.to_owned()) }
     let roles: view facts.kit.TableAt = tables.at(facts.kit.ADVISOR_ROLES)
     if roles.complete() { .None } else { .Some(roles.stand.refused("Advisor roles are")) }
 }
@@ -94,8 +94,8 @@ pub fn advisor_modifiers(tables: facts.kit.Tables, desk: facts.shared.Desk, at: 
             for word in words { push_word(mut answer, word) }
             match line {
                 .Modifier { number, units } => for id in [A_MODIFIER, number.to_u64(), units.to_u64()] { answer.ids.push(.Number(id)) }
-                .Tooltip(key) => { answer.ids.push(.Number(A_TOOLTIP)); push_word(mut answer, .Some(key)); answer.ids.push(.Nothing) }
-                .Nothing(why) => { answer.ids.push(.Number(NO_LINE)); push_word(mut answer, .Some(why)); answer.ids.push(.Nothing) }
+                .Tooltip(key) => { answer.ids.push(.Number(A_TOOLTIP)); push_word(mut answer, .Some(key.clone())); answer.ids.push(.Nothing) }
+                .Nothing(why) => { answer.ids.push(.Number(NO_LINE)); push_word(mut answer, .Some(why.clone())); answer.ids.push(.Nothing) }
             }
             order += 1
         }
@@ -116,7 +116,7 @@ priv fn is_asked_for(which: facts.kit.Which, character: u32, role: u32) -> bool 
 }
 /// A figure of the game's rules in units of so many decimals.
 priv fn figure_of_value(told: value.Value<value.number.Fixed>, decimals: u8) -> facts.kit.Figure {
-    let why: str = if told.reason() is .Some(reason) { reason.text().clone() } else { "" }
+    let why: str = if told.reason() is .Some(reason) { reason.text().to_owned() } else { "" }
     let .Some(number) = told.figure() else { return facts.kit.Figure.missing(why) }
     if number.scale() > decimals { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
     let units = number.units().wrapping_mul(value.number.power_of_ten(decimals - number.scale()))

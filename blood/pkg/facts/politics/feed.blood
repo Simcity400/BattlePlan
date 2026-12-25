@@ -25,7 +25,7 @@ pub fn FoundFeed.guarantee_hour(found: FoundFeed, own: FeedGuarantee, tags: [Opt
 }
 /// The one tag that a slot had at an hour of the run.
 pub fn FoundFeed.tag_text(found: FoundFeed, slot: u32, hour: i32) -> Option<str> { if tag_at(found.spans, slot, hour) is .Some(tag) { .Some(found.text(tag)) } else { .None } }
-priv fn FoundFeed.text(found: FoundFeed, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
+fn FoundFeed.text(found: FoundFeed, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
 
 priv fn FoundFeed.side(found: FoundFeed, side: FeedSide) -> facts.kit.Figure {
     if side.state == 0 { .Known(side.at.to_i64()) } else if side.state == 1 { does_not_apply(NO_ROLE, false) } else { facts.kit.Figure.missing(found.text(side.at)) }

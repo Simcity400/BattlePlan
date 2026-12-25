@@ -35,7 +35,7 @@ pub fn temperature_content(tables: facts.kit.Tables) -> Result<game.weather.temp
         let .Some(bytes) = table.bytes(RECORDED_CONTENT, row) else { return .Err(NO_WEATHER) }
         let at: u64 = 0
         let read: Result<record.tables.domains.weather.TemperatureFacts, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        return match read { .Ok(held) => .Ok(game.weather.temperature.Content.of(held)), .Err(broken) => .Err(broken.why) }
+        return match read { .Ok(held) => .Ok(record.tables.domains.weather.temperature.content_of(held)), .Err(broken) => .Err(broken.why) }
     }
     let why = table.refusal().why
     // Recordings made before the table was: their game's files say it.

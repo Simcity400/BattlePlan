@@ -16,7 +16,7 @@ priv const NO_ACTOR_HELD: str = "no country held the deciding country at this ho
 priv const NO_TARGET_HELD: str = "no country held the decision's target at this hour"
 priv const NO_AIM_KEPT: str = "this record does not keep what the decision was taken on"
 priv const NO_SCOPES_KEPT: str = "this row does not keep the scopes its event fired with"
-priv fn scope_alone(holds: facts.rules.Holds, at: u32, from: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds, root: at, from, prev: at, names: .None } }
+priv fn scope_alone(holds: facts.rules.Holds, at: u32, from: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds: holds.clone(), root: at, from, prev: at, names: .None } }
 priv fn holds_country(slot: Option<u32>, why: str) -> facts.rules.Holds { if slot is .Some(own) { .Country(own) } else { .Unproven(why.clone()) } }
 /// The scopes with which an event was fired, as a finding keeps them.
 priv fn occurrence_of(scopes: FoundScopes, texts: [Vec<u8>]) -> facts.rules.Occurrence {
@@ -154,7 +154,7 @@ fn decision_name(token: str, look: Option<DecisionWords>, fired: Option<Fired>) 
         .Err(why) => return text_missing(why)
     }
     let name = text_fired(key, fired)
-    if !is_known && name is .Known(text) { return .Part { value: text, reason: value.Reason.of("${own.missing ?? LOOK_UNKNOWN}; decision name overrides could not be checked"), bound: .Partial } }
+    if !is_known && name is .Known(text) { return .Part { value: text.clone(), reason: value.Reason.of("${own.missing ?? LOOK_UNKNOWN}; decision name overrides could not be checked"), bound: .Partial } }
     name
 }
 fn decision_art(token: str, name: value.Value<value.Text>) -> value.Art needs { facts.kit.Content } {
@@ -218,8 +218,8 @@ pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view C
 /// The title of an event that fired before the recording saw it.
 priv fn opened_before(title: value.Value<value.Text>) -> value.Value<value.Text> {
     match title {
-        .Known(text) => .Part { value: text, reason: value.Reason.of(OPENED_BEFORE), bound: .Partial }
-        .Part { value: text, reason, bound } => .Part { value: text, reason: value.Reason.of("${reason.text()}; $OPENED_BEFORE"), bound }
+        .Known(text) => .Part { value: text.clone(), reason: value.Reason.of(OPENED_BEFORE), bound: .Partial }
+        .Part { value: text, reason, bound } => .Part { value: text.clone(), reason: value.Reason.of("${reason.text()}; $OPENED_BEFORE"), bound }
         _ => title.clone()
     }
 }
@@ -263,7 +263,7 @@ pub fn put_decision_names(answer: facts.kit.Answer, row: u64, found: Option<view
     let hour = id_number(answer, row * DECISION_IDS + 8).to_i32()
     let aim: DecisionAim = if country is .Some(slot) { .Country(slot) } else if state is .Some(own) && own > 0 { .State(own) } else { .Nothing }
     let look: Option<DecisionWords> = if decision_look(answer, row) is .Some((_, at)) && found is .Some(own) { .Some(words_of_look(own.looks[at.to_u64()], own.texts)) } else { .None }
-    let name = decision_name(token, look, fired_decision(.Some(token), actor, aim, hour))
+    let name = decision_name(token, look, fired_decision(.Some(token.clone()), actor, aim, hour))
     names.arts[0].push(.Some(decision_art(token, name)))
     names.texts[DECISION_NAME_TEXT].push(.Some(name))
     names.texts[DECISION_CATEGORY].push(.Some(decision_category(token, fired_by(actor, hour))))
@@ -312,7 +312,7 @@ priv fn FoundFeed.names_word(found: FoundFeed, word: FeedWord, hour: i32, words:
             let aimed = found.aims[word.c.to_u64()]
             let aim: DecisionAim = if aimed.country is .Some(side) { .Country(slot_of_side(side)) } else if aimed.state is .Some(state) && state > 0 && state <= std.u32.MAX.to_i64() { .State(state.to_u32()) } else { .Nothing }
             let look: Option<DecisionWords> = if word.b == NOT_THERE { .None } else { .Some(words_of_look(found.looks[word.b.to_u64()], found.texts)) }
-            let name = decision_name(token, look, fired_decision(.Some(token), aimed.actor, aim, hour))
+            let name = decision_name(token, look, fired_decision(.Some(token.clone()), aimed.actor, aim, hour))
             let art = decision_art(token, name)
             (name, .Some(art))
         }

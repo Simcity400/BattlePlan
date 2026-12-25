@@ -63,7 +63,7 @@ pub fn parties(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.A
         }
         for (part, token) in own {
             let words = parts.remove(part) ?? []
-            if token is .Some(word) && !words.contains(word) { words.push(word) }
+            if token is .Some(word) && !words.contains(word) { words.push(word.clone()) }
             parts.insert(part, words)
         }
     }

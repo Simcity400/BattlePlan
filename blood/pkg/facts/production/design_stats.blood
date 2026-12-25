@@ -143,7 +143,8 @@ pub fn DesignStats.of(text: str) -> Option<DesignStats> {
     if second.starts_with("C") {
         let .Ok(end) = try std.text.find(second, ";") else { return .None }
         stats.zero = bits_in(second[1..end])
-        if end + 1 < second.len() { for pair in std.text.split(second[end + 1..], ",") {
+        let rest: str = second[end + 1..].clone()
+        if !rest.is_empty() { for pair in std.text.split(rest, ",") {
             let .Ok(colon) = try std.text.find(pair, ":") else { return .None }
             let place: Option<u32> = try std.num.parse_u32(pair[..colon])
             let units: Option<i64> = try std.num.parse_i64(pair[colon + 1..])

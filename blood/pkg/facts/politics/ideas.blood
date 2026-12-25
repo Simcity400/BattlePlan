@@ -227,7 +227,7 @@ fn first_lit(dark: [facts.kit.DarkHours], from: i32) -> i32 {
     hour
 }
 /// What was held already when the run began to count goes on from what the runs before knew.
-priv fn IdeaEntry.since_of(entry: IdeaEntry, found: IdeaFound, own: IdeaHolding) -> (i32, bool) {
+fn IdeaEntry.since_of(entry: IdeaEntry, found: IdeaFound, own: IdeaHolding) -> (i32, bool) {
     let begins = first_lit(found.spans.dark, entry.from)
     if own.first > begins { return (own.first, !own.seen) }
     let key = (own.country, own.idea)
@@ -273,7 +273,7 @@ pub fn active_ideas(tables: facts.kit.Tables, desk: facts.shared.Desk, at: recor
         let own: std.BTreeMap<u32, (u32, HeldIdea)> = std.BTreeMap.new()
         let holdings: Vec<IdeaHolding> = []
         for country in placing.ids_of(slot) {
-            for held in ideas_of_country(tables, country) { own.insert(word_number(held.token), (country, held)) }
+            for held in ideas_of_country(tables, country) { own.insert(word_number(held.token), (country, held.clone())) }
             found.held_by(country, at.hour, mut holdings)
         }
         own.for_each { idea, whose =>

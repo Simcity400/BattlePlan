@@ -37,7 +37,7 @@ test "a row that comes late or changes later counts from its own hour on, and wh
     assert places(whole.page(130, 0, 9)) == [(0u64, 0u32), (1, 2)] && places(whole.page(145, 0, 9)) == [(0u64, 0u32), (0, 1), (1, 2)]
     let grown = FeedMoments.of([first, changed, after], FeedKinds.usual())
     grown.add([late])
-    for hour in [90, 100, 125, 140, 150, 400] { assert grown.total(hour) == whole.total(hour) && grown.page(hour, 0, 9) == whole.page(hour, 0, 9) }
+    for hour in [90i32, 100, 125, 140, 150, 400] { assert grown.total(hour) == whole.total(hour) && grown.page(hour, 0, 9) == whole.page(hour, 0, 9) }
 }
 
 test "switches are told by the words of the log" {
@@ -55,10 +55,10 @@ test "an event's window survives as text, and nothing else is taken for one" {
         options: [EventOption { text: .Ok("Good"), is_chosen: false }, EventOption { text: .Err("Option 2 has no name"), is_chosen: true }]
     }
     assert event.subject() == "event:no\u{1f}+The Rhine\u{1f}-Not written\u{1f}+GFX_report\u{1f} +Good\u{1e}*-Option 2 has no name\u{1f}Germany\u{1e}Côte d'Ivoire"
-    assert EventShown.of(event.subject()) == .Some(event)
-    let bare = EventShown { is_news: false, is_offered: false, options: [], seen: [], note: .Some("Select a recipient"), ..event }
+    assert EventShown.of(event.subject()) == .Some(event.clone())
+    let bare = EventShown { is_news: false, is_offered: false, options: [], seen: [], note: .Some("Select a recipient"), ..event.clone() }
     assert EventShown.of(bare.subject()) == .Some(bare)
-    let torn = EventShown { title: .Ok("a\u{1f}b\u{1e}c"), ..event }
+    let torn = EventShown { title: .Ok("a\u{1f}b\u{1e}c"), ..event.clone() }
     assert EventShown.of(torn.subject()) is .Some(own) && own.title == .Ok("abc")
     for text in ["", "event:", "event:x\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}\u{1f}", "event:n\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}", "event:n\u{1f}a\u{1f}+b\u{1f}+c\u{1f}\u{1f}", "event:n\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}é\u{1f}", "event:n\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}\u{1f}\u{1f}\u{1f}"] { assert EventShown.of(text) is .None }
 }

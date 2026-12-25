@@ -124,7 +124,7 @@ priv fn SpendingSweep.look_of_payer(mut sweep: SpendingSweep, tables: facts.kit.
     if tag is .Some(word) { own.tag = .Some(sweep.say(word)) }
     let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
     if table.complete() {
-        let look = Look { cosmetic: "", name_tag: "", original: tag ?? "" }
+        let look = Look { cosmetic: "", name_tag: "", original: tag.clone() ?? "" }
         if countries.find_index({ country => table.find(0, country.to_u64()) is .Some(_) }) is .Some(at) { if look_at(tables, countries[at], tag ?? "") is .Ok(held) { look = held } }
         let (cosmetic, name_tag, original) = (sweep.say(look.cosmetic), sweep.say(look.name_tag), sweep.say(look.original))
         own.look = .Some([cosmetic, name_tag, original])
@@ -265,7 +265,7 @@ priv fn Spending.item_text(found: Spending, item: FoundItem, currency: Currency)
     if item.subject.how != 0 && !is_diplomatic { return found.said_text(item.subject, item.cause) }
     if is_personal(item.cause) { return if word is .Some(own) { facts.kit.text_of(own) } else { text_missing(unworded) } }
     let target = found.target_text(item)
-    if item.cause == WAR_JUSTIFICATION || item.cause == JOIN_WAR { return if target is .Some(whom) { whom } else { text_missing("Target country was not recorded") } }
+    if item.cause == WAR_JUSTIFICATION || item.cause == JOIN_WAR { return if target is .Some(whom) { whom.clone() } else { text_missing("Target country was not recorded") } }
     if is_diplomatic { return aimed_at(found.diplomacy_text(item, word), target) }
     let is_decision = item.cause >= DECISION && item.cause <= DECISION_TIMEOUT
     if word is .Some(token) {
@@ -273,7 +273,7 @@ priv fn Spending.item_text(found: Spending, item: FoundItem, currency: Currency)
         let name = found.defined_text(item, token) ?? facts.kit.text_of(token)
         return if is_decision { aimed_at(name, target) } else { name }
     }
-    if item.worded == 0 && target is .Some(whom) { return if is_decision { aimed_at(whom, target) } else { whom } }
+    if item.worded == 0 && target is .Some(whom) { return if is_decision { aimed_at(whom, target) } else { whom.clone() } }
     let name = text_missing(unworded)
     if is_decision { aimed_at(name, target) } else { name }
 }
@@ -311,7 +311,7 @@ priv fn Spending.defined_text(found: Spending, item: FoundItem, token: str) -> O
     let .Some(ruling) = look.ruling else { return .Some(text_missing("This decision's name depends on the ruling party, which is not known at that hour")) }
     let aim: DecisionAim = if item.cause == DECISION { .Nothing } else if item.cause != TARGETED_DECISION { .Unkept } else if item.aimed.state == 1 || item.aimed.state == 4 { .Country(.Some(item.aimed.slot)) } else if item.aimed.state == 2 { .Country(.None) } else { .Unkept }
     .Some(match facts.kit.Content.decision_name_key(token, own, found.text(drawn[0]), found.text(ruling)) {
-        .Ok(.Some(key)) => text_fired(key, fired_decision(.Some(token), .Some(item.payer), aim, item.hour))
+        .Ok(.Some(key)) => text_fired(key, fired_decision(.Some(token.clone()), .Some(item.payer), aim, item.hour))
         .Ok(.None) => text_missing("This decision is not in the recording's game content")
         .Err(why) => text_missing(why)
     })
@@ -325,7 +325,8 @@ priv fn Spending.idea_text(found: Spending, item: FoundItem, token: str, tag: Op
             .Err(why) => text_missing(why)
         }
     }
-    let (own, drawn) = (tag ?? "", look.look ?? [0u32, 0, 0])
+    let own: str = tag.clone() ?? ""
+    let drawn: [u32; 3] = look.look ?? [0u32, 0, 0]
     let country = CountryLook { tag: own, slot: item.payer, known: .Ok(Look { cosmetic: found.text(drawn[0]), name_tag: found.text(drawn[1]), original: found.text(drawn[2]) }) }
     let known = Look { cosmetic: found.text(drawn[0]), name_tag: found.text(drawn[1]), original: found.text(drawn[2]) }
     match facts.kit.Content.idea_name(country.query(known, token)) {

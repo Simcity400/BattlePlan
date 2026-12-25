@@ -82,12 +82,12 @@ pub fn stability_parts(tables: facts.kit.Tables, at: record.file.RunHour, which:
             if !which.takes_country(slot) { continue }
             let units = parts.number(FACTOR_UNITS, row)
             let (id, kind) = factor_id(keys, handle)
-            if places.get_cloned((slot, measure, id)) is .Some(place) {
+            if places.get_cloned((slot, measure, id.clone())) is .Some(place) {
                 let held = factors[place.to_u64()].units
                 let sum: Option<i64> = if held is .Some(one) && units is .Some(other) { .Some(one.wrapping_add(other)) } else { .None }
                 factors[place.to_u64()].units = sum
             } else {
-                places.insert((slot, measure, id), factors.len().to_u32())
+                places.insert((slot, measure, id.clone()), factors.len().to_u32())
                 factors.push(Factor { slot, measure, id, kind, handle, country, units })
             }
         }
@@ -99,7 +99,7 @@ pub fn stability_parts(tables: facts.kit.Tables, at: record.file.RunHour, which:
         answer.push(FACTOR_KIND, .Known(std.arena.Ordinal.index(factor.kind).to_i64()))
         answer.push(FACTOR_VALUE, if factor.units is .Some(units) { .Known(units) } else { .None { remark: .NotRecorded, why: FACTORS_UNRECORDED, label: true } })
         for number in [factor.handle.to_u64(), factor.measure.to_u64(), factor.country.to_u64(), factor.slot.to_u64()] { answer.ids.push(.Number(number)) }
-        push_word(mut answer, .Some(factor.id))
+        push_word(mut answer, .Some(factor.id.clone()))
     }
     answer.population.unplaced = unheld
     let looks: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)

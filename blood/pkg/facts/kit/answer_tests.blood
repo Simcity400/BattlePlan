@@ -36,7 +36,7 @@ test "as many rows are counted under a value as a page finds that asks for it" {
     let state: u64 = 11
     let counted: u64 = 0
     for _ in 0..200 {
-        let runs: Vec<RunHours> = [RunHours { run: 4, first: 0, last: 20 }, RunHours { run: 9, first: 21, last: 40 }, RunHours { run: 7, first: 50, last: 70 }]
+        let runs: Vec<RunHours> = [RunHours { run: 4, first: 0, last: 20, from: 0 }, RunHours { run: 9, first: 21, last: 40, from: 21 }, RunHours { run: 7, first: 50, last: 70, from: 50 }]
         let made = MadeRuns { logs: [] }
         for run in 0..3u64 {
             let log = LogRows.nothing()

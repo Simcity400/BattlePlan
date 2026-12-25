@@ -176,7 +176,7 @@ fn nested_at<T: record.rows.Value>(table: facts.kit.TableAt, field: facts.kit.Fi
 // Texts of the app and of the recording, for the names of rows.
 
 /// A text, or `why` when it is blank.
-fn text_said(text: str, why: str) -> value.Value<value.Text> { value.text_or(.Some(text), value.Reason.of(why)) }
+fn text_said(text: str, why: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(why)) }
 fn text_missing(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
 /// A text that is not all, for `why`.
 fn text_in_part(text: str, why: str) -> value.Value<value.Text> {
@@ -184,7 +184,7 @@ fn text_in_part(text: str, why: str) -> value.Value<value.Text> {
     .Part { value: own, reason: value.Reason.of(why), bound: .Partial }
 }
 /// The words of a text, or others where it has none.
-fn words_or(text: value.Value<value.Text>, other: str) -> str { if text.measured() is .Some(own) { own.text().clone() } else { other.clone() } }
+fn words_or(text: value.Value<value.Text>, other: str) -> str { if text.measured() is .Some(own) { own.text().to_owned() } else { other.clone() } }
 /// A sprite, with another picture for a game that lacks it.
 fn sprite_or(sprite: str, stand_in: str, short: str) -> value.Art { facts.shared.standing_in(facts.shared.sprite(sprite, short), stand_in) }
 

@@ -123,26 +123,28 @@ pub fn printed_line(dataset: Dataset, key: u64, rows: facts.kit.Answer) -> u64 {
     if facts.politics.party_row(rows, key) is .Some(row) { ((key >> 32) << 32) | rows.keys[row].low } else { key }
 }
 
-/// What a line brought into a run, lent. `let .Politics(held) = entry.brought` would copy it for each answer.
-priv fn ideas_in(brought: Brought) -> Option<view facts.politics.IdeaEntry> from { brought } { if brought is .Politics(held) && held.view() is .Ideas(own) { .Some(own.view()) } else { .None } }
-priv fn focus_in(brought: Brought) -> Option<view facts.politics.FocusEntry> from { brought } { if brought is .Politics(held) && held.view() is .Focus(own) { .Some(own.view()) } else { .None } }
-priv fn idea_names_in(brought: Brought) -> Option<view facts.politics.IdeaNamesEntry> from { brought } { if brought is .Politics(held) && held.view() is .IdeaNames(own) { .Some(own.view()) } else { .None } }
 
 /// The answer of a dataset for some rows at an hour.
 fn politics_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask, dataset: facts.politics.PoliticsDataset) -> facts.kit.Answer needs { facts.kit.Content } {
     match dataset {
         .ActiveIdeas => {
-            let .Some(brought) = ideas_in(entry.brought) else { return not_ready(ask) }
+            let .Politics(held) = entry.brought else { return not_ready(ask) }
+            let .Ideas(boxed) = held.view() else { return not_ready(ask) }
+            let brought: view facts.politics.IdeaEntry = boxed.view()
             let .Some(own) = ideas_of(found, ask.at.run) else { return not_ready(ask) }
             facts.politics.active_ideas(tables, desk, ask.at, own, brought, ask.which)
         }
         .Focus => {
-            let .Some(brought) = focus_in(entry.brought) else { return not_ready(ask) }
+            let .Politics(held) = entry.brought else { return not_ready(ask) }
+            let .Focus(boxed) = held.view() else { return not_ready(ask) }
+            let brought: view facts.politics.FocusEntry = boxed.view()
             let .Some(own) = focuses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.politics.focus(tables, desk, ask.at, own, brought, ask.which)
         }
         .IdeaNames => {
-            let .Some(brought) = idea_names_in(entry.brought) else { return not_ready(ask) }
+            let .Politics(held) = entry.brought else { return not_ready(ask) }
+            let .IdeaNames(boxed) = held.view() else { return not_ready(ask) }
+            let brought: view facts.politics.IdeaNamesEntry = boxed.view()
             facts.politics.idea_names(ask.at, brought)
         }
         .AdvisorModifiers => facts.politics.advisor_modifiers(tables, desk, ask.at, ask.which)

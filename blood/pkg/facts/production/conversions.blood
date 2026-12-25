@@ -340,8 +340,8 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
     }
     let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
     let whys: Vec<str> = []
-    if !unplaced.is_empty() { whys.push(CONVERSIONS_UNPLACED) }
-    if !output.complete() { whys.push(CONVERSIONS_LAST_READ) }
+    if !unplaced.is_empty() { whys.push(CONVERSIONS_UNPLACED.clone()) }
+    if !output.complete() { whys.push(CONVERSIONS_LAST_READ.clone()) }
     answer.population.unplaced = unplaced.len().to_u32()
     if !whys.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(whys, "; "))) }
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)

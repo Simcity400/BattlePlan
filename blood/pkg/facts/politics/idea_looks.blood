@@ -42,9 +42,9 @@ struct IdeaLook {
 }
 /// `description`: apart from the rest, because it is long and no two looks of an idea differ by it.
 fn push_idea_look(look: IdeaLook, description: Option<value.Value<value.Text>>, mut names: facts.kit.Names) {
-    for (text, own) in [(IDEA_NAME, look.name), (IDEA_KIND, look.kind), (IDEA_CATEGORY, look.category), (IDEA_SLOT, look.slot), (IDEA_CATEGORY_WORD, look.category_key), (IDEA_SLOT_WORD, look.slot_key)] { names.texts[text].push(.Some(own)) }
-    names.texts[IDEA_DESCRIPTION].push(description)
-    names.arts[0].push(look.art)
+    for (text, own) in [(IDEA_NAME, look.name.clone()), (IDEA_KIND, look.kind.clone()), (IDEA_CATEGORY, look.category.clone()), (IDEA_SLOT, look.slot.clone()), (IDEA_CATEGORY_WORD, look.category_key.clone()), (IDEA_SLOT_WORD, look.slot_key.clone())] { names.texts[text].push(.Some(own.clone())) }
+    names.texts[IDEA_DESCRIPTION].push(description.clone())
+    names.arts[0].push(look.art.clone())
 }
 /// What stands for an idea whose number another one has as well.
 fn shared_look() -> IdeaLook {
@@ -189,7 +189,7 @@ priv fn script_name(token: str, script: Option<str>, seen: AdvisorSeen, country:
         }
     }
     if facts.kit.Content.idea(token) is .Ok(.Some(idea)) && idea.name_key is .Some(key) { return text_by(key, country, hour) }
-    let why: str = if seen.no_characters is .Some(own) { own } else if seen.no_words is .Some(own) { own } else { ADVISOR_NAME }
+    let why: str = if seen.no_characters is .Some(own) { own.clone() } else if seen.no_words is .Some(own) { own.clone() } else { ADVISOR_NAME.clone() }
     (text_in_part(token, why), false)
 }
 
@@ -218,7 +218,7 @@ pub fn idea_categories(at: record.file.RunHour) -> facts.kit.Answer needs { fact
         if !category.politics_tab || category.hidden || category.slots.is_empty() { continue }
         answer.keys.push(facts.kit.RowKey { high: count, low: 0 })
         for figure in [(CATEGORY_CHARACTER, facts.kit.Figure.Nothing), (CATEGORY_SEATS, facts.kit.Figure.Nothing), (CATEGORY_ORDER, facts.kit.Figure.Known(count.to_i64()))] { answer.push(figure.0, figure.1) }
-        push_word(mut answer, .Some(category.token))
+        push_word(mut answer, .Some(category.token.clone()))
         answer.ids.push(.Nothing)
         for place in 0..category.slots.len() {
             let slot: view facts.rules.IdeaSlot = category.slots[place]
@@ -226,8 +226,8 @@ pub fn idea_categories(at: record.file.RunHour) -> facts.kit.Answer needs { fact
             answer.push(CATEGORY_CHARACTER, .Known(if slot.character { 1 } else { 0 }))
             answer.push(CATEGORY_SEATS, .Known(std.num.max(slot.seats, 1).to_i64()))
             answer.push(CATEGORY_ORDER, .Known(place.to_i64()))
-            push_word(mut answer, .Some(category.token))
-            push_word(mut answer, .Some(slot.token))
+            push_word(mut answer, .Some(category.token.clone()))
+            push_word(mut answer, .Some(slot.token.clone()))
         }
         count += 1
     }
