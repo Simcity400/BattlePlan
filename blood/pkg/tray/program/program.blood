@@ -117,7 +117,8 @@ priv fn run_alone(name: str, made: update.Made, folders: sys.process.Folders, op
     match move (try update.control.open_for(.Recorder, made)) {
         .Ok(server) => {
             stoppers.control = .Some(server.stopper())
-            let _ = servers.send(move server)
+            // It has no limit, and nobody has closed it.
+            match move servers.send(move server) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
         }
         .Err(refused) => control_error = .Some(refused.why.clone())
     }
@@ -149,13 +150,13 @@ priv fn run_desk(places: Places, done: update.session.Done, servers: std.sync.Ch
         .Ok(desk) => {
             // Both belong to this thread or to nobody: the window that follows the session, and the name of the pipe.
             match move (try update.session.watch(places.name, session.sink(), done)) {
-                .Ok((_, follower)) => { let _ = followers.send(move follower) }
+                .Ok((_, follower)) => match move followers.send(move follower) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.release() }
                 .Err(refused) => std.sys.Stdio.eprintln("BattlePlan Recorder can\u{2019}t hear Windows end the session, so a sign-out or shutdown may not wait for its recording to be saved: ${refused.why}")
             }
             match move (try listen()) {
                 .Ok(listener) => {
-                    let _ = endings.send(listener.stopper())
-                    let _ = callers.send(move listener)
+                    match move endings.send(listener.stopper()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+                    match move callers.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
                 }
                 .Err(broken) => std.sys.Stdio.eprintln("BattlePlan Recorder can\u{2019}t take agent requests: ${broken.why}")
             }
@@ -277,7 +278,7 @@ priv fn leave_in_order(name: str, done: update.session.Done, stoppers: Stoppers,
     update.saving.wait_until_empty(name, [])
     update.Updates.stop()
     if stoppers.control is .Some(stopper) { stopper.stop() }
-    if move endings.try_recv() is .Ok(stopper) { stopper.stop() }
+    match move endings.try_recv() { .Ok(stopper) => stopper.stop(), .Err(_) => {} }
     done.set()
     Hub.end()
     // Everything is saved, so nothing is lost if something hangs.
