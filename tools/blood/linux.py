@@ -261,15 +261,15 @@ def left(engine, found, rows, known):
     for path, folder, text in texts:
         locals_ = {}
         for number, line in enumerate(text.splitlines(), 1):
+            if re.match(r"(?:pub |priv )?fn ", line):
+                locals_ = {}
             for name in NAME.finditer(line):
                 if full(name[1], folder) in lost and ends_there(line, name.start(), name.end(), helpers):
                     yield f"ends\t{folder}/{path.name}:{number}\t{full(name[1], folder)}"
             for word in re.finditer(rf"{STARTS}[a-z_]\w*\b(?!\s*[:(])", line) if locals_ else ():
                 if word[0] in locals_ and ends_there(line, word.start(), word.end(), helpers):
                     yield f"ends\t{folder}/{path.name}:{number}\t{locals_[word[0]]}"
-            if re.match(r"(?:pub |priv )?fn ", line):
-                locals_ = {}
-            elif local := LOCAL.search(line):
+            if local := LOCAL.search(line):
                 of = [name for found in NAME.finditer(local[2]) if (name := full(found[1], folder)) in lost]
                 locals_.update({local[1]: of[0]} if of else {})
     for name, kinds in sorted(kinds_of(found).items()):
