@@ -99,7 +99,7 @@ pub fn AirMissions.build(mut out: AirMissions, given: map.layers.run.LayerGiven)
     }
     out.read_supply(hour, ours)?
     out.find_alerts(hour, ours, still)?
-    out.find_crews(hour, ours, still)?
+    out.find_crews(hour, ours, still, given.world.basis())?
     out.gaps.sort_by { a, b => a.0.cmp(b.0) }
 }
 
@@ -339,7 +339,7 @@ priv fn records_in(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>) -> Option
 }
 
 /// The button of the ground crews in each region where we fly.
-priv fn AirMissions.find_crews(mut out: AirMissions, hour: map.hour.Hour, ours: u32, still: map.counters.base.Counters) fails { map.hour.Withheld } {
+priv fn AirMissions.find_crews(mut out: AirMissions, hour: map.hour.Hour, ours: u32, still: map.counters.base.Counters, basis: map.world.Basis) fails { map.hour.Withheld } {
     let power = command_power(hour, ours)?
     // The reason why a table is not whole is made once, not for every region.
     let whole = try hour.whole(.AirGroundCrews)
@@ -354,6 +354,8 @@ priv fn AirMissions.find_crews(mut out: AirMissions, hour: map.hour.Hour, ours: 
                 made = if active is .Some(own) { crews_button(own, power, rules.cost) } else { .Err("Ground Crews writer certificate or enabled-byte read is unavailable") }
             }
         } else if still.ground_crews is .Err(why) { made = .Err(why.clone()) }
+        // The card of the button names the region: without a name there is no button either.
+        if made is .Ok(_) && basis.regions.get_view(out.areas[at].area) is .None { made = .Err("strategic region name is unavailable") }
         match made {
             .Ok(button) => { out.areas[at].ground_crews = .Some(button) }
             .Err(why) => count_line(mut out.gaps, "air_mission_mapicon Ground Crews withheld: $why", 1)
