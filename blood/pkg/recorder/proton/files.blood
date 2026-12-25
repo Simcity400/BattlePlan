@@ -1,0 +1,114 @@
+/// The three Windows files, copied to where they can be started.
+namespace recorder.proton
+
+/// Beside the folders of the copies: which of them holds the files of last time, and by what both sides are known again.
+priv const NOTE: str = "last.txt"
+
+/// Copies the three files from `source` into a folder of `cache` that is named after what is in them, and gives that folder. They can't be
+/// started where they lie: an AppImage takes its files away when it ends, and the recorder goes on. Files that are there already and whole
+/// are left alone, so only a new version is copied.
+///
+/// They are read only when their size or a time stamp is another than last time, on either side.
+pub fn lay_out_files(source: str, cache: str) -> str needs { System } fails { Refused } {
+    let root = game.text.join_path(cache, FILES_FOLDER)
+    // Before they are read: whoever changes one of them meanwhile makes the stamp of next time another.
+    let sources = stamps_of(source, true)
+    if sources is .Some(sources) && kept_folder(root, sources) is .Some(folder) { return folder.clone() }
+    let bundle = std.hash.Blake3.new()
+    let hashes: Vec<[u8; 32]> = []
+    for name in WINDOWS_FILES {
+        let path = game.text.join_path(source, name)
+        let hash = hash_of(path) catch { std.sys.IoError { kind, .. } => fail not_prepared(cache, "$path: ${words(kind)}") }
+        bundle.update(hash)
+        hashes.push(hash)
+    }
+    let name = exe.build.hex(bundle.finish())
+    let folder = game.text.join_path(root, name)
+    make_own_folder(folder) catch { std.sys.IoError { kind, .. } => fail not_prepared(cache, words(kind)) }
+    for i in 0..WINDOWS_FILES.len() {
+        let copy = game.text.join_path(folder, WINDOWS_FILES[i])
+        if holds(copy, hashes[i]) { continue }
+        copy_whole(game.text.join_path(source, WINDOWS_FILES[i]), copy, hashes[i], cache)?
+    }
+    if sources is .Some(sources) && stamps_of(folder, false) is .Some(copies) {
+        // Without the note everything is read once more next time, and nothing else is lost.
+        let note = game.text.join_path(root, NOTE)
+        let _ = try record.settings.replace_at(sys.places.stage_path(note), note, std.bytes.of_str(note_text(name, sources, copies)))
+    }
+    folder
+}
+priv fn not_prepared(cache: str, why: str) -> Refused { unavailable("Cannot prepare the Proton recorder in $cache: $why") }
+
+/// The folder of last time, when neither the files here nor their copies there have changed since.
+priv fn kept_folder(root: str, sources: str) -> Option<str> needs { std.sys.Fs } {
+    let note = std.sys.Fs.read_text(game.text.join_path(root, NOTE)) ?? ""
+    let end = std.text.find_byte_in(note, 0, note.len(), '\n')
+    let name = "${note[..end]}"
+    if name.len() != 64 || !std.bytes.of_str(name).all({ byte => (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') }) { return .None }
+    let folder = game.text.join_path(root, name)
+    let copies = stamps_of(folder, false)?
+    if note == note_text(name, sources, copies) { .Some(folder) } else { .None }
+}
+priv fn note_text(name: str, sources: str, copies: str) -> str { "$name\n$sources$copies" }
+
+/// A line for each of the three files in a folder: its size, when it was written and when anything about it changed. Nothing when one is
+/// missing or no file. Behind a link the file counts only where links are `followed`.
+priv fn stamps_of(folder: str, followed: bool) -> Option<str> needs { std.sys.Fs } {
+    let stamps = ""
+    for name in WINDOWS_FILES {
+        let path = game.text.join_path(folder, name)
+        let looked = if followed { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) } else { try std.sys.Fs.stat(path) }
+        let .Ok(about) = looked else { return .None }
+        if !(about.kind is .File) { return .None }
+        stamps.push("${about.len} ${about.modified.ns} ${about.changed.ns}\n")
+    }
+    .Some(stamps)
+}
+
+priv const PIECE: u64 = 65_536
+/// What is in a file, as Rust's `blake3` names it.
+priv fn hash_of(path: str) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let hash = std.hash.Blake3.new()
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    loop {
+        piece.clear()
+        if std.sys.Fs.read_some(file, mut piece)? == 0 { return hash.finish() }
+        hash.update(piece)
+    }
+}
+/// Whether a file, and no link to one, lies there and holds just this.
+priv fn holds(path: str, hash: [u8; 32]) -> bool needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat(path)
+    if !(looked is .Ok(about) && about.kind is .File) { return false }
+    let read = try hash_of(path)
+    if read is .Ok(own) { own == hash } else { false }
+}
+
+/// Copies a file into its place in one step, and only if it still holds what was read before.
+priv fn copy_whole(from_: str, to: str, hash: [u8; 32], cache: str) needs { System } fails { Refused } {
+    let staged = sys.places.stage_path(to)
+    errdefer remove_quietly(staged)
+    // The library copies no link, and Rust what is behind it.
+    let source = sys.files.canonical(from_) ?? from_.clone()
+    // `Replace`, though nothing lies there: the other way needs a second name for a file, which not every disk has.
+    let copied = try std.sys.Fs.copy_file_with(source, staged, std.sys.CopyOptions { overwrite: .Replace, mode: .Default })
+    if copied is .Err(refused) { fail not_prepared(cache, words(refused.kind)) }
+    if !holds(staged, hash) { fail not_prepared(cache, "$from_ changed while preparing the Proton recorder") }
+    let placed = try sys.places.replace(staged, to)
+    if placed is .Err(refused) { fail not_prepared(cache, sys.files.system_words(refused.code)) }
+}
+priv fn remove_quietly(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+/// Makes a folder and those above it that are missing, for this user alone.
+priv fn make_own_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let made = try std.sys.Fs.create_dir_mode(path, 0o700)
+    let .Err(refused) = made else { return }
+    if refused.kind is .Exists { return }
+    let above = game.text.parent_path(path) ?? ""
+    if !(refused.kind is .NotFound) || above.is_empty() { fail std.sys.io(refused.kind, path) }
+    make_own_folder(above)?
+    // Another BattlePlan may have been faster.
+    std.sys.Fs.create_dir_mode(path, 0o700) catch { std.sys.IoError { kind, .. } => if !(kind is .Exists) { fail std.sys.io(kind, path) } }
+}

@@ -1,0 +1,54 @@
+# When the research of a country is known without a gap, and when it isn't.
+writers Research
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+ResearchInputs 9@32+0 technology_handle=1005 technology_present=1 token="radio" classifier=0 level=0 database_index=5
+ResearchInputs 9@32+1 technology_present=0 token="" database_index=0 technology_handle=0 classifier=0 level=0
+ResearchTechnologies 9@32+5 classifier=0 level=0 researched=0
+ResearchTechnologies 9@32+6 classifier=0 level=0 researched=0
+SliceReads ResearchInputs@32+9 sample_hour=100
+hour  # the hour of the reading goes back: nobody can tell any more
+SliceReads ResearchInputs@32+9 sample_hour=99
+hour  # but nothing was missed, so it goes on
+SliceReads ResearchInputs@32+9 sample_hour=102
+hour  # a slot less
+SliceReads ResearchInputs@32+9 sample_hour=103
+ResearchInputs 9@32+1 gone
+hour  # two slots more
+SliceReads ResearchInputs@32+9 sample_hour=104
+ResearchInputs 9@32+1 technology_handle=1006 technology_present=1 token="tanks" classifier=0 level=0 database_index=6
+ResearchInputs 9@32+2 technology_present=0 token="" database_index=0 technology_handle=0 classifier=0 level=0
+hour  # a slot that names nothing
+SliceReads ResearchInputs@32+9 sample_hour=105
+ResearchInputs 9@32+1 technology_handle=1006 technology_present=1 token="" classifier=0 level=0 database_index=6
+hour
+SliceReads ResearchInputs@32+9 sample_hour=106
+ResearchInputs 9@32+1 technology_handle=1006 technology_present=1 token="tanks" classifier=0 level=0 database_index=6
+hour  # a gap in the numbers of the slots
+SliceReads ResearchInputs@32+9 sample_hour=107
+ResearchInputs 9@32+1 gone
+hour
+SliceReads ResearchInputs@32+9 sample_hour=108
+ResearchInputs 9@32+1 technology_handle=1006 technology_present=1 token="tanks" classifier=0 level=0 database_index=6
+hour  # a table is not there
+SliceReads ResearchInputs@32+9 sample_hour=109
+ResearchInputs is unavailable "a test"
+hour
+SliceReads ResearchInputs@32+9 sample_hour=110
+ResearchInputs is complete
+hour  # read again more than a day later
+hour 140
+hour 141
+SliceReads ResearchInputs@32+9 sample_hour=141
+hour  # without the list of technologies
+SliceReads ResearchInputs@32+9 sample_hour=142
+ResearchTechnologies is missing 7
+ResearchInputs 9@32+0 technology_present=0 token="" database_index=0 technology_handle=0 classifier=0 level=0
+hour
+SliceReads ResearchInputs@32+9 sample_hour=143
+ResearchInputs 9@32+0 technology_handle=1005 technology_present=1 token="radio" classifier=0 level=0 database_index=5
+hour  # a number that is no row
+SliceReads ResearchInputs@32+9 sample_hour=144
+ResearchInputs 9@32+1 level=?

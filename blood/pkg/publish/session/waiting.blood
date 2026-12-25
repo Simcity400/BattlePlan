@@ -1,0 +1,141 @@
+/// Recordings of sessions that are over: saving and discarding hours that wait.
+namespace publish.session
+
+/// A recording in its place.
+@derive(Eq)
+pub struct SavedAs {
+    pub path: str
+    /// Why its country is called by its tag, if it is.
+    pub by_tag: Option<str>
+}
+
+/// A name for a recording that is not saved yet, without `.battleplan`.
+@derive(Eq)
+pub struct WaitingName { pub name: str, pub by_tag: Option<str> }
+
+/// The hours of a campaign that wait to be saved, or nothing when none do. `is_undecided` is always false here.
+pub fn unsaved(recordings: str, campaign: str) -> Option<Unsaved> needs { publish.Outside } fails { publish.Failed } {
+    let .Some(path) = locate(recordings, campaign)? else { return .None }
+    let newest = newest_of(path)?
+    if newest.saved == .Some(newest.revision) { return .None }
+    // How far each run goes in the state that was saved last.
+    let saved: Vec<record.file.RunRef> = if newest.saved is .Some(place) { runs_at(path, place)? } else { [] }
+    let hours = publish.live.Hours {}
+    for run in runs_at(path, newest.revision)? {
+        let first = run.first
+        if saved.find_index({ held => held.run == run.run }) is .Some(at) && saved[at].through >= saved[at].first {
+            if saved[at].through >= run.through { continue }
+            first = std.num.max(first, saved[at].through + 1)
+        }
+        if first > run.through { continue }
+        hours.count += (run.through.to_i64() - first.to_i64() + 1).to_u64()
+        hours.span = publish.names.widened(hours.span, (first, run.through))
+    }
+    let (first_hour, last_hour): (Option<i32>, Option<i32>) = if hours.span is .Some((first, last)) { (.Some(first), .Some(last)) } else { (.None, .None) }
+    .Some(Unsaved { hours: hours.count, first_hour, last_hour, bytes: waiting_bytes(path), is_undecided: false })
+}
+
+/// The runs of a recording at one of its revisions.
+priv fn runs_at(path: str, place: record.file.RevisionPlace) -> Vec<record.file.RunRef> needs { publish.Outside } fails { publish.Failed } {
+    let container = record.file.Container.open_until(path, place.length) catch { why => fail failure(path, why.text()) }
+    defer container.close()
+    container.runs.clone()
+}
+
+/// How many bytes wait of a campaign, in the session's journal and in the recording. Nothing when that can't be told.
+pub fn unsaved_bytes(places: Places, campaign: str) -> Option<u64> needs { publish.Outside } {
+    let folder = places.campaign(campaign)
+    let bytes: u64 = 0
+    let .Ok(segments) = try record.journal.segments(folder) else { return .None }
+    for segment in segments {
+        let .Ok(there) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(game.text.join_path(folder, segment.text()))) else { return .None }
+        bytes += there.len
+    }
+    let .Ok(located) = try locate(places.recordings, campaign) else { return .None }
+    let .Some(path) = located else { return .Some(bytes) }
+    let .Ok(newest) = try record.session.Newest.of(path) else { return .None }
+    .Some(bytes + newest.revision.length.saturating_sub(if newest.saved is .Some(saved) { saved.length } else { 0 }))
+}
+
+/// Saves what waits of a campaign and gives the recording its place and name. Nothing when there is none.
+pub fn save_waiting(recordings: str, campaign: str, naming: Naming) -> Option<SavedAs> needs { publish.Outside } fails { publish.Failed } {
+    let lock = names_lock(recordings)?
+    let done = try save_waiting_locked(recordings, campaign, naming)
+    lock.release()
+    done?
+}
+
+priv fn save_waiting_locked(recordings: str, campaign: str, naming: Naming) -> Option<SavedAs> needs { publish.Outside } fails { publish.Failed } {
+    let .Some(path) = locate(recordings, campaign)? else { return .None }
+    let placed = save_located(Places { session: "", recordings: recordings.clone() }, campaign, path, naming, .Ended { through: .None, heard: .None })?
+    if placed.unrenamed is .Some(why) { say(why) }
+    .Some(SavedAs { path: placed.path, by_tag: placed.by_tag })
+}
+
+/// The same for a session that was recovered, if its hours are really the last ones in the recording. `session_id` is the
+/// session's own number.
+pub fn save_recovered(places: Places, session_id: u64, campaign: str, naming: Naming) -> SavedAs needs { publish.Outside } fails { publish.Failed } {
+    let lock = names_lock(places.recordings)?
+    let done = try save_recovered_locked(places, session_id, campaign, naming)
+    lock.release()
+    done?
+}
+
+priv fn save_recovered_locked(places: Places, session_id: u64, campaign: str, naming: Naming) -> SavedAs needs { publish.Outside } fails { publish.Failed } {
+    let .Some(path) = locate(places.recordings, campaign)? else { fail failure(places.recordings, "no recording of campaign $campaign") }
+    let newest = newest_of(path)?
+    let cursors = records_of(path)?.cursors
+    let source = source_of(places.session)?
+    let is_own = !cursors.is_empty() && cursors[cursors.len() - 1].finished && cursors[cursors.len() - 1].source == source && cursors[cursors.len() - 1].session == session_id
+    if !is_own { fail failure(path, "the latest hours do not belong to this finished session") }
+    if newest.saved == .Some(newest.revision) && !is_unsaved_recording(path) { return SavedAs { path, by_tag: .None } }
+    let placed = save_located(places, campaign, path, naming, .Ended { through: .None, heard: .None })?
+    if placed.unrenamed is .Some(why) { say(why) }
+    SavedAs { path: placed.path, by_tag: placed.by_tag }
+}
+
+/// What the recording will be called when it is saved. Nothing when it can't be told, or when there is none.
+pub fn waiting_name(recordings: str, campaign: str, naming: Naming) -> Option<WaitingName> needs { publish.Outside } {
+    let .Ok(located) = try locate(recordings, campaign) else { return .None }
+    let .Some(path) = located else { return .None }
+    let .Some(contents) = contents_in(path) else { return .None }
+    name_when_saved(contents, recordings, campaign, path, naming)
+}
+
+/// Takes away what waits of a campaign: the hours after the last save, or the whole recording when nothing was saved.
+pub fn discard_waiting(recordings: str, campaign: str) needs { publish.Outside } fails { publish.Failed } {
+    let lock = names_lock(recordings)?
+    let done = try discard_waiting_locked(recordings, campaign)
+    lock.release()
+    done?
+}
+
+priv fn discard_waiting_locked(recordings: str, campaign: str) needs { publish.Outside } fails { publish.Failed } {
+    let located = locate(recordings, campaign) catch { publish.Failed { why } => fail publish.Failed { why: "$why; nothing discarded" } }
+    if located is .Some(path) { cut(path, campaign, .Saved)? }
+}
+
+/// Writes down that everything goes that a session wrote of a campaign. `reconcile_session` carries it out.
+pub fn note_discard(places: Places, campaign: str) needs { publish.Outside } fails { publish.Failed } {
+    let lock = names_lock(places.recordings)?
+    let done = try note_discard_locked(places.campaign(campaign), places, campaign, .Session, .None)
+    lock.release()
+    done?
+}
+
+/// The campaigns with a discard that is not carried out yet.
+pub fn noted_discards(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
+    let campaigns: Vec<str> = []
+    for name in campaigns_being_written(session)? { if read_writing(game.text.join_path(session, name))? is .Some(writing) && writing.is_discarding { campaigns.push(name.clone()) } }
+    campaigns
+}
+
+/// Carries out every discard that was written down.
+pub fn reconcile_session(places: Places) needs { publish.Outside } fails { publish.Failed } {
+    let lock = names_lock(places.recordings)?
+    let done = try reconcile_locked(places)
+    lock.release()
+    done?
+}
+
+priv fn reconcile_locked(places: Places) needs { publish.Outside } fails { publish.Failed } { for name in campaigns_being_written(places.session)? { finish_discard(places, name, .None)? } }

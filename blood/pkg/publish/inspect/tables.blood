@@ -1,0 +1,138 @@
+/// How each table stands over all hours of a recording. The directory of a run says it for whole stretches, so no hour is read for it.
+namespace publish.inspect
+
+/// Hours of a branch in which a table had less than all of its rows, always for the same reason.
+struct Issue { branch: u64, first: i32, last: i32, reason: str }
+
+/// In how many hours a table stood how.
+struct Counted { complete: u64, truncated: u64, unavailable: u64, issues: Vec<Issue> }
+
+/// One for each table, by its number.
+fn count_tables(on: record.file.Recording, kept: record.hour.Kept, held: record.session.RecordedCampaign) -> Vec<Counted> needs { record.file.Reading, std.tasks.Tasks } {
+    let tables: Vec<record.tables.Table> = [std.arena.Ordinal.of(id) for id in 0..record.tables.TABLE_COUNT]
+    std.tasks.par_map_dynamic(tables, 1) { table => count_table(on, kept, held, table) }
+}
+
+priv fn count_table(on: record.file.Recording, kept: record.hour.Kept, held: record.session.RecordedCampaign, table: record.tables.Table) -> Counted needs { record.file.Reading, std.tasks.Tasks } {
+    let counted = Counted { complete: 0, truncated: 0, unavailable: 0, issues: [] }
+    if !table.is_recorded_in(held.capture_mode) { return counted }
+    let id: record.file.TableId = .Recorded(table.id())
+    for span in held.spans {
+        let .Some(run) = on.run(span.run) else { continue }
+        let .Some(directory) = run.directory.table(id) else {
+            // The first format could not name every table, so there it counts as not recorded.
+            if !on.container.cannot_name(id) { counted.tell(span.branch, span.first_hour, span.last_hour, .Unavailable { reason: "${table.name()} ${record.tables.NOT_IN_SESSION}" }) }
+            continue
+        }
+        let changed = changed_kind(table, directory)
+        let lacking = lacking_column(table, directory)
+        let hour = span.first_hour
+        loop {
+            let (stand, until) = stand_at(run, directory, hour)
+            let last = std.num.min(until, span.last_hour)
+            if changed is .Some(reason) && stand.has_rows() {
+                counted.tell(span.branch, hour, last, .Unavailable { reason })
+            } else if lacking is .Some(reason) && stand.has_rows() {
+                counted.tell_rows(on, kept, id, span, hour, last, stand, reason)
+            } else {
+                counted.tell(span.branch, hour, last, stand)
+            }
+            if last >= span.last_hour { break }
+            hour = last + 1
+        }
+    }
+    counted
+}
+
+/// How a table stands at an hour, and the last hour in which it stands so.
+priv fn stand_at(run: record.file.Run, directory: record.file.TableDirectory, hour: i32) -> (record.derive.Stand, i32) {
+    let next = directory.standings.view_of().partition_point({ standing => standing.from <= hour })
+    let until = if next < directory.standings.len() { directory.standings[next].from - 1 } else { std.i32.MAX }
+    if next == 0 { return (.Complete, until) }
+    let stand: record.derive.Stand = match directory.standings[next - 1].standing {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } | .Withheld { reason } => .Unavailable { reason: run.words.get_cloned(reason.to_u64()) ?? "" }
+        .NotRecorded { .. } => .NotRecorded { capture: directory.capture }
+    }
+    (stand, until)
+}
+
+/// Why nothing of a table can be read whose column another build recorded in another kind.
+priv fn changed_kind(table: record.tables.Table, directory: record.file.TableDirectory) -> Option<str> {
+    let columns = table.columns()
+    for column in directory.columns {
+        let .Value(index) = column.field else { continue }
+        if index.to_u64() >= columns.len() { continue }
+        let expected: record.file.ColumnKind = if columns[index.to_u64()].kind.is_number() { .Number } else { .Bytes }
+        if column.kind != expected { return .Some("changed table: ${table.name()} column $index was recorded as ${kind_name(column.kind)}; this build's schema expects ${kind_name(expected)}") }
+    }
+    .None
+}
+priv fn kind_name(kind: record.file.ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
+
+/// Why the rows of a table can't be told whose recorder did not know one of the columns yet.
+priv fn lacking_column(table: record.tables.Table, directory: record.file.TableDirectory) -> Option<str> {
+    let columns = table.columns()
+    for at in 0..columns.len() {
+        if columns[at].may_lack || directory.column(.Value(at.to_u16())).is_some() { continue }
+        return .Some("${table.name()}.${columns[at].name} is not recorded and its row cannot say so")
+    }
+    .None
+}
+
+/// Such a table is whole only in the hours in which it has no row.
+priv fn Counted.tell_rows(mut counted: Counted, on: record.file.Recording, kept: record.hour.Kept, table: record.file.TableId, span: record.session.Span, first: i32, last: i32, stand: record.derive.Stand, reason: str) needs { record.file.Reading, std.tasks.Tasks } {
+    let hour = first
+    loop {
+        let planes = record.hour.read(on, kept, [record.hour.Wish { table, fields: [], rows: .All }], [record.file.RunHour { run: span.run, hour }])
+        let has_row = false
+        for place in 0..planes[0].len() { if planes[0].shows(place) { has_row = true } }
+        let through = std.num.max(hour, std.num.min(last, planes[0].held.until - 1))
+        counted.tell(span.branch, hour, through, if has_row { .Unavailable { reason: reason.clone() } } else { stand })
+        if through >= last { return }
+        hour = through + 1
+    }
+}
+
+priv fn Counted.tell(mut counted: Counted, branch: u64, first: i32, last: i32, stand: record.derive.Stand) {
+    let hours = (last.to_i64() - first.to_i64() + 1).to_u64()
+    let reason: str = match stand {
+        .Complete => {
+            counted.complete += hours
+            return
+        }
+        .NotRecorded { .. } => return
+        .Truncated { missing } => {
+            counted.truncated += hours
+            "truncated; $missing rows not read"
+        }
+        .Unavailable { reason: why } => {
+            counted.unavailable += hours
+            "unavailable; $why"
+        }
+    }
+    let count = counted.issues.len()
+    let goes_on = count > 0 && counted.issues[count - 1].branch == branch && counted.issues[count - 1].last.to_i64() + 1 == first.to_i64() && counted.issues[count - 1].reason == reason
+    if goes_on { counted.issues[count - 1].last = last } else { counted.issues.push(Issue { branch, first, last, reason }) }
+}
+
+/// The sums, a line for each table that was recorded at all.
+fn say_tables(counted: [Counted], hours: u64, say: str -> ()) {
+    say("hours=$hours read_times=not_recorded pool_max_bytes=not_recorded dropped_counter_max=not_recorded")
+    if hours == 0 { return }
+    say("table complete truncated unavailable")
+    for id in 0..counted.len() {
+        let own: view Counted = counted[id]
+        if own.complete + own.truncated + own.unavailable > 0 { say("${name_of(id)} ${own.complete} ${own.truncated} ${own.unavailable}") }
+    }
+}
+
+fn say_issues(counted: [Counted], say: str -> ()) {
+    for id in 0..counted.len() { for issue in counted[id].issues { say("table_gap branch=${issue.branch} table=${name_of(id)} hours=${issue.first}..=${issue.last}: ${issue.reason}") } }
+}
+
+priv fn name_of(id: u64) -> str {
+    let table: record.tables.Table = std.arena.Ordinal.of(id)
+    table.name()
+}

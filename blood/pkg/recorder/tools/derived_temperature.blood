@@ -1,0 +1,120 @@
+/// Whether the temperatures that are worked out from the last whole reading are those that the recorder saw. Each hour has a number that
+/// stands for all temperatures, and each whole reading is compared with what the hours before it lead to.
+namespace recorder.tools
+
+struct TemperatureCheck {
+    plan: Result<record.tables.domains.weather.temperature.Plan, str>
+    memo: record.tables.domains.weather.temperature.Memo
+    scratch: record.tables.domains.weather.temperature.Scratch
+    /// The branch and the temperatures of the hour before, when they were proven.
+    before: Option<(u64, record.tables.domains.weather.temperature.Simulation)>
+    refused: std.BTreeMap<str, u64>
+    listed: Vec<str>
+    anchored_hours: u64 = 0
+    witness_equal: u64 = 0
+    witness_mismatches: u64 = 0
+    anchors_compared: u64 = 0
+    anchor_rows_equal: u64 = 0
+    anchor_rows_differing: u64 = 0
+    anchor_cursors_differing: u64 = 0
+    anchors_unproven: u64 = 0
+}
+fn TemperatureCheck.new(own: Result<game.weather.temperature.Content, str>) -> TemperatureCheck {
+    let plan: Result<record.tables.domains.weather.temperature.Plan, str> = match own { .Ok(found) => .Ok(record.tables.domains.weather.temperature.Plan.new(found)), .Err(why) => .Err(why.clone()) }
+    TemperatureCheck { plan, memo: record.tables.domains.weather.temperature.Memo.new(), scratch: record.tables.domains.weather.temperature.Scratch.new(), before: .None, refused: std.BTreeMap.new(), listed: [] }
+}
+priv fn TemperatureCheck.tell(mut check: TemperatureCheck, line: str) { if check.listed.len() < LISTED { check.listed.push(line.clone()) } }
+
+fn TemperatureCheck.observe(mut check: TemperatureCheck, branch: u64, hour: i32, weather: Result<Vec<record.tables.domains.weather.WeatherProvinceRow>, record.Invalid>) {
+    match weather {
+        .Ok(rows) => if is_anchored(rows) { check.compare(branch, hour, rows) } else { check.pass_over("temperature anchor not recorded") }
+        .Err(refused) => check.pass_over(refused.why)
+    }
+}
+priv fn is_anchored(rows: [record.tables.domains.weather.WeatherProvinceRow]) -> bool { !rows.is_empty() && (try rows[0].temperature().known()) is .Ok(.Anchored(_)) }
+priv fn TemperatureCheck.pass_over(mut check: TemperatureCheck, why: str) {
+    count_in(mut check.refused, why, 1)
+    check.before = .None
+}
+
+priv const DIFFERS_FROM_WITNESS: str = "differ from the recorded witness"
+
+priv fn TemperatureCheck.compare(mut check: TemperatureCheck, branch: u64, hour: i32, rows: Vec<record.tables.domains.weather.WeatherProvinceRow>) {
+    check.anchored_hours += 1
+    let held = std.mem.replace(mut check.before, .None)
+    if rows[0].temperature_pass is .Value(.Some(pass)) && pass.anchor == hour {
+        let is_next = if held is .Some(own) { own.0 == branch && own.1.hour.checked_add(1) == .Some(hour) } else { false }
+        if is_next && pass.anchor_seed is .Some(seed) && check.plan.is_ok() {
+            if move held is .Some((_, worked_out)) { check.compare_anchor(branch, hour, rows, move worked_out, seed, pass.cursor) }
+        } else { check.anchors_unproven += 1 }
+    }
+    let refusal: Option<str> = .None
+    if (try check.memo.states(branch, hour, rows, check.plan, .None)) is .Err(refused) { refusal = .Some(refused.why.clone()) }
+    let .Some(why) = refusal else {
+        check.witness_equal += 1
+        if check.memo.simulation() is .Some(own) { check.before = .Some((branch, own.clone())) }
+        return
+    }
+    if why.contains(DIFFERS_FROM_WITNESS) {
+        check.witness_mismatches += 1
+        check.tell("branch $branch hour $hour: $why")
+    } else { count_in(mut check.refused, why, 1) }
+}
+/// A whole reading beside what the hour before leads to with the reading's own seed.
+priv fn TemperatureCheck.compare_anchor(mut check: TemperatureCheck, branch: u64, hour: i32, rows: [record.tables.domains.weather.WeatherProvinceRow], move worked_out: record.tables.domains.weather.temperature.Simulation, seed: u32, cursor: i32) {
+    check.anchors_compared += 1
+    let advanced: Result<(), game.Refused> = match check.plan { .Ok(plan) => try worked_out.advance(plan, .Some(seed), false, mut check.scratch), .Err(_) => return }
+    if advanced is .Err(refused) {
+        count_in(mut check.refused, refused.why, 1)
+        return
+    }
+    let (here, there) = (rows.len(), worked_out.states.len())
+    if here != there {
+        check.anchor_rows_differing += if here > there { here - there } else { there - here }
+        check.tell("branch $branch hour $hour: $here anchored rows, derived $there")
+    }
+    if worked_out.cursor != cursor {
+        check.anchor_cursors_differing += 1
+        check.tell("branch $branch hour $hour: anchor cursor $cursor, derived ${worked_out.cursor}")
+    }
+    for at in 0..std.num.min(here, there) {
+        let known = try rows[at].temperature().known()
+        let is_same = if known is .Ok(.Anchored(state)) { state == worked_out.states[at] } else { false }
+        if is_same {
+            check.anchor_rows_equal += 1
+            continue
+        }
+        check.anchor_rows_differing += 1
+        if check.listed.len() < LISTED { check.listed.push("branch $branch hour $hour province ${rows[at].id}: anchored ${shown_record(known)}, derived ${shown_state(worked_out.states[at])}") }
+    }
+}
+priv fn shown_state(state: record.tables.domains.weather.temperature.State) -> str { "State { temperature: ${state.temperature}, drift: ${state.drift}, staged: ${state.staged}, working: ${state.working} }" }
+priv fn shown_record(known: Result<record.tables.domains.weather.TemperatureRecord, game.Refused>) -> str {
+    match known {
+        .Ok(.Anchored(state)) => "Ok(Anchored(${shown_state(state)}))"
+        .Ok(.AtHour(value)) => "Ok(AtHour($value))"
+        .Ok(.NotRecorded) => "Ok(NotRecorded)"
+        .Err(refused) => "Err(${game.text.quoted(refused.why)})"
+    }
+}
+
+fn TemperatureCheck.shortfall(check: TemperatureCheck) -> Shortfall {
+    let refused: u64 = 0
+    check.refused.for_each { _, count => refused += count }
+    Shortfall { differing: check.witness_mismatches + check.anchor_rows_differing + check.anchor_cursors_differing, incomplete: refused }
+}
+fn TemperatureCheck.lines(check: TemperatureCheck, own: Result<game.weather.temperature.Content, str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    match own {
+        .Ok(found) => {
+            let active: u64 = 0
+            for province in found.provinces { if province.active { active += 1 } }
+            lines.push("temperature content: ${found.provinces.len()} weather slots, $active active, window ${found.settings.provinces_per_update}, smoothing ${found.settings.smoothing}, max change ${found.settings.max_change}, ${found.settings.terrain.len()} terrain modifiers")
+        }
+        .Err(why) => lines.push("temperature content refused: $why")
+    }
+    lines.push("WeatherProvinces anchored temperatures: ${check.anchored_hours} hours; derivation equal to the read witness ${check.witness_equal}, witness mismatches ${check.witness_mismatches}; anchors after a proven pass ${check.anchors_compared} (rows equal ${check.anchor_rows_equal}, rows differing ${check.anchor_rows_differing}, cursors differing ${check.anchor_cursors_differing}), anchors without one ${check.anchors_unproven}")
+    check.refused.for_each { why, count => lines.push("  refused ($why): $count") }
+    for line in check.listed { lines.push("  mismatch: $line") }
+    lines
+}

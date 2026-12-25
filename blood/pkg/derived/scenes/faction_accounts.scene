@@ -1,0 +1,42 @@
+# Whose an account is, also of a country that has left its faction.
+writers FactionAccounts
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+CountryLinks 12 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+Countries 7 canonical_slot=6 tag="ITA"
+CountryLinks 7 canonical_slot=6
+FactionMembers 9 faction=500
+FactionMembers 8 faction=500
+FactionAccounts 1@64 country=9
+FactionAccounts 2@64 country=8
+FactionAccounts 3@64 country=7
+FactionAccounts 3@64+1@32 country=9
+hour  # one leaves; its account stays with it
+FactionMembers 8 gone
+hour  # its account names another country
+FactionAccounts 2@64 country=7
+hour
+FactionAccounts 2@64 country=8
+hour  # by its second number a country is in another faction as well: nobody can tell
+FactionMembers 12 faction=600
+hour
+FactionMembers 12 gone
+FactionMembers 8 faction=500
+hour
+FactionMembers 8 gone
+hour  # a member that is no country
+FactionMembers 55 faction=500
+hour
+FactionMembers 55 gone
+FactionMembers 8 faction=500
+hour
+FactionMembers 8 gone
+resume
+hour 113  # hours are missing: nobody knows any more that it only left
+hour
+FactionMembers 7 faction=600
+FactionAccounts 1@64 gone

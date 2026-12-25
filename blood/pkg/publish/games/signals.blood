@@ -1,0 +1,136 @@
+/// What the recorder and the collector tell each other through Windows, and where the game and its files are.
+namespace publish.games
+
+/// An event with a name, which stays set until somebody resets it.
+pub linear struct Event { priv handle: u64 }
+
+/// Makes one, or opens the one that has this name.
+pub fn Event.create(name: str) -> Event needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let handle = Native.event(0, 1, 0, wide(name))
+    if handle == 0 { fail refused() }
+    Event { handle }
+}
+
+/// `EVENT_MODIFY_STATE` and `SYNCHRONIZE`.
+priv const SET_AND_WAIT: u32 = 0x2 | 0x10_0000
+
+/// Refused when there is none.
+pub fn Event.open(name: str) -> Event needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let handle = Native.open_event(SET_AND_WAIT, 0, wide(name))
+    if handle == 0 { fail refused() }
+    Event { handle }
+}
+pub fn Event.close(move event: Event) needs { Native } {
+    let Event { handle } = move event
+    if std.os.target() is .Windows { let _ = Native.close(handle) }
+}
+pub fn Event.set(event: Event) needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    if Native.set_event(event.handle) == 0 { fail refused() }
+}
+pub fn Event.is_set(event: Event) -> bool needs { Native, sys.files.Native } fails { publish.Failed } { is_signaled(event.handle)? }
+
+/// For `sys.threads.wait_for`, which waits without keeping a place in the pool of tasks:
+///
+/// ```
+/// match sys.threads.wait_for([done.handle(), process.handle()], .Some(1_000)) {
+///     .Some(0) => ..                                                         // the collector is done
+///     .Some(_) => ..                                                         // the game has ended
+///     .None => ..                                                            // a second went by
+/// }
+/// ```
+pub fn Event.handle(event: Event) -> u64 { event.handle }
+
+/// A name that only one program on this computer holds. It ends with the program at the latest.
+pub linear struct Claim { priv handle: u64 }
+
+priv const ACCESS_DENIED: u32 = 5
+priv const ALREADY_EXISTS: u32 = 183
+
+/// Nothing when another program holds it.
+pub fn Claim.take(name: str) -> Option<Claim> needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let units = wide(name)
+    Native.forget_error(0)
+    let handle = Native.mutex(0, 0, units)
+    let code = Native.last_error()
+    if handle == 0 {
+        // Somebody else made it whose rights we don't have.
+        if code == ACCESS_DENIED { return .None }
+        fail publish.Failed { why: sys.files.system_words(code) }
+    }
+    if code == ALREADY_EXISTS {
+        let _ = Native.close(handle)
+        return .None
+    }
+    .Some(Claim { handle })
+}
+pub fn Claim.release(move claim: Claim) needs { Native } {
+    let Claim { handle } = move claim
+    if std.os.target() is .Windows { let _ = Native.close(handle) }
+}
+
+/// `HKEY_CURRENT_USER` and `HKEY_LOCAL_MACHINE`.
+priv const PERSON: i64 = -2_147_483_647
+priv const COMPUTER: i64 = -2_147_483_646
+/// `RRF_RT_REG_SZ`, and `RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND` for a text with names of variables in it.
+priv const A_TEXT: u32 = 0x2
+priv const WITH_VARIABLES: u32 = 0x4 | 0x1000_0000
+
+/// A text of the registry, or nothing when there is none.
+priv fn registry_text(key: i64, path: str, name: str, flags: u32) -> Option<Vec<u16>> needs { Native } {
+    if !(std.os.target() is .Windows) { return .None }
+    let units: Vec<u16> = Vec.filled(LONGEST_PATH, 0u16)
+    let bytes = (LONGEST_PATH * 2).to_u32()
+    if Native.registry_text(key, wide(path), wide(name), flags, 0, mut units, mut bytes) != 0 { return .None }
+    .Some(units)
+}
+
+priv fn until_zero(units: [u16]) -> str {
+    let length: u64 = 0
+    while length < units.len() && units[length] != 0 { length += 1 }
+    game.text.from_utf16(units[..length])
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    looked is .Ok(found) && found.kind is .Dir
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    looked is .Ok(found) && found.kind is .File
+}
+
+/// The game's folder below somebody's documents.
+priv fn below_documents(documents: str) -> str { game.text.join_path(game.text.join_path(documents, "Paradox Interactive"), "Hearts of Iron IV") }
+
+/// The player's folder of the game: below the Documents that Windows names, or in OneDrive or the user's profile.
+pub fn user_folder() -> str needs { Native, std.sys.Fs, std.sys.Env } fails { publish.Failed } {
+    if registry_text(PERSON, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "Personal", A_TEXT | WITH_VARIABLES) is .Some(units) && std.os.target() is .Windows {
+        let whole: Vec<u16> = Vec.filled(LONGEST_PATH, 0u16)
+        let length = Native.expand(units, mut whole, LONGEST_PATH.to_u32()).to_u64()
+        if length > 0 && length <= LONGEST_PATH {
+            let folder = below_documents(game.text.from_utf16(whole[..length - 1]))
+            if is_folder(folder) { return folder }
+        }
+    }
+    for variable in ["OneDrive", "USERPROFILE"] {
+        let .Some(root) = std.sys.Env.var(variable) else { continue }
+        let folder = below_documents(game.text.join_path(root, "Documents"))
+        if is_folder(folder) { return folder }
+    }
+    fail publish.Failed { why: "Paradox user directory was not found in the registry or Documents; pass --user-dir" }
+}
+
+/// Where Steam installed the game.
+pub fn game_folder() -> str needs { Native, std.sys.Fs } fails { publish.Failed } {
+    for path in ["SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360", "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360"] {
+        let .Some(units) = registry_text(COMPUTER, path, "InstallLocation", A_TEXT) else { continue }
+        let folder = until_zero(units)
+        if is_file(game.text.join_path(folder, PROGRAM)) { return folder }
+    }
+    fail publish.Failed { why: "Steam the game installation was not found in the registry; pass --game-dir" }
+}

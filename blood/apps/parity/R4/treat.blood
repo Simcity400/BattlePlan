@@ -17,7 +17,7 @@ priv fn treat_into(container: record.file.Container, into: str, options: [str]) 
     let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
     // The Rust app of format 1 kept its results in the recording. Today they are worked out by other rules.
     let outdated: Vec<str> = [form.name.clone() for form in container.root.forms if container.format < 6 && !form.name.starts_with("recorder.")]
-    record.write.treat(container, move fd, [], outdated, shares_of(options), record.write.Stop.new())?
+    record.write.treat(container, move fd, [], [], outdated, shares_of(options), record.write.Stop.new())?
 }
 
 /// How sections are shared, to try others: raw kilobytes together and apart, `column` or `time`, raw bytes of a bundle.

@@ -2,10 +2,15 @@
 /// themselves are compared, hour by hour. Whoever puts a treated recording into the place of the old one asks this first.
 namespace record.write
 
+/// What the names of the sections begin with that hold what the map shows of a run (`record.looks.section_of`). They are worked out
+/// from the tables.
+priv const LOOKS: str = "map-looks."
+
 /// Fails unless both recordings hold the same facts, records, runs, words, rows and logs, the same state of the recorder, the same
-/// other sections, and every cell the same at every hour. What format 1 can't name must stand there as not recorded. What may be missing: tables that are worked out from the others, those
-/// that only a recorder needs that goes on, the recorder's places of rows, and the marks of which rows were read in a table that
-/// was always read whole. Its threads look often whether to `stop`. It holds about `ROOM` bytes of cells at a time.
+/// other sections, and every cell the same at every hour. What format 1 can't name must stand there as not recorded. What may be
+/// missing or another: tables and sections that are worked out from the others, tables that only a recorder needs that goes on, the
+/// recorder's places of rows, and the marks of which rows were read in a table that was always read whole. Its threads look often
+/// whether to `stop`. It holds about `ROOM` bytes of cells at a time.
 pub fn tells_the_same(container: record.file.Container, treated: record.file.Container, stop: Stop) needs { Writing } fails { NotWritten } {
     let unpacker = record.file.Unpacker.open()
     let done = try tells(container, treated, mut unpacker, stop)
@@ -44,7 +49,7 @@ priv fn tells(container: record.file.Container, treated: record.file.Container, 
     if records_of(container, mut unpacker)? != records_of(treated, mut unpacker)? { fail differs("the recorder's records") }
     if caller_state(container, mut unpacker)? != caller_state(treated, mut unpacker)? { fail differs("the recorder's own state") }
     for held in container.root.named {
-        if held.name == LAYOUT_NAME || APP_NAMES.any({ name => held.name == name }) { continue }
+        if held.name == LAYOUT_NAME || held.name.starts_with(LOOKS) || APP_NAMES.any({ name => held.name == name }) { continue }
         stop.check()?
         let .Some(at) = treated.root.named.find_index({ other => other.name == held.name }) else { fail differs("section ${held.name}") }
         if !same_section(container, held.extent, treated, treated.root.named[at].extent, mut unpacker)? { fail differs("section ${held.name}") }
@@ -249,7 +254,7 @@ priv fn same_rows(container: record.file.Container, table: record.file.TableDire
     keys == others
 }
 
-fn table_keys(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> Vec<record.file.Key> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn table_keys(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> Vec<record.file.Key> needs { record.file.Reading } fails { record.file.Refused } {
     let sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
     sections.keys(table.key_blocks)?
 }
@@ -417,17 +422,6 @@ priv fn same_planes(plane: record.file.Plane, other: record.file.Plane) -> bool 
     if plane.kind != other.kind || plane.len() != other.len() { return false }
     for row in 0..plane.len() { if !Cell.in_plane(plane, row).same(Cell.in_plane(other, row)) { return false } }
     true
-}
-
-/// All rows of a log.
-fn whole_log(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> record.file.LogRows needs { record.file.Reading } fails { record.file.Refused } {
-    let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
-    let whole = new_log_rows(0, kinds)
-    for block in table.log_blocks {
-        let rows = container.log_rows(table, block, mut unpacker)?
-        for row in 0..rows.born.len() { copy_log_row(mut whole, rows, row)? }
-    }
-    whole
 }
 
 priv fn all_amendments(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> record.file.Amendments needs { record.file.Reading } fails { record.file.Refused } {

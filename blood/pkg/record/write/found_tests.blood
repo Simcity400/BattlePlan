@@ -90,7 +90,7 @@ test "a treated recording holds the same cells, and tables that save too little 
         let cheap = found_table("finding.cheap", false, 1)?
         let dear = found_table("finding.dear", true, 1)?
         dear.worth = 9
-        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [cheap, dear.clone()], [], SHARES, Stop.new())?
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [cheap, dear.clone()], [], [], SHARES, Stop.new())?
         assert treated.left_out == 0 && told("b")? == "finding.cheap 1: 3 rows, 0 193 finding.cheap 2; finding.dear 1: 3 rows, 1050 193 finding.dear 2; "
         let laid = record.file.Container.open("b", .Today)?
         defer laid.close()
@@ -100,17 +100,17 @@ test "a treated recording holds the same cells, and tables that save too little 
         assert laid_out_by(laid, mut unpacker) == .Some(record.layout.VERSION.to_u64()) && laid_out_by(container, mut unpacker) == .None
         // A table as large as the recording itself.
         let large = large_table(160_000)?
-        let second = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [large, dear], [], SHARES, Stop.new())?
+        let second = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [large, dear], [], [], SHARES, Stop.new())?
         assert second.left_out == 1 && told("c")? == "finding.dear 1: 3 rows, 1050 193 finding.dear 2; "
         // The limit is that of the recording as the Rust app packs it, not of how long it is now.
-        let bare = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        let bare = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
         assert bare.plain * 5 < bare.before * 4 && bare.after <= bare.plain / 100 * (100 + MOST_GROWN)
         let room = bare.plain / 100 * (100 + MOST_GROWN) - bare.after
         let (beyond, within) = (large_table(room / 10 * 11)?, large_table(room / 10 * 7)?)
-        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [beyond], [], SHARES, Stop.new())?
+        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [beyond], [], [], SHARES, Stop.new())?
         // Its name still stands among the forms.
-        assert third.left_out == 1 && third.after < bare.after + 64 && told("e")? == ""
-        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [within], [], SHARES, Stop.new())?
+        assert third.left_out == 1 && third.after < bare.after + 96 && told("e")? == ""
+        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [within], [], [], SHARES, Stop.new())?
         assert fourth.left_out == 0 && fourth.after <= bare.plain / 100 * (100 + MOST_GROWN)
     }
 }
@@ -123,7 +123,7 @@ test "a recording that small sections would make too long keeps its own and is o
         tighten(container, std.sys.Fs.open("small", .ReadWriteCreate)?, Stop.new())?
         let tight = std.sys.Fs.read("small")?.len()
         let tiny = Shares { together: 1, apart: 1, unread: 1, ..SHARES }
-        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], tiny, Stop.new())?
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], tiny, Stop.new())?
         assert !treated.is_laid_out
         // With the same sections only the mark comes on top, and what was weighed is all but the root.
         assert treated.after > tight && treated.after - tight < 200
@@ -218,7 +218,7 @@ test "tables that are refused leave the ones that are there and their version al
         broken[6].name = "another"
         for table in broken {
             assert (try writer.add_found([table.clone()])) is .Err(.Misused { .. })
-            assert (try treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [table.clone()], [], SHARES, Stop.new())) is .Err(.Misused { .. })
+            assert (try treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [table.clone()], [], [], SHARES, Stop.new())) is .Err(.Misused { .. })
             std.sys.Fs.remove("b")?
         }
         assert (try writer.add_found([found_table("finding.one", false, 2)?, found_table("finding.one", false, 2)?])) is .Err(.Misused { .. })
@@ -238,20 +238,20 @@ test "a treatment keeps the tables of runs that get none, and says which there w
         // The run of a recorder that broke off has none until the pass.
         let later = found_table("finding.one", false, 1)?
         later.run = 1
-        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [later.clone()], [], SHARES, Stop.new())?
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [later.clone()], [], [], SHARES, Stop.new())?
         assert treated.left_out == 0 && same_after("a", "b")?
         let kept = "finding.one 1: 3 rows, 0 193 finding.one 2; finding.two 1: 3 rows, 1050 193 finding.two 2; "
         assert told("b")? == "${kept}finding.one 1: 3 rows, 0 193 finding.one 2; "
         // Of another version, it counts for the tables of every run.
         later.version = 2
-        let _ = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [later.clone()], [], SHARES, Stop.new())?
+        let _ = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [later.clone()], [], [], SHARES, Stop.new())?
         assert same_after("a", "c")? && told("c")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 2: 3 rows, 0 193 finding.one 2; "
-        let _ = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], ["finding.two"], SHARES, Stop.new())?
+        let _ = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], ["finding.two"], SHARES, Stop.new())?
         assert same_after("a", "d")? && told("d")? == "finding.one 1: 3 rows, 0 193 finding.one 2; "
         // A second treatment weighs nothing anew and comes to the same.
         let laid = record.file.Container.open("b", .Today)?
         defer laid.close()
-        let again = treat(laid, std.sys.Fs.open("e", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        let again = treat(laid, std.sys.Fs.open("e", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
         assert again.plain == treated.plain && told("e")? == told("b")? && same_after("b", "e")?
     }
 }
@@ -273,7 +273,7 @@ test "tables that the recording has already count for the limit" {
         defer container.close()
         // Every epoch in a section of its own, so that the recording has no room to spare.
         let tiny = Shares { together: 1, apart: 1, unread: 1, ..SHARES }
-        let bare = treat(container, std.sys.Fs.open("bare", .ReadWriteCreate)?, [], [], tiny, Stop.new())?
+        let bare = treat(container, std.sys.Fs.open("bare", .ReadWriteCreate)?, [], [], [], tiny, Stop.new())?
         let room = bare.plain / 100 * (100 + MOST_GROWN) - bare.after
         assert !bare.is_laid_out && room + 300 < length / 10
         let writer = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
@@ -284,7 +284,7 @@ test "tables that the recording has already count for the limit" {
         writer.commit()?
         let found = record.file.Container.open("a", .Today)?
         defer found.close()
-        let treated = treat(found, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], tiny, Stop.new())?
+        let treated = treat(found, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], tiny, Stop.new())?
         assert treated.after < bare.after + 200 && treated.plain <= bare.plain + 64 && treated.left_out == 1 && told("b")? == ""
     }
 }
@@ -370,7 +370,7 @@ test "a recording that was written on and then only packed is not laid out" {
         write_first("a", 5_000, true)?
         let container = record.file.Container.open("a", .Today)?
         defer container.close()
-        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
         let unpacker = container.unpacker()
         defer unpacker.close()
         // Packed once more as it is, it stays laid out.
@@ -416,7 +416,7 @@ test "a table of this kind that somebody made in another way stays as it is" {
         let container = record.file.Container.open("a", .Today)?
         defer container.close()
         let found = found_table("finding.one", false, 1)?
-        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [found], [], SHARES, Stop.new())?
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [found], [], [], SHARES, Stop.new())?
         assert treated.left_out == 0 && same_after("a", "b")?
         let laid = record.file.Container.open("b", .Today)?
         defer laid.close()
@@ -426,5 +426,133 @@ test "a table of this kind that somebody made in another way stays as it is" {
         assert directory.tables.len() == 2
         let cells = record.write.hours.cells_at(laid, directory, 1, .Value(0), 1_077, mut unpacker)?
         assert cells.numbers[0] == 1_077
+    }
+}
+
+/// What the last treatment had no room for.
+priv fn told_left_out(path: str) -> str needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let out = std.bytes.Bytes.new()
+    for table in left_out(container, mut unpacker) { out.push_str("${table.name} ${table.version} of run ${table.run}; ") }
+    out.to_str() ?? ""
+}
+
+test "a treated recording names the tables that it has no room for, until it is written on" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        write_second("a")?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let large = large_table(200_000)?
+        let other = large_table(200_000)?
+        large.version = 7
+        other.version = 7
+        other.run = 1
+        let small = found_table("finding.one", false, 1)?
+        small.worth = 9
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [large, small, other], [], [], SHARES, Stop.new())?
+        assert treated.left_out == 2 && told("b")? == "finding.one 1: 3 rows, 0 193 finding.one 2; "
+        assert told_left_out("a")? == "" && (told_left_out("b")? == "finding.large 7 of run 0; finding.large 7 of run 1; " || told_left_out("b")? == "finding.large 7 of run 1; finding.large 7 of run 0; ")
+        add_and_commit("b", [])?
+        assert told_left_out("b")? == ""
+    }
+}
+
+test "the sections that a caller brings stand in a treated recording, and it stays one" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_part("a", true, "one", "mine")?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let looks: Vec<(str, Vec<u8>)> = [("map-looks.0", std.bytes.of_str("what the map shows")), ("map-looks.1", big_value(1, 2, 30_000))]
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], looks, [], SHARES, Stop.new())?
+        assert named_of("b", "map-looks.0")? == "18, laid out" && named_of("b", "map-looks.1")? == "30000, laid out" && named_of("b", "somebody.else")? == "4, laid out"
+        assert same_after("a", "b")? && same_after("b", "a")?
+        // One that comes again takes the place of the one before, and no treatment loses the others.
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        let again: Vec<(str, Vec<u8>)> = [("map-looks.1", std.bytes.of_str("other"))]
+        let _ = treat(laid, std.sys.Fs.open("c", .ReadWriteCreate)?, [], again, [], SHARES, Stop.new())?
+        assert named_of("c", "map-looks.0")? == "18, laid out" && named_of("c", "map-looks.1")? == "5, laid out" && std.sys.Fs.read("c")?.len() + 29_000 < std.sys.Fs.read("b")?.len()
+        // A section of somebody else that comes in the place of his own is another recording.
+        let foreign: Vec<(str, Vec<u8>)> = [("somebody.else", std.bytes.of_str("yours"))]
+        let _ = treat(laid, std.sys.Fs.open("d", .ReadWriteCreate)?, [], foreign, [], SHARES, Stop.new())?
+        assert !same_after("a", "d")?
+        for name in [LAYOUT_NAME, TIGHT_NAME, RESUME_NAME] {
+            let own: Vec<(str, Vec<u8>)> = [(name.clone(), [])]
+            assert (try treat(laid, std.sys.Fs.open("e", .ReadWriteCreate)?, [], own, [], SHARES, Stop.new())) is .Err(.Misused { .. })
+        }
+        let twice: Vec<(str, Vec<u8>)> = [("one", []), ("one", [])]
+        assert (try treat(laid, std.sys.Fs.open("e", .ReadWriteCreate)?, [], twice, [], SHARES, Stop.new())) is .Err(.Misused { .. })
+    }
+}
+
+/// How long a section beside the runs is, and whether the recording counts as laid out.
+priv fn named_of(path: str, name: str) -> str needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    // The first byte says what kind of section it is.
+    let bytes = if container.named(name, mut unpacker)? is .Some(raw) { raw.len() - 1 } else { 0u64 }
+    "$bytes, ${if laid_out_by(container, mut unpacker) is .Some(_) { "laid out" } else { "not laid out" }}"
+}
+
+/// Two runs with the same keys, which no packer makes shorter.
+priv fn write_twins(path: str) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    for run in 0..2u32 {
+        let _ = writer.begin_run(run, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(0, made_table(3, false))?
+        let dice: u64 = 1
+        for at in 0..2_000u64 {
+            dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+            let row = writer.runs[0].states[0].born(record.file.Key { high: at, low: dice })?
+            writer.runs[0].states[0].set(row, 0, .Number((at * run.to_u64()).to_i64()))?
+        }
+        for hour in 1_000..1_060i32 { writer.end_hour(0, hour)? }
+        writer.finish_run(run, [])?
+    }
+}
+
+/// The section with the first keys of the second run.
+priv fn second_keys(container: record.file.Container, mut unpacker: record.file.Unpacker) -> record.file.Extent needs { record.file.Reading } fails { record.file.Refused } {
+    container.run_directory(container.runs[1], mut unpacker)?.tables[0].key_blocks[0].section.extent
+}
+
+test "a recording that is laid out only gets what is missing, and its sections stay as they are packed" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_twins("a")?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let first = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        // Other shares would lay it out in another way. The longer facts move everything behind them.
+        let tiny = Shares { together: 1, apart: 1, unread: 1, ..SHARES }
+        let looks: Vec<(str, Vec<u8>)> = [("map-looks.0", big_value(1, 2, 600))]
+        let small = found_table("finding.one", false, 1)?
+        let second = treat(laid, std.sys.Fs.open("c", .ReadWriteCreate)?, [small], looks, [], tiny, Stop.new())?
+        // Only the name of the new section counts for what it weighs.
+        assert second.is_laid_out == first.is_laid_out && second.plain - first.plain < 40 && second.after < first.after + 1_300
+        assert same_after("a", "c")? && same_after("b", "c")? && told("c")? == "finding.one 1: 3 rows, 0 193 finding.one 2; "
+        let on = record.file.Container.open("c", .Today)?
+        defer on.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let (before, after) = (second_keys(laid, mut unpacker)?, second_keys(on, mut unpacker)?)
+        // The keys of the second run build on those of the first, which lie somewhere else now.
+        assert before.codec == .ZstdOn && after.codec == .ZstdOn && before.stored == after.stored && before.stored < 200 && before.offset + 600 < after.offset
+        assert laid.stored(before)?.view_of()[25..] == on.stored(after)?.view_of()[25..] && laid.section(before, mut unpacker)? == on.section(after, mut unpacker)?
+        // When the section that one builds on doesn't come along it stands on its own.
+        let writer = Writer.create(std.sys.Fs.open("d", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let tightener = Tightener.on(laid)
+        defer tightener.close()
+        let alone = writer.copy_linked(laid, before, mut tightener)?
+        assert alone.codec != .ZstdOn && writer.read(alone, mut unpacker)? == laid.section(before, mut unpacker)?
     }
 }

@@ -1,0 +1,149 @@
+/// How the looks of a run stand in the recording: in a named section of their own, with the version of the rules here, the game's settings that
+/// they were made with, and the hours they are for.
+namespace record.looks
+
+/// Goes up with every change of a rule or of the bytes. Looks of another version are worked out again.
+priv const VERSION: u64 = 1
+
+/// The name of a run's section.
+pub fn section_of(run: u32) -> str { "map-looks.$run" }
+
+priv const WHAT: str = "the looks of a run"
+
+priv fn Rules.numbers(rules: Rules) -> [i64; 6] { [rules.supply_very_low, rules.supply_low, rules.supply_show, rules.avoid_with_defence, rules.avoid_without_defence, rules.organisation_die.to_i64()] }
+
+/// The body of the section. Only looks of a run that has ended may be written, and only whole ones (`is_whole`).
+pub fn Looks.encode(looks: Looks, rules: Rules) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_varint(mut out, VERSION)
+    for number in rules.numbers() { push_varint(mut out, zigzag(number)) }
+    push_varint(mut out, zigzag(looks.first.to_i64()))
+    push_varint(mut out, zigzag(looks.through.to_i64()))
+    for trace in looks.traces {
+        let own: Vec<u8> = []
+        push_trace(mut own, trace)
+        push_varint(mut out, own.len())
+        out.push_bytes(own)
+    }
+    out
+}
+
+/// The different cells, the first hour, and then of all changes the rows, the hours and the cells each together, which packs best.
+priv fn push_trace(mut out: Vec<u8>, trace: record.file.Trace) {
+    out.push(if trace.kind == .Bytes { 1 } else { 0 })
+    push_varint(mut out, trace.cells.len())
+    for cell in 1..trace.cells.len() {
+        let state = trace.cells.states[cell]
+        out.push(tag_of(state).to_u8())
+        if state == .Value && trace.kind == .Bytes {
+            push_varint(mut out, trace.cells.bytes(cell).len())
+            out.push_bytes(trace.cells.bytes(cell))
+        } else { push_varint(mut out, zigzag(trace.cells.numbers[cell])) }
+    }
+    push_varint(mut out, trace.start.len())
+    for cell in trace.start { push_varint(mut out, cell.to_u64()) }
+    let (rows, hours, cells): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    let (at, next): (u64, u64) = (0, 0)
+    push_varint(mut rows, trace.runs.len())
+    for run in trace.runs {
+        push_varint(mut rows, run.row.to_u64() - next)
+        push_varint(mut rows, run.changes.to_u64())
+        next = run.row.to_u64()
+        let before: u64 = 0
+        for change in trace.changes()[at..at + run.changes.to_u64()] {
+            push_varint(mut hours, (change >> 32) - before)
+            push_varint(mut cells, change & 0xffff_ffff)
+            before = change >> 32
+        }
+        at += run.changes.to_u64()
+    }
+    for part in [rows, hours, cells] {
+        push_varint(mut out, part.len())
+        out.push_bytes(part)
+    }
+}
+
+/// The looks that the recording holds for a run: none when it has none, or ones of other rules, or for other hours, and none that can't
+/// be read, because they can always be worked out again. A run that goes on has none that count.
+pub fn held_for(on: record.file.Recording, run: u64, rules: Rules, mut unpacker: record.file.Unpacker) -> Option<Looks> needs { record.file.Reading } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    if !directory.finished { return .None }
+    let read = try on.container.named(section_of(directory.run), mut unpacker)
+    let .Ok(.Some(raw)) = read else { return .None }
+    let looks = try decode(raw, directory, rules)
+    if move looks is .Ok(held) { held } else { .None }
+}
+
+priv fn decode(raw: [u8], directory: record.file.RunDirectory, rules: Rules) -> Option<Looks> fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    if c.varint()? != VERSION { return .None }
+    for number in rules.numbers() { if c.zigzag()? != number { return .None } }
+    if c.zigzag()? != directory.first.to_i64() || c.zigzag()? != directory.through.to_i64() { return .None }
+    let looks = Looks { run: directory.run, first: directory.first, through: directory.through, traces: [], unread: [[], [], [], []] }
+    for look in LOOKS {
+        let rows = if directory.table(.Recorded(look.table().id())) is .Some(table) { table.rows() } else { 0 }
+        let own = c.blob()?
+        looks.traces.push(read_trace(own, directory.first, directory.through, rows)?)
+    }
+    c.finish(WHAT)?
+    .Some(looks)
+}
+
+@cold
+priv fn wrong(detail: str) -> record.file.Refused { record.file.damaged(WHAT, detail) }
+
+/// Cells are numbered in the order in which the rows and then their changes name them. Whoever lays a trace out relies on it.
+priv fn next_cell(next: u32, cell: u32) -> u32 fails { record.file.Refused } {
+    if cell > next { fail wrong("name their cells in another order than they come") }
+    if cell == next { next + 1 } else { next }
+}
+
+priv fn read_trace(raw: [u8], first: i32, through: i32, rows: u64) -> record.file.Trace fails { record.file.Refused } {
+    let c = record.file.Cursor.over(raw)
+    let trace = record.file.Trace.over(first, through)
+    if c.u8()? == 1 { trace.kind = .Bytes }
+    let count = c.count()?
+    for cell in 1..count {
+        let state = STATES[(c.u8()? & 3).to_u64()]
+        let made = if state == .Value && trace.kind == .Bytes { trace.cells.text(c.blob()?)? } else if state == .Value { trace.cells.value(c.zigzag()?) } else { trace.cells.empty(state, c.zigzag()?) }
+        if made.to_u64() != cell { fail wrong("hold a cell twice") }
+    }
+    if c.count()? != rows { fail wrong("have another number of rows than their table") }
+    let next: u32 = 1
+    for _ in 0..rows {
+        let cell = c.count32()?
+        if cell.to_u64() >= trace.cells.len() { fail wrong("name a cell that is not there") }
+        trace.start.push(cell)
+        next = next_cell(next, cell)?
+    }
+    trace.open()
+    // Rows, hours and cells, each behind its length.
+    let ends: [(u64, u64); 3] = [(0, 0), (0, 0), (0, 0)]
+    for part in 0..3u64 {
+        let bytes = c.count()?
+        ends[part] = (c.position(), c.position() + bytes)
+        c.skip(bytes)?
+    }
+    c.finish(WHAT)?
+    let at_rows = record.file.Cursor.over(raw[ends[0].0..ends[0].1])
+    let at_hours = record.file.Cursor.over(raw[ends[1].0..ends[1].1])
+    let at_cells = record.file.Cursor.over(raw[ends[2].0..ends[2].1])
+    let (row, last): (u64, u64) = (0, (through.to_i64() - first.to_i64()).to_u64())
+    for _ in 0..at_rows.count()? {
+        row += at_rows.count()?
+        if row >= rows { fail wrong("name a row that is not there") }
+        let hour: u64 = 0
+        for _ in 0..at_rows.count()? {
+            let step = at_hours.varint()?
+            if step == 0 || step > last - hour { fail wrong("hold a change out of its hours") }
+            hour += step
+            let cell = at_cells.count32()?
+            if cell.to_u64() >= trace.cells.len() { fail wrong("name a cell that is not there") }
+            trace.put(row, first + hour.to_i32(), cell)
+            next = next_cell(next, cell)?
+        }
+    }
+    if next.to_u64() != trace.cells.len() { fail wrong("have a cell that no row holds") }
+    for part in [at_rows, at_hours, at_cells] { part.finish(WHAT)? }
+    trace
+}

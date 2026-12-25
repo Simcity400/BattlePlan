@@ -1,0 +1,14 @@
+100 CountryStability complete
+  + 9 stability=50000 war_support=30000 max_command_power=10500000
+101 CountryStability complete
+  ~ 9 stability=? max_command_power=10400000
+102 CountryStability complete
+  + 8 stability=10 war_support=0 max_command_power=?
+103 CountryStability complete
+  ~ 9 max_command_power=?
+104 CountryStability complete
+  ~ 9 max_command_power=10400000
+  - 8
+104 saved 22 dda77aa4a2238e14
+105 CountryStability complete
+  ~ 9 stability=100000

@@ -1,0 +1,32 @@
+/// How the settings, the start and the commands call the finder. Nothing of it runs: it stands here so that the compiler refuses a signature
+/// that can't be used as it is meant.
+namespace publish.games
+
+/// The start: what the user chose stays, and only what is missing is looked for.
+priv fn filled_in(chosen: Found, config: str, has_own_data: bool) -> Found needs { Searching } {
+    let game: Option<str> = if chosen.game is .Some(folder) && is_game_installed(folder) { chosen.game.clone() } else { .None }
+    if game is .Some(_) && chosen.user is .Some(_) { return chosen.clone() }
+    let found = if has_own_data { folders_in_content_json(config) } else { find_folders(.Some(config.clone())) }
+    Found { game: if game is .Some(_) { game.clone() } else { found.game.clone() }, user: if chosen.user is .Some(_) { chosen.user.clone() } else { found.user.clone() } }
+}
+
+/// The recorder on Linux: which prefix, and which Proton starts programs in it.
+priv fn proton_program(game: str, steam: str, tool: str) -> Option<str> needs { Searching } {
+    let given = prefix_given()
+    let prefix = if given is .Some(_) { given.clone() } else { prefix_of(game) }
+    if prefix is .None { return .None }
+    installed_tool(steam, tool)
+}
+
+test "the calls of the finder compile" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, Native, sys.files.Native } {
+            let found = filled_in(Found.nothing(), "/home/a/.config/battleplan", false)
+            assert !found.is_empty()
+            assert game_in_steam(["/home/a/.local/share/Steam"]) == found.game
+            assert paths_in_library_list("\"path\" \"/games\"") == ["/games"]
+            assert proton_program(found.game ?? "", "/home/a/.local/share/Steam", "/home/a/.local/share/Steam/steamapps/common/Proton 10.0") is .Some(_)
+        }
+    }
+}

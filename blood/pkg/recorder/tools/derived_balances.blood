@@ -1,0 +1,74 @@
+/// Whether the hover of a balance of power lists what the game's own hover listed.
+namespace recorder.tools
+
+struct BalanceCheck {
+    rows: u64 = 0
+    witnessed: u64 = 0
+    equal: u64 = 0
+    mismatches: u64 = 0
+    refused: u64 = 0
+    unavailable_hours: u64 = 0
+    listed: Vec<str>
+}
+fn BalanceCheck.new() -> BalanceCheck { BalanceCheck { listed: [] } }
+
+fn BalanceCheck.observe(mut check: BalanceCheck, branch: u64, frame: record.derive.Frame, own: DerivedContent) {
+    let read = try frame.complete<record.tables.domains.world.PowerBalanceModifierBreakdownRow>()
+    let .Ok(rows) = read else {
+        check.unavailable_hours += 1
+        return
+    }
+    check.rows += rows.len()
+    // Few hours have a hover that the game itself was asked for, and only those need the registry.
+    if !rows.any({ row => !row.daily.is_empty() || !row.weekly.is_empty() }) { return }
+    let registry = try record.derive.modifiers.Registry.read(frame)
+    for row in rows {
+        if row.daily.is_empty() && row.weekly.is_empty() { continue }
+        check.witnessed += 1
+        let worked_out: Result<[Vec<game.values.modifier_breakdown.Node>; 2], record.Invalid> = match registry { .Ok(known) => try own.balance_trees(row, known), .Err(refused) => .Err(record.Invalid { why: refused.why.clone() }) }
+        let place = "branch $branch hour ${frame.hour} record ${row.record}"
+        match worked_out {
+            .Err(refused) => {
+                check.refused += 1
+                if check.listed.len() < LISTED { check.listed.push("$place: not derivable: ${refused.why}") }
+            }
+            .Ok(trees) => {
+                if record.derive.modifiers.witness_matches(row.daily, trees[0]) && record.derive.modifiers.witness_matches(row.weekly, trees[1]) {
+                    check.equal += 1
+                    continue
+                }
+                check.mismatches += 1
+                if check.listed.len() < LISTED { check.listed.push("$place: recorded daily ${shown_tree(row.daily)} weekly ${shown_tree(row.weekly)}, derived daily ${shown_tree(trees[0])} weekly ${shown_tree(trees[1])}") }
+            }
+        }
+    }
+}
+/// The hovers for the daily and the weekly change, from the static modifiers that the row names.
+priv fn DerivedContent.balance_trees(own: DerivedContent, row: record.tables.domains.world.PowerBalanceModifierBreakdownRow, registry: record.derive.modifiers.Registry) -> [Vec<game.values.modifier_breakdown.Node>; 2] fails { record.Invalid } {
+    match own.statics { .Ok(statics) => balance_trees_with(statics, own.words, row, registry)?, .Err(why) => fail record.Invalid { why: why.clone() } }
+}
+priv fn balance_trees_with(statics: content.politics.static_modifiers.Descriptions, words: content.script.Vocabulary, row: record.tables.domains.world.PowerBalanceModifierBreakdownRow, registry: record.derive.modifiers.Registry) -> [Vec<game.values.modifier_breakdown.Node>; 2] fails { record.Invalid } {
+    let sources: Vec<record.derive.modifiers.PowerSource> = []
+    for name in row.sources {
+        let key = std.text.from_utf8(content.parser.c_string(name)) catch { std.Malformed { .. } => fail record.Invalid { why: "static modifier ${std.text.from_utf8_lossy(name)} is not UTF-8" } }
+        let (_, block) = statics.get(words, key) catch { refused => fail record.Invalid { why: refused.why.clone() } }
+        let values = [record.derive.modifiers.NamedValue { name: one.name.clone(), raw: one.value } for one in block.values]
+        sources.push(record.derive.modifiers.PowerSource { name: name.clone(), auxiliary: !block.tooltip_table().is_empty() || !block.children.is_empty(), values })
+    }
+    let daily = record.derive.modifiers.power_balance_tree(game.values.modifier_keys.POWER_BALANCE_DAILY, sources, registry)?
+    [daily, record.derive.modifiers.power_balance_tree(game.values.modifier_keys.POWER_BALANCE_WEEKLY, sources, registry)?]
+}
+/// How many children the root has, and what each of the other nodes says.
+fn shown_tree(nodes: [game.values.modifier_breakdown.Node]) -> str {
+    let leaves: Vec<str> = []
+    for at in 1..std.num.max(nodes.len(), 1) { leaves.push("(${game.text.quoted(std.text.from_utf8_lossy(nodes[at].name))}, ${nodes[at].value})") }
+    let children: u32 = if nodes.is_empty() { 0 } else { nodes[0].children }
+    "($children, [${std.text.join(leaves, ", ")}])"
+}
+
+fn BalanceCheck.shortfall(check: BalanceCheck) -> Shortfall { Shortfall { differing: check.mismatches, incomplete: check.refused + check.unavailable_hours } }
+fn BalanceCheck.lines(check: BalanceCheck) -> Vec<str> {
+    let lines: Vec<str> = ["PowerBalanceModifierBreakdowns: ${check.rows} rows (${check.unavailable_hours} hours without a complete table), ${check.witnessed} with native witness trees: ${check.equal} derived equal, ${check.mismatches} differing, ${check.refused} not derivable on this content"]
+    for line in check.listed { lines.push("  power balance: $line") }
+    lines
+}

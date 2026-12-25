@@ -1,0 +1,281 @@
+/// The battles that every leader fought, and how they ended for him.
+namespace derived.land
+
+/// A leader in a battle: on which sides, since when, and whether he may have been there before.
+@derive(Copy)
+priv struct Commander { leader: u64, sides: u8, start: i32, is_unknown: bool }
+
+/// How a battle ended: when, and which sides won, if that is known.
+@derive(Copy, Eq)
+priv struct BattleResult { date: i32, winners: Option<u8> }
+
+priv struct LedCombat { commanders: Vec<Commander>, ended: Option<i32>, result: Option<BattleResult> }
+
+priv fn LedCombat.new(ended: Option<i32>) -> LedCombat { LedCombat { commanders: [], ended, result: .None } }
+
+/// A result of a sea battle whose winner is not known yet.
+@derive(Copy)
+priv struct AwaitedResult { combat: u64, date: i32, read_hour: i32 }
+
+pub struct LeaderBattles {
+    /// By the kind of the battle and its number.
+    combats: Map<(u8, u64), LedCombat>
+    /// By the number of the result.
+    awaited: Map<u64, AwaitedResult>
+}
+
+pub fn LeaderBattles.new() -> LeaderBattles { LeaderBattles { combats: Map.new(), awaited: Map.new() } }
+
+priv const LAND: u8 = record.tables.derived.LeaderBattleRow.LAND
+priv const NAVAL: u8 = record.tables.derived.LeaderBattleRow.NAVAL
+priv const LAND_SIDES: u64 = derived.kit.columns(.LandCombatDetails, "sides")
+priv const NAVAL_SIDES: u64 = derived.kit.columns(.NavalCombatDetails, "sides")
+priv const WINNING_SIDE: u64 = derived.kit.column(.NavalResults, "winning_side")
+priv const LED_RESULT: u64 = derived.kit.columns(.LandCombatResults, "combat end_hour winners sides")
+
+/// A row of a leader, without the hour and its place in it.
+priv fn entry_of(kind: u8, combat: u64, own: Commander, entry: u8) -> record.tables.derived.LeaderBattleRow {
+    record.tables.derived.LeaderBattleRow { leader: own.leader, hour: 0, ordinal: 0, entry, kind, combat, sides: own.sides, start_hour: own.start, start_unknown: own.is_unknown, winners: .NotRecorded, result_hour: .NotRecorded, outcome: .NotRecorded }
+}
+
+priv fn result_of(kind: u8, combat: u64, own: Commander, result: BattleResult) -> record.tables.derived.LeaderBattleRow {
+    let row = entry_of(kind, combat, own, record.tables.derived.LeaderBattleRow.RESULT)
+    row.result_hour = .Value(result.date)
+    let .Some(won) = result.winners else { return row }
+    row.winners = .Value(won)
+    let is_on_one = own.sides == 1 || own.sides == 2
+    if won != 0 && is_on_one && result.date >= own.start { row.outcome = .Value(if won & own.sides != 0 { record.tables.derived.LeaderBattleRow.WON } else { record.tables.derived.LeaderBattleRow.LOST }) }
+    row
+}
+
+/// Notes that a leader commands a side. Says whether he is new to the battle.
+priv fn LedCombat.command(mut combat: LedCombat, leader: u64, side: u64, start: i32, is_unknown: bool) -> bool {
+    if leader == 0 { return false }
+    let bit: u8 = if side == 0 { 1 } else { 2 }
+    if combat.commanders.find_index({ held => held.leader == leader }) is .Some(at) {
+        combat.commanders[at].sides |= bit
+        return false
+    }
+    combat.commanders.push(Commander { leader, sides: bit, start, is_unknown })
+    true
+}
+
+/// Notes the two leaders of a battle and tells those who are new to it.
+priv fn LedCombat.command_both(mut combat: LedCombat, kind: u8, handle: u64, leaders: [u64; 2], start: i32, is_unknown: bool, mut entries: Vec<record.tables.derived.LeaderBattleRow>) {
+    for side in 0u64..2 {
+        if combat.command(leaders[side], side, start, is_unknown) { entries.push(entry_of(kind, handle, combat.commanders[combat.commanders.len() - 1], record.tables.derived.LeaderBattleRow.PARTICIPATION)) }
+    }
+}
+
+priv fn read_commanders(hour: derived.kit.Hour, is_naval: bool, slot: u64) -> [u64; 2] fails { record.Invalid } {
+    if is_naval {
+        let row = hour.row<record.tables.domains.land.NavalCombatDetailsRow>(hour.table(.NavalCombatDetails), slot, NAVAL_SIDES)?
+        return [row.sides[0].commander, row.sides[1].commander]
+    }
+    let row = hour.row<record.tables.domains.land.LandCombatDetailsRow>(hour.table(.LandCombatDetails), slot, LAND_SIDES)?
+    [row.sides[0].commander, row.sides[1].commander]
+}
+
+/// Takes in the battles of one kind that go on.
+priv fn LeaderBattles.read_live(mut writer: LeaderBattles, hour: derived.kit.Hour, kind: u8, mut entries: Vec<record.tables.derived.LeaderBattleRow>) fails { record.Invalid } {
+    let is_naval = kind == NAVAL
+    let table: record.tables.Table = if is_naval { .NavalCombatDetails } else { .LandCombatDetails }
+    let rows = hour.table(table)
+    let changes = hour.changes(table)
+    let slots: Vec<u32> = []
+    if hour.fresh {
+        writer.combats.for_each_mut { key, mut combat => if key.0 == kind && combat.ended.is_none() && rows.find(uint.U128.from_u64(key.1)) == derived.kit.NONE { combat.ended = .Some(hour.hour) } }
+        slots = [slot.to_u32() for slot in derived.kit.slots_of(rows)]
+    } else {
+        for gone in changes.deleted {
+            if rows.find(gone.key) == derived.kit.NONE && writer.combats.index_of_opt((kind, gone.key.low_u64())) is .Some(at) { writer.combats.with_value_mut(at, { mut combat => combat.ended = .Some(hour.hour) }) }
+        }
+        slots = hour.written_rows(table, if is_naval { NAVAL_SIDES } else { LAND_SIDES })
+    }
+    for slot in slots {
+        let handle = rows.key(slot.to_u64()).low_u64()
+        let leaders = read_commanders(hour, is_naval, slot.to_u64())?
+        let is_new = !hour.fresh && (try changes.inserted.binary_search(slot)).is_ok()
+        let combat = writer.combats.take_or((kind, handle), LedCombat.new(.None))
+        if combat.ended.is_some() { combat = LedCombat.new(.None) }
+        combat.command_both(kind, handle, leaders, hour.hour, !is_new, mut entries)
+        writer.combats.insert((kind, handle), move combat)
+    }
+}
+
+/// Takes in how a battle ended. Two results that differ leave nobody the winner.
+priv fn LeaderBattles.end_combat(mut writer: LeaderBattles, kind: u8, handle: u64, result: BattleResult, leaders: [u64; 2], hour: i32, mut entries: Vec<record.tables.derived.LeaderBattleRow>) {
+    let combat = writer.combats.take_or((kind, handle), LedCombat.new(.Some(hour)))
+    if combat.result != .Some(result) {
+        let own = BattleResult { date: result.date, winners: if combat.result.is_some() { .None } else { result.winners } }
+        combat.result = .Some(own)
+        combat.command_both(kind, handle, leaders, result.date, true, mut entries)
+        for commander in combat.commanders { entries.push(result_of(kind, handle, commander, own)) }
+    }
+    writer.combats.insert((kind, handle), move combat)
+}
+
+/// The side that won, once the game's list has the result. The inner nothing: it does not say.
+priv fn naval_winner(hour: derived.kit.Hour, result: u64) -> Option<Option<u8>> {
+    if !hour.is_complete(.NavalResults) { return .None }
+    let rows = hour.table(.NavalResults)
+    let slot = rows.find(uint.U128.from_u64(result))
+    if slot == derived.kit.NONE { return .None }
+    .Some(if derived.kit.number(rows, slot, WINNING_SIDE) is .Some(side) { .Some(side.to_u8()) } else { .None })
+}
+
+priv fn naval_result_leaders(hour: derived.kit.Hour, result: u64) -> [u64; 2] fails { record.Invalid } {
+    if !hour.is_complete(.NavalCombatResultDetails) { return [0, 0] }
+    let found = hour.row_of<record.tables.domains.land.NavalCombatResultDetailsRow>(hour.table(.NavalCombatResultDetails), uint.U128.from_u64(result), derived.kit.EVERY_COLUMN)?
+    if found is .Some(row) { [row.sides[0].leader, row.sides[1].leader] } else { [0, 0] }
+}
+
+/// Takes in the results that the hour brought.
+priv fn LeaderBattles.read_results(mut writer: LeaderBattles, hour: derived.kit.Hour, mut entries: Vec<record.tables.derived.LeaderBattleRow>) fails { record.Invalid } {
+    if hour.is_complete(.LandCombatResults) {
+        let rows = hour.table(.LandCombatResults)
+        for slot in derived.kit.slots_of(rows) {
+            let row = hour.row<record.tables.domains.land.LandCombatResultsRow>(rows, slot, LED_RESULT)?
+            let result = BattleResult { date: row.end_hour, winners: if row.winners <= 3 { .Some(row.winners) } else { .None } }
+            writer.end_combat(LAND, row.combat, result, [row.sides[0].commander, row.sides[1].commander], hour.hour, mut entries)
+        }
+    }
+    if hour.is_complete(.NavalResultSources) {
+        let rows = hour.table(.NavalResultSources)
+        for slot in derived.kit.slots_of(rows) {
+            let row = hour.row<record.tables.domains.weather.NavalResultSourceRow>(rows, slot, derived.kit.EVERY_COLUMN)?
+            if !row.transient && !row.merged { let _ = writer.awaited.put(row.result, AwaitedResult { combat: row.combat, date: row.game_hour, read_hour: hour.hour }) }
+        }
+    }
+    let ready: Vec<u64> = [result for result in writer.awaited.keys_view() if naval_winner(hour, result).is_some()]
+    ready.sort_unstable()
+    for result in ready {
+        let .Some(own) = writer.awaited.remove(result) else { continue }
+        let side = naval_winner(hour, result) ?? .None
+        let leaders = naval_result_leaders(hour, result)?
+        writer.end_combat(NAVAL, own.combat, BattleResult { date: own.date, winners: if side is .Some(won) && won <= 2 { side } else { .None } }, leaders, hour.hour, mut entries)
+    }
+    writer.awaited.retain { _, own => hour.hour.wrapping_sub(own.read_hour) < 24 }
+}
+
+/// Adds the hour to what each leader fought, won and lost, and forgets the leaders that went.
+priv fn tell_totals(hour: derived.kit.Hour, mut out: derived.kit.Rows, entries: [record.tables.derived.LeaderBattleRow]) {
+    let leaders = hour.table(.UnitLeaders)
+    let gone: Set<u64> = Set.new()
+    if !hour.fresh { for one in hour.changes(.UnitLeaders).deleted { if leaders.find(one.key) == derived.kit.NONE { let _ = gone.insert(one.key.low_u64()) } } }
+    let added: Map<u64, [u32; 3]> = Map.new()
+    for entry in entries {
+        if gone.contains(entry.leader) { continue }
+        let counts = added.lookup(entry.leader) ?? [0u32, 0, 0]
+        if entry.entry == record.tables.derived.LeaderBattleRow.PARTICIPATION { counts[0] += 1 }
+        if entry.outcome == .Value(record.tables.derived.LeaderBattleRow.WON) { counts[1] += 1 }
+        if entry.outcome == .Value(record.tables.derived.LeaderBattleRow.LOST) { counts[2] += 1 }
+        let _ = added.put(entry.leader, counts)
+    }
+    for (leader, counts) in added.entries() {
+        let key = uint.U128.from_u64(leader)
+        let totals = out.table(.LeaderBattleTotals)
+        let slot = totals.find(key)
+        let sums = counts
+        if slot != derived.kit.NONE { for at in 0u64..3 { sums[at] = (derived.kit.number(totals, slot, at) ?? 0).to_u32().saturating_add(counts[at]) } }
+        out.set(.LeaderBattleTotals, key, [.Number(sums[0].to_i64()), .Number(sums[1].to_i64()), .Number(sums[2].to_i64())])
+    }
+    for leader in gone.items_view() { if out.table(.LeaderBattleTotals).find(uint.U128.from_u64(leader)) != derived.kit.NONE { out.delete(.LeaderBattleTotals, uint.U128.from_u64(leader)) } }
+}
+
+impl derived.kit.Writer for LeaderBattles {
+    fn plan(_writer: LeaderBattles) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "LeaderBattles"
+            tables: [.Log { table: .LeaderBattles, hour_at: 32 }, .State(.LeaderBattleTotals)]
+            reads: [
+                derived.kit.Read { table: .LandCombatDetails, columns: LAND_SIDES, watch: .Changed, required: true }
+                derived.kit.Read { table: .NavalCombatDetails, columns: NAVAL_SIDES, watch: .Changed, required: true }
+                derived.kit.Read { table: .LandCombatResults, columns: derived.kit.EVERY_COLUMN, watch: .Appended, required: false }
+                derived.kit.Read { table: .NavalResultSources, columns: derived.kit.EVERY_COLUMN, watch: .Appended, required: false }
+                derived.kit.Read { table: .NavalResults, columns: 1u64 << WINNING_SIDE, watch: .Changed, required: false }
+                derived.kit.Read { table: .NavalCombatResultDetails, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .UnitLeaders, columns: 0, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: LeaderBattles) { writer = LeaderBattles.new() }
+    fn hour(mut writer: LeaderBattles, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        // Results that were not read leave gaps in some battles only.
+        out.set_status(.LeaderBattles, .Complete)
+        out.set_status(.LeaderBattleTotals, .Complete)
+        out.forget_listed(.LeaderBattles)
+        let entries: Vec<record.tables.derived.LeaderBattleRow> = []
+        writer.read_live(hour, LAND, mut entries)?
+        writer.read_live(hour, NAVAL, mut entries)?
+        writer.read_results(hour, mut entries)?
+        writer.combats.retain { _, combat => combat.ended is .None || combat.ended is .Some(ended) && ended >= hour.hour }
+        if hour.first { return }
+        tell_totals(hour, mut out, entries)
+        entries.sort_by { a, b => a.leader.cmp(b.leader).then(a.kind.cmp(b.kind)).then(a.combat.cmp(b.combat)).then(a.entry.cmp(b.entry)) }
+        let ordinal: u32 = 0
+        for i in 0..entries.len() {
+            ordinal = if i != 0 && entries[i].leader == entries[i - 1].leader { ordinal + 1 } else { 0 }
+            out.append(.LeaderBattles, record.tables.derived.LeaderBattleRow { hour: hour.hour, ordinal, ..entries[i] })
+        }
+    }
+    fn save(writer: LeaderBattles, mut out: std.bytes.Bytes) {
+        let keys = writer.combats.keys_view().to_vec()
+        keys.sort_unstable()
+        record.codec.push_varint_u64(mut out, keys.len())
+        for key in keys {
+            let .Some(combat) = writer.combats.get_view(key) else { continue }
+            out.push_byte(key.0)
+            record.codec.push_varint_u64(mut out, key.1)
+            derived.kit.put_hour(mut out, combat.ended)
+            derived.kit.put_hour(mut out, if combat.result is .Some(result) { .Some(result.date) } else { .None })
+            if combat.result is .Some(result) { out.push_byte(result.winners ?? 0xff) }
+            record.codec.push_varint_u64(mut out, combat.commanders.len())
+            for own in combat.commanders {
+                record.codec.push_varint_u64(mut out, own.leader)
+                out.push_byte(own.sides)
+                out.push_u32_le(own.start.to_u32())
+                out.push_byte(if own.is_unknown { 1 } else { 0 })
+            }
+        }
+        let results = writer.awaited.keys_view().to_vec()
+        results.sort_unstable()
+        record.codec.push_varint_u64(mut out, results.len())
+        for result in results {
+            let .Some(own) = writer.awaited.lookup(result) else { continue }
+            record.codec.push_varint_u64(mut out, result)
+            record.codec.push_varint_u64(mut out, own.combat)
+            out.push_u32_le(own.date.to_u32())
+            out.push_u32_le(own.read_hour.to_u32())
+        }
+    }
+    fn load(mut writer: LeaderBattles, bytes: [u8]) fails { record.Invalid } {
+        writer = LeaderBattles.new()
+        let at: u64 = 0
+        for _ in 0..derived.kit.take_count(bytes, mut at, "LeaderBattles' state counts more combats than it holds")? {
+            let kind = record.columnar.leaf.take_byte(bytes, mut at)?
+            let handle = record.columnar.leaf.take_varint(bytes, mut at)?
+            let combat = LedCombat.new(derived.kit.take_hour(bytes, mut at)?)
+            if derived.kit.take_hour(bytes, mut at)? is .Some(date) {
+                let winners = record.columnar.leaf.take_byte(bytes, mut at)?
+                combat.result = .Some(BattleResult { date, winners: if winners == 0xff { .None } else { .Some(winners) } })
+            }
+            for _ in 0..derived.kit.take_count(bytes, mut at, "LeaderBattles' state counts more commanders than it holds")? {
+                let leader = record.columnar.leaf.take_varint(bytes, mut at)?
+                let sides = record.columnar.leaf.take_byte(bytes, mut at)?
+                let start = derived.kit.take_i32(bytes, mut at)?
+                combat.commanders.push(Commander { leader, sides, start, is_unknown: record.columnar.leaf.take_byte(bytes, mut at)? != 0 })
+            }
+            writer.combats.insert((kind, handle), move combat)
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, "LeaderBattles' state counts more links than it holds")? {
+            let result = record.columnar.leaf.take_varint(bytes, mut at)?
+            let combat = record.columnar.leaf.take_varint(bytes, mut at)?
+            let date = derived.kit.take_i32(bytes, mut at)?
+            let _ = writer.awaited.put(result, AwaitedResult { combat, date, read_hour: derived.kit.take_i32(bytes, mut at)? })
+        }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: LeaderBattles, _hour: derived.kit.Hour) {}
+}

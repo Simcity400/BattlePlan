@@ -76,13 +76,11 @@ priv fn check_kinds(table: record.file.TableDirectory, schema: Known) fails { Ta
         if column.field is .Value(index) && index.to_u64() < schema.columns.len() {
             let expected: record.file.ColumnKind = if schema.columns[index.to_u64()].kind.is_number() { .Number } else { .Bytes }
             if column.kind != expected {
-                fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${name_of(column.kind)}; this build's schema expects ${name_of(expected)}")
+                fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${column.kind.name()}; this build's schema expects ${expected.name()}")
             }
         }
     }
 }
-
-priv fn name_of(kind: record.file.ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
 
 /// Why a table that is not whole has no rows to show.
 @cold
@@ -124,9 +122,9 @@ priv fn check_cells(rows: [u32], columns: [record.file.Plane], schema: Known) fa
     }
 }
 
-/// The row at a place, by the type that its table's rows have.
-pub fn TableRows.typed<T: record.rows.Row>(table: TableRows, place: u64) -> T from {} fails { record.Invalid } {
-    let cells = record.rows.Cells.new()
+/// The row at a place, by the type that its table's rows have. `cells` is room for one row, which serves the next one too.
+pub fn TableRows.typed<T: record.rows.Row>(table: TableRows, place: u64, mut cells: record.rows.Cells) -> T from {} fails { record.Invalid } {
+    cells.clear()
     for column in table.columns { cells.push_from(column, place) }
     let key = table.keys[place]
     record.rows.row_from_cells<T>(uint.U128.from_halves(key.high, key.low), std.u64.MAX, cells)?

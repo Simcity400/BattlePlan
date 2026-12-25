@@ -1,0 +1,187 @@
+/// Recordings and journals for tests, made of the segments of a spool. Tests of other packages use it too.
+///
+/// ```
+/// let bytes: Vec<u8> = ..                                                    // a spool's segment: `record.spool.SpoolWriter`, or records one after the other
+/// publish.made.write_recording("a.battleplan", campaign, [bytes], .None)?
+/// let unpacker = record.file.Unpacker.open()
+/// let recording = record.file.Recording.open("a.battleplan", mut unpacker)?
+/// ```
+namespace publish.made
+
+priv fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+
+/// A run of the journal that is being made, and the hour that comes next.
+priv struct Making { run: record.journal.RunWriter, frames: record.frame.FrameWriter, branch: u64, next: i32, hours: u32 }
+
+/// Writes the journal of a capture, as the collector does that wrote these segments: `columnar.CAPTURE.SEGMENT.h4j` in `folder`.
+/// `ends`: the collector ended the capture itself.
+pub fn write_journal(folder: str, capture: u32, campaign: [u8], segments: [Vec<u8>], ends: bool) needs { publish.Outside } fails { publish.Failed } {
+    let recovered = [record.spool.recover(bytes) for bytes in segments]
+    let session: Option<record.records.Session> = .None
+    for recovery in recovered { for found in recovery.found { if session.is_none() && found is .Record(.SessionStart(own)) { session = .Some(own.clone()) } } }
+    let .Some(first) = session else { fail failed("a recording holds a session") }
+    std.sys.Fs.make_dir_all(folder) catch { error => fail failed(std.text.show(error)) }
+    let journal = begin(folder, capture, campaign, first)?
+    let done = try write_segments(mut journal, segments, recovered)
+    if done is .Err(why) {
+        journal.close()
+        fail why
+    }
+    if ends { journal.finish(.None) catch { why => fail failed(why.text()) } } else { journal.close() }
+}
+
+priv fn begin(folder: str, capture: u32, campaign: [u8], session: record.records.Session) -> record.journal.JournalWriter needs { publish.Outside } fails { publish.Failed } {
+    let (content, own) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    record.records.put_identity(mut content, session.identity) catch { record.Invalid { why } => fail failed(why) }
+    session.put(mut own) catch { record.Invalid { why } => fail failed(why) }
+    let kinds: Vec<Vec<record.rows.Kind>> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        kinds.push([column.kind for column in table.columns()])
+    }
+    let mode: u8 = if session.capture_mode == .Full { 0 } else { 1 }
+    let identity = record.columnar.section.CaptureIdentity { schema: record.columnar.section.schema_digest(kinds), campaign: campaign.to_vec(), content: content.view_of().to_vec(), capture_mode: mode }
+    let raw = std.bytes.Bytes.new()
+    identity.put(mut raw)
+    let told = record.journal.Capture {
+        campaign: campaign.to_vec(), content: content.view_of().to_vec(), capture_mode: mode, sessions: [own.into_vec()], run_sessions: [], stop: .None
+        format: record.spool.ROW_FORMAT, journaled: 0, controls: []
+    }
+    record.journal.JournalWriter.create(folder, capture, raw.view_of(), told) catch { why => fail failed(why.text()) }
+}
+
+priv fn write_segments(mut journal: record.journal.JournalWriter, segments: [Vec<u8>], recovered: [record.spool.Recovery]) needs { publish.Outside } fails { publish.Failed } {
+    let making: Option<Making> = .None
+    let controls: Vec<Vec<u8>> = []
+    for at in 0..segments.len() { write_segment(mut journal, segments[at], recovered[at], mut making, mut controls) catch { publish.Failed { why } | record.Invalid { why } => fail failed(why) } }
+    journal.controls(controls) catch { why => fail failed(why.text()) }
+}
+
+priv fn write_segment(mut journal: record.journal.JournalWriter, bytes: [u8], recovery: record.spool.Recovery, mut making: Option<Making>, mut controls: Vec<Vec<u8>>) needs { publish.Outside } fails { publish.Failed, record.Invalid } {
+    if recovery.damage is .Some(why) { fail failed(why) }
+    let decoder = record.frame.FrameDecoder.new(.None)
+    // The clock's witnesses stand beside the hours in a spool, and in a journal within them.
+    let witnesses: Vec<(i32, record.journal.Witness)> = []
+    for found in recovery.found { if found is .Record(.Control(.ClockWitness { qpc, hour, load_signal, .. })) { witnesses.push((hour, record.journal.Witness { qpc, load_signal })) } }
+    for found in recovery.found {
+        match found {
+            .Record(.SessionStart(_)) => decoder.clear()
+            .Record(.Control(.ClockWitness { .. })) => ()
+            .Record(told) => {
+                if told is .BranchStart(_) { decoder.clear() }
+                controls.push(told.encode()?)
+            }
+            .Frame(frame) => {
+                journal.controls(controls) catch { why => fail failed(why.text()) }
+                controls.clear()
+                let from = frame.place.offset + record.spool.HEADER_BYTES
+                decoder.advance(bytes[from + 1..from + frame.place.length])?
+                let witness: Option<record.journal.Witness> = .None
+                if witnesses.find_index({ held => held.0 == frame.head.hour }) is .Some(at) {
+                    witness = .Some(witnesses[at].1)
+                    let _ = witnesses.try_remove(at)
+                }
+                write_hour(mut journal, decoder, frame.head, witness, mut making)?
+            }
+        }
+    }
+}
+
+priv fn write_hour(mut journal: record.journal.JournalWriter, decoder: record.frame.FrameDecoder, head: record.frame.FrameHead, witness: Option<record.journal.Witness>, mut making: Option<Making>) needs { publish.Outside } fails { publish.Failed, record.Invalid } {
+    let held = std.mem.replace(mut making, .None)
+    let why = record.columnar.section.RUN_START
+    let goes_on = false
+    if held is .Some(before) {
+        goes_on = before.branch == head.branch && before.next == head.hour
+        why = if before.branch != head.branch { record.columnar.section.RUN_BRANCH } else { record.columnar.section.RUN_GAP }
+    }
+    let own: Making = match move held {
+        .Some(before) => if goes_on { before } else { begin_run(mut journal, head, why)? }
+        .None => begin_run(mut journal, head, why)?
+    }
+    let given = given_of(decoder, head)
+    let not_taken = own.run.admit(mut given)?
+    if !not_taken.is_empty() { fail failed("${not_taken[0].0.name()}: ${not_taken[0].1}") }
+    let made = own.run.frame(mut own.frames, move given, false) catch { record.frame.Refused { why: refused } => fail failed(refused) }
+    let ready = own.run.prepare(made)?
+    own.frames.commit(made) catch { record.frame.Refused { why: refused } => fail failed(refused) }
+    journal.hour(witness, ready.manifest.view_of(), ready.sections.view_of()) catch { refused => fail failed(refused.text()) }
+    own.run.commit(ready)?
+    own.next = head.hour + 1
+    own.hours += 1
+    if own.hours % record.columnar.section.BLOCK_HOURS == 0 { end_segment(mut journal)? }
+    making = .Some(own)
+}
+
+priv fn begin_run(mut journal: record.journal.JournalWriter, head: record.frame.FrameHead, why: u8) -> Making needs { publish.Outside } fails { publish.Failed } {
+    end_segment(mut journal)?
+    journal.run(head.branch, why, head.hour) catch { refused => fail failed(refused.text()) }
+    Making { run: record.journal.RunWriter.new(), frames: record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false)), branch: head.branch, next: head.hour, hours: 0 }
+}
+
+priv fn end_segment(mut journal: record.journal.JournalWriter) needs { publish.Outside } fails { publish.Failed } {
+    let ended = journal.next_segment() catch { why => fail failed(why.text()) }
+    if move ended is .Some(file) { std.sys.Fs.close_quiet(move file) }
+}
+
+/// The tables of a frame that was read, as the collector would give them.
+priv fn given_of(decoder: record.frame.FrameDecoder, head: record.frame.FrameHead) -> record.frame.HourGiven {
+    let tables: Vec<record.frame.TableGiven> = Vec.with_capacity(decoder.tables.len())
+    for table in decoder.tables {
+        tables.push(match table {
+            .Rows(rows) => .Whole(rows.clone())
+            .Truncated { rows, missing } => .Truncated { rows: rows.clone(), missing }
+            .Unavailable { reason } => .Unavailable { reason: reason.clone() }
+            .NotRecorded | .NotAsked => .NotRecorded
+        })
+    }
+    record.frame.HourGiven { branch: head.branch, hour: head.hour, mode: head.mode, tables, metrics: decoder.metrics.clone() }
+}
+
+/// Where the journal of a recording that is made lies meanwhile: beside it, with another ending.
+priv fn journal_beside(path: str) -> str { if path.ends_with(".battleplan") { "${path[..path.len() - 11]}.journal" } else { "$path.journal" } }
+
+/// Records them, everything kept and saved. The journal lies beside `path` meanwhile. `facts` is a pack for the session's content.
+pub fn write_recording(path: str, campaign: [u8], segments: [Vec<u8>], facts: Option<Vec<u8>>) needs { publish.Outside } fails { publish.Failed } { let _ = write_while_open(path, campaign, segments, facts, 0, { => () })? }
+
+/// The same with something done in the middle, once this many records of the journal are written: `opened` opens the recording as a
+/// player would, and the compactions that follow must take nothing from him. Gives back what became of them.
+pub fn write_while_open(path: str, campaign: [u8], segments: [Vec<u8>], facts: Option<Vec<u8>>, after: u64, opened: () -> ()) -> Vec<record.write.CompactionEnd> needs { publish.Outside } fails { publish.Failed } {
+    let folder = journal_beside(path)
+    let _ = try std.sys.Fs.remove_tree(folder)
+    write_journal(folder, 0, campaign, segments, true)?
+    let pace = record.session.Pace.new()
+    let installed = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
+    let done = try write_out(path, folder, publish.live.Lent { pace, beside: .None, installed }, facts, after, opened)
+    pace.close()
+    let ended = (move done)?
+    std.sys.Fs.remove_tree(folder) catch { error => fail failed(std.text.show(error)) }
+    ended
+}
+
+priv fn write_out(path: str, folder: str, lent: publish.live.Lent, facts: Option<Vec<u8>>, after: u64, opened: () -> ()) -> Vec<record.write.CompactionEnd> needs { publish.Outside } fails { publish.Failed } {
+    let opening = publish.live.Opening { path: path.clone(), source: "fixture", capture: 0, kept: .Through(.None), is_over: false, rhythm: publish.live.DAILY }
+    let writer = publish.live.LiveWriter.open(opening, lent) catch { why => fail failed(why.text()) }
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, true)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail failed(why.text()) }
+    let orders = publish.live.Orders.everything()
+    if facts is .Some(pack) { orders.facts = .Held(pack.clone()) }
+    let heard = publish.live.Heard.nothing()
+    if after > 0 {
+        let taken: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+        let progress = writer.advance(mut journal, orders, mut heard, lent, { _ => count_to(taken, after) }) catch { why => fail failed(why.text()) }
+        if progress != .Paused { fail failed("the fixture's journal ended before the recording was opened") }
+        opened()
+    }
+    let progress = writer.advance(mut journal, orders, mut heard, lent, { _ => false }) catch { why => fail failed(why.text()) }
+    if progress != .Finished { fail failed("the fixture's journal was not written to its end") }
+    heard.compactions
+}
+
+priv fn count_to(taken: std.sync.Atomic<u64>, after: u64) -> bool {
+    let count = taken.load(.Relaxed) + 1
+    taken.store(count, .Relaxed)
+    count >= after
+}
