@@ -1,0 +1,12 @@
+/// What each unit of a country asks for in fuel.
+namespace oracle.rest.fuel_demand
+
+/// Holds the recorded demand (`CountryFuel.demand` with its `FuelDemandParts`) against the divisions, fleets, task forces, army groups and
+/// wings of the save. It makes no group of its own: `oracle.state.economy.compare` runs it inside "economy CountryFuel", behind the fuel
+/// itself, and its refusal is that group's.
+///
+///     oracle.state.economy.compare(captured, save, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
+///
+/// Refuses a demand of another hour, one that was not read whole, and a unit that the save lacks. A recording from before the demand was
+/// kept is only noted. Never in a frame.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } { sys.missing() }

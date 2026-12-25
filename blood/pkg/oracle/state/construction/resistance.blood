@@ -54,7 +54,7 @@ fn compare_resistance_map(captured: oracle.Captured, save: content.save.Save, ke
         let row: view record.tables.domains.politics.StateResistanceRow = rows[at]
         if at > 0 && rows[at - 1].state == row.state { fail oracle.invalid("duplicate captured state occupation map") }
         let subject = "resistance.${row.state}.map"
-        let .Some(cell) = read_of(row.map) else { fail oracle.invalid("$subject: occupation map witness was not acquired") }
+        let .Some(cell) = oracle.read_of(row.map) else { fail oracle.invalid("$subject: occupation map witness was not acquired") }
         matched += 1
         if row.country.to_i32() <= 0 {
             report.equal({ => "$subject.present" }, cell.is_some(), false)
@@ -132,7 +132,7 @@ fn compare_resistance_hover(captured: oracle.Captured, save: content.save.Save, 
     for row in rows.view_of() {
         if row.active == 0 { continue }
         let subject = "resistance.${row.state}.hover"
-        let .Some(cell) = read_of(row.hover) else { fail oracle.invalid("active state occupation hover was not acquired") }
+        let .Some(cell) = oracle.read_of(row.hover) else { fail oracle.invalid("active state occupation hover was not acquired") }
         let .Some(hover) = oracle.there(cell) else { fail oracle.invalid("active state occupation hover was not acquired") }
         let .Some(saved) = save.construction.state_resistance.get_view(row.state) else { fail oracle.invalid("active state resistance save is absent") }
         report.equal({ => "$subject.added.count" }, hover.added.len(), saved.added.len())
@@ -142,7 +142,7 @@ fn compare_resistance_hover(captured: oracle.Captured, save: content.save.Save, 
         let .Some(own) = diplomacy else { fail oracle.invalid("occupied country diplomacy save is absent") }
         report.equal({ => "$subject.exile_host" }, selected(hover.exile_host, countries)?, own.exile_host)
         report.equal({ => "$subject.legitimacy" }, hover.legitimacy, oracle.raw(own.legitimacy) ?? 0)
-        let .Some(sources) = read_of(row.modifier_sources) else { fail oracle.invalid("occupation modifier sources were not acquired") }
+        let .Some(sources) = oracle.read_of(row.modifier_sources) else { fail oracle.invalid("occupation modifier sources were not acquired") }
         check_sources(sources.view_of(), subject, mut report)?
         check_effects(hover.resistance_effects)?
         check_effects(hover.compliance_effects)?

@@ -10,23 +10,23 @@ impl oracle.Debug for Entry {
     }
 }
 /// The kinds.
-priv const NETWORK: u8 = 0
-priv const VERTEX: u8 = 1
-priv const EDGE: u8 = 2
-priv const PREVIOUS_SOURCE: u8 = 3
-priv const QUIET: u8 = 4
-priv const AN_OPERATIVE: u8 = 5
-priv const RECORD: u8 = 6
-priv const SUBNETWORK: u8 = 7
-priv const COVERAGE: u8 = 8
-priv const COVERABLE: u8 = 9
-priv const AGGREGATES: u8 = 10
-priv const MODIFIERS: u8 = 11
-priv const A_STATE: u8 = 12
-priv const CORE_STATE: u8 = 13
-priv const UNSELECTED_STRENGTH: u8 = 14
-priv const UNSELECTED_TARGET: u8 = 15
-priv const UNSELECTED_QUIET: u8 = 16
+priv const NETWORK: u8 = game.values.native.network_auxiliary.NETWORK
+priv const VERTEX: u8 = game.values.native.network_auxiliary.VERTEX
+priv const EDGE: u8 = game.values.native.network_auxiliary.EDGE
+priv const PREVIOUS_SOURCE: u8 = game.values.native.network_auxiliary.PREVIOUS_SOURCE
+priv const QUIET: u8 = game.values.native.network_auxiliary.QUIET
+priv const AN_OPERATIVE: u8 = game.values.native.network_auxiliary.OPERATIVE
+priv const RECORD: u8 = game.values.native.network_auxiliary.RECORD
+priv const SUBNETWORK: u8 = game.values.native.network_auxiliary.SUBNETWORK
+priv const COVERAGE: u8 = game.values.native.network_auxiliary.COVERAGE
+priv const COVERABLE: u8 = game.values.native.network_auxiliary.COVERABLE
+priv const AGGREGATES: u8 = game.values.native.network_auxiliary.AGGREGATES
+priv const MODIFIERS: u8 = game.values.native.network_auxiliary.MODIFIERS
+priv const A_STATE: u8 = game.values.native.network_auxiliary.STATE
+priv const CORE_STATE: u8 = game.values.native.network_auxiliary.CORE_STATE
+priv const UNSELECTED_STRENGTH: u8 = game.values.native.network_auxiliary.UNSELECTED_STRENGTH
+priv const UNSELECTED_TARGET: u8 = game.values.native.network_auxiliary.UNSELECTED_TARGET
+priv const UNSELECTED_QUIET: u8 = game.values.native.network_auxiliary.UNSELECTED_QUIET
 /// `subnetwork` of what belongs to the whole network.
 priv const NATIONAL: u32 = 0xffff_ffff
 priv fn entry(kind: u8, subnetwork: u32, ordinal: u64) -> Entry { Entry { kind, subnetwork, ordinal, country: 0, count_a: 0, count_b: 0, count_c: 0, first: 0, second: 0, third: 0 } }

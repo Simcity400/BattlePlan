@@ -99,7 +99,7 @@ priv fn check_output(row: record.tables.domains.economy.ProductionLineConversion
 priv enum Eligible { Yes, Family, No }
 priv fn is_listed(database: content.names.equipment.Database, name: [u8], source: [u8]) -> bool {
     let .Some(kind) = database.named(name) else { return false }
-    for listed in kind.can_convert_from { if is_same_word(listed, source) { return true } }
+    for listed in kind.can_convert_from { if oracle.is_same_word(listed, source) { return true } }
     false
 }
 priv fn eligible(target: content.save.production.Variant, from: content.save.production.Variant, variants: std.BTreeMap<u64, content.save.production.Variant>, database: content.names.equipment.Database) -> Eligible {

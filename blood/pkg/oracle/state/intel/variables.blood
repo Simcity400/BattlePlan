@@ -23,10 +23,10 @@ priv fn Variables.of(captured: oracle.Captured) -> Variables fails { record.Inva
         let values: Vec<record.tables.domains.politics.ScriptVariableValueRow> = captured.frame.complete()?
         let places: Vec<u64> = Vec.with_capacity(values.len())
         for row in values {
-            let .Some(at) = oracle.state.production.found(names.len(), { one => names[one].id.to_u64() }, row.var_id.to_u64()) else { fail oracle.invalid("script variable value references unknown variable name id ${row.var_id}") }
+            let .Some(at) = oracle.found(names.len(), { one => names[one].id.to_u64() }, row.var_id.to_u64()) else { fail oracle.invalid("script variable value references unknown variable name id ${row.var_id}") }
             places.push(at)
         }
-        read.groups = oracle.state.production.runs(values.len(), { at => scope_number(values[at].scope_kind, values[at].scope_id) })
+        read.groups = oracle.runs(values.len(), { at => scope_number(values[at].scope_kind, values[at].scope_id) })
         read.names = names
         read.values = values
         read.name_places = places
@@ -68,7 +68,7 @@ priv fn Scopes.of(read: Variables, save: content.save.intel.Pack, countries: ora
         } else { fail oracle.invalid("unknown variable scope kind ${row.scope_kind}") }
     }
     for own in read.groups {
-        if oracle.state.production.found(read.scopes.len(), { one => scope_number(read.scopes[one].scope_kind, read.scopes[one].scope_id) }, own.parent) is .None {
+        if oracle.found(read.scopes.len(), { one => scope_number(read.scopes[one].scope_kind, read.scopes[one].scope_id) }, own.parent) is .None {
             fail oracle.invalid("script variable value references absent scope ${own.parent >> 32}:${own.parent.to_u32()}")
         }
     }

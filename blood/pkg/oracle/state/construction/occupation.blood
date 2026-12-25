@@ -38,7 +38,7 @@ priv fn group_country(controller: u32, occupied: u32, table: record.tables.Table
     country
 }
 priv fn groups_of(row: record.tables.domains.politics.OccupationSettingsRow) -> view Vec<record.tables.domains.politics.OccupationGroupLaw> from { row } fails { record.Invalid } {
-    let .Some(cell) = read_of(row.group_laws) else { fail oracle.invalid("occupation group-law inventory was not acquired") }
+    let .Some(cell) = oracle.read_of(row.group_laws) else { fail oracle.invalid("occupation group-law inventory was not acquired") }
     let .Some(groups) = oracle.there(cell) else { fail oracle.invalid("occupation group-law inventory capture failed") }
     groups
 }
@@ -102,7 +102,7 @@ priv fn tags_behind(ids: [u32], tags: std.BTreeMap<u32, Vec<u8>>, subject: str, 
 priv fn compare_group_laws(row: record.tables.domains.politics.OccupationSettingsRow, saved: content.save.construction.OccupationSettings, subject: str, tags: std.BTreeMap<u32, Vec<u8>>, mut first: Option<str>, mut report: oracle.Report) fails { record.Invalid } {
     let read = try groups_of(row)
     if read is .Err(refused) {
-        if read_of(row.group_laws).is_some() { report.difference("$subject.group_laws", "capture failed", "saved inventory present") }
+        if oracle.read_of(row.group_laws).is_some() { report.difference("$subject.group_laws", "capture failed", "saved inventory present") }
         note_unkeyed("$subject.group_laws", refused.why, mut first, mut report)
     }
     let .Ok(groups) = read else { return }
@@ -243,7 +243,7 @@ fn compare_garrison_equipment(captured: oracle.Captured, save: content.save.Save
             report.difference(subject, "captured garrison", "no saved garrison")
             continue
         }
-        let .Some(inputs) = read_of(row.equipment) else {
+        let .Some(inputs) = oracle.read_of(row.equipment) else {
             report.limitation("older garrison rows lack the equipment strength operands", subject)
             continue
         }

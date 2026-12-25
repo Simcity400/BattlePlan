@@ -31,8 +31,8 @@ fn compare_deployment(captured: oracle.Captured, save: content.save.Save, countr
     let manpower: Vec<record.tables.domains.economy.DeploymentManpowerRow> = captured.frame.complete()?
     let equipment: Vec<record.tables.domains.economy.DeploymentEquipmentRow> = captured.frame.complete()?
     let training = Training { lines, manpower, equipment, seen: std.BTreeSet.new(), undecided: 0 }
-    for own in runs(training.equipment.len(), { at => training.equipment[at].line }) { tell_orphan("DeploymentEquipment", own.parent, training, mut report) }
-    for own in runs(training.manpower.len(), { at => training.manpower[at].line }) { tell_orphan("DeploymentManpower", own.parent, training, mut report) }
+    for own in oracle.runs(training.equipment.len(), { at => training.equipment[at].line }) { tell_orphan("DeploymentEquipment", own.parent, training, mut report) }
+    for own in oracle.runs(training.manpower.len(), { at => training.manpower[at].line }) { tell_orphan("DeploymentManpower", own.parent, training, mut report) }
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     let (compared, wordless) = (0u64, 0u64)
     roster.for_each { tag, country =>
@@ -40,7 +40,7 @@ fn compare_deployment(captured: oracle.Captured, save: content.save.Save, countr
             for ordinal in 0..queue.len() {
                 let expected: view content.save.production.Conveyor = queue[ordinal]
                 let label = "${std.text.from_utf8_lossy(tag)} deployment conveyor ${expected.id}"
-                let place: Option<u64> = if seen.insert(expected.id) { found(conveyors.len(), { one => conveyors[one].handle }, expected.id) } else { .None }
+                let place: Option<u64> = if seen.insert(expected.id) { oracle.found(conveyors.len(), { one => conveyors[one].handle }, expected.id) } else { .None }
                 let .Some(at) = place else {
                     report.difference(label, "absent", "present")
                     continue
@@ -73,7 +73,7 @@ fn compare_deployment(captured: oracle.Captured, save: content.save.Save, countr
     }
 }
 priv fn tell_orphan(table: str, line: u64, training: Training, mut report: oracle.Report) {
-    if found(training.lines.len(), { one => training.lines[one].handle }, line) is .None { report.difference("$table line $line", "present", "no captured deployment line") }
+    if oracle.found(training.lines.len(), { one => training.lines[one].handle }, line) is .None { report.difference("$table line $line", "present", "no captured deployment line") }
 }
 
 priv fn compare_conveyor(row: record.tables.domains.economy.DeploymentConveyorRow, ordinal: u64, saved: content.save.production.Conveyor, tag: Vec<u8>, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
@@ -103,7 +103,7 @@ priv fn compare_conveyor(row: record.tables.domains.economy.DeploymentConveyorRo
 priv fn compare_training(mut training: Training, conveyor: u64, ordinal: u64, saved: content.save.production.DeploymentLine, parent: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let label = "$parent line ${saved.id}"
     let is_new = training.seen.insert(saved.id)
-    let place: Option<u64> = if is_new { found(training.lines.len(), { one => training.lines[one].handle }, saved.id) } else { .None }
+    let place: Option<u64> = if is_new { oracle.found(training.lines.len(), { one => training.lines[one].handle }, saved.id) } else { .None }
     let .Some(at) = place else {
         report.difference(label, "absent", "present")
         return

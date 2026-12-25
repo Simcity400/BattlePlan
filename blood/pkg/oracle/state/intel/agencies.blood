@@ -36,8 +36,8 @@ priv fn compare_agency(row: record.tables.domains.intelligence.IntelligenceAgenc
 }
 
 /// What `upgrade_identity_status` and `identity_status` say: the upgrade is known, or there is none.
-priv const AUTHENTICATED: u8 = 0
-priv const NO_UPGRADE: u8 = 1
+priv const AUTHENTICATED: u8 = game.values.native.agency_upgrade.AUTHENTICATED
+priv const NO_UPGRADE: u8 = game.values.native.agency_upgrade.NULL_DEFINITION
 /// The upgrade that the agency works on.
 priv fn compare_upgrade(row: record.tables.domains.intelligence.IntelligenceAgencyRow, saved: content.save.intel.Agency, subject: str, captured: oracle.Captured, tokens: oracle.Tokens, mut report: oracle.Report) {
     let label = "$subject.upgrade"
@@ -58,7 +58,7 @@ priv fn compare_upgrade(row: record.tables.domains.intelligence.IntelligenceAgen
         if tokens.word(token) is .Some(name) { report.equal({ => label.clone() }, name.view_of(), key.view_of()) } else { report.limitation(missing_word(captured), label.clone()) }
     } else { report.difference(label, "no token", oracle.shown(key)) }
     let held: i32 = 0
-    if saved.upgrades.find_index({ own => oracle.state.production.is_same_word(own.token, key.view_of()) }) is .Some(at) { held = saved.upgrades[at].level }
+    if saved.upgrades.find_index({ own => oracle.is_same_word(own.token, key.view_of()) }) is .Some(at) { held = saved.upgrades[at].level }
     let next: record.rows.Recorded<Option<i32>> = .Value(.Some(held.saturating_add(1)))
     report.equal({ => "$subject.upgrade_level" }, row.upgrade_level, next)
     report.limitation("the agency_upgrade_time modifier the upgrade's cost needs is runtime-only; the save does not serialize it", "$subject.upgrade_time_modifier")

@@ -56,7 +56,7 @@ fn compare_raids(captured: oracle.Captured, pack: content.save.projects.Pack, co
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     let count: u64 = 0
     for row in rows {
-        let id = handle(row.reference_type, row.id)
+        let id = oracle.handle(row.reference_type, row.id)
         if !seen.insert(id) { fail oracle.invalid("duplicate raid full reference") }
         let .Some((parent, at)) = places.get_cloned(id) else {
             missing(mut report, "Raids", id, "absent from save")
@@ -103,7 +103,7 @@ priv fn compare_raid(row: record.tables.domains.projects.RaidRow, saved: content
 priv fn compare_source(source: record.tables.domains.projects.RaidSource, saved: content.save.projects.RaidSource, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
     if saved.province == .Some(0) { fail oracle.invalid("saved raid source has zero id for nonnull province pointer") }
     report.equal({ => "$label.source_province" }, source.province, saved.province ?? 0)
-    report.equal({ => "$label.source_ship" }, handle(source.ship_reference_type, source.ship_reference_id), saved.ship ?? 0)
+    report.equal({ => "$label.source_ship" }, oracle.handle(source.ship_reference_type, source.ship_reference_id), saved.ship ?? 0)
     report.equal({ => "$label.source_country" }, signed_country(source.country, countries)?, oracle.lent(saved.country))
     compare_source_building(source, saved, label, tokens, mut report)
 }
@@ -160,7 +160,7 @@ fn compare_raid_targets(captured: oracle.Captured, pack: content.save.projects.P
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     let count: u64 = 0
     for row in rows {
-        let id = handle(row.reference_type, row.id)
+        let id = oracle.handle(row.reference_type, row.id)
         if !seen.insert(id) { fail oracle.invalid("duplicate raid target reference") }
         let .Some((parent, at)) = places.get_cloned(id) else {
             missing(mut report, "RaidTargets", id, "absent from save")

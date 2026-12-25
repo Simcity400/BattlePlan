@@ -1,0 +1,30 @@
+/// `dev oracle`: holds one hour of a recording against a save of the same hour and prints what differs.
+namespace oracle
+
+/// The command's lines in the help of `dev`, and what a wrong argument is answered with.
+pub const USAGE: str = "battleplan-cli dev oracle <campaign.battleplan> <save.hoi4> [--hour n] [--branch id] [--game-dir <directory>] [--user-dir <directory>] [--recounted-country <tag>]\n  Supply a recounted country only for a controlled save taken after its control weights were rebuilt and before any further control or victory-point change."
+
+/// Where things lie when the arguments don't say, or why nobody knows. Whoever starts the program looks them up, because this package reads
+/// neither the registry nor the environment. A folder that is not known refuses the command only when it is needed.
+pub struct Places {
+    /// The installed game, without `--game-dir`: `publish.games.game_folder()`.
+    pub game: Result<str, str>
+    /// The player's own folder, without `--user-dir`: `publish.games.user_folder()`.
+    pub user: Result<str, str>
+    /// Where the hashes of the game's files are kept: `record.settings.recorder_cache(folders, ..)`.
+    pub cache: Result<str, str>
+}
+
+/// Runs the command with what stands behind the word `oracle`. Everything it finds is printed, each line as soon as it is known; a refusal is
+/// the last line, for whoever started the program to print. Differences and groups that could not be compared refuse too, after the whole
+/// report. `--help` or `-h` anywhere prints `USAGE` and nothing else.
+///
+/// The recording and the save are only read. The one thing written is the book of file hashes in `places.cache`.
+///
+///     if args.len() > 0 && args[0] == "oracle" { oracle.command(args[1..], places)? } else { recorder.tools.command(args, oracle.USAGE, version, folders)? }
+///
+///     []                                          => refused with USAGE
+///     ["a.battleplan", "a.hoi4", "--hour", "x"]   => refused with "--hour requires an engine i32 hour"
+///
+/// Never in a frame: it hashes the mounted game and unpacks a whole hour, which takes seconds.
+pub fn command(args: [str], places: Places) needs { content.Reading, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } { sys.missing() }

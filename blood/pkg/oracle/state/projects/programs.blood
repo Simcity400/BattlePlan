@@ -20,7 +20,7 @@ fn compare_programs(captured: oracle.Captured, pack: content.save.projects.Pack,
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     let count: u64 = 0
     for row in rows {
-        let id = handle(PROGRAM, row.id)
+        let id = oracle.handle(PROGRAM, row.id)
         if !seen.insert(id) { fail oracle.invalid("duplicate project program") }
         let .Some(home) = homes.get_view(id) else {
             missing(mut report, "ProjectPrograms", id, "absent from save")
@@ -85,7 +85,7 @@ fn compare_projects(captured: oracle.Captured, pack: content.save.projects.Pack,
     let (count, withheld) = (0u64, 0u64)
     for row in rows {
         let tag = countries.required_tag(row.owner)?
-        let id = handle(game.values.native.project.REFERENCE_TYPE, row.local_id)
+        let id = oracle.handle(game.values.native.project.REFERENCE_TYPE, row.local_id)
         if !seen.insert((tag.to_owned(), id)) { fail oracle.invalid("duplicate scoped project handle") }
         let .Some(saved) = status_of(pack, tag)?.projects.get_view(id) else {
             missing(mut report, "Projects", (tag.to_owned(), id), "absent from save")
@@ -141,7 +141,7 @@ fn compare_history(captured: oracle.Captured, pack: content.save.projects.Pack, 
     let count: u64 = 0
     for row in rows {
         let tag = countries.required_tag(row.owner)?
-        let id = handle(game.values.native.project.REFERENCE_TYPE, row.project)
+        let id = oracle.handle(game.values.native.project.REFERENCE_TYPE, row.project)
         if !seen.insert((tag.to_owned(), id, row.ordinal)) { fail oracle.invalid("duplicate scoped project history ordinal") }
         let found = status_of(pack, tag)?.projects.get_view(id)
         if !(found is .Some(own) && row.ordinal.to_u64() < own.history.len()) {
@@ -217,11 +217,11 @@ fn compare_breakthroughs(captured: oracle.Captured, pack: content.save.projects.
     pack.countries.for_each { tag, country =>
         if report.is_canonical(tag) {
             let .Some(status) = oracle.there(country.status) else { fail oracle.invalid(NO_STATUS.clone()) }
-            report.equal({ => "ProjectBreakthroughs ${text_of(tag)} count" }, counts.get_cloned(tag) ?? 0, status.breakthroughs.len())
+            report.equal({ => "ProjectBreakthroughs ${oracle.text_of(tag)} count" }, counts.get_cloned(tag) ?? 0, status.breakthroughs.len())
             status.breakthroughs.for_each { name, _ =>
                 if !seen.contains((tag.clone(), name.clone())) {
                     if unresolved.contains(tag) {
-                        report.limitation("saved breakthrough membership cannot be matched while captured specialization literals are unavailable or their text emission is unproved", "${text_of(tag)} ${text_of(name)}")
+                        report.limitation("saved breakthrough membership cannot be matched while captured specialization literals are unavailable or their text emission is unproved", "${oracle.text_of(tag)} ${oracle.text_of(name)}")
                     } else { missing(mut report, "ProjectBreakthroughs", (tag.clone(), name.clone()), "absent from replay") }
                 }
             }
@@ -247,7 +247,7 @@ fn compare_roster(captured: oracle.Captured, pack: content.save.characters.Pack,
     let omitted = Omitted { levels: 0, experience: 0 }
     for row in rows {
         let label = "scientist ${row.character}"
-        let found = manager.characters.get_view(handle(game.values.native.character.REFERENCE_TYPE, row.character))
+        let found = manager.characters.get_view(oracle.handle(game.values.native.character.REFERENCE_TYPE, row.character))
         if !(found is .Some(own) && own.scientist.is_some()) {
             report.difference(label, "present", "absent or not a scientist")
             continue

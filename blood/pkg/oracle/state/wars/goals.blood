@@ -12,17 +12,6 @@ priv const JUSTIFIED_STATES: u8 = 4
 priv struct Targets { lists: std.BTreeMap<(u32, u8, u32), Vec<u64>> }
 priv fn Targets.of(targets: Targets, country: u32, kind: u8, goal: u32) -> Vec<u64> { targets.lists.get_cloned((country, kind, goal)) ?? [] }
 
-/// By the tag of the country, where its rows stand.
-priv fn places_by_tag(owners: Vec<u32>, countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
-    let grouped: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
-    for at in 0..owners.len() {
-        let tag = countries.required_tag(owners[at])?
-        let own = grouped.remove(tag) ?? []
-        own.push(at)
-        grouped.insert(tag.to_owned(), own)
-    }
-    grouped
-}
 priv fn hour_of(date: Option<content.parser.SavedDate>) -> Option<i32> fails { record.Invalid } {
     let .Some(saved) = date else { return .None }
     .Some(saved.engine_hour() catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) })
@@ -35,10 +24,8 @@ fn compare_inventories(captured: oracle.Captured, save: content.save.Save, mut r
     let rows: Vec<record.tables.domains.wars.WargoalTargetRow> = captured.frame.complete()?
     let justifications: Vec<record.tables.domains.wars.WargoalJustificationRow> = captured.frame.complete()?
     let targets = targets_of(rows, goals, justifications, save, countries)?
-    let goal_owners: Vec<u32> = [row.country for row in goals]
-    let justification_owners: Vec<u32> = [row.country for row in justifications]
-    let own_goals = places_by_tag(goal_owners, countries)?
-    let own_justifications = places_by_tag(justification_owners, countries)?
+    let own_goals = oracle.places_by_tag(goals.len(), { at => goals[at].country }, countries)?
+    let own_justifications = oracle.places_by_tag(justifications.len(), { at => justifications[at].country }, countries)?
     save.wargoal_countries.for_each { tag, inventory =>
         let places = own_goals.remove(tag) ?? []
         // Two numbers of one country each bring their own rows.

@@ -274,7 +274,7 @@ priv fn compare_activity(row: record.tables.domains.intelligence.StrategicOperat
 /// What propaganda did to a country, act by act. The last row of a place is its header.
 fn compare_propaganda(captured: oracle.Captured, save: content.save.intel.Pack, mut report: oracle.Report) fails { record.Invalid } {
     let rows: Vec<record.tables.domains.intelligence.PropagandaEffortRow> = captured.frame.complete()?
-    let groups = oracle.state.production.runs(rows.len(), { at => rows[at].slot.to_u64() })
+    let groups = oracle.runs(rows.len(), { at => rows[at].slot.to_u64() })
     let matched: u64 = 0
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     if oracle.there(save.strategic_operatives) is .Some(operatives) {

@@ -122,7 +122,7 @@ fn compare_naval_bases(captured: oracle.Captured, save: content.save.Save, kept:
 /// The tags of the countries at a base, or nothing when one is unknown. Older recordings have only the numbers.
 priv fn tags_of_base(row: record.tables.domains.presentation.NavalBaseRow, tags: std.BTreeMap<u32, Vec<u8>>, label: str, mut report: oracle.Report) -> Option<Vec<Vec<u8>>> {
     let known: Vec<Vec<u8>> = Vec.with_capacity(row.countries.len())
-    let .Some(cell) = read_of(row.country_tags) else {
+    let .Some(cell) = oracle.read_of(row.country_tags) else {
         for raw in row.countries {
             let .Some(tag) = tags.get_view(raw) else { return .None }
             known.push(content.parser.c_string(tag.view_of()).to_vec())

@@ -100,51 +100,7 @@ fn roster_of(save: content.save.Save) -> view std.BTreeMap<Vec<u8>, content.save
     let .Some(countries) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks production country roster") }
     countries
 }
-/// Where the row with this number stands in a table that rises by it.
-fn found(count: u64, number: (u64) -> u64, wanted: u64) -> Option<u64> {
-    let (from, to) = (0u64, count)
-    while from < to {
-        let middle = from + (to - from) / 2
-        if number(middle) < wanted { from = middle + 1 } else { to = middle }
-    }
-    if from < count && number(from) == wanted { .Some(from) } else { .None }
-}
-/// The rows of each parent, which stand together because a table rises by its keys.
-fn runs(count: u64, parent: (u64) -> u64) -> Vec<oracle.Group> {
-    let groups: Vec<oracle.Group> = []
-    for at in 0..count {
-        let own = parent(at)
-        if groups.is_empty() || groups[groups.len() - 1].parent != own { groups.push(oracle.Group { parent: own, from: at, to: at }) }
-        let last = groups.len() - 1
-        groups[last].to = at + 1
-    }
-    groups
-}
-/// Refuses rows of one parent whose ordinals are not 0, 1, 2 and so on.
-fn check_ordinals(group: oracle.Group, ordinal: (u64) -> u32, label: () -> str) fails { record.Invalid } {
-    for at in group.from..group.to { if ordinal(at).to_u64() != at - group.from { fail oracle.invalid("${label()} ordinals are not contiguous from zero") } }
-}
-/// Where the rows of each country stand, by its tag, in the order of the table.
-fn places_by_tag(count: u64, country: (u64) -> u32, countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
-    let places: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
-    for at in 0..count {
-        let tag = countries.required_tag(country(at))?
-        let own = places.remove(tag) ?? []
-        own.push(at)
-        places.insert(tag.to_owned(), own)
-    }
-    places
-}
 
-test "rows are found by their number and gathered by their parent" {
-    let numbers: [u64; 4] = [2, 5, 5, 9]
-    assert found(4, { at => numbers[at] }, 9) == .Some(3) && found(4, { at => numbers[at] }, 5) == .Some(1) && found(4, { at => numbers[at] }, 3) == .None && found(0, { at => numbers[at] }, 2) == .None
-    let groups = runs(4, { at => numbers[at] })
-    assert groups.len() == 3 && oracle.group_of(groups, 5).from == 1 && oracle.group_of(groups, 5).to == 3
-    let ordinals: [u32; 4] = [0, 0, 1, 1]
-    assert (try check_ordinals(groups[1], { at => ordinals[at] }, { => "x" })).is_ok()
-    assert (try check_ordinals(groups[2], { at => ordinals[at] }, { => "x" })) is .Err(refused) && refused.why == "x ordinals are not contiguous from zero"
-}
 test "families of another program are not compared" {
     let own = content.script.CategoryFamilies { land: 1, air: 2, naval: 3, ship_designer: 4, tank_designer: 5, plane_designer: 6 }
     let other = content.script.CategoryFamilies { land: 7, ..own }

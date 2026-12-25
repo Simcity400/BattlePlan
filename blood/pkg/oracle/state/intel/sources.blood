@@ -139,8 +139,8 @@ fn compare_sources(captured: oracle.Captured, save: content.save.Save, mut repor
     let countries = captured.required_countries()?
     let contributions: Vec<record.tables.domains.intelligence.IntelContributionRow> = captured.frame.complete()?
     let sources: Vec<record.tables.domains.intelligence.IntelSourceRow> = captured.frame.complete()?
-    let contribution_owners = oracle.state.production.runs(contributions.len(), { at => contributions[at].owner.to_u64() })
-    let source_owners = oracle.state.production.runs(sources.len(), { at => sources[at].owner.to_u64() })
+    let contribution_owners = oracle.runs(contributions.len(), { at => contributions[at].owner.to_u64() })
+    let source_owners = oracle.runs(sources.len(), { at => sources[at].owner.to_u64() })
     let of_networks: Vec<u64> = [at for at in 0..sources.len() if sources[at].pool == NOWHERE && sources[at].source == OF_NETWORK]
     let roots: Vec<u32> = []
     for row in sources {

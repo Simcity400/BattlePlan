@@ -2,21 +2,19 @@
 namespace oracle.state.intel
 
 /// The type in the handle of an operative.
-priv const OPERATIVE: u32 = 4713
+priv const OPERATIVE: u32 = game.values.native.operative.REFERENCE_TYPE
 /// The rosters of `OperativeMembershipRow.roster_kind`.
 priv const ACTIVE: u8 = 0
 priv const POOL: u8 = 1
 priv const RECRUITABLE: u8 = 2
 priv const WITHOUT_SPY_MASTER: u8 = 3
 /// What an operative does, by its number, and three of these that need more than their number.
-priv const ASSIGNMENTS: [game.values.fixed_tokens.FixedToken; 6] = [.OperativeIdleAssignment, .OperativeTrainingAssignment, .OperativeHidingAssignment, .OperativeMissionAssignment, .OperativeOperationAssignment, .OperativeCapturedAssignment]
-priv const COOLDOWN: u32 = 1
-priv const MISSION: u32 = 3
-priv const OPERATION: u32 = 4
+priv const ASSIGNMENTS: [game.values.fixed_tokens.FixedToken; 6] = game.values.native.operative.ASSIGNMENTS
+priv const COOLDOWN: u32 = game.values.native.operative.COOLDOWN_ASSIGNMENT
+priv const MISSION: u32 = game.values.native.operative.MISSION_ASSIGNMENT
+priv const OPERATION: u32 = game.values.native.operative.OPERATION_ASSIGNMENT
 /// The missions. The game numbers them from 1 on.
-priv const MISSIONS: [game.values.fixed_tokens.FixedToken; 8] = [
-    .OperativeBuildNetwork, .OperativeQuietNetwork, .OperativeCounterIntelligence, .OperativeRootOutResistance, .OperativeBoostIdeology, .OperativeControlTrade, .OperativeDiplomaticPressure, .OperativePropaganda
-]
+priv const MISSIONS: [game.values.fixed_tokens.FixedToken; 8] = game.values.native.operative.MISSIONS
 
 /// Where an operative stands in the save. `list` counts only for the pool, of which the save has several by name.
 priv struct Site { id: u64, owner: Vec<u8>, kind: u8, list: u64, ordinal: u64 }

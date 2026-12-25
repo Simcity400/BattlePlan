@@ -2,13 +2,13 @@
 namespace oracle.state.construction
 
 /// The game's kinds of convoy clients, ways and classes of ways.
-priv const SUPPLY_TRANSFER: u8 = 1
-priv const IMPORT: u8 = 2
-priv const LEND_LEASE: u8 = 4
-priv const MARKET: u8 = 6
-priv const BY_SEA: u8 = 2
-priv const ORIGIN_CLASS: u8 = 0
-priv const DELIVERY_CLASS: u8 = 1
+priv const SUPPLY_TRANSFER: u8 = game.values.native.convoy_client.SUPPLY_TRANSFER
+priv const IMPORT: u8 = game.values.native.convoy_client.IMPORT
+priv const LEND_LEASE: u8 = game.values.native.convoy_client.LEND_LEASE
+priv const MARKET: u8 = game.values.native.convoy_client.MARKET
+priv const BY_SEA: u8 = game.values.native.convoy_route.NAVAL
+priv const ORIGIN_CLASS: u8 = game.values.native.convoy_route.ORIGIN_CLASS
+priv const DELIVERY_CLASS: u8 = game.values.native.convoy_route.DELIVERY_CLASS
 /// What the save leaves out: a country's convoys get through a sea without loss.
 priv const FULL_EFFICIENCY: i64 = 100_000
 
@@ -123,7 +123,7 @@ priv fn bad_of(origin: content.save.construction.SavedOrigin, threshold: i64) ->
 priv fn compare_rights(rows: [record.tables.domains.economy.ResourceRightRow], save: content.save.Save, resources: [record.tables.domains.economy.ResourceDefinitionRow], countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
     let recorded: std.BTreeSet<(u32, Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
     for row in rows {
-        let .Some(at) = oracle.state.production.found(resources.len(), { one => resources[one].id.to_u64() }, row.resource.to_u64()) else { fail oracle.invalid("ResourceRights names resource ${row.resource} absent from ResourceDefinitions") }
+        let .Some(at) = oracle.found(resources.len(), { one => resources[one].id.to_u64() }, row.resource.to_u64()) else { fail oracle.invalid("ResourceRights names resource ${row.resource} absent from ResourceDefinitions") }
         let name = known_word(tokens, resources[at].token) catch { record.Invalid { why } => fail oracle.invalid("resource ${row.resource}'s name: $why") }
         let _ = recorded.insert((row.state, name.to_owned(), countries.required_tag(row.holder)?.to_owned()))
     }
@@ -264,7 +264,7 @@ priv fn compare_deliveries(trade: Trade, save: content.save.Save, slices: oracle
 /// Where the way of a contract stands, if its client and the way are there and were read in this hour.
 priv fn route_of_contract(trade: Trade, contract: content.save.economy.Purchase, subject: str, slices: oracle.Slices, hour: i32, countries: oracle.Countries, mut report: oracle.Report) -> Option<u64> fails { record.Invalid } {
     let handle = (contract.client.id >> 32).to_u32()
-    let place = oracle.state.production.found(trade.clients.len(), { one => trade.clients[one].handle.to_u64() }, handle.to_u64())
+    let place = oracle.found(trade.clients.len(), { one => trade.clients[one].handle.to_u64() }, handle.to_u64())
     let known: Option<u64> = if place is .Some(at) && trade.clients[at].category == MARKET { place } else { .None }
     let .Some(at) = known else {
         report.difference("$subject.client.$handle", "absent", "saved market client required")

@@ -203,7 +203,7 @@ priv fn compare_ace_inputs(captured: oracle.Captured, save: content.save.Save, c
 priv fn ace_label(row: record.tables.domains.projects.AceRangeInputRow) -> str { "AceRangeInputs slot ${row.canonical_slot} ace ${row.ace}" }
 
 /// The most that the game keeps of an archetype, in hundred-thousandths, and in whole pieces.
-priv const AMOUNT_LIMIT: i64 = 0x53e2_d620_fb40
+priv const AMOUNT_LIMIT: i64 = game.values.native.equipment_pool.AMOUNT_LIMIT
 priv const WHOLE_LIMIT: i32 = 922_337_202
 priv const RUNTIME_TOTAL: str = "away from a load an archetype total is its own running sum, clamped at the bound apart from its variants' amounts, and the save keeps only the variants: they do not certify a total that may have reached the bound since the load"
 priv const ORDERED_TOTAL: str = "a load inserting these saved variant amounts could clamp the archetype total at the bound in more than one way, depending on the order of insertion"

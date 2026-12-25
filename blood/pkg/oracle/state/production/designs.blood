@@ -12,7 +12,7 @@ priv const NO_REGISTRY: str = "save lacks the equipment variant registry"
 fn is_live(kept: Kept, organisation: u64) -> bool fails { record.Invalid } {
     if organisation == 0 { return false }
     let rows = record.derive.kept(kept.liveness)?
-    let .Some(at) = found(rows.len(), { one => rows[one].organisation }, organisation) else { fail oracle.invalid("design author $organisation liveness is not recorded") }
+    let .Some(at) = oracle.found(rows.len(), { one => rows[one].organisation }, organisation) else { fail oracle.invalid("design author $organisation liveness is not recorded") }
     rows[at].live
 }
 
@@ -74,17 +74,11 @@ fn compare_archetypes(captured: oracle.Captured, kept: Kept, equipment: Result<c
         let is_same = false
         if definition.archetype is .Some(at) {
             expected = .Some(std.text.from_utf8_lossy(database.equipment[at].name))
-            is_same = is_same_word(database.equipment[at].name, archetype.view_of())
+            is_same = oracle.is_same_word(database.equipment[at].name, archetype.view_of())
         }
         if !is_same { report.difference(label, oracle.shown(archetype), expected) }
     }
     report.compared("VariantDefinitions.archetype_token", compared)
-}
-/// `eq_ignore_ascii_case`.
-fn is_same_word(a: [u8], b: [u8]) -> bool {
-    if a.len() != b.len() { return false }
-    for at in 0..a.len() { if std.text.ascii_lower(a[at]) != std.text.ascii_lower(b[at]) { return false } }
-    true
 }
 
 priv fn compare_definitions(save: content.save.Save, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
@@ -93,7 +87,7 @@ priv fn compare_definitions(save: content.save.Save, kept: Kept, countries: orac
     for at in 0..rows.len() { if rows[at].id == 0 || (at > 0 && rows[at - 1].id == rows[at].id) { fail oracle.invalid("null or duplicate variant definition handle") } }
     let matched: u64 = 0
     saved.for_each { id, expected =>
-        if found(rows.len(), { one => rows[one].id }, id) is .Some(at) {
+        if oracle.found(rows.len(), { one => rows[one].id }, id) is .Some(at) {
             matched += 1
             compare_definition(rows[at], expected, "variant $id", kept, countries, tokens, mut report)?
         } else { report.difference("variant $id", "absent", "present") }
@@ -170,7 +164,7 @@ priv fn compare_ideas(design: game.values.equipment.VariantDesignState<u64>, sav
     if !design.bonus_sources.is_empty() {
         let snapshots = record.derive.kept(kept.snapshots)?
         for id in design.bonus_sources {
-            let .Some(at) = found(snapshots.len(), { one => snapshots[one].id }, id) else { fail oracle.invalid("design bonus snapshot reference missing") }
+            let .Some(at) = oracle.found(snapshots.len(), { one => snapshots[one].id }, id) else { fail oracle.invalid("design bonus snapshot reference missing") }
             if snapshots[at].trait_name is .NotRecorded { unnamed += 1 }
             if snapshots[at].source.idea_token is .Some(token) && !ideas.contains(token) { ideas.push(token) }
         }
@@ -202,12 +196,12 @@ priv fn compare_modules(save: content.save.Save, kept: Kept, tokens: oracle.Toke
     let saved = registry_of(save, NO_REGISTRY)?
     let rows = record.derive.kept(kept.modules)?
     if !rows.is_empty() && rows[0].variant == 0 { fail oracle.invalid("null variant module parent") }
-    let groups = runs(rows.len(), { at => rows[at].variant })
+    let groups = oracle.runs(rows.len(), { at => rows[at].variant })
     let matched: u64 = 0
     saved.for_each { id, variant =>
         let label = "variant $id"
         let own = oracle.group_of(groups, id)
-        check_ordinals(own, { at => rows[at].source_ordinal }, { => "$label.modules" })?
+        oracle.check_ordinals(own, { at => rows[at].source_ordinal }, { => "$label.modules" })?
         report.equal({ => "$label.modules.present" }, own.len() != 0, variant.modules.is_some())
         let active = [at for at in own.from..own.to if rows[at].definition_active != 0]
         let list = oracle.there(variant.modules)
@@ -231,12 +225,12 @@ priv fn compare_upgrades(captured: oracle.Captured, save: content.save.Save, tok
     let saved = registry_of(save, NO_REGISTRY)?
     let rows: Vec<record.tables.domains.economy.VariantUpgradeRow> = captured.frame.complete()?
     if !rows.is_empty() && rows[0].variant == 0 { fail oracle.invalid("null variant upgrade parent") }
-    let groups = runs(rows.len(), { at => rows[at].variant })
+    let groups = oracle.runs(rows.len(), { at => rows[at].variant })
     let matched: u64 = 0
     saved.for_each { id, variant =>
         let label = "variant $id"
         let own = oracle.group_of(groups, id)
-        check_ordinals(own, { at => rows[at].source_ordinal }, { => "$label.upgrades" })?
+        oracle.check_ordinals(own, { at => rows[at].source_ordinal }, { => "$label.upgrades" })?
         report.equal({ => "$label.upgrades.present" }, own.len() != 0, variant.upgrades.is_some())
         let list = oracle.there(variant.upgrades)
         let count = if list is .Some(upgrades) { upgrades.len() } else { 0 }
@@ -269,7 +263,7 @@ priv fn compare_stats(save: content.save.Save, kept: Kept, mut report: oracle.Re
             is_whole = false
             report.difference("variant $variant.stats", "present", "absent variant")
         }
-        let is_plane = found(planes.len(), { one => planes[one] }, variant).is_some()
+        let is_plane = oracle.found(planes.len(), { one => planes[one] }, variant).is_some()
         let values = rows[at].values()
         for lane in 0..values.len() {
             let name: view str = record.tables.domains.economy.VariantStatsRow.LANE_NAMES[lane]
@@ -288,7 +282,7 @@ priv fn compare_stats(save: content.save.Save, kept: Kept, mut report: oracle.Re
         }
     }
     saved.for_each { id, _ =>
-        if found(rows.len(), { one => rows[one].variant }, id) is .None {
+        if oracle.found(rows.len(), { one => rows[one].variant }, id) is .None {
             is_whole = false
             report.difference("variant $id.stats", "absent", "present variant")
         }
@@ -310,7 +304,7 @@ priv fn compare_authors(hour: i32, save: content.save.Save, kept: Kept, tokens: 
         let label = "variant ${row.variant}"
         report.equal({ => "$label.number_of_design_team_traits" }, row.organisation_trait_count, expected.organisation_marker ?? 0)
         let designs = record.derive.kept(kept.definitions)?
-        let .Some(at) = found(designs.len(), { one => designs[one].id }, row.variant) else { fail oracle.invalid("design author definition absent") }
+        let .Some(at) = oracle.found(designs.len(), { one => designs[one].id }, row.variant) else { fail oracle.invalid("design author definition absent") }
         if designs[at].design.require("VariantDefinitions.design")?.design_team != row.organisation { fail oracle.invalid("design author witness and frozen author sample differ") }
         let author: Option<u64> = if is_live(kept, row.organisation)? { .Some(row.organisation) } else { .None }
         report.equal({ => "$label.design_team" }, author, expected.organisation)
@@ -327,7 +321,6 @@ priv fn compare_authors(hour: i32, save: content.save.Save, kept: Kept, tokens: 
     report.compared("VariantStats.organisation", matched)
 }
 
-test "words are the same in capitals and small letters" { assert is_same_word(b"Light_Tank", b"light_TANK") && !is_same_word(b"tank", b"tanks") && !is_same_word(b"tank", b"tang") }
 test "a design leaves out what is not set" {
     assert raised(0) == .None && raised(9) == .Some(true) && above_zero(0) == .None && above_zero(0 - 1) == .None && above_zero(4) == .Some(4)
 }

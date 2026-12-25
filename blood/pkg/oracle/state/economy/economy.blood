@@ -163,7 +163,6 @@ priv fn compare_fuel(captured: oracle.Captured, save: content.save.Save, countri
     report.limitation("the per-hour fuel history ring entries are not recorded, only the exact sums of the 24 ring slots, so a sum difference cannot be attributed to an hour", "CountryFuel")
     report.limitation("the pending fuel history entry (saved index=-1) of the hour in progress is not recorded", "CountryFuel")
 }
-impl oracle.Debug for game.number.Wide { fn debug(value: Self, mut out: str) { out.push("$value") } }
 
 /// The sums over the 24 hours that the game keeps, in the order of `history_sums`.
 priv const RING_FIELDS: [str; 6] = ["ring_gain_raw", "ring_consumed_raw", "ring_other_raw", "ring_received_0_raw", "ring_received_1_raw", "ring_received_2_raw"]

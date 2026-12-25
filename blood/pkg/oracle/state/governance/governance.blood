@@ -52,7 +52,6 @@ fn saved_country(pack: content.save.governance.Pack, tag: Vec<u8>) -> view conte
 }
 /// The number is one of the game's numbers for a country and not nobody.
 fn is_country(raw: u32) -> bool { raw.to_i32() > 0 }
-fn text_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
 /// Compares a recorded text with a saved one, which ends at its first NUL.
 fn compare_literal(mut report: oracle.Report, label: () -> str, actual: [u8], saved: [u8]) {
     let _ = report.saved_text(label, actual)
@@ -97,13 +96,13 @@ priv fn compare_parties(read: Result<Vec<record.tables.domains.politics.Politica
         if !seen.insert((tag.to_owned(), token.clone())) || !ids.insert((tag.to_owned(), row.id)) { fail oracle.invalid("duplicate political party key or serialized token") }
         if oracle.there(country.politics) is .Some(politics) && politics.parties.get_view(token) is .Some(saved) {
             report.equal({ => "$subject.popularity" }, row.popularity, saved.raw)
-            compare_party(row, token, politics, "$subject.${text_of(token)}", countries, mut report)?
+            compare_party(row, token, politics, "$subject.${oracle.text_of(token)}", countries, mut report)?
             count += 1
         } else { report.difference(subject, token, "missing saved political party") }
     }
     pack.countries.for_each { tag, country =>
         if report.is_canonical(tag) && oracle.there(country.politics) is .Some(politics) {
-            politics.parties.for_each { token, _ => if !seen.contains((tag.clone(), token.clone())) { report.difference("${text_of(tag)}.party", "missing captured party", token) } }
+            politics.parties.for_each { token, _ => if !seen.contains((tag.clone(), token.clone())) { report.difference("${oracle.text_of(tag)}.party", "missing captured party", token) } }
         }
     }
     report.compared("PoliticalParties", count)
@@ -153,7 +152,7 @@ priv fn compare_politics(read: Result<Vec<record.tables.domains.politics.Politic
         }
         count += 1
     }
-    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.politics.is_some() && !seen.contains(tag) { report.difference("${text_of(tag)}.politics", "missing captured country", "present") } }
+    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.politics.is_some() && !seen.contains(tag) { report.difference("${oracle.text_of(tag)}.politics", "missing captured country", "present") } }
     report.compared("Politics", count)
 }
 
@@ -196,7 +195,7 @@ priv fn compare_ideas(captured: oracle.Captured, pack: content.save.governance.P
         if report.is_canonical(tag) && oracle.there(country.politics) is .Some(saved) {
             let places = listed.take(tag)?
             let actual: Vec<Vec<u8>> = [words[at].clone() for at in places]
-            if actual != saved.ideas { report.difference("${text_of(tag)}.ideas.ordered_tokens", actual, saved.ideas) }
+            if actual != saved.ideas { report.difference("${oracle.text_of(tag)}.ideas.ordered_tokens", actual, saved.ideas) }
             count += std.num.min(actual.len(), saved.ideas.len())
         }
     }
@@ -219,7 +218,7 @@ priv fn compare_timed_ideas(captured: oracle.Captured, pack: content.save.govern
             let actual: Vec<(Vec<u8>, i32)> = [(content.parser.c_string(rows[at].token).to_vec(), rows[at].days) for at in places]
             let expected: Vec<(Vec<u8>, i32)> = []
             if oracle.there(country.politics) is .Some(politics) { for idea in politics.timed_ideas { expected.push((idea.token.clone(), idea.days)) } }
-            if actual != expected { report.difference("${text_of(tag)}.timed_idea.ordered_tokens_and_days", actual, expected) }
+            if actual != expected { report.difference("${oracle.text_of(tag)}.timed_idea.ordered_tokens_and_days", actual, expected) }
             count += std.num.min(actual.len(), expected.len())
         }
     }
@@ -257,7 +256,7 @@ priv fn compare_focus(captured: oracle.Captured, pack: content.save.governance.P
         report.equal({ => "$subject.completed_count" }, row.completed_count.to_i64(), saved.completed.len().to_i64())
         count += 1
     }
-    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.focus.is_some() && !seen.contains(tag) { report.difference("${text_of(tag)}.focus", "missing captured country", "present") } }
+    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.focus.is_some() && !seen.contains(tag) { report.difference("${oracle.text_of(tag)}.focus", "missing captured country", "present") } }
     report.limitation(
         "the focus writer writes paused only while the native byte is zero, and that write is not nested inside the selected-focus branches; an omitted paused therefore proves a nonzero byte for every country with a focus-progress object, without proving its exact bits",
         "$count paused comparisons, of which $idle are countries with neither a current nor a continuous focus"
@@ -277,7 +276,7 @@ priv fn compare_completed_focuses(captured: oracle.Captured, pack: content.save.
     let count: u64 = 0
     pack.countries.for_each { tag, country =>
         if report.is_canonical(tag) && oracle.there(country.focus) is .Some(saved) {
-            let subject = "${text_of(tag)}.focus"
+            let subject = "${oracle.text_of(tag)}.focus"
             let places = listed.take(tag)?
             let actual: Vec<Vec<u8>> = [content.parser.c_string(rows[at].token).to_vec() for at in places]
             let expected: Vec<Vec<u8>> = [focus.token.clone() for focus in saved.completed]

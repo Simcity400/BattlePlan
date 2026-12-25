@@ -69,7 +69,7 @@ priv fn Census.compare(mut census: Census, rows: [record.tables.domains.economy.
         if !live.is_empty() && live[live.len() - 1].line == row.line && live[live.len() - 1].ordinal == row.ordinal { fail oracle.invalid("duplicate production output line ordinal") }
         live.push(row)
     }
-    let groups = runs(live.len(), { at => live[at].line })
+    let groups = oracle.runs(live.len(), { at => live[at].line })
     for line in lines {
         let own = oracle.group_of(groups, line.handle)
         if own.len() == 0 {
@@ -85,7 +85,7 @@ priv fn Census.compare(mut census: Census, rows: [record.tables.domains.economy.
         }
     }
     for own in groups {
-        if found(lines.len(), { one => lines[one].handle }, own.parent) is .None { report.difference("ProductionLineOutput ${own.parent} at hour $hour", "live", "absent from the same publication's ProductionLines census") }
+        if oracle.found(lines.len(), { one => lines[one].handle }, own.parent) is .None { report.difference("ProductionLineOutput ${own.parent} at hour $hour", "live", "absent from the same publication's ProductionLines census") }
     }
 }
 /// Whether a line of this kind can make something for this purpose.

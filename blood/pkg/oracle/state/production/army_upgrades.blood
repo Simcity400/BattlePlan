@@ -44,7 +44,7 @@ priv fn compare_groups(read: Upgrades, save: content.save.Save, countries: oracl
     check_groups(rows.view_of())?
     let matched: u64 = 0
     divisions.for_each { army, division =>
-        let place = found(rows.len(), { one => rows[one].army }, army)
+        let place = oracle.found(rows.len(), { one => rows[one].army }, army)
         let saved = oracle.there(division.upgrades)
         if place is .Some(at) {
             matched += 1
@@ -62,11 +62,11 @@ priv fn compare_requests(read: Upgrades, save: content.save.Save, countries: ora
     let divisions = divisions_of(save)?
     let rows = record.derive.kept(read.requests)?
     if !rows.is_empty() && rows[0].army == 0 { fail oracle.invalid("null army upgrade request parent") }
-    let groups = runs(rows.len(), { at => rows[at].army })
+    let groups = oracle.runs(rows.len(), { at => rows[at].army })
     let matched: u64 = 0
     divisions.for_each { army, division =>
         let own = oracle.group_of(groups, army)
-        check_ordinals(own, { at => rows[at].ordinal }, { => "army $army.upgrades.requests" })?
+        oracle.check_ordinals(own, { at => rows[at].ordinal }, { => "army $army.upgrades.requests" })?
         for at in own.from..own.to { report.equal({ => "army $army.upgrades.request[${rows[at].ordinal}].country" }, countries.required_tag(rows[at].country)?, division.roster_owner) }
         let saved = oracle.there(division.upgrades)
         let count = if saved is .Some(upgrades) { upgrades.requests.len() } else { 0 }
@@ -90,11 +90,11 @@ priv fn compare_deliveries(read: Upgrades, save: content.save.Save, countries: o
     let divisions = divisions_of(save)?
     let rows = record.derive.kept(read.deliveries)?
     if !rows.is_empty() && rows[0].army == 0 { fail oracle.invalid("null army upgrade delivery parent") }
-    let groups = runs(rows.len(), { at => rows[at].army })
+    let groups = oracle.runs(rows.len(), { at => rows[at].army })
     let matched: u64 = 0
     divisions.for_each { army, division =>
         let own = oracle.group_of(groups, army)
-        check_ordinals(own, { at => rows[at].ordinal }, { => "army $army.upgrades.deliveries" })?
+        oracle.check_ordinals(own, { at => rows[at].ordinal }, { => "army $army.upgrades.deliveries" })?
         for at in own.from..own.to { report.equal({ => "army $army.upgrades.delivery[${rows[at].ordinal}].country" }, countries.required_tag(rows[at].country)?, division.roster_owner) }
         let saved = oracle.there(division.upgrades)
         let count = if saved is .Some(upgrades) { upgrades.deliveries.len() } else { 0 }
@@ -156,18 +156,18 @@ priv fn check_links(read: Upgrades) fails { record.Invalid } {
     let groups = record.derive.kept(read.groups)?
     check_groups(groups.view_of())?
     for row in record.derive.kept(read.requests)?.view_of() {
-        let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade request has no captured group") }
+        let .Some(at) = oracle.found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade request has no captured group") }
         if row.country != groups[at].country { fail oracle.invalid("army upgrade request country differs from its group") }
     }
     let deliveries: std.BTreeSet<(u64, u32)> = std.BTreeSet.new()
     for row in record.derive.kept(read.deliveries)?.view_of() {
-        let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade delivery has no captured group") }
+        let .Some(at) = oracle.found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade delivery has no captured group") }
         if row.country != groups[at].country || !deliveries.insert((row.army, row.ordinal)) { fail oracle.invalid("duplicate army delivery key or inconsistent country") }
     }
     for row in record.derive.kept(read.produced)?.view_of() {
         if !deliveries.contains((row.army, row.delivery_ordinal)) { fail oracle.invalid("produced equipment has no captured army upgrade delivery") }
         // A delivery has its group, so this one is there.
-        let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { continue }
+        let .Some(at) = oracle.found(groups.len(), { one => groups[one].army }, row.army) else { continue }
         if row.country != groups[at].country { fail oracle.invalid("produced equipment country differs from its army upgrade group") }
     }
 }

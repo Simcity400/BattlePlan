@@ -11,7 +11,7 @@ priv fn definitions_of(captured: oracle.Captured, tokens: oracle.Tokens, mut rep
     let definitions: Vec<Definition> = Vec.with_capacity(rows.len())
     for row in rows {
         let name = report.saved_text({ => "TechnologyDefinitions.id" }, row.id).to_vec()
-        let quoted = game.text.quoted(text_of(row.id))
+        let quoted = game.text.quoted(oracle.text_of(row.id))
         let subject = "technology $quoted handle ${row.technology_handle} lexical binding"
         let spelled = try tokens.respelled(spellings, name, "technology")
         if spelled is .Err(refused) {
@@ -29,7 +29,7 @@ priv fn definitions_of(captured: oracle.Captured, tokens: oracle.Tokens, mut rep
         let is_bound = if identity.is_rejected() { row.technology_handle == 0 } else { identity == content.parser.Token.c_str(word) }
         if !is_same || !is_bound {
             report.difference(subject, row.id, word)
-            fail oracle.invalid("technology $quoted has contradictory lexical binding to handle ${row.technology_handle} (${game.text.quoted(text_of(word))})")
+            fail oracle.invalid("technology $quoted has contradictory lexical binding to handle ${row.technology_handle} (${game.text.quoted(oracle.text_of(word))})")
         }
         let earlier = handles.replace(word.clone(), row.technology_handle)
         if row.database_index <= 0 || (earlier is .Some(handle) && handle != row.technology_handle) { fail oracle.invalid("technology occurrence has inconsistent token identity") }
@@ -189,11 +189,11 @@ priv fn compare_grants(captured: oracle.Captured, read: Result<Vec<record.tables
         if report.is_canonical(tag) && is_read && oracle.there(country.research) is .Some(research) {
             let actual = recorded.remove(tag)
             let expected: Option<(Option<i32>, Vec<content.save.governance.ResearchGrant>)> = .Some((research.next_bonus_id, research.grants.clone()))
-            if actual != expected { report.difference("${text_of(tag)}.research grant inventory", actual, expected) }
+            if actual != expected { report.difference("${oracle.text_of(tag)}.research grant inventory", actual, expected) }
             count += research.grants.len() + 1
         }
     }
-    recorded.for_each { tag, _ => report.difference("${text_of(tag)}.research grant inventory", "present", "absent") }
+    recorded.for_each { tag, _ => report.difference("${oracle.text_of(tag)}.research grant inventory", "present", "absent") }
     report.compared("Research grant inventory", count)
 }
 
@@ -251,7 +251,7 @@ priv fn compare_slots(captured: oracle.Captured, read: Result<Vec<record.tables.
                 // Shown as they are recorded, and not in the order in which they were compared.
                 places.sort()
                 let shown: Vec<(Vec<u8>, record.tables.domains.politics.ResearchSlotRow)> = [(words[at].clone(), rows[at]) for at in places]
-                report.difference("${text_of(tag)}.research_slots.values_with_multiplicity", shown, research.slots)
+                report.difference("${oracle.text_of(tag)}.research_slots.values_with_multiplicity", shown, research.slots)
             }
             count += std.num.min(actual.len(), expected.len())
         }
@@ -357,8 +357,8 @@ priv fn compare_technologies(captured: oracle.Captured, slots: Result<Vec<record
             let own = written.by_tag.remove(tag) ?? []
             own.sort_by { a, b => rows[a.0].database_index.cmp(rows[b.0].database_index) }
             let is_ambiguous = written.ambiguous.contains(tag)
-            if oracle.there(country.research) is .Some(research) { count += compare_country_technologies(rows, own, definitions, research.technologies, text_of(tag), is_ambiguous, mut report) } else {
-                count += compare_country_technologies(rows, own, definitions, nothing, text_of(tag), is_ambiguous, mut report)
+            if oracle.there(country.research) is .Some(research) { count += compare_country_technologies(rows, own, definitions, research.technologies, oracle.text_of(tag), is_ambiguous, mut report) } else {
+                count += compare_country_technologies(rows, own, definitions, nothing, oracle.text_of(tag), is_ambiguous, mut report)
             }
         }
     }
@@ -389,7 +389,7 @@ priv fn compare_country_technologies(rows: [record.tables.domains.politics.Resea
     for ordinal in 0..both {
         let (at, place) = own[ordinal]
         let saved: view (Vec<u8>, content.save.governance.Technology) = expected[ordinal]
-        let label = "$tag.technology.${text_of(definitions[place].word)}[$ordinal]"
+        let label = "$tag.technology.${oracle.text_of(definitions[place].word)}[$ordinal]"
         if definitions[place].word != saved.0 { report.difference("$label.token_order", definitions[place].word, saved.0) }
         report.equal({ => "$label.level" }, rows[at].level, saved.1.level ?? 0)
         report.equal({ => "$label.research_points" }, rows[at].progress_raw, oracle.raw(saved.1.progress) ?? 0)

@@ -79,9 +79,7 @@ priv fn compare_tables(captured: oracle.Captured, pack: content.save.characters.
     if !whole { fail oracle.invalid("one or more character or ability table comparisons failed; independent results and individual errors are retained") }
 }
 
-/// The game's handle of a thing: its number and its kind.
-fn handle(kind: u32, id: u32) -> u64 { id.to_u64() << 32 | kind.to_u64() }
-fn character_handle(id: u32) -> u64 { handle(game.values.native.character.REFERENCE_TYPE, id) }
+fn character_handle(id: u32) -> u64 { oracle.handle(game.values.native.character.REFERENCE_TYPE, id) }
 /// The tag behind a number, nothing for one that isn't above 0 with a sign: the game writes no country for it.
 fn country_of(raw: u32, countries: oracle.Countries) -> Option<view Vec<u8>> from { countries } fails { record.Invalid } { if raw.to_i32() <= 0 { .None } else { .Some(countries.required_tag(raw)?) } }
 

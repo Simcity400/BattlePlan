@@ -146,11 +146,11 @@ priv fn shared_lines(railways: [record.tables.domains.economy.RailwayConstructio
 /// The place of a country in the game's list. The game holds a reference for one only above 0.
 priv fn Hour.slot(hour: Hour, country: u32) -> Option<u32> {
     if country.to_i32() <= 0 { return .None }
-    if oracle.state.production.found(hour.links.len(), { one => hour.links[one].id.to_u64() }, country.to_u64()) is .Some(at) { .Some(hour.links[at].canonical_slot) } else { .None }
+    if oracle.found(hour.links.len(), { one => hour.links[one].id.to_u64() }, country.to_u64()) is .Some(at) { .Some(hour.links[at].canonical_slot) } else { .None }
 }
-priv fn Hour.owner(hour: Hour, state: u32) -> Option<u32> { if oracle.state.production.found(hour.states.len(), { one => hour.states[one].id.to_u64() }, state.to_u64()) is .Some(at) { hour.slot(hour.states[at].owner) } else { .None } }
-priv fn Hour.building_line(hour: Hour, handle: u64) -> Option<u64> { oracle.state.production.found(hour.buildings.len(), { one => hour.buildings[one].id }, handle) }
-priv fn Hour.railway_line(hour: Hour, handle: u64) -> Option<u64> { oracle.state.production.found(hour.railways.len(), { one => hour.railways[one].id }, handle) }
+priv fn Hour.owner(hour: Hour, state: u32) -> Option<u32> { if oracle.found(hour.states.len(), { one => hour.states[one].id.to_u64() }, state.to_u64()) is .Some(at) { hour.slot(hour.states[at].owner) } else { .None } }
+priv fn Hour.building_line(hour: Hour, handle: u64) -> Option<u64> { oracle.found(hour.buildings.len(), { one => hour.buildings[one].id }, handle) }
+priv fn Hour.railway_line(hour: Hour, handle: u64) -> Option<u64> { oracle.found(hour.railways.len(), { one => hour.railways[one].id }, handle) }
 priv fn building_at(rows: Option<Vec<record.tables.domains.economy.BuildingRow>>, location: u32, building_type: u32) -> Option<record.tables.domains.economy.BuildingRow> {
     let .Some(all) = oracle.there(rows) else { return .None }
     let at = all.view_of().partition_point({ row => row.location < location || (row.location == location && row.building_type < building_type) })
@@ -232,7 +232,7 @@ priv fn OutputCheck.follow(mut check: OutputCheck, lines: [Published], stretch: 
     let linked: std.BTreeSet<(bool, u32, u32)> = std.BTreeSet.new()
     for line in before { if line.output.linked && line.building_key() is .Some(key) { let _ = linked.insert(key) } }
     for line in lines { if line.output.linked && line.building_key() is .Some(key) { let _ = linked.insert(key) } }
-    for line in lines { if oracle.state.production.found(before.len(), { one => before[one].output.line }, line.output.line) is .Some(at) { check.compare(before[at], line, stretch, linked, mut report) } }
+    for line in lines { if oracle.found(before.len(), { one => before[one].output.line }, line.output.line) is .Some(at) { check.compare(before[at], line, stretch, linked, mut report) } }
 }
 
 priv fn wide(number: i64) -> game.number.Wide { game.number.Wide.from_i64(number) }
@@ -342,7 +342,7 @@ priv fn OutputCheck.compare_repair(mut check: OutputCheck, was: Published, now: 
     } else if b.repair_raw == a.repair_raw && b.bank_raw == a.bank_raw { check.natural_repairs += 1 } else { check.repairs += 1 }
 }
 /// How much of a building's health is one level.
-priv const HEALTH_PER_LEVEL: i64 = 10_000_000
+priv const HEALTH_PER_LEVEL: i64 = game.values.native.building.HEALTH_PER_LEVEL
 
 /// Adds to the progress what the finished levels cost. Answers false when that is told already or nothing can be said.
 priv fn OutputCheck.count_levels(mut check: OutputCheck, was: Published, now: Published, stretch: Stretch, mut progress: Progress, mut report: oracle.Report) -> bool {
@@ -428,7 +428,7 @@ priv fn OutputCheck.finish(check: OutputCheck, compared: i32, mut report: oracle
     let is_current = check.last_hour == .Some(compared)
     check.uncertified.for_each { handle, stretch =>
         let subject = "ConstructionLineOutput $handle completion beside an unwitnessed count addition ${stretch.from}..${stretch.to}"
-        let is_live = is_current && oracle.state.production.found(check.last.len(), { one => check.last[one].output.line }, handle).is_some()
+        let is_live = is_current && oracle.found(check.last.len(), { one => check.last[one].output.line }, handle).is_some()
         // The save has the count of a line that is still there.
         if !is_live && check.ended.contains(handle) {
             report.limitation("a line with a completion beside an unwitnessed count addition ended before the compared hour; the save keeps no deleted line to certify its count", subject)

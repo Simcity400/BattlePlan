@@ -45,7 +45,7 @@ fn check_module_factors(captured: oracle.Captured, kept: Kept, tokens: oracle.To
     let designs = record.derive.kept(kept.definitions)?
     let compared: u64 = 0
     for module in record.derive.kept(kept.modules)?.view_of() {
-        let .Some(at) = found(designs.len(), { one => designs[one].id }, module.variant) else { continue }
+        let .Some(at) = oracle.found(designs.len(), { one => designs[one].id }, module.variant) else { continue }
         let .Some(name) = tokens.word(module.definition_token) else { continue }
         let country = designs[at].creator_link
         let label = "variant ${module.variant} module ${oracle.shown(name)}.design_cost_factor"

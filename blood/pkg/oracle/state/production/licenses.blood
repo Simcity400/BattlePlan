@@ -94,7 +94,7 @@ priv fn compare_modules_of(row: record.tables.domains.economy.CountryEquipmentMo
 fn compare_licenses(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let roster = roster_of(save)?
     let rows: Vec<record.tables.domains.economy.ProductionLicenseRow> = captured.frame.complete()?
-    let places = places_by_tag(rows.len(), { at => rows[at].country }, countries)?
+    let places = oracle.places_by_tag(rows.len(), { at => rows[at].country }, countries)?
     places.for_each { tag, own =>
         for index in 0..own.len() { if rows[own[index]].ordinal.to_u64() != index { fail oracle.invalid("captured licences for ${std.text.from_utf8_lossy(tag)} are not a dense ordinal sequence") } }
     }
@@ -119,7 +119,7 @@ fn compare_licenses(captured: oracle.Captured, save: content.save.Save, countrie
 fn compare_license_records(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let roster = roster_of(save)?
     let rows: Vec<record.tables.domains.economy.ProductionLicenseRecordRow> = captured.frame.complete()?
-    let places = places_by_tag(rows.len(), { at => rows[at].owner }, countries)?
+    let places = oracle.places_by_tag(rows.len(), { at => rows[at].owner }, countries)?
     places.for_each { tag, own =>
         for index in 0..own.len() { if rows[own[index]].ordinal.to_u64() != index { fail oracle.invalid("captured licence records for ${std.text.from_utf8_lossy(tag)} are not a dense ordinal sequence") } }
     }

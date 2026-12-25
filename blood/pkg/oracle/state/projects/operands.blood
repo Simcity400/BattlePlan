@@ -46,7 +46,7 @@ fn compare_speed_inputs(captured: oracle.Captured, pack: content.save.projects.P
     let rows: Vec<record.tables.domains.projects.RaidSpeedInputRow> = captured.frame.complete()?
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     for row in rows {
-        let id = handle(row.reference_type, row.id)
+        let id = oracle.handle(row.reference_type, row.id)
         if !seen.insert(id) { fail oracle.invalid("duplicate raid speed input full reference") }
         let _ = compare_member(Member { id, phase: row.phase, outcome: .Some(row.outcome), ended: row.end_hour }, "RaidSpeedInputs", census, raids, mut report)
     }
@@ -59,7 +59,7 @@ fn compare_speed_inputs(captured: oracle.Captured, pack: content.save.projects.P
 }
 
 /// The most that the game keeps of one kind of equipment, in hundred-thousandths.
-priv const LIMIT: i64 = 0x53e2_d620_fb40
+priv const LIMIT: i64 = game.values.native.equipment_pool.AMOUNT_LIMIT
 priv fn is_at_limit(amount: i64) -> bool { amount >= LIMIT || amount <= 0 - LIMIT }
 /// The archetype of each variant, by handle, or nothing when the recording doesn't have all variants. Their rows are large, so they are only
 /// read when a raid has equipment.
@@ -79,7 +79,7 @@ fn compare_raid_equipment(captured: oracle.Captured, pack: content.save.projects
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     let (compared, consistent) = (0u64, 0u64)
     for row in rows {
-        let id = handle(row.reference_type, row.id)
+        let id = oracle.handle(row.reference_type, row.id)
         if !seen.insert(id) { fail oracle.invalid("duplicate raid equipment full reference") }
         let place = compare_member(Member { id, phase: row.phase, outcome: .None, ended: row.end_hour }, "RaidEquipment", census, raids, mut report)
         let .Some((parent, at)) = place else { continue }

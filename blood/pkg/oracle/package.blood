@@ -2,7 +2,7 @@
 /// Units: Q2 the types in this folder and `state`; Q3 `rest` and the command itself.
 Package {
     name: "oracle"
-    caps: [.Fs, .Scheduler]
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]     // the clock and the output are the command's
     ffi: Ffi {}                                 // its tests open a recording and provide codec.zstd.Library
     deps: [
         Dep { name: "sys", allow_ffi: true }

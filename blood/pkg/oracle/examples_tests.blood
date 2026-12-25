@@ -48,7 +48,7 @@ fn compare_all(past: Past, captured: Captured, save: content.save.Save, mut repo
     oracle.state.wars.compare(captured, save, mut report)
     oracle.state.governance.compare(captured, save, mut report)
     oracle.state.production.compare(captured, save, .Err("not read"), mut report)
-    oracle.state.economy.compare(captured, save, mut report) { mut report => try compare_flags(captured, save, mut report) }
+    oracle.state.economy.compare(captured, save, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
     oracle.state.construction.compare(captured, save, .Err("not read"), .Err("not read"), .Err("not read"), .Err("not read"), mut report)
     oracle.state.characters.compare(captured, save, .Err("not read"), mut report)
     oracle.state.relations.compare_relation_tuples(captured, save, mut report)
@@ -124,7 +124,7 @@ test "examples" {
         let roster = oracle.state.characters.fit_saved_roster(captured, mut save.characters, is_load_hour(start, 5))
         let report = Report.new(.None)
         report.set_load_hour(start)
-        if roster is .Some(found) { oracle.state.characters.note_saved_roster(mut report, found) }
+        if roster is .Some(fitted) { oracle.state.characters.note_saved_roster(mut report, fitted) }
         compare_all(past, captured, save, mut report)
         let membership = content.save.PartialMapMembership { provinces: std.BTreeMap.new(), known_states: std.BTreeSet.new(), excluded_states: std.BTreeMap.new(), notes: [] }
         report.membership_content(membership)
@@ -137,5 +137,12 @@ test "examples" {
         assert hours_with_rows(past, captured)? + known + placed > 0 && asked(captured, save, mut report)? == ""
         assert report.text() == ""
         report.outcome()?
+        provide { std.sys.SystemStdio, std.sys.Clock.Live } { started(["oracle", "a.battleplan", "a.hoi4", "--hour", "5"])? }
     }
+}
+
+/// How the program that is started looks for the command (A8).
+fn started(args: [str]) needs { content.Reading, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
+    let places = Places { game: .Ok("C:/game"), user: .Err("the player's folder is not known"), cache: .Ok("C:/cache") }
+    if args.len() > 0 && args[0] == "oracle" { command(args[1..], places)? } else { let _ = try std.sys.Stdio.write_out("$USAGE\n") }
 }

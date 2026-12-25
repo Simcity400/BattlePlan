@@ -184,7 +184,7 @@ priv fn compare_weights(recorded: [record.rows.Recorded<Option<i32>>; 4], expect
 /// The offers that others have made to a country.
 fn compare_incoming(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let rows: Vec<record.tables.domains.politics.IncomingDiplomaticActionRow> = captured.frame.complete()?
-    let left = oracle.state.production.places_by_tag(rows.len(), { at => rows[at].country }, countries)?
+    let left = oracle.places_by_tag(rows.len(), { at => rows[at].country }, countries)?
     let matched: u64 = 0
     save.countries.for_each { tag, country =>
         if report.is_canonical(tag) {

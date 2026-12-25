@@ -75,13 +75,6 @@ struct Sampled { slices: view oracle.Slices, table: record.tables.Table, hour: i
 fn Sampled.of(captured: oracle.Captured, table: record.tables.Table) -> Sampled from { captured } fails { record.Invalid } { Sampled { slices: captured.slices()?, table, hour: captured.frame.hour } }
 fn Sampled.has(sampled: Sampled, owner: u32) -> bool { sampled.slices.read_hour(sampled.table, owner) == .Some(sampled.hour) }
 
-/// What a cell holds, lent.
-fn read_of<T>(cell: record.rows.Recorded<T>) -> Option<view T> from { cell } {
-    match cell {
-        .Value(value) => .Some(value)
-        .NotRecorded => .None
-    }
-}
 /// A word of the recording as text of the save, or why it can't be one.
 fn known_word(tokens: oracle.Tokens, number: u32) -> view Vec<u8> from { tokens } fails { record.Invalid } {
     let .Some(word) = tokens.word(number) else { fail oracle.invalid("type is absent from the recorded lexical dictionary") }
@@ -89,31 +82,9 @@ fn known_word(tokens: oracle.Tokens, number: u32) -> view Vec<u8> from { tokens 
     word
 }
 
-impl<K: oracle.Debug, V: oracle.Debug> oracle.Debug for std.BTreeMap<K, V> {
-    fn debug(value: Self, mut out: str) {
-        out.push("{")
-        let is_first = true
-        value.for_each { key, inside =>
-            if !is_first { out.push(", ") }
-            is_first = false
-            oracle.Debug.debug(key, mut out)
-            out.push(": ")
-            oracle.Debug.debug(inside, mut out)
-        }
-        out.push("}")
-    }
-}
-
 test "a word with a nul can't be matched" {
     let words = oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"a\x00b".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 8, literal: b"bunker".to_vec() }] }
     assert known_word(words, 8)?.view_of() == b"bunker"
     assert (try known_word(words, 7)) is .Err(cut) && cut.why == "type literal contains NUL and its mapping to text is unproved"
     assert (try known_word(words, 9)) is .Err(missing) && missing.why == "type is absent from the recorded lexical dictionary"
-}
-test "maps are written as rust writes them" {
-    let map: std.BTreeMap<u32, Vec<Vec<u8>>> = std.BTreeMap.new()
-    assert oracle.debugged(map) == "{}"
-    map.insert(5, [b"a".to_vec()])
-    map.insert(2, [])
-    assert oracle.debugged(map) == "{2: [], 5: [[97]]}"
 }

@@ -47,11 +47,8 @@ priv fn is_current(captured: oracle.Captured, table: record.tables.Table, mut re
     current
 }
 
-/// The game's handle of a thing: its number and its kind.
-fn handle(kind: u32, id: u32) -> u64 { id.to_u64() << 32 | kind.to_u64() }
 /// The kind of a program.
-const PROGRAM: u32 = 83
-fn text_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
+const PROGRAM: u32 = game.values.native.program.REFERENCE_TYPE
 /// Notes that only one side has the row `key` of `table`; `side` says which.
 fn missing<K: oracle.Debug>(mut report: oracle.Report, table: str, key: K, side: str) { report.difference("$table ${oracle.debugged(key)} membership", side, "matching saved/captured row") }
 /// The tag behind a number with a sign, nothing when it isn't above 0.
@@ -90,8 +87,8 @@ fn compare_optional_word(mut report: oracle.Report, label: str, tokens: oracle.T
 
 /// The programs and projects that the save has of a country.
 fn status_of(pack: content.save.projects.Pack, tag: Vec<u8>) -> view content.save.projects.ProgramStatus from { pack } fails { record.Invalid } {
-    let .Some(country) = pack.countries.get_view(tag) else { fail oracle.invalid("save country ${text_of(tag)} lacks program_status") }
-    let .Some(status) = oracle.there(country.status) else { fail oracle.invalid("save country ${text_of(tag)} lacks program_status") }
+    let .Some(country) = pack.countries.get_view(tag) else { fail oracle.invalid("save country ${oracle.text_of(tag)} lacks program_status") }
+    let .Some(status) = oracle.there(country.status) else { fail oracle.invalid("save country ${oracle.text_of(tag)} lacks program_status") }
     status
 }
 
@@ -149,7 +146,7 @@ priv fn compare_facilities(captured: oracle.Captured, pack: content.save.project
 }
 priv fn compare_facility(row: record.tables.domains.projects.RaidFacilityRow, saved: content.save.projects.Program, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
     let label = "RaidFacilities ${row.country}:${row.ordinal}"
-    report.equal({ => "$label.id" }, handle(PROGRAM, row.id), saved.id)
+    report.equal({ => "$label.id" }, oracle.handle(PROGRAM, row.id), saved.id)
     let owner = countries.required_tag(row.owner)?
     let named: Option<view Vec<u8>> = .Some(owner)
     report.equal({ => "$label.owner" }, named, oracle.lent(saved.country))

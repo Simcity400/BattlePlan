@@ -13,7 +13,7 @@ fn compare_lines(captured: oracle.Captured, save: content.save.Save, countries: 
             for expected in production.lines {
                 if !seen.insert(expected.base.id) { fail oracle.invalid("duplicate full saved production line handle") }
                 let label = "production line ${expected.base.id}"
-                let .Some(at) = found(rows.len(), { one => rows[one].handle }, expected.base.id) else {
+                let .Some(at) = oracle.found(rows.len(), { one => rows[one].handle }, expected.base.id) else {
                     report.difference(label, "absent", "present")
                     continue
                 }
@@ -66,7 +66,7 @@ fn compare_modifiers(captured: oracle.Captured, save: content.save.Save, countri
         for expected in production.lines {
             let id = expected.base.id
             let label = "production modifiers $id"
-            let place: Option<u64> = if seen.insert(id) { found(rows.len(), { one => rows[one].line }, id) } else { .None }
+            let place: Option<u64> = if seen.insert(id) { oracle.found(rows.len(), { one => rows[one].line }, id) } else { .None }
             let .Some(at) = place else {
                 report.difference(label, "absent", "present")
                 continue

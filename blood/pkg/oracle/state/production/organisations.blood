@@ -1,14 +1,6 @@
 /// The industrial organisations of the countries: what they are, what they designed, their policies, variables and flags.
 namespace oracle.state.production
 
-impl<T: oracle.Debug> oracle.Debug for record.rows.Recorded<T> {
-    fn debug(value: Self, mut out: str) {
-        match value {
-            .Value(inside) => oracle.push_case(mut out, "Value", inside)
-            .NotRecorded => out.push("NotRecorded")
-        }
-    }
-}
 /// The hour of a saved date.
 priv fn hour_of(date: Option<content.parser.GameDate>) -> Option<i32> fails { record.Invalid } {
     let .Some(saved) = date else { return .None }
@@ -33,7 +25,7 @@ fn compare_organisations(captured: oracle.Captured, save: content.save.Save, cou
             for ordinal in 0..production.organisations.len() {
                 let expected: view content.save.production.Organisation = production.organisations[ordinal]
                 let label = "organisation ${expected.id}"
-                let place: Option<u64> = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
+                let place: Option<u64> = if seen.insert(expected.id) { oracle.found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
                 let .Some(at) = place else {
                     report.difference(label, "absent", "present")
                     continue
@@ -125,7 +117,7 @@ fn compare_details(captured: oracle.Captured, save: content.save.Save, kept: Kep
             compare_policies(policies[own], production.policies, told, name, tokens, mut report)?
             for expected in production.organisations {
                 let label = "organisation ${expected.id}"
-                let place: Option<u64> = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
+                let place: Option<u64> = if seen.insert(expected.id) { oracle.found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
                 let .Some(at) = place else {
                     report.difference(label, "details absent", "present")
                     continue

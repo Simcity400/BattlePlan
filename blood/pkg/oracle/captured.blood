@@ -143,6 +143,8 @@ pub fn Countries.required_tag(countries: Countries, number: u32) -> view Vec<u8>
 pub fn tag_text(tag: Option<view Vec<u8>>) -> str { if tag is .Some(name) { shown(name) } else { "<none>" } }
 /// A tag or a word that is lent, for the report.
 fn shown(name: view Vec<u8>) -> str { std.text.from_utf8_lossy(name.view_of()) }
+/// The same for a name of the save or a part of a text.
+fn text_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
 /// A saved name in the form that `Countries.tag` and `Tokens.word` give, to compare the two.
 ///
 ///     if countries.tag(row.owner)? != oracle.lent(saved.owner) { .. }
@@ -152,6 +154,13 @@ pub fn there<T>(held: Option<T>) -> Option<view T> from { held } {
     match held {
         .Some(value) => .Some(value)
         .None => .None
+    }
+}
+/// What a cell holds, lent.
+fn read_of<T>(cell: record.rows.Recorded<T>) -> Option<view T> from { cell } {
+    match cell {
+        .Value(value) => .Some(value)
+        .NotRecorded => .None
     }
 }
 

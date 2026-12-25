@@ -2,7 +2,7 @@
 namespace oracle.state.characters
 
 /// The kind of commander that has a code name.
-priv const OPERATIVE: u8 = 3
+priv const OPERATIVE: u8 = game.values.native.operative.LEADER_KIND
 
 /// Whose roster names each character. Nothing for one that stands on several countries' rosters.
 priv fn roster_owners(rosters: std.BTreeMap<Vec<u8>, Vec<content.save.characters.CharacterStatus>>) -> std.BTreeMap<u64, Option<Vec<u8>>> {
@@ -26,8 +26,8 @@ fn compare_leaders(read: Result<Vec<record.tables.domains.intelligence.UnitLeade
     let unsaved: std.BTreeSet<u64> = std.BTreeSet.new()
     let count: u64 = 0
     for row in rows {
-        let id = handle(row.reference_type, row.id)
-        let character = handle(row.character_type, row.character_id)
+        let id = oracle.handle(row.reference_type, row.id)
+        let character = oracle.handle(row.character_type, row.character_id)
         if id == 0 || !seen.insert(id) || !parents.insert(character) { fail oracle.invalid("null/duplicate leader identity or repeated character unit role") }
         if !manager.characters.contains(character) { membership(mut report, "unit leader character", character, true) }
         let .Some(expected) = manager.unit_leaders.get_view(id) else {
@@ -227,7 +227,7 @@ priv fn compare_leader_names(read: Result<Vec<record.tables.domains.intelligence
             report.limitation("UnitLeaders.codename is explicitly unavailable", label)
             continue
         }
-        if compare_codename(label, actual, saved.get_view(handle(row.reference_type, row.id)), mut report) { compared += 1 }
+        if compare_codename(label, actual, saved.get_view(oracle.handle(row.reference_type, row.id)), mut report) { compared += 1 }
     }
     report.compared("UnitLeaders codenames", compared)
 }
