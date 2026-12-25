@@ -14,6 +14,11 @@ kind = "texts"
 what = "a battle on land (with and without its list of tactics), one at sea, an air region, a state and a sea region: what is said of each element by its path, hovers with their places, lists and scroll buttons, sprites with vertices, constants, pictures, shader and technique, and the lines of the report"
 
 [[case]]
+name = "results"
+kind = "texts"
+what = "the results of two battles at sea, long8-results.txt at hour 60821360: the same parts"
+
+[[case]]
 name = "controls"
 kind = "texts"
 what = "the bar of map modes, the small map and the search in one picture: places that can be pressed, hovers, sprites"

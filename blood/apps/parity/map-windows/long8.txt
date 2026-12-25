@@ -9,6 +9,4 @@ state state 6521
 state2 state 11583
 sea sea 42
 sea2 sea 69
-picker picker
-minimap minimap
-find find berl
+controls controls 2816,1400,100 berl
