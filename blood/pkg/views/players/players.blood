@@ -37,9 +37,14 @@ pub fn PlayersView.ask(view: PlayersView, options: views.shared.Options, on: vie
         .CampaignClock => asks.rows(.CampaignClock)
         .ClockChanges => asks.rows(.ClockChanges)
         .ApmGraph => asks.lines(.PlayersApm { paused, axis: if options.choice(TIME) == GAME_TIME { .Game } else { .Real } }, views.shared.chart_reach(options, on.room))
-        .ApmTable => asks.rows(.PlayersApm { paused, axis: .Real })
-        .ApmPlayers => asks.rows(.PlayerApm { paused })
+        .ApmTable => ask_of_held(on, .PlayersApm { paused, axis: .Real }, mut asks)
+        .ApmPlayers => ask_of_held(on, .PlayerApm { paused }, mut asks)
     }
+}
+/// The rows of the countries that there are. One that somebody played and that is gone has none in this hour, though it was counted.
+priv fn ask_of_held(on: views.shared.Known, dataset: facts.all.Dataset, mut asks: views.shared.Asks) -> u64 {
+    if !on.world.held().holds(on.hour) || on.world.refused() is .Some(_) { return asks.rows(dataset) }
+    asks.rows_of(dataset, facts.kit.Which.countries(on.world.all_slots()))
 }
 /// The picture out of the answers. Only called when an answer, a name or an option is another one than the last time.
 pub fn PlayersView.make(view: PlayersView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
@@ -74,7 +79,7 @@ priv fn rate_columns(measure: str, has_paused: bool) -> Vec<views.shared.TableCo
 
 priv const PLAYER_UNSEEN: str = "This player was not seen since this history's first hour."
 /// The players with what they did for each country. A country may have several, so the key of a row is the country's with the player's number
-/// behind a point, `GER#5.1`. In a frame: a row for each player.
+/// behind a colon, `GER#5:1`. In a frame: a row for each player.
 priv fn players_table(options: views.shared.Options, on: views.shared.Ground, measure: str, has_paused: bool, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let columns = work.columns(0)
     let table = widget.table.Builder.new(on.hour())
@@ -95,15 +100,18 @@ priv fn players_table(options: views.shared.Options, on: views.shared.Ground, me
     table.sort(rate, .Descending)
     views.shared.rank_countries(options, on, work.answer(0)?, mut table)
     work.has_countries(on)
-    let rows: Vec<u32> = [row.to_u32() for row in 0..work.answer(0)?.keys.len()]
+    // Whose country is gone has no row, also when it was asked for before the countries of the hour were known.
+    let rows: Vec<u32> = []
+    for row in 0..work.answer(0)?.keys.len() { if on.world.refused() is .Some(_) || on.world.key(work.answer(0)?.keys[row].high.to_u32()) is .Some(_) { rows.push(row.to_u32()) } }
     let names = views.shared.Work.names(on, mut work, 0, rows)?
     let answer = work.answer(0)?
-    for row in 0..rows.len() {
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
         let slot = answer.keys[row].high.to_u32()
         let key = views.shared.country_row_key(on.world, slot)
-        let line = widget.table.Line.new("$key.${answer.keys[row].low}")
+        let line = widget.table.Line.new("$key:${answer.keys[row].low}")
         line.put(country, views.shared.country_cell(on, options, slot))
-        line.put(player, widget.table.Words { text: views.shared.text_at(names, columns.text("player"), row, PLAYER_UNSEEN) })
+        line.put(player, widget.table.Words { text: views.shared.text_at(names, columns.text("player"), place, PLAYER_UNSEEN) })
         for (name, column) in shown {
             let figure = columns.figure(name)
             if !answer.is_nothing(figure, row) { line.amount(column, answer.figure(figure, row)) }
