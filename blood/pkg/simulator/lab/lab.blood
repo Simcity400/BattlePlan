@@ -42,13 +42,16 @@ pub enum Starts {
 ///
 ///     let (lab, catalogue) = Lab.open(mount.layers(), .Own, rules)?
 pub fn Lab.open(layers: content.layers.Layers, starts: Starts, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> (Lab, naval.setup.Catalogue) needs { content.Reading, lua.Native } fails { content.Failure } {
-    let own = simulator.loadout.Content.read(layers, rules)?
+    // One always, but while the page reads its texts.
+    let ships: Vec<simulator.loadout.Content> = [simulator.loadout.Content.read(layers, rules)?]
+    let form = ships[0].form("1")
     let page = match starts {
-        .Own => layers.kept_after("simulator-page", "1", [simulator.loadout.KEPT], { stack => try Page.made(stack, own, .Own, rules) })?
+        .Own => layers.kept_after("simulator-page", form, [simulator.loadout.KEPT], { stack => try Page.made(stack, mut ships, .Own, rules) })?
         // Two mounts have a part in it, so no single one could say whether it still holds.
-        .Files(_) | .NotInstalled => Page.made(layers, own, starts, rules)?
+        .Files(_) | .NotInstalled => Page.made(layers, mut ships, starts, rules)?
     }
     let Page { catalogue, starts: years } = move page
+    let own = taken(mut ships)?
     let finished = catalogue.read(own)?
     let key = layers.art_stack_key()
     finished.content = std.text.to_hex(key[..8].to_vec())
@@ -64,13 +67,27 @@ pub fn texts(layers: content.layers.Layers) -> content.texts.localisation.Locali
 /// What the catalogue and the navies come to.
 @derive(content.kept.Keep)
 priv struct Page { catalogue: Written, starts: Vec<Beginning> }
-priv fn Page.made(layers: content.layers.Layers, own: simulator.loadout.Content, starts: Starts, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Page needs { content.Reading, lua.Native } fails { content.Failure } {
+priv fn taken(mut ships: Vec<simulator.loadout.Content>) -> simulator.loadout.Content fails { content.Failure } { ships.pop() catch { std.NotFound {} => fail content.Failure.content("the simulator's ships are taken twice") } }
+/// Reads the texts with nothing beside them. No reader takes more: it has them several times over for a moment, and a mod can have three times
+/// those of the game. So the ships are folded meanwhile, and nothing waits to be written before or behind the texts.
+priv fn texts_apart(layers: content.layers.Layers, mut ships: Vec<simulator.loadout.Content>, starts: Starts) -> content.texts.localisation.Localisation needs { content.Reading } fails { content.Failure } {
+    let folded = taken(mut ships)?.fold()
+    let_go(layers, starts)
     let texts = texts(layers)?
-    // What waits to be written would lie beside all that follows. One of an installed game needs no second look; whoever keeps the last piece
-    // hears why one can't be written.
+    let_go(layers, starts)
+    ships.push(folded.unfold()?)
+    texts
+}
+/// Writes what waits for it and gives the heap's freed room back. A piece of an installed game needs no second look before it is written; whoever
+/// keeps the last one hears why one can't be.
+priv fn let_go(layers: content.layers.Layers, starts: Starts) needs { content.Reading } {
     if starts is .Own { let _ = layers.mount.keep_made() }
-    // The parsed files of the ships and the texts are gone by now, and the heap would keep their room.
     sys.heap.return_freed()
+}
+/// `ships` has the content, before and afterwards.
+priv fn Page.made(layers: content.layers.Layers, mut ships: Vec<simulator.loadout.Content>, starts: Starts, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Page needs { content.Reading, lua.Native } fails { content.Failure } {
+    let texts = texts_apart(layers, mut ships, starts)?
+    let own: view simulator.loadout.Content = ships[0]
     let Scripts { tags, ideologies, folders, technologies, projects, makers, ideas, leaders } = Scripts.read(layers)
     let tags = tags?
     let folders = folders?

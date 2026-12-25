@@ -98,6 +98,9 @@ test "a later opening takes all of it from the cache folder, until a file says s
         let place = folder.join("game")?
         let root = place.replace("\\", "/")
         simulator.loadout.close_sample(simulator.loadout.sample_mount(place, added_files())?)
+        let dlc = "$root/game/dlc/dlc900_zz/dlc900.dlc"
+        simulator.loadout.put(dlc, "name=\"Zed Lakes\"\npath=\"dlc/dlc900_zz/files\"\n")?
+        simulator.loadout.put("$root/game/dlc/dlc900_zz/files/readme.txt", "")?
         let anew = opened(root, "")?
         let first = opened(root, "$root/kept")?
         assert anew.made.is_empty() && first.made == ["names", simulator.loadout.KEPT, "simulator-page", "texts-english"]
@@ -115,6 +118,9 @@ test "a later opening takes all of it from the cache folder, until a file says s
         simulator.loadout.put("$root/game/localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA: \"Elsewhere\"\n")?
         let renamed = opened(root, "$root/kept")?
         assert renamed.made == ["simulator-page", "texts-english"] && renamed.catalogue.countries[0].name == "Elsewhere"
+        // A history may ask for a DLC by its name.
+        simulator.loadout.put(dlc, "name=\"Zed Ponds\"\npath=\"dlc/dlc900_zz/files\"\n")?
+        assert opened(root, "$root/kept")?.made == [simulator.loadout.KEPT, "simulator-page"]
         simulator.loadout.put("$root/game/common/unit_medals/zz.txt", "unit_medals = { }")?
         let unmarked = opened(root, "$root/kept")?
         assert unmarked.made == [simulator.loadout.KEPT, "simulator-page"] && unmarked.catalogue.medals.is_empty() && opened(root, "$root/kept")?.made.is_empty()

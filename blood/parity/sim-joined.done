@@ -1,3 +1,14 @@
+Third round, sim-speed: a large mod's first opening takes less memory than Rust's
+program    parity_simulator.main, --final with the patched compiler 1ce40ab, SHA-256 edacf70af237642d.., built from the sources of this commit but for two tests
+
+COMPARED
+    opening.py, stacks modded and vanilla, one first opening, one without the pieces, one later, in turn with Rust    nowhere more than Rust
+    the same with the program of the second round, on the large mod                                                   ends with 1: 393 and 389 MiB against 355 and 352
+    the catalogues of vanilla and modded, first and later opening, with those of the second round                     the same bytes
+    14 searches in the real game, on ships that were folded and unfolded                                              0 differ
+TESTS  python tools/blood.py test pkg/simulator/lab pkg/simulator/loadout: 41 passed, 0 failed
+NOT RUN AGAIN  plans, battles and hunts, which read the ships without the page: the change does not touch them. The wrong values
+
 Second round, sim-speed: the opening from kept pieces, the targets block by block
 commit     f1d5e6b1ae on blood/sim-speed, with blood/merge-next 105b8fcadc and blood/content d17533a330 merged in; what follows it is this record
 program    parity_simulator.main, --final from an empty store with the patched compiler 1ce40ab, SHA-256 4887d130811d624e..

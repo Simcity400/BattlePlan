@@ -30,6 +30,8 @@ pub struct Content {
     /// Night, screening, weather, crews and all that support ships give, already gathered.
     priv statics: std.BTreeMap<str, simulator.battle.Factors>
     priv ready: Ready
+    /// The names of the DLC that it was read with.
+    priv dlc: std.BTreeSet<str>
     /// Names the files and the program's tables that all this comes from. `Drafts` of one content are of no use to another.
     priv digest: [u8; 32]
 }
@@ -134,10 +136,26 @@ pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxilia
     let dlc = layers.recorded_only().dlc_names()?
     let own = layers.kept(KEPT, form_of("1", dlc), { stack => try Read.made(stack, rules, dlc) })?
     let Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready } = move own
-    Content { words: words_of(layers.words()), library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready, digest: digest_of(layers) }
+    Content { words: words_of(layers.words()), library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready, dlc, digest: digest_of(layers) }
+}
+/// A content in the form of its kept file, an eighth as large. For whoever reads something larger and needs the content again behind it.
+pub struct Folded { priv file: Vec<u8>, priv words: content.script.Vocabulary, priv dlc: std.BTreeSet<str>, priv digest: [u8; 32] }
+pub fn Content.fold(move own: Content) -> Folded {
+    let Content { words, library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready, dlc, digest } = move own
+    let read = Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready }
+    Folded { file: content.kept.kept_bytes(read), words, dlc, digest }
+}
+/// The same content again.
+pub fn Folded.unfold(move folded: Folded) -> Content fails { content.Failure } {
+    let Folded { file, words, dlc, digest } = move folded
+    let read: Read = content.kept.kept_value(file) catch { std.Malformed { at } => fail content.Failure.invalid("the folded content cannot be read at $at") }
+    let Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready } = move read
+    Content { words, library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready, dlc, digest }
 }
 /// The form of a piece that was read with these DLC.
 fn form_of(form: str, dlc: std.BTreeSet<str>) -> str { "$form ${std.text.join([game.text.quoted(name) for name in dlc.to_vec_cloned()], " ")}" }
+/// The form of a piece that is made of this content.
+fn Content.form(own: Content, form: str) -> str { form_of(form, own.dlc) }
 /// The piece of the cache folder that `Content.read` makes, for what is made of it.
 pub const KEPT: str = "simulator"
 priv fn Read.made(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, dlc: std.BTreeSet<str>) -> Read needs { content.Reading, lua.Native } fails { content.Failure } {

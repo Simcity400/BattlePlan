@@ -94,6 +94,13 @@ compares = "the lab made anew, made with a cache folder and read from it: catalo
 case = "plans"
 line = "a battle where a file of scripted effects cannot be read"
 reason = "The effects are read for the countries' starts alone, so a battle and a recording without starts open without them. The Rust app reads them with the ships and opens nothing then"
+approved = true
+agreed = "the lead, 2026-12-26, 02:55"
+
+[[case]]
+name = "opening"
+kind = "cost"
+compares = "opening the page beside the pull request's program in turn, for each set of mods: the first after an installation, the one with the simulator's pieces and the texts gone, as after an update of the app, and later ones. It ends with 1 where ours takes more processor time or is larger at its peak than Rust (parity/sim-joined/opening.py). The program before the ships were folded ends with 1 on the large mod: 393 MiB against 355 at first, 389 against 352 without the pieces"
 
 [cost]
 measured = "the computer it is written on, Windows, which others used too: both programs in turn (`time` of navy-shipped and of ours), three rounds, 20 battles against 200 and 3,000 against 6,000 for yard-small, one thread, its thread time without the opening. The clock moves in steps of 15.6 ms"
@@ -117,13 +124,19 @@ what = "later, content alone"
 table = "0.34 to 0.52 / 108 to 109 : 3.9 to 4.3 / 180 to 182. One round of three is below ten times: the mount is most of ours"
 [[opening]]
 what = "the first after an installation, every cache empty, content and catalogue"
-table = "8.4 / 202 : 22.4 / 210, once with the reported program; with the two before it 8.3 to 8.9 / 209 to 211 : 21.9 to 22.1 / 211"
+table = "8.6 / 172 : 19.4 / 209; with a large mod (Kaiserreich) 12.6 / 333 : 23.7 / 353. One round each, and once more for ours with the mod: 12.6 / 333"
 [[opening]]
-what = "the pieces gone, the rest of the cache there"
-table = "2.6 to 3.1 / 202 to 208, three rounds. Rust has no such state; its later opening takes 205 to 209 MiB"
+what = "the simulator's pieces, the names and the texts gone, the rest of the cache there"
+table = "3.1 / 181 : 11.1 / 208, Rust's later opening, for it has no such state; with the large mod 4.8 / 330 : 9.3 / 351. One round each"
+[[opening]]
+what = "later, with the large mod"
+table = "0.47 / 132 : 8.9 / 353, one round"
+[[opening]]
+what = "where the peak lies"
+table = "At the end of reading the texts, of which the large mod has 93 MiB: 328 in samples of its first opening. The page behind them reaches 280. The ships (67 MiB) are folded into the form of their kept file meanwhile, and what waits to be written is written before and behind"
 [[opening]]
 what = "with a recording that carries its files (long8): made anew each time but for the installed game's part, decision 7"
-table = "1.7 to 2.3 / 230 to 232, measured before the last three changes. No row of Rust: its program reads the recording's battles as well in that command"
+table = "1.9 / 201 to 202, two later rounds in turn with the program before the ships were folded: 1.8 to 1.9 / 233. No row of Rust: its program reads the recording's battles as well in that command"
 
 # What each reader takes with nothing kept, one after the other: ms of all threads (steps of 15.6) / MiB held afterwards. `simulator costs` makes the table.
 [[owner]]
