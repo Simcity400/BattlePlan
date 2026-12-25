@@ -5,15 +5,16 @@ namespace content.image
 pub fn base_pixels(texture: Texture) -> Rgba fails { content.Failure } {
     if texture.faces != 1 { fail content.Failure.invalid("UI artwork must be a two-dimensional texture") }
     let format = texture.format
-    let level: view MipLevel = texture.mips[0][0]
+    let level = texture.mips[0][0]
     let (width, height) = (level.width, level.height)
-    if format == .Rgba8 { return Rgba { width, height, pixels: level.data.clone() } }
+    let data = texture.texels(level)
+    if format == .Rgba8 { return Rgba { width, height, pixels: data.to_vec() } }
     let texels = width.to_u64() * height.to_u64()
     if format is .B5G6R5 | .B5G5R5A1 {
-        if level.data.len() != texels * 2 { fail content.Failure.invalid("${format.name()} UI artwork holds ${level.data.len()} bytes for ${width}x$height texels") }
+        if data.len() != texels * 2 { fail content.Failure.invalid("${format.name()} UI artwork holds ${data.len()} bytes for ${width}x$height texels") }
         let pixels: Vec<u8> = Vec.with_capacity(texels * 4)
         for index in 0..texels {
-            if format.sample_16(std.bytes.load_u16_le(level.data, index * 2)) is .Some(texel) { for value in texel { pixels.push((value * 255.0f32).round().to_u8()) } }
+            if format.sample_16(std.bytes.load_u16_le(data, index * 2)) is .Some(texel) { for value in texel { pixels.push((value * 255.0f32).round().to_u8()) } }
         }
         return Rgba { width, height, pixels }
     }
@@ -21,8 +22,8 @@ pub fn base_pixels(texture: Texture) -> Rgba fails { content.Failure } {
     let (_, size) = format.unit()
     let pixels: Vec<u8> = std.Vec.filled(texels * 4, 0u8)
     let across = units(width, 4)
-    for index in 0..level.data.len() / size {
-        let block = block_pixels(level.data[index * size..(index + 1) * size], format)
+    for index in 0..data.len() / size {
+        let block = block_pixels(data[index * size..(index + 1) * size], format)
         let (x, y) = (index % across * 4, index / across * 4)
         for dy in 0u64..4 {
             for dx in 0u64..4 {

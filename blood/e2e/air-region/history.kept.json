@@ -1,0 +1,82 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "65f92e016d2635c0",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-mode.nodes.json": "5b70da101efb34c93c6bba501f8e73bd6f335442a67817c5f3453e0a4d00095d",
+    "01-mode.png": "cdcd9a7d5472a1e3fd6748ef0e7c907845b63308fa07d3b22442437fa4cfe3c5",
+    "01-mode.state.json": "64cfe4c90e2ef8f1ea972ae404723002be9bc1ca5ba85c35b63c270d112b294f",
+    "02-window.nodes.json": "22d3ca3c72ac445a5c7a2f4e073b43ad43e656d900734cd20384ec7b458c0b95",
+    "02-window.png": "3e35ca447149c77b4ac7665755a50a9cf6fa4d78d1c85b9fe218904da613ec12",
+    "02-window.state.json": "56e4e319f872d5c706e7a9f397eae231017c3eb4536cfc6298c7f811f632c252",
+    "03-days.nodes.json": "3071fbbcf42290299d6b4d7b436034bd7ee671906e18536c4c39c2316aed6e06",
+    "03-days.png": "6973a2840381544c06fc6c948b9142b7430e1bc1ffedb6701dae9c573e32cf7f",
+    "03-days.state.json": "56e4e319f872d5c706e7a9f397eae231017c3eb4536cfc6298c7f811f632c252",
+    "04-channel.nodes.json": "3071fbbcf42290299d6b4d7b436034bd7ee671906e18536c4c39c2316aed6e06",
+    "04-channel.png": "0d2c743514f4eb15692035ec1c7d7be39f87027e95bd0563e8a79473536a437d",
+    "04-channel.state.json": "56e4e319f872d5c706e7a9f397eae231017c3eb4536cfc6298c7f811f632c252",
+    "05-months.nodes.json": "3071fbbcf42290299d6b4d7b436034bd7ee671906e18536c4c39c2316aed6e06",
+    "05-months.png": "67f6dd6165f0d38cdf7e399bcadc1aff7c1acc6ca7e5c2a469eee7715bcc4759",
+    "05-months.state.json": "56e4e319f872d5c706e7a9f397eae231017c3eb4536cfc6298c7f811f632c252",
+    "06-our-missions.nodes.json": "3071fbbcf42290299d6b4d7b436034bd7ee671906e18536c4c39c2316aed6e06",
+    "06-our-missions.png": "7ace8fe99602550e7c89595d663a97ad81d831788a98dab7715292279f7b788b",
+    "06-our-missions.state.json": "56e4e319f872d5c706e7a9f397eae231017c3eb4536cfc6298c7f811f632c252",
+    "replies.json": "fd2ad87b9008e03ef34914ab9eb10d9889e1459265f6fb443d3527944289940e"
+   },
+   "shows": {
+    "01-mode.png": "the first of its kind, measured against nothing",
+    "02-window.png": "291,436 texels from 287,7 to 1193,740",
+    "03-days.png": "539,323 texels from 287,7 to 1498,818",
+    "04-channel.png": "49,358 texels from 445,273 to 1498,778",
+    "05-months.png": "19,286 texels from 444,272 to 1498,740",
+    "06-our-missions.png": "39,881 texels from 444,272 to 1498,740"
+   }
+  },
+  "light@1.5": {
+   "program": "f9dbc16b06",
+   "script": "65f92e016d2635c0",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-mode.nodes.json": "e64b47a26e8643743c35cf4cd9edc9675ecfb90a27ca24932e70a422de97d03c",
+    "01-mode.png": "66d42839eeb7d14e3108d2cef2d240e3194931b4bc6ab16652f6648f905dcdb1",
+    "01-mode.state.json": "8d6f1fe4194fe14ef2ffef3510a4742560285e38eec527fd9f36638f97b040be",
+    "02-window.nodes.json": "18255bb2a207d979d2dd726d005a5899c23a9419c23fb9b4f0031b8c8a4b7238",
+    "02-window.png": "1d2e32158295c4487bd06978d2f3175ec624c069cbe1c944e95908a8050043eb",
+    "02-window.state.json": "9d0f59c02374d0a36e9bb2f577b34528f8d08f000c57f67744d8ec7d5823c52e",
+    "03-days.nodes.json": "e7c2aa7f96072dfd0f8d595f01e2f5106ff375fbfccef22d89aa8e7b3bae0d2e",
+    "03-days.png": "da4477f120c6ccffc01b7c3a0dfe2ed281f2b4d1890844b6050a9b1e5352cd9d",
+    "03-days.state.json": "9d0f59c02374d0a36e9bb2f577b34528f8d08f000c57f67744d8ec7d5823c52e",
+    "04-channel.nodes.json": "e7c2aa7f96072dfd0f8d595f01e2f5106ff375fbfccef22d89aa8e7b3bae0d2e",
+    "04-channel.png": "08ad789eec39afa74f3be45b422026f76888158533d990ecfa712bdcd74de7d9",
+    "04-channel.state.json": "9d0f59c02374d0a36e9bb2f577b34528f8d08f000c57f67744d8ec7d5823c52e",
+    "05-months.nodes.json": "e7c2aa7f96072dfd0f8d595f01e2f5106ff375fbfccef22d89aa8e7b3bae0d2e",
+    "05-months.png": "5b62defc992b1a1d3a8313b3d2078c3da0ba47e2f281092fa13a9b2c40f29bee",
+    "05-months.state.json": "9d0f59c02374d0a36e9bb2f577b34528f8d08f000c57f67744d8ec7d5823c52e",
+    "06-our-missions.nodes.json": "e7c2aa7f96072dfd0f8d595f01e2f5106ff375fbfccef22d89aa8e7b3bae0d2e",
+    "06-our-missions.png": "ccbf15a40d0485b47b3192d85be052e7213f60d8d2031d28953bda176336a16f",
+    "06-our-missions.state.json": "9d0f59c02374d0a36e9bb2f577b34528f8d08f000c57f67744d8ec7d5823c52e",
+    "replies.json": "1787c12ec51b16b41ad603910afc9d9ae78485915ecd0de22804e0c96a204b6d"
+   },
+   "shows": {
+    "01-mode.png": "the first of its kind, measured against nothing",
+    "02-window.png": "299,600 texels from 714,409 to 1617,1007",
+    "03-days.png": "617,058 texels from 714,409 to 2056,1085",
+    "04-channel.png": "72,016 texels from 737,410 to 2056,1080",
+    "05-months.png": "25,158 texels from 1003,409 to 2056,1007",
+    "06-our-missions.png": "52,931 texels from 731,409 to 1838,1007"
+   }
+  }
+ }
+}

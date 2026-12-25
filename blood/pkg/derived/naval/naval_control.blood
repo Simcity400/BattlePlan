@@ -285,12 +285,14 @@ impl derived.kit.Writer for NavalControl {
         }
         let whole = is_anew || blockades_moved(hour, game.values.fixed_tokens.FixedToken.NavalBlockadeRelation.id())
         for (table, columns) in RELATIONS { if has_moved(hour, table, columns) { whole = true } }
+        let had_reserved = writer.has_reserved
         if is_anew || writer.has_reserved.is_none() || writer.stale.contains(.CountryLinks) || writer.stale.contains(.NavalSupremacy) { writer.has_reserved = .Some(finds_reserved(hour)) }
         let has_reserved = writer.has_reserved ?? false
         if has_reserved { for (table, columns) in RESERVED { if has_moved(hour, table, columns) { whole = true } } }
         let areas = writer.touched(hour, whole, out)
         if whole { writer.rebuild = false }
-        if whole { writer.known = .None }
+        // The recorded wars of the countries count only while the country 0 plays a part.
+        if whole || writer.has_reserved != had_reserved { writer.known = .None }
         if areas.is_empty() { return }
         writer.refresh(hour, has_reserved, whole)?
         for area in areas {

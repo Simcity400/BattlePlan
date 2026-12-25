@@ -49,6 +49,13 @@ priv fn told(folder: str, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Fa
 
 priv fn tell(mut journal: Journal, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
     let words: Vec<str> = []
+    tell_on(mut journal, step, mut words)?
+    if journal.damage()? is .Some((segment, good)) { words.push("damage $segment $good") }
+    words
+}
+
+/// Tells what there is by now.
+priv fn tell_on(mut journal: Journal, step: u64, mut words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
     loop {
         let again = journal.record()?
         let .Some(next) = journal.record()? else { break }
@@ -72,8 +79,6 @@ priv fn tell(mut journal: Journal, step: u64) -> Vec<str> needs { std.sys.Fs } f
         })
         journal.advance()
     }
-    if journal.damage()? is .Some((segment, good)) { words.push("damage $segment $good") }
-    words
 }
 
 test "a capture is read as it was written" {
@@ -109,6 +114,12 @@ priv fn cut_at_a_record(bytes: [u8], length: u64) -> bool {
     at == length
 }
 
+/// A segment that its writer cuts back after somebody asked how long it is.
+priv layer StillLong(length: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn size(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { length }
+    ..
+}
+
 test "a long hour is read piece by piece" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all(SESSION)?
@@ -116,9 +127,20 @@ test "a long hour is read piece by piece" {
         write_two(SESSION, sections)?
         let words = told(SESSION, 700_001)?
         assert words.len() == 8 && words[5] == "hour 0 1 manifest 3000000 ${std.hash.crc32(sections)}"
-        // A letter of the second hour is wrong, so nothing counts from there on.
         let last = std.path.join(SESSION, "columnar.0.1.h4j")
         let bytes = std.sys.Fs.read(last)?
+        // The third hour loses its sum, or half of it, while it is read. It is none then.
+        let third = MAGIC.len()
+        for _ in 0..3u8 { third += FRAMING + std.bytes.load_u32_le(bytes, third + 1).to_u64() }
+        let sum = third + HEAD + std.bytes.load_u32_le(bytes, third + 1).to_u64()
+        for left in [0u64, 2] {
+            std.sys.Fs.write(last, bytes[..sum + left].to_vec())?
+            provide { StillLong(bytes.len()) } {
+                let less = told(SESSION, 700_001)?
+                assert less.len() == 7 && less[..6] == words[..6] && less[6] == "damage 1 $third"
+            }
+        }
+        // A letter of the second hour is wrong, so nothing counts from there on.
         bytes[4_500_000] ^= 1
         std.sys.Fs.write(last, bytes)?
         let cut = told(SESSION, 700_001)?
@@ -149,6 +171,21 @@ test "segments go when they are not needed any more" {
         assert journal.unread_bytes()? < left
         journal.finish()?
         assert segments(SESSION)? == [SegmentName { capture: 1, segment: 0 }]
+    }
+}
+
+test "a segment that nobody told of is damage only when it holds something" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        JournalWriter.create(SESSION, 0, b"identity", a_capture())?.close()
+        let next = std.path.join(SESSION, "columnar.0.1.h4j")
+        for length in 0..=MAGIC.len() {
+            std.sys.Fs.write(next, MAGIC[..length].to_vec())?
+            assert told(SESSION, 100)?.len() == 1
+        }
+        std.sys.Fs.write(next, b"H4JRNL01\x02".to_vec())?
+        let words = told(SESSION, 100)?
+        assert words.len() == 2 && words[1].starts_with("damage 0 ")
     }
 }
 

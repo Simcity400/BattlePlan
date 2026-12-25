@@ -7,8 +7,9 @@ const RESUME_NAME: str = "recorder.resume"
 
 /// The longest section that another one may build on, and the bytes that name it.
 const BASE_MOST: u64 = 4_194_304
-/// In a treatment longer ones are packed with less effort (`Press.LongOnBase`), so that it can be stopped at any time.
-const LONG_IN_TREATMENT: u64 = 1_048_576
+/// In a treatment longer ones are packed with less effort (`Press.LongOnBase`), so that it can be stopped at any time. Taking in the
+/// section in front is one step of the library: at level 19 some 200 ms for 1 MB and 2,000 for 4, at level 9 some 80 for 4.
+const LONG_IN_TREATMENT: u64 = 524_288
 priv const BASE_NAME: u64 = 25
 
 linear struct Tightener {

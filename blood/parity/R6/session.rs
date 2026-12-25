@@ -1,5 +1,5 @@
 use recording_format::Revision;
-use replay::campaign::{CampaignHistory, build_history, encode_session_facts, file::{self, ResumeState, Saved}, recorded::{Recorded, Which}, session_facts_for, validate_records};
+use replay::campaign::{CampaignHistory, build_history, encode_session_facts, file::{self, ResumeState, Saved}, recorded::{Recorded, Which}, session_facts_for, tighten::Original, validate_records};
 use replay_capture_spool::{commands::{Index, LinePiece, index, index_line, player_id}, spool::{Recovered, Recovery, Tail}};
 use replay_data::format::FormatVersion;
 use replay_recording::{branches::{BranchReason, BranchStart, BranchTracker, Parentage}, command_packet::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, Packet, Phase, Span}, control::ControlRecord, identity::{IdentityCodec, SessionStart}, records::Records};
@@ -131,9 +131,24 @@ fn tell_recorded(recorded: Recorded, out: &mut String) -> io::Result<()> {
     Ok(())
 }
 
+fn still(path: &Path) -> String {
+    Original::open(path).map_or("-".to_owned(), |held| held.still_recording(path).map_or("refused".to_owned(), |still| still.to_string()))
+}
+
+fn shapes(out: &str) -> io::Result<()> {
+    let (kinds, keeps, logs) = (replay_journal::schema::schema()?, replay_journal::schema::keeps_last(), replay_data::rows::logs());
+    let names = replay_journal::schema::names();
+    let mut text = String::new();
+    for (table, kinds) in kinds.iter().enumerate() {
+        let columns: Vec<String> = kinds.iter().enumerate().map(|(column, kind)| format!("{}:{kind:?}", (names.column)(table, column))).collect();
+        writeln!(text, "{} log {} keeps {} {}", (names.table)(table), logs[table], keeps[table], columns.join(" ")).unwrap();
+    }
+    fs::write(out, text)
+}
+
 fn tell_file(path: &Path) -> io::Result<String> {
     let mut out = String::new();
-    writeln!(out, "holds no revision {}", file::holds_no_revision(path)).unwrap();
+    writeln!(out, "holds no revision {} still recorded {}", file::holds_no_revision(path), still(path)).unwrap();
     match file::newest(path) {
         Ok(newest) => writeln!(out, "newest {} saved {} campaign {} damaged {}", place(newest.revision), newest.saved.map_or("-".to_owned(), place), newest.campaign.map_or("-".to_owned(), |campaign| sum(&campaign)), newest.damaged_roots).unwrap(),
         Err(error) => writeln!(out, "no newest: {error}").unwrap(),
@@ -497,6 +512,7 @@ fn history(folder: &str, seed: u64, count: u64) -> io::Result<()> {
             let last = first + r.below(20) as i32;
             if r.below(8) != 0 { held.push((id, first, last, signal)) }
             if r.below(3) != 0 { records.controls.push(ControlRecord::ClockWitness { session: owner, qpc: 100 * u64::from(id as u32) + r.below(50), hour: last, load_signal: if r.below(3) == 0 { Some(5) } else { signal } }) }
+            if r.below(6) == 0 { records.controls.push(ControlRecord::ClockWitness { session: owner, qpc: 100 * u64::from(id as u32) + r.below(50), hour: last - r.below(3) as i32, load_signal: signal }) }
             if r.below(3) == 0 { records.gaps.push(replay_recording::branches::Gap { branch: if r.below(20) == 0 { 40 } else { id }, first_hour: last + 1, last_hour: last + 1 + r.below(4) as i32, reason: "why".into() }) }
             if r.below(2) == 0 {
                 let at = last + r.below(4) as i32;
@@ -573,6 +589,8 @@ fn run() -> io::Result<()> {
         ["told", recording, out] => told(recording, out),
         ["facts", recording, held, out] => facts(recording, held, out),
         ["hold", path, go] => hold(path, go),
+        ["still", path, out] => fs::write(out, still(Path::new(path))),
+        ["shapes", out] => shapes(out),
         ["spool", folder, out] => spool(folder, out),
         ["damaged", recording, folder, seed, count] => damaged(recording, folder, number(seed)?, number(count)?),
         ["commands", folder, seed, count] => commands(folder, number(seed)?, number(count)?),

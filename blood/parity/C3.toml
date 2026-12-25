@@ -61,11 +61,18 @@ inputs = "a recording's own mount, with the installed game and without it (alone
 compares = "which layer each reader names first where nothing is to be had; which texts are withheld and why; and then all that texts (two languages), scripts, rest, sounds, windows, sprites with every texture, shaders, provinces and models tell; what the reads leave to tell"
 
 [[allowed]]
-where = "small: the line `look adds made_window`; every other line of the four looks is equal"
-why = "A visual mod declares a window of the game again in a .gui file of its own. Rust looks for the window's files among the recorded ones (`gui window index`) and so shows the game's declaration when it is asked for this one window, but the mod's when it reads all files. Ours looks among the files that are shown, says that the window is declared twice, and gives the same answer both ways. Met by the flag shield of the top bar and the resource icons, only where such a mod declares those windows again."
+case = "small"
+line = "`look adds made_window`: compare.py holds both lines (ALLOWED)"
+lines = 1
+reason = "A visual mod declares a window of the game again in a .gui file of its own. Rust looks for the window's files among the recorded ones (`gui window index`) and so shows the game's declaration when it is asked for this one window, but the mod's when it reads all files. Ours looks among the files that are shown, says that the window is declared twice, and gives the same answer both ways. Met by the flag shield of the top bar and the resource icons, only where such a mod declares those windows again."
 approved = true
+agreed = "the lead, 2026-12-25, 04:15: a window that a visual mod declares again is shown as the mod says, both ways"
 
 [[allowed]]
-where = "map/railways.txt: a railway whose count runs more than 65,536 past the end of the file; no case, because Rust would ask for gigabytes"
-why = "The game reads the last word again as often as the count says, and both sides do so. A map has at most 65,536 provinces, so beyond that ours refuses the file by name instead of growing until the program ends (the lead, 24 December, 15:09: a count from a file is checked before memory is asked for)."
+case = "scripts"
+line = "map/railways.txt: a railway whose count runs more than 65,536 past the end of the file"
+lines = 0
+shown = "pkg/content/map/map_tests.blood: a railway of 65537 provinces runs past the end of the file"
+reason = "No case has one, because Rust would ask for gigabytes. The game reads the last word again as often as the count says, and both sides do so. A map has at most 65,536 provinces, so beyond that ours refuses the file by name instead of growing until the program ends (the lead, 24 December, 15:09: a count from a file is checked before memory is asked for)."
 approved = true
+agreed = "the lead, 2026-12-25, 04:15: refused by name"

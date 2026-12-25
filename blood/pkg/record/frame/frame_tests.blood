@@ -46,7 +46,8 @@ priv fn a_writer() -> FrameWriter {
 /// Makes a frame and commits it. `before` are the provinces of the hour before, `after` those of this one.
 priv fn write(mut frames: FrameWriter, move given: HourGiven, restarts: bool, before: Option<Vec<record.tables.domains.world.ProvinceRow>>, after: Vec<record.tables.domains.world.ProvinceRow>) -> FrameMade fails { Refused } {
     let old: Vec<record.tables.domains.world.ProvinceRow> = if before is .Some(rows) { rows.clone() } else { [] }
-    let made = frames.make(move given, restarts, { table, _ => .Ok(if table == .Provinces && before.is_some() { .Some(record.tables.TableRows.Provinces(after.clone())) } else { .None }) }) { table, rows, mut out =>
+    let stands_on: Option<(u64, i32)> = if restarts { .None } else { frames.last() }
+    let made = frames.make(move given, stands_on, { table, _ => .Ok(if table == .Provinces && before.is_some() { .Some(record.tables.TableRows.Provinces(after.clone())) } else { .None }) }) { table, rows, mut out =>
         if table == .Clock { try put_clock(rows, mut out) } else { try record.rows.put_changes_from(after, old, mut out) }
     }?
     frames.commit(made)?
@@ -56,7 +57,7 @@ priv fn write(mut frames: FrameWriter, move given: HourGiven, restarts: bool, be
 /// A clock whose hour is another one than the hour before.
 priv fn put_clock(rows: record.tables.TableRows, mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
     let .Clock(now) = rows else { return false }
-    let before = now[0].clone()
+    let before = now[0]
     before.hour = now[0].hour - 1
     record.rows.put_changes_from(now, [before], mut out)?
 }
@@ -125,10 +126,13 @@ test "a table that can't be written costs only itself" {
 
 test "a frame that needs no other comes at the beginning, on a new branch and once in a while" {
     let frames = a_writer()
-    assert frames.needs_keyframe(7, HOUR, false) && frames.last().is_none()
+    assert frames.needs_keyframe(7, HOUR, .None) && frames.last().is_none()
     let _ = write(mut frames, nothing_recorded(HOUR)?, false, .None, [])?
-    assert !frames.needs_keyframe(7, HOUR + 1, false) && frames.needs_keyframe(8, HOUR + 1, false) && frames.needs_keyframe(7, HOUR + 1, true)
-    assert !frames.needs_keyframe(7, HOUR + 719, false) && frames.needs_keyframe(7, HOUR + 720, false) && frames.last() == .Some((7, HOUR))
+    let last = frames.last()
+    assert last == .Some((7, HOUR)) && !frames.needs_keyframe(7, HOUR + 1, last) && frames.needs_keyframe(8, HOUR + 1, last)
+    // The changes stand on another hour than the last frame, or on none.
+    assert frames.needs_keyframe(7, HOUR + 1, .None) && frames.needs_keyframe(7, HOUR + 1, .Some((7, HOUR - 1)))
+    assert !frames.needs_keyframe(7, HOUR + 719, last) && frames.needs_keyframe(7, HOUR + 720, last)
     assert frames.is_spooled(.Provinces) && !frames.is_spooled(.Campaign)
     // A table that stayed as it was stands whole in it.
     let given = nothing_recorded(HOUR + 1)?
@@ -148,6 +152,39 @@ test "a frame that needs no other comes at the beginning, on a new branch and on
     let last = write(mut frames, move changed, false, .Some(provinces(HOUR + 1)?), rows)?
     decoder.advance(last.bytes.view_of()[PREFIX..])?
     assert last.is_keyframe && last.is_compared(.Provinces) && decoder.view(.Provinces) is .Rows(.Provinces(held)) && held == provinces(HOUR + 2)?
+}
+
+test "a change that names no column, or one that the table doesn't have, is refused" {
+    let columns = record.tables.Table.Provinces.columns().len()
+    let cases: Vec<(u64, str)> = [(0, "invalid recorded delta mask"), (1u64 << columns, "invalid recorded delta mask"), (OWNER, "")]
+    for (mask, why) in cases {
+        // One province with an owner whose number stayed, and none that is gone.
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u32_le(1)
+        bytes.push_byte(1)
+        for i in 0..(columns + 7) / 8 { bytes.push_byte((mask >> (i * 8)).to_u8()) }
+        bytes.push_byte(0)
+        bytes.push_u32_le(0)
+        let at: u64 = 0
+        let done = try skip_changes(.Provinces, bytes.view_of(), mut at)
+        assert (if done is .Err(record.Invalid { why: said }) { said.clone() } else { "" }) == why && (why != "" || at == bytes.len())
+    }
+}
+
+test "a fuel demand whose parts are not there says why" {
+    let row: record.tables.domains.economy.CountryFuelRow = blank(5)?
+    let read: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
+    row.demand = .Value(read)
+    let none = "fuel demand parts are unavailable"
+    let cases: Vec<(TableView, str)> = [
+        (.Unavailable { reason: "a reason" }, none.clone()), (.NotAsked, none), (.NotRecorded, "fuel demand parts are not recorded")
+        (.Truncated { rows: .FuelDemandParts([]), missing: 2 }, "fuel demand parts are truncated"), (.Rows(.FuelDemandParts([])), "")
+    ]
+    for (parts, why) in cases {
+        let whole = with_demand_parts([row.clone()], parts)?
+        assert whole[0].demand is .Value(held) && held.reason.view_of() == std.bytes.of_str(why)
+    }
+    assert (try with_demand_parts([row], .Rows(.Provinces([])))) is .Err(_)
 }
 
 test "damaged frames are refused or read, and never end the program" {

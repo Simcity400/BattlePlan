@@ -8,9 +8,10 @@ priv const LOOKS: str = "map-looks."
 
 /// Fails unless both recordings hold the same facts, records, runs, words, rows and logs, the same state of the recorder, the same
 /// other sections, and every cell the same at every hour. What format 1 can't name must stand there as not recorded. What may be
-/// missing or another: tables and sections that are worked out from the others, tables that only a recorder needs that goes on, the
-/// recorder's places of rows, and the marks of which rows were read in a table that was always read whole. Its threads look often
-/// whether to `stop`. It holds about `ROOM` bytes of cells at a time.
+/// missing: tables that are worked out from the others, tables that only a recorder needs that goes on, the recorder's places of rows,
+/// and the marks of which rows were read in a table that was always read whole. Tables of the kind `FoundTable` may be new, and one
+/// that is damaged in the first recording may be another. What the map shows of a run may be missing or another. Its threads look
+/// often whether to `stop`. It holds about `ROOM` bytes of cells at a time.
 pub fn tells_the_same(container: record.file.Container, treated: record.file.Container, stop: Stop) needs { Writing } fails { NotWritten } {
     let unpacker = record.file.Unpacker.open()
     let done = try tells(container, treated, mut unpacker, stop)
@@ -62,8 +63,9 @@ priv fn tells(container: record.file.Container, treated: record.file.Container, 
         if one.run != other.run || one.first != other.first || one.through != other.through || !same_start(one.start, other.start) { fail differs("the hours of run $run") }
         let words = container.lexicon(one, mut unpacker) catch { why => fail .Held(why) }
         let others = treated.lexicon(other, mut unpacker) catch { why => fail .Held(why) }
-        if words != others { fail differs("the words of run $run") }
-        let pairs = pairs_of(container, one, treated, other, stop)?
+        let expected = if is_early(container) { words_with_reason(words) } else { words }
+        if expected != others { fail differs("the words of run $run") }
+        let pairs = pairs_of(container, one, treated, other, mut unpacker, stop)?
         let from: u64 = 0
         while from < pairs.len() {
             let (to, bytes) = (from, 0u64)
@@ -80,7 +82,7 @@ priv fn tells(container: record.file.Container, treated: record.file.Container, 
 }
 
 /// Everything of a run that has to be compared, in its order. Fails when something is missing that nobody can make again.
-priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, stop: Stop) -> Vec<Pair> needs { Writing } fails { NotWritten } {
+priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory, treated: record.file.Container, other: record.file.RunDirectory, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<Pair> needs { Writing } fails { NotWritten } {
     let pairs: Vec<Pair> = []
     let matched: Vec<bool> = Vec.filled(other.tables.len(), false)
     for table in 0..one.tables.len() {
@@ -91,15 +93,43 @@ priv fn pairs_of(container: record.file.Container, one: record.file.RunDirectory
             fail differs(what)
         }
         matched[place] = true
+        if finding_name(container.root.forms, id) is .Some(_) && !is_whole(container, one.tables[table], mut unpacker, stop)? { continue }
         pairs.push(Pair { table, other: place, part: .Rows, bytes: rows_cost(one.tables[table]) + rows_cost(other.tables[place]) })
         if one.tables[table].shape == .Log { continue }
         let .Some(parts) = columns_of(one.tables[table], other.tables[place], is_early(container)) else { fail differs(what) }
         for part in parts { pairs.push(Pair { table, other: place, part, bytes: 0 }) }
     }
-    for place in 0..matched.len() { if !matched[place] && !may_come(container, treated, other.tables[place]) { fail differs("${table_text(treated, other.tables[place].table)} of run ${one.run}") } }
+    for place in 0..matched.len() {
+        if matched[place] || (may_come(container, treated, other.tables[place]) && !is_twice(treated, other, place)) { continue }
+        fail differs("${table_text(treated, other.tables[place].table)} of run ${one.run}")
+    }
     let costs = std.tasks.par_map(pairs) { pair => try pair_cost(container, one, treated, other, pair, stop) }
     for at in 0..pairs.len() { pairs[at].bytes = costs[at].clone()? }
     pairs
+}
+
+/// Whether a run has the table at a place more than once.
+priv fn is_twice(container: record.file.Container, directory: record.file.RunDirectory, place: u64) -> bool {
+    for at in 0..directory.tables.len() { if at != place && same_form(container, directory.tables[at].table, container, directory.tables[place].table) { return true } }
+    false
+}
+
+/// Whether no section of a table is damaged.
+priv fn is_whole(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
+    let extents: Vec<record.file.Extent> = []
+    table_extents(table, mut extents)
+    let seen: Set<u64> = Set.new()
+    for extent in extents {
+        if !seen.insert(extent.offset) { continue }
+        stop.check()?
+        let read = try container.section(extent, mut unpacker)
+        match read {
+            .Ok(_) => ()
+            .Err(.Damaged { .. }) => return false
+            .Err(why) => fail .Held(why)
+        }
+    }
+    true
 }
 
 /// The columns of a table that have to be compared. Nothing when some are missing that nobody can make again, or when there are more.

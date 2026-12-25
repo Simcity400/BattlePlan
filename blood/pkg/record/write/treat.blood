@@ -37,14 +37,15 @@ struct LayoutMark {
     /// The `record.layout.VERSION` it was done by, and the revision that it was made from, as `packed_from` tells it.
     version: u64
     origin: record.file.RevisionPlace
-    /// What each run takes as the Rust app packs it. A run that ended never changes, so nobody has to weigh it twice.
+    /// What each run takes as the Rust app packs it. A run that ended never changes, so nobody has to weigh it twice: every version of
+    /// the mark begins with these three, and a later one takes the weights over. Once a run is laid out nobody can weigh it any more.
     plain: Vec<(u32, u64)>
     /// `Treated.is_laid_out`, and the tables that there was no room for.
     is_laid_out: bool
     left_out: Vec<LeftOut>
 }
 
-priv fn LayoutMark.encode(mark: LayoutMark) -> Vec<u8> {
+fn LayoutMark.encode(mark: LayoutMark) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     record.codec.push_varint_u64(mut out, mark.version)
     push_revision(mut out, mark.origin)
@@ -64,15 +65,15 @@ priv fn LayoutMark.encode(mark: LayoutMark) -> Vec<u8> {
     out.into_vec()
 }
 
-/// Of a mark of another version only that and the revision count.
+/// Of a mark of another version only what every version begins with.
 priv fn read_mark(raw: [u8]) -> LayoutMark fails { record.file.Refused } {
     let c = record.file.open_section(.Named, raw)?
     let mark = LayoutMark { version: c.varint()?, origin: read_revision(mut c)?, plain: [], is_laid_out: false, left_out: [] }
-    if mark.version != record.layout.VERSION.to_u64() { return mark }
     for _ in 0..c.count()? {
         let run = c.count32()?
         mark.plain.push((run, c.varint()?))
     }
+    if mark.version != record.layout.VERSION.to_u64() { return mark }
     mark.is_laid_out = c.flag()?
     for _ in 0..c.count()? { mark.left_out.push(LeftOut { run: c.count32()?, name: std.text.from_utf8_lossy(c.blob()?), version: c.count32()? }) }
     c.finish("the mark of a treatment")?
@@ -80,7 +81,7 @@ priv fn read_mark(raw: [u8]) -> LayoutMark fails { record.file.Refused } {
 }
 
 /// The mark, also when the recording was written on since. One that can't be read counts as none.
-priv fn mark_of(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<LayoutMark> needs { record.file.Reading } {
+fn mark_of(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<LayoutMark> needs { record.file.Reading } {
     let .Ok(.Some(raw)) = try container.named(LAYOUT_NAME, mut unpacker) else { return .None }
     (try read_mark(raw)).ok()
 }
@@ -156,8 +157,7 @@ priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, f
     for (name, _) in named { replaced.push(name.clone()) }
     let others = writer.copy_beside(container, replaced, mut tightener.unpacker, stop)?
     for (name, body) in named { others += writer.put_small(name, body, mut tightener, stop)? }
-    let end = writer.end_takes(container)
-    let work = Treatment { forms: [], findings: [], plain: [], beside: writer.len() - others + end, others, end }
+    let work = Treatment { forms: [], findings: [], plain: [], beside: writer.len() - others, others, end: 0 }
     // Whoever asks the pass to do away with a table names its form. One that comes in another version does the same.
     let gone: Vec<str> = []
     for name in outdated { gone.push(name.clone()) }
@@ -165,6 +165,8 @@ priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, f
     for form in container.root.forms {
         if gone.contains(form.name) { work.forms.push(.None) } else { work.forms.push(.Some(writer.form(form))) }
     }
+    work.end = writer.end_takes(container)
+    work.beside += work.end
     writer.gather_findings(container, found, mut work, mut tightener, stop)?
     if !is_early(container) { work.plain = writer.weigh_all(container, work.forms, earlier, mut tightener, stop)? }
     let (treated, runs) = writer.treat_runs(container, mut work, mut tightener, stop)?
@@ -219,9 +221,11 @@ priv fn own_finding(container: record.file.Container, table: record.file.TableId
 /// What an extent and a name take in the root, roughly.
 priv const EXTENT_BYTES: u64 = 40
 
-/// What a recording that is packed small has behind its runs: their list, the marks, the root and the footer.
+/// What a recording that is packed small has behind its runs: their list, the marks, the root and the footer. The Rust app keeps every
+/// form. Of format 1, which it can't pack, those count that the new file declares.
 priv fn Writer.end_takes(writer: Writer, container: record.file.Container) -> u64 {
-    let root = encode_root(record.file.Root { revision: 1, facts: writer.facts.clone(), forms: container.root.forms.clone(), finished: .None, open: [], named: writer.named.clone() })
+    let forms = if is_early(container) { writer.forms.clone() } else { container.root.forms.clone() }
+    let root = encode_root(record.file.Root { revision: 1, facts: writer.facts.clone(), forms, finished: .None, open: [], named: writer.named.clone() })
     root.len() + record.file.FOOTER_BYTES + encode_run_list(container.runs).len() + 4 * EXTENT_BYTES
 }
 
