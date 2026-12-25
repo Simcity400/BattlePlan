@@ -18,7 +18,7 @@ test "a click opens the list of an offer and closes it again" {
     assert hit.click(.None) == .Open(4)
     assert hit.click(.Some(8)) == .Open(4)
     assert hit.click(.Some(9)) == .Close
-    assert RaidHit { part: .Panel, ..hit }.click(.Some(9)) == .Close
+    assert RaidHit { part: .Panel, is_supported: false, ..hit }.click(.Some(9)) == .Nothing && RaidHit { is_supported: false, ..hit }.click(.None) == .Nothing
     assert RaidHit { part: .Icon(.Raid { id: 1, reference_type: 2, is_incoming: false }), ..hit }.click(.None) == .Nothing
 }
 
@@ -31,8 +31,14 @@ test "an hour without raids says so only when nothing is still to be told" {
     assert made.quiet(.Some(1600.0f32), reach) == .None
     assert made.quiet(.Some(1601.0f32), reach) == .Some(.TooFar)
     assert made.quiet(.Some(9.0f32), reach) == .Some(.TooNear)
+    // Of icons that are there the height says enough. Without any, nobody may say that there are none while something is still to be told.
     made.waits = true
-    assert made.quiet(.Some(9.0f32), reach) == .None
+    assert made.quiet(.Some(9.0f32), reach) == .Some(.TooNear)
+    made.icons.clear()
+    assert made.quiet(.None, reach) == .None
+    made.waits = false
+    made.counts.withheld = 1
+    assert made.quiet(.None, reach) == .None
 }
 
 priv fn bare_scope() -> record.tables.domains.projects.RaidScope { record.tables.domains.projects.RaidScope { province: 0, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None } }
@@ -108,17 +114,19 @@ test "a cooldown holds for the same target" {
     assert same_target(record.tables.domains.projects.RaidScope { province: 3, building_location: 1, ..bare_scope() }, record.tables.domains.projects.RaidScope { province: 3, ..bare_scope() })
 }
 
+priv fn place_in(places: [[f32; 3]], at: u64) -> [f32; 3] fails { NoArrow } { if at < places.len() { places[at] } else { fail NoArrow { why: "no place" } } }
+
 test "a way over land bends through its provinces and their borders" {
     let places: [[f32; 3]; 3] = [[10.0f32, 5.0f32, 10.0f32], [90.0f32, 7.0f32, 10.0f32], [98.0f32, 0.0f32, 18.0f32]]
     let points: Vec<[f32; 3]> = []
     // The map is 100 wide, so the second province lies nearer over the seam.
-    way_points([4, 8, 6], 100.0f32, true, { at => places[at] }, { first, last => if last == 8 { .Some(.Some([0, 12])) } else { .Some(.None) } }, mut points)?
+    way_points<NoArrow>([4, 8, 6], 100.0f32, true, { at => place_in(places, at)? }, { first, last => if last == 8 { .Some(.Some([0, 12])) } else { .Some(.None) } }, mut points)?
     assert points == [[15.0f32, 0.0f32, 10.0f32], [10.0f32, 0.0f32, 10.0f32], [0.0f32, 0.0f32, 12.0f32], [-10.0f32, 0.0f32, 10.0f32], [-2.0f32, 0.0f32, 18.0f32], [0.0f32, 0.0f32, 20.0f32]]
 }
 
 test "provinces that do not touch are left out, and with the last one the end" {
     let points: Vec<[f32; 3]> = []
-    way_points([4, 8, 6], 1000.0f32, false, { at => [at.to_f32() * 10.0f32, 0.0f32, 0.0f32] }, { _, last => if last == 8 { .Some(.None) } else { .None } }, mut points)?
+    way_points<NoArrow>([4, 8, 6], 1000.0f32, false, { at => place_in([[0.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32], [20.0f32, 0.0f32, 0.0f32]], at)? }, { _, last => if last == 8 { .Some(.None) } else { .None } }, mut points)?
     assert points == [[-2.5f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
 }
 
@@ -183,4 +191,18 @@ test "a raid that is over shows to those who hear how it ended" {
         out.put_raids(raids, memory, 5)
         assert if frame == 0 { out.icons.is_empty() } else { out.icons.len() == 1 && out.icons[0].frame == frame }
     }
+}
+
+test "what the card of a hit is about" {
+    let offers = RaidOffers.nothing()
+    offers.targets.push(OfferTarget { scope: bare_scope(), kinds: [4, 5] })
+    offers.provinces.push(offer_at(0, 1))
+    let details = RaidDetails { province: 9, at: record.file.RunHour { run: 0, hour: 5 }, header: .Ok(""), entries: [RaidDetail { scope: bare_scope(), name: .Ok(""), kinds: .Ok([]) }] }
+    let hit = RaidHit { part: .Icon(.Offer(0)), province: 9, rect: [0.0f32, 0.0f32, 10.0f32, 10.0f32], layer: 1, is_supported: true }
+    assert RaidAsk.of(hit, offers, .None) is .Some(.Offers(targets)) && targets.len() == 1 && targets[0].kinds == [4, 5]
+    assert RaidAsk.of(RaidHit { part: .Icon(.Offer(1)), ..hit }, offers, .None) is .None && RaidAsk.of(RaidHit { is_supported: false, ..hit }, offers, .None) is .None
+    let button = RaidHit { part: .Kind { entry: 0, kind: 5 }, ..hit }
+    assert RaidAsk.of(button, offers, .Some(details)) is .Some(.Kind(target)) && target.kinds == [5]
+    // A list that has gone, or that of another place, has no card.
+    assert RaidAsk.of(button, offers, .None) is .None && RaidAsk.of(RaidHit { province: 8, ..button }, offers, .Some(details)) is .None && RaidAsk.of(RaidHit { part: .Kind { entry: 1, kind: 5 }, ..button }, offers, .Some(details)) is .None
 }

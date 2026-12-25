@@ -93,6 +93,8 @@ struct RaidMove {
     /// The design whose model comes first, and the design that most planes of its wing have. 0: none.
     designer: u64 = 0
     plane: u64 = 0
+    /// Why nobody knows what its wing has.
+    plane_why: u32 = 0
     /// The wing that flies, or 0.
     wing: u64 = 0
     /// The number that the country has in the recording.
@@ -125,7 +127,7 @@ pub fn RaidMemory.follow(mut memory: RaidMemory, on: record.file.Recording, kept
     let ways = rules.moves()?
     let basis = world.basis()
     let nothing = content.names.buildings.Buildings.default()
-    let buildings: view content.names.buildings.Buildings = if basis.names.buildings is .Some(own) { own } else { nothing }
+    let buildings = buildings_of(basis, nothing)
     let code = script.triggers.Code.new(.Caller)
     let asking = Asking { raids, buildings, ways, basis, facts, code }
     let has_grown = false
@@ -471,12 +473,15 @@ priv const PLANE_UNRECORDED: str = map.view.ribbons.PLANE_UNRECORDED
 priv fn RaidMemory.move_of(mut memory: RaidMemory, hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: u32) -> RaidMove {
     let made = try hour.unit_of(raid, scope, hour.raids.catalog.types[kind.to_u64()], mut memory.ways)
     match made {
-        .Ok(unit) => RaidMove { names: memory.word(std.text.join(unit.names, "\n")), ..unit.moving }
+        .Ok(unit) => {
+            let names = memory.word(std.text.join(unit.names, "\n"))
+            RaidMove { names, plane_why: memory.word(unit.plane_why), ..unit.moving }
+        }
         .Err(refusal) => RaidMove { why: memory.word(refusal.why) }
     }
 }
 /// The same before its texts have places.
-priv struct UnitTold { moving: RaidMove, names: Vec<str> }
+priv struct UnitTold { moving: RaidMove, names: Vec<str>, plane_why: str }
 
 priv fn RaidHour.unit_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, mut found: RaidWays) -> UnitTold fails { content.Refused } {
     let .Some(travelled) = raid.travelled else { fail refused(PLANE_UNRECORDED) }
@@ -491,15 +496,16 @@ priv fn RaidHour.unit_of(hour: RaidHour, raid: record.tables.domains.projects.Ra
         hour.frame.check_complete(.AirWings) catch { record.Invalid { why } => fail refused(why) }
         if hour.frame.spot(.AirWings, record.file.Key { high: 0, low: raid.air_wing }) is .Some(_) { moving.wing = raid.air_wing }
     }
+    let plane_why = ""
     if moving.wing != 0 {
         let read: Result<Vec<record.tables.domains.air.WingEquipmentRow>, record.Invalid> = try hour.frame.between(record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 }, record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 | 0xffff_ffff })
-        // A wing without equipment is told only when its planes are what is shown.
-        if read is .Ok(rows) { moving.plane = map.reads.air.primary_variant(rows, raid.air_wing) ?? 0 }
+        // What is missing here is told only when the wing's planes are what is shown.
+        match read { .Ok(rows) => { moving.plane = map.reads.air.primary_variant(rows, raid.air_wing) ?? 0 }, .Err(invalid) => { plane_why = invalid.why.clone() } }
     }
     let names: Vec<str> = []
     if kind.unit_model.entity is .Some(entity) && !entity.is_empty() { for name in ["${countries[at].tag}_$entity", "${culture}_$entity", entity.clone()] { names.push(name.clone()) } }
     if kind.unit_model.default_entity is .Some(entity) && !entity.is_empty() { names.push(entity.clone()) }
-    UnitTold { moving, names }
+    UnitTold { moving, names, plane_why }
 }
 /// The lowest number that stands for a country.
 priv fn RaidHour.number_of(hour: RaidHour, slot: u32) -> u32 fails { content.Refused } {

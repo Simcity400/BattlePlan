@@ -5,7 +5,7 @@
 namespace map.raids
 
 /// Why an arrow is not drawn.
-priv struct NoArrow { why: str }
+struct NoArrow { why: str }
 
 /// The arrows of raids that are not over, in the country's own order.
 fn RaidIcons.put_arrows(mut out: RaidIcons, given: map.layers.run.LayerGiven, raids: Raids, memory: RaidMemory, run: RunRaids, fault: RaidFault, hour: i32, mut around: Stretch) needs { sys.maths.C } {
@@ -24,9 +24,8 @@ fn RaidIcons.put_arrows(mut out: RaidIcons, given: map.layers.run.LayerGiven, ra
         if read is .Err(refusal) { out.no_arrows = refusal.why.clone() }
         return
     }
-    let rules: Result<view content.raids.RaidGraphicsDefines, str> = match arrows.raids { .Ok(held) => .Ok(held), .Err(why) => .Err(why.clone()) }
-    let .Ok(defines) = rules else {
-        if rules is .Err(why) { out.no_arrows = "the raid arrow defines cannot be read: $why" }
+    let .Ok(defines) = arrows.raids else {
+        if arrows.raids is .Err(why) { out.no_arrows = "the raid arrow defines cannot be read: $why" }
         return
     }
     if fault.arrows != 0 {
@@ -116,11 +115,15 @@ priv fn RaidIcons.put_way(mut out: RaidIcons, given: map.layers.run.LayerGiven, 
     let .Ok(movement) = read else { fail NoArrow { why: "the content movement map (native neighbour order and crossings) could not be derived" } }
     out.points.clear()
     let width = basis.heights().width.to_f32()
-    way_points(way.route, width, spline.use_midpoints, { at =>
-        let kind = if way.is_land[at] { map.base.SHIP_IN_PORT } else { map.base.STANDSTILL }
-        basis.stacks.at(way.route[at], kind) ?? { fail NoArrow { why: "province ${way.route[at]} has no unit-stack anchor $kind" } }
-    }, { first, last => movement.map.route_crossing(first, last) }, mut out.points)?
+    way_points<NoArrow>(way.route, width, spline.use_midpoints, { at => stop_at(basis, way, at)? }, { first, last => movement.map.route_crossing(first, last) }, mut out.points)?
     spline_points(mut out.points, spline, shape.width[0].max(shape.width[1]) * spline.sharp_turn_smoothness, mut out.ribbons.points)
+}
+
+/// Where an arrow passes a province: at its port on land, else where units stand.
+priv fn stop_at(basis: map.world.Basis, way: RaidWay, at: u64) -> [f32; 3] fails { NoArrow } {
+    let kind = if way.is_land[at] { map.base.SHIP_IN_PORT } else { map.base.STANDSTILL }
+    let .Some(place) = basis.stacks.at(way.route[at], kind) else { fail NoArrow { why: "province ${way.route[at]} has no unit-stack anchor $kind" } }
+    place
 }
 
 /// How far the arrow reaches beyond its first and its last province, as a share of the way to the next one.
@@ -128,7 +131,7 @@ priv const HANDLE: f32 = 0.25f32
 
 /// The places that an arrow over land or sea goes through: the provinces, and between two of them where their border is crossed. `anchor` answers
 /// for a place in `route`. The first and the last point only bend it.
-fn way_points(route: [u32], width: f32, midpoints: bool, anchor: (u64) -> [f32; 3] fails NoArrow, crossing: (u32, u32) -> Option<Option<[i32; 2]>>, mut points: Vec<[f32; 3]>) fails { NoArrow } {
+fn way_points<E>(route: [u32], width: f32, midpoints: bool, anchor: (u64) -> [f32; 3] fails E, crossing: (u32, u32) -> Option<Option<[i32; 2]>>, mut points: Vec<[f32; 3]>) fails E {
     let current: u64 = 0
     for index in 1..std.num.max(route.len(), 1) {
         // Provinces that do not touch are left out, but for the count.
@@ -201,6 +204,7 @@ priv fn RaidIcons.entity_of(mut out: RaidIcons, given: map.layers.run.LayerGiven
         for name in memory.words[moving.names.to_u64()].split("\n") { if figures.entity(name) is .Some(entity) { return .Some(entity) } }
     }
     if moving.wing == 0 { return .None }
+    if moving.plane_why != 0 { fail NoArrow { why: memory.words[moving.plane_why.to_u64()].clone() } }
     if moving.plane == 0 { fail NoArrow { why: "the raid's wing ${moving.wing} holds no equipment" } }
     out.plane_of(given, figures, moving.plane, moving.owner, mut has_begun)?
 }
@@ -213,6 +217,6 @@ priv fn RaidIcons.plane_of(mut out: RaidIcons, given: map.layers.run.LayerGiven,
     }
     match out.choices.plane(tables, figures, design, owner, { _, items => given.holds(items) }) {
         .Ok(entity) => entity
-        .Err(reason) => fail NoArrow { why: out.choices.reason(reason).clone() }
+        .Err(reason) => fail NoArrow { why: out.choices.reason(reason).to_owned() }
     }
 }

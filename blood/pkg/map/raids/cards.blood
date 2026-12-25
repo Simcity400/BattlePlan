@@ -22,7 +22,24 @@ pub enum RaidAsk {
 /// ```blood
 /// if canvas.raid_at(batch, point) is .Some(hit) && map.raids.RaidAsk.of(hit, offers, shown.details) is .Some(ask) { let card = ask.make(mut room, given) }
 /// ```
-pub fn RaidAsk.of(hit: RaidHit, offers: RaidOffers, details: Option<view RaidDetails>) -> Option<RaidAsk> { sys.missing() }
+pub fn RaidAsk.of(hit: RaidHit, offers: RaidOffers, details: Option<view RaidDetails>) -> Option<RaidAsk> {
+    if !hit.is_supported { return .None }
+    match hit.part {
+        .Icon(subject) => match subject {
+            .Raid { id, reference_type, is_incoming } => .Some(.Raid { id, reference_type, is_incoming })
+            .Offer(offer) => {
+                let targets = offers.targets_of(offer)
+                if targets.is_empty() { .None } else { .Some(.Offers(targets.to_vec())) }
+            }
+        }
+        .Panel => .None
+        .Kind { entry, kind } => {
+            let .Some(open) = details else { return .None }
+            if open.province != hit.province || entry.to_u64() >= open.entries.len() { return .None }
+            .Some(.Kind(OfferTarget { scope: open.entries[entry.to_u64()].scope, kinds: [kind] }))
+        }
+    }
+}
 
 /// Which columns the card reads, for whoever wants them ready before the pointer rests. Not for a frame.
 pub fn RaidAsk.reads(ask: RaidAsk) -> Vec<record.derive.Reads> { sys.missing() }

@@ -15,6 +15,8 @@ pub struct LayerGiven {
     priv options: view MapOptions
     priv battles: Option<view map.reads.BattleMarks>
     priv kept_straits: Option<view map.reads.moves.StraitVerdicts>
+    priv kept_raids: Option<view map.raids.RaidMemory>
+    priv kept_offers: Option<view map.raids.RaidOffers>
     priv asked_scripts: Option<script.triggers.Given>
     priv asked_campaign: Option<script.triggers.Given>
     priv eye: Heights
@@ -33,6 +35,8 @@ struct Used {
     priv ground: std.sync.Atomic<bool>
     priv marks: std.sync.Atomic<bool>
     priv straits: std.sync.Atomic<bool>
+    priv raids: std.sync.Atomic<bool>
+    priv offers: std.sync.Atomic<bool>
     priv scripts: std.sync.Atomic<bool>
     priv campaign: std.sync.Atomic<bool>
 }
@@ -40,7 +44,7 @@ struct Used {
 fn Used.nothing() -> Used {
     Used {
         hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false), marks: std.sync.Atomic.new(false)
-        straits: std.sync.Atomic.new(false), scripts: std.sync.Atomic.new(false), campaign: std.sync.Atomic.new(false)
+        straits: std.sync.Atomic.new(false), raids: std.sync.Atomic.new(false), offers: std.sync.Atomic.new(false), scripts: std.sync.Atomic.new(false), campaign: std.sync.Atomic.new(false)
     }
 }
 
@@ -54,13 +58,15 @@ struct Holds {
     choices: Choices
     /// Which marks of battles were there, if it asked for them.
     marks: Option<u64>
-    /// The same of the straits and of the scripts' world, and whether there were facts of the campaign.
+    /// The same of the straits, of the raids, of the offers of raids and of the scripts' world, and whether there were facts of the campaign.
     straits: Option<u64>
+    raids: Option<u64>
+    offers: Option<u64>
     scripts: Option<u64>
     campaign: Option<bool>
 }
 
-fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, ground: .None, choices: Choices { bits: 0 }, marks: .None, straits: .None, scripts: .None, campaign: .None } }
+fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, ground: .None, choices: Choices { bits: 0 }, marks: .None, straits: .None, raids: .None, offers: .None, scripts: .None, campaign: .None } }
 
 fn Used.sees_from(used: Used) { used.camera.store(true, .Release) }
 
@@ -69,6 +75,10 @@ fn Used.looks_at(used: Used) { used.ground.store(true, .Release) }
 fn Used.follows(used: Used) { used.marks.store(true, .Release) }
 
 fn Used.crosses(used: Used) { used.straits.store(true, .Release) }
+
+fn Used.raids_along(used: Used) { used.raids.store(true, .Release) }
+
+fn Used.is_offered(used: Used) { used.offers.store(true, .Release) }
 
 fn Used.runs(used: Used) { used.scripts.store(true, .Release) }
 
@@ -85,6 +95,8 @@ fn Holds.note(mut holds: Holds, used: Used, scene: Scene) {
     holds.choices = Choices { bits: used.choices.load(.Acquire) }
     holds.marks = if used.marks.load(.Acquire) { .Some(scene.version_of_marks()) } else { .None }
     holds.straits = if used.straits.load(.Acquire) { .Some(scene.version_of_straits()) } else { .None }
+    holds.raids = if used.raids.load(.Acquire) { .Some(scene.version_of_raids()) } else { .None }
+    holds.offers = if used.offers.load(.Acquire) { .Some(scene.version_of_offers()) } else { .None }
     holds.scripts = if used.scripts.load(.Acquire) { .Some(scene.version_of_scripts()) } else { .None }
     holds.campaign = if used.campaign.load(.Acquire) { .Some(scene.has_campaign()) } else { .None }
 }
@@ -95,6 +107,8 @@ fn Holds.in_scene(holds: Holds, scene: Scene, hour: i32) -> bool {
     if holds.ground is .Some(ground) && ground != scene.ground { return false }
     if holds.marks is .Some(marks) && marks != scene.version_of_marks() { return false }
     if holds.straits is .Some(straits) && straits != scene.version_of_straits() { return false }
+    if holds.raids is .Some(raids) && raids != scene.version_of_raids() { return false }
+    if holds.offers is .Some(offers) && offers != scene.version_of_offers() { return false }
     if holds.scripts is .Some(scripts) && scripts != scene.version_of_scripts() { return false }
     if holds.campaign is .Some(campaign) && campaign != scene.has_campaign() { return false }
     holds.hours.hold(hour) && holds.readings.all({ reading => scene.hour.reading_of(reading.table) == reading })
@@ -122,6 +136,21 @@ pub fn LayerGiven.marks(given: LayerGiven) -> Option<view map.reads.BattleMarks>
 pub fn LayerGiven.straits(given: LayerGiven) -> Option<view map.reads.moves.StraitVerdicts> from { given } {
     given.used.crosses()
     given.kept_straits
+}
+
+/// The recorded raids over all hours, as far as they are worked out. The layer is built anew when more of them arrives.
+pub fn LayerGiven.raid_memory(given: LayerGiven) -> Option<view map.raids.RaidMemory> from { given } {
+    given.used.raids_along()
+    given.kept_raids
+}
+
+/// The raids that the country in this slot could start at exactly this run and hour, or none as long as nobody has worked them out: that takes
+/// longer than a picture. A layer that gets none says that it waits. It never gets the offers of another hour or country.
+pub fn LayerGiven.raid_offers(given: LayerGiven, country: u32) -> Option<view map.raids.RaidOffers> from { given } {
+    given.used.is_offered()
+    let .Some(own) = given.kept_offers else { return .None }
+    let _ = given.hour.hour()
+    if own.country == country && own.at is .Some(at) && given.hour.unnoted() == .Some(at) { .Some(own) } else { .None }
 }
 
 /// The world of the scripts at this run and hour, or none as long as nobody has read it: that takes longer than a picture. A layer that gets
@@ -206,6 +235,9 @@ pub struct Scene {
     pub ground: Ground
     pub marks: Option<view map.reads.BattleMarks> = .None
     pub straits: Option<view map.reads.moves.StraitVerdicts> = .None
+    pub raid_memory: Option<view map.raids.RaidMemory> = .None
+    /// The offers that were worked out last, for whatever hour.
+    pub raid_offers: Option<view map.raids.RaidOffers> = .None
     /// The scripts' world of exactly this run and hour. `scripts_version` is another number for every world.
     pub scripts: Option<script.triggers.Given> = .None
     pub scripts_version: u64 = 0
@@ -215,12 +247,14 @@ pub struct Scene {
 
 priv fn Scene.version_of_marks(scene: Scene) -> u64 { if scene.marks is .Some(held) { held.version } else { 0 } }
 priv fn Scene.version_of_straits(scene: Scene) -> u64 { if scene.straits is .Some(held) { held.version } else { 0 } }
+priv fn Scene.version_of_raids(scene: Scene) -> u64 { if scene.raid_memory is .Some(held) { held.version } else { 0 } }
+priv fn Scene.version_of_offers(scene: Scene) -> u64 { if scene.raid_offers is .Some(held) { held.version } else { 0 } }
 priv fn Scene.version_of_scripts(scene: Scene) -> u64 { if scene.scripts.is_some() { scene.scripts_version } else { 0 } }
 priv fn Scene.has_campaign(scene: Scene) -> bool { scene.campaign.is_some() }
 
 /// What a layer of a wave is given.
 fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers) -> LayerGiven from { scene, chosen, used, earlier } {
-    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, eye: scene.camera, in_view: scene.ground, used, earlier }
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, kept_raids: scene.raid_memory, kept_offers: scene.raid_offers, asked_scripts: scene.scripts, asked_campaign: scene.campaign, eye: scene.camera, in_view: scene.ground, used, earlier }
 }
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }

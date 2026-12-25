@@ -137,7 +137,7 @@ pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) nee
         // Nobody can tell whose target it is: then it is counted, like one that is aimed at the viewing country.
         if is_ours || look.aimed == ours || look.aimed_why != 0 { out.seen.push(SeenRaid { place: place.to_u32(), key: run.raids[place].key, is_ours, look }) }
     }
-    let offers = given.raid_offers()
+    let offers = given.raid_offers(ours)
     if offers is .None { out.waits = true }
     if fault.icons != 0 { note(mut out.reasons, memory.words[fault.icons.to_u64()]) } else {
         out.put_raids(raids, memory, ours)
@@ -189,7 +189,7 @@ priv fn SeenRaid.is_before(one: SeenRaid, other: SeenRaid) -> bool {
 }
 
 /// The icons of recorded raids. The game counts the raids of a province in a byte, so 256 of them count as none.
-priv fn RaidIcons.put_raids(mut out: RaidIcons, raids: Raids, memory: RaidMemory, ours: u32) {
+fn RaidIcons.put_raids(mut out: RaidIcons, raids: Raids, memory: RaidMemory, ours: u32) {
     let shown: Vec<u32> = []
     for at in 0..out.seen.len() {
         let seen = out.seen[at]
@@ -277,7 +277,7 @@ priv fn unusable(raids: Raids, memory: RaidMemory, look: RaidLook, whose: str) -
 }
 
 /// The icons of offers, among those of recorded raids. A province with a raid shows that alone.
-priv fn RaidIcons.put_offers(mut out: RaidIcons, raids: Raids, offers: RaidOffers) {
+fn RaidIcons.put_offers(mut out: RaidIcons, raids: Raids, offers: RaidOffers) {
     if !offers.withheld.is_empty() {
         for why in offers.withheld { note(mut out.reasons, why) }
         return
@@ -334,7 +334,7 @@ pub fn RaidIcons.figure(made: RaidIcons, at: u64, raids: Raids, heights: map.bas
 @derive(Copy, Eq)
 pub enum RaidQuiet { NoRaids, TooFar, TooNear }
 
-/// None while something is not told yet, and where icons are in reach. `height` is none for a free camera, `reach` the least and the greatest
+/// None where icons are in reach, and without any icon while something is not told yet or missing. `height` is none for a free camera, `reach` the least and the greatest
 /// height at which the raid mode shows icons. Under 10 ns.
 ///
 /// ```blood
@@ -342,8 +342,7 @@ pub enum RaidQuiet { NoRaids, TooFar, TooNear }
 /// if made.quiet(.Some(camera.height), reach) is .Some(quiet) { hint = quiet.words() }
 /// ```
 pub fn RaidIcons.quiet(made: RaidIcons, height: Option<f32>, reach: [f32; 2]) -> Option<RaidQuiet> {
-    if made.waits || !made.reasons.is_empty() || made.lacks_something() { return .None }
-    if made.icons.is_empty() { return .Some(.NoRaids) }
+    if made.icons.is_empty() { return if made.waits || !made.reasons.is_empty() || made.lacks_something() { .None } else { .Some(.NoRaids) } }
     let .Some(own) = height else { return .None }
     if own > reach[1] { return .Some(.TooFar) }
     if own < reach[0] { return .Some(.TooNear) }
