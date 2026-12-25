@@ -1,0 +1,40 @@
+/// `Artwork` as the pictures of a campaign call it. It is not run while the bodies are missing: the compiler looks into a signature only once
+/// somebody calls it.
+namespace shade
+
+/// One of `frames` pictures that lie side by side in a sprite's file, as the game draws it into a window.
+priv fn sprite_ask(place: u64, sheet: content.image.Texture, frame: u32, frames: u32) -> ArtAsk {
+    let size: [u32; 2] = [sheet.width / frames, sheet.height]
+    let (width, height, step) = (size[0].to_f32(), size[1].to_f32(), 1.0f32 / frames.to_f32())
+    let block: Vec<f32> = Vec.filled(64, 0.0f32)
+    // From pixels to the card's square, then a colour that changes nothing, then where this frame and the next one begin.
+    block[0] = 2.0f32 / width
+    block[5] = 2.0f32 / height
+    block[10] = 1.0f32
+    for at in 12u64..15 { block[at] = -1.0f32 }
+    for at in 15u64..20 { block[at] = 1.0f32 }
+    block[20] = frame.to_f32() * step
+    block[22] = (frame + 1).to_f32() * step
+    let draw = ArtDraw {
+        effect: b"gfx/FX/buttonstate.lua", defines: []
+        corners: [[0.0f32, 0.0, 1.0, 0.0, 1.0], [0.0f32, height, 1.0, 0.0, 0.0], [width, 0.0, 1.0, step, 1.0], [width, height, 1.0, step, 0.0]]
+        constants: [ArtConstants { slot: 0, values: block, known: [ByteRange { start: 0, end: 104 }] }], pixel_constants: true, textures: [(0, .Some(place))]
+    }
+    ArtAsk { size, layered: false, draws: [draw] }
+}
+
+/// `shield`: a flag in its shield, whose first draw is the flag's. Its draws name `pictures` from the first on, and the sprite's file comes
+/// behind them.
+priv fn drawn_beside_the_frames(card: wgpu.Card, store: Store, layers: content.layers.Layers, shield: ArtAsk, pictures: Vec<content.image.Texture>, sheet: content.image.Texture) -> Vec<Result<ArtPixels, ShaderFault>> needs { content.Reading, Compiling, wgpu.Gpu, sys.maths.C } {
+    let artwork = Artwork.open(card.again())
+    let globals = map_defines([5632, 2048], false)
+    let named = pictures.clone()
+    named.push(sheet.clone())
+    let asks: Vec<ArtAsk> = [sprite_ask(pictures.len(), sheet, 2, 4)]
+    let mapped = try artwork.check_flag(store, layers, globals, shield.draws[0].effect)
+    if mapped is .Ok(_) { asks.push(shield.clone()) }
+    let drawn = artwork.draw(store, layers, globals, named, asks)
+    artwork.rest(store)
+    artwork.close()
+    drawn
+}

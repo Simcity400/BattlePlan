@@ -164,16 +164,25 @@ test "a flag is the first of its names that can be read, and a small one stands 
 test "a picture in a file of its own is found by the names that the game tries, or it is told why not" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
         with_files([("gfx/tank.tga", flag_file(4, 2, 5))], { layers =>
-            let pictures = Pictures.new()
-            assert why_not(pictures.file_image(layers, "gfx/tank.dds")) == NOT_READ
-            pictures.decode = .Some(.Ok(content.image.Decode { force_pow2_textures: false }))
-            assert pictures.file_image(layers, "gfx//tank.dds") is .Ok(own) && own.name == "gfx/tank.tga" && own.pixels.width == 4
-            assert why_not(pictures.file_image(layers, "gfx/ship.dds")) == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
-            assert why_not(pictures.file_image(layers, "gfx/ship")) == "texture \"gfx/ship\" has no extension"
-            pictures.decode = .Some(.Err("settings.txt is unavailable: locked"))
-            assert why_not(pictures.file_image(layers, "gfx/tank.dds")) == "settings.txt is unavailable: locked"
+            let settings: Option<Result<content.image.Decode, str>> = .Some(.Ok(content.image.Decode { force_pow2_textures: false }))
+            assert why_not(file_image(.None, layers, "gfx/tank.dds")) == NOT_READ
+            assert file_image(settings, layers, "gfx//tank.dds") is .Ok(own) && own.name == "gfx/tank.tga" && own.pixels.width == 4
+            assert why_not(file_image(settings, layers, "gfx/ship.dds")) == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
+            assert why_not(file_image(settings, layers, "gfx/ship")) == "texture \"gfx/ship\" has no extension"
+            assert why_not(file_image(.Some(.Err("settings.txt is unavailable: locked")), layers, "gfx/tank.dds")) == "settings.txt is unavailable: locked"
         })?
     }
+}
+/// The task that holds the files, from the opening over a lost card to the end. It is not run: the compiler looks into a signature only once
+/// somebody calls it.
+priv fn kept_with_the_files(card: wgpu.Card, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, orders: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
+    let pictures = Pictures.open(.None)
+    pictures.take_card(.Some(card.again()), shaders)
+    let loaded = pictures.load(files, mut own, shaders, orders, stop)
+    pictures.take_card(.None, shaders)
+    pictures.rest(shaders)
+    pictures.close(shaders)
+    loaded
 }
 test "a resource has the frame of its declaration, counted from 1" {
     let icons = ResourceIcons { sprite: "GFX_resources", resources: content.names.resources.Resources.new([content.names.resources.Resource { token: "oil", icon_frame: .Some(3) }, content.names.resources.Resource { token: "oil", icon_frame: .None }]) }

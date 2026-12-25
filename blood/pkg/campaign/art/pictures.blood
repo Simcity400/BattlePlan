@@ -1,10 +1,10 @@
 /// Pictures out of the game's files, as rows of colours: flags, and pictures that lie in files of their own. The game draws its sprites with
-/// shaders, and so has the app to. Until `shade.Artwork` is there (X4) sprites, and shields, are refused by name: `sprite_image` is the one
-/// place where that changes.
+/// shaders, and so has the app to. `Pictures` holds the `shade.Artwork` for that, but doesn't ask it yet: until it does, sprites and shields
+/// are refused by name. `sprite_image`, and for shields the branch in `plan_of`, are the places where that changes.
 namespace campaign.art
 
 /// What loading pictures needs of the outside world.
-pub bundle Loading = { campaign.content.Reading, sys.process.Native }
+pub bundle Loading = { campaign.content.Reading, shade.Compiling, wgpu.Gpu, sys.process.Native }
 
 /// The longest edge at which a picture other than a flag is made.
 pub const ICON_EDGE: u32 = 96
@@ -23,20 +23,54 @@ pub struct Want { pub handle: str, pub size: [u32; 2], pub source: u64 = 0 }
 pub struct Loaded { pub want: Want, pub image: Result<Image, Unavailable>, pub took: u64 = 0 }
 
 /// What loads pictures. It keeps what it has read, in its own size, because the same flag is shown at several sizes. One for each campaign,
-/// with the task that holds its files.
-pub struct Pictures {
+/// with the task that holds its files. `shaders` is everywhere the one store of the whole app.
+///
+///     let pictures = Pictures.open(.None)                                         // the files are opened before there is a card
+///     pictures.take_card(.Some(card.again()), shaders)                            // as soon as there is one
+///     let loaded = pictures.load(files, mut own, shaders, orders, stop)           // for each order, beside the frames
+///     pictures.take_card(.None, shaders)                                          // the card was lost: first this, then a new one is opened
+///     pictures.close(shaders)
+pub linear struct Pictures {
     /// By name, without what stands in for it and without what is done to it.
     kept: Map<str, Result<Image, Unavailable>>
     /// The sizes of the flags in the three folders.
     cells: Option<Result<[[u32; 2]; 3], str>>
     decode: Option<Result<content.image.Decode, str>>
     resources: Option<Result<ResourceIcons, str>>
+    /// What draws sprites and shields: one, or none while there is no card.
+    artwork: Vec<shade.Artwork>
 }
-pub fn Pictures.new() -> Pictures { Pictures { kept: Map.new(), cells: .None, decode: .None, resources: .None } }
-/// Lets go of what is only kept for speed, when nobody has asked for a picture for a while.
-pub fn Pictures.rest(mut pictures: Pictures) {
+/// `card`: a hand of its own on the app's card (`wgpu.Card.again`), or none: then flags and pictures in files are loaded, and what needs a
+/// shader is refused by name.
+pub fn Pictures.open(move card: Option<wgpu.Card>) -> Pictures needs { wgpu.Gpu } {
+    let artwork: Vec<shade.Artwork> = Vec.new_linear()
+    if move card is .Some(own) { artwork.push_linear(shade.Artwork.open(move own)) }
+    Pictures { kept: Map.new(), cells: .None, decode: .None, resources: .None, artwork }
+}
+/// Another hand, or none, in place of the one it has, which is given back first. Pictures that were read stay, for they are not on the card.
+/// Waits until the card has finished what it does.
+pub fn Pictures.take_card(mut pictures: Pictures, move card: Option<wgpu.Card>, shaders: shade.Store) needs { wgpu.Gpu } {
+    let before = std.mem.replace(mut pictures.artwork, Vec.new_linear())
+    give_back(move before, shaders)
+    if move card is .Some(own) { pictures.artwork.push_linear(shade.Artwork.open(move own)) }
+}
+/// Lets go of what is only kept for speed, in memory and on the card, when nobody has asked for a picture for a while.
+pub fn Pictures.rest(mut pictures: Pictures, shaders: shade.Store) needs { wgpu.Gpu } {
     pictures.kept = Map.new()
     pictures.resources = .None
+    if !pictures.artwork.is_empty() { pictures.artwork[0].rest(shaders) }
+}
+/// Before the files that it read are closed.
+pub fn Pictures.close(move pictures: Pictures, shaders: shade.Store) needs { wgpu.Gpu } {
+    let Pictures { artwork, .. } = move pictures
+    give_back(move artwork, shaders)
+}
+priv fn give_back(move artwork: Vec<shade.Artwork>, shaders: shade.Store) needs { wgpu.Gpu } {
+    for one in move artwork {
+        let own = move one
+        own.rest(shaders)
+        own.close()
+    }
 }
 
 // What a name asks for
@@ -72,10 +106,11 @@ priv fn stand_in_need(sprite: str) -> Need { Need { key: facts.shared.sprite(spr
 // Loading
 
 /// Loads pictures. Each is read and unpacked once, however many sizes of it are wanted, all of them side by side. The answers come in the
-/// order of the wants. Sprites need the part `.Sprites`, the sizes of flags `.Defines`: what is missing is read here.
+/// order of the wants. Sprites need the part `.Sprites`, the sizes of flags `.Defines`: what is missing is read here. Give it all orders of a
+/// frame at once: what needs a shader is drawn in one go, and the card is waited for once.
 ///
-///     let loaded = pictures.load(files, mut own, orders, stop)      // beside the frames
-pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
+///     let loaded = pictures.load(files, mut own, shaders, orders, stop)      // beside the frames
+pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
     let plans: Vec<Result<Plan, str>> = [planned(want.handle) for want in wants]
     let costs: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let named: Vec<Need> = []
@@ -170,8 +205,8 @@ priv fn Pictures.read(pictures: Pictures, mounted: Result<content.layers.Layers,
             .Some(.Err(why)) => never(why)
             .None => later(NOT_READ)
         }
-        .EquipmentPath(path) => pictures.file_image(layers, path)
-        .Portrait { kind, identity } if kind == 1 => pictures.file_image(layers, std.text.from_utf8_lossy(clean_path(identity)))
+        .EquipmentPath(path) => file_image(pictures.decode, layers, path)
+        .Portrait { kind, identity } if kind == 1 => file_image(pictures.decode, layers, std.text.from_utf8_lossy(clean_path(identity)))
         .Portrait { kind, .. } if kind > 1 => never("Portrait kind $kind is not supported.")
         _ => match (try pictures.sprite_of(own, need.what)) { .Ok(sprite) => sprite_image(sprite), .Err(missing) => .Err(missing) }
     }
@@ -426,7 +461,7 @@ priv fn Pictures.sprite_of(pictures: Pictures, own: campaign.content.Content, wh
     }
 }
 priv fn needs_shader(what: str) -> str { "$what is drawn with a shader of the game, which this app does not run for pictures yet" }
-/// The sprite as the game's own shader draws it. X4's `Artwork` will do that, for all sprites of a load in one go.
+/// The sprite as the game's own shader draws it. `shade.Artwork.draw` will do that, for all sprites of a load in one go.
 priv fn sprite_image(sprite: Sprite) -> Result<Image, Unavailable> { never("${sprite.before}${needs_shader("frame ${sprite.frame} of sprite ${sprite.name}")}") }
 
 // Where a picture comes from
@@ -533,8 +568,9 @@ priv fn shown_or_recorded<T>(layers: content.layers.Layers, what: str, read: (co
     }
     first
 }
-priv fn Pictures.file_image(pictures: Pictures, layers: content.layers.Layers, path: str) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
-    let decode = match pictures.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => return never(why), .None => return later(NOT_READ) }
+/// `settings`: how the player's settings let textures be decoded, or nothing while they were not read.
+priv fn file_image(settings: Option<Result<content.image.Decode, str>>, layers: content.layers.Layers, path: str) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
+    let decode = match settings { .Some(.Ok(held)) => held, .Some(.Err(why)) => return never(why), .None => return later(NOT_READ) }
     let read = shown_or_recorded(layers, "texture $path", { stack => try small_image(stack, path, decode) })
     match move read { .Ok(image) => .Ok(image), .Err(missing) => .Err(Unavailable { reason: missing.reason, retry: missing.retry }) }
 }
