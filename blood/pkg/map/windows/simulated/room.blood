@@ -1,0 +1,219 @@
+/// From a report and an hour to what the window shows: rows and their order, figures, and every hover (Rust: `Set` in shell/stage.rs; the texts are in told.blood).
+namespace map.windows.simulated
+
+/// Beside the pictures, one for a set of mods. It keeps what the texts need of the game's files, and texts that it has told with what they were told from: in the next hour only those are told
+/// anew of which something is another.
+pub struct BattleRoom { files: RoomFiles, kept: Kept }
+
+/// Reads them. `files` are the files that the simulator fights with, and `layers` must know the words of their program: the numbers of the modifiers come from there, how each is written
+/// from `naval.setup.wording.MODIFIERS`.
+///
+///     let room = BattleRoom.read(CommanderFiles { layers: mount.layers(), names: lab.own.library.names, rules: lab.own.defines, terrain: lab.own.terrain })?
+///
+/// Reads files: once, in a job, with the first window that is wanted; tens of milliseconds is my guess. When it fails, hand the reason to `Theatre.arrive`: battles can still be fought.
+pub fn BattleRoom.read(files: map.windows.land_combat.texts.CommanderFiles) -> BattleRoom needs { content.Reading, sys.maths.C } fails { content.Failure } { BattleRoom { files: RoomFiles.read(files)?, kept: Kept.new() } }
+
+/// What an hour is told from. All views: copy it freely.
+@derive(Copy)
+pub struct StageGiven {
+    /// The game's texts, `lab.texts`: always those of the files that the room was read from.
+    pub texts: view content.texts.localisation.Localisation
+    pub catalogue: view naval.setup.Catalogue
+    /// The battle as it was when the hour was asked for.
+    pub setup: view naval.setup.Setup
+    /// With its `Roll` and `Watch`, which no JSON holds: a report that was read from a text has neither admirals here nor hovers of ships and planes.
+    pub report: view naval.setup.Report
+    /// The place in `report.hours`.
+    pub hour: u64
+}
+/// All that the window shows in that hour. It fails for an hour that the report doesn't have, and for the colour of a proudest ship that the game's files don't tell. A single hover that can't be
+/// told has the reason in its place, as in Rust.
+///
+///     let shown = room.stage(StageGiven { texts: lab.texts, catalogue, setup, report, hour: scene.hour })?
+///
+/// **Never in a picture.** Some forty hovers of the header, one for each badge and trait, and 4 to 15 texts for each ship: budget 3 ms for the first hour of two whole navies, 0.5 ms for the next.
+/// The Rust app tells all of them anew in every hour.
+pub fn BattleRoom.stage(mut room: BattleRoom, given: StageGiven) -> Shown fails { map.windows.host.Unshown } { stage_of(room.files, mut room.kept, given)? }
+
+/// The path of the picture of the sea.
+priv const SKY: str = "header_container/terrain_background"
+fn stage_of(files: RoomFiles, mut kept: Kept, given: StageGiven) -> Shown fails { map.windows.host.Unshown } {
+    if given.hour >= given.report.hours.len() { fail map.windows.host.Unshown.Refused("The battle has no hour ${given.hour} to show, only ${given.report.hours.len()}.") }
+    let hour: view naval.setup.Hour = given.report.hours[given.hour]
+    let conditions: view naval.setup.Conditions = given.setup.conditions
+    let own = Told.new(files, given, 0)
+    let enemy = Told.new(files, given, 1)
+    let weathers: Vec<str> = []
+    if conditions.weather_at(hour.hour).modifier() is .Some(name) { weathers.push(name) }
+    if conditions.arctic_water { weathers.push(ARCTIC_WATER.clone()) }
+    let hovers: Vec<(str, map.windows.land_combat.texts.HoverTexts)> = []
+    own.header(mut kept, mut hovers)
+    enemy.header(mut kept, mut hovers)
+    let sky = plain(try own.sky(mut kept, weathers))
+    hovers.push((SKY.clone(), sky))
+    let is_fleeing = !std.slice.any(hour.sides[0].tokens, { token => token.standing is .Waiting | .Engaged })
+    if is_fleeing { hovers.push((DISENGAGE.clone(), plain(try own.words.say("DISENGAGE_FROM_COMBAT_DONE", [])))) }
+    let weather: Vec<(str, map.windows.land_combat.texts.HoverTexts)> = []
+    for name in weathers {
+        let text = own.badge(mut kept, name.clone())
+        weather.push((name.clone(), map.windows.land_combat.texts.HoverTexts { text, later: "" }))
+    }
+    let left = side_shown(own, mut kept)
+    let right = side_shown(enemy, mut kept)
+    let pride_color: Option<[f32; 4]> = .None
+    if std.slice.any(left.ships, { row => row.has_pride }) || std.slice.any(right.ships, { row => row.has_pride }) {
+        match files.pride_color { .Ok(color) => { pride_color = .Some(color) }, .Err(why) => fail map.windows.host.Unshown.Failed(why.clone()) }
+    }
+    Shown {
+        title: title_or_unnamed(given.setup.name), terrain: conditions.terrain.clone(), night: hour.night, weather, balance: percent(hour.balance), sides: [left, right], hovers
+        pride: plain(try own.words.say("NAVY_CONTAINS_PRIDE_OF_FLEET_WITHOUT_NAME", [])), pride_color, is_fleeing
+    }
+}
+fn title_or_unnamed(name: str) -> str { if name.is_empty() { UNNAMED.clone() } else { name.clone() } }
+
+/// A share in whole percent, halves away from 0.
+fn percent(share: f64) -> i32 { (share * naval.setup.wording.PERCENT.high).round().to_i32() }
+priv fn whole(value: f64) -> str { game.values.fixed5.fixed5_to_string(naval.setup.wording.of_whole(value), 0) }
+priv fn whole_percent(share: f64) -> str { game.values.fixed5.fixed5_percent(naval.setup.wording.of_whole(share), 0, true) }
+
+priv fn side_shown(told: Told, mut kept: Kept) -> SideShown {
+    let hour: view naval.setup.SideHour = told.hour.sides[told.side]
+    let admiral = admiral_shown(told, mut kept, hour)
+    let ships = ship_rows(told, mut kept)
+    SideShown {
+        admiral, flag: nation_flag(told, 0)
+        figures: Figures {
+            light_guns: whole(hour.firepower.light_guns), heavy_guns: whole(hour.firepower.heavy_guns), torpedoes: whole(hour.firepower.torpedoes), depth_charges: whole(hour.firepower.depth_charges)
+            anti_air: game.values.fixed5.fixed5_to_string(naval.setup.wording.of_whole(hour.firepower.anti_air), 1), positioning: whole_percent(hour.positioning), capital_screening: whole_percent(hour.screening)
+            carrier_screening: whole_percent(hour.rear_screening)
+        }
+        is_crowded: hour.crowded, ships, planes: plane_rows(told, hour)
+    }
+}
+/// One, or none where nobody commands.
+priv fn admiral_shown(told: Told, mut kept: Kept, hour: naval.setup.SideHour) -> Vec<AdmiralShown> {
+    let .Some(commander) = commander_at(told.given.setup, told.side, hour.watch.commander) else { return [] }
+    let traits: Vec<(str, map.windows.land_combat.texts.HoverTexts)> = []
+    for name in commander.traits {
+        if told.given.catalogue.unseen_traits.contains(name) { continue }
+        let hover = told.leader_trait(mut kept, name.clone())
+        traits.push((name.clone(), hover))
+    }
+    [AdmiralShown { name: told.commanders[0].clone(), skills: hour.skills, traits, portrait: commander.portrait.clone() }]
+}
+/// The handle of a country's flag: that of the first country with the tag.
+fn flag_of(catalogue: naval.setup.Catalogue, tag: str) -> Option<str> {
+    for at in 0..catalogue.countries.len() { if catalogue.countries[at].tag == tag { return catalogue.countries[at].flag.clone() } }
+    .None
+}
+/// The handle of the flag of one of the side's countries.
+priv fn nation_flag(told: Told, nation: u64) -> Option<str> {
+    let nations: view Vec<naval.setup.Nation> = told.given.setup.sides[told.side].nations
+    if nation < nations.len() { flag_of(told.given.catalogue, nations[nation].tag) } else { .None }
+}
+
+/// In which box ships stand.
+priv fn column_of(role: naval.setup.Role, token: naval.setup.Token) -> map.windows.naval_combat.Column {
+    match token.standing {
+        .Sunk => return .Sunk
+        .Arriving | .Escaped => return .Reserve
+        .Waiting | .Engaged | .Escaping => ()
+    }
+    match role {
+        .Screen => .Screen
+        .Capital => .Battle
+        .Carrier | .Support | .Convoy => .Carrier
+        .Submarine => if token.hidden { .Hidden } else { .Visible }
+    }
+}
+/// What the ships of one entry have in common.
+@derive(Eq)
+priv struct Kin { column: map.windows.naval_combat.Column, is_unknown: bool, is_convoy: bool, rank: [i32; 2], sprite: str, nation: u64, standing: naval.setup.Standing, is_damaged: bool }
+/// Marks of the page that are one entry of the window, by their places in the hour. `last` is one more than the highest of their last ships, 0 without any.
+priv struct Kinship { kin: Kin, tokens: Vec<u64>, count: u32, last: u64 }
+priv fn kin_of(told: Told, token: naval.setup.Token) -> Kin {
+    let own: view naval.setup.SideReport = told.given.report.sides[told.side]
+    let class: Option<u64> = if token.class is .Some(at) && at < own.classes.len() { .Some(at) } else { .None }
+    // Whoever still closes in stands among those that fight.
+    let standing: naval.setup.Standing = if token.standing == .Waiting { .Engaged } else { token.standing }
+    let nation: u64 = if token.ships.len() > 0 && token.ships[0] < own.roll.ships.len() { own.roll.ships[token.ships[0]].nation } else { 0 }
+    match class {
+        .Some(at) => Kin {
+            column: column_of(own.classes[at].role, token), is_unknown: told.side == 1 && standing == .Arriving, is_convoy: false, rank: own.classes[at].rank, sprite: own.classes[at].sprite.clone(), nation, standing
+            is_damaged: token.damaged
+        }
+        .None => Kin { column: column_of(.Convoy, token), is_unknown: false, is_convoy: true, rank: [0, 0], sprite: own.convoy.clone(), nation, standing, is_damaged: token.damaged }
+    }
+}
+/// Which of two entries stands first: by box, convoys before all others, the higher rank, the larger number, the undamaged, the later ships.
+priv fn in_order(a: Kinship, b: Kinship) -> std.Ordering {
+    let box_ = std.arena.Ordinal.index(a.kin.column).cmp(std.arena.Ordinal.index(b.kin.column))
+    let convoys = yes(b.kin.is_convoy).cmp(yes(a.kin.is_convoy))
+    let rank = b.kin.rank[0].cmp(a.kin.rank[0]).then(b.kin.rank[1].cmp(a.kin.rank[1]))
+    box_.then(convoys).then(rank).then(b.count.cmp(a.count)).then(yes(a.kin.is_damaged).cmp(yes(b.kin.is_damaged))).then(b.last.cmp(a.last))
+}
+priv fn yes(said: bool) -> u8 { if said { 1 } else { 0 } }
+/// Ships join the first entry that is like them. Enemies that nobody has seen are all in one.
+priv fn kinships(told: Told, tokens: Vec<naval.setup.Token>) -> Vec<Kinship> {
+    let groups: Vec<Kinship> = []
+    for at in 0..tokens.len() {
+        let token: view naval.setup.Token = tokens[at]
+        let kin = kin_of(told, token)
+        let last: u64 = if token.ships.len() > 0 { token.ships[token.ships.len() - 1].saturating_add(1) } else { 0 }
+        let found = std.slice.find_index(groups, { own => own.kin == kin || kin.is_unknown && own.kin.is_unknown })
+        if found is .Some(place) {
+            groups[place].tokens.push(at)
+            groups[place].count = groups[place].count.wrapping_add(token.count)
+            groups[place].last = std.num.max(groups[place].last, last)
+        } else { groups.push(Kinship { kin, tokens: [at], count: token.count, last }) }
+    }
+    groups.sort_by { a, b => in_order(a, b) }
+    groups
+}
+
+/// The mean over all ships of an entry, in percent.
+priv fn mean(tokens: Vec<naval.setup.Token>, own: Kinship, value: (naval.setup.Token) -> f64) -> i32 {
+    let sum: f64 = 0.0
+    for at in own.tokens { sum += value(tokens[at]) * tokens[at].count.to_f64() }
+    percent(sum / std.num.max(own.count, 1).to_f64())
+}
+/// What stands for ships of the enemy that nobody has seen yet.
+priv const UNKNOWN: str = "Unknown Ships"
+priv fn ship_rows(told: Told, mut kept: Kept) -> Vec<ShipRow> {
+    let tokens: view Vec<naval.setup.Token> = told.hour.sides[told.side].tokens
+    let classes: view Vec<naval.setup.ClassReport> = told.given.report.sides[told.side].classes
+    let rows: Vec<ShipRow> = []
+    for own in kinships(told, tokens) {
+        let ships: Vec<u64> = []
+        let names: Vec<str> = []
+        let has_pride = false
+        for at in own.tokens {
+            for ship in tokens[at].ships { ships.push(ship) }
+            if tokens[at].pride { has_pride = true }
+            let name: str = if tokens[at].class is .Some(class) && class < classes.len() { classes[class].name.clone() } else { naval.setup.Role.Convoy.plural() }
+            names.push("${tokens[at].count} $name")
+        }
+        ships.sort()
+        let escape = mean(tokens, own, { token => token.escape })
+        rows.push(ShipRow {
+            column: own.kin.column, sprite: own.kin.sprite.clone(), count: own.count, strength: mean(tokens, own, { token => token.strength }), organisation: mean(tokens, own, { token => token.organisation })
+            escape: if own.kin.standing == .Escaping { .Some(escape) } else { .None }, is_leaving: own.kin.standing is .Escaping | .Escaped, has_pride, is_unknown: own.kin.is_unknown, flag: nation_flag(told, own.kin.nation)
+            title: if own.kin.is_unknown { UNKNOWN.clone() } else { std.text.join(names, ", ") }
+            hover: if own.kin.is_unknown { plain(try told.words.say("NAVAL_COMBAT_INCOMING_UNKNOWN", [])) } else { told.group(mut kept, ships) }
+        })
+    }
+    rows
+}
+/// A row for each line of planes that has any.
+priv fn plane_rows(told: Told, hour: naval.setup.SideHour) -> Vec<PlaneRow> {
+    let wings: view Vec<naval.setup.WingReport> = told.given.report.sides[told.side].wings
+    let rows: Vec<PlaneRow> = []
+    for line in 0..std.num.min(wings.len(), hour.planes.len()) {
+        let flying = hour.planes[line]
+        if flying.full == 0 { continue }
+        rows.push(PlaneRow {
+            icons: wings[line].icons.clone(), flying: flying.now, full: flying.full, is_grounded: flying.grounded, flag: nation_flag(told, wings[line].nation), title: wings[line].name.clone(), hover: told.wings(line)
+        })
+    }
+    rows
+}

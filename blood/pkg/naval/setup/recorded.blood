@@ -1,0 +1,37 @@
+/// The fleets and battles that a recording offers at an hour.
+namespace naval.setup
+
+@derive(Eq, game.json.Serde)
+pub struct FleetLine {
+    pub id: u64
+    pub tag: str
+    pub country: str
+    pub name: str
+    pub mission: Option<Mission>
+    pub ships: u32
+    @game.json.Serde(rename: "region") pub area: Option<str>
+}
+
+@derive(Eq, game.json.Serde)
+pub struct BattleLine {
+    @game.json.Serde(rename: "startHour") pub start_hour: i32
+    @game.json.Serde(rename: "endHour") pub end_hour: i32
+    @game.json.Serde(rename: "region") pub area: str
+    /// The countries of both sides.
+    pub sides: [Vec<str>; 2]
+    pub ships: [u32; 2]
+    pub sunk: [u32; 2]
+    pub convoys: bool
+}
+
+/// The place of a battle in `battles` is its number for the user and for `simulator setup "battle N"`.
+@derive(Eq, game.json.Serde)
+pub struct Recorded {
+    pub branch: u64
+    pub hour: i32
+    pub fleets: Vec<FleetLine>
+    pub battles: Vec<BattleLine>
+    @game.json.Serde(rename: "fleetGaps") pub fleet_gaps: Vec<str>
+    @game.json.Serde(rename: "battleGaps") pub battle_gaps: Vec<str>
+}
+pub fn Recorded.usual() -> Recorded { game.json.Serde.blank<Recorded>() }

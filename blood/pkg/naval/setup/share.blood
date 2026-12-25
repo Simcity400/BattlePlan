@@ -1,0 +1,130 @@
+/// Battles, fleets and designs as a line of text that players send each other: `BPN1.` and the letters of base64url, without padding,
+/// over a checksum and the packed JSON. Blanks and line breaks in it are passed over.
+namespace naval.setup
+
+/// What a code holds.
+@derive(Eq, game.json.Serde)
+pub enum Shared { Battle(Setup), Fleet(Side), Design(Design) }
+
+@derive(Eq)
+pub enum ShareError {
+    NotACode
+    NewerVersion
+    /// `why` is for us; the user reads the same words for every damage.
+    Damaged { why: str }
+}
+/// What `{error}` prints in Rust, without a full stop.
+pub fn ShareError.text(error: ShareError) -> str {
+    match error {
+        .NotACode => "this is not a BattlePlan naval code"
+        .NewerVersion => "this code was made with a newer BattlePlan"
+        .Damaged { .. } => "part of this code is missing or changed"
+    }
+}
+
+priv const MARK: str = "BPN1"
+priv const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+/// The most that a code may unpack to.
+priv const LARGEST: u64 = 4_194_304
+
+/// Reads a code from anywhere. Whether the game has what it names is `Catalogue.missing`'s question.
+pub fn Shared.of_code(text: str) -> Shared needs { codec.zstd.Library } fails { ShareError } {
+    let code: str = ""
+    for word in game.text.words(text) { code.push(word) }
+    let point = code.find(".") catch { NotFound {} => fail .NotACode }
+    let mark: view str = code[..point]
+    if mark != MARK {
+        if mark.starts_with("BPN") { fail .NewerVersion }
+        fail .NotACode
+    }
+    let .Some(bytes) = unspelled(code[point + 1..]) else { fail .Damaged { why: "spelling" } }
+    if bytes.len() < 4 { fail .Damaged { why: "length" } }
+    if checksum(bytes[4..]) != std.bytes.load_u32_le(bytes, 0) { fail .Damaged { why: "checksum" } }
+    let plain = unpacked(bytes[4..]) catch { codec.zstd.Refused { why } => fail .Damaged { why: why.clone() } }
+    game.json.from_bytes<Shared>(plain) catch { unread => fail .Damaged { why: unread.text() } }
+}
+pub fn Shared.code(shared: Shared) -> str needs { codec.zstd.Library } fails { ShareError } {
+    match shared {
+        .Battle(setup) => setup.code()?
+        .Fleet(side) => side.code()?
+        .Design(design) => design.code()?
+    }
+}
+/// The code of a battle, a fleet or a design that stays where it is: the same bytes as `Shared.code`, without a copy of it.
+pub fn Setup.code(setup: Setup) -> str needs { codec.zstd.Library } fails { ShareError } { code_of<Setup>("Battle", setup)? }
+pub fn Side.code(side: Side) -> str needs { codec.zstd.Library } fails { ShareError } { code_of<Side>("Fleet", side)? }
+pub fn Design.code(design: Design) -> str needs { codec.zstd.Library } fails { ShareError } { code_of<Design>("Design", design)? }
+
+/// `case` is that of `Shared` which holds such a thing.
+priv fn code_of<T: game.json.Serde>(case: str, held: T) -> str needs { codec.zstd.Library } fails { ShareError } {
+    let plain = "{\"$case\":"
+    game.json.Serde.write<T>(held, mut plain)
+    plain.push("}")
+    // The checksum stands in front.
+    let bytes: Vec<u8> = [0, 0, 0, 0]
+    pack(plain, mut bytes) catch { codec.zstd.Refused { why } => fail .Damaged { why: why.clone() } }
+    let sum = checksum(bytes[4..])
+    for at in 0..4u32 { bytes[at.to_u64()] = (sum >> (at * 8)).to_u8() }
+    "${MARK}.${spelled(bytes)}"
+}
+/// As `zstd::bulk::compress` does it, at level 19.
+priv fn pack(plain: str, mut out: Vec<u8>) needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: 19, window_log: 0, long_distance: false, tells_length: true })?
+    defer packer.close()
+    packer.pack(plain, mut out)?
+}
+/// As `zstd::bulk::decompress` does it with room for `LARGEST` bytes. To fill all of that with zeros takes longer than to read a code, so
+/// only one that needs it gets it.
+priv fn unpacked(stored: [u8]) -> Vec<u8> needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    unpacked_into(std.num.min(stored.len() * 32, LARGEST), stored, mut unpacker) catch { codec.zstd.Refused { .. } => unpacked_into(LARGEST, stored, mut unpacker)? }
+}
+priv fn unpacked_into(room: u64, stored: [u8], mut unpacker: codec.zstd.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let out = Vec.zeroed_u8(room)
+    let length = unpacker.unpack(stored, mut out)?
+    out.truncate(length)
+    out
+}
+
+/// FNV-1a with 32 bits.
+priv fn checksum(bytes: [u8]) -> u32 {
+    let sum: u32 = 0x811c_9dc5
+    for byte in bytes { sum = (sum ^ byte.to_u32()).wrapping_mul(0x0100_0193) }
+    sum
+}
+
+/// Six bits a letter, the last one filled up with zeros. `update.verify` has the other alphabet, with padding.
+priv fn spelled(bytes: [u8]) -> str {
+    let out = std.text.with_capacity((bytes.len() + 2) / 3 * 4)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let there = std.num.min(bytes.len() - at, 3)
+        let bits: u32 = 0
+        for i in 0..3u64 { bits = bits * 256 + (if i < there { bytes[at + i].to_u32() } else { 0 }) }
+        for i in 0..=there {
+            let place = ((bits >> (18 - i * 6).to_u32()) & 63).to_u64()
+            out.push(LETTERS[place..place + 1])
+        }
+        at += 3
+    }
+    out
+}
+/// None for another letter, and for a last one that holds no whole byte. Bits that are left over are not looked at.
+priv fn unspelled(text: str) -> Option<Vec<u8>> {
+    let letters: [u8] = text
+    if letters.len() % 4 == 1 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(letters.len() / 4 * 3 + 2)
+    let (bits, held): (u32, u32) = (0, 0)
+    for letter in letters {
+        let value: u8 = if letter >= 'A' && letter <= 'Z' { letter - 'A' } else if letter >= 'a' && letter <= 'z' { letter - 'a' + 26 } else if letter >= '0' && letter <= '9' { letter - '0' + 52 } else if letter == '-' { 62 } else if letter == '_' { 63 } else { return .None }
+        // Never more than the fourteen bits that count.
+        bits = (bits & 255) * 64 + value.to_u32()
+        held += 6
+        if held >= 8 {
+            held -= 8
+            out.push(((bits >> held) & 255).to_u8())
+        }
+    }
+    .Some(out)
+}

@@ -1,0 +1,259 @@
+/// Rows and texts of a made-up battle. A key without a text is told as itself, so the texts here show which keys come in which order. Every number was worked out by hand from the rules in the Rust code.
+namespace map.windows.simulated
+
+/// A battle, and what is known of the game around it.
+struct Bout { files: RoomFiles, texts: content.texts.localisation.Localisation, catalogue: naval.setup.Catalogue, setup: naval.setup.Setup, report: naval.setup.Report }
+fn Bout.given(bout: Bout) -> StageGiven from { bout } { StageGiven { texts: bout.texts, catalogue: bout.catalogue, setup: bout.setup, report: bout.report, hour: 0 } }
+
+/// Files that say nothing but which modifiers there are.
+fn made_files() -> RoomFiles {
+    RoomFiles {
+        definitions: listed_definitions(["positioning", "naval_retreat_speed", "SUB_RETREAT_SPEED", "sortie_efficiency", "made_up"])
+        commanders: map.windows.land_combat.texts.Commanders {
+            leaders: content.names.unit_leader.Leaders { traits: content.names.unit_leader.Traits.default(), skills: content.names.unit_leader.skills.Skills.default(), misreads: [] }, is_open: false, knows: true, asked: []
+            advisor_ranks: .Err("no rules"), proximity: .Err("no rules"), advisor_traits: .Err("no files"), units: .Err("no files")
+        }
+        seas: map.windows.naval_combat.Seas { ship_classes: [], dominance_ratio: .Ok(0) }, terrain: content.script.terrain.TerrainDefinitions.default()
+        defines: content.tables.naval_combat_defines.Defines {
+            summary_fixed: [0; 14], summary_integer: [0, 0, 4], silhouette_planes: [0; 6], screen_cap_reduction_factor: 0, plane_stacking_penalty_effect: 0, sortie_stance_ratios: [0], base_carrier_sortie_efficiency: 0
+            selected_sortie_initial_time: 0, piercing: .Err("no piercing"), positioning_impacts: [0, 0, 0]
+        }
+        statics: [content.script.modifiers.Modifiers.default() for _ in 0u64..9], pride_color: .Ok([1.0, 0.5, 0.25, 1.0])
+    }
+}
+fn RoomFiles.give(mut files: RoomFiles, which: u64, name: str, value: i64) { files.statics[which].values.push(content.script.modifiers.Modifier { key: name.clone(), name: name.clone(), text: "", value }) }
+
+fn nation_with(tag: str) -> naval.setup.Nation {
+    let nation: naval.setup.Nation = game.json.Serde.blank<naval.setup.Nation>()
+    nation.tag = tag.clone()
+    nation
+}
+fn class_with(name: str, sprite: str, role: naval.setup.Role, rank: [i32; 2]) -> naval.setup.ClassReport {
+    let class: naval.setup.ClassReport = game.json.Serde.blank<naval.setup.ClassReport>()
+    class.name = name.clone()
+    class.sprite = sprite.clone()
+    class.role = role
+    class.rank = rank
+    class
+}
+fn token_with(class: Option<u64>, count: u32, standing: naval.setup.Standing, move ships: Vec<u64>) -> naval.setup.Token {
+    naval.setup.Token { class, count, standing, hidden: false, damaged: false, pride: false, strength: 1.0, organisation: 1.0, escape: 0.0, ships }
+}
+fn sight_with(standing: naval.setup.Standing) -> naval.setup.Sighting {
+    naval.setup.Sighting { standing: .Some(standing), hidden: false, strength: 54_000, organisation: 80_000, arrives: 0, escape: 0, escapes: [0; 5], criticals: 0, received: [0; 5], sunk_by: .None, shot_down: [] }
+}
+
+/// Germany with an admiral against the United Kingdom without one, in one hour. Nobody has a ship in it yet.
+fn made_bout() -> Bout fails { content.Failure } {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("night", "Night"), ("heavy", "Battleship"), ("SHIP_AND_TYPE", r#"$SHIP$ ($TYPE$)"#), ("NAVAL_COMBAT_SHIP_TOOLTIP", r#"$FLAG$ $NAME$: $STATUS$ "#)
+    ])?
+    let catalogue = naval.setup.Catalogue.usual()
+    catalogue.countries = [naval.setup.Country { tag: "GER", name: "Germany", flag: .Some("flag/GER") }, naval.setup.Country { tag: "ENG", name: "United Kingdom", flag: .Some("flag/ENG") }]
+    catalogue.labels.insert("radar", "Radar")
+    let _ = catalogue.unseen_traits.insert("secret")
+    let setup = naval.setup.Setup.usual()
+    setup.sides[0].nations.push(nation_with("GER"))
+    setup.sides[1].nations.push(nation_with("ENG"))
+    setup.sides[0].commander = naval.setup.Commander { name: "Erich Raeder", portrait: .Some("face"), traits: ["bold", "secret"], ..naval.setup.Commander.usual() }
+    let report: naval.setup.Report = game.json.Serde.blank<naval.setup.Report>()
+    for side in 0u64..2 {
+        report.sides[side].classes = [class_with("Bismarck", "battleship", .Capital, [2, 1]), class_with("Z1", "destroyer", .Screen, [1, 0]), class_with("U 47", "submarine", .Submarine, [0, 0])]
+        report.sides[side].convoy = "convoy"
+    }
+    report.hours.push(game.json.Serde.blank<naval.setup.Hour>())
+    report.hours[0].sides[0].watch.commander = .Some(0)
+    Bout { files: made_files(), texts, catalogue, setup, report }
+}
+/// Ships of the first side by name, all of the first class, with what is seen of each.
+fn Bout.man(mut bout: Bout, names: [str], standing: naval.setup.Standing) {
+    for name in names {
+        bout.report.sides[0].roll.ships.push(naval.setup.Vessel { name: name.clone(), hull: "heavy", unit: "", nation: 0, force: .None, class: .Some(0) })
+        bout.report.hours[0].sides[0].watch.ships.push(sight_with(standing))
+    }
+}
+
+test "shares are rounded to whole percent, halves away from 0, and figures are cut" {
+    assert percent(0.125) == 13 && percent(0.124) == 12 && percent(-0.125) == -13 && percent(1.0) == 100
+    assert whole(12.9) == "12" && whole_percent(0.875) == "87%" && whole(0.0) == "0"
+    assert title_or_unnamed("") == "Naval Battle" && title_or_unnamed("Denmark Strait") == "Denmark Strait"
+}
+
+test "ships that fare alike share an entry, and entries stand by box, convoy, rank, number, harm and ship" {
+    let bout = made_bout()?
+    let given = bout.given()
+    let told = Told.new(bout.files, given, 0)
+    let tokens: Vec<naval.setup.Token> = [
+        token_with(.Some(0), 1, .Engaged, [0]), token_with(.Some(1), 2, .Waiting, [1, 2]), token_with(.Some(1), 1, .Engaged, [3]), token_with(.Some(1), 1, .Engaged, [4]), token_with(.None, 5, .Engaged, [5])
+        token_with(.Some(2), 1, .Engaged, [6]), token_with(.Some(0), 1, .Sunk, [7]), token_with(.Some(0), 1, .Escaping, [8])
+    ]
+    tokens[3].damaged = true
+    tokens[5].hidden = true
+    // Whoever closes in counts as fighting. Of two battleships that differ only in how they stand, the later one comes first.
+    let order: Vec<Vec<u64>> = [own.tokens.clone() for own in kinships(told, tokens)]
+    assert order == [[1, 2], [3], [7], [0], [4], [5], [6]]
+    let boxes: Vec<map.windows.naval_combat.Column> = [own.kin.column for own in kinships(told, tokens)]
+    assert boxes == [.Screen, .Screen, .Battle, .Battle, .Carrier, .Hidden, .Sunk]
+}
+
+test "enemies that nobody has seen are one entry, but their convoys are known" {
+    let bout = made_bout()?
+    let given = bout.given()
+    let tokens: Vec<naval.setup.Token> = [token_with(.Some(0), 1, .Arriving, [0]), token_with(.Some(1), 4, .Arriving, [1]), token_with(.None, 2, .Arriving, [2])]
+    let enemies = kinships(Told.new(bout.files, given, 1), tokens)
+    assert enemies.len() == 2 && enemies[0].tokens == [2] && !enemies[0].kin.is_unknown && enemies[1].tokens == [0, 1] && enemies[1].count == 5 && enemies[1].kin.is_unknown
+    // The user's own ships are never unknown.
+    assert kinships(Told.new(bout.files, given, 0), tokens).len() == 3
+}
+
+test "an hour with ships that flee, enemies on their way, an admiral and figures" {
+    let bout = made_bout()?
+    bout.man(["Bismarck", "Tirpitz"], .Escaping)
+    let fleeing = token_with(.Some(0), 2, .Escaping, [1, 0])
+    fleeing.strength = 0.5
+    fleeing.organisation = 0.25
+    fleeing.escape = 0.125
+    bout.report.hours[0].balance = 0.125
+    bout.report.hours[0].sides[0].tokens = [fleeing]
+    bout.report.hours[0].sides[0].skills = [3, 2, 1, 4]
+    bout.report.hours[0].sides[0].firepower.light_guns = 12.9
+    bout.report.hours[0].sides[0].firepower.anti_air = 3.27
+    bout.report.hours[0].sides[0].positioning = 0.875
+    bout.report.hours[0].sides[1].tokens = [token_with(.Some(0), 3, .Arriving, [])]
+    bout.report.sides[0].wings = [naval.setup.WingReport { name: "Bf 109T", nation: 0, icons: ["GFX_a"] }, naval.setup.WingReport { name: "Ju 87C", nation: 0, icons: [] }]
+    bout.report.hours[0].sides[0].planes = [naval.setup.Flying { now: 0, full: 0, grounded: false }, naval.setup.Flying { now: 4, full: 9, grounded: true }]
+    let kept = Kept.new()
+    let shown = stage_of(bout.files, mut kept, bout.given())?
+    assert shown.title == "Naval Battle" && shown.terrain == "ocean" && shown.balance == 13 && shown.weather.is_empty() && shown.pride_color is .None && shown.is_fleeing
+    let (own, enemy): (view SideShown, view SideShown) = (shown.sides[0], shown.sides[1])
+    assert own.flag == .Some("flag/GER") && enemy.flag == .Some("flag/ENG") && own.figures.light_guns == "12" && own.figures.anti_air == "3.2" && own.figures.positioning == "87%"
+    assert enemy.admiral.is_empty() && own.admiral[0].name == "Erich Raeder" && own.admiral[0].skills == [3, 2, 1, 4] && own.admiral[0].portrait == .Some("face")
+    // A trait that the game hides is left out, and one that can't be told says why.
+    assert own.admiral[0].traits.len() == 1 && own.admiral[0].traits[0].0 == "bold" && own.admiral[0].traits[0].1.text == "trait bold is not in the content's leader traits"
+    let ships: view ShipRow = own.ships[0]
+    assert ships.column == .Battle && ships.sprite == "battleship" && ships.count == 2 && ships.strength == 50 && ships.organisation == 25 && ships.escape == .Some(13) && ships.is_leaving && ships.title == "2 Bismarck"
+    assert ships.hover.text.contains("Bismarck (Battleship): FEX_STATE_ESCAPING") && ships.hover.text.contains("Tirpitz (Battleship)")
+    assert enemy.ships.len() == 1 && enemy.ships[0].is_unknown && enemy.ships[0].column == .Reserve && enemy.ships[0].title == "Unknown Ships" && enemy.ships[0].hover.text == "NAVAL_COMBAT_INCOMING_UNKNOWN"
+    // A line without planes has no row.
+    assert own.planes.len() == 1 && own.planes[0].title == "Ju 87C" && own.planes[0].is_grounded && own.planes[0].flying == 4 && own.planes[0].full == 9
+    assert hover_at(shown, "header_container/disengage") == "DISENGAGE_FROM_COMBAT_DONE" && hover_at(shown, "header_container/terrain_background") == "terrain category ocean is absent from the recorded content stack"
+    assert hover_at(shown, "header_container/flag_defender") == "\u{11}HGermany\u{11}!" && hover_at(shown, "header_container/leader_defender") == "" && hover_at(shown, "header_container/right_wnd/stat_torpedo_bg") == "combat_stat_torpedoes_info"
+}
+/// The text at an element, or nothing.
+priv fn hover_at(shown: Shown, path: str) -> str {
+    for own in shown.hovers { if own.0 == path { return own.1.text.clone() } }
+    ""
+}
+
+test "an hour that the report lacks is refused, and so is a colour that the files don't tell" {
+    let bout = made_bout()?
+    let kept = Kept.new()
+    let behind = StageGiven { hour: 1, ..bout.given() }
+    let refused = try stage_of(bout.files, mut kept, behind)
+    assert refused is .Err(why) && why.why() == "The battle has no hour 1 to show, only 1."
+    bout.man(["Bismarck"], .Engaged)
+    let proud = token_with(.Some(0), 1, .Engaged, [0])
+    proud.pride = true
+    bout.report.hours[0].sides[0].tokens = [proud]
+    let shown = stage_of(bout.files, mut kept, bout.given())?
+    assert shown.pride_color == .Some([1.0, 0.5, 0.25, 1.0]) && shown.sides[0].ships[0].has_pride && !shown.is_fleeing && shown.pride.text == "NAVY_CONTAINS_PRIDE_OF_FLEET_WITHOUT_NAME"
+    bout.files.pride_color = .Err("no colour")
+    let colourless = try stage_of(bout.files, mut kept, bout.given())
+    assert colourless is .Err(other) && other == map.windows.host.Unshown.Failed("no colour")
+}
+
+test "a ship is told with its flag, type and state, and only once while nothing about it changes" {
+    let bout = made_bout()?
+    bout.man(["Bismarck"], .Engaged)
+    let kept = Kept.new()
+    let hood = "\u{1f}GER Bismarck (Battleship): FEX_STATE_FIGHTING \u{11}YNAVAL_COMBAT_SHIP_STRENGTH\u{11}!NAVAL_COMBAT_SHIP_ORGANIZATION_FACTOR"
+    {
+        let given = bout.given()
+        let told = Told.new(bout.files, given, 0)
+        assert told.group(mut kept, [0]).text == "$hood\n" && told.group(mut kept, [0, 7]).text == "a ship outside the roll"
+        // What is kept is what is told.
+        kept.ships[0][0].text = .Ok("as before")
+        assert told.group(mut kept, [0]).text == "as before\n"
+    }
+    bout.report.hours[0].sides[0].watch.ships[0].strength = 10_000
+    let given = bout.given()
+    let told = Told.new(bout.files, given, 0)
+    assert told.group(mut kept, [0]).text == "\u{1f}GER Bismarck (Battleship): FEX_STATE_FIGHTING \u{11}RNAVAL_COMBAT_SHIP_STRENGTH\u{11}!NAVAL_COMBAT_SHIP_ORGANIZATION_FACTOR\n"
+}
+
+test "a ship's planes shot down, who sank it, and its country are looked up in the rolls" {
+    let bout = made_bout()?
+    bout.man(["Bismarck"], .Sunk)
+    bout.report.sides[1].roll.ships.push(naval.setup.Vessel { name: "Rodney", hull: "heavy", unit: "", nation: 0, force: .None, class: .None })
+    bout.report.sides[1].roll.squadrons.push(naval.setup.Kite { line: 0, name: "Swordfish", unit: "", nation: 0, category: 0x8000, from: .None, carried: false, fighter: false, planes: 9 })
+    bout.report.hours[0].sides[0].watch.ships[0].sunk_by = .Some(0)
+    bout.report.hours[0].sides[0].watch.ships[0].shot_down = [(0, 3), (5, 1)]
+    bout.report.hours[0].sides[0].watch.ships[0].criticals = std.u32.MAX
+    // An older report may name a country that the setup no longer has.
+    bout.report.sides[0].roll.ships[0].nation = 4
+    let given = bout.given()
+    let member = Told.new(bout.files, given, 0).member(0)?
+    assert member.tag == "GER" && member.gone && member.state == 32 && member.sunk_by == "Rodney" && member.shot_down == [[(3, "Swordfish"), (1, "")]] && member.criticals == std.i32.MAX && member.escape == ""
+    bout.report.hours[0].sides[0].watch.ships[0].standing = .Some(.Engaged)
+    let again = bout.given()
+    let afloat = Told.new(bout.files, again, 0).member(0)?
+    assert !afloat.gone && afloat.state == 2 && afloat.sunk_by == ""
+    assert state_of(.None) == 0 && state_of(.Some(.Waiting)) == 1 && state_of(.Some(.Arriving)) == 4 && state_of(.Some(.Escaping)) == 8 && state_of(.Some(.Escaped)) == 16
+}
+
+test "what gives a bonus is told in the game's order, with its own word for each" {
+    let bout = made_bout()?
+    bout.setup.conditions.weather = .HeavyRain
+    bout.files.give(4, "positioning", -5_000)
+    bout.files.give(NIGHT, "Positioning", -10_000)
+    bout.report.hours[0].sides[0].watch.darkness = 50_000
+    let sources: Vec<naval.setup.Source> = [
+        naval.setup.Source { origin: .Terrain, key: "ocean", value: -3_000 }, naval.setup.Source { origin: .Research, key: "radar", value: 5_000 }, naval.setup.Source { origin: .AdmiralSkill, key: "attack_skill", value: 9_000 }
+        naval.setup.Source { origin: .Spirit, key: "zeal", value: 2_000 }, naval.setup.Source { origin: .Experience, key: "experience", value: 1_000 }
+    ]
+    let terms: Vec<naval.setup.Term> = [naval.setup.Term { key: "positioning", value: 0, sources, edited: false }]
+    let given = bout.given()
+    let told = Told.new(bout.files, given, 0)
+    let first = "  \u{13}tech_mod Radar: \u{11}G+5.0%\u{11}!\n  zeal: \u{11}G+2.0%\u{11}!\n"
+    let crew = "  carrier_experience_bonus_max: \u{11}G+1.0%\u{11}!\n"
+    let rest = "  Heavy Rain: \u{11}R-5.0%\u{11}!\n  Night: \u{11}R-5.0%\u{11}!\n  ocean: \u{11}R-3.0%\u{11}!\n  Erich Raeder: \u{11}G+4.0%\u{11}!\n"
+    assert told.bonuses(terms, [("positioning", 4_000)], POSITIONING, "  ", true)? == "$first$crew$rest" && told.bonuses(terms, [("positioning", 4_000)], POSITIONING, "  ", false)? == "$first$rest"
+    // A name that the program doesn't have is told nowhere, and neither is a bonus of 0.
+    assert told.line("x", "nothing", 5, "")? == "" && told.line("x", "positioning", 0, "")? == ""
+}
+
+test "screens in front count for the rear, and the night takes from a carrier's planes only where it is dark" {
+    assert rear_cover([50_000, 40_000]) == 70_000 && rear_cover([100_000, 0]) == 100_000 && rear_cover([0, 0]) == 0
+    assert whole_or_most(5) == 5 && whole_or_most(1i64 << 40) == std.i32.MAX && whole_or_most(-1) == -1
+    let bout = made_bout()?
+    bout.files.give(NIGHT, "carrier_traffic", -40_000)
+    bout.report.hours[0].sides[0].watch.darkness = 50_000
+    let sources: Vec<naval.setup.Source> = [naval.setup.Source { origin: .Research, key: "radar", value: 7_000 }, naval.setup.Source { origin: .Terrain, key: "ocean", value: 1_000 }]
+    bout.report.sides[0].command = [naval.setup.Term { key: "carrier_night_traffic", value: 0, sources, edited: false }]
+    let given = bout.given()
+    let told = Told.new(bout.files, given, 0)
+    let lead = naval.setup.Aloft { aloft: true, joined: .None, now: 0, lost: 0, kills: [], hits: [], sortie: [50_000, 0, 0, 90_000, 80_000, 100_000, 70_000, 40_000] }
+    let by_day = map.windows.naval_combat.Sortie { crowding: 90_000, weather: -20_000, province_night: .None, country_night: 7_000, darkness: 50_000 }
+    assert told.sortie(lead) == by_day
+    lead.sortie[5] = 60_000
+    assert told.sortie(lead) == map.windows.naval_combat.Sortie { province_night: .Some(-20_000), ..by_day }
+}
+
+test "wings that fly together are told as one, by the first of them" {
+    let bout = made_bout()?
+    for (name, unit, is_fighter) in [("Ju 87C", "cas", false), ("Bf 109T", "fighter", false)] { bout.report.sides[0].roll.squadrons.push(naval.setup.Kite { line: 1, name: name.clone(), unit: unit.clone(), nation: 0, category: 0, from: .None, carried: false, fighter: is_fighter, planes: 10 }) }
+    bout.report.sides[1].roll.squadrons.push(naval.setup.Kite { line: 0, name: "Fulmar", unit: "", nation: 0, category: 0x400, from: .None, carried: true, fighter: true, planes: 9 })
+    let own = naval.setup.Aloft { aloft: true, joined: .Some(6), now: 8, lost: 2, kills: [(0, 3)], hits: [(9, 40_000, true)], sortie: [0; 8] }
+    bout.report.hours[0].sides[0].watch.wings = [own.clone(), naval.setup.Aloft { joined: .None, kills: [], hits: [], ..own }]
+    let given = bout.given()
+    let flight = Told.new(bout.files, given, 0).flight([0, 1], "")?
+    assert flight.kinds == "cas, fighter" && flight.from == "" && flight.from_outside && flight.initial == 20 && flight.current == 16 && flight.lost == 4 && flight.joined == 6 && flight.strikers == 2 && flight.kills == [(0x400, 3)]
+    assert flight.hits == [map.windows.naval_combat.PlaneHit { ship: .Ok(""), damage: 40_000, denominator: 100_000, last_hit: true }]
+}
+
+test "the modifiers have the numbers of the program and the words of the table" {
+    let definitions = listed_definitions(["nothing", "SUB_RETREAT_SPEED"])
+    assert (try definitions.index("nothing")) == .Ok(.None) && (try definitions.index("sub_retreat_speed")) == .Ok(.Some(1))
+    let read = try definitions.row(1)
+    assert read is .Ok(row) && row.name_key == std.bytes.of_str("MODIFIER_SUB_RETREAT_SPEED") && row.flags == 3 && row.category_mask == 1 && row.precision == 0
+}

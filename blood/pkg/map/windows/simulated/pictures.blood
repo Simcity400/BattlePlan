@@ -1,0 +1,122 @@
+/// The portraits and flags of a battle. The interface files don't name them, so the app reads them itself and lays them over the window (Rust: `gather` in shell/stage.rs).
+namespace map.windows.simulated
+
+@derive(Copy, Eq)
+pub enum FlagLook { Plain, Over, Down }
+@derive(Copy, Eq)
+pub enum PictureOf {
+    Portrait
+    /// A flag in the frame that the window gives it, which is a button.
+    Flag(FlagLook)
+    /// The one beside a number and in texts.
+    SmallFlag
+}
+/// How large it is wanted.
+pub fn PictureOf.size(of: PictureOf) -> [u32; 2] { match of { .Portrait => [156, 210], .Flag(_) => [41, 26], .SmallFlag => [10, 7] } }
+/// What is added to red, green and blue of each texel, held between 0 and 255: a flag is lighter under the pointer and darker while it is held down.
+pub fn PictureOf.light(of: PictureOf) -> i32 { match of { .Flag(.Over) => 26, .Flag(.Down) => -26, _ => 0 } }
+/// All that a country's flag is wanted as.
+priv const OF_FLAG: [PictureOf; 4] = [.Flag(.Plain), .Flag(.Over), .Flag(.Down), .SmallFlag]
+
+/// A picture that is wanted, by its handle in the catalogue or the setup.
+@derive(Eq)
+pub struct PictureAsk { pub handle: str, pub of: PictureOf }
+
+/// Those that are on the card, and the flags that texts name by a country's tag. One beside each `map.windows.host.Host`, as long as that is open.
+pub struct Pictures {
+    /// None: it was read in vain, and nobody asks for it again.
+    held: Vec<(PictureAsk, Option<map.windows.host.Still>)>
+    /// The texels of the small flags by their handles, for another set of countries.
+    small: Vec<(str, content.image.Rgba)>
+    /// The countries that the last of `named` has, by tag, each with the handle of its flag.
+    countries: Vec<(str, str)>
+    /// The last one counts. A window on the card may still show an older one, so all of them stay until `release`: a page of 0.3 MB for each time that a battle brought a country that no battle before
+    /// it had.
+    named: Vec<map.windows.host.NamedFlags>
+}
+pub fn Pictures.new() -> Pictures { Pictures { held: [], small: [], countries: [], named: [] } }
+
+/// Whether it was read, also in vain.
+priv fn Pictures.place(pictures: Pictures, handle: str, of: PictureOf) -> Option<u64> { std.slice.find_index(pictures.held, { own => own.0.of == of && own.0.handle == handle }) }
+/// A picture that is on the card.
+fn Pictures.still(pictures: Pictures, handle: Option<str>, of: PictureOf) -> Option<map.windows.host.Still> {
+    let .Some(own) = handle else { return .None }
+    let at = pictures.place(own, of)?
+    pictures.held[at].1
+}
+/// A flag with its two lights, if all three are there.
+fn Pictures.lit_flag(pictures: Pictures, handle: Option<str>) -> Option<map.windows.host.LitStill> {
+    .Some(map.windows.host.LitStill { plain: pictures.still(handle, .Flag(.Plain))?, over: pictures.still(handle, .Flag(.Over))?, down: pictures.still(handle, .Flag(.Down))? })
+}
+
+/// Which pictures a battle needs that nobody has read yet: of each country four flags, of each commander the portrait. The job reads them:
+///
+///     for ask in asks {
+///         // `.Flag`: the game's shield for the battle window, with `ask.of.light()`. If there is none, and for all others: the picture itself in `ask.of.size()`, then the light
+///         read.push((ask, image))                  // none where it can't be read
+///     }
+///
+/// A look for each country and commander, a few us, and no memory for pictures when nothing is wanted. Asked once for each hour that is asked for.
+pub fn Pictures.asks(pictures: Pictures, setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) -> Vec<PictureAsk> {
+    let out: Vec<PictureAsk> = []
+    for side in setup.sides {
+        for nation in side.nations { if flag_of(catalogue, nation.tag) is .Some(handle) { for of in OF_FLAG { pictures.want(handle, of, mut out) } } }
+        for commander in side.commanders() { if commander.portrait is .Some(handle) { pictures.want(handle, .Portrait, mut out) } }
+    }
+    out
+}
+priv fn Pictures.want(pictures: Pictures, handle: str, of: PictureOf, mut out: Vec<PictureAsk>) {
+    if pictures.place(handle, of) is .Some(_) || std.slice.any(out, { own => own.of == of && own.handle == handle }) { return }
+    out.push(PictureAsk { handle: "$handle", of })
+}
+/// Puts them on the card, and names the flags of the countries of `setup`. Between two pictures, **before** `Theatre.arrive` with the hour that they belong to, also when nothing was read: the
+/// countries may be others.
+///
+///     pictures.arrive(mut host, card, mut uploads, read, setup, catalogue)?
+///
+/// Nothing new: a few us. Else it goes through the texels of the new ones, some 10 us for a portrait.
+pub fn Pictures.arrive(
+    mut pictures: Pictures, mut host: map.windows.host.Host, card: wgpu.Card, mut uploads: map.base.Uploads, move read: Vec<(PictureAsk, Option<content.image.Rgba>)>, setup: naval.setup.Setup
+    catalogue: naval.setup.Catalogue
+) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    for (ask, image) in move read {
+        if pictures.place(ask.handle, ask.of) is .Some(_) { continue }
+        let still: Option<map.windows.host.Still> = .None
+        if move image is .Some(texels) {
+            if ask.of == .SmallFlag { pictures.small.push((ask.handle.clone(), texels.clone())) }
+            still = .Some(host.hold(card, mut uploads, content.image.Texture.from_rgba(texels))?)
+        }
+        pictures.held.push((ask, still))
+    }
+    if !pictures.take_countries(setup, catalogue) { return }
+    let named = pictures.texels_of_countries()
+    pictures.named.push(host.name_flags(card, mut uploads, named)?)
+}
+/// Adds the countries of a battle whose small flags are here. True if one of them is new, or has another flag now.
+fn Pictures.take_countries(mut pictures: Pictures, setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) -> bool {
+    let is_other = false
+    for side in setup.sides { for nation in side.nations {
+        let .Some(handle) = flag_of(catalogue, nation.tag) else { continue }
+        if !std.slice.any(pictures.small, { own => own.0 == handle }) { continue }
+        let found = std.slice.find_index(pictures.countries, { own => own.0 == nation.tag })
+        if found is .Some(at) {
+            if pictures.countries[at].1 == handle { continue }
+            pictures.countries[at].1 = handle
+        } else { pictures.countries.push((nation.tag.clone(), handle)) }
+        is_other = true
+    } }
+    is_other
+}
+/// The texels for each of `countries`, with the tag that texts name it by.
+fn Pictures.texels_of_countries(pictures: Pictures) -> Vec<(str, content.image.Rgba)> {
+    let out: Vec<(str, content.image.Rgba)> = []
+    for (tag, handle) in pictures.countries { if std.slice.find_index(pictures.small, { own => own.0 == handle }) is .Some(at) { out.push((tag.clone(), pictures.small[at].1.clone())) } }
+    out
+}
+/// The flags that the window's texts name, for `Host.window_art`. None before the first `arrive`, and as long as no country has a flag. Costs nothing.
+pub fn Pictures.flags(pictures: Pictures) -> Option<view map.windows.host.NamedFlags> from { pictures } { if pictures.named.is_empty() { .None } else { .Some(pictures.named[pictures.named.len() - 1]) } }
+/// Gives the flags of the texts back and forgets the rest, before the host is closed. Portraits and flags are the host's own by now and go with it: another window may show an equal picture.
+pub fn Pictures.release(mut pictures: Pictures, mut host: map.windows.host.Host) needs { wgpu.Gpu } {
+    for own in pictures.named { own.release(mut host) }
+    pictures = Pictures.new()
+}

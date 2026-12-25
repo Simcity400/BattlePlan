@@ -1,0 +1,189 @@
+/// The window on made-up files, and its pictures without a card. No text is drawn, because letters need a compiled shader.
+namespace map.windows.simulated
+
+/// The game's window with little in it: the button of the header, and the box of the enemies that are still on their way.
+priv const SEA: str = "
+    containerWindowType = { name = navalcombat_ship_entry size = { width = 30 height = 12 } clipping = no iconType = { name = icon spriteType = GFX_plain } }
+    containerWindowType = { name = labelled size = { width = 30 height = 12 } clipping = no
+        instantTextBoxType = { name = desc_left font = made maxWidth = 20 maxHeight = 10 position = { x = 3 y = 20 } }
+        instantTextBoxType = { name = desc_right font = made maxWidth = 20 maxHeight = 10 position = { x = 40 y = 20 } }
+    }
+    containerWindowType = { name = navalcombatview size = { width = 400 height = 300 } clipping = no
+        iconType = { name = back spriteType = GFX_plain }
+        containerWindowType = { name = header_container size = { width = 200 height = 50 } clipping = no
+            buttonType = { name = disengage quadTextureSprite = GFX_button position = { x = 100 y = 0 } pdx_tooltip = MADE_TEXT }
+        }
+        containerWindowType = { name = battle_window position = { x = 0 y = 50 } size = { width = 400 height = 200 } clipping = no
+            containerWindowType = { name = outside_wnd size = { width = 400 height = 200 } clipping = no
+                containerWindowType = { name = right_wnd size = { width = 100 height = 200 } clipping = no
+                    gridboxType = { name = grid size = { width = 100 height = 200 } slotsize = { width = 1 height = 1 } }
+                }
+            }
+        }
+    }"
+priv const ENEMIES: str = "battle_window/outside_wnd/right_wnd/grid"
+
+/// With the picture of a ship that nobody knows, 20 by 10 pixels large.
+priv fn sea_bench() -> map.windows.host.Bench fails { content.Failure } {
+    let bench = map.windows.host.Bench.of(SEA)?
+    let more = map.windows.host.delivery_of([(4, map.windows.host.shown_sprite([20, 10], 1, 4))], false)
+    more.extra_names = [b"GFX_navalcombat_ship_icon_unknown"]
+    bench.art.take(more)
+    bench
+}
+fn quiet(text: str) -> map.windows.land_combat.texts.HoverTexts { map.windows.land_combat.texts.HoverTexts { text: text.clone(), later: "" } }
+fn some_ships(column: map.windows.naval_combat.Column) -> ShipRow {
+    ShipRow { column, sprite: "battleship", count: 3, strength: 80, organisation: 95, escape: .None, is_leaving: false, has_pride: false, is_unknown: false, flag: .Some("flag/GER"), title: "3 Bismarck", hover: quiet("ships") }
+}
+fn some_planes() -> PlaneRow { PlaneRow { icons: ["GFX_none", "GFX_plain"], flying: 12, full: 20, is_grounded: false, flag: .Some("flag/GER"), title: "Bf 109T", hover: quiet("planes") } }
+fn bare_side() -> SideShown { SideShown { admiral: [], flag: .None, figures: Figures.default(), is_crowded: false, ships: [], planes: [] } }
+/// Two groups of enemies that nobody has seen yet.
+fn far_enemies() -> Shown {
+    let unknown = ShipRow { is_unknown: true, title: "Unknown Ships", hover: quiet("unknown"), ..some_ships(.Reserve) }
+    let enemy = SideShown { ships: [unknown.clone(), unknown], ..bare_side() }
+    Shown { title: "Denmark Strait", terrain: "ocean", night: false, weather: [], balance: 50, sides: [bare_side(), enemy], hovers: [], pride: quiet("pride"), pride_color: .None, is_fleeing: false }
+}
+
+test "entries stand below one another in their box, say what they are, and tell it beside the window" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = sea_bench()?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let (window, pictures) = (BattleWindow.new(), Pictures.new())
+        let shown = far_enemies()
+        assert window.show(given, shown, pictures, map.windows.host.WindowView {})? == .New && window.show(given, shown, pictures, map.windows.host.WindowView {})? == .Same
+        {
+            let .Some(own) = window.form.composition() else { assert false }
+            assert own.told.title == .Some("Denmark Strait") && own.texts.len() == 2 && own.texts[1] == map.windows.host.Said { path: "$ENEMIES:1", label: ENEMIES, value: .Ok("Unknown Ships") }
+            let (.Some(first), .Some(second)) = (own.region_of("$ENEMIES:0/navalcombat_ship_entry.icon"), own.region_of("$ENEMIES:1/navalcombat_ship_entry.icon")) else { assert false }
+            assert own.regions[first].hover == .Some(map.windows.host.Hover { title: "unknown", is_beside: true })
+            // Each entry is as high as its picture, and the height of the entry's file lies between two.
+            assert own.regions[second].rect[1] - own.regions[first].rect[1] == 22.0f32 && own.regions[second].rect[0] == own.regions[first].rect[0]
+            assert own.lights == ["navalcombatview.header_container.disengage"] && own.region_of(own.lights[0]) is .Some(button) && !own.regions[button].is_disabled && own.regions[button].hover == .Some(map.windows.host.Hover { title: "ab cd" })
+        }
+        // The user's ships flee: the button is dead and says so at the pointer.
+        let fleeing = Shown { is_fleeing: true, hovers: [(DISENGAGE, quiet("too late"))], ..shown }
+        assert window.show(given, fleeing, pictures, map.windows.host.WindowView {})? == .New
+        let .Some(own) = window.form.composition() else { assert false }
+        assert own.region_of(own.lights[0]) is .Some(button) && own.regions[button].is_disabled && own.regions[button].hover == .Some(map.windows.host.Hover { title: "too late" })
+    }
+}
+
+/// The same window with a picture of its own that was not read yet.
+priv const LATE_SEA: str = "
+    containerWindowType = { name = navalcombat_ship_entry size = { width = 30 height = 12 } clipping = no iconType = { name = icon spriteType = GFX_plain } }
+    containerWindowType = { name = navalcombatview size = { width = 400 height = 300 } clipping = no iconType = { name = back spriteType = GFX_late } }"
+test "a window that waits for its own pictures asks for them, also with a portrait and flags at hand" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(LATE_SEA)?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let pictures = Pictures.new()
+        let still = map.windows.host.Still { picture: map.gui.files.PictureId { at: 7 }, size: [156, 210] }
+        pictures.held.push((PictureAsk { handle: "face", of: .Portrait }, .Some(still)))
+        for of in OF_FLAG { pictures.held.push((PictureAsk { handle: "flag/GER", of }, .Some(still))) }
+        let admiral = AdmiralShown { name: "Erich Raeder", skills: [1, 2, 3, 4], traits: [("bold", quiet("bold"))], portrait: .Some("face") }
+        let own = SideShown { admiral: [admiral], flag: .Some("flag/GER"), ..bare_side() }
+        let shown = Shown { sides: [own, bare_side()], ..far_enemies() }
+        let window = BattleWindow.new()
+        assert window.show(given, shown, pictures, map.windows.host.WindowView {})? == .Waits && window.form.composition() is .None && window.form.take_wanted().sprites.contains(b"GFX_late")
+    }
+}
+
+test "the number leaves room for the flag, on the side of the enemy" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = sea_bench()?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        // A blank of the made-up font is 5 wide. The labels begin at 3 and at 40, 20 below the top.
+        for (side, layout, corner, moved) in [(0u8, map.windows.land_combat.host.NavalLayout.Ship, [3i32, 25], 0i32), (1u8, .Sunk, [115i32, 25], 0i32), (0u8, .AirLeft, [52i32, 25], 22i32), (1u8, .AirRight, [-9i32, 25], -17i32)] {
+            let form = map.windows.host.Form.new()
+            form.begin(given, "labelled", map.windows.host.WindowView {})
+            let (found, offset): (Option<[i32; 2]>, Option<[i32; 2]>) = (.None, .None)
+            form.within(given) { window, mut instance, mut _walk =>
+                found = make_room(mut instance, given, window, side, layout, 87)
+                let label = window.named_path(if side == 0 { "desc_left" } else { "desc_right" }) ?? window.root()
+                offset = instance.control_of(window, label).offset
+            }
+            assert found == .Some(corner) && offset == .Some([moved, 0])
+        }
+    }
+}
+
+test "what an entry of ships shows" {
+    let ships = some_ships(.Battle)
+    let row: Entry = .Ships(ships)
+    assert row.labels(0) == ["", "3"] && row.labels(1) == ["3", ""] && row.frame(0) == 2 && row.frame(1) == 1 && row.flag() == .Some("flag/GER") && row.layout(1) == .Ship
+    assert row.shows(0, "bar_str") && row.shows(0, "bar_org") && !row.shows(0, "icon_hidden") && !row.shows(0, "escape_progress") && !row.shows(0, "pride")
+    let fleeing = ShipRow { escape: .Some(40), is_leaving: true, has_pride: true, ..some_ships(.Hidden) }
+    let away: Entry = .Ships(fleeing)
+    assert away.frame(0) == 1 && away.frame(1) == 2 && away.shows(0, "escape_icon_left") && !away.shows(0, "escape_icon_right") && away.shows(1, "escape_icon_right") && away.shows(1, "escape_progress") && away.shows(0, "pride") && away.shows(0, "icon_hidden")
+    let sunk = some_ships(.Sunk)
+    let gone: Entry = .Ships(sunk)
+    assert !gone.shows(0, "bar_str") && gone.layout(0) == .Sunk && gone.labels(0) == ["", "3"]
+    // Of ships that nobody has seen neither number nor flag nor bars are told.
+    let unseen = ShipRow { is_unknown: true, has_pride: true, ..some_ships(.Reserve) }
+    let unknown: Entry = .Ships(unseen)
+    assert unknown.labels(1) == ["", ""] && unknown.flag() is .None && !unknown.shows(1, "bar_org") && !unknown.shows(1, "pride")
+}
+
+test "what an entry of planes shows, and that it stands above the ships" {
+    let planes = some_planes()
+    let row: Entry = .Planes(planes)
+    assert row.labels(0) == ["\u{11}W12/20\u{11}!", ""] && row.labels(1) == ["", "\u{11}W12/20\u{11}!"] && row.frame(0) == 2 && row.frame(1) == 1 && row.layout(0) == .AirLeft && row.layout(1) == .AirRight && !row.shows(0, "bar_str")
+    let low = PlaneRow { is_grounded: true, ..some_planes() }
+    let grounded: Entry = .Planes(low)
+    assert grounded.labels(0)[0] == "\u{11}R12/20\u{11}!"
+    let side = SideShown { ships: [some_ships(.Screen), some_ships(.Carrier)], planes: [some_planes()], ..bare_side() }
+    assert [own.title() for own in entries_of(side, .Carrier)] == ["Bf 109T", "3 Bismarck"] && entries_of(side, .Screen).len() == 1 && entries_of(side, .Sunk).is_empty()
+}
+
+test "the picture of the sea and the badges of the weather go by the game's names" {
+    let rain = Shown { weather: [("weather_rain_heavy", quiet("rain"))], night: true, ..far_enemies() }
+    let battle = ["GFX_terrain_ongoing_sea_battle_ocean_night_storm", "GFX_terrain_ongoing_sea_battle_ocean_night", "GFX_terrain_ongoing_sea_battle_water_night_storm", "GFX_terrain_ongoing_sea_battle_water_night"]
+    let names = skies(rain)
+    assert names.len() == 8 && names[0] == battle[0] && names[1] == battle[1] && names[2] == battle[2] && names[3] == battle[3] && names[4] == "GFX_terrain_ocean_night_storm" && names[7] == "GFX_terrain_water_night"
+    assert short_weather("weather_rain_light") == "rain_light" && short_weather("weather_weather_x") == "x" && short_weather("storm") == "storm"
+    assert icon_of("GFX_rain") == .Some(("GFX_rain", 1)) && icon_of("GFX_rain: 3 ") == .Some(("GFX_rain", 3)) && icon_of("GFX_rain:x") is .None
+}
+
+test "a hover that says nothing leaves the element its own words" {
+    assert hover_of(quiet("")) is .None && hover_of(quiet("a")) == .Some(map.windows.host.Hover { title: "a" })
+    assert hover_of(map.windows.land_combat.texts.HoverTexts { text: "", later: "b" }) == .Some(map.windows.host.Hover { later: .Some("b") })
+}
+
+// Pictures
+
+test "of each country four flags and of each admiral the portrait are read, each once" {
+    let bout = made_bout()?
+    let pictures = Pictures.new()
+    let asks = pictures.asks(bout.setup, bout.catalogue)
+    assert asks.len() == 9 && asks[0] == PictureAsk { handle: "flag/GER", of: .Flag(.Plain) } && asks[3].of == .SmallFlag && asks[4] == PictureAsk { handle: "face", of: .Portrait } && asks[5].handle == "flag/ENG"
+    // One that was read in vain is not asked for again.
+    for ask in asks { pictures.held.push((ask.clone(), .None)) }
+    assert pictures.asks(bout.setup, bout.catalogue).is_empty() && pictures.still(.Some("face"), .Portrait) is .None && pictures.lit_flag(.Some("flag/GER")) is .None && pictures.flags() is .None
+}
+
+test "a flag lights up only when all three of its pictures are there" {
+    let pictures = Pictures.new()
+    let still = map.windows.host.Still { picture: map.gui.files.PictureId { at: 7 }, size: [41, 26] }
+    for look in [FlagLook.Plain, .Over] { pictures.held.push((PictureAsk { handle: "flag/GER", of: .Flag(look) }, .Some(still))) }
+    assert pictures.still(.Some("flag/GER"), .Flag(.Over)) == .Some(still) && pictures.still(.None, .Flag(.Over)) is .None && pictures.lit_flag(.Some("flag/GER")) is .None
+    pictures.held.push((PictureAsk { handle: "flag/GER", of: .Flag(.Down) }, .Some(still)))
+    assert pictures.lit_flag(.Some("flag/GER")) == .Some(map.windows.host.LitStill { plain: still, over: still, down: still })
+}
+
+test "the flags of texts are named anew only for a country that none of the battles before had" {
+    let bout = made_bout()?
+    let pictures = Pictures.new()
+    let texels = content.image.Rgba { width: 10, height: 7, pixels: Vec.filled(280, 1u8) }
+    // Without its picture a country has no flag in texts.
+    assert !pictures.take_countries(bout.setup, bout.catalogue)
+    pictures.small.push(("flag/GER", texels.clone()))
+    assert pictures.take_countries(bout.setup, bout.catalogue) && !pictures.take_countries(bout.setup, bout.catalogue) && pictures.countries == [("GER", "flag/GER")]
+    pictures.small.push(("flag/ENG", texels.clone()))
+    assert pictures.take_countries(bout.setup, bout.catalogue) && pictures.texels_of_countries().len() == 2 && pictures.texels_of_countries()[1] == ("ENG", texels)
+    // Other files may give a country another flag.
+    bout.catalogue.countries[0].flag = .Some("flag/ENG")
+    assert pictures.take_countries(bout.setup, bout.catalogue) && pictures.countries == [("GER", "flag/ENG"), ("ENG", "flag/ENG")]
+}
