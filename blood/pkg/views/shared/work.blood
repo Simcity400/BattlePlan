@@ -143,10 +143,27 @@ fn Work.settle_tenancy(mut work: Work, on: Ground) needs { facts.kit.Content } {
     work.held = work.held.and(work.tenancy[0].held)
 }
 
-/// The columns of a dataset by their keys, as the figures and the texts of its answers count them.
-pub struct Columns { dataset: facts.all.Dataset, of: Vec<facts.all.Column>, places: Vec<u64> }
+/// The same for the dataset of a question for lines, whose parts count its columns.
+fn Work.line_columns(work: Work, ask: u64) -> Columns { Columns.of(work.answers.charts[work.places.lines[ask]].dataset) }
+/// What is written over a column, by its place in the descriptor. The words come from the game for some datasets, so each is asked once.
+fn Work.label(mut work: Work, ask: u64, column: u64) -> str needs { facts.kit.Content } {
+    let dataset = work.given(ask).dataset
+    let at = work.known.find_index({ own => own.dataset == dataset }) ?? work.known.len()
+    if at == work.known.len() { work.known.push(Columns.of(dataset)) }
+    if work.known[at].labels[column] is .Some(label) { return label.clone() }
+    let label = dataset.column_label(column)
+    work.known[at].labels[column] = .Some(label.clone())
+    label
+}
+
+/// The columns of a dataset by their keys, as the figures and the texts of its answers count them. `labels`: those asked for so far.
+pub struct Columns { dataset: facts.all.Dataset, is_lines: bool, of: Vec<facts.all.Column>, places: Vec<u64>, labels: Vec<Option<str>> }
 pub fn Columns.of(dataset: facts.all.Dataset) -> Columns {
-    let of = dataset.descriptor().columns
+    let descriptor = dataset.descriptor()
+    let is_lines = descriptor.shape is .Series
+    let of = descriptor.columns
+    // Only agents are told what a column means: it is left out, so that a copy costs little.
+    for column in mut of { column.meaning = "" }
     // By kind, how many came before.
     let (figures, texts, arts, paints, lists): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
     let places: Vec<u64> = []
@@ -161,9 +178,22 @@ pub fn Columns.of(dataset: facts.all.Dataset) -> Columns {
             .List => { lists += 1; lists - 1 }
         })
     }
-    Columns { dataset, of, places }
+    let labels: Vec<Option<str>> = Vec.filled(of.len(), .None)
+    Columns { dataset, is_lines, of, places, labels }
 }
-priv fn Columns.at(columns: Columns, key: str) -> u64 { columns.of.find_index({ column => column.key == key }) ?? columns.of.len() }
+fn Columns.at(columns: Columns, key: str) -> u64 { columns.of.find_index({ column => column.key == key }) ?? columns.of.len() }
+/// Whether its rows are those of lines at an hour, so that a slot of theirs may belong to nobody or to several countries.
+fn Columns.is_of_lines(columns: Columns) -> bool { columns.is_lines }
+fn Columns.count(columns: Columns) -> u64 { columns.of.len() }
+fn Columns.key_at(columns: Columns, at: u64) -> view str from { columns } { columns.of[at].key }
+fn Columns.label_at(columns: Columns, at: u64) -> str { columns.of[at].label.clone() }
+fn Columns.dataset_name(columns: Columns) -> str { columns.dataset.descriptor().name }
+/// The place of the column with a figure, by the place among the figures.
+fn Columns.of_figure(columns: Columns, figure: u64) -> u64 {
+    let at = [place for place in 0..columns.of.len() if columns.of[place].kind == .Figure && !columns.of[place].is_family && columns.places[place] == figure]
+    assert at.len() == 1
+    at[0]
+}
 fn Columns.has(columns: Columns, key: str) -> bool { columns.at(key) < columns.of.len() }
 priv fn Columns.placed(columns: Columns, key: str, kind: facts.all.CellKind) -> u64 {
     let at = columns.at(key)
@@ -181,15 +211,37 @@ pub fn Columns.column(columns: Columns, key: str) -> view facts.all.Column from 
     columns.of[at]
 }
 /// How its figures are written where a view does not say: whole ones as they are, others with two decimals.
-pub fn Columns.format(columns: Columns, key: str) -> value.format.Format { if columns.column(key).decimals > 0 { .Number(value.format.NumberFormat { decimals: 2 }) } else { .Integer } }
+pub fn Columns.format(columns: Columns, key: str) -> value.format.Format { columns.format_at(columns.at(key)) }
+fn Columns.format_at(columns: Columns, at: u64) -> value.format.Format { if columns.of[at].decimals > 0 || columns.of[at].halvings > 0 { .Number(value.format.NumberFormat { decimals: 2 }) } else { .Integer } }
 /// The figures of the answer's part columns that stand for a family of columns, in their order: `columns.parts(answer, "part:")`.
 pub fn Columns.parts(_columns: Columns, answer: facts.kit.Answer, prefix: str) -> Vec<u64> { [answer.parts[at].figures for at in parts_named(answer, prefix)] }
 /// The places in `Answer.parts` of those whose keys begin so.
 fn parts_named(answer: facts.kit.Answer, prefix: str) -> Vec<u64> { [at for at in 0..answer.parts.len() if answer.parts[at].key.len() > prefix.len() && answer.parts[at].key.starts_with(prefix)] }
 
+/// A part of a family of columns as a table or a bar shows it. `figure`: its place in `Answer.figures`.
+struct FamilyPart { key: str, label: str, figure: u64, format: value.format.Format, paint: Option<widget.core.Paint>, art: Option<value.Art> }
+/// The parts of an answer whose keys begin so, with their names.
+fn family_parts(on: Ground, prefix: str, ask: u64, mut work: Work) -> Vec<FamilyPart> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let places = parts_named(work.answer(ask)?, prefix)
+    if places.is_empty() { return [] }
+    let names = Work.part_names(on, mut work, ask)?
+    let answer = work.answer(ask)?
+    [family_part(answer, names, at) for at in places]
+}
+priv fn family_part(answer: facts.kit.Answer, names: facts.kit.PartNames, at: u64) -> FamilyPart {
+    let own: view facts.kit.PartColumn = answer.parts[at]
+    FamilyPart {
+        key: own.key.clone(), figure: own.figures
+        label: if names.labels[at].measured() is .Some(text) { text.text().to_owned() } else { own.key.clone() }
+        format: if answer.figures[own.figures].scale is .Decimal(0) { .Integer } else { .Number(value.format.NumberFormat { decimals: 2 }) }
+        paint: if names.paints[at] is .Some(paint) { .Some(paint_of(paint)) } else { .None }
+        art: names.arts[at].clone()
+    }
+}
+
 /// What a picture of before leaves for the next one of the same widget: the summed steps of a chart and of lanes. Only the builders in
 /// `views.shared` look into it. Each stands in a list of one or none, so that it is never copied.
-pub struct Memory { charts: Vec<ChartMemory> = [], lanes: Vec<LanesMemory> = [], order: Vec<str> = [] }
+pub struct Memory { charts: Vec<ChartMemory> = [], lanes: Vec<LanesMemory> = [], order: Vec<LaneOrder> = [] }
 
 /// A picture, and how long it is right.
 pub struct Made {
@@ -282,7 +334,7 @@ pub fn Picture.go_to(mut picture: Picture, hour: i32) {
         .Flow(held) => { let model = std.Box.take(mut held); model.hour = hour; .Flow(Box.new(move model)) }
         .Matrix(held) => { let model = std.Box.take(mut held); model.hour = hour; .Matrix(Box.new(move model)) }
         .Timeline(held) => { let model = std.Box.take(mut held); model.hour = hour; .Timeline(Box.new(move model)) }
-        .Lanes(held) => { let model = std.Box.take(mut held); model.hour = hour; .Lanes(Box.new(move model)) }
+        .Lanes(held) => { let model = std.Box.take(mut held); model.hour = std.num.min(hour, model.spec.end); .Lanes(Box.new(move model)) }
         .Upgrades(held) => { let model = std.Box.take(mut held); model.hour = hour; .Upgrades(Box.new(move model)) }
     }
 }

@@ -264,9 +264,9 @@ priv fn Points.put_grown(mut points: Points, total: Points, line: u64, earlier: 
     let reading = compared(total.keys[line], now, then, hour, mut points)
     points.put(total.keys[line], reading)
 }
-priv fn Points.light_at(points: Points, hour: i32) -> Light { points.lights[std.num.max(points.lights.view_of().partition_point({ held => held.hour <= hour }), 1) - 1].light }
+fn Points.light_at(points: Points, hour: i32) -> Light { points.lights[std.num.max(points.lights.view_of().partition_point({ held => held.hour <= hour }), 1) - 1].light }
 /// What a line holds at an hour, of changes that are kept one by one.
-priv fn Points.held_at(points: Points, line: u64, hour: i32) -> Reading {
+fn Points.held_at(points: Points, line: u64, hour: i32) -> Reading {
     let before = points.changes[line].view_of().partition_point({ change => change.hour <= hour })
     if before == 0 { .Absent } else { points.changes[line][before - 1].reading }
 }

@@ -105,10 +105,10 @@ priv fn part_of(text: str, from: str, to: str) -> str {
     rest[..length].clone()
 }
 
-/// `Some(Fixed { units: 5000000, scale: 5`, a number as Rust prints it, without its end.
+/// `UNITS, scale: SCALE`
 priv fn fixed_of(text: str) -> Option<value.number.Fixed> {
-    let .Some(units) = (try std.num.parse_i64(part_of(text, "units: ", ", scale: "))).ok() else { return .None }
-    let .Some(scale) = (try std.num.parse_i64(part_of("$text;", ", scale: ", ";"))).ok() else { return .None }
+    let units = (try std.num.parse_i64(part_of("<$text", "<", ", scale: "))).ok()?
+    let scale = (try std.num.parse_u32(part_of("$text>", ", scale: ", ">"))).ok()?
     (try value.number.Fixed.from_i64(units, scale.to_u8())).ok()
 }
 /// The items of a list as Rust prints it: what stands between the commas that are in no quotes and no brackets.
@@ -288,7 +288,7 @@ pub layer Pictured(image: view Image): facts.kit.Content needs { Unanswered } {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(decision) = inside(held, "Some(Decision ") else { return .Ok(.None) }
-                .Ok(.Some(facts.rules.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true", cost: fixed_of(part_of(decision, ", cost: ", " }")) }))
+                .Ok(.Some(facts.rules.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true", cost: fixed_of(part_of(decision, ", cost: Some(Fixed { units: ", " })")) }))
             }
         }
     }

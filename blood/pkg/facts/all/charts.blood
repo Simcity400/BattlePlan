@@ -85,9 +85,9 @@ priv fn ChartSource.draw(source: ChartSource, first: i32, last: i32, mut points:
     match source.over {
         .Never => ()
         .Columns => if source.dataset.columns() is .Some(lines) { facts.kit.draw_columns(source.on, source.kept, hours, lines, mut points)? }
-        .Drawn(drawing) => { let own = drawing; source.draw_tables(hours, mut own, mut points)? }
+        .Drawn(drawing) => { let own = drawing.clone(); source.draw_tables(hours, mut own, mut points)? }
         .Found => source.draw_found(hours, mut points)
-        .Compared(drawing) => { let own = drawing; source.draw_compared(first, last, mut own, mut points)? }
+        .Compared(drawing) => { let own = drawing.clone(); source.draw_compared(first, last, mut own, mut points)? }
     }
 }
 priv fn ChartSource.draw_found(source: ChartSource, hours: [facts.kit.Hours], mut points: facts.kit.Points) {

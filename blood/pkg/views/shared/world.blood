@@ -325,6 +325,15 @@ fn Tenancy.spans(tenancy: Tenancy, slot: u32, first: i32, last: i32) -> Vec<Hold
     let parts: Vec<HeldPart> = [HeldPart { by: tenancy.owners[place.to_u64()], first: tenancy.stays[place.to_u64()].first, last: tenancy.stays[place.to_u64()].last ?? std.i32.MAX } for place in tenancy.stays_of(slot)]
     spans_of(parts, first, last)
 }
+/// Whether exactly one country has a slot at an hour.
+fn Tenancy.has_one_holder(tenancy: Tenancy, slot: u32, hour: i32) -> bool {
+    let holders: u64 = 0
+    for place in tenancy.stays_of(slot) {
+        let stay: view facts.shared.Stay = tenancy.stays[place.to_u64()]
+        if stay.first <= hour && hour <= (stay.last ?? std.i32.MAX) { holders += 1 }
+    }
+    holders == 1
+}
 fn Tenancy.country(tenancy: Tenancy, id: str) -> Option<u32> { tenancy.ids.get_cloned(id) }
 /// The countries that a tag means: one, or each of those that had it at once. `GER#1`: the one that ever had this slot.
 fn Tenancy.countries_of(tenancy: Tenancy, tag: str) -> Vec<u32> {

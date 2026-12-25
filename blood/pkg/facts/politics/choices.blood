@@ -69,12 +69,14 @@ pub struct Waiting {
     dark: Option<i32>
     joined: Option<facts.kit.Seam>
     words: Vec<str>
+    /// Where each of the words stands.
+    places: Map<str, u32>
 }
-pub fn Waiting.nothing() -> Waiting { Waiting { all: [], open: Map.new(), active: [], touched: [], children: [], seen: Set.new(), next: 0, first: .None, dark: .None, joined: .None, words: [] } }
+pub fn Waiting.nothing() -> Waiting { Waiting { all: [], open: Map.new(), active: [], touched: [], children: [], seen: Set.new(), next: 0, first: .None, dark: .None, joined: .None, words: [], places: Map.new() } }
 fn Waiting.twin(waiting: Waiting) -> Waiting {
     Waiting {
         all: waiting.all.clone(), open: waiting.open.clone(), active: waiting.active.clone(), touched: waiting.touched.clone(), children: [], seen: waiting.seen.clone(), next: waiting.next
-        first: waiting.first, dark: waiting.dark, joined: waiting.joined, words: waiting.words.clone()
+        first: waiting.first, dark: waiting.dark, joined: waiting.joined, words: waiting.words.clone(), places: waiting.places.clone()
     }
 }
 
@@ -84,9 +86,11 @@ const UNSEEN_END: str = "The recording did not see this event answered or expire
 priv const WAITS_ALREADY: u8 = 8
 
 priv fn Waiting.say(mut waiting: Waiting, text: str) -> u32 {
-    if waiting.words.find_index({ held => held == text }) is .Some(at) { return at.to_u32() }
+    if waiting.places.get_cloned(text) is .Some(at) { return at }
+    let at = waiting.words.len().to_u32()
     waiting.words.push(text.clone())
-    waiting.words.len().to_u32() - 1
+    waiting.places.insert(text.clone(), at)
+    at
 }
 priv fn Waiting.touch(mut waiting: Waiting, at: u32) {
     if waiting.all[at.to_u64()].touched { return }
@@ -161,9 +165,9 @@ pub fn choices_at(found: ChoiceEvents, log: ChoiceLog, span: ChoiceSpan) -> Wait
 pub fn Waiting.joins(mut waiting: Waiting, seam: facts.kit.Seam) {
     waiting.joined = .Some(seam)
     if seam.missed() { return }
-    let .Some(stopped) = waiting.words.find_index({ word => word == STOPPED }) else { return }
+    let .Some(stopped) = waiting.places.get_cloned(STOPPED) else { return }
     for at in waiting.active.clone() {
-        if waiting.all[at.to_u64()].state != .Active || waiting.all[at.to_u64()].unread != .Some(stopped.to_u32()) { continue }
+        if waiting.all[at.to_u64()].state != .Active || waiting.all[at.to_u64()].unread != .Some(stopped) { continue }
         waiting.all[at.to_u64()].unread = .None
         waiting.touch(at)
     }
@@ -292,7 +296,7 @@ priv fn Waiting.happen(mut waiting: Waiting, found: ChoiceEvents, mut making: Ma
 }
 priv fn offers_choices(words: [str], word: Option<u32>) -> bool needs { facts.kit.Content } {
     let .Some(place) = word else { return true }
-    if facts.kit.Content.event(words[place.to_u64()]) is .Ok(.Some(event)) { event.options > 0 } else { true }
+    if facts.kit.Content.event(words[place.to_u64()]) is .Ok(.Some(event)) { !event.option_keys.is_empty() } else { true }
 }
 
 /// Finds those that wait in what the game had waiting when the run took it up.

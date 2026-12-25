@@ -251,6 +251,21 @@ test "a sweep ends when the recording was written anew or is cut off, and says s
     }
 }
 
+test "a sweep ends when somebody asks for it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let stop = record.write.Stop.new()
+        stop.ask()
+        let sweeps: Vec<Noting> = [Noting { every: 1, noted: [], stood: 0 }]
+        assert (try sweep(on, on.runs[0], mut sweeps, stop, mut unpacker)) is .Err(record.write.NotWritten.Stopped) && sweeps[0].noted.is_empty()
+    }
+}
+
 test "the hours of a column follow its epochs, and a damaged one hides its own" {
     let readable = Readable.nothing()
     readable.go_on(10, 19)

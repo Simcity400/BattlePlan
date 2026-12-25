@@ -197,9 +197,9 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .Holders { by_look } => facts.shared.holders(of_line.tenures, ask.at, by_look)
         .StatPanels => facts.shared.stat_panels(ask.at)
     }
+    answer.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { answer.held.and(tables.held(fields)) }
+    if entries[place].lost && ask.dataset.carry() is .Carried { .. } { answer.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
     let shown = as_untold(ask.dataset.untold(), move answer)
-    shown.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { shown.held.and(tables.held(fields)) }
-    if entries[place].lost && ask.dataset.carry() is .Carried { .. } { shown.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
     if !ask.which.is_all() { shown.keep_only(rows_taken(ask, shown)) }
     shown
 }
@@ -213,6 +213,7 @@ fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit
     bare.missing = answer.missing.clone()
     bare.population = answer.population.clone()
     bare.held = answer.held
+    bare.note = answer.note.clone()
     bare
 }
 /// The Rust app's words for a count that a line could not take along.
@@ -365,10 +366,10 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
         }
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
-        .EventChoices | .Decisions | .Feed => []
         .Army { .. } | .Countries | .Factories => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         .Holders { .. } => [facts.shared.holders_key(answer, row.to_u64()) for row in rows]
         .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]
+        .EventChoices | .Decisions | .Feed => []
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

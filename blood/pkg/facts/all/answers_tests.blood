@@ -16,41 +16,7 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
     }
 }
 
-/// The next dataset, each once with one choice. The compiler asks for every new one.
-priv fn after(dataset: Dataset) -> Option<Dataset> {
-    match dataset {
-        .ProductionLines => .Some(LOSSES)
-        .EquipmentLossesMonths { .. } => .Some(.PowerSpending { currency: facts.politics.Currency.Political })
-        .PowerSpending { .. } => .Some(.PoliticalPower)
-        .PoliticalPower => .Some(.Score)
-        .Score => .Some(.Fuel)
-        .Fuel => .Some(.OccupationReserve)
-        .OccupationReserve => .Some(.Leaders { force: facts.land.Force.Army })
-        .Leaders { .. } => .Some(.DecoratedDivisions)
-        .DecoratedDivisions => .Some(.Templates { count: facts.shared.ArmyCount.Owner })
-        .Templates { .. } => .Some(.DivisionEquipment)
-        .DivisionEquipment => .Some(.TemplateEquipment)
-        .TemplateEquipment => .Some(.TrainingQueue)
-        .TrainingQueue => .Some(.ArmyExperience)
-        .ArmyExperience => .Some(.Supply)
-        .Supply => .Some(.MenLostMonths)
-        .MenLostMonths => .Some(.MenLostMonthTotals { split: facts.land.LossSplit.Source })
-        .MenLostMonthTotals { .. } => .Some(.LeaderChoices)
-        .LeaderChoices => .Some(.LeaderCareer)
-        .LeaderCareer => .Some(.LeaderTraitValues)
-        .LeaderTraitValues => .Some(.LeaderSkillValues)
-        .LeaderSkillValues => .Some(.LeaderCommandNames)
-        .LeaderCommandNames => .Some(.DivisionChoices)
-        .DivisionChoices => .None
-        // Logs are asked for their pages, histories for their spans.
-        .EventChoices | .Decisions | .Feed | .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => .None
-        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
-    }
-}
-
 test "every dataset shows an hour that cannot be told as the app does" {
-    let next: Option<Dataset> = .Some(.ProductionLines)
-    let count: u64 = 0
     let found = Found.nothing(3)
     found.equipment_losses = .Some(facts.land.LossSweep.found(facts.land.LossSweep.new()))
     let sweep = facts.politics.SpendingSweep.new()
@@ -60,20 +26,27 @@ test "every dataset shows an hour that cannot be told as the app does" {
     found.divisions_seen = .Some(facts.land.DivisionSweep.found(facts.land.DivisionSweep.new()))
     found.men_lost = .Some(facts.land.MenLost.of(facts.land.LossSweep.of_men()))
     provide { facts.kit.Plain(.Ok(12)) } {
-        while next is .Some(dataset) {
-            let nothing = facts.kit.Tables.nothing(facts.kit.wanted(dataset.reads()), 50)
-            let answer = answer(nothing, facts.shared.Desk.empty(), dataset.reads(), [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], LineFacts.none(""), asked(dataset, .Some(0)), .None)
+        for dataset in every_dataset() {
+            // A log is asked for its pages, and who held what is known of the line and not of the tables of an hour.
+            if dataset.descriptor().shape == .Log || dataset is .Holders { .. } { continue }
+            let fields = with_all(dataset.reads(), facts.shared.desk_reads(dataset.desk_parts()))
+            let nothing = facts.kit.Tables.nothing(facts.kit.wanted(fields), 50)
+            let ask = asked(dataset, .Some(0))
+            let desk = facts.shared.Desk.of(nothing, dataset.desk_parts(), ask.at)
+            let answer = answer(nothing, desk, fields, [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], LineFacts.none(""), ask, .None)
             let says = answer.missing is .Some(_)
             match dataset.untold() ?? .Reason {
                 .Reason => assert says && answer.keys.is_empty()
                 .RowsAndReason => assert says
                 .Rows | .Cells => assert !says
             }
-            count += 1
-            next = after(dataset)
         }
     }
-    assert count == 24
+    // One name for each case, whatever its choices are.
+    let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in every_dataset()]
+    names.sort()
+    names.dedup()
+    assert names.len() == 37 && every_dataset().len() == 48 + 2 * ARMY_PARTS.len()
 }
 
 test "rows beside a reason are left out only where the app has none" {
@@ -88,7 +61,7 @@ test "rows beside a reason are left out only where the app has none" {
         let shown = as_untold(way, answer.clone())
         let bare = way == .Some(Untold.Reason)
         assert shown.missing == answer.missing && shown.held == answer.held && shown.at == answer.at
-        assert shown.keys.len() == (if bare { 0u64 } else { 1 }) && shown.figures.len() == 2 && shown.figures[1].scale == answer.figures[1].scale && shown.figures[1].units.is_empty() == bare
+        assert shown.keys.len() == (if bare { 0u64 } else { 1 }) && shown.figures.len() == 2 && shown.figures[1].scale == .Decimal(5) && shown.figures[1].units.is_empty() == bare
     }
 }
 
