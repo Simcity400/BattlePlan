@@ -106,11 +106,21 @@ struct PassKey {
 struct Workshop {
     passes: Vec<ModelPass> = []
     keys: Vec<(PassKey, Result<u32, str>)> = []
-    /// Shader files as they are asked for: name, second coordinates, recorded.
-    effects: Vec<((str, bool, bool), Result<shade.Effect, str>)> = []
+    effects: Vec<ReadEffect> = []
     /// Whether the picture that shines in what glitters has six sides.
     reflects_cube: bool = false
 }
+
+/// A shader file as it was read for a kind of mesh.
+struct ReadEffect {
+    file: str
+    has_second: bool
+    is_recorded: bool
+    /// One, or none where `why` says what is wrong with it.
+    effect: Vec<shade.Effect> = []
+    why: str = ""
+}
+priv fn ReadEffect.own(read: ReadEffect) -> view shade.Effect from { read } { read.effect[0] }
 
 /// The defines of the shader file for a mesh with two sets of texture coordinates.
 priv fn defines_of(has_second: bool) -> Vec<str> { if has_second { ["PDX_MESH_UV1"] } else { [] } }
@@ -133,27 +143,29 @@ pub fn Library.programs(library: Library, kind: Kind) -> Vec<map.world.ProgramAs
     out
 }
 
-priv fn Workshop.effect(mut shop: Workshop, opening: map.ground.Opening, file: str, has_second: bool, is_recorded: bool) -> shade.Effect needs { map.world.Loading } fails { shade.ShaderFault } {
-    let key = (file.clone(), has_second, is_recorded)
-    let known = std.slice.find_index(shop.effects, { own => own.0 == key })
+/// The place of a shader file in `effects`, for `file_at`. It is read once.
+priv fn Workshop.effect(mut shop: Workshop, opening: map.ground.Opening, file: str, has_second: bool, is_recorded: bool) -> u64 needs { map.world.Loading } fails { shade.ShaderFault } {
+    let known = std.slice.find_index(shop.effects, { own => own.has_second == has_second && own.is_recorded == is_recorded && own.file == file })
     let at = known ?? shop.effects.len()
     if known is .None {
-        let below = opening.basis.layers().without_overlays()
-        let read: Result<shade.Effect, shade.ShaderFault> = .Err(shade.ShaderFault { why: "" })
-        if is_recorded && below is .Some(recorded) {
-            read = try opening.shaders.effect(recorded, std.bytes.of_str(file), map.world.shader_globals(opening.basis.size(), opening.basis.decode), defines_of(has_second))
-        } else {
-            read = try map.world.shown_effect(opening.basis, opening.shaders, map.world.ProgramAsk { file: file.clone(), techniques: [], defines: defines_of(has_second) })
+        let made = ReadEffect { file: file.clone(), has_second, is_recorded }
+        match move (try read_effect(opening, file, has_second, is_recorded)) {
+            .Ok(own) => made.effect.push(own)
+            .Err(fault) => made.why = fault.why
         }
-        shop.effects.push((key, match move read {
-            .Ok(own) => Result<shade.Effect, str>.Ok(own)
-            .Err(fault) => Result<shade.Effect, str>.Err(fault.why)
-        }))
+        shop.effects.push(made)
     }
-    match shop.effects[at].1 {
-        .Ok(own) => own.clone()
-        .Err(why) => fail shade.ShaderFault { why: why.clone() }
-    }
+    if shop.effects[at].effect.is_empty() { fail shade.ShaderFault { why: shop.effects[at].why.clone() } }
+    at
+}
+/// A shader file that `effect` has found.
+priv fn Workshop.file_at(shop: Workshop, at: u64) -> view shade.Effect from { shop } { shop.effects[at].own() }
+
+/// A shader file as it is shown, or as the recording has it for what stands in for a visual mod's model.
+priv fn read_effect(opening: map.ground.Opening, file: str, has_second: bool, is_recorded: bool) -> shade.Effect needs { map.world.Loading } fails { shade.ShaderFault } {
+    let below = opening.basis.layers().presentation().without_overlays()
+    if is_recorded && below is .Some(recorded) { return opening.shaders.effect(recorded, std.bytes.of_str(file), map.world.shader_globals(opening.basis.size(), opening.basis.decode), defines_of(has_second))? }
+    map.world.shown_effect(opening.basis, opening.shaders, map.world.ProgramAsk { file: file.clone(), techniques: [], defines: defines_of(has_second) })?
 }
 
 /// A technique of a file, by name.
@@ -163,23 +175,26 @@ priv struct Chosen { file: str, has_second: bool, technique: str }
 /// The technique a piece is drawn by: its own, or the plain one of the models' file.
 priv fn Workshop.choose(mut shop: Workshop, opening: map.ground.Opening, piece: Piece, shape: Shape, is_recorded: bool, is_casting: bool) -> Chosen needs { map.world.Loading } fails { shade.ShaderFault } {
     let suffix = suffix_of(shape.is_skinned, is_casting)
-    let own = shop.effect(opening, piece.shader_file, shape.has_second, is_recorded)?
+    let file = shop.effect(opening, piece.shader_file, shape.has_second, is_recorded)?
+    let own: view shade.Effect = shop.file_at(file)
     let name = "${piece.shader}$suffix"
     if !piece.shader.is_empty() && own.place(name) is .Some(at) { return Chosen { file: piece.shader_file.clone(), has_second: shape.has_second, technique: own.program.techniques[at].name.clone() } }
-    let plain = shop.effect(opening, map.base.MESH_SHADERS, false, is_recorded)?
-    let other = "PdxMeshColor$suffix"
-    let .Some(at) = plain.place(other) else { fail shade.ShaderFault { why: "native PdxMeshColor fallback is unavailable" } }
+    let other = shop.effect(opening, map.base.MESH_SHADERS, false, is_recorded)?
+    let plain: view shade.Effect = shop.file_at(other)
+    let .Some(at) = plain.place("PdxMeshColor$suffix") else { fail shade.ShaderFault { why: "native PdxMeshColor fallback is unavailable" } }
     Chosen { file: map.base.MESH_SHADERS, has_second: false, technique: plain.program.techniques[at].name.clone() }
 }
 /// The see-through form of a piece's technique, which trains are drawn by.
 priv fn Workshop.choose_clear(mut shop: Workshop, opening: map.ground.Opening, piece: Piece, shape: Shape, is_recorded: bool) -> Chosen needs { map.world.Loading } fails { shade.ShaderFault } {
     let base = shop.choose(opening, piece, shape, is_recorded, false)?
-    let own = shop.effect(opening, piece.shader_file, shape.has_second, is_recorded)?
+    let file = shop.effect(opening, piece.shader_file, shape.has_second, is_recorded)?
+    let own: view shade.Effect = shop.file_at(file)
     let .Some(at) = own.place("${piece.shader}${suffix_of(shape.is_skinned, false)}Alpha") else { return base }
     Chosen { file: piece.shader_file.clone(), has_second: shape.has_second, technique: own.program.techniques[at].name.clone() }
 }
 priv fn Workshop.blend(mut shop: Workshop, opening: map.ground.Opening, chosen: Chosen, is_recorded: bool) -> content.gui.pdxshader.BlendState needs { map.world.Loading } fails { shade.ShaderFault } {
-    let effect = shop.effect(opening, chosen.file, chosen.has_second, is_recorded)?
+    let file = shop.effect(opening, chosen.file, chosen.has_second, is_recorded)?
+    let effect: view shade.Effect = shop.file_at(file)
     let .Some(at) = effect.place(chosen.technique) else { fail shade.ShaderFault { why: "technique ${chosen.technique} is gone" } }
     effect.program.blend(effect.program.techniques[at])
 }
@@ -263,13 +278,9 @@ priv fn Workshop.pass(mut shop: Workshop, opening: map.ground.Opening, chosen: C
             .Err(why) => fail shade.ShaderFault { why: why.clone() }
         }
     }
-    let read = try shop.effect(opening, chosen.file, chosen.has_second, is_recorded)
-    let made: Result<ModelPass, shade.ShaderFault> = .Err(shade.ShaderFault { why: "" })
+    let file = shop.effect(opening, chosen.file, chosen.has_second, is_recorded)?
     let reflects_cube = shop.reflects_cube
-    match move read {
-        .Ok(effect) => made = try opening.shaders.with_fall_back(effect, opening.basis.layers()) { own => try made_pass(opening, own, key, reflects_cube) }
-        .Err(fault) => made = .Err(fault)
-    }
+    let made = try opening.shaders.with_fall_back(shop.file_at(file), opening.basis.layers()) { own => try made_pass(opening, own, key, reflects_cube) }
     match move made {
         .Ok(own) => {
             let at = shop.passes.len().to_u32()

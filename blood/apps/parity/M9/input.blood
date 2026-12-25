@@ -85,7 +85,7 @@ struct Scene { quality: u64, states: Vec<str>, kinds: Vec<Kind>, libraries: Vec<
 /// The entities of a kind, the last ones left out for a shard, as those are that are read beside the pictures. `late` is how many of them, or
 /// none for half.
 fn in_two(bench: Bench, names: Vec<str>, late: Option<u64>) -> (map.models.Library, Vec<str>) needs { All } fails { Broken } {
-    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } }
     let seen: Set<str> = Set.new()
     let every = [name.clone() for name in names if seen.insert(name.clone())]
     let first = every.len() - std.num.min(late ?? every.len() - every.len() / 2, every.len())
@@ -93,8 +93,8 @@ fn in_two(bench: Bench, names: Vec<str>, late: Option<u64>) -> (map.models.Libra
     whole.add(shelf, every.view_of()[..first], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
     (whole, every.view_of()[first..].to_vec())
 }
-fn shard_of(bench: Bench, whole: map.models.Library, names: Vec<str>) -> map.models.Library needs { All } fails { Broken } {
-    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+fn shard_of(bench: Bench, whole: map.models.Library, names: [str]) -> map.models.Library needs { All } fails { Broken } {
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } }
     let (shard, notes): (map.models.Library, Vec<str>) = (whole.shard(), [])
     shard.add(shelf, names, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
     shard
@@ -103,7 +103,7 @@ fn shard_of(bench: Bench, whole: map.models.Library, names: Vec<str>) -> map.mod
 fn Scene.read(bench: Bench, mut input: Input, joins: bool, mut out: Vec<str>) -> Scene needs { All } fails { Broken } {
     let quality = input.u().to_u64()
     let states = input.texts()
-    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } }
     let (kinds, libraries): (Vec<Kind>, Vec<map.models.Library>) = ([], [])
     for _ in 0..input.u() {
         let label = input.u().to_u64()
@@ -114,8 +114,9 @@ fn Scene.read(bench: Bench, mut input: Input, joins: bool, mut out: Vec<str>) ->
         let numbers: Vec<u32> = []
         if joins && kinds.len() % 2 == 1 {
             let (whole, rest) = in_two(bench, names, .None)?
-            whole.merge(shard_of(bench, whole, rest)?)
-            // With a visual mod what stands in for its models comes behind each half, and has other numbers than in one go.
+            // The first alone, then the rest: the second shard is cut from what the first one has made.
+            for own in [rest.view_of()[..std.num.min(rest.len(), 1)], rest.view_of()[std.num.min(rest.len(), 1)..]] { whole.merge(shard_of(bench, whole, own)?) }
+            // With a visual mod what stands in for its models comes behind each part, and has other numbers than in one go.
             for own in whole.models {
                 let place = library.place(own.name) ?? 0
                 numbers.push(if own.is_stand_in { library.models[place.to_u64()].instead ?? place } else { place })
@@ -187,20 +188,17 @@ fn Input.step(mut input: Input, bench: Bench, mut scene: Scene) -> Step {
         }
         kind.clocks = map.models.Clocks {}
         for _ in 0..input.u() {
-            let (time, has, phase) = (input.f(), input.is_set(), input.f())
-            kind.clocks.requests.push(map.models.Request { time, phase_time: if has { .Some(phase) } else { .None }, state: library.state(scene.states[input.u().to_u64()]) })
+            let time = input.f()
+            kind.clocks.requests.push(map.models.Request { time, state: library.state(scene.states[input.u().to_u64()]) })
         }
         for _ in 0..input.u() {
             let w = input.words(4)
-            let (time, phased, phase) = (input.f(), input.is_set(), input.f())
-            let n = input.words(3)
-            let .Some(own) = input.figure(kind, library, scene.states) else { continue }
+            let time = input.f()
+            let n = input.words(2)
+            if input.figure(kind, library, scene.states) is .None { continue }
             let key = map.models.ActorKey { model: kind.model(library, w[0]) ?? 0, seed: w[1], identity: w[2] }
             let _ = kind.known.insert(key)
-            kind.clocks.rows.push(map.models.Timed {
-                key, time: if w[3] != 0 { .Since(time) } else { .At(time) }, phase: if phased { .Some(map.models.Phase { time: phase, root_advances_hidden: n[0] != 0, instance: own.instance }) } else { .None }
-                first: n[1], count: n[2]
-            })
+            kind.clocks.rows.push(map.models.Timed { key, time: if w[3] != 0 { .Since(time) } else { .At(time) }, first: n[0], count: n[1] })
         }
         kind.crowd.hide(hidden)
         if places {

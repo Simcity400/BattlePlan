@@ -2,7 +2,8 @@
 /// a few lists.
 ///
 /// A shard knows names, files and numbers of the library that it was cut from, so that its own numbers go on behind them, and holds itself
-/// only what is new. One shard at a time for a library: until it is merged or dropped the library may not grow.
+/// only what is new. It answers for its own models only. One shard at a time for a library: until it is merged or dropped the library may
+/// not grow.
 namespace map.models
 
 /// How many of everything a library numbers.
@@ -17,18 +18,37 @@ fn Library.counts(library: Library) -> Counts {
     }
 }
 
-/// An empty library that goes on where this one ends.
-pub fn Library.shard(library: Library) -> Library { Library { first: library.counts(), whole: [library.clone()] } }
+/// Movements of the library that a shard was cut from, by which the shard measures its own models.
+struct Loan { first: u32 = 0, numbers: Vec<u32> = [], movements: Vec<Movement> = [] }
+const NO_LOAN: Loan = Loan {}
+fn Loan.at(loan: Loan, at: u32) -> view Movement from { loan } { loan.movements[std.slice.find_index(loan.numbers, { own => own == at }) ?? 0] }
 
-/// Takes a shard in that was cut from this library. Nothing is copied but lists of numbers.
+/// An empty library that goes on where this one ends. It copies names and numbers. Models and vertices are large and stay where they are,
+/// and of the movements it reads those again that it measures by.
+pub fn Library.shard(library: Library) -> Library {
+    let known = Library {
+        states: library.states.clone(), state_places: library.state_places.clone(), places: library.places.clone(), movement_places: library.movement_places.clone()
+        paints: library.paints.clone(), pictures: library.pictures.clone()
+    }
+    for at in 0..library.models.len() { if library.models[at].is_recorded { let _ = known.recorded.insert(at.to_u32()) } }
+    // Which shaders a new model needs that shows a mesh of the library is asked before the shard is merged.
+    for own in library.shapes { known.shapes.push(Shape { key: ShapeKey { path: "", scale: 0, shape: 0, piece: 0 }, has_second: own.has_second, is_skinned: own.is_skinned, vertices: [], skin: [], corners: [], count: own.count, bones: own.bones }) }
+    // Vertices that no card has yet nobody but the library has, so the shard takes its own.
+    for at in 0..library.shape_places.len() {
+        let place = library.shape_places.values_view()[at]
+        if library.shapes[place.to_u64()].vertices.is_empty() { let _ = known.shape_places.insert(library.shape_places.keys_view()[at].clone(), place) }
+    }
+    let first = library.counts()
+    Library { first, whole: [move known], loan: Loan { first: first.movements } }
+}
+
+/// Takes a shard in that was cut from this library. Models, movements and vertices are moved.
 pub fn Library.merge(mut library: Library, move other: Library) {
     assert other.first == library.counts()
-    let shard = other
-    // The lists that both know belong to this library alone again.
-    shard.whole.clear()
-    for own in shard.models { library.models.push(own.clone()) }
-    for own in shard.movements { library.movements.push(own.clone()) }
-    for own in shard.shapes { library.shapes.push(own.clone()) }
+    let shard = move other
+    move_behind(mut library.models, mut shard.models)
+    move_behind(mut library.movements, mut shard.movements)
+    move_behind(mut library.shapes, mut shard.shapes)
     for own in shard.paints { library.paints.push(own) }
     for own in shard.pictures { library.pictures.push(own.clone()) }
     for own in shard.states { library.states.push(own.clone()) }
@@ -43,23 +63,30 @@ pub fn Library.merge(mut library: Library, move other: Library) {
     shard.failed.for_each { name, why => library.failed.insert(name.clone(), why.clone()) }
 }
 
+priv fn move_behind<T: std.Storable>(mut list: Vec<T>, mut other: Vec<T>) {
+    let turned: Vec<T> = Vec.with_capacity(other.len())
+    while !other.is_empty() { if move (try std.Vec.pop(mut other)) is .Ok(own) { turned.push(own) } }
+    while !turned.is_empty() { if move (try std.Vec.pop(mut turned)) is .Ok(own) { list.push(own) } }
+}
+
 /// The numbers of the models that it holds itself: of a shard the new ones, with what stands in for those of a visual mod. All of them go to
 /// the card and get their ways.
 pub fn Library.own_models(library: Library) -> Vec<u32> { [library.first.models + at.to_u32() for at in 0..library.models.len()] }
 
-/// Things by their numbers, wherever they are held.
-pub fn Library.model(library: Library, at: u32) -> view Model from { library } {
-    if at >= library.first.models { return library.models[(at - library.first.models).to_u64()] }
-    library.whole[0].model(at)
-}
-fn Library.movement_at(library: Library, at: u32) -> view Movement from { library } {
-    if at >= library.first.movements { return library.movements[(at - library.first.movements).to_u64()] }
-    library.whole[0].movement_at(at)
-}
+/// One of its own models by its number.
+pub fn Library.model(library: Library, at: u32) -> view Model from { library } { library.models[(at - library.first.models).to_u64()] }
+/// Of a shape before a shard's own only what it is like: its vertices are on the card.
 fn Library.shape_at(library: Library, at: u32) -> view Shape from { library } {
     if at >= library.first.shapes { return library.shapes[(at - library.first.shapes).to_u64()] }
     library.whole[0].shape_at(at)
 }
+fn Library.movement_at(library: Library, at: u32) -> view Movement from { library } {
+    if at >= library.first.movements { return library.movements[(at - library.first.movements).to_u64()] }
+    library.loan.at(at)
+}
+
+/// Things by their numbers, wherever they are held.
+fn Library.reads_recorded(library: Library, model: u32) -> bool { if model >= library.first.models { library.model(model).is_recorded } else { library.whole[0].recorded.contains(model) } }
 fn Library.picture_at(library: Library, at: u32) -> view PictureSource from { library } {
     if at >= library.first.pictures { return library.pictures[(at - library.first.pictures).to_u64()] }
     library.whole[0].picture_at(at)
@@ -74,6 +101,12 @@ fn Library.known_state(library: Library, name: str) -> Option<u32> {
 fn Library.known_movement(library: Library, key: str) -> Option<Option<u32>> {
     if library.movement_places.lookup(key) is .Some(at) { return .Some(at) }
     if library.whole.is_empty() { .None } else { library.whole[0].known_movement(key) }
+}
+/// Whether a movement has to be read: nobody has, or only the library has that a shard was cut from.
+fn Library.wants_movement(library: Library, key: str) -> bool {
+    let .Some(known) = library.known_movement(key) else { return true }
+    let .Some(at) = known else { return false }
+    at < library.first.movements && !library.loan.numbers.contains(at)
 }
 fn Library.known_shape(library: Library, key: ShapeKey) -> Option<u32> {
     if library.shape_places.lookup(key) is .Some(at) { return .Some(at) }
@@ -95,7 +128,7 @@ pub fn Art.shard(art: Art) -> Art { Art { first_buffer: art.first_buffer + art.b
 /// Takes in what a shard's art has brought. Its library is merged before or behind it, between the same two pictures.
 pub fn Art.merge(mut art: Art, move other: Art) {
     assert other.first_buffer == art.first_buffer + art.buffers.len().to_u32()
-    let shard = other
+    let shard = move other
     shard.whole.clear()
     while art.pictures.len() < shard.pictures.len() { art.pictures.push(.None) }
     while art.shapes.len() < shard.shapes.len() { art.shapes.push(.None) }
