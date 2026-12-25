@@ -57,7 +57,7 @@ priv fn write(mut frames: FrameWriter, move given: HourGiven, restarts: bool, be
 /// A clock whose hour is another one than the hour before.
 priv fn put_clock(rows: record.tables.TableRows, mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
     let .Clock(now) = rows else { return false }
-    let before = now[0].clone()
+    let before = now[0]
     before.hour = now[0].hour - 1
     record.rows.put_changes_from(now, [before], mut out)?
 }

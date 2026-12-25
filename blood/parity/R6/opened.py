@@ -28,8 +28,11 @@ def expect(what, found, wanted):
 def said(path):
     until = time.monotonic() + 20
     while time.monotonic() < until:
-        if path.exists() and (text := path.read_text(encoding="utf-8")):
-            return text
+        try:
+            if path.exists() and (text := path.read_text(encoding="utf-8")):
+                return text
+        except PermissionError:
+            pass  # it is being written just now
         time.sleep(0.005)
     return "nothing"
 

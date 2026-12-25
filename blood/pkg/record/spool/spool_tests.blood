@@ -21,7 +21,7 @@ priv fn a_frame(mut frames: record.frame.FrameWriter, branch: u64, hour: i32, re
     clock.play_session_started_at = 77
     let given = record.frame.HourGiven { branch, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
     given.tables[0] = .Whole(.Clock([clock]))
-    let before = clock.clone()
+    let before = clock
     before.hour = hour - 1
     let after: Option<(u64, i32)> = if restarts { .None } else { frames.last() }
     let made = frames.make(move given, after, { _, _ => .Ok(.None) }) { _, _, mut out => try record.rows.put_changes_from([clock], [before], mut out) }?
@@ -110,6 +110,13 @@ test "records out of order are refused" {
         assert (try writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "detach before initial keyframe"
         assert (try writer.append(Sealed.record(.Control(.Detach { session: 12, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "record belongs to another session"
         assert !writer.is_sync_due(4_999_999_999) && writer.is_sync_due(5_000_000_000) && !writer.is_sync_due(5_000_000_001)
+        // Nothing comes after the collector's last word.
+        writer.finish(0)?
+        writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, FIRST + 2, true)?], true, 0)?
+        writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)?
+        for late in [Sealed.record(a_witness(FIRST + 3))?, a_frame(mut frames, 1, FIRST + 3, false)?] {
+            assert (try writer.append(late, 0)) is .Err(why) && why.text() == "record after detach"
+        }
     }
 }
 
