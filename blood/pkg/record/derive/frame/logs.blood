@@ -43,13 +43,17 @@ priv fn log_at_hours(on: record.file.Recording, table: record.tables.Table, run:
     let found: Vec<Held> = []
     for at in 0..hours.len() {
         let stand = if stands[at].has_rows() && log.standing is .Unreadable(_) { stand_of(table, log.standing, hours[at]) } else { stands[at].clone() }
-        found.push(if stand.has_rows() { rows_of_hour(table, stand, described, log, sources, hours[at]) } else { Held.without(table, stand) })
+        if !stand.has_rows() {
+            found.push(Held.without(table, stand))
+            continue
+        }
+        found.push(rows_of_hour(table, stand, described, log, sources, hours[at]) catch { refused => Held.without(table, stand_of(table, .Unreadable(record.hour.Damage { epoch: .None, why: .Some(refused) }), hours[at])) })
     }
     found
 }
 
 /// The rows of one hour out of those of several. `sources` says where each column stands in the log.
-priv fn rows_of_hour(table: record.tables.Table, stand: Stand, described: [record.rows.Column], log: record.hour.LogAt, sources: [Option<u64>], hour: i32) -> Held {
+priv fn rows_of_hour(table: record.tables.Table, stand: Stand, described: [record.rows.Column], log: record.hour.LogAt, sources: [Option<u64>], hour: i32) -> Held fails { record.file.Refused } {
     let own = [at for at in 0..log.born.len() if log.born[at] == hour]
     let keys = [log.keys[at] for at in own]
     let columns: Vec<record.file.Plane> = []
@@ -60,8 +64,7 @@ priv fn rows_of_hour(table: record.tables.Table, stand: Stand, described: [recor
                 plane.push_unrecorded()
                 continue
             }
-            // It fails only over 4 GiB, and these bytes come from a plane that has no more.
-            plane.push_cell(log.columns[from], at) catch { _ => plane.push_unrecorded() }
+            plane.push_cell(log.columns[from], at)?
         }
         columns.push(move plane)
     }
