@@ -58,8 +58,9 @@ write(ROOT / "world/step.blood", "\n".join(o) + "\n")
 p = ['/// The still parts of the map, each once or not at all. `blood/apps/parity/M1/parts.py` wrote this file.', 'namespace map.world', '',
  '/// One list for each part. It holds the part once it is read, as the results of the layers do (`map.layers.run.LayerOut`).', 'pub struct Parts {']
 p += [f"    pub {snake(c)}: Vec<{t}>" for c, t, *_ in PARTS]
-p += ['    /// Why a part is not there, by its step. None for one that is there, or still being read.', '    faults: Vec<Option<str>>', '    /// What each part says of what it left out, by its step.', '    notes: Vec<Vec<str>>', '    /// How often a part arrived or turned out to be unreadable.', '    version: u64', '}', '', 'pub fn Parts.nothing() -> Parts {', '    Parts {']
-p += [f"        {snake(c)}: []" for c, *_ in PARTS] + ['        faults: Vec.from_fn(STEPS, { _ => Option.None }), notes: Vec.from_fn(STEPS, { _ => [] }), version: 0', '    }', '}', '']
+p += ['    /// Why a part is not there, by its step. None for one that is there, or still being read.', '    faults: Vec<Option<str>>', '    /// What each part says of what it left out, by its step.', '    notes: Vec<Vec<str>>', '    /// Goes up when a part arrives or turns out to be unreadable. It begins at a clock and not at 0: a view that outlives this map must never',
+      '    /// meet a number again that it knows from the one before.', '    version: u64', '}', '', 'pub fn Parts.nothing() -> Parts {', '    Parts {']
+p += [f"        {snake(c)}: []" for c, *_ in PARTS] + ['        faults: Vec.from_fn(STEPS, { _ => Option.None }), notes: Vec.from_fn(STEPS, { _ => [] }), version: std.perf.now_ns()', '    }', '}', '']
 p += ['/// Whether the part is there.', 'pub fn Parts.holds(parts: Parts, step: Step) -> bool {', '    match step {']
 p += [f"        .{c} => !parts.{snake(c)}.is_empty()" for c, *_ in PARTS] + ['    }', '}', '']
 p += ['/// Reads one part, on whichever thread this is.', 'fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Parts needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {', '    let out = Parts.nothing()', '    match step {']
