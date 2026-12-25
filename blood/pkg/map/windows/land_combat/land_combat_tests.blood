@@ -50,12 +50,12 @@ test "reasons of single tactics are told once with how many there are" {
     assert by_reason(["tactic two words: gone"]) == ["tactic two words: gone"]
 }
 
-priv fn side(committed: Vec<u64>) -> record.tables.domains.land.LandCombatSideDetails {
+priv fn side(committed: [u64]) -> record.tables.domains.land.LandCombatSideDetails {
     let own: record.tables.domains.land.LandCombatSideDetails = record.rows.Value.zero()
-    own.committed = committed
+    own.committed = committed.to_vec()
     own
 }
-priv fn details(attackers: Vec<u64>, defenders: Vec<u64>) -> record.tables.domains.land.LandCombatDetailsRow {
+priv fn details(attackers: [u64], defenders: [u64]) -> record.tables.domains.land.LandCombatDetailsRow {
     record.tables.domains.land.LandCombatDetailsRow {
         combat: 5, province: 40, phase: 0, width_factor: 10_000, attacker_bonus: 0, defender_bonus: 0, stored_terrain_valid: 0, stored_terrain_name: [], sides: [side(attackers), side(defenders)]
         tactic_inputs: record.rows.Value.zero(), border_war: .NotRecorded, side_inputs: .NotRecorded
@@ -67,10 +67,10 @@ priv fn fighter(side: u8, ordinal: u32, division: u64, role: u8, province: u32) 
         reinforcement_speed: .None, own: .None
     }
 }
-priv fn battle(rows: Vec<record.tables.domains.land.LandCombatDivisionRow>, all: Vec<record.tables.domains.land.LandCombatDetailsRow>) -> Battle {
+priv fn battle(rows: [record.tables.domains.land.LandCombatDivisionRow], all: [record.tables.domains.land.LandCombatDetailsRow]) -> Battle {
     let values: Vec<Option<record.tables.domains.land.LandCombatMemberValues>> = [.None for _ in rows]
     let order = ordered(rows)
-    Battle { id: 5, combats: [], details: all, sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members { rows, values }, order }
+    Battle { id: 5, combats: [], details: [row.clone() for row in all], sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members { rows: [row.clone() for row in rows], values }, order }
 }
 
 test "divisions are found by side and number, and their role tells where they stand when nobody recorded the lists" {
@@ -140,4 +140,19 @@ test "a tactic of the files is known by its number and its name, and what it doe
     // Less damage by the defender is good for the attacker, and bad for the defender.
     assert tactic_lines(words, "one", .Some(book.effects(1, "one")?), true)? == "One:Attacker good\nDefender good\n" && tactic_lines(words, "one", .Some(book.effects(1, "one")?), false)? == "One:Attacker bad\nDefender bad\n"
     assert tactic_lines(words, "one", .None, true)? == "One: undone"
+}
+
+test "a tactic that the country lacks names what unlocks it" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("TACTICS_LOCKED_BY_NOT_HANDLED", "Nothing unlocks it."), ("TACTICS_LOCKED_BY_TECH", r#"Unlocked by:$TECH$"#)])?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    assert locked_lines(words, [])? == "Nothing unlocks it.\n" && locked_lines(words, ["Mobile Warfare", "Blitzkrieg"])? == "Unlocked by:\nMobile Warfare\nBlitzkrieg\n"
+}
+
+test "in the event of a border war each country comes from its state, and the state from the enemy" {
+    let graph = border_scopes(3, 40, 7, 50)
+    assert graph.scopes[0].this == .Country(3) && graph.scopes[0].root == .Scope(1) && graph.scopes[0].r#from == .Scope(2)
+    let state = graph.linked(0, graph.scopes[0].r#from)?
+    assert graph.scopes[state].this == .State(40)
+    let enemy = graph.linked(state, graph.scopes[state].r#from)?
+    assert graph.scopes[enemy].this == .Country(7) && graph.scopes[graph.linked(enemy, graph.scopes[enemy].r#from)?].this == .State(50)
 }

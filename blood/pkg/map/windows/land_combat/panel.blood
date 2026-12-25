@@ -4,9 +4,9 @@ namespace map.windows.land_combat
 /// The texts of a part, and what of it could not be told.
 struct Told { text: str, missing: Vec<str> }
 
-fn Land.division_card(land: Land, division: u64) -> map.base.Tooltip {
+fn Land.division_card(land: Land, mut speech: map.windows.land_combat.host.Speech, division: u64) -> map.base.Tooltip {
     let out = map.base.Tooltip.default()
-    for (name, told_) in [("division stats", try land.panel_text(division)), ("division career", try land.career_text(division))] {
+    for (name, told_) in [("division stats", try land.panel_text(division)), ("division career", try land.career_text(mut speech, division))] {
         match told_ {
             .Ok(own) => {
                 out.line(true, 2, name, .Ok(own.text.clone()))
@@ -231,23 +231,29 @@ priv fn Land.attrition(land: Land, hour: KnownHour, unit: record.tables.domains.
     }
     if status.exercising != 0 && !has_way { total += limits.training }
     if state != 0 && land.is_contested(state)? {
-        let power = told(try map.base.sight.border_power(cards.border, frame, unit.logical_owner, links, state))?
-        total += map.windows.land_combat.texts.times(map.base.sight.enemy_ratio(power), limits.border_factor)
+        total += land.border_attrition(state, unit.logical_owner, limits.border_factor)?
     }
     map.windows.land_combat.texts.times(total, std.num.max(game.number.SCALE + told(try map.base.sight.panel_modifier(frame, registry, 0, identity, game.values.modifier_keys.ATTRITION))?, 0))
 }
 /// The number of the kind of ground of a province, 0 for none.
 priv fn Land.ground_kind(land: Land, province: u32) -> i32 fails { content.Refused } {
     let timing = land.timing() catch { content.Refused { .. } => fail content.Refused { why: "attrition terrain content unavailable" } }
-    let .Some(ground) = timing.map.terrain(province) else { fail content.Refused { why: "attrition selected terrain unavailable" } }
-    ground.index
+    let .Some(kind) = kind_in(timing, province) else { fail content.Refused { why: "attrition selected terrain unavailable" } }
+    kind
 }
+priv fn kind_in(timing: map.base.sight.MovementContent, province: u32) -> Option<i32> { if timing.map.terrain(province) is .Some(ground) { .Some(ground.index) } else { .None } }
 priv fn Land.state_attrition(land: Land, state: u32, unit: record.tables.domains.land.DivisionRow) -> i64 fails { content.Refused } {
     let row: record.tables.domains.world.StateRow = land.whole_row(state.to_u64(), "attrition state controller unavailable")?
     let (frame, links) = (land.frame(), land.desk.links)
     let shared = told(try record.derive.visibility.Shared.read(frame, links))?
     let relations = try record.derive.visibility.Relations.read(frame, links)
     told(try map.base.sight.state_attrition(frame, links, shared, relations, state, unit.roster_owner, row.controller))?
+}
+/// What a fight about the border costs a country in a state.
+priv fn Land.border_attrition(land: Land, state: u32, country: u32, factor: i64) -> i64 fails { content.Refused } {
+    let cards = land.desk.world.cards() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let power = told(try map.base.sight.border_power(cards.border, land.frame(), country, land.desk.links, state))?
+    map.windows.land_combat.texts.times(map.base.sight.enemy_ratio(power), factor)
 }
 /// Whether two countries fight about the border in a state.
 priv fn Land.is_contested(land: Land, state: u32) -> bool fails { content.Refused } {

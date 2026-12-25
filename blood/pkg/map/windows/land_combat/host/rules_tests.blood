@@ -14,7 +14,7 @@ test "a window stays where it was dragged, comes onto the screen, and goes aside
 }
 
 priv fn holder(scale: f32, clip: Option<[i32; 4]>) -> map.gui.files.Holder {
-    map.gui.files.Holder { path: map.gui.files.Spot { window: 1, at: 2 }, child: .None, content: [100, 100], origin: [10.0, 20.0], scale, logical: [10, 20], clip, opacity: 1.0, before: 0, position: .None }
+    map.gui.files.Holder { path: map.gui.files.Spot { window: 1, at: 2 }, child: .None, content: [100, 100], origin: [10.0, 20.0], scale, logical: [10, 20], clip, opacity: 1.0, before: 0, position: .None, within: 0 }
 }
 priv fn area(rect: [f32; 4], clip: Option<[i32; 4]>) -> map.gui.files.Region {
     map.gui.files.Region { path: map.gui.files.Spot { window: 3, at: 1 }, owner: .None, background: .None, scroll: .None, slide: .None, rect, clip, disabled: false, hit: .None }

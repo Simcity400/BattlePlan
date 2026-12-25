@@ -25,6 +25,8 @@ pub struct Desk {
     tag: view Result<str, str>
     /// None unless `wants_scripts` says that the window needs them.
     scripts: Option<script.texts.Texts>
+    effects: script.effects.Lent
+    events: view Map<Vec<u8>, Result<content.events.Event, str>>
     program: Option<view exe.auxiliary.Tables>
 }
 /// The still map and the rows, for the questions that cards and windows share.
@@ -64,6 +66,21 @@ pub fn Desk.medals(desk: Desk) -> view content.military.unit_medals.Medals from 
 pub fn Desk.texts(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } {
     let .Some(own) = desk.scripts else { fail content.Refused { why: "the scripts' world of the hour was not read for this window" } }
     own
+}
+/// What the effects of scripts are told with: `source` is where they stand in the files, `country` the one they are told to. What this lacks the room reads after the writing, and has it written again.
+fn Desk.telling(desk: Desk, mut speech: Speech, source: str, country: u32) -> script.effects.Telling from { desk, source } fails { content.Refused } {
+    speech.wants_scripts = true
+    script.effects.Telling.of(desk.texts()?.about(country).seen_by(country), desk.effects, source, country)
+}
+/// An event of the files. The first time it is refused, and read after the writing.
+fn Desk.event(desk: Desk, mut speech: Speech, id: Vec<u8>) -> view content.events.Event from { desk } fails { content.Refused } {
+    let .Some(read) = desk.events.get_view(id) else {
+        speech.wanted_events.push(id.clone())
+        // Whoever tells of an event tells what it does.
+        speech.wants_scripts = true
+        fail content.Refused { why: "event ${std.text.from_utf8_lossy(id)} was not read yet" }
+    }
+    map.windows.land_combat.texts.known(read)?
 }
 /// The tag of the country that looks, whose wording counts, or why it has none.
 pub fn Desk.viewing_tag(desk: Desk) -> Result<str, str> { desk.tag.to_owned() }
@@ -336,5 +353,11 @@ pub struct Speech {
     names: map.cards.CountryWords
     /// What the windows of regions go on from.
     regions: map.windows.regions.RegionRoom
+    /// The effects of scripts, and what telling them lacked.
+    teller: script.effects.Describer
+    /// The events that somebody asked for and nobody had read.
+    wanted_events: Vec<Vec<u8>> = []
+    /// Whether somebody asked for the scripts' world.
+    wants_scripts: bool = false
 }
-pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new(), names: map.cards.CountryWords.new(), regions: map.windows.regions.RegionRoom.new() } }
+pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new(), names: map.cards.CountryWords.new(), regions: map.windows.regions.RegionRoom.new(), teller: script.effects.Describer.new() } }

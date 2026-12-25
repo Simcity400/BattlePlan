@@ -1,7 +1,7 @@
 /// The career of a division for its card: what it lost and learned, its battles, and its medals with what they give (Rust: `division_tooltips::history`).
 namespace map.windows.land_combat
 
-fn Land.career_text(land: Land, division: u64) -> Told fails { content.Refused } {
+fn Land.career_text(land: Land, mut speech: map.windows.land_combat.host.Speech, division: u64) -> Told fails { content.Refused } {
     let (frame, words) = (land.frame(), land.words())
     if frame.table(.DivisionHistory) is .None { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
     if frame.table(.DivisionHistory) is .Some(held) && held.stand is .NotRecorded { .. } { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
@@ -20,7 +20,7 @@ fn Land.career_text(land: Land, division: u64) -> Told fails { content.Refused }
     }
     out.text = "${out.text}${words.say("NUM_OF_MEDALS_UI", [("VALUE", .Int32(rows[0].amount))])?}\n"
     land.events(mut out, rows)?
-    land.awards(mut out, rows, division)?
+    land.awards(mut out, mut speech, rows, division)?
     out
 }
 
@@ -63,7 +63,7 @@ priv fn Land.foe_name(land: Land, country: u32) -> str fails { content.Refused }
 // Its medals
 
 @overflow(wrap)
-priv fn Land.awards(land: Land, mut out: Told, rows: [record.tables.domains.land.DivisionHistoryRow], division: u64) fails { content.Refused } {
+priv fn Land.awards(land: Land, mut out: Told, mut speech: map.windows.land_combat.host.Speech, rows: [record.tables.domains.land.DivisionHistoryRow], division: u64) fails { content.Refused } {
     // How often each medal came already: each further one gives half of the one before.
     let counts: std.BTreeMap<i32, i64> = std.BTreeMap.new()
     let is_first = true
@@ -80,8 +80,11 @@ priv fn Land.awards(land: Land, mut out: Told, rows: [record.tables.domains.land
         let ordinal = row.medal_definition ?? -1
         let count = counts.get_cloned(ordinal) ?? 0
         counts.insert(ordinal, count + 1)
-        match (try land.medal_lines(mut out.missing, row, division, count)) {
-            .Ok(lines) => { out.text = "${out.text}$lines" }
+        match (try land.medal_lines(mut speech, row, division, count)) {
+            .Ok(own) => {
+                out.text = "${out.text}${own.text}"
+                for why in own.missing { out.missing.push(why.clone()) }
+            }
             .Err(refusal) => out.missing.push(refusal.why.clone())
         }
     }
@@ -96,9 +99,9 @@ priv fn Land.medal_name(land: Land, row: record.tables.domains.land.DivisionHist
     let key = land.medal_token(row, "division history medal identity unavailable", "division history medal lexical token unavailable")?
     land.words().token(key, [])?
 }
-/// What a medal gives the division and its commander. `before`: how many of the same it had already.
+/// What a medal gives the division and its commander, and what its files do besides when it is given. `before`: how many of the same it had already.
 @overflow(wrap)
-priv fn Land.medal_lines(land: Land, mut missing: Vec<str>, row: record.tables.domains.land.DivisionHistoryRow, division: u64, before: i64) -> str fails { content.Refused } {
+priv fn Land.medal_lines(land: Land, mut speech: map.windows.land_combat.host.Speech, row: record.tables.domains.land.DivisionHistoryRow, division: u64, before: i64) -> Told fails { content.Refused } {
     let divisor = game.number.power(200_000, before * game.number.SCALE)
     let share = game.number.fraction(game.number.SCALE, divisor) catch { game.number.Trapped {} => fail content.Refused { why: map.windows.land_combat.texts.DIVISION_STOPS.clone() } }
     let scale = map.windows.land_combat.texts.times(share, row.multiplier)
@@ -107,15 +110,35 @@ priv fn Land.medal_lines(land: Land, mut missing: Vec<str>, row: record.tables.d
     let token = land.medal_token(row, "awarded medal token unavailable", "awarded medal lexical identity unavailable")?
     let .Some(ordinal) = row.medal_definition else { fail content.Refused { why: "awarded medal definition unavailable" } }
     let medal = land.desk.medals()?.get(ordinal, token)?
-    for why in medal.refusals { missing.push(why.clone()) }
-    let text = ""
+    let out = Told { text: "", missing: [why.clone() for why in medal.refusals] }
     for (is_leader, heading, own_scale) in [(false, "UNIT_MODIFIER_MEDALS", scale), (true, "COMMANDER_MODIFIER_MEDALS", game.number.SCALE)] {
         let (block, dropped) = map.windows.land_combat.texts.Block.build(definitions, if is_leader { medal.leader } else { medal.unit })?
-        for name in dropped { missing.push("medal modifier $name has no recorded definition") }
+        for name in dropped { out.missing.push("medal modifier $name has no recorded definition") }
         let lines = block.describe(definitions, words, map.windows.land_combat.texts.Describing { scale: own_scale, mask: 2 })?
-        if !lines.is_empty() { text = "$text${words.say(heading, [])?}\n$lines\n" }
+        if !lines.is_empty() { out.text = "${out.text}${words.say(heading, [])?}\n$lines\n" }
     }
-    // What the files do besides when it is given is told by the effects of scripts, which this window does not ask yet.
-    if !medal.on_grant.is_empty() || medal.officer_xp is .Some(_) { missing.push("medal ${std.text.from_utf8_lossy(token)}: its effects when it is granted to division $division are not told yet") }
-    text
+    if !medal.on_grant.is_empty() || medal.officer_xp is .Some(_) { land.tell_grant(mut out, mut speech, medal, std.text.from_utf8_lossy(token), division)? }
+    out
+}
+/// What happens when a medal is given: the officer learns something, and the effects of the files. They are told to the country that has the division.
+priv fn Land.tell_grant(land: Land, mut out: Told, mut speech: map.windows.land_combat.host.Speech, medal: content.military.unit_medals.Medal, name: str, division: u64) fails { content.Refused } {
+    let unit: record.tables.domains.land.DivisionRow = land.whole_row(division, "medal unit owner unavailable")?
+    told(try land.frame().check_complete(.CountryLinks))?
+    let .Some(owner) = land.desk.links.slot(unit.roster_owner) else { fail content.Refused { why: "medal unit owner link unavailable" } }
+    let telling = land.desk.telling(mut speech, medal.source, owner)?
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Unit(division))])
+    let described = telling.describe(mut speech.teller, mut speech.expander, medal.on_grant, mut graph)
+    if lent(medal.officer_xp) is .Some(value) {
+        match (try officer_experience(telling.texts.given, value, division)) {
+            .Ok(amount) => { out.text = "${out.text}${land.words().say("DIVISIONAL_COMMAND_EXTRA_EXPERIENCE", [("VALUE", .Fixed5(amount))])?}" }
+            .Err(refusal) => out.missing.push("medal $name promotion officer_xp: ${refusal.why}")
+        }
+    }
+    out.text = "${out.text}${land.words().say("FROM_EFFECTS_DIVC", [])?}${described.text}"
+    for (why, count) in described.refusals.entries_cloned() { for _ in 0..count { out.missing.push(why.clone()) } }
+}
+priv fn officer_experience(given: script.triggers.Given, value: content.parser.Value, division: u64) -> i64 fails { content.Refused } {
+    let .Some(word) = value.scalar() else { fail content.Refused { why: "medal officer_xp expression has unsupported non-scalar form" } }
+    let e = script.triggers.Evaluator.new()
+    e.scoped_value(given, word, script.triggers.Scopes.of(.Unit(division))) catch { failure => fail content.Refused { why: failure.message.clone() } }
 }

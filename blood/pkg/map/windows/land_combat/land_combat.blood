@@ -204,11 +204,11 @@ pub fn marker_card(desk: map.windows.land_combat.host.Desk, mut speech: map.wind
     land.battle_card(mut speech, battle)
 }
 /// What the card of a division gets below M18's text.
-pub fn division_panel(desk: map.windows.land_combat.host.Desk, mut _speech: map.windows.land_combat.host.Speech, division: u64) -> map.base.Tooltip {
+pub fn division_panel(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, division: u64) -> map.base.Tooltip {
     let land = Land.of(desk) catch { content.Refused { why } => {
         let out = map.base.Tooltip.default()
         out.refuse("division card", why)
         return out
     } }
-    land.division_card(division)
+    land.division_card(mut speech, division)
 }

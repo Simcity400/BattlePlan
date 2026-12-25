@@ -221,7 +221,7 @@ priv fn TacticKit.entry(kit: TacticKit, at: u64, chance: Option<i64>, unlocked: 
     tell(mut row, "tactics_name", mut unavailable, "$what name", try named(words, "HEADER", "KEY", kit.candidates[at].token))
     match rules.picture {
         .Ok(held) => {
-            let picture = held.to_owned()
+            let picture = held.clone()
             if kit.land.desk.has_sprite(picture) { row.set_sprite("tactics_icon", picture) } else { withhold(mut row, "tactics_icon", mut unavailable, "$what picture: the content lacks sprite $picture") }
         }
         .Err(why) => withhold(mut row, "tactics_icon", mut unavailable, "$what picture: $why")
@@ -252,7 +252,7 @@ priv fn append(mut text: str, mut unavailable: Unavailable, tactic: str, part: s
 priv fn TacticKit.bind_entry_hover(kit: TacticKit, mut row: map.windows.land_combat.host.Values, mut speech: map.windows.land_combat.host.Speech, texts: Option<script.texts.Texts>, at: u64, weights: [Option<i64>], unlocked: Option<bool>, mut unavailable: Unavailable) {
     let name = kit.name(at)
     let (text, later): (Option<str>, str) = (.None, "")
-    match (try kit.main_text(at, unlocked, mut unavailable)) {
+    match (try kit.main_text(mut speech, at, unlocked, mut unavailable)) {
         .Ok(own) => { text = .Some(own.clone()) }
         .Err(refusal) => unavailable.note("tactic $name's immediate hover: ${refusal.why}")
     }
@@ -267,9 +267,9 @@ priv fn TacticKit.bind_entry_hover(kit: TacticKit, mut row: map.windows.land_com
     row.set_hover("", text, .Some(later))
 }
 /// What the tactic does and which others undo it, or what unlocks it.
-priv fn TacticKit.main_text(kit: TacticKit, at: u64, unlocked: Option<bool>, mut unavailable: Unavailable) -> str fails { content.Refused } {
+priv fn TacticKit.main_text(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, at: u64, unlocked: Option<bool>, mut unavailable: Unavailable) -> str fails { content.Refused } {
     let .Some(is_ours) = unlocked else { fail content.Refused { why: "the viewing country's tactic unlock is unavailable" } }
-    if !is_ours { return kit.locked_text(at)? }
+    if !is_ours { return kit.locked_text(mut speech, at, mut unavailable)? }
     let rules = kit.rules(at)?
     let text = "${tactic_lines(kit.land.words(), kit.candidates[at].token, .Some(rules.effects), rules.for_attacker)?}\n"
     let name = kit.name(at)
@@ -277,8 +277,21 @@ priv fn TacticKit.main_text(kit: TacticKit, at: u64, unlocked: Option<bool>, mut
     append(mut text, mut unavailable, name, "counters", try kit.undoes(at))
     text
 }
-/// What unlocks a tactic that the country lacks. Which doctrines do is told by the effects of scripts, which this window does not ask yet.
-priv fn TacticKit.locked_text(kit: TacticKit, at: u64) -> str fails { content.Refused } { fail content.Refused { why: "the doctrines that unlock tactic ID ${kit.candidates[at].id} are not told yet" } }
+/// What unlocks a tactic that the country lacks: the doctrines, milestones and rewards.
+priv fn TacticKit.locked_text(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, at: u64, mut unavailable: Unavailable) -> str fails { content.Refused } {
+    let (desk, book): (map.windows.land_combat.host.Desk, view TacticBook) = (kit.land.desk, kit.land.part.tactics)
+    let telling = desk.telling(mut speech, "common/combat_tactics.txt", desk.viewer.ours)?
+    let missing: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let sources = try script.effects.Telling { nato_counters: desk.asked.nato, ..telling }.tactic_sources(mut speech.teller, mut speech.expander, desk.viewer.ours, kit.candidates[at].id, { name => try book.named(name) }, mut missing)
+    for (why, count) in missing.entries_cloned() { unavailable.note("tactic ${kit.name(at)}'s doctrine source hover ($count): $why") }
+    locked_lines(kit.land.words(), (move sources)?)?
+}
+fn locked_lines(words: map.windows.land_combat.texts.Wording, sources: [str]) -> str fails { content.Refused } {
+    if sources.is_empty() { return "${words.say("TACTICS_LOCKED_BY_NOT_HANDLED", [])?}\n" }
+    let names = ""
+    for source in sources { names.push("\n$source") }
+    "${words.say("TACTICS_LOCKED_BY_TECH", [("TECH", .Text(names))])?}\n"
+}
 priv fn TacticKit.counter_of(kit: TacticKit, rules: TacticRules) -> i32 fails { content.Refused } { if rules.countered_by.is_empty() { 0 } else { kit.land.part.tactics.named(rules.countered_by)? } }
 priv fn TacticKit.undone_by(kit: TacticKit, at: u64) -> str fails { content.Refused } {
     let counter = kit.counter_of(kit.rules(at)?)?
