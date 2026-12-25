@@ -141,7 +141,7 @@ test "a hostile keybind_profile in settings.txt cannot escape keybind_profiles" 
         std.sys.Fs.write("$root/game/keybinds/a.txt", b"one={ primary=\"A\" }\n")?
         std.sys.Fs.write("$root/user/secret.txt", b"one={ primary=\"LEAKED\" }\n")?
         std.sys.Fs.write("$root/user/keybind_profiles/foo..txt", b"one={ primary=\"DOT\" }\n")?
-        for name in ["../secret", "C:x", "\\\\server\\x", "a/../../secret", "foo."] {
+        for name in ["../secret", "C:x", "\\\\server\\x", "a/../../secret"] {
             let escaped = name.replace("\\", "\\\\")
             std.sys.Fs.write("$root/user/settings.txt", std.bytes.of_str("keybind_profile=\"$escaped\"\n"))?
             let binds = content.settings.keybinds.read_keybinds("$root/game", "$root/user")?
@@ -149,6 +149,10 @@ test "a hostile keybind_profile in settings.txt cannot escape keybind_profiles" 
             assert one == content.settings.keybinds.Keybind { file: "a.txt", keys: ["A"] }
             assert binds.notices == ["Keybind Profile “$name” Not Found"]
         }
+        // The file's own name counts, and that ends in `.txt`.
+        std.sys.Fs.write("$root/user/settings.txt", b"keybind_profile=\"foo.\"\n")?
+        let dotted = content.settings.keybinds.read_keybinds("$root/game", "$root/user")?
+        assert (dotted.named.get_cloned("one") ?? content.settings.keybinds.Keybind.default()).keys == ["DOT"]
         std.sys.Fs.write("$root/user/settings.txt", b"keybind_profile=\"a\0b\"\n")?
         assert refusal(try content.settings.keybinds.read_keybinds("$root/game", "$root/user")).contains("NUL byte")
     }

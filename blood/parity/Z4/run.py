@@ -262,7 +262,9 @@ def failed(what, log):
 
 
 def remove_tree(folder):
-    target = Path(f"\\\\?\\{folder.resolve()}") if os.name == "nt" and not str(folder).startswith("\\\\?\\") else folder
+    whole = str(folder.resolve())
+    long = whole if whole.startswith("\\\\?\\") else f"\\\\?\\UNC\\{whole[2:]}" if whole.startswith("\\\\") else f"\\\\?\\{whole}"
+    target = Path(long) if os.name == "nt" else folder
     shutil.rmtree(target, ignore_errors=True)
 
 

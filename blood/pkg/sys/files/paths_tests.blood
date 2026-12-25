@@ -52,13 +52,19 @@ test "join_in resolves dot and parent segments lexically inside Windows long for
     assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\sub", "../../a.txt") == "\\\\?\\UNC\\server\\share\\a.txt"
     assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\sub", "..") == "\\\\?\\UNC\\server\\share\\"
     assert join_in(.Windows, "\\\\.\\C:\\work\\sub", "../a.txt") == "\\\\.\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\D:\\Été", "a.txt") == "\\\\?\\D:\\Été\\a.txt"
+    assert join_in(.Windows, "\\\\?\\unc\\server\\share", "../a.txt") == "\\\\?\\unc\\server\\share\\a.txt"
 }
 
 test "join_inside_in refuses traversal, drive, UNC, NUL and trailing-dot names on both OSes" {
-    for bad in ["", "../x", "C:x", "\\\\server\\x", "a/../../b", "a\0b", "foo.", "a./b", ".", "..", "/etc", "a//b", "a/"] {
+    for bad in ["", "../x", "C:x", "\\\\server\\x", "a/../../b", "a\0b", ".", "..", "/etc", "a//b", "a/"] {
         assert join_inside_in(.Windows, "C:\\work", bad) is .None
         assert join_inside_in(.Windows, "\\\\?\\C:\\work", bad) is .None
         assert join_inside_in(.Posix, "/work", bad) is .None
+    }
+    for bad in ["foo.", "a./b", "..."] {
+        assert join_inside_in(.Windows, "C:\\work", bad) is .None
+        assert join_inside_in(.Posix, "/work", bad) == .Some("/work/$bad")
     }
     assert join_inside_in(.Windows, "C:\\work", "sub/a.txt") == .Some("C:\\work\\sub\\a.txt")
     assert join_inside_in(.Windows, "\\\\?\\C:\\work", "sub/a.txt") == .Some("\\\\?\\C:\\work\\sub\\a.txt")

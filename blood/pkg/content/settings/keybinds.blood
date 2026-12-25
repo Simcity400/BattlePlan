@@ -45,7 +45,7 @@ priv fn Keybinds.with_profile(mut binds: Keybinds, user: str, profile: (str) -> 
     if name.len() == 0 { return }
     let own = sys.files.join(user, "keybind_profiles")
     let file = "$name.txt"
-    let safe = !name.contains("/") && !name.contains("\\") && sys.files.join_inside(own, name).is_some()
+    let safe = !name.contains("/") && !name.contains("\\") && sys.files.join_inside(own, file).is_some()
     let found: Option<Vec<u8>> = if safe {
         if is_file(sys.files.join(own, file)) { .Some(read_file(own, file)?) } else { profile(file)? }
     } else { .None }

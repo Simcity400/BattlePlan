@@ -9,16 +9,17 @@ namespace sys.files
 pub fn join(folder: str, name: str) -> str { join_in(std.path.host_flavor(), folder, name) }
 
 /// Joins `folder` and `relative` for the host OS, refusing any name that can leave `folder`
-/// (`..`, `.`, leading `/` or `\`, `:`, NUL or control bytes, empty segments, or a trailing `.`).
+/// (`..`, `.`, leading `/` or `\`, `:`, NUL or control bytes, empty segments, on Windows also a trailing `.`).
 pub fn join_inside(folder: str, relative: str) -> Option<str> { join_inside_in(std.path.host_flavor(), folder, relative) }
 
 /// Like `join_inside`, under `flavor`.
 pub fn join_inside_in(flavor: std.path.PathFlavor, folder: str, relative: str) -> Option<str> {
-    if !is_safe_relative(relative) { return .None }
+    if !is_safe_relative(flavor, relative) { return .None }
     .Some(join_in(flavor, folder, relative))
 }
 
-priv fn is_safe_relative(relative: str) -> bool {
+/// Windows drops a dot at the end of a name, so there `foo.` is another file's name; elsewhere only `.` and `..` lead away.
+priv fn is_safe_relative(flavor: std.path.PathFlavor, relative: str) -> bool {
     let bytes: [u8] = relative
     if bytes.is_empty() || bytes[0] == '/' || bytes[0] == '\\' { return false }
     let from: u64 = 0
@@ -29,7 +30,9 @@ priv fn is_safe_relative(relative: str) -> bool {
             if b < 32 || b == 127 || b == ':' { return false }
             to += 1
         }
-        if to == from || bytes[to - 1] == '.' { return false }
+        if to == from { return false }
+        let is_dots = to - from <= 2 && bytes[from] == '.' && bytes[to - 1] == '.'
+        if is_dots || (flavor is .Windows && bytes[to - 1] == '.') { return false }
         from = to + 1
     }
     true
@@ -105,7 +108,8 @@ priv fn clean_win_child(name: str) -> str {
 
 priv fn verbatim_root_end(path: str) -> u64 {
     let bytes: [u8] = path
-    if bytes.len() >= 8 && std.text.eq_ignore_ascii_case(path[4..8], "UNC\\") {
+    // By bytes: the fourth one behind the prefix may stand in the middle of a letter (`\\?\D:\Été`).
+    if bytes.len() >= 8 && (bytes[4] | 32) == 'u' && (bytes[5] | 32) == 'n' && (bytes[6] | 32) == 'c' && bytes[7] == '\\' {
         let at: u64 = 8
         while at < bytes.len() && bytes[at] != '\\' { at += 1 }
         if at >= bytes.len() { return bytes.len() }
