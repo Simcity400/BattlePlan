@@ -116,7 +116,11 @@ fn SeaPlateWindows.renew(mut own: SeaPlateWindows) {
 
 /// Lets go of the windows whose task force is gone. As long as not all were recorded nobody knows which are.
 priv fn SeaPlateWindows.let_go(mut own: SeaPlateWindows, made: map.layers.counters.Made) {
-    let .Some(forces) = made.naval_forces else { return }
+    let .Some(forces) = made.naval_forces else {
+        // The layer may count anew when it comes back.
+        own.kept_for = 0
+        return
+    }
     if !forces.are_all_recorded || own.kept_for == made.versions[9] { return }
     own.kept_for = made.versions[9]
     let count = own.tiles.len()

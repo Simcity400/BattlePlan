@@ -205,6 +205,10 @@ fn MissionWindows.show(mut windows: MissionWindows, ask: NavyAsk, still: map.cou
     if made is .Some(all) && runs {
         windows.lay_out(all, ask, still, is_strategic)
         windows.find_seen(ask, still, mut canvas.notes)
+    } else {
+        // A layer that went and comes back may reach a number that it had before: nothing is taken for the same over that time.
+        windows.laid = .None
+        for slot in mut windows.slots { slot.filled_of = .None }
     }
     if windows.owners.is_empty() && (windows.view_.pools.is_empty() || windows.view_.pools[0].live.is_empty()) {
         // Nobody wants a window and nobody has one.
