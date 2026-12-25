@@ -1,0 +1,306 @@
+/// `economy.licence-totals`: how much industry one country has paid another for a licence, and how much it has made under it, in all and now.
+///
+/// It counts as `trade_totals.blood` does. A pair whose payment or production is not known in some hour has a lower bound in both sums.
+namespace facts.economy
+
+/// What a design was called from an hour on. `text`: a place in `LicenceRates.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct NamedDesign { pub variant: u64, pub hour: i32, pub text: u32 }
+/// Why lines of a country stand under no single licence, from an hour on: several name the design, or none.
+@derive(Copy, Eq, record.rows.Value)
+pub struct LooseStep { pub to: u32, pub design: u64, pub hour: i32, pub several: bool }
+/// The keys of the rates: who gives, or `facts.shared.NO_GIVER`; who gets; and the design. The first measure is what is paid, the second
+/// what is made, which is industry already.
+@derive(Eq, record.rows.Value)
+pub struct LicenceRates {
+    pub inputs: facts.shared.RateInputs
+    /// Why powers were not known (`POWER_UNREAD`).
+    pub unread: Vec<Vec<u8>>
+    /// By design and hour, and by country, design and hour.
+    pub designs: Vec<NamedDesign>
+    pub loose: Vec<LooseStep>
+    pub texts: Vec<Vec<u8>>
+}
+const PAID: u32 = 0
+const MADE: u32 = 1
+fn LicenceRates.nothing() -> LicenceRates { LicenceRates { inputs: no_inputs(), unread: [], designs: [], loose: [], texts: [] } }
+impl facts.sweep.Lasting for LicenceRates {
+    fn name() -> str { "licence-rates" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: LicenceRates, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        are_sound_inputs(found.inputs, found.unread.len(), first, through) && found.designs.all({ own => own.text.to_u64() < texts && own.hour >= first && own.hour <= through })
+            && found.loose.all({ own => own.hour >= first && own.hour <= through })
+    }
+    fn memory(found: LicenceRates) -> u64 {
+        inputs_bytes(found.inputs) + facts.sweep.texts_bytes(found.unread) + facts.sweep.list_bytes(found.designs) + facts.sweep.list_bytes(found.loose) + facts.sweep.texts_bytes(found.texts)
+    }
+}
+/// The rates in industry, once a run when a recording is opened (`Dataset.join_log`).
+pub fn LicenceRates.priced(found: LicenceRates) -> facts.shared.RateRows needs { facts.kit.Content } {
+    let speed = facts.shared.CivilianSpeed.read()
+    // What is made is industry already.
+    found.inputs.priced(2, false, { input => if input.measure == MADE { facts.shared.Rate.Known(input.count) } else { industry_of(input, found.unread, speed, "licensee", false) } })
+}
+
+pub struct LicenceSweep {
+    holders: facts.sweep.Holders
+    outputs: facts.shared.CivilianOutputs
+    /// Of the licensees that pay, by their numbers in the game.
+    known: Map<u32, PowerOf>
+    /// The licences of the hour, with what is made under them.
+    licensing: Licensing
+    lines: LicensedLines
+    names: DesignTexts
+    /// What each design is called now, those that stand in the hour's rows, and those that nobody could name yet.
+    called: Map<u64, KeptDesign>
+    live: std.BTreeSet<u64>
+    unread: std.BTreeSet<u64>
+    several: Map<(u32, u64), bool>
+    book: InputBook
+    found: LicenceRates
+}
+pub fn LicenceSweep.new() -> LicenceSweep {
+    LicenceSweep {
+        holders: facts.sweep.Holders.nothing(), outputs: facts.shared.CivilianOutputs.new(.Err(""), "licensee"), known: Map.new()
+        licensing: Licensing { held: [], pairs: [], loose: [], unread: .None, in_part: Set.new(), unplaced: 0 }, lines: LicensedLines { states: [], running: [] }
+        names: DesignTexts.new(), called: Map.new(), live: std.BTreeSet.new(), unread: std.BTreeSet.new(), several: Map.new(), book: InputBook.new(), found: LicenceRates.nothing()
+    }
+}
+pub fn LicenceSweep.found(mut sweep: LicenceSweep) -> LicenceRates { std.mem.replace(mut sweep.found, LicenceRates.nothing()) }
+impl facts.sweep.Sweep for LicenceSweep {
+    fn reads(_sweep: LicenceSweep) -> Vec<facts.kit.Field> {
+        let fields = licences_reads()
+        for field in facts.shared.design_reads() { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: LicenceSweep, mut past: facts.sweep.Past) {
+        let _ = sweep.holders.follow(past)
+        let why: Option<str> = sweep.holders.refused.clone()
+        for (table, what) in [(facts.kit.PRODUCTION_LICENSE_RECORDS, "Licences are"), (facts.kit.COUNTRY_LINKS, "Which country each licence names is")] {
+            if why is .None && !past.at(table).complete() { why = .Some(past.at(table).stand.refused(what).why) }
+        }
+        if why is .Some(text) { sweep.book.blind(past.hour, text); return }
+        let anew = past.whole || sweep.book.is_dark
+        let is_moved = anew
+        if anew || has_moved(past, facts.kit.PRODUCTION_LICENSE_RECORDS) || has_moved(past, facts.kit.COUNTRY_LINKS) {
+            sweep.licensing = Licensing.of_licences(past.tables)
+            is_moved = true
+        }
+        if sweep.lines.follow(past, anew) { is_moved = true }
+        if sweep.forget_powers(past, anew) { is_moved = true }
+        if is_moved { sweep.count(past.tables, past.hour) }
+        sweep.rename(past, is_moved)
+    }
+    fn wake(_sweep: LicenceSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: LicenceSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: LicenceSweep, _through: i32) {
+        let (inputs, unread) = sweep.book.finish()
+        sweep.found.inputs = inputs
+        sweep.found.unread = unread
+        sweep.found.designs.sort_by { a, b => a.variant.cmp(b.variant).then(a.hour.cmp(b.hour)) }
+        sweep.found.loose.sort_by { a, b => a.to.cmp(b.to).then(a.design.cmp(b.design)).then(a.hour.cmp(b.hour)) }
+        sweep.found.texts = std.mem.replace(mut sweep.names.texts, [])
+    }
+}
+
+/// Which production lines run on a licence. Most do not, and of those nothing that moves has to be looked at.
+struct LicensedLines {
+    /// By row of the lines: 0 nobody has looked, 1 it does not or nobody knows, 2 it does.
+    states: Vec<u8>
+    /// The rows of those that do.
+    running: Vec<u32>
+}
+priv const NOT_LOOKED: u8 = 0
+priv const NOT_LICENSED: u8 = 1
+priv const RUNS_LICENSED: u8 = 2
+priv fn LicensedLines.state(lines: LicensedLines, row: u32) -> u8 { if row.to_u64() < lines.states.len() { lines.states[row.to_u64()] } else { NOT_LOOKED } }
+priv fn LicensedLines.set(mut lines: LicensedLines, row: u32, state: u8) {
+    while lines.states.len() <= row.to_u64() { lines.states.push(NOT_LOOKED) }
+    lines.states[row.to_u64()] = state
+}
+/// Looks at the lines that moved, or with `anew` at all. True when something is made under a licence that was not before, or no longer, or
+/// at another pace.
+priv fn LicensedLines.follow(mut lines: LicensedLines, past: facts.sweep.Past, anew: bool) -> bool {
+    let table: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINES)
+    let modifiers: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINE_MODIFIERS)
+    let moves = past.moves(facts.kit.PRODUCTION_LINES)
+    let told = past.moves(facts.kit.PRODUCTION_LINE_MODIFIERS)
+    let is_readable = table.complete() && modifiers.complete()
+    if !is_readable {
+        lines.states = []
+        lines.running = []
+        return anew || moves.stood || told.stood
+    }
+    let is_another = anew || moves.stood || told.stood
+    if is_another { lines.states = [] }
+    let rows: Vec<u32> = if is_another { table.rows() } else { moves.touched.clone() }
+    if !is_another {
+        for row in moves.died {
+            if lines.state(row) == RUNS_LICENSED { is_another = true }
+            lines.set(row, NOT_LOOKED)
+        }
+        for row in told.all() {
+            let key = modifiers.key(row)
+            let .Some(line) = table.find(key.high, key.low) else { continue }
+            let before = lines.state(line)
+            let now = licensed_state(table, modifiers, line)
+            if (before == RUNS_LICENSED) != (now == RUNS_LICENSED) { is_another = true }
+            lines.set(line, now)
+        }
+    }
+    for row in rows {
+        if lines.state(row) == NOT_LOOKED { lines.set(row, licensed_state(table, modifiers, row)) }
+        if lines.state(row) == RUNS_LICENSED { is_another = true }
+    }
+    if is_another { lines.running = [row.to_u32() for row in 0..lines.states.len() if lines.states[row] == RUNS_LICENSED] }
+    is_another
+}
+priv fn licensed_state(lines: facts.kit.TableAt, modifiers: facts.kit.TableAt, line: u32) -> u8 {
+    let key = lines.key(line)
+    let .Some(row) = modifiers.find(key.high, key.low) else { return NOT_LICENSED }
+    if (modifiers.number(LINE_LICENSED, row) ?? 0) != 0 { RUNS_LICENSED } else { NOT_LICENSED }
+}
+/// Forgets the powers that moved. True when that of a licensee who pays is among them.
+priv fn LicenceSweep.forget_powers(mut sweep: LicenceSweep, past: facts.sweep.Past, anew: bool) -> bool {
+    let powers = past.moves(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+    if anew || powers.stood { sweep.known = Map.new(); return true }
+    let was_asked = false
+    for row in powers.all() { if sweep.known.remove(past.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS).key(row).low.to_u32()) is .Some(_) { was_asked = true } }
+    was_asked
+}
+
+/// Puts in what every pair pays and makes in this hour.
+priv fn LicenceSweep.count(mut sweep: LicenceSweep, tables: facts.kit.Tables, hour: i32) {
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
+    let unread: Option<str> = .None
+    for table in [facts.kit.PRODUCTION_LINES, facts.kit.PRODUCTION_LINE_MODIFIERS] { if unread is .None && !tables.at(table).complete() { unread = .Some(tables.at(table).refusal().why) } }
+    let running: Vec<RunningLine> = []
+    for row in sweep.lines.running {
+        let .Some(country) = country_in(lines, LINE_COUNTRY, row) else { continue }
+        if facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), country) is .Some(to) { running.push(RunningLine { country, to, design: (lines.number(LINE_VARIANT, row) ?? 0).to_u64(), speed: lines.number(LINE_SPEED, row) ?? 0 }) }
+    }
+    sweep.licensing.give(running)
+    let no_lines: u32 = if unread is .Some(why) { sweep.book.say(why) } else { 0 }
+    sweep.live = std.BTreeSet.new()
+    for at in 0..sweep.licensing.pairs.len() {
+        let (from, to, design) = (sweep.licensing.pairs[at].from, sweep.licensing.pairs[at].to, sweep.licensing.pairs[at].design)
+        let key = facts.shared.RateKey { from, to, of: design }
+        let (paid, own) = (sweep.paid_by(tables, at), made(sweep.licensing.pairs[at].production, no_lines))
+        sweep.book.put(hour, key, PAID, paid)
+        sweep.book.put(hour, key, MADE, own)
+        let _ = sweep.live.insert(design)
+    }
+    for at in 0..sweep.licensing.loose.len() {
+        let own = sweep.licensing.loose[at]
+        let key = facts.shared.RateKey { from: facts.shared.NO_GIVER, to: own.to, of: own.design }
+        sweep.book.put(hour, key, PAID, NOTHING_WORKS)
+        sweep.book.put(hour, key, MADE, made(own.production, 0))
+        let _ = sweep.live.insert(own.design)
+        if sweep.several.get_cloned((own.to, own.design)) != .Some(own.several) {
+            sweep.several.insert((own.to, own.design), own.several)
+            sweep.found.loose.push(LooseStep { to: own.to, design: own.design, hour, several: own.several })
+        }
+    }
+    sweep.book.close(hour)
+}
+priv fn made(production: game.number.Wide, why: u32) -> Worked { Worked { count: if why > 0 { 0 } else { production.to_i64() ?? std.i64.MAX }, power: 0, impact: 0, why } }
+/// The factories that a pair's licences cost, with the power of whoever pays.
+priv fn LicenceSweep.paid_by(mut sweep: LicenceSweep, tables: facts.kit.Tables, pair: u64) -> Worked {
+    let paid = NOTHING_WORKS
+    let first = sweep.licensing.pairs[pair].first.to_u64()
+    for at in first..first + sweep.licensing.pairs[pair].licences.to_u64() {
+        let (owner, lent) = (sweep.licensing.held[at].owner, sweep.licensing.held[at].lent)
+        if lent == 0 { continue }
+        if paid.count == 0 {
+            let own = sweep.power_of(tables, owner)
+            paid = Worked { count: 0, power: own.power, impact: own.impact, why: 0 }
+        }
+        paid.count = paid.count.saturating_add(lent)
+    }
+    paid
+}
+priv fn LicenceSweep.power_of(mut sweep: LicenceSweep, tables: facts.kit.Tables, country: u32) -> PowerOf {
+    if sweep.known.get_cloned(country) is .Some(own) { return own }
+    let modifiers: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+    let read: Result<(i64, i64), str> = if !modifiers.complete() { .Err(modifiers.refusal().why) } else if modifiers.find(0, country.to_u64()) is .Some(row) { sweep.outputs.inputs(tables, row) } else { .Err(NO_LICENSEE_OUTPUT) }
+    let own: PowerOf = match read {
+        .Ok((power, impact)) => PowerOf { power, impact, by_place: false }
+        .Err(why) => sweep.book.unknown_power(why, false)
+    }
+    sweep.known.insert(country, own)
+    own
+}
+/// Notes what designs are called: those that are new, those that became others, and those that could not be told before. `is_moved`: there may
+/// be new ones.
+priv fn LicenceSweep.rename(mut sweep: LicenceSweep, past: facts.sweep.Past, is_moved: bool) {
+    let asked: Vec<u64> = []
+    if is_moved { for design in sweep.live.to_vec_cloned() { if !sweep.called.contains(design) { asked.push(design) } } }
+    for row in past.moves(facts.kit.VARIANT_DEFINITIONS).touched {
+        let design = past.at(facts.kit.VARIANT_DEFINITIONS).key(row).low
+        if sweep.live.contains(design) { asked.push(design) }
+    }
+    if !sweep.unread.is_empty() && (has_moved(past, facts.kit.VARIANT_DEFINITIONS) || has_moved(past, facts.kit.LEXICAL_TOKENS) || has_moved(past, facts.kit.COUNTRY_APPEARANCE)) {
+        for design in sweep.unread.to_vec_cloned() { if sweep.live.contains(design) { asked.push(design) } }
+    }
+    asked.sort()
+    asked.dedup()
+    for design in asked {
+        let own = sweep.names.keep(past.tables, past.hour, design)
+        if own.is_unread { let _ = sweep.unread.insert(design) } else { let _ = sweep.unread.remove(design) }
+        if sweep.called.get_cloned(design) == .Some(own) { continue }
+        sweep.called.insert(design, own)
+        sweep.found.designs.push(NamedDesign { variant: design, hour: past.hour, text: own.text })
+    }
+}
+
+/// What a line has when it comes into a run: what went before, and what the designs were called last. `designs`: by design, the run times
+/// 2^32 and the place in its `texts`.
+pub struct LicenceEntry { pub rates: facts.shared.RateEntry, designs: Map<u64, u64>, several: Map<(u32, u64), bool> }
+pub fn LicenceEntry.nothing() -> LicenceEntry { LicenceEntry { rates: facts.shared.RateEntry.nothing(), designs: Map.new(), several: Map.new() } }
+/// `priced`: the rates of the run that is left. `gap`: what is said of sums when hours were missed.
+pub fn LicenceEntry.handed_on(before: LicenceEntry, found: LicenceRates, priced: facts.shared.RateRows, over: facts.kit.Handover, gap: str) -> LicenceEntry {
+    let next = LicenceEntry { rates: before.rates.handed_on(priced, over, gap), designs: before.designs.clone(), several: before.several.clone() }
+    for own in found.designs { if own.hour <= over.at.hour { next.designs.insert(own.variant, (over.at.run.to_u64() << 32) | own.text.to_u64()) } }
+    for own in found.loose { if own.hour <= over.at.hour { next.several.insert((own.to, own.design), own.several) } }
+    next
+}
+
+/// The figures, in their places. The rates are hundred-thousandths of industry a day, the sums twenty-fourths of those.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum LicenceSum { From, To, Since, Paid, Made, BankedPaid, BankedMade }
+pub fn LicenceSum.place(figure: LicenceSum) -> u64 { std.arena.Ordinal.index(figure) }
+priv const SUM_DECIMALS: [u8; 7] = [0, 0, 0, 5, 5, 0, 0]
+
+/// `rates`: what `LicenceRates.priced` gave for the run of the hour. In a frame: a look-up and a multiplication for each design that was ever
+/// licensed on the line.
+pub fn licence_totals(at: record.file.RunHour, found: LicenceRates, rates: facts.shared.RateRows, entry: LicenceEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, SUM_DECIMALS)
+    let all = facts.shared.rates_at(rates, entry.rates, 2, at.hour)
+    // As the Rust app: by giver and licensee, those without a giver last.
+    for own in all {
+        let (from, to, design) = (own.key.from, own.key.to, own.key.of)
+        answer.keys.push(facts.kit.RowKey { high: (to.to_u64() << 32) | from.to_u64(), low: design })
+        answer.push(LicenceSum.From.place(), if from == facts.shared.NO_GIVER { .Nothing } else { .Known(from.to_i64()) })
+        answer.push(LicenceSum.To.place(), .Known(to.to_i64()))
+        answer.push(LicenceSum.Since.place(), .Known(own.since.to_i64()))
+        push_rate(mut answer, (LicenceSum.Paid.place(), LicenceSum.BankedPaid.place()), own.rates[0], own.totals[0], own.since)
+        push_rate(mut answer, (LicenceSum.Made.place(), LicenceSum.BankedMade.place()), own.rates[1], own.totals[1], own.since)
+        let loose: facts.kit.NameId = if from == facts.shared.NO_GIVER { .Number(if found.several_at(entry, to, design, at.hour) { 1 } else { 0 }) } else { .Nothing }
+        let kept: facts.kit.NameId = if found.called_at(entry, design, at) is .Some(place) { .Number(place) } else { .Nothing }
+        push_licence_ids(mut answer, design, loose, kept)
+    }
+    answer
+}
+priv fn LicenceRates.called_at(found: LicenceRates, entry: LicenceEntry, design: u64, at: record.file.RunHour) -> Option<u64> {
+    let place = found.designs.view_of().partition_point({ own => own.variant < design || (own.variant == design && own.hour <= at.hour) })
+    if place > 0 && found.designs[place - 1].variant == design { .Some((at.run.to_u64() << 32) | found.designs[place - 1].text.to_u64()) } else { entry.designs.get_cloned(design) }
+}
+priv fn LicenceRates.several_at(found: LicenceRates, entry: LicenceEntry, to: u32, design: u64, hour: i32) -> bool {
+    let place = found.loose.view_of().partition_point({ own => own.to < to || (own.to == to && (own.design < design || (own.design == design && own.hour <= hour))) })
+    if place > 0 && found.loose[place - 1].to == to && found.loose[place - 1].design == design { found.loose[place - 1].several } else { entry.several.get_cloned((to, design)) ?? false }
+}
+/// The design that a row of the totals names: the run times 2^32 and the place of its text.
+fn kept_licence_design(found: [facts.all.Found], kept: u64) -> facts.shared.Design needs { facts.kit.Content } {
+    if facts.all.licence_rates_of(found, (kept >> 32).to_u32()) is .Some(rates) { design_kept(rates.texts, kept & 0xffff_ffff) } else { design_kept([], 0) }
+}

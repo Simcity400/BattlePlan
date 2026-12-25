@@ -2,12 +2,13 @@
 namespace facts.all
 
 @derive(Copy, Eq)
-pub enum Finding { EquipmentLosses, Commanders, LeaderCommands, LandBattles, BattleCourses, DivisionEvents, DivisionsSeen, ServiceRecords, MenLost, PowerSpending, EventChoices, Decisions, Feed, Tenures, AgencyWork, CipherWork, Operations, Raids, Projects, Research }
+pub enum Finding { EquipmentLosses, Commanders, LeaderCommands, LandBattles, BattleCourses, DivisionEvents, DivisionsSeen, ServiceRecords, MenLost, PowerSpending, EventChoices, Decisions, Feed, Tenures, AgencyWork, CipherWork, Operations, Raids, Projects, Research, MarketDeals, TradeRates, LicenceRates, CivilWars, Pacts, PeaceDeals, Subjects }
 /// Every finding, for whoever puts them into a recording.
-pub const FINDINGS: [Finding; 20] = [
+pub const FINDINGS: [Finding; 27] = [
     Finding.EquipmentLosses, Finding.Commanders, Finding.LeaderCommands, Finding.LandBattles, Finding.BattleCourses, Finding.DivisionEvents,
     Finding.DivisionsSeen, Finding.ServiceRecords, Finding.MenLost, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed,
-    Finding.Tenures, Finding.AgencyWork, Finding.CipherWork, Finding.Operations, Finding.Raids, Finding.Projects, Finding.Research
+    Finding.Tenures, Finding.AgencyWork, Finding.CipherWork, Finding.Operations, Finding.Raids, Finding.Projects, Finding.Research,
+    Finding.MarketDeals, Finding.TradeRates, Finding.LicenceRates, Finding.CivilWars, Finding.Pacts, Finding.PeaceDeals, Finding.Subjects
 ]
 
 /// Its name in the recording and the version of its sweep.
@@ -32,6 +33,13 @@ fn Finding.called(finding: Finding) -> (str, u32) {
         .Raids => mark_of<facts.intelligence.RaidEvents>()
         .Projects => mark_of<facts.research.ProjectsFound>()
         .Research => mark_of<facts.research.ResearchFound>()
+        .MarketDeals => mark_of<facts.economy.MarketDeals>()
+        .TradeRates => mark_of<facts.economy.TradeRates>()
+        .LicenceRates => mark_of<facts.economy.LicenceRates>()
+        .CivilWars => mark_of<facts.diplomacy.CivilWarSpans>()
+        .Pacts => mark_of<facts.diplomacy.PactSpans>()
+        .PeaceDeals => mark_of<facts.diplomacy.PeaceDeals>()
+        .Subjects => mark_of<facts.diplomacy.SubjectSpans>()
         .Tenures => mark_of<facts.shared.TenureRows>()
     }
 }
@@ -62,9 +70,16 @@ pub struct Found {
     pub raids: Option<facts.intelligence.RaidEvents> = .None
     pub projects: Option<facts.research.ProjectsFound> = .None
     pub research: Option<facts.research.ResearchFound> = .None
+    pub deals: Option<facts.economy.MarketDeals> = .None
+    pub trade_rates: Option<facts.economy.TradeRates> = .None
+    pub licence_rates: Option<facts.economy.LicenceRates> = .None
+    pub civil_wars: Option<facts.diplomacy.CivilWarSpans> = .None
+    pub pacts: Option<facts.diplomacy.PactSpans> = .None
+    pub peaces: Option<facts.diplomacy.PeaceDeals> = .None
+    pub subjects: Option<facts.diplomacy.SubjectSpans> = .None
     pub tenures: Option<facts.shared.TenureRows> = .None
     /// What is worked out once when a recording is opened and stands in no file (`Dataset.join_log`): the log that goes on through the runs
-    /// of a line, and what the game's files say of the decisions.
+    /// of a line, and what the game's files say of the decisions and of the industry that was paid in trades and for licences.
     pub choice_log: Option<facts.politics.ChoiceLog> = .None
     pub decision_prices: Option<facts.politics.DecisionPrices> = .None
     /// Which rows of the battles are the line's own, and how battles are counted.
@@ -74,6 +89,9 @@ pub struct Found {
     pub service_from: Option<(u32, i32)> = .None
     pub operation_log: Option<facts.intelligence.OperationLog> = .None
     pub raid_log: Option<facts.intelligence.RaidLog> = .None
+    pub deal_log: Option<facts.economy.DealLog> = .None
+    pub trade_priced: Option<facts.shared.RateRows> = .None
+    pub licence_priced: Option<facts.shared.RateRows> = .None
 }
 /// A finding, lent. `is .Some(own)` on the field itself copies all of it, also when it is only read.
 fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
@@ -106,6 +124,16 @@ pub fn Found.memory(found: Found) -> u64 {
     if lent(found.research) is .Some(own) { bytes += own.memory() }
     if lent(found.operation_log) is .Some(own) { bytes += own.memory() }
     if lent(found.raid_log) is .Some(own) { bytes += own.memory() }
+    if lent(found.deals) is .Some(own) { bytes += own.memory() }
+    if lent(found.trade_rates) is .Some(own) { bytes += own.memory() }
+    if lent(found.licence_rates) is .Some(own) { bytes += own.memory() }
+    if lent(found.civil_wars) is .Some(own) { bytes += own.memory() }
+    if lent(found.pacts) is .Some(own) { bytes += own.memory() }
+    if lent(found.peaces) is .Some(own) { bytes += own.memory() }
+    if lent(found.subjects) is .Some(own) { bytes += own.memory() }
+    if lent(found.deal_log) is .Some(log) { bytes += log.memory() }
+    if lent(found.trade_priced) is .Some(own) { bytes += facts.economy.priced_bytes(own) }
+    if lent(found.licence_priced) is .Some(own) { bytes += facts.economy.priced_bytes(own) }
     if lent(found.tenures) is .Some(own) { bytes += own.memory() }
     bytes
 }
@@ -131,17 +159,31 @@ pub fn Found.has(found: Found, finding: Finding) -> bool {
         .Raids => found.raids is .Some(_)
         .Projects => found.projects is .Some(_)
         .Research => found.research is .Some(_)
+        .MarketDeals => found.deals is .Some(_)
+        .TradeRates => found.trade_rates is .Some(_)
+        .LicenceRates => found.licence_rates is .Some(_)
+        .CivilWars => found.civil_wars is .Some(_)
+        .Pacts => found.pacts is .Some(_)
+        .PeaceDeals => found.peaces is .Some(_)
+        .Subjects => found.subjects is .Some(_)
         .Tenures => found.tenures is .Some(_)
     }
 }
 /// Adds what was found or worked out later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, .. } = move more
+    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, .. } = move more
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
     if spending is .Some(_) { found.spending = move spending }
     if choices is .Some(_) { found.choices = move choices }
     if decisions is .Some(_) { found.decisions = move decisions }
     if feed is .Some(_) { found.feed = move feed }
+    if deals is .Some(_) { found.deals = move deals }
+    if trade_rates is .Some(_) { found.trade_rates = move trade_rates }
+    if licence_rates is .Some(_) { found.licence_rates = move licence_rates }
+    if civil_wars is .Some(_) { found.civil_wars = move civil_wars }
+    if pacts is .Some(_) { found.pacts = move pacts }
+    if peaces is .Some(_) { found.peaces = move peaces }
+    if subjects is .Some(_) { found.subjects = move subjects }
     if tenures is .Some(_) { found.tenures = move tenures }
     if choice_log is .Some(_) { found.choice_log = move choice_log }
     if decision_prices is .Some(_) { found.decision_prices = move decision_prices }
@@ -169,6 +211,9 @@ pub fn Found.take_in(mut found: Found, move more: Found) {
     if research is .Some(_) { found.research = move research }
     if operation_log is .Some(_) { found.operation_log = move operation_log }
     if raid_log is .Some(_) { found.raid_log = move raid_log }
+    if deal_log is .Some(_) { found.deal_log = move deal_log }
+    if trade_priced is .Some(_) { found.trade_priced = move trade_priced }
+    if licence_priced is .Some(_) { found.licence_priced = move licence_priced }
 }
 /// Takes a finding from its bytes. It stays away when they are not those of a finding of a run with these hours.
 priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first: i32, through: i32) {
@@ -192,6 +237,13 @@ priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first:
         .Raids => found.raids = facts.sweep.from_bytes(bytes, first, through)
         .Projects => found.projects = facts.sweep.from_bytes(bytes, first, through)
         .Research => found.research = facts.sweep.from_bytes(bytes, first, through)
+        .MarketDeals => found.deals = facts.sweep.from_bytes(bytes, first, through)
+        .TradeRates => found.trade_rates = facts.sweep.from_bytes(bytes, first, through)
+        .LicenceRates => found.licence_rates = facts.sweep.from_bytes(bytes, first, through)
+        .CivilWars => found.civil_wars = facts.sweep.from_bytes(bytes, first, through)
+        .Pacts => found.pacts = facts.sweep.from_bytes(bytes, first, through)
+        .PeaceDeals => found.peaces = facts.sweep.from_bytes(bytes, first, through)
+        .Subjects => found.subjects = facts.sweep.from_bytes(bytes, first, through)
         .Tenures => found.tenures = facts.sweep.from_bytes(bytes, first, through)
     }
 }
@@ -217,6 +269,13 @@ priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<
         .Raids => stored_as(found.raids, found.run, nanoseconds)
         .Projects => stored_as(found.projects, found.run, nanoseconds)
         .Research => stored_as(found.research, found.run, nanoseconds)
+        .MarketDeals => stored_as(found.deals, found.run, nanoseconds)
+        .TradeRates => stored_as(found.trade_rates, found.run, nanoseconds)
+        .LicenceRates => stored_as(found.licence_rates, found.run, nanoseconds)
+        .CivilWars => stored_as(found.civil_wars, found.run, nanoseconds)
+        .Pacts => stored_as(found.pacts, found.run, nanoseconds)
+        .PeaceDeals => stored_as(found.peaces, found.run, nanoseconds)
+        .Subjects => stored_as(found.subjects, found.run, nanoseconds)
         .Tenures => stored_as(found.tenures, found.run, nanoseconds)
     }
 }
@@ -241,10 +300,16 @@ fn men_lost_of(found: [Found], run: u32) -> Option<view facts.land.MenLost> { if
 fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> { if place_of_run(found, run) is .Some(at) { lent(found[at].spending) } else { .None } }
 /// Who held which slot in a run, if it was asked for. `facts.shared.Tenures.over` puts the runs of a line together.
 pub fn tenures_of(found: [Found], run: u32) -> Option<view facts.shared.TenureRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].tenures) } else { .None } }
+/// What the market saw in a run.
+fn deals_of(found: [Found], run: u32) -> Option<view facts.economy.MarketDeals> { if place_of_run(found, run) is .Some(at) { lent(found[at].deals) } else { .None } }
+/// What was paid in trades and for licences in a run, and the same in industry, which is there once `Dataset.join_log` was called.
+fn trade_priced_of(found: [Found], run: u32) -> Option<view facts.shared.RateRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].trade_priced) } else { .None } }
+fn licence_rates_of(found: [Found], run: u32) -> Option<view facts.economy.LicenceRates> { if place_of_run(found, run) is .Some(at) { lent(found[at].licence_rates) } else { .None } }
+fn licence_priced_of(found: [Found], run: u32) -> Option<view facts.shared.RateRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].licence_priced) } else { .None } }
 
 /// A finding on its way through a run.
 @derive(facts.sweep.Sweep)
-enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>), Commanders(Box<facts.land.CommanderSweep>), LeaderCommands(Box<facts.land.CommandSweep>), LandBattles(Box<facts.land.BattleSweep>), BattleCourses(Box<facts.land.CourseSweep>), DivisionEvents(Box<facts.land.DivisionEventSweep>), DivisionsSeen(Box<facts.land.DivisionSweep>), ServiceRecords(Box<facts.land.ServiceSweep>), MenLost(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>), Decisions(Box<facts.politics.DecisionSweep>), Feed(Box<facts.politics.FeedSweep>), Tenures(Box<facts.shared.TenureSweep>), AgencyWork(Box<facts.intelligence.AgencySweep>), CipherWork(Box<facts.intelligence.CipherSweep>), Operations(Box<facts.intelligence.OperationSweep>), Raids(Box<facts.intelligence.RaidSweep>), Projects(Box<facts.research.ProjectSweep>), Research(Box<facts.research.ResearchSweep>) }
+enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>), Commanders(Box<facts.land.CommanderSweep>), LeaderCommands(Box<facts.land.CommandSweep>), LandBattles(Box<facts.land.BattleSweep>), BattleCourses(Box<facts.land.CourseSweep>), DivisionEvents(Box<facts.land.DivisionEventSweep>), DivisionsSeen(Box<facts.land.DivisionSweep>), ServiceRecords(Box<facts.land.ServiceSweep>), MenLost(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>), Decisions(Box<facts.politics.DecisionSweep>), Feed(Box<facts.politics.FeedSweep>), Tenures(Box<facts.shared.TenureSweep>), AgencyWork(Box<facts.intelligence.AgencySweep>), CipherWork(Box<facts.intelligence.CipherSweep>), Operations(Box<facts.intelligence.OperationSweep>), Raids(Box<facts.intelligence.RaidSweep>), Projects(Box<facts.research.ProjectSweep>), Research(Box<facts.research.ResearchSweep>), MarketDeals(Box<facts.economy.DealSweep>), TradeRates(Box<facts.economy.TradeSweep>), LicenceRates(Box<facts.economy.LicenceSweep>), CivilWars(Box<facts.diplomacy.CivilWarSweep>), Pacts(Box<facts.diplomacy.PactSweep>), PeaceDeals(Box<facts.diplomacy.PeaceSweep>), Subjects(Box<facts.diplomacy.SubjectSweep>) }
 /// `run`: the number of the run it goes through.
 priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
     match finding {
@@ -267,6 +332,13 @@ priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
         .Raids => .Raids(Box.new(facts.intelligence.RaidSweep.new()))
         .Projects => .Projects(Box.new(facts.research.ProjectSweep.new()))
         .Research => .Research(Box.new(facts.research.ResearchSweep.new()))
+        .MarketDeals => .MarketDeals(Box.new(facts.economy.DealSweep.new()))
+        .TradeRates => .TradeRates(Box.new(facts.economy.TradeSweep.new()))
+        .LicenceRates => .LicenceRates(Box.new(facts.economy.LicenceSweep.new()))
+        .CivilWars => .CivilWars(Box.new(facts.diplomacy.CivilWarSweep.new()))
+        .Pacts => .Pacts(Box.new(facts.diplomacy.PactSweep.new()))
+        .PeaceDeals => .PeaceDeals(Box.new(facts.diplomacy.PeaceSweep.new()))
+        .Subjects => .Subjects(Box.new(facts.diplomacy.SubjectSweep.new()))
         .Tenures => .Tenures(Box.new(facts.shared.TenureSweep.new()))
     }
 }
@@ -358,6 +430,20 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             let own = held.take()
             found.research = .Some(own.found())
         }
+        .MarketDeals(boxed) => {
+            found.deals = .Some(own.found())
+        .TradeRates(boxed) => {
+            found.trade_rates = .Some(own.found())
+        .LicenceRates(boxed) => {
+            found.licence_rates = .Some(own.found())
+        .CivilWars(boxed) => {
+            found.civil_wars = .Some(own.found())
+        .Pacts(boxed) => {
+            found.pacts = .Some(own.found())
+        .PeaceDeals(boxed) => {
+            found.peaces = .Some(own.found())
+        .Subjects(boxed) => {
+            found.subjects = .Some(own.found())
         .Tenures(boxed) => {
             let held = move boxed
             let own = held.take()

@@ -1,0 +1,282 @@
+/// The finding behind the market ledger: what a run saw of requests and contracts, in the order in which it happened. One that is open when a
+/// game is saved goes on in the run that loads it, so the rows of the ledger are put together from the findings of all runs of a line when a
+/// recording is opened (`ledger.blood`).
+namespace facts.economy
+
+/// A country as a deal names it. `state` 0: it stands in `slot`. 1: nobody is named. 2: it cannot be told, for the reason in `why`, a place in
+/// `MarketDeals.texts`. 3: the recording has nothing here.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DealSide { pub state: u8, pub slot: u32, pub why: u32 }
+const SIDE_STANDS: u8 = 0
+const SIDE_NOBODY: u8 = 1
+const SIDE_UNKNOWN: u8 = 2
+const SIDE_UNRECORDED: u8 = 3
+/// A design of the terms. `price`: nothing where the terms name none for it. `design`: what it was called, a place in `MarketDeals.designs`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DealItem { pub variant: u64, pub amount: i64, pub price: Option<i64>, pub design: u32 }
+/// What the terms of a request or a contract said at an hour. `is_unread`: what its first design is called could not be told then.
+@derive(Eq, record.rows.Value)
+pub struct DealTerms { pub items: Vec<DealItem>, pub is_unread: bool }
+
+/// `at`: the hour that saw it. `hour`: when it happened. `what`: as the recording numbers it, or one of those below. `agreement`: the game's
+/// number, which a save keeps. `design`: what the design was called, a place in `MarketDeals.designs`. `terms`: a place in
+/// `MarketDeals.terms`, for whatever begins with this event.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DealEvent {
+    pub at: i32
+    pub hour: i32
+    pub what: u8
+    pub is_request: bool
+    pub agreement: Option<u64>
+    pub seller_id: Option<u32>
+    pub seller: DealSide
+    pub buyer: DealSide
+    pub variant: Option<u64>
+    pub design: Option<u32>
+    pub amount: Option<i64>
+    pub total: Option<i64>
+    pub flags: Option<i64>
+    pub ordinal: Option<i64>
+    pub terms: Option<u32>
+}
+/// Terms that were not there in the hour before.
+const TERMS_SEEN: u8 = 0
+/// The designs of the terms at place `ordinal` can be named now, as those at place `terms` are.
+const TERMS_NAMED: u8 = 1
+/// All terms there are were told in this hour, for the first time in the run. It tells which deals of an earlier run go on.
+const TERMS_READ: u8 = 2
+const REQUEST_MADE: u8 = 10
+const CONTRACT_BEGUN: u8 = 11
+const DEAL_OVER: u8 = 12
+const DELIVERY_MADE: u8 = 20
+const PAYMENT_MADE: u8 = 21
+const DELIVERY_REFUSED: u8 = 34
+const TERMS_ITEM: u8 = 35
+
+@derive(Eq, record.rows.Value)
+pub struct MarketDeals {
+    pub events: Vec<DealEvent>
+    pub terms: Vec<DealTerms>
+    /// What designs were called, as `facts.shared.DesignQuery` spells it.
+    pub designs: Vec<Vec<u8>>
+    /// The hours in which events could not be told.
+    pub dark: Vec<facts.kit.DarkHours>
+    pub texts: Vec<Vec<u8>>
+}
+fn MarketDeals.nothing() -> MarketDeals { MarketDeals { events: [], terms: [], designs: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for MarketDeals {
+    fn name() -> str { "market-deals" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: MarketDeals, first: i32, through: i32) -> bool {
+        let (texts, designs, terms) = (found.texts.len(), found.designs.len(), found.terms.len())
+        let hours: Vec<i32> = [event.at for event in found.events]
+        facts.sweep.in_hours(hours, first, through) && facts.sweep.is_sound_dark(found.dark, texts, first, through)
+            && found.events.all({ event =>
+                event.seller.is_sound(texts) && event.buyer.is_sound(texts) && (event.design is .None || (event.design ?? 0).to_u64() < designs) && (event.terms is .None || (event.terms ?? 0).to_u64() < terms)
+                    && (event.what != TERMS_NAMED || event.terms is .Some(_))
+            })
+            && found.terms.all({ own => own.items.all({ item => item.design.to_u64() < designs }) })
+    }
+    fn memory(found: MarketDeals) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.events) + facts.sweep.list_bytes(found.terms) + facts.sweep.texts_bytes(found.designs) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts)
+        for own in found.terms { bytes += facts.sweep.list_bytes(own.items) }
+        bytes
+    }
+}
+priv fn DealSide.is_sound(side: DealSide, texts: u64) -> bool { side.state <= SIDE_UNRECORDED && (side.state != SIDE_UNKNOWN || side.why.to_u64() < texts) }
+
+const EVENT_HOUR: facts.kit.Field = facts.kit.MARKET_EVENTS.field("hour")
+const EVENT_AGREEMENT: facts.kit.Field = facts.kit.MARKET_EVENTS.field("agreement")
+const EVENT_SELLER: facts.kit.Field = facts.kit.MARKET_EVENTS.field("country")
+const EVENT_BUYER: facts.kit.Field = facts.kit.MARKET_EVENTS.field("receiver")
+const EVENT_KIND: facts.kit.Field = facts.kit.MARKET_EVENTS.field("kind")
+const EVENT_MODE: facts.kit.Field = facts.kit.MARKET_EVENTS.field("mode")
+const EVENT_ORDINAL: facts.kit.Field = facts.kit.MARKET_EVENTS.field("ordinal")
+const EVENT_VARIANT: facts.kit.Field = facts.kit.MARKET_EVENTS.field("variant")
+const EVENT_AMOUNT: facts.kit.Field = facts.kit.MARKET_EVENTS.field("amount_raw")
+const EVENT_TOTAL: facts.kit.Field = facts.kit.MARKET_EVENTS.field("total_raw")
+const EVENT_FLAGS: facts.kit.Field = facts.kit.MARKET_EVENTS.field("flags")
+const EVENT_READS: [facts.kit.Field; 11] = [EVENT_HOUR, EVENT_AGREEMENT, EVENT_SELLER, EVENT_BUYER, EVENT_KIND, EVENT_MODE, EVENT_ORDINAL, EVENT_VARIANT, EVENT_AMOUNT, EVENT_TOTAL, EVENT_FLAGS]
+/// A refused delivery that belongs to a purchase and not to an aid.
+priv const OF_A_PURCHASE: i64 = 20
+
+pub struct DealSweep {
+    found: MarketDeals
+    /// The terms that were there in the last hour that could be told, and those of them that were put into the finding as they are now.
+    known: Set<record.file.Key>
+    kept: Map<record.file.Key, u32>
+    /// Hours went by in which `known` was not kept up.
+    is_behind: bool
+    is_listed: bool
+    /// Terms whose first design could not be named yet, by their places.
+    unread: Vec<u32>
+    names: DesignTexts
+}
+pub fn DealSweep.new() -> DealSweep { DealSweep { found: MarketDeals.nothing(), known: Set.new(), kept: Map.new(), is_behind: true, is_listed: false, unread: [], names: DesignTexts.new() } }
+pub fn DealSweep.found(mut sweep: DealSweep) -> MarketDeals { std.mem.replace(mut sweep.found, MarketDeals.nothing()) }
+impl facts.sweep.Sweep for DealSweep {
+    fn reads(_sweep: DealSweep) -> Vec<facts.kit.Field> {
+        let fields: Vec<facts.kit.Field> = [field for field in EVENT_READS]
+        for field in [TERMS_BUYER, TERMS_EQUIPMENT, TERMS_PRICES, CANONICAL_SLOT] { fields.push(field) }
+        for field in facts.shared.design_reads() { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: DealSweep, mut past: facts.sweep.Past) {
+        let events: view facts.kit.TableAt = past.at(facts.kit.MARKET_EVENTS)
+        let terms: view facts.kit.TableAt = past.at(facts.kit.MARKET_CONTRACT_TERMS)
+        let is_dark = !events.complete()
+        sweep.tell(past.hour, if is_dark { .Some(events.stand.refused("Market events are").why) } else { .None })
+        for row in past.moves(facts.kit.MARKET_CONTRACT_TERMS).all() { let _ = sweep.kept.remove(terms.key(row)) }
+        if !terms.complete() { sweep.is_behind = true }
+        if is_dark {
+            sweep.is_behind = true
+            // A run that read the last hour of the one before again need not see its events: it goes on from the terms.
+            if past.whole && terms.complete() { sweep.list_all(past) }
+            return
+        }
+        let rows: Vec<u32> = if past.whole { events.rows() } else { past.moves(facts.kit.MARKET_EVENTS).touched.clone() }
+        rows.sort_by { a, b => events.key(a).cmp(events.key(b)) }
+        for row in rows { sweep.take_event(past, row) }
+        if terms.complete() { sweep.follow_terms(past) }
+        sweep.name_again(past)
+        if terms.complete() && !sweep.is_listed {
+            sweep.is_listed = true
+            sweep.found.events.push(sight_of(past.hour, TERMS_READ))
+        }
+    }
+    fn wake(_sweep: DealSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: DealSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: DealSweep, through: i32) {
+        facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
+        sweep.found.designs = std.mem.replace(mut sweep.names.texts, [])
+    }
+}
+priv fn sight_of(at: i32, what: u8) -> DealEvent {
+    let nobody = DealSide { state: SIDE_NOBODY, slot: 0, why: 0 }
+    DealEvent { at, hour: at, what, is_request: false, agreement: .None, seller_id: .None, seller: nobody, buyer: nobody, variant: .None, design: .None, amount: .None, total: .None, flags: .None, ordinal: .None, terms: .None }
+}
+priv fn DealSweep.say(mut sweep: DealSweep, text: str) -> u32 { facts.sweep.place_of(mut sweep.found.texts, text) }
+/// Goes on with the last dark hours, or ends them and begins others.
+priv fn DealSweep.tell(mut sweep: DealSweep, hour: i32, dark: Option<str>) {
+    let why: Option<u32> = if dark is .Some(text) { .Some(sweep.say(text)) } else { .None }
+    let count = sweep.found.dark.len()
+    let open: Option<u32> = if count > 0 && sweep.found.dark[count - 1].last == std.i32.MAX { .Some(sweep.found.dark[count - 1].why) } else { .None }
+    if open == why { return }
+    facts.sweep.close(mut sweep.found.dark, hour)
+    if why is .Some(place) { sweep.found.dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: place }) }
+}
+priv fn DealSweep.side(mut sweep: DealSweep, tables: facts.kit.Tables, raw: Option<i64>) -> DealSide {
+    let number = raw ?? -1
+    if number < 0 || number > std.u32.MAX.to_i64() { return DealSide { state: SIDE_UNRECORDED, slot: 0, why: 0 } }
+    if number == 0 { return DealSide { state: SIDE_NOBODY, slot: 0, why: 0 } }
+    match facts.shared.country_slot(tables, number.to_u32()) {
+        .Ok(slot) => DealSide { state: SIDE_STANDS, slot, why: 0 }
+        .Err(why) => DealSide { state: SIDE_UNKNOWN, slot: 0, why: sweep.say(why) }
+    }
+}
+
+/// Notes an event of the hour, if it is one of a request or a contract.
+priv fn DealSweep.take_event(mut sweep: DealSweep, past: facts.sweep.Past, row: u32) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.MARKET_EVENTS)
+    let raw = table.number(EVENT_KIND, row) ?? -1
+    if raw < 0 || raw > 255 { return }
+    let kind = raw.to_u8()
+    if ![REQUEST_MADE, CONTRACT_BEGUN, DEAL_OVER, DELIVERY_MADE, PAYMENT_MADE, DELIVERY_REFUSED, TERMS_ITEM].any({ own => own == kind }) { return }
+    if kind == DELIVERY_REFUSED && table.number(EVENT_MODE, row) != .Some(OF_A_PURCHASE) { return }
+    let .Some(hour) = table.small_number(EVENT_HOUR, row) else { return }
+    let agreement: Option<u64> = if table.number(EVENT_AGREEMENT, row) is .Some(own) && own >= 0 { .Some(own.to_u64()) } else { .None }
+    let flags = table.number(EVENT_FLAGS, row)
+    // Whether a request or a contract ended is in the flags; an event that does not say it is left out when the ledger is put together.
+    let is_request = kind == REQUEST_MADE || ((kind == DEAL_OVER || kind == TERMS_ITEM) && flags == .Some(0))
+    let (seller_raw, buyer_raw) = (table.number(EVENT_SELLER, row), table.number(EVENT_BUYER, row))
+    let seller = sweep.side(past.tables, seller_raw)
+    let buyer = sweep.side(past.tables, buyer_raw)
+    let variant: Option<u64> = if table.number(EVENT_VARIANT, row) is .Some(own) && own > 0 { .Some(own.to_u64()) } else { .None }
+    let design: Option<u32> = if variant is .Some(own) && kind != PAYMENT_MADE { .Some(sweep.names.keep(past.tables, past.hour, own).text) } else { .None }
+    let terms: Option<u32> = if agreement is .Some(own) && seller_raw is .Some(id) && kind != TERMS_ITEM { sweep.terms_of(past, terms_key(id, own, is_request)) } else { .None }
+    sweep.found.events.push(DealEvent {
+        hour, is_request, agreement, seller_id: if seller.state == SIDE_UNRECORDED { .None } else { .Some((seller_raw ?? 0).to_u32()) }, seller, buyer, variant, design
+        amount: table.number(EVENT_AMOUNT, row), total: table.number(EVENT_TOTAL, row), flags, ordinal: table.number(EVENT_ORDINAL, row), terms, ..sight_of(past.hour, kind)
+    })
+}
+/// The key under which the terms of a deal stand, as `deal_key` takes it apart.
+priv fn terms_key(seller: i64, agreement: u64, is_request: bool) -> record.file.Key {
+    record.file.Key { high: ((seller.to_u64() & 0xffff_ffff) << 8) | (agreement >> 56), low: (agreement << 8) | (if is_request { A_REQUEST } else { A_CONTRACT }).to_u64() }
+}
+
+/// Puts the terms of a deal into the finding as they are in this hour, once for as long as they stay so; nothing when they are not there or
+/// cannot be read.
+priv fn DealSweep.terms_of(mut sweep: DealSweep, past: facts.sweep.Past, key: record.file.Key) -> Option<u32> {
+    let table: view facts.kit.TableAt = past.at(facts.kit.MARKET_CONTRACT_TERMS)
+    if !table.complete() { return .None }
+    let row = table.find(key.high, key.low)?
+    if sweep.kept.get_cloned(key) is .Some(place) { return .Some(place) }
+    let .Read(pool) = pool_in(table, TERMS_EQUIPMENT, row) else { return .None }
+    let prices: Vec<record.tables.domains.economy.MarketEquipment> = if pool_in(table, TERMS_PRICES, row) is .Read(list) { list } else { [] }
+    let items: Vec<DealItem> = []
+    for item in pool {
+        if item.variant == 0 { continue }
+        let price: Option<i64> = if prices.find_index({ own => own.variant == item.variant }) is .Some(at) { .Some(prices[at].amount_raw) } else { .None }
+        items.push(DealItem { variant: item.variant, amount: item.amount_raw, price, design: 0 })
+    }
+    let own = sweep.name_items(past, items)
+    if own.is_unread { sweep.unread.push(sweep.found.terms.len().to_u32()) }
+    sweep.found.terms.push(own)
+    let place = sweep.found.terms.len().to_u32() - 1
+    sweep.kept.insert(key, place)
+    .Some(place)
+}
+priv fn DealSweep.name_items(mut sweep: DealSweep, past: facts.sweep.Past, items: [DealItem]) -> DealTerms {
+    let own = DealTerms { items: [], is_unread: false }
+    for at in 0..items.len() {
+        let kept = sweep.names.keep(past.tables, past.hour, items[at].variant)
+        if at == 0 { own.is_unread = kept.is_unread }
+        own.items.push(DealItem { design: kept.text, ..items[at] })
+    }
+    own
+}
+/// Notes the terms of a row.
+priv fn DealSweep.see(mut sweep: DealSweep, past: facts.sweep.Past, row: u32) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.MARKET_CONTRACT_TERMS)
+    let (seller, agreement, kind) = deal_key(table.key(row))
+    let own = sweep.side(past.tables, .Some(seller.to_i64()))
+    let buyer = sweep.side(past.tables, table.number(TERMS_BUYER, row))
+    let terms = sweep.terms_of(past, table.key(row))
+    sweep.found.events.push(DealEvent { is_request: kind == A_REQUEST, agreement: .Some(agreement), seller_id: .Some(seller), seller: own, buyer, terms, ..sight_of(past.hour, TERMS_SEEN) })
+}
+/// Notes all terms of an hour in which events cannot be told, and that these are all.
+priv fn DealSweep.list_all(mut sweep: DealSweep, past: facts.sweep.Past) {
+    for row in past.at(facts.kit.MARKET_CONTRACT_TERMS).rows() { sweep.see(past, row) }
+    sweep.found.events.push(sight_of(past.hour, TERMS_READ))
+}
+/// Notes the terms that are new.
+priv fn DealSweep.follow_terms(mut sweep: DealSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.MARKET_CONTRACT_TERMS)
+    let rows: Vec<u32> = if sweep.is_behind { table.rows() } else { past.moves(facts.kit.MARKET_CONTRACT_TERMS).touched.clone() }
+    if sweep.is_behind {
+        let still: Set<record.file.Key> = Set.new()
+        for row in rows { if sweep.known.contains(table.key(row)) { let _ = still.insert(table.key(row)) } }
+        sweep.known = move still
+        sweep.is_behind = false
+    } else {
+        for row in past.moves(facts.kit.MARKET_CONTRACT_TERMS).died { let _ = sweep.known.remove(table.key(row)) }
+        rows.sort_by { a, b => table.key(a).cmp(table.key(b)) }
+    }
+    for row in rows { if sweep.known.insert(table.key(row)) { sweep.see(past, row) } }
+}
+/// Looks again for the names of designs that could not be told, when something moved from which they follow.
+priv fn DealSweep.name_again(mut sweep: DealSweep, past: facts.sweep.Past) {
+    if sweep.unread.is_empty() { return }
+    let is_asked = false
+    for table in [facts.kit.VARIANT_DEFINITIONS, facts.kit.LEXICAL_TOKENS, facts.kit.COUNTRY_APPEARANCE, facts.kit.COUNTRY_LINKS, facts.kit.TAG_HOLDERS] { if has_moved(past, table) { is_asked = true } }
+    if !is_asked { return }
+    let left: Vec<u32> = []
+    for place in std.mem.replace(mut sweep.unread, []) {
+        let items = sweep.found.terms[place.to_u64()].items.clone()
+        let own = sweep.name_items(past, items)
+        if own.is_unread { left.push(place); continue }
+        sweep.found.terms.push(own)
+        sweep.found.events.push(DealEvent { ordinal: .Some(place.to_i64()), terms: .Some(sweep.found.terms.len().to_u32() - 1), ..sight_of(past.hour, TERMS_NAMED) })
+    }
+    sweep.unread = move left
+}

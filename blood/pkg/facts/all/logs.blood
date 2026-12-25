@@ -5,7 +5,7 @@ namespace facts.all
 /// Whether a dataset has something of that kind.
 pub fn Dataset.is_joined(dataset: Dataset) -> bool {
     match dataset {
-        .EventChoices | .Decisions | .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog => true
+        .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .TradeTotals => true
         _ => false
     }
 }
@@ -18,6 +18,9 @@ pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
         .ServiceRecord => found.is_service_joined
         .OperationsLog => found.operation_log is .Some(_)
         .RaidLog => found.raid_log is .Some(_)
+        .LicenceTotals => found.licence_priced is .Some(_)
+        .MarketLedger => found.deal_log is .Some(_)
+        .TradeTotals => found.trade_priced is .Some(_)
         _ => true
     }
 }
@@ -54,6 +57,13 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
         }
         .OperationsLog => { let log = joined_operations(found, place, hours, from); found[place].operation_log = move log }
         .RaidLog => { let log = joined_raids(found, place, hours, from); found[place].raid_log = move log }
+        .LicenceTotals => {
+            let priced: Option<facts.shared.RateRows> = if lent(found[place].licence_rates) is .Some(own) { .Some(own.priced()) } else { .None }
+            found[place].licence_priced = move priced
+        .MarketLedger => { let log = joined_deals(found, place, hours, from); found[place].deal_log = move log }
+        .TradeTotals => {
+            let priced: Option<facts.shared.RateRows> = if lent(found[place].trade_rates) is .Some(own) { .Some(own.priced()) } else { .None }
+            found[place].trade_priced = move priced
         _ => ()
     }
 }
@@ -66,4 +76,14 @@ priv fn joined_choices(found: [Found], place: u64, hours: RunSpan, from: Option<
         if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
     }
     .Some(facts.politics.choice_log(events, facts.politics.ChoiceSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start))
+}
+/// A run that begins after hours that nobody recorded begins its deals anew from their terms, as the Rust app has it.
+priv fn joined_deals(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.economy.DealLog> {
+    let .Some(deals) = lent(found[place].deals) else { return .None }
+    let start = facts.economy.Dealing.nothing()
+    if from is .Some(way) && hours.first <= way.hours.last.saturating_add(1) && lent(found[way.before].deals) is .Some(earlier) && lent(found[way.before].deal_log) is .Some(log) {
+        start = facts.economy.deals_at(earlier, log, facts.economy.DealSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last })
+        start.joins(way.seam)
+    }
+    .Some(facts.economy.deal_log(deals, facts.economy.DealSpan { run: found[place].run, first: hours.first, last: hours.last }, move start))
 }

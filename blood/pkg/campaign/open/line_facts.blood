@@ -20,7 +20,7 @@ fn tenures_of(found: [facts.all.Found], lines: [record.hour.Line]) -> Vec<facts.
 }
 fn Campaign.take_tenures(mut campaign: Campaign, move tenures: Vec<facts.shared.Tenures>) {
     let next: Vec<facts.all.LineFacts> = [nothing_of_a_line()]
-    for own in move tenures { next.push(facts.all.LineFacts { tenures: move own, commands: facts.shared.Commands.none(facts.shared.NO_TENURES) }) }
+    for own in move tenures { next.push(facts.all.LineFacts.of(move own, facts.shared.Commands.none(facts.shared.NO_TENURES))) }
     campaign.of_lines = move next
     campaign.has_tenures = true
 }

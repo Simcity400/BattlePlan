@@ -1,0 +1,85 @@
+/// `diplomacy.volunteers`: how many divisions a country has sent to another as volunteers and as expeditionary forces.
+///
+/// A row's key is the slot of the sender and that of the host. A sender whose hosts were not all recorded has a row of its own as well, with
+/// `NO_OTHER` for the host.
+namespace facts.diplomacy
+
+const AID_DIVISIONS: facts.kit.Field = facts.kit.MILITARY_AID.field("divisions")
+pub const VOLUNTEERS_READS: [facts.kit.Field; 1] = [AID_DIVISIONS]
+
+/// The figures, in their places.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AbroadFigure { From, To, Divisions, Volunteers, Expeditionaries }
+pub fn AbroadFigure.place(figure: AbroadFigure) -> u64 { std.arena.Ordinal.index(figure) }
+const ABROAD_DECIMALS: [u8; 5] = [0, 0, 0, 0, 0]
+
+const ABROAD_NOT_RECORDED: str = "A sender's divisions were not recorded at this hour"
+const ABROAD_UNLINKED: str = "Which country these forces serve with, or come from, was not recorded at this hour"
+const UNKNOWN_AID: str = "This kind of military aid is not one the recording names"
+
+/// What went one way from a sender to a host. `Unread`: something went, or may have.
+@derive(Copy, Eq)
+priv enum Sent { Nothing, Divisions(i64), Unread }
+priv fn Sent.of(divisions: Option<i64>) -> Sent { if divisions is .Some(own) { .Divisions(own) } else { .Unread } }
+priv fn Sent.or_unread(sent: Sent, is_unread: bool) -> Sent { if sent == .Nothing && is_unread { .Unread } else { sent } }
+priv fn Sent.figure(sent: Sent) -> facts.kit.Figure {
+    match sent {
+        .Nothing => .Known(0)
+        .Divisions(own) => .Known(own)
+        .Unread => facts.kit.Figure.missing(ABROAD_NOT_RECORDED)
+    }
+}
+/// Of a sender and a host, or with `NO_OTHER` what is not known of the sender's hosts.
+@derive(Copy)
+priv struct Aid { key: facts.kit.RowKey, volunteers: Sent, expeditionaries: Sent }
+
+pub fn volunteers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.MILITARY_AID)
+    if !table.complete() { return facts.kit.Answer.refused(at, ABROAD_DECIMALS, table.refusal()) }
+    // The table stands by sender, host and kind, and nobody as a host comes last.
+    let aids: Vec<Aid> = []
+    let (unlinked, unread, sent): (u32, u32, bool) = (0, 0, false)
+    for row in table.rows() {
+        let key = table.key(row)
+        let (sender, host, kind) = (((key.high << 24) | (key.low >> 40)) & 0xffff_ffff, (key.low >> 8) & 0xffff_ffff, (key.low & 0xff).to_u8())
+        if kind == record.tables.derived.MilitaryAidRow.TALLIES { continue }
+        let is_volunteer = kind == record.tables.derived.MilitaryAidRow.VOLUNTEERS
+        if !is_volunteer && kind != record.tables.derived.MilitaryAidRow.EXPEDITIONARIES { return facts.kit.Answer.refused(at, ABROAD_DECIMALS, value.missing.Missing.whole(UNKNOWN_AID)) }
+        if sender == NO_OTHER { unlinked = unlinked.saturating_add(1); continue }
+        let own = Sent.of(table.number(AID_DIVISIONS, row))
+        if host == NO_OTHER { own = .Unread } else if own is .Divisions(divisions) && divisions <= 0 { continue }
+        let pair = facts.kit.RowKey { high: sender, low: host }
+        if aids.is_empty() || aids[aids.len() - 1].key != pair {
+            if host == NO_OTHER { unread += 1 } else { sent = true }
+            aids.push(Aid { key: pair, volunteers: .Nothing, expeditionaries: .Nothing })
+        }
+        let last = aids.len() - 1
+        if is_volunteer { aids[last].volunteers = own } else { aids[last].expeditionaries = own }
+    }
+    let unplaced = unread.saturating_add(unlinked)
+    let why = if unlinked > 0 { ABROAD_UNLINKED } else { ABROAD_NOT_RECORDED }
+    if !sent && unplaced > 0 { return facts.kit.Answer.refused(at, ABROAD_DECIMALS, value.missing.Missing.whole(why)) }
+    let answer = facts.kit.Answer.new(at, ABROAD_DECIMALS)
+    for place in 0..aids.len() {
+        let aid = aids[place]
+        // What is not known of the sender stands behind its hosts.
+        let behind = place
+        while behind + 1 < aids.len() && aids[behind + 1].key.high == aid.key.high { behind += 1 }
+        let lost = aids[behind].key.low == NO_OTHER
+        let is_own = aid.key.low == NO_OTHER
+        let volunteers = aid.volunteers.or_unread(lost && aids[behind].volunteers == .Unread)
+        let expeditionaries = aid.expeditionaries.or_unread(lost && aids[behind].expeditionaries == .Unread)
+        let all: Sent = if is_own || volunteers == .Unread || expeditionaries == .Unread { .Unread } else { .Divisions(volunteers.divisions().saturating_add(expeditionaries.divisions())) }
+        answer.keys.push(aid.key)
+        answer.push(AbroadFigure.From.place(), .Known(aid.key.high.to_i64()))
+        answer.push(AbroadFigure.To.place(), if is_own { .Nothing } else { .Known(aid.key.low.to_i64()) })
+        answer.push(AbroadFigure.Divisions.place(), all.figure())
+        answer.push(AbroadFigure.Volunteers.place(), volunteers.figure())
+        answer.push(AbroadFigure.Expeditionaries.place(), expeditionaries.figure())
+    }
+    answer.population = value.missing.Population { refused: if unplaced > 0 { .Some(value.Reason.of(why)) } else { .None }, unplaced, breakdown: .None }
+    answer
+}
+priv fn Sent.divisions(sent: Sent) -> i64 { if sent is .Divisions(own) { own } else { 0 } }
+/// `5>12`, or `5` for a sender's own row.
+pub fn volunteers_key(key: facts.kit.RowKey) -> str { relations_key(key) }

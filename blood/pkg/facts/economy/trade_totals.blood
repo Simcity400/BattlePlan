@@ -1,0 +1,225 @@
+/// `economy.trade-totals`: how much industry one country has given up for the goods of another in all, and how much it gives up now.
+///
+/// The finding keeps for each pair and resource when the factories that work for it, or the power of the importer, became others. A page
+/// looks up one step for each pair that ever traded and multiplies, whatever hour it shows.
+namespace facts.economy
+
+/// The key of a rate: the exporter's slot, the importer's, and 1 more than the resource's number, or 0 for all resources together. Each has a
+/// key of its own, because each is a lower bound for reasons of its own (`independent_rates` in Rust).
+///
+/// `unread`: why powers were not known (`POWER_UNREAD`).
+@derive(Eq, record.rows.Value)
+pub struct TradeRates { pub inputs: facts.shared.RateInputs, pub unread: Vec<Vec<u8>> }
+fn TradeRates.nothing() -> TradeRates { TradeRates { inputs: no_inputs(), unread: [] } }
+impl facts.sweep.Lasting for TradeRates {
+    fn name() -> str { "trade-rates" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: TradeRates, first: i32, through: i32) -> bool { are_sound_inputs(found.inputs, found.unread.len(), first, through) }
+    fn memory(found: TradeRates) -> u64 { inputs_bytes(found.inputs) + facts.sweep.texts_bytes(found.unread) }
+}
+/// The rates in industry, once a run when a recording is opened (`Dataset.join_log`).
+pub fn TradeRates.priced(found: TradeRates) -> facts.shared.RateRows needs { facts.kit.Content } {
+    let speed = facts.shared.CivilianSpeed.read()
+    found.inputs.priced(1, true, { input => industry_of(input, found.unread, speed, "importer", true) })
+}
+
+/// The power of an importer, or why nobody knows it, as in `Worked`. `by_place`: another country that stands in its slot told it.
+@derive(Copy, Eq)
+struct PowerOf { power: i64, impact: i64, by_place: bool }
+@derive(Copy)
+priv struct TradeDeal { pair: u64, resource: u32, buyer: u32, factories: Option<i64> }
+pub struct TradeSweep {
+    holders: facts.sweep.Holders
+    outputs: facts.shared.CivilianOutputs
+    /// Of the importers that were asked for, by their numbers in the game.
+    known: Map<u32, PowerOf>
+    deals: Vec<TradeDeal>
+    book: InputBook
+    found: TradeRates
+}
+pub fn TradeSweep.new() -> TradeSweep {
+    TradeSweep { holders: facts.sweep.Holders.nothing(), outputs: facts.shared.CivilianOutputs.new(.Err(""), "importer"), known: Map.new(), deals: [], book: InputBook.new(), found: TradeRates.nothing() }
+}
+pub fn TradeSweep.found(mut sweep: TradeSweep) -> TradeRates { std.mem.replace(mut sweep.found, TradeRates.nothing()) }
+impl facts.sweep.Sweep for TradeSweep {
+    fn reads(_sweep: TradeSweep) -> Vec<facts.kit.Field> {
+        let fields: Vec<facts.kit.Field> = [DEAL_FACTORIES, CANONICAL_SLOT]
+        for field in OUTPUT_READS { fields.push(field) }
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: TradeSweep, mut past: facts.sweep.Past) {
+        let _ = sweep.holders.follow(past)
+        let table: view facts.kit.TableAt = past.at(facts.kit.TRADE_FLOWS)
+        let why: Option<str> = if sweep.holders.refused is .Some(own) { .Some(own.clone()) } else if table.complete() { .None } else { .Some(table.stand.refused("Trade flows are").why) }
+        if why is .Some(text) { sweep.book.blind(past.hour, text); return }
+        let powers = past.moves(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+        // Whose place is whose, and whether powers can be told at all, may be otherwise for everybody.
+        let all_powers = past.whole || sweep.book.is_dark || has_moved(past, facts.kit.COUNTRY_LINKS) || powers.stood
+        let all = all_powers || has_moved(past, facts.kit.TRADE_FLOWS)
+        if all { sweep.deals = trade_deals(table) }
+        if all_powers { sweep.known = Map.new() }
+        let changed: Set<u32> = Set.new()
+        for row in powers.all() {
+            let country = past.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS).key(row).low.to_u32()
+            if sweep.known.remove(country) is .Some(_) { let _ = changed.insert(country) }
+        }
+        if !powers.touched.is_empty() || !powers.died.is_empty() {
+            let guessed: Vec<u32> = []
+            sweep.known.for_each { country, own => if own.by_place { guessed.push(country) } }
+            for country in guessed { let _ = sweep.known.remove(country); let _ = changed.insert(country) }
+        }
+        if !all && changed.is_empty() { return }
+        let at: u64 = 0
+        while at < sweep.deals.len() {
+            let end = at
+            let is_asked = all
+            while end < sweep.deals.len() && sweep.deals[end].pair == sweep.deals[at].pair {
+                if !is_asked && changed.contains(sweep.deals[end].buyer) { is_asked = true }
+                end += 1
+            }
+            if is_asked { sweep.put_pair(past.tables, past.hour, at, end) }
+            at = end
+        }
+        if all { sweep.book.close(past.hour) }
+    }
+    fn wake(_sweep: TradeSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: TradeSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: TradeSweep, _through: i32) {
+        let (inputs, unread) = sweep.book.finish()
+        sweep.found = TradeRates { inputs, unread }
+    }
+}
+/// Whether a table has other rows than in the hour before, or can be told now or no longer.
+fn has_moved(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.moved(table) || past.moves(table).stood }
+priv fn trade_deals(table: facts.kit.TableAt) -> Vec<TradeDeal> {
+    let (flows, _) = flows_in(table)
+    [TradeDeal { pair: flow.pair, resource: flow.resource, buyer: flow.buyer, factories: table.number(DEAL_FACTORIES, flow.row) } for flow in flows]
+}
+
+/// Factories that work for a pair while they are counted. `is_unread`: of some deal nobody knows how many.
+@derive(Copy)
+priv struct Counting { count: i64, power: PowerOf, is_unread: bool }
+priv const NOBODY_COUNTED: Counting = Counting { count: 0, power: PowerOf { power: 0, impact: 0, by_place: false }, is_unread: false }
+priv fn Counting.and(counting: Counting, factories: Option<i64>, power: PowerOf) -> Counting {
+    let .Some(more) = factories else { return Counting { is_unread: true, ..counting } }
+    if more == 0 { return counting }
+    Counting { count: counting.count.saturating_add(more), power: if counting.count == 0 { power } else { counting.power }, is_unread: counting.is_unread }
+}
+priv fn TradeSweep.worked(mut sweep: TradeSweep, counting: Counting) -> Worked {
+    if counting.is_unread { return Worked { why: sweep.book.say(FACTORIES_UNREAD), ..NOTHING_WORKS } }
+    Worked { count: counting.count, power: counting.power.power, impact: counting.power.impact, why: 0 }
+}
+/// All deals between two countries: those from one place to another in `deals`.
+priv fn TradeSweep.put_pair(mut sweep: TradeSweep, tables: facts.kit.Tables, hour: i32, from: u64, end: u64) {
+    let pair = sweep.deals[from].pair
+    let key = facts.shared.RateKey { from: (pair >> 32).to_u32(), to: pair.to_u32(), of: 0 }
+    let all = NOBODY_COUNTED
+    let at = from
+    while at < end {
+        let resource = sweep.deals[at].resource
+        let own = NOBODY_COUNTED
+        while at < end && sweep.deals[at].resource == resource {
+            let deal = sweep.deals[at]
+            let power = if (deal.factories ?? 0) == 0 { NOBODY_COUNTED.power } else { sweep.power_of(tables, deal.buyer, key.to) }
+            let (sum, total) = (own.and(deal.factories, power), all.and(deal.factories, power))
+            own = sum
+            all = total
+            at += 1
+        }
+        let worked = sweep.worked(own)
+        sweep.book.put(hour, facts.shared.RateKey { of: resource.to_u64() + 1, ..key }, 0, worked)
+    }
+    let worked = sweep.worked(all)
+    sweep.book.put(hour, key, 0, worked)
+}
+/// The power of an importer, or where the recording has nothing under its number of whoever stands in its slot, as `Outputs.of` finds it.
+priv fn TradeSweep.power_of(mut sweep: TradeSweep, tables: facts.kit.Tables, country: u32, slot: u32) -> PowerOf {
+    if sweep.known.get_cloned(country) is .Some(own) { return own }
+    let own = sweep.find_power(tables, country, slot)
+    sweep.known.insert(country, own)
+    own
+}
+priv fn TradeSweep.find_power(mut sweep: TradeSweep, tables: facts.kit.Tables, country: u32, slot: u32) -> PowerOf {
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_PRODUCTION_MODIFIERS] {
+        if !tables.at(table).complete() {
+            let why = tables.at(table).refusal().why
+            return sweep.book.unknown_power(why, false)
+        }
+    }
+    let modifiers: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+    if modifiers.find(0, country.to_u64()) is .Some(row) { return sweep.read_power(tables, row) }
+    let found: Option<PowerOf> = .None
+    for row in modifiers.rows() {
+        if facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), modifiers.key(row).low.to_u32()) != .Some(slot) { continue }
+        let own = sweep.read_power(tables, row)
+        if found is .Some(earlier) && earlier != own { return sweep.book.unknown_power(PLACE_SHARED, true) }
+        found = .Some(own)
+    }
+    if found is .Some(own) { PowerOf { by_place: true, ..own } } else { sweep.book.unknown_power(NO_MODIFIERS, true) }
+}
+priv fn TradeSweep.read_power(mut sweep: TradeSweep, tables: facts.kit.Tables, row: u32) -> PowerOf {
+    match sweep.outputs.inputs(tables, row) {
+        .Ok((power, impact)) => PowerOf { power, impact, by_place: false }
+        .Err(why) => sweep.book.unknown_power(why, false)
+    }
+}
+fn InputBook.unknown_power(mut book: InputBook, why: str, by_place: bool) -> PowerOf { PowerOf { power: POWER_UNREAD, impact: book.no_power(why), by_place } }
+
+/// The places of the figures that every answer has: who, whom, the hour from which the rate goes, the rate, and what had been paid by then in
+/// twenty-fourths of hundred-thousandths of industry. For each resource there are the last two as well, in the columns that stand for many:
+/// first all rates, then all sums.
+pub const TOTALS_FROM: u64 = 0
+pub const TOTALS_TO: u64 = 1
+pub const TOTALS_SINCE: u64 = 2
+pub const TOTALS_RATE: u64 = 3
+pub const TOTALS_BANKED: u64 = 4
+priv const TOTALS_DECIMALS: [u8; 5] = [0, 0, 0, 5, 0]
+pub const TOTALS_RATE_PARTS: u64 = 4
+pub const TOTALS_BANKED_PARTS: u64 = 6
+const BANKED_PREFIX: str = "banked:ic:"
+
+/// The resources are named out of the tables of the hour; the rest is in the finding.
+pub fn trade_totals_reads() -> Vec<facts.kit.Field> { resource_list_reads() }
+/// `rates`: what `TradeRates.priced` gave for the run of the hour. `before`: what the line had brought into it. In a frame: a look-up and a
+/// multiplication for each pair and resource that was ever traded on the line.
+pub fn trade_totals(desk: facts.shared.Desk, at: record.file.RunHour, rates: facts.shared.RateRows, before: facts.shared.RateEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, TOTALS_DECIMALS)
+    let all = facts.shared.rates_at(rates, before, 1, at.hour)
+    let resources: Vec<u32> = []
+    for own in all { if own.key.of > 0 && !resources.contains((own.key.of - 1).to_u32()) { resources.push((own.key.of - 1).to_u32()) } }
+    let named: Vec<(str, u32)> = [(resource_of(desk, id).column_key(PAID_PREFIX), id) for id in resources]
+    // As the Rust app: by the resource's word.
+    named.sort()
+    for (column, prefix) in [(TOTALS_RATE_PARTS, PAID_PREFIX), (TOTALS_BANKED_PARTS, BANKED_PREFIX)] {
+        for (_, id) in named { let _ = answer.add_part(column, resource_of(desk, id).column_key(prefix), .Number(id.to_u64()), .Decimal(if column == TOTALS_RATE_PARTS { 5 } else { 0 })) }
+    }
+    let first: u64 = 0
+    while first < all.len() {
+        let key = all[first].key
+        let end = first
+        let since = std.i32.MIN
+        while end < all.len() && all[end].key.from == key.from && all[end].key.to == key.to {
+            since = std.num.max(since, all[end].since)
+            end += 1
+        }
+        answer.keys.push(facts.kit.RowKey { high: key.from.to_u64(), low: key.to.to_u64() })
+        answer.push(TOTALS_FROM, .Known(key.from.to_i64()))
+        answer.push(TOTALS_TO, .Known(key.to.to_i64()))
+        answer.push(TOTALS_SINCE, .Known(since.to_i64()))
+        push_measure(mut answer, (TOTALS_RATE, TOTALS_BANKED), all.view_of()[first..end], 0, since)
+        for part in 0..named.len() { push_measure(mut answer, (TOTALS_BANKED + 1 + part, TOTALS_BANKED + 1 + named.len() + part), all.view_of()[first..end], named[part].1.to_u64() + 1, since) }
+        first = end
+    }
+    answer
+}
+/// One of the rates of a pair, or nothing a day for a resource that it never dealt in.
+priv fn push_measure(mut answer: facts.kit.Answer, columns: (u64, u64), pair: [facts.shared.RateAt], of: u64, since: i32) {
+    let at = pair.partition_point({ own => own.key.of < of })
+    if at == pair.len() || pair[at].key.of != of {
+        answer.push(columns.0, .Known(0))
+        answer.push(columns.1, .Known(0))
+        return
+    }
+    push_rate(mut answer, columns, pair[at].rates[0], pair[at].totals[0], since)
+}
