@@ -13,6 +13,7 @@ priv const TASK_FORCE_START: str = "unit model pick: the models the pointer meet
 priv const PROVINCE_ORDER: str = "unit model pick: the models the pointer meets in its province stand for more than one outcome, and the game takes the first in the province's unit order, which recordings do not hold"
 
 /// The figures under the pointer, the nearest first: each by its province and the picture of its stack. `divisions`: `map.layers.forces.pick_divisions` for their provinces.
+@derive(Eq)
 pub struct FiguresMet { pub figures: Vec<(u32, u32)> = [], pub divisions: Vec<map.layers.forces.PickDivision> = [] }
 
 /// In which order the game walks the units of a country, or why nobody knows.
@@ -99,6 +100,14 @@ pub fn FiguresMet.meant(met: FiguresMet, under: Option<u32>, order: UnitOrder, o
     let own = walk(behind(met, .None, false)?, order, ours, after)?
     if own.divisions.is_empty() && under is .Some(province) { own = Meant { divisions: behind(met, .Some(province), true)?, unordered: PROVINCE_ORDER.clone() } }
     if own.divisions.is_empty() { .None } else { .Some(own) }
+}
+/// The province that all of them stand in, for the card of figures under the pointer. None: no division is meant.
+pub fn FiguresMet.location(met: FiguresMet, under: Option<u32>, order: UnitOrder, ours: Option<u32>) -> Option<u32> fails { content.Refused } {
+    let found = met.meant(under, order, ours, .None)?
+    let .Some(own) = found else { return .None }
+    let first = own.divisions[0].province
+    for division in own.divisions { if division.province != first { fail content.Refused { why: own.unordered.clone() } } }
+    .Some(first)
 }
 /// In whose list of units all of them stand.
 pub fn Meant.roster(meant: Meant) -> Option<u32> {

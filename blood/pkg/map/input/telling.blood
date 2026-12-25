@@ -117,7 +117,7 @@ fn LiveMap.pointer_state(own: LiveMap) -> map.input.clicks.PointerState {
     let is_on_icon = own.over[0].found is .Some(found) && found.2 is .Some(_)
     let is_over = if own.ear.at is .Some(at) { own.is_over_window(at) } else { true }
     map.input.clicks.PointerState {
-        at: if is_over || is_on_icon { .Interface } else { .Ground(own.ground_cursor) }, with, ping, has_wings: !own.selected.chosen.air.wings.is_empty(), is_dragging: own.presses.box(own.scale) is .Some(_), is_pressed: own.presses.may_box()
+        at: if is_over || is_on_icon { .Interface } else { own.pointed_at() }, with, ping, has_wings: !own.selected.chosen.air.wings.is_empty(), is_dragging: own.presses.box(own.scale) is .Some(_), is_pressed: own.presses.may_box()
     }
 }
 
@@ -194,7 +194,6 @@ fn LiveMap.parts_not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
 fn LiveMap.list_limits(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> Vec<str> needs { sys.maths.C } {
     let out: Vec<str> = []
     let (view_, over): (view map.view.View, view Overlay) = (own.view_[0], own.over[0])
-    let hour = view_.slot.hour(source.held.history)
     if view_.slot.shown is .None { return out }
     counted(own.card.refused, "Map tooltip: ", mut out)
     counted(over.tip_notes, "Map tooltip: ", mut out)
@@ -204,22 +203,23 @@ fn LiveMap.list_limits(own: LiveMap, given: map.view.MapGiven, source: map.view.
     for why in own.air_refused { out.push("Air orders: $why (1 refused)") }
     for line in over.question.warnings() { out.push(line.clone()) }
     for line in given.world.basis().interface.warnings { out.push(line.clone()) }
+    for line in view_.slot.report(source, given.world) { out.push(line.clone()) }
+    for line in given.world.told() { out.push(line.clone()) }
     if !own.cursors.is_empty() { for why in own.cursors[0].refusals() { out.push("Cursor: not shown: $why") } }
     counted(own.refused, "Map selection: ", mut out)
-    for line in view_.slot.report(source, given.world) { out.push(line.clone()) }
+    for unit in [map.base.Unit.Division(0), .RailwayGun(0), .TaskForce(0)] {
+        let sounds_ = try map.counters.land.plate_sounds(given.world.basis().interface, unit)
+        if sounds_ is .Err(why) { out.push("Counters: their button sounds are not played: ${why.why}") }
+    }
     if own.eye.mode == .Walk && own.infantry_refused is .Some(why) { out.push("Walk: the viewing country's infantry figure is not drawn: $why.") }
     for line in over.labels.warnings() { out.push(line.clone()) }
+    if view_.slot.out(.Scripts) is .Some(made) && !made.scripts.is_empty() { for line in made.scripts[0].raid_icons.warnings() { out.push(line.clone()) } }
+    if view_.slot.out(.IntelIcons) is .Some(made) && !made.intel_icons.is_empty() { for line in made.intel_icons[0].icons.warnings() { out.push(line.clone()) } }
     for line in over.marks.warnings() { out.push(line.clone()) }
     counted(over.canvas.notes, "", mut out)
-    if !over.painters.is_empty() {
-        let picture = own.counter_picture(given, source)
-        if picture is .Some(now) {
-            for line in over.counters.battle_notes(now, hour) { out.push(line.clone()) }
-            for line in over.counters.notes(now, hour) { out.push(line.clone()) }
-        }
-    }
+    if !over.painters.is_empty() { own.tell_counters(given, source, mut out) }
     for line in view_.told(source, given.world) { out.push(line.clone()) }
-    for line in own.parts_not_drawn(given) { out.push("GUI shader: $line") }
+    if !over.painters.is_empty() { shader_lines(over.painters[0], given.world.basis().interface, mut out) }
     counted(own.faults, "", mut out)
     for held in own.refusals { out.push("${job_name(held.asked)}: ${held.why}") }
     if own.limits.scale_note is .Some(note) { out.push(note.clone()) }
@@ -237,12 +237,25 @@ fn LiveMap.list_limits(own: LiveMap, given: map.view.MapGiven, source: map.view.
         }
         status.lines([], cues, battles, songs_in(view_.slot), mut out)
     }
+    // Files that the recording knows nothing of, in place of what the parts said of them when they were read.
+    given.world.basis().layers().notes.so_far().append_to(mut out)
     out
+}
+fn shader_lines(painter: map.gui.sprites.Painter, interface: map.gui.files.Interface, mut out: Vec<str>) { painter.notes({ spot => interface.path(spot) }).for_each { reason, count => out.push("GUI shader: $count refused draws: $reason") } }
+fn LiveMap.tell_counters(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, mut out: Vec<str>) {
+    let picture = own.counter_picture(given, source)
+    let .Some(now) = picture else { return }
+    counter_lines(own.over[0].counters, now, own.view_[0].slot.hour(source.held.history), mut out)
+}
+fn counter_lines(counters: map.counters.base.CountersView, now: map.counters.base.CounterPicture, hour: map.hour.Hour, mut out: Vec<str>) {
+    for line in counters.battle_notes(now, hour) { out.push(line.clone()) }
+    for line in counters.notes(now, hour) { out.push(line.clone()) }
 }
 fn job_name(asked: AskedFor) -> str {
     match asked {
         .Click => "The click at the map"
         .Card => "Map tooltip"
+        .Pointer => "The pointer over the ground"
         .Window => "The open window"
         .Names => "The map's search"
         .Scripts => "What scripts decide"

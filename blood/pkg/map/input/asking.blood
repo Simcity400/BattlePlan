@@ -36,6 +36,7 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
         if own.ask_for_click(source, hour) is .Some(job) { return .Some(move job) }
         if own.ask_for_window(given, source, hour) is .Some(job) { return .Some(move job) }
         if own.ask_for_card(given, source, hour) is .Some(job) { return .Some(move job) }
+        if own.ask_for_pointer(source, hour) is .Some(job) { return .Some(move job) }
     }
     // What the picture lacks.
     if own.ask_for_view(given, source) is .Some(job) { return .Some(move job) }
@@ -170,12 +171,17 @@ fn LiveMap.take_done(mut own: LiveMap, given: map.view.MapGiven, move done: MapD
         for note in notes { own.note_fault(note) }
     }
     for one in move told {
-        if one is .Refused { why, lost } {
-            if lost { fault = .Some(wgpu.CardFault { why: why.clone(), lost }) }
-            own.take_refusal(given, asked, why)
-        } else { own.take_told_job(ticket, move one) }
+        let (is_refused, why, is_lost) = refusal_in(one)
+        if is_lost { fault = .Some(wgpu.CardFault { why: why.clone(), lost: true }) }
+        if is_refused { own.take_refusal(given, asked, why) } else { own.take_told_job(ticket, move one) }
     }
     if fault is .Some(why) { fail why.clone() }
+}
+fn refusal_in(told: JobTold) -> (bool, str, bool) {
+    match told {
+        .Refused { why, lost } => (true, why.clone(), lost)
+        _ => (false, "", false)
+    }
 }
 fn LiveMap.note_fault(mut own: LiveMap, why: str) { map.gui.sprites.count_note(mut own.faults, why, 1) }
 fn LiveMap.take_refusal(mut own: LiveMap, given: map.view.MapGiven, asked: AskedFor, why: str) {
@@ -186,6 +192,7 @@ fn LiveMap.take_refusal(mut own: LiveMap, given: map.view.MapGiven, asked: Asked
         return
     }
     if asked == .Card { own.card.asked.clear() }
+    if asked == .Pointer { own.march.asked.clear() }
     let hour: Option<i32> = if own.view_[0].slot.shown is .Some(shown) { .Some(shown.hour) } else { .None }
     own.refusals.push(JobRefused { asked, why: why.clone(), hour, still: map.windows.land_combat.host.StillStamp.of(given.world), has_facts: given.facts is .Some(_) })
 }
@@ -200,6 +207,7 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
             own.selected.outline = .None
         }
         .Card(made) => own.card.take(ticket, move made)
+        .Pointer(told_) => own.take_pointer(move told_)
         .Window(made) => own.over[0].window.offer(move made)
         .Names(index) => own.over[0].controls.offer_names(move index)
         .Scripts(read) => own.view_[0].receive_scripts(move read)
@@ -217,7 +225,8 @@ fn LiveMap.settle_here(mut own: LiveMap, mut parts: map.world.Parts, files: MapF
     loop {
         let _ = own.turn(files.map(parts), files.source, now, wants, mut card, mut ring)?
         own.lay_out(files.map(parts), files.source, card, mut ring)?
-        let has_worked = false
+        let has_worked = own.has_to_teach()
+        if has_worked { own.teach(mut parts, files.load.basis) }
         if still_job(mut parts) is .Some(job) {
             has_worked = true
             let done = job.run(mut bench, files.map(parts), files)

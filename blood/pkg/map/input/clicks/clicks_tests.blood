@@ -30,6 +30,15 @@ test "the recorded order decides, and a second click takes the next one" {
     assert why_of(try met.meant(.None, .Unknown("x"), .None, .None)) == VIEWER_UNKNOWN
 }
 
+test "figures under a pointer tell of the one province that they stand in" {
+    let one = FiguresMet { figures: [(10, 4)], divisions: [division(1, 10, 7, .Some(7), .Some(0)), division(2, 10, 7, .Some(7), .Some(12))] }
+    assert one.location(.None, .Unknown("x"), .Some(7))? == .Some(10)
+    // Those of others count only where they stand under the pointer itself.
+    assert one.location(.None, .Unknown("x"), .Some(8))? is .None && one.location(.Some(10), .Unknown("x"), .Some(8))? == .Some(10) && one.location(.Some(11), .Unknown("x"), .Some(8))? is .None
+    let two = FiguresMet { figures: [(10, 4), (11, 4)], divisions: [division(1, 10, 7, .Some(7), .Some(0)), division(2, 11, 7, .Some(7), .Some(0))] }
+    assert why_of(try two.location(.None, .Unknown("x"), .Some(7))) == "x" && two.location(.None, .Recorded([2, 1]), .Some(7))? == .Some(11)
+}
+
 test "a click on the ground opens what the mode and the province say" {
     let sea = ProvinceFacts { kind: .Some(.Sea), area: .Some(3), members: [10, 11], is_sea: .Ok(true) }
     let land = ProvinceFacts { kind: .Some(.Land), area: .Some(4), members: [20], is_sea: .Ok(false) }

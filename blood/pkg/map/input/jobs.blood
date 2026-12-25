@@ -55,6 +55,8 @@ enum CardAsk {
     LandBattle(u64)
     SeaBattle(u64)
     Raid(map.raids.RaidAsk)
+    /// Figures of units under the pointer. `ground`: the card for when no division is meant by them, one or none.
+    Figures { met: map.input.clicks.FiguresMet, under: Option<u32>, recorded: Option<u32>, ground: Vec<CardAsk> }
 }
 /// A card, and the hours in which it stays as it is.
 struct CardMade { tip: map.base.Tooltip, held: record.hour.Held }
@@ -64,6 +66,8 @@ enum JobWhat {
     /// The list of targets of a province, which a click has opened.
     Targets { province: u32, targets: Vec<map.raids.OfferTarget>, seen: JobSeen }
     Card { ask: CardAsk, seen: JobSeen }
+    /// Which pointer stands over the ground while units are selected.
+    Pointer { ask: PointerAsk, seen: JobSeen }
     /// `seek`: the jump that it is read after.
     Window { ask: map.windows.land_combat.host.WindowAsk, seek: u64, seen: JobSeen }
     Names(JobSeen)
@@ -93,6 +97,7 @@ pub linear struct MapDone {
 enum JobTold {
     Click(map.input.clicks.ClickTold)
     Targets(map.raids.RaidDetails)
+    Pointer(PointerTold)
     Card(CardMade)
     Window(map.windows.land_combat.host.WindowHour)
     Names(map.windows.controls.SearchIndex)
@@ -173,6 +178,12 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
             let .Some(facts) = files.facts else { return refused(ticket, "$NO_FACTS") }
             bench.follow(files, seen.line)
             MapDone.with(ticket, .Card(card_made(ask, seen, mut bench.cards, mut bench.windows, bench.rosters, facts, given, files)))
+        }
+        .Pointer { ask, seen } => {
+            let .Some(facts) = files.facts else { return refused(ticket, "$NO_FACTS") }
+            bench.follow(files, seen.line)
+            let ours = card_given(seen, bench.rosters, facts, given, files)
+            MapDone.with(ticket, .Pointer(pointer_told(move ask, seen, mut bench.cards, ours, files)))
         }
         .Window { ask, seek, seen } => {
             let .Some(facts) = files.facts else { return refused(ticket, "$NO_FACTS") }
@@ -270,6 +281,12 @@ fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mut win
         .LandBattle(battle) => of_battle(windows.land_card(window_given(seen, rosters, facts, given, files), battle, seen.style.nato))
         .SeaBattle(battle) => of_battle(windows.card(window_given(seen, rosters, facts, given, files), map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) }))
         .Raid(own) => of_card(own.make(mut cards, ours))
+        .Figures { met, under, recorded, ground } => {
+            let own = figures_card(met, under, recorded, seen, mut cards, ours, files)
+            if move own is .Some(made) { return made }
+            if ground.is_empty() { return CardMade { tip: map.base.Tooltip.default(), held: record.hour.Held.at(seen.moment.at.hour) } }
+            card_made(ground[0], seen, mut cards, mut windows, rosters, facts, given, files)
+        }
     }
 }
 fn of_card(made: map.cards.Card) -> CardMade { CardMade { tip: made.tip.clone(), held: made.held } }
@@ -328,7 +345,7 @@ fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: 
     if fault is .Some(why) { fail why.clone() }
 }
 /// The portraits that counters have looked for in vain. Between two rounds, for only then the still map may be changed: put it into the next round, and its answer goes to `arrive`. None: nothing
-/// is missing. Not while the one before it has not arrived. A look at each name that was ever shown.
+/// is missing. Not while the one before it has not arrived (`still_waits`). A look at each name that was ever shown.
 pub fn still_job(mut parts: map.world.Parts) -> Option<MapJob> {
     if parts.sprites.is_empty() || parts.land_counters.is_empty() { return .None }
     let is_first = parts.land_counters[0].types_picture is .None

@@ -385,7 +385,7 @@ fn LiveMap.ask_click(mut own: LiveMap, source: map.view.Source, move what: map.i
         return
     }
     let moment = map.hour.Moment.of(source.line, shown.hour) catch { _ => return }
-    let recorded: Option<u32> = if own.view_[0].slot.out(.Viewer) is .Some(out) && !out.viewer.is_empty() { out.viewer[0].recorded_slot } else { .None }
+    let recorded = own.recorded_slot()
     let by = map.input.clicks.ClickBy {
         mode: own.choices.options.mode.clone(), viewer: shown.viewer, recorded, shift: mods.shift, ctrl: mods.ctrl, is_pinned: own.choices.is_pinned, hears: own.choices.options.sound
     }
@@ -506,15 +506,9 @@ fn LiveMap.click_raid(mut own: LiveMap, source: map.view.Source, point: [f32; 2]
 fn LiveMap.click_ground(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, at: [f32; 2], mods: window.input.Mods) needs { MapTurning } {
     let pixels: [f32; 2] = [at[0] * now.scale, at[1] * now.scale]
     let province: Option<u32> = if own.view_[0].pick(given.world, pixels) is .Some(ground) { ground.province } else { .None }
-    let hour = own.view_[0].slot.hour(source.held.history)
-    let met = map.input.clicks.FiguresMet {}
-    let viewer: Option<map.reads.Viewer> = if own.view_[0].slot.out(.Viewer) is .Some(out) && !out.viewer.is_empty() { .Some(out.viewer[0].clone()) } else { .None }
-    if move viewer is .Some(looker) {
-        let refused: Vec<str> = []
-        let read = try own.picks.meet(mut own.view_[0], given.world, hour, looker, own.over[0].laid, pixels, mut refused)
-        match move read { .Ok(found) => met = move found, .Err(why) => refused.push(why.why.clone()) }
-        for why in refused { own.refuse(why) }
-    }
+    let refused: Vec<str> = []
+    let met = own.figures_at(given, source, pixels, mut refused)
+    for why in refused { own.refuse(why) }
     own.ask_click(source, .Ground { province, met: move met }, mods)
 }
 /// An answer to the first click that waits.

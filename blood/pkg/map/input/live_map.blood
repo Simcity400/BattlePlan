@@ -52,6 +52,9 @@ pub linear struct LiveMap {
     /// What was wrong with what arrived, for the list of limitations, and the jobs that were refused.
     faults: std.BTreeMap<str, u64> = std.BTreeMap.new()
     refusals: Vec<JobRefused> = []
+    /// How far the still map had come in the last turn, and whose portraits it has heard of.
+    still: map.windows.land_combat.host.StillStamp = map.windows.land_combat.host.StillStamp {}
+    names: NamesTold = NamesTold {}
     /// Jobs that are under way, by their tickets.
     under_way: Vec<(u64, AskedFor)> = []
     keymap: Vec<settings.keys.Keymap> = []
@@ -85,11 +88,11 @@ pub linear struct LiveMap {
     infantry: Option<map.units.EntityId> = .None
     infantry_for: Option<(i32, u32)> = .None
     infantry_refused: Option<str> = .None
-    /// Which pointer the ground has for the first of the selected units, and for what that was worked out.
-    ground_cursor: map.units.MapCursor = .Normal
+    /// The figures of units under the pointer, and which of the game's pointers it is over the ground.
+    figures: FiguresUnder = FiguresUnder {}
+    march: PointerHeld = PointerHeld {}
     /// The shape that the picture is wanted in, while its targets have another one.
     wanted_shape: Option<map.view.ViewShape> = .None
-    ground_for: Option<(i32, u32, map.base.Unit, bool)> = .None
     /// The number of the next job. All jobs of the program count on from one clock that never goes back.
     next_ticket: u64 = 0
     /// Pictures that were asked for once behind the first one: those of windows that are closed at the start.
@@ -100,7 +103,7 @@ struct HeldClick { ask: map.input.clicks.ClickAsk, targets: Vec<map.raids.OfferT
 /// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
 struct Heard { effect: str, control: Option<u64>, order: u64 }
 @derive(Copy, Eq)
-enum AskedFor { Click, Card, Window, Names, Scripts, Models, Passes, Shape, Sprites, Cursors }
+enum AskedFor { Click, Card, Pointer, Window, Names, Scripts, Models, Passes, Shape, Sprites, Cursors }
 /// A job that could not be done, with what there was then. The same one is asked for again only when the hour, the still map or the facts are others.
 struct JobRefused { asked: AskedFor, why: str, hour: Option<i32>, still: map.windows.land_combat.host.StillStamp, has_facts: bool }
 
