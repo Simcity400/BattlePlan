@@ -107,7 +107,28 @@ class Found:
                 self.note(f"column {name}", where, own, other)
 
 
-def differences(hour, ours, theirs, free):
+def is_faulty_row(dataset, key, side, other, named):
+    """Rows that one side has alone because of a fault of the app that the lead has said yes to (charts.toml, F2.toml). `side`: the rows of who has it,
+    `other`: those of the other one, `named`: what the app itself calls the ideas of countries at the hour (`politics.active-ideas`)."""
+    if dataset == "politics.idea-names" and "/" in key:
+        tag, _, idea = key.partition("/")
+        idea = "#" + idea.partition("@")[0]
+        return side[key] == side.get(idea) == other.get(idea) or named.get((tag, idea)) == side[key]["name"] is not None
+    if dataset == "politics.power-spending" and key.count("/") == 2:
+        owner, _, part = key.split("/")
+        return any(held.startswith(f"{owner}/") and held.endswith(f"/{part}") for held in other)
+    return False
+
+
+def active_names(path):
+    """What `politics.active-ideas` of the app calls the ideas of each country at an hour, by tag and idea."""
+    if not path.is_file():
+        return {}
+    reply = json.loads(path.read_text(encoding="utf-8"))
+    return {(row[0][:3], "#" + row[0].partition("/")[2].partition("@")[0]): row[1] for row in reply["readings"][0].get("rows", [])}
+
+
+def differences(hour, ours, theirs, free, named):
     out = Found(json.loads(theirs)["dataset"] if theirs.startswith("{") else "")
     if not theirs.startswith("{") or not ours.startswith("{"):
         if theirs.startswith("{") or ours.startswith("{"):
@@ -182,10 +203,11 @@ def differences(hour, ours, theirs, free):
         rows = {key[key.index("#"):]: {name: held for name, held in row.items() if name not in ("name", "paint", "art")} for key, row in rows.items()}
     for key in rows.keys() - own.keys():
         # Three tables of the app list places that are only kept free for a country, as the recorder stored them.
-        if out.dataset not in KEPT_FREE or not is_kept_free(key, free):
+        if not (out.dataset in KEPT_FREE and is_kept_free(key, free) or is_faulty_row(out.dataset, key, rows, own, named)):
             out.note("rows of the app alone", key, None, rows[key])
     for key in own.keys() - rows.keys():
-        out.note("rows of ours alone", key, own[key], None)
+        if not is_faulty_row(out.dataset, key, own, rows, named):
+            out.note("rows of ours alone", key, own[key], None)
     order, order2 = [key for key in own if key in rows], [key for key in rows if key in own]
     if order != order2:
         at = next(at for at, (left, right) in enumerate(zip(order, order2)) if left != right)
@@ -232,6 +254,7 @@ def main():
     asked = argparse.ArgumentParser(usage=__doc__)
     asked.add_argument("ours", type=pathlib.Path)
     asked.add_argument("rust", type=pathlib.Path)
+    asked.add_argument("--instead", type=pathlib.Path, help="replies of the app made with --every-hour on: they stand for those of the same name")
     asked.add_argument("--show", type=int, default=2)
     asked.add_argument("--only", default="")
     asked = asked.parse_args()
@@ -246,8 +269,10 @@ def main():
             if not mine.is_file():
                 continue
             answers += 1
-            theirs = path.read_text(encoding="utf-8")
-            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), theirs, free[history].get(path.name, set()))
+            better = asked.instead and asked.instead / folder.name / path.name
+            theirs = (better if better and better.is_file() else path).read_text(encoding="utf-8")
+            named = active_names(asked.rust / f"politics.active-ideas@{history}" / path.name) if folder.name.startswith("politics.idea-names") else {}
+            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), theirs, free[history].get(path.name, set()), named)
             full += holds_something(theirs)
             same += not one.wrong
             unread.update(one.unread)
