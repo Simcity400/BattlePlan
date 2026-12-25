@@ -609,6 +609,7 @@ static void called_then_inside() {
 
 enum Turn { WATCHES, IS_RAISED, LOWERS, SEEN_RAISED, LOWERED };
 static std::atomic<int> turn;
+static std::atomic<bool> only_said;
 static DWORD raises;
 static const Recorder *stopping;
 static decltype(&SetThreadPriority) set_plainly;
@@ -622,18 +623,24 @@ static BOOL WINAPI raised_beside_a_stop(HANDLE thread, int priority) {
         turn = IS_RAISED;
     } else if (priority != THREAD_PRIORITY_HIGHEST && turn == IS_RAISED) {
         turn = LOWERS;
-        for (ULONGLONG from = microseconds(); turn == LOWERS && microseconds() - from < 500000;) SwitchToThread();
+        for (ULONGLONG from = microseconds(); turn == LOWERS && microseconds() - from < 2000000;) SwitchToThread();
         BOOL done = set_plainly(thread, priority);
         turn = LOWERED;
         return done;
     }
     return set_plainly(thread, priority);
 }
-static DWORD WINAPI suspended_a_moment_later(HANDLE thread) { return turn == LOWERS && GetThreadId(thread) == raises ? 0 : suspend_plainly(thread); }
+static DWORD WINAPI suspended_a_moment_later(HANDLE thread) {
+    if (GetThreadId(thread) != raises) return suspend_plainly(thread);
+    for (ULONGLONG from = microseconds(); turn < LOWERS && microseconds() - from < 1000000;) SwitchToThread();
+    only_said = turn == LOWERS;
+    return only_said ? 0 : suspend_plainly(thread);
+}
 static int WINAPI seen_before_it_is_lowered(HANDLE thread) {
     int priority = get_plainly(thread);
-    if (turn == LOWERS && GetThreadId(thread) == raises && GetCurrentThreadId() != raises) {
-        turn = SEEN_RAISED;
+    if (GetThreadId(thread) == raises && GetCurrentThreadId() != raises && only_said.exchange(false)) {
+        int lowers = LOWERS;
+        turn.compare_exchange_strong(lowers, SEEN_RAISED);
         while (turn != LOWERED) SwitchToThread();
         suspend_plainly(thread);
     }

@@ -112,14 +112,17 @@ def cycles_a_second():
 
 
 class Hours(threading.Thread):
-    """Notes when each hour of the game begins, twice a millisecond, and takes a look at all counters at the hours that were asked for."""
+    """Notes when each hour of the game begins, twice a millisecond, and takes a look at all counters at the hours that were asked for. Its
+    thread goes before all others, the same for every arm: on a full computer it noticed the end of a stretch up to two hours late."""
 
     def __init__(self, game, at, look):
         super().__init__(daemon=True)
         self.game, self.at, self.look, self.starts, self.looks, self.over, self.why = game, at, look, [], {}, threading.Event(), None
 
     def run(self):
-        last = None
+        k, last = c.WinDLL("kernel32"), None
+        k.GetCurrentThread.restype, k.SetThreadPriority.argtypes = w.HANDLE, [w.HANDLE, c.c_int]
+        k.SetThreadPriority(k.GetCurrentThread(), 15)
         while not self.over.is_set():
             try:
                 hour = int.from_bytes(self.game.read(self.at, 4), "little", signed=True)
