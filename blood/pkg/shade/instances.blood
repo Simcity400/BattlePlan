@@ -73,8 +73,8 @@ priv fn Edit.read_number(mut edit: Edit, variable: u32) -> u32 {
     let whole = edit.whole_type()
     let own = edit.from.maker(variable)
     let ty = if own is .Some(i) { edit.from.pointee(edit.from.at(i)[1]) } else { whole }
-    let read = edit.make(LOAD, ty, [variable])
-    if ty == whole { read } else { edit.make(BITCAST, whole, [read]) }
+    let read = edit.emit(LOAD, ty, [variable])
+    if ty == whole { read } else { edit.emit(BITCAST, whole, [read]) }
 }
 
 /// The block with the first rows: an array of vectors, because that is how whole numbers lie in a constant block.
@@ -114,9 +114,9 @@ priv fn Edit.row(mut edit: Edit, source: RowSource, place: u32) -> u32 {
     let whole = edit.whole_type()
     let pointer = edit.pointer(IN_UNIFORM, whole)
     let (zero, vector, component) = (edit.whole(0), edit.whole(place / 4), edit.whole(place % 4))
-    let at = edit.make(CHAIN, pointer, [source.firsts, zero, vector, component])
-    let first = edit.make(LOAD, whole, [at])
-    edit.make(ADD_WHOLE, whole, [first, source.instance])
+    let at = edit.emit(CHAIN, pointer, [source.firsts, zero, vector, component])
+    let first = edit.emit(LOAD, whole, [at])
+    edit.emit(ADD_WHOLE, whole, [first, source.instance])
 }
 
 /// Has every access to the constant block `block` go to a row of a buffer. `row` is that row's number.
@@ -141,7 +141,7 @@ fn Edit.by_rows(mut edit: Edit, block: Global, binding: u32, stride: u32, row: u
             edit.keep(i)
         } else if opcode == LOAD && words[3] == block.id {
             let pointer = edit.pointer(IN_UNIFORM, block.ty)
-            let at = edit.make(CHAIN, pointer, [buffer, zero, row])
+            let at = edit.emit(CHAIN, pointer, [buffer, zero, row])
             put(mut edit.code, LOAD, [words[1], words[2], at])
             edit.keep(i)
         } else if opcode != NAME && opcode != ENTRY_POINT && opcode != DECORATE && opcode != VARIABLE && edit.from.reads(i, block.id) {
@@ -186,27 +186,27 @@ priv fn Edit.stream_number(mut edit: Edit, words: u32, vertex: u32, attribute: w
     let (whole, signed, real) = (edit.whole_type(), edit.signed_type(), edit.real_type())
     let half = layout.2 == 16
     let from = edit.whole((attribute.offset / 4).to_u32() + if half { at / 2 } else { at })
-    let place = edit.make(ADD_WHOLE, whole, [vertex, from])
+    let place = edit.emit(ADD_WHOLE, whole, [vertex, from])
     let pointer = edit.pointer(IN_UNIFORM, whole)
     let zero = edit.whole(0)
-    let spot = edit.make(CHAIN, pointer, [words, zero, place])
-    let read = edit.make(LOAD, whole, [spot])
+    let spot = edit.emit(CHAIN, pointer, [words, zero, place])
+    let read = edit.emit(LOAD, whole, [spot])
     if !half {
         return match layout.0 {
             .Unsigned => read
-            .Signed => edit.make(BITCAST, signed, [read])
-            .Real => edit.make(BITCAST, real, [read])
+            .Signed => edit.emit(BITCAST, signed, [read])
+            .Real => edit.emit(BITCAST, real, [read])
         }
     }
     let sixteen = edit.whole(16)
     if layout.0 == .Unsigned {
-        if at % 2 == 1 { return edit.make(194, whole, [read, sixteen]) }
+        if at % 2 == 1 { return edit.emit(194, whole, [read, sixteen]) }
         let low = edit.whole(65_535)
-        return edit.make(AND_BITS, whole, [read, low])
+        return edit.emit(AND_BITS, whole, [read, low])
     }
-    let high = if at % 2 == 1 { read } else { edit.make(196, whole, [read, sixteen]) }
-    let bits = edit.make(BITCAST, signed, [high])
-    edit.make(195, signed, [bits, sixteen])
+    let high = if at % 2 == 1 { read } else { edit.emit(196, whole, [read, sixteen]) }
+    let bits = edit.emit(BITCAST, signed, [high])
+    edit.emit(195, signed, [bits, sixteen])
 }
 
 priv fn Edit.stream_value(mut edit: Edit, words: u32, vertex: u32, attribute: wgpu.VertexAttribute, ty: u32) -> u32 fails { ShaderFault } {
@@ -218,7 +218,7 @@ priv fn Edit.stream_value(mut edit: Edit, words: u32, vertex: u32, attribute: wg
     if layout.0 != wanted || count > layout.1 { fail ShaderFault { why: "a per-instance vertex input reads $count of ${layout.1} components of another kind" } }
     let parts: Vec<u32> = []
     for at in 0..count { parts.push(edit.stream_number(words, vertex, attribute, at)?) }
-    if count == 1 { parts[0] } else { edit.make(CONSTRUCT, ty, parts) }
+    if count == 1 { parts[0] } else { edit.emit(CONSTRUCT, ty, parts) }
 }
 
 /// Has every reading of an input take `value`, and takes the input out of the stage. `begin` is what runs first.
@@ -293,7 +293,7 @@ fn Spirv.by_instance(move spirv: Spirv, stage: Stage, mask: u32, stream: Option<
         let given = edit.variable(IN_INPUT, whole)
         edit.decorate(given, LOCATION, [location])
         edit.decorate(given, FLAT, [])
-        instance = edit.make(LOAD, whole, [given])
+        instance = edit.emit(LOAD, whole, [given])
     }
     if taken.is_empty() && stream is .None {
         edit.first = edit.take()
@@ -329,13 +329,13 @@ priv fn Edit.by_stream(mut edit: Edit, source: RowSource, stream: wgpu.VertexStr
     let row = edit.row(source, STREAM_ROW)
     let pointer = edit.pointer(IN_UNIFORM, whole)
     let zero = edit.whole(0)
-    let at = edit.make(CHAIN, pointer, [bases, zero, row])
-    let base = edit.make(LOAD, whole, [at])
+    let at = edit.emit(CHAIN, pointer, [bases, zero, row])
+    let base = edit.emit(LOAD, whole, [at])
     let number = edit.built_in(VERTEX_NUMBER)
     let own = edit.read_number(number)
-    let sum = edit.make(ADD_WHOLE, whole, [base, own])
+    let sum = edit.emit(ADD_WHOLE, whole, [base, own])
     let size = edit.whole((stream.stride / 4).to_u32())
-    let vertex = edit.make(MULTIPLY_WHOLE, whole, [sum, size])
+    let vertex = edit.emit(MULTIPLY_WHOLE, whole, [sum, size])
     let values: Vec<(Global, u32)> = []
     for input in edit.from.globals().to_vec() {
         if input.storage != IN_INPUT { continue }

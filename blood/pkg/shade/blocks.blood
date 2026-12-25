@@ -25,7 +25,7 @@ fn Spirv.through_one_pointer(move spirv: Spirv) -> Spirv fails { ShaderFault } {
         let is_buffer = edit.from.decorated(global.ty, IS_BUFFER_BLOCK) is .Some(_)
         if is_buffer { edit.put_into_storage(global) } else { edit.put_into_struct(global) }
         let pointer = if is_buffer { edit.pointer(IN_BUFFER, edit.from.part(global.ty, 0)) } else { edit.pointer(IN_UNIFORM, global.ty) }
-        held.push(Held { block: global.id, pointer: edit.make(CHAIN, pointer, [global.id, zero]), is_buffer })
+        held.push(Held { block: global.id, pointer: edit.emit(CHAIN, pointer, [global.id, zero]), is_buffer })
     }
     edit.first = edit.take()
     // Pointers into buffers.

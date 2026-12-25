@@ -29,6 +29,25 @@ test "an army group is an army too, and anything else is refused" {
     assert why(try walked(scene)) == "division orders group reference type mismatch"
 }
 
+test "a slot with the reserved country's object is nobody's, and costs no other country its divisions" {
+    let scene = small_world()
+    let expected = walked(scene)?
+    let nobody: u64 = 0x9000
+    scene.table(nobody, engine.country.Country.VTABLE_RVA)
+    scene.u32(nobody + 8, 0)
+    scene.u64(0x3000, nobody)
+    assert walked(scene)? == expected
+    // In the slot that only repeats the first country, so that no division goes with it.
+    scene.u64(0x3018, nobody)
+    assert walked(scene)? == expected
+    // Another object without a number is not the reserved country.
+    let stranger: u64 = 0x9800
+    scene.table(stranger, engine.country.Country.VTABLE_RVA)
+    scene.u32(stranger + 8, 0)
+    scene.u64(0x3018, stranger)
+    assert why(try walked(scene)) == "country id is zero"
+}
+
 test "the visitor sees each row with its address and none that failed" {
     let scene = small_world()
     scene.u64(A2 + 0x3b8, std.u64.MAX)

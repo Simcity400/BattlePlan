@@ -197,7 +197,8 @@ priv fn App.map_state(app: App) -> Option<MapState> {
         state.recording = .Some(showing.recording.clone())
         state.branch = .Some(showing.branch)
     }
-    if app.map.state() is .Failed { why, .. } { state.why = .Some(why.clone()) }
+    let held = app.map.state()
+    if held is .Failed { why, .. } { state.why = .Some(why.clone()) }
     .Some(state)
 }
 priv fn App.export_state(app: App) -> ExportState {
@@ -206,8 +207,9 @@ priv fn App.export_state(app: App) -> ExportState {
         state.recording = .Some(job.recording.clone())
         state.viewport = job.framed.viewport
     }
-    if app.export.state() is .Failed { why, .. } { state.why = .Some(why.clone()) }
-    if app.export.state() is .Done { output, .. } { state.output = .Some(output.clone()) }
+    let held = app.export.state()
+    if held is .Failed { why, .. } { state.why = .Some(why.clone()) }
+    if held is .Done { output, .. } { state.output = .Some(output.clone()) }
     state
 }
 priv fn App.update_state(app: App) -> UpdateState {

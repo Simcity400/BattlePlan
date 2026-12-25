@@ -31,5 +31,7 @@ pub fn RenderPipelineId.raw(id: RenderPipelineId) -> RawId { id.at.raw() }
 pub fn RenderPipelineId.from_raw(raw: RawId) -> RenderPipelineId { RenderPipelineId { at: raw.at() } }
 pub fn PipelineCacheId.raw(id: PipelineCacheId) -> RawId { id.at.raw() }
 pub fn PipelineCacheId.from_raw(raw: RawId) -> PipelineCacheId { PipelineCacheId { at: raw.at() } }
+pub fn KeptId.raw(id: KeptId) -> RawId { id.at.raw() }
+pub fn KeptId.from_raw(raw: RawId) -> KeptId { KeptId { at: raw.at() } }
 pub fn CommandBufferId.raw(id: CommandBufferId) -> RawId { id.at.raw() }
 pub fn CommandBufferId.from_raw(raw: RawId) -> CommandBufferId { CommandBufferId { at: raw.at() } }

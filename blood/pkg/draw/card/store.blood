@@ -364,7 +364,10 @@ priv fn Store.note_mark(mut store: Store, sheet: draw.marks.Sheet, place: u32, m
     if now & PICTURE != 0 { store.shelves.arts[now & 0xffff_ffff].users += 1 }
     if now & LETTER != 0 {
         let l = now & 0xffff_ffff
-        while store.letters.len() <= l { store.letters.push(LetterHeld {}) }
+        if l >= store.letters.len() {
+            store.letters.reserve(l + 1 - store.letters.len())
+            while store.letters.len() <= l { store.letters.push(LetterHeld {}) }
+        }
         store.letters[l].users += 1
         if !store.letters[l].is_taken {
             store.letters[l].is_taken = true
@@ -418,7 +421,10 @@ priv fn Store.take_letters(mut store: Store, card: wgpu.Card, mut ring: wgpu.Rin
     for line in store.atlas.take_table() {
         let l = line.0.index()
         let i = l.to_u64()
-        while store.letters.len() <= i { store.letters.push(LetterHeld {}) }
+        if i >= store.letters.len() {
+            store.letters.reserve(i + 1 - store.letters.len())
+            while store.letters.len() <= i { store.letters.push(LetterHeld {}) }
+        }
         let is_missing = line.1.missing
         // It has its mask now, on every sheet that shows it.
         if store.letters[i].is_waiting && !is_missing { store.looks += 1 }

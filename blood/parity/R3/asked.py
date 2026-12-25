@@ -2,7 +2,7 @@
 
     python blood/parity/R3/asked.py EXPECTED INPUTS HOURS --r3 EXE [--work DIR] [--only NAME ...] [--short]
 
-EXE is `parity_r3.main`, built. INPUTS holds NAME.battleplan for each recording of blood/parity/inputs.toml, and HOURS their
+EXE is `parity_r3.main`, built. INPUTS holds NAME.battleplan for each recording of blood/e2e/inputs.toml, and HOURS their
 hours (blood/parity/hours). EXPECTED holds what the Rust side said, one file a question:
     NAME.lines     the histories, by lines.rs
     NAME.saves     where the recording opens, by saving.rs

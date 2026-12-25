@@ -311,9 +311,10 @@ priv fn LoadHour.naval(held: LoadHour) -> bool {
         if !table.complete() { return false }
         // The key: the slot behind 48 bits, the country behind 16, whose loss it is behind 8, and the kind.
         for kind in 0..2u64 {
-            let own = table.rows().find_index({ row => is_whole_run(table.key(row)) && table.key(row).low & 0xff == kind })
+            let rows = table.rows()
+            let own = rows.find_index({ row => is_whole_run(table.key(row)) && table.key(row).low & 0xff == kind })
             let .Some(at) = own else { return false }
-            let row = table.rows()[at]
+            let row = rows[at]
             let .Some(since) = table.number(COUNTED_FROM, row) else { return false }
             if table.number(KNOWN, row) != .Some(1) || since > hour || (is_new && since != hour) { return false }
             if !table.recorded(LOST_FROM, row) || table.number(LOST_FROM, row) is .Some(_) { return false }

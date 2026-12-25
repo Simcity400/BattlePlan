@@ -123,7 +123,7 @@ priv fn Hearing.listen(mut hearing: Hearing, sections: record.file.Sections, ent
                 hearing.held = move plane
                 return last
             }
-            .Err(why) => if !is_damage(why) { fail why }
+            .Err(why) => if !why.is_damage() { fail why }
         }
         hearing.changes.list.truncate(count)
         hearing.changes.heap.truncate(bytes)

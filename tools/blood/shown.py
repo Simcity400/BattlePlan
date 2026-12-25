@@ -114,9 +114,9 @@ def scaled(seen, place):
 class Picture:
 
     def __init__(self, path):
-        import agree
+        import alike
 
-        self.texels = agree.pixels(Path(path).read_bytes())
+        self.texels = alike.pixels(Path(path).read_bytes())
         self.height, self.width = self.texels.shape[:2]
         self.size = [self.width, self.height]
 

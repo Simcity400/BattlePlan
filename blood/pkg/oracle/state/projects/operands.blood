@@ -23,6 +23,7 @@ priv fn is_equipped(raid: content.save.projects.Raid, ended: Option<i32>, hour: 
     (raid.phase >= game.values.raids.PHASE_ASSEMBLING && raid.phase <= game.values.raids.PHASE_PREPARED) || is_flying(raid, ended, hour)
 }
 /// What a table says of a raid, beside its own columns.
+@derive(Copy)
 priv struct Member { id: u64, phase: i32, outcome: Option<i32>, ended: Option<i32> }
 /// Where the raid stands in the save, once these were compared. Nothing for one that the table should not have.
 priv fn compare_member(member: Member, table: str, census: Census, raids: [content.save.projects.RaidCountry], mut report: oracle.Report) -> Option<(u64, u64)> {
@@ -247,6 +248,7 @@ priv fn compare_operand(row: record.tables.domains.projects.RaidTooltipOperandRo
 /// name.
 priv struct WingName { length: Option<i64>, chunks: std.BTreeMap<u32, i64> }
 /// Whether the commander and the wing of a raid were found in the game when it was recorded.
+@derive(Copy)
 priv struct Resolved { army: Option<i64>, wing: Option<i64>, is_ambiguous: bool }
 priv fn compare_wing_names(rows: [record.tables.domains.projects.RaidTooltipOperandRow], census: Census, raids: [content.save.projects.RaidCountry], air: content.save.air.Pack, mut report: oracle.Report) fails { record.Invalid } {
     let from: u64 = 0

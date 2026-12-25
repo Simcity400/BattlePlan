@@ -142,12 +142,12 @@ priv fn stacked_columns(model: Model, columns: [u64], sorted: Option<u64>, choic
 pub fn Measures.is_pictured(mut m: Measures, basis: Basis, column: u64) -> bool {
     if !(basis.kind(column) is .Who) { return false }
     if m.held(column, .HasPictures) is .Some(held) { return held > 0.0 }
-    m.is_true(column, .HasPictures, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { if who.view().art is .Some(art) { basis.model.spec.is_illustrated(column) || !art.is_flag() } else { false } } else { false } }))
+    m.is_true(column, .HasPictures, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { let own = who.view(); if own.art is .Some(art) { basis.model.spec.is_illustrated(column) || !art.is_flag() } else { false } } else { false } }))
 }
 /// Whether pictures in a column are flags.
 pub fn Measures.shows_flags(mut m: Measures, basis: Basis, column: u64) -> bool {
     if m.held(column, .HasFlags) is .Some(held) { return held > 0.0 }
-    m.is_true(column, .HasFlags, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { if who.view().art is .Some(art) { art.is_flag() } else { false } } else { false } }))
+    m.is_true(column, .HasFlags, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { let own = who.view(); if own.art is .Some(art) { art.is_flag() } else { false } } else { false } }))
 }
 /// Whether a column has bars behind its figures.
 priv fn draws_bars(model: Model, choices: Choices, column: u64, sorted: Option<u64>) -> bool {

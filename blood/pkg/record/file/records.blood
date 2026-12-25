@@ -33,8 +33,6 @@ pub struct Gap {
 pub struct BranchStart {
     pub branch: u64
     pub session: u64
-    /// Whether it is the first of its session, not one that a load or a jump in time started.
-    pub starts_session: bool
 }
 
 /// One start of the game that was recorded.
@@ -166,7 +164,8 @@ priv fn read_branch(mut c: Cursor) -> BranchStart fails { Refused } {
         let _parent = c.u64()?
         let _parent_hour = c.u32()?
     }
-    BranchStart { branch, session, starts_session: c.u8()? == 0 }
+    let _reason = c.u8()?
+    BranchStart { branch, session }
 }
 
 /// Refuses records whose sessions and branches do not fit together.
@@ -179,12 +178,9 @@ priv fn Records.check_branches(records: Records) fails { Refused } {
     for session in records.sessions {
         if !sessions.insert(session.id) || !session.content.eq(records.sessions[0].content) { fail inconsistent("duplicate session or conflicting content") }
     }
+    // Several branches that each say that their session began with them are told by `record.session.check_records`, and refuse nothing.
     let branches: Set<u64> = Set.new()
-    let started: Set<u64> = Set.new()
-    for start in records.branches {
-        if !sessions.contains(start.session) || !branches.insert(start.branch) { fail inconsistent("unknown session or duplicate branch") }
-        if start.starts_session && !started.insert(start.session) { fail inconsistent("session has multiple process-start branches") }
-    }
+    for start in records.branches { if !sessions.contains(start.session) || !branches.insert(start.branch) { fail inconsistent("unknown session or duplicate branch") } }
 }
 
 @cold

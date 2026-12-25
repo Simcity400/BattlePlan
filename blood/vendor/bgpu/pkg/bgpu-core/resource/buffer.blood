@@ -88,7 +88,7 @@ fn adopt_buffer(mut s: State, g: Gear, raw: bgpu_hal.Buffer, desc: bgpu_types.Bu
         .Ok(b) => {
             g.hal.add_raw_buffer(raw)
             let i = s.buffers.insert(move b, true)
-            s.buffer_uses.insert(i, 0)
+            s.track_buffer(i, 0)
             i
         }
         .Err(e) => {
@@ -154,7 +154,7 @@ priv fn start_buffer(mut s: State, mut g: Gear, i: u32, mapped: bool, tail: u64,
     if can_map {
         if tail != real_size { clear_tail(mut s, g, i, raw, tail, real_size)? }
         if !mapped {
-            s.buffer_uses.insert(i, 0)
+            s.track_buffer(i, 0)
             return
         }
         // An empty buffer has nothing to map.
@@ -163,15 +163,15 @@ priv fn start_buffer(mut s: State, mut g: Gear, i: u32, mapped: bool, tail: u64,
         if size > 0 { mapping = try { map_range(mut s, g, i, range, .Write)? } catch { e => fail CreateBufferError.AccessError(move e) } }
         s.buffers.items[i.to_u64()].map = MapState.Active { mapping, range, mode: .Write }
         s.buffers.slots[i.to_u64()].is_busy = true
-        s.buffer_uses.insert(i, bgpu_types.BufferUses.MAP_WRITE)
+        s.track_buffer(i, bgpu_types.BufferUses.MAP_WRITE)
         return
     }
     if !mapped {
         if tail == real_size {
-            s.buffer_uses.insert(i, 0)
+            s.track_buffer(i, 0)
             return
         }
-        s.buffer_uses.insert(i, bgpu_types.BufferUses.COPY_DST)
+        s.track_buffer(i, bgpu_types.BufferUses.COPY_DST)
         try { clear_pending_buffer(mut s, mut g, i, bgpu_hal.MemoryRange { start: tail, end: real_size })? } catch { e => fail CreateBufferError.QueueWrite(QueueWriteError.Queue(move e)) }
         return
     }
@@ -181,7 +181,7 @@ priv fn start_buffer(mut s: State, mut g: Gear, i: u32, mapped: bool, tail: u64,
     s.buffers.items[i.to_u64()].init.drain(mut written, bgpu_hal.MemoryRange { start: 0, end: real_size })
     s.buffers.items[i.to_u64()].map = .Init(staging)
     s.buffers.slots[i.to_u64()].is_busy = true
-    s.buffer_uses.insert(i, bgpu_types.BufferUses.COPY_DST)
+    s.track_buffer(i, bgpu_types.BufferUses.COPY_DST)
 }
 
 /// Through a mapping of its own.
@@ -226,6 +226,7 @@ pub fn Device.destroy_buffer(d: Device, id: BufferId) needs { bgpu_hal.Gpu, std.
 
 fn discard_buffer(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu, std.Log } {
     if !s.buffers.is_usable(i) { return }
+    s.doom(.Buffer, i)
     end_mapping(mut s, mut g, i)
     s.buffers.slots[i.to_u64()].destroyed = true
     s.destroys += 1

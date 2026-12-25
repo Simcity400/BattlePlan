@@ -93,7 +93,7 @@ priv fn Edit.load_turned(mut edit: Edit, i: u64, way: Way) {
     let words = edit.from.at(i).to_vec()
     let path = edit.from.path(words[3])
     if way.steps == path.steps.len() {
-        let held = edit.make(LOAD, words[1], [words[3]])
+        let held = edit.emit(LOAD, words[1], [words[3]])
         put(mut edit.code, TRANSPOSE, [words[1], words[2], held])
         edit.keep(i)
         return
@@ -101,14 +101,14 @@ priv fn Edit.load_turned(mut edit: Edit, i: u64, way: Way) {
     let pointer = edit.pointer(edit.from.making(path.root)[3], way.matrix)
     let to = [path.root].to_vec()
     for step in path.steps.view_of()[..way.steps] { to.push(step) }
-    let at = edit.make(CHAIN, pointer, to)
-    let held = edit.make(LOAD, way.matrix, [at])
-    let value = edit.make(TRANSPOSE, way.matrix, [held])
+    let at = edit.emit(CHAIN, pointer, to)
+    let held = edit.emit(LOAD, way.matrix, [at])
+    let value = edit.emit(TRANSPOSE, way.matrix, [held])
     let ty = way.matrix
     for k in way.steps..path.steps.len() {
         let index = edit.from.whole(path.steps[k]) ?? 0
         ty = edit.from.part(ty, index.to_u64())
-        if k + 1 == path.steps.len() { put(mut edit.code, EXTRACT, [words[1], words[2], value, index]) } else { value = edit.make(EXTRACT, ty, [value, index]) }
+        if k + 1 == path.steps.len() { put(mut edit.code, EXTRACT, [words[1], words[2], value, index]) } else { value = edit.emit(EXTRACT, ty, [value, index]) }
     }
     edit.keep(i)
     // Nobody needs the pointer into the matrix any more, as only loads read it.

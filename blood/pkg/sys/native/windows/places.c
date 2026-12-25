@@ -88,13 +88,33 @@ done:
     return answer;
 }
 
+static uint64_t flush_folder_of(const wchar_t *path) {
+    HANDLE folder = open_folder_of(path);
+    uint64_t answer = folder != INVALID_HANDLE_VALUE && FlushFileBuffers(folder) ? 0 : NOT_CONFIRMED | GetLastError();
+    if (folder != INVALID_HANDLE_VALUE) CloseHandle(folder);
+    return answer;
+}
+
 uint64_t sys_place_rename_new(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) {
     uint32_t refusal = 0;
+    uint64_t answer;
     wchar_t *source = whole_path(from, from_length, &refusal), *target = source ? whole_path(to, to_length, &refusal) : NULL;
-    if (target) refusal = MoveFileExW(source, target, MOVEFILE_WRITE_THROUGH) ? 0 : GetLastError();
+    if (!target) { drop(source); return refusal; }
+    answer = MoveFileExW(source, target, MOVEFILE_WRITE_THROUGH) ? 0 : GetLastError();
+    if (!answer) answer = flush_folder_of(target);
+    if (!answer) answer = flush_folder_of(source);
     drop(source);
     drop(target);
-    return refusal;
+    return answer;
+}
+
+uint64_t sys_place_sync_name(const uint8_t *path, size_t length) {
+    uint32_t refusal = 0;
+    wchar_t *target = whole_path(path, length, &refusal);
+    if (!target) return refusal;
+    uint64_t answer = flush_folder_of(target);
+    drop(target);
+    return (uint32_t)answer;
 }
 
 uint64_t sys_place_sync(const uint8_t *path, size_t length) {

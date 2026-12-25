@@ -301,7 +301,7 @@ impl Stage {
         }
     }
     pub fn retime(&mut self, hour: i32) {
-        if self.is_due() || self.table.is_none() || self.panel.layout().is_none() {
+        if self.is_due() || self.table.as_ref().is_none_or(RawTable::says_hour) || self.panel.layout().is_none() {
             return;
         }
         self.given.n(13);

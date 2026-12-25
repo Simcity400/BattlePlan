@@ -17,7 +17,8 @@ It puts each of the 60 views with a table on a page, reads the recording at six 
 table and the one of the next hour like the made-up ones. `list` instead of views names them.
 
 `crate` lays these files into the other checkout as a crate of its workspace and opens what the comparison has to read there:
-words `pub(crate)` become `pub`, and so do the parts of a table's builder and the rail that a panel drags; nothing else is changed. The program writes
+words `pub(crate)` become `pub`, and so do the parts of a table's builder and the rail that a panel drags. One fault of the Rust app is repaired (REPAIRED): a
+list of events or cards with an event that has no hour of its own shows the table's hour there, and went on showing the old one when only the hour changed. The program writes
 OUT/PART.draws, all that is done to the tables, and OUT/PART.rust, what came of it. COUNT=n makes n tables for each part.
 
     OUT/w2-reference.exe OUT keep
@@ -36,6 +37,10 @@ import sys
 HERE = Path(__file__).resolve().parent
 OPENED = ["widget-core/src/out.rs", "widget-core/src/panel.rs", "widget-core/src/ctx.rs", "widget-core/src/lib.rs", "widget-models/src/table/build.rs", "widget-models/src/table/choices.rs", "widget-models/src/table/mod.rs"]
 CRATES = ["bytemuck", "scene-marks", "scene-style", "unheld", "widget-core", "widget-data", "widget-frame", "widget-models", "widget-table"]
+
+REPAIRED = [
+    ("widget-table/src/family.rs", "        let still = model.spec().gaps", "        let undated = model.spec().log.as_ref().is_some_and(|log| log.feed.is_some()) && (0..model.len()).any(|at| model.rows().info(at).hour.is_none());\n        let still = !undated && model.spec().gaps"),
+]
 
 if len(sys.argv) != 3 or sys.argv[1] != "crate":
     sys.exit(__doc__)
@@ -68,3 +73,9 @@ for name in OPENED:
         text = text.replace("\nstruct Pending", "\npub struct Pending")
         text = re.sub(r"(pub struct (?:TableBuilder|Pending) \{\n)((?:    .*\n)+)", lambda found: found[1] + re.sub(r"^    (?!pub )", "    pub ", found[2], flags=re.M), text)
     path.write_text(text, encoding="utf-8", newline="\n")
+for name, was, now in REPAIRED:
+    path = crates / name
+    text = path.read_text(encoding="utf-8")
+    if text.count(was) != 1:
+        sys.exit(f"{name} is another than the one that was repaired: {was}")
+    path.write_text(text.replace(was, now), encoding="utf-8", newline="\n")

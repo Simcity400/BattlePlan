@@ -6,12 +6,16 @@ namespace engine.land
 pub struct LogisticsStatusAvailability {}
 
 pub const LogisticsStatusAvailability.AVAILABLE: u8 = 1
-/// The game has not counted its convoys, so nobody knows.
+/// Nobody knows: the game has not counted its convoys, or what the answer is made of couldn't be read.
 pub const LogisticsStatusAvailability.UNDECIDED: u8 = 2
 priv const STOCK_SCALE: i64 = 100_000
 
 @derive(Copy, Eq, Default)
 pub struct LogisticsStatusAvailabilityRow { pub country: u32, pub archetype: u32, pub token: u32, pub state: u8 }
+
+/// Of how many countries something couldn't be read, and why of the first.
+@derive(Eq)
+pub struct LogisticsStatusAvailabilityLack { pub countries: u32, pub why: str }
 
 /// A kind of equipment and what it is used for besides fighting.
 @derive(Copy)
@@ -44,45 +48,89 @@ priv fn normalized_category(mask: u64) -> u64 {
 
 /// How much there is to give out, `.None` when nobody knows. The game's own sums wrap.
 @overflow(wrap)
-priv fn available(kind: SupplyKind, stock: i64, supply: SupplyUse, convoys: ConvoyUse) -> Option<i64> {
-    let total = stock
+priv fn available(kind: SupplyKind, stock: Option<i64>, supply: Option<SupplyUse>, convoys: ConvoyUse) -> Option<i64> {
+    let total: i64 = 0
     if kind.is_convoy {
         let .Some(counted) = convoys.cache else { return .None }
         total = ((counted / STOCK_SCALE).to_i32() - convoys.assigned).to_i64() * STOCK_SCALE
+    } else {
+        let .Some(amount) = stock else { return .None }
+        total = amount
     }
-    if kind.is_truck { total += supply.allocated_trucks.to_i64() * STOCK_SCALE - supply.required_trucks.to_i64() * STOCK_SCALE }
-    else if kind.is_train { total -= supply.required_trains.to_i64() * STOCK_SCALE }
+    if kind.is_truck || kind.is_train {
+        let .Some(held) = supply else { return .None }
+        if kind.is_truck { total += held.allocated_trucks.to_i64() * STOCK_SCALE - held.required_trucks.to_i64() * STOCK_SCALE }
+        else { total -= held.required_trains.to_i64() * STOCK_SCALE }
+    }
     .Some(std.num.max(total, 0))
 }
 
+/// What was read. The first refusal stays in `odd`.
+priv fn or_odd<T>(move read: Result<T, engine.memory.Refused>, mut odd: Option<str>) -> Option<T> {
+    match move read {
+        .Ok(value) => .Some(move value)
+        .Err(refused) => {
+            if odd.is_none() { odd = .Some(refused.why.clone()) }
+            .None
+        }
+    }
+}
+
 /// Pushes the kinds of equipment that a country has any of, for all countries.
-pub fn LogisticsStatusAvailability.walk(game_state: u64, mut rows: Vec<LogisticsStatusAvailabilityRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+///
+/// What can't be read of a country costs only the kinds that depend on it, and these are `UNDECIDED`: a kind without a row
+/// is one that the country has nothing of. When no country at all can be read whole, the game isn't laid out as we think,
+/// and the walk fails.
+pub fn LogisticsStatusAvailability.walk(game_state: u64, mut rows: Vec<LogisticsStatusAvailabilityRow>) -> Option<LogisticsStatusAvailabilityLack> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let systems = engine.world.CountrySupplySystemWorldReader.new(game_state)?
     let withheld = "equipment availability module address overflow"
     let tables = logistics_tables(withheld)?
     let convoy_table = site(engine.parts.Convoys.VTABLE_RVA, withheld)?
     let kinds: Option<Vec<SupplyKind>> = .None
     let stock: Vec<u8> = []
-    let has_country = false
+    let whole: u32 = 0
+    let lacking: u32 = 0
+    let first_odd: Option<str> = .None
     for slot in 1..std.num.max(systems.count(), 1) {
-        let .Some(system) = systems.at(slot)? else { continue }
-        has_country = true
-        let values = todays_stock(tables, system.country)?
-        if kinds.is_none() { kinds = .Some(supply_kinds(archetype_list()?)?) }
-        let .Some(known) = kinds else { continue }
-        if values.count.to_u64() != known.len() { return refuse("logistics stock record size differs from the equipment archetype count")? }
-        let supply = supply_use(system, known)?
-        let convoys = if known.any({ kind => kind.is_convoy }) { convoy_use(convoy_table, system.country)? } else { ConvoyUse {} }
-        stock.clear()
-        engine.memory.push_bytes(values.data, known.len() * 8, mut stock, "logistics stock values unreadable")?
-        for i in 0..known.len() {
-            let total = available(known[i], std.bytes.load_i64_le(stock, i * 8), supply, convoys)
-            if total == .Some(0) { continue }
-            let state = if total.is_some() { LogisticsStatusAvailability.AVAILABLE } else { LogisticsStatusAvailability.UNDECIDED }
-            rows.push(LogisticsStatusAvailabilityRow { country: system.country.id, archetype: i.to_u32(), token: known[i].token, state })
+        let odd: Option<str> = .None
+        let supplied: Option<engine.world.CountrySystem> = .None
+        match (try systems.at(slot)) {
+            .Ok(.Some(system)) => { supplied = .Some(system) }
+            .Ok(.None) => { continue }
+            .Err(refused) => { odd = .Some(refused.why.clone()) }
+        }
+        let own: Option<engine.memory.Country> = if supplied is .Some(system) { .Some(system.country) } else { systems.country(slot)? }
+        if own is .Some(country) {
+            let values = or_odd(try todays_stock(tables, country), mut odd)
+            if kinds.is_none() { kinds = .Some(supply_kinds(archetype_list()?)?) }
+            let .Some(known) = kinds else { continue }
+            if values is .Some(list) && list.count.to_u64() != known.len() { values = or_odd(try refuse<engine.memory.List>("logistics stock record size differs from the equipment archetype count"), mut odd) }
+            let supply: Option<SupplyUse> = .None
+            if supplied is .Some(system) { supply = or_odd(try supply_use(system, known), mut odd) }
+            let convoys = ConvoyUse {}
+            if known.any({ kind => kind.is_convoy }) { convoys = or_odd(try convoy_use(convoy_table, systems, country), mut odd) ?? ConvoyUse {} }
+            stock.clear()
+            let is_stocked = false
+            if values is .Some(list) { is_stocked = or_odd(try engine.memory.push_bytes(list.data, known.len() * 8, mut stock, "logistics stock values unreadable"), mut odd).is_some() }
+            for i in 0..known.len() {
+                let amount: Option<i64> = if is_stocked { .Some(std.bytes.load_i64_le(stock, i * 8)) } else { .None }
+                let total = available(known[i], amount, supply, convoys)
+                if total == .Some(0) { continue }
+                let state = if total.is_some() { LogisticsStatusAvailability.AVAILABLE } else { LogisticsStatusAvailability.UNDECIDED }
+                rows.push(LogisticsStatusAvailabilityRow { country: country.id, archetype: i.to_u32(), token: known[i].token, state })
+            }
+        }
+        if odd.is_none() { whole += 1 } else {
+            lacking += 1
+            if first_odd.is_none() { first_odd = move odd }
         }
     }
-    if !has_country { return refuse("equipment availability country table has no countries")? }
+    let .Some(why) = move first_odd else {
+        if whole == 0 { return refuse("equipment availability country table has no countries")? }
+        return .None
+    }
+    if whole == 0 { return refuse(why)? }
+    .Some(LogisticsStatusAvailabilityLack { countries: lacking, why })
 }
 
 priv fn todays_stock(tables: LogisticsTables, country: engine.memory.Country) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -132,7 +180,10 @@ priv fn supply_use(system: engine.world.CountrySystem, kinds: [SupplyKind]) -> S
 
 /// The game copies the country's number into the pool, and never writes the four bytes behind it. The Rust app compares all
 /// eight with the country's address, so it refuses every pool.
-priv fn convoy_use(table: u64, country: engine.memory.Country) -> ConvoyUse needs { engine.memory.Game } fails { engine.memory.Refused } {
+///
+/// The number is the one that the country had when the game made it. One that a civil war or a release takes into use gets
+/// another (`allocate_dynamic_country`, 1401f1090), and its pool keeps the old one, which leads to the same slot.
+priv fn convoy_use(table: u64, systems: engine.world.CountrySupplySystemWorldReader, country: engine.memory.Country) -> ConvoyUse needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pool: engine.memory.Object<engine.parts.Convoys> = object(need(plus(country.pointer, engine.country.Country.CONVOY_STATE.offset), "country convoy pool address overflow")?)
     let lost = "country convoy pool unreadable"
     let head = need(sixteen(pool.address), lost)?
@@ -140,7 +191,8 @@ priv fn convoy_use(table: u64, country: engine.memory.Country) -> ConvoyUse need
     let is_counted = need(engine.memory.read<u8>(pool.address_of(engine.parts.Convoys.CACHE_VALID)), lost)?
     let count = need(engine.memory.read<i64>(pool.address_of(engine.parts.Convoys.CACHE_RAW)), lost)?
     if std.bytes.load_u64_le(head, 0) != table { return refuse("country convoy pool vtable mismatch")? }
-    if std.bytes.load_u32_le(head, engine.parts.Convoys.COUNTRY.offset) != country.id { return refuse("country convoy pool owner mismatch")? }
+    let owner = std.bytes.load_u32_le(head, engine.parts.Convoys.COUNTRY.offset)
+    if owner == 0 || systems.canonical_slot(owner)? != .Some(country.canonical_slot) { return refuse("country convoy pool owner mismatch")? }
     if is_counted > 1 { return refuse("country convoy pool cache flag is not a boolean")? }
     ConvoyUse { cache: if is_counted == 1 { .Some(count) } else { .None }, assigned }
 }

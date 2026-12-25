@@ -42,6 +42,15 @@ pub fn Refused.text(refused: Refused) -> str {
     }
 }
 
+/// Whether it is what was written that is wrong, so that it is the same whenever somebody looks. Everything else is a recording that was
+/// written anew, or a drive that is gone and may come back.
+pub fn Refused.is_damage(refused: Refused) -> bool {
+    match refused {
+        .Superseded { .. } | .Unreadable { .. } | .CutShort => false
+        _ => true
+    }
+}
+
 /// The refusal with the name of its kind in front, as the app tells it once a recording is open.
 pub fn Refused.named_text(refused: Refused) -> str {
     match refused {

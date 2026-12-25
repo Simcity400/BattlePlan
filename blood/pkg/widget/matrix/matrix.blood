@@ -161,14 +161,14 @@ pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp {
     draw.marks.Keyed.feed((given.now.rows.len(), given.now.columns.len(), given.next.len()), mut digest)
     if state.opened is .Some(own) { digest.text(own.0); digest.text(own.1); state.parts.feed(mut digest) }
     if state.order is .Some(keys) { digest.u64(keys.len()); for key in keys { digest.text(key) } }
-    if state.drag is .Some(drag) { if drag.is_moved { draw.marks.Keyed.feed((drag.key.clone(), (drag.at.x, drag.at.y), drag.grab), mut digest) } }
+    if state.drag is .Some(drag) { if drag.is_moved { draw.marks.Keyed.feed((drag.key.clone(), drag.is_column, (drag.at.x, drag.at.y), drag.grab), mut digest) } }
     digest.stamp()
 }
 /// What the widget is told before every build: its data, what its header and its foot say, and that its list begins anew where
 /// what it showed is gone. Where nothing has changed since the last time it does nothing.
 pub fn Given.tell(given: Given, mut state: State, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
     if to.data is .Some(_) && state.told.stamp == told_stamp(given, state, to, cx) { return }
-    if state.follow(given.now) { widget.family.forget_list(mut w) }
+    if state.follow(given.now) { w.forget_list() }
     to.data = .Some(given.picture(state))
     to.foot = given.now.foot(state, w.body_cx(to, cx))
     to.frame.back = given.now.drill(state)

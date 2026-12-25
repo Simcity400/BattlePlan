@@ -1,0 +1,196 @@
+From 91ad468935ba72bb55337f47221d4dad58050306 Mon Sep 17 00:00:00 2001
+From: Adam Hearn <22334119+hearnadam@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:08:14 -0800
+Subject: [PATCH 28/33] perf(drive): reuse mounted std proofs for directory
+ checks (#673)
+
+Use the resolved directory prefix for selection and keep the full
+importer when the directory could include mounted declarations.
+
+(cherry picked from commit 91ad468935ba72bb55337f47221d4dad58050306)
+---
+ compiler/drive/dir_target_tests.blood         |  7 +++
+ compiler/drive/std_sysroot/model.blood        | 46 +++++++++++++++----
+ .../drive/std_sysroot/std_sysroot_tests.blood | 38 ++++++++++++++-
+ 3 files changed, 79 insertions(+), 12 deletions(-)
+
+diff --git a/compiler/drive/dir_target_tests.blood b/compiler/drive/dir_target_tests.blood
+index 0b7f6976..4086580e 100644
+--- a/compiler/drive/dir_target_tests.blood
++++ b/compiler/drive/dir_target_tests.blood
+@@ -226,6 +226,8 @@ test "drive dir target: end-to-end qv2_run check <dir> and build <dir> in a work
+             let b_sub = qv2_run(CliInvocation { db: "$tmp/db-ok", branch: "main", format: .Compact, cmd: .Build { entry: "good", out: "$tmp/good-ir3", emit_ir: true } }, ws_real.clone(), mut lib, id, mut prof)?
+             assert b_sub.code == 0u8
+             provide { PfPosixCwd } { let _ = PfPosixCwd.chdir("$ws_real/apps/good")? }
++            // A member's dot selects its own prefix, never the whole checkout.
++            assert query_std_check_dir(mut sys, ws_real, ".", lib) == .Some("apps/good/")
+             let b_dot = qv2_run(CliInvocation { db: "$tmp/db-ok", branch: "main", format: .Compact, cmd: .Build { entry: ".", out: "$tmp/good-ir4", emit_ir: true } }, ws_real, mut lib, id, mut prof)?
+             assert b_dot.code == 0u8
+ 
+@@ -233,6 +235,11 @@ test "drive dir target: end-to-end qv2_run check <dir> and build <dir> in a work
+             let b_dot_slash = qv2_run(CliInvocation { db: "$tmp/db-ok", branch: "main", format: .Compact, cmd: .Build { entry: ".//", out: "$tmp/good-ir5", emit_ir: true } }, ws_real, mut lib, id, mut prof)?
+             assert b_dot_slash.code == 0u8
+             provide { PfPosixCwd } { let _ = PfPosixCwd.chdir(ws_real)? }
++            assert query_std_check_dir(mut sys, ws_real, ".", lib) is .None
++            let nested = blood.PkgMeta { id: blood.PackageId.of_root("apps/std"), root: "apps/std", trust: .Std, entry: "", allow_ffi: false }
++            let mounted = QueryStd { packages: [nested], paths: ["apps/std/lib.blood"] }
++            assert query_std_check_dir(mut sys, ws_real, "apps/", mounted) is .None
++            assert query_std_check_dir(mut sys, ws_real, "apps/good/", mounted) == .Some("apps/good/")
+             let ck_slash = qv2_run(CliInvocation { db: "$tmp/db-ck", branch: "main", format: .Compact, cmd: .Check { names: [".//apps/good"] } }, ws_real, mut lib, id, mut prof)?
+             assert ck_slash.code == 0u8
+             let b_slash = qv2_run(CliInvocation { db: "$tmp/db-ok", branch: "main", format: .Compact, cmd: .Build { entry: ".//apps/good", out: "$tmp/good-ir6", emit_ir: true } }, ws_real, mut lib, id, mut prof)?
+diff --git a/compiler/drive/std_sysroot/model.blood b/compiler/drive/std_sysroot/model.blood
+index 0850b282..8741a957 100644
+--- a/compiler/drive/std_sysroot/model.blood
++++ b/compiler/drive/std_sysroot/model.blood
+@@ -1165,10 +1165,7 @@ priv fn query_std_path_overlaps(rel: str, paths: Vec<str>) -> bool {
+     false
+ }
+ 
+-/// Whether one scoped `check` operand can be proven disjoint from mounted `std` under `root`.
+-/// Directory selectors (`.`, trailing `/` or `\`) and non-canonical paths rewrite through
+-/// `qv2_target(root, arg)` and cannot be ruled disjoint from `.` or `std/`.
+-/// Canonical relative `.blood` paths are also resolved through `qv2_target(root, arg)` and
++/// Canonical relative `.blood` paths are resolved through `qv2_target(root, arg)` and
+ /// declined if the resolved target collapses to `.`, leaves canonical relative form, resolves
+ /// under `root` to a directory (a `*.blood` directory), or matches any mounted path at a `/`
+ /// boundary in either direction; symbols pass verbatim through `qv2_target` and are checked
+@@ -1188,11 +1185,31 @@ priv fn query_std_check_arg_pre(root: str, arg: str, paths: Vec<str>) -> bool ne
+     true
+ }
+ 
+-priv fn query_std_check_names_pre(root: str, names: Vec<str>, paths: Vec<str>) -> bool needs { std.sys.Fs } {
+-    for arg in names {
+-        if !query_std_check_arg_pre(root, arg, paths) { return false }
++/// Prove disjointness for the same slash-terminated prefix that qv2_host_roots
++/// will select. A member's `.` can resolve to a prefix; the checkout's `.`
++/// selects everything. Require the directory on disk to agree with that key.
++priv fn query_std_check_dir(mut disk: blood.drive_core.Disk, root: str, arg: str, lib: QueryStd) -> Option<str> needs { std.os.Libc } {
++    if arg != "." {
++        let raw = std.text.strip_suffix(arg, "/") ?? return .None
++        if checkout_rel_fault(raw) is .Some { return .None }
+     }
+-    true
++    let target = qv2_target_for_disk(disk, root, arg)
++    let rel = std.text.strip_suffix(target, "/") ?? return .None
++    if checkout_rel_fault(rel) is .Some { return .None }
++
++    // Directory matching is byte-exact, but mounted package claims also
++    // cover case variants and subtrees with no shipped files.
++    for path in lib.paths {
++        if path.starts_with(target) { return .None }
++    }
++    let folded = std.text.lower(rel)
++    let roots = ing_norm_pkg_roots(lib.packages)
++    for (_, pkg) in roots {
++        if folded == pkg || blood.pkg_root_holds(pkg, folded) || blood.pkg_root_holds(folded, pkg) { return .None }
++    }
++    let probe = cli_disk_for_rel(root, rel)
++    if !qv2_is_dir(mut disk, probe) || qv2_dir_rel_under_root(disk, root, probe) != .Some(rel) { return .None }
++    .Some(move target)
+ }
+ 
+ priv fn query_std_check_selects_hit(names: Vec<str>, selects: blood.ingest.FrozenLookup<str, bool>) -> bool {
+@@ -1213,9 +1230,18 @@ fn QueryStd.overlay(mut lib: QueryStd, mut disk: blood.drive_core.Disk, root: st
+     if owner.owner().generation.value != 0 ||
+         blood.drive_core.env_value_disabled(blood.drive_core.env_text("BLOOD_STD_SNAPSHOT")) ||
+         query_std_verify_full() { return .None }
++    let selectors: Vec<str> = []
+     let emit = match cmd {
+         .Check { names, .. } => {
+-            if names.len() != 0 && !query_std_check_names_pre(root, names, lib.paths) { return .None }
++            for arg in names {
++                if arg == "." || arg.ends_with("/") {
++                    let target = query_std_check_dir(mut disk, root, arg, lib) ?? return .None
++                    selectors.push(move target)
++                } else {
++                    if !query_std_check_arg_pre(root, arg, lib.paths) { return .None }
++                    selectors.push(arg.clone())
++                }
++            }
+             false
+         }
+         .Load { .. } => false
+@@ -1231,7 +1257,7 @@ fn QueryStd.overlay(mut lib: QueryStd, mut disk: blood.drive_core.Disk, root: st
+     let started = std.rt.monotonic_ns()
+     let (overlay, table) = lib.genesis(mut disk, dir, location, emit) ?? return .None
+     if cmd is .Build { entry, .. } && table.selects.probe(entry) is .Some(_) { return .None }
+-    if cmd is .Check { names, .. } && names.len() != 0 && query_std_check_selects_hit(names, table.selects) { return .None }
++    if query_std_check_selects_hit(selectors, table.selects) { return .None }
+     let prep = std.rt.monotonic_ns() - started
+     let local = ImportSites {}
+     let decls: Vec<V2Decl> = []
+diff --git a/compiler/drive/std_sysroot/std_sysroot_tests.blood b/compiler/drive/std_sysroot/std_sysroot_tests.blood
+index a3166867..fffd88bb 100644
+--- a/compiler/drive/std_sysroot/std_sysroot_tests.blood
++++ b/compiler/drive/std_sysroot/std_sysroot_tests.blood
+@@ -884,7 +884,7 @@ test "QueryStd skips cached k2-std genesis, overlay, and proofs under BLOOD_VERI
+     }
+ }
+ 
+-test "QueryStd.overlay allows disjoint scoped checks and declines std-overlapping and directory commands" {
++test "QueryStd.overlay keeps disjoint directory checks and declines mounted selectors" {
+     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+         blood.dev_x64.enable_test_host_override()
+         let saved = bp_save_env(["BLOOD_STD_SNAPSHOT", "BLOOD_VERIFY"])
+@@ -904,7 +904,13 @@ test "QueryStd.overlay allows disjoint scoped checks and declines std-overlappin
+         let location = Option.Some("$dir/cache/std.pack")
+         let .Ok(owner) = qv2_open_writer("$dir/app", 7, "main") else { fail NotFound {} }
+ 
++        std.os.mkdir_all("$dir/app")?
++        std.os.mkdir_all("$dir/std/empty")?
++        std.os.mkdir_all("$dir/stdlib")?
+         let allowed: Vec<Vec<str>> = [
++            ["app/"],
++            ["app/", "app.both"],
++            ["stdlib/"],
+             ["app/a.blood"],
+             ["app/a.blood", "app/b.blood"],
+             ["app.call"],
+@@ -925,7 +931,16 @@ test "QueryStd.overlay allows disjoint scoped checks and declines std-overlappin
+             ["std"],
+             ["app/a.blood", "std.helper"],
+             ["std/"],
+-            ["app/"],
++            ["app/", "std/"],
++            ["app/", "std.helper"],
++            ["std/empty/"],
++            ["STD/empty/"],
++            ["app//"],
++            ["./app/"],
++            ["../app/"],
++            ["app/../std/"],
++            ["app\\"],
++            ["missing/"],
+             ["."],
+             ["./"],
+             ["app/a.blood", "."],
+@@ -1022,6 +1037,25 @@ test "QueryStd.overlay allows disjoint scoped checks and declines std-overlappin
+         let r_bad = qv2_run(CliInvocation { db: "$e2e/db-bad", branch: "main", format: .Compact, cmd: .Check { names: ["app/b.blood"] } }, app_root, mut lib_bad, id.clone(), mut prof)?
+         assert r_bad.code == 1u8 && r_bad.text.contains("broken") && lib_bad.files is .None
+ 
++        // Narrowing to a child must leave the broken sibling out of scope.
++        std.os.mkdir_all("$app_root/app/clean")?
++        std.os.mkdir_all("$app_root/app/empty")?
++        std.sys.Fs.write("$app_root/app/clean/c.blood", std.bytes.of_str("namespace app;\npub fn clean() -> u64 { std.helper(3) }\n"))?
++        let child = query_std(mut disk, "$e2e/sysroot", id.image)?
++        let narrow = qv2_run(CliInvocation { db: "$e2e/db-child", branch: "main", format: .Compact, cmd: .Check { names: ["app/clean/"] } }, app_root, mut child, id, mut prof)?
++        assert narrow.code == 0u8 && child.files is .None
++        let empty = query_std(mut disk, "$e2e/sysroot", id.image)?
++        let miss = qv2_run(CliInvocation { db: "$e2e/db-empty", branch: "main", format: .Compact, cmd: .Check { names: ["app/clean/", "app/empty/"] } }, app_root, mut empty, id, mut prof)?
++        assert miss.code == 2u8 && miss.text.contains("no matching definitions for app/empty/") && empty.files is .None
++
++        // The parent includes the broken sibling, but not the uncalled std error.
++        for arg in ["app", "app/"] {
++            let scoped = query_std(mut disk, "$e2e/sysroot", id.image)?
++            let verdict = qv2_run(CliInvocation { db: "$e2e/db-dir-${arg.len()}", branch: "main", format: .Compact, cmd: .Check { names: [arg.clone()] } }, app_root, mut scoped, id, mut prof)?
++            assert verdict.code == 1u8 && verdict.text.contains("broken") && !verdict.text.contains("uncalled_bad")
++            assert scoped.files is .None
++        }
++
+         let std_cases: Vec<Vec<str>> = [["std/lib.blood"], ["std.uncalled_bad"], ["uncalled_bad"], ["app/a.blood", "std/"]]
+         for i in 0..std_cases.len() {
+             let lib_s = query_std(mut disk, "$e2e/sysroot", id.image)?
+-- 
+2.52.0.windows.1
+

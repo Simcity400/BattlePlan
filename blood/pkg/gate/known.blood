@@ -1,0 +1,106 @@
+/// What the gate finds out of the app's picture before anything is timed: where the widgets lie, and which marks say more or lead down.
+namespace gate
+
+/// What was asked for with the last look, so that its answer is taken for that.
+@derive(Copy, Eq)
+priv enum Errand { Nothing, Marks, Point }
+/// So many widgets are pointed at.
+priv const HOVERS: u64 = 4
+/// So many of a widget's marks are tried.
+priv const MARKS: u64 = 6
+/// Above this lies the widget's header.
+priv const HEADER: f32 = 32.0f32
+/// Where else a card may appear, in parts of what is seen of the widget.
+priv const PLACES: [(f32, f32); 5] = [(0.35f32, 0.45f32), (0.5f32, 0.55f32), (0.65f32, 0.5f32), (0.25f32, 0.4f32), (0.4f32, 0.65f32)]
+
+struct Known {
+    /// What is seen of the page, without maps.
+    widgets: Vec<Found> = []
+    has_widgets: bool = false
+    room: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    has_room: bool = false
+    /// A mark of each widget whose card says more, and the first one that leads down.
+    hovers: Vec<(settings.pages.PlacementId, window.input.Point)> = []
+    drill: Option<(settings.pages.PlacementId, window.input.Point)> = .None
+    is_probed: bool = false
+    // How far the search is: the widget, the points of it that are tried, and what it has shown.
+    priv errand: Errand = .Nothing
+    priv widget: u64 = 0
+    priv points: Vec<window.input.Point> = []
+    priv point: u64 = 0
+    priv hover: Option<window.input.Point> = .None
+}
+fn Known.forget_page(mut known: Known) { known = Known {} }
+fn Known.take_widgets(mut known: Known, found: [Found]) {
+    known.widgets = [one for one in found if one.kind != .Map && is_there(one.rect) && one.placement.is_some()]
+    known.has_widgets = true
+}
+fn Known.take_room(mut known: Known, found: [Found]) {
+    known.room = room_in(found)
+    known.has_room = true
+}
+fn room_in(found: [Found]) -> [f32; 4] { if found.is_empty() { [0.0f32, 0.0f32, 0.0f32, 0.0f32] } else { found[0].rect } }
+/// The first widget of the page.
+fn Known.first(known: Known) -> Option<settings.pages.PlacementId> { if known.widgets.is_empty() { .None } else { known.widgets[0].placement } }
+/// What is seen of the first chart, or of the first widget where there is none.
+fn Known.chart(known: Known) -> Option<[f32; 4]> {
+    let other: Option<[f32; 4]> = .None
+    for one in known.widgets {
+        let rect = common_part(one.rect, known.room)
+        if !is_there(rect) { continue }
+        if one.kind == .Chart { return .Some(rect) }
+        if other.is_none() { other = .Some(rect) }
+    }
+    other
+}
+
+/// The middles of the first marks that are seen below the widget's header, then some places of it.
+priv fn points_of(widget: [f32; 4], room: [f32; 4], marks: [Found]) -> Vec<window.input.Point> {
+    let points: Vec<window.input.Point> = []
+    let seen = common_part(widget, room)
+    if !is_there(seen) { return points }
+    for mark in marks {
+        if points.len() == MARKS { break }
+        if is_there(mark.rect) && mark.rect[1] - widget[1] >= HEADER && holds_point(seen, middle(mark.rect)) { points.push(middle(mark.rect)) }
+    }
+    for part in PLACES { points.push(window.input.Point { x: seen[0] + (seen[2] - seen[0]) * part.0, y: seen[1] + (seen[3] - seen[1]) * part.1 }) }
+    points
+}
+
+/// Goes on looking for what can be pointed at and what leads down: takes in what was seen and lays out what is tried next. False once enough is found, or everything was tried.
+fn Known.probe(mut known: Known, stands: Stands, seconds: f64, mut scenes: Vec<Scene>) -> bool {
+    match known.errand {
+        .Nothing => {}
+        .Marks => {
+            known.points = points_of(known.widgets[known.widget].rect, known.room, stands.found)
+            known.point = 0
+            known.hover = .None
+        }
+        .Point => {
+            let (at, placement) = (known.points[known.point], known.widgets[known.widget].placement)
+            known.point += 1
+            if placement is .Some(own) && known.drill.is_none() && stands.leads_down { known.drill = .Some((own, at)) }
+            if known.hover.is_none() && stands.card_of.is_some() && stands.card_of == placement { known.hover = .Some(at) }
+            if known.hover.is_some() && known.drill.is_some() { known.point = known.points.len() }
+        }
+    }
+    if !(known.errand is .Nothing) {
+        if known.point < known.points.len() && known.widgets[known.widget].placement is .Some(placement) {
+            scenes.push(Scene { take: heard([.Left]) })
+            scenes.push(Scene { take: heard([.Moved(known.points[known.point])]), until: .Card { placement, probes: true }, limit: seconds })
+            known.errand = .Point
+            return true
+        }
+        if known.hover is .Some(at) && known.widgets[known.widget].placement is .Some(placement) && known.hovers.len() < HOVERS { known.hovers.push((placement, at)) }
+        known.widget += 1
+        if known.hovers.len() >= HOVERS && known.drill.is_some() { known.widget = known.widgets.len() }
+    }
+    if known.widget < known.widgets.len() && known.widgets[known.widget].placement is .Some(placement) {
+        scenes.push(look_for(.Marks(placement)))
+        known.errand = .Marks
+        return true
+    }
+    known.errand = .Nothing
+    known.is_probed = true
+    false
+}

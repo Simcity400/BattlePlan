@@ -1,0 +1,320 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:12:29 +1100
+Subject: [PATCH 13/33] fix(check): refuse a statement that drops a `Result`
+
+A `Result` left on a line of its own hid its failure. Take it apart, pass it on with `?`, or write
+`let _ =`, which says that it is dropped on purpose.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/check.blood                  | 38 ++++++++++++++++++++-
+ compiler/check/check/expr.blood             |  1 +
+ compiler/check/fails/propagate.blood        |  2 +-
+ compiler/check/result_propagate_tests.blood | 15 ++++++++
+ pkg/tls/handshake_server_tests.blood        |  4 +--
+ pkg/tls/handshake_tests.blood               | 32 ++++++++---------
+ pkg/tls/io/stream_tests.blood               |  2 +-
+ pkg/tls/rsa_p384_sign_tests.blood           |  4 +--
+ 8 files changed, 75 insertions(+), 23 deletions(-)
+
+diff --git a/compiler/check/check.blood b/compiler/check/check.blood
+index ba808a0b..8cd3080f 100644
+--- a/compiler/check/check.blood
++++ b/compiler/check/check.blood
+@@ -240,8 +240,9 @@ pub fn statement(r: Request, e: std.meta.Expr) -> Request {
+ /// Value `n` run for its effect in a `ValueUse.Discard` position and dropped: always
+ /// materializes `n` via `v_value` (preserving reads on open places for seal CFG parity and
+ /// projections/bounds checks on `Unit`-typed indexed places like `xs[i]`) and uniformly emits `Unit`.
+-pub fn discard_value(env: Env, mut s: State, n: u32, origin: std.meta.Expr) -> u32 fails { blood.Unsupported } {
++pub fn discard_value(env: Env, mut s: State, n: u32, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     if flow_dead(s, n) { return n }
++    reject_dropped_result(env, mut s, n, origin)?
+     let known = node_ty(mut s, n)?
+     let unit = ty(mut s, blood.TyNode.Unit, site(origin))?
+     if ty_open(mut s, known) && !(s.vals[n.to_u64()].shape is VShape.Temp | VShape.Dead) { s.elab.open_vals.push(n) }
+@@ -249,6 +250,41 @@ pub fn discard_value(env: Env, mut s: State, n: u32, origin: std.meta.Expr) -> u
+     v_unit(mut s, unit, origin)?
+ }
+ 
++priv const DROPPED_RESULT_MSG: str = "this value is a `Result`, and dropping it here hides the failure it may hold: take it apart with `is`, `match` or `?`, or write `let _ = ...` to drop it on purpose"
++
++/// Refuses to drop a `std.Result` a call answered, which a statement would do without a word.
++/// Written on the line, the drop stands: `let _ = f()`, or `try f()`, which asks for the failure as
++/// a value (the lint `silent_try_discard` judges that one). A type still open here is not judged.
++pub fn reject_dropped_result(env: Env, mut s: State, n: u32, origin: std.meta.Expr) fails { blood.Rejected, blood.Unsupported } {
++    if flow_dead(s, n) { return }
++    let t = node_ty(mut s, n)?
++    let i = blood.Ordinal.index(t)
++    if ty_open(mut s, t) || i >= s.b.g.types.nodes.len() { return }
++    let blood.TyNode.Named { slot, .. } = s.b.g.types.nodes[i] else { return }
++    if slot.slots.len() == 0 || !sig_is_std_result(nominal_sig_view(env, slot, site(origin))?) { return }
++    let fuel = env.d.exprs.len()
++    if !drop_is_written(env.d, origin, mut fuel) { fail reject(site(origin), blood.Code.UnhandledFailure, [blood.DiagArg.Word { text: DROPPED_RESULT_MSG }]) }
++}
++
++/// Whether every value `e` may end in is a `try`'s or a name's own, not a call's answer.
++priv fn drop_is_written(d: blood.Def, e: std.meta.Expr, mut fuel: u64) -> bool {
++    if fuel == 0 || e.id >= d.exprs.len() { return true }
++    fuel -= 1
++    match d.exprs[e.id] {
++        std.meta.ExprNode.FailValue { on_fail, .. } => on_fail is std.meta.OnFail.Result
++        std.meta.ExprNode.Local { .. } | std.meta.ExprNode.Param { .. } | std.meta.ExprNode.Field { .. } | std.meta.ExprNode.Index { .. } => true
++        std.meta.ExprNode.Block { has_tail, tail, .. } => !has_tail || drop_is_written(d, tail, mut fuel)
++        std.meta.ExprNode.Let { body, .. } | std.meta.ExprNode.Destructure { body, .. }
++        | std.meta.ExprNode.Region { body } | std.meta.ExprNode.Scope { body, .. }
++        | std.meta.ExprNode.Provide { body, .. } | std.meta.ExprNode.ProvideItems { body, .. }
++        | std.meta.ExprNode.WithTimeout { body, .. }
++        | std.meta.ExprNode.Defer { body, .. } | std.meta.ExprNode.Errdefer { body, .. } => drop_is_written(d, body, mut fuel)
++        std.meta.ExprNode.If { then_branch, else_branch, .. } => drop_is_written(d, then_branch, mut fuel) && drop_is_written(d, else_branch, mut fuel)
++        std.meta.ExprNode.Match { arms, .. } => for arm in arms { if !drop_is_written(d, arm.body, mut fuel) { break false } } else { true }
++        _ => false
++    }
++}
++
+ pub fn site(e: std.meta.Expr) -> blood.Site { blood.Site.Expr { id: e.id.to_u32() } }
+ 
+ pub fn ops_seen_join(mut seen: Vec<bool>, part: Vec<bool>) fails { blood.Rejected } {
+diff --git a/compiler/check/check/expr.blood b/compiler/check/check/expr.blood
+index 0dce7bce..1c33d72c 100644
+--- a/compiler/check/check/expr.blood
++++ b/compiler/check/check/expr.blood
+@@ -359,6 +359,7 @@ priv fn block_stmt(env: Env, mut s: State, r: Request) -> (bool, Vec<blood.Diag>
+         if ty_open(mut s, n_ty) && !(s.vals[n.to_u64()].shape is VShape.Temp | VShape.Dead) { s.elab.open_vals.push(n) }
+         if v_value(env, mut s, n)? is Option.None { dead = true }
+         if flow_dead(s, n) { dead = true }
++        if !dead { reject_dropped_result(env, mut s, n, r.expr)? }
+         s.b.settle_scopes(held)?
+         commit_checkpoint(mut s, cp)
+         let none: Vec<blood.Diag> = []
+diff --git a/compiler/check/fails/propagate.blood b/compiler/check/fails/propagate.blood
+index f143d55c..df938ebf 100644
+--- a/compiler/check/fails/propagate.blood
++++ b/compiler/check/fails/propagate.blood
+@@ -93,7 +93,7 @@ priv fn not_shaped_reject(at: blood.Site) -> blood.Rejected {
+     reject(at, blood.Code.TypeMismatch, [blood.DiagArg.Word { text: "the operand of `?` is a call that can fail, or an `Option`- or `Result`-shaped value" }])
+ }
+ 
+-priv fn sig_is_std_result(sig: blood.Sig) -> bool {
++pub fn sig_is_std_result(sig: blood.Sig) -> bool {
+     sig.node is blood.SigNode.Enum { origin, .. } && origin.a == blood.STD_RESULT_ORIGIN.a && origin.b == blood.STD_RESULT_ORIGIN.b
+ }
+ 
+diff --git a/compiler/check/result_propagate_tests.blood b/compiler/check/result_propagate_tests.blood
+index 1072bb55..ab3e31b0 100644
+--- a/compiler/check/result_propagate_tests.blood
++++ b/compiler/check/result_propagate_tests.blood
+@@ -340,3 +340,18 @@ test "Result? remains rejected inside a concurrent arm" {
+         _ => ?,
+     }
+ }
++
++test "a statement that drops a `Result` a call answered is refused, and a written drop is not" {
++    let head = "namespace rp;\nstruct Bad { n: u64 }\nfn put(n: u64) -> Result<u64, Bad> { if n > 1u64 { .Err(Bad { n }) } else { .Ok(n) } }\nfn may(n: u64) -> u64 fails { Bad } { put(n)? }\n"
++    for body in [
++        "fn probe(n: u64) -> u64 { put(n); 1u64 }",
++        "fn probe(n: u64) -> u64 { put(n)\n 1u64 }",
++        "fn probe(n: u64) -> u64 { if n == 0u64 { put(n) } else { put(2u64) }\n 1u64 }",
++        "fn probe(n: u64) -> u64 { for i in 0..n { put(i) }\n 1u64 }",
++    ] {
++        let got = rp_run_in("$head$body\nfn entry() -> u64 { let _ = probe(2u64); 1u64 }", false)
++        std.r#test.assert_msg(got == "rejected unhandled_failure in rp.probe", "$body: $got")
++    }
++    let kept = "fn probe(n: u64) -> u64 fails { Bad } { let _ = put(n); try may(n); put(0u64)?; let r = put(n); if r is .Ok(v) { v } else { 7u64 } }"
++    assert rp_run_in("$head$kept\nfn entry() -> u64 { let got = try probe(2u64); if got is .Ok(v) { v } else { 0u64 } }", false) == "ok 7"
++}
+diff --git a/pkg/tls/handshake_server_tests.blood b/pkg/tls/handshake_server_tests.blood
+index f12c0e37..6d60de05 100644
+--- a/pkg/tls/handshake_server_tests.blood
++++ b/pkg/tls/handshake_server_tests.blood
+@@ -166,14 +166,14 @@ priv fn sht_exchange_with(chunk: u64, move suites: Vec<CipherSuite>, move groups
+     tx_c.clear()
+     try {
+         tx_c.reserve(sealed_len(4))
+-        client.seal("ping", mut tx_c)
++        assert client.seal("ping", mut tx_c) is .Ok(_)
+         rx_s.push_bytes(tx_c.view_of())
+         tx_c.clear()
+         let plain_s = std.bytes.Bytes.new()
+         assert server.open(mut rx_s, mut plain_s, mut tx_s)? == Opened.Data
+         assert plain_s.view_of().eq("ping")
+         tx_s.reserve(sealed_len(4))
+-        server.seal("pong", mut tx_s)
++        assert server.seal("pong", mut tx_s) is .Ok(_)
+         rx_c.push_bytes(tx_s.view_of())
+         tx_s.clear()
+         let plain_c = std.bytes.Bytes.new()
+diff --git a/pkg/tls/handshake_tests.blood b/pkg/tls/handshake_tests.blood
+index ad9f427d..425b5598 100644
+--- a/pkg/tls/handshake_tests.blood
++++ b/pkg/tls/handshake_tests.blood
+@@ -232,7 +232,7 @@ test "a recorded exchange with OpenSSL: AES-128-GCM, X25519, ECDSA P-256 and ALP
+             assert hs_open(mut session, "", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.NeedMore }
+             assert plain.len() == 0
+             tx.clear()
+-            session.seal("ping\n", mut tx)
++            assert session.seal("ping\n", mut tx) is .Ok(_)
+             assert holds_hex(tx, "1703030016cc17e22012eaad6f74874015fd2253117e97ea7c1575")
+             // The server (`openssl s_server -rev`) sends the line back reversed.
+             assert hs_open(mut session, "1703030016b3e0ee4271e33c7a14876627cae1d2fef8ede8fe9916", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+@@ -262,7 +262,7 @@ test "a recorded exchange with OpenSSL: ChaCha20-Poly1305, X25519 and RSA-PSS" {
+             assert hs_open(mut session, "", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.NeedMore }
+             assert plain.len() == 0
+             tx.clear()
+-            session.seal("ping\n", mut tx)
++            assert session.seal("ping\n", mut tx) is .Ok(_)
+             assert holds_hex(tx, "1703030016fbf59fe04106dafc97d0a7871a6f957e1d47efd59d32")
+             // The server (`openssl s_server -rev`) sends the line back reversed.
+             assert hs_open(mut session, "1703030016f220f600160a32dccf7e3a502f09f726e0e4dc72e804", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+@@ -292,7 +292,7 @@ test "a recorded exchange with OpenSSL: AES-256-GCM, X25519 and ECDSA P-384" {
+             assert hs_open(mut session, "", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.NeedMore }
+             assert plain.len() == 0
+             tx.clear()
+-            session.seal("ping\n", mut tx)
++            assert session.seal("ping\n", mut tx) is .Ok(_)
+             assert holds_hex(tx, "1703030016a27fa37b93ef814a2f7b0a3aa169f29b7d4ccc5140f9")
+             // The server (`openssl s_server -rev`) sends the line back reversed.
+             assert hs_open(mut session, "17030300160557d7b56a3606ee72bc89a5d5a1f1b4c1d85ed655ee", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+@@ -319,7 +319,7 @@ test "the recorded AES exchanges again, through the production circuit" {
+             assert hs_open(mut session, HS_A_SERVER_TICKETS, mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Handled }
+             assert hs_open(mut session, "", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Handled }
+             tx.clear()
+-            session.seal("ping\n", mut tx)
++            assert session.seal("ping\n", mut tx) is .Ok(_)
+             assert holds_hex(tx, "1703030016cc17e22012eaad6f74874015fd2253117e97ea7c1575")
+             assert hs_open(mut session, "1703030016b3e0ee4271e33c7a14876627cae1d2fef8ede8fe9916", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+             assert holds_hex(plain, "676e69700a")
+@@ -341,7 +341,7 @@ test "the recorded AES exchanges again, through the production circuit" {
+             assert hs_open(mut session, HS_C_SERVER_TICKETS, mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Handled }
+             assert hs_open(mut session, "", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Handled }
+             tx.clear()
+-            session.seal("ping\n", mut tx)
++            assert session.seal("ping\n", mut tx) is .Ok(_)
+             assert holds_hex(tx, "1703030016a27fa37b93ef814a2f7b0a3aa169f29b7d4ccc5140f9")
+             assert hs_open(mut session, "17030300160557d7b56a3606ee72bc89a5d5a1f1b4c1d85ed655ee", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+             assert holds_hex(plain, "676e69700a")
+@@ -367,7 +367,7 @@ test "a recorded exchange with OpenSSL: a HelloRetryRequest to P-256, ChaCha20-P
+             assert hs_open(mut session, "", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.NeedMore }
+             assert plain.len() == 0
+             tx.clear()
+-            session.seal("ping\n", mut tx)
++            assert session.seal("ping\n", mut tx) is .Ok(_)
+             assert holds_hex(tx, "170303001628e0f96b10a5feee35d18d9f6179524cd183d53bf0a0")
+             // The server (`openssl s_server -rev`) sends the line back reversed.
+             assert hs_open(mut session, "1703030016e1aeb17d0951aafffb33c86ba931ff5f4d8778ddeae3", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+@@ -397,7 +397,7 @@ test "a recorded exchange with OpenSSL: a client certificate asked for and decli
+             assert hs_open(mut session, "", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.NeedMore }
+             assert plain.len() == 0
+             tx.clear()
+-            session.seal("ping\n", mut tx)
++            assert session.seal("ping\n", mut tx) is .Ok(_)
+             assert holds_hex(tx, "170303001644f7728094d28e64c1620578a5aa4a34a00b38572f4b")
+             // The server (`openssl s_server -rev`) sends the line back reversed.
+             assert hs_open(mut session, "1703030016be22274e0a23b25da8ad92b5151d1a6012e39a6512b3", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+@@ -662,7 +662,7 @@ test "a KeyUpdate that asks for one is answered, and both keys move on (RFC 8446
+     assert hs_open(mut s, "1703030016b9605292881aedd7cf5a53cc4d4ebadbf99985cec20d", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+     assert holds_hex(plain, "6166746572")
+     tx.clear()
+-    s.seal("next", mut tx)
++    assert s.seal("next", mut tx) is .Ok(_)
+     assert holds_hex(tx, "17030300159b78dbef61ee0d1acff1fc7843ec52783ef2158c16")
+     s.abort()
+ }
+@@ -677,7 +677,7 @@ test "a KeyUpdate that asks for nothing moves only the read key" {
+     assert tx.len() == 0
+     assert hs_open(mut s, "1703030016b9605292881aedd7cf5a53cc4d4ebadbf99985cec20d", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+     assert holds_hex(plain, "6166746572")
+-    s.seal("same", mut tx)
++    assert s.seal("same", mut tx) is .Ok(_)
+     assert holds_hex(tx, "1703030015f8fd9ce25c591e211b51237faa05559ea6fd4a5c8e")
+     s.abort()
+ }
+@@ -1188,11 +1188,11 @@ test "seal splits plaintext at 2^14 bytes and allocates nothing" {
+     let s = hs_session(mut rx, mut tx)?
+     tx.clear()
+     // Nothing to seal appends nothing, not even an empty record.
+-    s.seal("", mut tx)
++    assert s.seal("", mut tx) is .Ok(_)
+     assert tx.len() == 0
+     // 2^14 + 1 bytes: a full record and a record of one byte. The buffer had room, so it did not grow.
+     let cap: u64 = tx.cap()
+-    s.seal(big.view_of(), mut tx)
++    assert s.seal(big.view_of(), mut tx) is .Ok(_)
+     assert tx.cap() == cap
+     assert tx.len() == 16429
+     assert is_hex(tx.view_of()[0..5], "1703034011")
+@@ -1206,7 +1206,7 @@ test "close_notify is a warning-level alert under the application key" {
+     let tx = std.bytes.Bytes.with_capacity(4096)
+     let s = hs_session(mut rx, mut tx)?
+     tx.clear()
+-    s.seal("one", mut tx)
++    assert s.seal("one", mut tx) is .Ok(_)
+     assert holds_hex(tx, "1703030014e4f29490458abba46827eec52632c0f617e8c062")
+     tx.clear()
+     // Level 1, description 0, as the second record under the key.
+@@ -1329,8 +1329,8 @@ pub fn hs_rotates(mut s: Session) -> bool {
+     let next: HalfConn = hs_peer(suite, hs_next(suite, s.state.write_secret), 0)
+     let tx = std.bytes.Bytes.with_capacity(sealed_len(5))
+     s.state.write.seq = KEY_UPDATE_AFTER
+-    s.seal("after", mut tx)
+-    let ok: bool = tx.len() == sealed_len(5) && s.state.write.seq() == 1
++    let sealed: bool = s.seal("after", mut tx) is .Ok(_)
++    let ok: bool = sealed && tx.len() == sealed_len(5) && s.state.write.seq() == 1
+         && hs_reads(mut old, tx.view_of()[0..KEY_UPDATE_RECORD_LEN], RecordKind.Handshake, "1800000100")
+         && hs_reads(mut next, tx.view_of()[KEY_UPDATE_RECORD_LEN..tx.len()], RecordKind.ApplicationData, "6166746572")
+     old.wipe()
+@@ -1375,7 +1375,7 @@ test "a KeyUpdate under AES-256-GCM moves both secrets and both keys on" {
+     assert hs_serve(mut s, RecordKind.ApplicationData, "6166746572", mut rx, mut plain, mut tx) == HsOpened.Did { what: Opened.Data }
+     assert holds_hex(plain, "6166746572")
+     tx.clear()
+-    s.seal("next", mut tx)
++    assert s.seal("next", mut tx) is .Ok(_)
+     assert hs_reads(mut client_next, tx.view_of(), RecordKind.ApplicationData, "6e657874")
+     client.wipe()
+     client_next.wipe()
+@@ -1797,7 +1797,7 @@ test "Session.seal accepts empty plaintext with zero spare capacity in tx" {
+     let s = hs_session(mut rx, mut tx)?
+     let empty = std.bytes.Bytes.new()
+     assert empty.cap() == 0 && sealed_len(0) == 0
+-    s.seal("", mut empty)
++    assert s.seal("", mut empty) is .Ok(_)
+     assert empty.len() == 0
+     s.abort()
+ }
+diff --git a/pkg/tls/io/stream_tests.blood b/pkg/tls/io/stream_tests.blood
+index 3864db9f..a44f4d18 100644
+--- a/pkg/tls/io/stream_tests.blood
++++ b/pkg/tls/io/stream_tests.blood
+@@ -778,7 +778,7 @@ test "application records work in bytewise writes and close_notify drains" {
+         let (client, server) = connected()?
+         let record = std.bytes.Bytes.new()
+         record.reserve(tls.sealed_len(4))
+-        client.session.seal("mqtt", mut record)
++        assert client.session.seal("mqtt", mut record) is .Ok(_)
+         send_bytewise(client.wire.fd, record.view_of())
+         let got = std.bytes.Bytes.new()
+         let (server_live, received): (Stream, Flow) = read_ready(server, mut got)
+diff --git a/pkg/tls/rsa_p384_sign_tests.blood b/pkg/tls/rsa_p384_sign_tests.blood
+index 51693fed..833df584 100644
+--- a/pkg/tls/rsa_p384_sign_tests.blood
++++ b/pkg/tls/rsa_p384_sign_tests.blood
+@@ -1117,14 +1117,14 @@ priv fn rsrp_exchange(chain_pem: str, key_pem: str, root_pem: str, want: SigSche
+     tx_s.clear()
+     try {
+         tx_c.reserve(sealed_len(4))
+-        client.seal("ping", mut tx_c)
++        assert client.seal("ping", mut tx_c) is .Ok(_)
+         rx_s.push_bytes(tx_c.view_of())
+         tx_c.clear()
+         let plain_s = std.bytes.Bytes.new()
+         assert server.open(mut rx_s, mut plain_s, mut tx_s)? == Opened.Data
+         assert plain_s.view_of().eq("ping")
+         tx_s.reserve(sealed_len(4))
+-        server.seal("pong", mut tx_s)
++        assert server.seal("pong", mut tx_s) is .Ok(_)
+         rx_c.push_bytes(tx_s.view_of())
+         tx_s.clear()
+         let plain_c = std.bytes.Bytes.new()
+-- 
+2.52.0.windows.1
+

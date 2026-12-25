@@ -52,7 +52,7 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
     laid.due
 }
 /// How long the table looks as it does while nothing but the hour goes on: until a gap in the recording begins or ends. Rows
-/// that are there only from an hour on are looked at again in every hour.
+/// that are there only from an hour on are looked at again in every hour, and so are cards of events without an hour of their own, which show the table's.
 priv fn right_for(model: Model, later: Option<Model>) -> widget.core.Due {
     let due = model.is_right()
     let .Some(next) = later else { return due }
@@ -63,6 +63,7 @@ priv fn right_for(model: Model, later: Option<Model>) -> widget.core.Due {
 priv fn Model.is_right(model: Model) -> widget.core.Due {
     let now = widget.core.Due { from: model.hour, until: model.hour.saturating_add(1) }
     if model.rows.any({ row => row.info.reveal is .Some(_) }) { return now }
+    if model.spec.feed() is .Some(_) && model.rows.any({ row => row.info.hour is .None }) { return now }
     let due = widget.core.Due {}
     for gap in model.spec.gaps { due = due.both(if gap.last < model.hour { widget.core.Due { from: gap.last.saturating_add(1) } } else if gap.first > model.hour { widget.core.Due { until: gap.first } } else { now }) }
     due

@@ -183,7 +183,6 @@ priv struct Sum {
 }
 
 /// A sum that counts only between two bounds.
-@derive(Copy)
 priv struct Bound {
     sum: Sum
     low: Option<f64>
@@ -747,10 +746,11 @@ priv fn clock_of(spirv: Spirv, zeros: [Word], channel: Option<Word>) -> Clock {
     let out = Clock {}
     for k in 0..output.direct.count.to_u64() { out.direct.push(walk.direct[output.direct.from.to_u64() + k]) }
     for k in 0..output.bounded.count.to_u64() {
-        let own = walk.bounds[walk.places[output.bounded.from.to_u64() + k].to_u64()]
+        let b = walk.places[output.bounded.from.to_u64() + k].to_u64()
+        let sum = walk.bounds[b].sum
         out.bounded.push(Bounded {
-            terms: walk.terms_in(own.sum.terms), constant: own.sum.constant, low: own.low, high: own.high, open_low: own.open_low, slack: own.slack
-            per: walk.terms_in(own.sum.per), reach: own.sum.constants, peak: own.sum.peaks
+            terms: walk.terms_in(sum.terms), constant: sum.constant, low: walk.bounds[b].low, high: walk.bounds[b].high, open_low: walk.bounds[b].open_low, slack: walk.bounds[b].slack
+            per: walk.terms_in(sum.per), reach: sum.constants, peak: sum.peaks
         })
     }
     out
@@ -830,6 +830,7 @@ priv fn Walk.bring(mut walk: Walk, spirv: Spirv, label: u32, target: u32, contex
 
 /// The numbers of the variable at the end of a path: where they begin, how many there are, and what decides which ones when a step
 /// is worked out at run time.
+@derive(Copy)
 priv struct Reach {
     from: u64
     count: u64

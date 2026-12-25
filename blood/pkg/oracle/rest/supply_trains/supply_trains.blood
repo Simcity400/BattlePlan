@@ -140,7 +140,7 @@ priv fn compare_harbours(captured: oracle.Captured, read: Result<Vec<record.tabl
     let countries = captured.countries()?
     let systems: std.BTreeSet<u32> = std.BTreeSet.new()
     for train in record.derive.kept(read)?.view_of() {
-        let .Some(country) = countries.of_number(train.country) else { fail oracle.invalid("TrainInventory country missing") }
+        let .Some(country) = countries.by_number(train.country) else { fail oracle.invalid("TrainInventory country missing") }
         let _ = systems.insert(country.canonical_slot)
     }
     let rows: Vec<record.tables.domains.presentation.FloatingHarborDeploymentRow> = captured.frame.complete()?
@@ -150,18 +150,18 @@ priv fn compare_harbours(captured: oracle.Captured, read: Result<Vec<record.tabl
     for group in oracle.runs(rows.len(), { at => rows[at].country.to_u64() }) {
         let slot = rows[group.from].country
         if !systems.contains(slot) { fail oracle.invalid("FloatingHarborDeployments country lacks a supply system") }
-        let .Some(country) = countries.of_slot(slot) else { fail oracle.invalid("FloatingHarborDeployments canonical country missing") }
+        let .Some(country) = countries.by_slot(slot) else { fail oracle.invalid("FloatingHarborDeployments canonical country missing") }
         for at in group.from..group.to { if rows[at].ordinal.to_u64() != at - group.from { fail oracle.invalid("FloatingHarborDeployments ordinals are not dense") } }
         left.insert(country.tag.clone(), group)
     }
     let compared: u64 = 0
     supplies.for_each { tag, supply =>
-        if countries.of_tag(tag).is_none() { fail oracle.invalid("FloatingHarborDeployments saved country missing") }
+        if countries.by_tag(tag).is_none() { fail oracle.invalid("FloatingHarborDeployments saved country missing") }
         let own = left.remove(tag) ?? oracle.Group { parent: 0, from: 0, to: 0 }
         let name = oracle.text_of(tag)
         report.check({ => "$name.temp_nodes.count" }, own.len(), supply.temp_nodes.len())
         for at in 0..std.num.min(own.len(), supply.temp_nodes.len()) {
-            let (row, expected) = (rows[own.from + at], supply.temp_nodes[at].clone())
+            let (row, expected) = (rows[own.from + at], supply.temp_nodes[at])
             let label = "$name.temp_nodes[${expected.ordinal}]"
             report.check({ => "$label.ordinal" }, row.ordinal, expected.ordinal)
             report.check({ => "$label.province" }, row.province, expected.province)

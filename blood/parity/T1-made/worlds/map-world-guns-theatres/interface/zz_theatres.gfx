@@ -1,0 +1,17 @@
+spriteTypes = {
+	spriteType = {
+		name = "GFX_zz_icon"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_zz_emblem"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_zz_emblem_miniature"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+}

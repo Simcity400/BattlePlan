@@ -149,7 +149,10 @@ priv const ALL_FAMILIES: [TypeFamily; 5] = [.Interface, .Display, .Tables, .Diag
 
 /// Whether all these families are built in, so that no installed font has to be read for them.
 pub fn Families.built_in(families: Families) -> bool {
-    for family in ALL_FAMILIES { if families.of(family) is .Some(name) { if !glyph.fonts.is_built_in(name) { return false } } }
+    for family in ALL_FAMILIES {
+        let own = families.of(family)
+        if own is .Some(name) { if !glyph.fonts.is_built_in(name) { return false } }
+    }
     true
 }
 

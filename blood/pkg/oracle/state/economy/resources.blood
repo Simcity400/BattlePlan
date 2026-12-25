@@ -103,7 +103,7 @@ fn compare_resources(captured: oracle.Captured, save: content.save.Save, definit
             }
         }
     }
-    save.economy.countries.for_each { tag, country => if report.is_canonical(tag) && oracle.there(country.pools) is .Some(pools) { tell_unmatched(tag, pools, countries.of_tag(tag).is_some(), names, mut report) } }
+    save.economy.countries.for_each { tag, country => if report.is_canonical(tag) && oracle.there(country.pools) is .Some(pools) { tell_unmatched(tag, pools, countries.by_tag(tag).is_some(), names, mut report) } }
     report.compared("CountryResources", count)
 }
 /// Names the saved resources that the recording does not know.

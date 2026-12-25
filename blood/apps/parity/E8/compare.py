@@ -16,8 +16,10 @@ armies, although each army has two fields. So the Rust side judges an army whose
 own, and refuses it for them; ours says that the log is unreadable. The two sides may differ in these words and nothing else.
 
 One fault of the Rust side is put right in a copy of its source, so that its rows can be compared: clogistics_status/availability.rs
-asks whether a convoy pool holds the country's address, but the game keeps the country's number there, in four bytes. REPAIRS
-has the change. Nothing in crates/ is touched.
+asks whether a convoy pool holds the country's address, but the game keeps the country's number there, in four bytes, and it may
+be an older number of the same country. REPAIRS has #1949's rule for it. Nothing in crates/ is touched. For the first country of
+which something can't be read Rust refuses the table of all, where ours leaves that country's kinds undecided; hour.blood says so in Rust's words.
+In a damaged world with several faults ours may name the one that costs the whole table, so there two refusals of it (`short !`) may differ in words.
 """
 import argparse
 import os
@@ -53,9 +55,9 @@ out = options.out.resolve()
 SOURCES = ("land.rs", "grafts.rs")
 STORES = {"stores.rs": "clogistics_status.rs", "stores/availability.rs": "clogistics_status/availability.rs"}
 REPAIRS = [
-    ("read_convoys(memory, convoy_vtable, country.pointer)?", "read_convoys(memory, convoy_vtable, country.pointer, country.id)?"),
-    ("fn read_convoys(memory: &impl Memory, vtable: u64, country: usize)", "fn read_convoys(memory: &impl Memory, vtable: u64, country: usize, id: u32)"),
-    ("if u64_at(&head, cconvoys::COUNTRY) != country as u64 {", "if i32_at(&head, cconvoys::COUNTRY) as u32 != id {"),
+    ("read_convoys(memory, convoy_vtable, country.pointer)?", "read_convoys(memory, convoy_vtable, country.pointer, |raw| ccountry::Reader::new(memory, base, game_state)?.link(raw), country.canonical_slot)?"),
+    ("fn read_convoys(memory: &impl Memory, vtable: u64, country: usize)", "fn read_convoys(memory: &impl Memory, vtable: u64, country: usize, link: impl FnOnce(u32) -> Result<Option<u32>, &'static str>, slot: u32)"),
+    ("if u64_at(&head, cconvoys::COUNTRY) != country as u64 {", "let owner = i32_at(&head, cconvoys::COUNTRY) as u32;\n    if owner == 0 || link(owner)? != Some(slot) {"),
 ]
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],
@@ -133,7 +135,8 @@ def agree(what):
     nothing but refusals, because then nothing of it is compared. NAMED are the kinds whose lines begin with a name."""
     want, got = ((out / f"{what}.{side}").read_bytes().split(b"\n") for side in ("rust", "blood"))
     wrong = [at for at in range(max(len(want), len(got))) if want[at:at + 1] != got[at:at + 1]]
-    allowed = {at for at in wrong if len(want) == len(got) and want[at] in MISJUDGED and got[at] == UNREAD}
+    damaged = next((at for at, line in enumerate(want) if line.startswith(b"seed ")), len(want))
+    allowed = {at for at in wrong if len(want) == len(got) and (want[at] in MISJUDGED and got[at] == UNREAD or at > damaged and want[at].startswith(b"short !") and got[at].startswith(b"short !"))}
     wrong = [at for at in wrong if at not in allowed]
     kinds, answered = {}, set()
     for line in want:
@@ -144,7 +147,7 @@ def agree(what):
             answered.add(name)
     refused = sorted(set(kinds) - answered - NAMED - {""})
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
-    print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ" + (f", and {len(allowed)} as the fault of the Rust side allows" if allowed else ""))
+    print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ" + (f", and {len(allowed)} as the head of this file allows" if allowed else ""))
     for at in wrong[:12]:
         a, b = (want[at] if at < len(want) else b"", got[at] if at < len(got) else b"")
         start = max(0, next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b))) - 100)

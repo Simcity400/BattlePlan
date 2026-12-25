@@ -177,7 +177,7 @@ pub fn TipRow.attach_count(mut row: TipRow, detail: TipRow, label: str, one: str
     if detail.label != label { return false }
     let .Figure(count) = detail.tip else { return false }
     let .Figure(figure) = row.tip else { return false }
-    let words = "$count ${if count == "1" { one } else { many }}"
+    let words = if count == "1" { "$count $one" } else { "$count $many" }
     row.tip = .WithCount { count: words, figure: figure.clone() }
     true
 }

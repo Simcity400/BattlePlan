@@ -27,6 +27,12 @@ pub fn IndexSet.is_empty(s: IndexSet) -> bool {
 
 pub fn IndexSet.clear(mut s: IndexSet) { s.words.clear() }
 
+/// Holds these and no others.
+pub fn IndexSet.fill(mut s: IndexSet, indices: [u32]) {
+    s.clear()
+    for i in indices { s.insert(i) }
+}
+
 /// Every index in the set, in ascending order.
 pub fn IndexSet.to_vec(s: IndexSet) -> Vec<u32> {
     let out: Vec<u32> = []

@@ -391,7 +391,7 @@ priv fn has_input(is_there: bool, field: str, mut report: oracle.Report) fails {
 priv fn check_country(raw: u32, slot: u32, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     if raw == 0 && slot != 0 { fail oracle.invalid("carrier raw zero country must use slot zero") }
     if raw != 0 {
-        let known = countries.of_number(raw)
+        let known = countries.by_number(raw)
         if known is .None && slot == 0 {
             report.limitation("carrier slot-zero nonzero raw country has no recorded link; readable native unlinked-reference resolution cannot be certified by this self-check", "country $raw, slot $slot")
             return

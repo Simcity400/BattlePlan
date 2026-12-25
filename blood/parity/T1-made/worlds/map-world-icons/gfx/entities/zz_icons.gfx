@@ -1,0 +1,7 @@
+objectTypes = {
+	pdxmesh = {
+		name = "zz_roof_mesh"
+		file = "gfx/models/zz_roof.mesh"
+		scale = 1.0
+	}
+}

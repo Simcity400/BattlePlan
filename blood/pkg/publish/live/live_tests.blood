@@ -191,3 +191,156 @@ test "additions keep what was saved, and a tail goes only when it is the session
         assert attach_facts(path, record.session.encode_facts(publish.made.a_session(1).identity, [7, 8, 9])?)?
     }
 }
+
+/// What the recorder's records of a recording say of how its captures ended, and whether our recorder wrote its last run.
+priv struct ToldOfEnd { stops: Vec<record.records.CaptureStop>, notes: Vec<record.records.RecoveryNote>, is_ours: bool }
+
+priv fn told_of_end(path: str) -> ToldOfEnd needs { publish.Outside } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, _) = record.session.read_records(container, mut unpacker)?
+    ToldOfEnd { stops: records.stops.clone(), notes: records.notes.clone(), is_ours: record.session.is_ours(container, mut unpacker) }
+}
+
+/// Where the records of a journal's segment begin, and where the last one ends.
+priv fn records_in(bytes: [u8]) -> Vec<u64> {
+    let places: Vec<u64> = [8]
+    while places[places.len() - 1] < bytes.len() { places.push(places[places.len() - 1] + 9 + std.bytes.load_u32_le(bytes, places[places.len() - 1] + 1).to_u64()) }
+    places
+}
+
+/// Leaves the first `records` records of a segment of the journal, and nothing of the later ones but `left` bytes of the next.
+priv fn cut_journal(folder: str, segment: u32, records: u64, left: Option<u64>) needs { publish.Outside } fails { std.sys.IoError } {
+    let path = std.path.join(folder, "columnar.0.$segment.h4j")
+    let bytes = std.sys.Fs.read(path)?
+    std.sys.Fs.write(path, bytes[..records_in(bytes)[records]].to_vec())?
+    for held in record.journal.segments(folder)? {
+        if held.segment <= segment { continue }
+        let later = std.path.join(folder, held.text())
+        if held.segment == segment + 1 && left is .Some(count) { std.sys.Fs.write(later, std.sys.Fs.read(later)?[..count].to_vec())? } else { std.sys.Fs.remove(later)? }
+    }
+}
+
+/// Takes over what a collector left that went away, as a recorder does at the end of a session.
+priv fn end_cut_off(path: str, folder: str, lent: Lent) needs { publish.Outside } fails { Failed } {
+    let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: true, rhythm: DAILY }, lent)?
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, false)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail .Journal(why) }
+    let heard = Heard.nothing()
+    let progress = writer.advance(mut journal, Orders.everything(), mut heard, lent, { _ => false })?
+    if progress != .Waiting { fail wrong("the journal goes on") }
+    writer.finish_stopped(mut journal, Orders.everything(), mut heard, lent, "it went away")?
+}
+
+test "a journal that a power cut ends says from which hour on something may be missing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let segment = publish.made.a_segment(1, [
+            publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 730, load: 0, players: 1 }
+            publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 5, load: 77, players: 1 }
+        ])?
+        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+        defer pace.close()
+        // The segment, how many records of it are left, what is left of the next one, and what is told: the branch and hour of the stop,
+        // and the segment of the damage. The records are a run's beginning, its hours, and that another segment follows.
+        let cases: Vec<(u32, u64, Option<u64>, u64, i32, Option<u32>)> = [
+            (1, 721, .Some(8), 1, 719, .Some(1)), (1, 721, .Some(0), 1, 719, .Some(1)), (1, 721, .None, 1, 719, .None), (1, 722, .Some(0), 1, 719, .Some(2)), (1, 722, .None, 1, 719, .Some(2))
+            // The second run had begun, and none of its hours is there.
+            (3, 1, .None, 1, 729, .None), (3, 3, .None, 2, 101, .None),
+        ]
+        for (cut, records, left, branch, hour, damaged) in cases {
+            let folder = std.r#test.TempDir.with_prefix("cut")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+            publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment.clone()], true)?
+            cut_journal(journal, cut, records, left)?
+            end_cut_off(path, journal, Lent { pace, beside: .None, installed })?
+            let told = told_of_end(path)?
+            assert told.stops.len() == 1 && told.stops[0].branch == branch && told.stops[0].last_hour == .Some(publish.made.FIRST + hour) && told.stops[0].reason == "it went away"
+            let segments: Vec<u32> = [note.segment for note in told.notes]
+            let wanted: Vec<u32> = if damaged is .Some(at) { [at] } else { [] }
+            assert segments == wanted
+        }
+    }
+}
+
+/// Goes on for so many commits, as our recorder or as one that doesn't know our mark.
+priv fn go_on_as(path: str, folder: str, lent: Lent, commits: u64, is_ours: bool) needs { publish.Outside } fails { Failed } {
+    let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: DAILY }, lent)?
+    defer writer.close()
+    if !is_ours { writer.is_own_run = false }
+    let journal = record.journal.Journal.open(folder, 0, false)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail .Journal(why) }
+    let heard = Heard.nothing()
+    let _ = writer.advance(mut journal, Orders.everything(), mut heard, lent, { so_far => so_far.commits.len() >= commits })?
+}
+
+test "a run that another recorder went on with is not ours, and the next one is again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("whose")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+        let segment = publish.made.a_segment(1, [
+            publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 200, load: 0, players: 1 }
+            publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 100, load: 77, players: 1 }
+        ])?
+        publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+        defer pace.close()
+        let lent = Lent { pace, beside: .None, installed }
+        for (commits, is_ours, wanted) in [(2u64, true, true), (1, true, true), (1, false, false), (2, true, false), (100, true, true)] {
+            go_on_as(path, journal, lent, commits, is_ours)?
+            assert told_of_end(path)?.is_ours == wanted
+        }
+        assert publish.made.count_right_hours(path)? == 300
+        // What is added later leaves it ours.
+        let _ = revise(path, Added { named: [("map-looks.test", [1, 2, 3])], ..Added.nothing() })?
+        assert told_of_end(path)?.is_ours
+    }
+}
+
+/// Whether something was written that is not on the disk, and how many of the journal's segments went, at all and before it was.
+priv struct OnDisk { is_waiting: bool, gone: u64, early: u64 }
+
+priv layer Watched(seen: Shared<Mutex<OnDisk>>): std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        Shared.with_mutex(seen) { mut seen => seen.is_waiting = true }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        std.sys.Fs.sync(fd, how)?
+        Shared.with_mutex(seen) { mut seen => seen.is_waiting = false }
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.ends_with(".h4j") {
+            Shared.with_mutex(seen) { mut seen => {
+                seen.gone += 1
+                if seen.is_waiting { seen.early += 1 }
+            } }
+        }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a run of 1,500 hours goes on across its journal's segments, and none goes before the recording is on the disk" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("long")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 1_500, load: 0, players: 1 }])?
+        publish.made.write_journal(std.path.join(folder.path(), "journal"), 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        let seen: Shared<Mutex<OnDisk>> = Shared.new_mutex<OnDisk>(OnDisk { is_waiting: false, gone: 0, early: 0 })
+        defer Shared.release_mutex(move seen)
+        provide { Watched(seen) } {
+            let heard = write_in_pieces(folder.path(), Orders.everything(), false)?
+            assert heard.commits[heard.commits.len() - 1].is_finished
+        }
+        let counts = Shared.with_mutex(seen) { seen => (seen.gone, seen.early) }
+        assert counts == (4u64, 0u64)
+        assert publish.made.count_right_hours(std.path.join(folder.path(), "a.battleplan"))? == 1_500
+    }
+}

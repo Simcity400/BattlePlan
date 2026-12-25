@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 17:10:19 +1100
+Subject: [PATCH 19/33] fix(own): follow a hidden copy through names, arms and
+ references
+
+A write to a `let` that holds a copy of a place was refused only when the `let` read the place itself.
+`let r = v[0]; let u = r; u.hp = 50`, a name from a `match` or `if` arm, one bound by `is` in an
+`Option` that a `let` holds, an element of a slice, and a `let` of a `for` or block parameter still
+wrote to a copy without a word. The check now follows what the name was given back to the place, or to
+a value nobody else holds.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/drive/guide_data.blood    |  2 +-
+ compiler/own/check.blood           | 97 +++++++++++++++---------------
+ compiler/own/diag.blood            |  2 +-
+ compiler/own/plan_diag_tests.blood | 31 +++++++---
+ docs/features/ownership-spec.md    |  4 +-
+ docs/guide/ownership.md            |  2 +-
+ 6 files changed, 79 insertions(+), 59 deletions(-)
+
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index 2e95c2af..f0e07bde 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -158,7 +158,7 @@ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+ 5. `mut` call conflicts only with places the callee changes.
+-6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r` is refused (`not_copyable`): `.clone()` for a copy.
++6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r`, or a second name for it, is refused (`not_copyable`): `.clone()` for a copy.
+ 7. `mut` place empty between statements, full at exit (`mut_place_empty`).
+ 8. Copy out of element, never move (`move_from_index`); plain bits move.
+ 9. Returned view carries sources' origins (`from { a, b }` sets ceiling); locals cannot escape (`view_escapes`).
+diff --git a/compiler/own/check.blood b/compiler/own/check.blood
+index 7db2656b..8cf5f4cd 100644
+--- a/compiler/own/check.blood
++++ b/compiler/own/check.blood
+@@ -423,79 +423,82 @@ priv fn check_closure_op(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId
+     }
+ }
+ 
+-/// A `let` that reads a place is a view of it, until the name is written: then the local is given a
++/// A name that reads a place is a view of it, until the name is written: then the local is given a
+ /// copy of its own, and `let u = v[0]; u.hp = 50` leaves `v[0]` as it was. The line says neither, so
+ /// the body is reported (`CheckResult.copies`) and whoever builds it refuses it; `.clone()` asks for
+-/// the copy and `move` for the value. Not judged: a type that copies implicitly, a place no code
+-/// reads again, and a write through a slice the local holds, which reaches the slice's own items.
++/// the copy and `move` for the value. The place may lie several names back: `let r = v[0]; let u = r`,
++/// a `match` arm's `.Some(s) => s`, a `for` or block parameter. Not judged: a type that copies
++/// implicitly, a place no code reads again, and a write through a slice the local holds, which
++/// reaches the slice's own items.
+ priv fn check_hidden_copies(ctx: CheckBodyCtx, mut out: CheckResult) {
+     let written = mode_written_in_place(ctx.g)
+     for li in ctx.g.header.param_count.to_u64()..written.len() {
+         let row = ctx.g.locals.rows[li]
+         if !written[li] || row.pres_local is Option.None || ctx.domains.type_own[blood.Ordinal.index(row.ty)].implicit_copy { continue }
+         let local: blood.LocalId = blood.Ordinal.of(li)
+-        let Option.Some(at) = check_copied_from(ctx, local) else { continue }
+-        if check_written_itself(ctx, local) { out.copies.push(CheckDiag { code: blood.Code.NotCopyable, site: ctx.g.op_site(at), why: Why.HiddenCopy }) }
++        if !check_written_itself(ctx, local) { continue }
++        let seen: Vec<blood.cfg.Root> = []
++        let Option.Some(at) = check_copied_into(ctx, blood.cfg.Root.Local { local }, mut seen) else { continue }
++        out.copies.push(CheckDiag { code: blood.Code.NotCopyable, site: ctx.g.op_site(at), why: Why.HiddenCopy })
+     }
+ }
+ 
+-/// The op that gives `local` a copy of what a place holds, not `move` and not `.clone()`. A name in
+-/// a pattern is the checker's to judge (`match_copy_drain`).
+-priv fn check_copied_from(ctx: CheckBodyCtx, local: blood.LocalId) -> Option<blood.cfg.OpId> {
++/// The op that gives `root`, a local or a join's slot, what a place still holds, not by `.clone()`.
++/// `seen` are the roots already followed.
++priv fn check_copied_into(ctx: CheckBodyCtx, root: blood.cfg.Root, mut seen: Vec<blood.cfg.Root>) -> Option<blood.cfg.OpId> {
++    if seen.contains(root) { return Option.None }
++    seen.push(root)
+     for oi in 0..ctx.g.ops.rows.len() {
+-        if ctx.g.ops.rows[oi] is blood.cfg.Op.Fill { dst, src } && check_fills_root(ctx, dst, blood.cfg.Root.Local { local }) && check_reads_place(ctx, src, 0u64) { return Option.Some(blood.Ordinal.of(oi)) }
++        let copied = match ctx.g.ops.rows[oi] {
++            blood.cfg.Op.Fill { dst, src } => {
++                let place = ctx.g.places.rows[blood.Ordinal.index(dst)]
++                place.steps.len() == 0 && place.root == root && check_copied_temp(ctx, src, mut seen)
++            }
++            blood.cfg.Op.Bind { local, site } => (blood.cfg.Root.Local { local }) == root && check_copied_site(ctx, site, oi, mut seen)
++            _ => false
++        }
++        if copied { return Option.Some(blood.Ordinal.of(oi)) }
+     }
+     Option.None
+ }
+ 
+-priv fn check_fills_root(ctx: CheckBodyCtx, dst: blood.cfg.PlaceId, root: blood.cfg.Root) -> bool {
+-    let place = ctx.g.places.rows[blood.Ordinal.index(dst)]
+-    place.steps.len() == 0 && place.root == root
+-}
+-
+-/// The joins `check_reads_place` follows back to the reads that filled them.
+-priv const HIDDEN_COPY_JOINS: u64 = 16
+-
+ /// Whether `temp` holds what a place still holds: an element, or a read of a place as written. An
+-/// element its holder puts back is taken, not copied (`BodyDomains.buf_holders`).
+-priv fn check_reads_place(ctx: CheckBodyCtx, temp: blood.cfg.TempId, joins: u64) -> bool {
+-    for oi in 0..ctx.g.ops.rows.len() {
+-        match ctx.g.ops.rows[oi] {
+-            blood.cfg.Op.Intrinsic { dst, row: blood.intrinsics.IntrinsicId.BufGet, args, .. } if dst == temp => {
+-                if domains_buf_holder(ctx.domains, blood.Ordinal.of(oi)) is Option.Some || args.len() == 0 { return false }
+-                return match args[0] {
+-                    blood.cfg.Arg.Site { site } => check_root_kept(ctx, ctx.g.places.rows[blood.Ordinal.index(ctx.g.use_site(site).place)].root, oi, joins)
+-                    blood.cfg.Arg.Temp { temp: held } => joins < HIDDEN_COPY_JOINS && check_reads_place(ctx, held, joins + 1)
+-                }
+-            }
+-            blood.cfg.Op.Read { dst, site } if dst == temp => {
+-                let u = ctx.g.use_site(site)
+-                let root = ctx.g.places.rows[blood.Ordinal.index(u.place)].root
+-                if u.how is blood.cfg.Use.Copy || (u.how is blood.cfg.Use.Move && check_root_named(ctx, root)) || ctx.mode.releases[blood.Ordinal.index(site)] == blood.Release.Take && check_root_named(ctx, root) { return false }
+-                return check_root_kept(ctx, root, oi, joins)
++/// element its holder puts back is taken, not copied (`BodyDomains.buf_holders`). A temp no op
++/// defines is the slot an `if` or `match` joins its arms in.
++priv fn check_copied_temp(ctx: CheckBodyCtx, temp: blood.cfg.TempId, mut seen: Vec<blood.cfg.Root>) -> bool {
++    let Option.Some(oi) = check_temp_def(ctx.domains, temp) else { return check_copied_into(ctx, blood.cfg.Root.Temp { temp }, mut seen) is Option.Some }
++    match ctx.g.ops.rows[oi] {
++        blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufGet, args, .. } => {
++            if domains_buf_holder(ctx.domains, blood.Ordinal.of(oi)) is Option.Some || args.len() == 0 { return false }
++            match args[0] {
++                blood.cfg.Arg.Site { site } => check_copied_site(ctx, site, oi, mut seen)
++                blood.cfg.Arg.Temp { temp: held } => check_copied_temp(ctx, held, mut seen)
+             }
+-            _ => ()
+         }
++        blood.cfg.Op.Read { site } => check_copied_site(ctx, site, oi, mut seen)
++        _ => false
+     }
+-    check_root_kept(ctx, blood.cfg.Root.Temp { temp }, 0u64, joins)
+ }
+ 
+-priv fn check_root_named(ctx: CheckBodyCtx, root: blood.cfg.Root) -> bool {
++/// Whether what `site` reads at op `at` stays where it was, or was a copy already: a place behind a
++/// reference is somebody else's, one of a named local that is looked at again keeps its value, and
++/// any other holds what it was given (`check_copied_into`).
++priv fn check_copied_site(ctx: CheckBodyCtx, site: blood.cfg.UseId, at: u64, mut seen: Vec<blood.cfg.Root>) -> bool {
++    let u = ctx.g.use_site(site)
++    if u.how is blood.cfg.Use.Copy { return false }
++    let taken = u.how is blood.cfg.Use.Move || ctx.mode.releases[blood.Ordinal.index(site)] == blood.Release.Take
++    if !taken && check_behind_handle(ctx, u.place) { return true }
++    let root = ctx.g.places.rows[blood.Ordinal.index(u.place)].root
+     match root {
+-        blood.cfg.Root.Local { local } => ctx.g.locals.rows[blood.Ordinal.index(local)].pres_local is Option.Some
+-        blood.cfg.Root.Temp { .. } => false
++        blood.cfg.Root.Local { local } => {
++            if !taken && ctx.g.locals.rows[blood.Ordinal.index(local)].pres_local is Option.Some && check_read_after(ctx, root, at) { return true }
++            check_copied_into(ctx, root, mut seen) is Option.Some
++        }
++        blood.cfg.Root.Temp { temp } => check_copied_temp(ctx, temp, mut seen)
+         blood.cfg.Root.Arena => true
+     }
+ }
+ 
+-/// Whether the value under `root`, read by op `at`, is still a place's afterwards: a named local's
+-/// that is looked at again. Of a slot with no name, such as the one an `if` or `match` joins its
+-/// arms in, what was stored there is judged.
+-priv fn check_root_kept(ctx: CheckBodyCtx, root: blood.cfg.Root, at: u64, joins: u64) -> bool {
+-    if check_root_named(ctx, root) { return check_read_after(ctx, root, at) }
+-    joins < HIDDEN_COPY_JOINS && ctx.g.ops.rows.any(|op| op is blood.cfg.Op.Fill { dst, src } && check_fills_root(ctx, dst, root) && check_reads_place(ctx, src, joins + 1))
+-}
+-
+ /// Whether code past op `at` can use a place under `root` before a new value is stored there. A
+ /// parameter not taken by `move` is the caller's, who may look at it at any time.
+ priv fn check_read_after(ctx: CheckBodyCtx, root: blood.cfg.Root, at: u64) -> bool {
+@@ -511,7 +514,7 @@ priv fn check_read_after(ctx: CheckBodyCtx, root: blood.cfg.Root, at: u64) -> bo
+         let stored = for id in ctx.g.blocks.rows[bi].ops {
+             let oi = blood.Ordinal.index(id)
+             if past && used[oi] { return true }
+-            if past && ctx.g.ops.rows[oi] is blood.cfg.Op.Fill { dst, .. } && check_fills_root(ctx, dst, root) { break true }
++            if past && ctx.g.ops.rows[oi] is blood.cfg.Op.Fill { dst, .. } && ctx.g.places.rows[blood.Ordinal.index(dst)].steps.len() == 0 && ctx.g.places.rows[blood.Ordinal.index(dst)].root == root { break true }
+             if oi == at { past = true }
+         } else { false }
+         if stored { continue }
+diff --git a/compiler/own/diag.blood b/compiler/own/diag.blood
+index 6e8c14d8..7cd0b391 100644
+--- a/compiler/own/diag.blood
++++ b/compiler/own/diag.blood
+@@ -258,7 +258,7 @@ priv fn render_diag_in(g: blood.cfg.Cfg, op_g: blood.cfg.Cfg, from_closure: bool
+         }
+         blood.Code.NotCopyable => match d.why {
+             Why.CloneBound => args.push(blood.DiagArg.Word { text: "duplicating a value of a type parameter (`.clone()`, `.to_owned()`) needs a `std.Clone` bound on it: add one where the parameter is declared, as `<T: Shape + std.Clone>`" })
+-            Why.HiddenCopy => args.push(blood.DiagArg.Word { text: "this `let` is written later, so it holds a copy, and what is written never reaches the place it was read from: write through the place (`v[i].hp = 50`), pass it `mut` (`hurt(mut v[i])`), loop with `for u in mut v`, or write `.clone()` for a copy" })
++            Why.HiddenCopy => args.push(blood.DiagArg.Word { text: "this name is written later, so it holds a copy, and what is written never reaches the place it was read from: write through the place (`v[i].hp = 50`), pass it `mut` (`hurt(mut v[i])`), loop with `for u in mut v`, or write `.clone()` for a copy" })
+             Why.RepeatCopy => args.push(blood.DiagArg.Word { text: "`[x; n]` copies `x` into every element, so its type must copy: give a type parameter a `std.Copy` bound, mark the type `@derive(Copy)`, or write the elements out with `.clone()`" })
+             _ => ()
+         }
+diff --git a/compiler/own/plan_diag_tests.blood b/compiler/own/plan_diag_tests.blood
+index cb19a877..1be48d78 100644
+--- a/compiler/own/plan_diag_tests.blood
++++ b/compiler/own/plan_diag_tests.blood
+@@ -814,15 +814,10 @@ test "own a [x; 2] repeat of a type parameter asks for a std.Copy bound, not the
+     assert d.args.any(|a| a is blood.DiagArg.Word { text } && text.contains("`std.Copy` bound") && !text.contains("std.Clone"))
+ }
+ 
+-/// The hidden copies of `body`, over a struct that does not copy, a `Vec` of them and an owner of one.
++/// The hidden copies of `body`, over a struct that does not copy and what can hold one.
+ priv fn hidden_copies(body: str) -> Vec<blood.Diag> fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, SccRejected, SccGap } {
+-    let p = compile_probe("${GATE_STD}namespace p;\nstruct Unit { hp: u64, name: str }\nstruct Bits { hp: u64 }\nstruct Side { u: Unit, xs: Vec<u64> }\nfn hurt(mut u: Unit) { u.hp = 0u64 }\nfn make() -> Unit { Unit { hp: 1u64, name: \"a\" } }\n${body}\n", ".f")?
+-    // A probe's graph carries no names: a slot the source did not name is never judged.
+-    let g = p.cfg.clone()
+-    let locals = g.locals.take_rows()
+-    for i in 0..locals.len() { locals[i].pres_local = Option.Some(i.to_u32()) }
+-    g.locals = blood.Column.from_rows<blood.LocalId, blood.cfg.CfgLocal>(move locals)
+-    let solved = solve_scc_sigs([SccMemberInput { cfg: g, env: p.env.clone(), base_callees: p.callees.clone(), slot_to_member: [], self_row: Option<u32>.None }])?
++    let p = compile_probe("${GATE_STD}namespace p;\nstruct Unit { hp: u64, name: str }\nstruct Bits { hp: u64 }\nstruct Side { u: Unit, xs: Vec<u64> }\nstruct Held { one: Option<Unit>, all: Vec<Option<Unit>> }\nfn hurt(mut u: Unit) { u.hp = 0u64 }\nfn make() -> Unit { Unit { hp: 1u64, name: \"a\" } }\n${body}\n", ".f")?
++    let solved = solve_scc_sigs([SccMemberInput { cfg: p.cfg.clone(), env: p.env.clone(), base_callees: p.callees.clone(), slot_to_member: [], self_row: Option<u32>.None }])?
+     solved[0].copies.clone()
+ }
+ 
+@@ -838,6 +833,19 @@ test "own a let that reads a place and is written later is reported: the write w
+         "fn f(us: Vec<Unit>, c: bool) -> u64 { let u = if c { us[0] } else { us[1] }; u.hp = 5u64; us[0].hp }",
+         "fn f(us: Vec<Unit>, n: u64) -> u64 { let u = match n { 0 => us[0], _ => us[1] }; u.hp = 5u64; us[0].hp }",
+         "fn f(us: Vec<Unit>) -> u64 { let t = 0u64; for i in 0u64..2u64 { let u = us[i]; u.hp += 1u64; t += u.hp }; t }",
++        // The place lies behind another name, an arm of a `match` or `if`, or a reference.
++        "fn f(us: Vec<Unit>) -> u64 { let r = us[0]; let u = r; u.hp = 5u64; us[0].hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let r = us[0]; let q = r; let u = q; hurt(mut u); us[0].hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let r = us; let u = r[0]; u.hp = 5u64; us[0].hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let s = us[0..2]; let u = s[0]; u.hp = 5u64; us[0].hp }",
++        "fn f(h: Held) -> u64 { let u = match h.one { .Some(s) => s, .None => return 0u64 }; u.hp = 5u64; u.hp }",
++        "fn f(h: Held, i: u64) -> u64 { let u = match h.all[i] { .Some(s) => s, .None => return 0u64 }; hurt(mut u); u.hp }",
++        "fn f(h: Held) -> u64 { let u = if h.one is .Some(s) { s } else { return 0u64 }; u.hp = 5u64; u.hp }",
++        "fn f(h: Held) -> u64 { match h.one { .Some(s) => { let u = s; u.hp = 5u64; u.hp }, .None => 0u64 } }",
++        "fn f(h: Held) -> u64 { let .Some(s) = h.one else { return 0u64 }; let u = s; u.hp = 5u64; u.hp }",
++        "fn f(h: Held) -> u64 { let o = h.one; if o is .Some(u) { u.hp = 5u64; u.hp } else { 0u64 } }",
++        "fn f(h: Held) -> u64 { let o = h.all[0]; if o is .Some(u) { hurt(mut u); u.hp } else { 0u64 } }",
++        "fn f(mut us: Vec<Unit>) { for r in mut us { let u = r; u.hp = 5u64 } }",
+     ] {
+         let found = try { hidden_copies(body)? } catch { _ => [] }
+         if !(found.len() == 1 && found[0].code is blood.Code.NotCopyable && found[0].args.any(|a| a is blood.DiagArg.Word { text } && text.contains("`v[i].hp = 50`"))) { missed.push(body.clone()) }
+@@ -858,6 +866,13 @@ test "own a let that owns its value, or is never written, is no hidden copy" {
+         "fn f() -> u64 { let a = Bits { hp: 1u64 }; let b = a; b.hp = 5u64; b.hp }",
+         "fn f(us: Vec<Unit>) -> u64 { let u = us[0]; let n = u.hp; u = us[1]; n + u.hp }",
+         "fn f(us: Vec<u64>) -> u64 { let n = us[0]; n += 1u64; n }",
++        "fn f(us: Vec<Unit>) -> u64 { let r = us[0]; let u = r.clone(); u.hp = 5u64; r.hp }",
++        "fn f() -> u64 { let a = make(); let b = a; let c = b; c.hp = 5u64; c.hp }",
++        "fn f(move h: Held) -> u64 { let o = h.one; if o is .Some(u) { u.hp = 5u64; u.hp } else { 0u64 } }",
++        "fn f(move h: Held) -> u64 { let u = match move h.one { .Some(s) => s, .None => make() }; u.hp = 5u64; u.hp }",
++        "fn f(c: bool) -> u64 { let o = if c { Option.Some { value: make() } } else { Option<Unit>.None }; if o is .Some(u) { u.hp = 5u64; u.hp } else { 0u64 } }",
++        "fn f(mut us: Vec<Unit>) { for u in mut us { u.hp = 5u64 } }",
++        "fn f(move us: Vec<Unit>) -> u64 { let t = 0u64; for u in move us { u.hp = 5u64; t += u.hp }; t }",
+     ] { if (try { hidden_copies(body)?.len() } catch { _ => 9u64 }) != 0 { wrong.push(body.clone()) } }
+     std.r#test.assert_msg(wrong.len() == 0, std.text.join(wrong, "\n"))
+ }
+diff --git a/docs/features/ownership-spec.md b/docs/features/ownership-spec.md
+index c7005254..bf08e48e 100644
+--- a/docs/features/ownership-spec.md
++++ b/docs/features/ownership-spec.md
+@@ -64,7 +64,9 @@ With a view of `g.name` live, you can write `g.score`. Writing `g.name` is `live
+ 
+ `rows[i].n = 5` writes the element. `let r = rows[i]` is a view of it, and writing `rows[i].n` while `r`
+ is still used is `live_view`. Writing `r.n` would change a copy and leave `rows` alone, so it's
+-`not_copyable`: write `rows[i].n`, or start from `rows[i].clone()` if you want the copy.
++`not_copyable`: write `rows[i].n`, or start from `rows[i].clone()` if you want the copy. A second name
++(`let q = r`) or a name from a `match` or `if` arm (`let r = match slot { .Some(s) => s, .None => return }`)
++is the same view, so writing it is refused too.
+ ([`r6`](examples/ownership-spec/r6.blood), [`r6_no`](examples/ownership-spec/r6_no.blood))
+ 
+ ### 7. Arguments finish before the call takes `mut`
+diff --git a/docs/guide/ownership.md b/docs/guide/ownership.md
+index 93ca1f83..24ee128a 100644
+--- a/docs/guide/ownership.md
++++ b/docs/guide/ownership.md
+@@ -22,7 +22,7 @@ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+ 5. `mut` call conflicts only with places the callee changes.
+-6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r` is refused (`not_copyable`): `.clone()` for a copy.
++6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r`, or a second name for it, is refused (`not_copyable`): `.clone()` for a copy.
+ 7. `mut` place empty between statements, full at exit (`mut_place_empty`).
+ 8. Copy out of element, never move (`move_from_index`); plain bits move.
+ 9. Returned view carries sources' origins (`from { a, b }` sets ceiling); locals cannot escape (`view_escapes`).
+-- 
+2.52.0.windows.1
+

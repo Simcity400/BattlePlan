@@ -196,7 +196,7 @@ priv fn keys_of(container: record.file.Container, directory: record.file.TableDi
     let keys = try container.sections(move extents, mut unpacker).keys(directory.key_blocks)
     match move keys {
         .Ok(read) => .Some(move read)
-        .Err(why) => if is_damage(why) { .None } else { fail why }
+        .Err(why) => if why.is_damage() { .None } else { fail why }
     }
 }
 
@@ -271,7 +271,7 @@ priv fn standings_within(run: record.file.Run, tables: [facts.kit.Wanted], walks
 }
 
 /// Unpacks every wanted section of one year, each once, and hears the epochs that start in it. Where nobody can say which these
-/// are, the column cannot be read from the start of the year on.
+/// are, the column cannot be read from the end of the last epoch before them on.
 priv fn read_year(container: record.file.Container, run: record.file.Run, tables: [facts.kit.Wanted], looks: [Looks], year: u32, mut walks: Vec<Walk>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let lists: Vec<record.file.EpochList> = []
     let extents: Vec<record.file.Extent> = []
@@ -282,7 +282,7 @@ priv fn read_year(container: record.file.Container, run: record.file.Run, tables
                 let told = try container.epochs_of_year(column, run.directory.first, year, mut unpacker)
                 match move told {
                     .Ok(epochs) => list = move epochs
-                    .Err(why) => if is_damage(why) { walk.readable.lose_from(year_start(run.directory.first, year)) } else { fail why }
+                    .Err(why) => if why.is_damage() { walk.readable.has_lost = true } else { fail why }
                 }
             }
         }
@@ -312,6 +312,6 @@ fn Walk.take_year(mut walk: Walk, move heard: Result<Heard, record.file.Refused>
             for span in spans { walk.readable.go_on(span.0, span.1) }
             if !is_whole { walk.readable.has_lost = true }
         }
-        .Err(why) => if is_damage(why) { walk.readable.lose_from(first) } else { fail why }
+        .Err(why) => if why.is_damage() { walk.readable.lose_from(first) } else { fail why }
     }
 }

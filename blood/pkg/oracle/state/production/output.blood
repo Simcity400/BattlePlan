@@ -42,6 +42,7 @@ fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracl
 }
 
 /// Holds the output of each hour in which both tables were read against the lines of that hour.
+@derive(Copy)
 priv struct Census {
     since: i32
     compared: u64

@@ -220,7 +220,7 @@ pub fn SpriteKind.keyword(sprite_kind: SpriteKind) -> str {
     }
 }
 pub fn SpriteKind.click_sound(sprite_kind: SpriteKind) -> Vec<u8> {
-    if sprite_kind is .Text(own) { return own.view().click_sound.clone() }
+    if sprite_kind is .Text(own) { let text = own.view(); return text.click_sound.clone() }
     if sprite_kind.plain() is .Some(own) { own.click_sound.clone() } else { [] }
 }
 priv fn SpriteKind.plain_box(sprite_kind: SpriteKind) -> Option<view Box<Plain>> from { sprite_kind } { match sprite_kind { .Plain(own) => .Some(own), .FrameAnimated { plain, .. } => .Some(plain), .Tile { plain, .. } => .Some(plain), .MaskedShield { plain, .. } => .Some(plain), _ => .None } }

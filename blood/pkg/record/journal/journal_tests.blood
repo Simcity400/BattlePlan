@@ -103,7 +103,7 @@ test "a capture is read as it was written" {
             let kept = cut.len()
             if cut[kept - 1].starts_with("damage") { kept -= 1 }
             assert kept >= 3 && kept < 8 && cut[..kept] == whole[..kept]
-            assert (kept == cut.len()) == (length == 0 || cut_at_a_record(bytes, length))
+            assert (kept == cut.len()) == cut_at_a_record(bytes, length)
         }
     }
 }
@@ -174,18 +174,26 @@ test "segments go when they are not needed any more" {
     }
 }
 
-test "a segment that nobody told of is damage only when it holds something" {
+test "a segment that nobody told of is damage, also when nothing of it is left" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all(SESSION)?
         JournalWriter.create(SESSION, 0, b"identity", a_capture())?.close()
         let next = std.path.join(SESSION, "columnar.0.1.h4j")
         for length in 0..=MAGIC.len() {
             std.sys.Fs.write(next, MAGIC[..length].to_vec())?
-            assert told(SESSION, 100)?.len() == 1
+            let words = told(SESSION, 100)?
+            assert words.len() == 2 && words[1].starts_with("damage 0 ")
         }
-        std.sys.Fs.write(next, b"H4JRNL01\x02".to_vec())?
+    }
+}
+
+test "a segment that was named and is gone is damage" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        write_two(SESSION, b"")?
+        std.sys.Fs.remove(std.path.join(SESSION, "columnar.0.1.h4j"))?
         let words = told(SESSION, 100)?
-        assert words.len() == 2 && words[1].starts_with("damage 0 ")
+        assert words.len() == 4 && words[2] == "next" && words[3] == "damage 1 0"
     }
 }
 

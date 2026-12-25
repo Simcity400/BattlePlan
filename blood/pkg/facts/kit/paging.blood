@@ -50,7 +50,8 @@ priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i
     }
     // What later runs of the line found out about the rows of this one.
     for later in run + 1..runs.len() {
-        for own in source.log_of(later).chosen_before {
+        let told = source.log_of(later)
+        for own in told.chosen_before {
             if own.run != runs[run].run || own.column != filter.column.to_u32() || own.since > std.num.min(runs[later].last, hour) { continue }
             if own.row.to_u64() >= from && own.row.to_u64() < until && filter.holds(own.value) { rows.push(own.row) }
         }

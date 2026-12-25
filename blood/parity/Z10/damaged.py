@@ -1,6 +1,6 @@
-"""Makes the damaged recordings of blood/parity/inputs.toml out of whole ones (Python 3.11+).
+"""Makes the damaged recordings of blood/e2e/inputs.toml out of whole ones (Python 3.11+).
 
-    python blood/parity/Z10/damaged.py NAME DIR      DIR/NAME.battleplan; then `python tools/blood.py reference add NAME FILE`
+    python blood/parity/Z10/damaged.py NAME DIR      DIR/NAME.battleplan; then `python tools/blood.py inputs add NAME FILE`
 
 One bit is changed at each place, in the middle of a section, so its check no longer agrees. The places were looked up with
 `parity_z10 sections RECORDING --only TABLE`; what the Rust app makes of the file says whether they are right.

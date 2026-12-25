@@ -309,7 +309,8 @@ priv fn SeaMoves.may_fight(moves: SeaMoves, a: u32, b: u32) -> bool fails { cont
     if place == slots.len() || slots[place] != a { fail content.Refused { why: "country slot $a has no Countries row" } }
     if moves.viewer.numbers[place].to_i32() <= 0 || a == b { return false }
     if b == 0 {
-        match moves.counters_of(a)?.1 { .Ok(own) => return own, .Err(why) => fail content.Refused { why: "country slot $a: $why" } }
+        let counters = moves.counters_of(a)?
+        match counters.1 { .Ok(own) => return own, .Err(why) => fail content.Refused { why: "country slot $a: $why" } }
     }
     let wars: view Pairing = moves.room.wars
     if inside(wars.lack) is .Some(why) { fail content.Refused { why: why.to_owned() } }
