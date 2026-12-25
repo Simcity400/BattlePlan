@@ -1,3 +1,11 @@
+#ifdef __linux__
+#include <features.h>
+#ifdef __GLIBC_USE_C2X_STRTOL
+#undef __GLIBC_USE_C2X_STRTOL
+#define __GLIBC_USE_C2X_STRTOL 0
+#endif
+#endif
+
 // HarfBuzz as one source file, without the parts that no text of ours reaches: reading and writing buffers as text, drawing,
 // names and formulas of a font, and what the environment could change behind our back.
 #define HB_NO_ATEXIT

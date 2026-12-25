@@ -58,6 +58,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood"), str(ROOT / "
 
 from build_state import write_json
 from check_support import git_common_dir
+import glibc
 import join
 import scratch
 import tickets
@@ -133,7 +134,7 @@ def toolchain():
 
 def environment(folder, **more):
     limits = {} if "timing" in tickets.held() else {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4"}
-    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0", **limits, **os.environ, "BLOOD_STD_STORE": str(folder / "std-store"),
+    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0", "BLOOD_NO_RELR": "1", **limits, **os.environ, "BLOOD_STD_STORE": str(folder / "std-store"),
             "PATH": os.pathsep.join([str(folder), os.environ.get("PATH", "")]), **more}
 
 
@@ -267,6 +268,18 @@ def wide_instructions(program):
     return 1 if found else 0
 
 
+def built_output(arguments):
+    """The path passed after `-o` in `build` arguments, resolved against `TREE` when relative."""
+    for at, word in enumerate(arguments):
+        if word == "-o" and at + 1 < len(arguments):
+            path = Path(arguments[at + 1])
+            return path if path.is_absolute() else TREE / path
+        if word.startswith("-o") and len(word) > 2:
+            path = Path(word[2:])
+            return path if path.is_absolute() else TREE / path
+    return None
+
+
 def build(arguments):
     name = arguments[0] if arguments else ""
     if "--final" in arguments and "--dev" in arguments:
@@ -275,7 +288,8 @@ def build(arguments):
     arguments = [word for word in arguments if word != "--final"]
     settings, more = (FINAL, {"FRESH": "1"}) if final else ((), {})
     if name not in PROGRAMS:
-        return compiler("build", [*arguments, *settings], BLOOD_CPU="generic", **more)
+        out = built_output(arguments)
+        return compiler("build", [*arguments, *settings], BLOOD_CPU="generic", BLOOD_NO_RELR="1", **more) or (glibc.check_file(out) if out else 0)
     if arguments[1:] not in ([], ["--dev"]):
         raise Refused(f"build {name} takes only --dev")
     manifest = TREE / "apps" / name / "package.blood"
@@ -286,7 +300,8 @@ def build(arguments):
     out = TREE / "build" / ("dev" if "--dev" in arguments else "release") / f"{PROGRAMS[name]}{LIBRARY if library else EXE}"
     out.parent.mkdir(parents=True, exist_ok=True)
     entry = [package, "--emit", "cdylib"] if library else [f"{package}.main"]
-    return compiler("build", [*entry, *arguments[1:], *settings, "-o", str(out)], BLOOD_CPU="generic", **more) or wide_instructions(out)
+    return (compiler("build", [*entry, *arguments[1:], *settings, "-o", str(out)], BLOOD_CPU="generic", BLOOD_NO_RELR="1", **more)
+            or wide_instructions(out) or glibc.check_file(out))
 
 
 def under_ticket(arguments):

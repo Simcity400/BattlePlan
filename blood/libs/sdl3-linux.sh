@@ -16,7 +16,10 @@ fi
 patch=$(cd "$(dirname "$0")" && pwd)/sdl3-linux.patch
 if patch -d "$source" -p1 -N --dry-run -s < "$patch" > /dev/null; then patch -d "$source" -p1 -s < "$patch"; fi
 patch -d "$source" -p1 -R --dry-run -s < "$patch" > /dev/null || { echo "sdl3-linux.sh: the patch does not fit this SDL" >&2; exit 1; }
-export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$source=SDL3${root:+ -ffile-prefix-map=$root=}"
+compat=$out/compat
+mkdir -p "$compat"
+printf '#include_next <features.h>\n#ifdef __GLIBC_USE_C2X_STRTOL\n#undef __GLIBC_USE_C2X_STRTOL\n#define __GLIBC_USE_C2X_STRTOL 0\n#endif\n' > "$compat/features.h"
+export CFLAGS="-isystem $compat ${CFLAGS:-} -ffile-prefix-map=$source=SDL3 -ffile-prefix-map=$compat=${root:+ -ffile-prefix-map=$root=}"
 cmake -S "$source" -B "$out/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@" \
   -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL=OFF \
   -DSDL_X11=ON -DSDL_WAYLAND=ON -DSDL_PULSEAUDIO=ON -DSDL_PIPEWIRE=ON -DSDL_ALSA=ON -DSDL_IBUS=ON -DSDL_DBUS=ON \
