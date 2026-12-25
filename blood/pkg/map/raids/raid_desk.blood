@@ -144,7 +144,7 @@ fn RaidDesk.names_of(own: RaidDesk, raid: record.tables.domains.projects.RaidRow
 }
 fn RaidNames.value(own: RaidNames, kind: u32, key: u32) -> i64 fails { content.Refused } { map.cards.present(own.held.one(kind, key), "raid naming operand $kind:${record.derive.hex(key.to_u64())} absent")? }
 /// A text that is kept in eights of its bytes, behind a row with its length.
-priv fn RaidNames.bytes(own: RaidNames, kind: u32) -> Option<Vec<u8>> fails { content.Refused } {
+fn RaidNames.bytes(own: RaidNames, kind: u32) -> Option<Vec<u8>> fails { content.Refused } {
     let length: Option<i64> = .None
     for row in own.held.rows {
         if row.kind != kind || row.key != std.u32.MAX { continue }
@@ -166,7 +166,7 @@ priv fn RaidNames.bytes(own: RaidNames, kind: u32) -> Option<Vec<u8>> fails { co
     if out.len() != count { fail refused("raid name byte chunks were not recorded in full") }
     .Some(out)
 }
-priv fn RaidNames.string(own: RaidNames, kind: u32) -> Option<str> fails { content.Refused } {
+fn RaidNames.string(own: RaidNames, kind: u32) -> Option<str> fails { content.Refused } {
     let .Some(bytes) = own.bytes(kind)? else { return .None }
     .Some(std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("a raid name is not UTF-8") })
 }

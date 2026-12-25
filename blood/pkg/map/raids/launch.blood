@@ -474,7 +474,7 @@ priv fn Starts.word(mut starts: Starts, why: str) -> u32 {
     starts.words.push(why.clone())
     (starts.words.len() - 1).to_u32()
 }
-priv fn Starts.lose(mut starts: Starts, why: str) {
+fn Starts.lose(mut starts: Starts, why: str) {
     let word = starts.word(why)
     // The same reason tells nothing more a second time.
     if !starts.list.any({ own => own.lost == word }) { starts.list.push(Start { province: 0, path: .None, line: NOWHERE, base: 0, room: .None, valid: .Unknown, no_province: word, no_valid: word, lost: word }) }
@@ -603,7 +603,7 @@ priv fn LaunchHour.reserved_states(facts: LaunchHour) -> Vec<u32> fails { conten
     if states.len() != count.to_u64() { fail refused("$RESERVED_LAUNCH.owned_states contradict their count") }
     states.to_owned()
 }
-priv fn has_building(rows: [record.tables.domains.economy.BuildingRow], province: u32, tokens: Vec<u32>) -> bool {
+fn has_building(rows: [record.tables.domains.economy.BuildingRow], province: u32, tokens: Vec<u32>) -> bool {
     let at = rows.partition_point({ row => row.location < province })
     while at < rows.len() && rows[at].location == province {
         if tokens.contains(rows[at].building_type) { return true }
@@ -1184,7 +1184,7 @@ priv fn Launcher.best_at(mut launcher: Launcher, given: LaunchGiven, mut e: scri
     best
 }
 /// How far the unit gets that gets farthest of all, wherever it is.
-priv fn KindReady.reach(ready: KindReady) -> i64 {
+fn KindReady.reach(ready: KindReady) -> i64 {
     if ready.order.is_empty() { return NOBODY }
     if ready.limits[ready.order[0].to_u64()] is .Ok(limit) { std.num.min(limit, ready.farthest) } else { NOBODY }
 }

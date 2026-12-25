@@ -59,7 +59,7 @@ test "the same reason is told once for all starts that nobody knows" {
     assert starts.list[0].valid == .Unknown && starts.words[starts.list[1].lost.to_u64()] == "the state is not known"
 }
 
-priv fn ready_with(limits: Vec<Result<i64, str>>, order: Vec<u32>, farthest: i64) -> KindReady {
+priv fn ready_with(move limits: Vec<Result<i64, str>>, move order: Vec<u32>, farthest: i64) -> KindReady {
     KindReady {
         force: 0, starts: 0, resources: .True, units: .True, bypass: .False, farthest, limits, order, best: [], is_certain: true, doubts: [], are_doubts_listed: [], answers: Map.new()
     }

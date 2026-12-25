@@ -214,11 +214,11 @@ priv fn may_ask_place(words: content.script.Vocabulary, items: [content.parser.I
     }
     false
 }
-priv fn names_place(small: [u8]) -> bool {
+fn names_place(small: [u8]) -> bool {
     let text = std.text.from_utf8_lossy(small)
     text.contains("target_state") || text.contains("target_province") || text.contains("target_leader")
 }
-priv fn is_scope_word(key: [u8], small: [u8]) -> bool {
+fn is_scope_word(key: [u8], small: [u8]) -> bool {
     if key.len() == 3 && std.slice.all(key, { byte => (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') }) { return true }
     std.text.from_utf8_lossy(small) is "root" | "from" | "this" | "prev" | "owner" | "controller" | "overlord" | "limit" | "tooltip" | "value"
 }

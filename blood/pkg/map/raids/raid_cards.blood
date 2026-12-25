@@ -6,7 +6,9 @@ priv fn put_lines(mut tip: map.base.Tooltip, gap: u64, lines: [TipLine]) { for a
 /// Puts a text of the game on a card, counted by its own key.
 priv fn RaidDesk.put(own: RaidDesk, mut tip: map.base.Tooltip, body: bool, gap: u64, key: str, arguments: [(str, content.texts.localisation.Argument)]) { tip.line(body, gap, key, worded(try own.say(key, arguments))) }
 
-/// The card of a recorded raid.
+/// The card of a recorded raid. The game's says besides that a click shows the details (`tooltip_raid_view_details_prompt`), and opens
+/// `raid_instance_view` for a raid under way and `raid_feedback_view` for one that is over. Neither window is there yet, so the card does not
+/// promise it.
 fn RaidDesk.raid_card(own: RaidDesk, mut pen: RaidPen, id: u32, reference_type: u32, is_incoming: bool) -> map.base.Tooltip needs { std.tasks.Tasks } fails { content.Refused } {
     let key = id.to_u64() << 32 | reference_type.to_u64()
     let raid: record.tables.domains.projects.RaidRow = own.desk.row(key, "hovered raid is absent")?
@@ -26,7 +28,6 @@ fn RaidDesk.raid_card(own: RaidDesk, mut pen: RaidPen, id: u32, reference_type: 
         own.put_warning(mut tip, mut pen, raid, scope, kind, description)
         return tip
     }
-    own.put(mut tip, true, 0, "tooltip_raid_view_details_prompt", [])
     tip.line(false, 1, "raid_inst_item_desc", description)
     let phase = "Unsupported phase (${raid.phase})"
     let named: Result<str, str> = .Ok(phase)
@@ -57,8 +58,7 @@ priv fn RaidDesk.put_result(own: RaidDesk, mut tip: map.base.Tooltip, outcome: i
         named = .Ok("Unsupported outcome ($outcome)")
     }
     tip.line(false, 0, "tooltip_raid_result", worded(try own.result_text(description, named)))
-    own.put(mut tip, true, 0, "tooltip_raid_view_details_prompt", [])
-    own.put(mut tip, true, 1, "tooltip_raid_close_report_prompt", [])
+    own.put(mut tip, true, 0, "tooltip_raid_close_report_prompt", [])
 }
 priv fn RaidDesk.result_text(own: RaidDesk, description: Result<str, str>, outcome: Result<str, str>) -> str fails { content.Refused } {
     let (what, how) = (map.cards.lent(description)?.to_owned(), map.cards.lent(outcome)?.to_owned())

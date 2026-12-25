@@ -78,7 +78,7 @@ test "a name that is kept in eights of its bytes" {
     let raid: record.tables.domains.projects.RaidRow = record.rows.Row.blank(uint.U128.ZERO)
     let kind = game.values.raids.operands.WING_NAME
     // "Red Wing 7", ten bytes: eight in the first row, two in the second.
-    let rows = [operand(kind, std.u32.MAX, 10), operand(kind, 0, 0x676e_6957_2064_6552), operand(kind, 1, 0x3720)]
+    let rows: Vec<record.tables.domains.projects.RaidTooltipOperandRow> = [operand(kind, std.u32.MAX, 10), operand(kind, 0, 0x676e_6957_2064_6552), operand(kind, 1, 0x3720)]
     let names = RaidNames { held: Operands { rows }, raid }
     assert names.string(kind)? == .Some("Red Wing 7") && names.string(kind + 1)? == .None
     let short = RaidNames { held: Operands { rows: [operand(kind, std.u32.MAX, 10), operand(kind, 0, 0)] }, raid }
