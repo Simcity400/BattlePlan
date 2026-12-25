@@ -1,0 +1,100 @@
+Unit P2: pkg/record/file (one-pass reader), pkg/record/held, pkg/record/hour (an hour of columns), pkg/record/looks, pkg/record/write/looks
+commit     7c5c8c39e7 on blood/P2: the state after the first review, whose nine findings are answered below. Behind it the joined branch at
+           1b2003d38d (c70b1f4d7d, with the SAMPLE below), a quicker test (94d25b4cf8) and this record
+reference  19f46a0997. looks.exe is blood/apps/parity/P2/oracle/looks.rs, built in a checkout of it
+programs   Windows programs built with --final, run on Boat under Wine 9; the damaged files under Wine 12, which is known to miss game
+           content. None of these programs reads any
+reader     the first review; the repair waits for its second look
+
+COMPARED at the reported commit
+p2 digests against what the Rust app's exporter printed: every change of every cell of every column, read in one pass
+    fixture6 3,946 columns, fixture8 3,948, joined7 7,892, loads8 11,844, lowest6 3,948, main7 3,948, open8 4,982, long6 31,569,
+    long8 31,569, uk8 3,948, made-{extremes,lz4,packed,tight,zstd} 6 each: 0 differ
+p2 traces: the one pass against the reader of one hour, every first cell and every change in its order
+    12 recordings, among them long6 and long8 (620,067,513 changes each), uk8 (375,870,724), spain1 in format 1 (747,313,902) and
+    damaged-fixture8: 0 differ
+p2 damaged: sections changed at random, one pass and hour by hour
+    3,946,597 damaged epochs, 2,899,618 of them refused by both in the same words, 33 passed over because several parts share the damaged
+    section: 0 differ
+p2 kept: kept columns, planes brought from hour to hour, several hours in one question, columns joined and let go, against a plain read. The
+planes of one question go through `take_steps` and through `read_again` (finding 1)
+    8 runs on 7 recordings, 51,224 tables at an hour with 1,161,395,347 cells, 6,362 of them stepped, 17,382 ends of the hours that an answer
+    holds for: 0 differ
+p2 cuts: columns whose epochs are held in pieces, every piece's ends, against a plain read (finding 7)
+    254 columns with large epochs on 7 recordings, 19 epochs cut, 174 hours, 3,834,336 cells: 0 differ. The four small recordings have no
+    epoch that is long enough to be cut
+p2 looks, looks.exe: the four looks at every hour that the app shows, by the app's own functions
+    uk8 120,192 lines, long8 259,136, fixture8 4,060, loads8 10,161 (1,361 of them hours nobody recorded), open8 1,344, four small ones 608:
+    0 differ. The hours of long8's run 5 by themselves (55,108 lines) were compared before the review and are not run again
+p2 made, looks.exe: 120 recordings of made-up battles, a third of them by settings whose thresholds lie within a step
+    240,000 lines, 264,371 battle hours, 636,872 division hours: 0 differ. Their 139,457 naval battle hours are compared with the recorded
+    list, not with a function of the app. Before the review it was 480 recordings; the sandboxes ended the same number after 30 minutes
+p2 treat on copies of 9 recordings
+    the old bytes unchanged in front in 9 of 9; the looks out of the file equal to those worked out in 7, open8 has no run that ended and gets
+    none, spain1 is refused by name (format 1); a second treatment writes nothing. The Rust app's digests of both files: every line equal beside
+    the new named sections. long8 grows by 404,627 bytes (0.16 %), uk8 by 401,641 (0.13 %)
+
+BEFORE IT, on the state before the review, not run again: R3's own comparison with the Rust app with this reader in it (96 of 96 checks, 105,194
+    steps); with the Rust program of R4 72 recordings of calls and hours and open8 taken up again, the same byte for byte
+
+SAMPLE behind the merge of the joined branch (c70b1f4d7d)
+    digests of fixture8, loads8, open8 and uk8 (24,722 columns), traces of damaged-fixture8, 84,480 damaged epochs, kept on loads8 and uk8, cuts of
+    long8 (37 epochs cut, 1,113 hours, 7,122,156 cells), looks of fixture8 and loads8 (14,221 lines) and of 8 made-up recordings (16,000 lines):
+    0 differ. Tests of record/file, held, hour, looks, write and derive/frame: 134 of 134
+
+THE NINE FINDINGS
+1 (must)   A plane that was stepped along said that it holds for ever: `take_steps` ends it behind its stretch now. Whole answers are thrown away
+           when a step is refused half way. `kept` meets it: the old line put back gives 53 wrong of loads8
+2 (must)   Memory after opening Spain. What the unit held twice is gone: the recorder's raw records can be given away (`take_links`, 3.8 MB),
+           pages come in few reads by fewer buffers. What is left lies in the runtime, see COST
+3          The walk of a column is bounded by the rows that its table has (`Chunks.for_rows`)
+4          A column whose cells become wide skips the texts that are in it already
+5          Cells of a look that are numbered out of order or used by nobody are refused
+6          Marks that go on over several standings are walked once
+7          `cuts`, above
+8          Is H1's: its worktree calls `Kept.of`, `join`, `let_go`, `open_until` and `take_links` as they stand here
+9          The old looks.exe is deleted
+
+WRONG VALUES
+Before the review 33 in one program: 32 found by the comparisons, one by the unit test of the fact pack. For the repairs five more, in two programs:
+stepped planes that hold too long, the first hour of a piece left out, standings that end an hour early, rows bound a chunk short, marks whose
+next standing is overlooked. All five found: kept 53 (loads8) and 627 (uk8) wrong, cuts 66 (long8), made-up battles 151 of 24,000 lines, and one
+that never ended
+
+TESTS
+    record/file, held, hour, looks, write with write/hours: 111 of 111 with BLOOD_CPU=generic and with --guard; 110 of 111 with the pinned
+    compiler as it is and with BLOOD_RT_SCRUB=1, where R4's test "a recorder that stops at any write" ran out of its 30 and 60 s on a full
+    machine. The patched compiler: 108 of 111, the same one, and two of R4's in write/found_tests.blood that it refuses (lines 109 and 417)
+
+COST, ours against the Rust app's reader in turn on this computer (perf/pace.py, three programs at once, 95 percent interval)
+    COUNTS says whether the harness lets the run count: "no" is a run whose control or added work it could not read back closely enough.
+    Committed is what the process asked Windows for, private what of it lies in memory
+    What                                              Blood / Rust, chain or thread     all threads   private now / most   committed now / most  COUNTS
+    opening Spain and its 99 far columns, once        0.936 [0.918, 0.954]              0.85          1.11 / 0.85          1.54 / 1.38           yes
+      the same again, twice                           0.932 and 0.930                   0.85          1.09 / 0.84          1.50 / 1.37           yes
+      the same with fewer reads (this commit)         0.904 [0.888, 0.921]              0.834         1.10 / 0.84          1.52 / 1.37           no
+    opening a small campaign (fixture8), once         0.993 [0.964, 1.023]              0.718         0.64 / 0.78          1.11 / 1.22           no
+    12 kept columns of 6 tables at an hour, small     0.222 [0.216, 0.229]              0.087         0.72 / 0.75                                yes
+    the same, Spain                                   0.241 [0.231, 0.252]              0.059         1.13 / 1.12                                no
+    99 kept far columns at an hour, Spain             0.752 [0.717, 0.788]              0.250         1.69 / 1.67                                no
+    12 columns, never kept, asked again and again     5.668 [5.535, 5.803]              2.645         0.95 / 1.04                                no
+The last four rows are from states before the review; the way an hour is copied has not changed since. Kept columns are laid out beforehand,
+outside the clock: 3 to 4 ms for the twelve, 166 to 190 ms for the 99 far ones of Spain.
+    hold_epochs, which the app calls while it opens, one thread: Spain 34.2 before the review and 5.4 ms now, Britain 56.7 and 13.2
+NOT REACHED: less memory than Rust's right after opening Spain: 9 to 11 % more lies in memory (at the peak 15 % less), and 1.5 times as much is
+committed. WHERE IT LIES: each thread of the pool commits 1.15 MB when it runs at all and 1 MB more with its first small block, of which 0.1 MB
+is used (std/rt/arena.blood, std/rt/slab.blood). Eight threads that each make one small list take a program from 2.2 to 17.3 MiB committed and
+from 0.4 to 1.3 private: about 15 of our 23 MiB. With two readers instead of eight the memory is Rust's and the opening takes 1.26 times as long, so
+that is not done. It is mended in the runtime or not at all; whoever owns the compiler decides.
+Ten times as fast is reached nowhere by the chain. What of the opening is unpacking, what is reading and what is waiting was not taken apart.
+Not timed against Rust: logs at an hour, and the looks, because the Rust app stores none (rough: long8 0.6 to 1.0 s on 8 threads and
+2.4 to 2.8 s of processor time, 134 MiB at most of which 19 were there before and 42 stay; uk8 0.4 to 0.7 s, 72 MiB at most).
+
+EVERY REUSE THAT THE RUST READER HAS
+    compact_epochs, whole epochs of numbers in memory, 48 MB    Kept: eras of the columns that were named, texts too
+    seen, aborted: an epoch is held from the second question on none: whoever asks often names his columns (Kept.of, Kept.keep)
+    planes stepped from hour to hour (cursors)                  steps (R3), and read_again, which leaves alone what cannot have changed
+    bundle cache: a bundle unpacked for all of its columns       one section at a time, its events read once for all of its columns
+    log blocks and later changes of logs                        none here: logs are read at every question, as R3 left it
+A reader who asks again and again with Kept.nothing() and `read` has no such help and is 5.7 times slower than the Rust app's cache
+(5.67 [5.54, 5.80], a run that does not count). Nobody does that in a frame today

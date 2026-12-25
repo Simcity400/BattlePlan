@@ -22,6 +22,15 @@ priv enum Section {
 
 pub fn Shelf.empty() -> Shelf { Shelf { extents: [], held: [] } }
 
+/// A thread that reads keeps some two million bytes for itself from then on, so another one has to be worth that: it has this much to unpack.
+priv const WORTH_A_READER: u64 = 2_000_000
+
+/// Even a small campaign opens later than in the Rust app with fewer than these.
+priv const LEAST_READERS: u64 = 3
+
+/// How many threads read `raw` bytes in `jobs` pieces.
+pub fn readers_for(raw: u64, jobs: u64) -> u64 needs { std.tasks.Tasks } { std.num.min(std.num.min(raw / WORTH_A_READER + LEAST_READERS, std.num.max(jobs, 1)), std.tasks.Tasks.width()) }
+
 /// How many raw bytes are worth handing to another thread.
 const WORTH_A_JOB: u64 = 131_072
 
@@ -37,6 +46,13 @@ priv fn Container.read_one(container: Container, extent: Extent, mut unpacker: U
     try { Section.Raw(container.section(extent, mut unpacker)?) } catch { refused => Section.Refused(refused) }
 }
 
+/// How many bytes the sections have together when each is unpacked once.
+pub fn raw_bytes_of(move wanted: Vec<Extent>) -> u64 {
+    let bytes: u64 = 0
+    for extent in distinct(move wanted) { bytes += extent.raw.to_u64() }
+    bytes
+}
+
 priv fn distinct(move wanted: Vec<Extent>) -> Vec<Extent> {
     wanted.sort_by { a, b => a.offset.cmp(b.offset).then(a.stored.cmp(b.stored)) }
     let extents: Vec<Extent> = []
@@ -46,11 +62,11 @@ priv fn distinct(move wanted: Vec<Extent>) -> Vec<Extent> {
     extents
 }
 
-/// Reads the sections of `wanted` side by side, the largest first. What `kept` holds is lent, not read again. What could not be
-/// read when it was to be kept is tried once more: the file may be there again.
+/// Reads the sections of `wanted` side by side, the largest first. What `kept` holds is lent, not read again. It holds none that could not
+/// be read, so those are tried once more: the file may be there again.
 pub fn Container.sections_beside(container: Container, kept: Shelf, move wanted: Vec<Extent>) -> Sections from { kept } needs { Reading, std.tasks.Tasks } {
     let extents = distinct(move wanted)
-    extents.retain { extent => !kept.has_raw(extent) }
+    extents.retain { extent => kept.find(extent) is .None }
     let held = container.read_spread(extents)
     Sections { read: Shelf { extents, held }, kept: .Some(kept), coding: container.coding() }
 }
@@ -68,16 +84,18 @@ priv fn Container.read_spread(container: Container, extents: [Extent]) -> Vec<Se
     order.sort_by { a, b => extents[b.to_u64()].raw.cmp(extents[a.to_u64()].raw).then(a.cmp(b)) }
     let batches: Vec<Batch> = []
     let from: u64 = 0
-    let bytes: u64 = 0
+    let (bytes, all): (u64, u64) = (0, 0)
     for i in 0..order.len() {
         bytes += extents[order[i].to_u64()].raw.to_u64()
+        all += extents[order[i].to_u64()].raw.to_u64()
         if bytes >= WORTH_A_JOB || i + 1 == order.len() {
             batches.push(Batch { from, to: i + 1 })
             from = i + 1
             bytes = 0
         }
     }
-    let read = std.tasks.par_map_dynamic(batches, 1) { batch =>
+    let read = std.tasks.for_n_bounded(batches.len(), readers_for(all, batches.len())) { number =>
+        let batch = batches[number]
         let unpacker = container.unpacker()
         defer unpacker.close()
         [container.read_one(extents[order[i].to_u64()], mut unpacker) for i in batch.from..batch.to]
@@ -93,22 +111,39 @@ priv fn Container.read_spread(container: Container, extents: [Extent]) -> Vec<Se
     sections
 }
 
-/// Makes the shelf hold just the sections of `wanted`. Those it has already are not read again.
-pub fn Container.fill(container: Container, mut shelf: Shelf, move wanted: Vec<Extent>) needs { Reading, std.tasks.Tasks } {
+/// These sections, held. One that can't be read now is not among them, so that whoever needs it asks the file again.
+pub fn Container.shelf(container: Container, move wanted: Vec<Extent>) -> Shelf needs { Reading, std.tasks.Tasks } {
     let extents = distinct(move wanted)
-    let missing: Vec<Extent> = [extent for extent in extents if !shelf.has_raw(extent)]
-    let read = container.read_spread(missing)
-    let held: Vec<Section> = Vec.with_capacity(extents.len())
+    let shelf = Shelf { extents: Vec.with_capacity(extents.len()), held: Vec.with_capacity(extents.len()) }
     let next: u64 = 0
-    for extent in extents {
-        if next < missing.len() && missing[next] == extent {
-            held.push(std.mem.replace(mut read[next], .Raw([])))
-            next += 1
-        } else if shelf.find(extent) is .Some(at) {
-            held.push(std.mem.replace(mut shelf.held[at], .Raw([])))
-        }
+    for section in move container.read_spread(extents) {
+        if section is .Raw(_) { shelf.push(extents[next], move section) }
+        next += 1
     }
-    shelf = Shelf { extents, held }
+    shelf
+}
+
+priv fn Shelf.push(mut shelf: Shelf, extent: Extent, move section: Section) {
+    shelf.extents.push(extent)
+    shelf.held.push(section)
+}
+
+/// Takes in the sections of another one. Nothing is read or copied.
+pub fn Shelf.join(mut shelf: Shelf, move other: Shelf) {
+    let wanted = shelf.extents.clone()
+    wanted.append_copy(other.extents)
+    let joined = Shelf.empty()
+    for extent in distinct(move wanted) {
+        if shelf.find(extent) is .Some(at) { joined.push(extent, std.mem.replace(mut shelf.held[at], .Raw([]))) } else if other.find(extent) is .Some(at) { joined.push(extent, std.mem.replace(mut other.held[at], .Raw([]))) }
+    }
+    shelf = joined
+}
+
+/// Lets go of every section but these.
+pub fn Shelf.keep(mut shelf: Shelf, move wanted: Vec<Extent>) {
+    let kept = Shelf.empty()
+    for extent in distinct(move wanted) { if shelf.find(extent) is .Some(at) { kept.push(extent, std.mem.replace(mut shelf.held[at], .Raw([]))) } }
+    shelf = kept
 }
 
 pub fn Sections.count(sections: Sections) -> u64 { sections.read.held.len() }
@@ -146,8 +181,6 @@ priv fn Shelf.find(shelf: Shelf, extent: Extent) -> Option<u64> {
     .None
 }
 
-priv fn Shelf.has_raw(shelf: Shelf, extent: Extent) -> bool { shelf.find(extent) is .Some(at) && shelf.held[at] is .Raw(_) }
-
 priv fn Shelf.raw(shelf: Shelf, at: u64) -> [u8] fails { Refused } {
     match shelf.held[at] {
         .Raw(raw) => raw
@@ -156,7 +189,7 @@ priv fn Shelf.raw(shelf: Shelf, at: u64) -> [u8] fails { Refused } {
 }
 
 fn Sections.raw(sections: Sections, extent: Extent) -> [u8] fails { Refused } {
-    if sections.kept is .Some(kept) && kept.find(extent) is .Some(at) && kept.held[at] is .Raw(_) { return kept.raw(at)? }
+    if sections.kept is .Some(kept) && kept.find(extent) is .Some(at) { return kept.raw(at)? }
     let .Some(at) = sections.read.find(extent) else { fail damaged("a section", "was not read before it was needed") }
     sections.read.raw(at)?
 }

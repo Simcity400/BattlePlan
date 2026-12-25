@@ -153,9 +153,9 @@ priv fn check_cells(rows: [u32], columns: [record.file.Plane], schema: Known) fa
     }
 }
 
-/// The row at a place, by the type that its table's rows have.
-pub fn TableRows.typed<T: record.rows.Row>(table: TableRows, place: u64) -> T from {} fails { record.Invalid } {
-    let cells = record.rows.Cells.new()
+/// The row at a place, by the type that its table's rows have. `cells` is room for one row, which serves the next one too.
+pub fn TableRows.typed<T: record.rows.Row>(table: TableRows, place: u64, mut cells: record.rows.Cells) -> T from {} fails { record.Invalid } {
+    cells.clear()
     for column in table.columns { cells.push_from(column, place) }
     let key = table.keys[place]
     record.rows.row_from_cells<T>(uint.U128.from_halves(key.high, key.low), std.u64.MAX, cells)?
