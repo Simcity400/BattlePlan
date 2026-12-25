@@ -1,5 +1,5 @@
 {
- "about": "In a small synthetic map world carrying a railway gun and a faction theatre pin, sweeping the map reads both hover cards, and switching RailwayGunCounters and TheatrePins off hides both",
+ "about": "In a small synthetic map world carrying a railway gun and a faction theatre pin, sweeping the map reads both hover cards, and switching RailwayGunCounters and TheatrePins off each hides its card independently",
  "from": [],
  "folders": {"world": "map-world-guns-theatres"},
  "session": "map",
@@ -19,11 +19,17 @@
   {"sweep": "$(grid(surface, 110))", "as": "cards_on",
    "so": [
     "len({card.title for card in it.values()}) >= 2"]},
-  [["app", "settings", "--set", "map.railwayGunCounters=off", "--set", "map.theatrePins=off"]],
+  [["app", "settings", "--set", "map.railwayGunCounters=off"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  {"sweep": "$(grid(surface, 110))", "as": "cards_no_gun",
+   "so": [
+    "cards_no_gun != cards_on"]},
+  [["app", "settings", "--set", "map.theatrePins=off"]],
   [["app", "wait", "--pictured", "--timeout", "60"]],
   {"sweep": "$(grid(surface, 110))", "as": "cards_off",
    "so": [
-    "cards_off != cards_on"]},
-  {"kept": "guns-and-theatres", "is": {"on": "$(cards_on)", "off": "$(cards_off)"}}
+    "cards_off != cards_no_gun"]},
+  {"kept": "guns-and-theatres", "is": {"on": "$(cards_on)", "no_gun": "$(cards_no_gun)", "off": "$(cards_off)"}},
+  [["session", "stop", "map"]]
  ]
 }

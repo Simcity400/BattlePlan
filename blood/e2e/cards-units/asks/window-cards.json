@@ -46,6 +46,7 @@
     "titles = [card.title for card in it.values()]",
     "any('Strength:' in title and 'Organization:' in title for title in titles)",
     "any(title == 'Light Guns' for title in titles)"]},
-  {"kept": "window-cards", "is": {"land_commander": "$(land_commander)", "land_division": "$(land_division)", "naval": "$(naval_cards)"}}
+  {"kept": "window-cards", "is": {"land_commander": "$(land_commander)", "land_division": "$(land_division)", "naval": "$(naval_cards)"}},
+  [["session", "stop", "map"]]
  ]
 }

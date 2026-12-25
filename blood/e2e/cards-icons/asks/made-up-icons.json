@@ -15,22 +15,30 @@
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.hour.hour == 0 and it.report.shown.stale is False and it.report.layersHour == 0 and it.report.counters.hour == 0"]},
-  [["app", "ui", "--match", "Map Surface"], "surface = it.nodes[0].box"],
+  [["app", "ui", "--match", "Map Surface"],
+    "surface = it.nodes[0].box",
+    "neutral = 'at:' + str(round(surface[0] + 10, 1)) + ',' + str(round(surface[1] + 10, 1))"],
+  [["app", "hover", "$(neutral)"]],
   [["app", "shot"], "icons_on = picture(it.path)"],
   {"sweep": "$(grid(surface, 110))", "as": "default_cards",
    "so": [
     "len({card.title for card in it.values()}) >= 2"]},
-  [["app", "map", "--mode", "naval", "--timeout", "120"]],
+  [["app", "map", "--mode", "strategic_navy", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.modeShown == 'naval'"]},
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.modeShown == 'strategic_navy'"]},
   {"sweep": "$(grid(surface, 110))", "as": "naval_cards",
    "so": [
     "len(it) >= 1"]},
   [["app", "map", "--mode", "default", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.modeShown == 'default'"]},
   [["app", "settings", "--set", "map.baseIcons=off"]],
   [["app", "wait", "--pictured", "--timeout", "60"]],
+  [["app", "hover", "$(neutral)"]],
   [["app", "shot"], "not (picture(it.path) == icons_on)"],
-  {"kept": "made-up-icons", "is": {"default": "$(default_cards)", "naval": "$(naval_cards)"}}
+  {"kept": "made-up-icons", "is": {"default": "$(default_cards)", "naval": "$(naval_cards)"}},
+  [["session", "stop", "map"]]
  ]
 }

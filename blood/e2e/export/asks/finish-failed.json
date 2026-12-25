@@ -11,7 +11,9 @@
    "so": [
     "done_view.app.export.state == 'done' and exists(run + '/done.png')",
     "on(done_view, 'Open') and on(done_view, 'Copy File') and on(done_view, 'Show In Folder')",
+    "not any('could not be' in line for line in notices(done_view))",
     "any('could not be opened' in line for line in notices(after_open))",
+    "not any('could not be shown' in line for line in notices(after_open))",
     "any('could not be shown' in line for line in notices(after_reveal))"]}
  ]
 }

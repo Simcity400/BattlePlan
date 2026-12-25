@@ -32,6 +32,7 @@
   {"sweep": "$(grid(mid, 100))", "as": "suez",
    "so": [
     "any('Suez Canal' in card.title for card in it.values())"]},
-  {"kept": "straits", "is": {"gibraltar": "$(gibraltar)", "suez": "$(suez)"}}
+  {"kept": "straits", "is": {"gibraltar": "$(gibraltar)", "suez": "$(suez)"}},
+  [["session", "stop", "map"]]
  ]
 }

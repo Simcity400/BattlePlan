@@ -1,5 +1,5 @@
 {
- "about": "Icon windows already present on long8 that had no asks table: resource and capital/label icons in resources mode, air mission icons in air mode, naval mission icons in naval mode, and raid icons in raids mode",
+ "about": "Icon windows already present on long8 that had no asks table: resource and capital/label icons in resources mode, air mission icons in strategic_air mode, naval mission icons in strategic_navy mode, and raid icons in raids mode",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -25,19 +25,19 @@
   {"sweep": "$(grid(mid, 90))", "as": "resources",
    "so": [
     "len({card.title for card in it.values()}) >= 2"]},
-  [["app", "map", "--mode", "air", "--timeout", "120"]],
+  [["app", "map", "--mode", "strategic_air", "--timeout", "120"]],
   [["app", "map", "--move", "2850,1560,350", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.modeShown == 'air'"]},
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.modeShown == 'strategic_air'"]},
   {"sweep": "$(grid(mid, 90))", "as": "air_missions",
    "so": [
     "len(it) >= 1"]},
-  [["app", "map", "--mode", "naval", "--timeout", "120"]],
+  [["app", "map", "--mode", "strategic_navy", "--timeout", "120"]],
   [["app", "map", "--move", "2850,1560,400", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.modeShown == 'naval'"]},
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.modeShown == 'strategic_navy'"]},
   {"sweep": "$(grid(mid, 90))", "as": "naval_missions",
    "so": [
     "len(it) >= 1"]},
@@ -53,12 +53,15 @@
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.modeShown == 'raids'"]},
+  [["app", "hover", "at:110,700"]],
   [["app", "shot"], "raids_on = picture(it.path)"],
   [["app", "hover", "at:1342,473"], "it.tooltip is not None and len(it.tooltip.title) > 0", "raid_active = it.tooltip"],
-  [["app", "hover", "at:703,784"], "it.tooltip is not None and len(it.tooltip.title) > 0", "raid_offer = it.tooltip"],
+  [["app", "hover", "at:703,784"], "it.tooltip is not None and len(it.tooltip.title) > 0 and it.tooltip.title != raid_active.title", "raid_offer = it.tooltip"],
   [["app", "settings", "--set", "map.raidIcons=off"]],
   [["app", "wait", "--pictured", "--timeout", "60"]],
+  [["app", "hover", "at:110,700"]],
   [["app", "shot"], "not (picture(it.path) == raids_on)"],
-  {"kept": "real-map-icons", "is": {"resources": "$(resources)", "air_missions": "$(air_missions)", "naval_missions": "$(naval_missions)", "raid_active": "$(raid_active)", "raid_offer": "$(raid_offer)"}}
+  {"kept": "real-map-icons", "is": {"resources": "$(resources)", "air_missions": "$(air_missions)", "naval_missions": "$(naval_missions)", "raid_active": "$(raid_active)", "raid_offer": "$(raid_offer)"}},
+  [["session", "stop", "map"]]
  ]
 }

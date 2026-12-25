@@ -5,7 +5,7 @@
  "drawn": true,
  "steps": [
   {"pages": {"alpha": ["factories/race"], "partial": ["production-lines/default"]}},
-  {"settings": "$(changed(defaults.settings, 'export_backend', {'Ffmpeg': run + '/no-such-ffmpeg'}))"},
+  {"settings": "$(changed(defaults.settings, 'export_backend', {'Ffmpeg': native(run + '/no-such-ffmpeg')}))"},
   [["export", "$(campaign)", "--target", "page:alpha", "--from", "0", "--to", "10", "--fps", "24", "--speed", "24", "--linear", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/no-encoder.mp4"],
     "fails encoder.unavailable",
     "not exists(run + '/no-encoder.mp4')"],

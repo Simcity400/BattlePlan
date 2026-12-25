@@ -11,6 +11,7 @@
   {"nudge": "open"},
   {"hears": "open", "line": "free"},
   [["app", "key", "Escape", "--session", "window", "--data", "$(run)/data"]],
+  [["app", "click", "Settings", "--session", "window", "--data", "$(run)/data"]],
   {"played": "open", "so": []}
  ]
 }
