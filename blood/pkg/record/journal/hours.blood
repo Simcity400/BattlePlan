@@ -26,8 +26,10 @@ priv struct Lane {
     by_key: ByKey
     /// What the admitted hour changes in it.
     found: record.rows.ToldChanges
-    /// The last hour that told it whole, unchanged or in part, if the last hour did.
+    /// The last hour that told it whole, unchanged or in part, if it was last told so.
     told: Option<i32>
+    /// Otherwise what was told last, for the hours in which nobody reads it. Nothing when nothing was told in this run.
+    left: Vec<record.frame.TableGiven>
     /// Whether the admitted hour gave all its rows.
     told_whole: bool
     /// How many hours it has not changed, whether packing was tried since, and how often it was unpacked again.
@@ -65,6 +67,8 @@ priv struct Ready {
     prepared: Option<record.columnar.writer.Prepared>
     status: record.columnar.section.Status
     was_read: bool
+    /// Whether anybody told the table this hour.
+    is_told: bool
     sample: record.columnar.writer.Sample
 }
 
@@ -84,14 +88,15 @@ pub fn RunWriter.new() -> RunWriter {
     for id in 0..record.tables.TABLE_COUNT {
         let table: record.tables.Table = std.arena.Ordinal.of(id)
         let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
-        lanes.push(Lane { writer: record.columnar.writer.TableWriter.new(kinds), by_key: .Known([]), found: record.rows.ToldChanges.new(), told: .None, told_whole: false, quiet: 0, is_tried: false, unpacked: 0 })
+        lanes.push(Lane { writer: record.columnar.writer.TableWriter.new(kinds), by_key: .Known([]), found: record.rows.ToldChanges.new(), told: .None, left: [], told_whole: false, quiet: 0, is_tried: false, unpacked: 0 })
     }
     RunWriter { lanes, texts: record.columnar.texts.Texts.new(), batch: record.columnar.writer.Batch.new([], false), cells: record.rows.Cells.new(), admitted: .None, told: 0, broken: false, waits: false, last: .None }
 }
 
 pub fn RunWriter.last(writer: RunWriter) -> Option<(u64, i32)> { writer.last }
 
-/// The hour that a table may be told as unchanged or in part since. Without one it must be told whole.
+/// The hour that a table may be told as unchanged or in part since: the last one in which it was told, however long nobody has read it
+/// since then. Without one it must be told whole.
 pub fn RunWriter.told_at(writer: RunWriter, table: record.tables.Table) -> Option<i32> { if writer.broken { .None } else { writer.lanes[std.arena.Ordinal.index(table)].told } }
 
 fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
@@ -110,6 +115,10 @@ pub fn RunWriter.admit(mut writer: RunWriter, mut given: record.frame.HourGiven)
     for id in 0..writer.lanes.len() {
         let table: record.tables.Table = std.arena.Ordinal.of(id)
         let told = rounded(move std.mem.replace(mut given.tables[id], .NotRecorded))
+        if told is .NotRead {
+            given.metrics.table_ns[id] = 0
+            told = writer.lanes[id].as_last_told()
+        }
         let looked = try writer.check(table, told, given.hour)
         given.tables[id] = move told
         let .Err(record.Invalid { why }) = looked else { continue }
@@ -119,6 +128,12 @@ pub fn RunWriter.admit(mut writer: RunWriter, mut given: record.frame.HourGiven)
     }
     writer.admitted = .Some(given.hour)
     not_taken
+}
+
+/// How a table stands that nobody read this hour. The words for one that nobody ever told are Rust's.
+priv fn Lane.as_last_told(lane: Lane) -> record.frame.TableGiven {
+    if lane.told.is_some() { return .NotRead }
+    if lane.left.is_empty() { .Unavailable { reason: "staggered cache empty on new branch; full refresh required" } } else { lane.left[0].clone() }
 }
 
 priv fn rounded(move told: record.frame.TableGiven) -> record.frame.TableGiven {
@@ -155,7 +170,7 @@ priv fn RunWriter.check(mut writer: RunWriter, table: record.tables.Table, told:
             if missing == 0 { fail invalid("truncated table has no missing rows") }
         }
         .Unavailable { reason } => if reason.is_empty() { fail invalid("unavailable table needs a reason") }
-        .NotRecorded => ()
+        .NotRead | .NotRecorded => ()
     }
 }
 
@@ -244,6 +259,8 @@ priv fn RunWriter.prepare_tables(mut writer: RunWriter, made: record.frame.Frame
         if was_read { manifest.read[id / 64] |= 1u64 << (id % 64) }
         let staged = writer.stage(facts, table, made) catch { record.Invalid { why } => fail invalid("${table.name()}: $why") }
         let ready = writer.settle(id, move staged, facts, was_read) catch { record.Invalid { why } => fail invalid("${table.name()}: $why") }
+        ready.is_told = !(made.given.tables[id] is .NotRead)
+        writer.lanes[id].left = left_behind(made.given.tables[id])
         counts.push(writer.lanes[id].writer.kinds().len())
         manifest.statuses.push(ready.status)
         if ready.sample is .Reset { manifest.samples.push(record.columnar.section.Sample { table: id, hour: .None }) }
@@ -266,9 +283,14 @@ priv fn RunWriter.prepare_tables(mut writer: RunWriter, made: record.frame.Frame
     HourReady { branch, hour, manifest: out, sections, tables }
 }
 
+/// What is told of a table again as long as nobody reads it, when the run doesn't hold it whole.
+priv fn left_behind(told: record.frame.TableGiven) -> Vec<record.frame.TableGiven> {
+    if told is .Truncated { .. } | .Unavailable { .. } { [told.clone()] } else { [] }
+}
+
 /// Compares what was staged with the table, and says how the table was read.
 priv fn RunWriter.settle(mut writer: RunWriter, id: u64, move staged: Staged, facts: HourFacts, was_read: bool) -> Ready needs { codec.zstd.Library } fails { record.Invalid } {
-    let ready = Ready { prepared: .None, status: .Complete, was_read, sample: .AsRead }
+    let ready = Ready { prepared: .None, status: .Complete, was_read, is_told: true, sample: .AsRead }
     match move staged {
         .Same => ()
         .Unavailable { reason } => ready.status = .Unavailable { reason: writer.texts.intern(std.bytes.of_str(reason))? }
@@ -323,7 +345,7 @@ priv fn RunWriter.stage(mut writer: RunWriter, facts: HourFacts, table: record.t
     // The Rust app numbers the new texts of rows that it compared column by column.
     let is_compared = made.is_compared(table)
     match made.given.tables[id] {
-        .Same { .. } => .Same
+        .Same { .. } | .NotRead => .Same
         .Whole(rows) => writer.stage_found(id, rows, true, is_compared)?
         .Changed { rows, gone, kept, .. } => {
             if rows.len() == 0 && gone.is_empty() { return .Same }
@@ -367,7 +389,7 @@ pub fn RunWriter.commit(mut writer: RunWriter, ready: HourReady) needs { codec.z
 priv fn Lane.commit(mut lane: Lane, table: record.tables.Table, ready: Ready, hour: i32, mut packs: u64) needs { codec.zstd.Library } fails { record.Invalid } {
     let was_packed = lane.writer.is_frozen()
     lane.writer.commit(ready.prepared, ready.status, ready.was_read, ready.sample, hour)?
-    lane.told = if ready.status == .Complete { .Some(hour) } else { .None }
+    if ready.status != .Complete { lane.told = .None } else if ready.is_told { lane.told = .Some(hour) }
     if ready.prepared.is_some() || ready.status != .Complete {
         if was_packed || lane.is_tried { lane.unpacked = lane.unpacked.saturating_add(1) }
         lane.quiet = 0

@@ -179,7 +179,7 @@ fn put_changed(out: &mut Vec<u8>, told: &TableRows, kept: &[u64], rows: &TableRo
 }
 
 #[derive(Default)]
-struct Forms([u64; 11]);
+struct Forms([u64; 12]);
 
 fn hours(recording: &str, folder: &str, seed: u64, limit: usize, map: bool) -> io::Result<()> {
     let recorded = Recorded::open_newest(Path::new(recording))?;
@@ -214,6 +214,8 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize, map: bool) -> i
     let mut writer = FrameWriter::new()?;
     let mut last: Vec<Option<Arc<TableRows>>> = vec![None; TABLE_COUNT];
     let (mut done, mut ordinal, mut before, mut cooldowns) = (0, 0_u32, None, BTreeMap::new());
+    // What was said of a table that is not there whole. As long as nobody reads it, that is said again.
+    let mut left: Vec<Option<TableView>> = (0..TABLE_COUNT).map(|_| None).collect();
     let (mut spent, mut first_hour) = (Spent::default(), Spent::default());
     'all: for span in &recorded.index {
         let mut start = recorded.branches.iter().find(|branch| branch.id == span.branch).expect("a run's branch").clone();
@@ -257,6 +259,25 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize, map: bool) -> i
                     }
                     continue;
                 }
+                if seed != 0 && cadence::is_staggered(table) && !table.retired() && records(session.capture_mode, table) && r.below(4) == 0
+                    && let Some(view) = if restarts { None } else { left[at].as_ref() }
+                {
+                    // Nobody reads it this hour. The time is no word of the collector's, and it is dropped.
+                    given.extend_from_slice(&r.below(3).to_le_bytes());
+                    given.push(6);
+                    forms.0[11] += 1;
+                    tables.push(view.clone().into());
+                    continue;
+                }
+                if seed != 0 && restarts && cadence::is_staggered(table) && !table.retired() && records(session.capture_mode, table) && r.below(40) == 0 {
+                    given.extend_from_slice(&0_u64.to_le_bytes());
+                    given.push(6);
+                    forms.0[11] += 1;
+                    let view = TableView::Unavailable { reason: "staggered cache empty on new branch; full refresh required".to_owned() };
+                    left[at] = Some(view.clone());
+                    tables.push(view.into());
+                    continue;
+                }
                 let kept_time = !table.retired() && records(session.capture_mode, table) && r.below(4) != 0;
                 metrics.table_ns[at] = if kept_time { 1 + r.below(1 << 20) } else { 0 };
                 given.extend_from_slice(&metrics.table_ns[at].to_le_bytes());
@@ -276,9 +297,11 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize, map: bool) -> i
                             given.push(2);
                             forms.0[2] += 1;
                             TableInput::ComparedEqual(token)
-                        } else if is_same && chance == 7 && cadence::is_staggered(table) && encoder.can_carry(table, span.branch, hour, restarts) {
-                            given.push(2);
-                            forms.0[5] += 1;
+                        } else if known.is_some() && chance == 7 && cadence::is_staggered(table) && encoder.can_carry(table, span.branch, hour, restarts) {
+                            // Its last telling stays the one that the next stands on, and the time is dropped.
+                            metrics.table_ns[at] = 0;
+                            given.push(6);
+                            forms.0[11] += 1;
                             TableView::Unavailable { reason: cadence::SKIPPED_REASON.to_owned() }.into()
                         } else if chance == 9 && r.below(12) == 0 && rows.len() > 2 && tells_all(&rows) {
                             rows.truncate(rows.len() / 2);
@@ -358,6 +381,11 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize, map: bool) -> i
                         TableView::Unavailable { reason: reason.clone() }.into()
                     }
                 };
+                left[at] = match &input {
+                    TableInput::Sampled(view @ TableView::Truncated { .. }) => Some(view.clone()),
+                    TableInput::Sampled(view @ TableView::Unavailable { reason }) if reason != cadence::SKIPPED_REASON => Some(view.clone()),
+                    _ => None,
+                };
                 tables.push(input);
             }
             let tables: Box<[TableInput; TABLE_COUNT]> = tables.into_boxed_slice().try_into().expect("every table");
@@ -419,7 +447,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize, map: bool) -> i
     journal.controls(&[encode_record(&detach)?])?;
     journal.finish(Some(&Stop { branch: 7, last_hour: Some(-4), reason: "the end".to_owned() }))?;
     fs::write(folder.join("given"), &given)?;
-    let names = ["left out", "whole", "unchanged", "in part", "truncated", "unavailable", "without all columns", "in part with columns left out", "in part for the recording alone", "rows replaced", "one number for a whole column"];
+    let names = ["left out", "whole", "unchanged", "in part", "truncated", "unavailable", "without all columns", "in part with columns left out", "in part for the recording alone", "rows replaced", "one number for a whole column", "not read"];
     println!("{done} hours, {refused} tables refused");
     println!("time: first hours {first_hour}, later hours {spent}");
     names.iter().zip(forms.0).for_each(|(name, count)| println!("  {name}: {count}"));

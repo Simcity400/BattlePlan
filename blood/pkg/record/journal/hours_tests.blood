@@ -241,16 +241,78 @@ test "an hour that does not follow, or has no clock of its own, is refused" {
     }
 }
 
+/// Three days of a table that its unit reads once a day, and what else it may say on the first of them. The day's rows are those of the
+/// hour `FIRST_HOUR` and as many hours as days later.
+priv fn read_daily(first: record.frame.TableGiven, says: str) needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let frames = a_spool()
+    let run = RunWriter.new()
+    let taking = Taking.new()
+    let decoder = record.frame.FrameDecoder.new(.None)
+    let told_on: Option<i32> = .None
+    for hour in FIRST_HOUR..FIRST_HOUR + 76 {
+        let given = an_hour(hour)?
+        let day = (hour - FIRST_HOUR) / 24
+        let is_due = hour % 24 == 3
+        given.metrics.table_ns[PROVINCES()] = if is_due { 5 } else { 9 }
+        given.tables[PROVINCES()] = if hour == FIRST_HOUR { first.clone() } else if !is_due { .NotRead } else if told_on is .Some(since) {
+            // On the last day it says that nothing changed.
+            if day == 3 { .Same { since } } else { told_in(1, FIRST_HOUR + day, since)? }
+        } else { .Whole(.Provinces(provinces(FIRST_HOUR + day)?)) }
+        assert run.told_at(.Provinces) == told_on
+        let (made, ready, not_taken) = write_hour(mut run, mut frames, move given)?
+        assert not_taken.is_empty() && made.not_taken.is_empty() && made.is_keyframe == (hour == FIRST_HOUR)
+        if is_due { told_on = .Some(hour) }
+        taking.take(ready)?
+        decoder.advance(made.bytes.view_of()[record.frame.PREFIX..])?
+        assert run.told_at(.Provinces) == told_on
+        let now = std.num.min(if hour % 24 < 3 { day - 1 } else { day }, 2)
+        if told_on is .Some(read) {
+            assert run.rows(.Provinces)? is .Some(.Provinces(rows)) && rows == provinces(FIRST_HOUR + now)?
+            assert decoder.view(.Provinces) is .Rows(.Provinces(rows)) && rows == provinces(FIRST_HOUR + now)?
+            assert rows_of(.Provinces, taking.store.rows(PROVINCES()), run.texts, [])? is .Provinces(rows) && rows == provinces(FIRST_HOUR + now)?
+            assert taking.store.tables[PROVINCES()].sampled == .Some(read)
+        } else {
+            // It stands as on its first hour, hour after hour.
+            let again = match decoder.view(.Provinces) { .Unavailable { reason } => reason.clone(), .Truncated { rows, missing } => "${rows.len()} rows, $missing missing", _ => "whole" }
+            assert again == says && !(ready.tables[PROVINCES()].status is .Complete)
+        }
+    }
+    assert told_on == .Some(FIRST_HOUR + 75)
+}
+
+test "a table that is read once a day stands as it was told last, and goes on from there the next day" {
+    provide { codec.zstd.Library } {
+        read_daily(.Unavailable { reason: "a reason" }, "a reason")?
+        read_daily(.NotRead, "staggered cache empty on new branch; full refresh required")?
+        let some: Vec<record.tables.domains.world.ProvinceRow> = provinces(FIRST_HOUR)?
+        some.truncate(4)
+        // One that was read in part stands so, with the same rows.
+        let (run, frames) = (RunWriter.new(), a_spool())
+        assert answer_to(mut run, mut frames, FIRST_HOUR, .Whole(.Provinces(provinces(FIRST_HOUR)?)))? == ""
+        for hour in FIRST_HOUR + 1..FIRST_HOUR + 4 {
+            let given = an_hour(hour)?
+            given.tables[PROVINCES()] = if hour == FIRST_HOUR + 1 { .Truncated { rows: .Provinces(some.clone()), missing: 7 } } else { .NotRead }
+            let (made, ready, not_taken) = write_hour(mut run, mut frames, move given)?
+            assert not_taken.is_empty() && ready.tables[PROVINCES()].status == .Truncated { missing: 7 } && run.told_at(.Provinces).is_none()
+            assert made.given.tables[PROVINCES()] is .Truncated { rows: .Provinces(rows), missing } && missing == 7 && rows == some
+        }
+    }
+}
+
+priv fn a_spool() -> record.frame.FrameWriter {
+    let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
+    spooled[0] = true
+    spooled[PROVINCES()] = true
+    record.frame.FrameWriter.new(spooled)
+}
+
 /// What became of the second hour.
 priv enum Lost { Run, Frames, RunHour, FrameHour }
 
 /// Four hours of provinces. After the second one something was lost, and the third says what changed since the second if the run holds
 /// that. Answers which frames need no other.
 priv fn go_on_after(lost: Lost) -> Vec<bool> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
-    let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
-    spooled[0] = true
-    spooled[PROVINCES()] = true
-    let frames = record.frame.FrameWriter.new(spooled.clone())
+    let frames = a_spool()
     let run = RunWriter.new()
     let decoder = record.frame.FrameDecoder.new(.None)
     let alone: Vec<bool> = []
@@ -270,7 +332,7 @@ priv fn go_on_after(lost: Lost) -> Vec<bool> needs { codec.zstd.Library } fails 
         if !is_second || !(lost is .RunHour) { run.commit(ready)? }
         alone.push(made.is_keyframe)
         if is_second && lost is .Run | .RunHour { run = RunWriter.new() }
-        if is_second && lost is .Frames { frames = record.frame.FrameWriter.new(spooled.clone()) }
+        if is_second && lost is .Frames { frames = a_spool() }
     }
     alone
 }

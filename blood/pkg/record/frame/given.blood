@@ -14,8 +14,11 @@ pub const NOT_TIMED: u64 = 18_446_744_073_709_551_615
 pub enum TableGiven {
     /// Every row of the table, by key.
     Whole(record.tables.TableRows)
-    /// Nothing changed since the hour `since`, in which the table was told last, or nobody looked.
+    /// Nothing changed since the hour `since`, in which the table was told last: whole, as unchanged or in part.
     Same { since: i32 }
+    /// Nobody looked in this hour, so the table stands as it was told last, also when that was in part or not at all. It moves nothing:
+    /// what is told next still stands on the hour in which something was told.
+    NotRead
     /// The rows that are new or changed since then, and the keys of those that are gone, both by key. `kept` is empty, or has for each
     /// row a bit for each column that is as it was; what the row says there means nothing.
     Changed { since: i32, rows: record.tables.TableRows, gone: Vec<uint.U128>, kept: Vec<u64> }

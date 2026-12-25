@@ -181,7 +181,7 @@ priv fn put_table(mut out: std.bytes.Bytes, table: record.tables.Table, given: T
             if given is .Whole(_) { put_whole(mut out, rows)? } else { put_all(mut out, (all(table, given))?)? }
             return is_known
         }
-        .Same { .. } => if since is .Some(since) { put_same(mut out, since) } else { put_all(mut out, (all(table, given))?)? }
+        .Same { .. } | .NotRead => if since is .Some(since) { put_same(mut out, since) } else { put_all(mut out, (all(table, given))?)? }
         .Truncated { rows, missing } => {
             if is_keyframe { put_reason(mut out, truncated_reason(missing)) } else {
                 out.push_byte(TRUNCATED)
@@ -207,7 +207,7 @@ pub fn FrameWriter.commit(mut writer: FrameWriter, made: FrameMade) fails { Refu
     writer.made += 1
     for id in 0..writer.since.len() {
         // A later frame can build on a table that stands whole in this one or in one before it.
-        let stands = writer.spooled[id] && made.given.tables[id] is .Whole(_) | .Same { .. } | .Changed { .. }
+        let stands = writer.spooled[id] && made.given.tables[id] is .Whole(_) | .Same { .. } | .NotRead | .Changed { .. }
         writer.since[id] = if stands { .Some(made.given.hour) } else { .None }
     }
     writer.last = .Some((made.given.branch, made.given.hour))
