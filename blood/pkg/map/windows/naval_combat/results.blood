@@ -445,7 +445,8 @@ priv fn ResultTeller.loss_kind(teller: ResultTeller, ship: record.tables.domains
 }
 priv fn ResultTeller.air_name(teller: ResultTeller, model: u64) -> str fails { content.Refused } {
     let key = utf8(teller.sea.equipment()?.equipment[model].name, "result aircraft archetype name is not UTF-8")?
-    map.base.wing_short_name(teller.sea.words().texts, lent(teller.tag)?, key)?
+    let tag = lent(teller.tag)?.to_owned()
+    map.base.wing_short_name(teller.sea.words().texts, tag, key)?
 }
 
 /// The ships that are left, equal ones in one line.
