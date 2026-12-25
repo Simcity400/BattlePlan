@@ -1,0 +1,131 @@
+/// Which press was a click, on what, and which drew a box. Several things over the map want the pointer: whoever the button went down on has it until the button goes up (Rust: crates/viewer/src/
+/// app.rs, the middle of `update`).
+namespace map.input.heard
+
+/// As egui has it: what goes farther, in points, or lasts longer, in seconds, is no click.
+pub const CLICK_DISTANCE: f32 = 6.0f32
+priv const CLICK_SECONDS: f64 = 0.8
+
+/// Who has the pointer somewhere.
+@derive(Copy, Eq)
+pub enum PointerHolder { Question, Controls, Window, Counters }
+/// What lies where a change of the pointer was. `is_on_icon`: something of the map is there, if only a mark. `is_battle`: that is a battle. `counter`: the first unit of the counter there, and whether its plate is hit.
+@derive(Copy, Eq)
+pub struct UnderChange { pub holder: Option<PointerHolder> = .None, pub is_on_icon: bool = false, pub is_battle: bool = false, pub counter: Option<(map.base.Unit, bool)> = .None }
+
+@derive(Copy)
+priv struct PressedOn { on: Option<PointerHolder>, from: [f32; 2], since: f64, is_far: bool }
+/// The first button from picture to picture.
+pub struct Presses { on: Option<PressedOn> = .None, box: Option<[f32; 2]> = .None, last: [f32; 2] = [0.0f32, 0.0f32] }
+/// What the changes of a picture come to. Points are in points of the map, `order` is the place of the change.
+pub struct PressesTold {
+    /// Clicks that met neither window nor counter.
+    pub bare: Vec<([f32; 2], u64)> = []
+    /// Clicks that did not begin on one of the controls: they close the open list.
+    pub beside_controls: Vec<u64> = []
+    pub boxes: Vec<([f32; 2], [f32; 2], u64)> = []
+}
+
+pub fn Presses.forget(mut own: Presses) { own = Presses {} }
+/// The box that is drawn now, from where to where in points, once the pointer has gone far enough. `scale`: pixels a point.
+pub fn Presses.box(own: Presses, scale: f32) -> Option<([f32; 2], [f32; 2])> {
+    let from_ = own.box?
+    if map.counters.base.is_dragging(in_pixels(from_, scale), in_pixels(own.last, scale)) { .Some((from_, own.last)) } else { .None }
+}
+/// Whether the button went down where a box may begin.
+pub fn Presses.may_box(own: Presses) -> bool { own.box is .Some(_) }
+/// Whether the button is held down and the pointer has gone too far for a click, beside controls and windows.
+pub fn Presses.is_pulled(own: Presses) -> bool { own.on is .Some(pressed) && pressed.is_far && pressed.on is .None | .Some(.Counters) }
+priv fn in_pixels(at: [f32; 2], scale: f32) -> [f32; 2] { [at[0] * scale, at[1] * scale] }
+
+/// `under`: one for each change. `takes_boxes`: the map's own camera looks and nobody chooses a place. `is_held`: the button is down behind the last change.
+pub fn Presses.turn(mut own: Presses, changes: [PointerChange], under: [UnderChange], scale: f32, takes_boxes: bool, is_held: bool, mut out: PressesTold) {
+    out.bare.clear()
+    out.beside_controls.clear()
+    out.boxes.clear()
+    for at in 0..changes.len() {
+        let change = changes[at]
+        if change.button is .None {
+            own.last = change.at
+            if own.on is .Some(pressed) && distance(change.at, pressed.from) > CLICK_DISTANCE { own.on = .Some(PressedOn { is_far: true, ..pressed }) }
+            continue
+        }
+        if change.button != .Some(.Primary) { continue }
+        own.last = change.at
+        if change.is_down {
+            own.on = .Some(PressedOn { on: under[at].holder, from: change.at, since: change.seconds, is_far: false })
+            own.box = if takes_boxes && under[at].holder is .None && !under[at].is_on_icon { .Some(change.at) } else { .None }
+            continue
+        }
+        let (box, begun) = (own.box, own.on)
+        own.box = .None
+        own.on = .None
+        if box is .Some(from_) && map.counters.base.is_box(in_pixels(from_, scale), in_pixels(change.at, scale)) {
+            out.boxes.push((from_, change.at, at))
+            continue
+        }
+        let .Some(pressed) = begun else { continue }
+        let is_click = !pressed.is_far && distance(change.at, pressed.from) <= CLICK_DISTANCE && change.seconds - pressed.since <= CLICK_SECONDS
+        // A box that came to nothing is a click however long it took.
+        if !is_click && box is .None { continue }
+        if pressed.on != .Some(.Controls) { out.beside_controls.push(at) }
+        if pressed.on is .None && under[at].holder is .None { out.bare.push((change.at, at)) }
+    }
+    if !is_held { own.forget_press() }
+}
+priv fn Presses.forget_press(mut own: Presses) {
+    own.on = .None
+    own.box = .None
+}
+priv fn distance(a: [f32; 2], b: [f32; 2]) -> f32 { (a[0] - b[0]).hypot(a[1] - b[1]) }
+
+/// The plates of counters, which light up under the pointer, sound and select.
+pub struct Plates {
+    /// The counter that the button went down on, and the plate that is held down.
+    selecting: Option<map.base.Unit> = .None
+    pub pressed: Option<map.base.Unit> = .None
+    pub hovered: Option<map.base.Unit> = .None
+    held: Option<(map.base.Unit, bool)> = .None
+}
+@derive(Copy, Eq)
+pub struct PlateSound { pub unit: map.base.Unit, pub sound: map.gui.files.PointerSound, pub order: u64 }
+
+/// Whether the button went down on a counter and is not up yet.
+pub fn Plates.are_held(own: Plates) -> bool { own.selecting is .Some(_) }
+priv fn plate_of(under: Option<(map.base.Unit, bool)>) -> Option<map.base.Unit> { if under is .Some(own) && own.1 { .Some(own.0) } else { .None } }
+priv fn Plates.become(mut own: Plates, next: Option<(map.base.Unit, bool)>, order: u64, mut sounds: Vec<PlateSound>) {
+    if own.held == next { return }
+    if own.held is .Some(before) && (next is .None || next is .Some(after) && after.0 != before.0) { sounds.push(PlateSound { unit: before.0, sound: .Up, order }) }
+    if next is .Some(after) { sounds.push(PlateSound { unit: after.0, sound: if after.1 { .Down } else { .Over }, order }) }
+    own.held = next
+}
+priv fn state_of(pressed: Option<map.base.Unit>, hovered: Option<map.base.Unit>) -> Option<(map.base.Unit, bool)> {
+    if pressed is .Some(unit) { return .Some((unit, true)) }
+    if hovered is .Some(unit) { .Some((unit, false)) } else { .None }
+}
+
+/// `under`: what lies under each change, with a counter only where it may have the pointer. `now`: what lies under the pointer now, likewise. `clicks` gets counters that were clicked. True: they
+/// look different from the picture before.
+pub fn Plates.turn(mut own: Plates, changes: [PointerChange], under: [UnderChange], now: Option<(map.base.Unit, bool)>, is_held: bool, mut clicks: Vec<(map.base.Unit, u64)>, mut sounds: Vec<PlateSound>) -> bool {
+    clicks.clear()
+    sounds.clear()
+    let before = (own.pressed, own.hovered)
+    for at in 0..changes.len() {
+        if changes[at].button != .Some(.Primary) { continue }
+        let (is_down, there) = (changes[at].is_down, under[at].counter)
+        if !is_down {
+            if there is .Some(counter) && own.selecting == .Some(counter.0) { clicks.push((counter.0, at)) }
+            if own.pressed is .Some(plate) && plate_of(there) == own.pressed { sounds.push(PlateSound { unit: plate, sound: .Click, order: at }) }
+        }
+        own.selecting = if is_down && there is .Some(counter) { .Some(counter.0) } else { .None }
+        own.pressed = if is_down { plate_of(there) } else { .None }
+        own.become(state_of(own.pressed, plate_of(there)), at, mut sounds)
+    }
+    if !is_held {
+        own.selecting = .None
+        own.pressed = .None
+    }
+    own.hovered = plate_of(now)
+    own.become(state_of(own.pressed, own.hovered), map.gui.files.STEP_LAST, mut sounds)
+    before != (own.pressed, own.hovered)
+}

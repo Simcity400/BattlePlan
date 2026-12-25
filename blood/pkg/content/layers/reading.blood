@@ -319,6 +319,14 @@ pub fn Layers.art_paths(layers: Layers) -> Vec<Vec<u8>> {
     for (path, _) in move seen_paths(layers) { if own || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
     out
 }
+/// The same of one folder with all that lies in it. `folder` is in small letters and ends with `/`.
+pub fn Layers.art_below(layers: Layers, folder: str) -> Vec<Vec<u8>> {
+    let own = true
+    for index in stack_of(layers).at { own = own && layers.mount.layers[index].facts == .Own }
+    let out: Vec<Vec<u8>> = []
+    for (path, _) in move seen_below(layers, folder) { if own || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
+    out
+}
 /// Nobody can list the facts of a layer that is withheld or not installed.
 priv fn refuse_listing(layers: Layers, prefix: [u8], endings: [Vec<u8>]) fails { content.Failure } {
     let lower = content.parser.lower(prefix)

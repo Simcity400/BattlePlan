@@ -585,14 +585,3 @@ pub fn ColourUnknown.reason(unknown: ColourUnknown, countries: Countries, _hour:
 /// is written again when its country looks otherwise (Rust: `country_wing_fingerprint`). The same look has the same number at every hour.
 @inline
 pub fn Countries.look(countries: Countries, slot: u32) -> u64 { if slot.to_u64() < countries.looks.len() { countries.looks[slot.to_u64()] } else { 0 } }
-
-/// Asks for the flags of all countries in all three sizes, so that they are read before a counter needs them. Between two pictures, when
-/// `flag_stamp` is another.
-pub fn Countries.want_flags(countries: Countries, sprites: map.gui.sprites.Sprites) {
-    for own in countries.flags.slots {
-        let .Some(flag) = own else { continue }
-        sprites.small_flags.want(flag.keys)
-        sprites.medium_flags.want(flag.keys)
-        sprites.large_flags.want(flag.keys)
-    }
-}

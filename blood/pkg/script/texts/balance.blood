@@ -22,7 +22,9 @@ fn BalanceProperty.of_ordinal(ordinal: u32) -> Option<BalanceProperty> {
 
 /// What the property says; empty for a country without a balance.
 fn Texts.balance(texts: Texts, mut x: Expander, slot: u32, word: str, asked: BalanceProperty) -> Property fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.PowerBalanceMembers)
+    texts.look_at(.PowerBalances)
+    let rows = texts.given.world.rows
     texts.whole(.PowerBalanceMembers) catch { content.Refused { why } => fail refused("$word: $why") }
     let selected: Option<u32> = .None
     for member in rows.power_balance_members {
@@ -67,9 +69,10 @@ fn Drift.of(daily: i64, weekly: i64) -> Drift {
     if change == 0 { Drift { week, shown: week, daily: false } } else { Drift { week, shown: change, daily: true } }
 }
 priv fn Texts.balance_drift(texts: Texts, held: Option<view record.tables.domains.politics.PowerBalanceRow>, asked: BalanceProperty) -> str fails { content.Refused } {
+    texts.look_at(.PowerBalanceMembers)
     let (daily, weekly): (i64, i64) = (0, 0)
     if held is .Some(record) {
-        for member in texts.rows().power_balance_members {
+        for member in texts.given.world.rows.power_balance_members {
             if member.record != record.ordinal { continue }
             daily = daily.wrapping_add(game.values.modifiers.clamped(member.daily_flags, member.daily_raw))
             weekly = weekly.wrapping_add(game.values.modifiers.clamped(member.weekly_flags, member.weekly_raw))
@@ -82,7 +85,9 @@ priv fn Texts.balance_drift(texts: Texts, held: Option<view record.tables.domain
 
 /// What moves the balance, day by day and week by week.
 priv fn Texts.balance_modifiers(texts: Texts, held: record.tables.domains.politics.PowerBalanceRow, word: str) -> str fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.PowerBalanceModifierBreakdowns)
+    texts.look_at(.ModifierDefinitions)
+    let rows = texts.given.world.rows
     texts.whole(.PowerBalanceModifierBreakdowns) catch { content.Refused { why } => fail refused("$word: $why") }
     let .Some(at) = script.triggers.at_number(rows.power_balance_modifier_breakdowns, held.ordinal) else { fail refused("$word: balance record ${held.ordinal} has no modifier sources") }
     texts.whole(.ModifierDefinitions) catch { content.Refused { why } => fail refused("$word: $why") }
@@ -107,7 +112,10 @@ priv fn Texts.balance_leaf(texts: Texts, definition: record.tables.domains.polit
     text
 }
 priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<game.values.modifier_breakdown.Node>)> fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.ModifierDefinitions)
+    texts.look_at(.LexicalTokens)
+    texts.look_at(.SimulationFeatures)
+    let rows = texts.given.world.rows
     let frame = record.derive.Frame.empty(texts.given.world.hour())
     frame.put(held_of(texts.given.world, .ModifierDefinitions, rows.modifier_definitions))
     frame.put(held_of(texts.given.world, .LexicalTokens, rows.lexical_tokens))
@@ -131,6 +139,7 @@ priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<g
 /// What the range that the balance is in brings with it.
 priv fn Texts.range_property(texts: Texts, mut x: Expander, slot: u32, held: record.tables.domains.politics.PowerBalanceRow, word: str, asked: BalanceProperty) -> Property fails { content.Refused } {
     let registry = texts.modifiers_by_name(word)?
+    // Made of the modifiers and words that `modifiers_by_name` looked at.
     let balances = texts.names.balances_of(word)?
     if balances.database.why is .None && balances.database.value is .None { return .Text("") }
     let all = lent(balances.database, "") catch { content.Refused { why } => fail refused("$word: $why") }
@@ -151,7 +160,9 @@ priv fn Names.balances_of(names: Names, word: str) -> view Balances from { names
 }
 /// The places of the hour's modifiers by their names in small letters.
 priv fn Texts.modifiers_by_name(texts: Texts, word: str) -> Map<Vec<u8>, u64> fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.ModifierDefinitions)
+    texts.look_at(.LexicalTokens)
+    let rows = texts.given.world.rows
     texts.whole(.ModifierDefinitions) catch { content.Refused { why } => fail refused("$word: $why") }
     texts.whole(.LexicalTokens) catch { content.Refused { why } => fail refused("$word: $why") }
     let held: Map<Vec<u8>, u64> = Map.new()
@@ -164,7 +175,9 @@ priv fn Texts.modifiers_by_name(texts: Texts, word: str) -> Map<Vec<u8>, u64> fa
     held
 }
 priv fn Texts.range_modifiers(texts: Texts, range: content.politics.power_balance.Range, registry: Map<Vec<u8>, u64>, word: str) -> str fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.ModifierDefinitions)
+    texts.look_at(.SimulationFeatures)
+    let rows = texts.given.world.rows
     let all = range.modifiers.listed()
     // The place of each one's definition, and which it is.
     let listed: Vec<(u64, u64)> = []
@@ -231,6 +244,8 @@ priv fn Texts.range_effects(texts: Texts, mut x: Expander, slot: u32, effects: [
 }
 /// What effects do, in words. `unsaid` takes the reason of every effect that can't be said, `x.missing` what was not read yet.
 priv fn Texts.effects_described(texts: Texts, mut x: Expander, word: str, effects: [content.parser.Item], graph: script.triggers.EventScopes, mut unsaid: Vec<str>) -> str fails { content.Refused } {
+    // The descriptions look at tables of their own as well.
+    let _ = texts.rows()
     let .Some(lent) = texts.effects else { fail refused("$word: power balance effect describer is unavailable") }
     let d = script.effects.Describer.new()
     let told = try script.effects.Telling.of(texts, lent, word, texts.country).describe_inside(mut d, mut x, effects, graph, mut unsaid)
@@ -244,7 +259,7 @@ priv fn Expander.miss(mut x: Expander, missing: script.effects.Missing) {
 }
 /// Rows of the triggers' world as a table of a frame, for the rules that read frames.
 priv fn held_of<T: record.rows.Row>(world: script.triggers.World, table: record.tables.Table, rows: [T]) -> record.derive.Held {
-    let stand: record.derive.Stand = match world.rows.state(table) {
+    let stand: record.derive.Stand = match world.state(table) {
         .Complete => .Complete
         .Truncated { missing } => .Truncated { missing }
         .Unavailable { reason } => .Unavailable { reason: reason.clone() }

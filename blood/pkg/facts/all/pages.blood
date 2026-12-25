@@ -2,7 +2,7 @@
 namespace facts.all
 
 /// The logs of the runs of a line. `places`: where each run stands among the findings.
-priv struct FoundLog { dataset: Dataset, found: view [Found], places: view [u64] }
+struct FoundLog { dataset: Dataset, found: view [Found], places: view [u64] }
 impl facts.kit.LogSource for FoundLog {
     /// A page is only made of runs whose finding is there.
     fn log_of(source: FoundLog, run: u64) -> view facts.kit.LogRows {
@@ -11,6 +11,39 @@ impl facts.kit.LogSource for FoundLog {
         own
     }
     fn put_row(source: FoundLog, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 { source.dataset.put_log_row(source.found, source.places, row, mut answer) }
+}
+
+/// Which of some rows the game never shows, by their run and row: none when the user wants to see what it hides. Only events are hidden.
+priv fn FoundLog.hidden_among(source: FoundLog, rows: [facts.kit.PickedRow]) -> Set<(u64, u32)> needs { facts.kit.Content } {
+    let hidden: Set<(u64, u32)> = Set.new()
+    if (source.dataset != .EventChoices && source.dataset != .Feed) || facts.kit.Content.shows_hidden() { return hidden }
+    // Each event comes many times.
+    let known: Map<str, bool> = Map.new()
+    for row in rows {
+        let own: view Found = source.found[source.places[row.run]]
+        let token: Option<str> = if source.dataset == .Feed { if lent(own.feed) is .Some(feed) { feed.event_of(row.row) } else { .None } } else {
+            if lent(own.choices) is .Some(events) && lent(own.choice_log) is .Some(log) { log.event_of(events, row.row) } else { .None }
+        }
+        let .Some(event) = token else { continue }
+        let is_hidden = known.get_cloned(event) ?? facts.politics.is_hidden_event(event)
+        known.insert(event, is_hidden)
+        if is_hidden { let _ = hidden.insert((row.run, row.row)) }
+    }
+    hidden
+}
+/// All rows that a page looks through.
+fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, at: record.file.RunHour) -> facts.kit.Every needs { facts.kit.Content } {
+    let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns())
+    all.without(source.hidden_among(all.rows))
+    all
+}
+/// The page. The app counts a hidden row, and its place on the page stays empty; among the rows that are looked through it is not counted.
+fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
+    if every is .Some(_) { return facts.kit.page_of(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), every) }
+    let picked = facts.kit.pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
+    let hidden = source.hidden_among(picked.rows)
+    picked.rows = [row for row in picked.rows if !hidden.contains((row.run, row.row))]
+    facts.kit.page_with(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), picked)
 }
 
 const UNREAD: str = "This hour was not recorded"
@@ -28,15 +61,16 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             let given: view GivenPage = out.pages[place]
             if given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && given.page.answer.held.holds(at.hour) {
                 out.pages[place].page.answer.at = at
+                out.pages[place].is_new = false
                 continue
             }
         }
         // A page at an hour of its own keeps the tables of that hour.
-        let aside: Option<facts.kit.Tables> = if place < out.pages.len() { std.mem.replace(mut out.pages[place].aside, .None) } else { .None }
+        let aside: Option<Laid> = if place < out.pages.len() { std.mem.replace(mut out.pages[place].aside, .None) } else { .None }
         let is_aside = at.hour != hour
-        let tables = if is_aside { move aside ?? facts.kit.Tables.none() } else { out.lend_first() }
+        let laid = if is_aside { move aside ?? Laid.nothing() } else { out.lend_first() }
         let ready = places.all({ own => own < found.len() && question.dataset.log_rows(found[own]) is .Some(_) })
-        let page = if ready && !runs.is_empty() { page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of() }, runs, loads, question.ask, at, mut out.known, mut tables)? } else { no_page(question.dataset, at) }
+        let page = if ready && !runs.is_empty() { page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of() }, runs, loads, question.ask, at, mut out.known, mut laid)? } else { no_page(question.dataset, at) }
         let same = if place < out.pages.len() { out.pages[place].dataset == question.dataset && out.pages[place].ask == question.ask && out.pages[place].page.shows_the_same(page) } else { false }
         if !same { out.made += 1 }
         page.answer.version = if same { out.pages[place].page.answer.version } else { out.made }
@@ -46,13 +80,23 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
         out.pages[place].ask = question.ask.clone()
         out.pages[place].line = line.id
         out.pages[place].page = move page
-        if is_aside { out.pages[place].aside = .Some(tables) } else { out.hours[0] = move tables }
+        out.pages[place].is_new = true
+        out.put_back(place, is_aside, move laid)
     }
 }
-/// The tables of the page's own hour, which stand first. Whoever takes them puts them back.
-fn Answers.lend_first(mut out: Answers) -> facts.kit.Tables {
+/// The tables and the desk of the page's own hour, which stand first. Whoever takes them puts them back.
+fn Answers.lend_first(mut out: Answers) -> Laid {
     out.make_room(0)
-    std.mem.replace(mut out.hours[0], facts.kit.Tables.none())
+    Laid { tables: std.mem.replace(mut out.hours[0], facts.kit.Tables.none()), desk: std.mem.replace(mut out.desks[0], facts.shared.Desk.empty()) }
+}
+priv fn Answers.put_back(mut out: Answers, page: u64, is_aside: bool, move laid: Laid) {
+    if is_aside {
+        out.pages[page].aside = .Some(move laid)
+        return
+    }
+    let Laid { tables, desk } = move laid
+    out.hours[0] = tables
+    out.desks[0] = desk
 }
 /// The runs whose rows a log shows at an hour of a line. The last one counts from the hour that it read again when it has no other yet. A log
 /// that no run hands over has those of the answering run alone, and one whose rows go on from run to run begins with the last run that does
@@ -87,20 +131,20 @@ priv fn no_page(dataset: Dataset, at: record.file.RunHour) -> facts.kit.Page {
     facts.kit.Page { answer, rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
 }
 
-priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, mut known: Known, mut tables: facts.kit.Tables) -> facts.kit.Page needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, mut known: Known, mut laid: Laid) -> facts.kit.Page needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let every: Option<facts.kit.Every> = .None
     let named = record.hour.Held.EVER
     if !ask.sift.is_plain() {
-        let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns())
+        let all = source.every(runs, ask, at)
         if facts.kit.wants_words(ask.sift, all.cells.columns) {
             let book = facts.kit.NameBook.new()
-            let names = name_with(on, kept, source.found, mut known, mut tables, source.dataset, all.cells.answer, mut book, all.cells.places)?
+            let names = name_with(on, kept, source.found, mut known, mut laid.tables, mut laid.desk, source.dataset, all.cells.answer, mut book, all.cells.places)?
             named = names.held
             all.cells.names = .Some(names)
         }
         every = .Some(all)
     }
-    let page = facts.kit.page_of(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), every)
+    let page = source.page(runs, loads, ask, at, every)
     page.answer.held = page.answer.held.and(named)
     page
 }
@@ -113,9 +157,9 @@ pub fn page_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     let book = std.mem.replace(mut out.pages[place].book, facts.kit.NameBook.new())
     let aside = std.mem.replace(mut out.pages[place].aside, .None)
     let is_aside = aside is .Some(_)
-    let tables = if is_aside { move aside ?? facts.kit.Tables.none() } else { out.lend_first() }
-    let names = try name_with(on, kept, found, mut out.known, mut tables, dataset, answer, mut book, rows)
-    if is_aside { out.pages[place].aside = .Some(tables) } else { out.hours[0] = move tables }
+    let laid = if is_aside { move aside ?? Laid.nothing() } else { out.lend_first() }
+    let names = try name_with(on, kept, found, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows)
+    out.put_back(place, is_aside, move laid)
     out.pages[place].page.answer = move answer
     out.pages[place].book = move book
     names?

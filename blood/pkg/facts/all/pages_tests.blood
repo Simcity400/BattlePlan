@@ -1,0 +1,57 @@
+/// What no page of a log may have.
+namespace facts.all
+
+/// Two events: one that the game's files hide, and one of which they say nothing of the kind.
+priv layer Hiding(is_all_shown: bool): facts.kit.Content {
+    fn event_hidden(token: str) -> Result<bool, str> { if token == "hidden.1" { .Ok(true) } else { .Err("The file of $token cannot be read") } }
+    fn shows_hidden() -> bool { is_all_shown }
+}
+/// One run in which the hidden event fires first and the other an hour later.
+priv fn with_two_events() -> Found needs { facts.kit.Content } {
+    let found = Found.nothing(3)
+    let choices = facts.politics.ChoiceEvents.nothing()
+    choices.texts = [std.bytes.of_str("hidden.1"), std.bytes.of_str("shown.1")]
+    for at in 0..2u32 {
+        choices.events.push(facts.politics.ChoiceEvent {
+            at: 10 + at.to_i32(), hour: 10 + at.to_i32(), what: .CountryEvent, generation: 1, sequence: at.to_u64(), read: 10, instance: .Some(at + 1), receiver: facts.politics.FoundSide { state: 0, slot: 5 }
+            sender: facts.politics.FoundSide { state: 1, slot: 0 }, text: .Some(at), number: .None, window: 0, scopes: .None
+        })
+    }
+    let feed = facts.politics.FoundFeed.nothing()
+    feed.texts = choices.texts.clone()
+    let nobody = facts.politics.FeedSide { state: 1, at: 0 }
+    for at in 0..2u32 {
+        feed.log.born.push(facts.kit.Birth { hour: 10 + at.to_i32(), id: at.to_u64() })
+        feed.rows.push(facts.politics.FeedRow { date: 10 + at.to_i32(), guarantee: .None, kind: 8, event: facts.politics.FeedWord { code: facts.politics.EVENT_TITLE, a: at, b: std.u32.MAX, c: 0 }, actor: nobody, target: nobody, first: 0, last: 0 })
+    }
+    found.choice_log = .Some(facts.politics.choice_log(choices, facts.politics.ChoiceSpan { run: 3, first: 10, last: 20, ends: false }, facts.politics.Waiting.nothing()))
+    found.choices = .Some(choices)
+    found.feed = .Some(feed)
+    found
+}
+/// The rows of a page and how many it counts. `is_sifted`: it has an order of its own, so it goes through all rows.
+priv fn page_rows(found: [Found], dataset: Dataset, is_sifted: bool) -> (Vec<u32>, u64) needs { facts.kit.Content } {
+    let runs: [facts.kit.RunHours; 1] = [facts.kit.RunHours { run: 3, first: 10, last: 20, from: 10 }]
+    let ask = facts.kit.PageAsk { limit: 40 }
+    if is_sifted { ask.sift.order = .Some(facts.kit.LogOrder { column: 0, descending: true }) }
+    let places: Vec<u64> = [0]
+    let source = FoundLog { dataset, found, places: places.view_of() }
+    let at = record.file.RunHour { run: 3, hour: 15 }
+    let every: Option<facts.kit.Every> = if is_sifted { .Some(source.every(runs, ask, at)) } else { .None }
+    let page = source.page(runs, [], ask, at, every)
+    // What is not on the page may not lie in its answer either: names are asked for all rows of that.
+    assert page.answer.keys.len() == page.rows.fold(0u64, { sum, row => sum + row.count.to_u64() })
+    ([row.row for row in page.rows], page.total)
+}
+test "an event that the game hides is on no page of the choices and of the feed, unless the user wants to see it" {
+    for dataset in [Dataset.EventChoices, Dataset.Feed] {
+        provide { Hiding(false) } {
+            let found = [with_two_events()]
+            assert page_rows(found, dataset, false) == ([1u32], 2) && page_rows(found, dataset, true) == ([1u32], 1)
+        }
+        provide { Hiding(true) } {
+            let found = [with_two_events()]
+            assert page_rows(found, dataset, false) == ([1u32, 0], 2) && page_rows(found, dataset, true) == ([1u32, 0], 2)
+        }
+    }
+}

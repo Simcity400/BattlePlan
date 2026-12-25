@@ -1,0 +1,302 @@
+/// What the fights over an air region cost both sides in the last day, by cause and by aircraft (Rust: `air_menu/combat.rs`, `air_menu/equipment.rs`).
+namespace map.windows.regions
+
+/// The names of what planes hit and were hit by in the keys of the game's texts, by the number that the game has for each.
+priv const CAUSES: [str; 11] = ["TO_BUILDINGS", "TO_SHIPS", "TO_DIVISIONS", "DISRUPTED_PLANES", "FROM_PLANES", "FROM_AA", "TO_LOGISTICS", "TO_RAILWAY_GUNS", "", "", "FROM_TRAINS"]
+/// The missions against planes. The other side of a fight is counted with these alone.
+priv const AGAINST_PLANES: u32 = 5
+
+/// What the game keeps of the fights over the region at this hour: `row` has one, or none where nobody fought. Such a region has two empty lists.
+struct Fights { row: Vec<record.tables.domains.air.AirRegionCombatRow>, pass: Option<i32>, timeout: i32, nothing: Vec<record.tables.domains.air.AirCombatRecord> }
+fn Fights.read(desk: map.windows.land_combat.host.Desk, area: u32) -> Fights fails { content.Refused } {
+    map.cards.told(try desk.frame.check_complete(.CountryLinks))?
+    map.cards.told(try desk.frame.check_complete(.AirRegionCombat))?
+    let found: Vec<record.tables.domains.air.AirRegionCombatRow> = []
+    for raw in desk.links.raws_of(desk.viewer.ours) {
+        if !found.is_empty() { break }
+        if map.cards.told(try desk.frame.find<record.tables.domains.air.AirRegionCombatRow>(record.derive.pair_key(raw, area)))? is .Some(own) { found.push(own) }
+    }
+    if found.is_empty() { return Fights { row: [], pass: .None, timeout: 0, nothing: [] } }
+    let pass = map.cards.told(try desk.rosters.visiting_pass(desk.at, desk.viewer.ours))?
+    let timeout = map.cards.lent(map.cards.cards_of(desk.world)?.air_log_timeout)?.to_owned()
+    Fights { row: found, pass, timeout, nothing: [] }
+}
+fn Fights.kept(fights: Fights) -> record.derive.air.Retained from { fights } {
+    if fights.row.is_empty() { return record.derive.air.Retained { own: fights.nothing.view_of(), foreign: fights.nothing.view_of() } }
+    record.derive.air.Retained.through(fights.row[0], fights.pass, fights.timeout)
+}
+
+/// The designs of the aircraft, by which losses are sorted and named.
+struct Aircraft { desk: map.windows.land_combat.host.Desk, names: map.windows.naval_combat.VariantNames }
+fn Aircraft.of(desk: map.windows.land_combat.host.Desk) -> Aircraft from { desk } { Aircraft { desk, names: map.windows.naval_combat.VariantNames.of(desk) } }
+priv fn Aircraft.variant(aircraft: Aircraft, id: u64) -> record.tables.domains.economy.VariantDefinitionRow fails { content.Refused } {
+    map.cards.present(map.cards.told(try aircraft.desk.frame.find_by<record.tables.domains.economy.VariantDefinitionRow>(id))?, "retained aircraft variant $id has no recorded definition")?
+}
+/// Its place among the kinds of equipment, and the word that the recording has for it.
+priv fn Aircraft.kind(aircraft: Aircraft, variant: record.tables.domains.economy.VariantDefinitionRow) -> (u64, str) fails { content.Refused } {
+    let key = map.cards.token_word(aircraft.desk.frame, variant.equipment_token)?
+    let .Some(at) = aircraft.desk.world.basis().names.equipment.get(std.bytes.of_str(key)) else { fail map.cards.refused("retained aircraft equipment $key is absent from the content stack") }
+    (at, key)
+}
+priv fn Aircraft.order(aircraft: Aircraft, id: u64) -> record.derive.air.EquipmentOrder fails { content.Refused } {
+    let variant = aircraft.variant(id)?
+    let (at, _) = aircraft.kind(variant)?
+    let archetype = map.cards.present(aircraft.desk.world.basis().names.equipment.equipment[at].archetype, "retained aircraft equipment has no archetype")?
+    let held = variant.version.require("VariantDefinitions.version") catch { record.Invalid { why } => fail content.Refused { why } }
+    let version = held.to_owned()
+    record.derive.air.EquipmentOrder { archetype, version, equipment: at, creator: aircraft.slot(variant.creator_link)?, origin: aircraft.slot(variant.origin_link)? }
+}
+priv fn Aircraft.slot(aircraft: Aircraft, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { map.cards.present(aircraft.desk.links.slot(raw), "aircraft variant country $raw is unresolved")? } }
+
+/// The planes that a side had in the fights of the last day: those that fought here, and those that only passed through.
+fn Aircraft.pools(aircraft: Aircraft, kept: record.derive.air.Retained, enemy: bool, missions: u32, classification: u8) -> [record.derive.air.EquipmentPool; 2] fails { content.Refused } {
+    let filter = record.derive.air.CombatFilter { missions, window: record.derive.air.LAST_DAY, classification }
+    map.cards.told(try record.derive.air.lost_equipment(kept, aircraft.desk.frame.hour, enemy, filter, { id => (try aircraft.order(id)).map_err({ move refusal => record.Invalid { why: refusal.why } }) }))?
+}
+/// Which missions count for a side: the chosen ones for the side whose missions are shown.
+priv fn missions_of(menu: map.windows.land_combat.host.AirMenu, enemy: bool) -> u32 { if enemy == menu.enemy { menu.missions } else { AGAINST_PLANES } }
+
+// The two grids of losses
+
+/// Fills both sides: their fighters and what they lost in the air, then their bombers.
+fn show_losses(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, area: u32) {
+    let fights = try Fights.read(desk, area)
+    let aircraft = Aircraft.of(desk)
+    let menu: view map.windows.land_combat.host.AirMenu = desk.asked.air
+    for enemy in [false, true] {
+        let side = if enemy { "enemy" } else { "our" }
+        let grids = try aircraft.grids(fights, enemy)
+        for is_ground in [false, true] {
+            let path = "air_combat_wnd/${side}_${if is_ground { "bombers" } else { "fighters" }}_damage_list"
+            let rows = try aircraft.loss_rows(mut out, fights, grids, is_ground)
+            match rows {
+                .Ok(own) => {
+                    let entries = [map.windows.land_combat.host.Entry { values: row.clone() } for row in own]
+                    out.values.change(path, { mut widget =>
+                        widget.entry_template = .Some("air_combat_damage_received")
+                        widget.entries = entries.clone()
+                    })
+                }
+                .Err(refusal) => out.withhold([path.clone()], refusal.why)
+            }
+        }
+        for fighter in [true, false] {
+            let missions = if fighter { AGAINST_PLANES } else { missions_of(menu, enemy) }
+            let pools = try aircraft.side_pools(fights, enemy, missions, if fighter { 0 } else { 1 })
+            aircraft.show_planes(mut out, fights, pools, "air_combat_wnd/${side}_${if fighter { "fighter" } else { "bomber" }}", enemy, fighter)
+        }
+    }
+}
+priv fn Aircraft.grids(aircraft: Aircraft, fights: Result<Fights, content.Refused>, enemy: bool) -> record.derive.air.Grids fails { content.Refused } {
+    let own = read_of(fights)?
+    map.cards.told(try record.derive.air.filtered_grids(own.kept(), aircraft.desk.frame.hour, enemy, aircraft.desk.asked.air.enemy, aircraft.desk.asked.air.missions))?
+}
+priv fn Aircraft.side_pools(aircraft: Aircraft, fights: Result<Fights, content.Refused>, enemy: bool, missions: u32, classification: u8) -> [record.derive.air.EquipmentPool; 2] fails { content.Refused } {
+    aircraft.pools(read_of(fights)?.kept(), enemy, missions, classification)?
+}
+priv fn Aircraft.loss_rows(aircraft: Aircraft, mut out: map.windows.land_combat.host.Bindings, fights: Result<Fights, content.Refused>, grids: Result<record.derive.air.Grids, content.Refused>, is_ground: bool) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+    let own = read_of(grids)?
+    let rows: Vec<map.windows.land_combat.host.Values> = []
+    let items: view Vec<record.derive.air.GridItem> = if is_ground { own.ground } else { own.air }
+    for item in items.view_of() { rows.push(aircraft.loss_row(mut out, fights, item)?) }
+    rows
+}
+/// One picture with a number in the colour of whom it is good for.
+priv fn Aircraft.loss_row(aircraft: Aircraft, mut out: map.windows.land_combat.host.Bindings, fights: Result<Fights, content.Refused>, item: record.derive.air.GridItem) -> map.windows.land_combat.host.Values fails { content.Refused } {
+    let desk = aircraft.desk
+    let amount = match item.cause {
+        0 | 1 | 2 | 6 | 7 => game.values.fixed5.fixed5_to_string(item.amount, 2)
+        3 => air_text(desk, "AIRWING_DISRUPTED_VAL", [("VAL", .Fixed5(item.amount))])?
+        _ => "${content.tables.fixed_round(item.amount).to_i32()}"
+    }
+    let ours = item.ours()
+    let values = map.windows.land_combat.host.Values.new()
+    values.set_text("count_txt", "\u{11}${if ours { "G" } else { "R" }}$amount\u{11}!")
+    values.set_frame("damage_type", item.cause)
+    let text = try aircraft.loss_hover(fights, item)
+    let told: Option<str> = match text {
+        .Ok(own) => .Some(own.clone())
+        .Err(refusal) => {
+            out.refuse(refusal.why)
+            .None
+        }
+    }
+    for path in ["damage_type", "count_txt"] { values.set_hover(path, told.clone(), .None) }
+    values
+}
+priv fn Aircraft.loss_hover(aircraft: Aircraft, fights: Result<Fights, content.Refused>, item: record.derive.air.GridItem) -> str fails { content.Refused } {
+    if item.cause.to_u64() >= CAUSES.len() { fail map.cards.refused("air combat damage cause ${item.cause} is unknown") }
+    let head = air_text(aircraft.desk, "AIR_VIEW_DAMAGE_${CAUSES[item.cause.to_u64()]}_BY_${if item.ours() { "US" } else { "ENEMY" }}", [])?
+    if item.cause != 4 { return head }
+    aircraft.fight_text(head, read_of(fights)?.kept(), item.flag)?
+}
+
+/// Who fought whom in the air: how many were caught on their way, and how the planes of both sides compare.
+priv fn Aircraft.fight_text(aircraft: Aircraft, head: str, kept: record.derive.air.Retained, flag: u32) -> str fails { content.Refused } {
+    let desk = aircraft.desk
+    let ground = flag < 2
+    let missions: [u32; 2] = if ground { [missions_of(aircraft.desk.asked.air, false), missions_of(aircraft.desk.asked.air, true)] } else { [1, 1] }
+    let classification: u8 = if ground { 1 } else { 0 }
+    let text = "$head\n\n"
+    let keys: [str; 2] = ["AIR_VIEW_INTERCEPTED_EN_ROUTE_BY_ENEMY_COUNT", "AIR_VIEW_INTERCEPTED_EN_ROUTE_BY_US_COUNT"]
+    for side in 0..2u64 {
+        let filter = record.derive.air.CombatFilter { missions: missions[side], window: record.derive.air.LAST_DAY, classification }
+        let caught = map.cards.told(try record.derive.air.received(kept, desk.frame.hour, side != 0, filter))?[9]
+        if caught <= 0 { continue }
+        let count = (caught / 100_000 + (if caught % 100_000 != 0 { 1 } else { 0 })).to_i32()
+        text = "${map.base.with_newlines(text, 1)}${air_text(desk, keys[side], [("COUNT", .Int32(count))])?}"
+    }
+    let ours = aircraft.pools(kept, false, missions[0], classification)?
+    let theirs = aircraft.pools(kept, true, missions[1], classification)?
+    text = "${map.base.with_newlines(text, 2)}${air_text(desk, "PLANES_IN_REGION_SUBTITLE", [])?}"
+    let attacks = flag & 1 != 0
+    text = "$text${aircraft.comparison(ours[0], theirs[0], attacks)?}"
+    // Those who pass through stand on the side that is attacked.
+    let (passes_ours, passes_theirs) = (!attacks && !ours[1].variants.is_empty(), attacks && !theirs[1].variants.is_empty())
+    if !passes_ours && !passes_theirs { return text }
+    let own = aircraft.comparison(ours[if passes_ours { 1u64 } else { 0u64 }], theirs[if passes_theirs { 1u64 } else { 0u64 }], attacks)?
+    "${map.base.with_newlines(text, 1)}${air_text(desk, "PLANES_PASSING_THROUGH_REGION", [])?}$own"
+}
+/// Whether our planes are better on the whole: attack against defence, then how agile and how fast they are.
+priv fn Aircraft.comparison(aircraft: Aircraft, ours: record.derive.air.EquipmentPool, theirs: record.derive.air.EquipmentPool, attacks: bool) -> str fails { content.Refused } {
+    let (attack, defence) = (record.tables.domains.economy.VariantStatsRow.AIR_ATTACK, record.tables.domains.economy.VariantStatsRow.AIR_DEFENCE)
+    let (agility, speed) = (record.tables.domains.economy.VariantStatsRow.AIR_AGILITY, record.tables.domains.economy.VariantStatsRow.MAXIMUM_SPEED)
+    let kinds: [(str, u64, u64); 3] = [if attacks { ("ATTACK", attack, defence) } else { ("DEFENSE", defence, attack) }, ("AGILITY", agility, agility), ("SPEED", speed, speed)]
+    let text = ""
+    for (key, own_stat, other_stat) in kinds {
+        let (own, other) = (aircraft.average(ours, own_stat)?, aircraft.average(theirs, other_stat)?)
+        let word = if own > other { "HIGHER" } else if own < other { "LOWER" } else { "EQUAL" }
+        text = "$text${air_text(aircraft.desk, "AIR_VIEW_AIR_${key}_$word", [])?}\n"
+    }
+    text
+}
+priv fn Aircraft.average(aircraft: Aircraft, pool: record.derive.air.EquipmentPool, stat: u64) -> i64 fails { content.Refused } {
+    if pool.variants.is_empty() { return 0 }
+    let (total, amount) = (0i64, 0i64)
+    for own in pool.variants {
+        let row = map.cards.present(map.cards.told(try aircraft.desk.frame.find_by<record.tables.domains.economy.VariantStatsRow>(own.variant))?, "retained aircraft variant ${own.variant} has no recorded stats")?
+        let value = map.cards.ruled(try row.stat(stat))?
+        amount = amount.wrapping_add(own.amount)
+        total = total.wrapping_add(own.amount.wrapping_mul(value) / 100_000)
+    }
+    if amount <= 0 { 0 } else if total.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd { total.wrapping_mul(100_000) / amount } else { map.cards.NO_QUOTIENT }
+}
+
+// The planes of a side
+
+/// How many planes, the pictures of the best of them, and their list.
+priv fn Aircraft.show_planes(
+    aircraft: Aircraft, mut out: map.windows.land_combat.host.Bindings, fights: Result<Fights, content.Refused>, pools: Result<[record.derive.air.EquipmentPool; 2], content.Refused>, path: str, enemy: bool, fighter: bool
+) {
+    let (desk, count) = (aircraft.desk, "${path}s_count")
+    let text = try aircraft.count_text(pools)
+    match text {
+        .Ok(.None) => out.values.hide(count)
+        .Ok(.Some(own)) => out.bind(count, .Text(.Ok(own.clone())))
+        .Err(refusal) => out.bind(count, .Text(.Err(refusal.clone())))
+    }
+    let hover = try air_text(desk, if fighter || enemy != desk.asked.air.enemy { "AIR_VIEW_AIRPLANES_IN_COMBAT_FIGHTERS" } else { "AIR_VIEW_AIRPLANES_IN_COMBAT" }, [])
+    out.bind_hover(count, hover, .Ok(""))
+    let room: u64 = if fighter { 2 } else { 3 }
+    let pictures = try aircraft.pictures(pools, fighter, room)
+    for at in 0..room {
+        let icon = "${path}_equipment_icon${if at == 0 { "" } else { "_${at + 1}" }}"
+        match pictures {
+            .Ok(own) => if own[at] is .Some(sprite) { out.bind(icon, .Sprite(.Ok(sprite.clone()))) } else { out.values.hide(icon) }
+            .Err(refusal) => out.withhold([icon.clone()], refusal.why)
+        }
+    }
+    let list = try aircraft.list_text(fights, enemy, fighter)
+    out.bind_hover("${path}_equipment_icon", list, .Ok(""))
+}
+/// None where a side has no whole plane here.
+priv fn Aircraft.count_text(aircraft: Aircraft, pools: Result<[record.derive.air.EquipmentPool; 2], content.Refused>) -> Option<str> fails { content.Refused } {
+    let own = read_of(pools)?
+    if own[0].total < 1 && own[1].total < 1 { return .None }
+    let keys: [str; 2] = ["PLANE_COUNTS_IN_REGION", "PLANE_COUNTS_PASSING_THROUGH_REGION"]
+    let text = ""
+    for at in 0..2u64 {
+        if own[at].total <= 0 { continue }
+        let line = air_text(aircraft.desk, keys[at], [("COUNTS", .Int32((own[at].total / 100_000).to_i32()))])?
+        text = if text.is_empty() { line } else { "$text $line" }
+    }
+    .Some(text)
+}
+@derive(Copy)
+priv struct Ranked { priority: i32, variant: u64 }
+/// The pictures of the foremost designs. Fighters show their best one twice.
+priv fn Aircraft.pictures(aircraft: Aircraft, pools: Result<[record.derive.air.EquipmentPool; 2], content.Refused>, fighter: bool, room: u64) -> Vec<Option<str>> fails { content.Refused } {
+    let own = read_of(pools)?
+    if own[0].variants.is_empty() && own[1].variants.is_empty() { return Vec.filled(room, .None) }
+    let ranked: [Vec<Ranked>; 2] = [[], []]
+    for at in 0..2u64 {
+        for lost in own[at].variants {
+            let (place, _) = aircraft.kind(aircraft.variant(lost.variant)?)?
+            ranked[at].push(Ranked { priority: aircraft.desk.world.basis().names.equipment.equipment[place].model_priority, variant: lost.variant })
+        }
+        // Equal ones stay in the order of the losses.
+        ranked[at].sort_by { a, b => b.priority.cmp(a.priority) }
+    }
+    let out: Vec<Option<str>> = []
+    for at in 0..room {
+        let picture: Option<str> = .None
+        let rank = if fighter { 0u64 } else { at }
+        for pool in ranked {
+            if picture is .Some(_) || pool.is_empty() { continue }
+            let variant = aircraft.variant(pool[std.num.min(rank, pool.len() - 1)].variant)?
+            let (_, key) = aircraft.kind(variant)?
+            picture = aircraft.desk.design_picture(variant, key)?
+        }
+        out.push(picture)
+    }
+    out
+}
+priv fn Aircraft.list_text(aircraft: Aircraft, fights: Result<Fights, content.Refused>, enemy: bool, fighter: bool) -> str fails { content.Refused } {
+    let kept = read_of(fights)?.kept()
+    let (missions, key) = if fighter { (1u32, "AIRWING_MISSION_TYPE_AIR_SUPERIORITY") } else if enemy == aircraft.desk.asked.air.enemy { (record.derive.air.DEFAULT_MISSIONS, "AIR_VIEW_GROUND_MISSION") } else {
+        (AGAINST_PLANES, "AIRWING_MISSION_TYPE_INTERCEPTION")
+    }
+    let head = air_text(aircraft.desk, "HEADER", [("KEY", .Text(air_text(aircraft.desk, key, [])?))])?
+    let pools = aircraft.pools(kept, enemy, missions, if fighter { 0 } else { 1 })?
+    let text = map.base.with_newlines("$head${aircraft.listed(pools[0])?}", 1)
+    "$text${aircraft.listed(pools[1])?}"
+}
+/// Each design with how many of it.
+priv fn Aircraft.listed(aircraft: Aircraft, pool: record.derive.air.EquipmentPool) -> str fails { content.Refused } {
+    let text = ""
+    for own in pool.variants {
+        if own.amount == 0 { continue }
+        let line = air_text(aircraft.desk, "ACTUAL_EQUIPMENT_ENTRY", [("NUM", .Fixed5(own.amount)), ("NAME", .Text(aircraft.names.name(aircraft.variant(own.variant)?)?))])?
+        text = if text.is_empty() { line } else { "$text\n$line" }
+    }
+    text
+}
+
+/// What the hour says to the menu of an air region (Rust: `mission_groups`, `initial_side`): the missions behind the three buttons, and, as long as `desk.asked.air.initial_side` holds, the side that the
+/// window opens with. That side counts in this very hour, so put it into the menu before `bind_air`. None of it: the menu keeps its side.
+pub fn air_read(desk: map.windows.land_combat.host.Desk, area: u32) -> map.windows.land_combat.host.AirRead {
+    let enemy: Option<bool> = if desk.asked.air.initial_side { (try first_side(desk, area)).ok() } else { .None }
+    map.windows.land_combat.host.AirRead { mission_groups: (try mission_groups(desk)).map_err({ move refusal => refusal.why }), enemy }
+}
+/// The enemy's, where only he has bombers here.
+priv fn first_side(desk: map.windows.land_combat.host.Desk, area: u32) -> bool fails { content.Refused } {
+    let fights = Fights.read(desk, area)?
+    let aircraft = Aircraft.of(desk)
+    let missions = desk.asked.air.missions
+    let own = aircraft.pools(fights.kept(), false, missions & ~record.tables.domains.air.AIR_MENU_RECON_MISSIONS, 1)?
+    let theirs = aircraft.pools(fights.kept(), true, missions, 1)?
+    (own[0].total / 100_000).to_i32() == 0 && (theirs[0].total / 100_000).to_i32() >= 1
+}
+/// The missions that each of the three buttons stands for, by the additions to the game that the campaign has.
+priv fn mission_groups(desk: map.windows.land_combat.host.Desk) -> [u32; 3] fails { content.Refused } {
+    let rows = map.cards.told(try desk.frame.complete<record.tables.domains.presentation.SimulationFeatureRow>())?
+    if rows.len() != 1 { fail map.cards.refused("air mission filters need one SimulationFeatures row") }
+    missions_by_button(rows[0].dlc_mask)
+}
+fn missions_by_button(features: u32) -> [u32; 3] {
+    let recon = if features & record.tables.domains.air.AIR_MENU_RECON_FEATURE != 0 { record.tables.domains.air.AIR_MENU_RECON_MISSIONS } else { 0u32 }
+    let mines = if features & record.tables.domains.air.AIR_MENU_MINES_FEATURE != 0 { record.tables.domains.air.AIR_MENU_MINE_MISSIONS } else { 0u32 }
+    let logistics = if features & record.tables.domains.air.AIR_MENU_LOGISTICS_FEATURE != 0 { record.tables.domains.air.AIR_MENU_LOGISTICS_MISSIONS } else { 0u32 }
+    let supply = if features & record.tables.domains.air.AIR_MENU_SUPPLY_FEATURE != 0 { record.tables.domains.air.AIR_MENU_SUPPLY_MISSIONS } else { 0u32 }
+    [record.tables.domains.air.AIR_MENU_FIGHTER_MISSIONS | recon, record.tables.domains.air.AIR_MENU_NAVAL_MISSIONS | mines, record.tables.domains.air.AIR_MENU_STRATEGIC_MISSIONS | logistics | supply]
+}

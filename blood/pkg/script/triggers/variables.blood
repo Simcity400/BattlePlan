@@ -141,6 +141,8 @@ priv fn IdeologyGroups.has(kind: IdeologyGroups, given: Given, mut notes: Notes,
 
 /// Refuses a number in a text whose name is that of a character in the country's service: the game would take him first.
 pub fn Evaluator.admit_parse_character(mut e: Evaluator, given: Given, candidate: str, scopes: Scopes) fails { Failure } {
+    given.world.look_at(.CountryCharacters)
+    given.world.look_at(.CountryRetiredCharacters)
     let country = match scopes.this {
         .Country(slot) => slot
         .CountryLeader { country, .. } => country
@@ -165,16 +167,20 @@ pub fn Evaluator.admit_parse_character(mut e: Evaluator, given: Given, candidate
     }
 }
 priv fn Evaluator.admit_character(mut e: Evaluator, given: Given, candidate: str, id: u32) fails { Failure } {
-    if !(given.world.rows.state(.Characters) is .Truncated { .. }) { given.world.whole(mut e.notes, .Characters)? }
+    given.world.look_at(.Characters)
+    given.world.look_at(.LexicalTokens)
+    if !(given.world.state(.Characters) is .Truncated { .. }) { given.world.whole(mut e.notes, .Characters)? }
     let .Some(at) = at_number(given.world.rows.characters, id) else { fail e.notes.refuse("$candidate: rostered character $id is unread in Characters, so its token could shadow the numeric operand") }
     let token = given.world.rows.characters[at].name_token_id
     if token < 0 { return }
-    if !(given.world.rows.state(.LexicalTokens) is .Truncated { .. }) { given.world.whole(mut e.notes, .LexicalTokens)? }
+    if !(given.world.state(.LexicalTokens) is .Truncated { .. }) { given.world.whole(mut e.notes, .LexicalTokens)? }
     let .Some(word) = at_number(given.world.rows.lexical_tokens, token.to_u32()) else { fail e.notes.refuse("$candidate: rostered character $id's name token $token is unread in lexical tokens") }
     if content.parser.same_word(given.world.rows.lexical_tokens[word].literal, candidate) { fail e.notes.refuse("$candidate: live character $id changes numeric localisation's parsed operand; that grammar path is not reproduced") }
 }
 /// Every character that is called so.
 priv fn Evaluator.characters_called(mut e: Evaluator, given: Given, name: str) -> Vec<u32> fails { Failure } {
+    given.world.look_at(.Characters)
+    given.world.look_at(.LexicalTokens)
     given.world.whole(mut e.notes, .Characters)?
     if !given.world.rows.characters.any({ row => row.name_token_id >= 0 }) { return [] }
     given.world.whole(mut e.notes, .LexicalTokens)?
@@ -592,6 +598,7 @@ pub fn Evaluator.encode(mut e: Evaluator, given: Given, scope: Scope) -> i64 fai
     (bits | 0x4000_0000).to_i64()
 }
 priv fn Evaluator.tag_or_reserved(mut e: Evaluator, given: Given, slot: u32) -> Vec<u8> fails { Failure } {
+    given.world.look_at(.ReservedCountryNaming)
     if given.world.tag(mut e.notes, slot) is .Some(tag) { return tag.to_vec() }
     if slot != 0 { fail e.notes.refuse("country slot $slot has no recorded tag") }
     given.world.whole(mut e.notes, .ReservedCountryNaming)?

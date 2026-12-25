@@ -14,4 +14,6 @@ pub struct Handover {
     pub joined: bool
     /// How the new run joins the one before, or nothing when it does not say that it goes on from it.
     pub seam: Option<Seam>
+    /// Whether the run read that hour again, so that the line shows it as the run before has it, and the run only from `from` on.
+    pub is_reread: bool = false
 }

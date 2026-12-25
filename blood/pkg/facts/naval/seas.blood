@@ -1,0 +1,772 @@
+/// Sea regions: who dominates them, how safe convoys are there, and how many mines lie in them. All of it follows from the asked hour.
+namespace facts.naval
+
+const FRIENDLY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("friendly")
+const ENEMY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("enemy")
+const RATIO_FRIENDLY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("ratio_friendly")
+const RATIO_ENEMY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("ratio_enemy")
+const OWN: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("own")
+const CONTROL_REFUSAL: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("control_refusal")
+const SHARE_REFUSAL: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("share_refusal")
+const SHIP_FORCE: facts.kit.Field = facts.kit.SHIPS.field("task_force")
+const LEDGER_FORCES: facts.kit.Field = facts.kit.NAVAL_MISSION_LEDGERS.field("task_forces")
+const COUNTRY_SLOT: facts.kit.Field = facts.kit.COUNTRIES.field("canonical_slot")
+const LINK_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+const RELATION_OTHER: facts.kit.Field = facts.kit.AIR_COUNTRY_RELATIONS.field("other")
+
+/// What control, share and the lines rest on; the ships in the regions need the other five tables besides.
+const CONTROL_READS: [facts.kit.Field; 7] = [FRIENDLY, ENEMY, RATIO_FRIENDLY, RATIO_ENEMY, OWN, CONTROL_REFUSAL, SHARE_REFUSAL]
+const MISSION_READS: [facts.kit.Field; 5] = [SHIP_FORCE, LEDGER_FORCES, COUNTRY_SLOT, LINK_SLOT, RELATION_OTHER]
+pub fn supremacy_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in CONTROL_READS]
+    for field in MISSION_READS { fields.push(field) }
+    fields
+}
+
+pub const EVERY_VIEWER: u32 = std.u32.MAX
+/// `viewer` is nothing in a row that counts for every country.
+pub const SUPREMACY_VIEWER: u64 = 0
+pub const SUPREMACY_REGION: u64 = 1
+pub const SUPREMACY_FRIENDLY: u64 = 2
+pub const SUPREMACY_ENEMY: u64 = 3
+pub const SUPREMACY_RATIO_FRIENDLY: u64 = 4
+pub const SUPREMACY_RATIO_ENEMY: u64 = 5
+pub const SUPREMACY_OWN: u64 = 6
+pub const SUPREMACY_SHARE: u64 = 7
+/// 0 contested, 1 friendly, 2 enemy: `game.values.naval_supremacy`.
+pub const SUPREMACY_CONTROL: u64 = 8
+pub const SUPREMACY_OWN_SHIPS: u64 = 9
+pub const SUPREMACY_ENEMY_SHIPS: u64 = 10
+const SUPREMACY_DECIMALS: [u8; 11] = [0, 0, 5, 5, 5, 5, 5, 3, 0, 0, 0]
+
+/// What a line says while a country has none in a region.
+pub const NO_SUPREMACY: str = "Naval supremacy was not recorded for this country in this sea region at this hour"
+pub const NO_ACTIVITY: str = "No naval activity"
+const EVERY_VIEWER_SHIPS: str = "Ships on naval missions are counted only in the country's own sea regions"
+const CONTROL_OPERANDS_MISSING: str = "Naval region control's operands were not recorded at this hour"
+const SHARE_OPERANDS_MISSING: str = "Naval region share operands were not recorded at this hour"
+const OWN_MISSING: str = "The viewer's own dominance score was not recorded at this hour"
+const SHARE_OUT_OF_RANGE: str = "The computed naval dominance share is outside 0..=100%"
+const LEDGER_FORCES_MISSING: str = "Task forces on naval missions were not recorded at this hour"
+const LEDGER_UNREADABLE: str = "Naval missions could not be read from the recording"
+const REFUSAL_NOT_TEXT: str = "Naval region control recorded a refusal that is not valid text"
+const ENEMY_MISSING: str = "An enemy relation's target country was not recorded at this hour"
+const ENEMY_UNKNOWN: str = "This enemy's country is not known"
+
+/// What the recording says of a region as a country sees it. The two reasons: why control and share are not known.
+priv struct Control { friendly: Option<i64>, enemy: Option<i64>, ratio_friendly: Option<i64>, ratio_enemy: Option<i64>, own: Option<i64>, refused: Option<str>, share_refused: Option<str> }
+priv fn Control.at(table: facts.kit.TableAt, row: u32) -> Control {
+    Control {
+        friendly: table.number(FRIENDLY, row), enemy: table.number(ENEMY, row), ratio_friendly: table.number(RATIO_FRIENDLY, row), ratio_enemy: table.number(RATIO_ENEMY, row), own: table.number(OWN, row)
+        refused: refusal_in(table, CONTROL_REFUSAL, row), share_refused: refusal_in(table, SHARE_REFUSAL, row)
+    }
+}
+priv fn refusal_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<str> {
+    let bytes = table.bytes(field, row)?
+    if bytes.is_empty() { return .None }
+    let read = try std.text.from_utf8_slice(bytes)
+    .Some(if read is .Ok(text) { text.clone() } else { REFUSAL_NOT_TEXT })
+}
+/// Who controls the region, or nothing where nobody is there. `minimum`: the score that its kind of sea asks for; it and `ratio` are looked
+/// at only when they count.
+priv fn Control.state(control: Control, minimum: Result<i64, str>, ratio: Result<i64, str>) -> Result<Option<u8>, str> {
+    if control.refused is .Some(why) { return .Err(why.clone()) }
+    let (.Some(friendly), .Some(enemy)) = (control.friendly, control.enemy) else { return .Err(CONTROL_OPERANDS_MISSING) }
+    if game.values.naval_supremacy.is_idle(friendly, enemy) { return .Ok(.None) }
+    let least = match minimum {
+        .Ok(score) => score
+        .Err(why) => return .Err(why.clone())
+    }
+    let share = match ratio {
+        .Ok(part) => part
+        .Err(why) => return .Err(why.clone())
+    }
+    let told = try game.values.naval_supremacy.control(friendly, enemy, least, share)
+    match told {
+        .Ok(state) => .Ok(.Some(state))
+        .Err(refused) => .Err(refused.why.clone())
+    }
+}
+priv fn Control.share(control: Control, minimum: Result<i64, str>) -> facts.kit.Figure {
+    if control.share_refused is .Some(why) { return facts.kit.Figure.missing(why) }
+    let (.Some(friendly), .Some(enemy)) = (control.ratio_friendly, control.ratio_enemy) else { return facts.kit.Figure.missing(SHARE_OPERANDS_MISSING) }
+    let is_quiet = if control.friendly is .Some(own) && control.enemy is .Some(other) { game.values.naval_supremacy.is_idle(own, other) } else { false }
+    if control.refused is .None && is_quiet && friendly == 0 && enemy == 0 { return does_not_apply(NO_ACTIVITY, true) }
+    let least = match minimum {
+        .Ok(score) => score
+        .Err(why) => return facts.kit.Figure.missing(why)
+    }
+    let told = try game.values.naval_supremacy.share(friendly, std.num.max(enemy, least))
+    match told {
+        .Ok(share) => if share >= 0 && share <= 100_000 { .Known(share) } else { facts.kit.Figure.missing(SHARE_OUT_OF_RANGE) }
+        .Err(refused) => facts.kit.Figure.missing(refused.why)
+    }
+}
+
+/// The least score of an area by the game's files.
+priv fn minimum_of(area: u32) -> Result<i64, str> needs { facts.kit.Content } {
+    match facts.kit.Content.strategic_area(area) {
+        .Ok(.Some(held)) => facts.shared.naval_minimum(held.naval_terrain)
+        .Ok(.None) => .Err(NOT_A_SEA_REGION)
+        .Err(why) => .Err(why)
+    }
+}
+priv fn threshold_ratio() -> Result<i64, str> needs { facts.kit.Content } { facts.kit.Content.define_fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO") }
+
+/// `naval.supremacy`: a row for each country and sea region, by the country's slot and then by region.
+///
+/// Where a country has no row of its own the one of `EVERY_VIEWER` counts. So a widget for one country asks for both:
+///
+///     Question { dataset: .Naval(.Supremacy), which: facts.kit.Which.countries([slot, facts.naval.EVERY_VIEWER]) }
+///
+/// A row's key is the slot and the region, its one id the region.
+///
+/// In a frame: nothing while no score, ledger or task force of a ship moves. Else the rows of the asked countries, and one pass over the task
+/// forces of all ships; Rust kept the ships counted for every country and rewrote every row when one moved.
+pub fn supremacy(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    let control: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_REGION_CONTROL)
+    if !control.complete() { return facts.kit.Answer.refused(at, SUPREMACY_DECIMALS, control.stand.refused("Naval supremacy is")) }
+    let answer = facts.kit.Answer.new(at, SUPREMACY_DECIMALS)
+    let rows = slot_rows(control, which)
+    if rows.is_empty() { return answer }
+    let ratio = threshold_ratio()
+    // Many countries see the same regions.
+    let minima: Map<u32, Result<i64, str>> = Map.new()
+    let missions = Missions.at(tables)
+    for row in rows {
+        let key = control.key(row).low
+        let (viewer, area) = ((key >> 32).to_u32(), key.to_u32())
+        let own = Control.at(control, row)
+        if !minima.contains(area) { minima.insert(area, minimum_of(area)) }
+        let minimum = minima.get_cloned(area) ?? .Err(NOT_A_SEA_REGION)
+        answer.keys.push(facts.kit.RowKey { high: viewer.to_u64(), low: area.to_u64() })
+        answer.ids.push(.Number(area.to_u64()))
+        answer.push(SUPREMACY_VIEWER, if viewer == EVERY_VIEWER { .Nothing } else { .Known(viewer.to_i64()) })
+        answer.push(SUPREMACY_REGION, .Known(area.to_i64()))
+        answer.push(SUPREMACY_FRIENDLY, score(own.friendly, own.refused, CONTROL_OPERANDS_MISSING))
+        answer.push(SUPREMACY_ENEMY, score(own.enemy, own.refused, CONTROL_OPERANDS_MISSING))
+        answer.push(SUPREMACY_RATIO_FRIENDLY, score(own.ratio_friendly, own.share_refused, SHARE_OPERANDS_MISSING))
+        answer.push(SUPREMACY_RATIO_ENEMY, score(own.ratio_enemy, own.share_refused, SHARE_OPERANDS_MISSING))
+        answer.push(SUPREMACY_OWN, score(own.own, .None, OWN_MISSING))
+        answer.push(SUPREMACY_SHARE, own.share(minimum))
+        let state: facts.kit.Figure = match own.state(minimum, ratio) {
+            .Ok(.Some(side)) => .Known(side.to_i64())
+            .Ok(.None) => does_not_apply(NO_ACTIVITY, true)
+            .Err(why) => facts.kit.Figure.missing(why)
+        }
+        answer.push(SUPREMACY_CONTROL, state)
+        let (ours, theirs) = missions.ships(tables, viewer, area)
+        answer.push(SUPREMACY_OWN_SHIPS, ours)
+        answer.push(SUPREMACY_ENEMY_SHIPS, theirs)
+    }
+    answer
+}
+priv fn score(units: Option<i64>, refused: Option<str>, missing: str) -> facts.kit.Figure {
+    if refused is .Some(why) { return facts.kit.Figure.missing(why) }
+    if units is .Some(held) { .Known(held) } else { facts.kit.Figure.missing(missing) }
+}
+
+/// The ships that countries have on missions in a region. `forces`: the task force of every ship, in rising order, so that the ships of one are
+/// as many as stand there side by side.
+priv struct Missions {
+    forces: Vec<u64>
+    /// By slot: the country's number in the game. Of two numbers for one slot the higher counts.
+    owners: Map<u32, u32>
+    refused: Option<str>
+    enemies_refused: Option<str>
+    /// The country whose enemies stand in `enemies`, in the order of its roster: the number of each, nothing for one without a slot of its own.
+    viewer: Option<u32>
+    enemies: Vec<Result<Option<u32>, str>>
+}
+priv fn Missions.at(tables: facts.kit.Tables) -> Missions {
+    let missions = Missions { forces: [], owners: Map.new(), refused: .None, enemies_refused: .None, viewer: .None, enemies: [] }
+    for (table, why) in [(facts.kit.SHIPS, "Ships are not available at this hour"), (facts.kit.NAVAL_MISSION_LEDGERS, "Naval missions are not available at this hour"), (facts.kit.COUNTRIES, "Countries are not available at this hour")] {
+        if !tables.at(table).complete() { missions.refused = .Some(why.clone()); return missions }
+    }
+    if !tables.at(facts.kit.COUNTRY_LINKS).complete() {
+        missions.enemies_refused = .Some("Countries are not available at this hour")
+    } else if !tables.at(facts.kit.AIR_COUNTRY_RELATIONS).complete() { missions.enemies_refused = .Some("Air relations between countries are not available at this hour") }
+    let countries: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
+    for row in countries.rows() { if number_u32(countries, COUNTRY_SLOT, row) is .Some(slot) { missions.owners.insert(slot, countries.key(row).low.to_u32()) } }
+    let ships: view facts.kit.TableAt = tables.at(facts.kit.SHIPS)
+    for row in ships.rows() { if ships.number(SHIP_FORCE, row) is .Some(force) && force != 0 { missions.forces.push(force.to_u64()) } }
+    missions.forces.sort_u64()
+    missions
+}
+/// The ships of the country and those of its enemies.
+priv fn Missions.ships(mut missions: Missions, tables: facts.kit.Tables, viewer: u32, area: u32) -> (facts.kit.Figure, facts.kit.Figure) {
+    if viewer == EVERY_VIEWER { return (facts.kit.Figure.missing(EVERY_VIEWER_SHIPS), facts.kit.Figure.missing(EVERY_VIEWER_SHIPS)) }
+    if missions.refused is .Some(why) { return (facts.kit.Figure.missing(why), facts.kit.Figure.missing(why)) }
+    let own: facts.kit.Figure = if missions.owners.get_cloned(viewer) is .Some(owner) { shown_count(missions.of(tables, owner, area)) } else { .Known(0) }
+    if missions.enemies_refused is .Some(why) { return (own, facts.kit.Figure.missing(why)) }
+    if missions.viewer != .Some(viewer) { missions.meet(tables, viewer) }
+    (own, shown_count(missions.of_enemies(tables, area)))
+}
+priv fn shown_count(ships: Result<i32, str>) -> facts.kit.Figure {
+    match ships {
+        .Ok(count) => .Known(count.to_i64())
+        .Err(why) => facts.kit.Figure.missing(why)
+    }
+}
+/// The ships that a country has on missions in an area.
+priv fn Missions.of(missions: Missions, tables: facts.kit.Tables, owner: u32, area: u32) -> Result<i32, str> {
+    let ledgers: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_MISSION_LEDGERS)
+    let .Some(row) = ledgers.find(0, (owner.to_u64() << 32) | area.to_u64()) else { return .Ok(0) }
+    let .Some(bytes) = ledgers.bytes(LEDGER_FORCES, row) else { return .Err(LEDGER_FORCES_MISSING) }
+    if bytes.len() % 8 != 0 { return .Err(LEDGER_UNREADABLE) }
+    let sum: i32 = 0
+    for at in 0..bytes.len() / 8 {
+        let force = std.bytes.load_u64_le(bytes, at * 8)
+        if force != 0 { sum = sum.wrapping_add(missions.ships_in(force)) }
+    }
+    .Ok(sum)
+}
+priv fn Missions.ships_in(missions: Missions, force: u64) -> i32 {
+    let forces = missions.forces.view_of()
+    let from = forces.partition_point({ held => held < force })
+    let to = from
+    while to < forces.len() && forces[to] == force { to += 1 }
+    (to - from).to_i32()
+}
+/// Looks up the enemies of a country. A roster that is not whole stands as one reason.
+priv fn Missions.meet(mut missions: Missions, tables: facts.kit.Tables, viewer: u32) {
+    missions.viewer = .Some(viewer)
+    missions.enemies.clear()
+    let relations: view facts.kit.TableAt = tables.at(facts.kit.AIR_COUNTRY_RELATIONS)
+    let roster: Vec<(u32, u32)> = []
+    for row in relations.between(enemy_key(viewer, 0), enemy_key(viewer, std.u32.MAX)) {
+        if !relations.holds(row) { continue }
+        let .Some(other) = number_u32(relations, RELATION_OTHER, row) else { missions.enemies.push(.Err(ENEMY_MISSING)); return }
+        roster.push((relations.key(row).low.to_u32(), other))
+    }
+    let checked = try game.values.naval_supremacy.check_roster_ordinals(move roster)
+    let countries = match checked {
+        .Ok(whole) => whole
+        .Err(refused) => { missions.enemies.push(.Err(refused.why.clone())); return }
+    }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    for country in countries {
+        let slot: Option<u32> = if country == 0 { .Some(0) } else { facts.kit.slot_of(links, country) }
+        missions.enemies.push(if slot is .Some(own) { .Ok(missions.owners.get_cloned(own)) } else { .Err(ENEMY_UNKNOWN) })
+    }
+}
+/// The key of an enemy in a country's roster: 32 bits of the slot, two of the kind, 32 of the place.
+priv fn enemy_key(viewer: u32, place: u32) -> record.file.Key {
+    record.file.Key { high: viewer.to_u64() >> 30, low: (viewer.to_u64() << 34) | (record.tables.domains.air.AirCountryRelationRow.ENEMY.to_u64() << 32) | place.to_u64() }
+}
+/// The first thing that is not known on the way through the roster is what is said.
+priv fn Missions.of_enemies(missions: Missions, tables: facts.kit.Tables, area: u32) -> Result<i32, str> {
+    let sum: i32 = 0
+    for enemy in missions.enemies {
+        match enemy {
+            .Err(why) => return .Err(why.clone())
+            .Ok(.None) => ()
+            .Ok(.Some(owner)) => {
+                let ships = missions.of(tables, owner, area)?
+                sum = sum.wrapping_add(ships)
+            }
+        }
+    }
+    .Ok(sum)
+}
+
+/// `5>12`, or `*>12` for every country.
+pub fn supremacy_key(key: facts.kit.RowKey) -> str { if key.high == EVERY_VIEWER.to_u64() { "*>${key.low}" } else { "${key.high}>${key.low}" } }
+
+/// From which score on each sea region counts as controlled. Terrain and defines of the game's files say it, so it is asked for once and
+/// lent to whoever draws lines: `Drawing` cannot ask `Content`.
+pub struct SeaRules { minima: Result<Map<u32, Result<i64, str>>, str>, ratio: Result<i64, str> }
+/// The regions of the game's files are counted from 1 on without a gap, as the game keeps them in a list by number.
+pub fn SeaRules.read() -> SeaRules needs { facts.kit.Content } {
+    let held: Map<u32, Result<i64, str>> = Map.new()
+    let area: u32 = 1
+    loop {
+        let told = facts.kit.Content.strategic_area(area)
+        if told is .Err(why) { return SeaRules { minima: .Err(why.clone()), ratio: threshold_ratio() } }
+        let .Ok(.Some(own)) = told else { break }
+        held.insert(area, facts.shared.naval_minimum(own.naval_terrain))
+        area += 1
+    }
+    SeaRules { minima: .Ok(held), ratio: threshold_ratio() }
+}
+priv fn SeaRules.minimum(rules: SeaRules, area: u32) -> Result<i64, str> {
+    match rules.minima {
+        .Err(why) => .Err(why.clone())
+        .Ok(held) => held.get_cloned(area) ?? .Err(NOT_A_SEA_REGION)
+    }
+}
+
+/// Lines of `naval.supremacy`: for each country and region who controls it and both scores. The keys are `facts.shared.side_line`'s, made of
+/// slot, region and side.
+pub struct SupremacyDrawing { rules: SeaRules }
+pub fn SupremacyDrawing.new(move rules: SeaRules) -> SupremacyDrawing { SupremacyDrawing { rules } }
+impl facts.sweep.Drawing for SupremacyDrawing {
+    fn looks_at(_drawing: SupremacyDrawing) -> Vec<facts.kit.Field> { [field for field in CONTROL_READS] }
+    fn put_lines(mut drawing: SupremacyDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let control: view facts.kit.TableAt = past.at(facts.kit.NAVAL_REGION_CONTROL)
+        if !control.complete() { out.blind(control.stand.refused("Naval supremacy is").why); return }
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.NAVAL_REGION_CONTROL)
+        if out.lit() || past.whole || moves.stood {
+            out.start_over()
+            for row in control.rows() { put_sides(drawing.rules, control, row, mut out) }
+            return
+        }
+        for row in moves.died { for side in SIDES { if side_of(control, row, side) is .Some(line) { out.put(line, .Absent) } } }
+        for row in moves.touched { put_sides(drawing.rules, control, row, mut out) }
+    }
+}
+priv const SIDES: [facts.shared.SideMeasure; 3] = [.Main, .Friendly, .Enemy]
+/// Nothing for an area whose number is too large for a line.
+priv fn side_of(control: facts.kit.TableAt, row: u32, side: facts.shared.SideMeasure) -> Option<u64> {
+    let key = control.key(row).low
+    facts.shared.side_line((key >> 32).to_u32(), key.to_u32(), side)
+}
+priv fn put_sides(rules: SeaRules, control: facts.kit.TableAt, row: u32, mut out: facts.kit.Points) {
+    let (.Some(main), .Some(friendly), .Some(enemy)) = (side_of(control, row, .Main), side_of(control, row, .Friendly), side_of(control, row, .Enemy)) else { return }
+    let own = Control.at(control, row)
+    let state = own.state(rules.minimum(control.key(row).low.to_u32()), rules.ratio)
+    if state is .Ok(.None) {
+        for line in [main, friendly, enemy] { out.put(line, .Absent) }
+        return
+    }
+    let told: facts.kit.Reading = match state {
+        .Ok(.Some(side)) => .Value(side.to_i64())
+        .Err(why) => .Missing(out.why(why))
+        .Ok(.None) => .Absent
+    }
+    out.put(main, told)
+    let ours = side_reading(own.friendly, own.refused, mut out)
+    out.put(friendly, ours)
+    let theirs = side_reading(own.enemy, own.refused, mut out)
+    out.put(enemy, theirs)
+}
+priv fn side_reading(units: Option<i64>, refused: Option<str>, mut out: facts.kit.Points) -> facts.kit.Reading {
+    if refused is .Some(why) { return .Missing(out.why(why)) }
+    if units is .Some(held) { .Value(held) } else { .Missing(out.why(CONTROL_OPERANDS_MISSING)) }
+}
+
+const EFFICIENCY: facts.kit.Field = facts.kit.REGIONAL_CONVOY_EFFICIENCY.field("efficiency")
+const CLIENT_CATEGORY: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("category")
+const CLIENT_OWNER: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("owner")
+const CLIENT_OTHER: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("other")
+const CLIENT_CLASS: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("route_class")
+const CLIENT_COUNTRY: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("route_country")
+const CLIENT_ROUTE_OTHER: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("route_other")
+const CLIENT_CONVOYS: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("convoys_assigned")
+const ORIGIN_LIST: facts.kit.Field = facts.kit.RESOURCE_ORIGINS.field("list")
+const ORIGIN_CONVOYS: facts.kit.Field = facts.kit.RESOURCE_ORIGINS.field("convoys_assigned")
+const ROUTE_KIND: facts.kit.Field = facts.kit.TRADE_ROUTES.field("kind")
+const ROUTE_FROM: facts.kit.Field = facts.kit.TRADE_ROUTES.field("from")
+const ROUTE_TO: facts.kit.Field = facts.kit.TRADE_ROUTES.field("to")
+const ROUTE_PATH: facts.kit.Field = facts.kit.TRADE_ROUTES.field("path")
+const CONVOYS_READS: [facts.kit.Field; 15] = [
+    EFFICIENCY, LINK_SLOT, CLIENT_CATEGORY, CLIENT_OWNER, CLIENT_OTHER, CLIENT_CLASS, CLIENT_COUNTRY, CLIENT_ROUTE_OTHER, CLIENT_CONVOYS
+    ORIGIN_LIST, ORIGIN_CONVOYS, ROUTE_KIND, ROUTE_FROM, ROUTE_TO, ROUTE_PATH
+]
+pub fn convoys_reads() -> Vec<facts.kit.Field> { [field for field in CONVOYS_READS] }
+
+pub const CONVOYS_REGION: u64 = 1
+pub const CONVOYS_EFFICIENCY: u64 = 2
+const CONVOYS_DECIMALS: [u8; 3] = [0, 0, 3]
+/// All convoys get through, in thousandths of a percent.
+const SAFE: i64 = 100_000
+/// What a line says while no convoys of a country cross a region.
+pub const NO_CONVOYS: str = "No convoy traffic crossed this sea region for this country at this hour"
+const CONVOYS_UNPLACED: str = "Convoy health cannot be placed on a country at this hour"
+const NEGATIVE_EFFICIENCY: str = "Recorded regional convoy efficiency is negative"
+const EFFICIENCY_MISSING: str = "Convoy efficiency in this region was not recorded"
+const ROUTE_NOT_RECORDED: str = "A convoy route was not recorded at this hour"
+const PORTS_NOT_RECORDED: str = "A naval convoy route's ports were not recorded at this hour"
+const PATH_UNREADABLE: str = "A convoy route's sea-region path could not be decoded at this hour"
+const PATH_CUT: str = "A convoy route's sea-region path could not be decoded at this hour: a list of u32 ends inside an item"
+
+/// How safe a region is for a country's convoys. `Unrecorded`: the recording has a row for it without a figure.
+@derive(Copy, Eq)
+priv enum Health { Units(i64), Unrecorded }
+/// Two countries of the game may stand for one slot: the worse counts, and one that is not known hides the other.
+priv fn Health.and(health: Health, other: Health) -> Health {
+    if health is .Units(units) && other is .Units(more) { return .Units(std.num.min(units, more)) }
+    .Unrecorded
+}
+priv fn Health.reason(health: Health) -> Option<str> {
+    match health {
+        .Units(units) => if units < 0 { .Some(NEGATIVE_EFFICIENCY) } else { .None }
+        .Unrecorded => .Some(EFFICIENCY_MISSING)
+    }
+}
+
+/// Why convoy health cannot be told at the hour of the tables.
+priv fn convoys_refused(efficiency: facts.kit.TableAt, links: facts.kit.TableAt) -> Option<value.missing.Missing> {
+    if !efficiency.complete() { return .Some(efficiency.stand.refused("Convoy health is")) }
+    if !links.complete() { .Some(value.missing.Missing.whole(CONVOYS_UNPLACED)) } else { .None }
+}
+/// The figures that the recording has for regions, by slot and region, each once.
+priv fn recorded_health(tables: facts.kit.Tables, which: facts.kit.Which) -> Vec<(u64, Health)> {
+    let efficiency: view facts.kit.TableAt = tables.at(facts.kit.REGIONAL_CONVOY_EFFICIENCY)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let told: Vec<(u64, Health)> = []
+    // The rows of a country follow each other.
+    let (country, slot): (Option<u32>, Option<u32>) = (.None, .None)
+    for row in efficiency.rows() {
+        let key = efficiency.key(row).low
+        if country != .Some((key >> 32).to_u32()) {
+            country = .Some((key >> 32).to_u32())
+            slot = facts.kit.slot_of(links, (key >> 32).to_u32())
+        }
+        let .Some(own) = slot else { continue }
+        if own == EVERY_VIEWER || key.to_u32() == UNKNOWN_TRAFFIC || !which.takes_country(own) { continue }
+        told.push(((own.to_u64() << 32) | (key & 0xffff_ffff), if efficiency.number(EFFICIENCY, row) is .Some(units) { .Units(units) } else { .Unrecorded }))
+    }
+    told.sort_by { a, b => a.0.cmp(b.0) }
+    let each: Vec<(u64, Health)> = Vec.with_capacity(told.len())
+    for held in told {
+        let last = each.len()
+        if last > 0 && each[last - 1].0 == held.0 { each[last - 1] = (held.0, each[last - 1].1.and(held.1)) } else { each.push(held) }
+    }
+    each
+}
+
+/// Which regions convoys cross. `crossed`: slot times 2^32 and region, in rising order, each once. `refused`: why nobody knows it of any country.
+/// `unknown`: by slot, why nobody knows all of its regions.
+priv struct Traffic { crossed: Vec<u64>, refused: Option<str>, unknown: Vec<(u32, str)> }
+priv fn Traffic.at(tables: facts.kit.Tables, which: facts.kit.Which) -> Traffic {
+    let traffic = Traffic { crossed: [], refused: .None, unknown: [] }
+    for (table, subject) in [(facts.kit.CONVOY_CLIENTS, "Convoy clients were"), (facts.kit.RESOURCE_ORIGINS, "Resource origins were"), (facts.kit.TRADE_ROUTES, "Trade routes were")] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { traffic.refused = .Some(held.stand.refused(subject).why); return traffic }
+    }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let routes: view facts.kit.TableAt = tables.at(facts.kit.TRADE_ROUTES)
+    let clients: view facts.kit.TableAt = tables.at(facts.kit.CONVOY_CLIENTS)
+    for row in clients.rows() {
+        let .Some(client) = client_at(clients, row) else { continue }
+        if client.convoys == 0 { continue }
+        // The owner's convoys bring supplies and imports; what was lent or bought travels in those of the other country.
+        let country = match client.category {
+            1 | 2 => client.owner
+            4 | 6 => client.other
+            _ => continue
+        }
+        if facts.kit.slot_of(links, country) is .Some(slot) && which.takes_country(slot) { traffic.follow(routes, slot, client.route) }
+    }
+    let origins: view facts.kit.TableAt = tables.at(facts.kit.RESOURCE_ORIGINS)
+    for row in origins.rows() {
+        let list = number_within(origins, ORIGIN_LIST, row, 255)
+        if list != .Some(0) || (origins.small_number(ORIGIN_CONVOYS, row) ?? 0) == 0 { continue }
+        let key = origins.key(row).low
+        let country = key.to_u32()
+        if facts.kit.slot_of(links, country) is .Some(slot) && which.takes_country(slot) { traffic.follow(routes, slot, route_key(country, 0, (key >> 32).to_u32())) }
+    }
+    traffic.crossed.sort_u64()
+    traffic.crossed.dedup()
+    traffic.unknown.sort_by_key { held => held.0 }
+    traffic
+}
+@derive(Copy)
+priv struct Client { category: i64, owner: u32, other: u32, route: record.file.Key, convoys: i32 }
+/// A client of which something is not known is passed over.
+priv fn client_at(clients: facts.kit.TableAt, row: u32) -> Option<Client> {
+    let category = number_within(clients, CLIENT_CATEGORY, row, 255)?
+    let owner = number_u32(clients, CLIENT_OWNER, row)?
+    let other = number_u32(clients, CLIENT_OTHER, row)?
+    let class = number_within(clients, CLIENT_CLASS, row, 255)?
+    let country = number_u32(clients, CLIENT_COUNTRY, row)?
+    let route_other = number_u32(clients, CLIENT_ROUTE_OTHER, row)?
+    let convoys = clients.small_number(CLIENT_CONVOYS, row)?
+    .Some(Client { category, owner, other, route: route_key(country, class.to_u8(), route_other), convoys })
+}
+priv fn route_key(country: u32, class: u8, other: u32) -> record.file.Key { record.file.Key { high: country.to_u64() >> 24, low: (country.to_u64() << 40) | (class.to_u64() << 32) | other.to_u64() } }
+/// A route over sea.
+priv const NAVAL_ROUTE: i64 = 2
+/// Notes the regions that a route crosses, or why nobody knows them.
+priv fn Traffic.follow(mut traffic: Traffic, routes: facts.kit.TableAt, slot: u32, route: record.file.Key) {
+    if slot == EVERY_VIEWER { return }
+    let .Some(row) = routes.find(route.high, route.low) else { traffic.miss(slot, ROUTE_NOT_RECORDED); return }
+    let (kind, from, to) = (number_within(routes, ROUTE_KIND, row, 255), number_u32(routes, ROUTE_FROM, row), number_u32(routes, ROUTE_TO, row))
+    if kind is .None || from is .None || to is .None { traffic.miss(slot, ROUTE_NOT_RECORDED); return }
+    // The game cleared any other: it crosses no sea.
+    if kind != .Some(NAVAL_ROUTE) { return }
+    let .Some(path) = routes.bytes(ROUTE_PATH, row) else { traffic.miss(slot, PATH_UNREADABLE); return }
+    if path.len() % 4 != 0 { traffic.miss(slot, PATH_CUT); return }
+    if path.is_empty() && (from == .Some(0) || to == .Some(0)) { traffic.miss(slot, PORTS_NOT_RECORDED); return }
+    for at in 0..path.len() / 4 {
+        let area = std.bytes.load_u32_le(path, at * 4)
+        if area != UNKNOWN_TRAFFIC { traffic.crossed.push((slot.to_u64() << 32) | area.to_u64()) }
+    }
+}
+/// The first reason is the one that is told.
+priv fn Traffic.miss(mut traffic: Traffic, slot: u32, why: str) { if !traffic.unknown.any({ held => held.0 == slot }) { traffic.unknown.push((slot, why.clone())) } }
+
+/// Every region of a country with what is known of it: where nothing was recorded but a route crosses, all get through.
+priv fn health_with(recorded: [(u64, Health)], crossed: [u64]) -> Vec<(u64, Health)> {
+    let all: Vec<(u64, Health)> = Vec.with_capacity(recorded.len() + crossed.len())
+    let (held, way) = (0u64, 0u64)
+    while held < recorded.len() || way < crossed.len() {
+        if way == crossed.len() || (held < recorded.len() && recorded[held].0 <= crossed[way]) {
+            if way < crossed.len() && recorded[held].0 == crossed[way] { way += 1 }
+            all.push(recorded[held])
+            held += 1
+        } else {
+            all.push((crossed[way], .Units(SAFE)))
+            way += 1
+        }
+    }
+    all
+}
+
+/// `naval.convoys`: how many of a country's convoys get through each sea region that one of its routes crosses. A region that the
+/// recording names no efficiency for but that a route crosses is safe. The key is the slot and the region, the one id the region.
+///
+/// In a frame: nothing while no figure, client or route moves. Else a pass over the clients, and the regions of the asked countries' routes.
+pub fn convoys(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if convoys_refused(tables.at(facts.kit.REGIONAL_CONVOY_EFFICIENCY), tables.at(facts.kit.COUNTRY_LINKS)) is .Some(why) { return facts.kit.Answer.refused(at, CONVOYS_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, CONVOYS_DECIMALS)
+    let recorded = recorded_health(tables, which)
+    let traffic = Traffic.at(tables, which)
+    for (key, health) in health_with(recorded, traffic.crossed) {
+        let area = key & 0xffff_ffff
+        answer.keys.push(facts.kit.RowKey { high: key >> 32, low: area })
+        answer.ids.push(.Number(area))
+        answer.push(0, .Known((key >> 32).to_i64()))
+        answer.push(CONVOYS_REGION, .Known(area.to_i64()))
+        answer.push(CONVOYS_EFFICIENCY, if health.reason() is .Some(why) { facts.kit.Figure.missing(why) } else if health is .Units(units) { .Known(units) } else { .Nothing })
+    }
+    answer
+}
+/// `5>12`: the slot and the region.
+pub fn convoys_key(key: facts.kit.RowKey) -> str { "${key.high}>${key.low}" }
+
+/// Lines of `naval.convoys`, by slot times 2^32 and region, in thousandths of a percent.
+///
+/// It keeps the regions that routes cross for as long as no client or route moves: in most hours only figures do, and then only their lines are
+/// put in again. Rust worked all of it out anew in every such hour.
+pub struct ConvoysDrawing { crossed: Vec<u64>, countries: Vec<(u32, u32)> }
+pub fn ConvoysDrawing.new() -> ConvoysDrawing { ConvoysDrawing { crossed: [], countries: [] } }
+impl facts.sweep.Drawing for ConvoysDrawing {
+    fn looks_at(_drawing: ConvoysDrawing) -> Vec<facts.kit.Field> { convoys_reads() }
+    fn put_lines(mut drawing: ConvoysDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let efficiency: view facts.kit.TableAt = past.at(facts.kit.REGIONAL_CONVOY_EFFICIENCY)
+        let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
+        if convoys_refused(efficiency, links) is .Some(refused) { out.blind(refused.why); return }
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.REGIONAL_CONVOY_EFFICIENCY)
+        if out.lit() || past.whole || moves.stood || [facts.kit.COUNTRY_LINKS, facts.kit.CONVOY_CLIENTS, facts.kit.RESOURCE_ORIGINS, facts.kit.TRADE_ROUTES].any({ table => stirred(past, table) }) {
+            let traffic = Traffic.at(past.tables, .All)
+            out.start_over()
+            for (key, health) in health_with(recorded_health(past.tables, .All), traffic.crossed) { let told = health_reading(health, mut out); out.put(key, told) }
+            if traffic.refused is .Some(why) { let told: facts.kit.Reading = .Missing(out.why(why)); out.put(UNKNOWN_TRAFFIC_OF_ALL, told) }
+            for held in traffic.unknown { let told: facts.kit.Reading = .Missing(out.why(held.1)); out.put((held.0.to_u64() << 32) | UNKNOWN_TRAFFIC.to_u64(), told) }
+            drawing.crossed = traffic.crossed.clone()
+            drawing.countries.clear()
+            for row in links.rows() { if number_u32(links, LINK_SLOT, row) is .Some(slot) { drawing.countries.push((slot, links.key(row).low.to_u32())) } }
+            drawing.countries.sort()
+            return
+        }
+        for row in moves.all() {
+            let key = efficiency.key(row).low
+            let area = key.to_u32()
+            let .Some(slot) = facts.kit.slot_of(links, (key >> 32).to_u32()) else { continue }
+            if slot == EVERY_VIEWER || area == UNKNOWN_TRAFFIC { continue }
+            let line = (slot.to_u64() << 32) | area.to_u64()
+            let told: facts.kit.Reading = if drawing.health_now(efficiency, slot, area) is .Some(health) { health_reading(health, mut out) } else { .Absent }
+            out.put(line, told)
+        }
+    }
+}
+/// What is known of a region for a slot, whichever numbers of the game stand for it.
+priv fn ConvoysDrawing.health_now(drawing: ConvoysDrawing, efficiency: facts.kit.TableAt, slot: u32, area: u32) -> Option<Health> {
+    let told: Option<Health> = .None
+    let at = drawing.countries.view_of().partition_point({ held => held.0 < slot })
+    while at < drawing.countries.len() && drawing.countries[at].0 == slot {
+        if efficiency.find(0, (drawing.countries[at].1.to_u64() << 32) | area.to_u64()) is .Some(row) {
+            let own: Health = if efficiency.number(EFFICIENCY, row) is .Some(units) { .Units(units) } else { .Unrecorded }
+            told = .Some(if told is .Some(before) { before.and(own) } else { own })
+        }
+        at += 1
+    }
+    if told is .Some(_) { return told }
+    let line = (slot.to_u64() << 32) | area.to_u64()
+    let place = drawing.crossed.view_of().partition_point({ held => held < line })
+    if place < drawing.crossed.len() && drawing.crossed[place] == line { .Some(.Units(SAFE)) } else { .None }
+}
+priv fn health_reading(health: Health, mut out: facts.kit.Points) -> facts.kit.Reading {
+    if health.reason() is .Some(why) { return .Missing(out.why(why)) }
+    if health is .Units(units) { .Value(units) } else { .Absent }
+}
+/// Stands in a line's key for the region: the line then holds, while there is one, the reason why nobody knows which regions the country's
+/// convoys cross.
+pub const UNKNOWN_TRAFFIC: u32 = std.u32.MAX
+/// The line that holds such a reason for every country: `EVERY_VIEWER` in the place of the slot, and region 0.
+pub const UNKNOWN_TRAFFIC_OF_ALL: u64 = 0xffff_ffff_0000_0000
+
+const MINE_AMOUNT: facts.kit.Field = facts.kit.NAVAL_REGIONAL_MINES.field("amount")
+const MINES_READS: [facts.kit.Field; 2] = [MINE_AMOUNT, LINK_SLOT]
+pub fn mines_reads() -> Vec<facts.kit.Field> { [field for field in MINES_READS] }
+
+pub const MINES_REGION: u64 = 0
+pub const MINES_TOTAL: u64 = 1
+pub const MINES_UNKNOWN_OWNERS: u64 = 2
+const MINES_DECIMALS: [u8; 3] = [0, 5, 0]
+/// The place of the column that stands for all countries, in the descriptor.
+const MINES_FAMILY: u64 = 4
+const NEGATIVE_MINES: str = "Recorded mine count is negative"
+const OWNER_EXTENT_SHORT: str = "This country's minefields were not recorded past its extent at this hour"
+const OWNER_EXTENTS_DISAGREE: str = "This country's minefields were recorded with more than one extent at this hour"
+const TOO_MANY_MINES: str = "Recorded mine count overflows Fixed"
+const AMOUNT_MISSING: str = "This mine amount was not recorded"
+const MINES_UNPLACED: str = "Minefields cannot be placed on a country at this hour"
+
+/// The mines of a country. `extent`: regions from this number on were not recorded. `from`, `to`: its fields, which stand by region.
+priv struct Layer { slot: Option<u32>, extent: Option<u32>, extents: u32, from: u64, to: u64, next: u64 }
+priv struct Minefield { area: u32, amount: Option<i64> }
+/// Whether nobody knows if the country has mines in an area that no field of it lies in.
+priv fn Layer.is_short(layer: Layer, area: u32) -> bool { if layer.extents == 1 && layer.extent is .Some(extent) { extent <= area } else { true } }
+
+/// Some amounts of an area on their way into a figure. The first of these reasons is told.
+priv struct Heap { sum: game.number.Wide, is_negative: bool, is_missing: bool, disagrees: bool, is_short: bool }
+priv fn Heap.nothing() -> Heap { Heap { sum: game.number.Wide.from_i64(0), is_negative: false, is_missing: false, disagrees: false, is_short: false } }
+priv fn Heap.add(mut heap: Heap, amount: Option<i64>) {
+    if amount is .Some(units) {
+        if units < 0 { heap.is_negative = true } else { heap.sum = heap.sum.wrapping_add(game.number.Wide.from_i64(units)) }
+    } else { heap.is_missing = true }
+}
+priv fn Heap.figure(heap: Heap) -> facts.kit.Figure {
+    if heap.is_negative { return facts.kit.Figure.missing(NEGATIVE_MINES) }
+    if heap.is_missing { return facts.kit.Figure.missing(AMOUNT_MISSING) }
+    if heap.disagrees { return facts.kit.Figure.missing(OWNER_EXTENTS_DISAGREE) }
+    if heap.is_short { return facts.kit.Figure.missing(OWNER_EXTENT_SHORT) }
+    if (try heap.sum.to_i64()) is .Ok(units) { .Known(units) } else { facts.kit.Figure.missing(TOO_MANY_MINES) }
+}
+
+/// `naval.mines`: the minefields of each sea region that has any. Behind the three figures comes one for each country that laid mines
+/// anywhere, by slot: `answer.parts[at].key` is `part:5`, and so is its id the slot. The key is the region alone, the one id too.
+///
+/// In a frame: nothing while no field moves, which most hours do not. Else a pass over the fields, and a look at each country for each region.
+pub fn mines(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_REGIONAL_MINES)
+    if !table.complete() { return facts.kit.Answer.refused(at, MINES_DECIMALS, table.stand.refused("Minefields are")) }
+    let answer = facts.kit.Answer.new(at, MINES_DECIMALS)
+    let rows = table.rows()
+    if rows.is_empty() { return answer }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if !links.complete() { return facts.kit.Answer.refused(at, MINES_DECIMALS, value.missing.Missing.whole(MINES_UNPLACED)) }
+    // By country: first how far its list goes, then its fields.
+    let (layers, fields): (Vec<Layer>, Vec<Minefield>) = ([], [])
+    let country: Option<u32> = .None
+    for row in rows {
+        let key = table.key(row)
+        let owner = ((key.high << 31) | (key.low >> 33)).to_u32()
+        if country != .Some(owner) {
+            country = .Some(owner)
+            layers.push(Layer { slot: facts.kit.slot_of(links, owner), extent: .None, extents: 0, from: fields.len(), to: fields.len(), next: fields.len() })
+        }
+        let own = layers.len() - 1
+        if (key.low >> 32) & 1 == 0 {
+            layers[own].extent = .Some(key.low.to_u32())
+            layers[own].extents += 1
+        } else {
+            fields.push(Minefield { area: key.low.to_u32(), amount: table.number(MINE_AMOUNT, row) })
+            layers[own].to = fields.len()
+        }
+    }
+    let areas: Vec<u32> = [field.area for field in fields]
+    areas.sort()
+    areas.dedup()
+    if areas.is_empty() { return answer }
+    let slots: Vec<u32> = []
+    for layer in layers { if layer.slot is .Some(slot) && layer.to > layer.from { slots.push(slot) } }
+    slots.sort()
+    slots.dedup()
+    let parts: Vec<u64> = []
+    for slot in slots { parts.push(answer.add_part(MINES_FAMILY, "part:$slot", .Number(slot.to_u64()), .Decimal(5))) }
+    // For each layer the column of its country, if that has one.
+    let columns: Vec<Option<u64>> = [if layer.slot is .Some(slot) { slots.find_index({ held => held == slot }) } else { .None } for layer in layers]
+    for area in areas { put_mines(mut answer, area, mut layers, fields, columns, parts) }
+    answer
+}
+/// The row of an area. Areas come in rising order, so each layer goes on where it stopped.
+priv fn put_mines(mut answer: facts.kit.Answer, area: u32, mut layers: Vec<Layer>, fields: [Minefield], columns: [Option<u64>], parts: [u64]) {
+    let total = Heap.nothing()
+    let heaps: Vec<Heap> = [Heap.nothing() for _ in parts]
+    let unknown: i64 = 0
+    for at in 0..layers.len() {
+        while layers[at].next < layers[at].to && fields[layers[at].next].area < area { layers[at].next += 1 }
+        let is_there = layers[at].next < layers[at].to && fields[layers[at].next].area == area
+        let is_short = !is_there && layers[at].is_short(area)
+        if is_there { total.add(fields[layers[at].next].amount) }
+        if layers[at].slot is .None || is_short { unknown += 1 }
+        let .Some(place) = columns[at] else { continue }
+        if is_there { heaps[place].add(fields[layers[at].next].amount) } else if layers[at].extents > 1 { heaps[place].disagrees = true } else if is_short { heaps[place].is_short = true }
+    }
+    answer.keys.push(facts.kit.RowKey { high: 0, low: area.to_u64() })
+    answer.ids.push(.Number(area.to_u64()))
+    answer.push(MINES_REGION, .Known(area.to_i64()))
+    let is_whole = total.is_negative || total.is_missing || unknown == 0
+    answer.push(MINES_TOTAL, if is_whole { total.figure() } else { facts.kit.Figure.missing("${value.format.counted(unknown, "country", "countries")} had unrecorded minefields here") })
+    answer.push(MINES_UNKNOWN_OWNERS, .Known(unknown))
+    for at in 0..parts.len() { answer.push(parts[at], heaps[at].figure()) }
+}
+/// The columns of the countries are called by their slots. A view has the countries' names.
+pub fn mines_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames {
+    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
+    for part in answer.parts {
+        names.labels.push(known_or(if part.id is .Number(slot) { "$slot" } else { part.key }, part.key))
+        names.paints.push(.None)
+        names.arts.push(.None)
+    }
+    names
+}
+
+pub fn sea_regions_reads() -> Vec<facts.kit.Field> { [facts.kit.WEATHER_REGIONS.rows()] }
+/// `naval.sea-regions`: every region with weather that the game's files do not call land. It has a name and no figure.
+///
+/// In a frame: nothing. The regions are the same in every hour of a campaign.
+pub fn sea_regions(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
+    if !table.complete() { return facts.kit.Answer.refused(at, [], table.stand.refused("Sea regions are")) }
+    let answer = facts.kit.Answer.new(at, [])
+    for row in table.rows() {
+        let area = table.key(row).low.to_u32()
+        if is_land(area) { continue }
+        answer.keys.push(facts.kit.RowKey { high: 0, low: area.to_u64() })
+        answer.ids.push(.Number(area.to_u64()))
+    }
+    answer
+}
+/// Only what the files are sure of.
+priv fn is_land(area: u32) -> bool needs { facts.kit.Content } {
+    let told = facts.kit.Content.strategic_area(area)
+    if told is .Ok(.Some(held)) && held.sea is .Ok(sea) { !sea } else { false }
+}
+
+/// The names of regions, for each of the four datasets above: their rows have the region as their one id. `unlisted`: what is said of a
+/// region that the game's files do not have, `NOT_A_REGION` or, for mines, `NOT_A_SEA_REGION`.
+///
+///     facts.naval.region_names(answer, rows, facts.naval.NOT_A_REGION).texts[0]
+pub fn region_names(answer: facts.kit.Answer, rows: [u32], unlisted: str) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows { names.texts[0].push(.Some(region_name(if answer.ids[row.to_u64()] is .Number(area) { area.to_u32() } else { 0 }, unlisted))) }
+    names
+}
+/// The name of one region out of the game's files, for a view that shows regions without rows.
+pub fn region_name(area: u32, unlisted: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.kit.Content.strategic_area(area) {
+        .Err(why) => unnamed_region(area, why)
+        .Ok(.None) => unnamed_region(area, unlisted)
+        .Ok(.Some(held)) => {
+            let name = facts.kit.text_of(held.name_key)
+            let unread: Option<str> = match name {
+                .Known(_) => .None
+                .Part { reason, .. } => .Some(reason.text().to_owned())
+                .Absent { reason, .. } => .Some(reason.text().to_owned())
+            }
+            if unread is .Some(why) { unnamed_region(area, why) } else { name }
+        }
+    }
+}
+/// `Region 12`, with the reason why that is all that can be said. Views use it for regions that somebody chose and no row names.
+pub fn unnamed_region(number: u32, why: str) -> value.Value<value.Text> {
+    let reason = value.Reason.of(why)
+    if (try value.Text.of("Region $number")) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+pub const NOT_A_REGION: str = "This strategic region is not in the recording's game content"
+pub const NOT_A_SEA_REGION: str = "This sea region is not in the recording's game content"

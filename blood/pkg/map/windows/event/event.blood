@@ -1,0 +1,140 @@
+/// The window of an event of a country or of the news, with its picture, its text and its options. Unit N1 writes it.
+namespace map.windows.event
+
+@derive(Eq)
+pub struct Choice { pub text: Result<str, str>, pub is_chosen: bool }
+
+/// What an event says. Each `Err` is the reason that takes the place of the words. The fields are those of `facts.politics.EventShown`, which a row
+/// of the feed carries (`EventShown.of(subject)`); this package doesn't know that one.
+@derive(Eq)
+pub struct Shown {
+    pub is_news: bool
+    /// Whether the options that the player was offered were recorded, and not only the chosen one.
+    pub is_offered: bool
+    pub title: Result<str, str>
+    pub description: Result<str, str>
+    /// A sprite's name.
+    pub picture: Result<str, str>
+    /// The sprite for an event whose picture nobody has.
+    pub stand_in: str
+    /// Without any, the game's `OK` stands there and says why.
+    pub choices: Vec<Choice>
+    pub note: Option<str>
+    /// The countries that saw a piece of news, by name.
+    pub seen: Vec<str>
+}
+
+priv const COUNTRY_WINDOW: str = "EventWindow"
+priv const NEWS_WINDOW: str = "EventWindow_News"
+priv const TITLE: str = "top_Window/Title"
+priv const DESCRIPTION: str = "midsection/Description"
+priv const CHOICES: str = "bottom_Window/options_grid"
+priv const CHOICE: str = "event_option_entry"
+priv const CHOICE_TEXT: str = "Name"
+/// How pale the choices are that nobody made.
+priv const NOT_CHOSEN: [f32; 4] = [1.0, 1.0, 1.0, 0.45]
+/// Between the text of a piece of news and its choices, and how high one of these is.
+priv const CHOICES_GAP: i32 = 12
+priv const CHOICE_HEIGHT: i32 = 47
+pub const NO_CHOICES: str = "No option offered or chosen is recorded for this event."
+priv const NOT_OFFERED: str = "The options offered are recorded only for the player's own event windows; this shows the option chosen."
+/// What the game writes on the button of an event without choices.
+pub const FALLBACK_CHOICE: str = "BUTTON_OK"
+
+fn Shown.window(shown: Shown) -> str { if shown.is_news { NEWS_WINDOW } else { COUNTRY_WINDOW } }
+fn Shown.picture_path(shown: Shown) -> str { if shown.is_news { "top_Window/event_picture" } else { "bottom_Window/event_picture" } }
+
+/// Words as the window shows them; none where they are not known. The files write a new line as `\\n`, and the game's fonts lack the sign of three dots.
+fn printed(value: Result<str, str>) -> str { match value { .Ok(words) => std.text.replace(std.text.replace(words, "\\n", "\n"), "\u{2026}", "..."), .Err(_) => "" } }
+fn countries(count: u64) -> str { if count == 1 { "Seen By 1 Country" } else { "Seen By $count Countries" } }
+/// A tooltip that says nothing, for what is not known: the reason goes to the page.
+priv fn unknown(why: str) -> map.windows.host.Hover { map.windows.host.Hover { missing: [why.clone()] } }
+
+pub struct EventWindow { pub form: map.windows.host.Form }
+pub fn EventWindow.new() -> EventWindow { EventWindow { form: map.windows.host.Form.new() } }
+/// Writes the event. The window is as high as its text and its options need.
+///
+///     let window = EventWindow.new()                                  // when it is opened
+///     match window.show(given, shown, view_)? { .New => panel.show(window.form), .Same => (), .Waits => ask(window.form.take_wanted()) }
+///
+/// An event never changes, so this is called again only for another scale or when pictures came. Budget: 0.2 ms the first time, 10 us later.
+pub fn EventWindow.show(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    window.form.begin(given, shown.window(), view_)
+    let (title, description) = (printed(shown.title), printed(shown.description))
+    window.form.text(given, TITLE, title)
+    window.form.text(given, DESCRIPTION, description)
+    window.form.hide("top_Window/btn_minimize")
+    if shown.title is .Err(why) { window.form.hover(TITLE, unknown(why)) }
+    if shown.description is .Err(why) { window.form.hover(DESCRIPTION, unknown(why)) }
+    let (picture, missing) = shown.picture_shown(window.form, given)
+    window.form.sprite(given, shown.picture_path(), picture)
+    if missing is .Some(why) { window.form.hover(shown.picture_path(), unknown(why)) } else if shown.is_news { window.form.hover(shown.picture_path(), map.windows.host.Hover { title: countries(shown.seen.len()), body: .Some(std.text.join(shown.seen, ", ")) }) }
+    window.fit(given, shown, description)
+    window.form.lay(given)
+
+    window.form.tell(map.windows.host.Told { title: .Some(title) })
+    window.form.say(TITLE, "Title", shown.title.clone())
+    window.form.say(DESCRIPTION, "Description", if shown.description is .Err(why) { .Err(why.clone()) } else { .Ok(description) })
+    if missing is .Some(why) { window.form.say(shown.picture_path(), "Picture", .Err(why.clone())) }
+    if shown.is_news { window.form.say("seen", "Seen By", .Ok("${countries(shown.seen.len())} \u{b7} ${std.text.join(shown.seen, ", ")}")) }
+    window.write_choices(given, shown)
+    window.form.finish(given)?
+}
+/// The sprite of the event's picture, and why it is another one than its own.
+priv fn Shown.picture_shown(shown: Shown, form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> (str, Option<str>) {
+    match shown.picture {
+        .Ok(sprite) => if form.first_sprite(given, [sprite.clone()]) is .Some(own) { (own, .None) } else { (shown.stand_in.clone(), .Some("The picture $sprite is not in the installed interface or the recorded mods.")) }
+        .Err(why) => (shown.stand_in.clone(), .Some(why.clone()))
+    }
+}
+
+/// How wide and high the files make a container, and where they put it.
+priv fn room_of(form: map.windows.host.Form, path: str) -> Option<([i32; 2], [i32; 2])> {
+    let own = form.element(path)?.container()?
+    .Some(([own.position.x.value, own.position.y.value], [own.size.size[0].value, own.size.size[1].value]))
+}
+/// Makes room for the whole text: the choices move down, and the window grows if it is too low for them. The window of a country gives its middle
+/// part the height of the text, that of the news leaves it as it is.
+fn EventWindow.fit(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, description: str) {
+    let .Some(height) = window.form.text_height(given, DESCRIPTION, description) else { return }
+    let (.Some(middle), .Some(bottom), .Some(whole)) = (room_of(window.form, "midsection"), room_of(window.form, "bottom_Window"), room_of(window.form, "")) else { return }
+    let top = middle.0[1]
+    let below = top.saturating_add(height)
+    if shown.is_news {
+        let .Some(element) = window.form.element(DESCRIPTION) else { return }
+        let .Some(box_) = element.text_box() else { return }
+        below = below.saturating_add(box_.position[1].saturating_add(CHOICES_GAP))
+    } else { window.form.resize(given, "midsection", [middle.1[0], height]) }
+    window.form.move_to("bottom_Window", [bottom.0[0], below])
+    let choices = std.num.min(std.num.max(shown.choices.len(), 1), std.i32.MAX.to_u64()).to_i32().saturating_mul(CHOICE_HEIGHT)
+    let needed = below.saturating_add(if shown.is_news { choices } else { std.num.max(bottom.1[1], choices) })
+    if needed > whole.1[1] { window.form.resize(given, "", [whole.1[0], needed]) }
+}
+
+/// The choices in their grid, the one that was made brighter than the others. An event without any has the game's `OK`.
+priv fn EventWindow.write_choices(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown) needs { sys.maths.C, sys.maths.C64 } {
+    let choices = shown.choices.clone()
+    let instead: Option<map.windows.host.Hover> = .None
+    if choices.is_empty() {
+        let label: str = if given.texts.get(FALLBACK_CHOICE) is .Some(own) { own.to_owned() } else { FALLBACK_CHOICE }
+        choices.push(Choice { text: .Ok(label), is_chosen: false })
+        instead = .Some(if shown.note is .Some(note) { map.windows.host.Hover { title: note.clone() } } else { unknown(NO_CHOICES) })
+        window.form.say(CHOICES, "Options", if shown.note is .Some(note) { .Ok(note.clone()) } else { .Err(NO_CHOICES.clone()) })
+    }
+    let called: Option<str> = if window.form.element(CHOICES) is .Some(grid) { .Some(grid.path.clone()) } else { .None }
+    if called is .None { window.form.fail_with(.Refused("Window '${shown.window()}' has no '$CHOICES'.")) }
+    if called is .Some(path) && window.form.holder(CHOICES) is .None {
+        window.form.warn("$path: the options are not laid out by the installed interface.")
+        return
+    }
+    if !shown.is_offered && instead is .None { window.form.say(CHOICES, "Options offered", .Err(NOT_OFFERED.clone())) }
+    for at in 0..choices.len() { window.form.say("option:$at", if choices[at].is_chosen { "Chosen option" } else { "Option" }, choices[at].text.clone()) }
+    let any_chosen = std.slice.any(choices, { own => own.is_chosen })
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "option:$at", of: .Window(CHOICE.clone()) } for at in 0..choices.len()]
+    window.form.rows(given, CHOICES, asks) { at, mut row =>
+        row.text(given, CHOICE_TEXT, printed(choices[at].text))
+        if any_chosen && !choices[at].is_chosen { row.change(CHOICE_TEXT) { mut own => own.color = .Some(NOT_CHOSEN) } }
+        if instead is .Some(hover) { row.hover(CHOICE_TEXT, hover.clone()) } else if choices[at].text is .Err(why) { row.hover(CHOICE_TEXT, unknown(why)) }
+        row.closes(CHOICE)
+    }
+}

@@ -1,0 +1,59 @@
+/// The game's windows that open over the page, for whoever keeps them side by side (A5). Each unit adds the case of its own window, in the order of
+/// the names, and its line below.
+namespace map.windows
+
+/// What the windows over the map show that are still closed, for `Sprites.read_asked` behind the first whole picture, or as soon as one of them waits for its art. Once a load.
+pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) {
+    map.windows.controls.want_later(basis, mut out)
+    map.windows.land_combat.host.want_later(basis, mut out)
+    map.windows.regions.want_later(basis, mut out)
+}
+
+pub enum AnyWindow {
+    Division(Box<map.windows.division.DivisionWindow>)
+    Equipment(Box<map.windows.equipment.EquipmentWindow>)
+    Event(Box<map.windows.event.EventWindow>)
+    Organisation(Box<map.windows.organisation.OrganisationWindow>)
+    Refusal(Box<map.windows.host.RefusalWindow>)
+    Simulated(Box<map.windows.simulated.BattleWindow>)
+}
+/// What all of them have: the form with the finished window. How one is filled in differs, so for that match the case and call its `show`.
+pub fn AnyWindow.form(window: AnyWindow) -> view map.windows.host.Form from { window } {
+    if division_of(window) is .Some(own) { return form_of_division(own) }
+    if equipment_of(window) is .Some(own) { return form_of_equipment(own) }
+    if event_of(window) is .Some(own) { return form_of_event(own) }
+    if organisation_of(window) is .Some(own) { return form_of_organisation(own) }
+    if simulated_of(window) is .Some(own) { return form_of_simulated(own) }
+    let .Some(own) = refusal_of(window) else { assert false }
+    form_of_refusal(own)
+}
+priv fn division_of(window: AnyWindow) -> Option<view Box<map.windows.division.DivisionWindow>> from { window } { match window { .Division(own) => .Some(own), _ => .None } }
+priv fn form_of_division(own: Box<map.windows.division.DivisionWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.division.DivisionWindow = own.view()
+    window.form
+}
+priv fn equipment_of(window: AnyWindow) -> Option<view Box<map.windows.equipment.EquipmentWindow>> from { window } { match window { .Equipment(own) => .Some(own), _ => .None } }
+priv fn form_of_equipment(own: Box<map.windows.equipment.EquipmentWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.equipment.EquipmentWindow = own.view()
+    window.form
+}
+priv fn event_of(window: AnyWindow) -> Option<view Box<map.windows.event.EventWindow>> from { window } { match window { .Event(own) => .Some(own), _ => .None } }
+priv fn form_of_event(own: Box<map.windows.event.EventWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.event.EventWindow = own.view()
+    window.form
+}
+priv fn organisation_of(window: AnyWindow) -> Option<view Box<map.windows.organisation.OrganisationWindow>> from { window } { match window { .Organisation(own) => .Some(own), _ => .None } }
+priv fn form_of_organisation(own: Box<map.windows.organisation.OrganisationWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.organisation.OrganisationWindow = own.view()
+    window.form
+}
+priv fn refusal_of(window: AnyWindow) -> Option<view Box<map.windows.host.RefusalWindow>> from { window } { match window { .Refusal(own) => .Some(own), _ => .None } }
+priv fn form_of_refusal(own: Box<map.windows.host.RefusalWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.host.RefusalWindow = own.view()
+    window.form
+}
+priv fn simulated_of(window: AnyWindow) -> Option<view Box<map.windows.simulated.BattleWindow>> from { window } { match window { .Simulated(own) => .Some(own), _ => .None } }
+priv fn form_of_simulated(own: Box<map.windows.simulated.BattleWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.simulated.BattleWindow = own.view()
+    window.form
+}

@@ -1,0 +1,20 @@
+/// The pictures and letters of windows that are still closed.
+namespace map.windows.land_combat.host
+
+/// How the windows of battles and results begin, with every row in them.
+priv const BEGINNINGS: [str; 7] = ["landcombatview", "division_combat_", "reserve_combat_entry", "tactics_list_", "unit_leader_", "navalcombat", "naval_combat_results_"]
+
+/// Everything that they show of the interface, for `Sprites.read_asked` after the first picture: then a window appears whole when it is opened. A window looks for its sprites itself, but nobody finds out by looking which
+/// letters it lacks, so without this none of them can be drawn. Once a load, never in a frame.
+pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) {
+    let interface: view map.gui.files.Interface = basis.interface
+    let assets = map.gui.files.Assets.new()
+    for number in 0..interface.len() {
+        let name = interface.name(number.to_u32())
+        if BEGINNINGS.to_vec().any({ own => std.bytes.starts_with(name, own) }) { let _ = assets.add_window(interface, basis.texts, std.text.from_utf8_lossy(name)) }
+    }
+    let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    for name in sprites.to_vec_cloned() { let _ = out.sprites.insert(name.clone()) }
+    for name in fonts.to_vec_cloned() { let _ = out.fonts.insert(name.clone()) }
+    for name in textures.to_vec_cloned() { let _ = out.textures.insert(name.clone()) }
+}

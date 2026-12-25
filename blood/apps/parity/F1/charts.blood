@@ -9,6 +9,7 @@ fn dataset_of(name: str) -> Option<facts.all.Dataset> {
         "economy.fuel" => .Some(.Fuel)
         "wars.occupation-reserve" => .Some(.OccupationReserve)
         "production.lines" => .Some(.ProductionLines)
+        "players.apm" => .Some(.PlayersApm { paused: .LeftOut, axis: .Real })
         _ => .None
     }
 }

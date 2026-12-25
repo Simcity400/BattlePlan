@@ -199,6 +199,7 @@ priv fn Evaluator.plain_count(mut e: Evaluator, given: Given, name: str, block: 
 }
 
 priv fn Evaluator.each_country_state(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    given.world.look_at(.States)
     let controlled = name.ends_with("controlled_state")
     let country = match scopes.this { .Country(slot) => slot, .CountryLeader { country: slot, .. } => slot, _ => return nobody(name) }
     let roster = given.world.state_roster(mut e.notes, country, controlled)?
@@ -277,6 +278,7 @@ priv fn Evaluator.draws_random(mut e: Evaluator, given: Given, place: Place) -> 
 }
 
 priv fn Evaluator.each_map_country(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    given.world.look_at(.StateCores)
     let slots: Vec<u32> = []
     if name == "any_country_with_core" {
         let .State(state) = scopes.this else { return nobody(name) }

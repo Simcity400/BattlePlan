@@ -263,3 +263,11 @@ priv fn order_of(keys: [record.file.Key]) -> Vec<u32> {
     if !sorted { rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) } }
     rows
 }
+
+/// A value of several parts out of its cell.
+pub fn decoded<T: record.rows.Value>(table: TableAt, field: Field, row: u32) -> Option<T> from {} {
+    let bytes = table.bytes(field, row)?
+    let at: u64 = 0
+    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    match move read { .Ok(own) => .Some(move own), .Err(_) => .None }
+}

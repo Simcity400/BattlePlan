@@ -1,0 +1,95 @@
+/// Texts and pictures without a recording.
+namespace campaign.content
+
+fn told_runs(runs: [GameRun]) -> str {
+    let out: Vec<str> = []
+    for run in runs {
+        out.push(match run {
+            .Text { text, tone } => "${tone ?? "-"}:$text"
+            .Icon { sprite } => "<$sprite>"
+            .Flag { tag } => "@$tag"
+            .Link { token, database_index, text, tone, .. } => "[$token${if database_index is .Some(index) { "#$index" } else { "" }} ${tone ?? "-"}:$text]"
+        })
+    }
+    std.text.join(out, " ")
+}
+test "a text comes apart into runs of one colour" {
+    let spans: Vec<script.effects.Span> = [
+        .Piece(.Text("Costs ")), .Piece(.Colour('Y')), .Piece(.Text("5")), .Piece(.Text("0")), .Piece(.Colour('!')), .Piece(.Icon("pol_power")), .Piece(.Text("")), .Piece(.Colour('R'))
+        .Open(script.effects.Link { kind: .Equipment, token: "gun", index: .Some(4) }), .Piece(.Text("Gu")), .Piece(.Flag("GER")), .Piece(.Colour('!')), .Piece(.Text("n")), .Close, .Piece(.Text(" now"))
+    ]
+    // With one colour open, `!` puts the usual one on top of it, and that is what is there again behind the red.
+    assert told_runs(runs_of(spans)?) == "-:Costs  Y:50 <pol_power> [gun#4 R:Gu] @GER [gun#4 -:n] -: now"
+    assert (try runs_of([.Close])) is .Err(_) && (try runs_of([.Piece(.Control14)])) is .Err(_)
+}
+test "an answer counts for its hours, and what nobody asks for goes" {
+    let all = Told.nothing(1)
+    all.keep("a", record.hour.Held { from: 5, until: 9 }, .Ok("one"))
+    assert all.find(1, "a", 8) is .Some(stood) && stood.answer == .Ok("one") && all.find(1, "a", 9) is .None && all.find(1, "b", 8) is .None
+    for number in 0..4096i32 { all.keep("$number", record.hour.Held.at(0), .Ok("")) }
+    assert all.find(1, "a", 5) is .Some(_)
+    for number in 0..8192i32 { all.keep("$number", record.hour.Held.at(1), .Ok("")) }
+    assert all.find(1, "a", 5) is .None && all.find(2, "8000", 1) is .None && all.revision == 2
+}
+/// Asks for a text of each number as the names of a list do, by the hour it belongs to. How many of them wait for their world.
+priv fn asked_for(mut kept: KeptTelling, count: i32) -> u64 {
+    let waits: u64 = 0
+    for number in 0..count {
+        let (hour, name) = (number / 500, "$number")
+        if kept.find(1, name, hour) is .Some(_) { continue }
+        waits += 1
+        kept.wait_for(Waiting { at: record.file.RunHour { run: 1, hour }, floor: 0, name, asked: .About(.Country(1)), key: "", text: "" })
+    }
+    waits
+}
+test "a list with more texts than are kept is told whole when it is asked for again" {
+    let kept = KeptTelling { worlds: [], told: Told.nothing(1), expander: script.texts.Expander.new(), waiting: std.BTreeMap.new(), has_told: false, going_on: .None }
+    assert asked_for(mut kept, 10_000) == 10_000
+    let worlds: u64 = 0
+    while kept.wanted(2) is .Some(wanted) {
+        worlds += 1
+        for held in kept.waiting.remove((wanted.at.run, wanted.at.hour)) ?? [] { assert kept.has_now(held, Stood { held: record.hour.Held.at(wanted.at.hour), answer: .Ok("") }) }
+    }
+    // Nothing waits any more, so nobody asks for ever.
+    assert worlds == 20 && asked_for(mut kept, 10_000) == 0
+    // The rows are named: from now on what nobody asks for goes again.
+    assert kept.wanted(2) is .None && !kept.told.is_held
+    for number in 0..8193i32 { kept.told.keep("later $number", record.hour.Held.at(0), .Ok("")) }
+    assert kept.find(1, "0", 0) is .None && kept.find(1, "later 8000", 0) is .Some(_)
+}
+test "only what stands in brackets has to be worked out" {
+    assert unscripted("KEY", "Plain") == .Some(.Ok("Plain")) && unscripted("KEY", "[Root.GetName]") is .None && unscripted("KEY", "[ open") == .Some(.Ok(""))
+    assert is_plain("Plain text") && !is_plain("costs $$VAL$$") && !is_plain("[GetName]")
+}
+fn scoped(holds: facts.rules.Holds, root: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds: holds.clone(), root, from: 9, prev: 0, names: .None } }
+test "the scopes of an event keep their links and what nobody proved" {
+    let graph = graph_of(facts.rules.Occurrence { scopes: [scoped(.State(3), 1), scoped(.CountryState { country: 12, state: 3 }, 1)] })
+    assert graph.scopes[0].root is .Scope(1) && graph.scopes[0].r#from is .Unknown && graph.scopes[1].prev is .Scope(0) && graph.scopes[1].this is .CountryState { country, .. } && country == 12
+    let unproven = graph_of(facts.rules.Occurrence { scopes: [scoped(.Unproven("gone"), 0)] })
+    assert unproven.occurrence is .Some(names) && names[0] is .Unproven(_) && graph_of(facts.rules.Occurrence { scopes: [] }).scopes.is_empty()
+}
+test "a place is noted from the hour on in which it changes" {
+    let places: Vec<(i32, Result<u32, str>)> = []
+    push_place(mut places, 0, .Ok(4))
+    push_place(mut places, 5, .Ok(4))
+    push_place(mut places, 7, .Err(GAP))
+    push_place(mut places, 7, .Ok(4))
+    push_place(mut places, 9, .Err(GAP))
+    assert places == [(0, .Ok(4)), (9, .Err(GAP))]
+}
+test "every part comes after those that it stands on" {
+    assert ORDER.len() == facts.kit.CONTENT_PARTS && with_below(ORDER.to_vec()).len() == ORDER.len()
+    for part in ORDER {
+        let all = with_below([part])
+        assert all.contains(part)
+        for one in all { for below in stands_on(one) { assert all.contains(below) } }
+    }
+    assert with_below([.Terrain]) == [facts.kit.ContentPart.Terrain] && with_below([.Pictures]) == [facts.kit.ContentPart.Defines, .Keys, .Pictures]
+}
+fn on(continent: str) -> Branch { Branch { assigned: [.Some(continent.clone())], probes: [], ending: .Ok(()) } }
+test "a picture is known where every continent leads to the same" {
+    let tank: Result<Option<facts.kit.Picture>, str> = .Ok(.Some(.Sprite("GFX_tank")))
+    let plane: Result<Option<facts.kit.Picture>, str> = .Ok(.Some(.Sprite("GFX_plane")))
+    assert agreed([tank.clone(), tank.clone()], [on("asia"), on("europe")], ["no capital"]) == tank && agreed([tank.clone(), plane], [on("asia"), on("europe")], ["no capital"]) == .Err("no capital")
+    assert agreed([tank.clone(), .Err("withheld")], [on("asia"), on("europe")], ["no capital"]) == .Err("withheld")
+}

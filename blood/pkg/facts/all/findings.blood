@@ -2,18 +2,85 @@
 namespace facts.all
 
 @derive(Copy, Eq)
-pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Decisions, Feed }
-/// Every finding, for whoever puts them into a recording.
-pub const FINDINGS: [Finding; 5] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed]
+pub enum Finding {
+    EquipmentLosses, Commanders, LeaderCommands, LandBattles, BattleCourses, DivisionEvents, DivisionsSeen, ServiceRecords, MenLost, PowerSpending
+    EventChoices, Decisions, Feed, Tenures, AgencyWork, CipherWork, Operations, Raids, Projects, Research, MarketDeals, TradeRates, LicenceRates, CivilWars
+    Pacts, PeaceDeals, Subjects, Aces, AirLossHoles, Bombing, Threats, Temperatures, NavalBattles, NavalCounts, NavalSinkings, RefitLines, DockyardRepairs
+    CivilianUse, EquipmentConversions, ShipsLost, SpendingMonths, ConstructionProjects, EquipmentTypeNames, Ideas, IdeaNames, Focuses, RulingParty
+    GovernmentChanges, Casualties, FactionHistory, FactionNames, FactionRules, OwnWars, PeaceRows, WarOverview
+}
+/// Every finding, for whoever puts them into a recording. `Temperatures` stay out of it for good: they would take 7 percent of a file.
+pub const FINDINGS: [Finding; 54] = [
+    Finding.EquipmentLosses, Finding.Commanders, Finding.LeaderCommands, Finding.LandBattles, Finding.BattleCourses, Finding.DivisionEvents,
+    Finding.DivisionsSeen, Finding.ServiceRecords, Finding.MenLost, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed,
+    Finding.Tenures, Finding.AgencyWork, Finding.CipherWork, Finding.Operations, Finding.Raids, Finding.Projects, Finding.Research,
+    Finding.MarketDeals, Finding.TradeRates, Finding.LicenceRates, Finding.CivilWars, Finding.Pacts, Finding.PeaceDeals, Finding.Subjects,
+    Finding.Aces, Finding.AirLossHoles, Finding.Bombing, Finding.Threats, Finding.NavalBattles, Finding.NavalCounts, Finding.NavalSinkings,
+    Finding.RefitLines, Finding.DockyardRepairs, Finding.CivilianUse, Finding.EquipmentConversions, Finding.ShipsLost, Finding.SpendingMonths,
+    Finding.ConstructionProjects, Finding.EquipmentTypeNames, Finding.Ideas, Finding.IdeaNames, Finding.Focuses, Finding.RulingParty,
+    Finding.GovernmentChanges, Finding.Casualties, Finding.FactionHistory, Finding.FactionNames, Finding.FactionRules, Finding.OwnWars,
+    Finding.PeaceRows, Finding.WarOverview
+]
 
 /// Its name in the recording and the version of its sweep.
 fn Finding.called(finding: Finding) -> (str, u32) {
     match finding {
         .EquipmentLosses => mark_of<facts.land.EquipmentLosses>()
+        .Commanders => mark_of<facts.land.Commanders>()
+        .LeaderCommands => mark_of<facts.land.LeaderCommands>()
+        .LandBattles => mark_of<facts.land.LandBattles>()
+        .BattleCourses => mark_of<facts.land.BattleCourses>()
+        .DivisionEvents => mark_of<facts.land.DivisionEvents>()
+        .DivisionsSeen => mark_of<facts.land.DivisionsSeen>()
+        .ServiceRecords => mark_of<facts.land.ServiceRecords>()
+        .MenLost => mark_of<facts.land.MenLost>()
         .PowerSpending => mark_of<facts.politics.Spending>()
         .EventChoices => mark_of<facts.politics.ChoiceEvents>()
+        .DockyardRepairs => mark_of<facts.production.RepairsFound>()
+        .CivilianUse => mark_of<facts.production.CivilianFound>()
+        .EquipmentConversions => mark_of<facts.production.ConversionsFound>()
+        .ShipsLost => mark_of<facts.production.ShipsLost>()
+        .SpendingMonths => mark_of<facts.production.SpentMonths>()
+        .ConstructionProjects => mark_of<facts.production.ProjectsFound>()
+        .EquipmentTypeNames => mark_of<facts.production.TypeNamesFound>()
         .Decisions => mark_of<facts.politics.FoundDecisions>()
         .Feed => mark_of<facts.politics.FoundFeed>()
+        .AgencyWork => mark_of<facts.intelligence.AgencyWork>()
+        .CipherWork => mark_of<facts.intelligence.CipherWork>()
+        .Operations => mark_of<facts.intelligence.OperationEvents>()
+        .Raids => mark_of<facts.intelligence.RaidEvents>()
+        .Projects => mark_of<facts.research.ProjectsFound>()
+        .Research => mark_of<facts.research.ResearchFound>()
+        .MarketDeals => mark_of<facts.economy.MarketDeals>()
+        .TradeRates => mark_of<facts.economy.TradeRates>()
+        .LicenceRates => mark_of<facts.economy.LicenceRates>()
+        .CivilWars => mark_of<facts.diplomacy.CivilWarSpans>()
+        .Pacts => mark_of<facts.diplomacy.PactSpans>()
+        .PeaceDeals => mark_of<facts.diplomacy.PeaceDeals>()
+        .Subjects => mark_of<facts.diplomacy.SubjectSpans>()
+        .Ideas => mark_of<facts.politics.IdeaFound>()
+        .IdeaNames => mark_of<facts.politics.IdeaNamings>()
+        .Focuses => mark_of<facts.politics.FocusFound>()
+        .RulingParty => mark_of<facts.politics.RulingFound>()
+        .GovernmentChanges => mark_of<facts.politics.GovernmentFound>()
+        .Tenures => mark_of<facts.shared.TenureRows>()
+        .Aces => mark_of<facts.air.Aces>()
+        .AirLossHoles => mark_of<facts.air.AirLossHoles>()
+        .Bombing => mark_of<facts.air.Bombing>()
+        .Threats => mark_of<facts.world.Threats>()
+        .NavalBattles => mark_of<facts.naval.NavalBattles>()
+        .NavalCounts => mark_of<facts.naval.NavalCounts>()
+        .NavalSinkings => mark_of<facts.naval.NavalSinkings>()
+        .RefitLines => mark_of<facts.naval.RefitLines>()
+        // No recording has a table of this name.
+        .Temperatures => ("temperatures", 0)
+        .Casualties => mark_of<facts.wars.Casualties>()
+        .FactionHistory => mark_of<facts.wars.FactionHistory>()
+        .FactionNames => mark_of<facts.wars.FactionNames>()
+        .FactionRules => mark_of<facts.wars.FactionRules>()
+        .OwnWars => mark_of<facts.wars.OwnWars>()
+        .PeaceRows => mark_of<facts.wars.PeaceRows>()
+        .WarOverview => mark_of<facts.wars.WarOverview>()
     }
 }
 
@@ -27,12 +94,78 @@ pub struct Found {
     pub equipment_losses: Option<facts.land.EquipmentLosses>
     pub spending: Option<facts.politics.Spending>
     pub choices: Option<facts.politics.ChoiceEvents>
+    pub commanders: Option<facts.land.Commanders> = .None
+    pub leader_commands: Option<facts.land.LeaderCommands> = .None
+    pub land_battles: Option<facts.land.LandBattles> = .None
+    pub battle_courses: Option<facts.land.BattleCourses> = .None
+    pub division_events: Option<facts.land.DivisionEvents> = .None
+    pub divisions_seen: Option<facts.land.DivisionsSeen> = .None
+    pub service_records: Option<facts.land.ServiceRecords> = .None
+    pub men_lost: Option<facts.land.MenLost> = .None
     pub decisions: Option<facts.politics.FoundDecisions> = .None
     pub feed: Option<facts.politics.FoundFeed> = .None
+    pub agencies: Option<facts.intelligence.AgencyWork> = .None
+    pub ciphers: Option<facts.intelligence.CipherWork> = .None
+    pub operations: Option<facts.intelligence.OperationEvents> = .None
+    pub raids: Option<facts.intelligence.RaidEvents> = .None
+    pub projects: Option<facts.research.ProjectsFound> = .None
+    pub research: Option<facts.research.ResearchFound> = .None
+    pub deals: Option<facts.economy.MarketDeals> = .None
+    pub trade_rates: Option<facts.economy.TradeRates> = .None
+    pub licence_rates: Option<facts.economy.LicenceRates> = .None
+    pub civil_wars: Option<facts.diplomacy.CivilWarSpans> = .None
+    pub pacts: Option<facts.diplomacy.PactSpans> = .None
+    pub peaces: Option<facts.diplomacy.PeaceDeals> = .None
+    pub subjects: Option<facts.diplomacy.SubjectSpans> = .None
+    pub ideas: Option<facts.politics.IdeaFound> = .None
+    pub idea_names: Option<facts.politics.IdeaNamings> = .None
+    pub focuses: Option<facts.politics.FocusFound> = .None
+    pub ruling: Option<facts.politics.RulingFound> = .None
+    pub governments: Option<facts.politics.GovernmentFound> = .None
+    pub tenures: Option<facts.shared.TenureRows> = .None
+    pub casualties: Option<facts.wars.Casualties> = .None
+    pub faction_history: Option<facts.wars.FactionHistory> = .None
+    pub faction_names: Option<facts.wars.FactionNames> = .None
+    pub faction_rules: Option<facts.wars.FactionRules> = .None
+    pub own_wars: Option<facts.wars.OwnWars> = .None
+    pub peace_rows: Option<facts.wars.PeaceRows> = .None
+    pub war_overview: Option<facts.wars.WarOverview> = .None
     /// What is worked out once when a recording is opened and stands in no file (`Dataset.join_log`): the log that goes on through the runs
-    /// of a line, and what the game's files say of the decisions.
+    /// of a line, and what the game's files say of the decisions and of the industry that was paid in trades and for licences.
     pub choice_log: Option<facts.politics.ChoiceLog> = .None
+    pub aces: Option<facts.air.Aces> = .None
+    pub air_loss_holes: Option<facts.air.AirLossHoles> = .None
+    pub bombing: Option<facts.air.Bombing> = .None
+    pub threats: Option<facts.world.Threats> = .None
+    /// Made when a page shows them first, and in no file.
+    pub temperatures: Option<facts.world.Temperatures> = .None
+    pub repairs: Option<facts.production.RepairsFound> = .None
+    pub civilian_use: Option<facts.production.CivilianFound> = .None
+    pub conversions: Option<facts.production.ConversionsFound> = .None
+    pub ships_lost: Option<facts.production.ShipsLost> = .None
+    pub spent_months: Option<facts.production.SpentMonths> = .None
+    pub construction: Option<facts.production.ProjectsFound> = .None
+    pub type_names: Option<facts.production.TypeNamesFound> = .None
+    /// As `choice_log`, for the construction log.
+    pub construction_log: Option<facts.production.ProjectLog> = .None
     pub decision_prices: Option<facts.politics.DecisionPrices> = .None
+    /// Which rows of the battles are the line's own, and how battles are counted.
+    pub battle_join: Option<facts.land.BattleJoin> = .None
+    /// Whether `service_records` has lost what the runs before had told, and with it from which run, and which of its hours, the line came.
+    pub is_service_joined: bool = false
+    pub service_from: Option<(u32, i32)> = .None
+    pub operation_log: Option<facts.intelligence.OperationLog> = .None
+    pub raid_log: Option<facts.intelligence.RaidLog> = .None
+    pub deal_log: Option<facts.economy.DealLog> = .None
+    pub trade_priced: Option<facts.shared.RateRows> = .None
+    pub licence_priced: Option<facts.shared.RateRows> = .None
+    pub naval_battles: Option<facts.naval.NavalBattles> = .None
+    pub naval_counts: Option<facts.naval.NavalCounts> = .None
+    pub naval_sinkings: Option<facts.naval.NavalSinkings> = .None
+    pub refit_lines: Option<facts.naval.RefitLines> = .None
+    /// The logs of battles and sinkings go on over loads as well, and stand in no file either.
+    pub battles_log: Option<facts.naval.BattlesLog> = .None
+    pub sinkings_log: Option<facts.naval.SinkingsLog> = .None
 }
 /// A finding, lent. `is .Some(own)` on the field itself copies all of it, also when it is only read.
 fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
@@ -42,53 +175,323 @@ pub fn place_of_run(found: [Found], run: u32) -> Option<u64> { found.find_index(
 pub fn Found.memory(found: Found) -> u64 {
     let joined: u64 = if lent(found.choice_log) is .Some(log) { log.memory() } else { 0 }
     let prices: u64 = if lent(found.decision_prices) is .Some(own) { own.memory() } else { 0 }
-    let bytes = joined + prices
+    let projects: u64 = if lent(found.construction_log) is .Some(log) { log.memory() } else { 0 }
+    let bytes = joined + prices + projects
     if lent(found.equipment_losses) is .Some(own) { bytes += own.memory() }
+    if lent(found.commanders) is .Some(own) { bytes += own.memory() }
+    if lent(found.leader_commands) is .Some(own) { bytes += own.memory() }
+    if lent(found.land_battles) is .Some(own) { bytes += own.memory() }
+    if lent(found.battle_courses) is .Some(own) { bytes += own.memory() }
+    if lent(found.division_events) is .Some(own) { bytes += own.memory() }
+    if lent(found.divisions_seen) is .Some(own) { bytes += own.memory() }
+    if lent(found.service_records) is .Some(own) { bytes += own.memory() }
+    if lent(found.men_lost) is .Some(own) { bytes += own.memory() }
+    if lent(found.battle_join) is .Some(own) { bytes += own.memory() }
     if lent(found.spending) is .Some(own) { bytes += own.memory() }
     if lent(found.choices) is .Some(own) { bytes += own.memory() }
     if lent(found.decisions) is .Some(own) { bytes += own.memory() }
     if lent(found.feed) is .Some(own) { bytes += own.memory() }
+    if lent(found.agencies) is .Some(own) { bytes += own.memory() }
+    if lent(found.ciphers) is .Some(own) { bytes += own.memory() }
+    if lent(found.operations) is .Some(own) { bytes += own.memory() }
+    if lent(found.raids) is .Some(own) { bytes += own.memory() }
+    if lent(found.projects) is .Some(own) { bytes += own.memory() }
+    if lent(found.research) is .Some(own) { bytes += own.memory() }
+    if lent(found.operation_log) is .Some(own) { bytes += own.memory() }
+    if lent(found.raid_log) is .Some(own) { bytes += own.memory() }
+    if lent(found.deals) is .Some(own) { bytes += own.memory() }
+    if lent(found.trade_rates) is .Some(own) { bytes += own.memory() }
+    if lent(found.licence_rates) is .Some(own) { bytes += own.memory() }
+    if lent(found.civil_wars) is .Some(own) { bytes += own.memory() }
+    if lent(found.pacts) is .Some(own) { bytes += own.memory() }
+    if lent(found.peaces) is .Some(own) { bytes += own.memory() }
+    if lent(found.subjects) is .Some(own) { bytes += own.memory() }
+    if lent(found.deal_log) is .Some(log) { bytes += log.memory() }
+    if lent(found.trade_priced) is .Some(own) { bytes += facts.economy.priced_bytes(own) }
+    if lent(found.licence_priced) is .Some(own) { bytes += facts.economy.priced_bytes(own) }
+    if lent(found.tenures) is .Some(own) { bytes += own.memory() }
+    if lent(found.aces) is .Some(own) { bytes += own.memory() }
+    if lent(found.air_loss_holes) is .Some(own) { bytes += own.memory() }
+    if lent(found.bombing) is .Some(own) { bytes += own.memory() }
+    if lent(found.threats) is .Some(own) { bytes += own.memory() }
+    if lent(found.temperatures) is .Some(own) { bytes += own.memory() }
+    bytes += naval_memory(found)
+    if lent(found.ideas) is .Some(own) { bytes += own.memory() }
+    if lent(found.idea_names) is .Some(own) { bytes += own.memory() }
+    if lent(found.focuses) is .Some(own) { bytes += own.memory() }
+    if lent(found.ruling) is .Some(own) { bytes += own.memory() }
+    if lent(found.governments) is .Some(own) { bytes += own.memory() }
+    if lent(found.casualties) is .Some(own) { bytes += own.memory() }
+    if lent(found.faction_history) is .Some(own) { bytes += own.memory() }
+    if lent(found.faction_names) is .Some(own) { bytes += own.memory() }
+    if lent(found.faction_rules) is .Some(own) { bytes += own.memory() }
+    if lent(found.own_wars) is .Some(own) { bytes += own.memory() }
+    if lent(found.peace_rows) is .Some(own) { bytes += own.memory() }
+    if lent(found.war_overview) is .Some(own) { bytes += own.memory() }
+    if lent(found.repairs) is .Some(own) { bytes += own.memory() }
+    if lent(found.civilian_use) is .Some(own) { bytes += own.memory() }
+    if lent(found.conversions) is .Some(own) { bytes += own.memory() }
+    if lent(found.ships_lost) is .Some(own) { bytes += own.memory() }
+    if lent(found.spent_months) is .Some(own) { bytes += own.memory() }
+    if lent(found.construction) is .Some(own) { bytes += own.memory() }
+    if lent(found.type_names) is .Some(own) { bytes += own.memory() }
     bytes
 }
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
 pub fn Found.has(found: Found, finding: Finding) -> bool {
     match finding {
         .EquipmentLosses => found.equipment_losses is .Some(_)
+        .Commanders => found.commanders is .Some(_)
+        .LeaderCommands => found.leader_commands is .Some(_)
+        .LandBattles => found.land_battles is .Some(_)
+        .BattleCourses => found.battle_courses is .Some(_)
+        .DivisionEvents => found.division_events is .Some(_)
+        .DivisionsSeen => found.divisions_seen is .Some(_)
+        .ServiceRecords => found.service_records is .Some(_)
+        .MenLost => found.men_lost is .Some(_)
         .PowerSpending => found.spending is .Some(_)
         .EventChoices => found.choices is .Some(_)
+        .DockyardRepairs => found.repairs is .Some(_)
+        .CivilianUse => found.civilian_use is .Some(_)
+        .EquipmentConversions => found.conversions is .Some(_)
+        .ShipsLost => found.ships_lost is .Some(_)
+        .SpendingMonths => found.spent_months is .Some(_)
+        .ConstructionProjects => found.construction is .Some(_)
+        .EquipmentTypeNames => found.type_names is .Some(_)
         .Decisions => found.decisions is .Some(_)
         .Feed => found.feed is .Some(_)
+        .AgencyWork => found.agencies is .Some(_)
+        .CipherWork => found.ciphers is .Some(_)
+        .Operations => found.operations is .Some(_)
+        .Raids => found.raids is .Some(_)
+        .Projects => found.projects is .Some(_)
+        .Research => found.research is .Some(_)
+        .MarketDeals => found.deals is .Some(_)
+        .TradeRates => found.trade_rates is .Some(_)
+        .LicenceRates => found.licence_rates is .Some(_)
+        .CivilWars => found.civil_wars is .Some(_)
+        .Pacts => found.pacts is .Some(_)
+        .PeaceDeals => found.peaces is .Some(_)
+        .Subjects => found.subjects is .Some(_)
+        .Ideas => found.ideas is .Some(_)
+        .IdeaNames => found.idea_names is .Some(_)
+        .Focuses => found.focuses is .Some(_)
+        .RulingParty => found.ruling is .Some(_)
+        .GovernmentChanges => found.governments is .Some(_)
+        .Tenures => found.tenures is .Some(_)
+        .Aces => found.aces is .Some(_)
+        .AirLossHoles => found.air_loss_holes is .Some(_)
+        .Bombing => found.bombing is .Some(_)
+        .Threats => found.threats is .Some(_)
+        .Temperatures => found.temperatures is .Some(_)
+        .NavalBattles => found.naval_battles is .Some(_)
+        .NavalCounts => found.naval_counts is .Some(_)
+        .NavalSinkings => found.naval_sinkings is .Some(_)
+        .RefitLines => found.refit_lines is .Some(_)
+        .Casualties => found.casualties is .Some(_)
+        .FactionHistory => found.faction_history is .Some(_)
+        .FactionNames => found.faction_names is .Some(_)
+        .FactionRules => found.faction_rules is .Some(_)
+        .OwnWars => found.own_wars is .Some(_)
+        .PeaceRows => found.peace_rows is .Some(_)
+        .WarOverview => found.war_overview is .Some(_)
     }
 }
 /// Adds what was found or worked out later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, spending, choices, decisions, feed, choice_log, decision_prices, .. } = move more
+    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, aces, air_loss_holes, bombing, threats, temperatures, naval_battles, naval_counts, naval_sinkings, refit_lines, battles_log, sinkings_log, repairs, civilian_use, conversions, ships_lost, spent_months, construction, type_names, construction_log, ideas, idea_names, focuses, ruling, governments, casualties, faction_history, faction_names, faction_rules, own_wars, peace_rows, war_overview, .. } = move more
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
     if spending is .Some(_) { found.spending = move spending }
     if choices is .Some(_) { found.choices = move choices }
     if decisions is .Some(_) { found.decisions = move decisions }
     if feed is .Some(_) { found.feed = move feed }
+    if deals is .Some(_) { found.deals = move deals }
+    if trade_rates is .Some(_) { found.trade_rates = move trade_rates }
+    if licence_rates is .Some(_) { found.licence_rates = move licence_rates }
+    if civil_wars is .Some(_) { found.civil_wars = move civil_wars }
+    if pacts is .Some(_) { found.pacts = move pacts }
+    if peaces is .Some(_) { found.peaces = move peaces }
+    if subjects is .Some(_) { found.subjects = move subjects }
+    if ideas is .Some(_) { found.ideas = move ideas }
+    if idea_names is .Some(_) { found.idea_names = move idea_names }
+    if focuses is .Some(_) { found.focuses = move focuses }
+    if ruling is .Some(_) { found.ruling = move ruling }
+    if governments is .Some(_) { found.governments = move governments }
+    if tenures is .Some(_) { found.tenures = move tenures }
+    if casualties is .Some(_) { found.casualties = move casualties }
+    if faction_history is .Some(_) { found.faction_history = move faction_history }
+    if faction_names is .Some(_) { found.faction_names = move faction_names }
+    if faction_rules is .Some(_) { found.faction_rules = move faction_rules }
+    if own_wars is .Some(_) { found.own_wars = move own_wars }
+    if peace_rows is .Some(_) { found.peace_rows = move peace_rows }
+    if war_overview is .Some(_) { found.war_overview = move war_overview }
     if choice_log is .Some(_) { found.choice_log = move choice_log }
     if decision_prices is .Some(_) { found.decision_prices = move decision_prices }
+    if commanders is .Some(_) { found.commanders = move commanders }
+    if leader_commands is .Some(_) { found.leader_commands = move leader_commands }
+    if land_battles is .Some(_) {
+        found.land_battles = move land_battles
+        found.battle_join = .None
+    }
+    if battle_courses is .Some(_) { found.battle_courses = move battle_courses }
+    if division_events is .Some(_) { found.division_events = move division_events }
+    if divisions_seen is .Some(_) { found.divisions_seen = move divisions_seen }
+    if service_records is .Some(_) {
+        found.service_records = move service_records
+        found.is_service_joined = is_service_joined
+        found.service_from = service_from
+    }
+    if men_lost is .Some(_) { found.men_lost = move men_lost }
+    if battle_join is .Some(_) { found.battle_join = move battle_join }
+    if agencies is .Some(_) { found.agencies = move agencies }
+    if ciphers is .Some(_) { found.ciphers = move ciphers }
+    if operations is .Some(_) { found.operations = move operations }
+    if raids is .Some(_) { found.raids = move raids }
+    if projects is .Some(_) { found.projects = move projects }
+    if research is .Some(_) { found.research = move research }
+    if operation_log is .Some(_) { found.operation_log = move operation_log }
+    if raid_log is .Some(_) { found.raid_log = move raid_log }
+    if deal_log is .Some(_) { found.deal_log = move deal_log }
+    if trade_priced is .Some(_) { found.trade_priced = move trade_priced }
+    if licence_priced is .Some(_) { found.licence_priced = move licence_priced }
+    if aces is .Some(_) { found.aces = move aces }
+    if air_loss_holes is .Some(_) { found.air_loss_holes = move air_loss_holes }
+    if bombing is .Some(_) { found.bombing = move bombing }
+    if threats is .Some(_) { found.threats = move threats }
+    if temperatures is .Some(_) { found.temperatures = move temperatures }
+    if naval_battles is .Some(_) { found.naval_battles = move naval_battles }
+    if naval_counts is .Some(_) { found.naval_counts = move naval_counts }
+    if naval_sinkings is .Some(_) { found.naval_sinkings = move naval_sinkings }
+    if refit_lines is .Some(_) { found.refit_lines = move refit_lines }
+    if battles_log is .Some(_) { found.battles_log = move battles_log }
+    if sinkings_log is .Some(_) { found.sinkings_log = move sinkings_log }
+    if repairs is .Some(_) { found.repairs = move repairs }
+    if civilian_use is .Some(_) { found.civilian_use = move civilian_use }
+    if conversions is .Some(_) { found.conversions = move conversions }
+    if ships_lost is .Some(_) { found.ships_lost = move ships_lost }
+    if spent_months is .Some(_) { found.spent_months = move spent_months }
+    if construction is .Some(_) { found.construction = move construction }
+    if type_names is .Some(_) { found.type_names = move type_names }
+    if construction_log is .Some(_) { found.construction_log = move construction_log }
 }
 /// Takes a finding from its bytes. It stays away when they are not those of a finding of a run with these hours.
 priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first: i32, through: i32) {
     match finding {
         .EquipmentLosses => found.equipment_losses = facts.sweep.from_bytes(bytes, first, through)
+        .Commanders => found.commanders = facts.sweep.from_bytes(bytes, first, through)
+        .LeaderCommands => found.leader_commands = facts.sweep.from_bytes(bytes, first, through)
+        .LandBattles => found.land_battles = facts.sweep.from_bytes(bytes, first, through)
+        .BattleCourses => found.battle_courses = facts.sweep.from_bytes(bytes, first, through)
+        .DivisionEvents => found.division_events = facts.sweep.from_bytes(bytes, first, through)
+        .DivisionsSeen => found.divisions_seen = facts.sweep.from_bytes(bytes, first, through)
+        .ServiceRecords => found.service_records = facts.sweep.from_bytes(bytes, first, through)
+        .MenLost => found.men_lost = facts.sweep.from_bytes(bytes, first, through)
         .PowerSpending => found.spending = facts.sweep.from_bytes(bytes, first, through)
         .EventChoices => found.choices = facts.sweep.from_bytes(bytes, first, through)
+        .DockyardRepairs => found.repairs = facts.sweep.from_bytes(bytes, first, through)
+        .CivilianUse => found.civilian_use = facts.sweep.from_bytes(bytes, first, through)
+        .EquipmentConversions => found.conversions = facts.sweep.from_bytes(bytes, first, through)
+        .ShipsLost => found.ships_lost = facts.sweep.from_bytes(bytes, first, through)
+        .SpendingMonths => found.spent_months = facts.sweep.from_bytes(bytes, first, through)
+        .ConstructionProjects => found.construction = facts.sweep.from_bytes(bytes, first, through)
+        .EquipmentTypeNames => found.type_names = facts.sweep.from_bytes(bytes, first, through)
         .Decisions => found.decisions = facts.sweep.from_bytes(bytes, first, through)
         .Feed => found.feed = facts.sweep.from_bytes(bytes, first, through)
+        .AgencyWork => found.agencies = facts.sweep.from_bytes(bytes, first, through)
+        .CipherWork => found.ciphers = facts.sweep.from_bytes(bytes, first, through)
+        .Operations => found.operations = facts.sweep.from_bytes(bytes, first, through)
+        .Raids => found.raids = facts.sweep.from_bytes(bytes, first, through)
+        .Projects => found.projects = facts.sweep.from_bytes(bytes, first, through)
+        .Research => found.research = facts.sweep.from_bytes(bytes, first, through)
+        .MarketDeals => found.deals = facts.sweep.from_bytes(bytes, first, through)
+        .TradeRates => found.trade_rates = facts.sweep.from_bytes(bytes, first, through)
+        .LicenceRates => found.licence_rates = facts.sweep.from_bytes(bytes, first, through)
+        .CivilWars => found.civil_wars = facts.sweep.from_bytes(bytes, first, through)
+        .Pacts => found.pacts = facts.sweep.from_bytes(bytes, first, through)
+        .PeaceDeals => found.peaces = facts.sweep.from_bytes(bytes, first, through)
+        .Subjects => found.subjects = facts.sweep.from_bytes(bytes, first, through)
+        .Ideas => found.ideas = facts.sweep.from_bytes(bytes, first, through)
+        .IdeaNames => found.idea_names = facts.sweep.from_bytes(bytes, first, through)
+        .Focuses => found.focuses = facts.sweep.from_bytes(bytes, first, through)
+        .RulingParty => found.ruling = facts.sweep.from_bytes(bytes, first, through)
+        .GovernmentChanges => found.governments = facts.sweep.from_bytes(bytes, first, through)
+        .Tenures => found.tenures = facts.sweep.from_bytes(bytes, first, through)
+        .Aces => found.aces = facts.sweep.from_bytes(bytes, first, through)
+        .AirLossHoles => found.air_loss_holes = facts.sweep.from_bytes(bytes, first, through)
+        .Bombing => found.bombing = facts.sweep.from_bytes(bytes, first, through)
+        .Threats => found.threats = facts.sweep.from_bytes(bytes, first, through)
+        .Temperatures => ()
+        .NavalBattles => found.naval_battles = facts.sweep.from_bytes(bytes, first, through)
+        .NavalCounts => found.naval_counts = facts.sweep.from_bytes(bytes, first, through)
+        .NavalSinkings => found.naval_sinkings = facts.sweep.from_bytes(bytes, first, through)
+        .RefitLines => found.refit_lines = facts.sweep.from_bytes(bytes, first, through)
+        .Casualties => found.casualties = facts.sweep.from_bytes(bytes, first, through)
+        .FactionHistory => found.faction_history = facts.sweep.from_bytes(bytes, first, through)
+        .FactionNames => found.faction_names = facts.sweep.from_bytes(bytes, first, through)
+        .FactionRules => found.faction_rules = facts.sweep.from_bytes(bytes, first, through)
+        .OwnWars => found.own_wars = facts.sweep.from_bytes(bytes, first, through)
+        .PeaceRows => found.peace_rows = facts.sweep.from_bytes(bytes, first, through)
+        .WarOverview => found.war_overview = facts.sweep.from_bytes(bytes, first, through)
     }
 }
 /// Its table in the recording, or nothing when it was not found.
 priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
     match finding {
         .EquipmentLosses => stored_as(found.equipment_losses, found.run, nanoseconds)
+        .Commanders => stored_as(found.commanders, found.run, nanoseconds)
+        .LeaderCommands => stored_as(found.leader_commands, found.run, nanoseconds)
+        .LandBattles => stored_as(found.land_battles, found.run, nanoseconds)
+        .BattleCourses => stored_as(found.battle_courses, found.run, nanoseconds)
+        .DivisionEvents => stored_as(found.division_events, found.run, nanoseconds)
+        .DivisionsSeen => stored_as(found.divisions_seen, found.run, nanoseconds)
+        .ServiceRecords => stored_as(found.service_records, found.run, nanoseconds)
+        .MenLost => stored_as(found.men_lost, found.run, nanoseconds)
         .PowerSpending => stored_as(found.spending, found.run, nanoseconds)
         .EventChoices => stored_as(found.choices, found.run, nanoseconds)
         .Decisions => stored_as(found.decisions, found.run, nanoseconds)
         .Feed => stored_as(found.feed, found.run, nanoseconds)
+        .AgencyWork => stored_as(found.agencies, found.run, nanoseconds)
+        .CipherWork => stored_as(found.ciphers, found.run, nanoseconds)
+        .Operations => stored_as(found.operations, found.run, nanoseconds)
+        .Raids => stored_as(found.raids, found.run, nanoseconds)
+        .Projects => stored_as(found.projects, found.run, nanoseconds)
+        .Research => stored_as(found.research, found.run, nanoseconds)
+        .MarketDeals => stored_as(found.deals, found.run, nanoseconds)
+        .TradeRates => stored_as(found.trade_rates, found.run, nanoseconds)
+        .LicenceRates => stored_as(found.licence_rates, found.run, nanoseconds)
+        .CivilWars => stored_as(found.civil_wars, found.run, nanoseconds)
+        .Pacts => stored_as(found.pacts, found.run, nanoseconds)
+        .PeaceDeals => stored_as(found.peaces, found.run, nanoseconds)
+        .Subjects => stored_as(found.subjects, found.run, nanoseconds)
+        .DockyardRepairs => stored_as(found.repairs, found.run, nanoseconds)
+        .CivilianUse => stored_as(found.civilian_use, found.run, nanoseconds)
+        .EquipmentConversions => stored_as(found.conversions, found.run, nanoseconds)
+        .ShipsLost => stored_as(found.ships_lost, found.run, nanoseconds)
+        .SpendingMonths => stored_as(found.spent_months, found.run, nanoseconds)
+        .ConstructionProjects => stored_as(found.construction, found.run, nanoseconds)
+        .EquipmentTypeNames => stored_as(found.type_names, found.run, nanoseconds)
+        .Ideas => stored_as(found.ideas, found.run, nanoseconds)
+        .IdeaNames => stored_as(found.idea_names, found.run, nanoseconds)
+        .Focuses => stored_as(found.focuses, found.run, nanoseconds)
+        .RulingParty => stored_as(found.ruling, found.run, nanoseconds)
+        .GovernmentChanges => stored_as(found.governments, found.run, nanoseconds)
+        .Tenures => stored_as(found.tenures, found.run, nanoseconds)
+        .Aces => stored_as(found.aces, found.run, nanoseconds)
+        .AirLossHoles => stored_as(found.air_loss_holes, found.run, nanoseconds)
+        .Bombing => stored_as(found.bombing, found.run, nanoseconds)
+        .Threats => stored_as(found.threats, found.run, nanoseconds)
+        .NavalBattles => stored_as(found.naval_battles, found.run, nanoseconds)
+        .NavalCounts => stored_as(found.naval_counts, found.run, nanoseconds)
+        .NavalSinkings => stored_as(found.naval_sinkings, found.run, nanoseconds)
+        .RefitLines => stored_as(found.refit_lines, found.run, nanoseconds)
+        .Temperatures => .None
+        .Casualties => stored_as(found.casualties, found.run, nanoseconds)
+        .FactionHistory => stored_as(found.faction_history, found.run, nanoseconds)
+        .FactionNames => stored_as(found.faction_names, found.run, nanoseconds)
+        .FactionRules => stored_as(found.faction_rules, found.run, nanoseconds)
+        .OwnWars => stored_as(found.own_wars, found.run, nanoseconds)
+        .PeaceRows => stored_as(found.peace_rows, found.run, nanoseconds)
+        .WarOverview => stored_as(found.war_overview, found.run, nanoseconds)
     }
 }
 priv fn stored_as<T: facts.sweep.Lasting + record.rows.Value>(held: Option<T>, run: u32, nanoseconds: u64) -> Option<record.write.FoundTable> {
@@ -97,20 +500,110 @@ priv fn stored_as<T: facts.sweep.Lasting + record.rows.Value>(held: Option<T>, r
 }
 /// The losses that were found in a run, if they were asked for.
 fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> { if place_of_run(found, run) is .Some(at) { lent(found[at].equipment_losses) } else { .None } }
+/// What a run told of commanders, if it was asked for.
+fn commanders_of(found: [Found], run: u32) -> Option<view facts.land.Commanders> { if place_of_run(found, run) is .Some(at) { lent(found[at].commanders) } else { .None } }
+/// What a run told of commands, if it was asked for.
+fn commands_of(found: [Found], run: u32) -> Option<view facts.land.LeaderCommands> { if place_of_run(found, run) is .Some(at) { lent(found[at].leader_commands) } else { .None } }
+/// The same of battles, of divisions and of men.
+fn land_battles_of(found: [Found], run: u32) -> Option<view facts.land.LandBattles> { if place_of_run(found, run) is .Some(at) { lent(found[at].land_battles) } else { .None } }
+fn battle_courses_of(found: [Found], run: u32) -> Option<view facts.land.BattleCourses> { if place_of_run(found, run) is .Some(at) { lent(found[at].battle_courses) } else { .None } }
+fn division_events_of(found: [Found], run: u32) -> Option<view facts.land.DivisionEvents> { if place_of_run(found, run) is .Some(at) { lent(found[at].division_events) } else { .None } }
+fn divisions_seen_of(found: [Found], run: u32) -> Option<view facts.land.DivisionsSeen> { if place_of_run(found, run) is .Some(at) { lent(found[at].divisions_seen) } else { .None } }
+fn service_records_of(found: [Found], run: u32) -> Option<view facts.land.ServiceRecords> { if place_of_run(found, run) is .Some(at) { lent(found[at].service_records) } else { .None } }
+fn men_lost_of(found: [Found], run: u32) -> Option<view facts.land.MenLost> { if place_of_run(found, run) is .Some(at) { lent(found[at].men_lost) } else { .None } }
 /// What was spent in a run, if it was asked for.
 fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> { if place_of_run(found, run) is .Some(at) { lent(found[at].spending) } else { .None } }
+/// Who held which slot in a run, if it was asked for. `facts.shared.Tenures.over` puts the runs of a line together.
+pub fn tenures_of(found: [Found], run: u32) -> Option<view facts.shared.TenureRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].tenures) } else { .None } }
+/// What the market saw in a run.
+fn deals_of(found: [Found], run: u32) -> Option<view facts.economy.MarketDeals> { if place_of_run(found, run) is .Some(at) { lent(found[at].deals) } else { .None } }
+/// What was paid in trades and for licences in a run, and the same in industry, which is there once `Dataset.join_log` was called.
+fn trade_priced_of(found: [Found], run: u32) -> Option<view facts.shared.RateRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].trade_priced) } else { .None } }
+fn licence_rates_of(found: [Found], run: u32) -> Option<view facts.economy.LicenceRates> { if place_of_run(found, run) is .Some(at) { lent(found[at].licence_rates) } else { .None } }
+fn licence_priced_of(found: [Found], run: u32) -> Option<view facts.shared.RateRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].licence_priced) } else { .None } }
 
 /// A finding on its way through a run.
 @derive(facts.sweep.Sweep)
-enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>), Decisions(Box<facts.politics.DecisionSweep>), Feed(Box<facts.politics.FeedSweep>) }
+enum AnySweep {
+    EquipmentLosses(Box<facts.land.LossSweep>), Commanders(Box<facts.land.CommanderSweep>), LeaderCommands(Box<facts.land.CommandSweep>)
+    LandBattles(Box<facts.land.BattleSweep>), BattleCourses(Box<facts.land.CourseSweep>), DivisionEvents(Box<facts.land.DivisionEventSweep>)
+    DivisionsSeen(Box<facts.land.DivisionSweep>), ServiceRecords(Box<facts.land.ServiceSweep>), MenLost(Box<facts.land.LossSweep>)
+    PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>), Decisions(Box<facts.politics.DecisionSweep>)
+    Feed(Box<facts.politics.FeedSweep>), Tenures(Box<facts.shared.TenureSweep>), AgencyWork(Box<facts.intelligence.AgencySweep>)
+    CipherWork(Box<facts.intelligence.CipherSweep>), Operations(Box<facts.intelligence.OperationSweep>), Raids(Box<facts.intelligence.RaidSweep>)
+    Projects(Box<facts.research.ProjectSweep>), Research(Box<facts.research.ResearchSweep>), MarketDeals(Box<facts.economy.DealSweep>)
+    TradeRates(Box<facts.economy.TradeSweep>), LicenceRates(Box<facts.economy.LicenceSweep>), CivilWars(Box<facts.diplomacy.CivilWarSweep>)
+    Pacts(Box<facts.diplomacy.PactSweep>), PeaceDeals(Box<facts.diplomacy.PeaceSweep>), Subjects(Box<facts.diplomacy.SubjectSweep>)
+    Aces(Box<facts.air.AceSweep>), AirLossHoles(Box<facts.air.AirLossSweep>), Bombing(Box<facts.air.BombingSweep>), Threats(Box<facts.world.ThreatSweep>)
+    NavalBattles(Box<facts.naval.BattleSweep>), NavalCounts(Box<facts.naval.CountSweep>), NavalSinkings(Box<facts.naval.SinkingSweep>)
+    RefitLines(Box<facts.naval.RefitSweep>), DockyardRepairs(Box<facts.production.RepairSweep>), CivilianUse(Box<facts.production.CivilianSweep>)
+    EquipmentConversions(Box<facts.production.ConversionSweep>), ShipsLost(Box<facts.production.ShipSweep>)
+    SpendingMonths(Box<facts.production.MonthSweep>), ConstructionProjects(Box<facts.production.ProjectSweep>)
+    EquipmentTypeNames(Box<facts.production.TypeNameSweep>), Ideas(Box<facts.politics.IdeaSweep>), IdeaNames(Box<facts.politics.IdeaNameSweep>)
+    Focuses(Box<facts.politics.FocusSweep>), RulingParty(Box<facts.politics.RulingSweep>), GovernmentChanges(Box<facts.politics.GovernmentSweep>)
+    Casualties(Box<facts.wars.CasualtySweep>), FactionHistory(Box<facts.wars.FactionHistorySweep>), FactionNames(Box<facts.wars.FactionNamesSweep>)
+    FactionRules(Box<facts.wars.FactionRulesSweep>), OwnWars(Box<facts.wars.OwnWarsSweep>), PeaceRows(Box<facts.wars.PeaceSweep>)
+    WarOverview(Box<facts.wars.OverviewSweep>)
+}
 /// `run`: the number of the run it goes through.
 priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
     match finding {
         .EquipmentLosses => .EquipmentLosses(Box.new(facts.land.LossSweep.new()))
+        .Commanders => .Commanders(Box.new(facts.land.CommanderSweep.new()))
+        .LeaderCommands => .LeaderCommands(Box.new(facts.land.CommandSweep.new()))
+        .LandBattles => .LandBattles(Box.new(facts.land.BattleSweep.new(run)))
+        .BattleCourses => .BattleCourses(Box.new(facts.land.CourseSweep.new(run)))
+        .DivisionEvents => .DivisionEvents(Box.new(facts.land.DivisionEventSweep.new()))
+        .DivisionsSeen => .DivisionsSeen(Box.new(facts.land.DivisionSweep.new()))
+        .ServiceRecords => .ServiceRecords(Box.new(facts.land.ServiceSweep.new()))
+        .MenLost => .MenLost(Box.new(facts.land.LossSweep.of_men()))
         .PowerSpending => .PowerSpending(Box.new(facts.politics.SpendingSweep.new()))
         .EventChoices => .EventChoices(Box.new(facts.politics.ChoiceSweep.new()))
+        .DockyardRepairs => .DockyardRepairs(Box.new(facts.production.RepairSweep.new()))
+        .CivilianUse => .CivilianUse(Box.new(facts.production.CivilianSweep.new()))
+        .EquipmentConversions => .EquipmentConversions(Box.new(facts.production.ConversionSweep.new()))
+        .ShipsLost => .ShipsLost(Box.new(facts.production.ShipSweep.new()))
+        .SpendingMonths => .SpendingMonths(Box.new(facts.production.MonthSweep.new()))
+        .ConstructionProjects => .ConstructionProjects(Box.new(facts.production.ProjectSweep.new()))
+        .EquipmentTypeNames => .EquipmentTypeNames(Box.new(facts.production.TypeNameSweep.new()))
         .Decisions => .Decisions(Box.new(facts.politics.DecisionSweep.new(run)))
         .Feed => .Feed(Box.new(facts.politics.FeedSweep.new(run)))
+        .AgencyWork => .AgencyWork(Box.new(facts.intelligence.AgencySweep.new()))
+        .CipherWork => .CipherWork(Box.new(facts.intelligence.CipherSweep.new()))
+        .Operations => .Operations(Box.new(facts.intelligence.OperationSweep.new()))
+        .Raids => .Raids(Box.new(facts.intelligence.RaidSweep.new()))
+        .Projects => .Projects(Box.new(facts.research.ProjectSweep.new()))
+        .Research => .Research(Box.new(facts.research.ResearchSweep.new()))
+        .MarketDeals => .MarketDeals(Box.new(facts.economy.DealSweep.new()))
+        .TradeRates => .TradeRates(Box.new(facts.economy.TradeSweep.new()))
+        .LicenceRates => .LicenceRates(Box.new(facts.economy.LicenceSweep.new()))
+        .CivilWars => .CivilWars(Box.new(facts.diplomacy.CivilWarSweep.new()))
+        .Pacts => .Pacts(Box.new(facts.diplomacy.PactSweep.new()))
+        .PeaceDeals => .PeaceDeals(Box.new(facts.diplomacy.PeaceSweep.new()))
+        .Subjects => .Subjects(Box.new(facts.diplomacy.SubjectSweep.new()))
+        .Ideas => .Ideas(Box.new(facts.politics.IdeaSweep.new()))
+        .IdeaNames => .IdeaNames(Box.new(facts.politics.IdeaNameSweep.new()))
+        .Focuses => .Focuses(Box.new(facts.politics.FocusSweep.new()))
+        .RulingParty => .RulingParty(Box.new(facts.politics.RulingSweep.new()))
+        .GovernmentChanges => .GovernmentChanges(Box.new(facts.politics.GovernmentSweep.new()))
+        .Tenures => .Tenures(Box.new(facts.shared.TenureSweep.new()))
+        .Aces => .Aces(Box.new(facts.air.AceSweep.new()))
+        .AirLossHoles => .AirLossHoles(Box.new(facts.air.AirLossSweep.new()))
+        .Bombing => .Bombing(Box.new(facts.air.BombingSweep.new()))
+        .Threats => .Threats(Box.new(facts.world.ThreatSweep.new(run)))
+        .NavalBattles => .NavalBattles(Box.new(facts.naval.BattleSweep.new(run)))
+        .NavalCounts => .NavalCounts(Box.new(facts.naval.CountSweep.new()))
+        .NavalSinkings => .NavalSinkings(Box.new(facts.naval.SinkingSweep.new()))
+        .RefitLines => .RefitLines(Box.new(facts.naval.RefitSweep.new()))
+        // No sweep finds them but `facts.world.find_temperatures`; whoever asks one for them is stopped here.
+        .Temperatures => { assert false; .Aces(Box.new(facts.air.AceSweep.new())) }
+        .Casualties => .Casualties(Box.new(facts.wars.CasualtySweep.new()))
+        .FactionHistory => .FactionHistory(Box.new(facts.wars.FactionHistorySweep.new()))
+        .FactionNames => .FactionNames(Box.new(facts.wars.FactionNamesSweep.new()))
+        .FactionRules => .FactionRules(Box.new(facts.wars.FactionRulesSweep.new()))
+        .OwnWars => .OwnWars(Box.new(facts.wars.OwnWarsSweep.new()))
+        .PeaceRows => .PeaceRows(Box.new(facts.wars.PeaceSweep.new()))
+        .WarOverview => .WarOverview(Box.new(facts.wars.OverviewSweep.new()))
     }
 }
 priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
@@ -118,6 +611,38 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
         .EquipmentLosses(boxed) => {
             let held = move boxed
             found.equipment_losses = .Some(facts.land.LossSweep.found(held.take()))
+        }
+        .Commanders(boxed) => {
+            let held = move boxed
+            found.commanders = .Some(facts.land.CommanderSweep.found(held.take()))
+        }
+        .LeaderCommands(boxed) => {
+            let held = move boxed
+            found.leader_commands = .Some(facts.land.CommandSweep.found(held.take()))
+        }
+        .LandBattles(boxed) => {
+            let held = move boxed
+            found.land_battles = .Some(facts.land.BattleSweep.found(held.take()))
+        }
+        .BattleCourses(boxed) => {
+            let held = move boxed
+            found.battle_courses = .Some(facts.land.CourseSweep.found(held.take()))
+        }
+        .DivisionEvents(boxed) => {
+            let held = move boxed
+            found.division_events = .Some(facts.land.DivisionEventSweep.found(held.take()))
+        }
+        .DivisionsSeen(boxed) => {
+            let held = move boxed
+            found.divisions_seen = .Some(facts.land.DivisionSweep.found(held.take()))
+        }
+        .ServiceRecords(boxed) => {
+            let held = move boxed
+            found.service_records = .Some(facts.land.ServiceSweep.found(held.take()))
+        }
+        .MenLost(boxed) => {
+            let held = move boxed
+            found.men_lost = .Some(facts.land.MenLost.of(held.take()))
         }
         .PowerSpending(boxed) => {
             let held = move boxed
@@ -129,6 +654,41 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             let own = held.take()
             found.choices = .Some(own.found())
         }
+        .DockyardRepairs(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.repairs = .Some(own.found())
+        }
+        .CivilianUse(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.civilian_use = .Some(own.found())
+        }
+        .EquipmentConversions(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.conversions = .Some(own.found())
+        }
+        .ShipsLost(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.ships_lost = .Some(own.found())
+        }
+        .SpendingMonths(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.spent_months = .Some(own.found())
+        }
+        .ConstructionProjects(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.construction = .Some(own.found())
+        }
+        .EquipmentTypeNames(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.type_names = .Some(own.found())
+        }
         .Decisions(boxed) => {
             let held = move boxed
             let own = held.take()
@@ -139,19 +699,179 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             let own = held.take()
             found.feed = .Some(own.found())
         }
+        .AgencyWork(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.agencies = .Some(own.found())
+        }
+        .CipherWork(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.ciphers = .Some(own.found())
+        }
+        .Operations(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.operations = .Some(own.found())
+        }
+        .Raids(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.raids = .Some(own.found())
+        }
+        .Projects(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.projects = .Some(own.found())
+        }
+        .Research(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.research = .Some(own.found())
+        }
+        .MarketDeals(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.deals = .Some(own.found())
+        }
+        .TradeRates(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.trade_rates = .Some(own.found())
+        }
+        .LicenceRates(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.licence_rates = .Some(own.found())
+        }
+        .CivilWars(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.civil_wars = .Some(own.found())
+        }
+        .Pacts(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.pacts = .Some(own.found())
+        }
+        .PeaceDeals(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.peaces = .Some(own.found())
+        }
+        .Subjects(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.subjects = .Some(own.found())
+        }
+        .Ideas(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.ideas = .Some(own.found())
+        }
+        .IdeaNames(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.idea_names = .Some(own.found())
+        }
+        .Focuses(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.focuses = .Some(own.found())
+        }
+        .RulingParty(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.ruling = .Some(own.found())
+        }
+        .GovernmentChanges(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.governments = .Some(own.found())
+        }
+        .Tenures(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.tenures = .Some(facts.shared.TenureSweep.found(own))
+        }
+        .Aces(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.aces = .Some(own.found())
+        }
+        .AirLossHoles(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.air_loss_holes = .Some(own.found())
+        }
+        .Bombing(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.bombing = .Some(own.found())
+        }
+        .Threats(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.threats = .Some(own.found())
+        }
+        .NavalBattles(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.naval_battles = .Some(own.found())
+        }
+        .NavalCounts(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.naval_counts = .Some(own.found())
+        }
+        .NavalSinkings(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.naval_sinkings = .Some(own.found())
+        }
+        .RefitLines(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.refit_lines = .Some(own.found())
+        }
+        .Casualties(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.casualties = .Some(own.found())
+        }
+        .FactionHistory(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.faction_history = .Some(own.found())
+        }
+        .FactionNames(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.faction_names = .Some(own.found())
+        }
+        .FactionRules(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.faction_rules = .Some(own.found())
+        }
+        .OwnWars(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.own_wars = .Some(own.found())
+        }
+        .PeaceRows(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.peace_rows = .Some(own.found())
+        }
+        .WarOverview(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.war_overview = .Some(own.found())
+        }
     }
 }
 
-/// The wanted findings of one run: those that the recording holds, and the others made in one pass. Fails as `facts.sweep.sweep` does.
-pub fn found_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let found = held_in(on, run, wanted)
-    let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding)]
-    if !left.is_empty() {
-        let Made { found: more, .. } = find(on, run, left, stop, mut unpacker)?
-        found.take_in(move more)
-    }
-    found
-}
 /// Those of the wanted findings that the recording holds for a run.
 pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding]) -> Found needs { record.file.Reading, std.tasks.Tasks } {
     let found = Found.nothing(run.directory.run)
@@ -166,9 +886,11 @@ pub fn reads_of(finding: Finding) -> Vec<facts.kit.Field> { facts.sweep.Sweep.re
 
 /// What one pass over a run made. `is_whole`: whether everything that it looked at could be read.
 pub struct Made { pub found: Found, pub is_whole: bool }
-/// Makes the wanted findings of one run in one pass, whatever the recording holds.
+/// Makes the wanted findings of one run in one pass, whatever the recording holds. Not `Temperatures`: they go by the game's files, stretches of
+/// a run side by side (`facts.world.find_temperatures`), and whoever wants them calls that.
 pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted]
+    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted if finding != .Temperatures]
+    if sweeps.is_empty() { return Made { found: Found.nothing(run.directory.run), is_whole: true } }
     let is_whole = facts.sweep.sweep(on, run, mut sweeps, stop, mut unpacker)?
     let found = Found.nothing(run.directory.run)
     for sweep in move sweeps { found.take_swept(move sweep) }

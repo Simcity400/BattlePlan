@@ -1,0 +1,69 @@
+namespace views.shared
+
+priv fn sheet_of(offers: [Offer]) -> Sheet { Sheet { kind: "made-up", view: "race", title: "Made Up", label: "Race", family: .Bars, offers: offers.to_vec() } }
+priv fn given_values(values: [(str, settings.widgets.OptionValue)]) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let given: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    for own in values { let _ = given.insert(own.0.clone(), own.1.clone()) }
+    given
+}
+/// Options with these values and no others, for tests of what reads them.
+fn holding_options(values: [(str, settings.widgets.OptionValue)]) -> Options {
+    let own = Options.defaults([])
+    own.values = given_values(values)
+    own
+}
+
+test "an option that is not offered at the moment holds its default, and one that the view does not know is passed over" {
+    let sheet = sheet_of([split_option("Split"), legend_option().shown(on(SPLIT)), top_option()])
+    let whole = Options.of(sheet, given_values([(LEGEND, .Choice("side")), (TOP, .Count(.Some(5))), ("unheard-of", .Toggle(true))]))?
+    assert whole.choice(LEGEND) == WHEN_NEEDED && whole.count(TOP) == .Some(5) && !whole.toggle(SPLIT) && !whole.has("unheard-of")
+    let split = Options.of(sheet, given_values([(SPLIT, .Toggle(true)), (LEGEND, .Choice("side"))]))?
+    assert split.choice(LEGEND) == "side" && split.count(TOP) == .Some(10)
+    // What a view does not have answers with nothing.
+    assert split.choice(SORT) == "" && split.countries(COUNTRIES).is_empty() && split.country(COUNTRY) is .None && split.toggle_or(PART_LABELS, true)
+}
+
+test "a value that an option may not hold is refused by its name" {
+    let sheet = sheet_of([top_option(), legend_option()])
+    let outside: Result<Options, value.body.Failure> = try Options.of(sheet, given_values([(TOP, .Count(.Some(0)))]))
+    assert outside is .Err(why) && why.detail == "option top: outside its range"
+    let unknown: Result<Options, value.body.Failure> = try Options.of(sheet, given_values([(LEGEND, .Choice("left"))]))
+    assert unknown is .Err(other) && other.detail == "option legend: not one of its choices"
+    let another: Result<Options, value.body.Failure> = try Options.of(sheet, given_values([(TOP, .Toggle(true))]))
+    assert another is .Err(kind) && kind.detail == "option top: a value of another kind"
+}
+
+test "looks are options of their own, and equal options have equal stamps" {
+    let sheet = sheet_of([top_option(), follow_option()])
+    assert [look.name.clone() for look in sheet.looks()] == [HIGHLIGHT, RANK_CHANGES, COUNTRY_NAMES]
+    let plain = Options.of(sheet, given_values([(TOP, .Count(.Some(5)))]))?
+    let again = Options.of(sheet, given_values([(TOP, .Count(.Some(5)))]))?
+    let dim = Options.of(sheet, given_values([(TOP, .Count(.Some(5))), (HIGHLIGHT, .Toggle(false))]))?
+    assert !dim.look.emphasis && dim.look.cues && plain.stamp() == again.stamp() && plain.stamp() != dim.stamp()
+    assert plain.unranked().count(TOP) is .None && plain.stamp() != plain.unranked().stamp()
+}
+
+test "every view of the shared families is declared as it must be" {
+    let names: Vec<str> = []
+    for view in SHARED_VIEWS {
+        let sheet = view.sheet()
+        assert sheet.fault() is .None
+        names.push("${sheet.kind}/${sheet.view}")
+        // Its defaults are values that it accepts.
+        let own: Result<Options, value.body.Failure> = try Options.of(sheet, Options.defaults(sheet.offers).values)
+        assert own is .Ok(_)
+    }
+    names.sort()
+    names.dedup()
+    assert names.len() == SHARED_VIEWS.len()
+    let twice = sheet_of([top_option(), top_option()])
+    let hidden = sheet_of([legend_option().shown(on(SPLIT))])
+    assert twice.fault() is .Some(_) && hidden.fault() is .Some(_)
+}
+
+test "what the rows of a table can leave out stands under its section" {
+    let kinds = every_row_kind()
+    assert kinds.len() == ROW_KIND_OPTIONS.len()
+    assert RowKind.Active.section() == "Status" && RowKind.CountryEvents.section() == "Events" && RowKind.NuclearStrike.section() == "War And Peace" && RowKind.Guaranteed.section() == "Diplomacy And Factions"
+    assert RowKind.TimedOut.option() == "timedOut" && RowKind.CivilWar.option() == "civilWar" && RowKind.JoinedFaction.option() == "joinedFaction" && kind_section("warDeclared") == .Some("War And Peace") && kind_section(TOP) is .None
+}

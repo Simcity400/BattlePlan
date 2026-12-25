@@ -1,0 +1,305 @@
+/// What the datasets of production say of themselves, copied from their descriptors in the Rust app, and where their findings lie.
+namespace facts.all
+
+priv const PRODUCTION_TYPE_KEY: str = "The game's key of the design's equipment type (its archetype), for grouping in any language; not recorded when the type's token has no spelling"
+priv const PRODUCTION_REWORK: str = "Whether this type can receive a conversion or ship refit according to the recorded equipment and design definitions"
+priv const PRODUCTION_SHAPE: Shape = Shape.Countries { unplaced_of_each: false }
+priv const REFITS_PARAM: [str; 2] = ["without", "with"]
+priv fn production_param(name: str, choices: [str], default: str, meaning: str) -> Param { Param { name: name.clone(), choices: [choice.clone() for choice in choices], default: default.clone(), meaning: meaning.clone() } }
+priv fn scope_param(choices: [str], default: str, meaning: str) -> Param { production_param("scope", choices, default, meaning) }
+
+/// Those of the family, with every combination of their choices, for `every_dataset`. `production.lines` stands there by itself.
+fn every_production() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.ConstructionSpending, .DockyardRepairs, .CivilianUse, .EquipmentConversions, .EquipmentDesigns, .DesignStats, .IndustrialOrganisations, .ProducedModels, .EquipmentStockpile, .ConstructionLog, .BuildingTypes, .EquipmentTypeNames]
+    for refits in [false, true] {
+        for scope in [facts.production.SpendingScope.Military, .Dockyards, .Air, .Land, .DockyardPurposes] { all.push(.ProductionSpending { scope, refits }) }
+        for count in [game.model.production_detail.ProducedCount.Units, .Ic] { for measure in [facts.production.Measure.Day, .Week, .Month, .Total] { all.push(.EquipmentProduced { count, refits, measure }) } }
+        all.push(.ProducedTypes { refits })
+    }
+    for source in [facts.production.LossSource.Destruction, .CombatLog] { all.push(.EquipmentLost { source }) }
+    for scope in [facts.production.MonthScope.Dockyards, .Air, .Land] { all.push(.SpendingMonths { scope }); all.push(.SpendingMonthTotals { scope }) }
+    all
+}
+
+priv fn production_refits(refits: bool) -> str { if refits { "with" } else { "without" } }
+
+fn production_spending_descriptor(scope: facts.production.SpendingScope, refits: bool) -> Descriptor {
+    let columns = parts_columns(figure_column("value", "Used", "IC", 5, "IC spent since the branch began, across loads: ProductionTotals.spent of this run added to what earlier runs of the branch handed over at each carried join, five decimals"))
+    for column in category_columns() { columns.push(column.clone()) }
+    columns.push(figure_column("reworks", "Refits Or Converts", "", 0, PRODUCTION_REWORK))
+    Descriptor {
+        name: "production.spending", version: 10, choices: "scope=${scope.word()}&refits=${production_refits(refits)}", columns, shape: PRODUCTION_SHAPE, title: "Production spending", needs_content: true
+        params: [
+            scope_param(["military", "dockyards", "air", "land", "dockyard-purposes"], "military", "Which spending to split: military factories by source (land, air), equipment type and design; dockyards by equipment type and design, without refits; military factories on air or on land equipment by purpose, equipment type and design; or dockyards by purpose (new ships, refits), equipment type and design")
+            production_param("refits", REFITS_PARAM, "without", "Whether the military factories and dockyards scopes count refits and conversions: with them, refit lines sit under their equipment type and design and the whole is all IC spent; the purpose scopes always show refits as their own purpose")
+        ]
+        key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)"
+        missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Names the recording cannot give are partial or not recorded with their reason. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour"
+    }
+}
+fn construction_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.construction", version: 10, choices: "", title: "Construction spending", needs_content: true
+        columns: parts_columns(figure_column("value", "Used", "IC", 5, "Construction IC spent on the country's projects since the branch began, across loads: ConstructionSpend.total of this run added to what earlier runs of the branch handed over at each carried join, five decimals"))
+        key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)"
+        missing: "The hour is refused, naming the table, while who holds each tag or ConstructionSpend is not complete. A building type whose total is not recorded is not recorded at this hour; one with projects whose output is not known is a lower bound with that reason. A building type the recording does not name is partial or not recorded with the reason. Output the recording could not give to a country is counted as unplaced. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour"
+    }
+}
+fn repairs_descriptor() -> Descriptor {
+    let columns = parts_columns(Column { figure_decimals: .Some(8), ..figure_column("value", "Used", "IC", 5, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour") })
+    for column in category_columns() { columns.push(column.clone()) }
+    Descriptor {
+        name: "production.repairs", version: 3, choices: "", columns, title: "Dockyard repairs", needs_content: true
+        key: "A parts table: the owner's whole (TAG#slot), the equipment type (TAG#slot/type) and the design under it (TAG#slot/type/design), with \"Unattributed\" for repair the recording did not split by design"
+        missing: "The sums run from the branch's first hour, across loads. A country is listed from the first hour its total repair rate is recorded in the branch. An hour whose total rate is not recorded, whose row is missing, whose DockyardRepairRates is not complete or that the recording does not cover (a gap, or hours missed at a load) is not counted, and from then on the country's repairs are partial with that reason and an \"Unrecorded Hours\" part; repair the recording did not split by design is counted as unattributed and the designs are partial. A sum of hourly twenty-fourths that is not a whole number of hundred-thousandths of an IC is carried to the nearest millionth"
+    }
+}
+fn civilian_use_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.civilian-use", version: 4, choices: "", title: "Civilian factory use", needs_content: true
+        columns: [
+            figure_column("from", "From", "", 0, "Always empty: a civilian factory use belongs to one country"), figure_column("to", "Country", "", 0, "The holder slot of the country whose civilian factories are in use")
+            text_column("part", "part", "The part's own key; empty on the owner's whole"), text_column("parent", "parent", "The key of the part this row splits; empty on the whole and on a part of the whole")
+            text_column("name", "name", "The part's name, or the key with the reason when the recording holds no name"), paint_column("paint", "The part's colour, when the recording gives one")
+            figure_column("since", "Since", "", 0, "The hour the factory count or output rate last changed. Both totals count up to this hour")
+            figure_column("factories", "Factories", "Factories", 5, "Civilian factories in the part since that hour, as the game's own In Use breakdown of the civilian factory tooltip gives them: construction, consumer goods, market contracts, national projects, licence imports, trade imports and factories given to the overlord or to other countries; construction split by the factories the game assigns to each construction line, national projects by the game's own civilian_factory_use sources")
+            figure_column("ic", "IC Per Day", "IC", 5, "Civilian factory capacity assigned to this use per day at this hour's power and output, before project-specific modifiers")
+            figure_column("banked:factories", "Used", "Factory-Days", 0, "Civilian factory hours from the branch's first hour up to the since hour, across loads, in hundred-thousandths of a factory (each hour adds the part's factories); at least, naming why, after a gap, a load that missed hours or an hour whose factories were not recorded")
+            figure_column("banked:ic", "Allocated IC", "IC", 0, "Allocated civilian IC up to the since hour, in 24ths of a hundred-thousandth of IC, before project-specific modifiers")
+        ]
+        key: "?>slot>part: the holder slot of the country whose civilian factories are in use, and the part, 0 for the country's whole"
+        missing: "The sums run from the branch's first hour, across loads; an hour CountryFactories or the tag holders refuse, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why. Hours without power or output data leave the allocated IC at least what was counted. A recording made before the civilian factory sinks were read holds no construction or national project split: those parts are absent there. A construction or national project split the game does not give, or the recording could not read, is one part named with the reason"
+    }
+}
+fn conversions_descriptor() -> Descriptor {
+    let columns: Vec<Column> = [text_column("country", "Country", "The tag of the country converting, as world.countries shows it")]
+    for column in category_columns() { columns.push(column.clone()) }
+    columns.push(text_column("type", "Type", "The equipment type of the design converted to, by its archetype, as production.spending groups it"))
+    columns.push(text_column("from", "Converted From", "The design converted from: the first of the line's ordered conversion sources when each tick ran"))
+    columns.push(art_column("from-art", "from-art", "The icon of the design converted from, drawn from the installed game"))
+    columns.push(text_column("to", "Converted To", "The design converted to, the line's own design"))
+    columns.push(art_column("to-art", "to-art", "The icon of the design converted to, drawn from the installed game"))
+    columns.push(figure_column("ic", "IC", "IC", 5, "IC the line spent converting from this design, ProductionLineOutput.spent_raw of its Converted rows with this source, five decimals"))
+    columns.push(figure_column("units", "Converted", "", 0, "Units the line delivered converting from this design, ProductionLineOutput.units of the same rows"))
+    columns.push(figure_column("factories", "Factories", "Factories", 0, "On the line's current source, the military factories working the line now (ProductionLines.active_factories); not applicable on an earlier source or an ended line"))
+    Descriptor {
+        name: "production.conversions", version: 9, choices: "", columns, title: "Equipment conversions", needs_content: true
+        key: "TAG#slot/t<archetype token>/v<design converted to>/l<line handle>/<source> for each design a line of the country converted from since the branch began, where <source> is v<design converted from>, none when the line had no equipment in stock to convert from, or unread when the recording does not name it; the type and design parts match production.spending's keys"
+        missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Rows are kept from the branch's start, after their line ends. While ProductionLineOutput is not complete the rows hold their last reading and the table says why. A source the recording does not name, including every source in a recording made before ProductionLineConversions, is not recorded with its reason, and its line's conversions are one row. IC the recording does not hold is not recorded; A line counted from its creation, by its output of any purpose, or from the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded or whose start the collector refused) misses nothing; IC counted only since an observation began after that is at least its amount, with that date. Units with an inexact history are not recorded. A line living through hours the fold could not count (hours no session read, or the hour of a load whose run was not handed its parent's reading of it) counts its IC and units as at least what was recorded, naming those hours. A line whose country has no recorded link, or no slot holds it, is counted as not placed"
+    }
+}
+fn designs_descriptor() -> Descriptor {
+    let columns: Vec<Column> = [
+        text_column("name", "name", "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why")
+        art_column("art", "art", "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools; a named placeholder when no picture matches")
+        text_column("equipment", "Equipment", "The design's underlying equipment type name from LexicalTokens and recorded localisation")
+        text_column("family", "Equipment Type", "The equipment type the design's model belongs to (its archetype in the recorded equipment definitions), named by the recorded localisation; the model's own name when it has no archetype")
+    ]
+    for column in category_columns() { columns.push(column.clone()) }
+    columns.push(text_column("state", "State", "Whether the design is Current or Obsolete at this hour (VariantDefinitions.obsolete)"))
+    columns.push(figure_column("customisable", "Customisable", "", 0, "One when the game lets the design be customised: the recording holds module (VariantModules) or upgrade (VariantUpgrades) rows for it; zero when it holds neither"))
+    columns.push(Column { figure_decimals: .Some(5), ..figure_column("cost", "Cost", "IC", 2, "The design's production cost in IC with its design company's bonuses, as the game caches it (VariantStats build cost)") })
+    columns.push(Column { figure_decimals: .Some(5), ..figure_column("reliability", "Reliability", "", 0, "The design's reliability as the game caches it (VariantStats reliability), a fraction") })
+    columns.push(Column { figure_decimals: .Some(5), ..figure_column("speed", "Speed", "", 0, "The design's maximum speed as the game caches it: km/h for land and air equipment (VariantStats maximum speed), knots for a ship (its naval speed in the design's own stat cache, as the production screen's design tooltip gives it); not recorded naming why when the recording was made before every design's stat cache was recorded") })
+    columns.push(text_column("mio", "Design Company", "The design company that built the design (VariantStats.organisation), named as production.organisations names it; not applicable when no design company built it, not recorded with the reason when the design's stats or the organisation are not recorded"))
+    columns.push(art_column("mio-art", "mio-art", "The design company's icon as production.organisations draws it; empty when no design company built the design or its icon is not known"))
+    columns.push(text_column("country", "Country", "The tag of the country that created the design, as world.countries shows it"))
+    columns.push(art_column("flag", "flag", "The flag of the country that created the design, as world.countries draws it"))
+    Descriptor {
+        name: "production.designs", version: 4, choices: "", columns, shape: PRODUCTION_SHAPE, title: "Equipment designs", needs_content: true
+        key: "Creator country tag, holder slot and variant id (TAG#slot/variant); one row for every country-created equipment design at the hour"
+        missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal; generic template definitions with no creator are omitted. Design and equipment type names come from dataset::designs, LexicalTokens and the recording's localisation; each icon is the design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded"
+    }
+}
+fn design_stats_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.design-stats", version: 3, choices: "", title: "Equipment design stats", needs_content: true
+        columns: [text_column("stats", "Stats", "Compact encoded lanes and stat-cache values for this design (five decimals) from VariantStats and VariantDefinitions.design, or the recording's stat-keyword index on the \u{24}stats header row")]
+        key: "One \u{24}stats index row plus one row per country-created equipment design (TAG#slot/variant) holding its packed VariantStats lanes and design stat cache"
+        missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal. A value is not recorded, with its reason, when the capture withheld its VariantStats lane, VariantStats is not complete at the hour, or the recording was made before every design's stat cache was recorded, which it says; stat names come from the recording's executable stat table, and every stat is refused by name while that table is withheld"
+    }
+}
+fn organisations_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.organisations", version: 3, choices: "", shape: PRODUCTION_SHAPE, title: "Industrial organisations", needs_content: true
+        columns: [
+            NAME.clone(), ART.clone(), figure_column("size", "Size", "", 0, "The industrial organisation's current size level (IndustrialOrganisationDetails.state.size)")
+            figure_column("funds", "Funds", "", 0, "The industrial organisation's funds, truncated to whole units from hundred-thousandths (IndustrialOrganisationDetails.state.funds_raw)")
+            figure_column("traits", "Traits", "", 0, "Count of unlocked traits (IndustrialOrganisationDetails.unlocked)")
+            text_column("policy", "Policy", "The selected policy's localised name from LexicalTokens and recorded localisation, or None when no policy is selected")
+            figure_column("points", "Unspent Points", "", 0, "Unspent trait points (IndustrialOrganisationDetails.state.points)")
+            figure_column("cooldown", "Cooldown", "Days", 0, "Whole days remaining before the policy may change again (IndustrialOrganisationDetails.state.cooldown_hour)")
+        ]
+        key: "Owner tag, holder slot and organisation id (TAG#slot/id); one row for every industrial organisation held by a country at the hour"
+        missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks or IndustrialOrganisations is not complete. An organisation whose country has no recorded link or held tag is left out and counted in the population refusal. When IndustrialOrganisationDetails is incomplete or lacks an organisation's row, its size, funds, traits, policy, unspent points and cooldown are not recorded with that reason. Organisation and policy names come from LexicalTokens and the recording's localisation; icons come from the recorded sprite catalogue"
+    }
+}
+fn produced_descriptor(count: game.model.production_detail.ProducedCount, refits: bool, measure: facts.production.Measure) -> Descriptor {
+    Descriptor {
+        name: "production.produced", version: 11, choices: "count=${if count == .Ic { "ic" } else { "units" }}&refits=${production_refits(refits)}&measure=${measure.word()}", shape: .Series, title: "Equipment produced by country", needs_content: true
+        params: [
+            production_param("count", ["units", "ic"], "units", "What is counted: equipment units delivered, or the factory IC put into equipment production")
+            production_param("refits", REFITS_PARAM, "without", "Whether ship refits and conversions are counted with new production")
+            production_param("measure", ["day", "week", "month", "total"], "day", "The period each reading covers, ending at the latest production read: the day, the week or the month before it (the same day of the month before, or that month's last day), or everything since the branch began, across loads")
+        ]
+        columns: [figure_column("amount", "Produced", "", 5, "The amount produced in the measured period, five decimals: units delivered (ProducedValues.units or units_without_refits, whole numbers) or factory IC (ProducedValues.ic or ic_without_refits); a period's amount is the running total at the latest read less the running total at the read the period's length before it")]
+        key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together, or bit 31 with the high word of a design's recorded variant handle (whose low word is the game's equipment reference type) for that design alone, counted from ProductionTotals and RocketProductionOutput as ProducedValues counts its type; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts; while a produced type's factories are not known, the total since the branch began is at least that sum, and a period's amount is not recorded; a country whose id no slot holds is not shown"
+        missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete, or ProductionTotals, ProductionCoverage or ProductionCountryTotals is recorded but not complete, or who holds each tag is not known"
+    }
+}
+fn produced_types_descriptor(refits: bool) -> Descriptor {
+    let columns: Vec<Column> = [text_column("token", "Type", "The recorded token of the equipment type's name, as decimal text; the part of production.produced's series keys that names the type"), NAME.clone(), ART.clone()]
+    for column in category_columns() { columns.push(column.clone()) }
+    columns.push(text_column("type-key", "Type Key", PRODUCTION_TYPE_KEY))
+    columns.push(figure_column("units", "Units Delivered", "", 5, "Units of the type delivered since the branch began, across loads, every country together (sum of ProducedValues.units or units_without_refits over the countries and the runs of the branch), five decimals"))
+    Descriptor {
+        name: "production.produced-types", version: 8, choices: "refits=${production_refits(refits)}", columns, title: "Equipment types produced", needs_content: true
+        params: [
+            production_param("refits", REFITS_PARAM, "without", "Whether ship refits and conversions are counted with new production")
+        ]
+        key: "t#token: one row for every equipment type some country has a non-zero production total of in the branch (ProducedValues units or IC, refits counted)"
+        missing: "The hour is refused, naming the table, while ProducedValues is not complete; a type's units are not recorded with the recorded reason when some country's total of it is not recorded, in this run or one before a load; names come from the token's spelling in LexicalTokens, kept across loads, and the recording's localisation, the token's own spelling where the localisation has no entry. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour"
+    }
+}
+fn produced_models_descriptor() -> Descriptor {
+    let columns: Vec<Column> = [NAME.clone(), text_column("type-name", "Type", "Recorded equipment type name for a produced model row")]
+    for column in category_columns() { columns.push(column.clone()) }
+    columns.push(text_column("type-key", "Type Key", PRODUCTION_TYPE_KEY))
+    columns.push(figure_column("reworks", "Converts Or Refits", "", 0, PRODUCTION_REWORK))
+    columns.push(ART.clone())
+    columns.push(figure_column("flags", "Flags", "", 0, "Packed boolean flags (country: recorded|world_rockets|missed_at_load, the last set when a load missed hours or the run's first hour so every total is at least its amount; model: type_recorded|rocket)"))
+    columns.push(text_column("payload", "Payload", "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads"))
+    Descriptor {
+        name: "production.produced-models", version: 8, choices: "", columns, shape: PRODUCTION_SHAPE, title: "Equipment produced by model", needs_content: true
+        key: "Country summary row C/TAG#slot and model rows M/TAG#slot/d:variant or M/TAG#slot/r:variant for every held country with recorded production in the branch"
+        missing: "The hour is refused, naming the table, while who holds each tag, CountryLinks, or both ProductionTotals and ProductionCountryTotals are not complete. Missing RocketProductionOutput marks world rockets unavailable while keeping factory-produced designs. Missing design or equipment type names are marked not recorded with their reason without hiding recorded units or IC. The recorder counts ProductionTotals and RocketProductionOutput from zero at each run; a carried join hands this fold the branch's totals so far, with what the run's coverage left unknown, and they are added to the new run's; when the join missed hours or the run's first hour the country row names them and every total is at least its amount. Designs and types are named from their kept keys when the file is read, so a design only an earlier run produced keeps its names"
+    }
+}
+fn stockpile_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.stockpile", version: 13, choices: "", shape: PRODUCTION_SHAPE, title: "Equipment stockpile", needs_content: true
+        columns: [
+            NAME.clone(), ART.clone()
+            figure_column("stored", "Stored", "", 5, "Total units stored for this equipment type: the sum of StockByVariant.amount and, for a convoy type, the country's convoy pool (Countries.convoys_raw), where the game keeps its convoys apart from the equipment stockpile; five decimals")
+            figure_column("produced", "Output Per Day At Line Speed", "", 5, "Daily units the production lines making this equipment type complete, the military, naval, refit and railway-gun lines alike as the lines table counts them (sum of speed_raw * 100,000 / cost_raw, five decimals); ships and railway guns are deployed rather than stored, and a refit remakes a unit it already holds")
+            figure_column("need", "Need", "", 5, "The game's logistics need for this equipment type (LOGISTICS_NEEDS_LABEL): the amount its deployments, reinforcements, garrisons, air requirements and outgoing lend-lease call for. LogisticsEquipment available_raw minus balance_raw, five decimals. Only ordinary types can substitute stock_raw.max(0) for missing availability. Convoys, supply trucks and trains require the recorded available amount.")
+            figure_column("balance", "Balance", "", 5, "The game's logistics balance for this equipment type (LOGISTICS_BALANCE_LABEL): the equipment available once the need is met, negative for a shortage, an amount the game records once a day rather than a rate (LogisticsEquipment.balance_raw, five decimals)")
+            figure_column("origin", "Design Origin", "", 0, "On a design row, the holder slot of the country whose design it is: VariantDefinitions.origin_link, else creator_link, through CountryLinks; empty on a type row or where neither links to a held slot")
+        ]
+        key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named as the game names it (its own name, else its equipment localised for its origin country, else for its creator's original tag, with its variant name appended where the design asks), and listed while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | part, where the part is the token for units stored in hundred-thousandths, and the token with bit 31 set (SHARE) for the surplus or shortage as a share of the need: Balance over Need in hundredths of a percent, rounded half away from zero; bit 31 alone, the share of the row without a type, says so while the country stores or makes something whose type could not be read: a type without a line is then not recorded for that country, not absent"
+        missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded, and the share with them. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs; the share is then missing with the same words. A type whose need is zero or below has no share, saying so. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason, and the name of the row without a type as known in part, saying so. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read; while it reads no type as a convoy, so does each type whose own equipment definition it cannot read. Equipment type names come from LexicalTokens and the recording's localisation"
+    }
+}
+fn equipment_lost_descriptor(source: facts.production.LossSource) -> Descriptor {
+    let columns = parts_columns(figure_column("value", "Lost", "Units", 5, "Equipment units lost since the branch began, across loads (EquipmentLossTotals.total of this run added to what earlier runs handed over at each carried join, and every ShipLosses.count the branch read), five decimals"))
+    for column in category_columns() { columns.push(column.clone()) }
+    columns.push(figure_column("ic", "IC", "IC", 5, "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. Losses with no design or no available cost are unpriced, with the reason recorded. When a total includes unpriced losses, the priced IC is a lower bound unless a contributing average cost is partial. In that case the total is a partial estimate"))
+    Descriptor {
+        name: "production.losses", version: 14, choices: "source=${source.word()}", columns, shape: .Countries { unplaced_of_each: true }, title: "Equipment losses", needs_content: true
+        params: [
+            production_param("source", ["destruction", "combat-log"], "destruction", "Which source supplies land equipment losses: every recorded equipment destruction event (destruction) or the game's Combat Log (combat-log)")
+        ]
+        key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)"
+        missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the fold could not count, at a gap or in a run's first hour at a load whose run was not handed the parent's reading of that hour, make the totals and every row holding a measured figure at least the sum, naming those hours, and a drain the collector could not count (its first interval after an attach or a load) leaves the destruction part partial; both are said from the hours the fold could not count, each cause with its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour) included. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation. IC prices each lost design from ProductionTotals, banked across loads like the losses, or, for a design never produced in the recording, from the first VariantStats build cost the branch recorded, kept across loads: an incomplete ProductionTotals leaves every IC not recorded with the table's reason, and production with no recorded IC, inexact units, hours the production totals could not count at a join (a gap, or the run's first hour when the run was not handed the parent's reading of it), named with their dates, or unread ProductionCoverage mark the average partial, and an IC priced at a partial average stays partial, never at least"
+    }
+}
+fn spending_months_descriptor(scope: facts.production.MonthScope) -> Descriptor {
+    Descriptor {
+        name: "production.spending-months", version: 6, choices: "scope=${scope.word()}", shape: .Series, title: "Production spending by month"
+        params: [
+            scope_param(["dockyards", "air", "land"], "dockyards", "Whose spending to split by month: dockyards (naval designs, with repairs) or military factories on air or on land equipment")
+        ]
+        columns: [
+            figure_column("new", "New", "IC", 5, "IC spent this game month on new equipment of the scope's kind: each design's recorded ProductionTotals.spent at the hour less its value at the last hour of the month before, five decimals")
+            figure_column("refit", "Refits", "IC", 5, "IC spent this game month on refits, counted as the new part is")
+            figure_column("repair", "Repairs", "IC", 5, "Dockyard IC spent on repairs this game month: each hour's recorded DockyardRepairRates total rate summed from the month's first hour (or the stretch's first hour), a twenty-fourth of the daily rate per hour, rounded to the nearest hundred-thousandth of an IC; dockyards only")
+            figure_column("unrecorded", "", "IC", 5, "IC spent this game month whose purpose the recording does not hold, counted as the new part is")
+            figure_column("converted", "Converted", "IC", 5, "IC spent this game month on converting equipment, counted as the new part is")
+        ]
+        key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 new, 1 refits, 2 repairs, 3 purpose not recorded, 4 converted)"
+        missing: "Each value is the spending from the game month's first hour to the hour, so it starts again at every month. A month a carried load crosses with no hour missed goes on from the month so far, since the recorder counts its totals again from zero after a load. The hour is dark while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A part is not recorded with its reason for the rest of the month when the month began before the stretch and the recording was already counting, when the totals at the month's last hour before were not recorded, when the recording restarted counting during the month, while the recording marks spending unknown, when a design's spending is not recorded, or when a design whose equipment kind the recording does not hold spent IC with that purpose. A country without a ProductionCountryTotals row is not recorded. Repairs are counted from the first hour a country's total repair rate is recorded in the month or stretch, and are not recorded for the rest of the month after an hour whose rate, row or DockyardRepairRates is not recorded. Every part but repairs, which are read again each hour, is at least what was counted for the rest of a month holding the first hour of a run after a load that was not handed the parent's reading of that hour (the save-counter fallback, or a run that starts the hour after its parent's last), naming those hours. A part with no spending row is absent, never zero"
+    }
+}
+fn spending_month_totals_descriptor(scope: facts.production.MonthScope) -> Descriptor {
+    Descriptor {
+        name: "production.spending-month-totals", version: 8, choices: "scope=${scope.word()}", title: "Production spending of each month the recording has seen", needs_content: true
+        params: [
+            scope_param(["dockyards", "air", "land"], "dockyards", "Whose spending to split by month: dockyards (naval designs, with repairs) or military factories on air or on land equipment")
+        ]
+        columns: [
+            figure_column("slot", "Slot", "", 0, "The holder's slot (the slot of world.countries' TAG#slot rows)"), figure_column("month", "Month", "", 0, "The calendar month, counted as year \u{d7} 12 + month \u{2212} 1 on the game's calendar")
+            text_column("part", "Part", "The part, a column key of production.spending-months: new, refit, repair, unrecorded or converted; empty on the row that says whether the whole month is recorded")
+            figure_column("amount", "IC Spent", "IC", 5, "IC the part spent in the month, production.spending-months' running value at the month's last hour, or at the hour while the month is in progress; 0 on the whole-month row of a month counted from its first hour; five decimals")
+        ]
+        key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded"
+        missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour; a stretch and its counting that began at the campaign's first hour (the start date the game holds for the campaign, Campaign.start, or NGame.START_DATE in a recording made before that was recorded or whose start the collector refused) miss no hour before them; at least 0, naming the day it was counted from, in the recording's first month when the recording began after the month's first hour and after the campaign's first hour, whose parts are at least what was spent from then; otherwise not recorded with its reason (a stretch after a gap began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month holding the first hour of a run after a load that was not handed the parent's reading of that hour (the save-counter fallback, or a run that starts the hour after its parent's last) has a whole-month row of at least 0 and parts, repairs excepted, of at least what was counted, naming those hours. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed"
+    }
+}
+fn construction_log_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.construction-log", version: 7, choices: "", shape: .Log, title: "Construction log", needs_content: true
+        columns: [
+            figure_column("date", "Date", "", 0, "The game hour the project was created, else the hour the recording first read it"), text_column("building", "Building", "The building the project builds or repairs, from the recording's own building definitions and localisation")
+            art_column("building-art", "Building Icon", "The building's own special icon from the recording's building definitions, else its icon_frame of the sprite the recorded interface gives production_building_line_entry's picture")
+            Column { is_indexed: true, ..figure_column("country", "Country", "", 0, "The holder slot of the country whose queue holds the project, at the hour it was first seen: the column a view filters on") }
+            text_column("place", "Place", "The state the project builds in, or the states a railway runs between, named from the recording's own state definitions and localisation")
+            text_column("levels", "Levels", "Levels built or repaired out of the levels the project holds, as each daily advance completed them since the recording's start or the project's creation, whichever is later; a project in the queue also holds its remaining levels, and one that left holds the levels it left unbuilt. A recording made before levels were counted gives the levels its queue reads support")
+            figure_column("factories", "Factories", "", 0, "Civilian factories on the project while it is in the queue"), text_column("status", "Status", "Building, repairing, waiting, observed, built, repaired, repaired and built, completed, removed or left the queue")
+            figure_column("ended", "Ended", "", 0, "The game hour the project left the queue, else the hour the recording first knew it had; empty while it is in the queue")
+            figure_column("most-factories", "Most Factories", "", 0, "The most civilian factories one construction line takes, NProduction.MAX_CIV_FACTORIES_PER_LINE from the recording's own defines, while the project is in the queue; empty for a railway line with no factories, whose most the game does not settle until factories arrive")
+            Column { figure_decimals: .Some(5), ..figure_column("cost", "Cost", "", 0, "The construction cost of one level, or of a railway's whole route (ConstructionProjects.cost over 100,000)") }
+            Column { figure_decimals: .Some(5), ..figure_column("construction-output", "Construction Output", "", 0, "Construction put into the project's new levels (construction_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project") }
+            Column { figure_decimals: .Some(5), ..figure_column("repair-output", "Repair Output", "", 0, "Construction put into repairing the project's levels (repair_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project; empty when no repair was made or begun") }
+            figure_column("route-provinces", "Provinces On Route", "", 0, "The provinces a railway line's route runs through, from the construction census; empty for a building")
+            text_column("railway-levels", "Railway Level", "A railway line's level before and after, from the construction census; empty for a building or a level the census did not read"), figure_column("railway", "Railway", "", 0, "1 for a railway line, 0 for a building")
+            text_column("building-key", "Building Token", "The building's token as the recording spells it, in ASCII lower case as the game matches tokens, the key a building-type filter matches; empty when the recording does not spell it")
+            text_column("work", "Work", "new when the project builds new levels, repair when it repairs damaged ones, new+repair when it does both, from every read of it so far; empty while no read shows which")
+            figure_column("first-seen", "First Seen", "", 0, "The game hour the recording first read the project in this stretch, the hour its occurrence was born")
+        ]
+        key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen and amended as it changes, across a load too, by the game's construction line"
+        missing: "An hour whose ConstructionProjects is not complete, or whose holders are not known, is dark: the log places it as a gap and the count becomes a lower bound; a project that left the record while construction was not recorded keeps its figures and its status becomes not recorded. A project open when a session joins the one before it goes on in its own occurrence when the joining session reads the same construction line, whose id the game keeps across a save, and ends with its status not recorded when the joining session does not; a project open across hours no session recorded is logged again after them. A building, state or owner the recording does not name is not recorded with its reason; levels and factories the recording does not hold are not recorded"
+    }
+}
+fn building_types_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.building-types", version: 1, choices: "", title: "Building types", needs_content: true
+        columns: [NAME.clone(), ART.clone()]
+        key: "The building's token in ASCII lower case, as the game matches tokens, for every building type the recording's own building definitions declare, in their declaration order"
+        missing: "Refused, naming why, while the recording's building definitions are unavailable; a building the localisation does not name keeps its reason"
+    }
+}
+fn type_names_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.type-names", version: 1, choices: "", title: "Equipment type names", needs_content: true
+        columns: [NAME.clone(), ART.clone()]
+        key: "t#token: every equipment type a design in VariantDefinitions belongs to, by the recorded token of its archetype, gathered along the whole line"
+        missing: "Rows gather along the whole line, across gaps and loads, so a type named in an earlier run keeps its name; an hour whose VariantDefinitions or LexicalTokens are not complete adds none and keeps every name read before it; a token the lexical tokens do not spell is left out until they do"
+    }
+}
+
+// What was found in a run, if it was asked for.
+
+fn repairs_of(found: [Found], run: u32) -> Option<view facts.production.RepairsFound> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].repairs)
+}
+fn civilian_use_of(found: [Found], run: u32) -> Option<view facts.production.CivilianFound> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].civilian_use)
+}
+fn conversions_of(found: [Found], run: u32) -> Option<view facts.production.ConversionsFound> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].conversions)
+}
+fn ships_lost_of(found: [Found], run: u32) -> Option<view facts.production.ShipsLost> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].ships_lost)
+}
+fn spent_months_of(found: [Found], run: u32) -> Option<view facts.production.SpentMonths> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].spent_months)
+}
+fn type_names_of(found: [Found], run: u32) -> Option<view facts.production.TypeNamesFound> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].type_names)
+}

@@ -1,0 +1,599 @@
+/// What the widgets of a page are given at an hour. All of them are asked for in one go, and here alone it is said when a widget keeps
+/// the picture it had, because its answer is not there yet.
+///
+/// Everything that has an hour of its own has a board of its own: a page, a window with details, the preview of an export, a film.
+/// Widgets that read another campaign stand on a board for that one.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace campaign.open
+
+/// The hour that is shown. `next`: while the campaign plays, the one that comes after it. It is read along, and when its turn comes
+/// nothing is read a second time.
+@derive(Copy, Eq)
+pub struct PageHour { pub hour: i32, pub next: Option<i32> = .None, pub is_playing: bool = false }
+
+/// The lists of `facts.all.Questions`.
+@derive(Copy, Eq)
+pub enum Asked { Rows, Lines, Pages, Spans }
+/// Everything that a widget reads. A question without an hour is asked at the widget's own: `time`. What a pointer asks about another hour
+/// is a widget of its own, with `.Pin` as its time. `key`: any number that no other widget of the board has. `leads`: which list begins with
+/// what the widget shows, the first read of its view; where it is not said, lines come first, then pages, histories and rows.
+pub struct WidgetAsk { pub key: u64, pub time: settings.pages.TimeMode, pub questions: facts.all.Questions, pub leads: Option<Asked> = .None }
+
+pub struct Board {
+    /// The answers, for `Campaign.names`, `keys`, `sorted`, `widest` and the like, at the places that `Board.place` tells.
+    pub given: facts.all.Answers
+    /// Those of `PageHour.next`, at the same places. Answers of one version show the same, also when one stands here and the other in `given`.
+    pub ahead: facts.all.Answers
+    widgets: Vec<Widget>
+    /// Everything that is asked, each once, with the hour where it is not the page's. The slots stand at the same places.
+    asked: facts.all.Questions
+    rows: Vec<Slot>
+    lines: Vec<Slot>
+    pages: Vec<Slot>
+    spans: Vec<Slot>
+    /// What is told of a widget that is not here.
+    nobody: Shown
+    held: record.hour.Held
+    /// The last turn, and which hour `ahead` holds.
+    line: u64
+    now: PageHour
+    ahead_for: Option<i32>
+    state: u64
+    moves: u64
+    is_due: bool
+    /// Whether `given` answers what is asked now. Not between a change of the questions and the turn that answers them.
+    is_laid: bool
+    /// The version that was given out last.
+    count: u64
+    did: Did
+}
+/// What a turn asked: `asked` questions that had to be worked out, for its hour and the next one, because what was there did not answer them; `made`
+/// answers of them that show something else than before.
+@derive(Copy, Eq, Default)
+pub struct Did { pub asked: u64 = 0, pub made: u64 = 0 }
+/// From here on the board counts its versions. `facts.all` counts from 1 in each set of answers, so it never comes this far.
+priv const OWN_VERSIONS: u64 = 1_099_511_627_776
+/// A widget, where its questions stand among all, and of which versions its picture was made. `asked`: how often one of its questions had to be
+/// worked out.
+priv struct Widget { ask: WidgetAsk, shown: Shown, seen: Vec<u64>, places: facts.all.Places, asked: u64 = 0 }
+priv fn Widget.at(widget: Widget, list: Asked) -> [u64] from { widget } {
+    match list { .Rows => widget.places.rows.view_of(), .Lines => widget.places.lines.view_of(), .Pages => widget.places.pages.view_of(), .Spans => widget.places.spans.view_of() }
+}
+/// `fault`: why it is not answered in any hour for now. `body`: `.Picture`, or why there is no answer in this one. `version`: that of the answer.
+priv struct Slot { ready: Readiness, fault: Option<value.body.Body>, body: value.body.Body, version: u64 }
+priv fn Slot.new() -> Slot { Slot { ready: .Making, fault: .None, body: .Waiting, version: 0 } }
+priv fn Board.slots(board: Board, list: Asked) -> [Slot] from { board } {
+    match list { .Rows => board.rows.view_of(), .Lines => board.lines.view_of(), .Pages => board.pages.view_of(), .Spans => board.spans.view_of() }
+}
+
+pub fn Board.nothing() -> Board {
+    Board {
+        given: facts.all.Answers.nothing(), ahead: facts.all.Answers.nothing(), widgets: [], asked: facts.all.Questions {}, rows: [], lines: [], pages: [], spans: [], nobody: Shown.nothing()
+        held: record.hour.Held.EVER, line: 0, now: PageHour { hour: std.i32.MIN }, ahead_for: .None, state: 0, moves: 0, is_due: true, is_laid: false, count: OWN_VERSIONS, did: Did {}
+    }
+}
+/// The widgets that can be seen, whenever they are others or read something else than before. Reads that several share are asked once.
+/// A widget that asks for something new keeps its picture until that is there.
+///
+/// Reads nothing. In a frame: some microseconds; nothing where nobody calls it.
+pub fn Board.ask(mut board: Board, asks: [WidgetAsk]) {
+    let before = std.mem.replace(mut board.widgets, [])
+    for ask in asks {
+        let known = before.find_index({ held => held.ask.key == ask.key })
+        let (shown, seen): (Shown, Vec<u64>) = if known is .Some(at) { (before[at].shown.clone(), before[at].seen.clone()) } else { (Shown.nothing(), []) }
+        board.widgets.push(Widget { ask: ask.clone(), shown, seen, places: facts.all.Places {}, asked: if known is .Some(at) { before[at].asked } else { 0 } })
+    }
+    board.is_due = true
+    board.is_laid = false
+}
+
+/// What a turn did.
+@derive(Copy, Eq)
+pub enum Turned {
+    /// Nothing changes in this hour.
+    Rested
+    Answered
+    /// The recorder has written the recording anew. Every widget keeps what it had; `Campaign.start_again` on a task beside the frames.
+    Rewritten
+}
+/// Answers everything on the board at an hour of a line, a place in `Campaign.lines`. It always ends in a state that can be drawn:
+/// each widget has the exact hour, or says why it has none.
+///
+/// Once in a frame. An hour inside `Board.held`: one comparison. The next hour: under 0.1 ms. Any other: 0.6 ms with 4 cores
+/// (95 of 100: 1.2) once the columns of the page are held, 1.0 (1.5) before that.
+pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Board) -> Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    board.did = Did {}
+    if line >= campaign.lines.len() { board.show_none(now); return .Answered }
+    let own: view record.hour.Line = campaign.lines[line]
+    let is_other = board.is_due || board.line != own.id || board.state != campaign.state || board.moves != campaign.moves
+    if !is_other && board.rests(now) { board.pass_to(now); return .Rested }
+    // Its charts are lent anew by those of this hour (`lend_charts`).
+    if board.line != own.id || board.state != campaign.state { board.ahead.charts.clear() }
+    if board.state != campaign.state {
+        // Only a campaign that took the place of the one asked before can say from which hour on it tells something else.
+        let from = if board.state == campaign.came_from { campaign.anew_from } else { std.i32.MIN }
+        board.given.start_anew(from)
+        board.ahead.start_anew(from)
+    }
+    if is_other {
+        board.is_laid = false
+        board.plan(campaign, line)
+        board.ahead_for = .None
+    }
+    board.line = own.id
+    board.state = campaign.state
+    let is_turned = board.ahead_for == .Some(now.hour)
+    if is_turned { std.mem.swap(mut board.given, mut board.ahead) }
+    let read = try campaign.answer_all(line, now.hour, board.asked, mut board.given)
+    if read is .Err(_) {
+        if is_turned { std.mem.swap(mut board.given, mut board.ahead) }
+        board.is_due = true
+        return .Rewritten
+    }
+    board.is_laid = true
+    let versions = board.count
+    let news = news_in(board.given)
+    board.count_asked(news)
+    // The answers of the turn before stand in `ahead` until the next hour is read into it.
+    number_anew(mut board.given, board.ahead, is_turned, board.asked, now.hour, mut board.count)
+    board.ahead_for = .None
+    if now.next is .Some(next) && own.place(next) is .At(_) {
+        board.lend_charts()
+        let coming = try campaign.answer_all(line, next, board.asked, mut board.ahead)
+        if coming is .Ok(_) {
+            number_anew(mut board.ahead, board.given, true, board.asked, next, mut board.count)
+            board.ahead_for = .Some(next)
+            let more = news_in(board.ahead)
+            board.count_asked(more)
+        }
+    }
+    board.did.made = board.count - versions
+    board.settle(own, campaign.of_line(line), now)
+    board.show(campaign, own, now)
+    board.now = now
+    board.moves = campaign.moves
+    board.is_due = false
+    .Answered
+}
+/// Which questions had to be worked out, by list and place.
+priv struct WorkedOut { lines: Vec<bool>, pages: Vec<bool>, spans: Vec<bool>, rows: Vec<bool> }
+priv fn news_in(given: facts.all.Answers) -> WorkedOut {
+    WorkedOut { lines: [own.is_new for own in given.charts], pages: [own.is_new for own in given.pages], spans: [own.is_new for own in given.spans], rows: [own.is_new for own in given.of] }
+}
+priv fn count_new(news: [bool]) -> u64 { let count: u64 = 0; for own in news { if own { count += 1 } }; count }
+priv fn Board.count_asked(mut board: Board, news: WorkedOut) {
+    board.did.asked += count_new(news.lines) + count_new(news.pages) + count_new(news.spans) + count_new(news.rows)
+    for widget in mut board.widgets {
+        let own: view facts.all.Places = widget.places
+        let is_asked = own.lines.any({ at => news.lines[at] }) || own.pages.any({ at => news.pages[at] }) || own.spans.any({ at => news.spans[at] }) || own.rows.any({ at => news.rows[at] })
+        if is_asked { widget.asked += 1 }
+    }
+}
+fn Campaign.answer_all(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    campaign.answer_over_time(line, hour, questions, mut out)?
+    campaign.answer_rows(line, hour, questions.rows, mut out)?
+}
+/// Whether nothing would come out otherwise than at the last turn.
+priv fn Board.rests(board: Board, now: PageHour) -> bool {
+    if now.hour == board.now.hour && now.next == board.now.next { return true }
+    if !board.held.holds(now.hour) { return false }
+    let .Some(next) = now.next else { return true }
+    board.held.holds(next) && board.ahead_for is .Some(held) && board.held.holds(held)
+}
+/// The hour goes on and nothing else does.
+priv fn Board.pass_to(mut board: Board, now: PageHour) {
+    if now == board.now { return }
+    board.now = now
+    for widget in mut board.widgets {
+        if !(widget.ask.time is .Follow) || widget.shown.body is .Held { .. } { continue }
+        widget.shown.hour = now.hour
+        if widget.shown.next is .Some(_) || now.next is .None { widget.shown.next = now.next }
+        if widget.shown.time is .Live { .. } { widget.shown.time = .Live { playing: now.is_playing } }
+        if widget.shown.time is .Reading { spinner, .. } { widget.shown.time = .Reading { hour: now.hour, spinner } }
+    }
+}
+
+/// Puts everything that the widgets read into lists, each question once and as far as possible where it stood before, because an answer is
+/// kept by its place.
+///
+/// Whether a table has lines is asked here, so not in every hour.
+priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64) needs { facts.kit.Content } {
+    let asks: Vec<facts.all.Questions> = [at_hours_of(widget.ask, campaign.lines[line]) for widget in board.widgets]
+    let (all, places) = facts.all.joined(asks)
+    let rows = places_from(all.rows, board.asked.rows)
+    let lines = places_from(all.lines, board.asked.lines)
+    let pages = places_from(all.pages, board.asked.pages)
+    let spans = places_from(all.spans, board.asked.spans)
+    for at in 0..places.len() {
+        let own: view facts.all.Places = places[at]
+        board.widgets[at].places = facts.all.Places { rows: [rows[place] for place in own.rows], lines: [lines[place] for place in own.lines], pages: [pages[place] for place in own.pages], spans: [spans[place] for place in own.spans] }
+    }
+    board.asked = facts.all.Questions { rows: laid(all.rows, rows), lines: laid(all.lines, lines), pages: laid(all.pages, pages), spans: laid(all.spans, spans) }
+    let of_rows: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, false) for own in board.asked.rows]
+    let of_lines: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, true) for own in board.asked.lines]
+    let of_pages: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, true) for own in board.asked.pages]
+    let of_spans: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, true) for own in board.asked.spans]
+    board.rows = slots_for(board.rows, of_rows)
+    board.lines = slots_for(board.lines, of_lines)
+    board.pages = slots_for(board.pages, of_pages)
+    board.spans = slots_for(board.spans, of_spans)
+    for at in 0..board.lines.len() { if board.lines[at].fault is .None && board.asked.lines[at].dataset.over_time(board.asked.lines[at].lists) is .Never { board.lines[at].fault = .Some(not_over_time(board.asked.lines[at].dataset)) } }
+}
+/// A widget's questions with its own hour in those that have none. One whose time can never be shown in this history asks nothing.
+priv fn at_hours_of(ask: WidgetAsk, line: record.hour.Line) -> facts.all.Questions {
+    if time_fault(ask.time, value.body.Span { first: line.stretches[0].first, last: line.through() }) is .Some(_) { return facts.all.Questions {} }
+    let questions = ask.questions.clone()
+    let .Some(hour) = fixed_hour(ask.time, line.stretches[0].first, line.through()) else { return questions }
+    for question in mut questions.rows { if question.hour is .None { question.hour = .Some(hour) } }
+    for question in mut questions.lines { if question.hour is .None { question.hour = .Some(hour) } }
+    for question in mut questions.pages { if question.hour is .None { question.hour = .Some(hour) } }
+    for question in mut questions.spans { if question.hour is .None { question.hour = .Some(hour) } }
+    questions
+}
+priv fn places_from<T: Eq>(now: [T], before: [T]) -> Vec<u64> {
+    let stood: Vec<Option<u64>> = [before.find_index({ held => held == own }) for own in now]
+    places_for(stood)
+}
+priv fn laid<T: Clone>(questions: [T], places: [u64]) -> Vec<T> { [questions[at].clone() for at in turned(places)] }
+/// The place for each question. `before`: where it stood, if it did. It stays there unless there are fewer questions now.
+fn places_for(before: [Option<u64>]) -> Vec<u64> {
+    let taken = Vec.filled(before.len(), false)
+    for place in before { if place is .Some(at) && at < taken.len() { taken[at] = true } }
+    let free: u64 = 0
+    let places: Vec<u64> = []
+    for place in before {
+        if place is .Some(at) && at < taken.len() { places.push(at); continue }
+        while taken[free] { free += 1 }
+        taken[free] = true
+        places.push(free)
+    }
+    places
+}
+/// Which question stands at each place.
+priv fn turned(places: [u64]) -> Vec<u64> {
+    let questions = Vec.filled(places.len(), 0u64)
+    for at in 0..places.len() { questions[places[at]] = at }
+    questions
+}
+priv fn slots_for(before: [Slot], ready: [Readiness]) -> Vec<Slot> {
+    let slots: Vec<Slot> = []
+    for at in 0..ready.len() {
+        let slot = if at < before.len() { before[at].clone() } else { Slot.new() }
+        slot.ready = ready[at].clone()
+        slot.fault = slot.ready.refusal()
+        slots.push(move slot)
+    }
+    slots
+}
+
+/// Gives every answer that `facts.all` calls new a version of the board's own. What a view keeps of its last picture goes from `given` to `ahead`
+/// and back, and it looks at versions alone; `facts.all` counts in each of the two by itself, so its numbers would call unlike hours alike.
+/// `beside`: the other set. What shows the same there has its version already, if both answer the same questions (`is_beside`).
+/// `hour`: that of `fresh`.
+priv fn number_anew(mut fresh: facts.all.Answers, beside: facts.all.Answers, is_beside: bool, asked: facts.all.Questions, hour: i32, mut count: u64) {
+    for at in 0..fresh.of.len() {
+        if fresh.of[at].answer.version >= OWN_VERSIONS { continue }
+        let known = is_beside && at < beside.of.len() && (beside.of[at].answer.held.holds(asked.rows[at].hour ?? hour) || fresh.of[at].answer.shows_the_same(beside.of[at].answer))
+        if !known { count += 1 }
+        fresh.of[at].answer.version = if known { beside.of[at].answer.version } else { count }
+    }
+    for at in 0..fresh.pages.len() {
+        if fresh.pages[at].page.answer.version >= OWN_VERSIONS { continue }
+        let known = is_beside && at < beside.pages.len() && (beside.pages[at].page.answer.held.holds(asked.pages[at].hour ?? hour) || fresh.pages[at].page.shows_the_same(beside.pages[at].page))
+        if !known { count += 1 }
+        fresh.pages[at].page.answer.version = if known { beside.pages[at].page.answer.version } else { count }
+    }
+    for at in 0..fresh.spans.len() {
+        if fresh.spans[at].version >= OWN_VERSIONS { continue }
+        let known = is_beside && at < beside.spans.len() && (beside.spans[at].held.holds(asked.spans[at].hour ?? hour) || same_history(fresh.spans[at], beside.spans[at]))
+        if !known { count += 1 }
+        fresh.spans[at].version = if known { beside.spans[at].version } else { count }
+    }
+    for at in 0..fresh.charts.len() {
+        if fresh.charts[at].lines.version >= OWN_VERSIONS { continue }
+        // Lines end at their hour, so those of the next one are others, unless they have an hour of their own or their stretch is over.
+        let known = is_beside && at < beside.charts.len() && beside.charts[at].lines.held.holds(asked.lines[at].hour ?? hour)
+        if !known { count += 1 }
+        fresh.charts[at].lines.version = if known { beside.charts[at].lines.version } else { count }
+    }
+}
+priv fn same_history(given: facts.all.GivenSpans, other: facts.all.GivenSpans) -> bool { given.dataset == other.dataset && given.missing == other.missing && given.spans == other.spans }
+/// Gives the charts of the next hour the steps that those of this one are made of, where they have not got them: when it begins to play, after
+/// a jump, for another question. Drawing the whole campaign for them would take as long as it did for this hour.
+///
+/// Only while it plays, and hour by hour a few comparisons. Else a copy of some hundred steps for each line.
+priv fn Board.lend_charts(mut board: Board) {
+    board.ahead.charts.truncate(board.given.charts.len())
+    for at in 0..board.given.charts.len() {
+        let there = at < board.ahead.charts.len()
+        if there && has_steps_of(board.ahead.charts[at], board.given.charts[at]) { continue }
+        let own = board.given.charts[at].clone()
+        if there { board.ahead.charts[at] = move own } else { board.ahead.charts.push(move own) }
+    }
+}
+/// How many hours lines may lie apart and still have the same steps, but for one or two.
+priv const NEAR: i64 = 64
+priv fn has_steps_of(own: facts.all.GivenLines, other: facts.all.GivenLines) -> bool {
+    own.lines.version > 0 && own.dataset == other.dataset && own.reach == other.reach && own.lines.frame.shift == other.lines.frame.shift && (own.lines.hour.to_i64() - other.lines.hour.to_i64()).abs() <= NEAR
+}
+
+/// Says of each question whether it has an answer, and for how long all of it stays as it is.
+priv fn Board.settle(mut board: Board, line: record.hour.Line, of_line: facts.all.LineFacts, now: PageHour) {
+    let held = record.hour.Held.EVER
+    for at in 0..board.rows.len() {
+        let hour = board.asked.rows[at].hour
+        let answer: view facts.kit.Answer = board.given.of[at].answer
+        if hour is .None { held = held.and(within(answer.held, now.hour, line)) }
+        board.rows[at].version = answer.version
+        // The orders of players come behind the hours that they were given in.
+        let reached = of_line.reached(board.asked.rows[at].dataset, hour ?? now.hour)
+        let otherwise = if reached is .Some(through) { not_recorded_yet(through) } else { told(answer.missing) }
+        board.rows[at].body = first_of(board.rows[at].fault, absence(line, hour, now.hour, false), otherwise)
+    }
+    for at in 0..board.lines.len() {
+        let hour = board.asked.lines[at].hour
+        if hour is .None { held = held.and(within(board.given.charts[at].lines.held, now.hour, line)) }
+        board.lines[at].version = board.given.charts[at].lines.version
+        board.lines[at].body = first_of(board.lines[at].fault, absence(line, hour, now.hour, true), told(board.given.charts[at].lines.missing))
+    }
+    for at in 0..board.pages.len() {
+        let hour = board.asked.pages[at].hour
+        let answer: view facts.kit.Answer = board.given.pages[at].page.answer
+        if hour is .None { held = held.and(within(answer.held, now.hour, line)) }
+        board.pages[at].version = answer.version
+        board.pages[at].body = first_of(board.pages[at].fault, absence(line, hour, now.hour, true), told(answer.missing))
+    }
+    for at in 0..board.spans.len() {
+        let hour = board.asked.spans[at].hour
+        if hour is .None { held = held.and(within(board.given.spans[at].held, now.hour, line)) }
+        board.spans[at].version = board.given.spans[at].version
+        board.spans[at].body = first_of(board.spans[at].fault, absence(line, hour, now.hour, true), told(board.given.spans[at].missing))
+    }
+    board.held = held
+}
+priv fn first_of(refusal: Option<value.body.Body>, absence: Option<value.body.Body>, otherwise: value.body.Body) -> value.body.Body {
+    if refusal is .Some(why) { return why.clone() }
+    if absence is .Some(why) { return why.clone() }
+    otherwise.clone()
+}
+/// For how long an answer stays. What could not be read holds for no hour: it is looked at again as soon as the hour is another one. Where
+/// no run answers, nothing changes up to where one does.
+priv fn within(held: record.hour.Held, hour: i32, line: record.hour.Line) -> record.hour.Held {
+    match line.place(hour) {
+        .At(_) => if held.holds(hour) { held } else { record.hour.Held.at(hour) }
+        .Gap(gap) => record.hour.Held { from: gap.first, until: gap.last.saturating_add(1) }
+        .Outside { first, .. } => if hour < first { record.hour.Held { from: std.i32.MIN, until: first } } else { record.hour.Held { from: line.through().saturating_add(1), until: std.i32.MAX } }
+        .Beyond { through } => record.hour.Held { from: through.saturating_add(1), until: std.i32.MAX }
+    }
+}
+/// The state in place of the picture when nobody makes the answer now. What is being made is told of the widget as a whole.
+priv fn Readiness.refusal(ready: Readiness) -> Option<value.body.Body> {
+    match ready {
+        .Ready | .Making => .None
+        .StillRecording => .Some(.NotUpToDate { reason: UPDATES_WHEN_FINISHED.clone() })
+        .Refused(_) => .Some(.NotUpToDate { reason: NOT_UPDATED.clone() })
+    }
+}
+/// Why no run answers for an hour. `own`: that of the question, if it is not the page's. Lines and pages tell of the hours before a gap as well.
+/// A page leaves a campaign's hours only beside another one that it is compared with; then the widget stays blank, as in the Rust app.
+priv fn absence(line: record.hour.Line, own: Option<i32>, hour: i32, over_time: bool) -> Option<value.body.Body> {
+    let place = line.place(own ?? hour)
+    if own is .None && place is .Outside { .. } | .Beyond { .. } { return .Some(.Unavailable { message: value.missing.BLANK.clone() }) }
+    match place {
+        .At(_) => .None
+        .Gap(gap) => if over_time { .None } else { .Some(.NotRecorded { reason: .Some(value.missing.Missing.whole(gap.reason)), span: .Some(value.body.Span { first: gap.first, last: gap.last }) }) }
+        .Outside { first, last } => .Some(.OutsideRecording { covers: .Some(value.body.Span { first, last }) })
+        .Beyond { through } => .Some(not_recorded_yet(through))
+    }
+}
+priv fn not_recorded_yet(through: i32) -> value.body.Body { .Failed { failure: value.body.Failure { reason: .None, detail: facts.shared.hours_after(through) }, retry: .Local } }
+priv fn told(missing: Option<value.missing.Missing>) -> value.body.Body { if missing is .Some(why) { .NotRecorded { reason: .Some(why.clone()), span: .None } } else { .Picture } }
+priv fn not_over_time(dataset: facts.all.Dataset) -> value.body.Body {
+    let own = dataset.descriptor()
+    let name: str = if own.choices.is_empty() { own.name.clone() } else { "${own.name}?${own.choices}" }
+    .NotOverTime { detail: "$name is not read live as a window: the recording stores no chart series for this table" }
+}
+
+/// What a widget shows after a turn.
+@derive(Eq)
+pub struct Shown {
+    /// `.Picture`: draw its answers. `.Held`: leave the picture as it is, name, flag and hour included; the answers that stand on the
+    /// board are not this widget's. Anything else stands in place of the picture and is an answer as well.
+    pub body: value.body.Body
+    pub time: widget.core.ShownTime
+    /// The hour of the picture, and the one after it if that is there.
+    pub hour: i32
+    pub next: Option<i32>
+    /// Another one whenever anything that the widget reads became another answer. Names have hours of their own (`Names.held`).
+    pub version: u64
+}
+priv fn Shown.nothing() -> Shown { Shown { body: .Loading { label: .Loading, label_shown: false }, time: .Live { playing: false }, hour: std.i32.MIN, next: .None, version: 0 } }
+/// In a frame, for each widget: a look into a list. A widget that is not on the board is loading.
+pub fn Board.shown(board: Board, key: u64) -> view Shown from { board } {
+    let .Some(at) = board.find(key) else { return board.nobody }
+    board.widgets[at].shown
+}
+priv fn Board.find(board: Board, key: u64) -> Option<u64> { board.widgets.find_index({ widget => widget.ask.key == key }) }
+
+const ANALYTICS_UPDATING: str = "BattlePlan is bringing this recording's analytics up to date in the background."
+/// Says of each widget what it shows. The one place that decides when an old picture stays: only while something that the widget reads is
+/// being made, and only where it had one.
+priv fn Board.show(mut board: Board, campaign: Campaign, line: record.hour.Line, now: PageHour) {
+    let extent = value.body.Span { first: line.stretches[0].first, last: line.through() }
+    for at in 0..board.widgets.len() {
+        let time = board.widgets[at].ask.time
+        let hour = fixed_hour(time, extent.first, extent.last) ?? now.hour
+        let chip = chip_of(time, extent, now.is_playing)
+        if time_fault(time, extent) is .Some(fault) {
+            board.put(at, fault, chip, asked_hour(time, hour), .None)
+            continue
+        }
+        if board.waits(at) {
+            // Name, flag, hour and version stay with the picture.
+            let since = board.widgets[at].shown.hour
+            let had_one = board.widgets[at].shown.body is .Picture | .Held { .. }
+            if had_one { board.widgets[at].shown.body = .Held { since }; continue }
+            board.put(at, campaign.being_made(board.widgets[at].ask.questions), if time is .Follow { .Reading { hour, spinner: true } } else { chip }, hour, .None)
+            continue
+        }
+        let body = board.body_of(at)
+        let next: Option<i32> = if time is .Follow && body is .Picture && board.leads_on(at) { board.ahead_for } else { .None }
+        // A widget that follows the page and could not be told at all says for which hour, as in the Rust app.
+        let says_hour = time is .Follow && body is .Unavailable { .. } | .OutsideRecording { .. } | .Failed { .. } | .NotOverTime { .. }
+        board.put(at, body, if says_hour { .Reading { hour, spinner: false } } else { chip }, hour, next)
+    }
+}
+/// Whether something that a widget reads is being made.
+priv fn Board.waits(board: Board, at: u64) -> bool {
+    for list in LISTS {
+        let slots = board.slots(list)
+        if board.widgets[at].at(list).any({ place => slots[place].ready is .Making }) { return true }
+    }
+    false
+}
+/// Whether everything that a widget reads has the version that its picture was made of.
+priv fn Board.has_seen(board: Board, at: u64) -> bool {
+    let seen: view Vec<u64> = board.widgets[at].seen
+    let next: u64 = 0
+    for list in LISTS {
+        let slots = board.slots(list)
+        for place in board.widgets[at].at(list) {
+            if next >= seen.len() || seen[next] != slots[place].version { return false }
+            next += 1
+        }
+    }
+    next == seen.len()
+}
+priv fn Board.versions_of(board: Board, at: u64) -> Vec<u64> {
+    let versions: Vec<u64> = []
+    for list in LISTS {
+        let slots = board.slots(list)
+        for place in board.widgets[at].at(list) { versions.push(slots[place].version) }
+    }
+    versions
+}
+/// In the order in which one of them leads where nobody says which.
+priv const LISTS: [Asked; 4] = [Asked.Lines, Asked.Pages, Asked.Spans, Asked.Rows]
+/// The list that begins with what the widget shows, or nothing when it reads nothing.
+priv fn Widget.lead(widget: Widget) -> Option<Asked> {
+    if widget.ask.leads is .Some(own) && !widget.at(own).is_empty() { return .Some(own) }
+    for list in LISTS { if !widget.at(list).is_empty() { return .Some(list) } }
+    .None
+}
+/// What the first of its reads has to say. Where that has a picture, one beside it that is not up to date takes its place; any other that is
+/// missing is the view's to deal with (`Board.without`).
+priv fn Board.body_of(board: Board, at: u64) -> value.body.Body {
+    let own: view Widget = board.widgets[at]
+    let .Some(list) = own.lead() else { return .Picture }
+    let body: value.body.Body = board.slots(list)[own.at(list)[0]].body.clone()
+    if !(body is .Picture) { return body }
+    for every in LISTS {
+        let slots = board.slots(every)
+        for place in own.at(every) { if slots[place].body is .NotUpToDate { .. } { return slots[place].body.clone() } }
+    }
+    body
+}
+/// Whether the first of its reads has a picture for the hour that was read ahead as well.
+priv fn Board.leads_on(board: Board, at: u64) -> bool {
+    if board.ahead_for is .None { return false }
+    let own: view Widget = board.widgets[at]
+    if own.lead() != .Some(.Rows) { return true }
+    board.ahead.of[own.at(.Rows)[0]].answer.missing is .None
+}
+priv fn Board.put(mut board: Board, at: u64, body: value.body.Body, time: widget.core.ShownTime, hour: i32, next: Option<i32>) {
+    let has_seen = board.has_seen(at)
+    // A picture that was only held in between is still the one of these answers.
+    let is_back = body is .Picture && board.widgets[at].shown.body is .Held { .. }
+    let same = has_seen && (is_back || board.widgets[at].shown.body == body)
+    if !same { board.count += 1 }
+    let version = if same { board.widgets[at].shown.version } else { board.count }
+    if !has_seen {
+        let versions = board.versions_of(at)
+        board.widgets[at].seen = move versions
+    }
+    board.widgets[at].shown = Shown { body: body.clone(), time, hour, next, version }
+}
+/// What stands where a widget has nothing yet: that the game's files are being read, or that analytics are, and how far.
+priv fn Campaign.being_made(campaign: Campaign, questions: facts.all.Questions) -> value.body.Body {
+    if questions.datasets().any({ dataset => campaign.wants.lacking.contains(dataset) }) { return .Loading { label: .Loading, label_shown: false } }
+    let progress: Option<str> = if campaign.progress() is .Working { made, of } { .Some("${(100 * made + of / 2) / of}%") } else { .None }
+    .UpdatingAnalytics { progress, reason: ANALYTICS_UPDATING.clone(), quiet: false }
+}
+/// A recording without a history: nothing can be shown of it.
+priv fn Board.show_none(mut board: Board, now: PageHour) {
+    for widget in mut board.widgets {
+        widget.shown.body = .OutsideRecording { covers: .None }
+        widget.shown.time = .Reading { hour: now.hour, spinner: false }
+        widget.shown.hour = now.hour
+        widget.shown.next = .None
+    }
+    board.is_due = true
+}
+
+/// The hour of a widget that does not go with the page, or nothing where it goes with it or lies outside the history.
+fn fixed_hour(time: settings.pages.TimeMode, first: i32, last: i32) -> Option<i32> {
+    match time {
+        .Follow => .None
+        .Campaign => .Some(last)
+        .Pin(hour) => if first <= hour && hour <= last { .Some(hour) } else { .None }
+        .Range(hours) => if hours.from > hours.to || hours.to < first || hours.from > last { .None } else { .Some(std.num.min(hours.to, last)) }
+    }
+}
+/// Why a widget with a time of its own can never show anything in this history.
+fn time_fault(time: settings.pages.TimeMode, extent: value.body.Span) -> Option<value.body.Body> {
+    match time {
+        .Follow | .Campaign => .None
+        .Pin(hour) => if hour < extent.first || hour > extent.last { .Some(.NotRecorded { reason: .Some(value.missing.Missing.whole("The pinned moment is not in this campaign")), span: .None }) } else { .None }
+        .Range(hours) => if hours.from > hours.to {
+            .Some(.NotRecorded { reason: .Some(value.missing.Missing.whole(settings.pages.RANGE_ORDER)), span: .None })
+        } else if hours.to < extent.first || hours.from > extent.last { .Some(.OutsideRecording { covers: .Some(extent) }) } else { .None }
+    }
+}
+priv fn asked_hour(time: settings.pages.TimeMode, hour: i32) -> i32 { match time { .Pin(own) => own, .Range(hours) => hours.from, _ => hour } }
+fn chip_of(time: settings.pages.TimeMode, extent: value.body.Span, is_playing: bool) -> widget.core.ShownTime {
+    match time {
+        .Follow => .Live { playing: is_playing }
+        .Campaign => .Campaign
+        .Pin(hour) => .Pinned { hour: if extent.first <= hour && hour <= extent.last { .Some(hour) } else { .None } }
+        .Range(hours) => .Range { span: if hours.from <= hours.to { .Some(value.body.Span { first: hours.from, last: hours.to }) } else { .None } }
+    }
+}
+
+/// Where the answers to a widget's questions stand in `Board.given` and `Board.ahead`, in the order of its lists. Nothing while it has no
+/// picture of its own, nor between `Board.ask` and the turn that answers it, also when that turn failed. A question beside the first may be
+/// without an answer all the same: `without` says so and why, and what stands at its place says it too, in `Answer.missing`.
+pub fn Board.place(board: Board, key: u64) -> Option<facts.all.Places> {
+    let at = board.find(key)?
+    if board.is_laid && board.widgets[at].shown.body is .Picture { .Some(board.widgets[at].places.clone()) } else { .None }
+}
+/// Why a question has no answer in this hour, as a state that could stand in place of a picture. `at`: its place in that list of the
+/// widget's questions.
+pub fn Board.without(board: Board, key: u64, list: Asked, at: u64) -> Option<view value.body.Body> from { board } {
+    let own = board.find(key)?
+    if !board.is_laid { return .None }
+    let places = board.widgets[own].at(list)
+    let slots = board.slots(list)
+    if at >= places.len() || slots[places[at]].body is .Picture { .None } else { .Some(slots[places[at]].body) }
+}
+
+/// How often a widget's questions had to be worked out since it came onto the board; 0 for one that is not on it.
+pub fn Board.asked(board: Board, key: u64) -> u64 { if board.find(key) is .Some(at) { board.widgets[at].asked } else { 0 } }
+/// What the last turn did.
+pub fn Board.did(board: Board) -> Did { board.did }
+/// The hours in which nothing on the board changes, that of the last turn among them.
+pub fn Board.held(board: Board) -> record.hour.Held { board.held }
+/// The widgets that do not show the hour that was asked for, because it is still being made. A film waits for them, and agents are
+/// told that the page is not settled.
+pub fn Board.waiting(board: Board) -> Vec<u64> { [widget.ask.key for widget in board.widgets if widget.shown.body is .Held { .. } | .Loading { .. } | .UpdatingAnalytics { .. }] }
+/// The user wants a widget that failed to be tried again: the next turn reads anew what it shows.
+pub fn Board.retry(mut board: Board, key: u64) {
+    let .Some(at) = board.find(key) else { return }
+    let places = board.widgets[at].places.clone()
+    let never = facts.kit.no_hour(board.now.hour)
+    for place in places.rows { if place < board.given.of.len() { board.given.of[place].answer.held = never } }
+    for place in places.lines { if place < board.given.charts.len() { board.given.charts[place].lines.held = never } }
+    for place in places.pages { if place < board.given.pages.len() { board.given.pages[place].page.answer.held = never } }
+    for place in places.spans { if place < board.given.spans.len() { board.given.spans[place].held = never } }
+    board.is_due = true
+}

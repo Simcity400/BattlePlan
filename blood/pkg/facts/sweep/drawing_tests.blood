@@ -113,24 +113,31 @@ priv fn drawn_apart(on: record.file.Recording, twin: Twin, first: i32, last: i32
     }
     (judged, move points)
 }
+priv fn stock_lines() -> facts.kit.ColumnLines { facts.kit.ColumnLines { key: .Slot, parts: [facts.kit.LinePart { units: STOCK, missing: "Stock" }] } }
+/// What the rows of `stock_lines` say in an hour, in the words of `words_at`, or why they say nothing.
+priv fn said_of(tables: facts.kit.Tables, at: record.file.RunHour) -> Result<str, str> {
+    let answer = facts.kit.column_rows(tables, stock_lines(), [value.number.Scale.Decimal(0)], at)
+    if answer.missing is .Some(why) { return .Err(why.why.clone()) }
+    let said: str = "known"
+    for row in 0..answer.keys.len() { said.push(" ${answer.keys[row].high}=${if answer.figures[0].said[row] == 0 { "${answer.figures[0].units[row]}" } else { "Stock at this hour" }}") }
+    .Ok(said)
+}
 /// The same for lines that stand in one column.
 priv fn columns_apart(on: record.file.Recording, first: i32, last: i32, every: i32, mut unpacker: record.file.Unpacker) -> (Judged, facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (run, kept) = (on.runs[0].directory.run, record.hour.Kept.nothing())
-    let lines = facts.kit.ColumnLines { key: .Slot, parts: [facts.kit.LinePart { units: STOCK, missing: "Stock" }] }
     let points = facts.kit.Points.new(first, last, .None)
-    facts.kit.draw_columns(on, kept, [facts.kit.Hours { first, last, by: .Run(run) }], lines, mut points)?
+    facts.kit.draw_columns(on, kept, [facts.kit.Hours { first, last, by: .Run(run) }], stock_lines(), mut points)?
     points.settle_single()
     let judged = Judged {}
     for hour in hours_worth(on, first, last, every, mut unpacker) {
         let at = record.file.RunHour { run, hour }
         let (alone, _) = facts.kit.read_tables(on, kept, facts.kit.wanted([STOCK]), at)?
-        let answer = facts.kit.column_rows(alone, lines, [value.number.Scale.Decimal(0)], at)
-        let right: str = "known"
-        for row in 0..answer.keys.len() { right.push(" ${answer.keys[row].high}=${if answer.figures[0].said[row] == 0 { "${answer.figures[0].units[row]}" } else { "Stock at this hour" }}") }
         let ours = words_at(points, hour)
-        // Of a table that is there only in part a line says so without looking whether what there is of it can be read.
-        if answer.missing is .Some(why) { right = if ours == facts.kit.Stand.InPart.refused("This was").why { ours.clone() } else { why.why.clone() } }
-        judged.take(hour, ours, right, answer.missing is .Some(_))
+        match said_of(alone, at) {
+            .Ok(right) => judged.take(hour, ours, right, false)
+            // Of a table that is there only in part a line says so without looking whether what there is of it can be read.
+            .Err(why) => judged.take(hour, ours, if ours == facts.kit.Stand.InPart.refused("This was").why { ours.clone() } else { why.clone() }, true)
+        }
     }
     (judged, move points)
 }
@@ -172,25 +179,29 @@ test "a damaged part of a table is dark in its own hours and in no others, and n
             let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
             defer on.close()
             let (first, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
-            let (whole, _) = drawn_apart(on, Twin {}, first, last, 211, mut unpacker)?
-            let (tried, hidden, columns_hidden, spared) = (0u64, 0u64, 0u64, 0u64)
-            // The keys of both tables are among them.
-            for place in marked_places(on.runs[0]) {
+            let (whole, _) = drawn_apart(on, Twin {}, first, last, 431, mut unpacker)?
+            let (whole_later, _) = drawn_apart(on, Twin {}, first + 8_765, last, 61, mut unpacker)?
+            let (tried, hidden, columns_hidden, spared, later_hidden) = (0u64, 0u64, 0u64, 0u64, 0u64)
+            // One in thirty of more than two hundred is enough, and the pages of the finished year. The keys of both tables are among them.
+            let every = marked_places(on.runs[0])
+            let pages = page_places(on.runs[0])
+            for place in [every[at] for at in 0..every.len() if every.len() < 50 || at % 30 == 0 || pages.contains(every[at])] {
                 let bytes = file.clone()
                 bytes[place] = bytes[place] ^ 1
                 write_over(bytes)?
                 tried += 1
                 for twin in [Twin { is_careful: true }, Twin { looks_back: true }] {
                     if twin.looks_back && tried % 3 != 1 { continue }
-                    let (judged, points) = drawn_apart(on, twin, first, last, 211, mut unpacker)?
+                    let (judged, points) = drawn_apart(on, twin, first, last, 431, mut unpacker)?
                     assert judged.told == ""
                     assert judged.differ == 0 && !points.lost
                     if twin.is_careful && judged.dark > whole.dark { hidden += 1; assert points.is_damaged }
                 }
                 // Hours of the run's second year, into which epochs of the first one reach.
-                let (later, _) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 31, mut unpacker)?
+                let (later, later_points) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 61, mut unpacker)?
                 assert later.told == ""
-                let (judged, points) = columns_apart(on, first, last, 211, mut unpacker)?
+                if later.dark > whole_later.dark { later_hidden += 1; assert later_points.is_damaged }
+                let (judged, points) = columns_apart(on, first, last, 431, mut unpacker)?
                 assert judged.told == ""
                 assert judged.differ == 0 && !points.lost
                 if points.is_damaged {
@@ -199,7 +210,7 @@ test "a damaged part of a table is dark in its own hours and in no others, and n
                 }
             }
             // A part hides the hours that it answers for, and leaves the others.
-            assert tried >= 8 && hidden * 2 > tried && columns_hidden * 2 >= tried && spared >= 2
+            assert tried >= 8 && hidden * 2 > tried && columns_hidden * 3 >= tried && spared >= 2 && later_hidden > 0
         }
     }
 }
@@ -234,6 +245,65 @@ test "a column can be read in the hours that an epoch of it answers for, also on
         }
     }
 }
+/// The pages of finished years of the columns that a `Twin` looks at.
+priv fn page_places(run: record.file.Run) -> Vec<u64> {
+    let at: Vec<u64> = []
+    for field in TWINS {
+        let .Some(table) = run.directory.table(.Recorded(field.table)) else { continue }
+        for wanted in [record.file.Field.Alive, record.file.Field.Value(field.column)] {
+            let .Some(column) = table.column(wanted) else { continue }
+            for year in column.years { if year is .Some(page) { at.push(page.offset) } }
+        }
+    }
+    at
+}
+
+priv const NOT_THERE: record.file.Standing = .Unavailable { reason: 0 }
+priv const PARTLY: record.file.Standing = .Truncated { missing: 1 }
+test "hours without values do not part the hours that can be told, a change between whole and in part does" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let run = on.runs[0].directory
+        let .Some(table) = run.table(.Recorded(STOCK.table)) else { assert false; return }
+        let told = legible(on, on.runs[0], facts.kit.Wanted { table: STOCK.table, fields: [STOCK] }, run.first, run.through)?
+        let stands: Vec<facts.kit.Stand> = [facts.kit.stand_of(table.standing_at(hour)) for hour in run.first..=run.through]
+        for at in 1..told.hours.len() { assert stands[(told.hours[at].0 - run.first).to_u64()] != stands[(told.hours[at - 1].0 - run.first).to_u64()] }
+        let bridged: u64 = 0
+        for standing in table.standings { if !facts.kit.stand_of(standing.standing).has_rows() && told.hours.any({ own => own.0 < standing.from && standing.from < own.1 }) { bridged += 1 } }
+        assert bridged > 0 && !told.is_damaged && !told.lost
+        // Every hour with values lies in one of them, and each begins with such an hour.
+        for hour in run.first..=run.through { if stands[(hour - run.first).to_u64()].has_rows() { assert told.stand_at(hour) == .Complete } }
+        for own in told.hours { assert stands[(own.0 - run.first).to_u64()].has_rows() }
+    }
+}
+
+test "something damaged in the middle parts the hours that can be told, also where only the marks are and only between two hours with values" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let stands: Vec<(i32, record.file.Standing)> = [(100, NOT_THERE), (110, .Complete), (200, NOT_THERE), (210, PARTLY), (300, NOT_THERE), (310, PARTLY), (400, .Complete)]
+        let columns: Vec<Readable> = [Readable { stretches: [(0, 150), (160, 500)] }]
+        let tried: u64 = 0
+        for table in mut on.runs[0].directory.tables {
+            if table.table != .Recorded(STOCK.table) { continue }
+            table.standings = [record.file.StandingRun { from: own.0, standing: own.1 } for own in stands]
+            tried += 1
+            assert stretches_of(table, columns, [Readable { stretches: [(210, 305), (308, 500)] }], 0, 500) == [(0, 150), (160, 199), (210, 299), (310, 399), (400, 500)]
+            assert stretches_of(table, columns, [Readable { stretches: [(210, 500)] }], 50, 390) == [(50, 150), (160, 199), (210, 390)]
+        }
+        assert tried == 1
+    }
+}
+
 /// `places`, and the sections that tell which rows were read.
 priv fn marked_places(run: record.file.Run) -> Vec<u64> {
     let extents: Vec<record.file.Extent> = []
@@ -243,6 +313,52 @@ priv fn marked_places(run: record.file.Run) -> Vec<u64> {
     at.sort()
     at.dedup()
     at
+}
+
+test "where the page of a year is damaged every figure that is shown is the right one, drawn, gone on to from hour to hour, or asked alone" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let kept = record.hour.Kept.nothing()
+        let (run, begins, last) = (on.runs[0].directory.run, on.runs[0].directory.first, on.runs[0].directory.through)
+        let second_year = begins + record.file.HOURS_A_YEAR
+        let from = second_year - 100
+        let (_, right) = columns_apart(on, from, last, 500, mut unpacker)?
+        // The epochs of the second year stand in a page of its own now, in whose place there is a section of another kind.
+        for table in mut on.runs[0].directory.tables {
+            if table.table != .Recorded(STOCK.table) { continue }
+            let wrong = table.key_blocks[0].section.extent
+            for column in mut table.columns {
+                column.held.clear()
+                while column.years.len() < 2 { column.years.push(.None) }
+                column.years[1] = .Some(wrong)
+                column.recent.drop_year(begins, 1)
+            }
+        }
+        let (_, points) = columns_apart(on, from, last, 500, mut unpacker)?
+        let along = facts.kit.Tables.none()
+        // How many hours of the damaged year each of the three still knows, because an epoch of the year before reaches into them.
+        let (drawn, gone_on, alone) = (0u64, 0u64, 0u64)
+        for hour in from..=last {
+            let at = record.file.RunHour { run, hour }
+            let truth = words_at(right, hour)
+            let (single, _) = facts.kit.read_tables(on, kept, facts.kit.wanted([STOCK]), at)?
+            along.bring(on, kept, facts.kit.wanted([STOCK]), at)?
+            let is_known = [words_at(points, hour) == truth, said_of(along, at) == .Ok(truth.clone()), said_of(single, at) == .Ok(truth.clone())]
+            assert is_known[0] || !words_at(points, hour).starts_with("known")
+            assert is_known[1] || said_of(along, at) is .Err(_)
+            assert is_known[2] || said_of(single, at) is .Err(_)
+            if hour < second_year { assert is_known[0] && is_known[1] && is_known[2]; continue }
+            if is_known[0] { drawn += 1 }
+            if is_known[1] { gone_on += 1 }
+            if is_known[2] { alone += 1 }
+        }
+        assert drawn < (last - second_year).to_u64() && gone_on < (last - second_year).to_u64() && alone < (last - second_year).to_u64() && points.is_damaged
+    }
 }
 
 test "a drawing and a line of a column fail only when the recording was written anew" {

@@ -1,0 +1,410 @@
+/// What a click on the map does with the selection, the windows and the mode, worked out beside the pictures (Rust: crates/viewer/src/app/{clicks, held_clicks, selection_input}.rs).
+///
+/// A click asks rows that no picture needs, so the map copies what is selected into a `ClickAsk`, a task reads the hour at which the click was made, and `answer` says what is there afterwards. The
+/// next click waits until the answer of this one is in, so that each finds what the one before it left.
+///
+/// ```blood
+/// let ask = ClickAsk { what: .Counter(hit), by: ClickBy { mode, viewer, recorded, shift }, selected }
+/// let told = ask.answer(frame, world)                                  // `frame` holds `ask.reads()`
+/// ```
+namespace map.input.clicks
+
+/// What was clicked. Rectangles are those on the screen.
+pub enum ClickWhat {
+    /// A counter of land units or ships.
+    Counter(map.gui.sprites.UnitHit)
+    /// Everything that a box covers, or may.
+    Box { items: Vec<BoxItem>, area: [f32; 4] }
+    /// The ground, and the figures of units on it.
+    Ground { province: Option<u32>, met: FiguresMet }
+    /// A mission of ships in a region, and a naval base.
+    SeaMission { area: u32, mission: u32 }
+    SeaBase(u32)
+    AirBase { province: u32, kind: i32 }
+    /// Wings on a base or a carrier.
+    Wings(Vec<u64>)
+    AirMission { area: u32, mission: u64 }
+    /// The second button with wings selected: onto a region, or without one onto an air base.
+    AirOrder(Option<u32>)
+    /// The list of targets of a province was opened: nothing else stays selected.
+    Raid
+}
+pub struct BoxItem { pub rect: [f32; 4], pub sort: map.counters.base.Sort, pub members: Vec<u64>, pub ours: bool }
+
+/// Who clicked, and how. `viewer`: the slot of the country that looks, `recorded`: that of whoever recorded. `is_pinned`: another country can't be chosen. `hears`: the map is heard.
+pub struct ClickBy {
+    pub mode: map.modes.MapMode
+    pub viewer: Option<u32> = .None
+    pub recorded: Option<u32> = .None
+    pub shift: bool = false
+    pub ctrl: bool = false
+    pub is_pinned: bool = false
+    pub hears: bool = false
+}
+/// Everything that can be selected on the map.
+pub struct Selected { pub chosen: map.counters.base.Chosen, pub outline: Option<Outline> }
+pub fn Selected.nothing() -> Selected { Selected { chosen: map.counters.base.Chosen.nothing(), outline: .None } }
+
+pub struct ClickAsk { pub what: ClickWhat, pub by: ClickBy, pub selected: Selected }
+
+/// What a click has changed. `mode`: another mode was chosen by it. `observes`: the country, slot and tag, that the user wants to look as. `diplomat`: the one whose relations the diplomacy mode
+/// shows. `sounds` go through `RecentSounds` and `VoiceGate`, `order_sounds` do not. `asks_first`: the game would ask whether a wing is to leave its army. `refused` and `air_refused` stand among
+/// the limitations, `notes` with what is still loading.
+pub struct ClickTold {
+    pub selected: Selected
+    pub window: GroundWindow = .Keep
+    pub mode: Option<map.modes.MapMode> = .None
+    pub observes: Option<(u32, str)> = .None
+    pub diplomat: Option<u32> = .None
+    pub sounds: Option<map.counters.base.SelectionSounds> = .None
+    pub order_sounds: Vec<str> = []
+    pub asks_first: bool = false
+    pub air_refused: Option<Vec<str>> = .None
+    pub refused: Vec<str> = []
+    pub notes: Vec<str> = []
+}
+
+/// What a click asks of the still map and of the rules of others.
+pub trait ClickWorld {
+    fn facts(world: Self, province: u32) -> ProvinceFacts
+    /// Whether each of the wings may be sent to a region.
+    fn may_fly(world: Self, area: u32, wings: [u64]) -> Vec<Result<bool, str>>
+    /// The kinds of a sub-unit.
+    fn mask(world: Self, name: str) -> Option<u64>
+}
+/// The map's own.
+@derive(Copy)
+pub struct MapClicks { pub rows: map.cards.RowsGiven }
+impl ClickWorld for MapClicks {
+    fn facts(world: MapClicks, province: u32) -> ProvinceFacts { ProvinceFacts.of(world.rows.world.basis(), province) }
+    fn may_fly(world: MapClicks, area: u32, wings: [u64]) -> Vec<Result<bool, str>> { map.cards.assignment_checks(world.rows, area, wings) }
+    fn mask(world: MapClicks, name: str) -> Option<u64> { sub_unit_mask(world.rows.world.basis(), name) }
+}
+priv fn sub_unit_mask(basis: map.world.Basis, name: str) -> Option<u64> {
+    let units: view Option<content.script.sub_units.SubUnits> = basis.names.names.sub_units
+    if units is .Some(own) { (try own.category(std.bytes.of_str(name))).ok() } else { .None }
+}
+
+priv const THEATRE_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .Divisions, columns: "theatre" }, record.derive.Reads { table: .RailwayGunCounterInputs, columns: "theatre" }]
+priv const GROUND_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .Provinces, columns: "state controller" }
+    record.derive.Reads { table: .States, columns: "owner" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .LandUnitOrder, columns: "units" }
+]
+/// The columns that the answer looks at.
+pub fn ClickAsk.reads(ask: ClickAsk) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    let selects_units = false
+    match ask.what {
+        .Counter(_) => { selects_units = true }
+        .Box { items, .. } => {
+            selects_units = true
+            map.cards.join_reads(mut out, THEATRE_READS)
+            if items.any({ item => item.sort == .AirWing }) { map.cards.join_reads(mut out, map.counters.base.AIR_CLICK_READS) }
+        }
+        .Ground { met, .. } => {
+            selects_units = !met.figures.is_empty()
+            if selects_units { map.cards.join_reads(mut out, THEATRE_READS) }
+            map.cards.join_reads(mut out, GROUND_READS)
+        }
+        .SeaMission { .. } => {
+            selects_units = true
+            map.cards.join_reads(mut out, map.counters.base.NAVAL_CLICK_READS)
+        }
+        .SeaBase(_) => map.cards.join_reads(mut out, map.counters.base.NAVAL_CLICK_READS)
+        .AirBase { .. } | .Wings(_) | .AirMission { .. } => map.cards.join_reads(mut out, map.counters.base.AIR_CLICK_READS)
+        .AirOrder(area) => {
+            map.cards.join_reads(mut out, map.counters.base.AIR_ORDER_READS)
+            if area is .Some(_) { for reads in [map.cards.ASSIGNMENT_READS.to_vec(), map.reads.air.RANGE_READS.to_vec(), record.derive.air.BASE_READS.to_vec()] { map.cards.join_reads(mut out, reads) } }
+        }
+        .Raid => {}
+    }
+    if selects_units && ask.by.hears { map.cards.join_reads(mut out, map.counters.base.SOUND_READS) }
+    out
+}
+
+/// Works the click out. It never fails: what can't be known is said in `refused` or `notes`, and the selection stays.
+pub fn ClickAsk.answer<W: ClickWorld>(move ask: ClickAsk, frame: record.derive.Frame, world: W) -> ClickTold {
+    let ClickAsk { what, by, selected } = move ask
+    let before = selected.chosen.units.units().to_vec()
+    let told = ClickTold { selected: move selected }
+    match what {
+        .Counter(hit) => told.take_units(.Some(hit), by.shift)
+        .Box { items, area } => told.take_box(items, area, by, frame)
+        .Ground { province, met } => told.take_ground(province, met, by, frame, world)
+        .SeaMission { area, mission } => if told.viewing(by, "the naval mission's members") is .Some(viewer) {
+            let members = try map.counters.base.forces_on_mission(frame, viewer, area, mission)
+            match members {
+                .Ok(own) => told.take_ships(own)
+                .Err(refused) => told.notes.push("the naval mission's members: ${refused.why}")
+            }
+        }
+        .SeaBase(province) => if told.viewing(by, "the naval base's task forces") is .Some(viewer) {
+            let members = try map.counters.base.forces_in_port(frame, viewer, province)
+            match members {
+                .Ok(own) => if own.is_empty() { told.choose(by.mode, .StrategicNavy) } else { told.take_ships(own) }
+                .Err(refused) => told.notes.push("the naval base's task forces: ${refused.why}")
+            }
+        }
+        .AirBase { province, kind } => told.take_base(province, kind, by, frame)
+        .Wings(members) => {
+            let done = try told.selected.chosen.air.grid_click(frame, members, by.shift)
+            told.took_wings(done, "the air grid's selection", by.shift)
+        }
+        .AirMission { area, mission } => if told.viewing(by, "the air mission's members") is .Some(viewer) {
+            let read = try map.counters.base.wings_on_mission(frame, viewer, area, mission)
+            match read {
+                .Ok(members) => {
+                    let done = try told.selected.chosen.air.mission_click(frame, members, by.shift)
+                    told.took_wings(done, "the air mission's selection", by.shift)
+                }
+                .Err(refused) => told.notes.push("the air mission's members: ${refused.why}")
+            }
+        }
+        .AirOrder(area) => told.order_wings(area, by, frame, world)
+        .Raid => told.clear()
+    }
+    if by.hears && !(what is .SeaBase(_)) { told.hear(before, by.viewer, frame, world) }
+    told
+}
+
+priv fn ClickTold.viewing(mut told: ClickTold, by: ClickBy, what: str) -> Option<u32> {
+    if by.viewer is .None { told.refused.push("$what: the click came while the viewing country was loading") }
+    by.viewer
+}
+/// Whether anything was selected.
+priv fn ClickTold.clear(mut told: ClickTold) -> bool {
+    let was = told.selected.chosen.clear() || told.selected.outline is .Some(_)
+    told.selected.outline = .None
+    was
+}
+priv fn Selected.is_empty(selected: Selected) -> bool { selected.chosen.units.units().is_empty() && selected.chosen.air.wings.is_empty() && selected.chosen.fleets.fleets.is_empty() }
+
+/// A click on a counter, or on nothing.
+priv fn ClickTold.take_units(mut told: ClickTold, hit: Option<view map.gui.sprites.UnitHit>, shift: bool) {
+    let is_ours = false
+    if hit is .Some(own) { is_ours = own.ours }
+    let _ = told.selected.chosen.units.click(hit, shift)
+    if !shift {
+        told.selected.outline = .None
+        let _ = told.selected.chosen.fleets.clear()
+    }
+    if !shift || is_ours { let _ = told.selected.chosen.air.clear() }
+}
+/// Task forces, and nothing else.
+priv fn ClickTold.take_ships(mut told: ClickTold, members: [u64]) {
+    let hit = map.gui.sprites.UnitHit { ours: true, port: false, rect: [0.0f32, 0.0f32, 0.0f32, 0.0f32], kind: .TaskForce, members: members.to_vec(), layer: 0, plate: .None }
+    told.take_units(.Some(hit), false)
+}
+/// After a click that changed which wings are selected.
+priv fn ClickTold.took_wings(mut told: ClickTold, done: Result<bool, record.Invalid>, what: str, shift: bool) {
+    match done {
+        .Ok(is_other) => if is_other {
+            let _ = told.selected.chosen.units.clear()
+            if !shift { told.selected.outline = .None }
+        }
+        .Err(refused) => told.notes.push("$what: ${refused.why}")
+    }
+}
+/// Another mode. The bases that were selected belong to the one before.
+priv fn ClickTold.choose(mut told: ClickTold, mode: map.modes.MapMode, other: map.modes.Stock) {
+    if mode.is(other) { return }
+    let _ = told.selected.chosen.air.clear_bases()
+    told.mode = .Some(.Stock(other))
+}
+priv fn ClickTold.take_base(mut told: ClickTold, province: u32, kind: i32, by: ClickBy, frame: record.derive.Frame) {
+    let .Some(viewer) = told.viewing(by, "the air base's target") else { return }
+    let read = try map.counters.base.base_target(frame, viewer, province, kind)
+    match move read {
+        .Err(refused) => told.notes.push("the air base's target: ${refused.why}")
+        .Ok(found) => if move found is .Some(target) {
+            told.choose(by.mode, .StrategicAir)
+            let done = try told.selected.chosen.air.base_click(frame, target, by.shift)
+            if done is .Err(refused) { told.notes.push("the air base's selection: ${refused.why}") }
+            let _ = told.selected.chosen.units.clear()
+            if !by.shift { told.selected.outline = .None }
+        }
+    }
+}
+priv fn ClickTold.order_wings<W: ClickWorld>(mut told: ClickTold, area: Option<u32>, by: ClickBy, frame: record.derive.Frame, world: W) {
+    let wings = told.selected.chosen.air.wings.clone()
+    let answer = if area is .Some(own) { map.counters.base.AirOrder.to_region(frame, wings, own, by.shift) { => world.may_fly(own, wings) } } else { map.counters.base.AirOrder.to_base(frame, wings) }
+    told.order_sounds = answer.sounds.clone()
+    told.asks_first = answer.asks
+    told.air_refused = .Some(answer.refused.clone())
+}
+
+/// In which theatre units stand, for a box and a click on a figure take those of one theatre only.
+@derive(Copy)
+priv struct Theatres { divisions: Option<record.derive.LooseColumn>, guns: Option<record.derive.LooseColumn> }
+priv fn Theatres.of(frame: record.derive.Frame) -> Theatres from { frame } {
+    Theatres { divisions: theatres_in(frame, .Divisions), guns: theatres_in(frame, .RailwayGunCounterInputs) }
+}
+priv fn Theatres.home(theatres: Theatres, unit: map.base.Unit) -> Result<u64, map.counters.base.TheatreGap> {
+    let (held, id): (Option<record.derive.LooseColumn>, u64) = match unit {
+        .Division(own) => (theatres.divisions, own)
+        .RailwayGun(own) => (theatres.guns, own)
+        .TaskForce(own) => (.None, own)
+    }
+    let .Some(column) = held else { return .Err(.Unread) }
+    let .Some(at) = column.find(id) else { return .Err(.Absent) }
+    let told = try column.recorded(at)
+    let .Ok(recorded) = told else { return .Err(.Unread) }
+    match recorded {
+        .Value(.Some(theatre)) => .Ok(theatre.to_u64())
+        .Value(.None) => .Err(.Refused)
+        .NotRecorded => .Err(.NotRecorded)
+    }
+}
+
+priv const OPERATIVES_BOX: str = "box selection in the Operatives mode: the operative icons the game selects first are not drawn"
+priv fn ClickTold.take_box(mut told: ClickTold, items: [BoxItem], area: [f32; 4], by: ClickBy, frame: record.derive.Frame) {
+    if by.mode.is(.Operatives) {
+        told.refused.push(OPERATIVES_BOX.clone())
+        return
+    }
+    let units = told.selected.chosen.units.units().to_vec()
+    let wings = told.selected.chosen.air.wings.clone()
+    let leads: Option<map.base.Unit> = if units.is_empty() { .None } else { .Some(units[0]) }
+    let held: Option<map.counters.base.Sort> = if leads is .Some(unit) { .Some(.Unit(kind_of(unit))) } else if !wings.is_empty() { .Some(.AirWing) } else if !told.selected.chosen.fleets.fleets.is_empty() { .Some(.Fleet) } else { .None }
+    let candidates = [map.counters.base.Candidate { rect: item.rect, sort: item.sort, members: item.members, ours: item.ours } for item in items]
+    let theatres = Theatres.of(frame)
+    let taken = map.counters.base.take_box(candidates, area, map.counters.base.box_order(by.mode, by.ctrl), by.shift, held, leads, { id => is_held(held, units, wings, id) }, { unit => theatres.home(unit) })
+    if taken.withheld is .Some(gap) { told.refused.push(gap.reason()) }
+    if taken.sort is .Some(.Unit(kind)) {
+        let _ = told.selected.chosen.units.select_box(map.counters.base.units_of(kind, taken.members), by.shift)
+        if by.shift { return }
+        let _ = told.selected.chosen.air.clear()
+        let _ = told.selected.chosen.fleets.clear()
+        told.selected.outline = .None
+        return
+    }
+    if taken.sort == .Some(.AirWing) {
+        let done = try told.selected.chosen.air.select_box(frame, taken.members, by.shift)
+        match done {
+            .Ok(is_other) => if is_other && !by.shift {
+                let _ = told.selected.chosen.units.clear()
+                let _ = told.selected.chosen.fleets.clear()
+                told.selected.outline = .None
+            }
+            .Err(refused) => told.notes.push("the box's air wings: ${refused.why}")
+        }
+        return
+    }
+    if !by.shift { let _ = told.clear() }
+}
+priv fn kind_of(unit: map.base.Unit) -> map.gui.sprites.UnitKind { match unit { .Division(_) => .Division, .RailwayGun(_) => .RailwayGun, .TaskForce(_) => .TaskForce } }
+priv fn id_of(unit: map.base.Unit) -> u64 { match unit { .Division(id) => id, .RailwayGun(id) => id, .TaskForce(id) => id } }
+/// Whether something of the sort that is selected already is selected. Other sorts are not asked for.
+priv fn is_held(sort: Option<map.counters.base.Sort>, units: [map.base.Unit], wings: [u64], id: u64) -> bool {
+    if sort == .Some(.AirWing) {
+        for wing in wings { if wing == id { return true } }
+        return false
+    }
+    let .Some(.Unit(kind)) = sort else { return false }
+    for unit in units { if kind_of(unit) == kind && id_of(unit) == id { return true } }
+    false
+}
+
+priv fn ClickTold.take_ground<W: ClickWorld>(mut told: ClickTold, under: Option<u32>, met: FiguresMet, by: ClickBy, frame: record.derive.Frame, world: W) {
+    if !met.figures.is_empty() {
+        let chosen = told.selected.chosen.units.units().to_vec()
+        let is_alone = chosen.len() == 1 && told.selected.chosen.air.wings.is_empty() && told.selected.chosen.fleets.fleets.is_empty()
+        let meant = try met.meant(.None, UnitOrder.read(frame, by.recorded, by.viewer), by.viewer, if is_alone { .Some(chosen[0]) } else { .None })
+        match move meant {
+            .Err(refused) => {
+                told.refused.push(refused.why.clone())
+                return
+            }
+            .Ok(found) => if move found is .Some(own) {
+                told.take_figures(own, met, chosen, by, frame, world)
+                return
+            }
+        }
+    }
+    if by.ctrl && !by.is_pinned && by.viewer is .Some(viewer) && under is .Some(province) {
+        let read = try owner_to_observe(frame, by.mode, province, world.facts(province).kind, viewer)
+        match move read {
+            .Err(refused) => {
+                told.notes.push("the Ctrl+click's country: ${refused.why}")
+                return
+            }
+            .Ok(found) => if found is .Some(_) {
+                told.observes = move found
+                return
+            }
+        }
+    }
+    if by.shift && !told.selected.is_empty() { return }
+    if by.mode.is(.Diplomacy) && under is .Some(province) { told.diplomat = holder_of(frame, province) }
+    told.take_units(.None, by.shift)
+    if under is .Some(province) { told.open_ground(province, by.mode, frame, world) }
+}
+priv fn ClickTold.take_figures<W: ClickWorld>(mut told: ClickTold, meant: Meant, met: FiguresMet, chosen: [map.base.Unit], by: ClickBy, frame: record.derive.Frame, world: W) {
+    let settled = try meant.click(met, by.viewer, chosen)
+    let .Ok(click) = settled else {
+        if settled is .Err(refused) { told.refused.push(refused.why.clone()) }
+        return
+    }
+    if (by.mode.is(.Infrastructure) || by.mode.is(.Raids)) && !(by.shift && click.is_selected) {
+        // In these modes a click on a figure means the ground it stands on.
+        if by.shift && !click.is_ours && !told.selected.is_empty() { return }
+        if !by.shift { let _ = told.selected.chosen.clear() }
+        told.open_ground(click.province, by.mode, frame, world)
+        return
+    }
+    let mates = [map.base.Unit.Division(id) for id in click.mates]
+    let theatres = Theatres.of(frame)
+    let (_, withheld) = told.selected.chosen.units.model_click(.Division(click.picked), mates, click.is_ours, by.shift, { unit => theatres.home(unit) })
+    if withheld is .Some(gap) { told.refused.push(gap.reason()) }
+    if by.shift { return }
+    let _ = told.selected.chosen.air.clear()
+    let _ = told.selected.chosen.fleets.clear()
+    told.selected.outline = .None
+}
+/// Opens the window of a region, a sea or a state, and puts the line around it.
+priv fn ClickTold.open_ground<W: ClickWorld>(mut told: ClickTold, province: u32, mode: map.modes.MapMode, frame: record.derive.Frame, world: W) {
+    let read = try state_of(frame, province)
+    let state: u32 = 0
+    match read {
+        .Ok(own) => { state = own }
+        .Err(refused) => {
+            told.notes.push("the clicked province's state: ${refused.why}")
+            return
+        }
+    }
+    let facts = world.facts(province)
+    told.selected.outline = .None
+    match line_for(mode, state != 0, facts) {
+        .Nothing => {}
+        .Area => { told.selected.outline = .Some(Outline { provinces: facts.members.clone(), is_state: false }) }
+        .State => {
+            let members = try state_provinces(frame, state)
+            match members {
+                .Ok(own) => { told.selected.outline = .Some(Outline { provinces: own.clone(), is_state: true }) }
+                .Err(refused) => told.notes.push("the clicked state's provinces: ${refused.why}")
+            }
+        }
+    }
+    told.window = window_for(mode, province, state != 0, facts)
+    if told.window is .Refused(why) { told.notes.push("the ground click: $why") }
+}
+
+/// What is heard of the units that are selected now and were not before.
+priv fn ClickTold.hear<W: ClickWorld>(mut told: ClickTold, before: [map.base.Unit], viewer: Option<u32>, frame: record.derive.Frame, world: W) {
+    let .Some(ours) = viewer else { return }
+    let added = [unit for unit in told.selected.chosen.units.units() if !std.slice.any(before, { own => own == unit })]
+    if added.is_empty() { return }
+    let read = try map.counters.base.SelectionSounds.of(frame, added, ours, { name => world.mask(name) })
+    match move read {
+        .Ok(own) => { told.sounds = .Some(move own) }
+        .Err(refused) => told.notes.push("the selection's sounds: ${refused.why}")
+    }
+}
+/// Written out: a build refuses a generic function that hands on what is lent.
+priv fn theatres_in(frame: record.derive.Frame, table: record.tables.Table) -> Option<record.derive.LooseColumn> from { frame } {
+    let own = frame.loose_column(table, "theatre") catch { record.Invalid { .. } => return .None }
+    .Some(own)
+}

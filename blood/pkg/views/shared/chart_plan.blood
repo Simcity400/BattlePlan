@@ -1,0 +1,570 @@
+/// Which lines a chart draws, in which order, what each is called, and out of which stretches of a dataset's lines each is put together.
+///
+/// Lines have short names while they are planned, because a dataset may have thousands of them and a chart draws ten.
+namespace views.shared
+
+/// `Number`: the dataset's own line, where lines are no countries or where hours can be given to no single one. `Each`: a part of a country.
+/// `PartOf`: a part that is itself a country, such as where garrisons come from.
+@derive(Copy, Eq, Hash)
+enum PlotId { Overlay, Number(u64), Country(u32), Each { country: u32, part: u32 }, Part(u32), PartOf { part: u32, country: u32 } }
+/// Hours of one of the dataset's lines, both ends included.
+@derive(Copy, Eq)
+struct Segment { key: u64, first: i32, last: i32 }
+/// `rank`: lines stand by it, and of equal ones by their spelled id. Its first number gives the colour where a line has none of its own.
+struct PlannedLine { id: PlotId, spelled: str, rank: (u64, (u8, u64)), segments: Vec<Segment> }
+/// `nobodys`: what no single country can be given. `others`: what the chart shows as one line of all others.
+struct ChartPlan { lines: Vec<PlannedLine>, follow: Option<PlotId>, nobodys: Vec<Segment>, others: Vec<Segment> }
+
+@derive(Copy, Eq)
+enum PlotKind { Countries, Part, Pair, Parts, Each, Ranked, Rows }
+/// What a view asked for, with the countries found that it names.
+struct Plot {
+    kind: PlotKind
+    look: LinesLook
+    /// The part that is drawn, the first of a pair, or the one by which lines are ranked.
+    part: u32 = 0
+    second: u32 = 0
+    drawn: Vec<DrawnPart> = []
+    /// Of `.Parts` and `.Each`, and with the names of all parts of `.Ranked` that has a total; else none.
+    parts: Vec<PartsLook> = []
+    is_family: bool = false
+    /// The chosen country is the only one of several that could be chosen: its comparison is no comparison then.
+    is_lone: bool = false
+    /// The parts are countries, by their slots.
+    has_named_countries: bool = false
+    /// Who held which slot when is known, and lines are countries.
+    has_tenures: bool = true
+    /// The lines have parts that are not drawn now. The hover card tells such a chart from others.
+    hides_parts: bool = false
+    subject: u32 = 0
+    subject_slot: Option<u32> = .None
+    countries: Vec<u32> = []
+    top: Option<u32> = .None
+    follow: Option<str> = .None
+    chosen: Vec<str> = []
+    /// Parts that are called by another number in keys (`facts.all.printed_line`), and that number.
+    printed: Vec<(u32, u32)> = []
+    /// The key of the line that a view added. It stands here because each of the dataset's lines is held against it.
+    overlay_key: Option<u64> = .None
+}
+priv const UNCHOSEN: str = "This chart shows the parts of one country, and no country is chosen."
+
+/// It fails where the country whose parts are shown is not chosen, was never there, or stands for two.
+fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault } {
+    let tenancy: view Tenancy = work.tenancy[0]
+    let follow: Option<str> = if options.country(FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+    let chosen: Vec<str> = if look.chosen is .Some(own) { own.clone() } else { options.countries(COUNTRIES).to_vec() }
+    let is_split = options.toggle(SPLIT)
+    let own_look: LinesLook = look.clone()
+    let overlay_key: Option<u64> = if own_look.overlay is .Some(own) { .Some(own.key) } else { .None }
+    let plot = Plot { kind: .Countries, look: own_look, top: options.count(TOP), follow, chosen, has_tenures: tenancy.refused is .None, overlay_key }
+    match look.of {
+        .Countries => {}
+        .Part(part) => { plot.kind = .Part; plot.part = part }
+        .Pair { first, second, .. } => { plot.kind = .Pair; plot.part = first; plot.second = second }
+        // What a line is made of is only put together while each line has a small chart of its own.
+        .Ranked { drawn, by } => {
+            plot.kind = .Ranked
+            plot.part = by
+            plot.hides_parts = !is_split && drawn.any({ own => own.role is .Part })
+            plot.drawn = [DrawnPart { part: own.part, role: own.role, label: own.label.clone() } for own in drawn if is_split || !(own.role is .Part)]
+        }
+        .Split { total, names } => {
+            plot.kind = if is_split { .Ranked } else { .Part }
+            plot.part = total
+            plot.hides_parts = !is_split
+            if is_split { plot.parts = [PartsLook { names: names.clone() }] }
+        }
+        .Rows { .. } => { plot.kind = .Rows; plot.has_tenures = false }
+        .Parts(parts) => {
+            plot.parts = [parts.clone()]
+            plot.choose_subject(options.country(COUNTRY), tenancy)?
+        }
+        .PartsOfEach(parts) => {
+            plot.parts = [parts.clone()]
+            let named = options.countries(COUNTRIES)
+            if named.len() < 2 {
+                plot.is_lone = true
+                if named.len() == 1 { plot.choose_subject(.Some(named[0]), tenancy)? } else { plot.choose_subject(options.country(COUNTRY), tenancy)? }
+            } else {
+                plot.kind = .Each
+                if tenancy.refused is .Some(why) { fail not_recorded("$why") }
+                for tag in named { for own in tenancy.countries_of(tag) { plot.countries.push(own) } }
+                if plot.countries.is_empty() { fail not_recorded("world.holders holds none of the chosen countries (${std.text.join(named.to_vec(), ", ")}) up to this hour, so their parts cannot be found.") }
+            }
+        }
+    }
+    if !plot.parts.is_empty() {
+        match plot.parts[0].names {
+            .Family { .. } => plot.is_family = true
+            .Rows { ask, .. } => plot.has_named_countries = work.given(ask).dataset is .Holders { .. }
+            _ => {}
+        }
+    }
+    // The parts of a country are not chosen from all countries.
+    if plot.kind is .Parts | .Each { plot.top = .None; plot.follow = .None; plot.chosen = [] }
+    plot
+}
+priv fn Plot.choose_subject(mut plot: Plot, chosen: Option<view str>, tenancy: Tenancy) fails { Fault } {
+    plot.kind = .Parts
+    let .Some(tag) = chosen else { fail not_recorded(UNCHOSEN) }
+    if tenancy.refused is .Some(why) { fail not_recorded("$why") }
+    let own = tenancy.countries_of(tag)
+    if own.is_empty() { fail not_recorded("world.holders holds no country $tag up to this hour, so its parts cannot be found.") }
+    if own.len() > 1 { fail shared_tag() }
+    plot.subject = own[0]
+    plot.subject_slot = split_tag(tag).1
+}
+/// Which of the shapes a chart of parts has with what is chosen in `SHOW_AS`, and whether it is filled.
+fn Plot.form(plot: Plot, options: Options) -> (widget.chart.Form, bool) {
+    if !(plot.kind is .Parts | .Each) { return (.Lines, false) }
+    let own = plot.parts[0].form
+    if own is .Lines || !options.has(SHOW_AS) { return (own, plot.parts[0].area) }
+    (if options.choice(SHOW_AS) == SHARE { .Share } else { .Stacked }, plot.parts[0].area)
+}
+
+/// Whose line it is: the slot, or the number of the line itself.
+fn Plot.owner(plot: Plot, key: u64) -> u64 { if plot.kind is .Countries | .Rows { key } else { key >> 32 } }
+priv fn part_in(key: u64) -> u32 { key.to_u32() }
+priv fn Plot.is_family_part(plot: Plot, part: u32) -> bool { plot.is_family && facts.shared.is_text_part(part) }
+/// How a part is drawn, or nothing for one that is not.
+fn Plot.role_of(plot: Plot, part: u32) -> Option<widget.chart.Role> {
+    if plot.is_family && !facts.shared.is_text_part(part) { return .None }
+    let drawn: view Vec<(u32, widget.chart.Role)> = plot.parts[0].drawn
+    if drawn.is_empty() { return .Some(.Primary) }
+    let at = drawn.find_index({ own => own.0 == part }) ?? drawn.len()
+    if at < drawn.len() { .Some(drawn[at].1) } else { .None }
+}
+priv fn Plot.in_band(plot: Plot, part: u32) -> Option<u32> {
+    let .Some(band) = plot.look.band else { return .Some(part) }
+    if band.holds(part) { .Some(band.strip(part)) } else { .None }
+}
+priv fn Plot.is_overlay(plot: Plot, key: u64) -> bool { plot.overlay_key == .Some(key) }
+/// Whether one of the dataset's lines may be drawn at all.
+fn Plot.admits(plot: Plot, key: u64) -> bool {
+    if plot.is_overlay(key) { return true }
+    let part = part_in(key)
+    match plot.kind {
+        .Countries | .Rows => true
+        .Part => part == plot.part
+        .Pair => part == plot.part || part == plot.second
+        .Parts | .Each => if plot.in_band(part) is .Some(own) { plot.role_of(own) is .Some(_) && !plot.look.facts.any({ fact => fact.part == own }) } else { false }
+        .Ranked => part == plot.part || plot.is_family_part(part) || plot.drawn.any({ own => own.part == part })
+    }
+}
+/// The line by which this one is ranked.
+priv fn Plot.ranking(plot: Plot, key: u64) -> u64 { if plot.kind is .Ranked | .Pair { facts.shared.part_line(plot.owner(key).to_u32(), plot.part) } else { key } }
+priv fn Plot.key_of(plot: Plot, slot: u32) -> u64 { if plot.kind is .Part | .Pair | .Ranked { facts.shared.part_line(slot, plot.part) } else { slot.to_u64() } }
+fn Plot.is_ranking(plot: Plot) -> bool { plot.chosen.is_empty() && plot.top is .Some(_) && !(plot.kind is .Parts | .Each) }
+fn Plot.sums_others(plot: Plot) -> bool { plot.look.other is .Some(_) && plot.is_ranking() }
+/// The parts whose names the chart needs.
+fn Plot.parts_in(plot: Plot, keys: [u64]) -> Vec<u32> {
+    if plot.parts.is_empty() || plot.has_named_countries { return [] }
+    let parts: Vec<u32> = []
+    for key in keys {
+        let part = part_in(key)
+        if plot.kind is .Ranked { if plot.is_family_part(part) { parts.push(part) } } else if plot.in_band(part) is .Some(own) { parts.push(own) }
+    }
+    parts.sort()
+    parts.dedup()
+    parts
+}
+
+/// What a part is called. `words`: what stands beside a country's name, also where a column has no label of its own. `order`: its place among
+/// all parts, where that is not its number.
+struct PartLook { name: value.Value<value.Text>, words: Option<str>, paint: Option<widget.core.Paint>, art: Option<value.Art>, order: u64 }
+/// For a mix, where every part has an entry.
+fn PartLook.label(look: PartLook) -> str { look.words.clone() ?? value.missing.NOT_RECORDED.clone() }
+struct PartLooks { parts: Vec<u32>, looks: Vec<PartLook> }
+fn PartLooks.find(looks: PartLooks, part: u32) -> Option<u64> {
+    let at = looks.parts.view_of().partition_point({ own => own < part })
+    if at < looks.parts.len() && looks.parts[at] == part { .Some(at) } else { .None }
+}
+priv const NO_NAME_OF_IT: str = "This recording does not hold this name."
+priv const SPLIT_OF_NOTHING: str = "Parts"
+fn PartNames.are_columns(names: PartNames) -> bool { names is .Columns | .Painted(_) | .Pictured(_) }
+/// The names of some parts. `columns`: those of the dataset whose lines are drawn.
+fn part_looks(on: Ground, options: Options, names: PartNames, columns: Columns, parts: [u32], mut work: Work) -> Vec<PartLook> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    match names {
+        .Columns => column_looks(columns, parts, [], [])
+        .Painted(paints) => column_looks(columns, parts, paints, [])
+        .Pictured(pictures) => column_looks(columns, parts, [], pictures)
+        .Rows { ask, otherwise } => {
+            let numbers: Vec<u64> = [part.to_u64() for part in parts]
+            row_looks(on, options, numbers, ask, otherwise, mut work)?
+        }
+        .Family { ask } => family_looks(on, parts, ask, mut work)?
+    }
+}
+priv fn column_looks(columns: Columns, parts: [u32], paints: [(u32, widget.core.Paint)], pictures: [(str, widget.core.Paint)]) -> Vec<PartLook> {
+    let looks: Vec<PartLook> = []
+    for part in parts {
+        let at = part.to_u64()
+        let painted = paints.find_index({ own => own.0 == part })
+        let order: u64 = painted ?? at
+        if at >= columns.count() {
+            looks.push(PartLook { name: value.not_recorded(value.Reason.of("${columns.dataset_name()} names no part $part.")), words: .None, paint: .None, art: .None, order })
+            continue
+        }
+        let label = columns.label_at(at)
+        let paint: Option<widget.core.Paint> = if painted is .Some(own) { .Some(paints[own].1) } else if at < pictures.len() { .Some(pictures[at].1) } else { .None }
+        looks.push(PartLook {
+            name: value.text_or(.Some(label.clone()), value.Reason.of(NO_NAME_OF_IT)), words: .Some(if label.is_empty() { columns.key_at(at).to_owned() } else { label.clone() })
+            paint, art: if at < pictures.len() { .Some(facts.shared.sprite(pictures[at].0, label)) } else { .None }, order
+        })
+    }
+    looks
+}
+priv fn unnamed(why: str, order: u64) -> PartLook { PartLook { name: value.not_recorded(value.Reason.of(why)), words: .None, paint: .None, art: .None, order } }
+priv fn look_of(name: value.Value<value.Text>, paint: Option<widget.core.Paint>, art: Option<value.Art>, order: u64) -> PartLook {
+    PartLook { name: name.clone(), words: if name.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }, paint, art: art.clone(), order }
+}
+/// The rows of a question whose keys end with these numbers, `faction#12`; countries by their slots.
+fn row_looks(on: Ground, options: Options, numbers: [u64], ask: u64, otherwise: Option<u64>, mut work: Work) -> Vec<PartLook> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let dataset = work.given(ask).dataset
+    if dataset is .Countries | .Holders { .. } {
+        work.has_countries(on)
+        let looks: Vec<PartLook> = []
+        for number in numbers {
+            let who = on.world.who(number.to_u32()).painted(options, country_row_key(on.world, number.to_u32()))
+            looks.push(look_of(who.name, who.paint, who.art, number))
+        }
+        return looks
+    }
+    let refused: Option<str> = if work.answer_or_why(ask) is .Err(why) { .Some(why.why.clone()) } else { .None }
+    if refused is .Some(why) {
+        // The second question may know what the first cannot tell at this hour.
+        if otherwise is .Some(other) { return row_looks(on, options, numbers, other, .None, mut work)? }
+        return [unnamed(why, number) for number in numbers]
+    }
+    let printed: Vec<u64> = [facts.all.printed_line(dataset, number, work.answer(ask)?) for number in numbers]
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask)?.keys.len()]
+    let keys = Work.keys(on, mut work, ask, every)?
+    let places: Map<u64, u32> = Map.new()
+    for row in every { if number_behind(keys[row.to_u64()]) is .Some(number) { places.insert(number, row) } }
+    let wanted: Vec<u32> = []
+    for number in printed { if places.get_cloned(number) is .Some(row) { wanted.push(row) } }
+    let columns = work.columns(ask)
+    let name = columns.text("name")
+    let paint: Option<u64> = if columns.has("paint") { .Some(columns.paint("paint")) } else { .None }
+    let art: Option<u64> = if columns.has("art") { .Some(columns.art("art")) } else { .None }
+    let names = Work.names(on, mut work, ask, wanted)?
+    let looks: Vec<PartLook> = []
+    let next: u64 = 0
+    for at in 0..numbers.len() {
+        let number = numbers[at]
+        if places.contains(printed[at]) {
+            let cell = who_cell(names, next, name, paint, art)
+            looks.push(look_of(cell.name, cell.paint, cell.art, number))
+            next += 1
+        } else if otherwise is .Some(other) { looks.push(row_looks(on, options, [number], other, .None, mut work)?[0].clone()) } else { looks.push(unnamed("${columns.dataset_name()} holds no name for this line at this hour.", number)) }
+    }
+    looks
+}
+/// 12 of `faction#12`.
+fn number_behind(key: str) -> Option<u64> {
+    let at = key.len()
+    while at > 0 && key.byte(at - 1) != '#' { at -= 1 }
+    if at == 0 { return .None }
+    let number: Option<u64> = try std.num.parse_u64(key[at..])
+    number
+}
+/// The part columns of a question's answer, by the numbers that their lines have.
+priv fn family_looks(on: Ground, parts: [u32], ask: u64, mut work: Work) -> Vec<PartLook> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    if work.answer_or_why(ask) is .Err(why) { return [family_look([], [], part, why.why) for part in parts] }
+    let named = family_parts(on, facts.shared.PART, ask, mut work)?
+    let numbers: Vec<u32> = [facts.shared.text_part(part.key[facts.shared.PART.len()..]) for part in named]
+    let why = "${work.columns(ask).dataset_name()} holds no name for this part at this hour."
+    [family_look(named, numbers, part, why) for part in parts]
+}
+priv fn family_look(named: [FamilyPart], numbers: [u32], part: u32, why: str) -> PartLook {
+    if part == facts.shared.UNSPLIT { return look_of(value.text_or(.Some(SPLIT_OF_NOTHING.clone()), value.Reason.of(NO_NAME_OF_IT)), .Some(.Role(.Missing)), .None, std.u64.MAX) }
+    let at = numbers.find_index({ own => own == part }) ?? numbers.len()
+    if at == numbers.len() { return unnamed(why, std.u64.MAX) }
+    if numbers[at + 1..].any({ own => own == part }) { return unnamed(facts.shared.SAME_PART, at) }
+    look_of(value.text_or(.Some(named[at].label.clone()), value.Reason.of(NO_NAME_OF_IT)), named[at].paint, .None, at)
+}
+
+/// Calls for each line that hours of one of the dataset's lines belong to.
+priv fn Plot.attribute(plot: Plot, tenancy: Tenancy, key: u64, first: i32, last: i32, f: (PlotId, i32, i32) -> ()) {
+    if plot.is_overlay(key) { f(.Overlay, first, last); return }
+    if !plot.has_tenures { f(.Number(key), first, last); return }
+    let owner = plot.owner(key).to_u32()
+    let part = part_in(key)
+    if plot.kind is .Parts {
+        if plot.subject_slot is .Some(only) { if only != owner { return } }
+        let .Some(own) = plot.in_band(part) else { return }
+        for span in tenancy.spans(owner, first, last) {
+            if span.by != .One(plot.subject) { continue }
+            if !plot.has_named_countries { f(.Part(own), span.first, span.last); continue }
+            for named in tenancy.spans(own, span.first, span.last) {
+                let id: PlotId = if named.by is .One(country) { .PartOf { part: own, country } } else { .Part(own) }
+                f(id, named.first, named.last)
+            }
+        }
+        return
+    }
+    for span in tenancy.spans(owner, first, last) {
+        match span.by {
+            .Nobody => {}
+            .Many => if !(plot.kind is .Each) { f(.Number(key), span.first, span.last) }
+            .One(country) => {
+                let id: PlotId = match plot.kind {
+                    .Ranked | .Pair => plot.ranked_id(country, part)
+                    .Each => .Each { country, part }
+                    _ => .Country(country)
+                }
+                if !(plot.kind is .Each) || plot.countries.contains(country) { f(id, span.first, span.last) }
+            }
+        }
+    }
+}
+/// The line that stands for the country itself has the country's own id.
+priv fn Plot.ranked_id(plot: Plot, country: u32, part: u32) -> PlotId {
+    if plot.kind is .Pair { return .Each { country, part } }
+    let at = plot.drawn.find_index({ own => own.part == part }) ?? plot.drawn.len()
+    let is_plain = if at < plot.drawn.len() { plot.drawn[at].role is .Primary && plot.drawn[at].label.is_empty() } else { plot.part == part }
+    if is_plain { .Country(country) } else { .Each { country, part } }
+}
+/// The drawn line that a key belongs to at an hour.
+fn Plot.line_at(plot: Plot, tenancy: Tenancy, key: u64, hour: i32) -> Option<PlotId> {
+    let found: Option<PlotId> = .None
+    plot.attribute(tenancy, key, hour, hour, { id, _, _ => found = .Some(id) })
+    found
+}
+/// All lines of a country that is shown.
+priv fn Plot.widen(plot: Plot, country: u32, mut into: Vec<PlotId>) {
+    match plot.kind {
+        .Ranked => {
+            into.push(plot.ranked_id(country, plot.part))
+            for own in plot.drawn { into.push(plot.ranked_id(country, own.part)) }
+        }
+        .Pair => { into.push(.Each { country, part: plot.part }); into.push(.Each { country, part: plot.second }) }
+        _ => into.push(.Country(country))
+    }
+}
+priv fn Plot.is_allowed(plot: Plot, allowed: [PlotId], id: PlotId) -> bool {
+    if allowed.any({ own => own == id }) { return true }
+    // Where countries cannot be told, a line is shown with the one by which it is ranked.
+    if id is .Number(key) { return allowed.any({ own => own == PlotId.Number(plot.ranking(key)) }) }
+    if id is .Each { country, part } { plot.is_family_part(part) && allowed.any({ own => own == PlotId.Country(country) }) } else { false }
+}
+
+/// The keys with the highest figures, as many as are asked for: only of slots that one country has now. `figures`: by key, as recorded.
+fn Plot.top_keys(plot: Plot, tenancy: Tenancy, keys: [u64], figures: [Option<i64>], hour: i32) -> Vec<u64> {
+    let ranked: Vec<(i64, u64)> = []
+    for at in 0..keys.len() {
+        let .Some(figure) = figures[at] else { continue }
+        if plot.is_overlay(keys[at]) || plot.ranking(keys[at]) != keys[at] { continue }
+        if plot.has_tenures && !tenancy.has_one_holder(plot.owner(keys[at]).to_u32(), hour) { continue }
+        ranked.push((figure, keys[at]))
+    }
+    // Without anybody below zero, whoever has nothing has no place.
+    if !ranked.any({ own => own.0 < 0 }) { ranked.retain({ own => own.0 > 0 }) }
+    ranked.sort_by({ a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) })
+    [ranked[at].1 for at in 0..std.num.min(ranked.len(), (plot.top ?? 0).to_u64())]
+}
+
+/// Puts the keys together into lines. `top`: see `top_keys`. `sizes`: the figure of each key now, by which the parts of a split stand.
+///
+/// It is made anew when a line comes or goes, when somebody takes or leaves a slot, or when others are at the top; not in every hour.
+fn Plot.plan(plot: Plot, work: Work, looks: PartLooks, keys: [u64], top: [u64], sizes: [Option<i64>], first: i32, hour: i32) -> ChartPlan {
+    let tenancy: view Tenancy = work.tenancy[0]
+    let plan = ChartPlan { lines: [], follow: .None, nobodys: [], others: [] }
+    let places: Map<PlotId, u32> = Map.new()
+    let ids: Vec<PlotId> = []
+    let segments: Vec<Vec<Segment>> = []
+    let leaders: Vec<PlotId> = []
+    for key in keys {
+        let is_top = top.any({ own => own == key })
+        plot.attribute(tenancy, key, first, hour, { id, from, to =>
+            let own = Segment { key, first: from, last: to }
+            if is_top { leaders.push(id) }
+            if plot.has_tenures && id is .Number(_) { plan.nobodys.push(own) } else {
+                let at: u32 = places.get_cloned(id) ?? ids.len().to_u32()
+                if at.to_u64() == ids.len() {
+                    places.insert(id, at)
+                    ids.push(id)
+                    segments.push([])
+                }
+                segments[at.to_u64()].push(own)
+            }
+        })
+    }
+    sort_segments(mut plan.nobodys)
+
+    // Which of them are asked for.
+    let allowed: Vec<PlotId> = []
+    let is_free = plot.kind is .Parts | .Each || (plot.chosen.is_empty() && plot.top is .None)
+    let followed: Vec<u32> = []
+    if plot.follow is .Some(tag) { if plot.has_tenures { followed = tenancy.countries_of(tag) } }
+    if !is_free {
+        if plot.look.overlay is .Some(_) { allowed.push(.Overlay) }
+        for country in followed { plot.widen(country, mut allowed) }
+        for tag in plot.chosen {
+            if plot.has_tenures { for country in tenancy.countries_of(tag) { plot.widen(country, mut allowed) } } else if plot.kind is .Rows { if number_behind(tag) is .Some(number) { allowed.push(.Number(number)) } }
+        }
+        for id in leaders { match id { .Country(country) => plot.widen(country, mut allowed), .Each { country, .. } => plot.widen(country, mut allowed), _ => allowed.push(id) } }
+    }
+    for at in 0..ids.len() {
+        let own = std.mem.replace(mut segments[at], [])
+        if !is_free && !plot.is_allowed(allowed, ids[at]) {
+            if plot.sums_others() { for segment in own { plan.others.push(segment) } }
+            continue
+        }
+        sort_segments(mut own)
+        plan.lines.push(PlannedLine { id: ids[at], spelled: plot.spelled(tenancy, ids[at]), rank: plot.rank(tenancy, looks, ids[at]), segments: own })
+    }
+    sort_segments(mut plan.others)
+    if plot.kind is .Ranked && plot.is_family { plot.rank_by_size(keys, sizes, mut plan.lines) }
+    plan.lines.sort_by({ a, b => std.Ord.cmp(a.rank, b.rank).then(std.Ord.cmp(a.spelled, b.spelled)) })
+    if followed.len() == 1 {
+        let id: PlotId = match plot.kind { .Ranked | .Pair => plot.ranked_id(followed[0], plot.part), _ => .Country(followed[0]) }
+        if plan.lines.any({ line => line.id == id }) { plan.follow = .Some(id) }
+    }
+    plan
+}
+priv fn sort_segments(mut segments: Vec<Segment>) { segments.sort_by_key { own => (own.first, own.key) } }
+/// Finds out by which numbers these parts are called. `ask`: the question whose rows name them.
+fn Plot.print_parts(mut plot: Plot, parts: [u32], ask: u64, work: Work) {
+    if work.answer_or_why(ask) is .Ok(answer) {
+        let dataset = work.given(ask).dataset
+        for part in parts {
+            let printed = facts.all.printed_line(dataset, part.to_u64(), answer).to_u32()
+            if printed != part { plot.printed.push((part, printed)) }
+        }
+    }
+}
+priv fn Plot.part_id(plot: Plot, part: u32) -> u32 { if plot.printed.find_index({ own => own.0 == part }) is .Some(at) { plot.printed[at].1 } else { part } }
+fn Plot.spelled(plot: Plot, tenancy: Tenancy, id: PlotId) -> str {
+    match id {
+        .Overlay => if plot.look.overlay is .Some(own) { own.id.clone() } else { "" }
+        .Number(key) => "$key"
+        .Country(country) => tenancy.countries[country.to_u64()].id.clone()
+        .Each { country, part } => "${tenancy.countries[country.to_u64()].id}~part${plot.part_id(part)}"
+        .Part(part) => "part${plot.part_id(part)}"
+        .PartOf { part, country } => "part${plot.part_id(part)}@${tenancy.countries[country.to_u64()].id}"
+    }
+}
+priv fn Plot.rank(plot: Plot, tenancy: Tenancy, looks: PartLooks, id: PlotId) -> (u64, (u8, u64)) {
+    match id {
+        .Overlay => (std.u64.MAX, (2, 0))
+        .Number(key) => (plot.owner(key), (0, key))
+        .Country(country) => (tenancy.countries[country.to_u64()].seed.to_u64(), (1, 0))
+        .Each { country, part } => {
+            // What a line is made of stands behind it.
+            let is_part = plot.is_family_part(part) && plot.kind is .Ranked || plot.drawn.any({ own => own.part == part && own.role is .Part })
+            (tenancy.countries[country.to_u64()].seed.to_u64(), (1, if is_part { (1u64 << 32) | part.to_u64() } else { part.to_u64() }))
+        }
+        .Part(part) => (part_order(looks, part), (0, part.to_u64()))
+        .PartOf { part, .. } => (part_order(looks, part), (1, part.to_u64()))
+    }
+}
+priv fn part_order(looks: PartLooks, part: u32) -> u64 { if looks.find(part) is .Some(at) { looks.looks[at].order } else { part.to_u64() } }
+/// The parts of a split stand by what they come to in all shown countries, the largest first; what could not be split is the last.
+priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lines: Vec<PlannedLine>) {
+    let sums: Map<u32, game.number.Wide> = Map.new()
+    let parts: Vec<Option<u32>> = [plot.counted_part(line.id) for line in lines]
+    for at in 0..lines.len() {
+        if parts[at] is .Some(part) {
+            let size = size_of(lines[at].segments[lines[at].segments.len() - 1].key, keys, sizes)
+            let before = sums.get_cloned(part) ?? game.number.Wide.ZERO
+            sums.insert(part, before.wrapping_add(game.number.Wide.from_i64(size)))
+        }
+    }
+    let order: Vec<(u32, game.number.Wide)> = []
+    sums.for_each({ part, size => order.push((part, size)) })
+    order.sort_by({ a, b => larger_part(a, b) })
+    for at in 0..lines.len() {
+        if parts[at] is .Some(part) { if order.find_index({ own => own.0 == part }) is .Some(place) { lines[at].rank = (lines[at].rank.0, (lines[at].rank.1.0, (1u64 << 32) | place)) } }
+    }
+}
+priv fn size_of(key: u64, keys: [u64], sizes: [Option<i64>]) -> i64 {
+    let at = keys.partition_point({ own => own < key })
+    if at < keys.len() && keys[at] == key { sizes[at] ?? 0 } else { 0 }
+}
+/// The part of a country's line that counts in the order of a split.
+priv fn Plot.counted_part(plot: Plot, id: PlotId) -> Option<u32> {
+    if id is .Each { part, .. } { if plot.is_family_part(part) { return .Some(part) } }
+    .None
+}
+priv fn larger_part(a: (u32, game.number.Wide), b: (u32, game.number.Wide)) -> Ordering {
+    let (is_rest, is_other_rest) = (a.0 == facts.shared.UNSPLIT, b.0 == facts.shared.UNSPLIT)
+    if is_rest != is_other_rest { return if is_rest { .Greater } else { .Less } }
+    b.1.cmp(a.1).then(a.0.cmp(b.0))
+}
+
+/// What a line is called and how it is drawn.
+struct LineWho { name: value.Value<value.Text>, paint: Option<widget.core.Paint>, art: Option<value.Art>, role: widget.chart.Role }
+priv const NOBODYS: str = "No single country held this line at these hours, so these values are not given to a country."
+/// `rows`: of `.Rows` the names of the lines that are drawn, by key.
+fn Plot.who(plot: Plot, options: Options, work: Work, looks: PartLooks, rows: [(u64, PartLook)], id: PlotId) -> LineWho {
+    let tenancy: view Tenancy = work.tenancy[0]
+    match id {
+        .Overlay => {
+            let .Some(own) = plot.look.overlay else { return nobodys(.Primary) }
+            LineWho { name: value.text_or(.Some(own.name.clone()), value.Reason.of(NO_NAME_OF_IT)), paint: .Some(own.paint), art: .None, role: own.role }
+        }
+        .Number(key) => {
+            if plot.has_tenures { return nobodys(.Primary) }
+            let at = rows.find_index({ own => own.0 == key }) ?? rows.len()
+            let who = if at < rows.len() { LineWho { name: rows[at].1.name.clone(), paint: rows[at].1.paint, art: rows[at].1.art.clone(), role: .Primary } } else { LineWho { name: value.not_recorded(value.Reason.of(tenancy.refused.clone() ?? NOBODYS)), paint: .None, art: .None, role: .Primary } }
+            if who.paint is .None { if plot.look.paint is .Some(.ByFaction) { who.paint = .Some(paint_of(facts.kit.faction_paint(plot.owner(key)))) } }
+            who
+        }
+        .Country(country) => country_who(options, tenancy, country, .None, .Primary)
+        .Each { country, part } => plot.part_who(options, tenancy, looks, country, part)
+        .Part(part) => {
+            if plot.has_named_countries { return nobodys(plot.shown_role(part)) }
+            let .Some(at) = looks.find(part) else { return LineWho { name: value.not_recorded(value.Reason.of(NO_NAME_OF_IT)), paint: .None, art: .None, role: plot.shown_role(part) } }
+            LineWho { name: looks.looks[at].name.clone(), paint: looks.looks[at].paint, art: looks.looks[at].art.clone(), role: plot.shown_role(part) }
+        }
+        .PartOf { part, country } => country_who(options, tenancy, country, .None, plot.shown_role(part))
+    }
+}
+priv fn nobodys(role: widget.chart.Role) -> LineWho { LineWho { name: value.not_recorded(value.Reason.of(NOBODYS)), paint: .None, art: .None, role } }
+priv fn Plot.shown_role(plot: Plot, part: u32) -> widget.chart.Role {
+    let own = plot.role_of(part) ?? widget.chart.Role.Primary
+    if own is .Comparison && plot.is_lone { .Primary } else { own }
+}
+priv fn country_who(options: Options, tenancy: Tenancy, country: u32, part: Option<str>, role: widget.chart.Role) -> LineWho {
+    let own: view LineCountry = tenancy.countries[country.to_u64()]
+    let who = own.who.painted(options, own.key)
+    LineWho { name: with_part(who.name, part), paint: who.paint, art: who.art.clone(), role }
+}
+/// "Germany · Fuel".
+priv fn with_part(name: value.Value<value.Text>, part: Option<str>) -> value.Value<value.Text> {
+    let .Some(words) = part else { return name.clone() }
+    if words.is_empty() { return name.clone() }
+    if name.measured() is .Some(text) { value.relabelled(name, "${text.text()} \u{b7} $words") } else { name.clone() }
+}
+priv fn Plot.part_who(plot: Plot, options: Options, tenancy: Tenancy, looks: PartLooks, country: u32, part: u32) -> LineWho {
+    let named: Option<str> = if looks.find(part) is .Some(at) { looks.looks[at].words.clone() } else { .None }
+    match plot.kind {
+        .Each => country_who(options, tenancy, country, named, plot.role_of(part) ?? widget.chart.Role.Primary)
+        .Pair => {
+            let labels: (str, str) = if plot.look.of is .Pair { labels: own, .. } { (own.0.clone(), own.1.clone()) } else { ("", "") }
+            if part == plot.part { country_who(options, tenancy, country, .Some(labels.0), .Primary) } else { country_who(options, tenancy, country, .Some(labels.1), .Comparison) }
+        }
+        _ => {
+            if plot.is_family_part(part) {
+                let name: value.Value<value.Text> = if looks.find(part) is .Some(at) { looks.looks[at].name.clone() } else { value.not_recorded(value.Reason.of(NO_NAME_OF_IT)) }
+                return LineWho { name, paint: .None, art: .None, role: .Part }
+            }
+            let at = plot.drawn.find_index({ own => own.part == part }) ?? plot.drawn.len()
+            if at == plot.drawn.len() { return country_who(options, tenancy, country, .None, .Primary) }
+            if !(plot.drawn[at].role is .Part) { return country_who(options, tenancy, country, .Some(plot.drawn[at].label.clone()), plot.drawn[at].role) }
+            let before: u64 = 0
+            for own in plot.drawn.view_of()[..at] { if own.role is .Part { before += 1 } }
+            LineWho { name: value.text_or(.Some(plot.drawn[at].label.clone()), value.Reason.of(NO_NAME_OF_IT)), paint: .Some(.Series(std.num.min(before, 255).to_u8())), art: .None, role: .Part }
+        }
+    }
+}
+/// The colour of a line that has none of its own.
+fn Plot.fallback(plot: Plot, line: PlannedLine) -> widget.core.Paint {
+    if line.id is .Each { part, .. } {
+        if plot.is_family && part == facts.shared.UNSPLIT { return .Role(.Missing) }
+        if plot.is_family_part(part) { return .Series(std.num.min(line.rank.1.1 & 0xffff_ffff, 255).to_u8()) }
+    }
+    widget.core.slot_of(line.rank.0)
+}

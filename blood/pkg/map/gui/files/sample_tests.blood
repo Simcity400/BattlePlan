@@ -1,7 +1,7 @@
 /// A small made-up interface for the tests of this folder: its words, its pictures, and windows made of a text.
 namespace map.gui.files
 
-const WORDS: str = "guitypes containerwindowtype icontype buttontype instanttextboxtype gridboxtype background name position size width height x y orientation clipping spritetype quadtexturesprite frame clicksound oversound font text maxwidth maxheight format fixedsize slotsize scale fade_type fade_time animation_type animation_time show_position hide overlappingelementsboxtype spacing max_slots_horizontal add_horizontal windowtype parent max_resolution spritetypes texturefile positiontype max_slots_vertical"
+const WORDS: str = "guitypes containerwindowtype icontype buttontype instanttextboxtype gridboxtype background name position size width height x y orientation clipping spritetype quadtexturesprite frame clicksound oversound font text maxwidth maxheight format fixedsize slotsize scale fade_type fade_time animation_type animation_time show_position hide overlappingelementsboxtype spacing max_slots_horizontal add_horizontal windowtype parent max_resolution spritetypes texturefile positiontype max_slots_vertical dropdownboxtype expandbutton expandedwindow"
 fn sample_words() -> content.script.Vocabulary {
     let numbered: Vec<(u32, str)> = []
     let number: u32 = 100

@@ -1,0 +1,285 @@
+namespace campaign.open
+
+priv fn from_run(run: u32, hour: i32, evidence: record.hour.Evidence) -> record.hour.Candidate { record.hour.Candidate { run, hour, evidence } }
+priv fn joins_of(pairs: [(str, str)]) -> std.BTreeMap<str, str> {
+    let joins: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (segment, parent) in pairs { joins.insert(segment.clone(), parent.clone()) }
+    joins
+}
+priv fn ref(run: u32, first: i32, through: i32) -> SeenRun { SeenRun { at: record.file.RunRef { run, first, through, directory: .None, page: .None }, ended: false } }
+/// The same run in another place of the file.
+priv fn moved(own: SeenRun, ended: bool) -> SeenRun {
+    let to = own.clone()
+    to.at.directory = .Some(record.file.Extent { offset: 77, stored: 1, raw: 1, codec: .Packed, check: 0 })
+    to.ended = ended
+    to
+}
+
+/// Its words, whether the file is gone and whether it is a wrong one; "opened" when nothing refused it.
+priv fn refusal_of(path: str, revision: Option<str>, stop: record.write.Stop) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    let started = try Campaign.start(Opening { path: path.clone(), joins: std.BTreeMap.new(), revision: revision.clone() }, stop)
+    match move started {
+        .Ok(campaign) => {
+            campaign.close()
+            "opened"
+        }
+        .Err(why) => "${why.text()} ${why.is_gone()} ${why.refused_as() == .WrongFile}"
+    }
+}
+test "a recording that is none, or not there, is refused before anything is read" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let never = record.write.Stop.new()
+        assert refusal_of("notes.txt", .None, never) == "This file isn\u{2019}t a BattlePlan recording. false true"
+        assert refusal_of("gone.battleplan", .None, never) == "The recording gone.battleplan isn\u{2019}t there any more. true false"
+    }
+}
+
+test "a file at another state than the one that was asked for is not read in its place, and one that nobody waits for is let go of" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let stop = record.write.Stop.new()
+        assert refusal_of("made.battleplan", .Some("no such state"), stop).starts_with("The file there now holds another revision of this campaign")
+        stop.ask()
+        assert refusal_of("made.battleplan", .Some("no such state"), stop) == "$STOPPED false false"
+    }
+}
+
+priv fn of_file(why: record.file.Refused) -> NotStarted { NotStarted.of(NotOpened.File(.File(why.clone()))) }
+test "refusals are told apart as the app shows them" {
+    assert of_file(.OlderFormat { format: 5 }).refused_as() == .WrongFile && of_file(.NotARecording).refused_as() == .WrongFile && of_file(.DevelopmentBuild).refused_as() == .WrongFile
+    assert of_file(.NewerFormat).refused_as() == .NewerFormat && of_file(.CutShort).refused_as() == .Unreadable && NotStarted.Nameless.refused_as() == .Unreadable
+    assert of_file(.Superseded { revision: 3 }) is .Changed && NotStarted.of(NotOpened.Run { run: 1, why: .CutShort }) is .Recording(_)
+    assert NotStarted.NoJoin { segment: "3", parent: "1" }.text() == "The saved history choice 3 \u{2192} 1 names a history this recording cannot hold."
+}
+
+/// A run after the likeness of one that was read.
+priv fn run_like(model: record.hour.RunLink, run: u32, parent: Option<record.hour.Candidate>, candidates: Vec<record.hour.Candidate>) -> record.hour.RunLink {
+    let own = model.clone()
+    own.run = run
+    own.parent = parent
+    own.candidates = candidates.clone()
+    own
+}
+test "only a join that the recording offers can be chosen" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let model = opened.histories.runs[0].clone()
+        let histories = opened.histories.clone()
+        histories.runs = [run_like(model, 1, .None, []), run_like(model, 2, .Some(from_run(1, 50, .Only)), []), run_like(model, 3, .None, [from_run(1, 60, .Unconfirmed), from_run(2, 70, .Unconfirmed)])]
+        let choices = chosen(histories, joins_of([("2", "1"), ("3", "2")]))?
+        assert choices.len() == 2 && choices[0].run == 2 && choices[0].parent == .Some(from_run(1, 50, .Chosen)) && choices[1].parent == .Some(from_run(2, 70, .Chosen))
+        for (segment, parent) in [("3", "7"), ("9", "1"), ("one", "2"), ("1", "3")] {
+            let refused = try chosen(histories, joins_of([(segment.clone(), parent.clone())]))
+            assert refused is .Err(why) && why is .NoJoin { segment: named, .. } && named == segment
+        }
+        assert chosen(histories, joins_of([]))?.is_empty()
+    }
+}
+
+test "what is only told of a finished recording" {
+    assert is_told_at_end("politics.power-spending", "", false) && is_told_at_end("politics.power-spending", "", true)
+    // The month lists are told while the game goes on, as in the Rust app.
+    assert !is_told_at_end("land.equipment-losses-months", "", false) && !is_told_at_end("production.lines", "", false)
+    assert !is_told_at_end("world.tension", "", false) && is_told_at_end("world.tension", "", true)
+    assert is_told_at_end("production.produced", "measure=day", false) && !is_told_at_end("production.produced", "measure=day", true) && is_told_at_end("production.produced", "measure=total", true)
+    // Both halves of a battle's window wait, on land and at sea.
+    for name in ["land.battle-details", "land.battle-links", "naval.battle-details", "naval.battle-links"] { assert is_told_at_end(name, "", false) && is_told_at_end(name, "", true) }
+    // Every name is one that the app has.
+    for name in FINISHED_ONLY { assert facts.all.way_of(name) is .Some(_) }
+    for name in FINISHED_ONLY_OVER_TIME { assert facts.all.way_of(name) is .Some(_) && !FINISHED_ONLY.any({ held => held == name }) }
+    // What is told neither way need not be made; what is told in one of them has to be.
+    assert is_silent_until_end(.Feed) && !is_silent_until_end(LOSSES) && !is_silent_until_end(.ProductionLines)
+}
+
+priv fn stretch(run: u32, first: i32, last: i32) -> record.hour.Stretch { record.hour.Stretch { run, first, last, read_from: first, began: first } }
+test "a history parts from the main one at the first hour that is not the same" {
+    let main = [stretch(1, 0, 100), stretch(2, 101, 300)]
+    assert parting([stretch(1, 0, 60), stretch(3, 61, 90)], main) == .Some(61)
+    assert parting([stretch(1, 0, 100), stretch(3, 90, 400)], main) == .Some(90)
+    assert parting([stretch(1, 0, 100)], main) == .Some(101) && parting([stretch(1, 0, 100), stretch(2, 101, 300), stretch(4, 301, 400)], main) == .Some(301)
+    assert parting([stretch(5, 0, 100)], main) is .None && parting([], main) is .None
+}
+
+test "names of bytes and of states" {
+    assert hex([0, 10, 255]) == "000aff" && hex([]) == ""
+    let place = record.file.RevisionPlace { number: 3, length: 938, digest: (1, 2) }
+    assert revision_name(place).len() == 64 && revision_name(place) == revision_name(place)
+    for other in [record.file.RevisionPlace { number: 4, ..place }, record.file.RevisionPlace { length: 939, ..place }, record.file.RevisionPlace { digest: (1, 3), ..place }] { assert revision_name(other) != revision_name(place) }
+}
+
+test "what two states of a campaign have in common" {
+    let lines = [line([(1, 0, 99), (2, 100, 150)])]
+    let ids: Vec<u64> = [lines[0].id]
+    let before = [ref(1, 0, 99), ref(2, 100, 150)]
+    let both = alike(before, ids, before, lines)
+    assert both.runs == [1u32, 2] && both.histories && both.ends && both.keeps(LOSSES)
+    // The last run grew: what goes by no finding stays.
+    let grown = alike(before, ids, [ref(1, 0, 99), ref(2, 100, 170)], lines)
+    assert grown.runs == [1u32] && grown.histories && !grown.ends && grown.keeps(.ProductionLines) && !grown.keeps(LOSSES)
+    // Laid anew: a run that ended tells the same wherever it stands now, but its columns are held by their places.
+    let ended = [moved(before[0], true), moved(before[1], false)]
+    let laid = alike([SeenRun { at: before[0].at.clone(), ended: true }, before[1].clone()], ids, ended, lines)
+    assert laid.runs == [1u32] && laid.placed.is_empty() && laid.histories && !laid.ends
+    // An earlier one is another, or the history is a new one.
+    assert !alike(before, ids, [ref(1, 0, 98), ref(2, 100, 150)], lines).histories && !alike(before, [77], before, lines).keeps(.ProductionLines)
+}
+
+test "from which hour on a newer state may tell something else" {
+    let before = [ref(1, 0, 99), ref(2, 100, 150)]
+    assert first_other_hour(before, before) == std.i32.MAX && first_other_hour(before, [ref(1, 0, 99), ref(2, 100, 170)]) == 151
+    assert first_other_hour(before, [ref(1, 0, 99), ref(2, 100, 140)]) == 141 && first_other_hour(before, [ref(1, 0, 99)]) == std.i32.MIN
+    // The game went back to an older save.
+    assert first_other_hour(before, [ref(1, 0, 99), ref(2, 100, 150), ref(3, 120, 130)]) == 120
+    // Another run under the number of an old one.
+    assert first_other_hour(before, [ref(1, 0, 99), ref(2, 90, 150)]) == std.i32.MIN
+}
+
+test "long runs are swept alone and short ones together" {
+    let sweeps: Vec<RunSweep> = [RunSweep { place: at, hours: [40u64, 100, 30, 30, 60][at], findings: [] } for at in 0..5u64]
+    let batches = batches_of(move sweeps)
+    let told: Vec<Vec<u64>> = [[pass.place for pass in batch] for batch in batches]
+    // The last one is taken first.
+    assert told == [[2u64, 3], [4, 0], [1]]
+}
+
+test "what was swept once is lent from round to round, and only to those who go by it" {
+    let found = [facts.all.Found.nothing(3), facts.all.Found.nothing(4)]
+    let missing = Missing { state: 0, revision: record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }, lines: [], steps: [], lent: [], swept: [], round: Round.none() }
+    let swept = [(4u32, facts.all.Finding.EquipmentLosses), (4, .Feed), (9, .Feed), (3, .Decisions)]
+    missing.lend(found, swept, [.EquipmentLosses, .Feed])
+    assert missing.lent.len() == 1 && missing.lent[0].run == 4
+    assert missing.swept == [(4u32, facts.all.Finding.EquipmentLosses), (4, .Feed)]
+}
+
+test "a file is looked at again: a save, damage, another state, none" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file.slice(0, 661))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("r", [], mut unpacker)?
+        defer opened.close()
+        let known = opened.known()
+        assert look(known) == .Nothing
+        // Hours were written, and the game was not saved.
+        std.sys.Fs.write("r", file.slice(0, 938))?
+        assert look(known) == .Nothing
+        let hurt = file.slice(0, 1_215)
+        hurt[1_214] ^= 0x20
+        std.sys.Fs.write("r", hurt)?
+        assert look(known) == .Damaged { roots: 1 }
+        std.sys.Fs.write("r", file.slice(0, 1_470))?
+        assert look(known) == .Saved
+        let other = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/revisions.recording")? }
+        std.sys.Fs.write("r", other)?
+        assert look(known) is .Rewritten | .Away { .. }
+        std.sys.Fs.write("r", [])?
+        assert look(known) is .Away { .. }
+    }
+}
+
+test "a campaign takes over what the open one has, and only makes the rest" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.want([.ProductionLines], [LOSSES])
+        opened.prepare([.ProductionLines, LOSSES])?
+        let newer = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        // As if the file were another state of the recording.
+        newer.state = 1
+        let (old_state, new_state) = (opened.state, newer.state)
+        assert old_state != new_state && !newer.is_ready(LOSSES)
+        let old = opened.change_to(move newer)
+        defer old.close()
+        // Nothing grew, so all of it came along, and nothing was left behind twice.
+        assert opened.state == new_state && opened.came_from == old_state && opened.anew_from == std.i32.MAX
+        assert opened.is_ready(.ProductionLines) && opened.is_ready(LOSSES) && opened.wants.shown == [facts.all.Dataset.ProductionLines]
+        assert opened.found.all({ found => found.has(.EquipmentLosses) }) && !old.found.any({ found => found.has(.EquipmentLosses) })
+        let given = facts.all.Answers.nothing()
+        opened.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
+        assert given.of.len() == 2 && given.of[1].answer.at.hour == 9_999
+        // A piece that was made for the old state is not taken in.
+        let missing = old.missing_for([[LOSSES]], [], [])
+        let never = record.write.Stop.new()
+        let piece = make(old.recording, mut missing, never)?
+        let .Some(late) = move piece else { assert false; return }
+        assert !opened.take(move late)
+    }
+}
+
+test "what the user chose while the newer campaign was opened counts, and nothing made without it is taken for right" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.want([.ProductionLines], [LOSSES])
+        let newer = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        newer.prepare([.ProductionLines, LOSSES]) catch { _ => assert false }
+        // Other files of the game came in meanwhile.
+        opened.renew()
+        opened.prepare([LOSSES]) catch { _ => assert false }
+        let old = opened.change_to(move newer)
+        defer old.close()
+        assert opened.renewed == 1 && !opened.is_ready(.ProductionLines) && opened.is_ready(LOSSES) && opened.anew_from == std.i32.MIN
+        // Whoever turns to other joins or files behind it asks everything anew as well.
+        opened.renew()
+        assert opened.came_from == 0 && opened.anew_from == std.i32.MIN && !opened.is_ready(LOSSES)
+    }
+}
+
+test "what an open campaign tells of itself, gives to a film and lets go of" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.want([.ProductionLines], [LOSSES])
+        opened.prepare([.ProductionLines, LOSSES])?
+        let never = record.write.Stop.new()
+        let known = opened.known()
+        read_ahead(known, never)
+        let hand = Hand.open(known, never)?
+        let film = opened.apart(move hand)?
+        defer film.close()
+        assert film.state == opened.state && film.is_ready(LOSSES) && film.entries.len() == opened.entries.len() && film.found.len() == opened.found.len()
+        // It was opened for questions alone, so nobody asked what the recorder says of it.
+        let about = opened.about(ToldByContent {})
+        assert about.name == "r" && about.notices.is_empty() && about.branches.len() == opened.lines.len() && about.branches[0].main
+        assert opened.recorded_with(ToldByContent {}) is .None && opened.records() is .None && opened.damage() is .None && opened.memory().directories > 0
+        assert opened.line_of(opened.lines[0].branch.id) == .Some(0) && opened.count_log(0, 10_000, .Feed, 0) is .None
+        let given = facts.all.Answers.nothing()
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines]), mut given)?
+        assert opened.part_names(0, mut given, 0)?.labels.is_empty()
+        let tables = facts.kit.Tables.none()
+        opened.tables(0, 10_000, [facts.kit.CAMPAIGN_START], mut tables)?
+        assert (try opened.tables(0, 3, [facts.kit.CAMPAIGN_START], mut tables)) is .Err(NoAnswer.Gap(_))
+        let board = Board.nothing()
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions.of([.ProductionLines]) }])
+        assert opened.turn(0, PageHour { hour: 10_000 }, mut board) == .Answered && opened.turn(0, PageHour { hour: 10_000 }, mut board) == .Rested
+        board.retry(7)
+        assert opened.turn(0, PageHour { hour: 10_000 }, mut board) == .Answered
+        opened.release(false)
+        assert opened.is_ready(LOSSES) && opened.held_columns().bytes() == 0
+        opened.release(true)
+        assert !opened.is_ready(LOSSES)
+        opened.prepare([LOSSES])?
+        opened.repoint("other")
+        opened.choose_joins(std.BTreeMap.new())?
+        assert !opened.is_ready(LOSSES) && opened.recording.container.path == "other"
+    }
+}

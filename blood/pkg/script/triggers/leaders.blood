@@ -79,6 +79,7 @@ pub fn RoleFiles.add(mut own: RoleFiles, move more: RoleFiles) { more.files.for_
 /// Takes in what was read of the files in which the hour's commanders got their roles while the game ran, and says which are still missing: a
 /// role whose file was not read is refused. Call it with every new world before anybody asks it. The world after this one keeps what it knows.
 pub fn World.learn(mut world: World, read: RoleFiles) -> Vec<Vec<u8>> {
+    world.look_at(.UnitLeaders)
     if world.learned { return [] }
     let wanted: Vec<Vec<u8>> = []
     for row in world.rows.unit_leaders { if row.visible_origin is .Value(.Some(origin)) && !world.placed.files.contains(origin.file) && !wanted.contains(origin.file) { wanted.push(origin.file.clone()) } }
@@ -146,6 +147,7 @@ fn Evaluator.is_leader_visible(mut e: Evaluator, given: Given, place: Place, sco
 }
 /// `has_any_captured_general`
 fn Evaluator.any_captured_general(mut e: Evaluator, given: Given, slot: u32) -> Eval fails { Failure } {
+    given.world.look_at(.UnitLeaders)
     given.world.whole(mut e.notes, .UnitLeaders)?
     let result: Eval = .False
     for row in given.world.rows.unit_leaders {

@@ -1,0 +1,123 @@
+/// One of the view's own windows: M19's window with the elements that can be pressed in it, where it rests, and the number of what was written into it.
+namespace map.windows.controls
+
+/// An element that is a control: the place that layouts name it by, its path in the files, by which clicks and lights name it, and what it is.
+struct BoardButton { spot: map.gui.files.Spot, path: str, control: Control }
+
+struct Board {
+    window: map.windows.land_combat.host.BoundWindow
+    /// Where its file puts it on this screen, how large it is, and the room in it.
+    frame: map.gui.files.Frame
+    buttons: Vec<BoardButton>
+    /// Another number whenever other values are written.
+    version: u64
+}
+
+/// Whether a point lies in one of these rectangles.
+fn is_in(rects: [[f32; 4]], point: [f32; 2]) -> bool {
+    for rect in rects { if map.base.rect_holds(rect, point) { return true } }
+    false
+}
+/// The pixels of a screen of the interface.
+fn whole(extent: [f32; 2]) -> [i32; 2] { [extent[0].to_i32(), extent[1].to_i32()] }
+/// The name behind the last stroke of a path.
+fn last_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+}
+
+/// Makes a window of the files ready. `more` pixels make it higher, with its lower edge where it was. `control_of` says of an element's path from the window on which control it is.
+fn Board.open(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, view_: [i32; 2], more: i32, mut walk: map.gui.files.Walk, control_of: (str) -> Option<Control>) -> Board fails { content.Refused } {
+    let made = if more == 0 { try map.windows.land_combat.host.BoundWindow.new(given, name, view_, mut walk) } else {
+        try map.windows.land_combat.host.BoundWindow.new_with(given, name, view_, { mut container => grow(mut container, more) }, mut walk)
+    }
+    let window = match move made { .Ok(own) => move own, .Err(failure) => fail map.cards.refused(failure.why) }
+    let own: view map.gui.files.Window = window.window()
+    let frame = own.frame(own.root(), view_) catch { map.gui.files.Refusal { path, detail, .. } => fail map.cards.refused("$path: $detail") }
+    let buttons = buttons_in(own, control_of)
+    Board { window: move window, frame, buttons, version: 1 }
+}
+/// The list of modes grows upwards by what the modes of mods take (Rust: `grown`).
+priv fn grow(mut container: content.gui.native.Container, more: i32) {
+    container.size.size[1].value += more
+    container.position.y.value -= more
+    container.show_position.y.value -= more
+    container.hide_position.y.value -= more
+}
+/// Layouts name elements of one path by the first of them.
+fn buttons_in(window: map.gui.files.Window, control_of: (str) -> Option<Control>) -> Vec<BoardButton> {
+    let out: Vec<BoardButton> = []
+    for (path, spot) in map.windows.land_combat.host.elements(window) {
+        let .Some(control) = control_of(path) else { continue }
+        let own = window.element(spot).path.clone()
+        out.push(BoardButton { spot: window.at_path(own) ?? spot, path: own, control })
+    }
+    out
+}
+
+/// Writes what has another version, lays it out and answers the pointer, which comes as it is on the screen. True when it has to be painted anew.
+fn Board.show(mut own: Board, now: map.windows.land_combat.host.WindowPicture, input: Option<map.gui.files.PointerInput>, values: map.windows.land_combat.host.Values, groups: [map.windows.land_combat.host.Group], mut walk: map.gui.files.Walk, mut refused: std.BTreeMap<str, u64>) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let at = own.window.position()
+    let origin: [f32; 2] = [at[0].to_f32(), at[1].to_f32()]
+    let local: Option<map.gui.files.PointerInput> = match input { .Some(pointer) => .Some(pointer.local(origin, 1.0f32)), .None => .None }
+    let shown = map.windows.land_combat.host.Presented {
+        given: now.given, tick: map.gui.files.Tick { time: now.time, dt: 0.0 }, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: now.advance, hovers: now.hovers, input: seen(local)
+    }
+    own.window.present(shown, values, groups, mut walk, mut refused)
+}
+priv fn seen(input: Option<map.gui.files.PointerInput>) -> Option<view map.gui.files.PointerInput> from { input } { match input { .Some(own) => .Some(own), .None => .None } }
+
+/// Its buttons in the order in which they are drawn.
+fn Board.place_buttons(own: Board, mut out: Vec<Placed>) {
+    let .Some(layout) = own.window.layout() else { return }
+    let origin = own.window.position()
+    for part in layout.regions {
+        let .Some(at) = own.buttons.find_index({ button => button.spot == part.path }) else { continue }
+        if Placed.of_region(own.buttons[at].control, layout, part, origin) is .Some(placed) { out.push(placed) }
+    }
+}
+/// The rows that it was given and that are seen, each as the control that `control_of` makes of its key.
+fn Board.place_rows(own: Board, groups: [map.windows.land_combat.host.Group], control_of: (u64) -> Option<Control>, mut out: Vec<Placed>) {
+    for group in groups { for row in group.rows { if own.window.row_rect(group.path, row.key) is .Some(rect) && control_of(row.key) is .Some(control) { out.push(Placed.plain(control, rect)) } } }
+}
+/// The whole window as a control. None: it is not laid out.
+fn Board.rect(own: Board) -> Option<[f32; 4]> {
+    if own.window.layout() is .None { return .None }
+    let (at, size) = (own.window.position(), own.window.size())
+    .Some([at[0].to_f32(), at[1].to_f32(), size[0].to_f32(), size[1].to_f32()])
+}
+/// The clicks of the last picture on its buttons and rows.
+fn Board.take_clicks(own: Board, control_of: (u64) -> Option<Control>, mut out: Vec<ControlClick>) {
+    for click in own.window.clicks() {
+        let control: Option<Control> = .None
+        if click.row is .Some(row) { control = control_of(row.1) } else if own.buttons.find_index({ button => button.path == click.path }) is .Some(at) { control = .Some(own.buttons[at].control.clone()) }
+        if control is .Some(known) { out.push(ControlClick { control: known, is_secondary: false, order: click.order }) }
+    }
+}
+
+/// Which of the view's windows, for the batch. The numbers lie far from those of M19's window, which has the same view.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum BoardKind { SmallMap, Bar, Slots, Modes, Find, Question }
+fn BoardKind.key(kind: BoardKind, view_: u32) -> map.gui.sprites.WindowKey { map.gui.sprites.WindowKey { view_, id: 0x4d32_3100u64 + std.arena.Ordinal.index(kind) } }
+/// Paints it at a layer. What its pictures lack is told, and nothing of it is painted.
+fn Board.paint(own: Board, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> Option<str> needs { sys.maths.C } {
+    if own.window.layout() is .None { return .None }
+    match (try own.window.paint(key, layer, zoom, art, mut batch)) {
+        .Ok(_) => .None
+        .Err(lacking) => .Some("${own.window.name()} is not drawn: (${lacking.kind.name()}): ${lacking.detail}")
+    }
+}
+/// The hovers of a window on the screen, drawn larger as the window is.
+fn take_hovers(from_: [map.windows.land_combat.host.HoverArea], zoom: Option<map.gui.sprites.Zoom>, mut out: Vec<map.windows.land_combat.host.HoverArea>) {
+    for own in from_ {
+        let area = own.clone()
+        if zoom is .Some(larger) {
+            area.rect = larger.rect(own.rect)
+            if own.anchor is .At { x, y, below } {
+                let at = larger.point([x.to_f32(), y.to_f32()])
+                area.anchor = .At { x: at[0].round().to_i32(), y: at[1].round().to_i32(), below }
+            }
+        }
+        out.push(area)
+    }
+}

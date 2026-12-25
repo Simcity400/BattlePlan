@@ -1,0 +1,68 @@
+/// Which figures of land units lie under a point of the picture (Rust: crates/viewer/src/app/selection_input.rs, `pick`).
+namespace map.input
+
+struct PickRoom { file: map.units.FigureFile, placed: Vec<map.models.Placed> = [], found: Vec<u32> = [], provinces: Vec<u32> = [] }
+fn PickRoom.new() -> PickRoom { PickRoom { file: map.units.FigureFile.new() } }
+
+/// `laid`: another number whenever the figures may stand elsewhere. `at` in pixels. What single figures refuse goes to `refused`. At a click, and while the pointer rests with units selected.
+fn PickRoom.meet(mut room: PickRoom, mut view_: map.view.View, world: map.world.World, hour: map.hour.Hour, viewer: map.reads.Viewer, laid: u64, at: [f32; 2], mut refused: Vec<str>) -> map.input.clicks.FiguresMet needs { sys.maths.C } fails { map.hour.Withheld } {
+    let out = map.input.clicks.FiguresMet {}
+    let width = world.basis().size().x()
+    view_.figures.units.land_figures(mut room.placed)
+    if room.placed.is_empty() { return out }
+    room.file.keep(laid, width, view_.figures.unit_stock.library, room.placed)
+    let (eye, ray) = (view_.camera.eye(), view_.camera.ray(at, view_.shape.size))
+    room.file.along(eye, ray, mut room.found)
+    room.provinces.clear()
+    for index in 0..room.found.len() {
+        let figure = room.found[index].to_u64()
+        if !is_met(mut view_, room.placed[figure], eye, ray, width, mut refused) { continue }
+        let own = view_.figures.units.on_land[figure]
+        out.figures.push((own.province, own.order))
+        room.provinces.push(own.province)
+    }
+    if out.figures.is_empty() { return out }
+    room.provinces.sort()
+    room.provinces.dedup()
+    map.layers.forces.pick_divisions(hour, viewer, world, room.provinces, mut out.divisions)?
+    out
+}
+/// The figures under a pointer over the ground, kept while the picture and the pointer are the same.
+struct FiguresUnder { laid: u64 = 0, at: [f32; 2] = [-1.0f32, -1.0f32], hour: Option<i32> = .None, met: map.input.clicks.FiguresMet = map.input.clicks.FiguresMet {} }
+/// `at` in pixels.
+fn LiveMap.meet_figures(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, at: [f32; 2]) needs { sys.maths.C } {
+    let hour: Option<i32> = if own.view_[0].slot.shown is .Some(shown) { .Some(shown.hour) } else { .None }
+    if own.figures.laid == own.over[0].laid && own.figures.at == at && own.figures.hour == hour { return }
+    let refused: Vec<str> = []
+    let met = own.figures_at(given, source, at, mut refused)
+    own.figures = FiguresUnder { laid: own.over[0].laid, at, hour, met: move met }
+    // While the pointer goes over the map the same figure would be counted in each picture.
+    for why in refused { if own.refused.get_view(why) is .None { own.refuse(why) } }
+}
+fn LiveMap.figures_at(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, at: [f32; 2], mut refused: Vec<str>) -> map.input.clicks.FiguresMet needs { sys.maths.C } {
+    let viewer: Option<map.reads.Viewer> = if own.view_[0].slot.out(.Viewer) is .Some(out) && !out.viewer.is_empty() { .Some(out.viewer[0].clone()) } else { .None }
+    let hour = own.view_[0].slot.hour(source.held.history)
+    if move viewer is .Some(looker) {
+        let read = try own.picks.meet(mut own.view_[0], given.world, hour, looker, own.over[0].laid, at, mut refused)
+        match move read { .Ok(found) => return found, .Err(why) => refused.push(why.why.clone()) }
+    }
+    map.input.clicks.FiguresMet {}
+}
+fn is_met(mut view_: map.view.View, placed: map.models.Placed, eye: [f32; 3], ray: [f32; 3], width: f32, mut refused: Vec<str>) -> bool needs { sys.maths.C } {
+    let shape: Option<map.models.PickShape> = view_.figures.unit_stock.library.models[placed.model.to_u64()].pick.clone()
+    let .Some(own) = shape else { return false }
+    let joints: Vec<[f32; 3]> = []
+    if own is .Box { .. } {
+        let read = try view_.figures.unit_crowd.root_joints(view_.figures.unit_stock.library, placed.key())
+        match move read {
+            .Err(refusal) => {
+                refused.push("unit model pick: ${refusal.why}")
+                return false
+            }
+            .Ok(found) => if move found is .Some(list) { joints = move list } else { return false }
+        }
+    }
+    let instance = placed.instance
+    instance.position[0] = map.gui.sprites.unwrap_x(width, eye[0], instance.position[0])
+    map.units.is_hit(own, instance, joints, eye, ray)
+}

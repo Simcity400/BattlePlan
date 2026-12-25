@@ -1,0 +1,141 @@
+/// Which of the game's pointers stands over the ground while units are selected: whose figures stand there, and whether the first of the selected units may go there (Rust: crates/viewer/src/app/
+/// {selection_input, order_cursor}.rs). Both hang on rows, so a task works it out, once for each place, hour and first unit. Until its answer is there the pointer stays as it was.
+namespace map.input
+
+/// What is asked. `under`: the province under the pointer, `recorded`: the slot of the country that the recording's own player saw the map as.
+@derive(Eq)
+struct PointerAsk { met: map.input.clicks.FiguresMet, under: Option<u32>, is_strategic: bool, recorded: Option<u32>, first: Option<map.base.Unit>, shift: bool }
+struct PointerTold { ask: PointerAsk, at: map.input.clicks.PointedAt, refused: Vec<str> }
+/// `hour`: with the line, the hour that it was asked for.
+struct PointerHeld {
+    /// Whether the pointer hangs on an answer at all.
+    is_wanted: bool = false
+    /// Each one, or none.
+    wanted: Vec<PointerAsk> = []
+    asked: Vec<(PointerAsk, u64, i32)> = []
+    made: Vec<(PointerTold, u64, i32)> = []
+    /// For whom it was worked out.
+    who: Option<CardFor> = .None
+}
+
+fn LiveMap.is_strategic(own: LiveMap) -> bool { own.choices.options.mode.is(.StrategicAir) || own.choices.options.mode.is(.StrategicNavy) }
+fn LiveMap.recorded_slot(own: LiveMap) -> Option<u32> {
+    let .Some(out) = own.view_[0].slot.out(.Viewer) else { return .None }
+    if out.viewer.is_empty() { .None } else { out.viewer[0].recorded_slot }
+}
+
+/// Behind the picture's hour: whether the pointer that is shown needs another answer.
+fn LiveMap.want_pointer(mut own: LiveMap, under: Pointed) {
+    own.march.wanted.clear()
+    own.march.is_wanted = false
+    let units = own.selected.chosen.units.units()
+    let first: Option<map.base.Unit> = if units.is_empty() { .None } else { .Some(units[0]) }
+    if first is .None && own.selected.chosen.fleets.fleets.is_empty() { return }
+    // Wings and a box have a pointer of their own.
+    if !under.is_ground || own.presses.may_box() || !own.selected.chosen.air.wings.is_empty() { return }
+    let .Some(shown) = own.view_[0].slot.shown else { return }
+    let is_strategic = own.is_strategic()
+    if own.figures.met.figures.is_empty() && (is_strategic || first is .None || under.province is .None) { return }
+    own.march.is_wanted = true
+    let ask = PointerAsk { met: own.figures.met.clone(), under: under.province, is_strategic, recorded: own.recorded_slot(), first, shift: own.ear.mods.shift }
+    if !own.march.made.is_empty() && own.march.made[0].1 == shown.line && own.march.made[0].2 == shown.hour && own.march.made[0].0.ask == ask { return }
+    if !own.march.asked.is_empty() && own.march.asked[0].1 == shown.line && own.march.asked[0].2 == shown.hour && own.march.asked[0].0 == ask { return }
+    own.march.wanted.push(ask)
+}
+fn LiveMap.ask_for_pointer(mut own: LiveMap, source: map.view.Source, hour: i32) -> Option<MapJob> {
+    if own.march.wanted.is_empty() || own.is_asked(.Pointer) { return .None }
+    let found = own.seen(source, hour)
+    if move found is .Some(seen) {
+        let ask = own.march.wanted[0].clone()
+        own.march.wanted.clear()
+        own.march.asked = [(ask.clone(), source.line.id, hour)]
+        let ticket = own.ticket(.Pointer)
+        return .Some(MapLane.Telling.job(ticket, .Pointer { ask, seen: move seen }))
+    }
+    .None
+}
+fn LiveMap.take_pointer(mut own: LiveMap, move told: PointerTold) {
+    if own.march.asked.is_empty() { return }
+    let (line, hour) = (own.march.asked[0].1, own.march.asked[0].2)
+    own.march.asked.clear()
+    for why in told.refused { own.refuse(why) }
+    own.march.made = [(told, line, hour)]
+}
+/// What the pointer is over now, as far as anybody knows.
+fn LiveMap.pointed_at(own: LiveMap) -> map.input.clicks.PointedAt {
+    if !own.march.is_wanted || own.march.made.is_empty() { return .Ground(.Normal) }
+    let units = own.selected.chosen.units.units()
+    let first: Option<map.base.Unit> = if units.is_empty() { .None } else { .Some(units[0]) }
+    // The answer for the last place stands until the one for this place is there; one for other units says nothing.
+    if own.march.made[0].0.ask.first == first { own.march.made[0].0.at } else { .Ground(.Normal) }
+}
+
+// On the lane.
+
+priv const ORDER_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .LandUnitOrder, columns: "units" }]
+/// In which order the game walks the units of the country that looks.
+fn unit_order(recorded: Option<u32>, seen: JobSeen, files: MapFiles) -> map.input.clicks.UnitOrder needs { record.file.Reading, std.tasks.Tasks } {
+    let (frame, _) = record.derive.read_frame(files.source.on, files.kept, ORDER_READS, seen.moment.at)
+    map.input.clicks.UnitOrder.read(frame, recorded, .Some(seen.viewer.ours))
+}
+fn march_reads() -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    map.cards.join_reads(mut out, map.reads.moves.MOVE_READS)
+    map.cards.join_reads(mut out, map.base.sight.NATIVE_READS)
+    map.cards.join_reads(mut out, record.derive.wars.READS)
+    map.cards.join_reads(mut out, record.derive.visibility.SHARED_READS)
+    map.cards.join_reads(mut out, record.derive.visibility.INTEL_READS)
+    map.cards.join_reads(mut out, record.derive.visibility.FAMILY_READS)
+    out.push(record.derive.visibility.WAR_READS.clone())
+    out.push(record.derive.visibility.LINK_READS.clone())
+    out
+}
+fn pointer_told(move ask: PointerAsk, seen: JobSeen, mut cards: map.cards.CardRoom, ours: map.cards.CardGiven, files: MapFiles) -> PointerTold needs { MapWorking } {
+    let refused: Vec<str> = []
+    let at: map.input.clicks.PointedAt = .Ground(.Normal)
+    if unit_under(ask, seen, files) is .Some(unit) { at = unit } else if !ask.is_strategic && ask.first is .Some(first) && ask.under is .Some(province) {
+        let read = try march_to(mut cards, ours, first, province, ask.shift)
+        match read {
+            .Ok(order) => { at = .Ground(map.input.clicks.cursor_of(order)) }
+            .Err(why) => refused.push(why.why.clone())
+        }
+    }
+    PointerTold { ask: move ask, at, refused }
+}
+/// Whose figures stand there. None: none that means a division. Those that nobody can tell apart leave the usual pointer.
+fn unit_under(ask: PointerAsk, seen: JobSeen, files: MapFiles) -> Option<map.input.clicks.PointedAt> needs { record.file.Reading, std.tasks.Tasks } {
+    if ask.met.figures.is_empty() { return .None }
+    let unknown: map.input.clicks.PointedAt = .Unit { is_ours: false, at_war: .None, is_fleet: false }
+    let order = unit_order(ask.recorded, seen, files)
+    let read = try ask.met.meant(if ask.is_strategic { .None } else { ask.under }, order, .Some(seen.viewer.ours), .None)
+    let .Ok(found) = read else { return .Some(unknown) }
+    let .Some(meant) = found else { return .None }
+    let .Some(owner) = meant.roster() else { return .Some(unknown) }
+    .Some(.Unit { is_ours: owner == seen.viewer.ours, at_war: (try seen.vision.seen.at_war_proven(owner)).ok(), is_fleet: false })
+}
+fn march_to(mut room: map.cards.CardRoom, given: map.cards.CardGiven, first: map.base.Unit, province: u32, shift: bool) -> content.units.unit_path.selected.cursor.OrderCursor needs { content.Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let _ = room.fill(given.on, given.kept, given.moment, march_reads())
+    room.scripts.tune(given)
+    order_of(room, given, first, province, shift)?
+}
+fn order_of(room: map.cards.CardRoom, given: map.cards.CardGiven, first: map.base.Unit, province: u32, shift: bool) -> content.units.unit_path.selected.cursor.OrderCursor fails { content.Refused } {
+    let desk = room.desk(given)?
+    let ways = map.cards.ways_of(given.world)?
+    let scripts = desk.triggers()
+    let moves = map.reads.moves.Moves.read(desk.frame(), desk.links(), scripts, ways) catch { record.Invalid { why } => fail content.Refused { why } }
+    moves.order_cursor(first, province, given.viewer.ours, shift)?
+}
+
+/// The card of the figures under the pointer: all divisions in their province. None: no division is meant by them, and the ground has its own.
+fn figures_card(met: map.input.clicks.FiguresMet, under: Option<u32>, recorded: Option<u32>, seen: JobSeen, mut cards: map.cards.CardRoom, ours: map.cards.CardGiven, files: MapFiles) -> Option<CardMade> needs { MapWorking } {
+    let order = unit_order(recorded, seen, files)
+    let read = try met.location(under, order, .Some(seen.viewer.ours))
+    match read {
+        .Ok(found) => if found is .Some(province) { .Some(of_card(cards.make(ours, .Location(province)))) } else { .None }
+        .Err(why) => {
+            let tip = map.base.Tooltip.default()
+            tip.refused.insert(why.why.clone(), 1)
+            .Some(CardMade { tip, held: record.hour.Held.at(seen.moment.at.hour) })
+        }
+    }
+}

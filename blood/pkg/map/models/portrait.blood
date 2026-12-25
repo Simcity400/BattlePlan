@@ -1,8 +1,164 @@
 /// The picture of a model that stands still, for windows that show one.
 namespace map.models
 
-/// An entity in its first pose, drawn without a card and framed to four fifths of a square of `side` texels. Not written yet: it refuses
-/// every one by its name.
-pub fn portrait(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, decode: content.image.Decode, name: str, side: u32) -> content.image.Rgba needs { content.Reading, sys.maths.C } fails { content.Failure } {
-    fail content.Failure.invalid("the picture of $name is not drawn yet")
+/// An entity with all that hangs on it, in the first picture of its idle animation, drawn without a card and framed to four fifths of a square of
+/// `side` texels. `textures` finds the files that models name: both it and the roster are read once for a stack of files.
+///
+/// It reads meshes and pictures: 5 to 30 ms for a large one is my guess. Never in a frame.
+pub fn portrait(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, textures: content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode, name: str, side: u32) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
+    let parts: Vec<Painted> = []
+    let above: Vec<str> = []
+    collect(PaintedFrom { layers, descriptors: roster.lookup(), textures, decode }, name, content.map.mesh.Transform.IDENTITY, mut above, mut parts)?
+    framed(parts, side.to_u64())?
+}
+
+@derive(Copy)
+priv struct PaintedFrom { layers: content.layers.Layers, descriptors: content.map.mesh.descriptors.DescriptorView, textures: view content.map.mesh.descriptors.TextureIndex, decode: content.image.Decode }
+/// A part of a model with one picture, turned to who looks at it: x to the right, y downwards, z towards him.
+struct Painted { image: content.image.Rgba, points: Vec<[f32; 3]>, uv: Vec<[f32; 2]>, indices: Vec<u32> }
+
+/// The sine and cosine of half a turn and 0.46: from where models are looked at, from the front and a little from the side.
+priv const SIDEWAYS: [f32; 2] = [-0.443_948_2f32, -0.896_052_4f32]
+/// How much is seen of what lies on top.
+priv const FROM_ABOVE: f32 = 0.16f32
+
+priv fn collect(from_: PaintedFrom, name: str, parent: content.map.mesh.Transform, mut above: Vec<str>, mut parts: Vec<Painted>) needs { content.Reading } fails { content.Failure } {
+    if above.contains(name) { fail content.Failure.invalid("Cyclic model attachment at $name") }
+    let .Some(entity) = from_.descriptors.resolve_entity(name) else { fail content.Failure.invalid("No mesh for $name") }
+    let file = entity.definition.file
+    let folder = match (try std.text.rsplit_once(file, "/")) { .Ok(pair) => pair.before.clone(), .Err(_) => "" }
+    let mesh = content.map.mesh.read(from_.layers.read_uncovered(std.bytes.of_str(file))?)?
+    let idle: Vec<content.map.mesh.animation.Animation> = []
+    if entity.animation is .Some(animation) { idle.push(content.map.mesh.animation.read_animation(from_.layers.read_uncovered(std.bytes.of_str(animation.file))?)?) }
+    let palette: Vec<content.map.mesh.Transform> = if idle.len() > 0 { mesh.palette(idle[0], 0) } else { [] }
+    let placement = parent.compose(content.map.mesh.Transform.from_trs([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], entity.scale))
+    let levels = mesh.lods()
+    let nearest: Vec<u64> = if levels.len() > 0 { levels[0].clone() } else { [] }
+    for at in nearest {
+        let shape: view content.map.mesh.Shape = mesh.shapes[at]
+        for sub in shape.meshes {
+            let material = entity.definition.material(shape.name, sub)
+            let is_collision = if material.shader is .Some(shader) { shader == "Collision" } else { false }
+            if is_collision || material.diffuse.is_empty() || sub.uv0.len() != sub.positions.len() { continue }
+            let path = from_.textures.resolve(folder, material.diffuse)?
+            let read = match move content.layers.textures.texture(from_.layers, std.bytes.of_str(path), from_.decode, .None)? {
+                .Ok(found) => found.image
+                .Err(refused) => fail no_picture(path, refused)
+            }
+            parts.push(Painted { image: content.image.base_pixels(read)?, points: turned(sub, palette, placement), uv: sub.uv0.clone(), indices: sub.indices.clone() })
+        }
+    }
+    above.push(name.clone())
+    for attachment in entity.attachments {
+        let joint: Option<content.map.mesh.Transform> = if idle.len() > 0 { mesh.pose(idle[0], 0, attachment.joint) } else { .None }
+        if joint is .None { joint = mesh.bind_pose(attachment.joint) }
+        if joint is .Some(own) { collect(from_, attachment.entity, placement.compose(own), mut above, mut parts)? }
+    }
+    above.truncate(above.len() - 1)
+}
+/// The points of a mesh where its bones hold them, as they are looked at.
+priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Transform>, placement: content.map.mesh.Transform) -> Vec<[f32; 3]> {
+    let (sine, cosine) = (SIDEWAYS[0], SIDEWAYS[1])
+    let out: Vec<[f32; 3]> = Vec.with_capacity(sub.positions.len())
+    for at in 0..sub.positions.len() {
+        let point = sub.positions[at]
+        let (posed, total): ([f32; 3], f32) = ([0.0, 0.0, 0.0], 0.0)
+        if sub.skin is .Some(_) {
+            for (joint, weight) in influences_of(sub, at) {
+                if joint.to_u64() >= palette.len() { continue }
+                let moved = palette[joint.to_u64()].transform_point(point)
+                for axis in 0u64..3 { posed[axis] = posed[axis] + moved[axis] * weight }
+                total += weight
+            }
+        }
+        if total > 0.0f32 { posed = [posed[0] / total, posed[1] / total, posed[2] / total] } else { posed = point }
+        let placed = placement.transform_point(posed)
+        let (x, y, z) = (placed[0], placed[1], placed[2])
+        let depth = z * cosine + x * sine
+        out.push([z * sine - x * cosine, -y + depth * FROM_ABOVE, depth + y * FROM_ABOVE])
+    }
+    out
+}
+priv fn influences_of(sub: content.map.mesh.SubMesh, at: u64) -> Vec<(u32, f32)> { match sub.skin { .Some(skin) => skin.influences(at), .None => [] } }
+
+/// Draws it so large that it fills the frame: once by its points, and again by what of it can be seen.
+fn framed(parts: Vec<Painted>, side: u64) -> content.image.Rgba fails { content.Failure } {
+    let (low, high): ([f32; 2], [f32; 2]) = ([std.f32.INFINITY, std.f32.INFINITY], [-std.f32.INFINITY, -std.f32.INFINITY])
+    for part in parts { for point in part.points { for axis in 0u64..2 {
+        low[axis] = low[axis].min(point[axis])
+        high[axis] = high[axis].max(point[axis])
+    } } }
+    let span = (high[0] - low[0]).max(high[1] - low[1])
+    if !span.is_finite() || span <= 0.0f32 { fail content.Failure.invalid("Model has no drawable surface") }
+    let middle = [(low[0] + high[0]) * 0.5f32, (low[1] + high[1]) * 0.5f32]
+    let extent = side.to_f32() * 0.8f32
+    let scale = extent / span
+    let image = render(parts, side, middle, scale)?
+    let (first, last): ([u64; 2], [u64; 2]) = ([side, side], [0, 0])
+    for at in 0..side * side {
+        if image.pixels[at * 4 + 3] == 0 { continue }
+        let place = [at % side, at / side]
+        for axis in 0u64..2 {
+            first[axis] = std.num.min(first[axis], place[axis])
+            last[axis] = std.num.max(last[axis], place[axis] + 1)
+        }
+    }
+    if last[0] == 0 { fail content.Failure.invalid("Model has no visible surface") }
+    let painted = std.num.max(last[0] - first[0], last[1] - first[1]).to_f32()
+    if painted + 1.0f32 >= extent { return image }
+    let focus = [middle[0] + ((first[0] + last[0]).to_f32() - side.to_f32()) * 0.5f32 / scale, middle[1] + ((first[1] + last[1]).to_f32() - side.to_f32()) * 0.5f32 / scale]
+    render(parts, side, focus, scale * extent / painted)?
+}
+
+/// Every triangle with the nearest texel of its picture, in the light of one lamp; what is nearer covers what is behind it.
+priv fn render(parts: Vec<Painted>, side: u64, middle: [f32; 2], scale: f32) -> content.image.Rgba fails { content.Failure } {
+    let pixels: Vec<u8> = Vec.filled(side * side * 4, 0u8)
+    let depths: Vec<f32> = Vec.filled(side * side, -std.f32.INFINITY)
+    let half = side.to_f32() * 0.5f32
+    for part in parts {
+        let points = [[(own[0] - middle[0]) * scale + half, (own[1] - middle[1]) * scale + half, own[2] * scale] for own in part.points]
+        for at in 0..part.indices.len() / 3 {
+            let corners = [part.indices[at * 3].to_u64(), part.indices[at * 3 + 1].to_u64(), part.indices[at * 3 + 2].to_u64()]
+            for corner in corners { if corner >= points.len() { fail content.Failure.invalid("Model has an invalid triangle index") } }
+            paint(part, side, [points[corners[0]], points[corners[1]], points[corners[2]]], [part.uv[corners[0]], part.uv[corners[1]], part.uv[corners[2]]], mut pixels, mut depths)
+        }
+    }
+    content.image.Rgba { width: side.to_u32(), height: side.to_u32(), pixels }
+}
+priv fn paint(part: Painted, side: u64, corners: [[f32; 3]; 3], uv: [[f32; 2]; 3], mut pixels: Vec<u8>, mut depths: Vec<f32>) {
+    let (a, b, c) = (corners[0], corners[1], corners[2])
+    let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+    if area.abs() <= NO_AREA { return }
+    let across = ((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1])) / area
+    let down = ((c[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (c[0] - a[0])) / area
+    let light = (0.6f32 + 0.4f32 * across + 0.7f32 * down) / (1.0f32 + across * across + down * down).sqrt()
+    let shade = 0.73f32 + 0.53f32 * light.max(0.0f32)
+    let (columns, rows) = (span_of(corners, 0, side), span_of(corners, 1, side))
+    for y in rows[0]..rows[1] {
+        for x in columns[0]..columns[1] {
+            let (dx, dy) = (x.to_f32() + 0.5f32 - a[0], y.to_f32() + 0.5f32 - a[1])
+            let u = (dx * (c[1] - a[1]) - dy * (c[0] - a[0])) / area
+            let v = (dy * (b[0] - a[0]) - dx * (b[1] - a[1])) / area
+            let place = y * side + x
+            let depth = a[2] + dx * across + dy * down
+            if u < 0.0f32 || v < 0.0f32 || u + v > 1.0f32 || depth <= depths[place] { continue }
+            let texel = texel_at(uv, 1, u, v, part.image.height) * part.image.width.to_u64() + texel_at(uv, 0, u, v, part.image.width)
+            for channel in 0u64..3 { pixels[4 * place + channel] = (part.image.pixels[4 * texel + channel].to_f32() * shade).min(255.0f32).to_u8() }
+            pixels[4 * place + 3] = 255
+            depths[place] = depth
+        }
+    }
+}
+priv const NO_AREA: f32 = 1.192_092_9e-7f32
+/// The pixels that a triangle can touch along an axis.
+priv fn span_of(corners: [[f32; 3]; 3], axis: u64, side: u64) -> [u64; 2] {
+    let low = corners[0][axis].min(corners[1][axis]).min(corners[2][axis])
+    let high = corners[0][axis].max(corners[1][axis]).max(corners[2][axis]).ceil()
+    let end = std.num.min(high.max(0.0f32).to_u64(), side)
+    [std.num.min(low.max(0.0f32).to_u64(), end), end]
+}
+/// Which texel along an axis lies under a point of the triangle. Pictures go on beside themselves.
+priv fn texel_at(uv: [[f32; 2]; 3], axis: u64, u: f32, v: f32, count: u32) -> u64 {
+    let at = uv[0][axis] * (1.0f32 - u - v) + uv[1][axis] * u + uv[2][axis] * v
+    (at.rem_euclid(1.0f32) * count.to_f32()).to_u64() % count.to_u64()
 }

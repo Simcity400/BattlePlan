@@ -113,9 +113,9 @@ fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
     }
 }
 
-/// The word at a place of a list; none if there is no telling.
+/// The word at a place of a list; none if there is no telling. `World.words` has looked at the tables.
 priv fn World.word_at(world: World, list: Wordlist, at: u64) -> Option<[u8]> from { world } {
-    let rows = world.rows
+    let rows = world.looked()
     match list {
         .Tokens => .Some(rows.lexical_tokens[at].literal.view_of())
         .Variables => .Some(rows.script_variable_names[at].name.view_of())
@@ -126,19 +126,23 @@ priv fn World.word_at(world: World, list: Wordlist, at: u64) -> Option<[u8]> fro
     }
 }
 priv fn World.count_of(world: World, list: Wordlist) -> u64 {
-    match list { .Tokens => world.rows.lexical_tokens.len(), .Variables => world.rows.script_variable_names.len(), .Technologies => world.rows.technology_definitions.len(), .Characters => world.rows.characters.len(), .Tags => world.countries.len(), .Advisors => world.rows.advisor_tokens.len() }
+    let rows = world.looked()
+    match list { .Tokens => rows.lexical_tokens.len(), .Variables => rows.script_variable_names.len(), .Technologies => rows.technology_definitions.len(), .Characters => rows.characters.len(), .Tags => world.countries.len(), .Advisors => rows.advisor_tokens.len() }
 }
 priv fn World.words(world: World, list: Wordlist) -> view Words from { world } {
+    // The tables that `Lists.after` makes the list again for.
+    match list { .Tokens => world.look_at(.LexicalTokens), .Variables => world.look_at(.ScriptVariableNames), .Technologies => world.look_at(.TechnologyDefinitions), .Characters => { world.look_at(.Characters); world.look_at(.LexicalTokens) }, .Tags => world.look_at(.Countries), .Advisors => world.look_at(.AdvisorTokens) }
     let words: view Words = match list { .Tokens => world.lists.tokens, .Variables => world.lists.variables, .Technologies => world.lists.technologies, .Characters => world.lists.characters, .Tags => world.lists.tags, .Advisors => world.lists.advisors }
     if words.table.is_made() { return words }
     let table: Vec<u64> = Vec.filled(words.table.len(), 0u64)
     let next: Vec<u64> = Vec.filled(world.count_of(list), 0u64)
+    let rows = world.looked()
     // For each word of the table the last row so far.
     let last: Vec<u32> = Vec.filled(table.len(), 0u32)
     let short = false
     for at in 0..next.len() {
         let .Some(word) = world.word_at(list, at) else {
-            if world.rows.characters[at].name_token_id > 0 { short = true }
+            if rows.characters[at].name_token_id > 0 { short = true }
             continue
         }
         let hash = word_hash(word)
@@ -185,6 +189,7 @@ fn World.has_nameless(world: World) -> bool { world.words(.Characters).table.is_
 
 /// Whether the active idea at this place has the word; `hash` is its own. The words lie all over the memory, so each is looked at once.
 fn World.is_idea(world: World, at: u64, name: [u8], hash: u64) -> bool {
+    world.look_at(.ActiveIdeas)
     let held = world.lists.ideas.at(at)
     if held == 0 {
         held = word_hash(world.rows.active_ideas[at].token) | 1
@@ -198,6 +203,7 @@ fn World.slot_tagged(world: World, tag: str) -> Option<u32> { if world.places_ca
 
 /// Which provinces belong to a state in the recording, by number.
 pub fn World.members_of(world: World, state: u32) -> Vec<u32> {
+    world.look_at(.Provinces)
     let provinces: Vec<u32> = []
     world.members().each_of(state, { at =>
         provinces.push(world.rows.provinces[at].id)
@@ -214,6 +220,7 @@ fn World.has_members(world: World, state: u32) -> bool {
     found
 }
 priv fn World.members(world: World) -> view Late from { world } {
+    world.look_at(.Provinces)
     let list = world.lists.members
     if !list.is_made() {
         let pairs = [owned(world.rows.provinces[at].state, at) for at in 0..world.rows.provinces.len()]
@@ -225,6 +232,7 @@ priv fn World.members(world: World) -> view Late from { world } {
 
 /// For the place of each province: how many provinces the connected area of its controller has.
 fn World.area_sizes(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
+    world.look_at(.Provinces)
     world.whole(mut notes, .Provinces)?
     if world.lists.area_sizes.is_made() { return world.lists.area_sizes }
     let areas: Vec<u32> = Vec.with_capacity(world.rows.provinces.len())
@@ -244,9 +252,11 @@ fn World.area_sizes(world: World, mut notes: Notes) -> view Late from { world } 
 }
 /// For each of `World.countries`: how many states it owns and controls.
 fn World.owned_controlled(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
+    world.look_at(.States)
     world.whole(mut notes, .CountryLinks)?
     world.whole(mut notes, .Provinces)?
     world.whole(mut notes, .States)?
+    world.look_at(.Countries)
     if world.lists.owned_controlled.is_made() { return world.lists.owned_controlled }
     let counts: Vec<u64> = Vec.filled(world.countries.len(), 0u64)
     for row in world.rows.states {
@@ -260,6 +270,7 @@ fn World.owned_controlled(world: World, mut notes: Notes) -> view Late from { wo
 }
 /// Every character with the places of the commanders he is.
 fn World.commanders(world: World) -> view Late from { world } {
+    world.look_at(.UnitLeaders)
     let list = world.lists.commanders
     if !list.is_made() {
         let pairs = [owned(world.rows.unit_leaders[at].character_id, at) for at in 0..world.rows.unit_leaders.len()]
@@ -270,8 +281,11 @@ fn World.commanders(world: World) -> view Late from { world } {
 }
 /// Every country with the places of its groups that hang under one of its theatres, in the order of their numbers.
 fn World.invasion_groups(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
+    world.look_at(.OrdersGroups)
+    world.look_at(.LandTheatres)
     world.whole(mut notes, .LandTheatres)?
     world.whole(mut notes, .OrdersGroups)?
+    world.look_at(.CountryLinks)
     if world.lists.invasion_groups.is_made() { return world.lists.invasion_groups }
     let pairs: Vec<u64> = []
     for at in 0..world.rows.orders_groups.len() {
@@ -288,6 +302,7 @@ fn World.invasion_groups(world: World, mut notes: Notes) -> view Late from { wor
 }
 /// For each ideology the place of the last party that has it.
 fn World.ideologies(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
+    world.look_at(.PoliticalParties)
     world.whole(mut notes, .PoliticalParties)?
     if world.lists.ideologies.is_made() { return world.lists.ideologies }
     let rows = world.rows.political_parties.view_of()
@@ -303,6 +318,7 @@ fn World.ideologies(world: World, mut notes: Notes) -> view Late from { world } 
 }
 /// The place of the last party that has the ideology.
 fn World.party_with(world: World, list: Late, wanted: (record.tables.domains.politics.PoliticalPartyRow) -> bool) -> Option<u64> {
+    world.look_at(.PoliticalParties)
     for own in 0..list.len() {
         let at = list.at(own)
         if at == std.u64.MAX { return .None }
@@ -316,6 +332,9 @@ fn World.party_with(world: World, list: Late, wanted: (record.tables.domains.pol
 struct Stray { at: u64, named: bool }
 priv const NO_STRAY: u64 = 1
 fn World.stray(world: World, table: record.tables.Table) -> Option<Stray> {
+    world.look_at(table)
+    world.look_at(.CountryLinks)
+    if table == .WarRelations || table == .Subjects { world.look_at_hour() }
     let place = std.slice.find_index(LINKED, { own => own == table }) ?? {
         assert false
         0
@@ -328,8 +347,9 @@ fn World.stray(world: World, table: record.tables.Table) -> Option<Stray> {
     if held == NO_STRAY { .None } else { .Some(Stray { at: (held >> 1) - 1, named: held & 1 == 1 }) }
 }
 priv fn World.find_stray(world: World, table: record.tables.Table) -> u64 {
-    let rows = world.rows
-    let hour = world.hour()
+    // `World.stray` has looked at the table and, where it matters, at the hour.
+    let rows = world.looked()
+    let hour = rows.hour
     match table {
         .FactionMembers => world.first_stray(rows.faction_members, { row => (if row.country == 0 { .None } else { .Some(row.country) }, .None) })
         .LandTheatres => world.first_stray(rows.land_theatres, { row => (if row.owner == 0 { .None } else { .Some(row.owner) }, .None) })
@@ -405,7 +425,10 @@ fn rows_of<T>(rows: [T], country: u32, country_of: (T) -> u32) -> (u64, u64) {
 
 /// Whether the word of every character who has one is spelled. Then nobody but those called so has to be looked at for a word.
 fn World.spells_all(world: World) -> bool {
-    if !world.rows.is_complete(.Characters) || !world.rows.is_complete(.LexicalTokens) || world.has_nameless() { return false }
+    world.look_at(.LexicalTokens)
+    world.look_at(.Characters)
+    world.look_at(.LexicalTokens)
+    if !world.is_complete(.Characters) || !world.is_complete(.LexicalTokens) || world.has_nameless() { return false }
     let list: view Late = world.lists.unspelled
     if !list.is_made() {
         // The list of words says nothing of number 0.
@@ -416,7 +439,10 @@ fn World.spells_all(world: World) -> bool {
 }
 /// Whether the rows that say whose the characters are can all be followed.
 fn World.follows_rosters(world: World) -> bool {
-    for table in [record.tables.Table.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks] { if !world.rows.is_complete(table) { return false } }
+    world.look_at(.CountryCharacters)
+    world.look_at(.CountryRetiredCharacters)
+    world.look_at(.Characters)
+    for table in [record.tables.Table.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks] { if !world.is_complete(table) { return false } }
     let list: view Late = world.lists.rosters
     if !list.is_made() {
         let whole = true
@@ -429,6 +455,7 @@ fn World.follows_rosters(world: World) -> bool {
 }
 /// The characters that are called so, for a world that spells them all.
 fn World.called(world: World, name: [u8]) -> Vec<u32> from {} {
+    world.look_at(.Characters)
     let found: Vec<u32> = []
     world.each_called(.Characters, name, { at =>
         found.push(world.rows.characters[at].id)

@@ -1,0 +1,123 @@
+/// What belongs to a line of history as a whole: who held which slot in it, and what its players ordered. The first is made of a finding of all
+/// runs, with the first piece that `make` gives, because every page names countries. The second is read from the packets beside the tables, once
+/// a page shows something that goes by it: a history at a time, each a piece of its own behind what the shown page needs besides.
+namespace campaign.open
+
+/// What is known of a line as a whole. Until it was made it says why it knows nothing. In a frame: nothing.
+pub fn Campaign.of_line(campaign: Campaign, line: u64) -> view facts.all.LineFacts from { campaign } {
+    campaign.of_lines[if line + 1 < campaign.of_lines.len() { line + 1 } else { 0 }]
+}
+/// The first hour of a line.
+pub fn Campaign.began(campaign: Campaign, line: u64) -> i32 { campaign.lines[line].stretches[0].first }
+fn nothing_of_a_line() -> facts.all.LineFacts { facts.all.LineFacts { tenures: facts.shared.Tenures.none(facts.shared.NO_TENURES), played: facts.players.Played.none(facts.shared.NO_COMMANDS) } }
+/// The orders of a line that somebody has read. `packets`: `campaign.content.packets_of` then.
+struct Orders { line: u64, packets: u64, played: facts.players.Played }
+/// Of which line the orders are there, by its id.
+@derive(Copy, Eq)
+struct OrdersHeld { line: u64, packets: u64 }
+
+/// Says which history is on the screen, a place in `Campaign.lines`, whenever it is another one, before `missing` is asked. From then on orders
+/// of players are read for that one alone. As long as nobody says it they are read for all of them, that of `main_line` first.
+///
+/// Reads nothing.
+pub fn Campaign.show_line(mut campaign: Campaign, line: u64) {
+    if line >= campaign.lines.len() || campaign.wants.line == .Some(campaign.lines[line].id) { return }
+    campaign.wants.line = .Some(campaign.lines[line].id)
+    campaign.count_anew()
+}
+/// Where the history stands whose orders are read first.
+fn Campaign.first_line(campaign: Campaign) -> u64 {
+    if campaign.wants.line is .Some(id) && campaign.lines.find_index({ line => line.id == id }) is .Some(at) { return at }
+    campaign.main_line() ?? 0
+}
+fn Campaign.has_orders(campaign: Campaign, line: u64) -> bool { campaign.orders.any({ own => own.line == campaign.lines[line].id }) }
+/// The ids of the lines whose orders have to be read for some datasets, the first one first.
+fn Campaign.orders_due(campaign: Campaign, datasets: [facts.all.Dataset]) -> Vec<u64> {
+    if campaign.lines.is_empty() || !datasets.any({ dataset => dataset.goes_by_orders() }) { return [] }
+    let first = campaign.first_line()
+    let due: Vec<u64> = [campaign.lines[first].id]
+    if campaign.wants.line is .None { for line in campaign.lines { if line.id != due[0] { due.push(line.id) } } }
+    let coming: Vec<OrdersHeld> = if campaign.coming.is_empty() { [] } else { campaign.coming[0].orders.clone() }
+    due.retain({ id => !campaign.orders.any({ own => own.line == id }) && !coming.any({ own => own.line == id }) })
+    due
+}
+
+/// Whether the tenures have to be made: those of another state are shown until then. What the open campaign will bring along is not made for
+/// the one that waits to take its place.
+fn Campaign.lacks_tenures(campaign: Campaign) -> bool {
+    if campaign.has_tenures || campaign.lines.is_empty() { return false }
+    campaign.coming.is_empty() || !(campaign.coming[0].tenures || campaign.coming[0].swept.contains(facts.all.Finding.Tenures))
+}
+/// By the places of the lines. Beside the frames.
+fn tenures_of(found: [facts.all.Found], lines: [record.hour.Line]) -> Vec<facts.shared.Tenures> {
+    [facts.all.tenures_over(found, line) ?? facts.shared.Tenures.none(facts.shared.NO_TENURES) for line in lines]
+}
+/// What the players of a line ordered. `records`: the recorder's records, once they were read here; for the next line they are not unpacked
+/// again. Beside the frames.
+fn orders_of(on: record.file.Recording, line: record.hour.Line, mut records: Vec<record.session.RecordedCampaign>, stop: record.write.Stop) -> Orders needs { record.file.Reading, std.tasks.Tasks } fails { Unmade } {
+    if records.is_empty() {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let read = try record.session.RecordedCampaign.of(on, mut unpacker)
+        match move read {
+            .Ok(own) => records.push(move own)
+            .Err(why) => {
+                // Records that say what cannot be stay as they are; whatever else is wrong may be over the next time.
+                let .Inconsistent { why: broken } = why else { fail Unmade.At(NotOpened.File(.File(why.clone()))) }
+                return Orders { line: line.id, packets: 0, played: facts.players.Played.of(campaign.content.unread_commands(on, line, broken)) }
+            }
+        }
+    }
+    let commands = campaign.content.commands_of(on, record.hour.Kept.nothing(), line, records[0], stop)
+    if stop.is_asked() { fail Unmade.Stopped }
+    Orders { line: line.id, packets: campaign.content.packets_of(on, line, records[0].records.controls), played: facts.players.Played.of(commands) }
+}
+/// A place for each line.
+priv fn Campaign.hold_lines(mut campaign: Campaign) { while campaign.of_lines.len() <= campaign.lines.len() { campaign.of_lines.push(nothing_of_a_line()) } }
+fn Campaign.take_tenures(mut campaign: Campaign, move tenures: Vec<facts.shared.Tenures>) {
+    campaign.hold_lines()
+    let at: u64 = 1
+    for own in move tenures {
+        campaign.of_lines[at].tenures = move own
+        at += 1
+    }
+    campaign.has_tenures = true
+}
+fn Campaign.take_orders(mut campaign: Campaign, move orders: Orders) {
+    let Orders { line, packets, played } = move orders
+    let .Some(at) = campaign.lines.find_index({ own => own.id == line }) else { return }
+    campaign.hold_lines()
+    campaign.of_lines[at + 1].played = move played
+    campaign.orders.retain({ own => own.line != line })
+    campaign.orders.push(OrdersHeld { line, packets })
+}
+/// Other lines than before.
+fn Campaign.forget_line_facts(mut campaign: Campaign) {
+    campaign.of_lines.truncate(1)
+    campaign.has_tenures = false
+    campaign.orders.clear()
+}
+/// Lets go of the orders alone.
+fn Campaign.forget_orders(mut campaign: Campaign) {
+    for own in mut campaign.of_lines { own.played = facts.players.Played.none(facts.shared.NO_COMMANDS) }
+    campaign.orders.clear()
+}
+/// Takes over what the campaign knew whose place this one takes and what this one has not made itself, for the lines that both have. `same`:
+/// all of them end as they did. Orders come over for the lines that `Coming.orders` names.
+fn Campaign.take_line_facts(mut campaign: Campaign, mut old: Campaign, same: bool) {
+    let coming: Vec<OrdersHeld> = if campaign.coming.is_empty() { [] } else { campaign.coming[0].orders.clone() }
+    campaign.hold_lines()
+    for at in 0..campaign.lines.len() {
+        let id = campaign.lines[at].id
+        let from = (old.lines.find_index({ held => held.id == id }) ?? old.lines.len()) + 1
+        if from >= old.of_lines.len() { continue }
+        if !campaign.has_tenures { campaign.of_lines[at + 1].tenures = std.mem.replace(mut old.of_lines[from].tenures, facts.shared.Tenures.none(facts.shared.NO_TENURES)) }
+        let known = coming.find_index({ own => own.line == id })
+        if known is .Some(place) && !campaign.has_orders(at) && old.orders.contains(coming[place]) {
+            campaign.of_lines[at + 1].played = std.mem.replace(mut old.of_lines[from].played, facts.players.Played.none(facts.shared.NO_COMMANDS))
+            campaign.orders.push(coming[place])
+            old.orders.retain({ own => own.line != id })
+        }
+    }
+    campaign.has_tenures = campaign.has_tenures || (same && old.has_tenures)
+}

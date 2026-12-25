@@ -1,0 +1,168 @@
+/// The game's own question before something is done: `default_confirmation_popup`. The map asks it before an order to wings that belong to an army.
+namespace map.windows.controls
+
+/// Parts of the question. The names are those of the Rust app, as with `Control`.
+@derive(Copy, Eq)
+pub enum ConfirmationControl {
+    Accept
+    Decline
+    /// The window itself, where it has nothing to press.
+    Window
+}
+/// Which part an element is, by its path from the window on.
+priv fn part_at(path: str) -> Option<ConfirmationControl> { if path == "accept_button" { .Some(.Accept) } else if path == "decline_button" { .Some(.Decline) } else { .None } }
+
+/// A click of a picture on the question. `order` is its place among the clicks of the picture.
+@derive(Copy, Eq)
+pub struct ConfirmationClick { pub control: ConfirmationControl, pub order: u64 }
+
+/// It lies above so many sprites of all other windows.
+priv const QUESTION_PLACE: u32 = 1u32 << 30
+
+/// One for each view of the map. It lies above everything else that belongs to the map.
+pub struct Confirmation {
+    is_open: bool
+    texts: map.windows.land_combat.host.Values
+    asked: [str; 2]
+    /// Whether the texts are others than those that the window has.
+    is_other: bool
+    /// The window, one or none, for a screen of this size.
+    board: Vec<Board>
+    screen: [i32; 2]
+    keys: Vec<KeyChord>
+    /// The window itself, then its buttons.
+    placed: Vec<(ConfirmationControl, [f32; 4])>
+    clicks: Vec<ConfirmationClick>
+    sounds: Vec<map.windows.land_combat.host.Played>
+    hovers: Vec<map.windows.land_combat.host.HoverArea>
+    refused: std.BTreeMap<str, u64>
+    unpainted: Option<str>
+}
+pub fn Confirmation.new() -> Confirmation {
+    Confirmation { is_open: false, texts: map.windows.land_combat.host.Values.new(), asked: ["", ""], is_other: true, board: [], screen: [0, 0], keys: [], placed: [], clicks: [], sounds: [], hovers: [], refused: std.BTreeMap.new(), unpainted: .None }
+}
+
+/// Opens it with these texts, or puts them into the open one. The caller has them from the game's files.
+///
+/// ```blood
+/// question.ask(map.base.localised(texts, TITLE_KEY, [])?, map.base.localised(texts, TEXT_KEY, [])?)
+/// ```
+pub fn Confirmation.ask(mut own: Confirmation, title: str, text: str) {
+    own.is_open = true
+    if own.asked[0] == title && own.asked[1] == text && !own.texts.is_empty() { return }
+    own.asked = [title.clone(), text.clone()]
+    own.texts = map.windows.land_combat.host.Values.new()
+    own.texts.set_text("title", title)
+    own.texts.set_text("description", text)
+    own.is_other = true
+}
+pub fn Confirmation.is_open(own: Confirmation) -> bool { own.is_open }
+pub fn Confirmation.close(mut own: Confirmation) { own.is_open = false }
+/// A key that the open question has a use for by the game's file. True: it was one, and the question is closed, as the app does with any of them.
+pub fn Confirmation.key(mut own: Confirmation, chord: KeyChord) -> bool {
+    if !own.is_open || !own.keys.contains(chord) { return false }
+    own.is_open = false
+    true
+}
+
+/// Lays it out and answers the pointer in `now.input`. True when it has to be painted anew. Closed: one look. Open and as in the last picture: comparisons, under 1 us, no memory.
+pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    own.clicks.clear()
+    own.sounds.clear()
+    if !own.is_open {
+        own.hovers.clear()
+        let was_there = !own.placed.is_empty()
+        if was_there { own.placed = [] }
+        if !own.refused.is_empty() { own.refused = std.BTreeMap.new() }
+        own.unpainted = .None
+        return was_there
+    }
+    let screen = whole(now.extent)
+    let is_new = own.board.is_empty() || own.screen != screen
+    if is_new {
+        own.board = []
+        own.screen = screen
+        match move (try Board.open(now.given, QUESTION_WINDOW, screen, 0, mut walk, { _ => .None })) {
+            .Ok(board) => own.board = [move board]
+            .Err(refusal) => {
+                own.refused = std.BTreeMap.new()
+                own.refused.insert("the attached-wing confirmation is not drawn: ${refusal.why}", 1)
+                let was_there = !own.placed.is_empty()
+                own.placed = []
+                return was_there
+            }
+        }
+        own.keys = keys_of_question(now.given.interface)
+    }
+    if own.is_other {
+        own.board[0].version += 1
+        own.is_other = false
+    }
+    let input: Option<map.gui.files.PointerInput> = .None
+    if now.input is .Some(pointer) { input = .Some(pointer.to_owned()) }
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let is_fresh = own.board[0].show(now, input, own.texts, [], mut walk, mut refused) || is_new || own.placed.is_empty()
+    if is_fresh {
+        own.refused = move refused
+        own.unpainted = .None
+        own.place()
+    }
+    own.listen()
+    is_fresh
+}
+/// The buttons by the paths of their elements in the files, by which layouts and clicks name them.
+priv fn Confirmation.parts(own: Confirmation) -> Vec<(ConfirmationControl, str)> {
+    let out: Vec<(ConfirmationControl, str)> = []
+    let window = own.board[0].window.window()
+    for (path, spot) in map.windows.land_combat.host.elements(window) { if part_at(path) is .Some(part) { out.push((part, window.element(spot).path.clone())) } }
+    out
+}
+priv fn Confirmation.place(mut own: Confirmation) {
+    let placed: Vec<(ConfirmationControl, [f32; 4])> = []
+    if own.board[0].rect() is .Some(rect) {
+        placed.push((.Window, rect))
+        for name in ["accept_button", "decline_button"] { if part_at(name) is .Some(part) && own.board[0].window.rect_of(name) is .Some(button) { placed.push((part, button)) } }
+    }
+    own.placed = move placed
+}
+/// What was clicked and heard in this picture, and what the pointer may ask.
+priv fn Confirmation.listen(mut own: Confirmation) {
+    for sound in own.board[0].window.sounds() { own.sounds.push(sound.clone()) }
+    own.hovers.clear()
+    for area in own.board[0].window.hovers() { own.hovers.push(area.clone()) }
+    if own.board[0].window.clicks().is_empty() { return }
+    let parts = own.parts()
+    for click in own.board[0].window.clicks() {
+        if click.row is .None && parts.find_index({ part => part.1 == click.path }) is .Some(at) { own.clicks.push(ConfirmationClick { control: parts[at].0, order: click.order }) }
+    }
+}
+priv fn keys_of_question(interface: map.gui.files.Interface) -> Vec<KeyChord> {
+    let out: Vec<KeyChord> = []
+    let .Some(number) = interface.number(QUESTION_WINDOW) else { return out }
+    for name in ["accept_button", "decline_button"] { if keys_at(interface.window(number), name) is .Some(keys) && KeyChord.parse(keys) is .Some(chord) { out.push(chord) } }
+    out
+}
+/// Paints it above all other windows of the batch.
+pub fn Confirmation.paint(mut own: Confirmation, view_: u32, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    if !own.is_open || own.board.is_empty() { return }
+    own.unpainted = own.board[0].paint(BoardKind.Question.key(view_), map.gui.sprites.gui_layer(QUESTION_PLACE, 0), .None, art, mut batch)
+}
+
+// All of the last `present`; the lists are lent.
+
+/// Whether a point lies on it.
+pub fn Confirmation.contains(own: Confirmation, point: [f32; 2]) -> bool { own.is_open && own.placed.any({ placed => map.base.rect_holds(placed.1, point) }) }
+/// A click on Accept or Decline does not close it: `close` does.
+pub fn Confirmation.clicks(own: Confirmation) -> [ConfirmationClick] from { own } { own.clicks }
+pub fn Confirmation.sounds(own: Confirmation) -> [map.windows.land_combat.host.Played] from { own } { own.sounds }
+pub fn Confirmation.hovers(own: Confirmation) -> [map.windows.land_combat.host.HoverArea] from { own } { own.hovers }
+/// Whether the pointer holds one of its buttons, and whether another picture is needed although nobody does anything.
+pub fn Confirmation.is_holding(own: Confirmation) -> bool { own.is_open && own.board.any({ board => board.window.is_holding() }) }
+pub fn Confirmation.is_active(own: Confirmation) -> bool { own.is_open && own.board.any({ board => board.window.is_active() }) }
+/// What it could not show, for the report.
+pub fn Confirmation.warnings(own: Confirmation) -> Vec<str> {
+    let out: Vec<str> = []
+    tell(own.refused, "Air orders", mut out)
+    if own.unpainted is .Some(why) { out.push("Air orders: $why (1 refused)") }
+    out
+}

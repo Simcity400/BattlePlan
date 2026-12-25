@@ -1,0 +1,527 @@
+/// `air.superiority-sides`: how the sides of the wars stand against each other in the air over each strategic region, whoever looks.
+///
+/// Who stands together follows from the factions and the wars of the hour (`game.air.roster`), and which sides show in a region from the
+/// scores of all countries (`game.air.Compose`), as the map does it.
+namespace facts.air
+
+/// The places of the figures of the sides: the region's number, the side's score with five decimals, the number of its faction, how many
+/// sides the game leaves out at this hour, and the side's part of a line's key (`side_part`).
+pub const SIDE_REGION: u64 = 0
+pub const SIDE_SCORE: u64 = 1
+pub const SIDE_FACTION: u64 = 2
+pub const SIDES_EXCLUDED: u64 = 3
+pub const SIDE_LINE: u64 = 4
+/// The places of the texts and of the colour.
+pub const SIDE_REGION_NAME: u64 = 0
+pub const SIDE_WORD: u64 = 1
+pub const SIDE_NAME: u64 = 2
+pub const SIDE_PAINT: u64 = 0
+
+const SIDE_DECIMALS: [u8; 5] = [0, 5, 0, 0, 0]
+const MEMBER_FACTION: facts.kit.Field = facts.kit.FACTION_MEMBERS.field("faction")
+const MEMBER_ORDINAL: facts.kit.Field = facts.kit.FACTION_MEMBERS.field("ordinal")
+const WAR_START: facts.kit.Field = facts.kit.WAR_RELATIONS.field("start_hour")
+const WAR_END: facts.kit.Field = facts.kit.WAR_RELATIONS.field("end_hour")
+const FACTION_NAME: facts.kit.Field = facts.kit.FACTIONS.field("name")
+const FACTION_TEMPLATE: facts.kit.Field = facts.kit.FACTIONS.field("template_token")
+const SIDES_UNKNOWN: str = "Per-side air superiority is not known at this hour"
+const SIDE_SCORE_UNKNOWN: str = "One or more sides had unrecorded air superiority scores in this region at this hour"
+const UNKEYED: str = "Per-side air superiority over time cannot be shown for this side at this hour"
+
+pub fn sides_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [FRIENDLY, ENEMY, facts.kit.COUNTRY_READS[0], facts.kit.FACTIONS.rows(), MEMBER_FACTION, MEMBER_ORDINAL, WAR_START, WAR_END]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+pub fn sides_name_reads() -> Vec<facts.kit.Field> { [FACTION_NAME, FACTION_TEMPLATE] }
+/// Also when a country at war or in a faction cannot be told, or one stands in two factions.
+pub fn sides_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { if SideBook.at(tables) is .Err(why) { .Some(why) } else { .None } }
+
+/// Who stands with whom at an hour. A tag is known by its place in `tags`.
+priv struct SideBook {
+    /// The tags that somebody holds, in their order, and the lowest slot of each.
+    tags: Vec<str>
+    slots: Vec<u32>
+    /// By the country's number in the game.
+    places: Map<u32, u32>
+    roster: game.air.Roster
+    /// The hours in which no truce begins or runs out.
+    held: record.hour.Held
+}
+priv fn SideBook.at(tables: facts.kit.Tables) -> Result<SideBook, value.missing.Missing> {
+    if !tables.at(facts.kit.TAG_HOLDERS).complete() { return .Err(value.missing.Missing.whole(SIDES_UNKNOWN)) }
+    for table in [facts.kit.RAID_AIR_SCORES, facts.kit.COUNTRY_LINKS, facts.kit.FACTIONS, facts.kit.FACTION_MEMBERS, facts.kit.WAR_RELATIONS] { if refused_alone(tables, table, "Per-side air superiority is") is .Some(why) { return .Err(why) } }
+    let holding = facts.kit.Holding.at(tables)
+    if holding.unplaced() is .Some(_) { return .Err(value.missing.Missing.whole(SIDES_UNKNOWN)) }
+    let by_slot: Map<u32, str> = Map.new()
+    let lowest: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    for slot in holding.slots() {
+        match holding.holder(slot) {
+            .One { tag, .. } => {
+                by_slot.insert(slot, tag.clone())
+                // The slots come in their order.
+                if !lowest.contains(tag) { lowest.insert(tag.clone(), slot) }
+            }
+            .Many(_) => return .Err(value.missing.Missing.whole("Per-side air superiority is not known at this hour because two countries could not be told apart"))
+            .Nobody => ()
+        }
+    }
+    let (tags, slots): (Vec<str>, Vec<u32>) = ([], [])
+    let place_of: Map<str, u32> = Map.new()
+    lowest.for_each { tag, slot =>
+        place_of.insert(tag.clone(), tags.len().to_u32())
+        tags.push(tag.clone())
+        slots.push(slot)
+    }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let places: Map<u32, u32> = Map.new()
+    for row in links.rows() {
+        let country = links.key(row).low.to_u32()
+        let .Some(slot) = facts.kit.slot_of(links, country) else { continue }
+        if by_slot.get_cloned(slot) is .Some(tag) { places.insert(country, place_of.get_cloned(tag) ?? 0) }
+    }
+    let factions = factions_at(tables, tags, places)?
+    let (wars, held) = wars_at(tables, tags, places)?
+    let .Some(sides) = game.air.roster(factions, tags, wars) else { return .Err(value.missing.Missing.whole("Per-side air superiority is not known at this hour: a country belongs to more than one faction")) }
+    .Ok(SideBook { tags, slots, places, roster: game.air.Roster.new(move sides), held })
+}
+/// The factions that have members, by number.
+priv fn factions_at(tables: facts.kit.Tables, tags: [str], places: Map<u32, u32>) -> Result<Vec<game.air.Faction>, value.missing.Missing> {
+    let factions: view facts.kit.TableAt = tables.at(facts.kit.FACTIONS)
+    let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    let found: Vec<(u64, u32, bool)> = []
+    for row in members.rows() {
+        let faction = (members.number(MEMBER_FACTION, row) ?? 0).to_u64()
+        if faction == 0 || factions.find(0, faction) is .None { continue }
+        let .Some(place) = places.get_cloned(members.key(row).low.to_u32()) else { return .Err(value.missing.Missing.whole("Per-side air superiority is not known at this hour because a faction member's country is not known")) }
+        found.push((faction, place, (members.number(MEMBER_ORDINAL, row) ?? 0) == 0))
+    }
+    found.sort_by_key { member => (member.0, member.1) }
+    let all: Vec<game.air.Faction> = []
+    for at in 0..found.len() {
+        let (faction, place, leads) = found[at]
+        if at == 0 || found[at - 1].0 != faction { all.push(game.air.Faction { id: faction, leader: .None, members: [] }) }
+        let last = all.len() - 1
+        if at == 0 || found[at - 1].0 != faction || found[at - 1].1 != place { all[last].members.push(tags[place.to_u64()].clone()) }
+        // Of several leaders the first by tag.
+        if leads && all[last].leader is .None { all[last].leader = .Some(tags[place.to_u64()].clone()) }
+    }
+    .Ok(all)
+}
+/// The wars that go on, and the hours in which these are all. A relation whose end lies behind its start is a truce that ran out.
+priv fn wars_at(tables: facts.kit.Tables, tags: [str], places: Map<u32, u32>) -> Result<(Vec<(str, str)>, record.hour.Held), value.missing.Missing> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WAR_RELATIONS)
+    let held = record.hour.Held.EVER
+    let wars: Vec<(str, str)> = []
+    for row in table.rows() {
+        let (.Some(start), .Some(end)) = (table.small_number(WAR_START, row), table.small_number(WAR_END, row)) else { continue }
+        if end > start {
+            if end <= tables.hour { held.from = std.num.max(held.from, end); continue }
+            held.until = std.num.min(held.until, end)
+        }
+        let key = table.key(row).low
+        let (.Some(first), .Some(second)) = (places.get_cloned((key >> 32).to_u32()), places.get_cloned(key.to_u32())) else { return .Err(value.missing.Missing.whole("Per-side air superiority is not known at this hour because a country at war is not known")) }
+        wars.push((tags[first.to_u64()].clone(), tags[second.to_u64()].clone()))
+    }
+    .Ok((wars, held))
+}
+
+/// What a country's row says to the sides. A row with a score below nothing, or without one, cannot be trusted.
+@derive(Copy, Eq)
+priv struct Cell { there: bool, sound: bool, friendly: i64, enemy: i64 }
+priv const NO_CELL: Cell = Cell { there: false, sound: false, friendly: 0, enemy: 0 }
+priv fn cell_in(table: facts.kit.TableAt, row: u32) -> Cell {
+    let scores = scores_in(table, row)
+    let (friendly, enemy) = (scores.friendly ?? -1, scores.enemy ?? -1)
+    if friendly < 0 || enemy < 0 { Cell { there: true, sound: false, friendly: 0, enemy: 0 } } else { Cell { there: true, sound: true, friendly, enemy } }
+}
+/// A score that may stand for a side: the place of the country's tag, its number, and its scores.
+@derive(Copy, Eq, Ord)
+priv struct Bid { place: u32, country: u32, friendly: i64, enemy: i64 }
+
+/// How many rows each country has, and how many of them cannot be trusted. `strangers`: rows of countries that nobody can name.
+priv struct Tally { rows: Vec<u32>, unsound: Vec<u32>, strangers: u64 }
+priv fn Tally.nothing(tags: u64) -> Tally { Tally { rows: Vec.filled(tags, 0), unsound: Vec.filled(tags, 0), strangers: 0 } }
+priv fn Tally.operands(tally: Tally, book: SideBook) -> game.air.Operands {
+    let operands = game.air.Operands.new()
+    operands.identity_known = true
+    operands.complete = true
+    operands.unresolved = tally.strangers > 0
+    for tag in book.tags { let _ = operands.present.insert(tag.clone()) }
+    for at in 0..book.tags.len() {
+        if tally.rows[at] > 0 { let _ = operands.witnessed.insert(book.tags[at].clone()) }
+        if tally.unsound[at] > 0 { let _ = operands.invalid.insert(book.tags[at].clone()) }
+    }
+    operands
+}
+/// Whether every score is known. Then one that is 0 says no more than that the country has an air force.
+priv fn is_sure(operands: game.air.Operands) -> bool { !operands.unresolved && operands.invalid.is_empty() }
+
+/// A side in a region: `side` is its place in the roster, nothing for the reason why no side is known.
+priv struct SideRow { kind: SideKind, id: u64, side: Option<u32>, score: Result<i64, str> }
+/// The sides that show in a region, by kind and number. `bids` in the order of their tags, of each country the one with the highest number.
+priv fn rows_in(book: SideBook, compose: game.air.Compose, bids: [Bid]) -> Vec<SideRow> {
+    let pairs: Vec<game.air.Pair> = [game.air.Pair { tag: book.tags[bid.place.to_u64()].clone(), raw: bid.country, friendly: bid.friendly, enemy: bid.enemy } for bid in bids]
+    let rows: Vec<SideRow> = []
+    match compose.cell(pairs) {
+        .Reason(why) => rows.push(SideRow { kind: .Unknown, id: 0, side: .None, score: .Err(why) })
+        .View { .. } => ()
+        .Sides(cell) => {
+            for part in cell.parts {
+                let score: Result<i64, str> = if pairs.find_index({ pair => pair.raw == part.raw }) is .Some(at) { .Ok(pairs[at].friendly) } else { .Err(SIDE_SCORE_UNKNOWN) }
+                rows.push(book.row_of(part.side, score))
+            }
+            for side in cell.unknown { rows.push(book.row_of(side, .Err(SIDE_SCORE_UNKNOWN))) }
+        }
+    }
+    rows.sort_by_key { row => (std.arena.Ordinal.index(row.kind), row.id) }
+    rows
+}
+priv fn SideBook.row_of(book: SideBook, place: u32, score: Result<i64, str>) -> SideRow {
+    let side: view game.air.AssignedSide = book.roster.sides()[place.to_u64()]
+    if side.faction is .Some(faction) { return SideRow { kind: .Faction, id: faction, side: .Some(place), score: score.clone() } }
+    SideRow { kind: if side.key.starts_with("w:") { .War } else { .Country }, id: book.slot_of_side(side).to_u64(), side: .Some(place), score: score.clone() }
+}
+/// The slot of the first country of a side without a faction.
+priv fn SideBook.slot_of_side(book: SideBook, side: game.air.AssignedSide) -> u32 {
+    let tag: str = if !side.members.is_empty() { side.members[0].clone() } else { side.leader.clone() ?? "" }
+    let at = book.tags.view_of().partition_point({ held => held < tag })
+    if at < book.tags.len() && book.tags[at] == tag { book.slots[at] } else { std.u32.MAX }
+}
+/// Leaves of each country the bid with the highest number, in the order of the tags.
+priv fn settle_bids(mut bids: Vec<Bid>) {
+    bids.sort()
+    let kept: Vec<Bid> = []
+    for at in 0..bids.len() { if at + 1 == bids.len() || bids[at + 1].place != bids[at].place { kept.push(bids[at]) } }
+    bids = kept
+}
+
+/// A row for each side in each region where something flies, or one that says why the region's sides cannot be told. In the key stands the
+/// region above and the side (`side_part`) below.
+/// In a frame: who fights whom is worked out from the factions and wars of the hour, then one pass over `RaidAirScores`. It ends to hold
+/// when a truce runs out, also if no table moves.
+pub fn sides(tables: facts.kit.Tables, _desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let made = SideBook.at(tables)
+    let book = match move made {
+        .Ok(own) => move own
+        .Err(why) => return facts.kit.Answer.refused(at, SIDE_DECIMALS, why)
+    }
+    let answer = facts.kit.Answer.new(at, SIDE_DECIMALS)
+    answer.held = book.held
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RAID_AIR_SCORES)
+    let tally = Tally.nothing(book.tags.len())
+    let found: Vec<(u32, Bid)> = []
+    let active: Vec<u32> = []
+    // How many numbers with scores stand for each tag.
+    let numbers: Vec<u32> = Vec.filled(book.tags.len(), 0)
+    let (country, place): (Option<u32>, Option<u32>) = (.None, .None)
+    for row in table.rows() {
+        let key = table.key(row).low
+        let (owner, area) = ((key >> 32).to_u32(), key.to_u32())
+        if country != .Some(owner) {
+            country = .Some(owner)
+            place = book.places.get_cloned(owner)
+            if place is .Some(first) { numbers[first.to_u64()] += 1 }
+        }
+        let .Some(own) = place else { tally.strangers += 1; continue }
+        let cell = cell_in(table, row)
+        tally.rows[own.to_u64()] += 1
+        if !cell.sound { tally.unsound[own.to_u64()] += 1; active.push(area); continue }
+        if cell.friendly > 0 || cell.enemy > 0 { active.push(area) }
+        found.push((area, Bid { place: own, country: owner, friendly: cell.friendly, enemy: cell.enemy }))
+    }
+    let operands = tally.operands(book)
+    let compose = game.air.Compose.new(.Some(book.roster), operands, .Sides)
+    // A score of 0 says the same as none then, unless it stands for a tag in place of another one.
+    if is_sure(operands) { found.retain { one => one.1.friendly > 0 || numbers[one.1.place.to_u64()] > 1 } }
+    found.sort_by_key { one => (one.0, one.1.place, one.1.country) }
+    active.sort()
+    active.dedup()
+    let recipes: Map<u32, facts.kit.NameId> = Map.new()
+    let next: u64 = 0
+    for area in active {
+        while next < found.len() && found[next].0 < area { next += 1 }
+        let bids: Vec<Bid> = []
+        while next < found.len() && found[next].0 == area { bids.push(found[next].1); next += 1 }
+        settle_bids(mut bids)
+        for row in rows_in(book, compose, bids) { push_side(mut answer, book, area, row, compose.excluded(), mut recipes) }
+    }
+    answer
+}
+priv fn push_side(mut answer: facts.kit.Answer, book: SideBook, area: u32, row: SideRow, excluded: u64, mut recipes: Map<u32, facts.kit.NameId>) {
+    let line = side_line_key(SideLine { area, kind: row.kind, id: row.id })
+    let part: Option<u64> = if line is .Some(key) { .Some(side_part(key)) } else { .None }
+    // A side that no line can have still needs a key of its own.
+    answer.keys.push(facts.kit.RowKey { high: area.to_u64(), low: part ?? ((1u64 << 63) | (std.arena.Ordinal.index(row.kind) << 61) | (row.id & ((1u64 << 61) - 1))) })
+    answer.push(SIDE_REGION, .Known(area.to_i64()))
+    answer.push(SIDE_SCORE, match row.score { .Ok(units) => .Known(units), .Err(why) => facts.kit.Figure.missing(why) })
+    answer.push(SIDE_FACTION, if row.kind == .Faction { .Known(row.id.to_i64()) } else { .Nothing })
+    answer.push(SIDES_EXCLUDED, .Known(excluded.to_i64()))
+    answer.push(SIDE_LINE, if part is .Some(own) { .Known(own.to_i64()) } else { .Nothing })
+    answer.ids.push(.Number(area.to_u64()))
+    let .Some(place) = row.side else { answer.ids.push(.Nothing); answer.ids.push(.Nothing); return }
+    // The word and what the name is made from, once for each side.
+    if !recipes.contains(place) {
+        let id = answer.word(book.recipe(book.roster.sides()[place.to_u64()]))
+        recipes.insert(place, id)
+        let _ = answer.word(book.roster.sides()[place.to_u64()].key)
+    }
+    let recipe = recipes.get_cloned(place) ?? .Nothing
+    answer.ids.push(if recipe is .Word(at) { .Word(at + 1) } else { .Nothing })
+    answer.ids.push(recipe)
+}
+/// What the name and the colour of a side are made from: `f` with its factions and, behind a semicolon, the one whose colour it has, or the
+/// slot and the tag of its first country, with a `+` before it when others stand beside.
+priv fn SideBook.recipe(book: SideBook, side: game.air.AssignedSide) -> str {
+    if !side.factions.is_empty() {
+        let colour: u64 = if side.colour_faction is .Some(own) && side.factions.contains(own) { own } else if side.faction is .Some(first) && side.factions.contains(first) { first } else { side.factions[0] }
+        return "f${std.text.join(["$faction" for faction in side.factions], ",")};$colour"
+    }
+    let tag: str = if !side.members.is_empty() { side.members[0].clone() } else { side.leader.clone() ?? "" }
+    "${if side.key.starts_with("w:") && side.co_belligerents > 0 { "+" } else { "=" }}${book.slot_of_side(side)}:$tag"
+}
+
+/// Three texts and a colour: the region's name, the side's word (`f:4711`, `w:GER`, `c:SWI`), its name, and the colour of the country that
+/// leads it. A side that is a faction has the colour of `side_colour_faction`. The desk has the names of the factions.
+pub fn side_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(3, 0, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * 3
+        let area: u32 = if answer.ids[at] is .Number(number) { number.to_u32() } else { 0 }
+        names.texts[SIDE_REGION_NAME].push(.Some(region_name(area, NO_REGION)))
+        let word: Option<value.Value<value.Text>> = if answer.ids[at + 1] is .Word(place) { text_of_id(answer, .Word(place)) } else { .Some(shown("*")) }
+        names.texts[SIDE_WORD].push(word)
+        let recipe = recipe_of(answer, row.to_u64())
+        if recipe.is_empty() {
+            names.texts[SIDE_NAME].push(.None)
+            names.paints[SIDE_PAINT].push(.None)
+        } else if recipe.starts_with("f") {
+            names.texts[SIDE_NAME].push(.Some(factions_named(desk, recipe)))
+            names.paints[SIDE_PAINT].push(if side_colour_faction(answer, row.to_u64()) is .Some(faction) { .Some(facts.kit.faction_paint(faction)) } else { .None })
+        } else {
+            push_country_side(desk, recipe, answer.at.hour, mut names)
+        }
+    }
+    names
+}
+priv fn recipe_of(answer: facts.kit.Answer, row: u64) -> str { if answer.ids[row * 3 + 2] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" } }
+/// The faction whose colour a side has, or nothing for a side without one. The app gives factions colours of its own by their numbers.
+pub fn side_colour_faction(answer: facts.kit.Answer, row: u64) -> Option<u64> {
+    let recipe = recipe_of(answer, row)
+    if !recipe.starts_with("f") { return .None }
+    let parts = recipe.split(";")
+    if parts.len() == 2 { (try std.num.parse_u64(parts[1])).ok() } else { .None }
+}
+/// "Allies / Comintern", in part when one of them is not named.
+priv fn factions_named(desk: facts.shared.Desk, recipe: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let parts: Vec<str> = []
+    let lack: Option<value.Reason> = .None
+    let own = "${recipe[1..]}"
+    let numbers = own.split(";")[0].clone()
+    for number in numbers.split(",") {
+        let faction = std.num.parse_u64(number) ?? 0
+        let name = desk.factions().name(faction, desk.words())
+        parts.push(if name.measured() is .Some(text) { text.text().to_owned() } else { "Faction $faction" })
+        if lack is .None && name.reason() is .Some(why) { lack = .Some(why.to_owned()) }
+    }
+    let joined = try value.Text.of(std.text.join(parts, " / "))
+    if lack is .Some(why) { if joined is .Ok(text) { .Part { value: text.clone(), reason: why.clone(), bound: .Partial } } else { value.not_recorded(why) } } else if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(value.Reason.of("Side has no recorded name")) }
+}
+/// The name of the side's first country, "and allies" behind it when others stand beside, and its colour.
+priv fn push_country_side(desk: facts.shared.Desk, recipe: str, hour: i32, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let own = "${recipe[1..]}"
+    let parts = own.split(":")
+    let slot = std.num.parse_u32(parts[0]) ?? std.u32.MAX
+    let tag: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let name: value.Value<value.Text> = value.text_or(.Some(tag), value.Reason.of("Side country name was not recorded at this hour"))
+    let paint: Option<facts.kit.Rgb> = .None
+    if has_slot(country_slots(desk), slot) {
+        let identity = facts.shared.country_identity(desk, slot, hour)
+        name = identity.name.clone()
+        paint = identity.paint
+        names.held = names.held.and(facts.kit.Content.countries_held(hour))
+    }
+    if recipe.starts_with("+") && name.measured() is .Some(text) { name = value.relabelled(name, "${text.text()} and allies") }
+    names.texts[SIDE_NAME].push(.Some(name))
+    names.paints[SIDE_PAINT].push(facts.shared.recorded_paint(paint))
+}
+/// `16>w:GER`
+pub fn side_row_key(answer: facts.kit.Answer, row: u64) -> str {
+    let word: str = if answer.ids[row * 3 + 1] is .Word(place) { answer.words[place.to_u64()].clone() } else { "*" }
+    "${answer.keys[row].high}>$word"
+}
+
+/// What a side is called after: a faction by its number, those who fight beside a leader or a country alone by a slot, or the reason why a
+/// region's sides are not known.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum SideKind { Faction, War, Country, Unknown }
+/// A side in a region, as a line's key tells it.
+@derive(Copy, Eq)
+pub struct SideLine { pub area: u32, pub kind: SideKind, pub id: u64 }
+/// Most keys are the region times 2^32, the kind times 2^30 and the number. A number of 30 bits or more has 40 of them, the region then
+/// 20, and the highest bit says so.
+priv const ID_BITS: u64 = 30
+priv const WIDE_ID_BITS: u64 = 40
+priv const WIDE_REGION_BITS: u64 = 20
+/// The key of a side's line, or nothing for a number that does not fit.
+///
+///     facts.air.side_line_key(SideLine { area: 16, kind: .War, id: 1 })      // 16 x 2^32 + 2^30 + 1
+///     facts.air.side_line_of(key)                                             // and back
+pub fn side_line_key(line: SideLine) -> Option<u64> {
+    let (area, kind) = (line.area.to_u64(), std.arena.Ordinal.index(line.kind))
+    if line.id < 1u64 << ID_BITS && area < 1u64 << 30 { return .Some((area << 32) | (kind << ID_BITS) | line.id) }
+    if line.id >= 1u64 << WIDE_ID_BITS || area >= 1u64 << WIDE_REGION_BITS { return .None }
+    .Some((1u64 << 63) | (area << (WIDE_ID_BITS + 2)) | (kind << WIDE_ID_BITS) | line.id)
+}
+priv fn is_wide(key: u64) -> bool { key >> 62 != 0 }
+pub fn side_line_of(key: u64) -> SideLine {
+    if is_wide(key) { return SideLine { area: ((key >> (WIDE_ID_BITS + 2)) & ((1u64 << WIDE_REGION_BITS) - 1)).to_u32(), kind: std.arena.Ordinal.of((key >> WIDE_ID_BITS) & 3), id: key & ((1u64 << WIDE_ID_BITS) - 1) } }
+    SideLine { area: (key >> 32).to_u32(), kind: std.arena.Ordinal.of((key >> ID_BITS) & 3), id: key & ((1u64 << ID_BITS) - 1) }
+}
+/// The key without its region: equal for the same side in every region.
+pub fn side_part(key: u64) -> u64 { if is_wide(key) { (1u64 << 62) | (key & ((1u64 << (WIDE_ID_BITS + 2)) - 1)) } else { key & 0xffff_ffff } }
+
+/// The scores of every country and region at hand, so that a region is told from its own cells. A column for each country that is linked, by
+/// its tag and then by its number.
+priv struct Board { columns: Map<u32, u32>, countries: Vec<u32>, places: Vec<u32>, areas: Map<u32, u32>, numbers: Vec<u32>, cells: Vec<Cell>, strangers: Set<u64> }
+priv fn Board.of(book: SideBook) -> Board {
+    let board = Board { columns: Map.new(), countries: [], places: [], areas: Map.new(), numbers: [], cells: [], strangers: Set.new() }
+    let linked: Vec<(u32, u32)> = [(book.places.get_cloned(country) ?? 0, country) for country in book.places.keys_view()]
+    linked.sort()
+    for (place, country) in linked {
+        board.columns.insert(country, board.countries.len().to_u32())
+        board.countries.push(country)
+        board.places.push(place)
+    }
+    board
+}
+/// A line for each side and region: its score in hundred-thousandths. In a frame: nothing, unless a step of the chart ends; then the regions
+/// in which a score moved, in each hour in which some did.
+///
+/// Who fights whom is kept until the factions, the wars, the links or the holders move, or a truce runs out.
+pub struct SidesDrawing {
+    /// One, or none while nothing is known. A list, because a value in an `Option` is copied to be looked at.
+    books: Vec<SideBook>
+    boards: Vec<Board>
+    tally: Tally
+    /// What the tally says, made again only when it says something else.
+    operands: game.air.Operands
+    /// The lines that each region has.
+    lines: Map<u32, Vec<u64>>
+    /// One of the sides had no key in the last hour, so nothing was shown.
+    is_unkeyed: bool
+}
+pub fn SidesDrawing.new() -> SidesDrawing { SidesDrawing { books: [], boards: [], tally: Tally.nothing(0), operands: game.air.Operands.new(), lines: Map.new(), is_unkeyed: false } }
+impl facts.sweep.Drawing for SidesDrawing {
+    fn looks_at(_drawing: SidesDrawing) -> Vec<facts.kit.Field> { sides_reads() }
+    /// When a truce runs out.
+    fn wake(drawing: SidesDrawing) -> i32 { if drawing.books.is_empty() { std.i32.MAX } else { drawing.books[0].held.until } }
+    fn put_lines(mut drawing: SidesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let scores: view facts.sweep.Moves = past.moves(facts.kit.RAID_AIR_SCORES)
+        let rivals = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.FACTIONS, facts.kit.FACTION_MEMBERS, facts.kit.WAR_RELATIONS]
+        let anew = drawing.books.is_empty() || past.whole || scores.stood || !drawing.books[0].held.holds(past.hour) || rivals.any({ table => past.moved(table) || past.moves(table).stood })
+        if anew {
+            drawing.books = []
+            let made = SideBook.at(past.tables)
+            match move made {
+                .Err(why) => { out.blind(why.why); return }
+                .Ok(own) => drawing.books.push(move own)
+            }
+            drawing.tally = Tally.nothing(drawing.books[0].tags.len())
+            drawing.boards = [Board.of(drawing.books[0])]
+        }
+        let was_dark = out.lit()
+        let table: view facts.kit.TableAt = past.at(facts.kit.RAID_AIR_SCORES)
+        let areas: Vec<u32> = []
+        let is_other = anew
+        let rows = if anew { table.rows() } else { scores.all() }
+        for row in rows { if drawing.take(table, row, mut areas) { is_other = true } }
+        if is_other { drawing.operands = drawing.tally.operands(drawing.books[0]) }
+        // Another country that is known or not may change every region.
+        let all = is_other || was_dark || drawing.is_unkeyed
+        if all {
+            areas = drawing.boards[0].numbers.clone()
+            drawing.lines = Map.new()
+            out.start_over()
+        }
+        areas.sort()
+        areas.dedup()
+        drawing.is_unkeyed = !drawing.put_areas(areas, mut out)
+        if drawing.is_unkeyed { out.blind(UNKEYED) }
+    }
+}
+/// Takes a row of the scores as it is now. True when some country has its first row or its last, or one that cannot be trusted any more or
+/// again.
+priv fn SidesDrawing.take(mut drawing: SidesDrawing, table: facts.kit.TableAt, row: u32, mut areas: Vec<u32>) -> bool {
+    let key = table.key(row).low
+    let now = if table.holds(row) { cell_in(table, row) } else { NO_CELL }
+    let .Some(column) = drawing.boards[0].columns.get_cloned((key >> 32).to_u32()) else {
+        let had = !drawing.boards[0].strangers.is_empty()
+        if now.there { let _ = drawing.boards[0].strangers.insert(key) } else { let _ = drawing.boards[0].strangers.remove(key) }
+        drawing.tally.strangers = drawing.boards[0].strangers.len()
+        return had != (drawing.tally.strangers > 0)
+    }
+    let area = key.to_u32()
+    let width = drawing.boards[0].countries.len()
+    if !drawing.boards[0].areas.contains(area) {
+        let next = drawing.boards[0].numbers.len().to_u32()
+        drawing.boards[0].areas.insert(area, next)
+        drawing.boards[0].numbers.push(area)
+        for _ in 0..width { drawing.boards[0].cells.push(NO_CELL) }
+    }
+    let at = (drawing.boards[0].areas.get_cloned(area) ?? 0).to_u64() * width + column.to_u64()
+    let before = drawing.boards[0].cells[at]
+    if before == now { return false }
+    drawing.boards[0].cells[at] = now
+    areas.push(area)
+    let place = drawing.boards[0].places[column.to_u64()].to_u64()
+    let (rows, unsound) = (drawing.tally.rows[place], drawing.tally.unsound[place])
+    let rows_now = rows - (if before.there { 1u32 } else { 0u32 }) + (if now.there { 1u32 } else { 0u32 })
+    let unsound_now = unsound - (if before.there && !before.sound { 1u32 } else { 0u32 }) + (if now.there && !now.sound { 1u32 } else { 0u32 })
+    drawing.tally.rows[place] = rows_now
+    drawing.tally.unsound[place] = unsound_now
+    (rows == 0) != (rows_now == 0) || (unsound == 0) != (unsound_now == 0)
+}
+/// Puts in the lines of some regions as they are now. False when a side has no key.
+priv fn SidesDrawing.put_areas(mut drawing: SidesDrawing, areas: [u32], mut out: facts.kit.Points) -> bool {
+    let compose = game.air.Compose.new(.Some(drawing.books[0].roster), drawing.operands, .Sides)
+    let sure = is_sure(drawing.operands)
+    let shown: Vec<(u32, Vec<u64>)> = []
+    let is_keyed = true
+    for area in areas {
+        let lines: Vec<u64> = []
+        let .Some(bids) = drawing.boards[0].bids(area, sure) else { shown.push((area, lines)); continue }
+        for row in rows_in(drawing.books[0], compose, bids) {
+            let .Some(line) = side_line_key(SideLine { area, kind: row.kind, id: row.id }) else { is_keyed = false; continue }
+            lines.push(line)
+            let reading: facts.kit.Reading = match row.score { .Ok(units) => .Value(units), .Err(why) => .Missing(out.why(why)) }
+            out.put(line, reading)
+        }
+        shown.push((area, lines))
+    }
+    for (area, lines) in shown {
+        for line in drawing.lines.get_cloned(area) ?? [] { if !lines.contains(line) { out.put(line, .Absent) } }
+        drawing.lines.insert(area, lines.clone())
+    }
+    is_keyed
+}
+/// The scores of a region that may stand for a side, in the order of the tags, or nothing where nothing flies. Where every score is known
+/// those of 0 are left out: they say the same as none.
+priv fn Board.bids(board: Board, area: u32, sure: bool) -> Option<Vec<Bid>> {
+    let bids: Vec<Bid> = []
+    let first = (board.areas.get_cloned(area) ?? 0).to_u64() * board.countries.len()
+    let is_active = false
+    for column in 0..board.countries.len() {
+        let cell = board.cells[first + column]
+        if !cell.there { continue }
+        if !cell.sound { is_active = true; continue }
+        if cell.friendly > 0 || cell.enemy > 0 { is_active = true }
+        // The columns of one tag stand together, and the last of them counts.
+        let count = bids.len()
+        if count > 0 && bids[count - 1].place == board.places[column] { bids.truncate(count - 1) }
+        bids.push(Bid { place: board.places[column], country: board.countries[column], friendly: cell.friendly, enemy: cell.enemy })
+    }
+    if !is_active { return .None }
+    if sure { bids.retain { bid => bid.friendly > 0 } }
+    .Some(bids)
+}

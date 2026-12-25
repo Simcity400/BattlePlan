@@ -1,0 +1,215 @@
+/// The small pictures beside a division in a battle: what helps it and what holds it back (Rust: `division_icons`, `template_icons`).
+namespace map.windows.land_combat
+
+/// The kinds of modifiers that the recording tells, each at the number of its picture.
+const RECORDED_KINDS: [u32; 8] = [2, 7, 10, 13, 27, 8, 17, 16]
+/// The pictures that follow from numbers.
+const ARMOUR_HOLDS: u32 = 8
+const ARMOUR_HOLDS_WELL: u32 = 9
+const PIERCES: u32 = 10
+const PIERCES_WELL: u32 = 11
+const FOREIGN_LEADER: u32 = 12
+const ANTI_AIR: u32 = 13
+const EXILE_AGAINST_OCCUPIER: u32 = 14
+const EXILE_ON_CORE: u32 = 15
+const LOW_FUEL: u32 = 16
+/// The flag of a side whose enemies rule the air.
+const AIR_FLAG: u32 = 0x4000
+
+/// What the game makes of a number that its division does not take.
+const EXCEPTIONAL: i64 = 0xffff_ffff
+/// Whether a number is one of the three that the game's division does not take.
+@overflow(wrap)
+fn is_exceptional(value: i64) -> bool { value.to_u64() + 0x7fff_ffff_ffff_fffe >= 0xffff_ffff_ffff_fffd }
+/// One amount over another in 1/100,000. None: the game would crash here.
+@overflow(wrap)
+fn guarded(numerator: i64, denominator: i64) -> Option<i64> {
+    if is_exceptional(numerator) { return .Some(EXCEPTIONAL) }
+    let scaled = numerator * game.number.SCALE
+    if denominator == 0 || denominator == -1 && scaled == std.i64.MIN { return .None }
+    .Some(scaled / denominator)
+}
+/// The step of `thresholds` that piercing reaches against armour.
+fn pierce_bucket(thresholds: [i64], armour: i64, piercing: i64) -> Option<u64> {
+    let ratio: i64 = 10_000_000
+    if armour != 0 {
+        let .Some(own) = guarded(piercing, armour) else { return .None }
+        ratio = own
+    }
+    .Some(thresholds.find_index({ threshold => threshold <= ratio }) ?? 0)
+}
+priv fn fixed_limit(define: f32) -> i64 { (((if define >= 0.0f32 { 1.0f32 } else { 0.0f32 }) + define * 100_000.0f32) - 0.5f32).to_i64() }
+
+/// The pictures of piercing and of armour against enemies with these. None: the game would crash here.
+@overflow(wrap)
+priv fn armour_pictures(rules: LandRules, own: Hardness, enemies: [Hardness]) -> Option<[Option<u32>; 2]> {
+    let thresholds = rules.piercing_thresholds.view_of()
+    let ours: Vec<i32> = Vec.filled(thresholds.len(), 0i32)
+    let theirs: Vec<i32> = Vec.filled(thresholds.len(), 0i32)
+    let armoured: i32 = 0
+    for enemy in enemies {
+        if enemy.armour > 0 { armoured += 1 }
+        if thresholds.is_empty() { continue }
+        let (.Some(hits), .Some(is_hit)) = (pierce_bucket(thresholds, enemy.armour, own.piercing), pierce_bucket(thresholds, own.armour, enemy.piercing)) else { return .None }
+        ours[hits] += 1
+        theirs[is_hit] += 1
+    }
+    let out: [Option<u32>; 2] = [.None, .None]
+    if armoured > 0 {
+        let pierced: i32 = 0
+        for at in 1..std.num.max(ours.len(), 1) { pierced += ours[at - 1] }
+        let share = pierced.to_f32() / armoured.to_f32()
+        if share >= rules.armour_icons[0] { out[0] = .Some(PIERCES_WELL) } else if share >= rules.armour_icons[1] { out[0] = .Some(PIERCES) }
+    }
+    let (full, rest): (i64, i64) = (0, 0)
+    for at in 0..thresholds.len() {
+        let count = theirs[at].to_i64()
+        full += thresholds[at] * count * game.number.SCALE / game.number.SCALE
+        rest += (game.number.SCALE - thresholds[at]) * count * game.number.SCALE / game.number.SCALE
+    }
+    let ratio = game.number.SCALE
+    if full != 0 {
+        let .Some(held) = guarded(rest, full) else { return .None }
+        ratio = held
+    }
+    if ratio >= fixed_limit(rules.armour_icons[2]) { out[1] = .Some(ARMOUR_HOLDS_WELL) } else if ratio >= fixed_limit(rules.armour_icons[3]) { out[1] = .Some(ARMOUR_HOLDS) }
+    .Some(out)
+}
+@derive(Copy, Eq)
+priv struct Hardness { armour: i64, piercing: i64 }
+/// How much of the fuel that a division needs to fight as well as it can it has.
+@overflow(wrap)
+fn fuel_ratio(fuel: i64, capacity: i64, start: i64) -> i64 {
+    let needed = map.windows.land_combat.texts.times(capacity, start)
+    if needed <= 0 { return game.number.SCALE }
+    if guarded(fuel, needed) is .Some(ratio) { std.num.clamp(ratio, 0, game.number.SCALE) } else { game.number.SCALE }
+}
+
+/// Why the pictures of a division end early. They are told by `rank` and then by the reason.
+@derive(Eq)
+struct Omitted { rank: u8, why: str }
+priv const FROM_ARMOUR: str = "armour 8 to 11, leader 12, fuel 16, anti-air 13 and the exile icons 14 and 15"
+priv const FROM_AIR: str = "the anti-air icon 13 and the exile icons 14 and 15 after it"
+priv fn omitted(rank: u8, why: str) -> Option<Omitted> { .Some(Omitted { rank, why: why.clone() }) }
+
+/// The numbers of the pictures of a committed division, and why there may be more. `exile` tells whether each of the two pictures of exiles is shown; none: nobody knows.
+fn Battle.pictures(battle: Battle, member: u64, recorded: [record.tables.domains.land.CombatModifierValue], side: u64, rules: Option<view LandRules>, exile: [Option<bool>; 2]) -> (Vec<u32>, Option<Omitted>) {
+    let out: Vec<u32> = []
+    for own in recorded { if RECORDED_KINDS.find_index({ kind => kind == own.id }) is .Some(picture) { out.push(picture.to_u32()) } }
+    if battle.details.is_empty() { return (out, omitted(0, "the combat has no LandCombatDetails row, so every derived icon after the recorded kinds is omitted: $FROM_ARMOUR")) }
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let enemies: Vec<u64> = []
+    for enemy in detail.sides[other_side(side)].committed {
+        let .Some(at) = battle.member(other_side(side), enemy) else { return (out, omitted(1, "an opposing committed LandCombatDivisions row is missing, so every icon from armour on is omitted: $FROM_ARMOUR")) }
+        enemies.push(at)
+    }
+    let .Some(rules) = rules else { return (out, omitted(4, "the content's land combat defines are unavailable, so every derived icon after the recorded kinds is omitted: $FROM_ARMOUR")) }
+    let unknown = "a committed division's values are in neither its LandCombatDivisions row nor its division's rows, so every icon from armour on is omitted: $FROM_ARMOUR"
+    let .Some(own) = battle.values(member) else { return (out, omitted(2, unknown)) }
+    let against: Vec<Hardness> = Vec.with_capacity(enemies.len())
+    for at in enemies { if battle.values(at) is .Some(values) { against.push(Hardness { armour: values.armour, piercing: values.piercing }) } }
+    if against.len() != enemies.len() { return (out, omitted(2, unknown)) }
+    let .Some(armour) = armour_pictures(rules, Hardness { armour: own.armour, piercing: own.piercing }, against) else { return (out, omitted(3, "the game's armour division traps on the recorded armour and piercing, so every icon from armour on is omitted: $FROM_ARMOUR")) }
+    for picture in armour { if picture is .Some(shown) { out.push(shown) } }
+    let commander = battle.row(member).commander
+    if commander != 0 && commander != detail.sides[side].commander { out.push(FOREIGN_LEADER) }
+    if fuel_ratio(own.fuel_inputs[0], own.fuel_inputs[1], rules.fuel_penalty_start_ratio) < game.number.SCALE { out.push(LOW_FUEL) }
+    let defence = try game.values.movement.air_defense_value(own.air_attack, rules.air_superiority[0], rules.air_superiority[1])
+    match defence {
+        .Err(refusal) => return (out, omitted(5, "the anti-air value cannot be computed (${refusal.why}), so $FROM_AIR are omitted"))
+        .Ok(value) => if value > 1000 {
+            if battle.sides.is_empty() { return (out, omitted(6, "the combat has no LandCombatSides row, so the side flag 0x4000 that decides the anti-air icon is unknown and $FROM_AIR are omitted")) }
+            if battle.sides[0].flags[side] & AIR_FLAG != 0 { out.push(ANTI_AIR) }
+        }
+    }
+    for (picture, is_shown) in [(EXILE_AGAINST_OCCUPIER, exile[0]), (EXILE_ON_CORE, exile[1])] {
+        let .Some(shown) = is_shown else {
+            return (out, omitted(7, if picture == EXILE_AGAINST_OCCUPIER { "the exile icon 14 is undecided, so it and the exile icon 15 after it are omitted" } else { "the exile icon $picture is undecided and omitted" }))
+        }
+        if shown { out.push(picture) }
+    }
+    (out, .None)
+}
+
+/// Whose divisions stand in a battle, and what exiles gain there.
+@derive(Copy)
+struct Exiles { frame: view record.derive.Frame, links: view record.derive.Links }
+/// How a division came to its country when it belongs to a government in exile.
+priv const EXILE_ORIGIN: i32 = 2
+/// What the row of an exiled division tells, for one that is.
+priv fn exile_of(row: record.tables.domains.land.LandCombatDivisionRow) -> Option<view record.tables.domains.land.LandCombatExileInputs> from { row } {
+    if row.exile is .Some(own) && own.origin_type == EXILE_ORIGIN { .Some(own) } else { .None }
+}
+fn exile_country(own: record.tables.domains.land.LandCombatExileInputs) -> u32 { (if own.country >= 1 { own.country } else { own.country_fallback }).to_u32() }
+fn is_exile(row: record.tables.domains.land.LandCombatDivisionRow) -> bool { exile_of(row) is .Some(_) }
+
+priv fn Exiles.lacks(exiles: Exiles, table: record.tables.Table, name: str, key: str) -> content.Refused {
+    let .Some(held) = exiles.frame.table(table) else { return content.Refused { why: "the $name table is unavailable (${record.derive.NOT_SELECTED}), so $key is unknown" } }
+    content.Refused { why: match held.stand {
+        .Complete => "the $name table has no row for $key"
+        .Truncated { .. } => "the truncated $name table did not reach $key"
+        .Unavailable { reason } => "the $name table is unavailable ($reason), so $key is unknown"
+        .NotRecorded { capture } => "the $name table is not recorded in a ${capture_name(capture)} recording, so $key is unknown"
+    } }
+}
+priv const EXPEDITIONARY_OWNER: u64 = record.derive.column_at(.Divisions, "expeditionary_owner")
+priv const ROSTER_OWNER: u64 = record.derive.column_at(.Divisions, "roster_owner")
+/// The country that a division fights for.
+fn Exiles.owner(exiles: Exiles, division: u64) -> u32 fails { content.Refused } {
+    let .Some(own) = exiles.frame.spot(.Divisions, number_key(division)) else { fail exiles.lacks(.Divisions, "Divisions", "division $division") }
+    let lent_to = own.number(EXPEDITIONARY_OWNER).to_u32()
+    if lent_to.to_i32() >= 1 { lent_to } else { own.number(ROSTER_OWNER).to_u32() }
+}
+/// The country whose flag stands beside a division.
+fn Exiles.entry_owner(exiles: Exiles, row: record.tables.domains.land.LandCombatDivisionRow) -> u32 fails { content.Refused } { if exile_of(row) is .Some(own) { exile_country(own) } else { exiles.owner(row.division)? } }
+priv fn Exiles.slot(exiles: Exiles, country: u32) -> u32 fails { content.Refused } {
+    let .Some(slot) = exiles.links.slot(country) else { fail exiles.lacks(.CountryLinks, "CountryLinks", "country $country") }
+    slot
+}
+priv fn Exiles.is_same(exiles: Exiles, first: u32, second: u32) -> bool fails { content.Refused } {
+    if first == second { return true }
+    if first == 0 || second == 0 { return false }
+    exiles.slot(first)? == exiles.slot(second)?
+}
+/// Whether a country is among others. One that nobody can tell matters only when no other one is it.
+priv fn Exiles.is_among(exiles: Exiles, countries: [u32], country: u32) -> bool fails { content.Refused } {
+    let undecided: Option<str> = .None
+    for own in countries {
+        match (try exiles.is_same(own, country)) {
+            .Ok(is_it) => if is_it { return true }
+            .Err(refusal) => if undecided is .None { undecided = .Some(refusal.why.clone()) }
+        }
+    }
+    if undecided is .Some(why) { fail content.Refused { why } }
+    false
+}
+/// Whether an exiled division fights against somebody who holds its country.
+fn Exiles.fights_occupier(exiles: Exiles, battle: Battle, member: u64, bonuses: [i64; 2]) -> bool fails { content.Refused } {
+    let row = battle.row(member)
+    let .Some(own) = exile_of(row) else { return false }
+    if row.side > 1 || bonuses[row.side.to_u64()] <= 0 { return false }
+    let undecided: Option<str> = .None
+    for enemy in battle.details[0].sides[other_side(row.side.to_u64())].committed {
+        let found: Result<bool, content.Refused> = match (try exiles.owner(enemy)) { .Ok(owner) => try exiles.is_among(own.occupiers, owner), .Err(refusal) => .Err(refusal.clone()) }
+        match found {
+            .Ok(is_it) => if is_it { return true }
+            .Err(refusal) => if undecided is .None { undecided = .Some(refusal.why.clone()) }
+        }
+    }
+    if undecided is .Some(why) { fail content.Refused { why } }
+    false
+}
+/// How many of the enemies hold the country of an exiled division.
+fn Exiles.occupiers(exiles: Exiles, battle: Battle, member: u64, bonuses: [i64; 2]) -> u64 fails { content.Refused } {
+    let row = battle.row(member)
+    let .Some(own) = exile_of(row) else { return 0 }
+    if row.side > 1 || bonuses[row.side.to_u64()] <= 0 { return 0 }
+    let count: u64 = 0
+    for enemy in battle.details[0].sides[other_side(row.side.to_u64())].committed { if exiles.is_among(own.occupiers, exiles.owner(enemy)?)? { count += 1 } }
+    count
+}
+/// Whether an exiled division fights on the ground of its country.
+fn Exiles.stands_on_core(exiles: Exiles, row: record.tables.domains.land.LandCombatDivisionRow) -> bool fails { content.Refused } {
+    let .Some(own) = exile_of(row) else { return false }
+    exiles.is_among(own.location_cores, exile_country(own))?
+}

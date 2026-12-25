@@ -1,4 +1,5 @@
 /// `parity_x4 facts GAME USER WORK DXC OUT`  every technique of the files in WORK/files.txt, in the words of the Rust side's `x4.rs`.
+/// `parity_x4 read GAME USER WORK DXC OUT`   the same with a store that keeps its answers in WORK/read, for a second start.
 /// `parity_x4 wgsl GAME USER WORK DXC OUT`   the same, and the final words of every form of every program below OUT.spv.
 /// `parity_x4 source CASES OUT`              made-up texts, and what the compiler gets of them.
 /// `parity_x4 order GAME USER WORK DXC OUT`  what a first load has to compile, and with how much text.
@@ -50,7 +51,7 @@ priv fn run(args: Vec<str>) -> bool needs { All, sys.process.Native } fails { Br
             write(args[5], std.bytes.Bytes.into_vec(move out))?
             true
         }
-        "facts" | "wgsl" | "order" | "effects" | "card" | "cost" | "grow" => {
+        "facts" | "wgsl" | "read" | "order" | "effects" | "card" | "cost" | "grow" => {
             if args.len() != 6 { fail Broken { why: "usage: ${args[0]} GAME USER WORK DXC OUT" } }
             let mount = mounted(args[1], args[2], args[3])?
             defer { let _ = mount.close() }
@@ -65,7 +66,7 @@ priv fn run(args: Vec<str>) -> bool needs { All, sys.process.Native } fails { Br
                 }
                 "card" => good = with_card(mount.layers(), args[3], args[4])?
                 "grow" => good = grow(mount.layers(), args[3], args[4])?
-                _ => facts(mount.layers(), args[3], args[4], if args[0] == "wgsl" { .Some("${args[5]}.spv") } else { .None }, mut out)?
+                _ => facts(mount.layers(), args[3], args[4], if args[0] == "wgsl" { .Some("${args[5]}.spv") } else { .None }, if args[0] == "read" { .Some("${args[3]}/read") } else { .None }, mut out)?
             }
             write(args[5], std.bytes.Bytes.into_vec(move out))?
             good

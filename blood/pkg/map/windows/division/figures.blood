@@ -1,0 +1,229 @@
+/// The figures of a template: the four beside its name, and the three panels with what each of them says.
+namespace map.windows.division
+
+const NO_STAT: str = "DESIGNER_NO_STAT"
+priv const STAT_ENTRY: str = "designer_stat_entry"
+priv const EQUIPMENT_CHANGE: str = "DESIGNER_EQUIPMENT_CHANGE"
+priv const OTHER_HOUR: str = "The table showed this template's designer stats at another date; open the template from the table again to read them at this date"
+
+/// A line of a panel. `Stat`: the place of a figure in `facts.land.DESIGNER_STATS`.
+@derive(Copy, Eq)
+enum Line { Stat(u64), Width, Manpower, Training }
+/// As the game has them. The hardness stands beside the name only, and the production cost in a line of its own.
+priv const BASE_LINES: [Line; 12] = [.Stat(0), .Stat(1), .Stat(2), .Stat(3), .Stat(4), .Stat(5), .Stat(6), .Stat(7), .Stat(8), .Stat(9), .Stat(10), .Stat(11)]
+priv const COMBAT_LINES: [Line; 11] = [.Stat(13), .Stat(14), .Stat(15), .Stat(16), .Stat(17), .Stat(18), .Stat(19), .Stat(20), .Stat(21), .Stat(22), .Width]
+priv const COST_LINES: [Line; 4] = [.Manpower, .Training, .Stat(23), .Stat(24)]
+/// The four beside the name: hardness, organisation, strength and speed.
+priv const HEADLINES: [(str, u64); 4] = [("hardness_stat/stat_text", 12), ("org_stat/stat_text", 2), ("strength_stat/stat_text", 1), ("speed_stat/stat_text", 0)]
+fn Line.label_key(line: Line) -> str { match line { .Stat(at) => facts.land.DESIGNER_STATS[at].label_key.clone(), .Width => "DESIGNER_COMBATWIDTH", .Manpower => "DESIGNER_MANPOWER", .Training => "DESIGNER_TRAINING_TIME" } }
+
+/// What the window writes of a template. A list by the place in `DESIGNER_STATS` where it says so.
+struct Stats {
+    /// By place: the text, or why there is none.
+    texts: Vec<Result<str, str>>
+    /// By place: the figure itself, where it was reckoned.
+    raws: Vec<Option<i64>>
+    /// By place: the arrow behind a figure that is another one than recorded.
+    arrows: Vec<str>
+    width: Result<str, str>
+    width_arrow: str
+    /// Texts, because what is not sure is left out with a reason.
+    manpower: Result<i64, str>
+    training: Result<i64, str>
+    command_power: Result<i64, str>
+    /// Of a changed template: what manpower and training time are now, and what they were.
+    changes: [Option<(i64, i64)>; 2]
+}
+priv fn raws_of(figures: Option<view facts.land.DesignerFigures>) -> Vec<Option<i64>> {
+    let raws: Vec<Option<i64>> = []
+    for at in 0..facts.land.DESIGNER_STATS.len() { raws.push(if figures is .Some(own) && own.raw(at) is .Ok(raw) { .Some(raw) } else { .None }) }
+    raws
+}
+priv fn no_arrows() -> Vec<str> { ["" for _ in 0..facts.land.DESIGNER_STATS.len()] }
+/// The template as it was recorded. At the hour at which its row was clicked the texts of the row count, and a figure stands where the row had none.
+fn Stats.recorded(shown: facts.land.TemplateShown, hour: i32, template: Template, figures: Option<view facts.land.DesignerFigures>) -> Stats {
+    let reckoned: Vec<Result<str, str>> = if figures is .Some(own) { own.shown() } else { [] }
+    let texts: Vec<Result<str, str>> = []
+    for at in 0..facts.land.DESIGNER_STATS.len() {
+        let key = facts.land.DESIGNER_STATS[at].key
+        let place: Option<u64> = if shown.hour == hour { std.slice.find_index(shown.stats, { own => own.0 == key }) } else { .None }
+        let own: Result<str, str> = if place is .Some(held) { shown.stats[held].1.clone() } else if at < reckoned.len() { reckoned[at].clone() } else if shown.hour == hour { .Err("The table holds no $key for this template") } else { .Err(OTHER_HOUR) }
+        if own is .Err(_) && at < reckoned.len() && reckoned[at] is .Ok(_) { own = reckoned[at].clone() }
+        texts.push(own)
+    }
+    Stats {
+        texts, raws: raws_of(figures), arrows: no_arrows(), width: match template.width { .Ok(raw) => .Ok(one_decimal(raw)), .Err(why) => .Err(why.clone()) }, width_arrow: "", manpower: setting_of(template, { own => own.total_manpower.to_i64() })
+        training: setting_of(template, { own => own.training_time.to_i64() }), command_power: setting_of(template, { own => own.command_power_cost }), changes: [.None, .None]
+    }
+}
+priv fn setting_of(template: Template, take: (record.tables.base.TemplateSettings) -> i64) -> Result<i64, str> { match template.settings { .Ok(own) => .Ok(take(own)), .Err(why) => .Err(why.clone()) } }
+/// A changed one. `figures`: those of now, or why there are none; `before`: those of the recorded template. `totals`: of the files, as far as they are sure.
+fn Stats.changed(given: DivisionGiven, template: Template, figures: Result<facts.land.DesignerFigures, str>, before: Option<view facts.land.DesignerFigures>, totals: [Option<i64>; 3]) -> Stats {
+    let count = facts.land.DESIGNER_STATS.len()
+    let stats = Stats { texts: [], raws: [], arrows: no_arrows(), width: .Err(""), width_arrow: "", manpower: total_of(totals, MANPOWER), training: total_of(totals, TRAINING), command_power: total_of(totals, COMMAND_POWER), changes: [.None, .None] }
+    match figures {
+        .Err(why) => {
+            stats.texts = [.Err(why.clone()) for _ in 0..count]
+            stats.raws = raws_of(.None)
+            stats.width = .Err(why.clone())
+        }
+        .Ok(own) => {
+            stats.texts = own.shown()
+            stats.raws = raws_of(.Some(own))
+            stats.width = .Ok(one_decimal(own.width))
+            if before is .Some(old) { stats.mark(given.content.words, own.width.wrapping_sub(old.width), raws_of(before)) }
+        }
+    }
+    if template.settings is .Ok(recorded) {
+        if totals[MANPOWER] is .Some(now) { stats.changes[MANPOWER] = .Some((now, recorded.total_manpower.to_i64())) }
+        if totals[TRAINING] is .Some(now) { stats.changes[TRAINING] = .Some((now, recorded.training_time.to_i64())) }
+    }
+    stats
+}
+priv fn total_of(totals: [Option<i64>; 3], at: u64) -> Result<i64, str> { if totals[at] is .Some(own) { .Ok(own) } else { .Err(CONTENT_GAPS[at]) } }
+/// Puts arrows behind what is another figure than before. More width is worse; of the others the game's table of stats says it.
+priv fn Stats.mark(mut stats: Stats, words: content.script.Vocabulary, wider: i64, before: Vec<Option<i64>>) {
+    stats.width_arrow = map.windows.equipment.change_mark(false, wider)
+    let read = try content.script.equipment_stats.stat_metadata(words)
+    let .Ok(known) = read else { return }
+    for at in 0..stats.raws.len() {
+        let (.Some(now), .Some(was)) = (stats.raws[at], before[at]) else { continue }
+        let label = facts.land.DESIGNER_STATS[at].label_key
+        let .Some(place) = std.slice.find_index(known, { own => own.1 == label }) else { continue }
+        stats.arrows[at] = map.windows.equipment.change_mark(known[place].2, now.wrapping_sub(was))
+    }
+}
+
+/// A figure in the game's own words where it has some, else as the table writes it.
+priv fn Stats.text_at(stats: Stats, texts: content.texts.localisation.Localisation, at: u64, is_headline: bool) -> Result<str, str> {
+    if stats.raws[at] is .Some(raw) && map.windows.equipment.stat_text(texts, "${facts.land.DESIGNER_STATS[at].label_key}_VALUE", .Some(raw)) is .Some(words) {
+        if is_headline { return .Ok(words) }
+        if (try content.texts.localisation.plain_text(words)) is .Ok(plain) { return .Ok(plain) }
+    }
+    match stats.texts[at] { .Ok(own) => .Ok(if is_headline { coloured("H", own) } else { own.clone() }), .Err(why) => .Err(why.clone()) }
+}
+priv fn numbered(value: Result<i64, str>) -> Result<str, str> { match value { .Ok(own) => .Ok("$own"), .Err(why) => .Err(why.clone()) } }
+priv fn Stats.line_text(stats: Stats, texts: content.texts.localisation.Localisation, line: Line) -> Result<str, str> {
+    match line {
+        .Manpower => numbered(stats.manpower)
+        .Training => numbered(stats.training)
+        .Width => match stats.width { .Ok(own) => .Ok("$own${stats.width_arrow}"), .Err(why) => .Err(why.clone()) }
+        .Stat(at) => {
+            let own = stats.text_at(texts, at, false)?
+            .Ok("$own${stats.arrows[at]}")
+        }
+    }
+}
+
+/// The figures beside the name, and the width. What is not known is the game's dash, with its reason.
+fn Stats.write_headlines(stats: Stats, mut form: map.windows.host.Form, given: DivisionGiven, is_hq: bool) {
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    for (path, at) in HEADLINES { write_figure(mut form, given, path, stats.text_at(texts, at, true)) }
+    write_figure(mut form, given, if is_hq { "hq_overlay_images/combat_width_view_hq/combat_width_text" } else { "combat_width_view/combat_width_text" }, stats.width)
+}
+/// A figure in an element of the window.
+fn write_figure(mut form: map.windows.host.Form, given: DivisionGiven, path: str, value: Result<str, str>) {
+    match value {
+        .Ok(words) => form.text(given.given, path, words)
+        .Err(why) => {
+            form.text(given.given, path, map.windows.equipment.text_or_key(given.given.texts, NO_STAT))
+            form.hover(path, unknown_hover(why))
+        }
+    }
+}
+
+// The panels
+
+/// A line as it is written.
+struct Row { label: str, value: Result<str, str>, hover: map.windows.host.Hover }
+priv fn missing_of(value: Result<str, str>) -> Vec<str> { if value is .Err(why) { [why.clone()] } else { [] } }
+fn Stats.row(stats: Stats, texts: content.texts.localisation.Localisation, line: Line) -> Row {
+    let key = line.label_key()
+    let label = label_of(texts, key)
+    let change: Option<(i64, i64)> = match line { .Manpower => stats.changes[MANPOWER], .Training => stats.changes[TRAINING], _ => .None }
+    if change is .Some(pair) {
+        let (value, body) = total_change(map.windows.equipment.text_or_key(texts, key), pair.0, pair.1)
+        return Row { label: label.clone(), value: .Ok(value), hover: map.windows.host.Hover { title: label, body } }
+    }
+    let value = stats.line_text(texts, line)
+    Row { label: label.clone(), value: value.clone(), hover: map.windows.host.Hover { title: label, body: map.windows.equipment.stat_text(texts, "${key}_DESC", .None), missing: missing_of(value) } }
+}
+/// The arrow for so many more of something that is better small.
+priv fn more_mark(change: i64) -> str { map.windows.equipment.change_mark(false, change.wrapping_mul(100_000)) }
+/// Men or days of a changed template, and what its hover says of the change.
+fn total_change(label: str, now: i64, before: i64) -> (str, Option<str>) {
+    let change = now.wrapping_sub(before)
+    let mark = more_mark(change)
+    ("$now$mark", if change == 0 { .None } else { .Some("$label${coloured(if change > 0 { "R" } else { "G" }, "$change$mark")}") })
+}
+
+/// How much of a type of equipment is needed, red when it is more than before and green when it is less.
+fn Need.value(need: Need) -> str {
+    if need.now == need.was { return "${need.now}" }
+    coloured(if need.was < need.now { "R" } else { "G" }, "${need.now}${more_mark(need.now.wrapping_sub(need.was).to_i64())}")
+}
+priv fn Need.row(need: Need, texts: content.texts.localisation.Localisation, tag: str) -> Row {
+    let hover = map.windows.host.Hover { title: country_name(texts, tag, need.key) }
+    let change = need.now.wrapping_sub(need.was)
+    if change != 0 {
+        let lines: Vec<str> = ["$change${more_mark(change.to_i64())}"]
+        if need.units is .Ok(units) && need.stock is .Ok(stock) {
+            // For all divisions that use the template.
+            let total = change.wrapping_mul(units)
+            let left = stock.wrapping_sub(total)
+            lines.push(filled_text(texts, EQUIPMENT_CHANGE, [("UNITS", .Int32(units)), ("EQ", .Text(hover.title.clone())), ("TOT", .Int32(total)), ("STOCK", .Int32(stock)), ("END", .Text(coloured(if left < 0 { "R" } else { "G" }, "$left")))]))
+        } else if need.units is .Err(why) { hover.missing.push(why.clone()) } else if need.stock is .Err(why) { hover.missing.push(why.clone()) }
+        hover.body = body_of(lines)
+    }
+    Row { label: short_name(texts, tag, need.key), value: .Ok(need.value()), hover }
+}
+
+/// The three panels, the last one with the equipment.
+fn write_panels(mut form: map.windows.host.Form, given: DivisionGiven, stats: Stats, needs_: Result<Vec<Need>, str>, tag: str) needs { sys.maths.C, sys.maths.C64 } {
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    write_panel(mut form, given, "info/base_stats", [stats.row(texts, line) for line in BASE_LINES])
+    write_panel(mut form, given, "info/combat_stats", [stats.row(texts, line) for line in COMBAT_LINES])
+    let rows: Vec<Row> = [stats.row(texts, line) for line in COST_LINES]
+    match needs_ {
+        .Ok(all) => for own in all { rows.push(own.row(texts, tag)) }
+        .Err(why) => {
+            form.say("info/equipment_stats", "Equipment", .Err(why.clone()))
+            form.warn("info/equipment_stats: $why")
+        }
+    }
+    write_panel(mut form, given, "info/equipment_stats", rows)
+}
+/// Whether rows can be laid into a grid, else why not: `what` they are. As long as the window's own pictures are missing nobody knows, and the rows are written
+/// all the same, so that they tell what they need.
+fn takes_rows(mut form: map.windows.host.Form, path: str, what: str) -> bool {
+    let called: Option<str> = if form.element(path) is .Some(grid) { .Some(grid.path.clone()) } else { .None }
+    if called is .None { form.fail_with(.Refused("Window '$WINDOW' has no '$path'.")) }
+    if called is .None || form.holder(path) is .Some(_) { return true }
+    form.warn("${called ?? path}: $what are not laid out by the installed interface.")
+    false
+}
+/// How many columns a grid has, and how high its slots are.
+fn slots_of(form: map.windows.host.Form, path: str) -> (u64, i32) {
+    let .Some(element) = form.element(path) else { return (1, 1) }
+    if element.grid() is .Some(grid) { (std.num.max(grid.max_slots[0], 1).to_u64(), std.num.max(grid.slot_size.size[1].value, 1)) } else { (1, 1) }
+}
+priv fn write_panel(mut form: map.windows.host.Form, given: DivisionGiven, panel: str, lines: Vec<Row>) needs { sys.maths.C, sys.maths.C64 } {
+    let path = "$panel/stats_grid"
+    if !takes_rows(mut form, path, "the stats") { return }
+    let (first, page): (u64, u64) = (0, lines.len())
+    if form.rect(panel) is .Some(rect) {
+        page = std.num.max((rect[3] / slots_of(form, path).1.to_f32()).to_u64(), 1)
+        first = form.steps(panel, rect, lines.len() - std.num.min(page, lines.len()), page)
+    }
+    let last = std.num.min(first + page, lines.len())
+    for at in first..last { form.say("$panel:$at", lines[at].label, lines[at].value.clone()) }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$panel:$at", of: .Window(STAT_ENTRY), place: .Slot([0, (at - first).to_i32()]) } for at in first..last]
+    let dash = map.windows.equipment.text_or_key(given.given.texts, NO_STAT)
+    form.rows(given.given, path, asks) { at, mut row =>
+        let own: view Row = lines[first + at]
+        row.text(given.given, "label", own.label)
+        row.text(given.given, "count", if own.value is .Ok(words) { words.clone() } else { dash.clone() })
+        row.hover("label", own.hover.clone())
+        row.hover("count", own.hover.clone())
+    }
+}

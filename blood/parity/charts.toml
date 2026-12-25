@@ -1,0 +1,57 @@
+folders = ["pkg/facts", "pkg/views", "pkg/campaign", "pkg/dash"]
+
+# Every dataset with every choice, whole and with the names, words, colours and pictures of the game, against the Rust app.
+# Ours: `parity_charts named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..` (apps/parity/charts/named.blood).
+# The app: `reference answers RECORDING --hours HOURS --full on ..` of 2a3cb82c9a; what it makes out of months of losses and of spending with
+# `--every-hour on` (its own fold, fed every hour: notes/bugs-found.md 19 and 25). `parity/charts.py OURS RUST --instead MONTHS` holds each cell of
+# ours against the app's and names the datasets that are empty on both sides, because those show nothing.
+# `parity_charts views` draws every view with those names; there is no reply of the app to hold a view against.
+
+[[allowed]]
+where = "politics.focus, politics.active-ideas, production.civilian-use: the slots that the game keeps free for the tags of civil wars (long8, uk8, fixture8: some 71 in every hour)"
+ours = "no row"
+rust = "a row for each, as if a country stood there: `D04#368/current` says that no focus is in progress"
+why = "No country stands in these slots, and the app's own world.holders lists none of them at the same hour. The recorder makes the three tables without the countries' identities (recorder-forms/src/lib.rs:284), and whoever reads them takes the rows as they are stored. charts.py passes over a row only where world.holders of the app has no holder for its slot."
+approved = true
+
+[[allowed]]
+where = "politics.idea-names: an idea of a country whose name is scripted text"
+ours = "a row of its own for the country"
+rust = "none, so the country's idea is called as the first holder calls it: Paraguay's spirit is `The Uruguayan Economic Miracle`"
+why = "The app's own politics.active-ideas calls it `The Paraguayan Economic Miracle` at the same hour. The recorder decides which rows there are without any names (recorder-forms/src/lib.rs:284). charts.py passes over a row only where it says what active-ideas of the app says, or word for word what the row for all countries says."
+approved = true
+
+[[allowed]]
+where = "production.losses, both sources, sunk ships of a country, their types, designs and IC, and the sums above them, behind a load (long8, history 7: Italy, Norway)"
+ours = "each entry of the game's list once: Italy 29"
+rust = "each entry again for every load: Italy 63"
+why = "After a load the game lists every ship that ever sank once more. The app's own naval.losses says 29 at the same hour (notes/bugs-found.md, 26 December). charts.py passes over a difference only where ours is what naval.losses of the app says."
+approved = true
+
+[[allowed]]
+where = "naval.losses[period=month] and naval.sunk-classes[..,period=month] in the month of a load (long8, history 7, 60820082: all 369 countries)"
+ours = "what the month has, as it is known: 0"
+rust = "`at least 0`: Losses this month before the last load are not counted"
+why = "Fault 25 of the Rust app: no hour is missing, the hour of the load was read again (decisions.md, 24 December, 20:03, by the user). charts.py passes over a figure only where both are equal and nothing but that sentence stands beside the app's."
+approved = true
+
+[[allowed]]
+where = "land.battle-details, column id"
+ours = "a number for each battle of a run, counted from the run's first hour"
+rust = "a number counted from wherever the app began to read: uk8 gives the battle at position 1899 the id 28, long8 gives two rows of one reply (positions 6964 and 6965) the id 15"
+why = "No view shows it and nothing finds a battle by it (`battle-key` does). Everything else of the rows is compared."
+approved = false
+
+[[allowed]]
+where = "land.leader-commands behind a load that read no hour again (long8, history 7, load at 60819936)"
+ours = "a command goes on: since 60781626"
+rust = "every command ends in the hour of the load and begins anew: 191 of 202 since 60819936"
+why = "The recorder counts `first_hour` of a command from its own first hour in every run, and leader_commands.rs takes another first_hour for another command. Behind a load that read the hour again (60820081) the app does not cut them either. charts.py reports the difference until the lead has said yes."
+approved = false
+
+[[allowed]]
+where = "politics.idea-names: ideas for which the game's files have no text (long8, 1942: ITA_aggressive_policy_in_ethiopia, GER_romanian_fuel, BEL_surrender_ns; uk8: COG_pot, there in politics.active-ideas and politics.power-spending too)"
+ours = "the name that the game draws for an idea without a text: Davide Badoglio, Felix Diehl, Gilles Cols"
+rust = "the word of the script, because its lists of surnames are empty"
+why = "bugs-found.md, 28: the Rust app reads `surnames` only inside `male` and `female`, so no name can be drawn. Mended in pkg/content/politics (b90034abbc)."
+approved = false

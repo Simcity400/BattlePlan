@@ -1,0 +1,50 @@
+/// Sprites that no interface file declares: each stands for one picture file. The windows over the map name the portraits of commanders and the
+/// pictures of tactics so.
+namespace map.gui.sprites
+
+/// What such names begin with, the folder of the files with all that lies in it, and whether a name leaves out folder and ending.
+priv struct FileNames { prefix: str, folder: str, is_short: bool }
+priv const FILE_NAMES: [FileNames; 2] = [
+    FileNames { prefix: "combat_portrait:", folder: "gfx/leaders/", is_short: false }
+    FileNames { prefix: "combat_tactic:", folder: "gfx/interface/landcombat/tactics/", is_short: true }
+]
+priv const TACTIC_ENDING: str = ".dds"
+
+/// The names of all such sprites that these files give, in small letters behind the prefix.
+fn file_sprites(layers: content.layers.Layers) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for own in FILE_NAMES {
+        for path in layers.art_below(own.folder) {
+            if name_for(own, content.parser.lower(path)) is .Some(name) { out.push(name) }
+        }
+    }
+    out
+}
+priv fn name_for(own: FileNames, path: [u8]) -> Option<Vec<u8>> {
+    if !own.is_short { return if std.bytes.ends_with(path, ".dds") || std.bytes.ends_with(path, ".tga") { .Some(joined(own.prefix, path)) } else { .None } }
+    let from = own.folder.len()
+    if !std.bytes.ends_with(path, TACTIC_ENDING) || path.len() < from + TACTIC_ENDING.len() || std.bytes.find_byte(path, from, path.len(), '/') < path.len() { return .None }
+    .Some(joined(own.prefix, path[from..path.len() - TACTIC_ENDING.len()]))
+}
+priv fn joined(prefix: str, rest: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str(prefix)
+    out.push_bytes(rest)
+    out
+}
+/// The file that a name stands for, or none for the name of an ordinary sprite.
+fn file_behind(name: [u8]) -> Option<Vec<u8>> {
+    for own in FILE_NAMES {
+        if !std.bytes.starts_with(name, own.prefix) { continue }
+        let rest = content.parser.lower(name[own.prefix.len()..])
+        if !own.is_short { return .Some(rest) }
+        let out = joined(own.folder, rest)
+        out.push_str(TACTIC_ENDING)
+        return .Some(out)
+    }
+    .None
+}
+/// A name of this kind as `file_sprites` writes it: people and scripts spell a path with any capitals. None for the name of an ordinary sprite.
+priv fn written_small(name: [u8]) -> Option<Vec<u8>> {
+    for own in FILE_NAMES { if std.bytes.starts_with(name, own.prefix) { return .Some(joined(own.prefix, content.parser.lower(name[own.prefix.len()..]))) } }
+    .None
+}

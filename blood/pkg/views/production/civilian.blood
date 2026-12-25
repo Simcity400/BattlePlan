@@ -1,0 +1,205 @@
+/// Civilian Factory IC: what a country's civilian factories were used for since the start, with what construction really spent in place of the
+/// share that was set aside for it, and its projects beside each type of building.
+namespace views.production
+
+const CIVILIAN_TITLE: str = "Civilian Factory IC"
+const CIVILIAN_CHOOSE: str = "Choose a country to see its civilian factory IC."
+/// The parts of `production.civilian-use` that this view knows by name.
+priv const CONSTRUCTION_USE: str = "construction"
+priv const PROJECTS_USE: str = "national-projects"
+priv const REPAIR_USE: str = "repair"
+priv const UNSPLIT_USE: str = "~unsplit"
+priv const NO_USE_NAME: str = "The recording holds no name for this part"
+priv const NO_USE_WHOLE: str = "The recording holds no whole for this country at this hour."
+priv const NOT_SPLIT_BY_LINE: str = "This recording holds no split of these factories by line: it was made before the recorder read them"
+const PROJECTS_LIST: str = "Projects"
+priv const NO_PROJECT_FIGURE: str = "The construction log holds no figure here"
+
+/// Its questions: 0 the uses of the country's factories, 1 what construction spent; and as page 0 the projects of the country.
+fn ask_civilian(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.rows_of_country(.CivilianUse, options, on)
+    let _ = asks.rows_of_country(.ConstructionSpending, options, on)
+    let slots: Vec<u32> = if own_rows(options, on) is .Of(own) { own } else { [] }
+    let _ = asks.page(.ConstructionLog, projects_of(if slots.len() == 1 { .Some(slots[0]) } else { .None }))
+}
+fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    // What was given since the last change grows with every hour.
+    work.at_this_hour()
+    let look = views.shared.BreakdownLook {
+        title: CIVILIAN_TITLE.clone(), label: "Used", unit: .Some("IC"), scope: .Country { choose: CIVILIAN_CHOOSE.clone(), none: "The recording holds no civilian factory IC for" }
+        nothing: "No Civilian Factory IC", form, basis: "${options.country(views.shared.COUNTRY) ?? ""}", hierarchy: "use"
+    }
+    let tree = civilian_tree(options, on, mut work)?
+    put_construction(on, options, mut tree, mut work)?
+    for top in mut tree.parts {
+        let word = top.part.key.text.clone()
+        if (word == CONSTRUCTION_USE || word == PROJECTS_USE) && top.children.is_empty() && is_something(top.part.figure) {
+            top.children.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(UNSPLIT_USE), name: missing_words(NOT_SPLIT_BY_LINE), figure: top.part.figure.clone() } })
+        }
+    }
+    let projects = listed_projects(on, mut work)?
+    let details: Vec<(str, widget.breakdown.Detail)> = []
+    for top in mut tree.parts {
+        if top.part.key.text != CONSTRUCTION_USE { continue }
+        for kind_of_work in mut top.children {
+            let is_repair = kind_of_work.part.key.text == REPAIR_USE
+            let above = widget.breakdown.child_key(CONSTRUCTION_USE, kind_of_work.part.key.text)
+            for building in mut kind_of_work.children {
+                let .Some(name) = text_of_name(building.part.name) else { continue }
+                building.part.title = .Some(if is_repair { "$name Repairs" } else { "$name Construction" })
+                if projects_detail(projects, name, is_repair) is .Some(detail) { details.push((widget.breakdown.child_key(above.text, building.part.key.text).text, detail)) }
+            }
+        }
+    }
+    tree.details = details
+    views.shared.breakdown_of(on, options, look, move tree)?
+}
+/// The uses of the country's factories as parts: each what had come together by its last change and what its rate has given since.
+priv fn civilian_tree(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.PartTree needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let slot = views.shared.chosen_slot(options, on.world)?
+    let rows: Vec<u32> = rows_of_owner(work.answer(0)?, slot)
+    if rows.is_empty() { fail views.shared.not_recorded("The recording holds no civilian factory IC for ${options.country(views.shared.COUNTRY) ?? ""} at this hour") }
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let tree = views.shared.PartTree { format: views.shared.chosen_decimals(options, views.shared.IC_DECIMALS), whole: missing_figure(NO_USE_WHOLE) }
+    // By the words of the part above: the places among the rows. A part without anything is left out, with all below it.
+    let below: Map<str, Vec<u64>> = Map.new()
+    let figures: Vec<value.Value<value.number.Fixed>> = [given_by(answer, row.to_u64(), on.hour()) for row in rows]
+    for place in 0..rows.len() {
+        if use_word(names, facts.production.USE_PART, place) is .None { tree.whole = figures[place].clone(); continue }
+        if figures[place].is_zero() { continue }
+        let above = use_word(names, facts.production.USE_ABOVE, place) ?? ""
+        let held = below.remove(above) ?? []
+        held.push(place)
+        below.insert(above, held)
+    }
+    tree.parts = uses_below(names, figures, below, "")
+    tree
+}
+priv fn use_word(names: facts.kit.Names, column: u64, place: u64) -> Option<str> { if names.texts[column][place] is .Some(own) { text_of_name(own) } else { .None } }
+priv fn uses_below(names: facts.kit.Names, figures: [value.Value<value.number.Fixed>], below: Map<str, Vec<u64>>, path: str) -> Vec<views.shared.TreePart> {
+    let out: Vec<views.shared.TreePart> = []
+    let .Some(places) = below.get_view(path) else { return out }
+    for place in places.view_of() {
+        let word = use_word(names, facts.production.USE_PART, place) ?? ""
+        let part = widget.breakdown.Part { key: value.RowKey.of(word), name: views.shared.text_at(names, facts.production.USE_NAME, place, NO_USE_NAME), figure: figures[place].clone() }
+        if names.paints[facts.production.USE_PAINT][place] is .Some(paint) { part.paint = .Some(views.shared.paint_of(paint)) }
+        out.push(views.shared.TreePart { part, children: uses_below(names, figures, below, if path.is_empty() { word } else { "$path/$word" }) })
+    }
+    out
+}
+/// What a use was given in all by an hour. Rust: `totals::ic_at`.
+fn given_by(answer: facts.kit.Answer, row: u64, hour: i32) -> value.Value<value.number.Fixed> {
+    let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    let rate = if answer.is_nothing(facts.production.USE_IC, row) { nothing.clone() } else { answer.figure(facts.production.USE_IC, row) }
+    let banked = if answer.is_nothing(facts.production.USE_IC_SUM, row) { nothing } else { answer.figure(facts.production.USE_IC_SUM, row) }
+    let since: i32 = if answer.is_nothing(facts.production.USE_SINCE, row) { hour } else { answer.figures[facts.production.USE_SINCE].units[row].to_i32() }
+    let .Some(held) = banked.figure() else { return banked }
+    let hours = game.number.Wide.from_i64(std.num.max(hour.saturating_sub(since), 0).to_i64())
+    // Without a rate the hours since then are missing, whatever was missing before.
+    let lower: Option<value.Reason> = if rate is .Absent { reason, .. } { .Some(reason.clone()) } else if banked is .Part { reason, .. } { .Some(reason.clone()) } else { .None }
+    let units = held.trunc()
+    if !rate.is_absent() && !answer.is_nothing(facts.production.USE_IC, row) { units = units.wrapping_add(game.number.Wide.from_i64(answer.figures[facts.production.USE_IC].units[row]).wrapping_mul(hours)) }
+    let given = views.shared.ic_of_hours(units)
+    if given is .Known(x) && lower is .Some(why) { return bounded(x, why, .AtLeast) }
+    given
+}
+/// What construction spent takes the place of the factories that were set aside for it, split into new buildings and repairs. Where nobody
+/// recorded it, the factories stay and are called what they are.
+priv fn put_construction(on: views.shared.Ground, options: views.shared.Options, mut tree: views.shared.PartTree, mut work: views.shared.Work) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let place = tree.parts.find_index({ own => own.part.key.text == CONSTRUCTION_USE }) ?? tree.parts.len()
+    let spent: Option<views.shared.PartTree> = .None
+    if refusal_of(work, 1) is .None {
+        let look = views.shared.BreakdownLook { title: CIVILIAN_TITLE.clone(), label: "Used", scope: .Country { choose: CIVILIAN_CHOOSE.clone(), none: "The recording holds no construction spending for" }, form: .Parts }
+        let read = try views.shared.parts_tree(on, options, look, 1, facts.production.BUILT_IC, mut work)
+        match move read {
+            .Ok(own) => if own.whole is .Known(_) || is_something(own.whole) { spent = .Some(own) }
+            .Err(why) => { let _ = blocked_words(why)? }
+        }
+    }
+    let .Some(own) = spent else {
+        if place < tree.parts.len() {
+            tree.parts[place].part.name = words("Construction (Allocated)")
+            tree.parts[place].part.paint = .Some(.Series(0))
+            tree.parts[place].part.art = .None
+        }
+        return
+    }
+    let construction = views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(CONSTRUCTION_USE), name: words("Construction"), figure: own.whole.clone(), paint: .Some(.Series(0)), title: .Some("Construction IC") }, children: own.parts.clone() }
+    if place < tree.parts.len() { tree.parts[place] = construction } else {
+        let parts: Vec<views.shared.TreePart> = [construction]
+        for other in tree.parts { parts.push(other.clone()) }
+        tree.parts = parts
+    }
+    tree.whole = summed(tree.parts)
+}
+
+/// A project of the country as the list beside its building shows it.
+struct ListedProject { building: Option<str>, new: Option<value.Value<value.number.Fixed>>, repair: Option<value.Value<value.number.Fixed>>, started: i32, born: i32, id: u64, cells: Vec<widget.breakdown.DetailCell> }
+/// All projects of the page. Rust reads them anew at every hour too; a country has thousands late in a campaign.
+priv fn listed_projects(on: views.shared.Ground, mut work: views.shared.Work) -> Vec<ListedProject> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    // A log that cannot be told only lacks its lists.
+    if (try work.page(0)) is .Err(_) { return [] }
+    let rows: Vec<u32> = [row.first for row in work.page(0)?.rows]
+    if rows.is_empty() { return [] }
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    let page = work.page(0)?
+    let projects: Vec<ListedProject> = []
+    for place in 0..page.rows.len() { projects.push(listed_project(page.answer, page.rows[place], names, place)) }
+    projects
+}
+priv fn listed_project(answer: facts.kit.Answer, own: facts.kit.PageRow, names: facts.kit.Names, place: u64) -> ListedProject {
+    let row = own.first.to_u64()
+    let started: i32 = if answer.figure(facts.production.STARTED_AT, row).figure() is .Some(_) { answer.figures[facts.production.STARTED_AT].units[row].to_i32() } else { own.born }
+    let kind = use_word(names, facts.production.WORK_WORD, place) ?? ""
+    let cells: Vec<widget.breakdown.DetailCell> = [
+        .Words(views.shared.text_at(names, facts.production.PLACE_NAME, place, NO_PROJECT_FIGURE)), .Words(views.shared.text_at(names, facts.production.LEVELS_TEXT, place, NO_PROJECT_FIGURE))
+        .Figure(views.shared.figure_at(answer, facts.production.FACTORIES_ON_IT, row, NO_PROJECT_FIGURE))
+        .Status(views.shared.text_at(names, facts.production.STATUS_TEXT, place, NO_PROJECT_FIGURE), project_tone(facts.production.project_status(answer, row))), .Words(words(value.date.format_day(started)))
+    ]
+    ListedProject {
+        building: use_word(names, facts.production.BUILDING_NAME, place)
+        new: if kind == facts.production.NEW_WORK || kind == facts.production.BOTH_WORK { .Some(views.shared.figure_at(answer, facts.production.CONSTRUCTION_DONE, row, NO_PROJECT_FIGURE)) } else { .None }
+        repair: if kind == facts.production.REPAIR_WORK || kind == facts.production.BOTH_WORK { .Some(views.shared.figure_at(answer, facts.production.REPAIR_DONE, row, NO_PROJECT_FIGURE)) } else { .None }
+        started, born: own.born, id: own.id, cells
+    }
+}
+fn project_tone(status: facts.production.ProjectStatus) -> widget.core.Tone {
+    match status {
+        .Built | .Repaired | .RepairedAndBuilt | .Completed => .Positive
+        .Building | .Repairing => .Accent
+        .Removed | .Left => .Muted
+        _ => .Default
+    }
+}
+priv const PROJECT_HEADS: [str; 6] = ["Place", "IC", "Levels", "Factories", "Status", "Started"]
+/// The place of the factories in a row of the list. They are left out when no project has any.
+priv const FACTORIES_HEAD: u64 = 3
+/// The projects of a building, those that took the most first.
+fn projects_detail(listed: [ListedProject], building: str, repairs: bool) -> Option<widget.breakdown.Detail> {
+    let found: Vec<(u64, value.Value<value.number.Fixed>)> = []
+    for at in 0..listed.len() {
+        let own: view ListedProject = listed[at]
+        if own.building != .Some(building.clone()) { continue }
+        let amount = if repairs { own.repair.clone() } else { own.new.clone() }
+        if amount is .Some(figure) { found.push((at, figure.clone())) }
+    }
+    if found.is_empty() { return .None }
+    found.sort_by({ a, b => later_first(listed[a.0], a.1, listed[b.0], b.1) })
+    let has_factories = found.any({ own => is_known_figure(listed[own.0].cells[FACTORIES_HEAD - 1]) })
+    let heads: Vec<str> = [PROJECT_HEADS[at].clone() for at in 0..PROJECT_HEADS.len() if has_factories || at != FACTORIES_HEAD]
+    let rows: Vec<widget.breakdown.DetailRow> = []
+    for one in found {
+        let own: view ListedProject = listed[one.0]
+        let cells: Vec<widget.breakdown.DetailCell> = [own.cells[0].clone(), .Amount(one.1.clone())]
+        for next in 1..own.cells.len() { if has_factories || next != FACTORIES_HEAD - 1 { cells.push(own.cells[next].clone()) } }
+        rows.push(widget.breakdown.DetailRow { key: value.RowKey.of("${own.born}-${own.id}"), cells })
+    }
+    .Some(.Table(widget.breakdown.DetailTable { title: PROJECTS_LIST.clone(), columns: [widget.breakdown.DetailColumn { head: head.clone() } for head in heads], rows }))
+}
+priv fn is_known_figure(cell: widget.breakdown.DetailCell) -> bool { if cell is .Figure(own) { !own.is_absent() } else { true } }
+/// The larger amount first, then the later start, then the later number. One that is not known comes last.
+priv fn later_first(a: ListedProject, x: value.Value<value.number.Fixed>, b: ListedProject, y: value.Value<value.number.Fixed>) -> Ordering {
+    let by_amount: Ordering = if x.figure() is .Some(first) { if y.figure() is .Some(second) { std.Ord.cmp(second, first) } else { .Less } } else if y.figure() is .Some(_) { .Greater } else { .Equal }
+    by_amount.then(b.started.cmp(a.started)).then(b.id.cmp(a.id))
+}

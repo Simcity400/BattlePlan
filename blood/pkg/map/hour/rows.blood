@@ -114,6 +114,10 @@ priv fn RowsNews.pick(news: RowsNews, rows: RowsOfTable, run: TableInRun, wanted
 }
 
 fn RowsOfTable.nothing(table: record.file.TableId) -> RowsOfTable { RowsOfTable { table, keys: [], runs: [], chapters: [] } }
+/// The rows of one run that somebody has already, by their rising keys.
+fn RowsOfTable.alone(table: record.file.TableId, run: u32, keys: [record.file.Key]) -> RowsOfTable {
+    RowsOfTable { table, keys: keys.to_vec(), runs: [TableInRun { run, blocks: [], numbers: Vec.from_fn(keys.len()) { at => at.to_u32() }, rising: true, order: [], refused: .None }], chapters: [] }
+}
 
 /// Makes room for the rows of one run alone, as a view keeps them. Says whether its keys have to be read: they are not here, or the file
 /// has them elsewhere by now.

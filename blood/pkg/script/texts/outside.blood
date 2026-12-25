@@ -67,8 +67,10 @@ pub fn Texts.focus_icon(texts: Texts, mut x: Expander, tag: str, icons: content.
 
 /// The name of a military organisation, with its brackets, and the scopes to fill them in with.
 pub fn Texts.organisation_template(texts: Texts, mut x: Expander, organisation: u64) -> (str, script.triggers.EventScopes) fails { content.Refused } {
+    texts.look_at(.IndustrialOrganisations)
+    texts.look_at(.LexicalTokens)
     texts.whole(.IndustrialOrganisations)?
-    let rows = texts.rows()
+    let rows = texts.given.world.rows
     let .Some(at) = script.triggers.at_key(rows.industrial_organisations, uint.U128.from_u64(organisation)) else { fail refused("industrial organisations lacks organisation ${exe.build.hexadecimal(organisation)}") }
     let bytes = rows.industrial_organisations[at].name.clone()
     if bytes.is_empty() {

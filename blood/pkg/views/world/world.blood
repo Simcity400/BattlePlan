@@ -1,0 +1,289 @@
+/// How the countries of the world compare, and what goes on around all of them: scores, air forces, navies, nuclear weapons, land, political
+/// power, world tension and the weather.
+///
+/// Every picture stays as it is while its answers, names and options stay (`views.shared.made`): that is the usual frame, and costs a
+/// comparison for each answer. The work named with a view is what it does when one of them is another one.
+namespace views.world
+
+/// What `ask` asks stands with each view in the order of its questions: the first is what the view shows. Nobody asks for the countries:
+/// `Ground.world` and `Known.tenures` have them. A chart puts only the hours after its last whole step together anew.
+@derive(Copy, Eq)
+pub enum WorldView {
+    /// `game-score/lines`: the game's score over time, in all or of one part. Asks the lines of `Score`, and `GameScoreMultipliers`: a part that
+    /// the campaign multiplies by nothing gives way to the first one that counts, or says that every country has 0.
+    ScoreLines
+    /// `game-score/race`: the same at the hour, with army, navy and air as parts of the total. Asks `GameScores` and `GameScoreMultipliers`.
+    ScoreRace
+    /// `game-score/table`: all six scores, by faction if wanted. Asks `GameScores`, `GameScoreMultipliers` and `Factions` (F9).
+    ScoreTable
+    /// `air-force-size/lines`: aircraft, wings, manpower or worth over time, by type if wanted. Asks the lines of `AirForceParts`, and its rows for
+    /// what the types are called.
+    AirForceLines
+    /// `air-force-size/race` and `/mix`: the same at the hour, as a race and in shares. Both ask `AirForceParts`.
+    AirForceRace
+    AirForceMix
+    /// `navy-size/lines`: ships over time. Asks the lines of `NavySize`, counted in ships.
+    NavyLines
+    /// `navy-size/race`: asks `NavySize`, and `NavyClasses` for the parts of its bars. A click opens `NAVY_WINDOW`.
+    NavyRace
+    /// `navy-size/mix`: asks `NavyClasses`. The same window.
+    NavyMix
+    /// `nuclear-arsenal/lines`: asks the lines of `NuclearArsenal`.
+    NuclearLines
+    /// `nuclear-arsenal/race`: asks `NuclearArsenal`, and `NuclearTypes` for the parts of its bars.
+    NuclearRace
+    /// `nuclear-arsenal/mix`: asks `NuclearTypes`.
+    NuclearMix
+    /// `territory/lines` and `/race`: states, provinces, victory points or area, by who controls, owns or occupies them. They ask the lines and the
+    /// rows of `Territory`.
+    TerritoryLines
+    TerritoryRace
+    /// `territory/share`, `/ring` and `/mosaic`: the world as a whole of countries, each of its regions. They ask `TerritoryShare` and
+    /// `TerritoryRegions`. Occupied land has no regions.
+    TerritoryShare
+    TerritoryRing
+    TerritoryMosaic
+    /// `political-power/default`: asks the lines of `PoliticalPower`. One country alone has its area filled.
+    PowerLines
+    /// `political-power/country`: the same of the country in the header.
+    PowerCountry
+    /// `world-tension/events`: what raised or lowered it, the newest first. Asks a page of `ThreatEvents`, by `facts.world.THREAT_FILTER`.
+    TensionEvents
+    /// `world-tension/lines`: what each country adds, with a marker for each event. Asks the lines of `WorldTension`, and a page of `ThreatEvents`
+    /// with all events of the shown hours, unless the markers are off.
+    TensionLines
+    /// `world-tension/race`: the same at the hour, on both sides of zero. Asks the rows of `WorldTension`.
+    TensionRace
+    /// `world-tension/tension`: each country's part of the tension that is shown, stacked, up to 100%. Asks the lines of `WorldTension`.
+    TensionStack
+    /// `weather-by-region/default`: a lane for each region, coloured by what is worst there. Asks the lines of `Weather`, its rows for the names, and
+    /// `TerritoryRegions` for where the country is at home.
+    WeatherConditions
+    /// `weather-by-region/temperature`: the same with the mean temperature. Asks the lines of `WeatherTemperature`, its rows, and `TerritoryRegions`.
+    /// The first question of a page waits until the temperatures of the run are worked out (`facts.world.find_temperatures`).
+    WeatherTemperature
+    /// `weather-by-region/modifiers`: the same with one of the eight modifiers. Asks the lines of `WeatherModifiers`, the rows of `Weather` for the
+    /// names, `TerritoryRegions`, and `WeatherModifierNames` for the menu. Without a choice it shows the first.
+    WeatherModifiers
+}
+pub const WORLD_VIEWS: [WorldView; 26] = [
+    .ScoreLines, .ScoreRace, .ScoreTable, .AirForceLines, .AirForceRace, .AirForceMix, .NavyLines, .NavyRace, .NavyMix, .NuclearLines, .NuclearRace, .NuclearMix
+    .TerritoryLines, .TerritoryRace, .TerritoryShare, .TerritoryRing, .TerritoryMosaic, .PowerLines, .PowerCountry, .TensionEvents, .TensionLines, .TensionRace, .TensionStack
+    .WeatherConditions, .WeatherTemperature, .WeatherModifiers
+]
+/// The window with a country's fleets (`facts.naval.navy_orders`), asked for the key of the country's row.
+pub const NAVY_WINDOW: str = "naval:management"
+
+/// What a view says of itself. Asked once, when the list of all views is made. `line options` are window, endLabels, from, to and log.
+///
+/// | Kind and view | Title | Label | Family | Options, in their order | Prompt, for `country` |
+/// |---|---|---|---|---|---|
+/// | game-score/lines | Game Score | Lines Over Time | Chart | rankBy, top, follow, countries, legend, hidden | none |
+/// | game-score/race | Game Score | Race | Bars | rankBy, split ("Show Score Parts", on), top, follow, countries, legend (while split), hidden | none |
+/// | game-score/table | Game Score | Table | Table | rankBy, factions ("Sort By Faction", off), top, follow, countries | none |
+/// | air-force-size/lines | Air Force Size | Lines | Chart | measure, ownership ("Count For"), split ("Split By Aircraft Type", off, unless manpower), top, follow, countries, window, endLabels and log (while not split), axis, from, to, legend, hidden | none |
+/// | air-force-size/race | Air Force Size | Race | Bars | measure, ownership, split ("Split Bars By Aircraft Type"), top, follow, countries, legend (while split), hidden | none |
+/// | air-force-size/mix | Air Force Size | Mix | Bars | measure, ownership, top, follow, countries, showAs, barLabels, legend, hidden | none |
+/// | navy-size/lines | Navy Size | Lines | Chart | ownership ("Count Fleets For"), top, follow, countries, line options, legend, hidden | none |
+/// | navy-size/race | Navy Size | Race | Bars | ownership, grouping ("Group By"), top, follow, countries, legend, hidden | none |
+/// | navy-size/mix | Navy Size | Mix | Bars | ownership, grouping, top, follow, countries, showAs, barLabels, legend, hidden | none |
+/// | nuclear-arsenal/lines | Nuclear Arsenal | Lines | Chart | top, follow, countries, line options, legend, hidden | none |
+/// | nuclear-arsenal/race | Nuclear Arsenal | Race | Bars | split ("Show Weapon Types", on), top, follow, countries, legend (while split), hidden | none |
+/// | nuclear-arsenal/mix | Nuclear Arsenal | Mix | Bars | top, follow, countries, showAs, barLabels, legend, hidden | none |
+/// | territory/lines | Territory | Lines | Chart | measure, rule, top, follow, countries, window, endLabels, log, axis, from, to, legend, hidden | none |
+/// | territory/race | Territory | Race | Bars | measure, rule, top, follow, countries | none |
+/// | territory/share | Territory | Share | Breakdown | measure, rule, top, countries, follow, labels on the bar | none |
+/// | territory/ring | Territory | Ring | Breakdown | measure, rule, top, countries, follow, labels on the ring, showLegend, hidden | none |
+/// | territory/mosaic | Territory | Mosaic | Breakdown | measure, rule, top, countries, follow, legend, hidden | none |
+/// | political-power/default | Political Power | Lines | Chart | top, follow, countries, window, area ("Area Fill", on), endLabels, decimals (0), from, to, log, legend, hidden | none |
+/// | political-power/country | Political Power | One Country | Chart | country, window, area, endLabels, decimals, from, to, log, legend, hidden | Choose a country to see its political power. |
+/// | world-tension/events | World Tension | Threat Events | Table | search, country | none |
+/// | world-tension/lines | World Tension | Contribution Lines | Chart | top, follow, countries, markers ("Threat Markers", on), legend, hidden | none |
+/// | world-tension/race | World Tension | Contributions Race | Bars | top, follow, countries, hidden | none |
+/// | world-tension/tension | World Tension | Contributions Over Time | Chart | top (9), follow, countries, window, endLabels, legend, hidden | none |
+/// | weather-by-region/default | Weather By Region | Conditions | Lanes | country, regions, laneOrder, hidden, window (the last month), legend | Choose A Country |
+/// | weather-by-region/temperature | Weather By Region | Temperature | Lanes | the same | the same |
+/// | weather-by-region/modifiers | Weather By Region | Modifiers | Lanes | country, modifier, regions, laneOrder, window (the last month), legend | the same |
+pub fn WorldView.sheet(view: WorldView) -> views.shared.Sheet {
+    match view {
+        .ScoreLines => sheet_of(("game-score", "Game Score"), "lines", "Lines Over Time", .Chart, joined_offers([[rank_by_option()], ranked_offers(), legend_offers()]))
+        .ScoreRace => sheet_of(("game-score", "Game Score"), "race", "Race", .Bars, joined_offers([[rank_by_option(), toggle_offer(views.shared.SPLIT, "Show Score Parts", true)], ranked_offers(), split_legend_offers()]))
+        .ScoreTable => sheet_of(("game-score", "Game Score"), "table", "Table", .Table, joined_offers([[rank_by_option(), toggle_offer(BY_FACTION, "Sort By Faction", false)], ranked_offers()]))
+        .AirForceLines => sheet_of(AIR_FORCE, "lines", "Lines", .Chart, joined_offers([[force_measure_option(), force_owner_option(), force_split_option("Split By Aircraft Type")], ranked_offers(), views.shared.split_line_chart_options(), legend_offers()]))
+        .AirForceRace => sheet_of(AIR_FORCE, "race", "Race", .Bars, joined_offers([[force_measure_option(), force_owner_option(), force_split_option("Split Bars By Aircraft Type")], ranked_offers(), split_legend_offers()]))
+        .AirForceMix => sheet_of(AIR_FORCE, "mix", "Mix", .Bars, joined_offers([[force_measure_option(), force_owner_option()], ranked_offers(), views.shared.mix_options(), legend_offers()]))
+        .NavyLines => sheet_of(NAVY, "lines", "Lines", .Chart, joined_offers([[navy_owner_option()], ranked_offers(), line_offers(), legend_offers()]))
+        .NavyRace => sheet_of(NAVY, "race", "Race", .Bars, joined_offers([[navy_owner_option(), navy_grouping_option()], ranked_offers(), legend_offers()]))
+        .NavyMix => sheet_of(NAVY, "mix", "Mix", .Bars, joined_offers([[navy_owner_option(), navy_grouping_option()], ranked_offers(), views.shared.mix_options(), legend_offers()]))
+        .NuclearLines => sheet_of(NUCLEAR, "lines", "Lines", .Chart, joined_offers([ranked_offers(), line_offers(), legend_offers()]))
+        .NuclearRace => sheet_of(NUCLEAR, "race", "Race", .Bars, joined_offers([[toggle_offer(views.shared.SPLIT, "Show Weapon Types", true)], ranked_offers(), split_legend_offers()]))
+        .NuclearMix => sheet_of(NUCLEAR, "mix", "Mix", .Bars, joined_offers([ranked_offers(), views.shared.mix_options(), legend_offers()]))
+        .TerritoryLines => sheet_of(LAND, "lines", "Lines", .Chart, joined_offers([land_offers(), ranked_offers(), views.shared.line_chart_options(), legend_offers()]))
+        .TerritoryRace => sheet_of(LAND, "race", "Race", .Bars, joined_offers([land_offers(), ranked_offers()]))
+        .TerritoryShare => sheet_of(LAND, "share", "Share", .Breakdown, joined_offers([land_offers(), part_offers(), [views.shared.labels_on_bar_option()]]))
+        .TerritoryRing => sheet_of(LAND, "ring", "Ring", .Breakdown, joined_offers([land_offers(), part_offers(), [views.shared.labels_on_ring_option(), views.shared.show_legend_option(), views.shared.hidden_option()]]))
+        .TerritoryMosaic => sheet_of(LAND, "mosaic", "Mosaic", .Breakdown, joined_offers([land_offers(), part_offers(), legend_offers()]))
+        .PowerLines => sheet_of(POWER, "default", "Lines", .Chart, joined_offers([ranked_offers(), power_offers()]))
+        .PowerCountry => prompted(sheet_of(POWER, "country", "One Country", .Chart, joined_offers([[views.shared.country_option()], power_offers()])), "Choose a country to see its political power.")
+        .TensionEvents => sheet_of(TENSION, "events", "Threat Events", .Table, [views.shared.search_option(), views.shared.country_option()])
+        .TensionLines => sheet_of(TENSION, "lines", "Contribution Lines", .Chart, joined_offers([ranked_offers(), [toggle_offer(MARKERS, "Threat Markers", true)], legend_offers()]))
+        .TensionRace => sheet_of(TENSION, "race", "Contributions Race", .Bars, joined_offers([ranked_offers(), [views.shared.hidden_option()]]))
+        .TensionStack => sheet_of(TENSION, "tension", "Contributions Over Time", .Chart, joined_offers([[views.shared.shown_option(), views.shared.follow_option(), views.shared.countries_option()], views.shared.area_options(), legend_offers()]))
+        .WeatherConditions => weather_sheet("default", "Conditions", region_offers(.Weather))
+        .WeatherTemperature => weather_sheet("temperature", "Temperature", region_offers(.WeatherTemperature))
+        .WeatherModifiers => weather_sheet("modifiers", "Modifiers", [
+            views.shared.country_option(), modifier_option(), weather_regions_option(.Weather), views.shared.lane_order_option(weather_regions(.Weather)), views.shared.window_option(views.shared.LAST_MONTH), views.shared.legend_option()
+        ])
+    }
+}
+/// The kinds of widgets with several views, and their titles.
+priv const AIR_FORCE: (str, str) = ("air-force-size", "Air Force Size")
+priv const NAVY: (str, str) = ("navy-size", "Navy Size")
+priv const NUCLEAR: (str, str) = ("nuclear-arsenal", "Nuclear Arsenal")
+priv const LAND: (str, str) = ("territory", "Territory")
+priv const POWER: (str, str) = ("political-power", "Political Power")
+priv const TENSION: (str, str) = ("world-tension", "World Tension")
+priv fn sheet_of(kind: (str, str), view: str, label: str, family: views.shared.Family, move offers: Vec<views.shared.Offer>) -> views.shared.Sheet { views.shared.Sheet { kind: kind.0.clone(), view: view.clone(), title: kind.1.clone(), label: label.clone(), family, offers } }
+/// The same with what is said while no country is chosen.
+priv fn prompted(move sheet: views.shared.Sheet, words: str) -> views.shared.Sheet { views.shared.Sheet { prompt: .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: words.clone() }), ..sheet } }
+priv fn weather_sheet(view: str, label: str, move offers: Vec<views.shared.Offer>) -> views.shared.Sheet { prompted(sheet_of(("weather-by-region", "Weather By Region"), view, label, .Lanes, offers), "Choose A Country") }
+priv fn joined_offers(move groups: Vec<Vec<views.shared.Offer>>) -> Vec<views.shared.Offer> {
+    let out: Vec<views.shared.Offer> = []
+    for group in move groups { for own in move group { out.push(move own) } }
+    out
+}
+priv fn ranked_offers() -> Vec<views.shared.Offer> { [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()] }
+priv fn part_offers() -> Vec<views.shared.Offer> { [views.shared.top_option(), views.shared.countries_option(), views.shared.follow_option()] }
+priv fn land_offers() -> Vec<views.shared.Offer> { [land_measure_option(), land_rule_option()] }
+priv fn legend_offers() -> Vec<views.shared.Offer> { [views.shared.legend_option(), views.shared.hidden_option()] }
+/// Bars have a legend while they are split.
+priv fn split_legend_offers() -> Vec<views.shared.Offer> { [views.shared.legend_option().shown(views.shared.on(views.shared.SPLIT)), views.shared.hidden_option()] }
+priv fn line_offers() -> Vec<views.shared.Offer> { joined_offers([[views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()], views.shared.plain_axis_options(), [views.shared.log_scale_option()]]) }
+priv fn power_offers() -> Vec<views.shared.Offer> {
+    let first: Vec<views.shared.Offer> = [views.shared.window_option(views.shared.WHOLE_TIME), toggle_offer(AREA_FILL, "Area Fill", true), views.shared.end_labels_option(), views.shared.decimals_option()]
+    joined_offers([first, views.shared.plain_axis_options(), [views.shared.log_scale_option()], legend_offers()])
+}
+priv fn region_offers(regions: facts.all.Dataset) -> Vec<views.shared.Offer> {
+    [
+        views.shared.country_option(), weather_regions_option(regions), views.shared.lane_order_option(weather_regions(regions)), views.shared.hidden_option(), views.shared.window_option(views.shared.LAST_MONTH), views.shared.legend_option()
+    ]
+}
+
+/// Puts the view's questions among those of the page. Asked again when an option, a country or the room of the widget changes, not in a frame.
+pub fn WorldView.ask(view: WorldView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let reach = views.shared.chart_reach(options, on.room)
+    match view {
+        .ScoreLines => {
+            let _ = asks.lines(.Score, reach)
+            let _ = asks.rows(.GameScoreMultipliers)
+        }
+        .ScoreRace => {
+            let _ = asks.rows(.GameScores)
+            let _ = asks.rows(.GameScoreMultipliers)
+        }
+        .ScoreTable => {
+            let _ = asks.rows(.GameScores)
+            let _ = asks.rows(.GameScoreMultipliers)
+            let _ = asks.rows(.Factions)
+        }
+        .AirForceLines => {
+            let _ = asks.lines(force_dataset(options), reach)
+            let _ = asks.rows(force_dataset(options))
+        }
+        .AirForceRace | .AirForceMix => { let _ = asks.rows(force_dataset(options)) }
+        .NavyLines => { let _ = asks.lines(.NavySize { measure: .Ships, owner: navy_owner(options) }, reach) }
+        .NavyRace => {
+            let _ = asks.rows(.NavySize { measure: .Ships, owner: navy_owner(options) })
+            let _ = asks.rows(navy_dataset(options))
+        }
+        .NavyMix => { let _ = asks.rows(navy_dataset(options)) }
+        .NuclearLines => { let _ = asks.lines(.NuclearArsenal, reach) }
+        .NuclearRace => {
+            let _ = asks.rows(.NuclearArsenal)
+            let _ = asks.rows(.NuclearTypes)
+        }
+        .NuclearMix => { let _ = asks.rows(.NuclearTypes) }
+        .TerritoryLines => { let _ = asks.lines(.Territory { measure: land_measure(options), rule: land_rule(options) }, reach) }
+        .TerritoryRace => { let _ = asks.rows(.Territory { measure: land_measure(options), rule: land_rule(options) }) }
+        .TerritoryShare | .TerritoryRing | .TerritoryMosaic => {
+            let _ = asks.rows(.TerritoryShare { measure: land_measure(options), rule: land_rule(options) })
+            let _ = asks.rows(.TerritoryRegions { measure: land_measure(options), rule: if land_rule(options) == .Owned { .Owned } else { .Controlled } })
+        }
+        .PowerLines | .PowerCountry => { let _ = asks.lines(.PoliticalPower, reach) }
+        .TensionEvents => { let _ = asks.page(.ThreatEvents, views.shared.log_ask(options, on, [], .Some(views.shared.LogCountries { column: facts.world.THREAT_FILTER, option: views.shared.COUNTRY.clone() }))) }
+        .TensionLines => {
+            let _ = asks.lines(.WorldTension, reach)
+            if options.toggle(MARKERS) { let _ = asks.page(.ThreatEvents, facts.kit.PageAsk { limit: std.u32.MAX }) }
+        }
+        .TensionRace => { let _ = asks.rows(.WorldTension) }
+        .TensionStack => { let _ = asks.lines(.WorldTension, reach) }
+        .WeatherConditions => {
+            let _ = asks.lines(.Weather, reach)
+            let _ = asks.rows(.Weather)
+            ask_home(mut asks)
+        }
+        .WeatherTemperature => {
+            let _ = asks.lines(.WeatherTemperature, reach)
+            let _ = asks.rows(.WeatherTemperature)
+            ask_home(mut asks)
+        }
+        .WeatherModifiers => {
+            let _ = asks.lines(.WeatherModifiers, reach)
+            let _ = asks.rows(.Weather)
+            ask_home(mut asks)
+            let _ = asks.rows(.WeatherModifierNames)
+        }
+    }
+}
+/// Where the chosen country holds states.
+priv fn ask_home(mut asks: views.shared.Asks) { let _ = asks.rows(.TerritoryRegions { measure: .States, rule: .Controlled }) }
+
+/// The picture out of the answers.
+pub fn WorldView.make(view: WorldView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .ScoreLines => score_lines(options, on, mut work)?
+        .ScoreRace => score_race(options, on, mut work)?
+        .ScoreTable => score_table(options, on, mut work)?
+        .AirForceLines => force_lines(options, on, mut work)?
+        .AirForceRace => force_race(options, on, mut work)?
+        .AirForceMix => force_mix(options, on, mut work)?
+        .NavyLines => navy_lines(options, on, mut work)?
+        .NavyRace => navy_race(options, on, mut work)?
+        .NavyMix => navy_mix(options, on, mut work)?
+        .NuclearLines => nuclear_chart(options, on, mut work)?
+        .NuclearRace => nuclear_race(options, on, mut work)?
+        .NuclearMix => nuclear_mix(options, on, mut work)?
+        .TerritoryLines => land_lines(options, on, mut work)?
+        .TerritoryRace => land_race(options, on, mut work)?
+        .TerritoryShare => land_breakdown(options, on, .Parts, mut work)?
+        .TerritoryRing => land_breakdown(options, on, .Ring, mut work)?
+        .TerritoryMosaic => land_breakdown(options, on, .Mosaic, mut work)?
+        .PowerLines => power_lines(options, on, false, mut work)?
+        .PowerCountry => power_lines(options, on, true, mut work)?
+        .TensionEvents => threat_table(options, on, mut work)?
+        .TensionLines => tension_lines(options, on, mut work)?
+        .TensionRace => tension_race(options, on, mut work)?
+        .TensionStack => tension_stack(options, on, mut work)?
+        .WeatherConditions => weather_lanes(options, on, condition_look(), mut work)?
+        .WeatherTemperature => weather_lanes(options, on, temperature_look(), mut work)?
+        .WeatherModifiers => modifier_lanes(options, on, mut work)?
+    }
+}
+
+/// The word and the colour of every condition of the weather, by its number, for the lanes and for the window of a battle.
+///
+///     let tile = views.world.condition_tiles()[std.arena.Ordinal.index(condition)]      // tile.category
+pub fn condition_tiles() -> Vec<views.shared.TileCode> { [views.shared.TileCode { units: std.arena.Ordinal.index(condition).to_i64(), category: condition_category(condition) } for condition in facts.world.CONDITIONS] }
+priv fn condition_category(condition: facts.world.Condition) -> widget.heat.Category {
+    let (key, label) = (condition.word(), condition.label())
+    match condition {
+        .Clear => widget.heat.Category.on_ramp(key, label, .Diverging, per_mille(500))
+        .ArcticWater => widget.heat.Category { key, label, paint: .Some(.Series(16)) }
+        .LightRain => widget.heat.Category.on_ramp(key, label, .Sequential, per_mille(350))
+        .Snow => widget.heat.Category { key, label, paint: .Some(.Series(14)) }
+        .HeavyRain => widget.heat.Category.on_ramp(key, label, .Sequential, per_mille(850))
+        .Sandstorm => widget.heat.Category { key, label, paint: .Some(.Series(3)) }
+        .Blizzard => widget.heat.Category { key, label, paint: .Some(.Series(7)) }
+    }
+}
+priv fn per_mille(units: i64) -> value.number.Fixed { value.number.Fixed.from_i64(units, 3) ?? value.number.Fixed.ZERO }

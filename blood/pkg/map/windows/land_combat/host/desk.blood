@@ -1,0 +1,377 @@
+/// What the writer of a window works with: the rows of its hour, who looks, the game's files and texts.
+namespace map.windows.land_combat.host
+
+/// It holds only views: copy it freely. A window finds in `frame` the columns that its own list of reads names, and those of `DESK_READS`.
+@derive(Copy)
+pub struct Desk {
+    pub at: record.file.RunHour
+    pub world: map.world.World
+    pub frame: view record.derive.Frame
+    pub links: view record.derive.Links
+    /// Who looks, what he sees, and of which battles he is told.
+    pub viewer: view map.reads.Viewer
+    pub vision: view map.reads.Vision
+    pub engagements: view map.reads.Engagements
+    /// Which countries the air pass of midnight has visited.
+    pub rosters: view map.cards.AirRosters
+    pub words: map.windows.land_combat.texts.Wording
+    pub flags: view FlagKeys
+    /// The modifiers of the recording. Where it has none, each question about them is refused with the reason.
+    pub definitions: view map.windows.land_combat.texts.Definitions
+    pub asked: view WindowAsk
+    commanders: view Result<map.windows.land_combat.texts.Commanders, str>
+    medals: view Result<content.military.unit_medals.Medals, str>
+    /// The tag of the country that looks, or why it has none: `own_tag`.
+    tag: view Result<str, str>
+    /// None unless `wants_scripts` says that the window needs them.
+    scripts: Option<script.texts.Texts>
+    effects: script.effects.Lent
+    events: view Map<Vec<u8>, Result<content.events.Event, str>>
+    program: Option<view exe.auxiliary.Tables>
+    /// Not 0 once a sprite was asked for whose picture was not read yet.
+    lacks: view std.sync.Atomic<u32>
+}
+/// The still map and the rows, for the questions that cards and windows share.
+pub fn Desk.rows(desk: Desk) -> map.cards.RowsGiven from { desk } { map.cards.RowsGiven { world: desk.world, frame: desk.frame, links: desk.links } }
+/// What the game's program says of the interface, such as the colours of a chart.
+pub fn Desk.program_tables(desk: Desk) -> view exe.auxiliary.Tables from { desk } fails { content.Refused } {
+    let .Some(own) = desk.program else { fail content.Refused { why: "executable metadata unavailable; choose the game folder" } }
+    own
+}
+
+/// What stays in the room while the tables that it comes from stay the same.
+struct Known {
+    definitions: map.windows.land_combat.texts.Definitions
+    commanders: Result<map.windows.land_combat.texts.Commanders, str>
+    /// Whether the commanders are missing only because the still map did not have them yet.
+    awaits_commanders: bool = false
+    /// The medals of divisions, read when the first card of one asks.
+    medals: Result<content.military.unit_medals.Medals, str>
+    has_medals: bool = false
+}
+
+/// The columns that every window needs besides its own: names and flags of countries, modifiers.
+pub const DESK_READS: [record.derive.Reads; 8] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag original_tag original_tag_reference" }
+    record.derive.Reads { table: .Politics, columns: "ruling_party" }
+    record.derive.Reads { table: .PoliticalParties, columns: "token" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+/// Traits and levels, settled with the recording's modifiers.
+pub fn Desk.commanders(desk: Desk) -> view map.windows.land_combat.texts.Commanders from { desk } fails { content.Refused } { map.windows.land_combat.texts.known(desk.commanders)? }
+/// The medals of divisions, for the card of one. Refused everywhere else.
+pub fn Desk.medals(desk: Desk) -> view content.military.unit_medals.Medals from { desk } fails { content.Refused } { map.windows.land_combat.texts.known(desk.medals)? }
+/// The game's texts with scripts in them, for the country that looks. Refused in a window that did not ask for them.
+pub fn Desk.texts(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } {
+    let .Some(own) = desk.scripts else { fail content.Refused { why: NO_SCRIPTS.clone() } }
+    own
+}
+priv const NO_SCRIPTS: str = "the scripts' world of the hour was not read for this window"
+/// What the effects of scripts are told with: `source` is where they stand in the files, `country` the one they are told to. Ask `Speech.want_scripts` before: what this lacks the room reads after the writing, and
+/// has it written again.
+fn Desk.telling(desk: Desk, source: str, country: u32) -> script.effects.Telling from { desk, source } fails { content.Refused } {
+    let .Some(own) = desk.scripts else { fail content.Refused { why: NO_SCRIPTS.clone() } }
+    script.effects.Telling { texts: script.texts.Texts { country, viewer: .Some(country), ..own }, lent: desk.effects, source, perspective: country }
+}
+/// An event of the files, for which `Speech.want_event` was asked before. The first time it is refused, and read after the writing.
+fn Desk.event(desk: Desk, id: Vec<u8>) -> view content.events.Event from { desk } fails { content.Refused } {
+    let .Some(read) = desk.events.get_view(id) else { fail content.Refused { why: "event ${std.text.from_utf8_lossy(id)} was not read yet" } }
+    map.windows.land_combat.texts.known(read)?
+}
+/// The tag of the country that looks, whose wording counts, or why it has none.
+pub fn Desk.viewing_tag(desk: Desk) -> Result<str, str> { desk.tag.to_owned() }
+/// The tag of the country with a slot, out of the rows that are there, for `Desk.tag`.
+fn own_tag(frame: record.derive.Frame, slot: u32) -> Result<str, str> {
+    let found = try frame.available<record.tables.domains.world.CountryRow>()
+    if found is .Ok(there) {
+        for row in there.rows {
+            if row.canonical_slot != slot { continue }
+            return match (try std.text.from_utf8_slice(row.tag)) { .Ok(tag) => .Ok(tag), .Err(_) => .Err("the viewing country's tag is not UTF-8") }
+        }
+    }
+    .Err("the viewing country has no Countries row")
+}
+
+/// Whether the interface has a sprite with a picture, and how large one frame of it is. Asking for it also has it read when it is not there yet.
+pub fn Desk.has_sprite(desk: Desk, name: str) -> bool { desk.sprite_size(name) is .Some(_) }
+/// Notes that a sprite is still to be read, for a window that opens waits for it.
+priv fn Desk.nothing_yet(desk: Desk, art: map.gui.sprites.Art, id: map.gui.files.SpriteId) -> Option<[f32; 2]> {
+    if art.is_awaited(id) { note_lack(desk.lacks) }
+    .None
+}
+priv fn note_lack(cell: std.sync.Atomic<u32>) { let _ = cell.fetch_or(1u32, .Relaxed) }
+pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> {
+    let .Some(art) = desk.words.art else { return .None }
+    let .Some(id) = art.find(name) else { return .None }
+    let .Some(info) = art.sprite(id) else { return desk.nothing_yet(art, id) }
+    if info.missing is .Some(_) || !info.refusals.is_empty() || info.frames < 0 { return .None }
+    // Some kinds have a size of their own, whatever their picture's is.
+    match info.kind {
+        .Progress { size, .. } => .Some([size[0].to_f32(), size[1].to_f32()])
+        .CorneredTile { size, .. } => .Some([size[0].to_f32(), size[1].to_f32()])
+        .Tile { size } => .Some([size[0].to_f32(), size[1].to_f32()])
+        .Resizeable => {
+            let .Some(facts) = desk.world.basis().interface.registry.sprite(name) else { return .None }
+            if facts.kind is .Resizeable(own) { .Some([own.view().size[0].to_f32(), own.view().size[1].to_f32()]) } else { .None }
+        }
+        _ => if art.sheet(id) is .Some(sheet) { .Some(sheet.frame_size()) } else { .None }
+    }
+}
+
+/// The picture that the game gives a design of planes, for the sprite of a widget: a sprite's name, or `air_texture:` and the path of a file. None: it has none.
+///
+/// The choice rests on the pools of pictures that countries, factions and continents have, and on technologies. That rule is written in `campaign.content` for the names of designs, which the map cannot ask yet: until
+/// somebody hands it in, this refuses with the app's words for artwork that is not there.
+pub fn Desk.design_picture(desk: Desk, variant: record.tables.domains.economy.VariantDefinitionRow, key: str) -> Option<str> fails { content.Refused } { fail content.Refused { why: "air combat equipment artwork was not prepared" } }
+
+/// The name of a province as the game calls a battle there: its own, that of its town, of its state, of its region.
+pub fn Desk.province_name(desk: Desk, province: u32) -> str fails { content.Refused } {
+    if renamed(desk.frame, province)? is .Some(name) {
+        return desk.words.token(name, []) catch { content.Refused { why } => fail content.Refused { why: "province $province's recorded rename: $why" } }
+    }
+    let place = desk.frame.spot(.Provinces, record.file.Key { high: 0, low: province.to_u64() })
+    let state: Option<u32> = if place is .Some(own) { .Some(own.number(PROVINCE_STATE).to_u32()) } else { .None }
+    let tag = desk.town_tag(province, state) catch { content.Refused { why } => fail content.Refused { why: "province $province's qualified victory point key needs a tag, but $why" } }
+    let own = "${tag}_VICTORY_POINTS_$province"
+    let shared = "VICTORY_POINTS_$province"
+    let key: Option<str> = if desk.words.texts.defines(own) { .Some(own) } else if desk.words.texts.get(shared) is .Some(_) { .Some(shared) } else { .None }
+    if key is .Some(town) {
+        let text = desk.words.say(town, [])?
+        if !text.is_empty() { return text }
+    }
+    // `town_tag` has refused a province without a row.
+    let number = state ?? 0
+    if number != 0 {
+        let names = desk.state_names(number) catch { content.Refused { why } => fail content.Refused { why: "province $province's state display name: $why" } }
+        return map.windows.land_combat.texts.state_text(desk.words, names)?
+    }
+    let .Some(id) = desk.region_of(province) else { return "$province" }
+    let .Some(area) = desk.world.basis().regions.get_view(id) else { return "$province" }
+    desk.words.say(area.name_key, []) catch { content.Refused { why } => fail content.Refused { why: "province $province's region name: $why" } }
+}
+/// The columns that `province_name` and `naval_title` ask, for whoever calls them.
+pub const PLACE_READS: [record.derive.Reads; 10] = [
+    record.derive.Reads { table: .Provinces, columns: "state victory_points" }
+    record.derive.Reads { table: .ProvinceNames, columns: "name" }
+    record.derive.Reads { table: .States, columns: "owner custom_name owner_name" }
+    record.derive.names.READS[0], record.derive.names.READS[1], record.derive.names.READS[2], record.derive.names.READS[3]
+    record.derive.names.READS[4], record.derive.names.READS[5], record.derive.names.READS[6]
+]
+priv const PROVINCE_STATE: u64 = record.derive.column_at(.Provinces, "state")
+priv const PROVINCE_POINTS: u64 = record.derive.column_at(.Provinces, "victory_points")
+priv const RENAMED: u64 = record.derive.column_at(.ProvinceNames, "name")
+priv const STATE_OWNER: u64 = record.derive.column_at(.States, "owner")
+priv const STATE_CUSTOM: u64 = record.derive.column_at(.States, "custom_name")
+priv const STATE_OWNERS: u64 = record.derive.column_at(.States, "owner_name")
+
+/// The name that the recording gives a province, or none. Refused where nobody knows whether it has one.
+priv fn renamed(frame: record.derive.Frame, province: u32) -> Option<Vec<u8>> fails { content.Refused } {
+    if frame.spot(.ProvinceNames, record.file.Key { high: 0, low: province.to_u64() }) is .Some(own) {
+        let name = own.bytes(RENAMED).to_vec()
+        return if name.is_empty() { .None } else { .Some(name) }
+    }
+    let why = if frame.table(.ProvinceNames) is .Some(held) {
+        match held.stand {
+            .Complete => return .None
+            .Truncated { missing } => "the ProvinceNames table is truncated this hour ($missing rows not reached) and holds no row for it"
+            .Unavailable { reason } => "the ProvinceNames table is unavailable this hour ($reason)"
+            .NotRecorded { capture } => "the ProvinceNames table is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
+        }
+    } else { "the ProvinceNames table is unavailable this hour (${record.derive.NOT_SELECTED})" }
+    fail content.Refused { why: "province $province's recorded rename is unknown: $why" }
+}
+/// The tag that the names of a province's town begin with: that of the owner of its state, as he began.
+priv fn Desk.town_tag(desk: Desk, province: u32, held: Option<u32>) -> str fails { content.Refused } {
+    let .Some(state) = held else { fail content.Refused { why: "province $province has no Provinces row" } }
+    let slot: u32 = 0
+    let subject = "the country at index 0, which a province without a state qualifies with"
+    if state != 0 {
+        let .Some(row) = desk.frame.spot(.States, record.file.Key { high: 0, low: state.to_u64() }) else {
+            fail content.Refused { why: if desk.frame.is_complete(.States) { "state $state has no States row" } else { "the States table is incomplete this hour, so state $state's owner is unknown" } }
+        }
+        let owner = row.number(STATE_OWNER).to_u32()
+        if owner != 0 {
+            let .Some(found) = desk.links.slot(owner) else {
+                fail content.Refused { why: if desk.frame.is_complete(.CountryLinks) { "state $state's owner link $owner has no CountryLinks row" } else { "the CountryLinks table is incomplete this hour, so state $state's owner link $owner is unresolved" } }
+            }
+            slot = found
+        }
+        subject = "state $state's owner (slot $slot)"
+    }
+    record.derive.names.original_or_own_tag(desk.frame, slot) catch { record.Invalid { why } => fail content.Refused { why: "$subject: $why" } }
+}
+/// The names that a state has at the hour and in its file.
+fn Desk.state_names(desk: Desk, state: u32) -> map.windows.land_combat.texts.StateNames fails { content.Refused } {
+    let .Some(row) = desk.frame.spot(.States, record.file.Key { high: 0, low: state.to_u64() }) else {
+        fail content.Refused { why: if desk.frame.is_complete(.States) { "state $state has no States row" } else { "the States table is incomplete this hour, so state $state's names are unknown" } }
+    }
+    let .Some(definition) = desk.world.basis().states.get(state) else { fail content.Refused { why: "state $state has no content definition" } }
+    map.windows.land_combat.texts.StateNames { id: state, custom: row.bytes(STATE_CUSTOM).to_vec(), owner: row.bytes(STATE_OWNERS).to_vec(), recorded_language: desk.world.basis().language.clone(), key: definition.name_key.clone() }
+}
+/// The number of the strategic region that a province lies in. The files' last one counts.
+fn Desk.region_of(desk: Desk, province: u32) -> Option<u32> {
+    let found: Option<u32> = .None
+    desk.world.basis().regions.for_each { id, area => if area.provinces.contains(province) { found = .Some(id) } }
+    found
+}
+/// The name of a battle at sea in a province (Rust: `naval_title`).
+pub fn Desk.naval_title(desk: Desk, province: u32) -> str fails { content.Refused } {
+    let name = desk.battle_place(province) catch { content.Refused { why } => fail content.Refused { why: "Naval battle title: $why" } }
+    map.base.localised(desk.words.texts, "NAVAL_BATTLE_TITLE", [("NAME", .Text(name))]) catch { content.Refused { why } => fail content.Refused { why: "Naval battle title: $why" } }
+}
+/// The place that gives a battle at sea its name: the most important town near it, or else its region.
+priv fn Desk.battle_place(desk: Desk, province: u32) -> str fails { content.Refused } {
+    let basis = desk.world.basis()
+    let naming = script.texts.rules.BattleNaming { width: basis.geometry.width.to_i32(), factor: desk.naval_rule("BATTLE_NAME_VP_FACTOR")?, cutoff: desk.naval_rule("BATTLE_NAME_VP_CUTOFF")? }
+    let .Some(id) = desk.region_of(province) else { fail content.Refused { why: "province $province is in no strategic region of the content" } }
+    let .Some(area) = basis.regions.get_view(id) else { fail content.Refused { why: "province $province is in no strategic region of the content" } }
+    let picked = naming.pick(province, desk.named_after(area), { place => basis.geometry.map_position(place) ?? [0, 0] }, { place => desk.victory_points(place)? })?
+    if picked is .Some(town) { return desk.province_name(town)? }
+    desk.words.say(area.name_key, []) catch { content.Refused { why } => fail content.Refused { why: "strategic region ${area.id}'s name: $why" } }
+}
+priv fn Desk.naval_rule(desk: Desk, name: str) -> i64 fails { content.Refused } {
+    desk.world.basis().rules.fixed5("NNavy", name) catch { failure => fail content.Refused { why: "NNavy.$name: ${failure.why}" } }
+}
+priv fn Desk.victory_points(desk: Desk, province: u32) -> i32 fails { content.Refused } {
+    if desk.frame.spot(.Provinces, record.file.Key { high: 0, low: province.to_u64() }) is .Some(own) { return own.number(PROVINCE_POINTS).to_i32() }
+    fail content.Refused { why: if desk.frame.is_complete(.Provinces) { "province $province has no Provinces row" } else { "the Provinces table is incomplete this hour, so province $province's victory points are unknown" } }
+}
+/// The provinces whose towns may give a region's battles their names: all of every state that has a province in the region, in the order in which the region
+/// names one of them first (Rust: `battle_name_candidates`). Provinces without a pixel on the map do not count.
+priv fn Desk.named_after(desk: Desk, area: content.map.regions.StrategicRegion) -> Vec<u32> {
+    let basis = desk.world.basis()
+    let state_of: Map<u32, u32> = Map.new()
+    basis.states.definitions().for_each { id, state => for own in state.provinces { if basis.geometry.map_position(own) is .Some(_) { state_of.insert(own, id) } } }
+    let (states, out): (Set<u32>, Vec<u32>) = (Set.new(), [])
+    for own in area.provinces {
+        let .Some(id) = state_of.get_cloned(own) else { continue }
+        if !states.insert(id) { continue }
+        let .Some(state) = basis.states.get(id) else { continue }
+        let seen: Set<u32> = Set.new()
+        for one in state.provinces { if basis.geometry.map_position(one) is .Some(_) && seen.insert(one) { out.push(one) } }
+    }
+    out
+}
+
+/// On which side the country that looks stands: 0 when it is among these countries, else 1. `side` is what a refusal calls them.
+pub fn viewing_side(countries: [u32], side: str, links: record.derive.Links, viewer: u32) -> u64 fails { content.Refused } {
+    let unresolved: Option<u32> = .None
+    for raw in countries {
+        let slot = links.slot(raw)
+        if slot == .Some(viewer) { return 0 }
+        if slot is .None && unresolved is .None { unresolved = .Some(raw) }
+    }
+    if unresolved is .Some(raw) { fail content.Refused { why: "the viewing country's combat side is unavailable: $side primary country $raw has no CountryLinks row" } }
+    1
+}
+
+/// Which flag of the atlas each country shows at the hour.
+pub struct FlagKeys {
+    /// By the country's number, rising.
+    keys: Vec<(u32, Result<str, str>)>
+    /// Why countries may be missing.
+    incomplete: Option<str>
+    /// Why there are none at all.
+    unavailable: Option<str>
+}
+/// Reads them all at once. `art` says which flags there are pictures of.
+pub fn FlagKeys.read(frame: record.derive.Frame, art: map.gui.sprites.Flags) -> FlagKeys {
+    read_flag_keys(frame, { key => art.contains(key) }) catch { record.Invalid { why } => FlagKeys { keys: [], incomplete: .None, unavailable: .Some(why) } }
+}
+/// How far a table can be believed: a reason why it has no rows at all, or why some may be missing.
+priv enum Standing { Whole, Partly(str), Gone(str) }
+priv fn standing(frame: record.derive.Frame, table: record.tables.Table) -> Standing {
+    let checked = try frame.check_complete(table)
+    let .Err(refused) = checked else { return .Whole }
+    let has_rows = if frame.table(table) is .Some(held) { held.stand.has_rows() } else { false }
+    if has_rows { .Partly(refused.why.clone()) } else { .Gone(refused.why.clone()) }
+}
+priv fn Standing.why(own: Standing) -> Option<str> { match own { .Whole => .None, .Partly(why) => .Some(why.clone()), .Gone(why) => .Some(why.clone()) } }
+priv fn read_flag_keys(frame: record.derive.Frame, exists: (str) -> bool) -> FlagKeys fails { record.Invalid } {
+    let out = FlagKeys { keys: [], incomplete: .None, unavailable: .None }
+    let (links, countries) = (standing(frame, .CountryLinks), standing(frame, .Countries))
+    for table in [links, countries] {
+        if table is .Gone(why) {
+            out.unavailable = .Some(why.clone())
+            return out
+        }
+        if out.incomplete is .None { out.incomplete = table.why() }
+    }
+    let lacks = (standing(frame, .CountryAppearance), standing(frame, .Politics), standing(frame, .PoliticalParties))
+    // When two rows claim a slot the later one counts.
+    let by_slot: Map<u32, u64> = Map.new()
+    let rows = frame.available<record.tables.domains.world.CountryRow>()?.rows
+    for at in 0..rows.len() { by_slot.insert(rows[at].canonical_slot, at) }
+    for link in frame.available<record.tables.domains.world.CountryLinkRow>()?.rows {
+        let .Some(at) = by_slot.get_cloned(link.canonical_slot) else { continue }
+        let owner = rows[at].id
+        if owner.to_i32() <= 0 { continue }
+        let chain = flag_chain(frame, owner, rows[at].tag, lacks.0.why(), lacks.1.why(), lacks.2.why())?
+        let key = chain.candidates.find_index({ own => exists(own) })
+        out.keys.push((link.id, if key is .Some(first) { .Ok(chain.candidates[first].clone()) } else { .Err(chain.refusal.clone() ?? "country has no resolved flag artwork") }))
+    }
+    out
+}
+priv const RULING_PARTY: u64 = record.derive.column_at(.Politics, "ruling_party")
+priv const PARTY_GROUP: u64 = record.derive.column_at(.PoliticalParties, "token")
+/// The names of a country's flag, the best first. Where a row is missing from a table that is not whole, the table's own reason tells why.
+priv fn flag_chain(frame: record.derive.Frame, owner: u32, tag: [u8], looks: Option<str>, politics: Option<str>, parties: Option<str>) -> record.derive.names.FlagChain fails { record.Invalid } {
+    let look = frame.find_available<record.tables.domains.presentation.CountryAppearanceRow>(owner.to_u64())?
+    let appearance: Option<record.derive.names.FlagAppearance> = if look is .Some(own) { .Some(record.derive.names.FlagAppearance { cosmetic: own.cosmetic_tag.clone(), reference: own.original_tag_reference.clone(), original: own.original_tag.clone() }) } else { .None }
+    let government = frame.spot(.Politics, record.file.Key { high: 0, low: owner.to_u64() })
+    let ruling: Option<Option<u32>> = if government is .Some(own) { .Some(if own.state(RULING_PARTY) == .Value { .Some(own.number(RULING_PARTY).to_u32()) } else { .None }) } else { .None }
+    let party: Option<u32> = if ruling is .Some(own) { own } else { .None }
+    let group: Option<Vec<u8>> = if party is .Some(id) && frame.spot(.PoliticalParties, record.derive.pair_key(owner, id)) is .Some(own) { .Some(own.bytes(PARTY_GROUP).to_vec()) } else { .None }
+    let inputs = record.derive.names.FlagInputs { appearance, ruling, group }
+    let chain = inputs.chain(owner, tag)
+    let knows_look = if inputs.appearance is .Some(own) { std.bytes.is_valid_utf8(own.cosmetic) } else { false }
+    let late: Option<str> = if inputs.appearance is .None { looks } else if !knows_look { .None } else if inputs.ruling is .None { politics } else if party is .Some(_) && inputs.group is .None { parties } else { .None }
+    if late is .Some(why) { chain.refusal = .Some(why.clone()) }
+    chain
+}
+/// The flag of a country by its number, for `Field.Flag` and `flag_in_text`.
+pub fn FlagKeys.key(flags: FlagKeys, country: u32) -> str fails { content.Refused } {
+    if flags.unavailable is .Some(why) { fail content.Refused { why: why.clone() } }
+    let .Some(at) = flags.place(country) else { fail content.Refused { why: flags.incomplete.clone() ?? "no combat flag resolves for country $country (the hour's country rows or the content's flag artwork lack it)" } }
+    match flags.keys[at].1 { .Ok(key) => key.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
+}
+priv fn FlagKeys.place(flags: FlagKeys, country: u32) -> Option<u64> {
+    let at = flags.keys.view_of().partition_point({ own => own.0 < country })
+    if at < flags.keys.len() && flags.keys[at].0 == country { .Some(at) } else { .None }
+}
+/// The flag of the first of these countries that the hour knows. None: it knows none of them.
+pub fn FlagKeys.first(flags: FlagKeys, countries: [u32]) -> Option<Result<str, str>> {
+    if countries.len() == 0 { return .None }
+    if flags.unavailable is .Some(why) { return .Some(.Err(why.clone())) }
+    for country in countries { if flags.place(country) is .Some(at) { return .Some(flags.keys[at].1.clone()) } }
+    if flags.incomplete is .Some(why) { .Some(.Err(why.clone())) } else { .None }
+}
+
+/// What changes while a window is written: one for each room.
+pub struct Speech {
+    /// Brackets in texts, and what they lacked.
+    pub expander: script.texts.Expander
+    /// The names of countries at the hour.
+    names: map.cards.CountryWords
+    /// What the windows of regions go on from.
+    regions: map.windows.regions.RegionRoom
+    /// The effects of scripts, and what telling them lacked.
+    teller: script.effects.Describer
+    /// The events that somebody asked for and nobody had read.
+    wanted_events: Vec<Vec<u8>> = []
+    /// Whether somebody asked for the scripts' world.
+    wants_scripts: bool = false
+}
+pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new(), names: map.cards.CountryWords.new(), regions: map.windows.regions.RegionRoom.new(), teller: script.effects.Describer.new() } }
+/// Has the room read the scripts' world, if it did not yet, and write once more.
+fn Speech.want_scripts(mut speech: Speech) { speech.wants_scripts = true }
+/// The same for an event, which nobody tells of without telling what it does.
+fn Speech.want_event(mut speech: Speech, id: Vec<u8>) {
+    speech.wanted_events.push(id.clone())
+    speech.wants_scripts = true
+}

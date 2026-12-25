@@ -15,6 +15,10 @@ priv fn World.owned_by(world: World, mut notes: Notes, link: u32, slot: u32) -> 
 
 /// How many levels of a building a state or country has. `provincial`: whether it stands in provinces; nothing if nobody knows.
 fn World.levels_of(world: World, mut notes: Notes, token: u32, provincial: Option<bool>, target: Target) -> i32 fails { Failure } {
+    world.look_at(.StateBuildings)
+    world.look_at(.ProvinceBuildings)
+    world.look_at(.States)
+    world.look_at(.Provinces)
     let sum: i32 = 0
     let states = provincial != .Some(true)
     let provinces = provincial != .Some(false)
@@ -58,12 +62,14 @@ priv fn level_at(rows: [record.tables.domains.economy.BuildingRow], location: u3
 
 /// The number of a resource in the recording, by the token of its name.
 fn World.resource_index(world: World, mut notes: Notes, token: u32) -> Option<u32> fails { Failure } {
+    world.look_at(.ResourceDefinitions)
     world.whole_hour(mut notes, .ResourceDefinitions)?
     for row in world.rows.resource_definitions { if row.token == token && row.active != 0 { return .Some(row.id) } }
     .None
 }
 /// How much of a resource a state or country has.
 fn World.resource_amount(world: World, facts: Facts, mut notes: Notes, index: u32, token: u32, target: Target) -> i64 fails { Failure } {
+    world.look_at(.CountryResources)
     match target {
         .Country(slot) => {
             world.whole_hour(mut notes, .CountryResources)?
@@ -91,6 +97,9 @@ priv fn World.state_resource(world: World, facts: Facts, mut notes: Notes, state
 
 /// What the amount of a resource in a state is made of. `with_origin`: with what the state's roads and supply add.
 pub fn World.resource_operands(world: World, facts: Facts, mut notes: Notes, state: u32, resource: u32, controller: Option<u32>, with_origin: bool) -> content.tables.state_resources.ResourceOperands fails { Failure } {
+    world.look_at(.StateResourceInputs)
+    world.look_at(.StateResources)
+    world.look_at(.StateBaseResources)
     let database = facts.buildings.of(mut notes) catch { why => fail why.within("the state resource amounts are unavailable") }
     world.whole(mut notes, .StateResourceInputs)?
     let .Some(at) = at_number(world.rows.state_resource_inputs, state) else { fail notes.input(.StateResourceInputs, "", .Some(.State(state)), "state $state has no recorded resource inputs") }
@@ -112,8 +121,9 @@ pub fn World.resource_operands(world: World, facts: Facts, mut notes: Notes, sta
 }
 /// Whether a supply route reaches the state. The recorder reads it only now and then, so it counts for that hour alone.
 priv fn World.supply_route(world: World, mut notes: Notes, input: record.tables.domains.economy.StateResourceInputRow) -> bool fails { Failure } {
+    world.look_at(.SliceReads)
     let why = "no slice read was recorded"
-    if world.rows.state(.SliceReads).refusal(.SliceReads, world.hour()) is .Some(refusal) { why = refusal } else if at_key(world.rows.slice_reads, pair(record.tables.Table.StateResourceInputs.id().to_u32(), input.state)) is .Some(at) {
+    if world.refusal(.SliceReads) is .Some(refusal) { why = refusal } else if at_key(world.rows.slice_reads, pair(record.tables.Table.StateResourceInputs.id().to_u32(), input.state)) is .Some(at) {
         let sample = world.rows.slice_reads[at].sample_hour
         if sample == world.hour() { return input.supply_route != 0 }
         why = "read at hour $sample"
@@ -122,6 +132,8 @@ priv fn World.supply_route(world: World, mut notes: Notes, input: record.tables.
 }
 /// What the state's buildings give of the resource.
 fn World.building_grants(world: World, database: Building, mut notes: Notes, state: u32, resource: u32, controller: Option<u32>) -> i64 fails { Failure } {
+    world.look_at(.StateBuildings)
+    world.look_at(.CountryBuildingResources)
     world.whole(mut notes, .StateBuildings)?
     let (first, until) = rows_of(world.rows.state_buildings, state, { row => row.location })
     let buildings = [(row.building_type, row.healthy_level) for row in world.rows.state_buildings[first..until]]
@@ -149,7 +161,8 @@ fn World.building_grants(world: World, database: Building, mut notes: Notes, sta
 }
 /// Which of the buildings give the resource, and how much each level. Nothing: `grant_lists` has to work it out, or say why it can't.
 fn World.given_by(world: World, database: Building, buildings: [(u32, i16)], resource: u32) -> Option<Vec<(u32, i64)>> {
-    if !world.rows.is_complete(.LexicalTokens) || !world.has_clear_names(database) { return .None }
+    world.look_at(.LexicalTokens)
+    if !world.is_complete(.LexicalTokens) || !world.has_clear_names(database) { return .None }
     let tokens = world.rows.lexical_tokens.view_of()
     let .Some(wanted) = at_number(tokens, resource) else { return .None }
     let given: Vec<(u32, i64)> = []
@@ -178,6 +191,7 @@ priv fn World.has_clear_names(world: World, database: Building) -> bool {
 }
 priv fn World.is_single(world: World, name: [u8]) -> bool { if world.places_called(.Tokens, name) is .Some(found) { found.0 == found.1 } else { true } }
 priv fn World.resource_active(world: World, token: u32) -> bool {
+    world.look_at(.ResourceDefinitions)
     let active = false
     for row in world.rows.resource_definitions { if row.token == token { active = row.active != 0 } }
     active
@@ -185,6 +199,7 @@ priv fn World.resource_active(world: World, token: u32) -> bool {
 
 /// How many follow the ideology.
 fn World.ideology_support(world: World, mut notes: Notes, group: [u8], target: Target) -> i64 fails { Failure } {
+    world.look_at(.PoliticalParties)
     let .Country(slot) = target else { fail notes.refuse("reads only a country scope (mask 4)") }
     world.whole_hour(mut notes, .PoliticalParties)?
     let total: i64 = 0
@@ -203,6 +218,7 @@ fn World.ideology_support(world: World, mut notes: Notes, group: [u8], target: T
 
 /// The token of the continent on which the state lies; 0 is none.
 fn World.continent_token(world: World, mut notes: Notes, state: u32) -> u32 fails { Failure } {
+    world.look_at(.States)
     world.whole(mut notes, .States)?
     let .Some(at) = at_number(world.rows.states, state) else { fail notes.refuse("state $state is not recorded") }
     match world.rows.states[at].continent {
@@ -214,6 +230,9 @@ fn World.continent_token(world: World, mut notes: Notes, state: u32) -> u32 fail
 
 /// Whether the state is part of the land around its owner's capital.
 fn World.in_home_area(world: World, facts: Facts, mut notes: Notes, state: u32) -> bool fails { Failure } {
+    world.look_at(.States)
+    world.look_at(.Politics)
+    world.look_at(.Provinces)
     world.whole(mut notes, .States)?
     let .Some(at) = at_number(world.rows.states, state) else { fail notes.refuse("home area state is absent") }
     let raw = world.rows.states[at].owner
@@ -249,6 +268,10 @@ fn World.in_home_area(world: World, facts: Facts, mut notes: Notes, state: u32) 
 
 /// Whether the computer plays the country.
 fn World.is_ai(world: World, mut notes: Notes, slot: u32) -> bool fails { Failure } {
+    world.look_at(.SimulationFeatures)
+    world.look_at(.RaidCountryInputs)
+    world.look_at(.HumanControllers)
+    world.look_at(.Players)
     world.whole(mut notes, .SimulationFeatures)?
     if world.rows.simulation_features.len() != 1 { fail notes.input(.SimulationFeatures, "", .None, "simulation features lacks its singleton") }
     if world.rows.simulation_features[0].human_ai != 0 { return true }
@@ -270,6 +293,7 @@ fn World.is_ai(world: World, mut notes: Notes, slot: u32) -> bool fails { Failur
 
 /// Whether the country shares its research in the group of that name.
 fn World.shares_technology(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
+    world.look_at(.ResearchModifiers)
     world.whole(mut notes, .ResearchModifiers)?
     let token: Option<u32> = if name.len() == 0 { .Some(0) } else { world.token_of(mut notes, name)? }
     let witness: Option<u32> = .None
@@ -293,17 +317,20 @@ fn World.shares_technology(world: World, mut notes: Notes, slot: u32, name: [u8]
 }
 
 fn World.capitulated(world: World, mut notes: Notes, slot: u32) -> bool fails { Failure } {
+    world.look_at(.Capitulation)
     let .Some(raw) = world.raw_country(mut notes, slot) else { fail notes.refuse("Countries lacks the capitulation scope country") }
     world.whole(mut notes, .Capitulation)?
     if at_number(world.rows.capitulation, raw) is .Some(at) { world.rows.capitulation[at].capitulated != 0 } else { fail notes.input(.Capitulation, "capitulated", .Some(.Country(slot)), "capitulation not recorded for the country") }
 }
 /// Whether the country is a major power, as the game writes it down while the country is at war.
 fn World.major(world: World, mut notes: Notes, slot: u32) -> u8 fails { Failure } {
+    world.look_at(.WarOverviewCountries)
     let .Some(raw) = world.raw_country(mut notes, slot) else { fail notes.refuse("Countries lacks the major scope country") }
     world.whole(mut notes, .WarOverviewCountries)?
     if at_number(world.rows.war_overview_countries, raw) is .Some(at) { world.rows.war_overview_countries[at].major } else { fail notes.input(.WarOverviewCountries, "major", .Some(.Country(slot)), "whether the country is a major is recorded only while it is at war") }
 }
 fn World.has_war(world: World, mut notes: Notes, slot: u32) -> bool fails { Failure } {
+    world.look_at(.WarRelations)
     if !world.enemies(mut notes, slot)?.is_empty() { return true }
     world.whole(mut notes, .WarRelations)?
     for row in world.rows.war_relations {
@@ -317,6 +344,8 @@ fn World.has_war(world: World, mut notes: Notes, slot: u32) -> bool fails { Fail
 
 /// How near the country is to giving up.
 fn World.surrender_progress(world: World, facts: Facts, mut notes: Notes, slot: u32) -> i64 fails { Failure } {
+    world.look_at(.Capitulation)
+    world.look_at(.CountryGameScoreInputs)
     let .Some(raw) = world.raw_country(mut notes, slot) else { fail notes.refuse("Countries lacks the surrender scope country") }
     let own: Option<content.tables.Store> = .Some(.Country(slot))
     world.whole(mut notes, .Capitulation)?
@@ -357,6 +386,7 @@ pub fn surrender(row: record.tables.domains.politics.CapitulationRow, country: r
 
 /// What stability and war support are made of.
 fn World.stability_inputs(world: World, mut notes: Notes, slot: u32) -> view record.tables.domains.politics.CountryStabilityInputRow from { world } fails { Failure } {
+    world.look_at(.CountryStabilityInputs)
     let own: Option<content.tables.Store> = .Some(.Country(slot))
     let .Some(raw) = world.raw_country(mut notes, slot) else {
         world.whole(mut notes, .Countries)?
@@ -385,6 +415,7 @@ fn Evaluator.stability_value(mut e: Evaluator, given: Given, slot: u32, support:
 
 /// `modifier@name`: the sum of a country's modifiers, as far as it is recorded.
 priv fn Evaluator.modifier_value(mut e: Evaluator, given: Given, slot: u32, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> i64 fails { Failure } {
+    given.world.look_at(.ModifierDefinitions)
     let inside = e.builtin_scope(given, .Country(slot), operand, scopes)?
     let token: u32 = 0
     if operand.target is .Some(target) { token = fixed_round(e.number_of(given, target.view(), inside, .None)?).to_u32() }
@@ -401,12 +432,14 @@ priv fn Evaluator.modifier_value(mut e: Evaluator, given: Given, slot: u32, oper
 }
 /// How a state bears its occupation, if it was read in this very hour.
 priv fn World.resistance(world: World, mut notes: Notes, state: u32) -> view record.tables.domains.politics.StateResistanceRow from { world } fails { Failure } {
+    world.look_at(.StateResistance)
     world.fresh(mut notes, .StateResistance)?
     world.whole(mut notes, .StateResistance)?
     if at_number(world.rows.state_resistance, state) is .Some(at) { world.rows.state_resistance[at] } else { fail notes.lost_reference(.StateResistance, .Some(.State(state))) }
 }
 /// Variables that the game works out for a state, and a country's modifiers. Nothing: this is none of them.
 fn Evaluator.builtin_value(mut e: Evaluator, given: Given, store: content.tables.Store, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> Option<i64> fails { Failure } {
+    given.world.look_at(.States)
     let name = lossy(operand.name)
     if store is .Country(slot) && name == "modifier" { return .Some(e.modifier_value(given, slot, operand, scopes)?) }
     let .State(state) = store else { return .None }
@@ -441,6 +474,9 @@ fn Evaluator.builtin_value(mut e: Evaluator, given: Given, store: content.tables
 
 /// Arrays that the game keeps itself: their length at -1, else the entry at that place. Nothing: this is none of them.
 fn Evaluator.builtin_array(mut e: Evaluator, given: Given, store: content.tables.Store, name: str, at: i32) -> Option<i64> fails { Failure } {
+    given.world.look_at(.SimulationFeatures)
+    given.world.look_at(.StateCores)
+    given.world.look_at(.States)
     let world = given.world
     let countries = false
     let values: Vec<u32> = []

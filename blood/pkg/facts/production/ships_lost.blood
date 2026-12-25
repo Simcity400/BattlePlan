@@ -1,0 +1,265 @@
+/// The finding behind equipment losses: ships that were sunk, whose rows live for one hour, what each design cost when the recording saw it
+/// first, who built it, and from when on something is missing in what was lost.
+///
+/// Designs are named here by the number that the tables of losses give them, the upper half of their number elsewhere.
+namespace facts.production
+
+/// An entry of the game's list of sunk ships counts so many ships of a design from this hour on; of several for one entry the highest holds.
+/// `signature`, `check`: which entry it is. They stay the same over a load, after which the game lists all that ever sank once more.
+/// `design`: one more than its number, or 0 when the list names none. A count of 0 only says that the country is in the list.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSunk { pub hour: i32, pub slot: u32, pub country: u32, pub signature: u64, pub check: u64, pub design: u64, pub count: i64 }
+/// What a design cost to build when that was recorded first, in hundred-thousandths of an IC.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCost { pub design: u32, pub hour: i32, pub cost: i64 }
+/// A country that builds a design anew. Its price is what all of them spent on it, so whoever asks one looks at their rows alone.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundMaker { pub design: u32, pub country: u32 }
+
+/// A design of convoys, from the hour on in which the recording had it first.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundConvoyDesign { pub hour: i32, pub design: u32 }
+/// What the recording says of its own count of losses, from this hour on, gathered since the run's second hour; that of the first stands alone.
+/// Where a run read the last hour of the one before again, a line shows that hour as the run before has it, and nothing of it counts. `counted_from`, `withheld_from`: as the recorder told them.
+/// `unread`: which sources were not read at some hour. `why`: one more than the place in `texts` of the first thing that is missing, or 0.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLossCount { pub hour: i32, pub counted_from: Option<i32>, pub withheld_from: Option<i32>, pub unread: u8, pub why: u32 }
+/// Only a part of this hour was counted. `is_first`: it is the run's first, and nothing but its beginning is missing. `stands`: the second, which
+/// says the same as the first did; it counts only on a line that begins the run with it.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPartHour { pub hour: i32, pub is_first: bool, pub stands: bool }
+/// A country of which the recording says from this hour on how its losses are counted. `ended_from`: from when on a lend-lease exchange
+/// ended unread. `why`: one more than the place of the reason why its losses on land are not whole, or 0. The first hour stands alone here too.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLossCountry { pub hour: i32, pub slot: u32, pub country: u32, pub ended_from: Option<i32>, pub why: u32 }
+
+/// `sunk`, `counts`, `parts`: by hour. `costs`: by design. `makers`: by design and country. `convoys`: designs of convoys with the hour in
+/// which each was seen, by hour. `countries`: by slot, country and hour.
+@derive(Eq, record.rows.Value)
+pub struct ShipsLost {
+    pub sunk: Vec<FoundSunk>
+    pub costs: Vec<FoundCost>
+    pub makers: Vec<FoundMaker>
+    pub convoys: Vec<FoundConvoyDesign>
+    pub counts: Vec<FoundLossCount>
+    pub parts: Vec<FoundPartHour>
+    pub countries: Vec<FoundLossCountry>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn ShipsLost.nothing() -> ShipsLost { ShipsLost { sunk: [], costs: [], makers: [], convoys: [], counts: [], parts: [], countries: [], texts: [] } }
+impl facts.sweep.Lasting for ShipsLost {
+    fn name() -> str { "ships-lost" }
+    fn version() -> u32 { 3 }
+    fn is_sound(found: ShipsLost, first: i32, through: i32) -> bool {
+        let (sunk, convoys, counts, parts): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([one.hour for one in found.sunk], [one.hour for one in found.convoys], [one.hour for one in found.counts], [one.hour for one in found.parts])
+        for at in 1..std.num.max(found.costs.len(), 1) { if found.costs[at].design <= found.costs[at - 1].design { return false } }
+        for at in 1..std.num.max(found.makers.len(), 1) { let (a, b) = (found.makers[at - 1], found.makers[at]); if (b.design, b.country) <= (a.design, a.country) { return false } }
+        for at in 1..std.num.max(found.countries.len(), 1) { let (a, b) = (found.countries[at - 1], found.countries[at]); if (b.slot, b.country, b.hour) <= (a.slot, a.country, a.hour) { return false } }
+        // A ship may go down in an hour behind the end of the run: its list said so before.
+        facts.sweep.in_hours(sunk, first, std.i32.MAX) && facts.sweep.in_hours(convoys, first, through) && facts.sweep.in_hours(counts, first, through) && facts.sweep.in_hours(parts, first, through)
+            && found.counts.all({ one => one.why.to_u64() <= found.texts.len() }) && found.countries.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() <= found.texts.len() })
+    }
+    fn memory(found: ShipsLost) -> u64 { facts.sweep.list_bytes(found.sunk) + facts.sweep.list_bytes(found.costs) + facts.sweep.list_bytes(found.makers) + facts.sweep.list_bytes(found.convoys) + facts.sweep.list_bytes(found.counts) + facts.sweep.list_bytes(found.parts) + facts.sweep.list_bytes(found.countries) + facts.sweep.texts_bytes(found.texts) }
+}
+
+const SUNK_HOUR: facts.kit.Field = facts.kit.SHIP_LOSSES.field("sink_hour")
+const SUNK_DESIGN: facts.kit.Field = facts.kit.SHIP_LOSSES.field("variant")
+const SUNK_COUNT: facts.kit.Field = facts.kit.SHIP_LOSSES.field("count")
+const SUNK_CHECK: facts.kit.Field = facts.kit.SHIP_LOSSES.field("check")
+const COUNT_LAND: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("land")
+const COUNT_UNGROUPED: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("ungrouped")
+const COUNT_DRAIN: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("drain")
+const COUNT_UNREAD: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("unread")
+const COUNTED_FROM: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("counted_from")
+const WITHHELD_FROM: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("withheld_from")
+const ENDED_FROM: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("ended_from")
+const DRAIN_STATE: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("drain_state")
+const SUNK_READS: [facts.kit.Field; 15] = [SUNK_HOUR, SUNK_DESIGN, SUNK_COUNT, SUNK_CHECK, COUNT_LAND, COUNT_UNGROUPED, COUNT_DRAIN, COUNT_UNREAD, COUNTED_FROM, WITHHELD_FROM, ENDED_FROM, DRAIN_STATE, STAT_COST, DESIGN_FLAGS, facts.kit.PRODUCTION_TOTALS.rows()]
+const NOTHING_SAID: FoundLossCount = FoundLossCount { hour: 0, counted_from: .None, withheld_from: .None, unread: 0, why: 0 }
+/// The flag of a design that is a convoy's.
+priv const CONVOY_FLAG: i64 = 1
+/// What the recorder says when nothing but the first hour of a run was counted in part.
+priv const FIRST_HOUR_PARTIAL: str = record.tables.domains.economy.EQUIPMENT_DESTRUCTION_PARTIAL_REASON
+
+/// A ship as the game's list had it last.
+@derive(Copy)
+priv struct ListedShip { count: i64 }
+pub struct ShipSweep {
+    found: ShipsLost
+    /// By slot, country, signature and check.
+    ships: Map<(u32, u32, u64, u64), ListedShip>
+    costs: Set<u32>
+    convoys: Set<u32>
+    /// By row of the production totals: whether its country was noted as a maker.
+    makers: Vec<bool>
+    /// The run's own row as it was read last.
+    row: Vec<Option<i64>>
+    drain: Vec<u8>
+    count: FoundLossCount
+    countries: Map<(u32, u32), FoundLossCountry>
+    /// The run's first hour, and whether the count was read in a later one.
+    first: Option<i32>
+    is_later: bool
+    /// The second hour, while the first one is being looked at.
+    next: i32
+}
+pub fn ShipSweep.new() -> ShipSweep { ShipSweep { found: ShipsLost.nothing(), ships: Map.new(), costs: Set.new(), convoys: Set.new(), makers: [], row: [], drain: [], count: NOTHING_SAID, countries: Map.new(), first: .None, is_later: false, next: std.i32.MAX } }
+pub fn ShipSweep.found(mut sweep: ShipSweep) -> ShipsLost {
+    let found = std.mem.replace(mut sweep.found, ShipsLost.nothing())
+    found.sunk.sort_by_key { one => one.hour }
+    found.costs.sort_by_key { one => one.design }
+    found.makers.sort_by_key { one => (one.design, one.country) }
+    found.makers.dedup()
+    found.countries.sort_by_key { one => (one.slot, one.country, one.hour) }
+    found
+}
+impl facts.sweep.Sweep for ShipSweep {
+    fn reads(sweep: ShipSweep) -> Vec<facts.kit.Field> { let _ = sweep.count; [field for field in SUNK_READS] }
+    fn hour(mut sweep: ShipSweep, mut past: facts.sweep.Past) {
+        for row in news(past, facts.kit.SHIP_LOSSES) { sweep.list_ship(past.at(facts.kit.SHIP_LOSSES), past.hour, row) }
+        let first = sweep.first ?? past.hour
+        sweep.first = .Some(first)
+        sweep.next = if past.hour == first { first.saturating_add(1) } else { std.i32.MAX }
+        let is_anew = !sweep.is_later && past.hour > first && past.at(facts.kit.EQUIPMENT_LOSS_COVERAGE).complete()
+        if is_anew {
+            sweep.is_later = true
+            sweep.count = NOTHING_SAID
+            sweep.countries.clear()
+        }
+        for row in if is_anew { past.at(facts.kit.EQUIPMENT_LOSS_COVERAGE).rows() } else { news(past, facts.kit.EQUIPMENT_LOSS_COVERAGE) } {
+            let coverage: view facts.kit.TableAt = past.at(facts.kit.EQUIPMENT_LOSS_COVERAGE)
+            let key = coverage.key(row)
+            if key.low == std.u64.MAX { sweep.take_count(coverage, past.hour, past.whole, is_anew, row) } else { sweep.take_country(coverage, past.hour, row) }
+        }
+        let stats: view facts.kit.TableAt = past.at(facts.kit.VARIANT_STATS)
+        for row in news(past, facts.kit.VARIANT_STATS) {
+            let .Some(design) = record.tables.derived.EquipmentLossTotalRow.variant_id(stats.key(row).low) else { continue }
+            if sweep.costs.contains(design) { continue }
+            if stats.number(STAT_COST, row) is .Some(cost) && cost >= 0 { let _ = sweep.costs.insert(design); sweep.found.costs.push(FoundCost { design, hour: past.hour, cost }) }
+        }
+        let definitions: view facts.kit.TableAt = past.at(facts.kit.VARIANT_DEFINITIONS)
+        for row in news(past, facts.kit.VARIANT_DEFINITIONS) {
+            if (definitions.number(DESIGN_FLAGS, row) ?? 0) & CONVOY_FLAG == 0 { continue }
+            if record.tables.derived.EquipmentLossTotalRow.variant_id(definitions.key(row).low) is .Some(design) && sweep.convoys.insert(design) { sweep.found.convoys.push(FoundConvoyDesign { hour: past.hour, design }) }
+        }
+        let totals: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_TOTALS)
+        for row in news(past, facts.kit.PRODUCTION_TOTALS) {
+            while sweep.makers.len() <= row.to_u64() { sweep.makers.push(false) }
+            if sweep.makers[row.to_u64()] { continue }
+            sweep.makers[row.to_u64()] = true
+            let key = totals.key(row)
+            if key.low.to_u8() != NEW { continue }
+            if record.tables.derived.EquipmentLossTotalRow.variant_id((key.high << 56) | (key.low >> 8)) is .Some(design) { sweep.found.makers.push(FoundMaker { design, country: (key.high >> 8).to_u32() }) }
+        }
+    }
+    /// The second hour is looked at also when nothing moved in it.
+    fn wake(sweep: ShipSweep) -> i32 { sweep.next }
+    fn remembers(sweep: ShipSweep) -> i32 { let _ = sweep.count; std.i32.MAX }
+    fn end(mut sweep: ShipSweep, through: i32) { let _ = (sweep.count, through) }
+}
+/// The rows of a table that are new or another than an hour ago, or all of them when nobody saw the hour before; none while it is not whole.
+priv fn news(past: facts.sweep.Past, table: facts.kit.Table) -> Vec<u32> {
+    if !past.at(table).complete() { return [] }
+    if past.whole || past.moves(table).stood { past.at(table).rows() } else { past.touched(table).to_vec() }
+}
+priv fn ShipSweep.list_ship(mut sweep: ShipSweep, ships: facts.kit.TableAt, hour: i32, row: u32) {
+    let key = ships.key(row)
+    let (slot, country) = ((key.high >> 40).to_u32() & record.tables.derived.ShipLossRow.FIELD, (key.high >> 16).to_u32() & record.tables.derived.ShipLossRow.FIELD)
+    let listing = (slot, country, key.low & record.tables.derived.ShipLossRow.SIGNATURE, id_number(ships.number(SUNK_CHECK, row)))
+    let count = std.num.max(ships.number(SUNK_COUNT, row) ?? 0, 0)
+    let before = sweep.ships.get_cloned(listing)
+    if before is .Some(held) && count <= held.count { return }
+    // The game may tell of a ship before the hour in which it goes down.
+    let visible = std.num.max(hour, ships.small_number(SUNK_HOUR, row) ?? hour)
+    let design: u64 = if record.tables.derived.EquipmentLossTotalRow.variant_id(id_number(ships.number(SUNK_DESIGN, row))) is .Some(own) { own.to_u64() + 1 } else { 0 }
+    let own = FoundSunk { hour: visible, slot, country, signature: listing.2, check: listing.3, design, count }
+    if visible > hour && before is .None { sweep.found.sunk.push(FoundSunk { hour, count: 0, ..own }) }
+    sweep.found.sunk.push(own)
+    sweep.ships.insert(listing, ListedShip { count })
+}
+/// The earlier of an hour that was told before and one that is told now.
+priv fn earliest(held: Option<i32>, now: Option<i32>) -> Option<i32> { if held is .Some(a) { if now is .Some(b) { .Some(std.num.min(a, b)) } else { .Some(a) } } else { now } }
+/// What the recorder says of the whole run. `is_anew`: what it said in the first hour does not count.
+priv fn ShipSweep.take_count(mut sweep: ShipSweep, coverage: facts.kit.TableAt, hour: i32, is_first: bool, is_anew: bool, row: u32) {
+    let now: Vec<Option<i64>> = [coverage.number(field, row) for field in [COUNT_UNREAD, COUNTED_FROM, WITHHELD_FROM, DRAIN_STATE]]
+    let drain: Vec<u8> = if coverage.bytes(COUNT_DRAIN, row) is .Some(bytes) { bytes.to_vec() } else { [] }
+    let stands = !is_first && now == sweep.row && drain == sweep.drain
+    if stands && !is_anew { return }
+    let text: str = if (try std.text.from_utf8_slice(drain)) is .Ok(own) { own.clone() } else { "" }
+    let state: Option<u8> = if now[3] is .Some(own) { if own >= 0 && own <= 255 { .Some(own.to_u8()) } else { .None } } else { .None }
+    let count = sweep.count
+    count.hour = hour
+    count.counted_from = earliest(count.counted_from, coverage.small_number(COUNTED_FROM, row))
+    count.withheld_from = earliest(count.withheld_from, coverage.small_number(WITHHELD_FROM, row))
+    count.unread = count.unread | small_code(now[0])
+    if state == .Some(record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_PARTIAL_INTERVAL) {
+        sweep.found.parts.push(FoundPartHour { hour, is_first: is_first && text == FIRST_HOUR_PARTIAL, stands })
+    } else if count.why == 0 {
+        let why: str = if !text.is_empty() { plain_loss_reason(text) } else if state is .Some(own) && own != record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_COMPLETE { plain_loss_reason(drain_reason(own)) } else { "" }
+        if !why.is_empty() { count.why = place_in_texts(mut sweep.found.texts, why) + 1 }
+    }
+    // The first of them says also that the recorder spoke of its count at all.
+    if sweep.found.counts.is_empty() || is_anew || (FoundLossCount { hour: sweep.count.hour, ..count }) != sweep.count { sweep.found.counts.push(count) }
+    sweep.count = count
+    sweep.row = now
+    sweep.drain = drain
+}
+priv fn ShipSweep.take_country(mut sweep: ShipSweep, coverage: facts.kit.TableAt, hour: i32, row: u32) {
+    let key = coverage.key(row)
+    let (slot, country) = ((key.low >> 32).to_u32(), key.low.to_u32())
+    let before = sweep.countries.get_cloned((slot, country))
+    let now: FoundLossCountry = before ?? FoundLossCountry { hour, slot, country, ended_from: .None, why: 0 }
+    now.hour = hour
+    now.ended_from = earliest(now.ended_from, coverage.small_number(ENDED_FROM, row))
+    let land: Option<i64> = coverage.number(COUNT_LAND, row)
+    if now.why == 0 && land is .Some(state) && state >= 0 && state <= 255 && state != record.tables.derived.EquipmentLossCoverageRow.LOGGED.to_i64() {
+        let ungrouped = coverage.number(COUNT_UNGROUPED, row) ?? 0
+        let why: str = if state == record.tables.derived.EquipmentLossCoverageRow.NOT_LOGGED.to_i64() { "The game did not log this country's land losses at some hours" } else if state == record.tables.derived.EquipmentLossCoverageRow.PARTIAL.to_i64() {
+            if ungrouped > 0 { "$ungrouped divisions had no orders group, so their land losses were not logged" } else { "Land-loss coverage was partial at some hours" }
+        } else if state == record.tables.derived.EquipmentLossCoverageRow.PRUNE_UNOBSERVED.to_i64() { "Combat Log retention could not be observed at some hours" } else { "Land-loss coverage was not recorded at some hours" }
+        now.why = place_in_texts(mut sweep.found.texts, why) + 1
+    }
+    if before is .Some(held) && (FoundLossCountry { hour, ..held }) == now { return }
+    sweep.countries.insert((slot, country), now)
+    sweep.found.countries.push(now)
+}
+/// What two parts of a run say together, the earlier one first.
+priv fn FoundLossCount.and(count: FoundLossCount, later: FoundLossCount) -> FoundLossCount {
+    FoundLossCount { hour: later.hour, counted_from: earliest(count.counted_from, later.counted_from), withheld_from: earliest(count.withheld_from, later.withheld_from), unread: count.unread | later.unread, why: if count.why != 0 { count.why } else { later.why } }
+}
+/// What the recorder has said of its count by an hour, on a line that shows the run from hour `from` on, or nothing when it has not spoken yet.
+fn ShipsLost.count_by(found: ShipsLost, from: i32, hour: i32) -> Option<FoundLossCount> {
+    let place = found.counts.view_of().partition_point({ one => one.hour <= hour })
+    if place == 0 || found.counts[place - 1].hour < from { return .None }
+    .Some(if found.counts[0].hour >= from { found.counts[0].and(found.counts[place - 1]) } else { found.counts[place - 1] })
+}
+/// The same of a country.
+fn ShipsLost.loss_country(found: ShipsLost, slot: u32, country: u32, from: i32, hour: i32) -> FoundLossCountry {
+    let untold = FoundLossCountry { hour, slot, country, ended_from: .None, why: 0 }
+    let start = found.countries.view_of().partition_point({ one => (one.slot, one.country) < (slot, country) })
+    let end = found.countries.view_of().partition_point({ one => (one.slot, one.country, one.hour) <= (slot, country, hour) })
+    if start == end || found.countries[end - 1].hour < from { return untold }
+    let (first, last) = (found.countries[start], found.countries[end - 1])
+    if first.hour < from { last } else { FoundLossCountry { ended_from: earliest(first.ended_from, last.ended_from), why: if first.why != 0 { first.why } else { last.why }, ..last } }
+}
+/// Which of the recorder's reasons a state stands for, when it gives none itself.
+priv fn drain_reason(state: u8) -> str {
+    if state & record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_WITHHELD != 0 { return record.tables.derived.EquipmentLossCoverageRow.DRAIN_WITHHELD }
+    if state & record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_PARTIAL_INTERVAL != 0 { return FIRST_HOUR_PARTIAL }
+    if state & record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_NOT_READ != 0 { return record.tables.derived.EquipmentLossCoverageRow.DRAIN_NOT_READ }
+    if state & record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_LOST != 0 { return record.tables.derived.EquipmentLossCoverageRow.DRAIN_LOST }
+    if state & record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_OWNER_UNKNOWN != 0 { return record.tables.derived.EquipmentLossCoverageRow.DRAIN_OWNER_UNKNOWN }
+    if state & record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_SUPPLEMENTAL_UNAVAILABLE != 0 { record.tables.derived.EquipmentLossCoverageRow.DRAIN_SUPPLEMENTAL_NOT_RECORDED } else { record.tables.derived.EquipmentLossCoverageRow.DRAIN_WITHHELD }
+}
+const LOSSES_IN_PART: str = "Equipment losses were not counted for the whole of this period"
+/// The recorder's reasons in words for people.
+priv fn plain_loss_reason(text: str) -> str {
+    let whole = std.text.replace(text, record.tables.derived.EquipmentLossCoverageRow.DRAIN_TRUNCATED, "Equipment losses were only partly recorded, so this part of the recording does not hold them")
+    let parts: Vec<str> = []
+    for part in std.text.split(whole, "; ") {
+        let plain: str = if part == record.tables.derived.EquipmentLossCoverageRow.DRAIN_WITHHELD { NO_LOSSES_IN_PART } else if part == record.tables.derived.EquipmentLossCoverageRow.DRAIN_SUPPLEMENTAL_NOT_RECORDED { "Whether equipment losses were recorded in full is not known" } else if part == record.tables.derived.EquipmentLossCoverageRow.DRAIN_OWNER_UNKNOWN { "Some destroyed equipment could not be placed on a country" } else if part == record.tables.derived.EquipmentLossCoverageRow.DRAIN_NOT_RECORDED { "This recording does not hold equipment losses" } else if part == record.tables.derived.EquipmentLossCoverageRow.DRAIN_NOT_READ { "Equipment losses were not read at this hour" } else if part == record.tables.derived.EquipmentLossCoverageRow.DRAIN_LOST { "Equipment losses were not recorded at some hours" } else if part == FIRST_HOUR_PARTIAL { LOSSES_IN_PART } else { part.clone() }
+        parts.push(plain)
+    }
+    std.text.join(parts, "; ")
+}
+const NO_LOSSES_IN_PART: str = "Equipment losses were not recorded in this part of the recording"

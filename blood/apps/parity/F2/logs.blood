@@ -8,7 +8,8 @@ priv const LOGS: [facts.all.Dataset; 3] = [facts.all.Dataset.EventChoices, facts
 fn list_logs(path: str, hours: str, image: str, name: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let wanted = hours_in(hours)?
     let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
-    provide { parity_z10.Pictured(move parity_z10.Image.read(text)) } {
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         let asked: Vec<facts.all.Dataset> = [dataset for dataset in LOGS if name == "all" || dataset.descriptor().name == name]

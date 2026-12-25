@@ -318,6 +318,7 @@ pub fn Evaluator.localisation_seed(mut e: Evaluator, given: Given, list: content
     .Some(value.to_u32().wrapping_add(identity))
 }
 priv fn Evaluator.leader_identity(mut e: Evaluator, given: Given, reference: u64) -> u32 fails { Failure } {
+    given.world.look_at(.UnitLeaders)
     let .Some(at) = given.world.leader_at(mut e.notes, reference)? else { return 0 }
     let row = given.world.rows.unit_leaders[at]
     reference_hash((row.character_id.to_u64() << 32) | row.character_type.to_u64())

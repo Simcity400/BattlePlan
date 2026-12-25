@@ -1,0 +1,46 @@
+/// What the player has chosen in the window of an air region. The open window keeps it from hour to hour; its rules and what it shows are M21's.
+namespace map.windows.land_combat.host
+
+@derive(Copy, Eq)
+pub enum AirAction {
+    Details
+    /// The missions of the enemy, or ours.
+    Enemy(bool)
+    /// Fighters, ships, bombers: 0 to 2.
+    Mission(u64)
+    /// Days, months, years: 0 to 2.
+    Range(u64)
+    /// A line of the chart, 0 to 23.
+    Channel(u64)
+}
+
+/// The missions that count while nobody has chosen any (Rust: `air_region_derive::DEFAULT_MISSIONS`) stand in `missions` from the start.
+@derive(Eq)
+pub struct AirMenu {
+    pub details: bool
+    pub enemy: bool
+    pub missions: u32
+    /// The missions behind each of the three buttons, from the last hour that was read.
+    pub mission_groups: Result<[u32; 3], str>
+    pub range: u64
+    pub channels: u32
+    /// The keys that are held while a button is clicked.
+    pub shift: bool
+    pub control: bool
+    /// Whether nobody has chosen a side: then the first hour that is read does.
+    pub initial_side: bool
+}
+pub fn AirMenu.new() -> AirMenu {
+    AirMenu { details: false, enemy: false, missions: record.derive.air.DEFAULT_MISSIONS, mission_groups: .Err("air mission filters need the recorded DLC mask"), range: 0, channels: 0, shift: false, control: false, initial_side: true }
+}
+
+/// What an hour of the air window gives back to the menu.
+@derive(Eq)
+pub struct AirRead {
+    pub mission_groups: Result<[u32; 3], str>
+    /// The side that the first hour chooses.
+    pub enemy: Option<bool>
+}
+
+/// A button of the air window, where it was laid.
+pub struct AirControl { pub path: str, pub action: AirAction, pub rect: [f32; 4] }

@@ -99,10 +99,14 @@ priv struct Fetched { pictures: Vec<(Vec<u8>, Found)>, font: Option<FontRead> }
 fn first_version() -> u64 { std.perf.now_ns() }
 
 /// An empty art with the names of all sprites that the files declare.
-pub fn Art.begin(given: ArtGiven) -> Art {
+pub fn Art.begin(given: ArtGiven) -> Art { Art.begin_with(given, []) }
+/// The same with names that stand for files: `file_sprites`.
+fn Art.begin_with(given: ArtGiven, move files: Vec<Vec<u8>>) -> Art {
     let out = Art.empty()
     out.version = first_version()
-    given.registry.names().for_each { name => out.names.push(name.clone()) }
+    let names = given.registry.names()
+    for name in move files { let _ = names.insert(name) }
+    names.for_each { name => out.names.push(name.clone()) }
     out.declared = out.names.len()
     out.grow()
     out.text_colors = given.registry.text_colors.clone()
@@ -281,7 +285,7 @@ priv fn Work.look_ahead(mut work: Work, reader: Reader, given: ArtGiven, sprites
     let from: From = if reader.recorded is .Some(_) { .Shown } else { .Retried }
     let keys: std.BTreeSet<(u8, Vec<u8>)> = std.BTreeSet.new()
     for name in sprites {
-        if reader.registry.sprite(name) is .Some(facts) { for path in pictures_of(facts) { work.note_ahead(reader, mut keys, from, path) } }
+        if reader.registry.sprite(name) is .Some(facts) { for path in pictures_of(facts) { work.note_ahead(reader, mut keys, from, path) } } else if file_behind(name) is .Some(path) { work.note_ahead(reader, mut keys, .Retried, path) }
     }
     textures.for_each { path => work.note_ahead(reader, mut keys, .Retried, path) }
     // Fonts first: they have the largest pictures.
@@ -354,7 +358,7 @@ priv fn Reader.fetch(reader: Reader, job: Job) -> Fetched needs { content.Readin
 priv fn Reader.effects_wanted(reader: Reader, sprites: Vec<Vec<u8>>) -> Vec<FileAsk> {
     let asks: Vec<FileAsk> = [FileAsk { raw: std.bytes.of_str(name), masked: false, animated: false } for name in [map.gui.files.TEXT_EFFECT, map.gui.files.SHIELD_OVERLAY_EFFECT, map.gui.files.SPRITE_EFFECT]]
     for name in sprites {
-        if reader.registry.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
+        if reader.registry.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } } else if file_behind(name) is .Some(path) { for ask in effects_of(content.gui.native.sprites.SpriteFacts.of_file(name, path)) { asks.push(ask.clone()) } }
         if reader.recorded is .Some(own) && own.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
     }
     asks
@@ -449,6 +453,7 @@ priv fn Work.take_refusals(mut work: Work, reader: Reader, mut into: Vec<(map.gu
 /// Reads one sprite as it is shown, or as it was recorded if that breaks.
 priv fn Work.sprite(mut work: Work, reader: Reader, name: Vec<u8>) needs { content.Reading } fails { content.Failure } {
     let layers = reader.layers
+    if reader.registry.sprite(name) is .None && file_behind(name) is .Some(path) { return work.sprite_of_file(reader, name, path)? }
     let .Some(recorded) = reader.recorded else {
         if work.sprite_from(reader, .Retried, layers, reader.registry, name)? is .Some(own) { work.keep(reader, name, own.0) } else { work.miss(reader, name) }
         return
@@ -470,6 +475,14 @@ priv fn Work.sprite(mut work: Work, reader: Reader, name: Vec<u8>) needs { conte
     }
 }
 
+/// One that stands for a file. It has no declaration of a mod's that could be broken, only a picture.
+priv fn Work.sprite_of_file(mut work: Work, reader: Reader, name: Vec<u8>, path: Vec<u8>) needs { content.Reading } fails { content.Failure } {
+    work.touched.clear()
+    let own = work.plain(reader, .Retried, reader.layers, content.gui.native.sprites.SpriteFacts.of_file(name, path))?
+    own.again = work.is_for_now(reader)
+    work.take_refusals(reader, mut own.info.refusals)
+    work.keep(reader, name, own)
+}
 /// Nobody has to look for it again.
 priv fn Work.miss(mut work: Work, reader: Reader, name: Vec<u8>) { if reader.known.find(name) is .Some(known) { work.out.nowhere.push(known.at) } }
 
@@ -541,7 +554,7 @@ priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: con
         .LineChart(held) => {
             let effect = work.effect(reader, held.view().effect_file, false)
             let none = work.texture(reader, from, layers, [])?
-            Shown { info: bare(.LineChart { size: held.view().size }, effect), sheet: sheet_of(none, 1), second: .None, masking: .None, animations: [], alpha: [] }
+            Shown { info: bare(.LineChart { size: held.view().size }, effect), sheet: sheet_of(none, 1), second: .None, masking: .None, animations: [], alpha: [], half_width: held.view().half_width }
         }
         .Text(held) => {
             let text = held.view()

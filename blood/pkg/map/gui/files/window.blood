@@ -221,6 +221,10 @@ priv fn Given.element<P: Pictures>(given: Given<P>, own: content.gui.native.Elem
 /// Makes a window of the interface files ready. `pictures` has its sprites and fonts loaded (`Assets.of` says which).
 pub fn Window.new<P: Pictures>(given: Given<P>, name: [u8]) -> Window fails { Unmade } {
     let .Some(number) = given.interface.number(name) else { fail Unmade { why: "no .gui file declares ${lossy(name)}" } }
+    Window.numbered(given, number)?
+}
+/// The same for a number of the interface's, also that of a window that a drop-down opens (`Interface.opened_by`).
+pub fn Window.numbered<P: Pictures>(given: Given<P>, number: u32) -> Window fails { Unmade } {
     let root = given.interface.window(number)
     if !(root.kind is .Container | .Window) { fail Unmade { why: "${root.path} is neither a containerWindowType nor a windowType" } }
     Window.of(given, number)

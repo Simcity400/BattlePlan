@@ -1,0 +1,33 @@
+namespace facts.shared
+
+priv fn ticks(count: u64) -> uint.U128 { uint.U128.from_u64(count) }
+priv fn seen(player: i32, at: u64, end: u64, orders: u64) -> Observation {
+    Observation { at, end, country: 7, player, tag: .Some("GER"), name: .NotSet, counts: [HourOrders { hour: 5, counts: OrderCounts { orders, paused: 1, ..NO_ORDERS }, incomplete: false }] }
+}
+/// Hour 5 lasts 150 ticks, 50 of them paused, hour 6 lasts 100. Two people play the country with the number 7, which stands in slot 3.
+priv fn made_commands() -> Commands {
+    let spans = [
+        ClockSpan { from: 0, to: 100, hour: 5, paused: false, speed: .Some(2), complete: true }
+        ClockSpan { from: 100, to: 150, hour: 5, paused: true, speed: .Some(2), complete: true }
+        ClockSpan { from: 150, to: 250, hour: 6, paused: false, speed: .Some(3), complete: true }
+    ]
+    let actors = [ActorTimeline { actor: 1, player_id: "a", observations: [seen(1, 20, 120, 4)] }, ActorTimeline { actor: 2, player_id: "b", observations: [seen(2, 90, 160, 2)] }]
+    let clock = [ClockChange { at: 100, hour: 5, control: .Pause, paused: true, speed: .None, complete: true, by: .None }]
+    let session = SessionOrders { hours: (0, 100), loaded: .None, session: 9, frequency: 10, spans: spans.to_vec(), actors: actors.to_vec(), unknown_hours: [], paused_unknown_hours: [], clock: clock.to_vec() }
+    Commands.of(true, [session], [CountryPlaces { country: 7, from: [(0, .Ok(3))] }])
+}
+
+test "an hour lies on the clock with and without its pauses" {
+    let commands = made_commands()
+    let clock = commands.clock(5)
+    assert clock.len() == 1 && clock[0].recorded == ticks(150) && clock[0].playing == .Some(ticks(100)) && clock[0].complete && clock[0].controls
+    assert commands.clock(7).is_empty() && commands.covers(5) && commands.covers(6) && !commands.covers(7) && commands.covered_through() == .Some(6)
+    let changes = commands.clock_changes(5)
+    assert changes.len() == 1 && changes[0].change.word() == "Paused" && changes[0].into_session.present == ticks(100)
+    assert commands.recorded_after(changes[0], 10) == ticks(50) && commands.recorded_after(changes[0], 11) == ticks(0)
+}
+
+test "a change of the clock is called what it did" {
+    let change = ClockChange { at: 0, hour: 0, control: .Speed, paused: false, speed: .Some(2), complete: true, by: .None }
+    assert change.word() == "Speed 3" && ClockChange { speed: .None, ..change.clone() }.word() == "Speed changed" && ClockChange { control: .Pause, ..change.clone() }.word() == "Unpaused"
+}

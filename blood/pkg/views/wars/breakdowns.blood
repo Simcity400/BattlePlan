@@ -1,0 +1,148 @@
+/// What one country took or dealt, by war or by enemy. What it dealt is only known from its enemies, so that is never split by war.
+namespace views.wars
+
+const BREAKDOWN_TITLE: str = "War Casualty Breakdown"
+const CHOOSE_TAKER: str = "Choose a country to see the casualties it took."
+const COUNTER_NOT_READ: str = "A war relation's casualties were not recorded at this hour"
+priv const NO_WAR_CASUALTIES: str = "No War Casualties"
+priv const NO_PAIRS: str = "The recording holds no casualties between countries at this hour."
+priv const WAR_NOT_NAMED: str = "The war's name was not recorded at this hour"
+priv const UNNAMED_OPPONENT: str = "Unnamed Opponent"
+
+/// Who dealt how many to whom, where that is known, and which of its countries the picture is about. `unread`: why nothing is known.
+priv struct Sides { toll: Toll, me: Option<u64>, unread: str }
+priv fn sides_of(options: views.shared.Options, on: views.shared.Ground, tag: str, mut work: views.shared.Work) -> Sides needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if work.answer_or_why(1) is .Err(why) { return Sides { toll: Toll { countries: [], pairs: [] }, me: .None, unread: why.why.clone() } }
+    let toll = toll_of(options, on, 1, mut work)?
+    let me: Option<u64> = if toll.country(tag) is .One(at) { .Some(toll.countries[at].id) } else { .None }
+    Sides { toll, me, unread: "" }
+}
+/// What the country took from an enemy beside what it dealt to it, for the hover card and an opened part.
+priv fn Sides.detail(sides: Sides, enemy: u64) -> Option<widget.breakdown.Detail> {
+    let .Some(me) = sides.me else { return .None }
+    .Some(.Pair(widget.breakdown.DetailPair { left: "Taken From", right: "Dealt To", taken: sides.toll.dealt(enemy, me), dealt: sides.toll.dealt(me, enemy) }))
+}
+priv fn part_title(name: str) -> str { "$name $CASUALTIES" }
+
+/// All that the country took. `owner`: the upper half of the keys of its rows, or nothing where it has none. `is_shared`: more than one
+/// country is meant. `is_nothing`: nobody says that it fought.
+priv struct TakenWhole { owner: Option<u64>, figure: value.Value<value.number.Fixed>, is_shared: bool = false, is_nothing: bool = false }
+priv fn whole_rows(answer: facts.kit.Answer) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if facts.wars.breakdown_row(answer, row) is .Whole(_)] }
+priv fn taken_whole(on: views.shared.Ground, tag: str, unread: str, mut work: views.shared.Work) -> TakenWhole needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let wholes = whole_rows(work.answer(0)?)
+    let keys = views.shared.Work.keys(on, mut work, 0, wholes)?
+    let answer = work.answer(0)?
+    let tags: Vec<str> = Vec.filled(keys.len(), "")
+    let last: Vec<Option<i32>> = [hour_at(answer, facts.wars.PARTS_LAST_HOUR, row.to_u64()) for row in wholes]
+    match meant(keys, tags, last, tag) {
+        .One(at) => {
+            let row = wholes[at].to_u64()
+            return TakenWhole { owner: .Some(answer.keys[row].high), figure: views.shared.figure_at(answer, facts.wars.PARTS_VALUE, row, COUNTER_NOT_READ) }
+        }
+        .SeveralStand | .SeveralGone => return TakenWhole { owner: .None, figure: value.not_recorded(value.Reason.of(COUNTER_NOT_READ)), is_shared: true }
+        .Nobody => ()
+    }
+    for row in 0..answer.keys.len() { if facts.wars.breakdown_row(answer, row) is .Status { return TakenWhole { owner: .None, figure: views.shared.figure_at(answer, facts.wars.PARTS_VALUE, row, COUNTER_NOT_READ) } } }
+    // An answer for some countries alone does not say what could not be told: the casualties between countries say it as well.
+    if !unread.is_empty() { return TakenWhole { owner: .None, figure: value.not_recorded(value.Reason.of(unread)) } }
+    TakenWhole { owner: .None, figure: .Known(value.number.Fixed.ZERO), is_nothing: true }
+}
+
+/// An enemy in a war, and a war with its enemies.
+priv struct WarEnemy { key: str, name: value.Value<value.Text>, paint: Option<widget.core.Paint>, art: Option<value.Art>, figure: value.Value<value.number.Fixed>, last: Option<i32>, id: Option<u64> }
+priv struct OwnWar { war: facts.wars.WarBucket, key: str, name: value.Value<value.Text>, figure: value.Value<value.number.Fixed>, enemies: Vec<WarEnemy> }
+priv fn rows_of_owner(answer: facts.kit.Answer, owner: u64) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if answer.keys[row].high == owner && !(facts.wars.breakdown_row(answer, row) is .Whole(_) | .Status)] }
+/// The wars of a country with the costliest first, those without a name of their own at the end.
+priv fn own_wars(on: views.shared.Ground, owner: u64, mut work: views.shared.Work) -> Vec<OwnWar> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = rows_of_owner(work.answer(0)?, owner)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let wars: Vec<OwnWar> = []
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let .War { war, .. } = facts.wars.breakdown_row(answer, row) else { continue }
+        wars.push(OwnWar { war, key: war.text(), name: views.shared.text_at(names, facts.wars.PARTS_NAME, place, WAR_NOT_NAMED), figure: views.shared.figure_at(answer, facts.wars.PARTS_VALUE, row, COUNTER_NOT_READ), enemies: [] })
+    }
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let .Enemy { war, enemy, .. } = facts.wars.breakdown_row(answer, row) else { continue }
+        let .Some(at) = wars.find_index({ own => own.war == war }) else { continue }
+        wars[at].enemies.push(WarEnemy {
+            key: words_at(names, facts.wars.PARTS_PART, place), name: views.shared.text_at(names, facts.wars.PARTS_NAME, place, UNNAMED_OPPONENT), paint: if names.paints[0][place] is .Some(own) { views.shared.data_paint(.Some(views.shared.paint_of(own))) } else { .None }
+            art: names.arts[0][place].clone(), figure: views.shared.figure_at(answer, facts.wars.PARTS_VALUE, row, COUNTER_NOT_READ), last: hour_at(answer, facts.wars.PARTS_LAST_HOUR, row), id: if enemy is .Witnessed(who) { .Some(who.entity()) } else { .None }
+        })
+    }
+    for own in mut wars { own.enemies.sort_by({ a, b => larger_first(a.figure, b.figure).then(std.Ord.cmp(a.key, b.key)) }) }
+    wars.sort_by({ a, b => std.Ord.cmp(is_unplaced(a.war), is_unplaced(b.war)).then(larger_first(a.figure, b.figure)).then(std.Ord.cmp(a.key, b.key)) })
+    wars
+}
+/// Stands for relations of which nobody knows the war.
+priv fn is_unplaced(war: facts.wars.WarBucket) -> bool { war is .NotRead | .Unread }
+priv fn called_or(name: value.Value<value.Text>, other: str) -> str {
+    let own = words_of(name)
+    if own.is_empty() { other.clone() } else { own }
+}
+
+priv fn parts_by_war(on: views.shared.Ground, tag: str, sides: Sides, mut work: views.shared.Work) -> views.shared.PartTree needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let whole = taken_whole(on, tag, sides.unread, mut work)?
+    if whole.is_shared { fail views.shared.shared_tag() }
+    let tree = views.shared.PartTree { format: .Integer, whole: whole.figure.clone() }
+    if whole.is_nothing { tree.empty = .Some(NO_WAR_CASUALTIES.clone()) }
+    let .Some(owner) = whole.owner else { return tree }
+    for own in own_wars(on, owner, mut work)? {
+        let top = views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(own.key), name: own.name.clone(), figure: own.figure.clone(), title: .Some(part_title(called_or(own.name, UNNAMED_WAR))) } }
+        let called: Vec<str> = [called_or(enemy.name, UNNAMED_OPPONENT) for enemy in own.enemies]
+        let gone: Vec<Option<i32>> = [enemy.last for enemy in own.enemies]
+        let labels = told_apart(called, gone)
+        for at in 0..own.enemies.len() {
+            let enemy: view WarEnemy = own.enemies[at]
+            if enemy.id is .Some(id) && sides.toll.place(id) is .Some(_) { if sides.detail(id) is .Some(detail) { tree.details.push((widget.breakdown.child_key(own.key, enemy.key).text, detail)) } }
+            top.children.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(enemy.key), name: value.relabelled(enemy.name, labels[at]), figure: enemy.figure.clone(), paint: enemy.paint, art: enemy.art.clone(), title: .Some(part_title(labels[at])) } })
+        }
+        tree.parts.push(move top)
+    }
+    tree
+}
+/// `whole`: all that it took, where that is known better than from its enemies.
+priv fn parts_by_enemy(is_dealt: bool, whole: Option<value.Value<value.number.Fixed>>, sides: Sides) -> views.shared.PartTree fails { views.shared.Fault } {
+    if !sides.unread.is_empty() { fail views.shared.not_recorded(NO_PAIRS) }
+    let .Some(me) = sides.me else { fail views.shared.country_absent() }
+    let tree = views.shared.PartTree { format: .Integer, whole: .Known(value.number.Fixed.ZERO) }
+    let figures: Vec<value.Value<value.number.Fixed>> = []
+    for pair in sides.toll.pairs {
+        if (if is_dealt { pair.by } else { pair.to }) != me { continue }
+        let enemy = if is_dealt { pair.to } else { pair.by }
+        let .Some(at) = sides.toll.place(enemy) else { continue }
+        let own: view TollCountry = sides.toll.countries[at]
+        figures.push(pair.dealt.clone())
+        if sides.detail(enemy) is .Some(detail) { tree.details.push((own.key.clone(), detail)) }
+        tree.parts.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(own.key), name: own.who.name.clone(), figure: pair.dealt.clone(), paint: views.shared.data_paint(own.who.paint), art: own.who.art.clone(), title: .Some(part_title(called_or(own.who.name, UNNAMED_OPPONENT))) } })
+    }
+    tree.whole = if whole is .Some(own) { own.clone() } else { views.shared.sum_or(figures, COUNTER_NOT_READ) }
+    if tree.parts.is_empty() && tree.whole.is_zero() { tree.empty = .Some(NO_WAR_CASUALTIES.clone()) }
+    tree
+}
+
+/// In a frame: nothing while the answers stand; else a pass over the rows of the country and the pairs of all.
+fn casualty_breakdown(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(0)?.keys.len()
+    let .Some(chosen) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let tag: str = chosen.to_owned()
+    let measure: str = options.choice(views.shared.MEASURE).to_owned()
+    let is_dealt = measure == DEALT
+    let is_by_enemy = is_dealt || options.choice(SPLIT_BY) == BY_ENEMY
+    let sides = sides_of(options, on, tag, mut work)?
+    let tree: views.shared.PartTree = if !is_by_enemy { parts_by_war(on, tag, sides, mut work)? } else {
+        let whole: Option<value.Value<value.number.Fixed>> = .None
+        if !is_dealt {
+            let own = taken_whole(on, tag, sides.unread, mut work)?
+            if !own.is_shared && !own.figure.is_absent() { whole = .Some(own.figure.clone()) }
+        }
+        parts_by_enemy(is_dealt, whole, sides)?
+    }
+    let look = views.shared.BreakdownLook {
+        title: BREAKDOWN_TITLE.clone(), label: if is_dealt { DEALT_SIDE.clone() } else { TAKEN_SIDE.clone() }, unit: .Some(CASUALTIES.clone()), scope: .Country { choose: CHOOSE_TAKER.clone(), none: CHOOSE_TAKER.clone() }
+        form, basis: "$tag:$measure", hierarchy: if is_by_enemy { BY_ENEMY.clone() } else { WAR.clone() }
+    }
+    views.shared.breakdown_of(on, options, look, move tree)?
+}

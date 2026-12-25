@@ -1,0 +1,106 @@
+/// Commanders of a made-up campaign. Germany stands in slot 5. One commander serves all the time, the other comes, leaves and comes back.
+namespace facts.land
+
+priv const OLD_HAND: u64 = 4_294_967_301
+priv const NEWCOMER: u64 = 4_294_967_302
+
+/// How things stand from an hour on.
+@derive(Copy)
+struct ServiceScene { hour: i32, newcomer: bool = false, readable: bool = true, fought: i64 = 0 }
+
+priv fn cell_of_number(own: i64) -> facts.kit.Made { .Number(own) }
+/// The cells of a commander in the order of `LEADER_READS`: a general of country 1.
+priv fn general(character: i64) -> Vec<facts.kit.Made> {
+    [
+        cell_of_number(1), cell_of_number(1), cell_of_number(1), cell_of_number(0), cell_of_number(character), cell_of_number(1), cell_of_number(4)
+        cell_of_number(3), cell_of_number(2), cell_of_number(1), cell_of_number(1), .Missing, cell_of_number(0)
+    ]
+}
+priv fn service_tables(scene: ServiceScene) -> Vec<facts.kit.TableAt> {
+    let leaders = facts.kit.made_table(LEADER_READS, if scene.readable { .Complete } else { .Unavailable }, [(facts.kit.key(0, OLD_HAND), general(7)), (facts.kit.key(0, NEWCOMER), general(8))])
+    let made: Vec<facts.kit.TableAt> = [if scene.newcomer { leaders } else { facts.kit.without(move leaders, 1) }]
+    made.push(facts.kit.made_table([PERSON_NAME, PERSON_TOKEN], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("Old Hand"), facts.kit.text("")]), (facts.kit.key(0, 8), [facts.kit.text(""), facts.kit.text("NEW_ONE")])]))
+    made.push(facts.kit.made_table(BATTLE_READS, .Complete, [(facts.kit.key(0, OLD_HAND), [cell_of_number(scene.fought), cell_of_number(1), cell_of_number(0)])]))
+    made.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])]))
+    let fields = facts.sweep.Sweep.reads(CommanderSweep.new())
+    for field in facts.sweep.Sweep.reads_first(CommanderSweep.new()) { fields.push(field) }
+    for field in TRAIT_READS { fields.push(field) }
+    facts.kit.standing(scene.hour, fields, move made).held.clone()
+}
+priv fn commanders_in(scenes: [ServiceScene]) -> Commanders {
+    let first = scenes[0].hour
+    let past = facts.sweep.Past.starting(service_tables(scenes[0]))
+    let sweep = CommanderSweep.new()
+    for scene in scenes {
+        past.becomes(scene.hour, first, service_tables(scene))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(scene.hour)
+    }
+    CommanderSweep.found(move sweep)
+}
+/// The line leaves the run at an hour, and the next run reads that hour again.
+priv fn leaving(hour: i32, joined: bool) -> facts.kit.Handover {
+    facts.kit.Handover { at: record.file.RunHour { run: 0, hour }, from: hour + 1, whole: true, joined, seam: .Some(facts.kit.Seam { last: hour, first: hour, handed: hour }) }
+}
+priv fn tables_when(scene: ServiceScene) -> facts.kit.Tables { facts.kit.Tables { hour: scene.hour, held: service_tables(scene) } }
+
+test "a commander serves since the hour he came, and anew when he came back" {
+    let found = commanders_in([ServiceScene { hour: 1000 }, ServiceScene { hour: 1010, newcomer: true }, ServiceScene { hour: 1020 }, ServiceScene { hour: 1030, newcomer: true }])
+    let entry = CommanderEntry.first()
+    assert entry.start_of(found, OLD_HAND, 1040) == .Some(.Before { hour: 1000 })
+    assert entry.start_of(found, NEWCOMER, 1015) == .Some(.Since { hour: 1010 })
+    assert entry.start_of(found, NEWCOMER, 1040) == .Some(.Since { hour: 1030 })
+    assert found.last.len() == 1 && found.last[0].leader == NEWCOMER && found.last[0].hour == 1020 && found.last[0].components == 7
+    assert found.is_sound(1000, 1040) && !found.is_sound(1000, 1025)
+}
+
+test "hours that nobody could read leave open since when somebody serves" {
+    let found = commanders_in([ServiceScene { hour: 1000 }, ServiceScene { hour: 1010, readable: false }, ServiceScene { hour: 1020, newcomer: true }])
+    let entry = CommanderEntry.first()
+    assert entry.start_of(found, OLD_HAND, 1005) == .Some(.Before { hour: 1000 })
+    assert entry.start_of(found, OLD_HAND, 1025) == .Some(game.model.leader_career.classify_service_start(1020, .Unavailable))
+    // What was known when it went dark is kept, because somebody may be gone when it is light again.
+    assert found.last.len() == 1 && found.last[0].leader == OLD_HAND && found.last[0].hour == 1010
+}
+
+test "a finding is the same when it comes out of its bytes" {
+    let found = commanders_in([ServiceScene { hour: 1000, newcomer: true }, ServiceScene { hour: 1010, fought: 3 }])
+    let .Ok(bytes) = try facts.sweep.bytes_of(found) else { assert false; return }
+    let back: Option<Commanders> = facts.sweep.from_bytes(bytes, 1000, 1010)
+    assert back == .Some(found)
+}
+
+test "a line takes along who served, what is known last and how many battles were led" {
+    let scenes = [ServiceScene { hour: 1000, newcomer: true, fought: 2 }, ServiceScene { hour: 1010, fought: 5 }]
+    let found = commanders_in(scenes)
+    let chosen = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, true), found, false)
+    let .Some(gone) = chosen.last.get_cloned(NEWCOMER) else { assert false; return }
+    assert gone.name == .Token(std.bytes.of_str("NEW_ONE")) && gone.tag == .Ok("GER") && gone.slot == .Some(5) && gone.character == 8
+    let .Some(here) = chosen.last.get_cloned(OLD_HAND) else { assert false; return }
+    assert here.name == .Stored(std.bytes.of_str("Old Hand")) && here.fought is .Known(own) && own == 5
+    assert chosen.battles.before(OLD_HAND, 0) == 5 && chosen.battles.before(OLD_HAND, 1) == 1
+
+    let next = commanders_in([ServiceScene { hour: 1010 }, ServiceScene { hour: 1015, newcomer: true }])
+    let career = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, true), found, true)
+    assert career.start_of(next, OLD_HAND, 1020) == .Some(.Before { hour: 1000 }) && career.start_of(next, NEWCOMER, 1020) == .Some(.Since { hour: 1015 })
+    assert career.count(next, OLD_HAND, 0, 4) is .Known(all) && all == 9
+    // After hours that nobody recorded nobody knows whether he served in between.
+    let after_gap = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, false), found, true)
+    assert after_gap.start_of(next, OLD_HAND, 1020) is .Some(.Unknown { .. })
+}
+
+test "battles that were on in the first hour count for the line that begins there" {
+    let found = Commanders { services: [], arrivals: [], led: [FoundLed { leader: OLD_HAND, combats: 2 }], last: [], texts: [] }
+    let entry = CommanderEntry.first()
+    assert entry.count(found, OLD_HAND, 0, 3) is .Known(fought) && fought == 5
+    assert entry.count(found, OLD_HAND, 1, 3) is .Known(won) && won == 3
+    assert entry.count(found, NEWCOMER, 0, 3) is .Known(other) && other == 3
+}
+
+test "the date of a trait is the gain, and else the first hour in which anybody saw it" {
+    let entry = CommanderEntry.first()
+    entry.dates.insert(OLD_HAND, [TraitGain { token: std.bytes.of_str("brave"), hour: 20, class: game.model.leader_career.GAIN_HELD_BEFORE }])
+    assert entry.date_of(OLD_HAND, "brave", .Some((50, game.model.leader_career.GAIN_FIRST_OBSERVED))) == .Some((20, game.model.leader_career.GAIN_HELD_BEFORE))
+    assert entry.date_of(OLD_HAND, "brave", .Some((50, game.model.leader_career.GAIN_GAINED))) == .Some((50, game.model.leader_career.GAIN_GAINED))
+    assert entry.date_of(OLD_HAND, "calm", .None) == .None
+}

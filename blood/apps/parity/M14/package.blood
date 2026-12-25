@@ -5,7 +5,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
     ffi: Ffi {}
     deps: [
-        Dep { name: "map", caps: [.Clock, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
         Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "sys", allow_ffi: true }
         Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
     ]

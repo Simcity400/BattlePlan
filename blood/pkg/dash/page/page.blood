@@ -1,0 +1,464 @@
+/// The page of widgets that is shown, and those that were: one `Page` for a window, one for a film.
+///
+/// A turn of the app goes, after its inputs:
+///
+///     page.show(shown, cx)                                   // what stands where
+///     page.read(track, campaign, moment)                     // the campaign that is shown, then each one it is compared with
+///     page.build(moment, fades, cx, design)                  // the sheets of what changed
+///     page.send(mut store, card, mut ring, mut frame, text)? // to the card
+///     page.steps(MAP, mut steps)                             // where they lie in the picture
+///
+/// Every widget shows the asked hour or says why it can't. An older picture stays only where `campaign.open.Board` says `.Held`: while
+/// something that no file holds yet is being made, or the recording is changed over. So there is no budget and nothing comes late. A
+/// turn in which nothing changed costs one comparison for each visible widget and takes no memory.
+///
+/// `page.blood`: what stands where, and the card. `read.blood`: asking and making. `tile.blood`: one widget. `bodies.blood`: what differs by
+/// family. `header.blood`: what the headers say.
+namespace dash.page
+
+/// The one hour of a turn, and how time goes on. `position`: hours with their fraction. `dt`: seconds since the last turn.
+/// `is_exact`: a frame of a film or of a picture, in which nothing fades and nothing glides.
+@derive(Copy, Eq)
+pub struct Moment { pub position: f64, pub hours_per_second: f64 = 0.0, pub frame_rate: f64 = 60.0, pub is_playing: bool = false, pub dt: f32 = 0.0f32, pub is_reduced: bool = false, pub is_exact: bool = false }
+/// A page that rests at an hour.
+pub fn Moment.resting(hour: i32) -> Moment { Moment { position: hour.to_f64() } }
+/// The hour before the position, held to what an hour can be.
+pub fn Moment.hour(moment: Moment) -> i32 { if moment.position.is_nan() { 0 } else { moment.position.floor().clamp(std.i32.MIN.to_f64(), std.i32.MAX.to_f64()).to_i32() } }
+/// The hour that figures move towards while time plays slower than one hour a frame; else nothing. `fraction`: how far they are.
+pub fn Moment.next(moment: Moment) -> Option<i32> {
+    if !moment.is_playing || !(moment.hours_per_second > 0.0) || !(moment.hours_per_second < moment.frame_rate) { return .None }
+    .Some(moment.hour().saturating_add(1))
+}
+pub fn Moment.fraction(moment: Moment) -> f32 { if moment.next() is .Some(_) { (moment.position - moment.position.floor()).to_f32() } else { 0.0 } }
+/// How many seconds an hour lasts.
+fn Moment.interval(moment: Moment) -> f32 { if moment.is_playing && moment.hours_per_second > 0.0 { (1.0 / moment.hours_per_second).to_f32() } else { std.f32.INFINITY } }
+
+/// A preview in the list of widgets. `id`: `dash.stack.preview(slot)`. It lies above the page, cut to `clip`.
+@derive(Eq)
+pub struct Preview { pub id: settings.pages.PlacementId, pub view: settings.pages.ViewRef, pub rect: draw.marks.Rect, pub clip: draw.marks.Rect, pub opacity: f32 = 1.0f32 }
+/// The widget that has the whole page, or is on its way there: `grow` from 0 to 1, `others` is how clearly the rest is still seen.
+/// `full`: the box in the window that it grows to.
+@derive(Copy, Eq)
+pub struct Expanded { pub placement: settings.pages.PlacementId, pub grow: f32, pub others: f32, pub full: draw.marks.Rect }
+/// Which icon and title a picture of a widget has instead of its controls. `drill`: the place below its subject that it shows.
+@derive(Eq)
+pub struct Pictured { pub exported: widget.core.Exported, pub last_hour: i32, pub drill: Vec<str> = [] }
+
+/// The shortcuts that expand a widget and put it back, as hover cards name them.
+@derive(Eq, Default)
+pub struct ExpandKeys { pub expand: Option<str> = .None, pub restore: Option<str> = .None }
+
+/// What stands on the page: everything that is not of a campaign and not of an hour.
+///
+/// `role`: the campaign that is shown. `placements`: the widgets as they are saved, or the draft while the layout is edited. `rects`: their
+/// boxes in pixels of the window before it is scrolled, at the same places; `boxes` makes them. `area`: the part of the window that the
+/// page has. `height`: how far down it goes. `icons`: the user's own, by kind. `opened`: the control whose menu is open. `map_foot`: what
+/// the map's widget says below itself while its picture is cut. `pictured`: for films and pictures.
+///
+/// Stacks and drill-downs into other views are the page's own business: they are not among the placements.
+pub struct Shown {
+    pub kinds: view dash.kinds.Kinds
+    pub place: view settings.pages.ShownPage
+    pub catalogue: view settings.pages.Catalogue
+    pub role: settings.campaigns.Role
+    pub placements: [settings.pages.Placement]
+    pub rects: [draw.marks.Rect]
+    pub area: draw.marks.Rect
+    pub height: f32
+    pub icons: view std.BTreeMap<str, settings.look.IconStyle>
+    pub around: view widget.family.Around
+    pub previews: [Preview]
+    pub expanded: Option<Expanded> = .None
+    pub opened: Option<(settings.pages.PlacementId, widget.core.Control)> = .None
+    pub is_editing: bool = false
+    pub expand_keys: ExpandKeys = ExpandKeys {}
+    pub map_foot: Option<Vec<widget.core.Phrase>> = .None
+    pub pictured: Option<Pictured> = .None
+}
+/// The boxes of an arranged page in whole pixels. `origin`: where its grid begins in the window, `scale`: pixels of a point.
+/// Asked when the page, its width or the scale changed; 21 roundings.
+pub fn boxes(arrangement: settings.pages.Arrangement, origin: draw.marks.Point, scale: f32) -> Vec<draw.marks.Rect> {
+    [draw.marks.Rect.of(origin.x + own.rect.x * scale, origin.y + own.rect.y * scale, origin.x + (own.rect.x + own.rect.w) * scale, origin.y + (own.rect.y + own.rect.h) * scale).rounded() for own in arrangement.widgets]
+}
+
+/// A page with all that was opened, scrolled and made on it. What was arranged is kept to see whether something else is to be.
+struct Leaf {
+    place: settings.pages.ShownPage
+    tiles: Vec<Tile> = []
+    fields: Vec<Field> = []
+    saved: Vec<settings.pages.Placement> = []
+    previews: Vec<Preview> = []
+    icons: std.BTreeMap<str, settings.look.IconStyle>
+    widgets: settings.widgets.WidgetDefaults
+    presets: u64
+    around: widget.family.Around = widget.family.Around {}
+    head: HeadOf = HeadOf {}
+    pictured: Option<Pictured> = .None
+    role: settings.campaigns.Role
+    is_editing: bool = false
+    expanded: Option<settings.pages.PlacementId> = .None
+    is_arranged: bool = false
+    /// How clearly it is seen while one page fades into the next.
+    clearness: f32 = 1.0f32
+}
+
+/// The pages of a window. Pages that were shown before keep their sheets, answers and what was opened in them, so that going back
+/// costs about as much as a turn; they end with the campaign or with `clear`.
+pub struct Page {
+    /// The shown one is at `at`, unless there is none.
+    leaves: Vec<Leaf> = []
+    at: u64 = 0
+    /// Those that are still seen behind it, and for how long the new one has been waited for.
+    leaving: Vec<u64> = []
+    waited: f32 = 0.0f32
+    stands: Vec<Stand> = []
+    nobody: views.shared.World
+    /// Sheets that the next `send` takes from the card.
+    gone: Vec<draw.card.SheetId> = []
+    area: draw.marks.Rect = draw.marks.Rect {}
+    height: f32 = 0.0f32
+    offset: f32 = 0.0f32
+    expanded: Option<Expanded> = .None
+    expand_keys: ExpandKeys = ExpandKeys {}
+    listed: Vec<WidgetAt> = []
+    /// The widgets in the order in which they are read.
+    reading: Vec<u64> = []
+    hovered: Option<settings.pages.PlacementId> = .None
+    /// A letter that came as a key comes once more as text, and Copy after Ctrl+C.
+    typed: Option<std.text.Char> = .None
+    has_copied: bool = false
+    changes: Vec<settings.app.WidgetChange> = []
+    map_body: value.body.Body = .Waiting
+    /// None or one: the rows of the picker that is open.
+    offered: Vec<HeldOffers> = []
+    unaccounted: Vec<Unaccounted> = []
+    next_in: Option<f32> = .None
+}
+pub fn Page.new() -> Page { Page { nobody: views.shared.World.nobody() } }
+/// Lets go of everything, for the welcome page or another window. The next `send` takes the sheets from the card.
+pub fn Page.clear(mut page: Page) {
+    let gone = std.mem.replace(mut page.gone, [])
+    for leaf in page.leaves { for tile in leaf.tiles { if tile.sheet is .Some(id) { gone.push(id) } } }
+    let map_body = page.map_body.clone()
+    page = Page { gone, map_body, ..Page.new() }
+}
+fn Page.is_blank(page: Page) -> bool { page.leaves.is_empty() }
+
+/// Takes over what stands on the page. Compares it with what stood there; a widget that is new or has other options loses only its own
+/// layout. Another page keeps this one and fades to it.
+pub fn Page.show(mut page: Page, shown: Shown, cx: widget.core.Cx) {
+    let at = page.leaves.find_index({ leaf => leaf.place.page == shown.place.page })
+    let is_turned = at is .None || at != .Some(page.at)
+    if is_turned { page.turn_to(at, shown) }
+    page.area = shown.area
+    page.height = shown.height
+    // Another page may be shorter.
+    page.offset = page.offset.clamp(0.0, page.most_offset())
+    page.expanded = shown.expanded
+    if page.expand_keys != shown.expand_keys { page.expand_keys = shown.expand_keys.clone() }
+    let least = cx.styles.chrome.stack_least_height
+    let own = page.at
+    let is_other = !page.leaves[own].holds(shown)
+    if is_other { page.leaves[own].arrange(shown, least, mut page.gone) }
+    // A page that comes back as it was left is not arranged, but the list is still that of the one before it.
+    if is_other || is_turned {
+        page.listed = [listing(tile, shown.kinds) for tile in page.leaves[own].tiles if !tile.is_preview]
+        page.reading = []
+    }
+    page.leaves[own].put(shown, page.offset, least, cx)
+    page.list()
+}
+/// Goes to another page, which may have been shown before.
+priv fn Page.turn_to(mut page: Page, known: Option<u64>, shown: Shown) {
+    let had_one = !page.leaves.is_empty()
+    if had_one {
+        let before = page.at
+        if !page.leaving.contains(before) { page.leaving.push(before) }
+        // Nothing on it is pointed at any more, and nobody waits for what it had asked.
+        for tile in mut page.leaves[before].tiles { tile.let_go() }
+    }
+    page.hovered = .None
+    page.waited = 0.0
+    if known is .Some(at) { page.at = at } else {
+        page.leaves.push(Leaf { place: shown.place.to_owned(), icons: std.BTreeMap.new(), widgets: shown.catalogue.widgets, presets: 0, role: shown.role })
+        page.at = page.leaves.len() - 1
+    }
+    let own = page.at
+    page.leaving.retain({ leaf => leaf != own })
+    page.leaves[own].clearness = if had_one { 0.0 } else { 1.0 }
+}
+/// The pointer and the keyboard have left the widget with its page.
+priv fn Tile.let_go(mut tile: Tile) {
+    for table in mut tile.bodies.tables { let _ = table.widget.leave(tile.given); return }
+    let _ = tile.bodies.widget.leave(tile.given)
+}
+
+/// Whether nothing has to be arranged anew. Boxes, the expanded widget's growth and what a campaign says are not part of it. A step that an
+/// input of this turn made into another view, or out of it, is.
+priv fn Leaf.holds(leaf: Leaf, shown: Shown) -> bool {
+    leaf.is_arranged && !leaf.tiles.any({ tile => tile.has_other_view() }) && leaf.role == shown.role && leaf.is_editing == shown.is_editing && leaf.widgets == shown.catalogue.widgets && leaf.presets == shown.catalogue.presets.len() && leaf.saved.view_of() == shown.placements
+        && leaf.place == shown.place && leaf.pictured == shown.pictured && leaf.icons == shown.icons && same_previews(leaf.previews, shown.previews)
+}
+priv fn same_previews(before: [Preview], now: [Preview]) -> bool {
+    if before.len() != now.len() { return false }
+    for i in 0..now.len() { if before[i].id != now[i].id || before[i].view != now[i].view { return false } }
+    true
+}
+/// Finds for each widget the tile it had, with all that is in it, and gives new ones to the others. The further views of stacks stand behind
+/// the widgets, and previews behind all.
+priv fn Leaf.arrange(mut leaf: Leaf, shown: Shown, least: f32, mut gone: Vec<draw.card.SheetId>) {
+    let is_dressed_anew = leaf.icons != shown.icons || leaf.widgets != shown.catalogue.widgets || leaf.role != shown.role || leaf.presets != shown.catalogue.presets.len()
+    let by = Placing { kinds: shown.kinds, catalogue: shown.catalogue, icons: shown.icons, role: shown.role }
+    let (all, _) = dash.stack.with_panes(shown.kinds, shown.catalogue, shown.placements, shown.rects, least)
+    for preview in shown.previews { if shown.catalogue.placement(preview.view, preview.id, .None) is .Some(own) { all.push(own) } }
+    let before = std.mem.replace(mut leaf.tiles, [])
+    for placement in all {
+        let at = before.find_index({ tile => tile.id == placement.id })
+        if at is .Some(i) && before.try_remove(i) is .Some(tile) {
+            if tile.saved != placement || is_dressed_anew { tile.place_as(placement, by) } else if tile.has_other_view() { tile.redress(by) }
+            leaf.tiles.push(move tile)
+        } else { leaf.tiles.push(Tile.new(placement, by)) }
+    }
+    for tile in before { if tile.sheet is .Some(id) { gone.push(id) } }
+    if shown.pictured is .Some(own) { for tile in mut leaf.tiles { if tile.held_place != own.drill { tile.hold_place(own.drill) } } }
+    leaf.place = shown.place.to_owned()
+    leaf.saved = shown.placements.to_vec()
+    leaf.previews = shown.previews.to_vec()
+    leaf.icons = shown.icons.to_owned()
+    leaf.widgets = shown.catalogue.widgets
+    leaf.presets = shown.catalogue.presets.len()
+    leaf.pictured = shown.pictured.clone()
+    leaf.role = shown.role
+    leaf.is_editing = shown.is_editing
+    leaf.is_arranged = true
+    for tile in mut leaf.tiles { tile.is_head_due = true }
+    for field in mut leaf.fields { field.is_due = true }
+}
+/// Its view and its header follow from the view that is drawn now.
+fn Tile.redress(mut tile: Tile, by: Placing) { let own = tile.saved.clone(); tile.place_as(own, by) }
+
+/// Says where everything lies. It moves nothing on the card yet.
+priv fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.core.Cx) {
+    if leaf.around != shown.around {
+        leaf.around = shown.around.to_owned()
+        for tile in mut leaf.tiles { tile.is_make_due = true }
+    }
+    let expanded: Option<settings.pages.PlacementId> = if shown.expanded is .Some(own) { .Some(own.placement) } else { .None }
+    let is_other = leaf.expanded != expanded
+    leaf.expanded = expanded
+    for i in 0..leaf.tiles.len() {
+        if leaf.tiles[i].is_preview { leaf.tiles[i].put_preview(shown); continue }
+        let owner = leaf.owner_at(i, shown)
+        if owner is .Some(at) { leaf.put_one(i, at, shown, offset, least, cx) }
+    }
+    if shown.opened is .Some(own) { for tile in mut leaf.tiles { tile.given.opened = if tile.id == own.0 { .Some(own.1) } else { .None } } } else { for tile in mut leaf.tiles { tile.given.opened = .None } }
+    if is_other || leaf.head.counted != shown.map_foot { for tile in mut leaf.tiles { tile.is_head_due = true } }
+    let exported: Option<widget.core.Exported> = if shown.pictured is .Some(own) { .Some(own.exported) } else { .None }
+    if leaf.head.counted != shown.map_foot || leaf.head.exported != exported || leaf.head.is_editing != shown.is_editing { leaf.head = HeadOf { is_editing: shown.is_editing, is_expanded: false, exported, counted: shown.map_foot.clone() } }
+}
+/// The place among the placements of the widget that a tile is, or that it is a further view of.
+priv fn Leaf.owner_at(leaf: Leaf, i: u64, shown: Shown) -> Option<u64> {
+    if i < shown.placements.len() { return .Some(i) }
+    let .Some(of) = dash.stack.owner_of(leaf.tiles[i].id) else { return .None }
+    let id = of.0
+    shown.placements.find_index({ held => held.id == id })
+}
+priv fn Tile.put_preview(mut tile: Tile, shown: Shown) {
+    let id = tile.id
+    let .Some(at) = shown.previews.find_index({ held => held.id == id }) else { return }
+    let (rect, clip, opacity) = (shown.previews[at].rect, shown.previews[at].clip, shown.previews[at].opacity)
+    tile.size(rect, rect, .Some(clip), opacity, rect.intersects(clip) && opacity > 0.0)
+}
+/// Puts a widget, or one of the further views of its stack, into its box. `owner`: the place of the widget among the placements.
+priv fn Leaf.put_one(mut leaf: Leaf, i: u64, owner: u64, shown: Shown, offset: f32, least: f32, cx: widget.core.Cx) {
+    let base = shown.rects[owner]
+    let (rect, clip, opacity, is_full): (draw.marks.Rect, Option<draw.marks.Rect>, f32, bool) = (base.moved(0.0, -offset), .None, 1.0, false)
+    if shown.expanded is .Some(own) {
+        if own.placement == shown.placements[owner].id {
+            // It is laid out for the whole page at once and shown through a window that grows.
+            let seen = draw.marks.Rect.of(between(rect.x0, own.full.x0, own.grow), between(rect.y0, own.full.y0, own.grow), between(rect.x1, own.full.x1, own.grow), between(rect.y1, own.full.y1, own.grow))
+            rect = draw.marks.Rect.from_size(seen.x0, seen.y0, own.full.width(), own.full.height())
+            clip = .Some(seen)
+            is_full = true
+        } else { opacity = own.others }
+    }
+    let laid = dash.stack.lay(shown.placements[owner].stack, rect, least)
+    let below: f32 = 0.0
+    if i == owner { if laid is .Some(own) { below = own.below() } } else {
+        let place: u64 = if dash.stack.owner_of(leaf.tiles[i].id) is .Some(of) { of.1 } else { 0 }
+        let .Some(own) = laid else { return }
+        if place >= own.parts.len() { return }
+        rect = own.parts[place].rect
+    }
+    let is_seen = opacity > 0.0 && (clip ?? rect).intersects(shown.area)
+    let was_full = leaf.tiles[i].given.is_expanded
+    leaf.tiles[i].given.is_expanded = is_full
+    if leaf.tiles[i].given.below != below { leaf.tiles[i].given.below = below }
+    leaf.tiles[i].size(base, rect, clip, opacity, is_seen)
+    leaf.tiles[i].is_excluded = opacity <= 0.0
+    if was_full != is_full {
+        leaf.tiles[i].is_head_due = true
+        if leaf.tiles[i].rows_room is .Some(_) { leaf.tiles[i].rows_room = .None; leaf.tiles[i].wants_options = true }
+    }
+    leaf.tiles[i].given.column = .None
+    if !is_full { return }
+    leaf.tiles[i].given.column = leaf.tiles[i].bodies.own().wanted_column(leaf.tiles[i].given, (rect.width(), rect.height()), cx)
+    // Only a widget that has come to rest says how many rows it has room for.
+    let has_settled = if shown.expanded is .Some(own) { own.grow >= 1.0 && own.others <= 0.0 } else { false }
+    if has_settled && leaf.tiles[i].rows_room is .None {
+        let rows = leaf.tiles[i].bodies.rows_in(leaf.tiles[i].given, cx.styles.frame)
+        if rows is .Some(_) { leaf.tiles[i].rows_room = rows; leaf.tiles[i].wants_options = true }
+    }
+}
+priv fn between(from: f32, to: f32, by: f32) -> f32 { (from + (to - from) * by).round() }
+/// `rect`: on the page, `spot`: in the window.
+priv fn Tile.size(mut tile: Tile, rect: draw.marks.Rect, spot: draw.marks.Rect, clip: Option<draw.marks.Rect>, opacity: f32, is_seen: bool) {
+    tile.rect = rect
+    tile.spot = spot
+    tile.clip = clip
+    tile.opacity = opacity
+    tile.is_hidden = !is_seen
+    tile.given.width = spot.width()
+    tile.given.height = spot.height()
+}
+
+priv fn listing(tile: Tile, kinds: dash.kinds.Kinds) -> WidgetAt { WidgetAt { placement: tile.id, title: tile.head.title.clone(), name: tile.name(kinds), rect: tile.spot, is_map: tile.is_map && tile.lone is .None, role: if tile.lone is .None { tile.role } else { .None } } }
+/// Brings the list of widgets to where they lie now. No memory unless one came or went.
+fn Page.list(mut page: Page) {
+    let own = page.at
+    let has_moved = page.reading.len() != page.listed.len()
+    for i in 0..page.listed.len() {
+        let seen = page.leaves[own].tiles[i].spot.clipped(page.leaves[own].tiles[i].clip)
+        if page.listed[i].rect != seen { page.listed[i].rect = seen; has_moved = true }
+        page.listed[i].is_hidden = page.leaves[own].tiles[i].is_hidden
+        page.listed[i].is_excluded = page.leaves[own].tiles[i].is_excluded
+        if page.listed[i].fault != page.leaves[own].tiles[i].fault { page.listed[i].fault = page.leaves[own].tiles[i].fault.clone() }
+    }
+    if !has_moved { return }
+    page.reading = [i for i in 0..page.listed.len()]
+    let listed = page.listed.view_of()
+    page.reading.sort_by({ a, b => if ui.spoken.is_read_before(listed[a].rect, listed[b].rect) { .Less } else if ui.spoken.is_read_before(listed[b].rect, listed[a].rect) { .Greater } else { .Equal } })
+}
+
+/// Hands the sheets that changed to the card, and takes away those that are gone. Next to nothing when nothing changed. A sheet that
+/// the card refuses keeps its last picture and is named in the answer, in words for a notice.
+pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text) -> Vec<str> needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let refused: Vec<str> = []
+    // First what goes: it gives its room to the letters of what comes.
+    for id in page.gone { store.remove(id) }
+    page.gone.clear()
+    for at in 0..page.leaves.len() {
+        let is_shown = at == page.at
+        if !is_shown && !page.leaving.contains(at) { continue }
+        let clearness = page.leaves[at].clearness
+        for tile in mut page.leaves[at].tiles {
+            if tile.is_hidden && tile.sheet is .None { continue }
+            let placement = draw.card.Placement { rect: tile.spot, clip: tile.clip, fade: tile.opacity * (if tile.is_preview { 1.0f32 } else { clearness }) }
+            if tile.sheet is .None {
+                let added = try store.add(placement)
+                match added {
+                    .Ok(id) => tile.sheet = .Some(id)
+                    .Err(why) => { refused.push(undrawn(tile.head.title, why.why)); continue }
+                }
+            }
+            let .Some(id) = tile.sheet else { continue }
+            store.place(id, placement)
+            if tile.is_hidden { continue }
+            let sent: Result<(), draw.card.Refused> = .Ok(())
+            let has_table = false
+            for table in mut tile.bodies.tables { has_table = true; sent = put(mut store, card, mut ring, mut frame, id, mut table.widget.kept.sheet, text)? }
+            if !has_table { sent = put(mut store, card, mut ring, mut frame, id, mut tile.bodies.widget.kept.sheet, text)? }
+            if sent is .Err(why) {
+                refused.push(undrawn(tile.head.title, why.why))
+                // It is told as new the next time.
+                for table in mut tile.bodies.tables { table.widget.forget() }
+                tile.bodies.widget.forget()
+            }
+        }
+    }
+    refused
+}
+/// What the card refuses is only one widget's trouble; a card that is lost is everybody's.
+priv fn put(mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.card.SheetId, mut sheet: draw.marks.Sheet, text: glyph.Text) -> Result<(), draw.card.Refused> needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    store.update(card, mut ring, mut frame, id, mut sheet, text) catch {
+        draw.card.Refused { why } => return .Err(draw.card.Refused { why })
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    .Ok(())
+}
+priv fn undrawn(title: str, why: str) -> str { "The “$title” widget couldn’t be drawn: $why." }
+
+priv fn sheet_step(tile: Tile, cut: draw.Area, behind: draw.card.Behind, mut steps: Vec<draw.card.Step>) {
+    if tile.is_hidden { return }
+    let .Some(id) = tile.sheet else { return }
+    steps.push(.Sheet { id, cut, behind })
+}
+/// Adds what lies on the page to the steps of the picture, from the lowest to the highest; previews are not among them. `map`: the
+/// number that the map's own step gets, at its place among the widgets. Writes into the list that is kept.
+pub fn Page.steps(page: Page, map: u32, mut steps: Vec<draw.card.Step>) {
+    if page.is_blank() { return }
+    let cut = draw.Area.touched(page.area)
+    for at in page.leaving { for tile in page.leaves[at].tiles { if !tile.is_preview { sheet_step(tile, cut, .Ground, mut steps) } } }
+    let leaf: view Leaf = page.leaves[page.at]
+    let spot = page.map_spot()
+    // The expanded one lies above all others, the further views of its stack with it.
+    for is_high in [false, true] {
+        for tile in leaf.tiles {
+            if tile.is_preview || leaf.is_raised(tile) != is_high { continue }
+            sheet_step(tile, cut, .Ground, mut steps)
+            if spot is .Some(own) { if own.placement == tile.id { steps.push(.Other { number: map, area: draw.Area.touched(own.picture).cut(cut) }) } }
+        }
+    }
+}
+fn Leaf.is_raised(leaf: Leaf, tile: Tile) -> bool {
+    let .Some(expanded) = leaf.expanded else { return false }
+    tile.id == expanded || (if dash.stack.owner_of(tile.id) is .Some(of) { of.0 == expanded } else { false })
+}
+/// The previews, for the place above the page where their dialog lies.
+pub fn Page.preview_steps(page: Page, mut steps: Vec<draw.card.Step>) {
+    if page.is_blank() { return }
+    for tile in page.leaves[page.at].tiles { if tile.is_preview && tile.clip is .Some(clip) { sheet_step(tile, draw.Area.touched(clip), .Line, mut steps) } }
+}
+/// The card lost what it held: every sheet goes there again.
+pub fn Page.lose_card(mut page: Page) {
+    page.gone.clear()
+    for leaf in mut page.leaves {
+        for tile in mut leaf.tiles {
+            tile.sheet = .None
+            for table in mut tile.bodies.tables { table.widget.forget() }
+            tile.bodies.widget.forget()
+        }
+    }
+}
+
+/// In how many seconds the page looks different by itself; nothing while all of it rests.
+pub fn Page.next_turn(page: Page) -> Option<f32> { if page.is_turning() { .Some(0.0) } else { page.next_in } }
+
+/// How far the page is scrolled down, in pixels. Moving it only moves the sheets' places; widgets that come into sight are read and
+/// built in the same turn.
+pub fn Page.offset(page: Page) -> f32 { page.offset }
+/// How far it can be scrolled at most.
+pub fn Page.most_offset(page: Page) -> f32 { (page.height - page.area.height()).max(0.0) }
+pub fn Page.scroll_to(mut page: Page, offset: f32) { page.offset = offset.clamp(0.0, page.most_offset()) }
+/// Whether a list in a widget glides, during which nothing under the pointer is looked up.
+pub fn Page.is_gliding(page: Page) -> bool {
+    if page.is_blank() { return false }
+    for tile in page.leaves[page.at].tiles { if !tile.is_hidden && tile.bodies.own().glides_in is .Some(_) { return true } }
+    false
+}
+/// Whether one page is still fading into the next.
+pub fn Page.is_turning(page: Page) -> bool { !page.leaving.is_empty() || (!page.is_blank() && page.leaves[page.at].clearness < 1.0) }
+/// Moves the turn from one page to the next on. The new one waits, for a while at most, until all of it that is seen has something to show.
+fn Page.go_on_turning(mut page: Page, dt: f32, is_at_once: bool, cx: widget.core.Cx) {
+    if !page.is_turning() { return }
+    let own = page.at
+    let turn = cx.tokens.motion.page.seconds()
+    page.waited += dt
+    let is_ready = !page.leaves[own].tiles.any({ tile => !tile.is_hidden && !tile.is_preview && tile.given.body is .Loading { .. } | .Waiting })
+    if !is_at_once && !is_ready && page.waited < cx.styles.chrome.page_turn_hold_ms.to_f32() / 1000.0 { return }
+    let by: f32 = if is_at_once || !(turn > 0.0) { 1.0 } else { dt / turn }
+    page.leaves[own].clearness = (page.leaves[own].clearness + by).min(1.0)
+    for at in page.leaving { page.leaves[at].clearness = (page.leaves[at].clearness - by).max(0.0) }
+    let leaves = page.leaves.view_of()
+    page.leaving.retain({ at => leaves[at].clearness > 0.0 })
+}

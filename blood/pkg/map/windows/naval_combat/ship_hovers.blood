@@ -1,0 +1,210 @@
+/// The hovers of the ships in the boxes, from the rows of a recording (Rust: `naval_ship_tooltips.rs`, `naval_escape.rs`).
+namespace map.windows.naval_combat
+
+/// The elements of an entry that show its hover.
+priv const HOVERED: [str; 9] = ["icon", "desc_left", "desc_right", "icon_hidden", "bar_str", "bar_org", "escape_progress", "escape_icon_left", "escape_icon_right"]
+
+/// The hovers of the ships that `bind_details` has put in (Rust: `naval_ship_tooltips::bind`). Those of ships and wings stand beside the window, those of sunken ships at the pointer.
+pub fn bind_ship_hovers(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut _speech: map.windows.land_combat.host.Speech, battle: u64) {
+    if (try hover_ships(mut out, desk, battle)) is .Err(refusal) { out.refuse("Naval combat $battle ship box hovers are withheld: ${refusal.why}.") }
+}
+priv fn hover_ships(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
+    if !std.slice.any(out.naval_entries, { own => !own.battle_slots.is_empty() }) { return }
+    let sea = Sea.of(desk)?
+    let trees = Trees.read(sea)
+    let teller = ShipTeller { battle: sea.ships(id)?, detail: [] }
+    let found: Option<record.tables.domains.land.NavalCombatDetailsRow> = sea.row(id)?
+    if move found is .Some(own) { teller.detail.push(own) }
+    let refusals: Vec<str> = []
+    for entry in mut out.naval_entries {
+        if entry.battle_slots.is_empty() { continue }
+        let is_sunk = if teller.at(entry.side, entry.battle_slots[0]) is .Some(first) { teller.battle[first].state == 32 } else { false }
+        let anchor: map.windows.land_combat.host.HoverAnchor = if is_sunk { .Pointer } else { .NavalWindow }
+        let text: Option<str> = .None
+        match move (try teller.entry_text(trees, entry.side, entry.battle_slots, entry.unknown)) {
+            .Ok(own) => text = .Some(own)
+            .Err(unsaid) => { for why in unsaid.reasons { refusals.push("Naval combat $id ship box hover is withheld: $why.") } }
+        }
+        for part in HOVERED {
+            entry.values.set_hover(part, text, .None)
+            entry.values.change(part, { mut own => own.tooltip_anchor = anchor })
+        }
+    }
+    for why in refusals { out.refuse(why) }
+}
+
+/// The ships of one battle by side and slot. What tells of them takes the sea from the trees.
+priv struct ShipTeller {
+    battle: Vec<record.tables.domains.land.NavalCombatShipRow>
+    /// One, or none.
+    detail: Vec<record.tables.domains.land.NavalCombatDetailsRow>
+}
+/// The rows rise by side and slot.
+priv fn ShipTeller.at(teller: ShipTeller, side: u8, slot: u32) -> Option<u64> {
+    let at = teller.battle.view_of().partition_point({ own => own.side < side || (own.side == side && own.battle_slot < slot) })
+    if at < teller.battle.len() && teller.battle[at].side == side && teller.battle[at].battle_slot == slot { .Some(at) } else { .None }
+}
+priv fn ShipTeller.entry_text(teller: ShipTeller, trees: Trees, side: u8, slots: [u32], unknown: bool) -> str fails { Unsaid } {
+    let words = trees.sea.words()
+    if unknown { return words.say("NAVAL_COMBAT_INCOMING_UNKNOWN", []) catch { content.Refused { why } => fail Unsaid { reasons: [why] } } }
+    let hidden = if teller.at(side, slots[0]) is .Some(first) { column_of(teller.battle[first], 0) == .Some(.Hidden) } else { false }
+    let members: Vec<Result<str, content.Refused>> = []
+    for slot in slots { members.push(try teller.ship_text(trees, side, slot)) }
+    group_text(words, hidden, members)?
+}
+priv fn ShipTeller.ship_text(teller: ShipTeller, trees: Trees, side: u8, slot: u32) -> str fails { content.Refused } {
+    let .Some(at) = teller.at(side, slot) else { fail content.Refused { why: "NavalCombatShips side $side slot $slot is absent" } }
+    let tag = trees.sea.tag_of(teller.battle[at].owner)?
+    let member = teller.member(trees, teller.battle[at], tag)?
+    member_text(trees.sea.words(), member)?
+}
+
+/// A recorded ship in plain values.
+priv fn ShipTeller.member(teller: ShipTeller, trees: Trees, row: record.tables.domains.land.NavalCombatShipRow, tag: str) -> Member fails { content.Refused } {
+    let sea = trees.sea
+    let place = "side ${row.side} slot ${row.battle_slot}"
+    let (name, kind) = ("", "")
+    if row.ship != 0 || row.live_ship != 0 {
+        name = sea.stored(row.name, "$place combat member name")?
+        kind = sea.stored(row.type_name, "$place combat member type")?
+    } else { kind = sea.design_at(place, row.variant)? }
+    let gone = row.state == 32 && row.live_ship == 0 && row.live_convoy == 0
+    if !gone && row.live_convoy == 0 && row.live_ship == 0 { fail content.Refused { why: "$place has no live convoy for state ${row.state}" } }
+    let (strength, organisation, escape, sunk_by, evacuation) = (0i64, 0i64, "", "", "")
+    if gone {
+        if !row.sunk_by.is_empty() { sunk_by = sea.stored(row.sunk_by, "$place combat member sinking attribution")? }
+        if row.evacuation_state == -1 { evacuation = "\n${sea.words().say("CARRIER_PLANES_EVAC_STATUS_DESTROYED", [])?}" } else if row.evacuation_state > 0 { evacuation = "\n${sea.evacuated_to(row.evacuation_state.to_u32())?}" }
+    } else {
+        strength = condition(row.strength, std.num.max(row.maximum_hit_points, 100))?
+        organisation = condition(row.organisation, organisation_maximum(row)?)?
+        if row.state == 8 { escape = teller.escape_text(trees, row)? }
+    }
+    let shot_down: Vec<Vec<(i32, str)>> = []
+    for hits in row.air_hits {
+        let told_hits: Vec<(i32, str)> = []
+        for hit in hits { told_hits.push((hit.count, sea.design_at(place, hit.variant)?)) }
+        shot_down.push(told_hits)
+    }
+    let damage = row.received_damage
+    Member {
+        tag: tag.clone(), name, kind, state: row.state, gone, strength, organisation, arrival_hours: row.arrival_hours, escape, sunk_by, criticals: row.received_criticals
+        received: [damage[0], damage[1], damage[2], damage[3], damage[4]], evacuation, shot_down
+    }
+}
+/// The name of a design that a ship is or has shot down.
+priv fn Sea.design_at(sea: Sea, place: str, variant: u64) -> str fails { content.Refused } { sea.design_name(variant, "$place variant $variant has no VariantDefinitions row")? }
+/// What is left of something. Unlike other shares only the largest number of all is no number here.
+priv fn condition(value: i64, most: i64) -> i64 fails { content.Refused } {
+    if most == 0 || value == std.i64.MAX { return EXCEPTIONAL }
+    value.wrapping_mul(ONE).checked_div(most) catch {
+        std.Overflow {} => fail content.Refused { why: "the game's division of $value by $most traps" }
+        std.DivByZero {} => fail content.Refused { why: "the game's division of $value by $most traps" }
+    }
+}
+/// The state to which a sunken carrier's planes flew, and its owner.
+priv fn Sea.evacuated_to(sea: Sea, id: u32) -> str fails { content.Refused } {
+    let row: Option<record.tables.domains.world.StateRow> = sea.row(id.to_u64())?
+    let .Some(state) = row else { fail content.Refused { why: "evacuation state $id has no States row" } }
+    let name = sea.state_name(state, "evacuation state $id has no content definition", true)?
+    let .Some(owner) = sea.slot(state.owner)? else { fail content.Refused { why: "evacuation state $id has null country owner" } }
+    let country = CountryNames.of(sea).name(sea.words().texts, owner, "")?
+    sea.words().say("CARRUER_PLANES_EVAC_STATUS_STATE", [("STATE", .Text(sea.words().checked(name)?)), ("COUNTRY", .Text(sea.words().checked(country)?))])?
+}
+
+/// The game's numbers for getting away.
+struct EscapeDefines { base: i64, per_day: i64, duration_max: i64, speed_factor: i64, hidden_sub: i64, sub_base: i64, out_of_fuel: i64, initial_duration: i32 }
+fn EscapeDefines.read(rules: content.defines_values.Defines) -> EscapeDefines fails { content.Failure } {
+    EscapeDefines {
+        base: rules.fixed5("NNavy", "BASE_ESCAPE_SPEED")?, per_day: rules.fixed5("NNavy", "ESCAPE_SPEED_PER_COMBAT_DAY")?, duration_max: rules.fixed5("NNavy", "MAX_ESCAPE_SPEED_FROM_COMBAT_DURATION")?
+        speed_factor: rules.fixed5("NNavy", "SPEED_TO_ESCAPE_SPEED")?, hidden_sub: rules.fixed5("NNavy", "ESCAPE_SPEED_HIDDEN_SUB")?, sub_base: rules.fixed5("NNavy", "ESCAPE_SPEED_SUB_BASE")?
+        out_of_fuel: rules.fixed5("NNavy", "OUT_OF_FUEL_SPEED_FACTOR")?, initial_duration: rules.int32("NNavy", "COMBAT_INITIAL_DURATION")?
+    }
+}
+/// The modifiers of getting away: of ships, of submarines, of ships once the battle goes on, of convoys.
+const ESCAPE_KEYS: [u32; 4] = [game.values.modifier_keys.NAVAL_RETREAT_SPEED, game.values.modifier_keys.SUB_RETREAT_SPEED, game.values.modifier_keys.NAVAL_RETREAT_SPEED_AFTER_INITIAL_COMBAT, game.values.modifier_keys.CONVOY_RETREAT_SPEED]
+
+priv fn ShipTeller.escape_text(teller: ShipTeller, trees: Trees, row: record.tables.domains.land.NavalCombatShipRow) -> str fails { content.Refused } {
+    let sea = trees.sea
+    if !sea.is_whole(.NavalCombatDetails) { fail refused("NavalCombatDetails is incomplete") }
+    if teller.detail.is_empty() { fail content.Refused { why: "naval combat ${row.combat} has no detail row for escape" } }
+    let detail: view record.tables.domains.land.NavalCombatDetailsRow = teller.detail[0]
+    let defines = lent(sea.part.escape)?
+    let side = row.side.to_u64()
+    if side > 1 { fail content.Refused { why: "naval combat ${row.combat} has no side ${row.side}" } }
+    sea.whole_definitions()?
+    let is_submarine = row.formation_flags & SUBMARINE != 0
+    // Places in `ESCAPE_KEYS`.
+    let lanes: Vec<u64> = []
+    if row.live_ship != 0 {
+        if is_submarine { lanes = [1] } else if detail.duration > defines.initial_duration { lanes = [0, 2] } else { lanes = [0] }
+    } else if row.live_convoy != 0 { lanes = [3] } else { fail content.Refused { why: "side ${row.side} slot ${row.battle_slot} state-8 has no live ship or convoy" } }
+    let sum = 0i64
+    let screens: Vec<i64> = []
+    for lane in lanes {
+        let scratch = ""
+        let own = if row.live_ship != 0 {
+            let .Some(value) = modifier(row.weapon_context, ESCAPE_KEYS[lane]) else { fail content.Refused { why: "state-8 ship modifier ${record.derive.hex(ESCAPE_KEYS[lane].to_u64())} source unsupported" } }
+            value
+        } else { trees.side(detail, side, ESCAPE_KEYS[lane], "  ", mut scratch)? }
+        let screen = trees.escape_screening(row, detail.sides[side], lane)?
+        sum = sum.wrapping_add(own.wrapping_add(screen))
+        screens.push(screen)
+    }
+    let speed_modifier = 0i64
+    if row.live_ship != 0 {
+        let .Some(value) = standing_modifier(row.weapon_context, game.values.modifier_keys.NAVAL_SPEED_FACTOR) else { fail content.Refused { why: "side ${row.side} slot ${row.battle_slot} naval speed modifier sources are unsupported" } }
+        speed_modifier = value
+    }
+    let parts = escape_chance(row, detail.duration, sum, speed_modifier, defines)
+    let lines = ""
+    for at in 0..lanes.len() {
+        if row.live_ship != 0 { trees.ship(row, ESCAPE_KEYS[lanes[at]], "  ", mut lines)? } else { let _ = trees.side(detail, side, ESCAPE_KEYS[lanes[at]], "  ", mut lines)? }
+        lines.push(screening_line(sea.words(), screens[at])?)
+    }
+    let hidden = row.detection_state == 0
+    escape_lines(sea.words(), row.escape_progress, parts, lines, if hidden || (row.live_ship != 0 && is_submarine) { .Some(hidden) } else { .None })?
+}
+/// What the ships in front give to one that flees. Only capital ships and carriers get anything.
+priv fn Trees.escape_screening(trees: Trees, row: record.tables.domains.land.NavalCombatShipRow, side: record.tables.domains.land.NavalCombatSideDetails, lane: u64) -> i64 fails { content.Refused } {
+    let sea = trees.sea
+    let column = column_of(row, recorded_pool(row))
+    if !(column is .Some(.Battle) | .Some(.Carrier)) { return 0 }
+    let key = record.derive.hex(ESCAPE_KEYS[lane].to_u64())
+    let definition = trees.definition(ESCAPE_KEYS[lane]) catch { content.Refused { .. } => fail content.Refused { why: "state-8 modifier $key has no recorded definition" } }
+    let sum = 0i64
+    if side.capital_screening > 0 { sum = times(side.capital_screening, escape_bonus(lent(sea.part.escape_screening[lane])?.to_owned(), definition, side)?) }
+    if column is .Some(.Carrier) {
+        let combined = recorded_combined(side)
+        if combined > 0 { sum = sum.wrapping_add(times(combined, escape_bonus(lent(sea.part.escape_screening[4 + lane])?.to_owned(), definition, side)?)) }
+    }
+    sum
+}
+/// A bonus of the game's files as it counts for a side.
+priv fn escape_bonus(raw: i64, definition: record.tables.domains.politics.ModifierDefinitionRow, side: record.tables.domains.land.NavalCombatSideDetails) -> i64 fails { content.Refused } {
+    if definition.feature_selector != 0 {
+        if side.summary.eligibility_callback == 0 { return 0 }
+        if side.summary.eligibility_callback != 1 { fail content.Refused { why: "escape modifier eligibility callback ${side.summary.eligibility_callback} is unsupported" } }
+        if definition.feature_selector & side.summary.feature_flags == 0 { return 0 }
+    }
+    game.values.modifiers.clamped(definition.flags, raw)
+}
+
+/// How fast a ship flees.
+priv fn escape_speed(row: record.tables.domains.land.NavalCombatShipRow, modifiers: i64, defines: EscapeDefines) -> i64 {
+    if row.live_ship == 0 { return row.escape_speed_base }
+    let (current, capacity) = (row.weapon_context.fuel[0], row.weapon_context.fuel[1])
+    let fuel = if capacity < 1 || is_exceptional(current) { ONE } else { std.num.clamp(current.wrapping_mul(ONE) / capacity, 0, ONE) }
+    let factor = ONE.wrapping_add(modifiers.wrapping_add(terrain_speed(row.weapon_context)))
+    if fuel < ONE { factor = factor.wrapping_add(times(ONE.wrapping_sub(fuel), defines.out_of_fuel)) }
+    times(std.num.max(factor, 10_000), row.escape_speed_base)
+}
+/// What the chance to get away comes to in an hour.
+priv fn escape_chance(row: record.tables.domains.land.NavalCombatShipRow, hours: i32, modifiers: i64, speed_modifier: i64, defines: EscapeDefines) -> EscapeParts {
+    let days = times(hours.to_i64().wrapping_mul(ONE), defines.per_day)
+    let duration = std.num.min(if is_exceptional(days) { EXCEPTIONAL } else { days.wrapping_mul(ONE) / 2_400_000 }, defines.duration_max)
+    let speed = times(escape_speed(row, speed_modifier, defines), defines.speed_factor)
+    let ship_speed = if is_exceptional(speed) { EXCEPTIONAL } else { speed.wrapping_mul(ONE) / 10_000_000 }
+    let detection = if row.detection_state == 0 { defines.hidden_sub } else if row.live_ship != 0 && row.formation_flags & SUBMARINE != 0 { defines.sub_base } else { 0 }
+    let total = defines.base.wrapping_add(duration).wrapping_add(modifiers).wrapping_add(ship_speed).wrapping_add(detection)
+    EscapeParts { base: defines.base, duration, ship_speed, detection, total: std.num.max(total, 0) }
+}

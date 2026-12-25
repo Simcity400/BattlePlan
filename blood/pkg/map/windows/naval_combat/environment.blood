@@ -1,0 +1,268 @@
+/// Terrain, weather, the power of the weapons, and what too many planes cost (Rust: the second half of `naval_environment.rs`).
+namespace map.windows.naval_combat
+
+/// Terrain, weather, the power of the guns and torpedoes, and what too many carriers cost (Rust: `naval_environment::bind`). It fills `out.naval_penalties`.
+pub fn bind_environment(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut _speech: map.windows.land_combat.host.Speech, battle: u64) {
+    if (try fill_environment(mut out, desk, battle)) is .Err(refusal) { out.refuse("Naval combat $battle surroundings are not shown: ${refusal.why}.") }
+}
+priv fn fill_environment(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
+    let sea = Sea.of(desk)?
+    let found = sea.battle(id)?
+    let .Some(battle) = found else { return }
+    let weapons_known = admitted(sea, record.derive.modifiers.NAVAL_WEAPONS, mut out.warnings)
+    for side in 0u64..2 { bind_penalty(mut out, side, try sea.carrier_penalty(battle, side)) }
+    let province = battle.detail.province
+    let area = region_of(desk.world, province)
+    if area is .Some(own) {
+        let weather: Option<record.tables.domains.weather.WeatherRegionRow> = sea.row(own.to_u64())?
+        if weather is .Some(sky) {
+            sea.picture(mut out, battle, own, sky)
+            // What the battle itself has counts, and nothing else.
+            let switches: Result<Vec<i16>, content.Refused> = if battle.detail.custom_sea_error == 0 && battle.detail.custom_sea is .Some(bytes) { .Ok(sea_switches(bytes)) } else { .Err(refused("guarded native read failed")) }
+            let entries = weather_entries(mut out, desk, own, sky, switches)
+            out.values.put("header_container/modifier_grid", map.windows.land_combat.host.Widget { entry_template: .Some(MODIFIER_ENTRY), entries })
+        } else { out.warnings.push("Naval environment: WeatherRegions has no row for this battle; weather widgets remain empty.") }
+    } else { out.warnings.push("Naval environment: province $province is in no content strategic region, so the terrain picture and weather widgets remain empty.") }
+    if weapons_known && sea.is_whole(.NavalCombatShips) { sea.weapons(mut out, battle)? } else if sea.is_whole(.NavalCombatShips) { let _ = sea.prides(mut out, battle) }
+    let dropped: Vec<str> = []
+    let hover = try sea.sky_hover(battle, area, mut dropped)
+    for why in dropped { out.refuse(why) }
+    match move hover {
+        .Ok(text) => out.values.set_hover("header_container/terrain_background", .Some(text), .None)
+        .Err(refusal) => {
+            out.values.set_hover("header_container/terrain_background", .None, .None)
+            out.refuse("Naval terrain-background hover is withheld: ${refusal.why}.")
+        }
+    }
+}
+
+// Too many planes
+
+/// How many planes a side can send against its enemy, counted from what the enemy has to be seen.
+priv fn Sea.silhouette(sea: Sea, battle: Battle, side: u64, defines: content.tables.naval_combat_defines.Defines) -> i32 fails { content.Refused } {
+    let groups: Vec<u32> = []
+    for row in battle.ships { if row.side.to_u64() == side && stands_in_group(row) && !groups.contains(row.group_index) { groups.push(row.group_index) } }
+    groups.sort()
+    let sum = 0i32
+    for group in groups { sum = sum.wrapping_add(sea.group_silhouette(battle, side, group, defines)?) }
+    sum
+}
+priv fn Sea.group_silhouette(sea: Sea, battle: Battle, side: u64, group: u32, defines: content.tables.naval_combat_defines.Defines) -> i32 fails { content.Refused } {
+    // Capital ship, screen, carrier, support ship, convoy, submarine.
+    let planes = defines.silhouette_planes
+    let (capitals, screens, others) = (0i32, 0i32, 0i32)
+    for row in battle.ships {
+        if row.side.to_u64() != side || row.member_source != 0 || row.group_index != group || row.detection_state == 0 || row.state & 0xb == 0 { continue }
+        if row.live_ship != 0 {
+            let flags = row.formation_flags
+            if flags & CAPITAL != 0 { capitals = capitals.wrapping_add(planes[0]) } else if flags & SCREEN != 0 { screens = screens.wrapping_add(planes[1]) } else if flags & SUBMARINE != 0 { others = others.wrapping_add(planes[5]) } else {
+                let pool: u64 = 0
+                if flags & CARRIER == 0 {
+                    let .Some(model) = sea.model(row.ship) else { fail content.Refused { why: "live combat ship ${row.ship} has no hourly ShipModels row" } }
+                    let .Some(counter) = model.counter else { fail content.Refused { why: "live combat ship ${row.ship} has no positive equipment-pool flags" } }
+                    pool = counter.positive_equipment_flags
+                }
+                if (flags | pool) & CARRIER != 0 { others = others.wrapping_add(planes[2]) } else if flags & SUPPORT_SHIP != 0 { others = others.wrapping_add(planes[3]) }
+            }
+        }
+        if row.live_convoy != 0 { others = others.wrapping_add(planes[4]) }
+    }
+    whole_up(screens.to_i64().wrapping_mul(inverse(capitals.to_i64().wrapping_mul(defines.screen_cap_reduction_factor).wrapping_add(ONE)))).to_i32().wrapping_add(capitals).wrapping_add(others)
+}
+priv fn inverse(value: i64) -> i64 { if value == 0 { EXCEPTIONAL } else { 10_000_000_000 / value } }
+
+priv fn Sea.carrier_penalty(sea: Sea, battle: Battle, side: u64) -> map.windows.land_combat.host.CarrierPenalty fails { content.Refused } {
+    let defines = sea.defines("the matching naval combat defines are unavailable")?
+    if !sea.is_whole(.ShipModels) { fail refused("the hourly ShipModels census is incomplete or unordered") }
+    if !sea.is_whole(.NavalCombatShips) { fail refused("the NavalCombatShips census is incomplete") }
+    let enemy_fleet = sea.silhouette(battle, 1 - side, defines)?
+    let minimum = defines.summary_integer[2]
+    let enough = std.num.max(minimum, enemy_fleet)
+    let planes = 0i32
+    for plane in battle.detail.sides[side].planes { if plane.source == 0 && plane.carrier_state & 0xb != 0 { planes = planes.wrapping_add(plane.current_planes) } }
+    let multiplier = if planes <= enough { ONE } else { inverse(planes.wrapping_sub(enough).to_i64().wrapping_mul(defines.plane_stacking_penalty_effect).wrapping_add(ONE)) }
+    map.windows.land_combat.host.CarrierPenalty { multiplier, enemy_fleet, minimum }
+}
+priv fn bind_penalty(mut out: map.windows.land_combat.host.Bindings, side: u64, move penalty: Result<map.windows.land_combat.host.CarrierPenalty, content.Refused>) {
+    let name = side_name(side.to_u8())
+    let opacity: Option<f32> = if penalty is .Ok(own) { .Some(if own.multiplier < ONE { 1.0f32 } else { 0.5f32 }) } else { .None }
+    out.values.change("header_container/carrier_penalty_$name", { mut own =>
+        own.hidden = opacity is .None
+        own.opacity = opacity
+    })
+    if penalty is .Err(refusal) { out.refuse("Naval $name carrier-penalty laurel opacity is unavailable: ${refusal.why}.") }
+    out.naval_penalties[side] = .Some(penalty.map_err({ move refusal => refusal.why }))
+}
+
+// The picture
+
+/// The province in which a ship's task force stands.
+priv fn Sea.province_of(sea: Sea, row: record.tables.domains.land.NavalCombatShipRow) -> Option<u32> {
+    let force = (try sea.frame().find_available<record.tables.domains.naval.TaskForceRow>(row.weapon_context.task_force)).ok() ?? .None
+    if force is .Some(own) { .Some(own.province) } else { .None }
+}
+priv fn Sea.picture(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle, area: u32, sky: record.tables.domains.weather.WeatherRegionRow) {
+    let province = battle.detail.province
+    let (by_day, by_night) = (false, false)
+    for row in battle.ships { if row.live_ship != 0 && sea.province_of(row) == .Some(province) { if row.weapon_context.night > 50_000 { by_night = true } else { by_day = true } } }
+    if by_day == by_night {
+        out.warnings.push("Naval environment: no consistent recorded province-night operand joins a live task force at the battle province; terrain image remains empty.")
+        return
+    }
+    let night = false
+    if by_night {
+        let clock = (try sea.frame().single<record.tables.domains.world.ClockRow>()).ok() ?? .None
+        let .Some(own) = clock else {
+            out.refuse("Naval terrain picture is unavailable: the complete single-row Clock speed operand is absent.")
+            return
+        }
+        // While the game is played the picture follows its speed.
+        night = is_night_shown(own.speed, !sea.desk.asked.playing)
+    }
+    let terrain: Option<str> = .None
+    if sea.basis().regions.get_view(area) is .Some(own) { terrain = own.naval_terrain.clone() }
+    let weather = weather_suffix(active_weathers(sky))
+    let names = [picture_names(terrain, night, weather, true), picture_names(terrain, night, weather, false)]
+    let found = [sea.first_sprite(names[0]), sea.first_sprite(names[1])]
+    let at: u64 = 0
+    match sea.is_fought_in(province) {
+        .Ok(ongoing) => at = if ongoing { 0 } else { 1 }
+        .Err(undecided) => {
+            if found[0] is .None && found[1] is .None {
+                out.warnings.push("Naval environment: the content declares none of the terrain pictures ${std.text.join(names[0], ", ")}, ${std.text.join(names[1], ", ")}; the picture remains empty.")
+                return
+            }
+            if found[0] != found[1] {
+                out.warnings.push("Naval environment: whether a combat in the battle province is engaged for this country is undecided (for the ongoing_sea_battle_ prefix): $undecided; terrain image remains empty.")
+                return
+            }
+        }
+    }
+    if found[at] is .Some(name) { out.values.put("header_container/terrain_background", map.windows.land_combat.host.Widget { sprite: .Some(name.clone()) }) } else { out.warnings.push("Naval environment: the content declares none of the terrain pictures ${std.text.join(names[at], ", ")}; the picture remains empty.") }
+}
+priv fn Sea.first_sprite(sea: Sea, names: [str]) -> Option<str> {
+    for name in names { if sea.desk.has_sprite(name) { return .Some(name.clone()) } }
+    .None
+}
+/// What the recording calls a battle at sea among those of a province.
+priv const SEA_BATTLE: u8 = 2
+/// Whether the country that looks is told of a battle in the province, or why nobody knows.
+priv fn Sea.is_fought_in(sea: Sea, province: u32) -> Result<bool, str> {
+    let row = (try sea.frame().find_available<record.tables.domains.weather.NavalProvinceCombatRow>(province.to_u64())).ok() ?? .None
+    let .Some(own) = row else { return if sea.is_whole(.NavalProvinceCombats) { .Ok(false) } else { .Err("the battle province's combat vector is unknown (the NavalProvinceCombats table is incomplete)") } }
+    if sea.desk.engagements.tells_of(own.combats, own.kinds, 1) is .Some(ongoing) { return .Ok(ongoing) }
+    for at in 0..std.num.min(own.combats.len(), own.kinds.len()) {
+        let engaged = if own.kinds[at] == SEA_BATTLE { sea.desk.engagements.naval(own.combats[at]) } else { sea.desk.engagements.land(own.combats[at]) }
+        if engaged is .Ambiguous(cause) { return .Err(cause.reason()) }
+    }
+    .Err("an engaged flag in the battle province's combat vector is unknown")
+}
+
+/// The hover over the picture: terrain, weather, night.
+priv fn Sea.sky_hover(sea: Sea, battle: Battle, area: Option<u32>, mut dropped: Vec<str>) -> str fails { content.Refused } {
+    let province = battle.detail.province
+    let .Some(own_area) = area else { fail content.Refused { why: "battle province $province has no strategic region" } }
+    let weather: Option<record.tables.domains.weather.WeatherRegionRow> = sea.row(own_area.to_u64())?
+    let .Some(sky) = weather else { fail content.Refused { why: "strategic region $own_area has no WeatherRegions row" } }
+    let joined = [at for at in 0..battle.ships.len() if battle.ships[at].live_ship != 0 && sea.province_of(battle.ships[at]) == .Some(province)]
+    if joined.is_empty() { fail content.Refused { why: "no live ship's task force joins battle province $province" } }
+    let first: view record.tables.domains.land.NavalShipWeaponContext = battle.ships[joined[0]].weapon_context
+    for at in joined { if !shares_sky(battle.ships[at].weapon_context, first) { fail refused("ship-at-battle-province weather and night inputs disagree") } }
+    if sea.desk.definitions.gap() is .Some(why) { fail content.Refused { why } }
+    let seas = lent(sea.part.seas)?
+    let prefix = seas.prefix(sea.words(), sea.basis().terrain, first.terrain_name, sea.desk.definitions, sea.desk.viewing_tag(), mut dropped)?
+    sky_text(sea.words(), prefix, sky_block(first, false)?, sky_block(first, true)?, active_weathers(sky), sea.desk.definitions)?
+}
+/// Whether two ships have the same weather and night.
+priv fn shares_sky(a: record.tables.domains.land.NavalShipWeaponContext, b: record.tables.domains.land.NavalShipWeaponContext) -> bool {
+    if a.night != b.night { return false }
+    for kind in [6u8, 7] {
+        let (own, other) = (source_of(a, kind), source_of(b, kind))
+        if own is .None && other is .None { continue }
+        if own is .None || other is .None { return false }
+        if a.sources[own ?? 0] != b.sources[other ?? 0] { return false }
+    }
+    true
+}
+
+// Weapons
+
+/// For each ship whether the pride of its fleet fights beside it. None: nobody knows, and the reason is refused.
+priv fn Sea.prides(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle) -> Vec<Option<bool>> {
+    let is_known = sea.is_whole(.CountryCounterInputs) && sea.is_whole(.Ships) && sea.is_whole(.TaskForces) && sea.is_whole(.CountryLinks)
+    let prides: Vec<Option<bool>> = Vec.with_capacity(battle.ships.len())
+    for row in battle.ships {
+        if row.live_ship == 0 {
+            prides.push(.None)
+            continue
+        }
+        let answer: Result<bool, content.Refused> = if is_known { try sea.fights_with_pride(battle, row) } else { .Err(refused("CountryCounterInputs, Ships, TaskForces or CountryLinks is incomplete or unordered")) }
+        match move answer {
+            .Ok(own) => prides.push(.Some(own))
+            .Err(refusal) => {
+                out.refuse("Naval ship ${row.ship} pride modifier is unavailable: ${refusal.why}.")
+                prides.push(.None)
+            }
+        }
+    }
+    prides
+}
+priv fn Sea.fights_with_pride(sea: Sea, battle: Battle, row: record.tables.domains.land.NavalCombatShipRow) -> bool fails { content.Refused } {
+    let force: Option<record.tables.domains.naval.TaskForceRow> = sea.row(row.weapon_context.task_force)?
+    let .Some(own) = force else { fail content.Refused { why: "combat ship ${row.ship} has no TaskForces row for ${row.weapon_context.task_force}" } }
+    let prides = map.cards.column_in(sea.frame(), .CountryCounterInputs, "pride_of_the_fleet")?
+    let .Some(place) = prides.find(own.roster_owner.to_u64()) else { fail content.Refused { why: "roster country ${own.roster_owner} has no hourly CountryCounterInputs row" } }
+    let pride = prides.number(place).to_u64()
+    if pride == 0 { return false }
+    let ship: Option<record.tables.domains.naval.ShipRow> = sea.row(pride)?
+    let .Some(proud) = ship else { return false }
+    let sides: [record.tables.domains.land.NavalCombatSideDetails] = battle.detail.sides
+    if proud.task_force == 0 || !(sides[0].units.contains(proud.task_force) || sides[1].units.contains(proud.task_force)) { return false }
+    let .Some(slot) = sea.desk.links.slot(own.logical_owner) else { fail content.Refused { why: "logical country ${own.logical_owner} has no CountryLinks canonical slot" } }
+    let side = map.windows.land_combat.host.viewing_side(sides[0].summary.countries, "attacker", sea.desk.links, slot)?
+    for country in sides[side].summary.countries { if sea.desk.links.slot(country) == .Some(slot) { return true } }
+    false
+}
+
+/// The numbers of the weapons with their places in the recording.
+priv const WEAPON_NUMBERS: [(str, u64); 4] = [("stat_light_gun", 0), ("stat_heavy_gun", 1), ("stat_torpedo", 3), ("stat_depth_charges", 2)]
+priv fn Sea.weapons(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle) fails { content.Refused } {
+    let prides = sea.prides(mut out, battle)
+    // What the weapons of a convoy may be at least and at most. Worked out only where there are convoys, once for both sides.
+    let bound: Option<Result<[i64; 2], str>> = .None
+    for side in 0u64..2 {
+        let members = [at for at in 0..battle.ships.len() if battle.ships[at].side.to_u64() == side && stands_in_group(battle.ships[at]) && battle.ships[at].state is 2 | 8]
+        let convoys = 0i64
+        for at in members { if battle.ships[at].live_ship == 0 && battle.ships[at].live_convoy != 0 { convoys += 1 } }
+        if convoys > 0 && bound is .None {
+            let made = (try sea.convoy_bound()).map_err({ move refusal => refusal.why })
+            if made is .Err(why) && sea.part.convoy_bound.is_ok() { out.warnings.push("Weapon totals stay a dash while convoys are in a battle: $why.") }
+            bound = .Some(made)
+        }
+        let limits: Option<[i64; 2]> = if bound is .Some(own) { if own is .Ok(known) { .Some(known) } else { .None } } else { .Some([0, 0]) }
+        for (part, weapon) in WEAPON_NUMBERS {
+            let sum: Option<i64> = .Some(0)
+            for at in members {
+                if battle.ships[at].live_ship == 0 || sum is .None { continue }
+                let own: Option<i64> = if prides[at] is .Some(pride) { weapon_strength(battle.ships[at], weapon, pride) } else { .None }
+                sum = if own is .Some(more) { .Some((sum ?? 0).wrapping_add(more)) } else { .None }
+            }
+            let total: Option<i64> = if sum is .Some(ships) { bounded_total(ships, convoys, limits) } else { .None }
+            let wing = wing_of(side.to_u8())
+            if total is .Some(own) { out.values.set_text("header_container/${wing}_wnd/$part", "$own") } else { out.warnings.push("Naval $wing $part: an unsupported modifier operand is missing, or live convoys whose unrecorded equipment values could change the displayed whole number; total remains dash.") }
+        }
+    }
+}
+/// The whole number that is shown, if the convoys cannot change it.
+fn bounded_total(ships: i64, convoys: i64, limits: Option<[i64; 2]>) -> Option<i64> {
+    if convoys == 0 { return .Some(ships / ONE) }
+    let own = limits?
+    let least = added(ships, convoys, own[0])? / ONE
+    let most = added(ships, convoys, own[1])? / ONE
+    if least == most { .Some(least) } else { .None }
+}
+/// `sum + a * b`, or none where it does not fit.
+fn added(sum: i64, a: i64, b: i64) -> Option<i64> {
+    let product = a.checked_mul(b) catch { std.Overflow {} => return .None }
+    (try sum.checked_add(product)).ok()
+}

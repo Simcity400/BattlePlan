@@ -1,0 +1,111 @@
+/// What is chosen for the map: by the app, which owns most of it, and on the map itself, where a button works at once and the app hears of it (Rust: crates/viewer/src/{embed.rs, app/picker.rs}).
+namespace map.input
+
+struct MapChoices {
+    /// What the layers are asked for.
+    options: map.layers.run.MapOptions
+    /// What the app gave last. One, once it gave something: only what differs from it is taken over, so a choice made here stands until the app has heard of it.
+    given: Vec<settings.map.ViewerOptions> = []
+    slots: Vec<str> = []
+    is_hidden: bool = false
+    is_pinned: bool = false
+    /// Plates in the colours of countries, all radar stations shown.
+    by_country: bool = false
+    radar: bool = content.settings.map_display.option_defaults.RADAR
+    is_nato: bool = false
+    /// The country that was observed last, so that the next one has a higher number.
+    observed: u64 = 0
+    changes: Vec<settings.map.ViewerChange> = []
+    /// Whether the app was told of the modes.
+    has_told_modes: bool = false
+    /// Goes up with everything that shows another map.
+    version: u64 = 0
+}
+fn MapChoices.new(options: settings.map.ViewerOptions, wants: MapWants, capture: record.file.CaptureMode) -> MapChoices {
+    let own = MapChoices { options: options_of(options, wants.settings, capture, wants.is_muted, wants.is_noted), is_nato: wants.settings.graphics.nato_counters ?? false }
+    own.take_given(options, capture)
+    own
+}
+
+/// Takes over what the app wants, as far as it is another than before.
+fn MapChoices.follow(mut own: MapChoices, wants: MapWants, capture: record.file.CaptureMode) {
+    if own.options.graphics != wants.settings.graphics {
+        own.options.graphics = wants.settings.graphics
+        own.is_nato = wants.settings.graphics.nato_counters ?? own.is_nato
+        own.options.overlay = map.layers.run.Overlay.shown(own.options.graphics, .None)
+        own.version += 1
+    }
+    if own.options.audio != wants.settings.audio { own.options.audio = wants.settings.audio }
+    own.options.sound = !wants.is_muted
+    own.options.report = wants.is_noted
+    if own.given.is_empty() || own.given[0] != wants.options { own.take_given(wants.options, capture) }
+}
+fn MapChoices.take_given(mut own: MapChoices, options: settings.map.ViewerOptions, capture: record.file.CaptureMode) {
+    let is_first = own.given.is_empty()
+    if is_first || own.given[0].map_mode != options.map_mode { own.options.mode = mode_of(options.map_mode, capture) }
+    if is_first || own.given[0].map_mode_slots != options.map_mode_slots { own.slots = options.map_mode_slots.clone() }
+    own.options.country = country_of(options)
+    own.options.fog = options.fog
+    own.is_hidden = options.picker_hidden
+    own.is_pinned = options.country_pinned
+    own.given = [options.clone()]
+    own.version += 1
+}
+
+/// Another map mode, unless this recording can't show it. The app hears of it.
+fn MapChoices.choose(mut own: MapChoices, mode: map.modes.MapMode, capture: record.file.CaptureMode) -> bool {
+    if own.options.mode == mode || mode.unavailable_in(capture) is .Some(_) { return false }
+    own.options.mode = mode.clone()
+    own.version += 1
+    own.tell_options()
+    true
+}
+fn MapChoices.set_slots(mut own: MapChoices, slots: [str]) {
+    own.slots = slots.to_vec()
+    own.tell_options()
+}
+/// Fog, day and night and the plans of allies are the app's; the others are the map's own.
+fn MapChoices.toggle(mut own: MapChoices, toggle: map.windows.controls.Toggle) {
+    match toggle {
+        .Fog => own.changes.push(.Toggle(.Fog))
+        .DayNight => own.changes.push(.Toggle(.DayNight))
+        .AlliedPlans => own.changes.push(.Toggle(.AlliedPlans))
+        .Radar => own.radar = !own.radar
+        .PlayerCounters => own.options.player_counters = !own.options.player_counters
+        .CounterColors => own.by_country = !own.by_country
+    }
+    own.version += 1
+}
+fn MapChoices.toggles(own: MapChoices, capture: record.file.CaptureMode) -> map.windows.controls.Toggles {
+    map.windows.controls.Toggles {
+        day_night: .Some(own.options.graphics.day_night), player_counters: .Some(own.options.player_counters), counter_colors: .Some(own.by_country), allied_plans: .Some(own.options.graphics.show_allied_plans)
+        fog: if capture is .Full { .Some(own.options.fog) } else { .None }, radar: .Some(own.radar)
+    }
+}
+/// Another country to look as. The map shows it at once; the app hears of it and gives it back.
+fn MapChoices.observe(mut own: MapChoices, slot: u32, tag: str, microseconds: u64) {
+    own.observed = std.num.max(own.observed + 1, microseconds)
+    own.options.country = .Slot { slot, tag: tag.clone() }
+    own.version += 1
+    own.changes.push(.Observe(settings.map.ObservedCountry { slot, tag: tag.clone(), sequence: own.observed }))
+}
+fn MapChoices.tell_options(mut own: MapChoices) {
+    let told = if own.given.is_empty() { settings.map.ViewerOptions.new() } else { own.given[0].clone() }
+    // The app may not have heard yet of a country that was clicked just before.
+    if country_of(told) != own.options.country {
+        let (country, slot): (Option<str>, Option<u32>) = match own.options.country { .Recorded => (.None, .None), .Tag(tag) => (.Some(tag.clone()), .None), .Slot { slot: number, tag } => (.Some(tag.clone()), .Some(number)) }
+        told.country = country
+        told.country_slot = slot
+    }
+    told.map_mode = if own.options.mode.is(.Default) { .None } else { .Some(own.options.mode.token()) }
+    told.map_mode_slots = own.slots.clone()
+    told.observed = .None
+    own.changes.push(.Options(told))
+}
+/// The modes that the settings may offer for the bar, told once for a recording.
+fn MapChoices.tell_modes(mut own: MapChoices, choices: [content.settings.protocol.MapModeChoice]) {
+    if own.has_told_modes { return }
+    own.has_told_modes = true
+    let modes = [settings.map.MapModeChoice { token: choice.token.clone(), label: choice.label.clone(), unavailable: choice.unavailable.clone() } for choice in choices]
+    own.changes.push(.Modes(modes))
+}

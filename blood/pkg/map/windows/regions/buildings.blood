@@ -1,0 +1,632 @@
+/// The buildings in the window of a state: those of the state, those that share its slots, those of the clicked province, and the railway (Rust: `state_view/buildings.rs`).
+namespace map.windows.regions
+
+/// The kind of building that a railway is. It stands in provinces, and the window shows one picture for all of the state.
+priv const RAILWAY: str = "rail_way"
+/// The bits of the additions to the game that have these two kinds of buildings.
+priv const GUN_EMPLACEMENT_FEATURE: u32 = 1 << 13
+priv const NAVAL_HEADQUARTER_FEATURE: u32 = 1 << 15
+/// Pictures that the code names and no window does.
+const SLOT_STRIP: str = "GFX_buildings_strip"
+const NO_BUILDING: str = "GFX_no_building"
+const NO_INTEL: str = "GFX_building_intel_icon"
+priv const DAMAGED_OVERLAY: i64 = 3
+priv const WHOLE_HEALTH: i64 = 10_000_000
+priv const SLOT_NO_INTEL_HOVER: str = "state view shared slot hover without intelligence: its estimate of the state's factories from the observed country's intelligence is not ported"
+priv const SLOT_EMPTY_HOVER: str = "state view empty shared slot hover: its slot modifier breakdown is not recorded"
+priv const MAX_LEVEL: str = "the building's current maximum level is not recorded"
+priv const ENABLED: str = "state view building pictures' enabled state: whether the observed country can construct each needs the building's current maximum level, which is not recorded"
+priv const BUILDING_TOOLTIP: str = "state view building tooltip: it gives the building's current maximum level, which is not recorded"
+priv const GRIDS: [str; 5] = ["state_building_entries", "state_shared_slot_building_entries", "province_building_entries", "province_custom_icon_building_entries", "building_modifiers_icon"]
+
+// Rules on plain numbers
+
+/// How much of a building is damaged, for the frame of its bar: whole numbers of a hundred.
+fn damage_share(level: i16, healthy: i16) -> i64 {
+    if level == 0 { return 0 }
+    let damaged = level.wrapping_sub(healthy).to_i64()
+    damaged.wrapping_mul(10_000_000_000) / level.to_i64().wrapping_mul(100_000) * 100 / 100_000
+}
+/// How whole a railway is. What the game cannot hold in its numbers is below 0.
+fn railway_health(level: i64, healthy: i64, partial: i64) -> i64 {
+    if level == 0 { return 0 }
+    if healthy == level { return 100_000 }
+    (try worked_health(level, healthy, partial)).ok() ?? -1i64
+}
+priv fn worked_health(level: i64, healthy: i64, partial: i64) -> i64 fails { std.Overflow } {
+    let part = partial.checked_mul(100_000)? / 10_000_000
+    let health = part.checked_add(healthy.checked_mul(100_000)?)?
+    health.checked_mul(100_000)? / level.checked_mul(100_000)?
+}
+/// How many levels a damage takes, begun ones counted whole.
+fn damaged_levels(level: i32, damage: i64) -> i32 {
+    let product = level.to_i64().wrapping_mul(damage)
+    (product / 100_000).to_i32().wrapping_add(if product % 100_000 > 0 { 1 } else { 0 })
+}
+/// The worst damage to the railways of a state, the level of that one, and the highest level.
+struct Railway { damage: i64, levels: Result<(i32, i32), str> }
+fn Railway.new() -> Railway { Railway { damage: 0, levels: .Ok((0, 0)) } }
+fn Railway.step(mut railway: Railway, damage: i64, level: Result<i32, str>) {
+    let next: Result<(i32, i32), str> = match railway.levels {
+        .Err(why) => .Err(why.clone())
+        .Ok(held) => match level {
+            .Err(why) => .Err(why.clone())
+            .Ok(own) => .Ok((if damage > railway.damage { own } else { held.0 }, std.num.max(held.1, own)))
+        }
+    }
+    railway.levels = next
+    railway.damage = std.num.max(railway.damage, damage)
+}
+
+/// How many slots a state has for buildings that share them.
+fn shared_slots(inputs: record.tables.domains.economy.StateBuildingInputRow, owner: u32, most: i32) -> i32 fails { content.Refused } {
+    if inputs.owner != owner { fail map.cards.refused("its building inputs were read for another owner") }
+    let refused = "a building slot modifier was refused when read"
+    let local = map.cards.present(inputs.local_building_slots, refused)?
+    let local_factor = map.cards.present(inputs.local_building_slots_factor, refused)?
+    let global = map.cards.present(inputs.global_building_slots, refused)?
+    let global_factor = map.cards.present(inputs.global_building_slots_factor, refused)?
+    let base = local.wrapping_add(global)
+    if base > 0 { base = local_factor.wrapping_add(100_000).wrapping_add(global_factor).wrapping_mul(base) / 100_000 }
+    std.num.min(std.num.max((base / 100_000).to_i32().wrapping_add(inputs.extra_shared_slots), 0), most)
+}
+/// The energy that the factories of a state take. `buildings` are those at work, with their levels.
+fn energy_usage(inputs: record.tables.domains.economy.StateBuildingInputRow, controller: u32, infrastructure: i64, buildings: [(i16, content.names.buildings.FactoryFlags)]) -> i64 fails { content.Refused } {
+    if inputs.controller != controller { fail map.cards.refused("its building inputs were read for another controller") }
+    let refused = "a factory energy modifier was refused when read"
+    let factories = map.cards.present(inputs.local_factories, refused)?
+    let local = map.cards.present(inputs.local_factory_energy_consumption, refused)?
+    let per_infrastructure = map.cards.present(inputs.local_factory_energy_consumption_per_infrastructure, refused)?
+    let country = map.cards.present(inputs.factory_energy_consumption, refused)?
+    let factor = map.cards.present(inputs.factory_energy_factor, refused)?
+    let a = std.num.max(factories.wrapping_add(100_000), 0)
+    let b = std.num.max(local.wrapping_add(100_000).wrapping_add(country).wrapping_add(infrastructure.wrapping_mul(100_000).wrapping_mul(per_infrastructure) / 100_000), 0)
+    let sum = 0i64
+    for own in buildings {
+        let each = own.0.to_i64().wrapping_mul(b).wrapping_mul(a) / 100_000
+        for counts in [own.1.military(), own.1.naval(), own.1.civilian()] { if counts { sum = sum.wrapping_add(each) } }
+    }
+    sum.wrapping_mul(factor) / 100_000
+}
+
+/// One slot of the row of shared slots: a level of a building by its place among the kinds, or nothing.
+@derive(Copy, Eq)
+enum SharedSlot { Level { kind: u64, index: i16 }, Empty { unlocked: bool } }
+/// Fills the slots level by level. `levels` has one for each kind that shares them, in the order of the files, 0 where nothing stands.
+fn slot_fill(levels: [i16], unlocked: i32, most: i32) -> Vec<SharedSlot> {
+    let slots: Vec<SharedSlot> = []
+    let room = std.num.max(most, 0).to_u64()
+    for kind in 0..levels.len() {
+        let index = 1i32
+        while index <= levels[kind].to_i32() && slots.len() < room {
+            slots.push(.Level { kind, index: index.to_i16() })
+            index += 1
+        }
+    }
+    while slots.len() < room { slots.push(.Empty { unlocked: slots.len().to_i64() < unlocked.to_i64() }) }
+    slots
+}
+/// How whole one level of a building is.
+fn level_health(level: i16, healthy: i16, partial: i64, index: i16) -> i64 {
+    if level == 0 { return 0 }
+    if index <= healthy { WHOLE_HEALTH } else if index.to_i32() <= healthy.to_i32() + 1 { partial } else { 0 }
+}
+/// The game's frame of the bar for a level's health.
+fn level_damage(health: i64) -> i64 { 100 - game.number.div_euclid(health, 100_000) }
+
+/// Whether the game hides a kind of building for want of an addition to the game. Nothing: a condition in the files decides.
+fn hidden_by_features(kind: content.names.buildings.BuildingType, features: u32) -> Option<bool> {
+    if (kind.gun_emplacement && features & GUN_EMPLACEMENT_FEATURE == 0) || (kind.naval_headquarter && features & NAVAL_HEADQUARTER_FEATURE == 0) { return .Some(true) }
+    if kind.dlc_allowed.is_empty() { .Some(false) } else { .None }
+}
+
+// The rows
+
+fn building_inputs(desk: map.windows.land_combat.host.Desk, state: u32) -> record.tables.domains.economy.StateBuildingInputRow fails { content.Refused } {
+    map.cards.present(map.cards.told(try desk.frame.find_by<record.tables.domains.economy.StateBuildingInputRow>(state.to_u64()))?, "state $state has no StateBuildingInputs row")?
+}
+/// The buildings of a state or a province with their names in small letters.
+priv struct Standing { rows: Vec<record.tables.domains.economy.BuildingRow>, names: Vec<str> }
+priv fn standing_in(frame: record.derive.Frame, table: record.tables.Table, location: u32) -> Standing fails { content.Refused } {
+    let rows = located(frame, table, location)?
+    let names: Vec<str> = []
+    for row in rows { names.push(std.text.ascii_lower_str(map.cards.token_word(frame, row.building_type)?)) }
+    Standing { rows, names }
+}
+priv fn located(frame: record.derive.Frame, table: record.tables.Table, location: u32) -> Vec<record.tables.domains.economy.BuildingRow> fails { content.Refused } {
+    map.cards.told(try frame.between_in<record.tables.domains.economy.BuildingRow>(table, record.derive.pair_key(location, 0), record.derive.pair_key(location, 0xffff_ffff)))?
+}
+/// The row of a kind. Of two rows with one name the later counts.
+priv fn Standing.of(standing: Standing, kind: str) -> Option<record.tables.domains.economy.BuildingRow> {
+    let name = std.text.ascii_lower_str(kind)
+    let found: Option<record.tables.domains.economy.BuildingRow> = .None
+    for at in 0..standing.names.len() { if standing.names[at] == name { found = .Some(standing.rows[at]) } }
+    found
+}
+priv fn buildings_of(world: map.world.World) -> view content.names.buildings.Buildings from { world } fails { content.Refused } {
+    let .Some(own) = map.cards.there_in(world.basis().names.buildings) else { fail map.cards.refused("the recorded building types are not read") }
+    own
+}
+
+/// The energy that a state takes, in the game's fixed numbers.
+fn state_energy(desk: map.windows.land_combat.host.Desk, state: record.tables.domains.world.StateRow) -> i64 fails { content.Refused } {
+    let inputs = building_inputs(desk, state.id)?
+    let types = buildings_of(desk.world)?
+    let standing = standing_in(desk.frame, .StateBuildings, state.id)?
+    let infrastructure = 0i64
+    let active: Vec<(i16, content.names.buildings.FactoryFlags)> = []
+    // By name, as the app walks: the last infrastructure and the first refusal depend on it.
+    let order = [at for at in 0..standing.names.len()]
+    order.sort_by_key { at => standing.names[at].clone() }
+    for place in 0..order.len() {
+        let at = order[place]
+        // Of two rows with one name the later counts.
+        if place + 1 < order.len() && standing.names[order[place + 1]] == standing.names[at] { continue }
+        let (name, row) = (standing.names[at].clone(), standing.rows[at])
+        let .Some(kind) = kind_of(types, name) else { fail map.cards.refused("building type $name has no declaration") }
+        if kind.infrastructure { infrastructure = row.healthy_level.to_i64() }
+        if !row.active { continue }
+        let is_doubtful = false
+        types.ambiguous_factory_types.for_each { own => if std.text.eq_ignore_ascii_case(own, name) { is_doubtful = true } }
+        if is_doubtful { fail map.cards.refused("building type $name is declared again with other factory groups") }
+        let flags = content.names.buildings.FactoryFlags.default()
+        let is_found = false
+        types.factory_flags.for_each { own, held => if !is_found && std.text.eq_ignore_ascii_case(own, name) {
+            flags = held
+            is_found = true
+        } }
+        active.push((row.level, flags))
+    }
+    energy_usage(inputs, state.controller, infrastructure, active)?
+}
+/// The kind with this name, whatever its letters: the first by name.
+priv fn kind_of(types: content.names.buildings.Buildings, name: str) -> Option<view content.names.buildings.BuildingType> from { types } {
+    let found: Option<str> = .None
+    types.types.for_each { own, _ => if found is .None && std.text.eq_ignore_ascii_case(own, name) { found = .Some(own.clone()) } }
+    if found is .Some(own) { types.types.get_view(own) } else { .None }
+}
+
+/// The railways of a state: every province that the supply of the clicked one reaches.
+priv fn Facts.railway(facts: Facts) -> Railway fails { content.Refused } {
+    let members = facts.members()?
+    let (frame, clicked) = (facts.frame(), facts.province)
+    let supply = clicked.controller
+    for row in located(frame, .ProvinceBuildings, clicked.id)? { if row.country.to_i32() > 0 {
+        supply = row.country
+        break
+    } }
+    if supply.to_i32() <= 0 { return Railway.new() }
+    let inventory = map.cards.present(map.cards.told(try frame.find_by<record.tables.domains.land.TrainInventoryRow>(supply.to_u64()))?, "the supply country $supply has no TrainInventory row")?
+    map.cards.told(try frame.check_complete(.RailCooldowns))?
+    let railway = Railway.new()
+    for id in members {
+        let province = find_province(facts.desk, id)?
+        let slot = facts.slot(province.controller)?
+        let access = map.cards.present(inventory.controller_access.get(slot), "the supply access array holds no slot $slot")?
+        let info = map.cards.told(try frame.find_by<record.tables.domains.land.RailCooldownRow>(id.to_u64()))?
+        let .Some(own) = info else { continue }
+        if access == 0 { continue }
+        let level = (try railway_level(frame, id)).map_err({ move refusal => "the railway levels are not recorded: ${refusal.why}" })
+        let health = match own.building_bound {
+            .Value(.Some(true)) => {
+                let found: Option<record.tables.domains.economy.BuildingRow> = .None
+                for row in located(frame, .ProvinceBuildings, id)? { if std.text.eq_ignore_ascii_case(map.cards.token_word(frame, row.building_type)?, RAILWAY) { found = .Some(row) } }
+                if found is .Some(row) { railway_health(row.level.to_i64(), row.healthy_level.to_i64(), row.partial_health) } else { 0 }
+            }
+            .Value(.Some(false)) => 0
+            .Value(.None) => fail map.cards.refused("province $id's railway building was refused when read")
+            .NotRecorded => fail map.cards.refused("whether each railway info holds a building is not recorded")
+        }
+        railway.step(100_000i64.wrapping_sub(health), level)
+    }
+    railway
+}
+/// The highest level of the railways that leave a province.
+priv fn railway_level(frame: record.derive.Frame, province: u32) -> i32 fails { record.Invalid } {
+    let most = 0i32
+    for edge in frame.of_first<record.tables.domains.land.RailEdgeRow>(province)? { most = std.num.max(most, edge.level) }
+    most
+}
+
+// The window
+
+/// What all rows of buildings are written from.
+@derive(Copy)
+priv struct Yard { facts: Facts, types: view content.names.buildings.Buildings, features: u32 }
+
+/// Whether the game hides a kind here. The world of the scripts is asked only for a kind that has a condition.
+priv fn Yard.is_hidden(yard: Yard, kind: content.names.buildings.BuildingType) -> bool fails { content.Refused } {
+    if hidden_by_features(kind, yard.features) is .Some(own) { return own }
+    !(yard.is_allowed(kind) catch { content.Refused { why } => fail map.cards.refused("building type ${kind.name}'s dlc_allowed: $why") })
+}
+priv fn Yard.is_allowed(yard: Yard, kind: content.names.buildings.BuildingType) -> bool fails { content.Refused } {
+    let given = yard.facts.desk.texts()?.given
+    let e = script.triggers.Evaluator.new()
+    e.evaluate(given, kind.dlc_allowed, script.triggers.Scopes.empty()).decided() catch { failure => fail map.cards.refused(failure.message) }
+}
+/// A kind by its name in the files. Whoever walks through all of them stops at the first that is declared twice in different ways.
+priv fn Yard.kind(yard: Yard, name: str) -> view content.names.buildings.BuildingType from { yard } fails { content.Refused } {
+    if yard.types.repeated_types.contains(name) { fail map.cards.refused("building type $name is declared more than once with differing fields") }
+    let .Some(kind) = yard.types.types.get_view(name) else { fail map.cards.refused("building type $name has no declaration") }
+    kind
+}
+
+priv fn Facts.yard(facts: Facts) -> Yard from { facts } fails { content.Refused } {
+    // In the order of the app: names, both tables, the additions to the game.
+    map.cards.told(try facts.frame().check_complete(.StateBuildings))?
+    map.cards.told(try facts.frame().check_complete(.ProvinceBuildings))?
+    let features = features_of(facts.desk)?
+    Yard { facts, types: buildings_of(facts.desk.world)?, features }
+}
+fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bindings) {
+    let begun = try facts.yard()
+    let .Ok(yard) = begun else {
+        for name in GRIDS { withhold_named(mut out, facts.sheet, [name.clone()], "state view buildings: ${map.cards.why_of(begun) ?? ""}") }
+        return
+    }
+    let is_refused = false
+    let state = try standing_in(facts.frame(), .StateBuildings, facts.state.id)
+    let shared = try yard.shared_rows(mut out, state)
+    match shared {
+        .Ok(rows) => fill_grid(mut out, facts.sheet, "state_shared_slot_building_entries", SHARED_SLOT, rows)
+        .Err(refusal) => withhold_named(mut out, facts.sheet, ["state_shared_slot_building_entries"], "state view shared slot buildings: ${refusal.why}")
+    }
+    let railway = try facts.railway()
+    let own = try yard.state_rows(mut out, state, railway)
+    match own {
+        .Ok(rows) => {
+            if !rows.is_empty() { is_refused = true }
+            let shown = without_levels(mut out, rows, "state view building level: $MAX_LEVEL")
+            fill_grid(mut out, facts.sheet, "state_building_entries", STATE_BUILDING, shown)
+        }
+        .Err(refusal) => withhold_named(mut out, facts.sheet, ["state_building_entries"], "state view state buildings: ${refusal.why}")
+    }
+    let here = try yard.province_rows(mut out)
+    match here {
+        .Ok(rows) => {
+            if !rows.plain.is_empty() { is_refused = true }
+            let shown = without_levels(mut out, rows.plain, "state view province building level: $MAX_LEVEL")
+            fill_grid(mut out, facts.sheet, "province_building_entries", PROVINCE_BUILDING, shown)
+            fill_grid(mut out, facts.sheet, "province_custom_icon_building_entries", LANDMARK, rows.landmarks)
+        }
+        .Err(refusal) => withhold_named(mut out, facts.sheet, ["province_building_entries", "province_custom_icon_building_entries"], "state view province buildings: ${refusal.why}")
+    }
+    if is_refused { out.refuse(ENABLED) }
+    yard.show_modifiers(mut out)
+}
+/// The rows without the text of their level, which the recording cannot tell.
+priv fn without_levels(mut out: map.windows.land_combat.host.Bindings, rows: [map.windows.land_combat.host.Values], why: str) -> Vec<map.windows.land_combat.host.Values> {
+    let own = rows.to_vec()
+    for row in mut own { out.withhold_in(mut row, ["level"], why) }
+    own
+}
+
+/// A picture with its bar of damage.
+priv fn Yard.building_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, row: Option<record.tables.domains.economy.BuildingRow>) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    values.set_frame("building_picture", frame_of(kind.icon_frame.to_i64()))
+    let (level, healthy) = levels_of(row)
+    values.set_frame("damage_bar", frame_of(damage_share(level, healthy)))
+    yard.damage_hover(mut out, mut values, level, healthy)
+    untold(mut out, mut values, ["building_picture", "level_bg"])
+    values
+}
+priv fn levels_of(row: Option<record.tables.domains.economy.BuildingRow>) -> (i16, i16) { if row is .Some(own) { (own.level, own.healthy_level) } else { (0i16, 0i16) } }
+/// The hover of a building's picture tells its highest level, which nobody recorded.
+priv fn untold(mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, paths: [str]) {
+    values.refuse_hovers(paths)
+    out.refuse(BUILDING_TOOLTIP)
+}
+priv fn Yard.damage_hover(yard: Yard, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, level: i16, healthy: i16) {
+    let text = try yard.facts.say("BUILDING_DAMAGED", [("DAMAGED", .Int32(level.wrapping_sub(healthy).to_i32())), ("CURRENT", .Int32(level.to_i32()))])
+    told_in(mut out, mut values, "damage_bar", text, "state view building damage hover")
+}
+/// The hover of an element in a row. A refusal counts behind `what`.
+fn told_in(mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, path: str, text: Result<str, content.Refused>, what: str) {
+    match text {
+        .Ok(own) => values.set_hover(path, .Some(own.clone()), .None)
+        .Err(refusal) => {
+            values.set_hover(path, .None, .None)
+            out.refuse("$what: ${refusal.why}")
+        }
+    }
+}
+
+/// The buildings of the state itself, and behind them its railway.
+priv fn Yard.state_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindings, state: Result<Standing, content.Refused>, damage: Result<Railway, content.Refused>) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+    let standing = read_of(state)?
+    let rows: Vec<map.windows.land_combat.host.Values> = []
+    let track: Option<i64> = .None
+    for name in yard.types.declaration_order {
+        let kind = yard.kind(name)?
+        if kind.provincial() {
+            if std.text.eq_ignore_ascii_case(kind.name, RAILWAY) { track = .Some(kind.icon_frame.to_i64()) }
+            continue
+        }
+        if kind.shares_slots || yard.is_hidden(kind)? { continue }
+        rows.push(yard.building_row(mut out, kind, standing.of(kind.name)))
+    }
+    if track is .Some(icon) { rows.push(yard.railway_row(mut out, icon, damage)) }
+    rows
+}
+priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, icon: i64, damage: Result<Railway, content.Refused>) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    values.set_frame("building_picture", frame_of(icon))
+    match damage {
+        .Ok(own) => {
+            values.set_frame("damage_bar", frame_of(own.damage.wrapping_mul(100) / 100_000))
+            let text: Result<str, content.Refused> = match own.levels {
+                .Ok(levels) => try yard.facts.say("BUILDING_DAMAGED", [("DAMAGED", .Int32(damaged_levels(levels.0, own.damage))), ("CURRENT", .Int32(levels.1))])
+                .Err(why) => .Err(map.cards.refused(why))
+            }
+            told_in(mut out, mut values, "damage_bar", text, "state view railway damage hover")
+        }
+        .Err(refusal) => out.withhold_in(mut values, ["damage_bar"], "state view railway damage bar: ${refusal.why}")
+    }
+    untold(mut out, mut values, ["building_picture", "level_bg"])
+    values
+}
+
+// Shared slots
+
+/// Who may see the buildings in the slots, and whether the state is ours.
+@derive(Copy)
+priv struct SlotSight { sees: bool, enabled: bool, sees_status: view Result<bool, content.Refused> }
+
+priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindings, state: Result<Standing, content.Refused>) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+    let standing = read_of(state)?
+    let facts = yard.facts
+    let most = map.cards.lent(part_of(facts.desk.world)?.shared_slots)?.to_owned()
+    let unlocked = shared_slots(building_inputs(facts.desk, facts.state.id)?, facts.state.owner, most)?
+    let shared: Vec<view content.names.buildings.BuildingType> = []
+    let levels: Vec<i16> = []
+    for name in yard.types.declaration_order {
+        let kind = yard.kind(name)?
+        if kind.provincial() || !kind.shares_slots || yard.is_hidden(kind)? { continue }
+        let (level, _) = levels_of(standing.of(kind.name))
+        shared.push(kind)
+        levels.push(level)
+    }
+    yard.check_queue(shared)?
+    let controller = facts.slot(facts.state.controller)?
+    let sees = facts.desk.vision.seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
+    // By name, the first building that belongs to somebody says whose the state's buildings are.
+    let status = facts.state.controller
+    let first: Option<str> = .None
+    for at in 0..standing.rows.len() {
+        if standing.rows[at].country.to_i32() <= 0 { continue }
+        if first is .Some(name) && !(standing.names[at] < name) { continue }
+        first = .Some(standing.names[at].clone())
+        status = standing.rows[at].country
+    }
+    let whose = facts.slot(status)?
+    let sees_status: Result<bool, content.Refused> = (try facts.desk.vision.seen.shares_vision_proven(whose)).map_err({ move unknown => map.cards.refused(unknown.clause()) })
+    let sight = SlotSight { sees, enabled: controller == facts.ours(), sees_status }
+    let rows: Vec<map.windows.land_combat.host.Values> = []
+    for slot in slot_fill(levels, unlocked, most) {
+        if sees && slot is .Level { kind, index } {
+            if standing.of(shared[kind].name) is .Some(row) { rows.push(yard.level_row(mut out, shared[kind], row, index, sight)) }
+        } else { rows.push(empty_row(mut out, slot == SharedSlot.Empty { unlocked: true }, sight)) }
+    }
+    rows
+}
+/// Levels that are being built stand in the slots too, and the recording does not tell how many.
+priv fn Yard.check_queue(yard: Yard, shared: [view content.names.buildings.BuildingType]) fails { content.Refused } {
+    let frame = yard.facts.frame()
+    for row in map.cards.told(try frame.complete<record.tables.domains.economy.BuildingConstructionRow>())? {
+        if row.target_state != yard.facts.state.id { continue }
+        let name = map.cards.token_word(frame, row.building_type)?
+        for kind in shared { if std.text.eq_ignore_ascii_case(kind.name, name) { fail map.cards.refused("construction of $name is queued in the state, and the levels its lines add to the slots are not recorded") } }
+    }
+}
+/// A slot with one level of a building that we may see.
+priv fn Yard.level_row(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, row: record.tables.domains.economy.BuildingRow, index: i16, sight: SlotSight) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    let enabled = sight.enabled
+    let picture = frame_of(kind.icon_frame.to_i64())
+    values.change("building_picture", { mut own =>
+        own.hidden = false
+        own.enabled = .Some(enabled)
+        own.sprite = .Some(SLOT_STRIP.clone())
+        own.frame = .Some(picture)
+    })
+    let health = level_health(row.level, row.healthy_level, row.partial_health, index)
+    values.set_frame("damage_bar", frame_of(level_damage(health)))
+    if row.healthy_level < index { values.set_frame("building_status_overlay", frame_of(DAMAGED_OVERLAY)) } else { values.hide("building_status_overlay") }
+    match sight.sees_status {
+        .Ok(false) => ()
+        .Ok(true) => {
+            let text = try yard.facts.say("BUILDING_LEVEL_HEALTH", [("VALUE", .Fixed5(health.wrapping_mul(1000) / 100_000))])
+            told_in(mut out, mut values, "damage_bar", text, "state view shared slot damage hover")
+        }
+        .Err(refusal) => told_in(mut out, mut values, "damage_bar", .Err(refusal.clone()), "state view shared slot damage hover")
+    }
+    untold(mut out, mut values, ["building_picture"])
+    values.hide("remove")
+    values
+}
+/// A slot without a building, or one of which we know nothing.
+priv fn empty_row(mut out: map.windows.land_combat.host.Bindings, unlocked: bool, sight: SlotSight) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    let sprite = if sight.sees { NO_BUILDING.clone() } else { NO_INTEL.clone() }
+    let picture = frame_of(if !sight.sees || unlocked { 1 } else { 2 })
+    let enabled = sight.enabled
+    values.change("building_picture", { mut own =>
+        own.hidden = false
+        own.enabled = .Some(enabled)
+        own.sprite = .Some(sprite.clone())
+        own.frame = .Some(picture)
+    })
+    values.hide("building_status_overlay")
+    values.hide("damage_bar")
+    values.refuse_hovers(["building_picture"])
+    out.refuse(if sight.sees { SLOT_EMPTY_HOVER } else { SLOT_NO_INTEL_HOVER })
+    values.hide("remove")
+    values
+}
+
+// The clicked province
+
+priv struct ProvinceRows { plain: Vec<map.windows.land_combat.host.Values>, landmarks: Vec<map.windows.land_combat.host.Values> }
+priv fn Yard.province_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindings) -> ProvinceRows fails { content.Refused } {
+    let facts = yard.facts
+    let standing = standing_in(facts.frame(), .ProvinceBuildings, facts.province.id)?
+    let controller = facts.slot(facts.province.controller)?
+    let rows = ProvinceRows { plain: [], landmarks: [] }
+    for name in yard.types.declaration_order {
+        let kind = yard.kind(name)?
+        if !kind.provincial() || std.text.eq_ignore_ascii_case(kind.name, RAILWAY) || yard.is_hidden(kind)? { continue }
+        let row = standing.of(kind.name)
+        let (level, _) = levels_of(row)
+        if kind.only_display_if_exists && level < 1 { continue }
+        if kind.need_detection {
+            let is_known = if level != 0 && row is .Some(own) { yard.is_detected(own)? } else { false }
+            if !is_known { continue }
+        }
+        if kind.special_icon.is_empty() {
+            rows.plain.push(yard.building_row(mut out, kind, row))
+            continue
+        }
+        if yard.sees_landmark(controller, kind.always_shown)? { rows.landmarks.push(yard.landmark(mut out, kind, row)) }
+    }
+    rows
+}
+priv fn Yard.sees_landmark(yard: Yard, controller: u32, always_shown: bool) -> bool fails { content.Refused } {
+    let seen = yard.facts.desk.vision.seen
+    let shared = seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
+    if shared { return true }
+    let .Some(own) = seen.sees_province_object(yard.facts.province.id, always_shown) else { fail map.cards.refused("the observed country's visibility of the province is not recorded") }
+    own || controller == yard.facts.ours()
+}
+/// Whether we have found out about a building that hides (Rust: `building_facts::detected`).
+priv fn Yard.is_detected(yard: Yard, row: record.tables.domains.economy.BuildingRow) -> bool fails { content.Refused } {
+    let (facts, undecided) = (yard.facts, "whether the observed country detected the building cannot be decided this hour")
+    let owner: Option<u32> = .None
+    if row.country.to_i32() > 0 { owner = .Some(row.country) } else if row.status_flags & 1 != 0 {
+        if row.location == facts.province.id { owner = .Some(facts.province.controller) }
+    } else if row.location == facts.state.id { owner = .Some(facts.state.controller) }
+    let whose: Option<u32> = if owner is .Some(raw) { (try facts.slot(raw)).ok() } else { .None }
+    if whose == .Some(facts.ours()) { return true }
+    // Without the whole list nobody can say that it was not found.
+    let targets = (try facts.frame().complete<record.tables.domains.projects.RaidTargetStatusRow>()).ok()
+    let .Some(all) = targets else { fail map.cards.refused(undecided) }
+    let latest: Option<(u32, bool)> = .None
+    let ours = facts.ours().to_u64()
+    for target in all {
+        if target.scope_building_type == 0 || target.scope_building_type != row.building_type || target.scope_building_location != row.location { continue }
+        if target.scope_building_flags != row.status_flags || target.scope_building_country.to_u32() != row.country { continue }
+        if latest is .Some(held) && target.ordinal < held.0 { continue }
+        latest = .Some((target.ordinal, ours / 8 < target.detected.len() && target.detected[ours / 8] & 1u8 << (ours % 8).to_u8() != 0))
+    }
+    if latest is .Some(own) && own.1 { return true }
+    if whose is .None { fail map.cards.refused(undecided) }
+    false
+}
+/// A building with a picture of its own: a place of worth, or a facility for special projects, which is drawn smaller.
+priv fn Yard.landmark(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, row: Option<record.tables.domains.economy.BuildingRow>) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    let (level, healthy) = levels_of(row)
+    let damage = if level > 0 { damage_share(level, healthy) } else { 0 }
+    let scale: Result<Option<f32>, content.Refused> = if kind.specialization.is_empty() { .Ok(.None) } else { try yard.facility_scale() }
+    match scale {
+        .Ok(own) => {
+            let picture = if yard.frames_of(kind.special_icon) >= 2 && damage > 0 { 1u32 } else { 0u32 }
+            values.change("building_button", { mut widget =>
+                widget.sprite = .Some(kind.special_icon.clone())
+                widget.frame = .Some(picture)
+                widget.scale = own
+            })
+        }
+        .Err(refusal) => out.withhold_in(mut values, ["building_button"], "state view facility building button: ${refusal.why}")
+    }
+    values.set_frame("damage_bar", frame_of(damage))
+    yard.damage_hover(mut out, mut values, level, healthy)
+    untold(mut out, mut values, ["building_button"])
+    values
+}
+/// The files say it in tenths, as the place of an element.
+priv fn Yard.facility_scale(yard: Yard) -> Option<f32> fails { content.Refused } {
+    let .Some(sheet) = Sheet.of(yard.facts.desk.world.basis().interface, LANDMARK) else { fail map.cards.refused("the entry template $LANDMARK is absent from the content stack") }
+    if sheet.first("facility_building_button_scale") is .Some(at) && sheet.elements[at].position_type() is .Some(place) { return .Some(place.position[0].to_f32() / 10.0f32) }
+    fail map.cards.refused("the entry template has no facility_building_button_scale position")
+}
+/// How many frames a picture has. One that is not there counts as one.
+priv fn Yard.frames_of(yard: Yard, sprite: str) -> i64 {
+    let desk = yard.facts.desk
+    if !desk.has_sprite(sprite) { return 1 }
+    let .Some(art) = desk.words.art else { return 1 }
+    let .Some(id) = art.find(std.bytes.of_str(sprite)) else { return 1 }
+    if art.sprite(id) is .Some(info) { info.frames.to_i64() } else { 1 }
+}
+
+// What buildings do for the state
+
+priv fn Yard.show_modifiers(yard: Yard, mut out: map.windows.land_combat.host.Bindings) {
+    let shown = try yard.has_modifiers()
+    match shown {
+        .Ok(true) => {
+            for path in yard.facts.sheet.named("building_modifiers_icon") { out.values.change(path, { mut own => own.hidden = false }) }
+            let text = try yard.modifiers_text()
+            hover_named(mut out, yard.facts.sheet, "building_modifiers_icon", about("state view building modifiers hover", text))
+        }
+        .Ok(false) => hide_named(mut out, yard.facts.sheet, "building_modifiers_icon")
+        .Err(refusal) => withhold_named(mut out, yard.facts.sheet, ["building_modifiers_icon"], "state view building modifiers icon: ${refusal.why}")
+    }
+}
+priv fn Yard.kind_of_row(yard: Yard, row: record.tables.domains.economy.BuildingRow) -> view content.names.buildings.BuildingType from { yard } fails { content.Refused } {
+    let name = map.cards.token_word(yard.facts.frame(), row.building_type)?
+    let found = yard.types.by_token(name) catch { content.Failure { why, .. } => fail map.cards.refused(why) }
+    let .Some(kind) = found else { fail map.cards.refused("building type $name has no declaration") }
+    kind
+}
+/// Whether a building of the state or of one of its provinces changes the state.
+priv fn Yard.has_modifiers(yard: Yard) -> bool fails { content.Refused } {
+    let (frame, state) = (yard.facts.frame(), yard.facts.state.id)
+    let places = map.cards.column_in(frame, .Provinces, "state")?
+    for row in located(frame, .StateBuildings, state)? { if yard.changes_state(row)? { return true } }
+    for at in 0..places.len() {
+        if places.number(at) != state.to_i64() { continue }
+        for row in located(frame, .ProvinceBuildings, places.keys()[at].low.to_u32())? { if yard.changes_state(row)? { return true } }
+    }
+    false
+}
+priv fn Yard.changes_state(yard: Yard, row: record.tables.domains.economy.BuildingRow) -> bool fails { content.Refused } {
+    if row.level <= 0 || row.healthy_level <= 0 { return false }
+    let kind = yard.kind_of_row(row)?
+    let any = false
+    for item in kind.state_modifiers {
+        let value: Option<i64> = if item.value.scalar() is .Some(text) { content.parser.script_fixed5(text) } else { .None }
+        let .Some(own) = value else { fail map.cards.refused("building type ${kind.name}'s state modifier ${std.text.from_utf8_lossy(item.key.clone() ?? [])} is not a number") }
+        if own != 0 { any = true }
+    }
+    any
+}
+/// Each building that changes the state, with what it does.
+priv fn Yard.modifiers_text(yard: Yard) -> str fails { content.Refused } {
+    let (facts, frame) = (yard.facts, yard.facts.frame())
+    let (words, definitions) = (facts.desk.words, facts.desk.definitions)
+    if definitions.gap() is .Some(why) { fail map.cards.refused(why) }
+    let members = facts.members()?
+    let controller = facts.slot(facts.state.controller)?
+    let groups: Vec<Vec<record.tables.domains.economy.BuildingRow>> = [located(frame, .StateBuildings, facts.state.id)?]
+    for id in members { if facts.slot(find_province(facts.desk, id)?.controller)? == controller { groups.push(located(frame, .ProvinceBuildings, id)?) } }
+    let blocks: Vec<(str, map.windows.land_combat.texts.Block)> = []
+    for rows in mut groups {
+        rows.sort_by_key { row => row.ordinal }
+        for row in rows {
+            let kind = yard.kind_of_row(row)?
+            if row.healthy_level <= 0 { continue }
+            let (block, _) = map.windows.land_combat.texts.Block.build(definitions, content.script.modifiers.values(kind.state_modifiers))?
+            let scale = row.healthy_level.to_i64().wrapping_mul(100_000)
+            block.change({ value => value.wrapping_mul(scale) / 100_000 })
+            if block.kept(definitions)? { blocks.push((facts.say(kind.name, [])?, block)) }
+        }
+    }
+    let prefix = facts.say("STATE_BUILDING_MODIFIER_PREFIX", [])?
+    let text = end_line(facts.say("STATE_BUILDING_STATE_MODIFIERS", [])?)
+    for own in blocks {
+        text = end_line("$text${facts.say("STATE_BUILDING_MODIFIER_HEADING", [("BUILDING", .Text(own.0.clone()))])?}")
+        text = end_line("$text${own.1.describe(definitions, words, map.windows.land_combat.texts.Describing { prefix: prefix.clone() })?}")
+    }
+    text
+}

@@ -1,0 +1,45 @@
+/// Which datasets are only told of a recording that is finished. The Rust app works them out once the recorder is done and refuses them until
+/// then; those that it reads hour by hour it tells of a run that is still being written as well. We keep to that, though we could tell more:
+/// what a run has counted may still be taken back when its last save is loaded.
+///
+/// The names come from the Rust app's own registry (the column `stored` of `ways.tsv`, made by `blood/parity/Z10/ways.rs`), and `land.battle-details`,
+/// which it stores in a form of its own that the registry does not name.
+namespace campaign.open
+
+/// The Rust app's words in place of the picture.
+pub const UPDATES_WHEN_FINISHED: str = "This recording's analytics update once the recorder has finished it"
+/// The same for what could not be made.
+pub const NOT_UPDATED: str = "This recording's analytics could not be updated, and opening it again tries once more"
+
+/// Refused in every form.
+priv const FINISHED_ONLY: [str; 59] = [
+    "air.aces", "air.bombing", "air.bombing-totals", "air.losses"
+    "economy.licence-totals", "economy.market-ledger", "economy.trade-totals"
+    "intelligence.agency-upgrades", "intelligence.decryption", "intelligence.operations-log", "intelligence.raid-log", "intelligence.raids"
+    "land.battle-details", "land.battle-links", "land.battles-log", "land.division-choices", "land.leader-career", "land.leader-choices", "land.leader-command-names", "land.leader-commands", "land.losses-months", "land.service-record"
+    "naval.battle-details", "naval.battle-links", "naval.battles-log", "naval.losses", "naval.refit-history", "naval.sinkings-log", "naval.sunk-classes"
+    "politics.active-ideas", "politics.decisions", "politics.event-choices", "politics.feed", "politics.focus", "politics.government-changes", "politics.idea-names", "politics.power-spending"
+    "production.civilian-use", "production.construction", "production.construction-log", "production.conversions", "production.produced", "production.repairs", "production.spending-months", "production.type-names"
+    "research.project-names", "research.projects", "research.technologies"
+    "wars.casualty-breakdown", "wars.casualty-pairs", "wars.casualty-totals", "wars.contributions", "wars.faction-names", "wars.faction-rules", "wars.participants", "wars.scoreboard", "wars.territory-transfers", "wars.war-labels"
+    "world.threat-events"
+]
+/// Told at an hour, but not as lines, spans or pages.
+priv const FINISHED_ONLY_OVER_TIME: [str; 12] = [
+    "diplomacy.civil-wars", "diplomacy.pacts", "diplomacy.peace-log", "diplomacy.subjects", "politics.ideas", "politics.ruling-party", "research.history", "research.project-history"
+    "wars.faction-history", "wars.faction-strength", "world.factories", "world.tension"
+]
+
+/// `over_time`: as lines or as a page, not at one hour.
+fn is_told_at_end(name: str, choices: str, over_time: bool) -> bool {
+    // By day, week or month the Rust app draws it from the rows.
+    if over_time && name == "production.produced" && !choices.contains("measure=total") { return false }
+    FINISHED_ONLY.any({ held => held == name }) || (over_time && FINISHED_ONLY_OVER_TIME.any({ held => held == name }))
+}
+fn waits_for_end(dataset: facts.all.Dataset, over_time: bool) -> bool {
+    let descriptor = dataset.descriptor()
+    is_told_at_end(descriptor.name, descriptor.choices, over_time)
+}
+/// Whether nothing is told of it before the end, neither at an hour nor over time, so that it need not be made. `production.produced` by day is
+/// drawn while the game goes on, though its hour is not told.
+fn is_silent_until_end(dataset: facts.all.Dataset) -> bool { waits_for_end(dataset, false) && waits_for_end(dataset, true) }

@@ -1,0 +1,3742 @@
+/// Written by tools/blood/join.py from every hooks.def below blood/pkg. Change those.
+namespace collector.timing
+
+/// The tables that hooks mark.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Marks {
+    ShipParts
+    RegionWeather
+    LocalSubunits
+    EquipmentContent
+    Templates
+    Headquarters
+    ProvinceUnits
+    Buildings
+    BuildingSteps
+    WarLedgers
+    WarDeliveries
+    FactionGoalStates
+    FactionRules
+    FactionProgrammes
+    FactionManpower
+    FactionUnlocks
+    FactionAccounts
+    FactionMinimumUpgrades
+    FactionDoctrines
+    FactionPools
+    FactionAdvisers
+    PartyNames
+    PartyLeaders
+    IntelReferences
+    FlagManagers
+    FlagOwners
+    VariableStores
+    VariableWrites
+    VariableNames
+    VariableEnds
+    AirMissions
+    GroundCrews
+    NavalMines
+    NavalAccidents
+    NavalLedgers
+    RepairForces
+    RepairBases
+    AdvisorPools
+    AirBases
+    Characters
+    CharacterIdentities
+    LeaderIdeologies
+    ProvinceCombats
+    CountryStability
+    CountryStabilityLines
+    CountryResearch
+    CountryTechnologies
+    CountryFocuses
+    CountryProjects
+    CountryAppearances
+    CountryCounters
+    CountryVisibility
+    SharedResearch
+    Accumulators
+    CountryNames
+    CountryResets
+    IntelNetworks
+    Weather
+    Crews
+    ProjectParts
+    ArmyStats
+    ArmyExperience
+    ArmyProgression
+    UnitHistories
+    HistoryEdits
+    EquipmentPools
+    Doctrines
+    FleetRegions
+    ModifierTrees
+    LeaderTraits
+    RetreatBans
+    Leaders
+    Occupation
+    OrderGroups
+    OrderMembers
+    CapitalMarks
+    PoliticsStructure
+    Popularities
+    RaidStates
+    PanelStates
+    ResourceCountries
+    AirSites
+    TradeRoutes
+    TimedResources
+    AirClears
+    Railways
+    Opinions
+    Wars
+    WarRelations
+    WarHistories
+    CharacterRoster
+    Scientists
+    RoleCensus
+    States
+    Provinces
+    BuildingProvinces
+    ProvinceStates
+    ModifierStates
+    WarGoals
+    Justifications
+    WingPools
+    WingPlaces
+    WingPreferences
+    ProvinceNames
+    RegionAccess
+    WorldTension
+    DynamicModifiers
+    OrganisationRosters
+    OrganisationPolicies
+    DesignOrganisations
+    GameFog
+    Designs
+    DesignFigures
+    DesignLives
+    DesignTemplates
+    AirCombatRecords
+    AirPartners
+    AirHistories
+}
+pub const Marks.COUNT: u32 = 118
+
+/// The families of hooks.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Family {
+    AdvisorChanges
+    PortraitChanges
+    LandEvents
+    LandCombatEdges
+    DivisionDamage
+    CombatLogPrune
+    CombatLogHistory
+    LineOutput
+    ConstructionIc
+    EquipmentDestruction
+    DivisionDeletions
+    ShipModelChanges
+    LocalSubunitChanges
+    TemplateChanges
+    HqManpower
+    ProvinceUnitChanges
+    BuildingChanges
+    BuildingDamageStep
+    ExperienceGains
+    FuelAwards
+    PeaceSettlements
+    WarParticipation
+    FactionGoals
+    FactionCompanions
+    PartyChanges
+    PartyLeaderChanges
+    PoliticsChanges
+    OperationOutcomes
+    PropagandaChanges
+    IntelSources
+    NetworkAuxiliary
+    FlagChanges
+    VariableChanges
+    MissionChanges
+    NavalResultSources
+    NavalManagementChanges
+    AdvisorPoolChanges
+    AirBaseCarryChanges
+    AirLosses
+    BuildingBombing
+    EventCauses
+    ProvinceCombatChanges
+    CountryInputChanges
+    ArmyStatChanges
+    DivisionPanelChanges
+    DoctrineChanges
+    CombatEngagementRefreshes
+    FleetRegionChanges
+    NavalTreeChanges
+    UnitLeaderChanges
+    OccupationChanges
+    OrdersGroupChanges
+    OrderMembershipChanges
+    PoliticalStatusChanges
+    RaidChanges
+    RailChanges
+    OpinionChanges
+    RosterChanges
+    CensusChanges
+    NuclearStrikes
+    TerritoryChanges
+    ScriptedControllers
+    ScriptedVictoryPoints
+    WargoalChanges
+    WingChanges
+    WorldInputChanges
+    EventFeed
+    MarketChanges
+    EventVerdicts
+    EventWindows
+    DesignChanges
+    AirRecordChanges
+    RelationChanges
+    HistoryChanges
+    LogisticsBalance
+    PlayerCommands
+    WorldLifetime
+    MapFakeDivisions
+    MapRailwayGuns
+    MapBombardments
+    MapGenerals
+    MapParadrops
+    MapResistance
+    MapBuildings
+    MapRefreshes
+    Batches
+    Hours
+}
+pub const Family.COUNT: u32 = 87
+
+/// The hooks, by their number in C.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Hook {
+    AdvisorConstruct
+    AdvisorDestroy
+    AdvisorSetIdea
+    AdvisorReadRole
+    AdvisorInsertMap
+    AdvisorInsertMapValue
+    AdvisorEraseMap
+    AdvisorClearMap
+    AdvisorMergeCharacter
+    AdvisorReadCharacter
+    AdvisorDestroyCharacter
+    CountryLeaderModifiers
+    CountryLeaderDestroy
+    CountryLeaderMapInsert
+    CountryLeaderCreate
+    AdvisorModifiers
+    CountryLeaderIdeology
+    CharacterName
+    CharacterRepair
+    PortraitAssign
+    PortraitCopy
+    PortraitConstruct
+    PortraitCopyConstruct
+    PortraitDestroy
+    PortraitInsert
+    LandFinalize
+    LandDestroyed
+    LandBorderFinalize
+    LandBorderTerminate
+    LandDispatch
+    LandDestruction
+    LandWipe
+    LandLoserLeader
+    LandWinnerLeader
+    LandCombatStarted
+    LandCombatLeft
+    DivisionHit
+    LogPruned
+    LogGroupCreated
+    LogOwnEquipment
+    LogOwnVariant
+    LogEnemy
+    LogRecovered
+    LogManpower
+    LogResult
+    LogTemplate
+    LogGroupPruned
+    LogGroupDestroyed
+    LogBattleAllocated
+    LogBattleReleased
+    LogBattlesReset
+    LogBattlesLoaded
+    OutputCredit
+    OutputDelivery
+    OutputRocket
+    ConstructionSpeed
+    ConstructionRailway
+    ConstructionSegment
+    ConstructionBuildingDone
+    ConstructionRailwayDone
+    ConstructionLinkedDone
+    ConstructionReset
+    LandEquipmentLoss
+    AttritionEquipmentLoss
+    AirEquipmentLoss
+    GarrisonEquipmentLoss
+    DivisionDelete
+    DivisionReturn
+    DivisionDiscard
+    DivisionDeletionQueue
+    ParadropLoss
+    VolunteerTransfer
+    ExileTransfer
+    ExileEquipmentLoss
+    VolunteerReturnLoss
+    CapitulationEscapeLoss
+    ScriptedDivisionLoss
+    ScriptedReserveLoss
+    DivisionMerge
+    HeadquartersReturn
+    RecalculateEquipmentStats
+    Refit
+    RebuildExperienceModifiers
+    AddCarrierAirBase
+    DestroyAirBase
+    RebuildMedalModifiers
+    RebuildDoctrineTree
+    RebuildRegionWeatherModifiers
+    BindFleetLeader
+    ResetReserveFleet
+    EnsureLocalSubunit
+    RebuildLocalSubunit
+    ClearLocalSubunits
+    InitializeDefaultSubunits
+    FindOrCreateSubunitDefinition
+    ReloadEquipmentContent
+    AssignEditableTemplateData
+    AssignTemplateData
+    ReadTemplateData
+    DestroyTemplate
+    ResetTemplateData
+    RebuildTemplateCaches
+    SetForeignEquipmentPermission
+    SetNewEquipmentPermission
+    SetRegimentCell
+    SetRegimentCellAndRebuild
+    SetTemplateCountry
+    SetTemplateNameGroup
+    SetSupportCell
+    SetSupportCellAndRebuild
+    SetTemplateEquipmentNiche
+    SetTemplateForeignOrigin
+    SetTemplateHqKind
+    SetTemplateObsolete
+    SetTemplateModelEntity
+    SetTemplateModelCategory
+    SetRegimentalSupportCell
+    SetRegimentalSupportCellAndRebuild
+    SetTemplatePriority
+    SetTemplateUnitType
+    ToggleTemplateVariant
+    RebuildTemplateAiRole
+    ResizeTemplateGrids
+    RefreshTemplateNameGroup
+    SetTemplateForceRecruiting
+    EffectTemplateLock
+    EffectTemplateCap
+    EffectClearTemplateCap
+    EffectRemoveTemplate
+    EffectCountryTemplateLock
+    SetStaffTemplate
+    SetDefaultGarrisonTemplate
+    SetGroupGarrisonTemplate
+    SetStateGarrisonTemplate
+    ResetOccupationStatus
+    InsertOccupationGroup
+    DestroyOccupationGroup
+    DestroyOccupationStatus
+    AllocateHqDeploymentOrder
+    SetHqTarget
+    BeginHqDeployment
+    CancelHqDeployment
+    DestroyHqGroup
+    RequisitionHqFromArmy
+    RebuildHqRequirements
+    DistributeHqEquipment
+    AcceptHqManpower
+    TakeHqEquipment
+    RefundHqEquipment
+    DestroyHqDeployment
+    SetGarrisonPriority
+    UpdateTemplateTrackedVariant
+    SetTemplateSymbol
+    AddTemplateEffect
+    AddColonialTemplateEffect
+    AddHqManpower
+    AddUnit
+    RemoveUnit
+    SetBuildingLevel
+    AdvanceBuildingRepair
+    DestroyHealthyLevels
+    GetOrCreateBuilding
+    ReadBuildingStatus
+    ClearBuildingStatus
+    EnterNudgeMode
+    ApplyDamageStep
+    ExperienceGainArmy
+    ExperienceGainNavy
+    ExperienceGainAir
+    ExperienceAddedArmy
+    ExperienceAddedNavy
+    ExperienceAddedAir
+    FuelTurnBegins
+    FuelTurnEnds
+    FuelDivisionFirst
+    FuelDivisionSecond
+    FuelDivisionThird
+    FuelDivisionFourth
+    FuelDivisionFifth
+    FuelTaskForce
+    FuelAirBase
+    FuelReset
+    PeaceCarriedOut
+    WarBombingDecay
+    WarAirDamage
+    WarEquipmentDamage
+    WarDestroyedUnit
+    WarProvinceCapture
+    WarStrategicBombing
+    WarStrengthDamage
+    WarSunkConvoys
+    WarSunkShips
+    WarCasualtyScore
+    WarReplaceLedger
+    WarFuelSent
+    WarIndustrySent
+    WarFuelReceived
+    WarIndustryReceived
+    ConstructGoalStatus
+    DestroyGoalStatus
+    AddGoalSlots
+    ActivateGoal
+    InsertGoal
+    RemoveGoal
+    SelectManifest
+    InitializeGoalTemplate
+    LoadGoalStatus
+    RebuildGoalStatus
+    RefreshGoalProgress
+    AppendCompletedGoal
+    AppendCancelledGoal
+    FinishGoalCompletion
+    FinishGoalCancellation
+    PendGoalCompletion
+    PendGoalCancellation
+    PendInitialGoalCompletion
+    PendInitialGoalCancellation
+    SelectRule
+    RemoveRule
+    ResetRuleTemplate
+    AddProgramme
+    RemoveProgramme
+    RemoveProgrammeCountry
+    TransferManpower
+    RefundMemberManpower
+    AddManpowerContribution
+    ClearManpowerPool
+    AddAccountInfluence
+    SetAccountInfluence
+    AddAccountContribution
+    ResetAccount
+    AppendAccountGoal
+    SelectAccountUpgrade
+    AppendAccount
+    ReplaceAccountStorage
+    ClearAccounts
+    SetMinimumUpgrade
+    RegisterDoctrineFolder
+    SetMemberProjection
+    CompleteSystemExtraction
+    InfluenceRefreshBoundary
+    InitializeAdvisorSlots
+    InitializeAdvisorModifierNames
+    LoadAdvisorSlots
+    ClearDepartingAdvisorSlots
+    SelectAdvisorSlot
+    ResizeAdvisorSlots
+    RankRefreshBoundary
+    ProjectionFactoryOperand
+    ProjectionHeavyShipOperand
+    ProjectionOtherShipOperand
+    ProjectionCombatAirOperand
+    ProjectionOtherAirOperand
+    ProjectionRefreshBoundary
+    InfluenceShareBoundary
+    SetManpowerUnlocked
+    SetResearchUnlocked
+    AccountBalanceStore0
+    AccountBalanceStore1
+    AccountBalanceStore2
+    AccountBalanceStore3
+    AccountBalanceStore4
+    AccountBalanceStore5
+    AccountBalanceStore6
+    AccountBalanceStore7
+    AccountBalanceStore8
+    AccountBalanceStore9
+    AccountBalanceStore10
+    AccountBalanceStore11
+    AccountBalanceStore12
+    AccountBalanceStore13
+    AccountBalanceStore14
+    AccountBalanceStore15
+    AccountBalanceStore16
+    AccountBalanceStore18
+    StoreContributionGainCohort
+    StoreContributionGainLeaf
+    StorePreviousScoreCohort
+    StorePreviousScoreLeaf
+    StoreContributionInfluence
+    StoreMemberInfluenceShare
+    StoreMemberProjectionShareCohort
+    StoreMemberProjectionShareLeaf
+    StoreMemberProjectionRank
+    StoreProjectionEffectAccumulator
+    StoreProjectionEffectTotal
+    StoreInfluenceRefreshTotal
+    StoreInfluenceAccountingTotal
+    StoreProjectionRefreshTotal
+    AddInfluenceAwardTotal
+    AddInfluenceEffectTotal
+    RankInputReceiver
+    ProjectionResourceOperand
+    ProjectionEquipmentOperand
+    RankInputSum
+    NameParty
+    ConstructParty
+    InsertLeaderFront
+    AppendLeader
+    RemoveLeader
+    PromoteLeader
+    RetireFirstLeader
+    KillFirstLeader
+    ClearLeaders
+    TransferLeaders
+    ValidateLeaders
+    ReadLeaders
+    DestroyParty
+    AddPoliticalPower
+    AddPoliticalPowerNoDeficit
+    ClearPolitics
+    ResetCountry
+    AddCommandPower
+    SpendCommandPower
+    AllocateCommandPower
+    ReleaseCommandPower
+    ActivateAbility
+    PayGroundCrew
+    PoliticsDaily
+    ImproveRelationCost
+    BoostPartyCost
+    MioResearchCost
+    MioProductionCost
+    AddIdea
+    RemoveIdea
+    ReplaceIdea
+    HireAdvisor
+    ReplaceAdvisor
+    TakeDecision
+    TimeOutDecision
+    ExecuteDiplomacy
+    ExecuteScriptedDiplomacy
+    PromoteUnitLeader
+    BuyLeaderTrait
+    AbilityCost
+    CompleteCoup
+    StartCivilWar
+    SetPoliticsEffect
+    PeaceForceGovernment
+    SubjectGovernment
+    ConsoleGovernment
+    ConsoleSubject
+    OnAction
+    StartFocus
+    RefundFocus
+    SetPoliticalPowerEffect
+    PoliticalPowerSet
+    AbilityKeptUp
+    RulingPartySet
+    RulingPartyForced
+    PoliticsSetUp
+    RulingPartyFallenBack
+    DailyPoliticalRate
+    DailyPowerModifier
+    PowerSignal
+    PowerSignalNoDeficit
+    OperationCompleted
+    PropagandaAppended
+    PropagandaReset
+    SourcesReset
+    SourcesAlliedReplaced
+    SourcesCryptologyReplaced
+    SourcesContributionsReplaced
+    SourcesPriorRotated
+    SourcesCreate
+    SourcesCheat
+    SourcesSet
+    SourcesRetire
+    SourcesPending
+    SourcesAggregate
+    SourcesDecay
+    SourcesPruned
+    SourcesStaticCleared
+    SourcesDynamicCleared
+    SourceLanesSet
+    SourceRemoved
+    SourceCreated
+    PoolAddedTo
+    PoolAggregated
+    PoolDecayed
+    SourceReferenceMoved
+    SourceReferenceReset
+    SourcesAlliedCleared
+    NetworkRebuilt
+    NetworkLoaded
+    NetworkConstructed
+    NetworkConstructedEmpty
+    NetworkDestroyed
+    NetworkLocalLoaded
+    NetworkPrepared
+    SetFlag
+    SetPlaythroughFlag
+    ReadFlags
+    DailyFlags
+    ClearFlag
+    ClearFlags
+    AssignFlags
+    ConstructFlags
+    ReleaseFlags
+    DestroyFlags
+    GetMutableValue
+    EraseVariable
+    ReadVariables
+    ReleaseVariables
+    ResetCountryVariables
+    ResetStateVariables
+    ResetGlobalVariables
+    EndEffectCommand
+    EndEffectCommandRun
+    EndEffectExecute
+    EndCountryDaily
+    EndDelayedEvents
+    EndStateDaily
+    EndScriptedWindow
+    EndFireEvent
+    RegisterAirMission
+    UnregisterAirMission
+    EnableGroundCrews
+    DisableGroundCrews
+    ConstructAirModifier
+    AddMinesOver
+    AddMinesAt
+    DecayMines
+    ConstructNavy
+    GrowNavy
+    LoadNavy
+    ReportAccident
+    ClearAccidents
+    ExpireAccidents
+    ReportMineHit
+    RegisterNavalMission
+    UnregisterNavalMission
+    NavalResultNew
+    NavalResultMerge
+    NavalCombatConstructor
+    RepairChildInsert
+    RepairChildRemove
+    RepairChildClear
+    RejoinAssign
+    RejoinComplete
+    TaskActivity
+    ClearQueuedDesign
+    AttachReinforcement
+    PromoteRefitDesign
+    QueueRefitDesign
+    QueueRepairRefit
+    ReinforcementSetting
+    RepairOrderBegin
+    RepairOrderOther
+    MoveRepairOrder
+    CancelRepairOrder
+    RepairPolicyCommand
+    RepairSplitCommand
+    CopyTaskPolicy
+    AiCompositionChoice
+    FleetHomebasePolicy
+    ShipRefitAssign
+    ShipRefitComplete
+    ShipRefitReturn
+    RepairFactoryCommand
+    RepairFactorySetting
+    RepairFactoryClamp
+    RepairFactorySettingClamp
+    RepairDockyardSetting
+    RepairDockyardCommand
+    RepairDockyardClamp
+    RepairDockyardsUsed
+    NavyResetUsed
+    NavyResetBudget
+    NavyRebuildUsed
+    NavyRebuildBudget
+    BaseRepairPriority
+    BaseRepairAllocation
+    BaseQueuePrune
+    BaseQueueInsert
+    BaseQueueArrival
+    BaseQueueBulk
+    CompositionAttachClear
+    CompositionDetachClear
+    RefitProductionAdd
+    RefitProductionComplete
+    RefitProgressDamage
+    RefitProgressRefresh
+    CompositionEntry
+    CompositionMerge
+    CompositionAssign
+    CompositionErase
+    CompositionFulfillment
+    CompositionRange
+    CompositionRosterAdd
+    CompositionShipAdd
+    FleetDestroy
+    TaskDestroy
+    ShipDestroy
+    RefitDestroy
+    BaseDestroy
+    ProductionDestroy
+    NavyDestroy
+    BaseCountryReorder
+    RefitRecalculate
+    BaseQueueReorder
+    BaseQueueRemove
+    BaseQueueErase
+    UpdateAdvisorStatus
+    AddAdvisor
+    RetireCharacter
+    TransferCharacters
+    RemoveAdvisorRole
+    ConstructAdvisorPool
+    DestroyAdvisorPool
+    UpdateAdvisorTokens
+    ClearCharacterManager
+    ConstructCharacterManager
+    DestroyCharacterManager
+    InsertAppointedAdvisor
+    RegisterCharacter
+    CopyRetiredCharacters
+    CreateAirContainer
+    RemoveAirAccess
+    RegisterWingPool
+    EraseWingPool
+    AddWing
+    RemoveWing
+    DestroyAllWings
+    SplitWing
+    DestroyWingPool
+    RebindWingPool
+    EnsureStateAirBase
+    EnsureRocketAirBase
+    EnsureGunAirBase
+    RefreshBaseCapacity
+    OwnAirLoss
+    CreditedAirLoss
+    ApplyBuildingDamage
+    JoinWar
+    EndWar
+    CreateConference
+    StartConference
+    ApplyConference
+    AnnexCountry
+    ReleaseCountry
+    ReleaseCommand
+    AddCombat
+    RemoveCombat
+    RecalculateModifiers
+    AddStability
+    AddWarSupport
+    SetStability
+    SetWarSupport
+    WeeklyUpdate
+    AddAirStatistic
+    ReplaceRelation
+    SetInstigator
+    SetDefender
+    BecomeExiled
+    ClearExileLinks
+    ReturnFromExile
+    UnappointAdvisor
+    SetTechnology
+    SyncResearchSlots
+    SetLevel
+    ClaimLimitedUseBonuses
+    ReleaseLimitedUseBonuses
+    CompleteResearchSlot
+    ResetResearch
+    SetDesignTeam
+    SetBoostedByXp
+    ResearchCompleted
+    RebuildOrTransferB
+    RebuildOrTransferA
+    AddLimitedUseBonus
+    AddCostReduction
+    SharingRosterAdd
+    SharingRosterRemove
+    SharingAddMember
+    SharingRemoveMember
+    SharingBonus
+    RegisterLicense
+    ScientistCategories
+    ResearchConsole
+    FreshInit
+    FocusReset
+    FocusDatabaseClear
+    ContinuousFocus
+    FocusCompleted
+    FocusCopy
+    FocusRemoveCompleted
+    SetFocusTree
+    AddCompletedFocus
+    ReloadTechnologies
+    GrowIntelNetwork
+    StartProject
+    StopProject
+    CancelProject
+    CompleteProject
+    AddProjectProgress
+    ProjectRewardOption
+    ForcedProjectUpdate
+    ProjectDatabaseResync
+    LicenseRemoval
+    LicenseExtension
+    FactionSetLeader
+    SetCosmeticTag
+    CopyCountryColors
+    ResolveGraphicalCulture
+    ResolveGraphicalCulture2d
+    RebuildLocalizedName
+    RebuildSubjects
+    AddArmy
+    RemoveArmy
+    InsertUnitLeader
+    RemoveUnitLeader
+    RefreshNeighbors
+    ReloadMioPolicies
+    FactionSharingBase
+    WeatherReinitialize
+    WeatherReset
+    WeatherAddSnow
+    WeatherSetMud
+    WeatherSetRegion
+    WeatherRead
+    WeatherInitialPasses
+    WeatherReload
+    WeatherConsoleHours
+    WeatherAddProvinceModifier
+    WeatherRemoveProvinceModifier
+    WeatherExpiryRebuild
+    ResearchProgress
+    SetRecruitmentTarget
+    SetRecruitmentRatio
+    AddExileManpower
+    RestoreExileManpower
+    UseExileManpower
+    SetExileManpowerCap
+    AddExileLegitimacy
+    SetExileLegitimacy
+    ExileEquipmentLegitimacy
+    RefreshWingCrews
+    RefreshShipCrews
+    RemoveShipCrews
+    AddSentExpeditionary
+    RemoveSentExpeditionary
+    UpdateActiveStats
+    RefreshCachedName
+    RefreshCountryNames
+    AwardExperience
+    AddManpowerExperience
+    RefreshExperience
+    RebindExperience
+    ConstructDivision
+    ConstructDivisionHistory
+    DestroyDivisionHistory
+    AppendDivisionHistory
+    ApplyDivisionAward
+    ClearMedalInheritance
+    ConstructMedalStore
+    DestroyMedalStore
+    PromoteDivisionOfficer
+    BindDivisionTemplate
+    AddOfficerExperience
+    SetOfficerExperience
+    AddPool
+    AddVariant
+    SetVariant
+    ScalePool
+    ClearPool
+    AssignPool
+    DoctrineResetStatus
+    DoctrineSelectGrand
+    DoctrineSelectSub
+    DoctrineResetTrack
+    DoctrineClearTrack
+    DoctrineAddMastery
+    DoctrineAddBank
+    DoctrineRefreshSources
+    DoctrineCompleteSub
+    DoctrineAddCost
+    DoctrineConsumeCost
+    DoctrineAddGrant
+    DoctrineDailyGrants
+    DoctrineApplyReward
+    DoctrineRemoveReward
+    DoctrinePostRead
+    CombatantAddUnit
+    CombatantRemoveUnit
+    NavalAddTransfer
+    ChangeCountryController
+    UpdateSharedVision
+    CombatManagerHour
+    AppendMissionRegion
+    ClearMissionRegions
+    RemoveMissionRegion
+    PruneMissionRegions
+    LoadMissionRegions
+    ConstructFleetRegions
+    DestroyFleetRegions
+    RecalculateLeaderModifiers
+    UpdateHqScaledModifiers
+    ConstructLeader
+    CopyConstructLeader
+    DestroyLeader
+    LeaderFormation
+    LeaderSkill
+    LeaderCategory
+    LeaderArmyAttack
+    LeaderArmyDefense
+    LeaderArmyPlanning
+    LeaderArmyLogistics
+    LeaderNavyAttack
+    LeaderNavyDefense
+    LeaderNavyManeuvering
+    LeaderNavyCoordination
+    LeaderCapture
+    LeaderRelease
+    LeaderOwner
+    LeaderOperativeOwner
+    LeaderExileGeneration
+    LeaderExileRemoval
+    LeaderSetName
+    LeaderRebuildDerived
+    LeaderOperativeRebuild
+    LeaderLinkCharacter
+    LeaderOperativeCodename
+    LeaderOperativeAdmission
+    LeaderExperienceAdd
+    LeaderExperienceAddUnchecked
+    LeaderDailyProgress
+    LeaderTraitProgressAdd
+    LeaderTraitProgressRemove
+    LeaderTraitProgressPrune
+    LeaderTraitProgressComplete
+    LeaderTraitFactorSet
+    LeaderTraitFactorRemove
+    LeaderDeploymentPayment
+    LeaderDeploymentPaymentRefresh
+    UpdateResistanceLevels
+    UpdateResistanceSpeeds
+    ResetResistance
+    StopResistance
+    StartResistance
+    ChangeOccupiedCountry
+    TransferCompliance
+    ResetResistanceTarget
+    AddResistanceSpread
+    UpdateResistanceEffects
+    BuildLocalModifiers
+    ChangeCompliance
+    ChangeResistance
+    SetCompliance
+    SetResistance
+    RemoveResistanceTarget
+    AddResistanceTarget
+    DailyDiplomacyUpdate
+    RebuildRelationModifiers
+    CheckResistanceActivation
+    InitializeOccupation
+    RebuildStateActiveDefinitions
+    ClearStateActiveDefinitions
+    RebuildCoreActiveDefinitions
+    ClearHolderActiveDefinitions
+    GroupSetLeader
+    GroupSetTraining
+    GroupAssignToArmyGroup
+    GroupDailyUpdate
+    GroupSetDeployedLeader
+    GroupClearHqProvider
+    InvalidateMemberOrders
+    AddPrimaryOrder
+    RemovePrimaryOrder
+    RemoveFallbackOrder
+    CreateFallbackOrder
+    RepairOrderRoots
+    SetParentGroup
+    DissolveArmyGroup
+    DeleteOrderConnections
+    AddAssignedMember
+    RemoveAssignedMember
+    RemoveMemberKeepBranch
+    RemoveMemberSubtree
+    AppendAssignedMember
+    ClearAssignedMembers
+    DestroyOrder
+    LoadOrderMembers
+    LoadGroupOrders
+    RemoveDeletedGroupMember
+    SetCapital
+    SetPolitics
+    ForceRulingParty
+    SetRulingParty
+    SetIdeas
+    AddPopularity
+    SetPopularityRedistributing
+    SetPoliticalPartyPopularity
+    SetPopularities
+    RefreshResourceModifierGates
+    AddBuildingDynamicModifier
+    RemoveBuildingDynamicModifier
+    AddResource
+    ExpireTimedResource
+    DestroyState
+    AddCore
+    RemoveCore
+    ConstructResourceOrigin
+    DestroyResourceOrigin
+    AddBuildingResourceModifier
+    ClearCountryResources
+    ConstructStrategicAir
+    AppendAirSite
+    AppendMissileSite
+    RefreshAirBaseAccess
+    PopulateAirSites
+    RepairAirBaseContainers
+    WithdrawAirSite
+    WithdrawMissileSite
+    TransferAirBase
+    ClearAirSites
+    ClearMissileSites
+    DestroyStrategicAir
+    SetCountryPoolCapacity
+    AddClaim
+    RemoveClaim
+    AddStateStrategicLocation
+    AddProvinceStrategicLocation
+    UpdateTradeRoute
+    ConstructTradeRoute
+    ConstructCountryResources
+    LoadTradeRoute
+    UpdateSupplyTradeRoute
+    RefreshOriginTradeRoute
+    SetProvinceOnCooldown
+    UpdateCooldowns
+    SetRailway
+    ConstructRailway
+    DestroyRailway
+    ReadRailway
+    ConstructRailwayManager
+    DestroyRailwayManager
+    ReadRailwayManager
+    RecomputeOpinion
+    ResetRelationStatus
+    LoadRelationStatus
+    ConstructRelationStatus
+    AirRelation
+    AttacheRelation
+    BoostPartyRelation
+    SubjectRelation
+    DockingRelation
+    EmbargoRelation
+    EquipmentPurchaseRelation
+    GuaranteeRelation
+    ImproveRelation
+    LendLeaseRelation
+    LicenceRelation
+    MarketAccessRelation
+    MilitaryAccessRelation
+    BlockadeRelation
+    NonAggressionRelation
+    RosterPush
+    RosterClear
+    ScientistBuild
+    ScientistAttach
+    ScientistClear
+    ScientistTraitAdd
+    ScientistTraitRemove
+    ScientistTraitReset
+    CensusSetCountry
+    CensusCreateArmyRole
+    CensusCreateNavyRole
+    CensusClearUnitRole
+    CensusAddCountryLeaderRole
+    CensusEraseLeaderRoles
+    CensusAddScientistRole
+    CensusSetOperativeReference
+    NuclearImpact
+    NuclearNotify
+    NuclearUnitDamage
+    SetProvinceController
+    SetVictoryPoints
+    ReadProvince
+    InsertBorderConflict
+    EraseBorderConflict
+    RebuildOwnerAreas
+    InitializeProvinces
+    SetStateOwner
+    SetStateController
+    ResetState
+    ReadState
+    StateNameEffect
+    AddContestedOwner
+    RemoveContestedOwner
+    RecountControllerGroups
+    RefreshCachedVictoryPoint
+    GrantWarGoal
+    RemoveCountryWarGoals
+    InvalidateWarGoals
+    RemoveWarGoals
+    ConsumeWarGoal
+    DestroyWarGoal
+    ReadWarGoal
+    InsertActivity
+    CancelActivity
+    AdvanceActivity
+    ReadActivity
+    ReadJustification
+    DestroyJustification
+    DeleteJustification
+    DeleteWarGoal
+    PruneActivities
+    AddAirplanes
+    AddEquipmentPool
+    MoveAirplanes
+    SubtractEquipmentPool
+    TrimAirplanes
+    ReturnAirplanes
+    DestroyWing
+    WingTrainingStop
+    WingAttachmentCoverage
+    WingRaidReference
+    RaidReferenceLifetime
+    AppendIncomingAirWing
+    EraseIncomingAirWing
+    SetWingReplacement
+    RenameProvince
+    ResetProvinceName
+    SetRegionAccessModes
+    ResetNavy
+    UpdateThreatTotal
+    AddDynamicModifier
+    RenewDynamicModifier
+    RemoveDynamicModifier
+    DynamicModifierDailyUpdate
+    MioQueueAppend
+    MioStateCopy
+    MioAllowedPolicies
+    MioQueueMove
+    MioReadState
+    MioQueueRemove
+    MioQueueReplace
+    MioUnlockTrait
+    DesignMioBonuses
+    DesignMioLink
+    DesignMioMove
+    DesignMioClone
+    DesignMioRead
+    MioPolicyScoreRefresh
+    FogEnterGame
+    FogEnterFrontend
+    FogLeaveNudge
+    FogToggle
+    WarTied
+    AnnexDone
+    EventRegistered
+    TargetedActivated
+    PendingRemoved
+    PendingRetired
+    FiredInserted
+    CancelEffect
+    RemoveEffect
+    TargetedCancelEffect
+    TargetedRemoveEffect
+    TargetedExecute
+    DelayedScheduled
+    DelayedDestroyed
+    DelayedPass
+    RemoveDecision
+    RemoveMission
+    ClearCooldown
+    DaysShown
+    TimedPass
+    TargetedPass
+    TargetedTimedPass
+    RemovalPass
+    TakenPass
+    TimersErased
+    StatusReset
+    StatusRestored
+    NumberDrawn
+    CountryCandidate
+    StateCandidates
+    GlobalStates
+    OwnedStates
+    ControlledStates
+    RelatedStates
+    CandidatesFiltered
+    TokenIgnored
+    TokenShown
+    HourlyDecisions
+    RefreshedDecisions
+    AutoActivation
+    ScriptedActivation
+    TimedSelection
+    TargetedSelection
+    IgnoreCommand
+    IgnoreAllCommand
+    RemovalRequest
+    CandidatesFinal
+    AppendTaken
+    AppendRemoval
+    TransferReenable
+    AppendReenable
+    ExpiryTransfer
+    CleanTargeted
+    CleanTargetedTimed
+    ReactivateDays
+    ReactivateState
+    ConsoleDays
+    ConsoleAllDays
+    IgnoreSelected
+    RequestTimed
+    RequestTargeted
+    ExtendMission
+    ExtendRemoval
+    FiredRetirement
+    EventAccepted
+    EventKnown
+    EventOption
+    EventImmediateOption
+    MissionAppended
+    MissionReactivated
+    ScriptedMissionAppended
+    ScriptedMissionReactivated
+    FiredErased
+    DelayedFires
+    DelayedGoes
+    DecisionExpired
+    TargetedMissionReenabled
+    MissionCompleted
+    MissionTimedOut
+    TargetedDecisionReenabled
+    CooldownFinished
+    TakenRemoved
+    RefreshCooldownFinished
+    MissionRemoved
+    MissionCancelled
+    TargetedRemoved
+    TargetedMissionRemoved
+    TargetedMissionCancelled
+    TargetedMissionCompleted
+    TargetedMissionTimedOut
+    TargetedDaysSet
+    HourlyReenableBegins
+    RefreshReenableBegins
+    TimedCancelCut
+    TimedRemoveCut
+    TimedOtherRemoveCut
+    TimedActiveCancelCut
+    TargetedCancelCut
+    TargetedRemoveCut
+    TargetedTimedCancelCut
+    TargetedTimedRemoveCut
+    TargetedTimedActiveCancelCut
+    TimedRetired
+    ExplicitTimedRetired
+    RemovalExpiredCut
+    RemovalRetired
+    TimedSelectionResult
+    TargetedSelectionResult
+    TargetedIgnoreResult
+    TakenTimerRetired
+    AgreementAmended
+    AgreementRemoved
+    AgreementFuelSent
+    AgreementDelivered
+    AgreementLost
+    MarketStockReserved
+    MarketStockReleased
+    MarketStockReturned
+    MarketStockCommitted
+    MarketPricesSet
+    MarketSubsidyGranted
+    MarketSubsidyUsed
+    MarketSubsidyReturned
+    MarketOptionsSet
+    AgreementOnceApplied
+    ContractRegistered
+    MarketRequestCreated
+    MarketRequestRemoved
+    ContractDestroyed
+    ContractDelivery
+    ContractPaid
+    ContractDaily
+    ContractRouteRebuilt
+    AgreementFuelLost
+    ContractRemoved
+    WindowPastAi
+    WindowPastViewer
+    WindowSenderTest
+    WindowPlayerRestricted
+    WindowOpenTest
+    WindowRequest
+    WindowSectionEnd
+    WindowTitle
+    WindowPicture
+    WindowOption
+    WindowFallbackOption
+    WindowDescription
+    WindowCommit
+    WindowReload
+    DesignRebuildStats
+    DesignRefreshDerived
+    DesignSetObsolete
+    DesignPropagateObsolete
+    DesignSetHighlight
+    DesignEnableUpgrade
+    DesignRefreshNiches
+    DesignPublish
+    DesignDestroy
+    DesignRename
+    DesignSetAutoUpgraded
+    DesignSetNamesGroup
+    DesignSetRoleIcon
+    DesignSetModel
+    DesignSetIcon
+    DesignUpdate
+    DesignUpgradeModules
+    DesignUpgradeTypes
+    DesignUpgradeVariants
+    DesignCreate
+    DesignBonusRead
+    DesignBonusReset
+    DesignBonusesOfIdeas
+    DesignBonusDestroy
+    DesignNamedBonusAppend
+    DesignNamedBonusRemove
+    DesignOrganisationsReconcile
+    DesignOrganisationsInitialize
+    DesignOrganisationRepair
+    DesignOrganisationDestroy
+    DesignTemplateAppend
+    DesignTemplatesRead
+    DesignTemplateConsume
+    DesignTemplatesReset
+    UpdateAirRecord
+    RebuildDiplomacy
+    ResetDiplomacy
+    AddWingLender
+    RemoveWingLender
+    OpenAirHistory
+    AdvanceAirHistory
+    BalanceDaily
+    BalanceRefresh
+    HistoryAdvances
+    HistoryEmpties
+    HistoryGoes
+    SessionWorks
+    CommandAccepted
+    CommandTaken
+    ClockA
+    ClockB
+    ClockC
+    ClockD
+    ClockE
+    ClockF
+    ClockG
+    WorldReset
+    WorldConstruct
+    StateReload
+    StraitsReload
+    WorldDelete
+    FakeDivisionRevealed
+    RailwayGunOverrun
+    CoastBombarded
+    GeneralCaptured
+    ParatroopersLand
+    ResistanceActs
+    BuildingHitShown
+    MapModeRefreshed
+    Batch
+    Hourly
+}
+pub const Hook.COUNT: u32 = 1169
+/// The hook that told an event.
+pub fn Hook.of(number: u32) -> Hook { std.arena.Ordinal.of(number.to_u64()) }
+pub fn Hook.family(hook: Hook) -> Family {
+    match hook {
+        .AdvisorConstruct => .AdvisorChanges
+        .AdvisorDestroy => .AdvisorChanges
+        .AdvisorSetIdea => .AdvisorChanges
+        .AdvisorReadRole => .AdvisorChanges
+        .AdvisorInsertMap => .AdvisorChanges
+        .AdvisorInsertMapValue => .AdvisorChanges
+        .AdvisorEraseMap => .AdvisorChanges
+        .AdvisorClearMap => .AdvisorChanges
+        .AdvisorMergeCharacter => .AdvisorChanges
+        .AdvisorReadCharacter => .AdvisorChanges
+        .AdvisorDestroyCharacter => .AdvisorChanges
+        .CountryLeaderModifiers => .AdvisorChanges
+        .CountryLeaderDestroy => .AdvisorChanges
+        .CountryLeaderMapInsert => .AdvisorChanges
+        .CountryLeaderCreate => .AdvisorChanges
+        .AdvisorModifiers => .AdvisorChanges
+        .CountryLeaderIdeology => .AdvisorChanges
+        .CharacterName => .AdvisorChanges
+        .CharacterRepair => .AdvisorChanges
+        .PortraitAssign => .PortraitChanges
+        .PortraitCopy => .PortraitChanges
+        .PortraitConstruct => .PortraitChanges
+        .PortraitCopyConstruct => .PortraitChanges
+        .PortraitDestroy => .PortraitChanges
+        .PortraitInsert => .PortraitChanges
+        .LandFinalize => .LandEvents
+        .LandDestroyed => .LandEvents
+        .LandBorderFinalize => .LandEvents
+        .LandBorderTerminate => .LandEvents
+        .LandDispatch => .LandEvents
+        .LandDestruction => .LandEvents
+        .LandWipe => .LandEvents
+        .LandLoserLeader => .LandEvents
+        .LandWinnerLeader => .LandEvents
+        .LandCombatStarted => .LandCombatEdges
+        .LandCombatLeft => .LandCombatEdges
+        .DivisionHit => .DivisionDamage
+        .LogPruned => .CombatLogPrune
+        .LogGroupCreated => .CombatLogHistory
+        .LogOwnEquipment => .CombatLogHistory
+        .LogOwnVariant => .CombatLogHistory
+        .LogEnemy => .CombatLogHistory
+        .LogRecovered => .CombatLogHistory
+        .LogManpower => .CombatLogHistory
+        .LogResult => .CombatLogHistory
+        .LogTemplate => .CombatLogHistory
+        .LogGroupPruned => .CombatLogHistory
+        .LogGroupDestroyed => .CombatLogHistory
+        .LogBattleAllocated => .CombatLogHistory
+        .LogBattleReleased => .CombatLogHistory
+        .LogBattlesReset => .CombatLogHistory
+        .LogBattlesLoaded => .CombatLogHistory
+        .OutputCredit => .LineOutput
+        .OutputDelivery => .LineOutput
+        .OutputRocket => .LineOutput
+        .ConstructionSpeed => .ConstructionIc
+        .ConstructionRailway => .ConstructionIc
+        .ConstructionSegment => .ConstructionIc
+        .ConstructionBuildingDone => .ConstructionIc
+        .ConstructionRailwayDone => .ConstructionIc
+        .ConstructionLinkedDone => .ConstructionIc
+        .ConstructionReset => .ConstructionIc
+        .LandEquipmentLoss => .EquipmentDestruction
+        .AttritionEquipmentLoss => .EquipmentDestruction
+        .AirEquipmentLoss => .EquipmentDestruction
+        .GarrisonEquipmentLoss => .EquipmentDestruction
+        .DivisionDelete => .DivisionDeletions
+        .DivisionReturn => .DivisionDeletions
+        .DivisionDiscard => .DivisionDeletions
+        .DivisionDeletionQueue => .DivisionDeletions
+        .ParadropLoss => .DivisionDeletions
+        .VolunteerTransfer => .DivisionDeletions
+        .ExileTransfer => .DivisionDeletions
+        .ExileEquipmentLoss => .DivisionDeletions
+        .VolunteerReturnLoss => .DivisionDeletions
+        .CapitulationEscapeLoss => .DivisionDeletions
+        .ScriptedDivisionLoss => .DivisionDeletions
+        .ScriptedReserveLoss => .DivisionDeletions
+        .DivisionMerge => .DivisionDeletions
+        .HeadquartersReturn => .DivisionDeletions
+        .RecalculateEquipmentStats => .ShipModelChanges
+        .Refit => .ShipModelChanges
+        .RebuildExperienceModifiers => .ShipModelChanges
+        .AddCarrierAirBase => .ShipModelChanges
+        .DestroyAirBase => .ShipModelChanges
+        .RebuildMedalModifiers => .ShipModelChanges
+        .RebuildDoctrineTree => .ShipModelChanges
+        .RebuildRegionWeatherModifiers => .ShipModelChanges
+        .BindFleetLeader => .ShipModelChanges
+        .ResetReserveFleet => .ShipModelChanges
+        .EnsureLocalSubunit => .LocalSubunitChanges
+        .RebuildLocalSubunit => .LocalSubunitChanges
+        .ClearLocalSubunits => .LocalSubunitChanges
+        .InitializeDefaultSubunits => .LocalSubunitChanges
+        .FindOrCreateSubunitDefinition => .LocalSubunitChanges
+        .ReloadEquipmentContent => .LocalSubunitChanges
+        .AssignEditableTemplateData => .TemplateChanges
+        .AssignTemplateData => .TemplateChanges
+        .ReadTemplateData => .TemplateChanges
+        .DestroyTemplate => .TemplateChanges
+        .ResetTemplateData => .TemplateChanges
+        .RebuildTemplateCaches => .TemplateChanges
+        .SetForeignEquipmentPermission => .TemplateChanges
+        .SetNewEquipmentPermission => .TemplateChanges
+        .SetRegimentCell => .TemplateChanges
+        .SetRegimentCellAndRebuild => .TemplateChanges
+        .SetTemplateCountry => .TemplateChanges
+        .SetTemplateNameGroup => .TemplateChanges
+        .SetSupportCell => .TemplateChanges
+        .SetSupportCellAndRebuild => .TemplateChanges
+        .SetTemplateEquipmentNiche => .TemplateChanges
+        .SetTemplateForeignOrigin => .TemplateChanges
+        .SetTemplateHqKind => .TemplateChanges
+        .SetTemplateObsolete => .TemplateChanges
+        .SetTemplateModelEntity => .TemplateChanges
+        .SetTemplateModelCategory => .TemplateChanges
+        .SetRegimentalSupportCell => .TemplateChanges
+        .SetRegimentalSupportCellAndRebuild => .TemplateChanges
+        .SetTemplatePriority => .TemplateChanges
+        .SetTemplateUnitType => .TemplateChanges
+        .ToggleTemplateVariant => .TemplateChanges
+        .RebuildTemplateAiRole => .TemplateChanges
+        .ResizeTemplateGrids => .TemplateChanges
+        .RefreshTemplateNameGroup => .TemplateChanges
+        .SetTemplateForceRecruiting => .TemplateChanges
+        .EffectTemplateLock => .TemplateChanges
+        .EffectTemplateCap => .TemplateChanges
+        .EffectClearTemplateCap => .TemplateChanges
+        .EffectRemoveTemplate => .TemplateChanges
+        .EffectCountryTemplateLock => .TemplateChanges
+        .SetStaffTemplate => .TemplateChanges
+        .SetDefaultGarrisonTemplate => .TemplateChanges
+        .SetGroupGarrisonTemplate => .TemplateChanges
+        .SetStateGarrisonTemplate => .TemplateChanges
+        .ResetOccupationStatus => .TemplateChanges
+        .InsertOccupationGroup => .TemplateChanges
+        .DestroyOccupationGroup => .TemplateChanges
+        .DestroyOccupationStatus => .TemplateChanges
+        .AllocateHqDeploymentOrder => .TemplateChanges
+        .SetHqTarget => .TemplateChanges
+        .BeginHqDeployment => .TemplateChanges
+        .CancelHqDeployment => .TemplateChanges
+        .DestroyHqGroup => .TemplateChanges
+        .RequisitionHqFromArmy => .TemplateChanges
+        .RebuildHqRequirements => .TemplateChanges
+        .DistributeHqEquipment => .TemplateChanges
+        .AcceptHqManpower => .TemplateChanges
+        .TakeHqEquipment => .TemplateChanges
+        .RefundHqEquipment => .TemplateChanges
+        .DestroyHqDeployment => .TemplateChanges
+        .SetGarrisonPriority => .TemplateChanges
+        .UpdateTemplateTrackedVariant => .TemplateChanges
+        .SetTemplateSymbol => .TemplateChanges
+        .AddTemplateEffect => .TemplateChanges
+        .AddColonialTemplateEffect => .TemplateChanges
+        .AddHqManpower => .HqManpower
+        .AddUnit => .ProvinceUnitChanges
+        .RemoveUnit => .ProvinceUnitChanges
+        .SetBuildingLevel => .BuildingChanges
+        .AdvanceBuildingRepair => .BuildingChanges
+        .DestroyHealthyLevels => .BuildingChanges
+        .GetOrCreateBuilding => .BuildingChanges
+        .ReadBuildingStatus => .BuildingChanges
+        .ClearBuildingStatus => .BuildingChanges
+        .EnterNudgeMode => .BuildingChanges
+        .ApplyDamageStep => .BuildingDamageStep
+        .ExperienceGainArmy => .ExperienceGains
+        .ExperienceGainNavy => .ExperienceGains
+        .ExperienceGainAir => .ExperienceGains
+        .ExperienceAddedArmy => .ExperienceGains
+        .ExperienceAddedNavy => .ExperienceGains
+        .ExperienceAddedAir => .ExperienceGains
+        .FuelTurnBegins => .FuelAwards
+        .FuelTurnEnds => .FuelAwards
+        .FuelDivisionFirst => .FuelAwards
+        .FuelDivisionSecond => .FuelAwards
+        .FuelDivisionThird => .FuelAwards
+        .FuelDivisionFourth => .FuelAwards
+        .FuelDivisionFifth => .FuelAwards
+        .FuelTaskForce => .FuelAwards
+        .FuelAirBase => .FuelAwards
+        .FuelReset => .FuelAwards
+        .PeaceCarriedOut => .PeaceSettlements
+        .WarBombingDecay => .WarParticipation
+        .WarAirDamage => .WarParticipation
+        .WarEquipmentDamage => .WarParticipation
+        .WarDestroyedUnit => .WarParticipation
+        .WarProvinceCapture => .WarParticipation
+        .WarStrategicBombing => .WarParticipation
+        .WarStrengthDamage => .WarParticipation
+        .WarSunkConvoys => .WarParticipation
+        .WarSunkShips => .WarParticipation
+        .WarCasualtyScore => .WarParticipation
+        .WarReplaceLedger => .WarParticipation
+        .WarFuelSent => .WarParticipation
+        .WarIndustrySent => .WarParticipation
+        .WarFuelReceived => .WarParticipation
+        .WarIndustryReceived => .WarParticipation
+        .ConstructGoalStatus => .FactionGoals
+        .DestroyGoalStatus => .FactionGoals
+        .AddGoalSlots => .FactionGoals
+        .ActivateGoal => .FactionGoals
+        .InsertGoal => .FactionGoals
+        .RemoveGoal => .FactionGoals
+        .SelectManifest => .FactionGoals
+        .InitializeGoalTemplate => .FactionGoals
+        .LoadGoalStatus => .FactionGoals
+        .RebuildGoalStatus => .FactionGoals
+        .RefreshGoalProgress => .FactionGoals
+        .AppendCompletedGoal => .FactionGoals
+        .AppendCancelledGoal => .FactionGoals
+        .FinishGoalCompletion => .FactionGoals
+        .FinishGoalCancellation => .FactionGoals
+        .PendGoalCompletion => .FactionGoals
+        .PendGoalCancellation => .FactionGoals
+        .PendInitialGoalCompletion => .FactionGoals
+        .PendInitialGoalCancellation => .FactionGoals
+        .SelectRule => .FactionCompanions
+        .RemoveRule => .FactionCompanions
+        .ResetRuleTemplate => .FactionCompanions
+        .AddProgramme => .FactionCompanions
+        .RemoveProgramme => .FactionCompanions
+        .RemoveProgrammeCountry => .FactionCompanions
+        .TransferManpower => .FactionCompanions
+        .RefundMemberManpower => .FactionCompanions
+        .AddManpowerContribution => .FactionCompanions
+        .ClearManpowerPool => .FactionCompanions
+        .AddAccountInfluence => .FactionCompanions
+        .SetAccountInfluence => .FactionCompanions
+        .AddAccountContribution => .FactionCompanions
+        .ResetAccount => .FactionCompanions
+        .AppendAccountGoal => .FactionCompanions
+        .SelectAccountUpgrade => .FactionCompanions
+        .AppendAccount => .FactionCompanions
+        .ReplaceAccountStorage => .FactionCompanions
+        .ClearAccounts => .FactionCompanions
+        .SetMinimumUpgrade => .FactionCompanions
+        .RegisterDoctrineFolder => .FactionCompanions
+        .SetMemberProjection => .FactionCompanions
+        .CompleteSystemExtraction => .FactionCompanions
+        .InfluenceRefreshBoundary => .FactionCompanions
+        .InitializeAdvisorSlots => .FactionCompanions
+        .InitializeAdvisorModifierNames => .FactionCompanions
+        .LoadAdvisorSlots => .FactionCompanions
+        .ClearDepartingAdvisorSlots => .FactionCompanions
+        .SelectAdvisorSlot => .FactionCompanions
+        .ResizeAdvisorSlots => .FactionCompanions
+        .RankRefreshBoundary => .FactionCompanions
+        .ProjectionFactoryOperand => .FactionCompanions
+        .ProjectionHeavyShipOperand => .FactionCompanions
+        .ProjectionOtherShipOperand => .FactionCompanions
+        .ProjectionCombatAirOperand => .FactionCompanions
+        .ProjectionOtherAirOperand => .FactionCompanions
+        .ProjectionRefreshBoundary => .FactionCompanions
+        .InfluenceShareBoundary => .FactionCompanions
+        .SetManpowerUnlocked => .FactionCompanions
+        .SetResearchUnlocked => .FactionCompanions
+        .AccountBalanceStore0 => .FactionCompanions
+        .AccountBalanceStore1 => .FactionCompanions
+        .AccountBalanceStore2 => .FactionCompanions
+        .AccountBalanceStore3 => .FactionCompanions
+        .AccountBalanceStore4 => .FactionCompanions
+        .AccountBalanceStore5 => .FactionCompanions
+        .AccountBalanceStore6 => .FactionCompanions
+        .AccountBalanceStore7 => .FactionCompanions
+        .AccountBalanceStore8 => .FactionCompanions
+        .AccountBalanceStore9 => .FactionCompanions
+        .AccountBalanceStore10 => .FactionCompanions
+        .AccountBalanceStore11 => .FactionCompanions
+        .AccountBalanceStore12 => .FactionCompanions
+        .AccountBalanceStore13 => .FactionCompanions
+        .AccountBalanceStore14 => .FactionCompanions
+        .AccountBalanceStore15 => .FactionCompanions
+        .AccountBalanceStore16 => .FactionCompanions
+        .AccountBalanceStore18 => .FactionCompanions
+        .StoreContributionGainCohort => .FactionCompanions
+        .StoreContributionGainLeaf => .FactionCompanions
+        .StorePreviousScoreCohort => .FactionCompanions
+        .StorePreviousScoreLeaf => .FactionCompanions
+        .StoreContributionInfluence => .FactionCompanions
+        .StoreMemberInfluenceShare => .FactionCompanions
+        .StoreMemberProjectionShareCohort => .FactionCompanions
+        .StoreMemberProjectionShareLeaf => .FactionCompanions
+        .StoreMemberProjectionRank => .FactionCompanions
+        .StoreProjectionEffectAccumulator => .FactionCompanions
+        .StoreProjectionEffectTotal => .FactionCompanions
+        .StoreInfluenceRefreshTotal => .FactionCompanions
+        .StoreInfluenceAccountingTotal => .FactionCompanions
+        .StoreProjectionRefreshTotal => .FactionCompanions
+        .AddInfluenceAwardTotal => .FactionCompanions
+        .AddInfluenceEffectTotal => .FactionCompanions
+        .RankInputReceiver => .FactionCompanions
+        .ProjectionResourceOperand => .FactionCompanions
+        .ProjectionEquipmentOperand => .FactionCompanions
+        .RankInputSum => .FactionCompanions
+        .NameParty => .PartyChanges
+        .ConstructParty => .PartyChanges
+        .InsertLeaderFront => .PartyLeaderChanges
+        .AppendLeader => .PartyLeaderChanges
+        .RemoveLeader => .PartyLeaderChanges
+        .PromoteLeader => .PartyLeaderChanges
+        .RetireFirstLeader => .PartyLeaderChanges
+        .KillFirstLeader => .PartyLeaderChanges
+        .ClearLeaders => .PartyLeaderChanges
+        .TransferLeaders => .PartyLeaderChanges
+        .ValidateLeaders => .PartyLeaderChanges
+        .ReadLeaders => .PartyLeaderChanges
+        .DestroyParty => .PartyLeaderChanges
+        .AddPoliticalPower => .PoliticsChanges
+        .AddPoliticalPowerNoDeficit => .PoliticsChanges
+        .ClearPolitics => .PoliticsChanges
+        .ResetCountry => .PoliticsChanges
+        .AddCommandPower => .PoliticsChanges
+        .SpendCommandPower => .PoliticsChanges
+        .AllocateCommandPower => .PoliticsChanges
+        .ReleaseCommandPower => .PoliticsChanges
+        .ActivateAbility => .PoliticsChanges
+        .PayGroundCrew => .PoliticsChanges
+        .PoliticsDaily => .PoliticsChanges
+        .ImproveRelationCost => .PoliticsChanges
+        .BoostPartyCost => .PoliticsChanges
+        .MioResearchCost => .PoliticsChanges
+        .MioProductionCost => .PoliticsChanges
+        .AddIdea => .PoliticsChanges
+        .RemoveIdea => .PoliticsChanges
+        .ReplaceIdea => .PoliticsChanges
+        .HireAdvisor => .PoliticsChanges
+        .ReplaceAdvisor => .PoliticsChanges
+        .TakeDecision => .PoliticsChanges
+        .TimeOutDecision => .PoliticsChanges
+        .ExecuteDiplomacy => .PoliticsChanges
+        .ExecuteScriptedDiplomacy => .PoliticsChanges
+        .PromoteUnitLeader => .PoliticsChanges
+        .BuyLeaderTrait => .PoliticsChanges
+        .AbilityCost => .PoliticsChanges
+        .CompleteCoup => .PoliticsChanges
+        .StartCivilWar => .PoliticsChanges
+        .SetPoliticsEffect => .PoliticsChanges
+        .PeaceForceGovernment => .PoliticsChanges
+        .SubjectGovernment => .PoliticsChanges
+        .ConsoleGovernment => .PoliticsChanges
+        .ConsoleSubject => .PoliticsChanges
+        .OnAction => .PoliticsChanges
+        .StartFocus => .PoliticsChanges
+        .RefundFocus => .PoliticsChanges
+        .SetPoliticalPowerEffect => .PoliticsChanges
+        .PoliticalPowerSet => .PoliticsChanges
+        .AbilityKeptUp => .PoliticsChanges
+        .RulingPartySet => .PoliticsChanges
+        .RulingPartyForced => .PoliticsChanges
+        .PoliticsSetUp => .PoliticsChanges
+        .RulingPartyFallenBack => .PoliticsChanges
+        .DailyPoliticalRate => .PoliticsChanges
+        .DailyPowerModifier => .PoliticsChanges
+        .PowerSignal => .PoliticsChanges
+        .PowerSignalNoDeficit => .PoliticsChanges
+        .OperationCompleted => .OperationOutcomes
+        .PropagandaAppended => .PropagandaChanges
+        .PropagandaReset => .PropagandaChanges
+        .SourcesReset => .IntelSources
+        .SourcesAlliedReplaced => .IntelSources
+        .SourcesCryptologyReplaced => .IntelSources
+        .SourcesContributionsReplaced => .IntelSources
+        .SourcesPriorRotated => .IntelSources
+        .SourcesCreate => .IntelSources
+        .SourcesCheat => .IntelSources
+        .SourcesSet => .IntelSources
+        .SourcesRetire => .IntelSources
+        .SourcesPending => .IntelSources
+        .SourcesAggregate => .IntelSources
+        .SourcesDecay => .IntelSources
+        .SourcesPruned => .IntelSources
+        .SourcesStaticCleared => .IntelSources
+        .SourcesDynamicCleared => .IntelSources
+        .SourceLanesSet => .IntelSources
+        .SourceRemoved => .IntelSources
+        .SourceCreated => .IntelSources
+        .PoolAddedTo => .IntelSources
+        .PoolAggregated => .IntelSources
+        .PoolDecayed => .IntelSources
+        .SourceReferenceMoved => .IntelSources
+        .SourceReferenceReset => .IntelSources
+        .SourcesAlliedCleared => .IntelSources
+        .NetworkRebuilt => .NetworkAuxiliary
+        .NetworkLoaded => .NetworkAuxiliary
+        .NetworkConstructed => .NetworkAuxiliary
+        .NetworkConstructedEmpty => .NetworkAuxiliary
+        .NetworkDestroyed => .NetworkAuxiliary
+        .NetworkLocalLoaded => .NetworkAuxiliary
+        .NetworkPrepared => .NetworkAuxiliary
+        .SetFlag => .FlagChanges
+        .SetPlaythroughFlag => .FlagChanges
+        .ReadFlags => .FlagChanges
+        .DailyFlags => .FlagChanges
+        .ClearFlag => .FlagChanges
+        .ClearFlags => .FlagChanges
+        .AssignFlags => .FlagChanges
+        .ConstructFlags => .FlagChanges
+        .ReleaseFlags => .FlagChanges
+        .DestroyFlags => .FlagChanges
+        .GetMutableValue => .VariableChanges
+        .EraseVariable => .VariableChanges
+        .ReadVariables => .VariableChanges
+        .ReleaseVariables => .VariableChanges
+        .ResetCountryVariables => .VariableChanges
+        .ResetStateVariables => .VariableChanges
+        .ResetGlobalVariables => .VariableChanges
+        .EndEffectCommand => .VariableChanges
+        .EndEffectCommandRun => .VariableChanges
+        .EndEffectExecute => .VariableChanges
+        .EndCountryDaily => .VariableChanges
+        .EndDelayedEvents => .VariableChanges
+        .EndStateDaily => .VariableChanges
+        .EndScriptedWindow => .VariableChanges
+        .EndFireEvent => .VariableChanges
+        .RegisterAirMission => .MissionChanges
+        .UnregisterAirMission => .MissionChanges
+        .EnableGroundCrews => .MissionChanges
+        .DisableGroundCrews => .MissionChanges
+        .ConstructAirModifier => .MissionChanges
+        .AddMinesOver => .MissionChanges
+        .AddMinesAt => .MissionChanges
+        .DecayMines => .MissionChanges
+        .ConstructNavy => .MissionChanges
+        .GrowNavy => .MissionChanges
+        .LoadNavy => .MissionChanges
+        .ReportAccident => .MissionChanges
+        .ClearAccidents => .MissionChanges
+        .ExpireAccidents => .MissionChanges
+        .ReportMineHit => .MissionChanges
+        .RegisterNavalMission => .MissionChanges
+        .UnregisterNavalMission => .MissionChanges
+        .NavalResultNew => .NavalResultSources
+        .NavalResultMerge => .NavalResultSources
+        .NavalCombatConstructor => .NavalResultSources
+        .RepairChildInsert => .NavalManagementChanges
+        .RepairChildRemove => .NavalManagementChanges
+        .RepairChildClear => .NavalManagementChanges
+        .RejoinAssign => .NavalManagementChanges
+        .RejoinComplete => .NavalManagementChanges
+        .TaskActivity => .NavalManagementChanges
+        .ClearQueuedDesign => .NavalManagementChanges
+        .AttachReinforcement => .NavalManagementChanges
+        .PromoteRefitDesign => .NavalManagementChanges
+        .QueueRefitDesign => .NavalManagementChanges
+        .QueueRepairRefit => .NavalManagementChanges
+        .ReinforcementSetting => .NavalManagementChanges
+        .RepairOrderBegin => .NavalManagementChanges
+        .RepairOrderOther => .NavalManagementChanges
+        .MoveRepairOrder => .NavalManagementChanges
+        .CancelRepairOrder => .NavalManagementChanges
+        .RepairPolicyCommand => .NavalManagementChanges
+        .RepairSplitCommand => .NavalManagementChanges
+        .CopyTaskPolicy => .NavalManagementChanges
+        .AiCompositionChoice => .NavalManagementChanges
+        .FleetHomebasePolicy => .NavalManagementChanges
+        .ShipRefitAssign => .NavalManagementChanges
+        .ShipRefitComplete => .NavalManagementChanges
+        .ShipRefitReturn => .NavalManagementChanges
+        .RepairFactoryCommand => .NavalManagementChanges
+        .RepairFactorySetting => .NavalManagementChanges
+        .RepairFactoryClamp => .NavalManagementChanges
+        .RepairFactorySettingClamp => .NavalManagementChanges
+        .RepairDockyardSetting => .NavalManagementChanges
+        .RepairDockyardCommand => .NavalManagementChanges
+        .RepairDockyardClamp => .NavalManagementChanges
+        .RepairDockyardsUsed => .NavalManagementChanges
+        .NavyResetUsed => .NavalManagementChanges
+        .NavyResetBudget => .NavalManagementChanges
+        .NavyRebuildUsed => .NavalManagementChanges
+        .NavyRebuildBudget => .NavalManagementChanges
+        .BaseRepairPriority => .NavalManagementChanges
+        .BaseRepairAllocation => .NavalManagementChanges
+        .BaseQueuePrune => .NavalManagementChanges
+        .BaseQueueInsert => .NavalManagementChanges
+        .BaseQueueArrival => .NavalManagementChanges
+        .BaseQueueBulk => .NavalManagementChanges
+        .CompositionAttachClear => .NavalManagementChanges
+        .CompositionDetachClear => .NavalManagementChanges
+        .RefitProductionAdd => .NavalManagementChanges
+        .RefitProductionComplete => .NavalManagementChanges
+        .RefitProgressDamage => .NavalManagementChanges
+        .RefitProgressRefresh => .NavalManagementChanges
+        .CompositionEntry => .NavalManagementChanges
+        .CompositionMerge => .NavalManagementChanges
+        .CompositionAssign => .NavalManagementChanges
+        .CompositionErase => .NavalManagementChanges
+        .CompositionFulfillment => .NavalManagementChanges
+        .CompositionRange => .NavalManagementChanges
+        .CompositionRosterAdd => .NavalManagementChanges
+        .CompositionShipAdd => .NavalManagementChanges
+        .FleetDestroy => .NavalManagementChanges
+        .TaskDestroy => .NavalManagementChanges
+        .ShipDestroy => .NavalManagementChanges
+        .RefitDestroy => .NavalManagementChanges
+        .BaseDestroy => .NavalManagementChanges
+        .ProductionDestroy => .NavalManagementChanges
+        .NavyDestroy => .NavalManagementChanges
+        .BaseCountryReorder => .NavalManagementChanges
+        .RefitRecalculate => .NavalManagementChanges
+        .BaseQueueReorder => .NavalManagementChanges
+        .BaseQueueRemove => .NavalManagementChanges
+        .BaseQueueErase => .NavalManagementChanges
+        .UpdateAdvisorStatus => .AdvisorPoolChanges
+        .AddAdvisor => .AdvisorPoolChanges
+        .RetireCharacter => .AdvisorPoolChanges
+        .TransferCharacters => .AdvisorPoolChanges
+        .RemoveAdvisorRole => .AdvisorPoolChanges
+        .ConstructAdvisorPool => .AdvisorPoolChanges
+        .DestroyAdvisorPool => .AdvisorPoolChanges
+        .UpdateAdvisorTokens => .AdvisorPoolChanges
+        .ClearCharacterManager => .AdvisorPoolChanges
+        .ConstructCharacterManager => .AdvisorPoolChanges
+        .DestroyCharacterManager => .AdvisorPoolChanges
+        .InsertAppointedAdvisor => .AdvisorPoolChanges
+        .RegisterCharacter => .AdvisorPoolChanges
+        .CopyRetiredCharacters => .AdvisorPoolChanges
+        .CreateAirContainer => .AirBaseCarryChanges
+        .RemoveAirAccess => .AirBaseCarryChanges
+        .RegisterWingPool => .AirBaseCarryChanges
+        .EraseWingPool => .AirBaseCarryChanges
+        .AddWing => .AirBaseCarryChanges
+        .RemoveWing => .AirBaseCarryChanges
+        .DestroyAllWings => .AirBaseCarryChanges
+        .SplitWing => .AirBaseCarryChanges
+        .DestroyWingPool => .AirBaseCarryChanges
+        .RebindWingPool => .AirBaseCarryChanges
+        .EnsureStateAirBase => .AirBaseCarryChanges
+        .EnsureRocketAirBase => .AirBaseCarryChanges
+        .EnsureGunAirBase => .AirBaseCarryChanges
+        .RefreshBaseCapacity => .AirBaseCarryChanges
+        .OwnAirLoss => .AirLosses
+        .CreditedAirLoss => .AirLosses
+        .ApplyBuildingDamage => .BuildingBombing
+        .JoinWar => .EventCauses
+        .EndWar => .EventCauses
+        .CreateConference => .EventCauses
+        .StartConference => .EventCauses
+        .ApplyConference => .EventCauses
+        .AnnexCountry => .EventCauses
+        .ReleaseCountry => .EventCauses
+        .ReleaseCommand => .EventCauses
+        .AddCombat => .ProvinceCombatChanges
+        .RemoveCombat => .ProvinceCombatChanges
+        .RecalculateModifiers => .CountryInputChanges
+        .AddStability => .CountryInputChanges
+        .AddWarSupport => .CountryInputChanges
+        .SetStability => .CountryInputChanges
+        .SetWarSupport => .CountryInputChanges
+        .WeeklyUpdate => .CountryInputChanges
+        .AddAirStatistic => .CountryInputChanges
+        .ReplaceRelation => .CountryInputChanges
+        .SetInstigator => .CountryInputChanges
+        .SetDefender => .CountryInputChanges
+        .BecomeExiled => .CountryInputChanges
+        .ClearExileLinks => .CountryInputChanges
+        .ReturnFromExile => .CountryInputChanges
+        .UnappointAdvisor => .CountryInputChanges
+        .SetTechnology => .CountryInputChanges
+        .SyncResearchSlots => .CountryInputChanges
+        .SetLevel => .CountryInputChanges
+        .ClaimLimitedUseBonuses => .CountryInputChanges
+        .ReleaseLimitedUseBonuses => .CountryInputChanges
+        .CompleteResearchSlot => .CountryInputChanges
+        .ResetResearch => .CountryInputChanges
+        .SetDesignTeam => .CountryInputChanges
+        .SetBoostedByXp => .CountryInputChanges
+        .ResearchCompleted => .CountryInputChanges
+        .RebuildOrTransferB => .CountryInputChanges
+        .RebuildOrTransferA => .CountryInputChanges
+        .AddLimitedUseBonus => .CountryInputChanges
+        .AddCostReduction => .CountryInputChanges
+        .SharingRosterAdd => .CountryInputChanges
+        .SharingRosterRemove => .CountryInputChanges
+        .SharingAddMember => .CountryInputChanges
+        .SharingRemoveMember => .CountryInputChanges
+        .SharingBonus => .CountryInputChanges
+        .RegisterLicense => .CountryInputChanges
+        .ScientistCategories => .CountryInputChanges
+        .ResearchConsole => .CountryInputChanges
+        .FreshInit => .CountryInputChanges
+        .FocusReset => .CountryInputChanges
+        .FocusDatabaseClear => .CountryInputChanges
+        .ContinuousFocus => .CountryInputChanges
+        .FocusCompleted => .CountryInputChanges
+        .FocusCopy => .CountryInputChanges
+        .FocusRemoveCompleted => .CountryInputChanges
+        .SetFocusTree => .CountryInputChanges
+        .AddCompletedFocus => .CountryInputChanges
+        .ReloadTechnologies => .CountryInputChanges
+        .GrowIntelNetwork => .CountryInputChanges
+        .StartProject => .CountryInputChanges
+        .StopProject => .CountryInputChanges
+        .CancelProject => .CountryInputChanges
+        .CompleteProject => .CountryInputChanges
+        .AddProjectProgress => .CountryInputChanges
+        .ProjectRewardOption => .CountryInputChanges
+        .ForcedProjectUpdate => .CountryInputChanges
+        .ProjectDatabaseResync => .CountryInputChanges
+        .LicenseRemoval => .CountryInputChanges
+        .LicenseExtension => .CountryInputChanges
+        .FactionSetLeader => .CountryInputChanges
+        .SetCosmeticTag => .CountryInputChanges
+        .CopyCountryColors => .CountryInputChanges
+        .ResolveGraphicalCulture => .CountryInputChanges
+        .ResolveGraphicalCulture2d => .CountryInputChanges
+        .RebuildLocalizedName => .CountryInputChanges
+        .RebuildSubjects => .CountryInputChanges
+        .AddArmy => .CountryInputChanges
+        .RemoveArmy => .CountryInputChanges
+        .InsertUnitLeader => .CountryInputChanges
+        .RemoveUnitLeader => .CountryInputChanges
+        .RefreshNeighbors => .CountryInputChanges
+        .ReloadMioPolicies => .CountryInputChanges
+        .FactionSharingBase => .CountryInputChanges
+        .WeatherReinitialize => .CountryInputChanges
+        .WeatherReset => .CountryInputChanges
+        .WeatherAddSnow => .CountryInputChanges
+        .WeatherSetMud => .CountryInputChanges
+        .WeatherSetRegion => .CountryInputChanges
+        .WeatherRead => .CountryInputChanges
+        .WeatherInitialPasses => .CountryInputChanges
+        .WeatherReload => .CountryInputChanges
+        .WeatherConsoleHours => .CountryInputChanges
+        .WeatherAddProvinceModifier => .CountryInputChanges
+        .WeatherRemoveProvinceModifier => .CountryInputChanges
+        .WeatherExpiryRebuild => .CountryInputChanges
+        .ResearchProgress => .CountryInputChanges
+        .SetRecruitmentTarget => .CountryInputChanges
+        .SetRecruitmentRatio => .CountryInputChanges
+        .AddExileManpower => .CountryInputChanges
+        .RestoreExileManpower => .CountryInputChanges
+        .UseExileManpower => .CountryInputChanges
+        .SetExileManpowerCap => .CountryInputChanges
+        .AddExileLegitimacy => .CountryInputChanges
+        .SetExileLegitimacy => .CountryInputChanges
+        .ExileEquipmentLegitimacy => .CountryInputChanges
+        .RefreshWingCrews => .CountryInputChanges
+        .RefreshShipCrews => .CountryInputChanges
+        .RemoveShipCrews => .CountryInputChanges
+        .AddSentExpeditionary => .CountryInputChanges
+        .RemoveSentExpeditionary => .CountryInputChanges
+        .UpdateActiveStats => .ArmyStatChanges
+        .RefreshCachedName => .ArmyStatChanges
+        .RefreshCountryNames => .ArmyStatChanges
+        .AwardExperience => .ArmyStatChanges
+        .AddManpowerExperience => .ArmyStatChanges
+        .RefreshExperience => .ArmyStatChanges
+        .RebindExperience => .ArmyStatChanges
+        .ConstructDivision => .ArmyStatChanges
+        .ConstructDivisionHistory => .ArmyStatChanges
+        .DestroyDivisionHistory => .ArmyStatChanges
+        .AppendDivisionHistory => .ArmyStatChanges
+        .ApplyDivisionAward => .ArmyStatChanges
+        .ClearMedalInheritance => .ArmyStatChanges
+        .ConstructMedalStore => .ArmyStatChanges
+        .DestroyMedalStore => .ArmyStatChanges
+        .PromoteDivisionOfficer => .ArmyStatChanges
+        .BindDivisionTemplate => .ArmyStatChanges
+        .AddOfficerExperience => .ArmyStatChanges
+        .SetOfficerExperience => .ArmyStatChanges
+        .AddPool => .DivisionPanelChanges
+        .AddVariant => .DivisionPanelChanges
+        .SetVariant => .DivisionPanelChanges
+        .ScalePool => .DivisionPanelChanges
+        .ClearPool => .DivisionPanelChanges
+        .AssignPool => .DivisionPanelChanges
+        .DoctrineResetStatus => .DoctrineChanges
+        .DoctrineSelectGrand => .DoctrineChanges
+        .DoctrineSelectSub => .DoctrineChanges
+        .DoctrineResetTrack => .DoctrineChanges
+        .DoctrineClearTrack => .DoctrineChanges
+        .DoctrineAddMastery => .DoctrineChanges
+        .DoctrineAddBank => .DoctrineChanges
+        .DoctrineRefreshSources => .DoctrineChanges
+        .DoctrineCompleteSub => .DoctrineChanges
+        .DoctrineAddCost => .DoctrineChanges
+        .DoctrineConsumeCost => .DoctrineChanges
+        .DoctrineAddGrant => .DoctrineChanges
+        .DoctrineDailyGrants => .DoctrineChanges
+        .DoctrineApplyReward => .DoctrineChanges
+        .DoctrineRemoveReward => .DoctrineChanges
+        .DoctrinePostRead => .DoctrineChanges
+        .CombatantAddUnit => .CombatEngagementRefreshes
+        .CombatantRemoveUnit => .CombatEngagementRefreshes
+        .NavalAddTransfer => .CombatEngagementRefreshes
+        .ChangeCountryController => .CombatEngagementRefreshes
+        .UpdateSharedVision => .CombatEngagementRefreshes
+        .CombatManagerHour => .CombatEngagementRefreshes
+        .AppendMissionRegion => .FleetRegionChanges
+        .ClearMissionRegions => .FleetRegionChanges
+        .RemoveMissionRegion => .FleetRegionChanges
+        .PruneMissionRegions => .FleetRegionChanges
+        .LoadMissionRegions => .FleetRegionChanges
+        .ConstructFleetRegions => .FleetRegionChanges
+        .DestroyFleetRegions => .FleetRegionChanges
+        .RecalculateLeaderModifiers => .NavalTreeChanges
+        .UpdateHqScaledModifiers => .NavalTreeChanges
+        .ConstructLeader => .NavalTreeChanges
+        .CopyConstructLeader => .NavalTreeChanges
+        .DestroyLeader => .NavalTreeChanges
+        .LeaderFormation => .UnitLeaderChanges
+        .LeaderSkill => .UnitLeaderChanges
+        .LeaderCategory => .UnitLeaderChanges
+        .LeaderArmyAttack => .UnitLeaderChanges
+        .LeaderArmyDefense => .UnitLeaderChanges
+        .LeaderArmyPlanning => .UnitLeaderChanges
+        .LeaderArmyLogistics => .UnitLeaderChanges
+        .LeaderNavyAttack => .UnitLeaderChanges
+        .LeaderNavyDefense => .UnitLeaderChanges
+        .LeaderNavyManeuvering => .UnitLeaderChanges
+        .LeaderNavyCoordination => .UnitLeaderChanges
+        .LeaderCapture => .UnitLeaderChanges
+        .LeaderRelease => .UnitLeaderChanges
+        .LeaderOwner => .UnitLeaderChanges
+        .LeaderOperativeOwner => .UnitLeaderChanges
+        .LeaderExileGeneration => .UnitLeaderChanges
+        .LeaderExileRemoval => .UnitLeaderChanges
+        .LeaderSetName => .UnitLeaderChanges
+        .LeaderRebuildDerived => .UnitLeaderChanges
+        .LeaderOperativeRebuild => .UnitLeaderChanges
+        .LeaderLinkCharacter => .UnitLeaderChanges
+        .LeaderOperativeCodename => .UnitLeaderChanges
+        .LeaderOperativeAdmission => .UnitLeaderChanges
+        .LeaderExperienceAdd => .UnitLeaderChanges
+        .LeaderExperienceAddUnchecked => .UnitLeaderChanges
+        .LeaderDailyProgress => .UnitLeaderChanges
+        .LeaderTraitProgressAdd => .UnitLeaderChanges
+        .LeaderTraitProgressRemove => .UnitLeaderChanges
+        .LeaderTraitProgressPrune => .UnitLeaderChanges
+        .LeaderTraitProgressComplete => .UnitLeaderChanges
+        .LeaderTraitFactorSet => .UnitLeaderChanges
+        .LeaderTraitFactorRemove => .UnitLeaderChanges
+        .LeaderDeploymentPayment => .UnitLeaderChanges
+        .LeaderDeploymentPaymentRefresh => .UnitLeaderChanges
+        .UpdateResistanceLevels => .OccupationChanges
+        .UpdateResistanceSpeeds => .OccupationChanges
+        .ResetResistance => .OccupationChanges
+        .StopResistance => .OccupationChanges
+        .StartResistance => .OccupationChanges
+        .ChangeOccupiedCountry => .OccupationChanges
+        .TransferCompliance => .OccupationChanges
+        .ResetResistanceTarget => .OccupationChanges
+        .AddResistanceSpread => .OccupationChanges
+        .UpdateResistanceEffects => .OccupationChanges
+        .BuildLocalModifiers => .OccupationChanges
+        .ChangeCompliance => .OccupationChanges
+        .ChangeResistance => .OccupationChanges
+        .SetCompliance => .OccupationChanges
+        .SetResistance => .OccupationChanges
+        .RemoveResistanceTarget => .OccupationChanges
+        .AddResistanceTarget => .OccupationChanges
+        .DailyDiplomacyUpdate => .OccupationChanges
+        .RebuildRelationModifiers => .OccupationChanges
+        .CheckResistanceActivation => .OccupationChanges
+        .InitializeOccupation => .OccupationChanges
+        .RebuildStateActiveDefinitions => .OccupationChanges
+        .ClearStateActiveDefinitions => .OccupationChanges
+        .RebuildCoreActiveDefinitions => .OccupationChanges
+        .ClearHolderActiveDefinitions => .OccupationChanges
+        .GroupSetLeader => .OrdersGroupChanges
+        .GroupSetTraining => .OrdersGroupChanges
+        .GroupAssignToArmyGroup => .OrdersGroupChanges
+        .GroupDailyUpdate => .OrdersGroupChanges
+        .GroupSetDeployedLeader => .OrdersGroupChanges
+        .GroupClearHqProvider => .OrdersGroupChanges
+        .InvalidateMemberOrders => .OrderMembershipChanges
+        .AddPrimaryOrder => .OrderMembershipChanges
+        .RemovePrimaryOrder => .OrderMembershipChanges
+        .RemoveFallbackOrder => .OrderMembershipChanges
+        .CreateFallbackOrder => .OrderMembershipChanges
+        .RepairOrderRoots => .OrderMembershipChanges
+        .SetParentGroup => .OrderMembershipChanges
+        .DissolveArmyGroup => .OrderMembershipChanges
+        .DeleteOrderConnections => .OrderMembershipChanges
+        .AddAssignedMember => .OrderMembershipChanges
+        .RemoveAssignedMember => .OrderMembershipChanges
+        .RemoveMemberKeepBranch => .OrderMembershipChanges
+        .RemoveMemberSubtree => .OrderMembershipChanges
+        .AppendAssignedMember => .OrderMembershipChanges
+        .ClearAssignedMembers => .OrderMembershipChanges
+        .DestroyOrder => .OrderMembershipChanges
+        .LoadOrderMembers => .OrderMembershipChanges
+        .LoadGroupOrders => .OrderMembershipChanges
+        .RemoveDeletedGroupMember => .OrderMembershipChanges
+        .SetCapital => .PoliticalStatusChanges
+        .SetPolitics => .PoliticalStatusChanges
+        .ForceRulingParty => .PoliticalStatusChanges
+        .SetRulingParty => .PoliticalStatusChanges
+        .SetIdeas => .PoliticalStatusChanges
+        .AddPopularity => .PoliticalStatusChanges
+        .SetPopularityRedistributing => .PoliticalStatusChanges
+        .SetPoliticalPartyPopularity => .PoliticalStatusChanges
+        .SetPopularities => .PoliticalStatusChanges
+        .RefreshResourceModifierGates => .RaidChanges
+        .AddBuildingDynamicModifier => .RaidChanges
+        .RemoveBuildingDynamicModifier => .RaidChanges
+        .AddResource => .RaidChanges
+        .ExpireTimedResource => .RaidChanges
+        .DestroyState => .RaidChanges
+        .AddCore => .RaidChanges
+        .RemoveCore => .RaidChanges
+        .ConstructResourceOrigin => .RaidChanges
+        .DestroyResourceOrigin => .RaidChanges
+        .AddBuildingResourceModifier => .RaidChanges
+        .ClearCountryResources => .RaidChanges
+        .ConstructStrategicAir => .RaidChanges
+        .AppendAirSite => .RaidChanges
+        .AppendMissileSite => .RaidChanges
+        .RefreshAirBaseAccess => .RaidChanges
+        .PopulateAirSites => .RaidChanges
+        .RepairAirBaseContainers => .RaidChanges
+        .WithdrawAirSite => .RaidChanges
+        .WithdrawMissileSite => .RaidChanges
+        .TransferAirBase => .RaidChanges
+        .ClearAirSites => .RaidChanges
+        .ClearMissileSites => .RaidChanges
+        .DestroyStrategicAir => .RaidChanges
+        .SetCountryPoolCapacity => .RaidChanges
+        .AddClaim => .RaidChanges
+        .RemoveClaim => .RaidChanges
+        .AddStateStrategicLocation => .RaidChanges
+        .AddProvinceStrategicLocation => .RaidChanges
+        .UpdateTradeRoute => .RaidChanges
+        .ConstructTradeRoute => .RaidChanges
+        .ConstructCountryResources => .RaidChanges
+        .LoadTradeRoute => .RaidChanges
+        .UpdateSupplyTradeRoute => .RaidChanges
+        .RefreshOriginTradeRoute => .RaidChanges
+        .SetProvinceOnCooldown => .RailChanges
+        .UpdateCooldowns => .RailChanges
+        .SetRailway => .RailChanges
+        .ConstructRailway => .RailChanges
+        .DestroyRailway => .RailChanges
+        .ReadRailway => .RailChanges
+        .ConstructRailwayManager => .RailChanges
+        .DestroyRailwayManager => .RailChanges
+        .ReadRailwayManager => .RailChanges
+        .RecomputeOpinion => .OpinionChanges
+        .ResetRelationStatus => .OpinionChanges
+        .LoadRelationStatus => .OpinionChanges
+        .ConstructRelationStatus => .OpinionChanges
+        .AirRelation => .OpinionChanges
+        .AttacheRelation => .OpinionChanges
+        .BoostPartyRelation => .OpinionChanges
+        .SubjectRelation => .OpinionChanges
+        .DockingRelation => .OpinionChanges
+        .EmbargoRelation => .OpinionChanges
+        .EquipmentPurchaseRelation => .OpinionChanges
+        .GuaranteeRelation => .OpinionChanges
+        .ImproveRelation => .OpinionChanges
+        .LendLeaseRelation => .OpinionChanges
+        .LicenceRelation => .OpinionChanges
+        .MarketAccessRelation => .OpinionChanges
+        .MilitaryAccessRelation => .OpinionChanges
+        .BlockadeRelation => .OpinionChanges
+        .NonAggressionRelation => .OpinionChanges
+        .RosterPush => .RosterChanges
+        .RosterClear => .RosterChanges
+        .ScientistBuild => .RosterChanges
+        .ScientistAttach => .RosterChanges
+        .ScientistClear => .RosterChanges
+        .ScientistTraitAdd => .RosterChanges
+        .ScientistTraitRemove => .RosterChanges
+        .ScientistTraitReset => .RosterChanges
+        .CensusSetCountry => .CensusChanges
+        .CensusCreateArmyRole => .CensusChanges
+        .CensusCreateNavyRole => .CensusChanges
+        .CensusClearUnitRole => .CensusChanges
+        .CensusAddCountryLeaderRole => .CensusChanges
+        .CensusEraseLeaderRoles => .CensusChanges
+        .CensusAddScientistRole => .CensusChanges
+        .CensusSetOperativeReference => .CensusChanges
+        .NuclearImpact => .NuclearStrikes
+        .NuclearNotify => .NuclearStrikes
+        .NuclearUnitDamage => .NuclearStrikes
+        .SetProvinceController => .TerritoryChanges
+        .SetVictoryPoints => .TerritoryChanges
+        .ReadProvince => .TerritoryChanges
+        .InsertBorderConflict => .TerritoryChanges
+        .EraseBorderConflict => .TerritoryChanges
+        .RebuildOwnerAreas => .TerritoryChanges
+        .InitializeProvinces => .TerritoryChanges
+        .SetStateOwner => .TerritoryChanges
+        .SetStateController => .TerritoryChanges
+        .ResetState => .TerritoryChanges
+        .ReadState => .TerritoryChanges
+        .StateNameEffect => .TerritoryChanges
+        .AddContestedOwner => .TerritoryChanges
+        .RemoveContestedOwner => .TerritoryChanges
+        .RecountControllerGroups => .ScriptedControllers
+        .RefreshCachedVictoryPoint => .ScriptedVictoryPoints
+        .GrantWarGoal => .WargoalChanges
+        .RemoveCountryWarGoals => .WargoalChanges
+        .InvalidateWarGoals => .WargoalChanges
+        .RemoveWarGoals => .WargoalChanges
+        .ConsumeWarGoal => .WargoalChanges
+        .DestroyWarGoal => .WargoalChanges
+        .ReadWarGoal => .WargoalChanges
+        .InsertActivity => .WargoalChanges
+        .CancelActivity => .WargoalChanges
+        .AdvanceActivity => .WargoalChanges
+        .ReadActivity => .WargoalChanges
+        .ReadJustification => .WargoalChanges
+        .DestroyJustification => .WargoalChanges
+        .DeleteJustification => .WargoalChanges
+        .DeleteWarGoal => .WargoalChanges
+        .PruneActivities => .WargoalChanges
+        .AddAirplanes => .WingChanges
+        .AddEquipmentPool => .WingChanges
+        .MoveAirplanes => .WingChanges
+        .SubtractEquipmentPool => .WingChanges
+        .TrimAirplanes => .WingChanges
+        .ReturnAirplanes => .WingChanges
+        .DestroyWing => .WingChanges
+        .WingTrainingStop => .WingChanges
+        .WingAttachmentCoverage => .WingChanges
+        .WingRaidReference => .WingChanges
+        .RaidReferenceLifetime => .WingChanges
+        .AppendIncomingAirWing => .WingChanges
+        .EraseIncomingAirWing => .WingChanges
+        .SetWingReplacement => .WingChanges
+        .RenameProvince => .WorldInputChanges
+        .ResetProvinceName => .WorldInputChanges
+        .SetRegionAccessModes => .WorldInputChanges
+        .ResetNavy => .WorldInputChanges
+        .UpdateThreatTotal => .WorldInputChanges
+        .AddDynamicModifier => .WorldInputChanges
+        .RenewDynamicModifier => .WorldInputChanges
+        .RemoveDynamicModifier => .WorldInputChanges
+        .DynamicModifierDailyUpdate => .WorldInputChanges
+        .MioQueueAppend => .WorldInputChanges
+        .MioStateCopy => .WorldInputChanges
+        .MioAllowedPolicies => .WorldInputChanges
+        .MioQueueMove => .WorldInputChanges
+        .MioReadState => .WorldInputChanges
+        .MioQueueRemove => .WorldInputChanges
+        .MioQueueReplace => .WorldInputChanges
+        .MioUnlockTrait => .WorldInputChanges
+        .DesignMioBonuses => .WorldInputChanges
+        .DesignMioLink => .WorldInputChanges
+        .DesignMioMove => .WorldInputChanges
+        .DesignMioClone => .WorldInputChanges
+        .DesignMioRead => .WorldInputChanges
+        .MioPolicyScoreRefresh => .WorldInputChanges
+        .FogEnterGame => .WorldInputChanges
+        .FogEnterFrontend => .WorldInputChanges
+        .FogLeaveNudge => .WorldInputChanges
+        .FogToggle => .WorldInputChanges
+        .WarTied => .EventFeed
+        .AnnexDone => .EventFeed
+        .EventRegistered => .EventFeed
+        .TargetedActivated => .EventFeed
+        .PendingRemoved => .EventFeed
+        .PendingRetired => .EventFeed
+        .FiredInserted => .EventFeed
+        .CancelEffect => .EventFeed
+        .RemoveEffect => .EventFeed
+        .TargetedCancelEffect => .EventFeed
+        .TargetedRemoveEffect => .EventFeed
+        .TargetedExecute => .EventFeed
+        .DelayedScheduled => .EventFeed
+        .DelayedDestroyed => .EventFeed
+        .DelayedPass => .EventFeed
+        .RemoveDecision => .EventFeed
+        .RemoveMission => .EventFeed
+        .ClearCooldown => .EventFeed
+        .DaysShown => .EventFeed
+        .TimedPass => .EventFeed
+        .TargetedPass => .EventFeed
+        .TargetedTimedPass => .EventFeed
+        .RemovalPass => .EventFeed
+        .TakenPass => .EventFeed
+        .TimersErased => .EventFeed
+        .StatusReset => .EventFeed
+        .StatusRestored => .EventFeed
+        .NumberDrawn => .EventFeed
+        .CountryCandidate => .EventFeed
+        .StateCandidates => .EventFeed
+        .GlobalStates => .EventFeed
+        .OwnedStates => .EventFeed
+        .ControlledStates => .EventFeed
+        .RelatedStates => .EventFeed
+        .CandidatesFiltered => .EventFeed
+        .TokenIgnored => .EventFeed
+        .TokenShown => .EventFeed
+        .HourlyDecisions => .EventFeed
+        .RefreshedDecisions => .EventFeed
+        .AutoActivation => .EventFeed
+        .ScriptedActivation => .EventFeed
+        .TimedSelection => .EventFeed
+        .TargetedSelection => .EventFeed
+        .IgnoreCommand => .EventFeed
+        .IgnoreAllCommand => .EventFeed
+        .RemovalRequest => .EventFeed
+        .CandidatesFinal => .EventFeed
+        .AppendTaken => .EventFeed
+        .AppendRemoval => .EventFeed
+        .TransferReenable => .EventFeed
+        .AppendReenable => .EventFeed
+        .ExpiryTransfer => .EventFeed
+        .CleanTargeted => .EventFeed
+        .CleanTargetedTimed => .EventFeed
+        .ReactivateDays => .EventFeed
+        .ReactivateState => .EventFeed
+        .ConsoleDays => .EventFeed
+        .ConsoleAllDays => .EventFeed
+        .IgnoreSelected => .EventFeed
+        .RequestTimed => .EventFeed
+        .RequestTargeted => .EventFeed
+        .ExtendMission => .EventFeed
+        .ExtendRemoval => .EventFeed
+        .FiredRetirement => .EventFeed
+        .EventAccepted => .EventFeed
+        .EventKnown => .EventFeed
+        .EventOption => .EventFeed
+        .EventImmediateOption => .EventFeed
+        .MissionAppended => .EventFeed
+        .MissionReactivated => .EventFeed
+        .ScriptedMissionAppended => .EventFeed
+        .ScriptedMissionReactivated => .EventFeed
+        .FiredErased => .EventFeed
+        .DelayedFires => .EventFeed
+        .DelayedGoes => .EventFeed
+        .DecisionExpired => .EventFeed
+        .TargetedMissionReenabled => .EventFeed
+        .MissionCompleted => .EventFeed
+        .MissionTimedOut => .EventFeed
+        .TargetedDecisionReenabled => .EventFeed
+        .CooldownFinished => .EventFeed
+        .TakenRemoved => .EventFeed
+        .RefreshCooldownFinished => .EventFeed
+        .MissionRemoved => .EventFeed
+        .MissionCancelled => .EventFeed
+        .TargetedRemoved => .EventFeed
+        .TargetedMissionRemoved => .EventFeed
+        .TargetedMissionCancelled => .EventFeed
+        .TargetedMissionCompleted => .EventFeed
+        .TargetedMissionTimedOut => .EventFeed
+        .TargetedDaysSet => .EventFeed
+        .HourlyReenableBegins => .EventFeed
+        .RefreshReenableBegins => .EventFeed
+        .TimedCancelCut => .EventFeed
+        .TimedRemoveCut => .EventFeed
+        .TimedOtherRemoveCut => .EventFeed
+        .TimedActiveCancelCut => .EventFeed
+        .TargetedCancelCut => .EventFeed
+        .TargetedRemoveCut => .EventFeed
+        .TargetedTimedCancelCut => .EventFeed
+        .TargetedTimedRemoveCut => .EventFeed
+        .TargetedTimedActiveCancelCut => .EventFeed
+        .TimedRetired => .EventFeed
+        .ExplicitTimedRetired => .EventFeed
+        .RemovalExpiredCut => .EventFeed
+        .RemovalRetired => .EventFeed
+        .TimedSelectionResult => .EventFeed
+        .TargetedSelectionResult => .EventFeed
+        .TargetedIgnoreResult => .EventFeed
+        .TakenTimerRetired => .EventFeed
+        .AgreementAmended => .MarketChanges
+        .AgreementRemoved => .MarketChanges
+        .AgreementFuelSent => .MarketChanges
+        .AgreementDelivered => .MarketChanges
+        .AgreementLost => .MarketChanges
+        .MarketStockReserved => .MarketChanges
+        .MarketStockReleased => .MarketChanges
+        .MarketStockReturned => .MarketChanges
+        .MarketStockCommitted => .MarketChanges
+        .MarketPricesSet => .MarketChanges
+        .MarketSubsidyGranted => .MarketChanges
+        .MarketSubsidyUsed => .MarketChanges
+        .MarketSubsidyReturned => .MarketChanges
+        .MarketOptionsSet => .MarketChanges
+        .AgreementOnceApplied => .MarketChanges
+        .ContractRegistered => .MarketChanges
+        .MarketRequestCreated => .MarketChanges
+        .MarketRequestRemoved => .MarketChanges
+        .ContractDestroyed => .MarketChanges
+        .ContractDelivery => .MarketChanges
+        .ContractPaid => .MarketChanges
+        .ContractDaily => .MarketChanges
+        .ContractRouteRebuilt => .MarketChanges
+        .AgreementFuelLost => .MarketChanges
+        .ContractRemoved => .MarketChanges
+        .WindowPastAi => .EventVerdicts
+        .WindowPastViewer => .EventVerdicts
+        .WindowSenderTest => .EventVerdicts
+        .WindowPlayerRestricted => .EventVerdicts
+        .WindowOpenTest => .EventVerdicts
+        .WindowRequest => .EventVerdicts
+        .WindowSectionEnd => .EventVerdicts
+        .WindowTitle => .EventWindows
+        .WindowPicture => .EventWindows
+        .WindowOption => .EventWindows
+        .WindowFallbackOption => .EventWindows
+        .WindowDescription => .EventWindows
+        .WindowCommit => .EventWindows
+        .WindowReload => .EventWindows
+        .DesignRebuildStats => .DesignChanges
+        .DesignRefreshDerived => .DesignChanges
+        .DesignSetObsolete => .DesignChanges
+        .DesignPropagateObsolete => .DesignChanges
+        .DesignSetHighlight => .DesignChanges
+        .DesignEnableUpgrade => .DesignChanges
+        .DesignRefreshNiches => .DesignChanges
+        .DesignPublish => .DesignChanges
+        .DesignDestroy => .DesignChanges
+        .DesignRename => .DesignChanges
+        .DesignSetAutoUpgraded => .DesignChanges
+        .DesignSetNamesGroup => .DesignChanges
+        .DesignSetRoleIcon => .DesignChanges
+        .DesignSetModel => .DesignChanges
+        .DesignSetIcon => .DesignChanges
+        .DesignUpdate => .DesignChanges
+        .DesignUpgradeModules => .DesignChanges
+        .DesignUpgradeTypes => .DesignChanges
+        .DesignUpgradeVariants => .DesignChanges
+        .DesignCreate => .DesignChanges
+        .DesignBonusRead => .DesignChanges
+        .DesignBonusReset => .DesignChanges
+        .DesignBonusesOfIdeas => .DesignChanges
+        .DesignBonusDestroy => .DesignChanges
+        .DesignNamedBonusAppend => .DesignChanges
+        .DesignNamedBonusRemove => .DesignChanges
+        .DesignOrganisationsReconcile => .DesignChanges
+        .DesignOrganisationsInitialize => .DesignChanges
+        .DesignOrganisationRepair => .DesignChanges
+        .DesignOrganisationDestroy => .DesignChanges
+        .DesignTemplateAppend => .DesignChanges
+        .DesignTemplatesRead => .DesignChanges
+        .DesignTemplateConsume => .DesignChanges
+        .DesignTemplatesReset => .DesignChanges
+        .UpdateAirRecord => .AirRecordChanges
+        .RebuildDiplomacy => .RelationChanges
+        .ResetDiplomacy => .RelationChanges
+        .AddWingLender => .RelationChanges
+        .RemoveWingLender => .RelationChanges
+        .OpenAirHistory => .HistoryChanges
+        .AdvanceAirHistory => .HistoryChanges
+        .BalanceDaily => .LogisticsBalance
+        .BalanceRefresh => .LogisticsBalance
+        .HistoryAdvances => .LogisticsBalance
+        .HistoryEmpties => .LogisticsBalance
+        .HistoryGoes => .LogisticsBalance
+        .SessionWorks => .PlayerCommands
+        .CommandAccepted => .PlayerCommands
+        .CommandTaken => .PlayerCommands
+        .ClockA => .PlayerCommands
+        .ClockB => .PlayerCommands
+        .ClockC => .PlayerCommands
+        .ClockD => .PlayerCommands
+        .ClockE => .PlayerCommands
+        .ClockF => .PlayerCommands
+        .ClockG => .PlayerCommands
+        .WorldReset => .WorldLifetime
+        .WorldConstruct => .WorldLifetime
+        .StateReload => .WorldLifetime
+        .StraitsReload => .WorldLifetime
+        .WorldDelete => .WorldLifetime
+        .FakeDivisionRevealed => .MapFakeDivisions
+        .RailwayGunOverrun => .MapRailwayGuns
+        .CoastBombarded => .MapBombardments
+        .GeneralCaptured => .MapGenerals
+        .ParatroopersLand => .MapParadrops
+        .ResistanceActs => .MapResistance
+        .BuildingHitShown => .MapBuildings
+        .MapModeRefreshed => .MapRefreshes
+        .Batch => .Batches
+        .Hourly => .Hours
+    }
+}
+/// The site in its line of hooks.def, or 0 for a hook without one.
+pub fn Hook.site(hook: Hook) -> u32 { SITES[std.arena.Ordinal.index(hook)] }
+priv const SITES: [u32; 1169] = [
+    0x132da90
+    0x132dd10
+    0x1334a80
+    0x13338f0
+    0x342750
+    0x1022db0
+    0x3d2a00
+    0x342af0
+    0x1025580
+    0x1029640
+    0x1023710
+    0x1050ba0
+    0x104e6e0
+    0x343ef0
+    0x104f8d0
+    0x1334c90
+    0x379e30
+    0x102a770
+    0x1028950
+    0x143aa50
+    0x10238a0
+    0x1439f20
+    0x345070
+    0x1439f50
+    0x3bdd40
+    0x1349260
+    0xd3bdc0
+    0x148a4b0
+    0x148b950
+    0x13491a0
+    0xce6370
+    0x147d4a0
+    0x13491b6
+    0x13491d4
+    0xc0b8d0
+    0xce7870
+    0x13437d5
+    0xd3a9f0
+    0xd39417
+    0xd39de0
+    0xd39c10
+    0xd39440
+    0xd3a140
+    0xd3a3f0
+    0xd3b290
+    0xd3b44c
+    0xd3aae0
+    0xd38570
+    0xd394e0
+    0xd3fd60
+    0xd3ade0
+    0xd3d690
+    0x19bece0
+    0x140ab50
+    0xff5980
+    0xff2540
+    0x1a944c0
+    0xf05d60
+    0xff2640
+    0x1a958c0
+    0xee03b0
+    0xfeea50
+    0xce84d0
+    0xccaf44
+    0xfe7a80
+    0x107ad10
+    0x1ecbe0
+    0x1ed0e8
+    0xccb4f0
+    0x1ed9b0
+    0xce7310
+    0x15be8c3
+    0x15aeb53
+    0xceb540
+    0x15be600
+    0x72c3f8
+    0x4bade3
+    0x4badb0
+    0x13f9fb0
+    0xc49bec
+    0xc937d0
+    0xc8a2a0
+    0xc93590
+    0xca8850
+    0xca4f20
+    0x14e87f0
+    0xdcc750
+    0xfa4fc0
+    0xdc0550
+    0xdc0810
+    0xd6f9c0
+    0x10a1060
+    0xd70550
+    0xd75560
+    0xb15120
+    0x17e760
+    0xbf18e0
+    0xbe92a0
+    0xbf5d60
+    0xbea590
+    0xbf1210
+    0xbf7580
+    0xbf7fe0
+    0xbf8570
+    0xbf8580
+    0xbf8590
+    0xbf85d0
+    0xbf86d0
+    0xbf8780
+    0xbf8790
+    0xbf89f0
+    0xbf91f0
+    0xbf92a0
+    0xbf92b0
+    0xbf93d0
+    0xbf93f0
+    0xbf94c0
+    0xbf94e0
+    0xbf9520
+    0xbf9550
+    0xbf95d0
+    0xbf99d0
+    0xbf9d20
+    0xbf7130
+    0xbf91e0
+    0x379f60
+    0x37cd70
+    0x368710
+    0x36ca60
+    0x373540
+    0xd74f10
+    0x1083d10
+    0x1084250
+    0x10842b0
+    0x107beb0
+    0x10762e0
+    0x1079370
+    0x1079450
+    0xd72b20
+    0xc4b3a0
+    0xc4bdb0
+    0xc41550
+    0xc3f800
+    0xc4a420
+    0x19c9f80
+    0x19c9d40
+    0x19c9a30
+    0x19c9ae0
+    0x19c9f00
+    0x19c9950
+    0x11e59f0
+    0xbf87d0
+    0x1c2cce0
+    0x362650
+    0x368a50
+    0x19c9a20
+    0xeeb1d0
+    0xef10d0
+    0x1163f20
+    0x1162a00
+    0x1163a90
+    0x11ffa90
+    0x1205680
+    0x12016b0
+    0x1363f00
+    0x1163d70
+    0x13363bf
+    0x133664a
+    0x1336246
+    0x1337f60
+    0x133805f
+    0x1338152
+    0x117e3a3
+    0x117f1b3
+    0x1179d7d
+    0x1179dc2
+    0x1179e07
+    0x1179e4d
+    0x1179eba
+    0xdcab00
+    0xca8df1
+    0x1179839
+    0xeb5089
+    0x12060c0
+    0x1206170
+    0x1206220
+    0x1206360
+    0x1206590
+    0x1206660
+    0x1206690
+    0x1206760
+    0x12067b0
+    0x1206960
+    0xd8eea0
+    0xd8bb20
+    0xd8bb40
+    0xd8bb60
+    0xd8bb80
+    0xa722d0
+    0xa72ac0
+    0xa73040
+    0xa73060
+    0xa73290
+    0xa75340
+    0xa75920
+    0xa75c30
+    0xa75090
+    0xa74910
+    0xa7668e
+    0xa74e00
+    0xa74269
+    0xa743e9
+    0xa74513
+    0xa73971
+    0xa73987
+    0xa73f91
+    0xa73fa7
+    0x1a28ee0
+    0x1a28310
+    0x1a29220
+    0x1a26710
+    0x1a26c50
+    0x1a26a60
+    0xdf3fc0
+    0xdf86f0
+    0xdf9210
+    0xdf9200
+    0x121a590
+    0x121bae0
+    0x121a520
+    0x121b930
+    0x121a3f0
+    0x12192c0
+    0xdfb6a0
+    0xdff3f0
+    0xdff380
+    0x1497a50
+    0x1c7cf10
+    0x121bc00
+    0xdfda80
+    0xdf9d70
+    0x1495b20
+    0x14960b0
+    0x1497480
+    0x14976f0
+    0x1497d70
+    0x1498530
+    0xdfa160
+    0x12126d0
+    0x121289d
+    0x12128e2
+    0x121105d
+    0x12110a2
+    0xdfa650
+    0xdfa030
+    0x4c99ba
+    0x4c9b2a
+    0x270fcd
+    0x1ab9b95
+    0x1c367d0
+    0x1c36bc2
+    0x1c36cbf
+    0x1c36ddc
+    0x1c372dc
+    0x1c37637
+    0x1c3792a
+    0x1a26bc4
+    0x1a26da9
+    0x1190c3a
+    0x1c36722
+    0x1213d97
+    0x1212d33
+    0x4c8863
+    0xdf3ae3
+    0xdfade7
+    0xdf33aa
+    0xdfb199
+    0xdf3608
+    0xdfb327
+    0x121a573
+    0xdfa0cc
+    0xdf3bbc
+    0xdfaf0c
+    0xdfa5bd
+    0xdf4677
+    0xdf468f
+    0xdf7d0e
+    0xdf9fc7
+    0xdfa7c4
+    0xdf3f99
+    0xdf4809
+    0xdfa323
+    0x12127b0
+    0x121117d
+    0xdfa381
+    0x1232e70
+    0x1230300
+    0x1230590
+    0x1230620
+    0x1232b80
+    0x12324a0
+    0x1232c40
+    0x1232410
+    0x1232230
+    0x1233620
+    0x1232140
+    0x1232590
+    0x1230450
+    0xbfa720
+    0xbfa810
+    0xbfb410
+    0x72a990
+    0x7179b0
+    0x75cd40
+    0x75c9b0
+    0x732a10
+    0x7320b0
+    0x71b3c0
+    0xbfb6a0
+    0xd85080
+    0xd84a50
+    0xe23770
+    0xe236d0
+    0x11db650
+    0x11e30b0
+    0x11e3920
+    0x11da7f0
+    0x11e36d0
+    0x76fc80
+    0x770f00
+    0x1189420
+    0xb02ca0
+    0x13fd0f0
+    0x18d36a0
+    0x108fd70
+    0xb2d600
+    0x1165a00
+    0x37c5f0
+    0x14f1050
+    0xd86710
+    0x29d970
+    0x24c3a0
+    0xacaf60
+    0x2f37d0
+    0x2e7530
+    0x37c550
+    0x37c597
+    0x7445bd
+    0xc01ba6
+    0xc00b72
+    0xc01d60
+    0xc00063
+    0xbfd435
+    0xbfc8c2
+    0xbfa7fb
+    0xbfa8fe
+    0x149f710
+    0x128ece0
+    0x128cf40
+    0xd648a0
+    0xd67d70
+    0xd67dd0
+    0xd67fe0
+    0xd64130
+    0xd64d10
+    0xd65470
+    0xd67e90
+    0xd67500
+    0xd63eb0
+    0xd68960
+    0xd64d80
+    0xd64e00
+    0xd64b90
+    0xd64ab0
+    0x123bf70
+    0x123b150
+    0x123b160
+    0x1a10e80
+    0x1a10fe0
+    0x1a11300
+    0x1a11910
+    0x1a11940
+    0xd64b80
+    0x12638d0
+    0x1263400
+    0x125ccf0
+    0x125cda0
+    0x125dff0
+    0x1251e10
+    0x125e790
+    0xd1fd20
+    0xd1fd50
+    0xd1fa00
+    0xd1f910
+    0xd1fce0
+    0xd1f4f0
+    0x1e2b90
+    0xd1f320
+    0xd1f3b0
+    0xd1f410
+    0x5897d0
+    0xc1e970
+    0xc1e720
+    0x5916f0
+    0x72ac30
+    0xa21c6a
+    0x1e76e0
+    0x2969ec
+    0x296a94
+    0x584fe9
+    0x72fb65
+    0x74489f
+    0xa221c9
+    0x11e089f
+    0x142fc2f
+    0xcba880
+    0xcbaa90
+    0x7313f0
+    0x730e80
+    0x713070
+    0xf12dc0
+    0xf12e00
+    0xf17290
+    0xf11310
+    0xf1b7a0
+    0xf20280
+    0xf1e5f0
+    0xf160a0
+    0xf17510
+    0xf1e6e0
+    0xf1e560
+    0xf224a0
+    0x1661510
+    0x1661613
+    0x165e980
+    0xdd8878
+    0xdd8e2e
+    0xdd8cb1
+    0xddf2f6
+    0xde09c2
+    0xdd9788
+    0xdcdb30
+    0xdd8677
+    0xde09fc
+    0xddf254
+    0xddf308
+    0xdde0b0
+    0x13e588f
+    0x13e58b4
+    0x13e6509
+    0x13e7de4
+    0x13e8611
+    0x13e8621
+    0x13fbaa7
+    0x13e99d6
+    0xdc0528
+    0xc8a8c7
+    0xc94329
+    0xc94336
+    0xed6bad
+    0xee16c2
+    0xedaa7f
+    0xee1753
+    0xf23420
+    0xf24bf0
+    0xf2508a
+    0xf2525f
+    0xf15db6
+    0xf15dbd
+    0xf1efa6
+    0xf1efac
+    0xf23430
+    0xf2529e
+    0xf15537
+    0xf130ea
+    0xf1ea90
+    0xf134fb
+    0xdd867e
+    0xdd9163
+    0xff6288
+    0xff629f
+    0xff61ef
+    0x19c525b
+    0x1a1e040
+    0x1a1e140
+    0xdca6a0
+    0x1a1efe0
+    0x1a1f0d0
+    0x1a1f130
+    0x1a1e260
+    0x1a1e390
+    0xdb7240
+    0xdc99e0
+    0xc86a90
+    0xff6100
+    0xf12ab0
+    0xecd4a0
+    0xf11e90
+    0xf22790
+    0xff6460
+    0xf22620
+    0xf22580
+    0xf1eab0
+    0x1176330
+    0x1170bc0
+    0x1175260
+    0x1175a10
+    0x374f80
+    0x1170440
+    0x1170690
+    0x702600
+    0x7016f0
+    0x6fc660
+    0x6fc920
+    0x1171600
+    0x1171070
+    0x1172250
+    0xca8ca0
+    0xcc00c0
+    0xca9250
+    0xcc0700
+    0xfdf7e0
+    0xfeaf30
+    0xfe2170
+    0xfeb9d0
+    0xfdef50
+    0xfea690
+    0xca83c0
+    0xca9190
+    0xca8e90
+    0xcc2230
+    0xcb99b9
+    0xcb9a09
+    0x1163cd0
+    0xda4e70
+    0xd7e5c0
+    0xc12630
+    0xebe3e0
+    0xeb0ce0
+    0x71ba50
+    0x754b10
+    0x754c30
+    0xeeaeb0
+    0xef1040
+    0x722930
+    0x719f40
+    0x71b0b0
+    0x75aa30
+    0x75aa80
+    0x760e30
+    0x7194a0
+    0xd78e60
+    0xd8ea80
+    0xd8e930
+    0xd98790
+    0xda9380
+    0xda9430
+    0x1172b90
+    0xf60170
+    0xf615c0
+    0xf5ffe0
+    0xf55f70
+    0xf56460
+    0xf5dd50
+    0xf5f820
+    0xf5fd00
+    0xf619b0
+    0xf60950
+    0xf5ca80
+    0xf5ede0
+    0xf51ea0
+    0xf51f10
+    0xf523d0
+    0xf5f9d0
+    0xdea060
+    0xdec210
+    0xdebd60
+    0x14d7630
+    0xee7530
+    0x294310
+    0xf60650
+    0x2e7c70
+    0x2e79f0
+    0x2f3650
+    0x2e7d00
+    0x2e8540
+    0x2f3380
+    0x759be0
+    0x2e5eb0
+    0x292770
+    0x278400
+    0x106b290
+    0x106b4a0
+    0x106a410
+    0x1069c20
+    0x10666c0
+    0x1066a90
+    0x106a5a0
+    0x151d070
+    0x14d6620
+    0x14d3920
+    0xdf92c0
+    0x7593e0
+    0x7593b0
+    0x75a3e0
+    0x75a380
+    0x75e6d0
+    0xdabf10
+    0x71ab10
+    0x747880
+    0x1176eb0
+    0x1175010
+    0x7530b0
+    0x2006d0
+    0x1c7d5e0
+    0xfa2600
+    0x245730
+    0x253e20
+    0x29c5b0
+    0x29eaa0
+    0xfa2670
+    0xf9f6d0
+    0x292ea0
+    0x25b290
+    0xf988b0
+    0xfa3770
+    0xf9b6c0
+    0xf52040
+    0xd5fbe0
+    0xd5ff90
+    0xd5b8f0
+    0xd5f970
+    0xd5ffa0
+    0xd5fe90
+    0xd97e00
+    0xdaab80
+    0xda5810
+    0xfec940
+    0xc94c40
+    0xc94820
+    0x719d20
+    0x7580e0
+    0xcea3c0
+    0xa0c820
+    0xa05020
+    0xccb810
+    0xccb940
+    0xcecd10
+    0xcd6700
+    0xcca1b0
+    0x14e23c0
+    0x14e2980
+    0x14e2de0
+    0x14e33b0
+    0x14e76e0
+    0x14e28d0
+    0x14e2d40
+    0x14ecd00
+    0xceb320
+    0x1484b80
+    0x14869e0
+    0x1092970
+    0x1092b70
+    0x10980e0
+    0x1096e40
+    0x1093830
+    0xccaca0
+    0x1468db0
+    0x104b3d0
+    0x1518130
+    0x1517ee0
+    0x1517e90
+    0x15178a0
+    0x1517870
+    0x104d770
+    0x104d160
+    0x1465270
+    0x1469790
+    0x14653c0
+    0x1467b70
+    0x1467e20
+    0x14699e0
+    0x1468a30
+    0x147d030
+    0x147f390
+    0x16b4740
+    0x11dcfb0
+    0xc0e940
+    0xc0c660
+    0xdb72b0
+    0xdbf900
+    0xdbfb30
+    0xdbffc0
+    0xdbe690
+    0xdb6650
+    0xdb6ac0
+    0xc77590
+    0xc77be0
+    0xc61da0
+    0xc61d00
+    0xc62e40
+    0xc7cea0
+    0xc7d870
+    0xc762e0
+    0xc7ae90
+    0xc7bcd0
+    0xc7d310
+    0xc7c7d0
+    0xc7afc0
+    0xc7be00
+    0xc7c900
+    0xc7bb00
+    0xc67900
+    0xc78f60
+    0xc7bcc0
+    0xc7bc30
+    0x72dfa0
+    0x3005e0
+    0xc7cc10
+    0xc71100
+    0xc70fe0
+    0xc7b3c0
+    0xc7b4a0
+    0xc69030
+    0xc6a580
+    0xc64da0
+    0xc75a30
+    0xc6a800
+    0xc6aae0
+    0xc786e0
+    0xc743b0
+    0xc647e0
+    0xc790e0
+    0xc75fe0
+    0xc78cc0
+    0x101c5e0
+    0x1020520
+    0x101c1f0
+    0x101be20
+    0x101f3f0
+    0x101fba0
+    0x101fc70
+    0x10204d0
+    0x10167a0
+    0x101bbd0
+    0x1015e50
+    0x1016580
+    0x1016650
+    0x1020760
+    0x10209e0
+    0x1020700
+    0x10166b0
+    0xd9f420
+    0xd8dd80
+    0x1020d90
+    0x101f5e0
+    0x1020e70
+    0x101c3f0
+    0x1084a30
+    0x107cb70
+    0xc4b460
+    0xc4bd10
+    0xc403a0
+    0xc41cd0
+    0xc4b600
+    0xc498c0
+    0xc47630
+    0xc40500
+    0xc49f20
+    0xc41f20
+    0xc416c0
+    0xc47340
+    0xc4b310
+    0xc497b0
+    0x18d14d0
+    0x10b0c10
+    0x10cbeb0
+    0x10cc020
+    0x10c1e20
+    0x10c3d0a
+    0x10cb710
+    0x10ae220
+    0x10c40a0
+    0xc48ae0
+    0xc48410
+    0x758f50
+    0xbfb120
+    0xc00af0
+    0xc01a30
+    0xc023f0
+    0x1230770
+    0x1232fe0
+    0x37c50d
+    0x37c847
+    0xa2aff0
+    0xa1c5a0
+    0xa28210
+    0xa1bee0
+    0xc20fd0
+    0xa1b040
+    0xa1c3f0
+    0xa28180
+    0xd04290
+    0xd04cf0
+    0xd05640
+    0xd0a270
+    0xca4660
+    0xca8330
+    0xca9110
+    0xcc1a80
+    0xcb7c00
+    0xcb61a0
+    0xcbfb00
+    0xcc0610
+    0xcc11a0
+    0xcac4c0
+    0xcac720
+    0xca57d0
+    0xcc0d40
+    0xa1c2a0
+    0xa27fe0
+    0xa1c640
+    0xeeb010
+    0xd1c280
+    0xd040d0
+    0xd03a70
+    0xd17c20
+    0xd1c7c0
+    0xd093a0
+    0xf07810
+    0xf06fc0
+    0xf08540
+    0xf04f70
+    0xf05420
+    0xf07ed0
+    0xf051e0
+    0xf054c0
+    0xf08180
+    0xd8f350
+    0xd7fdf0
+    0xd8cd80
+    0xd79480
+    0xd76610
+    0xd768c0
+    0xd76b70
+    0xd76e20
+    0xd770d0
+    0xd77380
+    0xd77630
+    0xd778e0
+    0xd77b90
+    0xd77e40
+    0xd780f0
+    0xd783a0
+    0xd78650
+    0xd78900
+    0xd78bb0
+    0x6fa550
+    0x702520
+    0x14a7530
+    0x1027600
+    0x102a640
+    0x14a6890
+    0x14a8c90
+    0x14a8a20
+    0x102a700
+    0x10218f0
+    0x1021d10
+    0x102a670
+    0x3618c0
+    0x3d2830
+    0x364610
+    0x102a8b0
+    0x111fdf0
+    0x11219b0
+    0x111f4d0
+    0xef1860
+    0xef27b0
+    0xef0de0
+    0xa1c020
+    0xa27e70
+    0xd574c0
+    0xa29aa0
+    0xa29290
+    0xa28770
+    0xa21920
+    0xa26b30
+    0x3296d0
+    0xa1c340
+    0xa28070
+    0xa2a440
+    0xa2a1e0
+    0xda3eb0
+    0xd9e770
+    0xda8ab0
+    0xda90b0
+    0xd7b330
+    0x1679290
+    0x167b710
+    0xbfa910
+    0xc018f0
+    0xb2f8c0
+    0xb2ee20
+    0xb2f3c0
+    0xb2a380
+    0xb2a630
+    0x1679340
+    0xc01840
+    0xfdf340
+    0xfdf1c0
+    0xfe8020
+    0xfead80
+    0xfec83a
+    0xee1510
+    0xfdeb30
+    0x1009c80
+    0xc48760
+    0xfeb740
+    0x106fc60
+    0xca9030
+    0xcc0490
+    0x19d18b0
+    0x377d50
+    0x377fa0
+    0xf23440
+    0xf1ee30
+    0xf83ad0
+    0x59e540
+    0x6593d0
+    0x658650
+    0x59f8a0
+    0xe22680
+    0xe22a60
+    0xe24fd0
+    0xe28ba0
+    0xe28ce0
+    0xe29230
+    0xe293b0
+    0xe2a1f0
+    0xc29860
+    0xc37c60
+    0x673bc0
+    0xc2d4e0
+    0xc341e0
+    0xa9a610
+    0xe300e0
+    0xb8d1f0
+    0x13647d0
+    0x26ff10
+    0xd8b6b8
+    0x71d4c8
+    0x1e1650
+    0x76de20
+    0x201bd0
+    0x2062b0
+    0x1e0810
+    0x770120
+    0x770360
+    0x7705a0
+    0x770be0
+    0x7708c0
+    0x7183d0
+    0x716ae0
+    0x744760
+    0x77d520
+    0x77d840
+    0x77d5f0
+    0x77e200
+    0x77f130
+    0x77ecd0
+    0x77ee10
+    0x77f660
+    0x780140
+    0x77d750
+    0x76ef60
+    0x77bbc0
+    0x77ffe0
+    0x76a610
+    0x76f400
+    0x76cef0
+    0x76d180
+    0x76d310
+    0x76d4a0
+    0x77a4e0
+    0x1581a10
+    0x1581ea0
+    0x777e30
+    0x77f510
+    0x77f850
+    0x76dfd0
+    0x77ddc0
+    0x77dab0
+    0x11e1280
+    0x11e0d10
+    0x377860
+    0x780440
+    0x77d9b7
+    0x77da64
+    0x7802f7
+    0x780336
+    0x77f7d3
+    0x7805fe
+    0x78060e
+    0x3606db
+    0x3606e5
+    0x272008
+    0x27208d
+    0x11e0dcc
+    0x377989
+    0x377990
+    0x3623e1
+    0x36245c
+    0xa5a6a7
+    0xa5b163
+    0xa5b389
+    0x120c6c2
+    0x120c67d
+    0x77fa2b
+    0x77fa7d
+    0x76e082
+    0x76e0b0
+    0x1f061f
+    0x744856
+    0x744912
+    0x77f79a
+    0x77ef1a
+    0x77f3e9
+    0x77f4b8
+    0x77ed46
+    0x777f51
+    0x7802c5
+    0x77f59d
+    0x77f23a
+    0x77f371
+    0x77edca
+    0x77eebf
+    0x77efe9
+    0x77f03f
+    0x77f079
+    0x77f0ed
+    0x777f07
+    0x77f542
+    0x77f295
+    0x77f2ca
+    0x77f305
+    0x77f344
+    0x77ed67
+    0x77ed97
+    0x77ef4b
+    0x77ef75
+    0x77efb9
+    0x77f1bf
+    0x77d8ac
+    0x77f770
+    0x77f7fb
+    0x77de4b
+    0x77dd79
+    0x11e138f
+    0x78037c
+    0x19f7c60
+    0x19f7780
+    0x19fad0e
+    0x19f8f45
+    0x19faf4a
+    0x1a67f9e
+    0x1a67e4b
+    0x1a67c3d
+    0x1a68021
+    0x1452890
+    0x14527f0
+    0x1452a50
+    0x14526e0
+    0x1bae1c0
+    0x19f8bfd
+    0x1a66a70
+    0x1a671f0
+    0xe5b990
+    0xe60420
+    0x1a65cc0
+    0x1a65e06
+    0x1a65be0
+    0x1a66610
+    0x19fae8a
+    0x1a66b80
+    0xa5b3c4
+    0xa5b3ee
+    0xa5b40c
+    0xa5b523
+    0xa5b57c
+    0xa5b5a3
+    0xa5befa
+    0x12c8a43
+    0x12c7da4
+    0x12c8ebe
+    0x12c90da
+    0x12c95ee
+    0x12c99be
+    0x12c7564
+    0xc35f90
+    0xc2e110
+    0xc37850
+    0xc378c0
+    0xc37570
+    0xc383a0
+    0xc37dc0
+    0x1e0dc0
+    0xc27030
+    0x1a39650
+    0x1a397e0
+    0x1a399e0
+    0x1a39b50
+    0x1a39d90
+    0x1a39ee0
+    0x1a3a3c0
+    0xc37ed0
+    0xc38280
+    0xc34e60
+    0x1a38540
+    0x679390
+    0x678e80
+    0x1058c70
+    0x6782c0
+    0xed0d80
+    0xee0580
+    0xec94d0
+    0xee21d0
+    0xe28570
+    0xe21d60
+    0x4b6bb0
+    0xec9050
+    0xee29d0
+    0xed69a0
+    0x19efb90
+    0xdac3f0
+    0xd9dbf0
+    0x718f60
+    0x756a70
+    0xcad2d0
+    0x15b2820
+    0x140bc04
+    0x140c402
+    0x140ba58
+    0x1407d68
+    0x140be38
+    0x22c64a4
+    0x22c6d07
+    0x22c4847
+    0xe48dd9
+    0xe479c2
+    0xe4ae94
+    0xe4b6a6
+    0xe4cac5
+    0xe4e17d
+    0xe4e643
+    0x1e74c5
+    0x1d74c9
+    0x1bedbf0
+    0xab3660
+    0x1dfbd0
+    0x134af20
+    0xefe970
+    0x133bcda
+    0xc67ec0
+    0x1008fcd
+    0x101c8d0
+    0x1163760
+    0x36fe21
+    0x22c6480
+    0x1f34d0
+]

@@ -1,0 +1,109 @@
+/// The game's designers of equipment: ships, tanks and planes with their modules, and the older ones that only raise levels, for equipment on
+/// land, in the air and at sea. Which of them a design has follows from its equipment, its recorded categories and the DLC. Unit N2 writes them.
+///
+/// A5 shows one like this. A designer keeps the hour at which it was opened, so nothing of it runs in a frame:
+///
+///     let design = design_of("design:17")?
+///     let (frame, held) = record.derive.read_frame(on, kept, reads_of(view_)?, at)
+///     // `scripts`: the texts and triggers of a world out of the same tables, `script.triggers.World.of_held`
+///     let given = EquipmentGiven { given: host.given(texts, art), files, content, frame, scripts, hour }
+///     match window.show(given, mut source, mut portraits, design, view_)? {
+///         .Same => ()
+///         .New => panel.show(window.form, given.given.pictures.art)?
+///         .Waits => ask(window.form.take_wanted(), portraits.take_wanted(), source.wanted)      // all beside the pictures, then `show` once more
+///     }
+namespace map.windows.equipment
+
+/// How a row names its design: `design:17`.
+pub const SUBJECT: str = "design:"
+/// The design's number, or why the row names none.
+pub fn design_of(subject: str) -> u64 fails { map.windows.host.Unshown } {
+    let number = map.windows.host.subject_of(subject, SUBJECT, "equipment design")?
+    std.num.parse_u64(number) catch { _ => fail map.windows.host.Unshown.Refused("Invalid equipment design id '$number'.") }
+}
+
+/// The tables and columns that a view of the window reads, for `record.derive.read_frame`, also those that `campaign.art.DesignHour.read` wants of
+/// the same frame. More of them once a module, a role or a company is changed or chosen, because scripts then decide. Fails when `sub_view` or
+/// `saved_edit` is no `Edit`.
+pub fn reads_of(view_: map.windows.host.WindowView) -> Vec<record.derive.Reads> fails { map.windows.host.Unshown } {
+    let edit = Edit.read(view_.sub_view)?
+    let saved = Edit.read(view_.saved_edit)?
+    reads_with(needs_teams(edit, saved) || edit.role is .Some(_) || !edit.fit.is_empty() || edit.tried is .Some(_))
+}
+/// Whether the companies are worked out: while they are listed, and once another one is chosen.
+fn needs_teams(edit: Edit, saved: Edit) -> bool { edit.menu is .Some(.Teams(_)) || edit.team is .Some(_) || saved.team is .Some(_) }
+
+/// What the app has read of the recording's files already. Lent, so that nothing lies in memory twice. A part that can't be read costs what
+/// needs it, with the reason that stands here. All views: copy it freely.
+@derive(Copy)
+pub struct DesignContent {
+    pub words: view content.script.Vocabulary
+    pub defines: Result<view content.defines_values.Defines, view str>
+    pub equipment: Result<view content.names.equipment.Database, view str>
+    /// With what each technology gives: modules, and bonuses for kinds of units.
+    pub technologies: Result<view content.military.technology.descriptions.Catalog, view str>
+    pub doctrines: Result<view content.military.doctrines.Database, view str>
+    pub sub_units: Result<view content.script.sub_units.SubUnits, view str>
+    /// What the files say of each sub-unit.
+    pub sheets: Result<view script.texts.sub_units.Content, view str>
+    pub organisations: view map.windows.organisation.Organisations
+    /// Which models the game declares.
+    pub roster: Result<view content.map.mesh.descriptors.Roster, view str>
+}
+
+/// What the game looks at to name an idea that gives a design a bonus. The same fields as `facts.rules.IdeaQuery`.
+@derive(Eq)
+pub struct IdeaAsk { pub token: str, pub tag: str, pub slot: u32, pub cosmetic_tag: str, pub name_tag: str, pub original_or_own_tag: str, pub civil_war: Option<bool> }
+@derive(Eq)
+pub enum IdeaText { Key(str), Generated(str) }
+
+/// Where the file of a picture is. Finding it reads the file, so it is not done while a window is written.
+@derive(Eq)
+pub enum Finding {
+    /// Nobody has looked yet: the window waits.
+    NotYet
+    /// `label` tells from where it is, for `Told.art_label`.
+    Found { icon: map.windows.host.Icon, label: str }
+    Missing(str)
+    /// `construct`: what this app doesn't read or draw.
+    Refused { why: str, construct: str }
+    Failed(str)
+}
+
+/// What the designers ask of the campaign's content, which this package doesn't know. Whoever shows a designer answers it, a comparison out of
+/// the Rust app's own words:
+///
+///     struct Answers { at: .., own: .., found: Map<Icon, Finding>, wanted: Vec<Icon> }        // of H2: campaign.art.DesignHour and campaign.content.Content
+///     impl map.windows.equipment.DesignSource for Answers {
+///         fn picture(own: Answers, design: .., equipment: str) -> .. { icon_of(try own.at.picture(own.own, design, equipment)) }
+///         fn find(mut own: Answers, icon: Icon) -> Finding { .. if nobody looked: own.wanted.push(icon.clone()); .NotYet }      // campaign.art.Pictures.find beside the pictures
+///         ..
+///     }
+///
+/// Asked when a designer is written, never in a frame, and only for what is seen: one picture; models and pictures while their menu is open.
+pub trait DesignSource {
+    /// Why neither pictures nor models can be told at this hour, as the whole line for the report: the rules or the hour can't be read.
+    fn refusal(own: Self) -> Option<str>
+    /// The picture of a design under the name of its equipment, which another role changes. None: the game shows none.
+    fn picture(own: Self, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str>
+    fn find(mut own: Self, icon: map.windows.host.Icon) -> Finding
+    /// The pictures that a country may choose for a kind of equipment, each once.
+    fn pictures(own: Self, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str>
+    /// The models that it may choose and that the game declares, the best first.
+    fn models(own: Self, country: u32, equipment: str) -> Result<Vec<str>, str>
+    /// None: the idea is called by its token.
+    fn idea_name(own: Self, ask: IdeaAsk) -> Result<Option<IdeaText>, str>
+}
+
+/// All views: copy it freely.
+@derive(Copy)
+pub struct EquipmentGiven {
+    pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
+    pub files: view DesignFiles
+    pub content: DesignContent
+    /// The hour's tables that `reads_of` names.
+    pub frame: view record.derive.Frame
+    /// The hour's scripts, which decide on modules and companies, and how their conditions read. Their world is made of the same tables.
+    pub scripts: script.texts.Texts
+    pub hour: i32
+}

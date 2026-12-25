@@ -1,0 +1,589 @@
+/// Ships and convoys lost, and those that a country sank. The recorder counts them from nothing in every run, so what the runs before had
+/// counted is brought along, and what a month began with is found by a sweep.
+namespace facts.naval
+
+const TOTAL: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("total")
+const UNKNOWN: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("unknown")
+const COUNTED_FROM: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("counted_from")
+const IS_KNOWN: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("known")
+const LOST_FROM: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("lost_from")
+const TOTALS_READS: [facts.kit.Field; 5] = [TOTAL, UNKNOWN, COUNTED_FROM, IS_KNOWN, LOST_FROM]
+pub fn losses_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in TOTALS_READS]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+
+/// Stands for slot and country in the rows that say how the recorder counts a kind of loss.
+priv const OF_THE_RUN: u32 = std.u32.MAX
+/// The country's number where a slot has none.
+const NO_COUNTRY: u32 = std.u32.MAX - 1
+const SHIPS: u8 = game.model.naval_losses.SHIPS
+const CONVOYS: u8 = game.model.naval_losses.CONVOYS
+
+const MISSED_AT_LOAD: str = "Sinkings in hours the recording missed at a load are not counted"
+const MONTH_BEFORE_LOAD: str = "Losses this month before the last load are not counted"
+const NOT_COUNTING: str = "Naval losses are not known at this hour because they were not read in full after counting began."
+const SHIPS_NOT_COUNTING: str = "Ships sunk are not known at this hour: their losses were not read whole after the counting began"
+const CONVOYS_NOT_COUNTING: str = "Convoys sunk are not known at this hour: their losses were not read whole after the counting began"
+const TOTAL_LOST: str = "The recording could not keep this naval loss total at this hour"
+const MONTH_OPENING_MISSING: str = "The month's opening count was not recorded"
+const NEGATIVE_TOTAL: str = "The recorded naval loss total is negative at this hour"
+const UNPLACED_WHY: str = "Some naval losses could not be placed on a country at this hour"
+const NOT_READY: str = "Naval losses were asked before the recording was made ready for them"
+
+/// Whose count it is: the slot times 2^32 and the country's number, and `part_of` side and kind.
+@derive(Copy, Eq, Ord, Hash)
+pub struct LossKey { pub holder: u64, pub part: u32 }
+fn part_of(side: LossSide, kind: u8) -> u32 { (if side == .SunkBy { 2 } else { 0 }) + kind.to_u32() }
+fn holder_of(slot: u32, country: u32) -> u64 { (slot.to_u64() << 32) | country.to_u64() }
+
+/// What the recorder counted. `total`: nothing where the recording could not keep it. `unknown`: sinkings that it could not count.
+@derive(Copy, Eq)
+struct Tally { total: Option<i64>, unknown: i64 }
+/// Who has no row lost and sank nothing.
+const NOTHING_LOST: Tally = Tally { total: .Some(0), unknown: 0 }
+@derive(Copy)
+struct LossTally { key: LossKey, tally: Tally }
+/// How the recorder counts a kind of loss. `from`: from which hour on. `lost_from`: from when on sinkings may be missing.
+@derive(Copy)
+struct CountedRun { is_known: bool, from: Option<i32>, lost_from: Option<i32> }
+/// The recorder's counts at an hour, by key. Both kinds have a run of their own.
+struct Counts { tallies: Vec<LossTally>, runs: [CountedRun; 2] }
+fn Counts.at(table: facts.kit.TableAt) -> Counts {
+    let nothing = CountedRun { is_known: false, from: .None, lost_from: .None }
+    let counts = Counts { tallies: [], runs: [nothing, nothing] }
+    if !table.complete() { return counts }
+    for row in table.rows() {
+        let key = table.key(row)
+        let (slot, country) = (slot_of_loss(key), (key.low >> 16).to_u32())
+        let (side, kind) = ((key.low >> 8) & 0xff, key.low & 0xff)
+        if side > 1 || kind > 1 { continue }
+        if slot == OF_THE_RUN && country == OF_THE_RUN {
+            counts.runs[kind] = CountedRun { is_known: table.number(IS_KNOWN, row) == .Some(1), from: table.small_number(COUNTED_FROM, row), lost_from: table.small_number(LOST_FROM, row) }
+            continue
+        }
+        counts.tallies.push(LossTally { key: LossKey { holder: holder_of(slot, country), part: (side * 2 + kind).to_u32() }, tally: Tally { total: table.number(TOTAL, row), unknown: table.number(UNKNOWN, row) ?? 0 } })
+    }
+    counts
+}
+/// The key has 80 bits: 32 of the slot, 32 of the country, 8 of the side and 8 of the kind.
+priv fn slot_of_loss(key: record.file.Key) -> u32 { ((key.high << 16) | (key.low >> 48)).to_u32() }
+fn Counts.get(counts: Counts, key: LossKey) -> Tally {
+    let at = counts.tallies.view_of().partition_point({ held => held.key < key })
+    if at < counts.tallies.len() && counts.tallies[at].key == key { counts.tallies[at].tally } else { NOTHING_LOST }
+}
+fn Counts.has(counts: Counts, holder: u64) -> bool {
+    let at = counts.tallies.view_of().partition_point({ held => held.key.holder < holder })
+    at < counts.tallies.len() && counts.tallies[at].key.holder == holder
+}
+priv fn Counts.counting_from(counts: Counts, kind: u8, hour: i32) -> Option<i32> {
+    let run = counts.runs[kind.to_u64()]
+    game.model.naval_losses.counting_from(run.is_known, run.from, hour)
+}
+/// The next hour in which a kind begins to count although nothing moves, or the largest number there is.
+priv fn Counts.next_start(counts: Counts, hour: i32) -> i32 {
+    let next = std.i32.MAX
+    for run in counts.runs { if run.is_known && run.from is .Some(from) && from > hour { next = std.num.min(next, from) } }
+    next
+}
+
+/// The numbers that the countries in each slot have in the game, by slot and number, as the holders of the tags name them.
+struct SlotIds { pairs: Vec<(u32, u32)> }
+fn SlotIds.at(holders: facts.kit.TableAt) -> SlotIds {
+    let pairs: Vec<(u32, u32)> = []
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (number, slot) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32())
+        if number != std.u32.MAX && slot != std.u32.MAX { pairs.push((slot, key.low.to_u32())) }
+    }
+    pairs.sort()
+    pairs.dedup()
+    SlotIds { pairs }
+}
+fn SlotIds.of(ids: SlotIds, slot: u32) -> Vec<u32> {
+    let own: Vec<u32> = []
+    let at = ids.pairs.view_of().partition_point({ pair => pair.0 < slot })
+    while at < ids.pairs.len() && ids.pairs[at].0 == slot {
+        own.push(ids.pairs[at].1)
+        at += 1
+    }
+    own
+}
+fn SlotIds.has(ids: SlotIds, holder: u64) -> bool {
+    let wanted = ((holder >> 32).to_u32(), holder.to_u32())
+    let at = ids.pairs.view_of().partition_point({ pair => pair < wanted })
+    at < ids.pairs.len() && ids.pairs[at] == wanted
+}
+
+/// What a kind of loss had counted when a month began, read in its last hour, or in the hour in which the counting began. `at`: the hour from
+/// which it can be told. `broken`: the first hour since then that was not read whole, or the largest number there is.
+@derive(Copy, Eq, record.rows.Value)
+pub struct MonthOpening { pub kind: u8, pub at: i32, pub base: i32, pub broken: i32 }
+/// The count of a country from one opening on, until the next one that names it. Without any it is nothing.
+@derive(Copy, Eq, record.rows.Value)
+pub struct OpeningTally { pub holder: u64, pub part: u32, pub opening: u32, pub total: Option<i64>, pub unknown: i64 }
+/// The first hour in which the recorder said that sinkings of a kind may be missing, and since when.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FirstMissing { pub kind: u8, pub hour: i32, pub from: i32 }
+/// What one run tells of the recorder's counts that no single hour does: what each month began with, whether every hour since was read,
+/// and from which hour on sinkings may be missing.
+@derive(Eq, record.rows.Value)
+pub struct NavalCounts {
+    /// By hour.
+    pub openings: Vec<MonthOpening>
+    /// By holder, part and opening.
+    pub tallies: Vec<OpeningTally>
+    pub missing: Vec<FirstMissing>
+}
+impl facts.sweep.Lasting for NavalCounts {
+    fn name() -> str { "naval-counts" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: NavalCounts, first: i32, through: i32) -> bool {
+        let hours: Vec<i32> = [opening.at for opening in found.openings]
+        facts.sweep.in_hours(hours, first, through) && found.openings.all({ opening => opening.kind <= CONVOYS })
+            && found.tallies.all({ tally => tally.opening.to_u64() < found.openings.len() }) && found.missing.all({ first_missing => first_missing.kind <= CONVOYS })
+    }
+    fn memory(found: NavalCounts) -> u64 { facts.sweep.list_bytes(found.openings) + facts.sweep.list_bytes(found.tallies) + facts.sweep.list_bytes(found.missing) }
+}
+/// The place of the opening of the hour's month for a kind.
+priv fn NavalCounts.opening(found: NavalCounts, kind: u8, hour: i32) -> Option<u64> {
+    let start = game.model.naval_losses.month_start(hour)
+    let at = found.openings.view_of().partition_point({ opening => opening.at <= hour })
+    while at > 0 && found.openings[at - 1].at >= start {
+        at -= 1
+        if found.openings[at].kind == kind { return .Some(at) }
+    }
+    .None
+}
+/// What a country had lost at an opening.
+priv fn NavalCounts.tally(found: NavalCounts, key: LossKey, opening: u64) -> Tally {
+    let wanted = (key.holder, key.part, opening.to_u32())
+    let at = found.tallies.view_of().partition_point({ held => (held.holder, held.part, held.opening) <= wanted })
+    if at == 0 || found.tallies[at - 1].holder != key.holder || found.tallies[at - 1].part != key.part { return NOTHING_LOST }
+    Tally { total: found.tallies[at - 1].total, unknown: found.tallies[at - 1].unknown }
+}
+priv fn NavalCounts.missing_from(found: NavalCounts, kind: u8, hour: i32) -> Option<i32> {
+    for first in found.missing { if first.kind == kind && first.hour <= hour { return .Some(first.from) } }
+    .None
+}
+
+/// Goes through a run for `NavalCounts`: it looks at the last hour of every month, and at the hour in which the counting begins.
+pub struct CountSweep {
+    openings: Vec<MonthOpening>
+    tallies: Vec<OpeningTally>
+    missing: Vec<FirstMissing>
+    /// What stood in the opening before, by key.
+    told: Map<LossKey, Tally>
+    /// The place of the opening since which every hour was read, for each kind.
+    whole: [Option<u32>; 2]
+    next: i32
+}
+pub fn CountSweep.new() -> CountSweep { CountSweep { openings: [], tallies: [], missing: [], told: Map.new(), whole: [.None, .None], next: std.i32.MIN } }
+pub fn CountSweep.found(move sweep: CountSweep) -> NavalCounts {
+    let CountSweep { openings, tallies, missing, .. } = move sweep
+    tallies.sort_by_key { tally => (tally.holder, tally.part, tally.opening) }
+    NavalCounts { openings, tallies, missing }
+}
+impl facts.sweep.Sweep for CountSweep {
+    fn reads(_sweep: CountSweep) -> Vec<facts.kit.Field> { [field for field in TOTALS_READS] }
+    fn hour(mut sweep: CountSweep, mut past: facts.sweep.Past) {
+        let hour = past.hour
+        if !past.whole && hour == game.model.naval_losses.month_start(hour) {
+            past.go_to(hour - 1)
+            let before = Counts.at(past.at(facts.kit.NAVAL_LOSS_TOTALS))
+            past.go_to(hour)
+            sweep.whole = [.None, .None]
+            for kind in [SHIPS, CONVOYS] { if before.counting_from(kind, hour - 1) is .Some(_) { sweep.open(before, kind, hour, hour - 1) } }
+        }
+        let now = Counts.at(past.at(facts.kit.NAVAL_LOSS_TOTALS))
+        for kind in [SHIPS, CONVOYS] {
+            let place = kind.to_u64()
+            let from = now.counting_from(kind, hour)
+            if from == .Some(hour) {
+                sweep.open(now, kind, hour, hour)
+            } else if from is .None && sweep.whole[place] is .Some(opening) {
+                sweep.openings[opening.to_u64()].broken = hour
+                sweep.whole[place] = .None
+            }
+            if now.runs[place].lost_from is .Some(lost) && !sweep.missing.any({ first => first.kind == kind }) { sweep.missing.push(FirstMissing { kind, hour, from: lost }) }
+        }
+        let month_ends = game.time.month_last_hour(game.time.month_index(hour))
+        sweep.next = std.num.min(month_ends.saturating_add(1), now.next_start(hour))
+    }
+    fn wake(sweep: CountSweep) -> i32 { sweep.next }
+    fn remembers(_sweep: CountSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: CountSweep, _through: i32) {}
+}
+/// Keeps what a kind has counted at `base`, which is told from hour `at` on. Only what is another than in the opening before is written down.
+priv fn CountSweep.open(mut sweep: CountSweep, counts: Counts, kind: u8, at: i32, base: i32) {
+    let opening = sweep.openings.len().to_u32()
+    sweep.openings.push(MonthOpening { kind, at, base, broken: std.i32.MAX })
+    sweep.whole[kind.to_u64()] = .Some(opening)
+    let gone: Vec<LossKey> = [key for key in sweep.told.keys_view() if key.part % 2 == kind.to_u32() && (sweep.told.get_cloned(key) ?? NOTHING_LOST) != NOTHING_LOST && !counts.names(key)]
+    for key in gone { sweep.tell(key, opening, NOTHING_LOST) }
+    for held in counts.tallies { if held.key.part % 2 == kind.to_u32() && (sweep.told.get_cloned(held.key) ?? NOTHING_LOST) != held.tally { sweep.tell(held.key, opening, held.tally) } }
+}
+priv fn Counts.names(counts: Counts, key: LossKey) -> bool {
+    let at = counts.tallies.view_of().partition_point({ held => held.key < key })
+    at < counts.tallies.len() && counts.tallies[at].key == key
+}
+priv fn CountSweep.tell(mut sweep: CountSweep, key: LossKey, opening: u32, tally: Tally) {
+    sweep.told.insert(key, tally)
+    sweep.tallies.push(OpeningTally { holder: key.holder, part: key.part, opening, total: tally.total, unknown: tally.unknown })
+}
+
+/// What the runs before had counted of the month in which a save was loaded. `is_known`: whether it could be told for a kind. `since`: from
+/// when on sinkings of that kind may be missing from it.
+@derive(Copy)
+struct MonthKind { is_known: bool, since: Option<i32> }
+@derive(Copy)
+struct MonthTally { key: LossKey, units: i64, unknown: i64, is_kept: bool }
+/// `start`: the first hour of the month, or the smallest number there is where nothing is brought along.
+struct MonthSoFar { start: i32, kinds: [MonthKind; 2], tallies: Vec<MonthTally> }
+priv fn MonthSoFar.nothing() -> MonthSoFar {
+    let unknown = MonthKind { is_known: false, since: .None }
+    MonthSoFar { start: std.i32.MIN, kinds: [unknown, unknown], tallies: [] }
+}
+priv fn MonthSoFar.get(month: MonthSoFar, key: LossKey) -> MonthTally {
+    let at = month.tallies.view_of().partition_point({ held => held.key < key })
+    if at < month.tallies.len() && month.tallies[at].key == key { month.tallies[at] } else { MonthTally { key, units: 0, unknown: 0, is_kept: true } }
+}
+
+/// What a line brings into a run of losses: the counts of the runs before it, by country, side and kind, and what the month of the last load had
+/// come to by then. It is the same for both periods.
+///
+/// The Rust app forgets the losses that a month had before a load and says so. Here they go on, and a month is only doubted when an hour of it
+/// is missing (decisions.md, 24 December, 20:03).
+pub struct LossesEntry {
+    /// For each key the total, the sinkings that could not be counted, and whether a total could not be kept.
+    banked: facts.kit.Banked<LossKey>
+    /// The first one that a run of the line named, for ships and for convoys.
+    missing_from: [Option<i32>; 2]
+    /// The run's first hour, when a run before it handed something over.
+    joined: Option<i32>
+    month: MonthSoFar
+}
+/// For a run that nothing is taken into.
+pub fn LossesEntry.first() -> LossesEntry { LossesEntry { banked: facts.kit.Banked.nothing(3), missing_from: [.None, .None], joined: .None, month: MonthSoFar.nothing() } }
+/// What the next run goes on from.
+pub fn LossesEntry.handed_on(before: LossesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: NavalCounts) -> LossesEntry {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
+    let hour = over.at.hour
+    let month = LossBook.at(table, hour, found, before, .Month).month_so_far(over.seam is .Some(_))
+    let counts = Counts.at(table)
+    let keys: Vec<LossKey> = [held.key for held in counts.tallies]
+    let kept: Vec<i64> = Vec.with_capacity(keys.len() * 3)
+    for held in counts.tallies {
+        kept.push(held.tally.total ?? 0)
+        kept.push(held.tally.unknown)
+        kept.push(if held.tally.total is .None { 1 } else { 0 })
+    }
+    let missing_from: [Option<i32>; 2] = [first_of(before.missing_from[0], found.missing_from(SHIPS, hour)), first_of(before.missing_from[1], found.missing_from(CONVOYS, hour))]
+    let joined: Option<i32> = if over.seam is .Some(seam) { .Some(seam.first) } else { .Some(over.from) }
+    LossesEntry { banked: before.banked.handed_on(keys, kept, over, !table.complete()), missing_from, joined, month }
+}
+priv fn first_of(earlier: Option<i32>, later: Option<i32>) -> Option<i32> { if earlier is .Some(_) { earlier } else { later } }
+
+/// A figure on its way: how many, and what may be missing from them, or why nobody knows.
+@derive(Eq)
+enum Count { Known { units: i64, why: Option<str> }, Missing(str) }
+fn Count.and(count: Count, other: Count) -> Count {
+    match count {
+        .Missing(why) => .Missing(why.clone())
+        .Known { units, why } => match other {
+            .Missing(reason) => .Missing(reason.clone())
+            .Known { units: more, why: reason } => if (try units.checked_add(more)) is .Ok(sum) { .Known { units: sum, why: with_note(why, reason) } } else { .Missing(TOTAL_LOST) }
+        }
+    }
+}
+fn Count.figure(count: Count) -> facts.kit.Figure {
+    match count {
+        .Missing(why) => facts.kit.Figure.missing(why)
+        .Known { units, why } => if why is .Some(reason) { .Incomplete { units, remark: .AtLeast, why: reason.clone() } } else { .Known(units) }
+    }
+}
+fn Count.reading(count: Count, mut out: facts.kit.Points) -> facts.kit.Reading {
+    match count {
+        .Missing(why) => .Missing(out.why(why))
+        .Known { units, why } => if why is .Some(reason) { .AtLeast { units, why: out.why(reason) } } else { .Value(units) }
+    }
+}
+priv fn with_note(note: Option<str>, more: Option<str>) -> Option<str> {
+    if note is .Some(first) { return if more is .Some(second) { .Some("$first $second") } else { .Some(first.clone()) } }
+    more.clone()
+}
+
+/// How the hour's month began for a kind of loss. `base`: the hour whose count it starts from, or nothing while the kind is not counted.
+/// `opening`: the place of that count in the finding, or nothing when it was not read. `since`: from when on sinkings may be missing from the
+/// month. `goes_on`: a save was loaded in it, and what the runs before had counted of it is added.
+@derive(Copy)
+struct MonthState { base: Option<i32>, opening: Option<u64>, since: Option<i32>, goes_on: bool }
+
+/// Everything that the counts of an hour follow from.
+struct LossBook {
+    hour: i32
+    period: Period
+    counts: Counts
+    found: view NavalCounts
+    entry: view LossesEntry
+    /// Whether a save was loaded after the hour's month had begun.
+    is_loaded: bool
+    months: [MonthState; 2]
+    /// What may be missing from the ships and from the convoys of every country.
+    notes: [Option<str>; 2]
+}
+fn LossBook.at(table: facts.kit.TableAt, hour: i32, found: NavalCounts, entry: LossesEntry, period: Period) -> LossBook from { found, entry } {
+    let counts = Counts.at(table)
+    let start = game.model.naval_losses.month_start(hour)
+    let is_loaded = if entry.joined is .Some(joined) { start < joined } else { false }
+    let months: [MonthState; 2] = [month_state(counts, SHIPS, hour, found, entry, is_loaded), month_state(counts, CONVOYS, hour, found, entry, is_loaded)]
+    let book = LossBook { hour, period, counts, found, entry, is_loaded, months, notes: [.None, .None] }
+    let (ships, convoys) = (book.note(SHIPS, 0), book.note(CONVOYS, 0))
+    book.notes = [ships, convoys]
+    book
+}
+priv fn month_state(counts: Counts, kind: u8, hour: i32, found: NavalCounts, entry: LossesEntry, is_loaded: bool) -> MonthState {
+    let place = kind.to_u64()
+    let goes_on = is_loaded && entry.month.start == game.model.naval_losses.month_start(hour) && entry.month.kinds[place].is_known
+    let .Some(from) = counts.counting_from(kind, hour) else { return MonthState { base: .None, opening: .None, since: .None, goes_on } }
+    let base = game.model.naval_losses.month_opening(from, hour)
+    let opening = found.opening(kind, hour)
+    let is_whole = if opening is .Some(at) { found.openings[at].broken > hour } else { false }
+    let since: Option<i32> = if counts.runs[place].lost_from is .Some(lost) && !(lost <= base && is_whole) { .Some(lost) } else { .None }
+    if goes_on { since = first_of(entry.month.kinds[place].since, since) }
+    if opening is .Some(at) && found.openings[at].base != base { opening = .None }
+    MonthState { base: .Some(base), opening, since, goes_on }
+}
+/// What may be missing from a count of which so many sinkings could not be counted.
+priv fn LossBook.note(book: LossBook, kind: u8, uncounted: i64) -> Option<str> {
+    let place = kind.to_u64()
+    if book.period == .Running {
+        let since = first_of(book.entry.missing_from[place], book.found.missing_from(kind, book.hour))
+        let missed: Option<str> = if book.entry.banked.missed { .Some(book.entry.banked.uncounted.reason() ?? MISSED_AT_LOAD) } else { .None }
+        return with_note(game.model.naval_losses.partial_note(kind, since, uncounted), missed)
+    }
+    let loaded: Option<str> = if !book.is_loaded { .None } else if book.months[place].goes_on { book.entry.banked.uncounted.since(game.model.naval_losses.month_start(book.hour)) } else { .Some(MONTH_BEFORE_LOAD) }
+    with_note(game.model.naval_losses.partial_note(kind, book.months[place].since, uncounted), loaded)
+}
+/// The hours around the book's in which it tells the same, as long as the tables do.
+fn LossBook.held(book: LossBook) -> record.hour.Held {
+    let cuts: Vec<i32> = []
+    for run in book.counts.runs { if run.from is .Some(from) { cuts.push(from); cuts.push(from.saturating_add(1)) } }
+    cuts.sort()
+    let held = hours_between(cuts, book.hour)
+    if book.period == .Running { return held }
+    held.and(record.hour.Held { from: game.model.naval_losses.month_start(book.hour), until: game.time.month_last_hour(game.time.month_index(book.hour)).saturating_add(1) })
+}
+fn LossBook.is_counting(book: LossBook, kind: u8) -> bool { book.counts.counting_from(kind, book.hour) is .Some(_) }
+/// Why the hour cannot be told: nobody knows who holds the tags, the table is not whole, or nothing is counted yet.
+fn LossBook.refused(book: LossBook, holding: facts.kit.Holding, table: facts.kit.TableAt) -> Option<value.missing.Missing> {
+    if holding.refused is .Some(why) { return .Some(why.clone()) }
+    if !table.complete() { return .Some(table.stand.refused("Naval losses are")) }
+    if book.is_counting(SHIPS) || book.is_counting(CONVOYS) { .None } else { .Some(value.missing.Missing.whole(NOT_COUNTING)) }
+}
+/// Whom the counts of a slot are kept under, if any run counted something for it: the first of its countries that this run has a row for, or
+/// that an earlier one had.
+fn LossBook.recorded(book: LossBook, ids: [u32], slot: u32) -> Option<u64> {
+    for id in ids { if book.counts.has(holder_of(slot, id)) { return .Some(holder_of(slot, id)) } }
+    for id in ids {
+        let holder = holder_of(slot, id)
+        let keys = book.entry.banked.keys()
+        let at = keys.partition_point({ key => key.holder < holder })
+        if at < keys.len() && keys[at].holder == holder { return .Some(holder) }
+    }
+    .None
+}
+fn LossBook.holder(book: LossBook, ids: [u32], slot: u32) -> u64 { book.recorded(ids, slot) ?? holder_of(slot, if ids.is_empty() { NO_COUNTRY } else { ids[0] }) }
+
+/// The ships or the convoys that a country lost or sank, in the book's period.
+fn LossBook.count(book: LossBook, holder: u64, side: LossSide, kind: u8) -> Count {
+    if !book.is_counting(kind) { return .Missing(if kind == SHIPS { SHIPS_NOT_COUNTING } else { CONVOYS_NOT_COUNTING }) }
+    let key = LossKey { holder, part: part_of(side, kind) }
+    let told = if book.period == .Month { book.month_tally(key, kind) } else { book.running_tally(key) }
+    match told {
+        .Err(why) => .Missing(why)
+        .Ok((units, uncounted)) => .Known { units, why: if uncounted <= 0 { book.notes[kind.to_u64()].clone() } else { book.note(kind, uncounted) } }
+    }
+}
+/// The total, and how many could not be counted.
+priv fn LossBook.running_tally(book: LossBook, key: LossKey) -> Result<(i64, i64), str> {
+    let now = book.counts.get(key)
+    let .Some(total) = now.total else { return .Err(TOTAL_LOST) }
+    if total < 0 { return .Err(NEGATIVE_TOTAL) }
+    let banked: view facts.kit.Banked<LossKey> = book.entry.banked
+    let sum = try total.checked_add(banked.before(key, 0))
+    if sum is .Ok(units) && banked.before(key, 2) == 0 { .Ok((units, now.unknown.saturating_add(banked.before(key, 1)))) } else { .Err(TOTAL_LOST) }
+}
+priv fn LossBook.month_tally(book: LossBook, key: LossKey, kind: u8) -> Result<(i64, i64), str> {
+    let month = book.months[kind.to_u64()]
+    let now = book.counts.get(key)
+    let .Some(total) = now.total else { return .Err(TOTAL_LOST) }
+    let base = month.base ?? book.hour
+    let opening = Tally { total: .Some(0), unknown: 0 }
+    if base < book.hour { opening = if month.opening is .Some(place) { book.found.tally(key, place) } else { Tally { total: .None, unknown: 0 } } }
+    let .Some(units) = game.model.naval_losses.month_delta(total, opening.total, base, book.hour) else { return .Err(MONTH_OPENING_MISSING) }
+    if units < 0 { return .Err(NEGATIVE_TOTAL) }
+    let uncounted = std.num.max(now.unknown.saturating_sub(opening.unknown), 0)
+    if !month.goes_on { return .Ok((units, uncounted)) }
+    let earlier = book.entry.month.get(key)
+    let sum = try units.checked_add(earlier.units)
+    if sum is .Ok(all) && earlier.is_kept { .Ok((all, uncounted.saturating_add(earlier.unknown))) } else { .Err(TOTAL_LOST) }
+}
+/// What the month has come to at the book's hour, for the run that goes on from it. `is_seamless`: that run says how it joins.
+priv fn LossBook.month_so_far(book: LossBook, is_seamless: bool) -> MonthSoFar {
+    let month = MonthSoFar { start: game.model.naval_losses.month_start(book.hour), ..MonthSoFar.nothing() }
+    if !is_seamless { return month }
+    let keys: Vec<LossKey> = [held.key for held in book.counts.tallies]
+    for kind in [SHIPS, CONVOYS] {
+        let place = kind.to_u64()
+        let state = book.months[place]
+        let is_open = if state.base is .Some(base) { base >= book.hour || state.opening is .Some(_) } else { false }
+        month.kinds[place] = MonthKind { is_known: is_open && (!book.is_loaded || state.goes_on), since: state.since }
+        if state.goes_on { for held in book.entry.month.tallies { if held.key.part % 2 == kind.to_u32() { keys.push(held.key) } } }
+    }
+    keys.sort()
+    keys.dedup()
+    for key in keys {
+        let kind = (key.part % 2).to_u8()
+        if !month.kinds[kind.to_u64()].is_known { continue }
+        let told: MonthTally = match book.month_tally(key, kind) {
+            .Ok((units, unknown)) => MonthTally { key, units, unknown, is_kept: true }
+            .Err(_) => MonthTally { key, units: 0, unknown: 0, is_kept: false }
+        }
+        if told.units != 0 || told.unknown != 0 || !told.is_kept { month.tallies.push(told) }
+    }
+    month
+}
+/// How many countries have counts that no slot can show, and what is said of it.
+fn LossBook.population(book: LossBook, ids: SlotIds, holding: facts.kit.Holding) -> value.missing.Population {
+    let unplaced: u32 = 0
+    let before: Option<u64> = .None
+    for held in book.counts.tallies {
+        if before == .Some(held.key.holder) { continue }
+        before = .Some(held.key.holder)
+        if !ids.has(held.key.holder) { unplaced += 1 }
+    }
+    let refused: Option<value.Reason> = if unplaced > 0 { .Some(value.Reason.of(UNPLACED_WHY)) } else if holding.unplaced() is .Some(why) { .Some(value.Reason.of(why)) } else { .None }
+    value.missing.Population { refused, unplaced, breakdown: .None }
+}
+
+const SIDES_OF_LOSS: [LossSide; 2] = [LossSide.Lost, LossSide.SunkBy]
+@derive(Copy, Eq, Hash)
+pub enum LossKind { Ships, Convoys, Both }
+/// The place of a figure among the six. The four of one kind alone stand in `answer.parts` as well, as `lost:ships` and the like.
+pub fn losses_part(side: LossSide, kind: LossKind) -> u64 {
+    let after: u64 = if side == .SunkBy { 1 } else { 0 }
+    match kind {
+        .Both => after
+        .Ships => 2 + after * 2
+        .Convoys => 3 + after * 2
+    }
+}
+/// The line of a country in a chart: the slot times 2^32 and a part, which is counted another way than the figures.
+pub fn losses_line(slot: u32, side: LossSide, kind: LossKind) -> u64 {
+    let place: u64 = match kind { .Ships => 0, .Convoys => 1, .Both => 2 }
+    (slot.to_u64() << 32) | ((if side == .SunkBy { 3 } else { 0 }) + place)
+}
+
+/// `naval.losses`: a row for each country, by slot: `RowKey { high: slot, low: 0 }`. Its one id is the slot, from which it gets the name, colour,
+/// flag and tag of every dataset of countries.
+///
+///     answer.figure(facts.naval.losses_part(.SunkBy, .Convoys), row)      // convoys that the country sank
+///
+/// In a frame: nothing while no count moves. Else one pass over the counts, and six figures for each country.
+pub fn losses(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
+    let book = LossBook.at(table, at.hour, found, entry, period)
+    if book.refused(desk.holding(), table) is .Some(why) {
+        let refused = facts.kit.Answer.refused(at, [0, 0], why)
+        refused.held = book.held()
+        return refused
+    }
+    let answer = facts.kit.Answer.new(at, [0, 0])
+    answer.held = book.held()
+    for part in LOSS_PARTS { let _ = answer.add_part(part.0, part.1, .Nothing, .Decimal(0)) }
+    let ids = SlotIds.at(tables.at(facts.kit.TAG_HOLDERS))
+    for slot in standing(desk) {
+        let holder = book.holder(ids.of(slot), slot)
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        answer.ids.push(.Number(slot.to_u64()))
+        for side in SIDES_OF_LOSS {
+            let (ships, convoys) = (book.count(holder, side, SHIPS), book.count(holder, side, CONVOYS))
+            answer.push(losses_part(side, .Both), ships.and(convoys).figure())
+            answer.push(losses_part(side, .Ships), ships.figure())
+            answer.push(losses_part(side, .Convoys), convoys.figure())
+        }
+    }
+    answer.population = book.population(ids, desk.holding())
+    answer
+}
+/// The place of the column that a part belongs to in the descriptor, and its key.
+priv const LOSS_PARTS: [(u64, str); 4] = [(6, "lost:ships"), (6, "lost:convoys"), (7, "sunk:ships"), (7, "sunk:convoys")]
+/// What the four figures of one kind are called.
+pub fn losses_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames {
+    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
+    for part in answer.parts {
+        names.labels.push(known_or(if part.key.ends_with(":ships") { "Ships" } else { "Convoys" }, part.key))
+        names.paints.push(.None)
+        names.arts.push(.None)
+    }
+    names
+}
+
+/// Lines of `naval.losses`, by `losses_line`. They count on from the runs before.
+///
+/// Who holds which slot is worked out when a table behind it moves, and in an hour in which only counts move the lines of their countries are
+/// put in anew. Rust did it for all countries.
+pub struct LossesDrawing { period: Period, refused: Option<str>, slots: Vec<u32>, ids: SlotIds, next: i32 }
+pub fn LossesDrawing.new(period: Period) -> LossesDrawing { LossesDrawing { period, refused: .None, slots: [], ids: SlotIds { pairs: [] }, next: std.i32.MAX } }
+priv const HOLDING_TABLES: [facts.kit.Table; 5] = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
+impl facts.sweep.Drawing for LossesDrawing {
+    fn looks_at(_drawing: LossesDrawing) -> Vec<facts.kit.Field> { losses_reads() }
+    fn put_lines(mut drawing: LossesDrawing, found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let .Some(counted) = facts.all.naval_counts_in(found) else { out.blind(NOT_READY); return }
+        let .NavalLosses(brought) = entry.brought else { out.blind(NOT_READY); return }
+        let is_woken = past.hour == drawing.next
+        let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_LOSS_TOTALS)
+        let book = LossBook.at(table, past.hour, counted, brought.view(), drawing.period)
+        drawing.next = book.counts.next_start(past.hour)
+        if drawing.period == .Month { drawing.next = std.num.min(drawing.next, game.time.month_last_hour(game.time.month_index(past.hour)).saturating_add(1)) }
+        let is_held_anew = past.whole || HOLDING_TABLES.any({ own => stirred(past, own) })
+        if is_held_anew {
+            let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+            drawing.refused = if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are").why) }
+            drawing.slots = facts.kit.standing_slots(past.tables)
+            drawing.ids = SlotIds.at(holders)
+        }
+        if drawing.refused is .Some(why) { out.blind(why); return }
+        if !table.complete() { out.blind(table.refusal().why); return }
+        if !book.is_counting(SHIPS) && !book.is_counting(CONVOYS) { out.blind(NOT_COUNTING); return }
+        let was_dark = out.lit()
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.NAVAL_LOSS_TOTALS)
+        let moved: Vec<u32> = [slot_of_loss(table.key(row)) for row in moves.all()]
+        moved.sort()
+        moved.dedup()
+        // The rows of the run itself say how all others are counted.
+        if was_dark || is_held_anew || is_woken || moves.stood || (moved.len() > 0 && moved[moved.len() - 1] == OF_THE_RUN) {
+            out.start_over()
+            for slot in drawing.slots { drawing.put(book, slot, mut out) }
+            return
+        }
+        for slot in moved { if drawing.slots.contains(slot) { drawing.put(book, slot, mut out) } }
+    }
+    fn wake(drawing: LossesDrawing) -> i32 { drawing.next }
+}
+priv fn LossesDrawing.put(drawing: LossesDrawing, book: LossBook, slot: u32, mut out: facts.kit.Points) {
+    let holder = book.holder(drawing.ids.of(slot), slot)
+    for side in SIDES_OF_LOSS {
+        let (ships, convoys) = (book.count(holder, side, SHIPS), book.count(holder, side, CONVOYS))
+        let both = ships.and(convoys)
+        let told = ships.reading(mut out)
+        out.put(losses_line(slot, side, .Ships), told)
+        let more = convoys.reading(mut out)
+        out.put(losses_line(slot, side, .Convoys), more)
+        let all = both.reading(mut out)
+        out.put(losses_line(slot, side, .Both), all)
+    }
+}

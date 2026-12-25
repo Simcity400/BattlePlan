@@ -30,7 +30,7 @@ fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program,
     Effect { program: program.clone(), number: store.next_effect(), globals: globals.clone(), caller: caller.clone(), edited, recorded, is_own }
 }
 
-priv fn Store.next_effect(store: Store) -> u64 {
+fn Store.next_effect(store: Store) -> u64 {
     store.effects.with { mut effects =>
         effects += 1
         effects

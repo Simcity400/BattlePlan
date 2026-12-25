@@ -5,7 +5,7 @@ namespace facts.all
 /// Whether a dataset has something of that kind.
 pub fn Dataset.is_joined(dataset: Dataset) -> bool {
     match dataset {
-        .EventChoices | .Decisions => true
+        .EventChoices | .Decisions | .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .TradeTotals | .Naval(.BattlesLog) | .Naval(.SinkingsLog) | .ConstructionLog => true
         _ => false
     }
 }
@@ -14,6 +14,16 @@ pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
     match dataset {
         .EventChoices => found.choice_log is .Some(_)
         .Decisions => found.decision_prices is .Some(_)
+        .LandBattlesLog => found.battle_join is .Some(_)
+        .ServiceRecord => found.is_service_joined
+        .OperationsLog => found.operation_log is .Some(_)
+        .RaidLog => found.raid_log is .Some(_)
+        .LicenceTotals => found.licence_priced is .Some(_)
+        .MarketLedger => found.deal_log is .Some(_)
+        .TradeTotals => found.trade_priced is .Some(_)
+        .Naval(.BattlesLog) => found.battles_log is .Some(_)
+        .Naval(.SinkingsLog) => found.sinkings_log is .Some(_)
+        .ConstructionLog => found.construction_log is .Some(_)
         _ => true
     }
 }
@@ -33,6 +43,35 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
             let prices: Option<facts.politics.DecisionPrices> = if lent(found[place].decisions) is .Some(own) { .Some(facts.politics.decision_prices(own)) } else { .None }
             found[place].decision_prices = move prices
         }
+        .LandBattlesLog => { let join = facts.land.joined_battles(found, place, hours.first, from); found[place].battle_join = move join }
+        .ServiceRecord => {
+            let hidden: Vec<u32> = if from is .Some(way) { facts.land.seen_before(found, place, way) } else { [] }
+            let before: Option<(u32, i32)> = if from is .Some(way) { .Some((found[way.before].run, way.hours.last)) } else { .None }
+            match std.mem.replace(mut found[place].service_records, .None) {
+                .Some(held) => {
+                    let records = move held
+                    records.without(hidden)
+                    found[place].service_records = .Some(move records)
+                }
+                .None => ()
+            }
+            found[place].service_from = before
+            found[place].is_service_joined = true
+        }
+        .OperationsLog => { let log = joined_operations(found, place, hours, from); found[place].operation_log = move log }
+        .RaidLog => { let log = joined_raids(found, place, hours, from); found[place].raid_log = move log }
+        .LicenceTotals => {
+            let priced: Option<facts.shared.RateRows> = if lent(found[place].licence_rates) is .Some(own) { .Some(own.priced()) } else { .None }
+            found[place].licence_priced = move priced
+        }
+        .MarketLedger => { let log = joined_deals(found, place, hours, from); found[place].deal_log = move log }
+        .TradeTotals => {
+            let priced: Option<facts.shared.RateRows> = if lent(found[place].trade_rates) is .Some(own) { .Some(own.priced()) } else { .None }
+            found[place].trade_priced = move priced
+        }
+        .Naval(.BattlesLog) => { let log = joined_battles(found, place, hours, from); found[place].battles_log = move log }
+        .Naval(.SinkingsLog) => { let log = joined_sinkings(found, place, hours, from); found[place].sinkings_log = move log }
+        .ConstructionLog => join_projects(mut found, place, hours, from)
         _ => ()
     }
 }
@@ -45,4 +84,25 @@ priv fn joined_choices(found: [Found], place: u64, hours: RunSpan, from: Option<
         if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
     }
     .Some(facts.politics.choice_log(events, facts.politics.ChoiceSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start))
+}
+/// A run that begins after hours that nobody recorded begins its deals anew from their terms, as the Rust app has it.
+priv fn joined_deals(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.economy.DealLog> {
+    let .Some(deals) = lent(found[place].deals) else { return .None }
+    let start = facts.economy.Dealing.nothing()
+    if from is .Some(way) && hours.first <= way.hours.last.saturating_add(1) && lent(found[way.before].deals) is .Some(earlier) && lent(found[way.before].deal_log) is .Some(log) {
+        start = facts.economy.deals_at(earlier, log, facts.economy.DealSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last })
+        start.joins(way.seam)
+    }
+    .Some(facts.economy.deal_log(deals, facts.economy.DealSpan { run: found[place].run, first: hours.first, last: hours.last }, move start))
+}
+/// The same for the construction log.
+priv fn join_projects(mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
+    let start = facts.production.OpenProjects.nothing()
+    if from is .Some(way) && lent(found[way.before].construction) is .Some(projects) && lent(found[way.before].construction_log) is .Some(log) {
+        start = facts.production.projects_at(projects, log, facts.production.ProjectSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
+        start.joins(way.seam)
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
+    }
+    let own: Option<facts.production.ProjectLog> = if lent(found[place].construction) is .Some(projects) { .Some(facts.production.project_log(projects, facts.production.ProjectSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
+    found[place].construction_log = move own
 }

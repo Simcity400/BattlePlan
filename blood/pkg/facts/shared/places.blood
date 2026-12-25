@@ -43,6 +43,10 @@ struct Places {
     contexts: Result<Map<u32, Context>, str>
 }
 
+/// What was made ready, lent, or nothing where a reason stands in its place. A `match` on the field itself copies all that is in it, every time.
+fn lent_ok<T>(held: Result<T, str>) -> Option<view T> from { held } { if held is .Ok(own) { .Some(own) } else { .None } }
+/// The reason, or "" where there is none.
+fn why_not<T>(held: Result<T, str>) -> str from {} { if held is .Err(why) { why.clone() } else { "" } }
 priv fn text(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
 priv fn told(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Told {
     if !table.recorded(field, row) { return .NotRecorded }
@@ -218,8 +222,7 @@ priv fn Places.witnessed_tag(places: Places, country: u32) -> Result<str, str> {
     if places.witnessed.get_cloned(country) is .Some(tag) { .Ok(tag) } else { .Err("country reference $country has no witnessed tag spelling") }
 }
 priv fn Places.place(places: Places, country: u32) -> Result<Option<facts.kit.CountryPlace>, str> {
-    if places.contexts is .Err(why) { return .Err(why.clone()) }
-    let .Ok(contexts) = places.contexts else { return .Ok(.None) }
+    let .Some(contexts) = lent_ok(places.contexts) else { return .Err(why_not(places.contexts)) }
     if country.to_i32() <= 0 { return .Ok(.None) }
     let .Some(slot) = places.links.get_cloned(country) else { return .Err("country reference $country has no CountryLinks row") }
     let .Some(context) = contexts.get_view(slot) else { return .Err("country reference $country resolves to absent slot $slot") }
@@ -256,18 +259,14 @@ fn Places.owner(places: Places, creator: u32, origin: u32) -> Result<Option<fact
         return .Ok(.None)
     }
     let tag = places.witnessed_tag(country)
-    let culture_2d: Result<Option<str>, str> = match places.origins {
-        .Err(why) => .Err(why.clone())
-        .Ok(origins) => if origins.get_view(slot) is .Some(held) { .Ok(if held.culture_2d.is_empty() { .None } else { .Some(held.culture_2d.clone()) }) } else { .Err("${if tag is .Ok(known) { known.clone() } else { "the country" }} has no recorded appearance, so its 2D culture is unknown") }
-    }
+    let culture_2d: Result<Option<str>, str> = if lent_ok(places.origins) is .Some(origins) {
+        if origins.get_view(slot) is .Some(held) { .Ok(if held.culture_2d.is_empty() { .None } else { .Some(held.culture_2d.clone()) }) } else { .Err("${if tag is .Ok(known) { known.clone() } else { "the country" }} has no recorded appearance, so its 2D culture is unknown") }
+    } else { .Err(why_not(places.origins)) }
     .Ok(.Some(facts.kit.DesignOwner { place: places.place(country), technology_tag: places.technology_tag(slot, country), tag, culture_2d }))
 }
 /// The country that a country made by a civil war came from, or itself.
 priv fn Places.first_owner(places: Places, slot: u32) -> Result<(u32, u32), str> {
-    let origins: view Map<u32, Origin> = match places.origins {
-        .Ok(held) => held
-        .Err(why) => return .Err("$why, so the original tag is unknown")
-    }
+    let .Some(origins) = lent_ok(places.origins) else { return .Err("${why_not(places.origins)}, so the original tag is unknown") }
     let .Some(origin) = origins.get_view(slot) else { return .Err("country slot $slot has no recorded appearance") }
     let reference = number_of(origin.reference)?
     if reference > 0 {
@@ -294,10 +293,7 @@ priv fn Places.technology_tag(places: Places, slot: u32, country: u32) -> Result
     }
 }
 priv fn Places.first_tag(places: Places, slot: u32, country: u32) -> Result<str, str> {
-    let origins: view Map<u32, Origin> = match places.origins {
-        .Ok(held) => held
-        .Err(why) => return .Err("$why, so the original tag is unknown")
-    }
+    let .Some(origins) = lent_ok(places.origins) else { return .Err("${why_not(places.origins)}, so the original tag is unknown") }
     let .Some(origin) = origins.get_view(slot) else {
         return .Err("${places.witnessed.get_cloned(country) ?? "the country"} has no recorded appearance, so its original tag is unknown")
     }

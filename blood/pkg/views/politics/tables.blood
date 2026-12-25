@@ -1,0 +1,185 @@
+/// What stability is made of, as bars, and two tables of countries: when each votes next, and which governments live abroad.
+namespace views.politics
+
+priv const NO_FACTORS: str = "No stability factors recorded"
+priv const EFFECT_FORMAT: value.format.Format = .Number(value.format.NumberFormat { decimals: 2, signed: true, percent: .Fraction })
+priv const WHOLE_FORMAT: value.format.Format = .Number(value.format.NumberFormat { decimals: 2, percent: .Fraction })
+fn stability_factors_sheet() -> views.shared.Sheet {
+    views.shared.Sheet { kind: "stability", view: "factors", title: STABILITY_TITLE, label: "Factors", family: .Bars, offers: [views.shared.country_option()], prompt: country_prompt(STABILITY_PROMPT) }
+}
+/// A bar of the net: `size` puts the strongest first, those of equal strength by their keys.
+priv struct FactorBar { size: Option<value.number.Fixed>, key: str, name: value.Value<value.Text>, effect: value.Value<value.number.Fixed> }
+/// A section for stability and one for war support: the whole in the heading, and a bar for each thing that adds to it or takes from it.
+fn stability_factors(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(0)?
+    let slot = views.shared.chosen_slot(options, on.world)?
+    work.has_countries(on)
+    let rows: Vec<widget.bars.BarRow> = []
+    for measure in [facts.politics.StabilityMeasure.Stability, .WarSupport] {
+        let (label, icon): (str, str) = if measure == .Stability { ("Stability", STABILITY_ICON) } else { ("War Support", WAR_SUPPORT_ICON) }
+        let (from, to) = facts.politics.factors_of(work.answer(0)?, slot, measure)
+        let own_rows: Vec<u32> = [row.to_u32() for row in from..to]
+        let names = views.shared.Work.names(on, mut work, 0, own_rows)?
+        let answer = work.answer(0)?
+        let whole: Option<value.Value<value.number.Fixed>> = .None
+        let bars: Vec<FactorBar> = []
+        for row in from..to {
+            let effect = answer.figure(facts.politics.FACTOR_VALUE, row)
+            if whole is .None && whole_at(answer, facts.politics.FACTOR_KIND, row) == .Some(std.arena.Ordinal.index(facts.politics.StabilityPart.Total).to_i64()) { whole = .Some(effect); continue }
+            let size: Option<value.number.Fixed> = if effect.figure() is .Some(own) { try own.abs() } else { .None }
+            bars.push(FactorBar { size, key: facts.politics.stability_parts_key(answer, row), name: text_or(names, 0, row - from, facts.politics.FACTOR_NO_NAME), effect })
+        }
+        let .Some(total) = whole else { continue }
+        bars.sort_by { a, b => stronger(a.size, b.size).then(a.key.cmp(b.key)) }
+        let heading = value.Text.of("$label · ${shown_figure(total, WHOLE_FORMAT)}") catch { value.Blank {} => continue }
+        rows.push(widget.bars.BarRow.section(label, heading, .Some(facts.shared.sprite(icon, label))))
+        if bars.is_empty() {
+            let why = (try value.Reason.label(facts.politics.FACTORS_UNRECORDED)).ok() ?? value.Reason.of(facts.politics.FACTORS_UNRECORDED)
+            rows.push(widget.bars.BarRow { key: value.RowKey.of("$slot/${std.arena.Ordinal.index(measure)}/total"), name: value.not_recorded(why), figure: .Some(total) })
+        }
+        for bar in bars { rows.push(widget.bars.BarRow { key: value.RowKey.of(bar.key), name: bar.name.clone(), figure: .Some(bar.effect.clone()) }) }
+    }
+    if rows.is_empty() { fail views.shared.not_recorded(NO_FACTORS) }
+    let spec = widget.bars.Spec { form: .Net, label: "Effect", format: EFFECT_FORMAT, sides: ("In", "Out"), balance: true }
+    widget.bars.Bars.of(on.hour(), spec, rows, .None) catch { why => fail views.shared.not_built(why.why) }
+}
+/// The larger one first, and one that is not known last.
+priv fn stronger(a: Option<value.number.Fixed>, b: Option<value.number.Fixed>) -> Ordering {
+    let .Some(own) = a else { return if b is .Some(_) { .Greater } else { .Equal } }
+    let .Some(other) = b else { return .Less }
+    if own > other { .Less } else if other > own { .Greater } else { .Equal }
+}
+/// A figure as a heading writes it; one that is missing leaves its place empty.
+priv fn shown_figure(own: value.Value<value.number.Fixed>, format: value.format.Format) -> str {
+    let .Some(amount) = own.figure() else { return "" }
+    let shown = value.format.format_shown(amount, format) catch { _ => return "" }
+    if own is .Part { bound: .AtLeast, .. } { "$shown${value.format.AT_LEAST}" } else { shown }
+}
+
+priv const NO_SCHEDULE: str = "The recording holds no election schedule for this country at this hour."
+priv const VOTED_BACKWARDS: str = "The next election is not after the last election."
+fn next_elections_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "next-elections", view: "default", title: "Next Elections", label: "Table", family: .Table, offers: [views.shared.countries_option()] } }
+/// The soonest first. It counts the days from the hour, so it is made once a day; it has as many rows as countries vote.
+fn next_elections(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model fails { views.shared.Fault } {
+    work.has_countries(on)
+    counts_days(mut work, 0)
+    let answer = work.answer(0)?
+    let table = widget.table.Builder.new(on.hour())
+    let country = table.names("country", "Country")
+    table.pin(country)
+    let term = table.figures("term", "Term Served", .Progress)
+    let days = table.figures("days", "Days", .Integer)
+    let next = table.dates("next", "Election")
+    for column in [term.at, days.at] { table.columns[column].has_bars = true }
+    table.columns[next.at].can_hide = false
+    table.sort(days, .Ascending)
+    views.shared.rank_countries(options, on, answer, mut table)
+    let shown = views.shared.contenders(options, on.world, answer, [])
+    for own in shown.rows {
+        let row = own.to_u64()
+        let slot = answer.keys[row].high.to_u32()
+        let key: str = if on.world.key(slot) is .Some(told) { told.to_owned() } else { "#$slot" }
+        let (last, then) = (views.shared.figure_at(answer, facts.politics.ELECTION_LAST, row, NO_SCHEDULE), views.shared.figure_at(answer, facts.politics.ELECTION_NEXT, row, NO_SCHEDULE))
+        let (served, left) = term_and_days(last, then, on.hour())
+        let line = widget.table.Line.new(key)
+        line.put(country, views.shared.country_cell(on, options, slot))
+        line.amount(term, served)
+        line.amount(days, left)
+        line.put(next, widget.table.Moment { hour: then })
+        line.info.country = .Some(views.shared.tag_part(key).to_owned())
+        line.info.tips = [widget.table.TipLine.words("Election Interval", every_months(views.shared.figure_at(answer, facts.politics.ELECTION_INTERVAL, row, NO_SCHEDULE)))]
+        table.push(move line)
+    }
+    for tag in shown.missing {
+        let why = "More than one country is listed for $tag at this hour."
+        let none: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(why))
+        let line = widget.table.Line.new(tag)
+        line.put(country, views.shared.unheld_cell(on, tag, why))
+        line.amount(term, none)
+        line.amount(days, none)
+        line.put(next, widget.table.Moment { hour: none })
+        line.info.country = .Some(tag.clone())
+        table.push(move line)
+    }
+    if shown.rows.is_empty() && shown.missing.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Upcoming Elections" }) }
+    views.shared.built(move table)?
+}
+/// How much of the term has passed, by whole days, and how many days are left.
+fn term_and_days(last: value.Value<value.number.Fixed>, next: value.Value<value.number.Fixed>, hour: i32) -> (value.Value<value.number.Fixed>, value.Value<value.number.Fixed>) {
+    let .Some(voting) = whole_hour(next) else { return (as_missing(next), as_missing(next)) }
+    let left: value.Value<value.number.Fixed> = .Known(value.number.Fixed.integer(std.num.max(day_of(voting) - day_of(hour.to_i64()), 0)))
+    let .Some(voted) = whole_hour(last) else { return (as_missing(last), left) }
+    if voting <= voted { return (value.not_recorded(value.Reason.of(VOTED_BACKWARDS)), left) }
+    let span = voting - voted
+    let passed = std.num.clamp(day_of(hour.to_i64()) * HOURS_A_DAY - voted, 0, span)
+    let share: Option<value.number.Fixed> = try value.number.Fixed.from_i64(passed * 10_000 / span, 2)
+    (if share is .Some(own) { .Known(own) } else { value.not_recorded(value.Reason.of(NO_SCHEDULE)) }, left)
+}
+priv fn whole_hour(own: value.Value<value.number.Fixed>) -> Option<i64> { if own.figure() is .Some(amount) { whole_of(amount) } else { .None } }
+priv fn as_missing(own: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { value.not_recorded(if own is .Absent { reason, .. } { reason.clone() } else { value.Reason.of(NO_SCHEDULE) }) }
+priv fn every_months(interval: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    if interval is .Known(amount) && whole_of(amount) is .Some(months) { return own_words(if months == 1 { "Every 1 month" } else { "Every $months months" }) }
+    value.not_recorded(if interval.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_SCHEDULE) })
+}
+
+priv const NO_EXILE_READING: str = "The recording holds no exile reading for this country at this hour."
+fn governments_in_exile_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "governments-in-exile", view: "default", title: "Governments In Exile", label: "Table", family: .Table, offers: [views.shared.countries_option()] } }
+/// Chosen countries are shown as guests and as hosts. The hover card says when the figures were read, if that was before this hour.
+fn governments_in_exile(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let rows = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let table = widget.table.Builder.new(on.hour())
+    let country = table.names("country", "Country")
+    table.columns[country.at].short = .Some("Flag")
+    table.pin(country)
+    let host = table.names("host", "Host")
+    let legitimacy = table.figures_as("legitimacy", "Legitimacy", .Number(value.format.NumberFormat { decimals: 0, percent: .Points }), .Track)
+    table.columns[legitimacy.at].short = .Some("Legit.")
+    let manpower = table.figures("manpower", "Manpower", .Integer)
+    table.columns[manpower.at].has_bars = true
+    let cap = table.figures("manpower-cap", "Cap", .Integer)
+    let air = table.figures("air-crews", "Air Crews", .Integer)
+    let leaders = table.figures("leaders", "Army Leaders", .Integer)
+    table.columns[leaders.at].short = .Some("Leaders")
+    table.sort(manpower, .Descending)
+    if views.shared.withheld(answer.population) is .Some(why) { table.warn(why) }
+    let chosen = options.countries(views.shared.COUNTRIES)
+    // How many are shown, and the last hour in which figures of theirs were read.
+    let (count, latest): (u64, i32) = (0, std.i32.MIN)
+    for row in 0..answer.keys.len() {
+        // The country's own tag and its host's, as people read them.
+        let tags = [text_or(names, 1, row, NO_EXILE_READING), text_or(names, facts.politics.EXILE_HOST_TAG_TEXT, row, NO_EXILE_READING)]
+        if !chosen.is_empty() && !tags.any({ tag => tag.measured() is .Some(own) && chosen.any({ one => one == own.text() }) }) { continue }
+        let slot = answer.keys[row].high.to_u32()
+        let key: str = if on.world.key(slot) is .Some(told) { told.to_owned() } else { "#$slot" }
+        let rightful = views.shared.figure_at(answer, facts.politics.EXILE_LEGITIMACY, row, NO_EXILE_READING)
+        let line = widget.table.Line.new(key)
+        line.put(country, views.shared.country_cell(on, options, slot))
+        line.put(host, views.shared.who_cell(names, row, facts.politics.EXILE_HOST_TEXT, .None, .Some(facts.politics.EXILE_HOST_ART)))
+        let bar = share_of_hundred(rightful)
+        line.put(legitimacy, widget.table.Figure { amount: rightful, bar })
+        line.amount(manpower, views.shared.figure_at(answer, facts.politics.EXILE_MANPOWER, row, NO_EXILE_READING))
+        line.amount(cap, views.shared.figure_at(answer, facts.politics.EXILE_MANPOWER_CAP, row, NO_EXILE_READING))
+        line.amount(air, views.shared.figure_at(answer, facts.politics.EXILE_AIR_CREWS, row, NO_EXILE_READING))
+        line.amount(leaders, views.shared.figure_at(answer, facts.politics.EXILE_LEADERS, row, NO_EXILE_READING))
+        line.info.country = .Some(views.shared.tag_part(key).to_owned())
+        if hour_at(answer, facts.politics.EXILE_READ_HOUR, row) is .Some(read) {
+            latest = std.num.max(latest, read)
+            if read < on.hour() { line.info.tips = [widget.table.TipLine.words("Resources last read", own_words(value.date.format_day(read)))] }
+        }
+        table.push(move line)
+        count += 1
+    }
+    if count == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Governments In Exile" }) }
+    // What was read in this hour is news no more in the next.
+    if latest >= on.hour() { work.at_this_hour() } else if latest > std.i32.MIN { work.held = work.held.and(record.hour.Held { from: latest + 1, until: std.i32.MAX }) }
+    views.shared.built(move table)?
+}
+/// 55.5 percent as 0.555 of its track.
+priv fn share_of_hundred(percent: value.Value<value.number.Fixed>) -> Option<value.Value<value.number.Fixed>> {
+    let own = percent.figure()?
+    let share: Option<value.number.Fixed> = try value.number.Fixed.from_wide(own.units(), own.scale() + 2)
+    if share is .Some(part) { .Some(.Known(part)) } else { .None }
+}

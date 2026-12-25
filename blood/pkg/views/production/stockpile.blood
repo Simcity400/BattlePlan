@@ -1,0 +1,112 @@
+/// Equipment Stockpile: what a country has in store of each type and design, what its lines make a day, what it needs and what is left; and
+/// one of these over time.
+namespace views.production
+
+const STOCKPILE_CHOOSE: str = "Choose a country to see its equipment stockpile."
+/// The measure of the chart: what is in store, or what is left as a share of the need.
+const STOCK_MEASURE: str = "measure"
+const IN_STOCK: str = "stock"
+const OF_NEED: str = "share"
+const STORED_LABEL: str = "Stored"
+const OF_NEED_LABEL: str = "Surplus Or Shortage, Share Of Need"
+const NO_STOCK: str = "No stockpile reading for this equipment type at this hour"
+priv const NO_STOCK_NAME: str = "The recording holds no name for this equipment type."
+priv const OF_THE_TYPE: str = "Kept for the whole equipment type"
+
+/// Asks the stockpile of the country, as question 0.
+fn ask_stockpile(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) { let _ = asks.rows_of_country(.EquipmentStockpile, options, on) }
+/// The key of the type that a design's row stands below, and the number of the design, out of `GER#1/t#5031/v#77309411334`. Nothing for a
+/// type.
+fn design_in_stock(key: str) -> Option<(str, str)> {
+    let .Ok(at) = try std.text.rfind(key, "/v#") else { return .None }
+    .Some(("${key[..at]}", "${key[at + 3..]}"))
+}
+fn stockpile_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = listed_rows(options, on, 0, work)?
+    let columns = work.columns(0)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    work.has_countries(on)
+    let answer = work.answer(0)?
+    // Designs of one name below one type are told apart by who made them.
+    let designs: Vec<Option<(str, str)>> = [design_in_stock(key) for key in keys]
+    let called: Vec<Option<str>> = [if names.texts[facts.production.STOCK_NAME][place] is .Some(own) { text_of_name(own) } else { .None } for place in 0..rows.len()]
+    let same_name: Map<(str, str), u64> = Map.new()
+    let parents: Set<str> = Set.new()
+    for place in 0..rows.len() {
+        let .Some(design) = designs[place] else { continue }
+        let _ = parents.insert(design.0.clone())
+        if called[place] is .Some(name) {
+            let key = (design.0.clone(), name.clone())
+            let count = same_name.get_cloned(key) ?? 0
+            same_name.insert(key, count + 1)
+        }
+    }
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Equipment Type", "Equipment Types"))
+    let first = table.names("item", "Equipment")
+    table.pin(first)
+    let made = table.figures("produced", "Output Per Day", .Decimal1)
+    let held = table.figures("stored", columns.column("stored").label, .Integer)
+    let needed = table.figures("need", columns.column("need").label, .Decimal1)
+    let left = table.figures_as("balance", columns.column("balance").label, .Number(value.format.NumberFormat { decimals: 1, signed: true }), .TwoWay)
+    table.columns[made.at].short = .Some("Output/Day")
+    table.columns[held.at].short = .Some("Held")
+    table.columns[left.at].short = .Some("Net")
+    table.columns[made.at].priority = 3
+    table.columns[held.at].priority = 1
+    table.columns[needed.at].priority = 2
+    table.columns[left.at].priority = 1
+    for column in [held, left] { table.columns[column.at].can_hide = false }
+    for column in [needed, left] { table.columns[column.at].inapplicable = .Some("") }
+    for column in [made, held, needed, left] {
+        table.columns[column.at].unit = .Some("Units")
+        table.fill(column, missing_figure(NO_STOCK))
+    }
+    table.sort(left, .Ascending)
+    let of_type: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of(OF_THE_TYPE))
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let line = widget.table.Line.new(keys[place])
+        let who = pictured(names, facts.production.STOCK_NAME, facts.production.STOCK_ART, place, NO_STOCK_NAME)
+        line.amount(held, views.shared.figure_at(answer, facts.production.IN_STORE, row, NO_STOCK))
+        line.amount(made, views.shared.figure_at(answer, facts.production.MADE_A_DAY, row, NO_STOCK))
+        if designs[place] is .Some(design) {
+            let origin: Option<u32> = if !answer.is_nothing(facts.production.DESIGN_ORIGIN, row) && answer.figure(facts.production.DESIGN_ORIGIN, row) is .Known(_) { .Some(answer.figures[facts.production.DESIGN_ORIGIN].units[row].to_u32()) } else { .None }
+            let is_twice = if called[place] is .Some(name) { (same_name.get_cloned((design.0.clone(), name.clone())) ?? 0) > 1 } else { false }
+            if is_twice { who.sub = .Some(if origin is .Some(slot) { on.world.who(slot).name } else { words("#${design.1}") }) }
+            if origin is .Some(slot) {
+                let maker = on.world.who(slot)
+                line.info.tips = [widget.table.TipLine { art: maker.art.clone(), ..widget.table.TipLine.words(columns.column("origin").label, maker.name) }]
+            }
+            for column in [needed, left] { line.amount(column, of_type) }
+            line.info.parent = .Some(design.0.clone())
+        } else {
+            line.amount(needed, views.shared.figure_at(answer, facts.production.NEEDED, row, NO_STOCK))
+            line.amount(left, views.shared.figure_at(answer, facts.production.LEFT_OVER, row, NO_STOCK))
+            if parents.contains(keys[place]) { line.info.is_branch = true }
+        }
+        line.put(first, who)
+        table.push(move line)
+    }
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Equipment In Stockpile" }) }
+    views.shared.built(move table)?
+}
+
+/// Asks the lines, then as question 0 what the country has now and as 1 every type that ever was: they name the lines.
+fn ask_stockpile_time(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.lines(.EquipmentStockpile, views.shared.chart_reach(options, on.room))
+    let _ = asks.rows_of_country(.EquipmentStockpile, options, on)
+    let _ = asks.rows(.EquipmentTypeNames)
+}
+fn stockpile_time(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_share = options.choice(STOCK_MEASURE) == OF_NEED
+    let look = if is_share {
+        views.shared.ChartLook { measure: OF_NEED_LABEL.clone(), format: .Number(value.format.NumberFormat { decimals: 1, signed: true, percent: .Points }), scale: .Decimal(facts.production.NEED_SHARE_DECIMALS), absent: NO_STOCK.clone(), steps: true }
+    } else { views.shared.ChartLook { measure: STORED_LABEL.clone(), format: .Integer, scale: .Decimal(5), absent: NO_STOCK.clone(), steps: true } }
+    let lines = views.shared.LinesLook {
+        of: .Parts(views.shared.PartsLook { names: .Rows { ask: 0, otherwise: .Some(1) } }), balance: is_share
+        band: .Some(views.shared.PartBand { mask: facts.production.NEED_SHARE, value: if is_share { facts.production.NEED_SHARE } else { 0 } })
+    }
+    views.shared.chart_of(on, options, look, lines, 0, [], mut work)?
+}

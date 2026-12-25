@@ -1,0 +1,244 @@
+/// What the app's own detail windows show besides texts: whole tables of an hour, and the aircraft that can be chosen for the map.
+namespace campaign.content
+
+/// Why a window has no tables to show for an hour.
+@derive(Eq)
+pub enum NoFrame {
+    /// No run read the hour. The words are the recording's, or `hour was not recorded`.
+    Gap(str)
+    Refused(str)
+    /// The recorder has written the recording anew: open it again.
+    Rewritten
+}
+/// The tables of a line at an hour, and the hours in which nothing in them changes. A table that can't be read refuses only itself.
+pub fn frame_at(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, hour: i32, reads: [record.derive.Reads]) -> (record.derive.Frame, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } fails { NoFrame } {
+    let at = match line.place(hour) {
+        .At(at) => at
+        .Gap(gap) => fail .Gap(if gap.reason.is_empty() { NO_HOUR.clone() } else { gap.reason.clone() })
+        .Outside { first, last } => fail .Refused("outside the recorded hours $first to $last")
+        .Beyond { through } => fail .Refused("hours after $through are not recorded yet")
+    }
+    let (frame, held) = record.derive.read_frame(on, kept, reads, at)
+    for read in reads {
+        let .Some(table) = frame.table(read.table) else { continue }
+        if table.stand is .Unavailable { reason } && reason.starts_with(REWRITTEN) { fail .Rewritten }
+    }
+    (move frame, held)
+}
+/// How the reason begins when a section is not what the list of sections said (`record.hour.Damage.told_of`).
+priv const REWRITTEN: str = "revision rewritten: "
+
+// Aircraft
+
+const CANCELLED: str = "Aircraft catalogue cancelled"
+const NOT_INSTALLED: str = "Couldn\u{2019}t read aircraft from the current game installation: "
+const NO_DESIGNS: str = "Couldn\u{2019}t read aircraft from the recording: "
+const OUTSIDE_STACK: str = "This installed model\u{2019}s mod is outside the recording\u{2019}s stack."
+
+/// The aircraft that the map's list offers.
+pub struct Aircraft { pub recording: content.aircraft.RecordingIndex, pub shown: content.aircraft.model.CatalogueIndex }
+/// `revision`: names the state of the recording. `before`: what was read of it before; it is taken over if it is of the same state and
+/// the same files. `with_installed`: also those of mods that the recording was not made with, marked as such. Each of these mods is laid
+/// over `files` in turn, so give files of their own then. Not in a frame: it reads the game's models.
+pub fn Aircraft.read(mut own: Content, mut files: Files, on: record.file.Recording, kept: record.hour.Kept, revision: str, move before: Option<Aircraft>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Aircraft needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    if files.refusal() is .None || files.mounts.is_empty() { return Aircraft.read_with(mut own, mut files, on, kept, revision, move before, with_installed, places, stop)? }
+    // Names and definitions are withheld, but the aircraft can be chosen, as in the Rust app.
+    let despite = Content.despite(files) catch { content.Refused { why } => fail refusal("$NOT_INSTALLED$why") }
+    let read = try Aircraft.read_with(mut despite, mut files, on, kept, revision, move before, with_installed, places, stop)
+    despite.close()
+    (move read)?
+}
+priv fn Aircraft.read_with(mut own: Content, mut files: Files, on: record.file.Recording, kept: record.hour.Kept, revision: str, move before: Option<Aircraft>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Aircraft needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    check_cancelled(stop)?
+    own.read(files, [.Texts, .Sprites, .Keys], stop) catch { failure => fail refusal("$NOT_INSTALLED${failure.why}") }
+    let warnings = own.catalogue_warnings()
+    let key = {
+        let layers = files.art_layers() catch { refused => fail refusal("$NOT_INSTALLED${refused.why}") }
+        (layers.without_overlays() ?? layers).art_stack_key()
+    }
+    // An empty language does no harm, but texts that can't be read end it here.
+    let _ = own.with_any_texts({ _ => Result<(), content.Refused>.Ok(()) }) catch { content.Refused { why } => fail refusal("$NOT_INSTALLED$why") }
+    let held: Option<content.aircraft.RecordingIndex> = .None
+    match move before {
+        .Some(old) => {
+            let Aircraft { recording, .. } = move old
+            if recording.recording_revision == revision && recording.recorded_stack_key == key { held = .Some(recording) }
+        }
+        .None => ()
+    }
+    let recording = match move held {
+        .Some(index) => index
+        .None => {
+            let designs = recorded_designs(on, kept, files.identity, revision, stop) catch { content.Refused { why } => fail refusal(if why == CANCELLED { why } else { "$NO_DESIGNS$why" }) }
+            own.recording_index(files, designs)?
+        }
+    }
+    check_cancelled(stop)?
+    let shown = own.with_any_texts({ texts => .Ok(presented(recording, files, texts, own.language, warnings)) })?
+    if !with_installed { return Aircraft { recording, shown } }
+    let expanded = own.with_mods(mut files, recording, shown, places, stop)?
+    Aircraft { recording, shown: expanded }
+}
+priv fn check_cancelled(stop: content.layers.Stop) fails { content.Refused } { if stop.requested() { fail refusal(CANCELLED.clone()) } }
+
+/// What the readers of texts and of the interface had to say, in the Rust app's words.
+fn Content.catalogue_warnings(own: Content) -> Vec<str> {
+    let warnings: Vec<str> = []
+    let counts: Result<[u64; 3], content.Refused> = try own.with_any_texts({ texts => .Ok([texts.logged.len(), texts.refused.len(), texts.duplicates.len()]) })
+    if counts is .Ok(found) {
+        let labels: [str; 3] = ["logged localisation diagnostics", "refused localisation forms", "duplicate localisation keys"]
+        for at in 0..3u64 { if found[at] > 0 { warnings.push("Recorded content contains ${found[at]} ${labels[at]}.") } }
+    }
+    let refused: Result<Vec<str>, content.Refused> = try own.ask(.Sprites) { piece => match piece { .Sprites(held) => .Ok(held.view().set.refused.clone()), _ => .Err(piece.refusal()) } }
+    if refused is .Ok(lines) && !lines.is_empty() { warnings.push("Recorded content contains ${lines.len()} refusals in its interface files: ${std.text.join(lines, "; ")}.") }
+    warnings
+}
+priv fn Content.recording_index(own: Content, files: Files, designs: content.aircraft.RecordedDesigns) -> content.aircraft.RecordingIndex needs { Reading } fails { content.Refused } {
+    let layers = files.art_layers()?
+    let products: Result<content.names.key_name_products.KeyNameProducts, content.Failure> = own.parts.look(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products { .Ok(read) => .Ok(read.clone()), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
+    } }
+    own.with_any_texts({ texts => .Ok(content.aircraft.RecordingIndex.build(designs, layers, products, .Some(texts))) })?
+}
+priv fn presented(recording: content.aircraft.RecordingIndex, files: Files, texts: content.texts.localisation.Localisation, language: str, warnings: Vec<str>) -> content.aircraft.model.CatalogueIndex needs { Reading } {
+    // Whoever calls has read from these files before.
+    let layers = files.art_layers() catch { content.Refused { why } => return content.aircraft.model.CatalogueIndex.new(content.aircraft.model.PresentationVersion { recording_revision: recording.recording_revision.clone(), content_stack_key: recording.recorded_stack_key, visual_mods: [], visual_revision: "", language: language.clone() }, [], [], [why]) }
+    recording.presented(content.aircraft.PresentationInput { layers, localisation: .Some(texts), language: language.clone(), visual_mods: [], visual_revision: "", visual_warnings: warnings.clone() })
+}
+
+/// The list with the aircraft of all installed mods that the recording was not made with. They can be looked at, not flown.
+priv fn Content.with_mods(own: Content, mut files: Files, recording: content.aircraft.RecordingIndex, base: content.aircraft.model.CatalogueIndex, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> content.aircraft.model.CatalogueIndex needs { Reading } fails { content.Refused } {
+    let mods = content.layers.visual.installed(places, stop) catch { failure => fail refusal("Couldn't list installed mods: ${failure.why}") }
+    let entries: Vec<content.aircraft.model.AircraftEntry> = [base.entry(at).to_owned() for at in 0..base.len()]
+    let origins: Vec<content.aircraft.model.Origin> = base.origins().to_vec()
+    let warnings: Vec<str> = base.warnings().to_vec()
+    let recorded: Vec<str> = []
+    for origin in base.origins() { if origin is .Mod { id, .. } { recorded.push(id.clone()) } }
+    for item in mods {
+        check_cancelled(stop)?
+        if item.problem is .Some(_) || recorded.contains(item.recorded_id) || recorded.contains(item.id) { continue }
+        let choice = content.layers.visual.Choice { id: item.id.clone(), name: item.name.clone() }
+        match (try own.entries_of(mut files, recording, choice, places, stop, mut warnings)) {
+            .Err(failure) => {
+                if stop.requested() { fail refusal(failure.why.clone()) }
+                warnings.push(failure.why.clone())
+            }
+            .Ok(found) => for entry in found {
+                if entry.origin is .Some(origin) { origins.push(origin.clone()) }
+                let shown = entry.clone()
+                if shown.refusal is .None { shown.refusal = .Some(content.aircraft.model.Refusal { kind: .OutsideReplay, reason: OUTSIDE_STACK.clone() }) }
+                entries.push(shown)
+            }
+        }
+    }
+    files.show_nothing(places, stop)
+    content.aircraft.model.CatalogueIndex.new(base.version(), entries, origins, warnings)
+}
+priv fn Content.entries_of(own: Content, mut files: Files, recording: content.aircraft.RecordingIndex, choice: content.layers.visual.Choice, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut warnings: Vec<str>) -> Vec<content.aircraft.model.AircraftEntry> needs { Reading } fails { content.Failure } {
+    if files.mounts.is_empty() { return [] }
+    let plan = content.layers.visual.mount_aircraft_catalogue(mut files.mounts[0], places, choice, [], stop) catch { failure => fail content.Failure { cause: failure.cause, why: "Couldn't read ${choice.name}: ${failure.why}" } }
+    if plan.order.is_empty() {
+        warnings.append_cloned(plan.warnings)
+        return []
+    }
+    let layers = files.mounts[0].layers().stopped_by(stop)
+    let read: Result<Result<Vec<content.aircraft.model.AircraftEntry>, content.Failure>, content.Refused> = try own.with_any_texts({ texts =>
+        let input = content.aircraft.PresentationInput { layers, localisation: .Some(texts), language: own.language.clone(), visual_mods: [], visual_revision: plan.revision.clone(), visual_warnings: plan.warnings.clone() }
+        .Ok(try content.aircraft.installed_entries(recording, input, "visual:${choice.id}"))
+    })
+    match move read {
+        .Ok(.Ok(found)) => found
+        .Ok(.Err(failure)) => fail content.Failure { cause: failure.cause, why: "Couldn't read aircraft from ${choice.name}: ${failure.why}" }
+        .Err(refused) => fail content.Failure.invalid("Couldn't read aircraft from ${choice.name}: ${refused.why}")
+    }
+}
+/// Takes away what was shown over the recorded files.
+priv fn Files.show_nothing(mut files: Files, places: content.layers.ResolveOptions, stop: content.layers.Stop) needs { Reading } {
+    if files.mounts.is_empty() { return }
+    let _ = try content.layers.visual.apply(mut files.mounts[0], places, [], [], stop)
+}
+
+// The designs of a recording
+
+/// What a row of the designs says: the number of the equipment's name, the model, and the names it goes by.
+@derive(Eq)
+priv struct DesignRow { equipment: Option<u32>, model: Vec<u8>, labels: Vec<Vec<u8>> }
+/// The designs of some hours, with the words that those hours have.
+priv struct DesignHours { rows: Vec<DesignRow>, words: Map<u32, str> }
+
+const DESIGN_COLUMNS: [facts.kit.Field; 4] = [facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("explicit_entity"), facts.kit.VARIANT_DEFINITIONS.field("display_name"), facts.kit.VARIANT_DEFINITIONS.field("variant_name")]
+/// All designs with a model of their own, of every run and hour. The runs are read side by side.
+priv fn recorded_designs(on: record.file.Recording, kept: record.hour.Kept, identity: record.identity.Identity, revision: str, stop: content.layers.Stop) -> content.aircraft.RecordedDesigns needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let mods: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for layer in identity.mods { mods.insert(layer.id.clone(), layer.display_name.clone()) }
+    let runs: Vec<u64> = [at for at in 0..on.runs.len() if on.runs[at].directory.first <= on.runs[at].directory.through]
+    let read = std.tasks.par_map_dynamic(runs, 1) { at => try designs_in(on, kept, on.runs[at], stop) }
+    let found = content.aircraft.DesignRows.default()
+    for one in move read {
+        for hours in (move one)? {
+            for row in hours.rows {
+                let kind: str = if row.equipment is .Some(token) { hours.words.get_cloned(token) ?? "" } else { "" }
+                found.note(kind, row.model, row.labels)
+            }
+        }
+    }
+    found.designs(revision, mods, identity.language, [])
+}
+priv fn designs_in(on: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, stop: content.layers.Stop) -> Vec<DesignHours> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let .Some(designs) = run.directory.table(.Recorded(facts.kit.VARIANT_DEFINITIONS.id)) else { return [] }
+    let .Some(words) = run.directory.table(.Recorded(facts.kit.LEXICAL_TOKENS.id)) else { return [] }
+    let found: Vec<DesignHours> = []
+    let spelled = stood_parts(words, run.directory.first, run.directory.through)
+    for part in stood_parts(designs, run.directory.first, run.directory.through) {
+        for other in spelled {
+            let (first, last) = (std.num.max(part.first, other.first), std.num.min(part.last, other.last))
+            if !part.whole || !other.whole || first > last { continue }
+            check_cancelled(stop)?
+            found.push(DesignHours { rows: design_rows(on, kept, run.directory.run, first, last)?, words: words_at(on, kept, run.directory.run, last)? })
+        }
+    }
+    found
+}
+priv fn words_at(on: record.file.Recording, kept: record.hour.Kept, run: u32, hour: i32) -> Map<u32, str> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let planes = record.hour.read(on, kept, [wish_for(WORD)], [record.file.RunHour { run, hour }])
+    let words: Map<u32, str> = Map.new()
+    for (key, place) in shown_rows(on, kept, planes[0], facts.kit.LEXICAL_TOKENS)? {
+        if planes[0].columns[0].state(place) != .Value { continue }
+        if (try std.text.from_utf8_slice(planes[0].columns[0].bytes(place))) is .Ok(word) { words.insert(key.to_u32(), word) }
+    }
+    words
+}
+/// The rows as they stood at the first hour, and each as it stood after every change.
+priv fn design_rows(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32) -> Vec<DesignRow> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let wish = record.hour.Wish { table: .Recorded(facts.kit.VARIANT_DEFINITIONS.id), fields: [.Value(field.column) for field in DESIGN_COLUMNS], rows: .All }
+    let read = record.hour.steps(on, kept, [wish], run, first, last)
+    let steps: view record.hour.Steps = read[0]
+    if refused_standing(steps.start, facts.kit.VARIANT_DEFINITIONS) is .Some(why) { fail refusal(why) }
+    let rows: Vec<DesignRow> = []
+    let planes = steps.start.clone()
+    for place in 0..planes.len() { note_design(planes, place, mut rows) }
+    let hours: Vec<i32> = [step.hour for step in steps.alive.steps]
+    for column in steps.columns { for step in column.steps { hours.push(step.hour) } }
+    hours.sort()
+    hours.dedup()
+    for hour in hours {
+        let moved = record.hour.Moved.nothing()
+        if !planes.step(steps, hour, mut moved) { fail refusal("Recorded designs were not read whole: the design table changed as a whole inside hours $first to $last") }
+        let places = moved.alive.clone()
+        for column in moved.columns { places.append_copy(column) }
+        places.sort()
+        places.dedup()
+        for place in places { note_design(planes, place.to_u64(), mut rows) }
+    }
+    rows
+}
+priv fn note_design(planes: record.hour.Planes, place: u64, mut rows: Vec<DesignRow>) {
+    if !planes.shows(place) || planes.columns[1].state(place) != .Value { return }
+    let model = planes.columns[1].bytes(place)
+    if model.is_empty() { return }
+    let token: i64 = if planes.columns[0].state(place) == .Value { planes.columns[0].numbers[place] } else { -1 }
+    let row = DesignRow { equipment: if token >= 0 && token <= std.u32.MAX.to_i64() { .Some(token.to_u32()) } else { .None }, model: model.to_vec(), labels: [] }
+    for at in 2..4u64 { if planes.columns[at].state(place) == .Value { row.labels.push(planes.columns[at].bytes(place).to_vec()) } }
+    rows.push(row)
+}

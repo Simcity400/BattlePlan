@@ -212,6 +212,9 @@ pub struct Batch {
     moves: u64 = 0
     /// Rises whenever a free camera shows them otherwise.
     presented: u64 = 0
+    /// Rises whenever the clock of a sprite was set, and which sprites that were since the painter looked.
+    ticks: u64 = 0
+    ticked: Vec<u32> = []
 }
 
 pub fn Batch.new() -> Batch { Batch { numbers: Map.new(), places: Map.new(), icons: IconNumbers.new() } }
@@ -225,6 +228,7 @@ pub fn Batch.clear(mut batch: Batch) {
     batch.is_placed = false
     batch.next = 0
     batch.phase = .Loose
+    batch.ticked.clear()
     batch.painting += 1
 }
 
@@ -279,6 +283,20 @@ pub fn Batch.done(mut batch: Batch) {
         batch.painting += 1
     }
     batch.phase = .Done
+}
+/// Sets the clock of one sprite: it stands so many seconds behind where its animation began. The rest of the picture stays, so the painter
+/// changes a few numbers. A sprite without clocks, such as a text, has none to set.
+pub fn Batch.set_clock(mut batch: Batch, sprite: u64, seconds: f32) {
+    let .Some(exact) = batch.now.quads[sprite].exact else { return }
+    if exact.draw == NO_DRAW { return }
+    let own = batch.now.draws[exact.draw.to_u64()].constants
+    let (time, begun) = (own.start() + SPRITE_TIME.to_u64() / 4, own.start() + SPRITE_ANIMATION_TIME.to_u64() / 4)
+    if begun >= own.end() { return }
+    let now = batch.now.constants[begun] + seconds
+    if batch.now.constants[time].to_bits() == now.to_bits() { return }
+    batch.now.constants[time] = now
+    batch.ticks += 1
+    batch.ticked.push(sprite.to_u32())
 }
 fn Batch.is_open(batch: Batch) -> bool { batch.phase is .Standing | .Parted }
 

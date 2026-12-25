@@ -100,7 +100,7 @@ priv fn MadeLoad.place(load: MadeLoad, table: facts.kit.Table) -> u64 {
 
 /// The bytes of a cell. A list of channels holds the number only where the losses of `unbroken` belong: family 0 is the first channel of the menu
 /// and family 8 its eighth, because channel 3 stands apart; cause 2 of family 8, channel 10, is the first of the scenario's.
-priv fn bytes_of(table: facts.kit.Table, name: str, number: i64) -> Vec<u8> {
+priv fn cell_bytes(table: facts.kit.Table, name: str, number: i64) -> Vec<u8> {
     if name == "drain" { return if number == 0 { [] } else { std.bytes.of_str("equipment destruction first/branch interval is partial") } }
     let out = std.bytes.Bytes.new()
     if table.id == facts.kit.AIR_NAVAL_PATROL_HISTORIES.id && name == "menu" {
@@ -156,7 +156,7 @@ priv fn write_load(path: str, load: MadeLoad) needs { record.write.Writing } fai
                             writer.runs[at].states[table].set(row, field.column, if number == NONE { .Missing(record.file.NO_REASON.to_u32()) } else { .Number(number) })?
                         } else {
                             let name: str = if name_of(held.table, field, made.cells) is .Some(own) { made.cells[own].0.clone() } else { "" }
-                            let bytes = bytes_of(held.table, name, number)
+                            let bytes = cell_bytes(held.table, name, number)
                             writer.runs[at].states[table].set(row, field.column, .Bytes(bytes))?
                         }
                     }
@@ -196,7 +196,8 @@ priv fn doubted(path: str, load: MadeLoad) -> str needs { record.write.Writing }
     let .Some(join) = join_into(opened.lines[line], 1) else { return "no join" }
     if join.hour != SAVE || join.rereads { return "another join" }
     let letters: str = ""
-    for (letter, dataset) in ASKED { if !opened.goes_on(dataset, join) { letters.push(letter) } }
+    let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
+    for (letter, dataset) in ASKED { if !ground.goes_on(dataset, join) { letters.push(letter) } }
     letters
 }
 

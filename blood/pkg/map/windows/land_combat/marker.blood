@@ -1,0 +1,168 @@
+/// The card over the marker of a battle on land (Rust: `land_marker_tooltips::build`, `border_marker`).
+namespace map.windows.land_combat
+
+fn Land.battle_card(land: Land, mut speech: map.windows.land_combat.host.Speech, id: u64) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    if land.desk.engagements.provenance.limitation() is .Some(why) { out.refuse("land marker $id", why) }
+    match (try land.battle_text(mut speech, id, mut out.refused)) {
+        .Ok(body) => { out.body = body.clone() }
+        .Err(refusal) => out.refuse("land marker $id", refusal.why)
+    }
+    out
+}
+/// Who fights with how many divisions and how it goes, or only that the country knows nothing of it.
+priv fn Land.battle_text(land: Land, mut speech: map.windows.land_combat.host.Speech, id: u64, mut missing: std.BTreeMap<str, u64>) -> str fails { content.Refused } {
+    let words = land.words()
+    if map.windows.land_combat.texts.no_intel(words, land.desk.engagements.land(id))? is .Some(text) { return text }
+    let battle = told(try Battle.read(land.frame(), id))?
+    if battle.combats.is_empty() { fail content.Refused { why: "LandCombats lacks combat $id" } }
+    if battle.sides.is_empty() { fail content.Refused { why: "LandCombatSides lacks combat $id" } }
+    let member = land.membership(battle.sides[0])?
+    if battle.details.is_empty() { fail content.Refused { why: "LandCombatDetails lacks combat $id" } }
+    let scores = land.scores_of(battle)?
+    let text = "\n"
+    for side in 0u64..2 {
+        let is_attacker = side == 0
+        let countries: [u32] = if is_attacker { battle.sides[0].attacker_primary.view_of() } else { battle.sides[0].defender_primary.view_of() }
+        let count = if is_attacker { battle.combats[0].attackers.len() } else { battle.combats[0].defenders.len() }
+        let names = land.country_names(mut speech, countries)?
+        text = "$text${words.say(if is_attacker { "LAND_COMBAT_TOOLTIP_ATTACKER" } else { "LAND_COMBAT_TOOLTIP_DEFENDER" }, [("COUNT", .Int32(count.to_i32())), ("COUNTRIES", .Text(names))])?}\n"
+    }
+    text = "$text${map.windows.land_combat.texts.outlook(words, scores, member)?}"
+    if (try land.border_lines(mut speech, battle, mut text, mut missing)) is .Err(refusal) { map.windows.land_combat.texts.tally(mut missing, "land marker $id border-conflict tail: ${refusal.why}") }
+    text
+}
+/// The names of countries, each in the colour of names.
+priv fn Land.country_names(land: Land, mut speech: map.windows.land_combat.host.Speech, countries: [u32]) -> str fails { content.Refused } {
+    let names: Vec<str> = []
+    for country in countries {
+        let .Some(slot) = land.desk.links.slot(country) else { fail content.Refused { why: "CountryLinks lacks participant $country" } }
+        names.push("\u{11}Y${speech.names.name(land.frame(), land.words().texts, slot)?}\u{11}!")
+    }
+    std.text.join(names, ", ")
+}
+
+// What a border war decides
+
+/// Puts below a text what the country that looks wins and loses, where it takes part in a border war that decides anything. What stands there before something is refused stays, as in the app.
+priv fn Land.border_lines(land: Land, mut speech: map.windows.land_combat.host.Speech, battle: Battle, mut text: str, mut missing: std.BTreeMap<str, u64>) fails { content.Refused } {
+    let held = battle.details[0].border_war.require("LandCombatDetails.border_war") catch { record.Invalid { why } => fail content.Refused { why } }
+    let .Some(border) = lent(held) else { return }
+    let mine = land.border_side(border)?
+    let .Some(side) = mine else { return }
+    let (own, enemy): (view record.tables.domains.land.LandBorderWarSide, view record.tables.domains.land.LandBorderWarSide) = (border.sides[side], border.sides[other_side(side)])
+    let words = land.words()
+    for wins in [true, false] {
+        let own_event: view Vec<u8> = if wins { own.win_event } else { own.lose_event }
+        let enemy_event: view Vec<u8> = if wins { enemy.lose_event } else { enemy.win_event }
+        if own_event.is_empty() && enemy_event.is_empty() && border.transfer_state == 0 { continue }
+        text = "${map.base.with_newlines(text, 1)}\n"
+        text = "$text${words.say(if wins { "BORDER_CONFLICT_IF_YOU_WIN" } else { "BORDER_CONFLICT_IF_YOU_LOSE" }, [])?}\n"
+        if border.transfer_state != 0 {
+            let country = land.border_country(mut speech, if wins { own.country } else { enemy.country }, true)?
+            let state = land.border_state(if wins { enemy.state } else { own.state })?
+            text = "$text${words.say("BORDER_CONFLICT_CHANGE_STATE", [("STATE", .Text(state)), ("COUNTRY", .Text(country))])?}\n"
+        }
+        for is_ours in [true, false] {
+            let event: view Vec<u8> = if is_ours { own_event } else { enemy_event }
+            if event.is_empty() { continue }
+            let told_ = land.border_event(mut speech, border, if is_ours { side } else { other_side(side) }, event, !wins && !is_ours, mut missing)
+            if told_.is_empty() { continue }
+            if !is_ours {
+                let country = land.border_country(mut speech, enemy.country, false)?
+                text = "$text${words.say("BORDER_CONFLICT_FOR_ENEMY", [("COUNTRY", .Text(country))])?}\n"
+            }
+            text = "$text$told_"
+        }
+    }
+}
+/// The side of the country that looks. None: it takes no part, or nothing follows from the battle.
+priv fn Land.border_side(land: Land, border: record.tables.domains.land.LandBorderWarInputs) -> Option<u64> fails { content.Refused } {
+    let decides = border.transfer_state != 0
+    for own in border.sides { if !own.win_event.is_empty() || !own.lose_event.is_empty() { decides = true } }
+    if !decides { return .None }
+    for side in 0u64..2 { if land.is_border_viewer(border.sides[side].country)? { return .Some(side) } }
+    .None
+}
+priv fn Land.is_border_viewer(land: Land, country: i32) -> bool fails { content.Refused } {
+    let ours = land.desk.viewer.ours
+    if country.to_u32() == ours { return true }
+    if country == 0 || ours == 0 { return false }
+    land.border_slot(country)? == ours
+}
+priv fn Land.border_slot(land: Land, country: i32) -> u32 fails { content.Refused } {
+    let .Some(slot) = land.desk.links.slot(country.to_u32()) else { fail content.Refused { why: "CountryLinks lacks border country $country" } }
+    slot
+}
+/// A country with its flag, in brackets where it gets a state.
+priv fn Land.border_country(land: Land, mut speech: map.windows.land_combat.host.Speech, country: i32, gets_state: bool) -> str fails { content.Refused } {
+    let slot = land.border_slot(country)?
+    let name = speech.names.name(land.frame(), land.words().texts, slot)?
+    let flag = map.windows.land_combat.host.flag_in_text(land.desk.flags.key(country.to_u32())?)
+    if gets_state { "$name ($flag)" } else { "$name $flag" }
+}
+
+// What the events of a border war do
+
+/// What an event does for the side that gets it. Nothing where the player chooses, of an event that the enemy gets when he wins; else its title where nobody knows what is chosen.
+priv fn Land.border_event(land: Land, mut speech: map.windows.land_combat.host.Speech, border: record.tables.domains.land.LandBorderWarInputs, side: u64, id: Vec<u8>, enemy_wins: bool, mut missing: std.BTreeMap<str, u64>) -> str {
+    match (try land.event_lines(mut speech, border, side, id, enemy_wins, mut missing)) {
+        .Ok(text) => text
+        .Err(refusal) => {
+            map.windows.land_combat.texts.tally(mut missing, refusal.why)
+            ""
+        }
+    }
+}
+priv fn Land.event_lines(land: Land, mut speech: map.windows.land_combat.host.Speech, border: record.tables.domains.land.LandBorderWarInputs, side: u64, id: Vec<u8>, enemy_wins: bool, mut missing: std.BTreeMap<str, u64>) -> str fails { content.Refused } {
+    let (desk, words) = (land.desk, land.words())
+    speech.want_event(id)
+    let event = desk.event(id)?
+    let (own, enemy): (view record.tables.domains.land.LandBorderWarSide, view record.tables.domains.land.LandBorderWarSide) = (border.sides[side], border.sides[other_side(side)])
+    let graph = border_scopes(land.border_slot(own.country)?, own.state.to_u32(), land.border_slot(enemy.country)?, enemy.state.to_u32())
+    let plain = desk.telling(event.source, desk.viewer.ours)?
+    let telling = script.effects.Telling { events: true, nato_counters: desk.asked.nato, ..plain }
+    if event.refused is .Some(why) { fail content.Refused { why: why.clone() } }
+    if enemy_wins && event.options.len() >= 2 { return "" }
+    let text = ""
+    if event.options.len() < 2 {
+        text = tell_effects(telling, mut speech, event.immediate, mut graph, text, mut missing)
+        if event.options.len() == 1 { text = tell_effects(telling, mut speech, event.options[0], mut graph, text, mut missing) }
+    }
+    if event.options.len() >= 2 || enemy_wins && event.options.is_empty() {
+        match (try event_title(words, telling, mut speech, event, graph)) { .Ok(title) => { text = "$text$title" }, .Err(refusal) => map.windows.land_combat.texts.tally(mut missing, refusal.why) }
+    }
+    text
+}
+/// `text`, and below it what the effects do.
+priv fn tell_effects(telling: script.effects.Telling, mut speech: map.windows.land_combat.host.Speech, effects: [content.parser.Item], mut graph: script.triggers.EventScopes, text: str, mut missing: std.BTreeMap<str, u64>) -> str {
+    let described = telling.describe(mut speech.teller, mut speech.expander, effects, mut graph)
+    for (why, count) in described.refusals.entries_cloned() { missing.insert(why.clone(), (missing.get_cloned(why) ?? 0) + count) }
+    map.base.with_newlines("$text${script.effects.trim_description(described.text)}", 1)
+}
+priv fn event_title(words: map.windows.land_combat.texts.Wording, telling: script.effects.Telling, mut speech: map.windows.land_combat.host.Speech, event: content.events.Event, graph: script.triggers.EventScopes) -> str fails { content.Refused } {
+    let key = event.sole_title_key()?
+    let title = if key is .Some(own) { telling.texts.expand_in(mut speech.expander, words.token(own, [])?, graph)? } else { "" }
+    words.say("EFFECT_COUNTRY_EVENT", [("EVENT", .Text(title))])?
+}
+/// The scopes of such an event: the country and its state, then the enemy and his. Each country is sent the event by its state.
+priv fn border_scopes(own: u32, own_state: u32, enemy: u32, enemy_state: u32) -> script.triggers.EventScopes {
+    let scopes: Vec<script.triggers.EventScope> = []
+    for own_scope in [script.triggers.EventObject.Country(own), .Country(own), .State(own_state), .Country(enemy), .Country(enemy), .State(enemy_state)] { scopes.push(script.triggers.EventScope.of(own_scope)) }
+    scopes[0].root = .Scope(1)
+    scopes[0].r#from = .Scope(2)
+    scopes[2].r#from = .Scope(3)
+    scopes[3].root = .Scope(4)
+    scopes[3].r#from = .Scope(5)
+    script.triggers.EventScopes.new(scopes)
+}
+priv fn Land.border_state(land: Land, state: i32) -> str fails { content.Refused } {
+    let found: Option<record.tables.domains.world.StateRow> = told(try land.frame().find_available(state.to_u32().to_u64()))?
+    let .Some(row) = found else { fail content.Refused { why: "States lacks border state $state" } }
+    let texts: view content.texts.localisation.Localisation = land.words().texts
+    map.base.state_name(texts, land.part.language, row.id, row.custom_name, row.owner_name, { => land.file_state_name(row.id)? })?
+}
+priv fn Land.file_state_name(land: Land, state: u32) -> str fails { content.Refused } {
+    let .Some(own) = land.desk.world.basis().states.get(state) else { fail content.Refused { why: "content lacks border state $state" } }
+    match own.name_key { .Ok(key) => land.words().token(key, [])?, .Err(why) => fail content.Refused { why: why.clone() } }
+}

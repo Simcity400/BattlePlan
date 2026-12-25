@@ -1,0 +1,151 @@
+/// Every window over the map from one program, for the comparison with the Rust app.
+///
+/// `parity_map_windows GAME USER CACHE OUT DXC RECORDING HOUR CASES [WIDTH HEIGHT]`
+///
+/// CASES is a file with a window in each line, OUT a folder that gets a file for each, as reference/dump.rs writes them:
+///
+///     NAME battle ID [tactics]      a battle on land or at sea, or the result of one
+///     NAME at PROVINCE              the battle that is fought there
+///     NAME air REGION | state PROVINCE | sea REGION
+///     NAME picker | minimap X,Z,HEIGHT | find WORDS
+///     NAME list                     the battles and results of the hour, to choose from
+namespace parity_map_windows
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 8 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE OUT DXC RECORDING HOUR CASES [WIDTH HEIGHT]")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        if (try run(args)) is .Err(broken) {
+            std.sys.Stdio.eprintln("refused: ${broken.why}")
+            return 1
+        }
+        0
+    } } }
+}
+
+struct Broken { why: str }
+bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64, std.sys.Stdio, std.sys.Env }
+
+/// What every window works with.
+@derive(Copy)
+struct Bench {
+    basis: view map.world.Basis
+    ask: view map.world.LoadAsk
+    shaders: view shade.Store
+    installed: view exe.tables.Installed
+    args: view Vec<str>
+    screen: [u32; 2]
+}
+
+priv fn number_of(text: str) -> Option<i64> { content.parser.scan_i64(std.bytes.of_str(text)).stored() }
+priv fn millis_since(began: u64) -> str {
+    let tenths = (std.perf.now_ns() - began) / 100_000
+    "${tenths / 10}.${tenths % 10} ms"
+}
+
+priv fn run(args: Vec<str>) needs { All } fails { Broken } {
+    let installed = exe.tables.Tables.from_game(args[0]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, recorded) = mounted(args)?
+    // The program of the game that the recording was made with, as the app takes it.
+    if move recorded is .Some(tables) { installed = exe.tables.Installed { tables, read_whole: true } }
+    let screen: [u32; 2] = [1280, 720]
+    if args.len() > 9 && number_of(args[8]) is .Some(width) && number_of(args[9]) is .Some(height) { screen = [width.to_u32(), height.to_u32()] }
+    let ask = map.world.LoadAsk {
+        user_dir: args[1].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
+        opening: map.world.Opening { options: every_option(), placement: .None, viewport: screen, interface: true }
+    }
+    let shaders = shade.Store.open(args[4], .Some("${args[2]}/shaders"))
+    let read = try load_basis(move mount, ask, shaders)
+    match move read {
+        .Err(failure) => {
+            shaders.close()
+            fail failure
+        }
+        .Ok(basis) => {
+            let done = try with_card(Bench { basis, ask, shaders, installed, args, screen })
+            basis.close()
+            shaders.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+/// The files that the recording was made with, which it carries where they are not the installed ones.
+priv fn mounted(args: Vec<str>) -> (content.layers.Mount, Option<exe.tables.Tables>) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(args[5], .Today, mut unpacker) catch { _ => fail Broken { why: "cannot open ${args[5]}" } }
+    let read = try on.container.fact("session facts", mut unpacker)
+    let bytes: Vec<u8> = match move read { .Ok(.Some(fact)) => fact.bytes.clone(), .Ok(.None) => [], .Err(_) => [] }
+    on.close()
+    if bytes.is_empty() { fail Broken { why: "the recording carries no files" } }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length) catch { content.Failure { why, .. } => fail Broken { why } }
+    let tables: Option<exe.tables.Tables> = match pack.executable { .Ok(own) => (try exe.tables.Tables.from_recorded(own.view_of())).ok(), .Err(_) => .None }
+    let nothing = content.layers.Roster { dlc: [], mods: [] }
+    let loaded = content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "", declared_version: "", hash: layer.hash }) }
+    }
+    let mount = content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone() }) catch { content.Failure { why, .. } => fail Broken { why } }
+    for line in mount.lines { std.sys.Stdio.eprintln("files: $line") }
+    (move mount, move tables)
+}
+priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
+    let stop = content.layers.Stop.new()
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+}
+fn every_option() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+priv fn with_card(bench: Bench) needs { All } fails { Broken } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let done = try with_recording(bench, mut card)
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn with_recording(bench: Bench, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(bench.args[5], .Today, mut unpacker)
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[5]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let (parts, fault) = whole_map(bench, mut card)
+            let done: Result<(), Broken> = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try with_hour(bench, on, mut parts, mut card) }
+            parts.release()
+            on.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+/// Reads the whole still map.
+priv fn whole_map(bench: Bench, mut card: wgpu.Card) -> (map.world.Parts, Option<str>) needs { All } {
+    let parts = map.world.Parts.nothing()
+    let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    let read = try map.world.read_parts(given, map.world.later([]), arrivals)
+    let fault: Option<str> = if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        parts.arrive(mut card, move arrival) catch {
+            content.Failure { why, .. } => fault = .Some(why)
+            wgpu.CardFault { why, .. } => fault = .Some(why)
+        }
+    }
+    for refusal in parts.refusals() { std.sys.Stdio.eprintln("refused part: ${refusal.1}") }
+    (move parts, fault)
+}
