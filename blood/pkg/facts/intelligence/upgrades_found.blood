@@ -42,6 +42,7 @@ impl facts.sweep.Lasting for AgencyWork {
             && found.unnamed.all({ one => one.why.to_u64() < texts && are_hours(one.first, one.last, first, through) })
             && facts.sweep.is_sound_dark(found.dark, texts, first, through)
     }
+    fn memory(found: AgencyWork) -> u64 { facts.sweep.list_bytes(found.upgrades) + facts.sweep.list_bytes(found.held) + facts.sweep.list_bytes(found.works) + facts.sweep.list_bytes(found.unnamed) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
 }
 /// Whether something lasted from an hour of the run to another, or to its end.
 fn are_hours(from: i32, to: i32, first: i32, through: i32) -> bool { first <= from && from <= to && from <= through && (to <= through || to == facts.kit.STILL) }

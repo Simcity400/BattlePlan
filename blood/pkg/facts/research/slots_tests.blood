@@ -50,7 +50,8 @@ test "a slot shows how far its technology is, and an idle one what it saved" {
 test "slots that were read in part say why nobody knows them" {
     let desk = facts.intelligence.desk_for(slot_tables(110, 100, [], 90), 110)
     provide { facts.intelligence.Game(60) } {
-        for (read, inputs, why) in [(120i64, [slot(7, 0, "tanks")], NO_READ_BY_HOUR), (100, [slot(7, 1, "tanks")], SLOTS_INVALID), (100, [slot(7, 0, "tanks"), slot(9, 1, "guns")], SLOTS_INVALID)] {
+        let cases: Vec<(i64, Vec<(record.file.Key, Vec<facts.kit.Made>)>, str)> = [(120, [slot(7, 0, "tanks")], NO_READ_BY_HOUR), (100, [slot(7, 1, "tanks")], SLOTS_INVALID), (100, [slot(7, 0, "tanks"), slot(9, 1, "guns")], SLOTS_INVALID)]
+        for (read, inputs, why) in cases {
             let answer = research_slots(slot_tables(110, read, inputs, 90), desk, facts.intelligence.at(110), facts.kit.Which.countries([1]))
             if inputs.len() < 2 { assert answer.keys.len() == 1 && slots_unread(answer, 0) == .Some(why.clone()) }
             assert answer.held.holds(119) && answer.held.holds(120) == (read != 120)
@@ -73,12 +74,12 @@ priv fn list_of(slot: u64, technology: i64, own: [(u8, i64, i64, i64, i64)]) -> 
 
 test "the speed of a slot is what the game adds up for it" {
     let rows = list_of(OF_COUNTRY.to_u64(), 0, [(AHEAD_FACTOR, 200_000, 0, 0, 0), (MINIMUM_SPEED, 1_000, 0, 0, 0), (SHARING_MAXIMUM, 50_000, 0, 0, 0), (SHARING_MULTIPLIER, 0, 0, 0, 0), (COUNTRY_SPEED, 10_000, 0, 0, 0), (MODIFIER_METADATA, 0, 0, 0, 4)])
-    for row in list_of(0, 905, [(TECHNOLOGY_KIND, 905, 0, 0, 0), (YEAR, 1_936, 0, 0, 0), (SCIENTIST, 0, 0, 0, 0), (CATEGORY_SPEED, 5_000, 0, 0, 0), (DESIGN_TEAM, 0, 0, 0, 0), (EXPERIENCE, 0, 0, 0, 0), (LICENSE, 0, 0, 0, 0)]) { rows.push(row) }
+    for row in list_of(0, 905, [(TECHNOLOGY_KIND, 905, 0, 0, 0), (YEAR, 1_936, 0, 0, 0), (SCIENTIST, 0, 0, 0, 0), (CATEGORY_SPEED, 5_000, 0, 0, 0), (DESIGN_TEAM, 0, 0, 0, 0), (EXPERIENCE, 0, 0, 0, 0), (LICENSE, 0, 0, 0, 0)]) { rows.push(row.clone()) }
     let table = facts.kit.made_table(MODIFIER_COLUMNS, .Complete, rows)
     let shared = shared_rates(modifiers_of(table, 7, OF_COUNTRY))
     assert shared is .Some(rates) && rates.speed == 10_000 && rates.ahead == 200_000 && rates.least == 1_000 && rates.most_shared == 50_000
     // A list with a hole in it says nothing.
-    assert shared_rates(modifiers_of(facts.kit.without(table, 1), 7, OF_COUNTRY)) is .None
+    assert shared_rates(modifiers_of(facts.kit.without(table.clone(), 1), 7, OF_COUNTRY)) is .None
     let tables = facts.kit.Tables { hour: 110, held: [table, facts.intelligence.readings([(facts.kit.RESEARCH_MODIFIERS, 7, 100)])] }
     let own = SlotsRead { slot: 1, holder: 7, hour: 100, inputs: [] }
     let input = SlotInput { row: 0, country: 7, index: 0, technology: 905, present: 1, progress: 0, cost: .Some(10_000_000), speed: 0, banked: 0, reduction: 0, bonus: 2_000, database: .Some(5) }

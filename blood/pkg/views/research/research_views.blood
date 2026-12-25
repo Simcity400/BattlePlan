@@ -94,7 +94,7 @@ fn country_here(options: views.shared.Options, on: views.shared.Ground, work: vi
     slots
 }
 /// The rows of these countries, whose slot is the upper half of a key, or the part of it above so many bits.
-fn rows_with(answer: facts.kit.Answer, slots: [u32], below: u64) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if slots.contains((answer.keys[row].high >> below).to_u32())] }
+fn rows_with(answer: facts.kit.Answer, slots: [u32], below: u64) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if slots.any({ slot => slot == (answer.keys[row].high >> below).to_u32() })] }
 
 /// A word of the app itself.
 fn plain_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("Text could not be formatted")) }

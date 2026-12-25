@@ -49,7 +49,7 @@ pub fn Ending.of(lane: u64) -> Option<Ending> {
     let outcome: Outcome = if told == WAS_COMPLETED { .Completed } else if told == WAS_SWITCHED { .Switched } else if told == END_UNKNOWN { .Unknown } else { return .None }
     .Some(Ending { outcome, start_exact: lane & 4 != 0, end_exact: lane & 8 != 0 })
 }
-priv fn Ending.lane(ending: Ending) -> u64 {
+fn Ending.lane(ending: Ending) -> u64 {
     let outcome: u8 = match ending.outcome { .Completed => WAS_COMPLETED, .Switched => WAS_SWITCHED, .Unknown => END_UNKNOWN }
     outcome.to_u64() | (if ending.start_exact { 4 } else { 0 }) | (if ending.end_exact { 8 } else { 0 })
 }
@@ -64,7 +64,7 @@ pub fn SlotReading.of(lane: u64) -> Option<SlotReading> {
     let kind = lane >> KIND_OF_READING
     if kind == 1 { .Some(.Progress(number)) } else if kind == 2 { .Some(.Saved(number)) } else if kind == 3 { .Some(.NotRecorded) } else { .None }
 }
-priv fn SlotReading.lane(reading: SlotReading) -> u64 {
+fn SlotReading.lane(reading: SlotReading) -> u64 {
     let (kind, number): (u64, i64) = match reading { .Progress(part) => (1, part), .Saved(days) => (2, days), .NotRecorded => (3, 0) }
     // One that has no room is as good as none.
     if number < 0 || number.to_u64() > NUMBER_IN_READING { 3 << KIND_OF_READING } else { (kind << KIND_OF_READING) | number.to_u64() }
@@ -85,6 +85,7 @@ impl facts.sweep.Lasting for ResearchFound {
         for at in 1..found.technologies.len() { if found.technologies[at].id < found.technologies[at - 1].id { return false } }
         facts.sweep.is_sound_history(found.spans, first, through) && found.technologies.all({ one => first <= one.hour && one.hour <= through && one.token.to_u64() < found.texts.len() })
     }
+    fn memory(found: ResearchFound) -> u64 { facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) + facts.sweep.list_bytes(found.technologies) + facts.sweep.texts_bytes(found.texts) }
 }
 
 const ASSIGNED_HANDLE: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("technology_handle")

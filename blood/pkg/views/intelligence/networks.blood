@@ -49,7 +49,7 @@ fn network_coverage(options: views.shared.Options, on: views.shared.Ground, mut 
 fn percent_facts(told: [widget.matrix.CellFact], percents: [str]) -> Vec<widget.matrix.CellFact> {
     let shown: Vec<widget.matrix.CellFact> = []
     for fact in told {
-        if fact is .Figure { label, figure, .. } { if percents.contains(label) { shown.push(.Figure { label: label.clone(), figure: figure.clone(), format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS) }); continue } }
+        if fact is .Figure { label, figure, .. } { if percents.any({ own => own == label }) { shown.push(.Figure { label: label.clone(), figure: figure.clone(), format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS) }); continue } }
         shown.push(fact.clone())
     }
     shown

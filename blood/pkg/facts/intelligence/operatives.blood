@@ -180,14 +180,14 @@ priv fn progress_of(skill: Option<i64>, experience: Option<i64>, mut rules: SpyR
     let .Some(recorded) = skill else { return .Err(SKILL_NOT_RECORDED.clone()) }
     let .Some(level) = game.number.fit_i32(recorded) else { return .Err(SKILL_NOT_RECORDED.clone()) }
     match rules.cost(level) {
-        .Err(why) => .Err(why)
+        .Err(why) => .Err(why.clone())
         .Ok(.None) => .Ok(.None)
         .Ok(.Some(cost)) => if experience is .Some(raw) { .Ok(.Some(game.model.operatives.skill_progress(raw, cost))) } else { .Err(EXPERIENCE_NOT_RECORDED.clone()) }
     }
 }
 priv fn captivity_left(captured: Option<i32>, captivity: Result<i32, str>, hour: i32) -> Result<i32, str> {
     let .Some(since) = captured else { return .Err(NO_CAPTURE_DATE.clone()) }
-    match captivity { .Ok(days) => .Ok(game.model.operatives.capture_progress(since, hour, days).0), .Err(why) => .Err(why) }
+    match captivity { .Ok(days) => .Ok(game.model.operatives.capture_progress(since, hour, days).0), .Err(why) => .Err(why.clone()) }
 }
 priv fn cooldown_left(table: facts.kit.TableAt, row: u32, hour: i32) -> Result<i32, str> {
     if table.number(COOLDOWN_KIND, row) is .Some(raw) && game.number.fit_u32(raw) is .Some(kind) && table.number(COOLDOWN_START, row) is .Some(_) && table.number(COOLDOWN_END, row) is .Some(end) {
@@ -265,7 +265,7 @@ pub fn operative_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer
         names.texts[OPERATIVE_CAPTURED_ON].push(captured)
         let days: Option<Result<str, str>> = match id[ID_DAYS] {
             .Number(count) => .Some(days_line(count.to_i64().to_i32()))
-            .Said(place) => .Some(.Err(answer.sayings[place.to_u64() - 1].reason.text().clone()))
+            .Said(place) => .Some(.Err(answer.sayings[place.to_u64() - 1].reason.text().to_owned()))
             _ => .None
         }
         names.texts[OPERATIVE_DAYS_LEFT].push(match days {
@@ -346,14 +346,14 @@ priv fn operation_title(tables: facts.kit.Tables, work: facts.kit.NameId) -> val
 /// Who holds an operative captive and for how long. `is_placed`: the captor is a country that stands somewhere.
 priv fn capture_line(captor: Option<value.Value<value.Text>>, is_placed: bool, days: Option<Result<str, str>>) -> value.Value<value.Text> needs { facts.kit.Content } {
     let who: value.Value<value.Text> = captor ?? value.not_recorded(value.Reason.of(CAPTURER_NOT_RECORDED))
-    let in_part: Option<str> = if who is .Part { reason, .. } { .Some(reason.text().clone()) } else { .None }
+    let in_part: Option<str> = if who is .Part { reason, .. } { .Some(reason.text().to_owned()) } else { .None }
     let line: Result<str, str> = if who.measured() is .Some(name) {
-        match facts.shared.text_found("OPERATIVE_CAPTURED_BY", [facts.rules.Fill { name: "CAPTURER", with: .Text(name.text().clone()) }]) {
+        match facts.shared.text_found("OPERATIVE_CAPTURED_BY", [facts.rules.Fill { name: "CAPTURER", with: .Text(name.text().to_owned()) }]) {
             .Ok(.Some(text)) => if is_blank(text) { .Err(CAPTURE_LINE_ABSENT.clone()) } else { .Ok(text) }
             .Ok(.None) => .Err(CAPTURE_LINE_ABSENT.clone())
             .Err(why) => .Err(why)
         }
-    } else if is_placed { .Err(CAPTURER_UNHELD.clone()) } else if who.reason() is .Some(why) { .Err(why.text().clone()) } else { .Err(CAPTURER_UNHELD.clone()) }
+    } else if is_placed { .Err(CAPTURER_UNHELD.clone()) } else if who.reason() is .Some(why) { .Err(why.text().to_owned()) } else { .Err(CAPTURER_UNHELD.clone()) }
     let left: Result<str, str> = days ?? .Err(NO_CAPTURE_DATE.clone())
     match line {
         .Ok(text) => match left {
@@ -386,8 +386,8 @@ priv fn traits_of(table: facts.kit.TableAt, character: (u64, u32)) -> value.Valu
         let why: Option<str> = match facts.kit.Content.leader_trait(ordinal) {
             .Ok(.Some(own)) => {
                 let name = facts.kit.text_of(own.token)
-                if name.measured() is .Some(text) { shown.push(text.text().clone()) }
-                if name.reason() is .Some(reason) { .Some(reason.text().clone()) } else { .None }
+                if name.measured() is .Some(text) { shown.push(text.text().to_owned()) }
+                if name.reason() is .Some(reason) { .Some(reason.text().to_owned()) } else { .None }
             }
             .Ok(.None) => .Some(TRAIT_NOT_FOUND.clone())
             .Err(told) => .Some(told)
@@ -427,7 +427,7 @@ pub fn operatives_descriptor() -> facts.all.Descriptor {
             facts.all.Column { key: "name", label: "Operative", kind: .Text, meaning: "The operative's recorded name, localised through the recording's names where the stored text is a key; Unnamed operative where the game saved it empty; not recorded naming why" }
             facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The operative's recorded large portrait, found through the character the recording links to it; empty where no character is linked or no portrait is set" }
             facts.all.Column { key: "skill", label: "Skill", kind: .Figure, meaning: "The operative's skill level as recorded; not recorded naming why" }
-            facts.all.Column { key: "progress", label: "Next Skill", kind: .Figure, meaning: "Percent of the way to the next skill level: the recorded experience over the experience the recording's leader skill levels require of an operative at its skill, divided as the game divides it; not applicable at the highest level; not recorded naming why" }
+            facts.all.Column { key: "progress", label: "Next Skill", kind: .Figure, figure_decimals: .Some(3), meaning: "Percent of the way to the next skill level: the recorded experience over the experience the recording's leader skill levels require of an operative at its skill, divided as the game divides it; not applicable at the highest level; not recorded naming why" }
             facts.all.Column { key: "experience", label: "Experience", kind: .Text, meaning: "The game's skill line, LEADER_SKILL_WITH_PROGRESS with the skill and its progress, or LEADER_SKILL_AT_CAP at the highest level, from the recording's names; not recorded naming why" }
             facts.all.Column { key: "traits", label: "Traits", kind: .Text, meaning: "The operative's localised leader traits from CharacterOperatives.trait_definitions, joined with commas; not applicable when a linked character has none; not recorded naming why" }
             facts.all.Column { key: "mission", label: "Mission", kind: .Text, meaning: "The operative's mission, operation, capture status with remaining duration, or cooldown, from the recording's definitions and names; partial or not recorded naming why" }
@@ -558,7 +558,7 @@ pub fn operative_pair_names(desk: facts.shared.Desk, answer: facts.kit.Answer, r
             names.texts[PAIR_SHORT].push(if own_tag is .Some(a) && other_tag is .Some(b) { short_text("$a \u{2192} $b") } else { .None })
             names.arts[1].push(other.art)
         } else {
-            let unknown: Option<str> = if answer.ids[at + 1] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().clone()) } else { .None }
+            let unknown: Option<str> = if answer.ids[at + 1] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().to_owned()) } else { .None }
             names.texts[PAIR_NAME].push(.Some(pair_text("$who \u{2192} Target not known", why, unknown)))
             names.texts[PAIR_SHORT].push(if own_tag is .Some(a) { short_text("$a \u{2192} ?") } else { .None })
             names.arts[1].push(.None)
@@ -570,13 +570,13 @@ pub fn operative_pair_names(desk: facts.shared.Desk, answer: facts.kit.Answer, r
 priv fn short_text(text: str) -> Option<value.Value<value.Text>> { if (try value.Text.of(text)) is .Ok(held) { .Some(.Known(held)) } else { .None } }
 /// How a country is called in a pair, by its tag where it has no name, and why that is not the whole of it.
 priv fn country_words(name: value.Value<value.Text>, tag: Option<str>) -> (str, Option<str>) {
-    let why: Option<str> = if name.reason() is .Some(reason) { .Some(reason.text().clone()) } else { .None }
-    if name.measured() is .Some(text) { (text.text().clone(), why) } else { (tag ?? "?", .Some(why ?? NO_COUNTRY_NAME)) }
+    let why: Option<str> = if name.reason() is .Some(reason) { .Some(reason.text().to_owned()) } else { .None }
+    if name.measured() is .Some(text) { (text.text().to_owned(), why) } else { (if tag is .Some(own) { own.clone() } else { "?" }, .Some(why ?? NO_COUNTRY_NAME.clone())) }
 }
 priv fn pair_text(text: str, why: Option<str>, other: Option<str>) -> value.Value<value.Text> {
     let whys: Vec<str> = []
-    if why is .Some(own) { whys.push(own) }
-    if other is .Some(own) && !whys.contains(own) { whys.push(own) }
+    if why is .Some(own) { whys.push(own.clone()) }
+    if other is .Some(own) && !whys.contains(own) { whys.push(own.clone()) }
     if whys.is_empty() { known_text(text, NO_COUNTRY_NAME) } else { facts.shared.partial_text(text, std.text.join(whys, "; ")) }
 }
 /// The names of a pair's operatives behind each other. One without a name is left out, and the first reason stands beside the rest.
@@ -585,9 +585,10 @@ priv fn listed_names(listing: str) -> Option<value.Value<value.Text>> needs { fa
     let first: Option<str> = .None
     for line in listing.split("\n") {
         if line.is_empty() { continue }
-        let name: value.Value<value.Text> = if line.starts_with("=") { shown_name(line[1..line.len()]) } else if line.starts_with("!") { value.not_recorded(value.Reason.of(line[1..line.len()])) } else { known_text(UNNAMED_OPERATIVE, "") }
-        if name.measured() is .Some(text) { shown.push(text.text().clone()) }
-        if first is .None && name.reason() is .Some(reason) { first = .Some(reason.text().clone()) }
+        let rest: str = line[1..line.len()].clone()
+        let name: value.Value<value.Text> = if line.starts_with("=") { shown_name(rest) } else if line.starts_with("!") { value.not_recorded(value.Reason.of(rest)) } else { known_text(UNNAMED_OPERATIVE, "") }
+        if name.measured() is .Some(text) { shown.push(text.text().to_owned()) }
+        if first is .None && name.reason() is .Some(reason) { first = .Some(reason.text().to_owned()) }
     }
     let joined = std.text.join(shown, ", ")
     if first is .Some(why) { .Some(facts.shared.partial_text(joined, why)) } else if joined.is_empty() { .None } else { .Some(known_text(joined, "")) }

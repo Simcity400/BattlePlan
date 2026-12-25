@@ -39,7 +39,7 @@ fn folder_title(folder: value.Value<value.Text>, grand: Option<value.Value<value
     let .Some(chosen) = own.measured() else { return folder.clone() }
     let why: Option<value.Reason> = if folder.reason() is .Some(first) { .Some(first.to_owned()) } else if own.reason() is .Some(second) { .Some(second.to_owned()) } else { .None }
     let words: str = if folder.measured() is .Some(name) { "${name.text()} \u{b7} ${chosen.text()}" } else { chosen.text().to_owned() }
-    if why is .Some(reason) { facts.shared.partial_text(words, reason.text()) } else { plain_words(words) }
+    if why is .Some(reason) { facts.shared.partial_text(words, reason.text().to_owned()) } else { plain_words(words) }
 }
 /// "+1.25/Day", or nothing where it is not known.
 fn daily_note(gain: value.Value<value.number.Fixed>) -> Option<value.Value<value.Text>> {
@@ -62,7 +62,8 @@ fn doctrine_mastery(options: views.shared.Options, on: views.shared.Ground, mut 
     let names = views.shared.Work.names(on, mut work, 0, rows)?
     let keys = views.shared.Work.keys(on, mut work, 0, rows)?
     let answer = work.answer(0)?
-    let every = folders_of([answer.keys[row.to_u64()] for row in rows])
+    let own_keys: Vec<facts.kit.RowKey> = [answer.keys[row.to_u64()] for row in rows]
+    let every = folders_of(own_keys)
     let spec = widget.meter.Spec { label: "Mastery", format: .Amount, note_label: "Status", figure: .OfMax, media: .Picture }
     let gone: Option<str> = if picks is .Some(own) { own.gone.clone() } else { .None }
     let meters: Vec<widget.meter.Row> = []

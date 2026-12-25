@@ -57,7 +57,7 @@ fn operatives_roster(options: views.shared.Options, on: views.shared.Ground, mut
     views.shared.built(move table)?
 }
 /// The rows whose country has one of these slots.
-fn rows_of_slots(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if slots.contains(answer.keys[row].high.to_u32())] }
+fn rows_of_slots(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if slots.any({ slot => slot == answer.keys[row].high.to_u32() })] }
 
 fn spy_pairs_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "who-spies-on-whom", view: "pairs", title: "Who Spies On Whom", label: "Top Pairs", family: .Bars, offers: [views.shared.countries_option()] } }
 /// A bar for each pair of countries, as long as it has operatives. Chosen countries keep the pairs with one of them on either side.
@@ -168,7 +168,8 @@ priv fn spy_ends(options: views.shared.Options, on: views.shared.Ground, traffic
     let ends: Vec<SpyEnd> = [SpyEnd.held(on, slot) for slot in slots]
     ends.sort_by({ a, b => busier(a, b, traffic) })
     for tag in tags { ends.push(SpyEnd.unheld(tag)) }
-    let order = views.shared.arranged([end.key.clone() for end in ends], options.rows(views.shared.MATRIX_ORDER))
+    let keys: Vec<str> = [end.key.clone() for end in ends]
+    let order = views.shared.arranged(keys, options.rows(views.shared.MATRIX_ORDER))
     SpyEnds { ends: [ends[at].clone() for at in order], nothing }
 }
 /// The busier country first.
@@ -179,10 +180,10 @@ priv fn busier(a: SpyEnd, b: SpyEnd, traffic: std.BTreeMap<u32, value.Value<valu
 priv fn traffic_at(traffic: std.BTreeMap<u32, value.Value<value.number.Fixed>>, slot: u32) -> value.Value<value.number.Fixed> { traffic.get_cloned(slot) ?? value.Value.Known(value.number.Fixed.ZERO) }
 priv fn add_end(world: views.shared.World, tag: str, mut slots: Vec<u32>, mut tags: Vec<str>) {
     let held = world.slots(tag)
-    if held.is_empty() { tags.push(tag.to_owned()) }
+    if held.is_empty() { tags.push(tag.clone()) }
     for slot in held { slots.push(slot) }
 }
-priv fn is_end_of(end: SpyEnd, slots: [u32], tag: str) -> bool { if end.slot is .Some(slot) { slots.contains(slot) } else { end.key == "unheld:$tag" } }
+priv fn is_end_of(end: SpyEnd, slots: [u32], tag: str) -> bool { if end.slot is .Some(slot) { slots.any({ own => own == slot }) } else { end.key == "unheld:$tag" } }
 /// The key of the followed country's row, if it has one alone.
 priv fn followed_end(ends: [SpyEnd], options: views.shared.Options, world: views.shared.World) -> Option<str> {
     let tag = options.country(views.shared.FOLLOW)?

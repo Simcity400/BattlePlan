@@ -30,7 +30,7 @@ priv fn saved_part(saved: value.number.Fixed, limit: value.number.Fixed) -> Opti
 fn reading_note(oldest: Option<i64>, hour: i32, gone: Option<str>) -> Option<str> {
     let parts: Vec<str> = []
     if oldest is .Some(read) { if hour.to_i64() - read >= 24 { parts.push("As of ${value.date.format_day(read.to_i32())}") } }
-    if gone is .Some(words) { parts.push(words) }
+    if gone is .Some(words) { parts.push(words.clone()) }
     if parts.is_empty() { .None } else { .Some(std.text.join(parts, " \u{b7} ")) }
 }
 /// In a frame: once an hour, because the reading grows older; an item for each slot of the country.

@@ -40,16 +40,16 @@ fn said(answer: facts.kit.Answer, column: u64, row: u64) -> str {
     match answer.figure(column, row) {
         .Known(own) => "$own"
         .Part { value: own, .. } => "~$own"
-        .Absent { reason, .. } => reason.text().clone()
+        .Absent { reason, .. } => reason.text().to_owned()
     }
 }
 /// What a name says, in the same way.
 fn told(name: Option<value.Value<value.Text>>) -> str {
     match name {
         .None => ""
-        .Some(.Known(text)) => text.text().clone()
+        .Some(.Known(text)) => text.text().to_owned()
         .Some(.Part { value: text, .. }) => "~${text.text()}"
-        .Some(.Absent { reason, .. }) => reason.text().clone()
+        .Some(.Absent { reason, .. }) => reason.text().to_owned()
     }
 }
 /// Leads a sweep to an hour in which the tables stand as given.

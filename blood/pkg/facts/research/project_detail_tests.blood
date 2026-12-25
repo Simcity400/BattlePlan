@@ -50,7 +50,7 @@ priv fn operand_of(kind: u32, ordinal: u32, assignment: u32, raw: i64) -> record
 
 test "the speed of a facility is multiplied in the game's order" {
     let program: record.tables.domains.projects.ProjectProgramRow = record.rows.Row.blank(uint.U128.ZERO)
-    program.assignments = .Value(.Some([record.tables.domains.projects.ProjectScientistAssignment { scientist: 1, target: 0, current: 0 }]))
+    program.assignments = .Value(.Some([record.tables.domains.projects.ProjectScientistAssignment { scientist: 1, target: 0, current: 0, timed: 0 }]))
     let sources: Vec<record.tables.domains.projects.ProjectFacilityOperand> = [
         operand_of(record.tables.domains.projects.ProjectFacilityOperand.SUPPLY, 0, 0, 50_000), operand_of(record.tables.domains.projects.ProjectFacilityOperand.RESOURCES, 0, 0, 100_000), operand_of(record.tables.domains.projects.ProjectFacilityOperand.BUILDING, 0, 0, 80_000)
         operand_of(record.tables.domains.projects.ProjectFacilityOperand.SKILL, 0, 0, 120_000), operand_of(record.tables.domains.projects.ProjectFacilityOperand.COUNTRY, 0, 0, 110_000), operand_of(record.tables.domains.projects.ProjectFacilityOperand.STATE, 0, 0, 100_000)

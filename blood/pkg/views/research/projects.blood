@@ -65,7 +65,7 @@ priv fn section(key: str, title: str, count: u64) -> widget.card.Row { widget.ca
 priv fn project_subtitle(names: facts.kit.Names, place: u64, more: Option<str>) -> Option<value.Value<value.Text>> {
     let parts: Vec<str> = []
     if names.texts[facts.research.PROJECT_SPECIALIZATION][place] is .Some(own) { if own.measured() is .Some(text) { parts.push(text.text().to_owned()) } }
-    if more is .Some(words) { parts.push(words) }
+    if more is .Some(words) { parts.push(words.clone()) }
     if parts.is_empty() { .None } else { .Some(plain_words(std.text.join(parts, " \u{b7} "))) }
 }
 priv fn project_item(answer: facts.kit.Answer, row: u64, own: LiveProject, names: facts.kit.Names) -> widget.card.Row {

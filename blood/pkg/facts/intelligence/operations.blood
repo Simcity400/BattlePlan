@@ -59,11 +59,13 @@ impl facts.sweep.Lasting for OperationEvents {
     fn version() -> u32 { 1 }
     fn is_sound(found: OperationEvents, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
-        facts.sweep.in_hours([one.hour for one in found.operations], first, through) && facts.sweep.in_hours([one.hour for one in found.completions], first, through)
+        let (operations, completions): (Vec<i32>, Vec<i32>) = ([one.hour for one in found.operations], [one.hour for one in found.completions])
+        facts.sweep.in_hours(operations, first, through) && facts.sweep.in_hours(completions, first, through)
             && found.operations.all({ one => is_word(one.word, texts) }) && found.completions.all({ one => is_word(one.word, texts) && one.outcome.to_u64() < texts })
             && found.places.all({ one => is_sound_place(one, texts, first, through) })
             && facts.sweep.is_sound_dark(found.dark, texts, first, through) && facts.sweep.is_sound_dark(found.incomplete, texts, first, through)
     }
+    fn memory(found: OperationEvents) -> u64 { facts.sweep.list_bytes(found.operations) + facts.sweep.list_bytes(found.completions) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.incomplete) + facts.sweep.list_bytes(found.places) + facts.sweep.texts_bytes(found.texts) }
 }
 
 const OPERATION_OWNER_ID: facts.kit.Field = facts.kit.OPERATIONS.field("owner")
@@ -234,6 +236,16 @@ pub struct OperationLog {
     words: Vec<str>
     /// How things stood when the run began.
     start: OpenOperations
+}
+pub fn OperationLog.memory(log: OperationLog) -> u64 {
+    let going = log.start.open.len() * std.mem.size_of<(u64, GoingOn)>() + log.start.told.len() * std.mem.size_of<record.file.Key>()
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + words_bytes(log.words) + going + words_bytes(log.start.words)
+}
+/// The bytes of the words of a log.
+fn words_bytes(words: Vec<str>) -> u64 {
+    let bytes = facts.sweep.list_bytes(words)
+    for word in words { bytes += word.len() }
+    bytes
 }
 /// An operation that something may still happen to. `run`, `row`: where its row stands. `is_sure`: the completions were read in every hour
 /// since, so when it is gone without one it has ended. `went_blind`: the operations are not told at the moment.
@@ -553,7 +565,7 @@ pub fn operation_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names
     let names = facts.kit.Names.of(3, 1)
     for row in rows {
         let at = row.to_u64() * OPERATION_IDS
-        let (name, art) = if answer.ids[at] is .Word(place) { operation_shown(answer.words[place.to_u64()]) } else { (value.not_recorded(value.Reason.of(NO_KIND)), .None) }
+        let (name, art): (value.Value<value.Text>, Option<value.Art>) = if answer.ids[at] is .Word(place) { operation_shown(answer.words[place.to_u64()]) } else { (value.not_recorded(value.Reason.of(NO_KIND)), .None) }
         names.texts[OPERATION_NAME].push(.Some(name))
         names.arts[0].push(art)
         names.texts[OPERATION_STATUS].push(.Some(if answer.ids[at + 1] is .Said(place) { text_said(answer, place) } else { known_text(operation_state(answer, row.to_u64()).word(), "") }))
@@ -574,7 +586,7 @@ priv fn operation_shown(told: str) -> (value.Value<value.Text>, Option<value.Art
         .Word(word) => match facts.kit.Content.operation(word) {
             .Ok(.Some(own)) => {
                 let text = facts.kit.text_of(own.name_key)
-                let name: value.Value<value.Text> = if text is .Absent { gap, reason } && gap == .NotApplicable { facts.shared.partial_text(word, reason.text()) } else { text }
+                let name: value.Value<value.Text> = if text is .Absent { gap, reason } && gap == .NotApplicable { facts.shared.partial_text(word, reason.text().to_owned()) } else { text }
                 let icon: str = own.icon ?? ""
                 (name, if icon.is_empty() { .None } else { .Some(facts.shared.sprite(icon, word)) })
             }
@@ -592,12 +604,15 @@ fn outcome_text(told: str) -> value.Value<value.Text> {
     if description.starts_with("=") {
         let text: str = description[1..description.len()].clone()
         match without_marks(text) {
-            .Ok(clean) => shown.push(std.text.join([word.clone() for word in game.text.words(clean)], " "))
+            .Ok(clean) => {
+                let words: Vec<str> = [word.to_owned() for word in game.text.words(clean)]
+                shown.push(std.text.join(words, " "))
+            }
             .Err(at) => first = .Some("This operation's description holds ${mark_told(text, at)}")
         }
     } else { first = .Some(description[1..description.len()].clone()) }
     for (flag, name, shows) in [(parts[0].clone(), "bonus", "Bonus"), (parts[1].clone(), "detection", "Detected")] {
-        if flag == "1" { shown.push(shows) } else if flag != "0" && flag != "-" && first is .None { first = .Some("Stored operation $name refused: flag byte $flag is not 0 or 1") }
+        if flag == "1" { shown.push(shows.clone()) } else if flag != "0" && flag != "-" && first is .None { first = .Some("Stored operation $name refused: flag byte $flag is not 0 or 1") }
     }
     let joined = std.text.join(shown, " \u{b7} ")
     if first is .Some(why) { facts.shared.partial_text(joined, why) } else { known_text(joined, "Stored operation outcome not recorded") }

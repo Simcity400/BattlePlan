@@ -140,7 +140,7 @@ priv const NO_ENTRY_NAME: str = "The recording holds no name for this entry"
 fn own_agency(answer: facts.kit.Answer, slots: [u32]) -> Option<u32> {
     let first: Option<u32> = .None
     for row in 0..answer.keys.len() {
-        if !slots.contains(answer.keys[row].high.to_u32()) { continue }
+        if !slots.any({ slot => slot == answer.keys[row].high.to_u32() }) { continue }
         if facts.intelligence.is_created(answer, row) { return .Some(row.to_u32()) }
         if first is .None { first = .Some(row.to_u32()) }
     }
@@ -204,7 +204,7 @@ priv fn defined_branches(answer: facts.kit.Answer, names: facts.kit.Names) -> Ve
         let .Known(branch_word) = branch else { continue }
         let .Known(word) = upgrade else { continue }
         let levels: u32 = if answer.figure(facts.intelligence.DEFINITION_LEVELS, row).exact() is .Some(count) { whole_of(count).to_u32() } else { 1 }
-        let at = branch_place(mut branches, branch_word.text(), views.shared.text_at(names, facts.intelligence.DEFINITION_BRANCH_NAME, row, NO_ENTRY_NAME))
+        let at = branch_place(mut branches, branch_word.text().to_owned(), views.shared.text_at(names, facts.intelligence.DEFINITION_BRANCH_NAME, row, NO_ENTRY_NAME))
         branches[at].upgrades.push(widget.upgrades.Upgrade { key: word.text().to_owned(), name: views.shared.text_at(names, facts.intelligence.DEFINITION_NAME, row, NO_ENTRY_NAME), art: names.arts[0][row].clone(), levels, held: .Levels([]) })
     }
     branches

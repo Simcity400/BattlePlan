@@ -6,9 +6,11 @@ priv const ONLY_LAUNCHED: str = "launched"
 priv const ONLY_SUCCEEDED: str = "succeeded"
 fn raid_count_option() -> views.shared.Offer { choice_option(views.shared.COUNT, "Count", [(BOTH, "Both"), (ONLY_LAUNCHED, "Launched"), (ONLY_SUCCEEDED, "Succeeded")]) }
 fn raid_lines_sheet() -> views.shared.Sheet {
-    let offers = [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), raid_count_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
-    for end in views.shared.plain_axis_options() { offers.push(end) }
-    for own in [views.shared.log_scale_option(), views.shared.legend_option(), views.shared.hidden_option()] { offers.push(own) }
+    let offers: Vec<views.shared.Offer> = [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), raid_count_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
+    for end in move views.shared.plain_axis_options() { offers.push(move end) }
+    offers.push(views.shared.log_scale_option())
+    offers.push(views.shared.legend_option())
+    offers.push(views.shared.hidden_option())
     views.shared.Sheet { kind: "raid-tally", view: "lines", title: "Raid Tally", label: "Lines", family: .Chart, offers }
 }
 fn raid_race_sheet() -> views.shared.Sheet {

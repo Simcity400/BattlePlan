@@ -45,6 +45,10 @@ priv const PREPARING_LOST: i32 = -2
 struct RaidSaid { date: i32, state: RaidState, why: Option<u32>, preparation: i32, victim: Option<u32>, nobody: Option<u32>, word: Option<u32>, place: Option<u32> }
 /// The rows of a run, each with its raider, and what the run did to those of the runs before it. `changes`: one for each of `log.amended`.
 pub struct RaidLog { pub log: facts.kit.LogRows, rows: Vec<(u32, RaidSaid)>, changes: Vec<RaidSaid>, words: Vec<str>, start: OpenRaids }
+pub fn RaidLog.memory(log: RaidLog) -> u64 {
+    let going = log.start.open.len() * std.mem.size_of<(record.file.Key, GoingRaid)>()
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + words_bytes(log.words) + going + words_bytes(log.start.words)
+}
 /// A raid that something may still happen to. `run`, `row`: where its row stands. `under`: the slots that the row is found under.
 @derive(Eq)
 priv struct GoingRaid { run: u32, row: u32, raider: u32, phase: i32, has_ended: bool, went_blind: bool, said: RaidSaid, under: Vec<u32> }
@@ -274,8 +278,8 @@ priv fn raid_type(told: str) -> value.Value<value.Text> needs { facts.kit.Conten
         .Word(word) => {
             let name = facts.kit.text_of("raid_type_$word")
             match name {
-                .Part { reason, .. } => facts.shared.partial_text(word, reason.text())
-                .Absent { gap, reason } => if gap == .NotApplicable { facts.shared.partial_text(word, reason.text()) } else { name }
+                .Part { reason, .. } => facts.shared.partial_text(word, reason.text().to_owned())
+                .Absent { gap, reason } => if gap == .NotApplicable { facts.shared.partial_text(word, reason.text().to_owned()) } else { name }
                 _ => name
             }
         }
@@ -285,7 +289,9 @@ priv fn raid_place(told: str) -> value.Value<value.Text> needs { facts.kit.Conte
     let .Some(query) = facts.shared.PlaceQuery.read(told) else { return value.not_recorded(value.Reason.of(PLACE_NOT_RECORDED)) }
     if query.province != 0 { return facts.shared.province_name(query) }
     let state = query.state ?? 0
-    facts.shared.state_name(state, if query.state_custom is .Some(custom) { .Some(custom.view_of()) } else { .None }, if query.state_owner is .Some(owner) { .Some(owner.view_of()) } else { .None })
+    // Nothing between the quotes says the same as no name.
+    let (custom, owner): (Vec<u8>, Vec<u8>) = (query.state_custom ?? [], query.state_owner ?? [])
+    facts.shared.state_name(state, .Some(custom.view_of()), .Some(owner.view_of()))
 }
 
 pub fn raid_log_descriptor() -> facts.all.Descriptor {

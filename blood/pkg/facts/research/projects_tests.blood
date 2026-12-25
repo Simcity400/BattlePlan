@@ -12,7 +12,7 @@ priv fn project_run(hours: [(i32, facts.kit.TableAt, i64)], through: i32) -> Pro
     let sweep = ProjectSweep.new()
     let first: Vec<facts.kit.TableAt> = [facts.intelligence.two_countries(), facts.intelligence.links([(7, 1)]), facts.intelligence.readings([(facts.kit.PROJECTS, 7, hours[0].2)]), hours[0].1.clone()]
     let past = facts.sweep.Past.starting_for(sweep, first)
-    for own in hours { facts.intelligence.step(mut sweep, mut past, own.0, hours[0].0, [first[0], first[1], facts.intelligence.readings([(facts.kit.PROJECTS, 7, own.2)]), own.1]) }
+    for own in hours { facts.intelligence.step(mut sweep, mut past, own.0, hours[0].0, [first[0].clone(), first[1].clone(), facts.intelligence.readings([(facts.kit.PROJECTS, 7, own.2)]), own.1.clone()]) }
     sweep.end(through)
     sweep.found()
 }

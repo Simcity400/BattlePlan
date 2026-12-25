@@ -154,7 +154,8 @@ priv fn track_of(tables: facts.kit.Tables, table: facts.kit.TableAt, folder: Fol
     let unlocked = unlocked_in(table, row)
     if unlocked >= 0 && unlocked.to_u64() < list.len() { track.next = answer.word(list[unlocked.to_u64()].name_key) }
     track.steps = .Known(list.len().to_i64())
-    let sums = try game.model.doctrines.cumulative_thresholds([reward.threshold.clone() for reward in list])
+    let thresholds: Vec<Result<i64, str>> = [reward.threshold.clone() for reward in list]
+    let sums = try game.model.doctrines.cumulative_thresholds(thresholds)
     match move sums {
         .Ok(all) => {
             track.full = if game.model.doctrines.track_ceiling(all) is .Some(most) { .Known(most) } else { .None { remark: .NotApplicable, why: NO_THRESHOLDS.clone() } }
@@ -336,13 +337,13 @@ pub fn doctrine_descriptor() -> facts.all.Descriptor {
             facts.all.Column { key: "track-ordinal", label: "Track Ordinal", kind: .Figure, meaning: "The zero-based ordinal of the doctrine track; empty on a folder-only row" }
             facts.all.Column { key: "sub-name", label: "Subdoctrine", kind: .Text, meaning: "The chosen subdoctrine's name on a track row, or the reward's name on a reward row; empty when no subdoctrine is chosen" }
             facts.all.Column { key: "unlocked", label: "Unlocked", kind: .Figure, meaning: "The recorded count of unlocked mastery reward steps on this track" }
-            facts.all.Column { key: "mastery", label: "Mastery", kind: .Figure, meaning: "Recorded mastery on this track (fixed5), or the cumulative reward threshold (fixed5) on a reward row" }
-            facts.all.Column { key: "bank", label: "Banked", kind: .Figure, meaning: "Recorded banked mastery on this track (fixed5)" }
-            facts.all.Column { key: "daily", label: "Units' Daily Gain", kind: .Figure, meaning: "Recorded units' daily mastery gain on this track (fixed5)" }
-            facts.all.Column { key: "effective-daily", label: "Daily Gain", kind: .Figure, meaning: "Recorded effective daily mastery gain on this track (fixed5)" }
+            facts.all.Column { key: "mastery", label: "Mastery", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded mastery on this track (fixed5), or the cumulative reward threshold (fixed5) on a reward row" }
+            facts.all.Column { key: "bank", label: "Banked", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded banked mastery on this track (fixed5)" }
+            facts.all.Column { key: "daily", label: "Units' Daily Gain", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded units' daily mastery gain on this track (fixed5)" }
+            facts.all.Column { key: "effective-daily", label: "Daily Gain", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded effective daily mastery gain on this track (fixed5)" }
             facts.all.Column { key: "track-name", label: "Track", kind: .Text, meaning: "The authored doctrine track's name from the recording's definitions, or partial with Track N when unavailable" }
             facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The subdoctrine's sprite handle from the recording's content definitions; empty when undeclared" }
-            facts.all.Column { key: "max", label: "Full Track", kind: .Figure, meaning: "The full track mastery ceiling (final cumulative reward threshold, fixed5); not recorded when reward thresholds are unavailable" }
+            facts.all.Column { key: "max", label: "Full Track", kind: .Figure, figure_decimals: .Some(5), meaning: "The full track mastery ceiling (final cumulative reward threshold, fixed5); not recorded when reward thresholds are unavailable" }
             facts.all.Column { key: "reward-count", label: "Steps", kind: .Figure, meaning: "Total number of mastery reward steps in this subdoctrine; not recorded when rewards are unavailable" }
             facts.all.Column { key: "next-reward", label: "Next Reward", kind: .Text, meaning: "The name of the next mastery reward to unlock; empty when all steps are unlocked or no subdoctrine is chosen" }
             facts.all.Column { key: "reward-ordinal", label: "Reward Ordinal", kind: .Figure, meaning: "The zero-based reward step ordinal on a reward child row; empty on track and folder rows" }

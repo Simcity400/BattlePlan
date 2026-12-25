@@ -27,9 +27,11 @@ priv fn raid_run(scenes: [(i32, RaidScene)], through: i32) -> RaidEvents {
     sweep.found()
 }
 priv fn raid_span(first: i32, last: i32) -> facts.all.RunSpan { facts.all.RunSpan { first, last, ends: true } }
-priv fn raid_row(log: RaidLog, later: [RaidLog], hour: i32) -> facts.kit.Answer {
+priv fn change_raid(mut now: RaidNow, log: RaidLog, until: i32) { for place in 0..log.changes.len() { if log.log.amended[place].hour <= until { now.change(log, place.to_u32()) } } }
+priv fn raid_row(log: RaidLog, left: i32, later: Option<view RaidLog>, hour: i32) -> facts.kit.Answer {
     let now = RaidNow.of(log, 0)
-    for own in later { for place in 0..own.changes.len() { if own.log.amended[place].hour <= hour { now.change(own, place.to_u32()) } } }
+    change_raid(mut now, log, std.num.min(left, hour))
+    if later is .Some(own) { change_raid(mut now, own, hour) }
     let answer = facts.kit.Answer.new(at(hour), [0, 0, 0, 0, 0])
     let _ = now.put(log, 0, mut answer)
     answer
@@ -58,9 +60,9 @@ test "a raid is told from its preparation to its end" {
     let found = raid_run([(100, phase(game.values.raids.PHASE_PREPARING)), (150, phase(game.values.raids.PHASE_IN_PROGRESS)), (180, WON), (190, RaidScene { there: false, ..WON })], 300)
     let log = raid_log(found, 0, raid_span(100, 300), OpenRaids.nothing())
     assert log.log.born.len() == 1 && [(one.column, one.value) for one in log.log.chosen] == [(RAID_COUNTRY_COLUMN.to_u32(), 1u64), (RAID_COUNTRY_COLUMN.to_u32(), 3)]
-    let early = raid_row(log, [log], 110)
+    let early = raid_row(log, 300, .None, 110)
     assert raid_state(early, 0) == .Preparing && [said(early, column, 0) for column in RAID_DATE..=RAID_PREPARATION] == ["100", "1", "3", "40"]
-    let last = raid_row(log, [log], 300)
+    let last = raid_row(log, 300, .None, 300)
     assert raid_state(last, 0) == .Succeeded && said(last, RAID_DATE, 0) == "179" && said(last, RAID_PREPARATION, 0) == NOT_PREPARING
     provide { Game(60) } {
         let names = raid_names(last, [0])
@@ -71,12 +73,12 @@ test "a raid is told from its preparation to its end" {
 test "a raid that is gone before its end leaves an outcome that nobody saw" {
     let found = raid_run([(100, phase(game.values.raids.PHASE_IN_PROGRESS)), (120, RaidScene { there: false, ..phase(1) })], 300)
     let log = raid_log(found, 0, raid_span(100, 300), OpenRaids.nothing())
-    let row = raid_row(log, [log], 200)
+    let row = raid_row(log, 300, .None, 200)
     assert raid_state(row, 0) == .Unseen && said(row, RAID_DATE, 0) == "120"
     // The run after a load reads it again and tells the rest.
     let open = raids_at(found, log, 0, raid_span(100, 110))
     let next = raid_log(raid_run([(111, WON)], 300), 1, raid_span(111, 300), move open)
-    assert next.log.born.is_empty() && raid_state(raid_row(log, [next], 200), 0) == .Succeeded
+    assert next.log.born.is_empty() && raid_state(raid_row(log, 110, .Some(next), 200), 0) == .Succeeded
     let broken = raids_at(found, log, 0, raid_span(100, 110))
     broken.breaks_off()
     assert raid_log(raid_run([(130, WON)], 300), 1, raid_span(130, 300), move broken).log.born.len() == 1

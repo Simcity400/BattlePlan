@@ -127,7 +127,8 @@ fn research_history(options: views.shared.Options, on: views.shared.Ground, mut 
     let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
     let past = research_past(work.spans(0)?.spans, follower)
     let gaps = gaps_from(work.spans(0)?, follower.first)
-    let names = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, [facts.research.technology_of(span.id) for span in past.works])?
+    let wanted: Vec<u64> = [facts.research.technology_of(span.id) for span in past.works]
+    let names = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, wanted)?
     let looks = HistoryLooks { by_category: options.toggle(views.shared.BY_CATEGORY), picks, names, now: slots_now(on, options, work), hour: follower.hour }
     for slot in looks.now.open { let _ = slot_place(mut past.slots, slot) }
     let used = deal_works(mut past, follower, looks)
@@ -157,12 +158,13 @@ priv fn deal_works(mut past: ResearchPast, follower: Follower, looks: HistoryLoo
     }
     used
 }
+priv fn is_used(used: [str], folder: str) -> bool { used.any({ own => own == folder }) }
 /// The legend of the colours: a word for each folder that is shown, in the order of the folders.
 priv fn category_words(on: views.shared.Ground, used: [str], mut work: views.shared.Work) -> Vec<widget.timeline.LegendWord> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let is_told = work.answer_or_why(FOLDERS_ASK) is .Ok(_)
     if used.is_empty() || !is_told { return [] }
     let folders = work.answer(FOLDERS_ASK)?
-    let rows: Vec<u32> = [row.to_u32() for row in 0..folders.keys.len() if used.contains(facts.research.folder_key(folders, row))]
+    let rows: Vec<u32> = [row.to_u32() for row in 0..folders.keys.len() if is_used(used, facts.research.folder_key(folders, row))]
     let names = views.shared.Work.names(on, mut work, FOLDERS_ASK, rows)?
     let words: Vec<widget.timeline.LegendWord> = []
     for place in 0..rows.len() {

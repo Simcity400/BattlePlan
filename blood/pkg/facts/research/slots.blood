@@ -64,7 +64,7 @@ const SLOT_IDS: u64 = 3
 pub enum SlotState { Researching, Idle, Unread }
 pub fn slot_state(answer: facts.kit.Answer, row: u64) -> SlotState { if answer.ids[row * SLOT_IDS] is .Number(state) { std.arena.Ordinal.of(state) } else { .Unread } }
 /// Why the slots of a country are not known, for a row with `SlotState.Unread`.
-pub fn slots_unread(answer: facts.kit.Answer, row: u64) -> Option<str> { if answer.ids[row * SLOT_IDS] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().clone()) } else { .None } }
+pub fn slots_unread(answer: facts.kit.Answer, row: u64) -> Option<str> { if answer.ids[row * SLOT_IDS] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().to_owned()) } else { .None } }
 
 const NO_COVERAGE: str = "No research read covers this hour"
 const NO_READ: str = "No research read of this country is recorded"
@@ -459,7 +459,7 @@ pub fn research_slot_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> s
 /// What a technology is called, its picture and its folder. `folder`: the folder's place, by which its colour is given out.
 pub struct ShownTechnology { pub name: value.Value<value.Text>, pub art: Option<value.Art>, pub folder_key: Option<value.Value<value.Text>>, pub folder_name: Option<value.Value<value.Text>>, pub folder: Option<u64> }
 /// What is written where a picture is missing: the name, or the word.
-fn short_words(token: str, name: value.Value<value.Text>) -> str { if name.measured() is .Some(text) { text.text().clone() } else { token.clone() } }
+fn short_words(token: str, name: value.Value<value.Text>) -> str { if name.measured() is .Some(text) { text.text().to_owned() } else { token.clone() } }
 /// `order`: from `folder_places`. `index`: the technology's number among the game's, where it was recorded.
 pub fn technology_shown(order: Map<str, u64>, token: str, index: Option<u32>) -> ShownTechnology needs { facts.kit.Content } {
     if token.is_empty() { return ShownTechnology { name: value.not_recorded(value.Reason.of("The technology's token was not recorded")), art: .None, folder_key: .None, folder_name: .None, folder: .None } }
@@ -531,7 +531,7 @@ pub fn folder_places() -> Map<str, u64> needs { facts.kit.Content } {
 pub fn research_folders(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
     let listed: ListedFolders = match list_folders() { .Ok(held) => held, .Err(why) => return facts.kit.Answer.refused(at, FOLDER_DECIMALS, value.missing.Missing.whole(why)) }
     let answer = facts.kit.Answer.new(at, FOLDER_DECIMALS)
-    let why: str = listed.undecided ?? FOLDERS_UNDECIDED
+    let why: str = if listed.undecided is .Some(own) { own.clone() } else { FOLDERS_UNDECIDED.clone() }
     for place in 0..listed.shown.len() {
         let order = listed.shown[place].1
         answer.keys.push(facts.kit.RowKey { high: 0, low: place })
@@ -565,9 +565,9 @@ pub fn research_slots_descriptor() -> facts.all.Descriptor {
             facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Researching, Idle, or not recorded naming why the country's research slots are unavailable" }
             facts.all.Column { key: "name", label: "Technology", kind: .Text, meaning: "The technology's name from the recording's names fact, Idle for an idle slot, or partial with the key when unlocalised" }
             facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The technology's sprite handle from the recorded sprite catalogue; empty when idle or undeclared" }
-            facts.all.Column { key: "progress", label: "Progress", kind: .Figure, meaning: "Research progress percentage from progress_raw and recorded base cost; not applicable when idle; not recorded naming why" }
+            facts.all.Column { key: "progress", label: "Progress", kind: .Figure, figure_decimals: .Some(3), meaning: "Research progress percentage from progress_raw and recorded base cost; not applicable when idle; not recorded naming why" }
             facts.all.Column { key: "days-left", label: "Days Left", kind: .Figure, meaning: "The game's remaining days estimate at the slots' read, which stands for the hour: the collector reads a researching country again within a day and carries an unchanged one forward; not applicable when idle; not recorded when rate is unavailable" }
-            facts.all.Column { key: "banked-days", label: "Saved Days", kind: .Figure, meaning: "Saved research days recorded on the slot (fixed5 days)" }
+            facts.all.Column { key: "banked-days", label: "Saved Days", kind: .Figure, figure_decimals: .Some(5), meaning: "Saved research days recorded on the slot (fixed5 days)" }
             facts.all.Column { key: "read-hour", label: "Read Hour", kind: .Figure, meaning: "The game hour of the ResearchInputs slice read supplying these slots" }
             facts.all.Column { key: "token", label: "Token", kind: .Text, meaning: "The raw recorded technology token while researching; empty when idle" }
             facts.all.Column { key: "folder-key", label: "Folder Key", kind: .Text, meaning: "The authored research folder key from the recording's content definitions; empty when idle or unplaced" }

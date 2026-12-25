@@ -218,7 +218,7 @@ priv fn push_work(table: facts.kit.TableAt, pace: Pace, row: u32, mut answer: fa
 }
 /// The days that an upgrade takes: the define, longer or shorter by the country's modifier, in whole days.
 priv fn Pace.cost(pace: Pace, time: Option<i64>) -> Result<i64, str> {
-    let days: i32 = match pace.days { .Ok(count) => count, .Err(why) => return .Err(why) }
+    let days: i32 = match pace.days { .Ok(count) => count, .Err(why) => return .Err(why.clone()) }
     let .Some(raw) = time else { return .Err(UPGRADE_TIME_MISSING.clone()) }
     if upgrade_days(days, raw) is .Some(cost) { .Ok(cost) } else { .Err(UPGRADE_TIME_MISSING.clone()) }
 }
@@ -249,7 +249,7 @@ priv fn Pace.daily_rate(pace: Pace, table: facts.kit.TableAt, row: u32) -> Resul
     let .Some(available) = table.number(WORK_FACTORIES, row) else { return .Err(AVAILABLE_MISSING.clone()) }
     let .Some(shared) = table.number(WORK_SHARED, row) else { return .Err(SHARED_MISSING.clone()) }
     let bonus: i64 = 0
-    if shared.to_i32() != 0 { match pace.sharing { .Ok(own) => bonus = own, .Err(why) => return .Err(why) } }
+    if shared.to_i32() != 0 { match pace.sharing { .Ok(own) => bonus = own, .Err(why) => return .Err(why.clone()) } }
     if upgrade_daily_rate(factory_use, available.to_i32(), shared.to_i32(), bonus) is .Some(rate) { .Ok(rate) } else { .Err(DAYS_LEFT_RANGE.clone()) }
 }
 /// The whole days that are left, as the agency screen works them out.
@@ -293,7 +293,7 @@ priv fn DefenseWords.read() -> Result<DefenseWords, str> needs { facts.kit.Conte
         match facts.shared.text_found(DEFENSE_KEY, []) {
             .Ok(.Some(_)) => {}
             .Ok(.None) => return .Err(DEFENSE_UNNAMED.clone())
-            .Err(why) => return .Err(why)
+            .Err(why) => return .Err(why.clone())
         }
     }
     let text: str = match facts.shared.text_found(DEFENSE_KEY, [facts.rules.Fill { name: "LEVEL", with: .Text(DEFENSE_MARKER.clone()) }]) {
@@ -311,7 +311,7 @@ priv fn DefenseWords.read() -> Result<DefenseWords, str> needs { facts.kit.Conte
 fn heading_of_words(text: str) -> str {
     let left: str = text.clone()
     loop {
-        let next: str = game.text.trim(left).clone()
+        let next: str = game.text.trim(left).to_owned()
         for colon in [":", "\u{ff1a}"] {
             if next.starts_with(colon) { next = next[colon.len()..next.len()].clone() }
             if next.ends_with(colon) { next = next[0..next.len() - colon.len()].clone() }
@@ -401,7 +401,7 @@ pub fn agencies_descriptor() -> facts.all.Descriptor {
             facts.all.Column { key: "defense", label: "Counter-Intelligence", kind: .Text, meaning: "Counter-intelligence level formatted through the recording's AGENCY_DEFENSE_LEVEL template from defense_raw; not recorded naming why" }
             facts.all.Column { key: "active", label: "Active Operatives", kind: .Figure, meaning: "Active operatives in the agency" }
             facts.all.Column { key: "maximum", label: "Maximum Operatives", kind: .Figure, meaning: "Maximum operatives the agency screen shows, as recorded" }
-            facts.all.Column { key: "defense-level", label: "Counter-Intelligence Level", kind: .Figure, meaning: "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded" }
+            facts.all.Column { key: "defense-level", label: "Counter-Intelligence Level", kind: .Figure, figure_decimals: .Some(5), meaning: "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded" }
             facts.all.Column { key: "status", label: "Agency", kind: .Text, meaning: "Not created for a country that has not created its agency at the hour; empty for a created agency" }
             facts.all.Column { key: "upgrade", label: "Upgrade", kind: .Text, meaning: "The localised name of the agency upgrade in progress at the hour, its game key looked up in the recording's localisation; not applicable when none is in progress; not recorded naming why when the recording predates this reading, the recorder refused the upgrade's identity, or its key is not in the recorded lexicon" }
             facts.all.Column { key: "upgrade-key", label: "Upgrade Key", kind: .Text, meaning: "The game's key of the agency upgrade in progress, as common/intelligence_agency_upgrades of the recorded mod stack names it; not applicable or not recorded as upgrade is" }
@@ -453,7 +453,7 @@ pub fn definition_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Name
     for row in rows {
         let at = row.to_u64()
         let name = facts.kit.text_of(definition_word(answer, at, 2))
-        let short: str = if name.measured() is .Some(text) { text.text().clone() } else { definition_word(answer, at, 1).clone() }
+        let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { definition_word(answer, at, 1).to_owned() }
         names.texts[DEFINITION_BRANCH].push(.Some(known_text(definition_word(answer, at, 0), DEFINITION_UNNAMED)))
         names.texts[DEFINITION_BRANCH_NAME].push(.Some(facts.kit.text_of(definition_word(answer, at, 0))))
         names.texts[DEFINITION_UPGRADE].push(.Some(known_text(definition_word(answer, at, 1), DEFINITION_UNNAMED)))

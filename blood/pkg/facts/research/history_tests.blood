@@ -29,13 +29,15 @@ priv fn spans_of(found: ResearchFound, wanted: (Spot) -> bool) -> Vec<facts.kit.
 
 test "a technology in work is followed to its end, which stays for as long as the game remembers it" {
     let ended = work(1, 5, "tanks", 90, .None, .Some(148), WAS_COMPLETED, 147)
-    let before = assignments(.Complete, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100), ended])
+    let before = assignments(.Complete, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100), ended.clone()])
     let after = assignments(.Complete, [work(0, 6, "guns", 148, .Some(147), .None, STILL_ACTIVE, 148), ended])
     let slot = inputs(true, 0)
     let found = research_run([(100, research_tables(facts.kit.without(before, 1), coverage(50, 60), 100, slot)), (148, research_tables(after, coverage(50, 60), 100, slot))], 200)
     assert facts.sweep.Lasting.is_sound(found, 100, 200) && !facts.sweep.Lasting.is_sound(found, 100, 140)
     let runs = spans_of(found, { own => own is .Run { .. } })
-    assert [(span.first, span.last, span.began, technology_of(span.id), first_observed(span.id)) for span in runs] == [(100, 147, false, 5u64, 90), (148, facts.kit.STILL, true, 6, 148)]
+    let hours: Vec<(i32, i32, bool)> = [(span.first, span.last, span.began) for span in runs]
+    let named: Vec<(u64, i32)> = [(technology_of(span.id), first_observed(span.id)) for span in runs]
+    assert hours == [(100, 147, false), (148, facts.kit.STILL, true)] && named == [(5, 90), (6, 148)]
     assert spot(runs[0].key) == .Run { holder: 1, slot: 0 } && runs[0].lane == runs[0].key && spot_holder(runs[0].key) == 1
     let ends = spans_of(found, { own => own is .Ended { .. } })
     // Its start was not seen, its end on the day itself.

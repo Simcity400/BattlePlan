@@ -45,9 +45,11 @@ impl facts.sweep.Lasting for RaidEvents {
     fn version() -> u32 { 1 }
     fn is_sound(found: RaidEvents, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
-        facts.sweep.in_hours([one.hour for one in found.raids], first, through) && found.raids.all({ one => is_word(one.word, texts) && is_word(one.place, texts) && is_word(one.nobody, texts) })
+        let hours: Vec<i32> = [one.hour for one in found.raids]
+        facts.sweep.in_hours(hours, first, through) && found.raids.all({ one => is_word(one.word, texts) && is_word(one.place, texts) && is_word(one.nobody, texts) })
             && facts.sweep.is_sound_dark(found.dark, texts, first, through)
     }
+    fn memory(found: RaidEvents) -> u64 { facts.sweep.list_bytes(found.raids) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
 }
 fn FoundRaid.key(raid: FoundRaid) -> record.file.Key { record.file.Key { high: raid.key_high, low: raid.key_low } }
 
@@ -83,7 +85,7 @@ const RAID_FIELDS: [facts.kit.Field; 26] = [
 /// The run once. Provinces and states change much, raids little: the few that go on are read again in an hour in which one of these tables
 /// moved, and noted when something of them is another.
 pub struct RaidSweep { found: RaidEvents, words: ToldBook, places: PlaceBook, holding: facts.kit.Holding, open: Map<record.file.Key, u32>, was_told: bool }
-pub fn RaidSweep.new() -> RaidSweep { RaidSweep { found: RaidEvents.nothing(), words: ToldBook.new(), places: PlaceBook.new(), holding: facts.kit.Holding.nobody(), open: Map.new(), was_told: false } }
+pub fn RaidSweep.new() -> RaidSweep { RaidSweep { found: RaidEvents.nothing(), words: ToldBook.new(), places: PlaceBook.new(), holding: facts.kit.Holding.nothing(), open: Map.new(), was_told: false } }
 pub fn RaidSweep.found(mut sweep: RaidSweep) -> RaidEvents { std.mem.replace(mut sweep.found, RaidEvents.nothing()) }
 /// The tables beside the raids themselves on which their targets rest.
 const RAID_BESIDE: [facts.kit.Table; 4] = [facts.kit.RAID_TARGETS, facts.kit.PROVINCES, facts.kit.STATES, facts.kit.PROVINCE_NAMES]
@@ -172,10 +174,10 @@ priv fn number_of(table: facts.kit.TableAt, field: facts.kit.Field, id: u32) -> 
     let .Some(row) = table.find(0, id.to_u64()) else { return 0 }
     fit_u32_in(table, field, row) ?? 0
 }
-priv fn state_of_scope(tables: facts.kit.Tables, scope: record.tables.domains.projects.RaidScope) -> Option<u32> { scope.state_with({ province => number_of(tables.at(facts.kit.PROVINCES), PROVINCE_STATE, province) }) }
+priv fn state_of_scope(tables: facts.kit.Tables, scope: record.tables.domains.projects.RaidScope) -> Option<u32> { scope.state_with<game.Refused>({ province => number_of(tables.at(facts.kit.PROVINCES), PROVINCE_STATE, province) }) }
 /// The country that a target is against by where it lies, by its number.
 priv fn country_against(tables: facts.kit.Tables, scope: record.tables.domains.projects.RaidScope) -> Option<u32> {
-    scope.country_with({ province => number_of(tables.at(facts.kit.PROVINCES), PROVINCE_CONTROLLER, province) }, { state => number_of(tables.at(facts.kit.STATES), STATE_CONTROLLER, state) })
+    scope.country_with<game.Refused>({ province => number_of(tables.at(facts.kit.PROVINCES), PROVINCE_CONTROLLER, province) }, { state => number_of(tables.at(facts.kit.STATES), STATE_CONTROLLER, state) })
 }
 priv fn text_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<u8>> { if table.bytes(field, row) is .Some(bytes) { .Some(bytes.to_vec()) } else { .None } }
 /// Where a target lies, with all that its name follows from, or nothing when it has no place.
@@ -239,7 +241,7 @@ pub fn RaidEntry.handed_on(before: RaidEntry, found: RaidEvents, next: Option<vi
     let counts: Vec<(u64, i64)> = [(line, before.count(line, hour)) for line in before.lines(hour)]
     let known = before.known.clone()
     let _ = count_raids(found, before.from, hour, mut known)
-    let broken = if before.broken_at(hour) is .Some(why) { .Some(why) } else if over.joined { Option<str>.None } else { .Some(break_told(HOUR_NOT_RECORDED)) }
+    let broken: Option<str> = if before.broken_at(hour) is .Some(why) { .Some(why) } else if over.joined { .None } else { .Some(break_told(HOUR_NOT_RECORDED)) }
     RaidEntry.on(over.from, counts, known, broken, next)
 }
 priv fn break_told(why: str) -> str { "$SINCE_BREAK. The first break: $why" }
@@ -302,8 +304,8 @@ fn RaidEntry.lines(entry: RaidEntry, hour: i32) -> Vec<u64> {
     lines
 }
 fn RaidEntry.broken_at(entry: RaidEntry, hour: i32) -> Option<str> {
-    if entry.broken is .Some(why) { return .Some(why) }
-    if entry.breaks is .Some((first, why)) && first <= hour { .Some(why) } else { .None }
+    if entry.broken is .Some(why) { return .Some(why.clone()) }
+    if entry.breaks is .Some((first, why)) && first <= hour { .Some(why.clone()) } else { .None }
 }
 
 /// Draws the tallies: its hours are those in which raids or holders moved, and what the counts are then, the entry tells. A country that is

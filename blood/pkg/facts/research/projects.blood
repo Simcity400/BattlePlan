@@ -58,6 +58,7 @@ impl facts.sweep.Lasting for ProjectsFound {
         for at in 1..found.completed_before.len() { if found.completed_before[at] <= found.completed_before[at - 1] { return false } }
         facts.sweep.is_sound_history(found.spans, first, through) && found.definitions.all({ one => first <= one.hour && one.hour <= through })
     }
+    fn memory(found: ProjectsFound) -> u64 { facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) + facts.sweep.list_bytes(found.completed_before) + facts.sweep.list_bytes(found.definitions) }
 }
 
 /// What was said last of a project in work: the lane of both of its spans, its definition and its reading.
@@ -118,7 +119,7 @@ impl facts.sweep.Sweep for ProjectSweep {
     }
 }
 priv fn ProjectSweep.refused(sweep: ProjectSweep, tables: facts.kit.Tables) -> Option<str> {
-    if sweep.holders.refused is .Some(why) { return .Some(why) }
+    if sweep.holders.refused is .Some(why) { return .Some(why.clone()) }
     for table in [facts.kit.COUNTRY_LINKS, facts.kit.SLICE_READS, facts.kit.PROJECTS] {
         let held: view facts.kit.TableAt = tables.at(table)
         if !held.complete() { return .Some(held.refusal().why) }
@@ -195,7 +196,7 @@ pub fn ProjectReading.of(id: i64) -> Option<ProjectReading> {
     let progress = (id & 0xff).to_i32() - PERCENT_ON_TOP
     if progress < -100 || progress > 100 { .None } else { .Some(ProjectReading { progress, paused: id & 256 != 0 }) }
 }
-priv fn ProjectReading.id(reading: ProjectReading) -> i64 { (if reading.paused { 256 } else { 0 }) | (reading.progress + PERCENT_ON_TOP).to_i64() }
+fn ProjectReading.id(reading: ProjectReading) -> i64 { (if reading.paused { 256 } else { 0 }) | (reading.progress + PERCENT_ON_TOP).to_i64() }
 
 pub fn project_history_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {

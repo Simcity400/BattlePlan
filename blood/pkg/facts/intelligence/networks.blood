@@ -73,7 +73,8 @@ pub fn coverage(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.
     let answer = facts.kit.Answer.new(at, COVERAGE_DECIMALS)
     let table: view facts.kit.TableAt = tables.at(facts.kit.INTEL_NETWORK_SUMMARIES)
     let places = Places.at(tables.at(facts.kit.TAG_HOLDERS))
-    let own = placed(tables, table, places, [row for row in table.rows() if table.witnessed(row)])
+    let witnessed: Vec<u32> = [row for row in table.rows() if table.witnessed(row)]
+    let own = placed(tables, table, places, witnessed)
     let absent = if table.complete() { answer.say(.NotApplicable, value.Reason.of(NO_NETWORK)) } else { answer.say(.NotRecorded, value.Reason.of(table.refusal().why)) }
     let next: u64 = 0
     for slot in places.slots() {

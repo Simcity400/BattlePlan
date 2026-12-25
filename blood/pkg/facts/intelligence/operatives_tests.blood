@@ -5,7 +5,7 @@ const MEMBER_COLUMNS: [facts.kit.Field; 13] = [
 ]
 /// An operative of Germany by its number, what it is assigned to, its target and who holds it.
 priv fn member(id: u64, assignment: u32, target: facts.kit.Made, capturer: facts.kit.Made, name: str) -> (record.file.Key, Vec<facts.kit.Made>) {
-    let cells: Vec<facts.kit.Made> = [number(7), number(assignment.to_i64()), number(2), number(1), target, facts.kit.text(name), .Missing, capturer, number(1_000), .Missing, number(5_000_000), .Missing, .Missing]
+    let cells: Vec<facts.kit.Made> = [number(7), number(assignment.to_i64()), number(2), number(1), target.clone(), facts.kit.text(name), .Missing, capturer.clone(), number(1_000), .Missing, number(5_000_000), .Missing, .Missing]
     (facts.kit.key(0, (id << 40) | (7 << 8)), cells)
 }
 priv fn roster(hour: i32) -> facts.kit.Tables {

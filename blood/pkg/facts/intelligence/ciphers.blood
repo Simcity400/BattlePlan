@@ -32,6 +32,7 @@ impl facts.sweep.Lasting for CipherWork {
         found.ciphers.all({ one => one.is_sound(first, through) }) && found.strengths.all({ one => one.state <= 2 && first <= one.hour && one.hour <= through })
             && facts.sweep.is_sound_dark(found.dark, found.texts.len(), first, through) && facts.sweep.is_sound_dark(found.blind, found.texts.len(), first, through)
     }
+    fn memory(found: CipherWork) -> u64 { facts.sweep.list_bytes(found.ciphers) + facts.sweep.list_bytes(found.strengths) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.blind) + facts.sweep.texts_bytes(found.texts) }
 }
 /// Whether it grew within the hours of the run and never to more than a number holds.
 priv fn FoundCipher.is_sound(one: FoundCipher, first: i32, through: i32) -> bool {
@@ -412,7 +413,8 @@ pub fn decryption(tables: facts.kit.Tables, at: record.file.RunHour, entry: Ciph
     let answer = facts.kit.Answer.new(at, CIPHER_DECIMALS)
     let table: view facts.kit.TableAt = tables.at(facts.kit.CRYPTOLOGY)
     let places = Places.at(tables.at(facts.kit.TAG_HOLDERS))
-    let own = placed(tables, table, places, [row for row in table.rows() if cipher_in(table, row) is .Some(_)])
+    let told: Vec<u32> = [row for row in table.rows() if cipher_in(table, row) is .Some(_)]
+    let own = placed(tables, table, places, told)
     let countries: Vec<u64> = []
     for pair in own.pairs {
         countries.push(pair.0.high)
@@ -441,7 +443,7 @@ pub fn decryption(tables: facts.kit.Tables, at: record.file.RunHour, entry: Ciph
 priv fn threshold(tables: facts.kit.Tables, rules: Result<CipherRules, str>, target: u32) -> Result<i64, str> {
     let strengths: view facts.kit.TableAt = tables.at(facts.kit.RAID_INTEL_INPUTS)
     if !strengths.complete() { return .Err(strengths.refusal().why) }
-    let own: CipherRules = match rules { .Ok(held) => held, .Err(why) => return .Err(why) }
+    let own: CipherRules = match rules { .Ok(held) => held, .Err(why) => return .Err(why.clone()) }
     let .Some(row) = strengths.find(0, target.to_u64()) else { return .Err(NO_TARGET_ROW.clone()) }
     if strengths.number(STRENGTH, row) is .Some(raw) { .Ok(own.needed(rounded_level(raw))) } else { .Err(NO_STRENGTH.clone()) }
 }
