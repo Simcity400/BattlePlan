@@ -1,0 +1,18 @@
+{
+ "about": "While the user holds the pointer down in a real window, pointer and key agent commands fail with window.userActive while read-only state succeeds, and succeed again once the pointer is released",
+ "from": [],
+ "drawn": true,
+ "steps": [
+  {"play": [2, {"down": [640, 400]}, 2, {"say": "held"}, {"wait": 5000}, "wait-input", {"up": [640, 400]}, 2, {"say": "free"}, {"wait": 5000}, "wait-input", {"app": {"Leave": "Close"}}, 2], "window": true, "beside": "open", "so": []},
+  {"hears": "open", "line": "held"},
+  [["app", "state", "--session", "window", "--data", "$(run)/data"], "it.kind == 'window'"],
+  [["app", "key", "Escape", "--session", "window", "--data", "$(run)/data"], "fails window.userActive", "exit == 5"],
+  [["app", "click", "Settings", "--session", "window", "--data", "$(run)/data"], "fails window.userActive", "exit == 5"],
+  {"nudge": "open"},
+  {"hears": "open", "line": "free"},
+  [["app", "key", "Escape", "--session", "window", "--data", "$(run)/data"]],
+  [["app", "click", "Settings", "--session", "window", "--data", "$(run)/data"]],
+  {"nudge": "open"},
+  {"played": "open", "so": ["exit == 0"]}
+ ]
+}

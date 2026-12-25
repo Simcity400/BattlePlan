@@ -82,10 +82,11 @@ class Tables(unittest.TestCase):
         self.assertEqual(len(cel.table_findings(sections, {}, SCHEMA, surfaces)), 1)
 
     def test_a_table_that_passed_is_noted_with_every_line_of_it(self):
-        text = "head\n\n[a.rs]\na | shell | path | shell/x | waits for ours\nb | shell | path | shell/x | passes ours\nc | shell | path | shell/y | waits for ours\n"
+        text = "head\n\n[a.rs]\na | shell | path | shell/x | waits for ours\nb | shell | path | shell/x | passes ours\nc | shell | path | shell/y | waits for made\n"
         now = asks.noted(text, "shell/x", "rust")
-        self.assertEqual([line.split(" | ")[4] for line in now.splitlines()[3:]], ["passes Rust", "passes both", "waits for ours"])
-        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/x", "blood").splitlines()[3:]], ["passes both", "passes both", "waits for ours"])
+        self.assertEqual([line.split(" | ")[4] for line in now.splitlines()[3:]], ["passes Rust", "passes both", "waits for made"])
+        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/x", "blood").splitlines()[3:]], ["passes both", "passes both", "waits for made"])
+        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/y", "rust").splitlines()[3:]], ["passes Rust", "passes both", "passes Rust"])
 
     def test_a_line_points_to_a_table_that_names_it(self):
         table = {"about": "x", "from": ["a.rs a_plain_one"], "steps": []}
@@ -253,6 +254,73 @@ class Runs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             table = asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA, patience=3)
             self.assertEqual(table.words(["app", "click", "x", "--timeout", "20"]), ["app", "click", "x", "--timeout", "60"])
+            self.assertEqual(table.words(["app", "click", "x", "--timeout", "1800"]), ["app", "click", "x", "--timeout", "3600"])
+            self.assertEqual(table.words(["app", "click", "x", "--timeout", "3600"]), ["app", "click", "x", "--timeout", "3600"])
+
+    def test_until_stops_at_whichever_comes_first_deadline_or_attempts(self):
+        ok = (0, asks.fields({"ok": True, "command": "app click", "result": {}}), "{}", "")
+        with tempfile.TemporaryDirectory() as folder:
+            table = self.table(folder)
+            table.within = 1
+            calls = []
+            table.call = lambda words: (calls.append(words), ok)[1]
+            with unittest.mock.patch.object(asks.time, "monotonic", side_effect=[100.0, 100.5, 101.5]):
+                with self.assertRaises(asks.Wrong):
+                    table.do_until({"until": ["app", "click", "x"], "so": ["False"]})
+            self.assertEqual(len(calls), 2)
+            table.within = 60
+            calls.clear()
+            with unittest.mock.patch.object(asks, "TRIES", 3), unittest.mock.patch.object(asks.time, "monotonic", return_value=100.0):
+                with self.assertRaises(asks.Wrong):
+                    table.do_until({"until": ["app", "click", "x"], "so": ["False"]})
+            self.assertEqual(len(calls), 3)
+
+    def test_table_end_stops_private_sessions_before_ending_programs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent = str(Path(folder) / "agent")
+            ok_done = unittest.mock.Mock(returncode=0, stdout=b'{"ok": true, "result": {}}', stderr=b"")
+
+            def run_end(table, events, before=None):
+                real_exit = table.programs.__exit__
+                with unittest.mock.patch.object(table.programs, "run", return_value=ok_done), \
+                     unittest.mock.patch.object(table.programs, "__exit__", side_effect=lambda *a: (events.append("programs_exit"), real_exit(*a))[1]), \
+                     unittest.mock.patch.object(asks.subprocess, "run", side_effect=lambda cmd, **kw: events.append(("stop", cmd, kw["env"].get("BATTLEPLAN_AGENT_DIR")))):
+                    if before:
+                        before(table)
+                    table.end()
+
+            events = []
+            table = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": agent}, None, SCHEMA)
+            run_end(table, events, lambda t: (t.call(["session", "start", "demo"]), setattr(t, "over", "cut")))
+            self.assertEqual(events, [("stop", [str(table.program), "session", "stop", "--all"], agent), "programs_exit"])
+
+            events = []
+            table2 = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": agent}, None, SCHEMA)
+            run_end(table2, events, lambda t: (t.call(["session", "start", "demo"]), t.call(["session", "stop", "demo"])))
+            self.assertEqual(events, ["programs_exit"])
+
+            events = []
+            (Path(agent) / "sessions" / "stray").mkdir(parents=True)
+            table3 = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": agent}, None, SCHEMA)
+            run_end(table3, events)
+            self.assertEqual(events, [("stop", [str(table3.program), "session", "stop", "--all"], agent), "programs_exit"])
+
+            events = []
+            table4 = self.table(folder)
+            run_end(table4, events, lambda t: t.sessions.add("demo"))
+            self.assertEqual(events, ["programs_exit"])
+
+    def test_private_environment_keeps_shader_cache_and_stub_folders_inside_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            env = asks.private_environment(run_dir, run_dir / "bin" / "battleplan")
+            shader_cache = Path(env["BATTLEPLAN_TEST_SHADER_CACHE"])
+            self.assertEqual(shader_cache.parent, run_dir)
+            content = json.loads((run_dir / "private" / "roaming" / asks.APP / "content.json").read_text(encoding="utf-8"))
+            game_dir, user_dir = Path(content["game_dir"]), Path(content["user_dir"])
+            self.assertEqual(game_dir.parent.parent, run_dir)
+            self.assertEqual(user_dir.parent.parent, run_dir)
+            self.assertTrue((game_dir / "hoi4.exe").is_file() and (game_dir / "hoi4").is_file() and user_dir.is_dir())
 
     def test_the_folder_of_a_table_goes_when_nobody_wants_to_look_into_it(self):
         for wanted in (True, False):

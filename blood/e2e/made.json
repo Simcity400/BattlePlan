@@ -388,5 +388,17 @@
  },
  "navy-long-dusk": {
   "by": "a folder: the world long-dusk of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+ },
+ "map-world-guns-theatres": {
+  "by": "a folder like map-world (see blood/e2e/README.md): RailwayGunCounterInputs ('Zed Cannon', owner 701, province 1, appended to ProvinceUnitOrder.mixed) + FactionMembers (701) + FactionTheatres ('Zed Theatre', region [1], absent commander) + faction_ping_map_icon GUI/emblem and localisations, with DIR/game and DIR/user"
+ },
+ "map-world-icons": {
+  "by": "a folder like map-world (see blood/e2e/README.md): defines cutoffs at 1000 plus naval headquarter (dlc_mask 0x8000), facility (FacilityMapFlags), rocket site & gun emplacement (AirBases kinds 1 & 2), radar (RadarCoverage), strategic location (StateCores), and naval result (NavalResults + NavalResultCountries on sea province 4), with GUI/sprites in DIR/game and DIR/user"
+ },
+ "map-world-strikes": {
+  "by": "a folder like map-world (see blood/e2e/README.md): DRAW_MAP_OBJECTS_CUTOFF = 1000, animated nuke_entity / missile_explosion_entity_small / missile_explosion_entity models, NuclearStrikes (province 1, hour 1), MapEvents CriticalShoreBombardment (province 2, hour 1, sequence 1 -> next_sequence 2), and simulated missile launch impacting province 3 at hour 1, with DIR/game and DIR/user"
+ },
+ "clean-metrics": {
+  "by": "a recording (see blood/e2e/README.md): 25 made-up hours (0..=24) on branch 1 via test_fixtures::records with every unpopulated table set to TableView::NotRecorded { reason: None } so dev metrics exits 0 with failures == {}"
  }
 }

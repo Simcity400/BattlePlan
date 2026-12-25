@@ -1,0 +1,29 @@
+{
+ "about": "Remove Image in the theme editor removes a backdrop image from settings.backdrops, deletes its file from data/images when unused, keeps its file while the draft still uses it, and persists across restarts",
+ "from": [],
+ "steps": [
+  {"write": "$(run)/first.png", "hex": "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"},
+  {"write": "$(run)/second.png", "hex": "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c636060f8ff1f00030201ffe6770bae0000000049454e44ae426082"},
+  {"play": [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/first.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"app": {"Files": "Dismiss"}}, 1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/second.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"app": {"Files": "Dismiss"}}, 1],
+   "so": [
+    "first_name = one(it.documents.settings.backdrops, label='first').name",
+    "second_name = one(it.documents.settings.backdrops, label='second').name",
+    "first_name != second_name",
+    "exists(config + '/images/' + first_name)",
+    "exists(config + '/images/' + second_name)"]},
+  {"play": [1, {"app": {"Go": {"Settings": "Appearance"}}}, 4, {"press": "New Theme"}, 6, {"press": "Style"}, 6, {"press": "Image"}, 6, {"snapshot": "both_shown"}, {"press": "Remove Image: first"}, 4, {"snapshot": "confirm_first"}, {"press": "Remove Image"}, 6, "settle", 4, {"snapshot": "after_first"}, {"press": "Remove Image: second"}, 4, {"press": "Remove Image"}, 6, "settle", 4, {"snapshot": "after_second"}],
+   "so": [
+    "on(both_shown, 'Remove Image: first') and on(both_shown, 'Remove Image: second')",
+    "on(confirm_first, 'Remove Image')",
+    "[b.label for b in after_first.documents.settings.backdrops] == ['second']",
+    "not on(after_first, 'Remove Image: first')",
+    "not exists(config + '/images/' + first_name)",
+    "exists(config + '/images/' + second_name)",
+    "'backdrops' not in after_second.documents.settings",
+    "'backdrops' not in read_json(config + '/settings.json').document"]},
+  {"play": [2],
+   "so": [
+    "'backdrops' not in it.documents.settings",
+    "not exists(config + '/images/' + first_name)"]}
+ ]
+}

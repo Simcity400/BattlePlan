@@ -1,0 +1,24 @@
+{
+ "about": "Reading a form-backed dataset from an older recording whose analytics cache cannot be written fails with data.notUpToDate, and succeeds once a writable cache folder is given; operates only on a fresh copy in run with its own synthetic folders",
+ "from": [],
+ "recordings": {"six": "fixture6"},
+ "folders": {"world": "map-world"},
+ "steps": [
+  {"settings": "$(changed(changed(defaults.settings, 'folders.game', native(world + '/game')), 'folders.user', native(world + '/user')))"},
+  {"write": "$(run)/private/roaming/$('BattlePlan' if windows else 'battleplan')/content.json", "json": {"game_dir": "$(native(world + '/game'))", "user_dir": "$(native(world + '/user'))"}},
+  {"write": "$(run)/not-a-dir", "text": "blocked"},
+  [["recording", "info", "$(six)", "--data", "$(run)/data"], "last = it.span.last.hour"],
+  {"run": ["data", "read", "$(six)", "land.battles-log", "--hour", "$(last)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_FORM_CACHE": "$(run)/not-a-dir"},
+   "so": [
+    "reply_ = parsed(out)",
+    "exit == 1 and reply_.ok is False",
+    "reply_.error.code == 'data.notUpToDate' and reply_.error['class'] == 'failed'",
+    "'could not be updated' in reply_.error.message"]},
+  {"run": ["data", "read", "$(six)", "land.battles-log", "--hour", "$(last)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_FORM_CACHE": "$(run)/cache"},
+   "so": [
+    "reply_ = parsed(out)",
+    "exit == 0 and reply_.ok is True",
+    "reply_.result.asOf.hour == last and isinstance(reply_.result.occurrences, list)",
+    "any(p.endswith('.form') for p in below(run + '/cache'))"]}
+ ]
+}

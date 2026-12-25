@@ -9,7 +9,7 @@
   [["app", "show", "analytics"]],
   {"check": [
     "rows_of = lambda values: [(part.name, part['value']) for part in values if part.role == 'list-item']",
-    "share_of = lambda text_: ([None] + [float(word.strip('%<').replace(',', '')) for word in text_.split() if word.endswith('%')])[-1]",
+    "share_of = lambda text_: ([None] + [float(word.strip('%<>').replace(',', '')) for word in text_.split() if word.endswith('%')])[-1]",
     "labels_in = lambda nodes, state: [node for node in nodes if node['value'] == state]"]},
   {"for": "view", "in": ["equipment-losses/ring", "construction-spending/ring", "military-factory-spending/ring", "political-power-spending-breakdown/ring"], "do": [
     {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
@@ -62,6 +62,7 @@
         "rows_of(it['values']) == whole and it.expanded is True",
         "not any(part.name.startswith('Back To ') for part in it['values'])"]]},
     [["app", "ui", "--within", "$(title)", "--role", "button", "--all", "--limit", "0"], "again = labels_in(it.nodes, 'Shown')"],
-    [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "[name for name, _ in rows_of(it['values'])] != []"]]}
+    [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "[name for name, _ in rows_of(it['values'])] != []"]]},
+  [["session", "stop", "shares"]]
  ]
 }

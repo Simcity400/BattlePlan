@@ -1,0 +1,16 @@
+unit = "T1"
+folders = ["e2e"]
+
+[[case]]
+name = "cards-units"
+kind = "asks"
+what = "end-to-end tables of map unit, fleet, port and battle-marker hover cards (blood/e2e/cards-units/asks/*.json)"
+
+[[allowed]]
+case = "cards-units"
+line = "cards of naval counters and land battle markers when map.navalCounters or map.landCombatMarkers is off"
+lines = 0
+shown = "e2e/cards-units/asks/land.json: map.landCombatMarkers=off"
+reason = "In the Rust app, naval counters (map.navalCounters=off) and land battle markers (map.landCombatMarkers=off) still answer the pointer when their layer is switched off, although the layer itself is hidden (notes/bugs-found.md, 2026-12-25, T1-run). Ours shows no card for a layer that is switched off; the tables ask for none."
+approved = true
+agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours shows none; the Rust app still shows those of naval counters and land battle markers"
