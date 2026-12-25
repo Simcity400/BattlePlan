@@ -1,17 +1,22 @@
 {
- "about": "Command-line export refusals: a configured FFmpeg encoder that does not exist fails with encoder.unavailable, and rendering a damaged widget fails with export.failed without writing an output file",
+ "about": "Command-line export refusals: a configured FFmpeg encoder that does not exist fails with encoder.unavailable naming the path, a whole recording renders the same page cleanly as control, and rendering a damaged widget fails with export.failed for the unavailable reading without writing an output file",
  "from": [],
- "recordings": {"campaign": "two-days", "damaged": "damaged-fixture8"},
+ "recordings": {"campaign": "two-days", "whole": "fixture8", "damaged": "damaged-fixture8"},
+ "folders": {"world": "map-world"},
  "drawn": true,
  "steps": [
   {"pages": {"alpha": ["factories/race"], "partial": ["production-lines/default"]}},
-  {"settings": "$(changed(defaults.settings, 'export_backend', {'Ffmpeg': native(run + '/no-such-ffmpeg')}))"},
+  {"settings": "$(changed(changed(changed(defaults.settings, 'export_backend', {'Ffmpeg': native(run + '/no-such-ffmpeg')}), 'folders.game', native(world + '/game')), 'folders.user', native(world + '/user')))"},
   [["export", "$(campaign)", "--target", "page:alpha", "--from", "0", "--to", "10", "--fps", "24", "--speed", "24", "--linear", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/no-encoder.mp4"],
     "fails encoder.unavailable",
+    "'no-such-ffmpeg' in error.message",
     "not exists(run + '/no-encoder.mp4')"],
-  [["recording", "info", "$(damaged)"], "last = it.span.last.hour"],
+  [["recording", "info", "$(damaged)", "--data", "$(run)/data"], "last = it.span.last.hour"],
+  [["render", "$(whole)", "--target", "page:partial", "--hour", "$(last)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/whole.png"],
+    "size_of(run + '/whole.png') == [320, 180]"],
   [["render", "$(damaged)", "--target", "page:partial", "--hour", "$(last)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/damaged.png"],
     "fails export.failed",
+    "'not available at this hour' in error.message",
     "not exists(run + '/damaged.png')"]
  ]
 }
