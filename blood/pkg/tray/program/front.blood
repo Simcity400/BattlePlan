@@ -441,7 +441,8 @@ priv fn Front.loses_window(mut front: Front, why: str, now: u64, mut out: Out) n
 fn Front.go_on(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
     if front.wants is .Some((is_compact, activates)) && !front.panels.is_empty() {
         front.wants = .None
-        front.open(front.showing.icon, is_compact, activates, now, mut out)
+        let icon = front.showing.icon
+        front.open(icon, is_compact, activates, now, mut out)
     }
     if front.alerts.is_waiting() && front.alerts.is_released(is_screen_taken()) { front.open_for_alert(now, mut out) }
     if front.reveal.is_some() { front.go_on_showing(now, mut out) } else if front.is_visible { front.turn_panel(now, mut out) }
