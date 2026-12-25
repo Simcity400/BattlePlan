@@ -55,6 +55,7 @@ KEY	KIND	NATIVE	FROM
 0x76fe2e	return	0xedcf6d	engine-sites/linux DECISION
 0x771077	return	0xede502	engine-sites/linux TIMEOUT
 0x77dcd6	return	0xee844d	engine-sites/linux TARGETED
+0x77f3f9	return	0xee9eba	hoi4:0xee9eb5
 0xa22367	return	0xdc727d	engine-sites/linux/territory.rs STATE_DAILY
 0xa26c29	return	0xdbc742	engine-sites/linux/territory.rs STATE_READ
 0xa28746	return	0xdc6706	engine-sites/linux/territory.rs STATE_IMPASSABLE
