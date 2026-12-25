@@ -307,8 +307,10 @@ pub fn read_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs {
 pub fn read_object_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { read_paths(layers, object_gfx_order(layers)?)? }
 priv fn read_paths(layers: content.layers.Layers, order: Vec<Vec<u8>>) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } {
     layers.check_stop()?
-    let dynamic = layers.followed("dynamic words", { stack => try read_dynamic_tokens(stack) })?
-    let shelf = layers.shelf("sprites", "1", ["dynamic words"])
+    // Both stacks are read side by side where a visual mod is shown, and each rests on its own words.
+    let words = if layers.shows_visual_mods() { "dynamic words shown" } else { "dynamic words" }
+    let dynamic = layers.followed(words, { stack => try read_dynamic_tokens(stack) })?
+    let shelf = layers.shelf("sprites", "1", [words])
     let (read_held, read_left) = layers.taken<Sprites>(shelf, order)
     let read = std.tasks.par_map_dynamic(read_left, 1) { at => layers.part(shelf, order[at], { stack => try read_one(stack, order[at], dynamic) }) }
     let out: Vec<(str, Sprites)> = Vec.with_capacity(read.len())
