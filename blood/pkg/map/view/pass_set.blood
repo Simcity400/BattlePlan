@@ -140,7 +140,7 @@ priv fn opened(world: map.world.World, opening: map.ground.Opening, format: wgpu
         .AirRange => if (try world.arrows()) is .Ok(part) { .Some(.Signs(1, map.aircraft.SymbolsView.open(opening, ground, part, .AirRange)?)) } else { .None }
         .AirTransfer => if (try world.arrows()) is .Ok(part) { .Some(.Signs(2, map.aircraft.SymbolsView.open(opening, ground, part, .AirTransfer)?)) } else { .None }
         .Moving => if (try world.arrows()) is .Ok(part) { .Some(.Moving(MovingArrows.open(part.moving, opening))) } else { .None }
-        .Labels => if (try world.arrows()) is .Ok(part) { .Some(.Labels(map.names.PlanLabelsView.open(part.effect, part.types.text_technique, opening))) } else { .None }
+        .Labels => if (try world.arrows()) is .Ok(part) { .Some(.Labels(map.names.PlanLabelsView.open(part.labels, part.types.text_technique, opening))) } else { .None }
         .Names => if (try world.letters()) is .Ok(part) { .Some(.Names(map.names.NamesView.open(part, opening))) } else { .None }
         .Texts => if (try world.letters()) is .Ok(part) { .Some(.Texts(map.names.FloatingTextsView.open(part, opening))) } else { .None }
         .Finish => if (try world.finish()) is .Ok(part) { .Some(.Finish(FinishView.open(part, opening, format)?)) } else { .None }

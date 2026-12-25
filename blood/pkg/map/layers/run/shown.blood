@@ -85,6 +85,7 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .Naval => map.layers.political.Naval.wants(mut wanted)
         .Scripts => if options.shows_raids() { map.raids.RaidIcons.wants(mut wanted) }
         .Ships => map.layers.forces.Ships.wants(mut wanted)
+        .IntelIcons => map.raids.IntelIcons.wants(mut wanted)
         .Aircraft => map.layers.forces.Aircraft.wants(mut wanted)
         .Units => map.layers.forces.Units.wants(mut wanted)
         .Orders => {

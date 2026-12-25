@@ -153,10 +153,22 @@ priv fn OfferRoom.fill(mut room: OfferRoom, on: record.file.Recording, kept: rec
         if !has_ways { room.ways.forget_recorded() }
     }
     let links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([])
-    let facts = LaunchHour.read(still.hour(room.frame), out.country, mut e)
-    if !is_walked { return put_provinces(LaunchGiven { facts, walks: .None, no_walks: "" }, mut e, mut room.ways, room.kinds, judged, stop, mut out) }
-    let moves = map.reads.moves.Moves.read(room.frame, links, scripts, ways) catch { record.Invalid { why } => return put_provinces(LaunchGiven { facts, walks: .None, no_walks: why }, mut e, mut room.ways, room.kinds, judged, stop, mut out) }
-    put_provinces(LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+    // What is lent stands in names of its own: a build refuses it where it is made and handed over in one line with `return`.
+    let now = still.hour(room.frame)
+    let facts = LaunchHour.read(now, out.country, mut e)
+    let unsaid = ""
+    if !is_walked {
+        let given = LaunchGiven { facts, walks: .None, no_walks: unsaid }
+        let is_done = put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+        return is_done
+    }
+    let moves = map.reads.moves.Moves.read(room.frame, links, scripts, ways) catch { record.Invalid { why } => {
+        let given = LaunchGiven { facts, walks: .None, no_walks: why }
+        let is_done = put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+        return is_done
+    } }
+    let given = LaunchGiven { facts, walks: .Some(moves), no_walks: unsaid }
+    put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
 }
 fn movement_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementMap> from { basis } {
     let own = basis.movement() catch { _ => return .None }
