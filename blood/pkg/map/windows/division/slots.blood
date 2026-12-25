@@ -210,6 +210,8 @@ priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Draw
     let texts: view content.texts.localisation.Localisation = given.given.texts
     row.hide("unit_icon_hq_remove")
     let change = hint_text(texts, squares.tag, own.plan.hint)
+    // Also behind a unit: that a company stands there doesn't tell whether its row is open.
+    if own.plan.state == .Unknown { row.hover("Background", unknown_hover(if own.slot.kind == REGIMENTAL { NO_REGIMENTAL } else { ROW_LIMIT })) }
     if own.plan.press is .Some(press) { for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.press(part, press.clone()) } } }
     if own.unit is .Some(unit) {
         row.hide("invisible_icon")
@@ -230,10 +232,7 @@ priv fn write_square(mut row: map.windows.host.Form, squares: Squares, own: Draw
     write_free(mut row, given, own.slot.kind, own.plan.state)
     let hover = shut_hover(texts, own.plan.hint, squares.sources)
     if hover is .None && change is .Some(words) { hover = .Some(map.windows.host.Hover { title: words }) }
-    for part in SQUARE_PARTS {
-        if row.element(part) is .None { continue }
-        if part == "Background" && own.plan.state == .Unknown { row.hover(part, unknown_hover(if own.slot.kind == REGIMENTAL { NO_REGIMENTAL } else { ROW_LIMIT })) } else if hover is .Some(said) { row.hover(part, said.clone()) }
-    }
+    if hover is .Some(said) { for part in SQUARE_PARTS { if row.element(part) is .Some(_) { row.hover(part, said.clone()) } } }
 }
 /// The sign in a square without a unit, as far as the game has it.
 priv fn write_free(mut row: map.windows.host.Form, given: DivisionGiven, kind: u8, state: State) {

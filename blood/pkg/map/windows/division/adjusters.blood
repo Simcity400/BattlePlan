@@ -60,7 +60,7 @@ fn adjusters_of(given: DivisionGiven, around: Around, layout: Option<view record
     let terrains: Option<u64> = if adjusters.unread is .None { .Some(names.len()) } else { .None }
     for own in FIXED_ADJUSTERS { names.push(own.clone()) }
     let .Some(own) = layout else {
-        adjusters.all = .Err(NOT_READ)
+        adjusters.all = .Err(if around.template.layout is .Err(why) { why.clone() } else { NOT_READ })
         return adjusters
     }
     let units = match named_units(given.hour.frame, own) {

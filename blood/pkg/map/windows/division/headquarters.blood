@@ -94,6 +94,7 @@ fn DeployRules.days(rules: DeployRules, manpower: i32) -> i32 {
 fn deploy_days(manpower: Result<i64, str>) -> Result<i32, str> needs { facts.kit.Content } {
     let men = match manpower { .Ok(own) => own, .Err(why) => return .Err(why.clone()) }
     if men < std.i32.MIN.to_i64() || men > std.i32.MAX.to_i64() { return .Err("The template's manpower $men is not a whole number") }
+    if !has_definitions() { return .Err(NO_DEPLOY_DEFINES) }
     let rules = deploy_rules()?
     .Ok(rules.days(men.to_i32()))
 }
