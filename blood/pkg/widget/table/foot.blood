@@ -1,0 +1,95 @@
+/// What stands below a table: how many rows there are, what the figures are in, and what all rows have in common.
+namespace widget.table
+
+/// Whether a row counts as one of the things the table lists: no total, no heading, and below nothing but headings.
+priv fn is_counted(model: Model, row: u64) -> bool {
+    if model.rows[row].info.is_total || model.is_heading(row) { return false }
+    let above = model.parent(row)
+    let steps: u64 = 0
+    while above is .Some(at) && steps < model.rows.len() {
+        if !model.is_heading(at) { return false }
+        above = model.parent(at)
+        steps += 1
+    }
+    true
+}
+priv fn counted_rows(model: Model, rows: u64, top: Option<u32>, is_lowest: bool) -> widget.core.Phrase {
+    if model.spec.noun is .Some(noun) { return .Count(widget.core.Count.of(rows, top, noun.0, noun.1, is_lowest)) }
+    .Count(if country_column(model) is .Some(_) { widget.core.Count.countries(rows, top, is_lowest) } else { widget.core.Count.of(rows, top, "Row", "Rows", is_lowest) })
+}
+/// The foot with this many rows. `is_headed`: the head of the sorted column already has the unit.
+priv fn foot_with(model: Model, state: TableState, top: Option<u32>, is_headed: bool) -> widget.core.Foot needs { value.missing.Met } {
+    let spec = model.spec
+    let out = widget.core.Foot { scope: .None, total: spec.total.clone(), all: .None, share: .None }
+    if model.rows.is_empty() || spec.feed() is .Some(_) || spec.summary is .Some(_) { return out }
+    let rows: u64 = 0
+    if spec.picks is .Some(_) { for column in model.columns { if column.subject is .Some(_) { rows += 1 } } } else { for row in 0..model.rows.len() { if is_counted(model, row) { rows += 1 } } }
+    let sort = model.effective_sort(state.sorted_by(model))
+    let is_lowest = if sort is .Some(own) { own.1 is .Ascending && !model.columns[own.0].kind.is_text_like() } else { false }
+    let unit = spec.foot_unit.clone()
+    if unit is .None && sort is .Some(own) { unit = head_unit(model.columns[own.0].label, model.columns[own.0].unit) }
+    let count = counted_rows(model, rows, top, is_lowest)
+    let chosen: Option<u32> = if state.top is .Some(_) { state.top } else { spec.top }
+    let phrases: Vec<widget.core.Phrase> = []
+    if spec.end_note is .Some(note) {
+        if spec.picks is .Some(_) || top != chosen { phrases.push(count) }
+        phrases.push(.Words(note.clone()))
+    } else { phrases.push(count) }
+    if unit is .Some(words) && spec.total is .None && (!is_headed || spec.foot_unit is .Some(_)) { phrases.push(.Words(words.clone())) }
+    for words in common_facts(model, state) { phrases.push(.Words(words.clone())) }
+    out.scope = .Some(phrases)
+    out
+}
+/// What the page says below the table before anything is laid out.
+priv fn table_foot(model: Model, state: TableState) -> widget.core.Foot needs { value.missing.Met } { foot_with(model, state, if state.top is .Some(_) { state.top } else { model.spec.top }, false) }
+/// The foot of what is seen, where it says something else.
+priv fn fitted_foot(model: Model, state: TableState, top: Option<u32>, chosen: Option<u32>, fit: Fit, sorted: Option<u64>, cx: widget.core.Cx) -> Option<widget.core.Foot> needs { draw.text.Measure, value.missing.Met } {
+    let is_headed = false
+    if sorted is .Some(column) { for col in fit.cols { if col.column == column && says_unit(model, col, cx) { is_headed = true } } }
+    if is_headed || top != chosen { .Some(foot_with(model, state, top, is_headed)) } else { .None }
+}
+/// Whether the unit of a column can be read in its head.
+priv fn says_unit(model: Model, col: FitCol, cx: widget.core.Cx) -> bool needs { draw.text.Measure } {
+    let own = model.columns[col.column]
+    if !model.spec.has_head { return false }
+    let .Some(unit) = head_unit(own.label, own.unit) else { return false }
+    let (from, to) = col.inner()
+    let words = head_label(model, col.column, (to - from - cx.styles.table.sort_arrow_width).max(0.0), cx)
+    words != own.label && words.contains(unit)
+}
+/// The columns in which every row says the same, each as a sentence.
+priv fn common_facts(model: Model, state: TableState) -> Vec<str> needs { value.missing.Met } {
+    let out: Vec<str> = []
+    if state.choices.is_opened { return out }
+    let is_titled = model.spec.panes.len() == 1 && model.spec.title is .Some(_) && said_text(model.spec.panes[0].title) == model.spec.title
+    for column in state.choices.visible(model) {
+        let .Some(row) = model.constant(column) else { continue }
+        let own = model.columns[column]
+        if own.kind is .Figure && is_titled { continue }
+        // A column of nothing but 0 has nothing to say.
+        if is_first_zero(model.rows[row].cells[column]) { continue }
+        let items = compose(model, row, column).items()
+        if items.is_empty() { continue }
+        let said = "${game.text.trim(items[0].text.spoken)}"
+        if said.is_empty() || said == NONE { continue }
+        if names_itself(own.label, said) { out.push(said) } else if own.kind is .Date { out.push("${own.label} $said") } else { out.push("${own.label}: $said") }
+    }
+    out
+}
+/// Whether the first thing a cell says is a figure of 0.
+priv fn is_first_zero(cell: Cell) -> bool {
+    match cell {
+        .Amount(amount) => amount.is_zero()
+        .Figure(own) => own.view().prefix is .None && own.view().amount.is_zero()
+        .Pair(pair) => pair.view().a.is_zero()
+        .NoList(own) => own.is_zero()
+        _ => false
+    }
+}
+/// Whether the words begin like the label.
+priv fn names_itself(label: str, said: str) -> bool {
+    let first: str = ""
+    for word in game.text.words(said) { first = "$word"; break }
+    for word in game.text.words(label) { return !first.is_empty() && std.text.eq_ignore_ascii_case(first, word) }
+    false
+}

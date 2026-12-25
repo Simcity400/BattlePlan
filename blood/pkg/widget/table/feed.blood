@@ -1,0 +1,350 @@
+/// Tables of events that are drawn as a day's list or as cards instead of in columns.
+namespace widget.table
+
+/// The columns of such a table, by their keys.
+pub const FEED_TITLE: str = "title"
+pub const FEED_ACTOR: str = "actor"
+pub const FEED_CHOSEN: str = "chosen"
+pub const FEED_TARGETS: str = "targets"
+pub const FEED_SEEN: str = "seen"
+pub const FEED_KIND: str = "kind"
+priv const FACT_CHOSEN: str = "chosen"
+priv const FACT_HOUR: str = "hour"
+priv const FACT_DAY: str = "day"
+
+priv fn feed_size(width: f32, st: draw.style.TableStyle) -> widget.core.Size { widget.core.Size.at(width, st.feed_wide_min, st.feed_medium_min, st.feed_compressed_min) }
+priv fn is_at_least(size: widget.core.Size, least: widget.core.Size) -> bool { !(std.Ord.cmp(size, least) is .Less) }
+
+/// An event: who did it, what was chosen, to whom it was done and who has seen it. `is_titled`: its title says what kind it is.
+pub struct Event { pub hour: i32, pub title: Option<Who>, pub actor: Option<Who>, pub chosen: Option<value.Value<value.Text>>, pub targets: Vec<Who>, pub seen: Vec<Who>, pub is_titled: bool }
+priv fn feed_who(model: Model, row: u64, key: str) -> Option<Who> {
+    if model.column(key) is .Some(column) { if model.rows[row].cells[column] is .Who(who) { return .Some(who.get()) } }
+    .None
+}
+priv fn feed_text(model: Model, row: u64, key: str) -> Option<value.Value<value.Text>> {
+    if model.column(key) is .Some(column) { if model.rows[row].cells[column] is .Text { text, .. } { return .Some(text.clone()) } }
+    .None
+}
+priv fn feed_flags(model: Model, row: u64, key: str) -> Vec<Who> {
+    if model.column(key) is .Some(column) { if model.rows[row].cells[column] is .Flags(list) { return list.items.clone() } }
+    []
+}
+priv fn known_text(own: Option<value.Value<value.Text>>) -> Option<value.Value<value.Text>> { if own is .Some(text) { if !text.is_absent() { return own.clone() } }; .None }
+pub fn Event.of(model: Model, row: u64) -> Event {
+    let seen = feed_flags(model, row, FEED_SEEN)
+    Event { hour: model.rows[row].info.hour ?? model.hour, title: feed_who(model, row, FEED_TITLE), actor: if seen.len() == 1 { .Some(seen[0].clone()) } else { feed_who(model, row, FEED_ACTOR) }, chosen: known_text(feed_text(model, row, FEED_CHOSEN)), targets: feed_flags(model, row, FEED_TARGETS), seen, is_titled: known_text(feed_text(model, row, FEED_KIND)) is .Some(_) }
+}
+/// Several countries have seen it.
+pub fn Event.is_shared(event: Event) -> bool { event.seen.len() > 1 }
+/// Its title without the sign for "not recorded" where words follow that.
+pub fn Event.heading(event: Event) -> value.Value<value.Text> {
+    let .Some(title) = event.title else { return value.not_applicable(value.Reason.of("The moment names no title")) }
+    let sign = draw.text.Unrecorded.Adjective.token()
+    if said_text(title.name) is .Some(words) { if words.starts_with(sign) {
+        let rest = "${words[sign.len()..]}"
+        let left = "${game.text.trim_start(rest)}"
+        if left.len() < rest.len() && !left.is_empty() { return value.relabelled(title.name, left) }
+    } }
+    title.name.clone()
+}
+pub fn Event.art(event: Event) -> Option<value.Art> { if event.title is .Some(title) { title.art.clone() } else { .None } }
+/// The flags behind the actor's.
+pub fn Event.others(event: Event) -> Vec<Who> {
+    if event.is_titled && event.targets.is_empty() && event.title is .Some(title) { if title.art is .Some(art) { if art.is_flag() { return [title.clone()] } } }
+    event.targets.clone()
+}
+/// The picture of a card, unless that is only the flag of the country in its title.
+pub fn Event.picture(event: Event) -> Option<value.Art> {
+    let .Some(art) = event.art() else { return .None }
+    if event.is_titled && art.is_flag() { .None } else { .Some(art) }
+}
+priv fn feed_words(own: value.Value<value.Text>) -> str needs { value.missing.Met } { widget.family.name_text(own).drawn }
+
+/// The days since the calendar begins.
+priv fn day_number(hour: i32) -> i32 {
+    let since = hour.saturating_sub(game.time.HOUR_EPOCH)
+    if since % game.time.HOURS_PER_DAY < 0 { since / game.time.HOURS_PER_DAY - 1 } else { since / game.time.HOURS_PER_DAY }
+}
+priv fn day_words(hour: i32, with_year: bool) -> str { if game.time.game_date(hour) is .Some(date) { value.date.day_tick(date, with_year) } else { "" } }
+priv fn day_column(hour: i32, size: widget.core.Size) -> str { if is_at_least(size, .Medium) { value.date.format_day(hour) } else { short_day(hour) ?? "" } }
+priv fn day_column_width(size: widget.core.Size, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { cx.width(if is_at_least(size, .Medium) { "30 May 1948" } else { "30 May '48" }, .Label).ceil() }
+priv fn hour_words(hour: i32) -> str { value.date.format_hour_of_day(hour) ?? "" }
+/// Whether a row begins another day than the last row with an hour from `start` on.
+priv fn begins_day(model: Model, ordered: Ordered, line: u64, start: u64) -> bool {
+    let .Some(own) = line_hour(model, ordered, line) else { return true }
+    let i = line
+    while i > start {
+        i -= 1
+        if line_hour(model, ordered, i) is .Some(before) { return day_number(before) != day_number(own) }
+    }
+    true
+}
+priv fn line_hour(model: Model, ordered: Ordered, line: u64) -> Option<i32> {
+    if line >= ordered.lines.len() { return .None }
+    if ordered.lines[line].row() is .Some(row) { model.rows[row].info.hour } else { .None }
+}
+
+priv fn feed_art(density: draw.style.Density, width: f32, st: draw.style.TableStyle) -> (f32, f32) {
+    if !is_at_least(feed_size(width, st), .Medium) && !(density is .Compact) { (st.feed_art_compressed_w, st.feed_art_compressed_h) } else { (st.feed_art_w.get(density), st.feed_art_h.get(density)) }
+}
+priv fn title_lines(density: draw.style.Density, cx: widget.core.Cx) -> u64 { if density is .Compact { 1 } else { cx.styles.card.title_max_lines_count.to_u64() } }
+priv fn card_height(lines: u64, art: f32, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.table
+    let text = cx.letters(st.feed_title_font).line_height + lines.saturating_sub(1).to_f32() * cx.letters(.Label).line_height
+    (st.feed_row_pad_y + art.max(text) + st.feed_row_pad_y).round()
+}
+/// The height of an ordinary event.
+priv fn feed_band(feed: Feed, width: f32, density: draw.style.Density, cx: widget.core.Cx) -> f32 {
+    if feed is .Day { cx.styles.table.row_height.get(density) } else { card_height(title_lines(density, cx) + 1, feed_art(density, width, cx.styles.table).1, cx) }
+}
+/// The height of every line.
+priv fn feed_heights(model: Model, ordered: Ordered, width: f32, density: draw.style.Density, cx: widget.core.Cx) -> Vec<f32> {
+    let .Some(feed) = model.spec.feed() else { return [] }
+    let st = cx.styles.table
+    let band = feed_band(feed, width, density, cx)
+    let date_lines: u64 = if is_at_least(feed_size(width, st), .Medium) { 2 } else { 1 }
+    let title_band = card_height(std.num.max(title_lines(density, cx), date_lines), st.flag_h, cx)
+    let is_grouped = feed is .Day && !(density is .Compact) && width < st.feed_wide_min
+    let out: Vec<f32> = Vec.filled(ordered.lines.len(), st.row_height.get(density))
+    for pane in ordered.panes {
+        for i in pane.0..pane.1 {
+            let line = ordered.lines[i]
+            if line.row() is .Some(row) {
+                let own = band
+                if feed is .Cards {
+                    let event = Event.of(model, row)
+                    if event.is_titled && event.chosen is .None && event.picture() is .None { own = title_band }
+                } else if is_grouped && begins_day(model, ordered, i, pane.0) { own = band + cx.letters(.Label).line_height + st.subject_gap }
+                out[i] = own
+            } else if line.kind is .Group(_) { out[i] = st.group_head_height } else if is_marker_line(model, line) { out[i] = st.marker_row_height }
+        }
+    }
+    out
+}
+
+/// Draws an event into the line it has. What can be read whole is noted for its hover card.
+pub struct FeedPen { pub pieces: Vec<(u16, Piece)>, pub seen: widget.core.Seen }
+pub fn FeedPen.note(mut pen: FeedPen, of: widget.core.Of, words: str, line: draw.text.Line) { if !line.truncated && !line.glyphs.is_empty() { pen.seen.shows(of, words) } }
+pub fn FeedPen.write(mut pen: FeedPen, x: f32, top: f32, height: f32, move line: draw.text.Line, ink: draw.marks.Rgba) { pen.pieces.push((ROW, text_piece(x, top, height, move line, ink))) }
+pub fn FeedPen.art(mut pen: FeedPen, rect: draw.marks.Rect, art: Option<value.Art>, name: str, is_alone: bool, cx: widget.core.Cx) { pen.pieces.push((ROW, .Art { rect, art: art.clone() ?? value.Art.of("", name), radius: cx.radius(.Mark).min(rect.height() * 0.5), is_alone })) }
+pub fn FeedPen.flag(mut pen: FeedPen, rect: draw.marks.Rect, who: Who, cx: widget.core.Cx) needs { value.missing.Met } { pen.art(draw.icons.snapped(rect), who.art, feed_words(who.name), true, cx) }
+pub fn FeedPen.icon(mut pen: FeedPen, rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.marks.Rgba) { pen.pieces.push((ROW, .Icon { rect, icon, ink })) }
+
+priv fn feed_arrow(st: draw.style.TableStyle) -> f32 { st.flags_gap + st.feed_lead_chevron + st.flags_gap }
+/// The flag of the actor, an arrow and the others. Answers where they end.
+pub fn FeedPen.countries(mut pen: FeedPen, event: Event, band: draw.marks.Rect, is_card: bool, is_wide: bool, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.table
+    let flags = event.others()
+    let y = band.y0 + draw.marks.midpoint(band.height(), -st.flag_h)
+    let x = band.x0
+    if event.actor is .Some(_) || flags.is_empty() {
+        pen.lead(event, draw.marks.Rect.from_size(x, y, st.flag_w, st.flag_h), cx)
+        x += st.flag_w
+    }
+    if flags.is_empty() { return x }
+    let arrow: f32 = if event.actor is .Some(_) { feed_arrow(st) } else { 0.0 }
+    let room = band.x1 - x - arrow
+    let step = st.flag_w + st.flags_gap
+    let few = st.feed_target_narrow_count.to_u64()
+    let most: u64 = 1
+    if !is_card {
+        most = std.num.max(few, 1)
+        if is_wide {
+            let title = cx.width(feed_words(event.heading()), st.name_font)
+            let fitting = ((room - title + st.flags_gap) / step).floor().max(0.0).to_u64()
+            most = std.num.max(std.num.min(std.num.max(fitting, few), st.feed_target_wide_count.to_u64()), 1)
+        }
+    }
+    let is_over = !is_card && flags.len() > most
+    let shown = if is_over { most - 1 } else { std.num.min(flags.len(), most) }
+    let more = cx.shape("+${flags.len() - shown}", .Label, .None)
+    let needed = shown.to_f32() * step + (if is_over { more.width } else { -st.flags_gap })
+    if needed.round() > room.round() { return x }
+    if arrow > 0.0 {
+        pen.icon(draw.marks.Rect.from_size(x, band.y0 + draw.marks.midpoint(band.height(), -arrow), arrow, arrow).inset(st.flags_gap * 0.5).rounded(), .Arrow, cx.ink(st.tertiary_ink))
+        x += arrow
+    }
+    for i in 0..shown { pen.flag(draw.marks.Rect.from_size(x + i.to_f32() * step, y, st.flag_w, st.flag_h), flags[i], cx) }
+    if is_over { pen.write(x + shown.to_f32() * step, band.y0, band.height(), more, cx.ink(st.tertiary_ink)) }
+    x + needed
+}
+/// The actor, or the globe for an event that several have seen.
+pub fn FeedPen.lead(mut pen: FeedPen, event: Event, rect: draw.marks.Rect, cx: widget.core.Cx) needs { value.missing.Met } {
+    let size = cx.styles.table.flag_h
+    if event.is_shared() { pen.icon(draw.marks.Rect.from_size((rect.x0 + draw.marks.midpoint(rect.width(), -size)).round(), (rect.y0 + draw.marks.midpoint(rect.height(), -size)).round(), size, size), .Globe, cx.ink(cx.styles.table.tertiary_ink)) } else if event.actor is .Some(actor) { pen.flag(rect, actor, cx) }
+}
+/// What was chosen, behind a tick.
+pub fn FeedPen.choice(mut pen: FeedPen, event: Event, x: f32, room: f32, top: f32, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.table
+    let .Some(chosen) = event.chosen else { return }
+    let tick = st.feed_tick
+    pen.icon(draw.marks.Rect.from_size(x.round(), (top + draw.marks.midpoint(height, -tick)).round(), tick, tick), .Check, cx.ink(st.accent_mark))
+    let gap = st.feed_part_gap * 0.5
+    let words = feed_words(chosen)
+    let line = fit_label(cx, words, .Label, (room - tick - gap).max(0.0))
+    pen.note(widget.core.Of.field(FACT_CHOSEN), words, line)
+    pen.write(x + tick + gap, top, height, move line, cx.ink(st.secondary_ink))
+}
+priv fn country_count(count: u64) -> str { value.format.counted(count.to_i64(), "Country", "Countries") }
+/// An event in one line. `date`: whether its day is written; nothing where the days have lines of their own. `is_cued`: some event
+/// leads to more, `acts`: this one does and is pointed at.
+pub fn FeedPen.day(mut pen: FeedPen, event: Event, band: draw.marks.Rect, date: Option<bool>, is_cued: bool, acts: bool, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.table
+    let size = feed_size(band.width(), st)
+    let (top, height) = (band.y0, band.height())
+    let x = band.x0
+    let day_width = day_column_width(size, cx)
+    if date == .Some(true) {
+        let words = day_column(event.hour, size)
+        let line = fit_label(cx, words, .Label, day_width)
+        pen.note(widget.core.Of.field(FACT_DAY), words, line)
+        pen.write(x, top, height, move line, cx.ink(st.secondary_ink))
+    }
+    if date is .Some(_) { x += day_width + st.feed_part_gap }
+    let right = band.x1
+    if is_cued {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        right -= cx.space(.Xs) + cue.width
+        if acts { pen.write(right, top, height, move cue, cx.ink(cx.styles.legend.hidden_ink)) }
+        right -= st.feed_part_gap
+    }
+    if size is .Wide {
+        let words = hour_words(event.hour)
+        let line = cx.shape(words, .Label, .None)
+        pen.note(widget.core.Of.field(FACT_HOUR), words, line)
+        right -= line.width
+        pen.write(right, top, height, move line, cx.ink(st.tertiary_ink))
+        right -= st.feed_part_gap
+    }
+    if event.is_shared() && is_at_least(size, .Medium) {
+        let line = cx.shape(country_count(event.seen.len()), .Label, .None)
+        right -= line.width
+        pen.write(right, top, height, move line, cx.ink(st.tertiary_ink))
+        right -= st.feed_part_gap
+    }
+    if size is .Wide && event.chosen is .Some(_) {
+        let column = (band.width() * st.feed_chosen_ratio).round()
+        pen.choice(event, right - column, column, top, height, cx)
+        right = right - column - st.feed_part_gap
+    }
+    x = pen.countries(event, draw.marks.Rect.of(x, top, right - st.feed_part_gap, band.y1), false, size is .Wide, cx) + st.feed_part_gap
+    let title = event.heading()
+    let words = feed_words(title)
+    let line = fit_label(cx, words, st.name_font, (right - x).max(0.0))
+    pen.note(widget.core.Of.name(), words, line)
+    pen.write(x, top, height, move line, cx.ink(if title.is_absent() { st.missing_ink } else { st.primary_ink }))
+}
+/// An event with its picture and two or three lines beside it.
+pub fn FeedPen.card(mut pen: FeedPen, event: Event, band: draw.marks.Rect, density: draw.style.Density, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.table
+    let card = cx.styles.card
+    let width = band.width()
+    let (art_width, art_height) = feed_art(density, width, st)
+    let pair = st.flag_w + feed_arrow(st) + st.flag_w
+    let lead = draw.marks.Rect.from_size(band.x0, band.y0, art_width.max(pair), band.height())
+    let title = event.heading()
+    let words = feed_words(title)
+    let picture = event.picture()
+    if picture is .Some(_) { pen.art(lead.centred(art_width, art_height), picture, words, false, cx) } else {
+        let own = if event.actor is .Some(_) && !event.others().is_empty() { pair } else { st.flag_w }
+        let _ = pen.countries(event, lead.centred(own, band.height()), true, feed_size(width, st) is .Wide, cx)
+    }
+    let x = lead.x1 + card.gap
+    let title_height = cx.letters(st.feed_title_font).line_height
+    let label_height = cx.letters(.Label).line_height
+    let right = band.x1
+    if is_at_least(feed_size(width, st), .Medium) {
+        let (day_said, hour_said) = (day_words(event.hour, width >= st.feed_card_year_min), hour_words(event.hour))
+        let day = cx.shape(day_said, .Label, .None)
+        let hour = cx.shape(hour_said, .Label, .None)
+        pen.note(widget.core.Of.field(FACT_HOUR), hour_said, hour)
+        pen.note(widget.core.Of.field(FACT_DAY), day_said, day)
+        let date_width = day.width.max(hour.width)
+        let top = band.centred(date_width, title_height + label_height).y0
+        pen.write(right - date_width, top, title_height, move day, cx.ink(st.secondary_ink))
+        pen.write(right - date_width, top + title_height, label_height, move hour, cx.ink(st.tertiary_ink))
+        right -= date_width + st.feed_part_gap
+    } else {
+        let day = cx.shape(day_words(event.hour, false), .Label, .None)
+        if right - day.width - st.feed_part_gap > x {
+            right -= day.width
+            pen.write(right, band.y0, band.height(), move day, cx.ink(st.secondary_ink))
+            right -= st.feed_part_gap
+        }
+    }
+    let room = (right - x).max(0.0)
+    let lines = cx.wrap_clamped(words, st.feed_title_font, room, title_lines(density, cx))
+    if !lines.is_empty() { if !lines[lines.len() - 1].truncated { pen.seen.shows(widget.core.Of.name(), words) } }
+    let shows_country = !event.is_titled && (event.actor is .Some(_) || event.is_shared())
+    let shows_choice = event.chosen is .Some(_) && room > st.feed_tick
+    let is_inline = shows_country && shows_choice && (density is .Compact || lines.len() > 1)
+    let below = (if shows_country { 1.0f32 } else { 0.0f32 }) + (if shows_choice && !is_inline { 1.0f32 } else { 0.0f32 })
+    let text_height: f32 = if lines.is_empty() { 0.0 } else { title_height + (lines.len() - 1).to_f32() * label_height }
+    let y = band.centred(room, text_height + below * label_height).y0
+    let ink = cx.ink(if title.is_absent() { st.missing_ink } else { st.primary_ink })
+    let is_first = true
+    for line in move lines {
+        let height = if is_first { title_height } else { label_height }
+        pen.write(x, y, height, move line, ink)
+        y += height
+        is_first = false
+    }
+    if !shows_country {
+        if shows_choice { pen.choice(event, x, room, y, label_height, cx) }
+        return
+    }
+    let at = x
+    let who: str = ""
+    if event.is_shared() {
+        let size = card.sub_flag_h
+        pen.icon(draw.marks.Rect.from_size(at.round(), (y + draw.marks.midpoint(label_height, -size)).round(), size, size), .Globe, cx.ink(st.tertiary_ink))
+        at += size + card.sub_flag_gap
+        who = country_count(event.seen.len())
+    } else if event.actor is .Some(actor) {
+        if picture is .Some(_) {
+            pen.flag(draw.marks.Rect.from_size(at, y + draw.marks.midpoint(label_height, -card.sub_flag_h), card.sub_flag_w, card.sub_flag_h), actor, cx)
+            at += card.sub_flag_w + card.sub_flag_gap
+        }
+        who = feed_words(actor.name)
+    }
+    if is_inline {
+        let needed = cx.width(who, .Label) + st.feed_part_gap
+        if (right - at).max(0.0) - needed >= st.feed_chosen_min_width {
+            let line = cx.shape(who, .Label, .None)
+            pen.note(widget.core.Of.sub(), who, line)
+            pen.write(at, y, label_height, move line, cx.ink(st.tertiary_ink))
+            at += needed
+        }
+        if right - at > st.feed_tick { pen.choice(event, at, right - at, y, label_height, cx) }
+        return
+    }
+    let line = fit_label(cx, who, .Label, (right - at).max(0.0))
+    pen.note(widget.core.Of.sub(), who, line)
+    pen.write(at, y, label_height, move line, cx.ink(st.tertiary_ink))
+    if shows_choice { pen.choice(event, x, room, y + label_height, label_height, cx) }
+}
+/// Hours without a recording between events.
+priv fn feed_gap(words: str, x0: f32, width: f32, height: f32, cx: widget.core.Cx) -> Vec<(u16, Piece)> needs { draw.text.Measure } {
+    let st = cx.styles.table
+    let x = x0 + day_column_width(feed_size(width, st), cx) + st.feed_part_gap
+    let from = x + st.flag_w + st.feed_part_gap
+    let line = fit_label(cx, words, st.name_font, (x0 + width - from).max(0.0))
+    let out: Vec<(u16, Piece)> = [(ROW, .Hatch(draw.marks.Rect.from_size(x.round(), draw.marks.midpoint(height, -st.flag_h).round(), st.flag_w, st.flag_h)))]
+    out.push((ROW, text_piece(from, 0.0, height, move line, cx.ink(st.tertiary_ink))))
+    if st.show_dividers { out.push((ROW, .Rule { rect: draw.marks.Rect.of(x0, height - cx.hairline(), x0 + width, height), role: st.divider })) }
+    out
+}
+/// The hover card of an event.
+priv fn feed_tip(model: Model, row: u64, anchor: draw.marks.Rect, seen: widget.core.Seen) -> widget.core.Tooltip needs { value.missing.Met } {
+    let event = Event.of(model, row)
+    let rows: Vec<widget.core.TipRow> = []
+    if event.is_shared() { rows.push(widget.core.TipRow { label: "Seen By", tip: .Text(country_count(event.seen.len())) }) }
+    if event.chosen is .Some(answer) { rows.push(widget.core.TipRow { label: "Chosen", tip: .Text(feed_words(answer)), of: .Some(widget.core.Of.field(FACT_CHOSEN)) }) } else if feed_text(model, row, FEED_CHOSEN) is .Some(own) { if is_waited_for(own) { rows.push(widget.core.TipRow { label: "Chosen", tip: widget.core.TipValue.of(widget.family.name_text(own)) }) } }
+    for country in event.targets { rows.push(widget.core.TipRow { label: "Target", tip: .Text(feed_words(country.name)), art: country.art.clone() }) }
+    let (art, sub): (Option<value.Art>, Option<str>) = (.None, .None)
+    if event.actor is .Some(actor) { art = actor.art.clone(); sub = .Some(feed_words(actor.name)) }
+    let tip = widget.core.Tooltip { title: feed_words(event.heading()), hour: .Some(event.hour), rows, anchor, art, sub }
+    let own = seen.clone()
+    if seen.has(widget.core.Of.field(FACT_HOUR), hour_words(event.hour)) { own.hour = .Some(event.hour) }
+    tip.beyond(own)
+}

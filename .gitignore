@@ -4,6 +4,7 @@
 /build_slots_check/
 /blood/.blood/
 /blood/.blood-copy/
+/blood/.blood-fresh/
 /blood/build/
 node_modules/
 *.pdb

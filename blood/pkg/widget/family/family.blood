@@ -22,6 +22,13 @@ pub enum Intent {
     /// The list of the columns of a table.
     ChooseColumns
 }
+/// A window of details grows from the place that was clicked.
+pub fn grow_from(mut intents: Vec<Intent>, place: Option<draw.marks.Rect>) {
+    for i in 0..intents.len() {
+        let grown: Option<Open> = if intents[i] is .OpenDetail(open) { if open.source is .None { .Some(Open { source: place, ..open.clone() }) } else { .None } } else { .None }
+        if grown is .Some(open) { intents[i] = .OpenDetail(open.clone()) }
+    }
+}
 /// What a hover card says that a click does.
 pub fn click_of(intents: [Intent]) -> Option<widget.core.Click> {
     for intent in intents {

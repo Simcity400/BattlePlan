@@ -1,0 +1,47 @@
+# What is set aside is forgotten when nobody watched, when the game counts anew, and when an hour is missing.
+writers PowerLedger
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=100 streams=15
+CountryCommandPower 3 allocated_command_power_raw=5000
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=101 streams=15
+CountryPowerChanges 9@64+1 epoch=1 hour=101 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-700 identity=[e1 08 00 01 01 00 05 00]
+hour  # a change of a time that nobody watched
+PoliticsCaptureCoverage 9 epoch=1 since_hour=102 through_hour=102 streams=15
+CountryPowerChanges 9@64+2 epoch=1 hour=101 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-30 identity=[b1 08 00 01 07 00 00]
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=102 through_hour=103 streams=15
+CountryPowerChanges 9@64+3 epoch=1 hour=103 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-60 identity=[b1 08 00 01 07 00 00]
+hour  # a new stretch of counting
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=104 streams=15
+CountryPowerChanges 9@64+4 epoch=2 hour=104 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-10 identity=[a5 08 00 02 61 62 00 00]
+hour
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=105 streams=15
+hour 107
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=107 streams=15
+hour
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=108 streams=15
+CountryPowerChanges 9@64+5 epoch=2 hour=108 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-10 identity=[a5 08 00 02 61 62 00 00]
+hour  # the number leads to another slot, where nobody is
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=109 streams=15
+CountryLinks 9 canonical_slot=4
+hour  # and the country follows
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=110 streams=15
+Countries 9 canonical_slot=4
+CountryCommandPower 4 allocated_command_power_raw=100
+CountryPowerChanges 9@64+6 epoch=2 hour=110 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-10 identity=[a5 08 00 02 61 62 00 00]
+hour
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=111 streams=15
+Countries 9 gone
+CountryPowerChanges is unavailable "a test"
+hour
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=112 streams=15
+CountryPowerChanges is missing 3
+hour
+CountryLinks is unavailable "a test"
+hour
+CountryLinks is complete
+PoliticsCaptureCoverage 9 epoch=2 since_hour=104 through_hour=114 streams=15

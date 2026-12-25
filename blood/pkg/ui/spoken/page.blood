@@ -1,0 +1,260 @@
+namespace ui.spoken
+
+/// A part of the window that is said at once: a bar, a menu, a widget. It is built again only for another stamp.
+pub struct Group {
+    priv key: draw.marks.Key
+    priv stamp: draw.marks.Stamp
+    priv scale: f32
+    /// The first one holds all others.
+    priv nodes: Vec<window.access.Node>
+    priv keys: Vec<draw.marks.Key>
+    /// While it is built: what it said before, and how often each key was there once the keys are no longer those of before.
+    priv old: Vec<window.access.Node>
+    priv old_keys: Vec<draw.marks.Key>
+    priv is_counting: bool
+    priv repeats: Map<u64, u64>
+}
+/// All that is said of a window. After each turn only what changed goes to the reader.
+pub struct Page {
+    priv title: str
+    priv size: (f32, f32)
+    priv scale: f32
+    priv groups: Vec<Group>
+    /// How many groups of this turn there are already, and what changed in them.
+    priv count: u64
+    priv changed: Vec<window.access.Node>
+    priv is_new_root: bool
+    priv focus: window.access.NodeId
+}
+priv const ROOT: window.access.NodeId = window.access.NodeId { number: 1 }
+
+pub fn Page.new() -> Page { Page { title: "", size: (0.0, 0.0), scale: 1.0, groups: [], count: 0, changed: [], is_new_root: true, focus: ROOT } }
+/// Begins a turn. The size is that of the window in points, `scale` the pixels of a point.
+pub fn Page.begin(mut p: Page, title: str, width: f32, height: f32, scale: f32) {
+    if p.title != title || p.size != (width, height) || p.scale != scale {
+        p.title = title.clone()
+        p.size = (width, height)
+        p.scale = scale
+        p.is_new_root = true
+    }
+    p.count = 0
+}
+priv fn box_of(r: draw.marks.Rect, scale: f32) -> window.access.Box {
+    let by = scale.to_f64()
+    window.access.Box { left: r.x0.to_f64() * by, top: r.y0.to_f64() * by, right: r.x1.to_f64() * by, bottom: r.y1.to_f64() * by }
+}
+/// The next group, in the order in which it is read. `stamp` stands for all that `build` reads. `own` is the group itself.
+pub fn Page.group(mut p: Page, key: draw.marks.Key, stamp: draw.marks.Stamp, rect: draw.marks.Rect, move own: window.access.Node, build: (mut Group) -> ()) {
+    let at = p.count
+    p.count += 1
+    let place = p.groups[at..].find_index { group => group.key == key }
+    let (old, old_keys): (Vec<window.access.Node>, Vec<draw.marks.Key>) = ([], [])
+    if place is .Some(further) {
+        if further > 0 {
+            p.groups.swap(at, at + further)
+            p.is_new_root = true
+        }
+        if p.groups[at].stamp == stamp && p.groups[at].scale == p.scale { return }
+        old = std.mem.replace(mut p.groups[at].nodes, [])
+        old_keys = std.mem.replace(mut p.groups[at].keys, [])
+    } else { p.is_new_root = true }
+    let first = own
+    first.id = window.access.NodeId { number: key.bits }
+    first.bounds = .Some(box_of(rect, p.scale))
+    let group = Group { key, stamp, scale: p.scale, nodes: [first], keys: [key], old, old_keys, is_counting: false, repeats: Map.new() }
+    build(mut group)
+    // Most stand where they stood. The others are looked up, in a list that is made for the first of them.
+    let places: Map<u64, u64> = Map.new()
+    let count = group.old.len()
+    for i in 0..group.nodes.len() {
+        let was = i
+        if i >= count || group.old[i].id != group.nodes[i].id {
+            if places.is_empty() { for k in 0..count { let _ = places.insert(group.old[k].id.number, k) } }
+            was = places.get(group.nodes[i].id.number) ?? count
+        }
+        if was >= count || group.old[was] != group.nodes[i] { p.changed.push(group.nodes[i].clone()) }
+    }
+    group.old = []
+    group.old_keys = []
+    group.is_counting = false
+    group.repeats = Map.new()
+    if place is .Some(_) { p.groups[at] = group } else {
+        p.groups.push(group)
+        p.groups.swap(at, p.groups.len() - 1)
+    }
+}
+/// Ends a turn. Answers what changed, if anything did. `focus` is what has the keyboard.
+pub fn Page.finish(mut p: Page, focus: Option<draw.marks.Key>) -> Option<window.access.Tree> {
+    if p.groups.len() > p.count {
+        p.groups.truncate(p.count)
+        p.is_new_root = true
+    }
+    let on = p.focus_node(focus)
+    if !p.is_new_root && p.changed.is_empty() && on == p.focus { return .None }
+    if p.is_new_root { p.changed.push(p.root()) }
+    p.is_new_root = false
+    p.focus = on
+    .Some(window.access.Tree { root: ROOT, focus: on, nodes: std.mem.replace(mut p.changed, []) })
+}
+/// Every node, for a reader that has just come.
+pub fn Page.whole(p: Page) -> window.access.Tree {
+    let nodes: Vec<window.access.Node> = [p.root()]
+    for group in p.groups { for own in group.nodes { nodes.push(own.clone()) } }
+    window.access.Tree { root: ROOT, focus: p.focus, nodes }
+}
+priv fn Page.root(p: Page) -> window.access.Node {
+    let children: Vec<window.access.NodeId> = []
+    for group in p.groups { children.push(group.nodes[0].id) }
+    window.access.Node { id: ROOT, children, bounds: .Some(box_of(draw.marks.Rect.from_size(0.0, 0.0, p.size.0, p.size.1), p.scale)), ..node(.Window, p.title) }
+}
+priv fn Page.focus_node(p: Page, focus: Option<draw.marks.Key>) -> window.access.NodeId {
+    let .Some(key) = focus else { return ROOT }
+    for group in p.groups {
+        let place = group.keys.find_index { own => own == key }
+        if place is .Some(i) { return group.nodes[i].id }
+    }
+    ROOT
+}
+/// Whom a reader's request is meant for: the group, the thing in it, and the stamp the group had when it was last said. If that is
+/// not its stamp any more, the request belonged to something that has changed since.
+pub fn Page.who(p: Page, id: window.access.NodeId) -> Option<(draw.marks.Key, draw.marks.Key, draw.marks.Stamp)> {
+    for group in p.groups {
+        let place = group.nodes.find_index { own => own.id == id }
+        if place is .Some(i) { return .Some((group.key, group.keys[i], group.stamp)) }
+    }
+    .None
+}
+
+/// Says one more thing in the group, or in something said before. What can be done to it follows from its place.
+pub fn Group.say(mut g: Group, place: ui.route.Place, move said: window.access.Node, within: Option<window.access.NodeId>) -> window.access.NodeId {
+    let own = said
+    own.bounds = .Some(box_of(place.rect, g.scale))
+    if own.disabled { own.actions.clear() } else {
+        if place.sense.clicks { own.actions.push(.Click) }
+        if place.sense.stops { own.actions.push(.Focus) }
+    }
+    let up: u64 = if within is .Some(holder) { g.nodes.find_index { node => node.id == holder } ?? 0 } else { 0 }
+    g.put(place.key, window.access.NodeId { number: place.key.bits }, own, up)
+}
+/// Adds it to what the node with the number `up` holds.
+priv fn Group.put(mut g: Group, key: draw.marks.Key, id: window.access.NodeId, move said: window.access.Node, up: u64) -> window.access.NodeId {
+    let own = said
+    own.id = id
+    g.nodes[up].children.push(id)
+    g.nodes.push(own)
+    g.keys.push(key)
+    id
+}
+
+/// How the marks of a widget are read: as a list to choose from, as one region, as a grid of cells, or as lanes of a table.
+@derive(Copy, Eq)
+pub enum Shape { Choices, Region, Grid, Lanes }
+
+priv fn role_of(role: draw.acts.Role) -> window.access.Role {
+    match role {
+        .Table => .Table
+        .Row => .Row
+        .Cell => .Cell
+        .ColumnHeader => .ColumnHeader
+        .List => .List
+        .ListItem => .ListItem
+        .Chart => .Figure
+        .Region => .Region
+        .Series | .Group => .Group
+        .Point => .GenericContainer
+        .Label => .Label
+        .Image => .Image
+        .Button => .Button
+        .Status => .Status
+        .Alert => .Alert
+    }
+}
+/// Whether pressing such a mark does something.
+priv fn is_pressable(role: draw.acts.Role) -> bool {
+    match role {
+        .Button | .Row | .Cell | .ColumnHeader | .ListItem | .Point => true
+        .Table | .List | .Chart | .Series | .Group | .Label | .Image | .Region | .Status | .Alert => false
+    }
+}
+/// Says the marks of a widget. `frame` is where it lies in the window and `clip` what is seen of it, in points like every other place; the
+/// bounds of the marks are as its sheet has them, in pixels from the upper left corner of `frame`. `label` is its name. Marks that are
+/// not seen are not said, and what is in them hangs on the next one above.
+pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Rect, clip: draw.marks.Rect, shape: Option<Shape>, label: str) {
+    let root: Option<u64> = if shape is .Some(own) { marks.find_index { mark => mark.said.role == root_role(own) } } else { .None }
+    let entries: u64 = 0
+    if root is .Some(at) { for mark in marks { if mark.said.role is .ListItem && mark.parent == .Some(at.to_u32()) { entries += 1 } } }
+    // The number of each mark's node.
+    let places: Vec<Option<u64>> = Vec.with_capacity(marks.len())
+    let position: u64 = 0
+    for i in 0..marks.len() {
+        let (role, up) = (marks[i].said.role, marks[i].parent)
+        let rect = ui.form.meet(in_points(marks[i].said.bounds, g.scale).moved(frame.x0, frame.y0), clip)
+        let is_entry = role is .ListItem && root is .Some(at) && up == .Some(at.to_u32())
+        if rect.is_empty() {
+            if is_entry && shape is .Some(.Choices) { position += 1 }
+            places.push(.None)
+            continue
+        }
+        let own = node(role_of(role), marks[i].said.name)
+        if marks[i].said.value is .Some(value) { own.value = .Some(value.spoken.clone()) }
+        if marks[i].said.pressed is .Some(on) { own.toggled = .Some(on_or_off(on)) }
+        if is_pressable(role) { own.actions = [.Click, .Focus] }
+        if root is .Some(at) && shape is .Some(whole) {
+            if i == at {
+                own.role = match whole { .Choices => .ListBox, .Region => .Region, .Grid => .Grid, .Lanes => .Table }
+                if !game.text.trim(own.label).is_empty() && own.label != label { own.description = own.label.clone() }
+                own.label = label.clone()
+                if whole is .Choices { own.entries = .Some(entries) }
+            }
+            if is_entry {
+                if whole is .Choices {
+                    own.role = .ListBoxOption
+                    own.position = .Some(position)
+                    position += 1
+                }
+                if whole is .Lanes { own.role = .Row }
+            }
+            if whole is .Grid && role is .Cell && lies_in(marks, i, at) { own.role = .GridCell }
+        }
+        let within: Option<u64> = .None
+        while up is .Some(at) {
+            if at.to_u64() >= places.len() { break }
+            within = places[at.to_u64()]
+            if within is .Some(_) { break }
+            up = marks[at.to_u64()].parent
+        }
+        own.bounds = .Some(box_of(rect, g.scale))
+        places.push(.Some(g.nodes.len()))
+        let id = g.id_of(marks[i].said.key)
+        let _ = g.put(marks[i].said.key, id, own, within ?? 0)
+    }
+}
+priv fn in_points(r: draw.marks.Rect, scale: f32) -> draw.marks.Rect { draw.marks.Rect { x0: r.x0 / scale, y0: r.y0 / scale, x1: r.x1 / scale, y1: r.y1 / scale } }
+/// The number of the next node: made of the key and how often that was there already. As long as the keys are those of before, so are the
+/// numbers.
+priv fn Group.id_of(mut g: Group, key: draw.marks.Key) -> window.access.NodeId {
+    let at = g.nodes.len()
+    if !g.is_counting {
+        if at < g.old_keys.len() && g.old_keys[at] == key { return g.old[at].id }
+        g.is_counting = true
+        for i in 0..g.keys.len() {
+            let one = g.keys[i].bits
+            let _ = g.repeats.insert(one, (g.repeats.get(one) ?? 0) + 1)
+        }
+    }
+    let repeat = g.repeats.get(key.bits) ?? 0
+    let _ = g.repeats.insert(key.bits, repeat + 1)
+    window.access.NodeId { number: g.key.child(key).child(repeat).bits }
+}
+priv fn lies_in(marks: [draw.acts.Spoken], i: u64, holder: u64) -> bool {
+    let up = marks[i].parent
+    while up is .Some(at) {
+        if at.to_u64() == holder { return true }
+        up = marks[at.to_u64()].parent
+    }
+    false
+}
+priv fn root_role(shape: Shape) -> draw.acts.Role { match shape { .Choices | .Lanes => .List, .Region => .Chart, .Grid => .Table } }
+
+/// Whether one part of the window is read before another: the higher one, and of two at one height the left one.
+pub fn is_read_before(a: draw.marks.Rect, b: draw.marks.Rect) -> bool { a.y0 < b.y0 || a.y0 == b.y0 && a.x0 < b.x0 }
