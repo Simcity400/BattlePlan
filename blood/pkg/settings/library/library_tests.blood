@@ -1,0 +1,111 @@
+namespace settings.library
+
+priv fn path(text: str) -> settings.paths.Path { settings.paths.Path.of(text) }
+priv fn entry(id: str, at: str) -> Entry {
+    let own = path(at)
+    let name: str = if own.stem() is .Some(stem) { stem.to_owned() } else { "" }
+    Entry { id: settings.campaigns.RecordingId { text: id.clone() }, path: own, name, unread: .None }
+}
+priv fn names(shelf: Shelf) -> Vec<str> { [shelf.label(at).to_owned() for at in 0..shelf.entries().len()] }
+/// A folder with a file in it, listed.
+priv fn listed(entries: Vec<Entry>) -> Library fails { settings.machine.Undone } {
+    let library = Library.new()
+    let .Some(first) = library.set_folder(path("C:/r"))? else { return library }
+    let .List(job) = first else { return library }
+    let _ = library.take(job.listed(entries.clone(), []))?
+    library
+}
+priv fn job_of(effect: Option<LibraryEffect>) -> ListFolder { if effect is .Some(own) && own is .List(job) { job.clone() } else { assert false; job_of(effect) } }
+priv fn look_of(effect: Option<LibraryEffect>) -> LookAt { if effect is .Some(own) && own is .Look(look) { look.clone() } else { assert false; look_of(effect) } }
+
+test "a folder that changes while it is read is read once more" {
+    let library = Library.new()
+    let first = job_of(library.set_folder(path("C:/r"))?)
+    assert first.names_first && first.elsewhere.is_empty() && !library.has_been_read()
+    assert library.step(.Refresh)?.is_none() && (try library.step(.Refresh)) is .Err(.Unchanged)
+    let bad = Entry { unread: .Some("cut"), ..entry("", "C:/r/b.battleplan") }
+    let again = job_of(library.take(first.listed([bad, entry("a", "C:/r/a.battleplan")], []))?)
+    assert !again.names_first && library.kind() == "reading" && library.entries().len() == 1 && library.unread().len() == 1
+    // Nothing of another folder is left.
+    let _ = library.set_folder(path("C:/other"))?
+    assert library.entries().is_empty() && library.unread().is_empty() && !library.has_been_read()
+}
+test "the names stand there before the files were opened" {
+    let library = Library.new()
+    let job = job_of(library.set_folder(path("C:/r"))?)
+    assert library.take(.Named { token: job.token, shelf: Shelf.of([entry("", "C:/r/a.battleplan")], job.folder) })?.is_none()
+    assert library.kind() == "reading" && library.has_been_read() && library.edition() == 2 && !library.shelf().knows(path("C:/r/a.battleplan"))
+    let _ = library.take(job.listed([entry("a", "C:/r/a.battleplan")], []))?
+    assert library.kind() == "listed" && library.shelf().knows(path("C:/r//a.battleplan")) && (try library.take(.Named { token: job.token, shelf: Shelf.empty() })) is .Err(.Stale)
+}
+test "only what was named is looked at, one look at a time" {
+    let library = listed([entry("a", "C:/r/a.battleplan")])?
+    let edition = library.edition()
+    let look = look_of(library.step(.Moved([path("C:/r/b.battleplan")]))?)
+    assert look.listed == [entry("a", "C:/r/a.battleplan")] && look.moved.keys_cloned() == [path("C:/r/b.battleplan")] && library.awaited() == .Some(look.token) && library.kind() == "listed"
+    // Named meanwhile, so it waits for the first one.
+    assert library.step(.Moved([path("C:/r/c.battleplan")]))?.is_none()
+    let next = look_of(library.take(look.found([entry("a", "C:/r/a.battleplan"), entry("b", "C:/r/b.battleplan")], []))?)
+    assert library.entries().len() == 2 && library.edition() == edition + 1 && next.listed.len() == 2 && next.moved.contains(path("C:/r/c.battleplan"))
+    assert library.take(next.clone().found_nothing([]))?.is_none() && library.edition() == edition + 1 && library.awaited().is_none()
+    // The whole folder is asked for: what the look finds comes with it.
+    let last = look_of(library.step(.Moved([path("C:/r/a.battleplan")]))?)
+    assert last.listed.len() == 2
+    let _ = library.step(.Refresh)?
+    assert (try library.take(last.found_nothing([]))) is .Err(.Stale) && library.kind() == "reading"
+}
+test "a file that answers late is taken when it does" {
+    let library = Library.new()
+    let job = job_of(library.set_folder(path("C:/r"))?)
+    let late = LateRead { entry: entry("a", "C:/r/a.battleplan"), stamp: .Some(Stamp { size: 5, written: 7 }) }
+    // It answers while the rest is on its way, so nobody waits for it afterwards.
+    assert library.take(.Read { folder: job.folder.clone(), read: [late.clone()] })?.is_none()
+    let look = look_of(library.take(job.listed([entry("", "C:/r/a.battleplan"), entry("", "C:/r/b.battleplan")], [path("C:/r/a.battleplan"), path("C:/r/b.battleplan")]))?)
+    assert look.moved.get_view(path("C:/r/a.battleplan")) is .Some(own) && own is .Some(read) && read == late
+    let _ = library.take(look.clone().found_nothing([]))?
+    assert job_of(library.step(.Refresh)?).elsewhere.to_vec_cloned() == [path("C:/r/b.battleplan")]
+    assert (try library.take(.Read { folder: path("C:/other"), read: [late] })) is .Err(.Stale)
+}
+test "a folder that can't be read is read again when something in it moves" {
+    let library = Library.new()
+    assert (try library.step(.Moved([]))) is .Err(.NotNow)
+    let job = job_of(library.set_folder(path("C:/r"))?)
+    let _ = library.step(.NotListed(settings.campaigns.Failed { token: job.token, why: "gone" }))?
+    assert library.kind() == "failed" && job_of(library.step(.Moved([path("C:/r/a")]))?).names_first
+}
+test "who shares a name is called by the folder" {
+    let entries: Vec<Entry> = [entry("1", "C:/r/New/War.battleplan"), entry("2", "C:/r/old/deep/war.battleplan"), entry("3", "C:/r/Alone.battleplan"), entry("4", "C:/r/war.battleplan")]
+    let shelf = Shelf.of(entries, path("C:/r"))
+    assert names(shelf) == ["Alone", "War · New", "war · old/deep", "war · r"]
+    assert shelf.place(path("C:/r//New/War.battleplan")) == .Some(1) && shelf.place(path("C:/r/new/War.battleplan")).is_none() && shelf.place(path("C:/z")).is_none() && Shelf.empty().place(path("C:/r")).is_none()
+}
+test "the places of the pinned ones" {
+    let shelf = Shelf.of([entry("a", "C:/r/b"), entry("a", "C:/r/a"), entry("c", "C:/r/c")], path("C:/r"))
+    let notes = settings.campaigns.CampaignNotes.new()
+    for own in [("c", "C:/r/c"), ("a", "C:/r/b"), ("c", "C:/r/a"), ("a", "C:/gone")] { let _ = notes.edit(.Pin(settings.campaigns.RecordingId { text: own.0.clone() }, path(own.1), true)) }
+    assert shelf.pinned(notes) == [1, 2]
+}
+test "a search that finds one thing names it" {
+    let open = [OpenEntry { role: settings.campaigns.Role { number: 0 }, name: "Other", path: .None }]
+    let shelf = Shelf.of([entry("a", "C:/Berlin/x.battleplan")], path("C:/"))
+    let found = find(" berlin ", open, shelf, .None, true)
+    assert found.library == [0] && found.open.is_empty() && found.sole is .Some(sole) && sole.spoken() == "Press Enter to open x."
+    assert find("berlin", open, shelf, .None, false).sole.is_none() && find("X.BATTLE", open, shelf, .None, true).library == [0] && find("C:", open, shelf, .None, true).library.is_empty()
+    let nothing: Vec<u64> = []
+    assert find("berlin", open, shelf, .Some(nothing), true).library.is_empty()
+}
+test "a recording that is open isn't listed again" {
+    let written_otherwise = path(if std.os.target() is .Windows { "c:\\r\\b.battleplan" } else { "C:/r//b.battleplan" })
+    let open = [OpenEntry { role: settings.campaigns.Role { number: 2 }, name: "B", path: .Some(written_otherwise) }]
+    let found = find("", open, Shelf.of([entry("a", "C:/r/a.battleplan"), entry("b", "C:/r/b.battleplan")], path("C:/r")), .None, true)
+    assert found.open == [settings.campaigns.Role { number: 2 }] && found.library == [0] && found.sole.is_none()
+}
+test "flags that the app changed itself aren't read over" {
+    let edits = Edits.new()
+    let job: Job = .Flag(Flag { recording: settings.campaigns.RecordingId { text: "a" }, tag: .Some("GER") })
+    let .Some(run) = edits.step(.Do(job))? else { assert false; return }
+    let flags = std.BTreeMap.new<settings.campaigns.RecordingId, str>()
+    flags.insert(settings.campaigns.RecordingId { text: "a" }, "GER")
+    let _ = edits.step(.Done(DoneJob { token: run.token, result: .Ok(Finished { warning: .None, flags: .Some(flags), renamed: .None }) }))?
+    assert (try edits.step(.Loaded(std.BTreeMap.new()))) is .Err(.Unchanged) && edits.flag(settings.campaigns.RecordingId { text: "a" }) is .Some(tag) && tag == "GER"
+}

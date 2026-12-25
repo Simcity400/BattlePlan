@@ -1,0 +1,198 @@
+/// The app under a script of events: what it answers to each, what it asks for, and its state afterwards.
+namespace parity_g1
+
+@derive(Eq, game.json.Serde)
+priv struct LaunchFile { recording: settings.paths.Path, joins: std.BTreeMap<str, str>, branch: Option<u64>, hour: Option<i32>, camera: Option<settings.map.Place> }
+priv fn LaunchFile.launch(file: LaunchFile) -> settings.app.Launch { settings.app.Launch { recording: file.recording.clone(), joins: file.joins.clone(), branch: file.branch, hour: file.hour, camera: file.camera } }
+priv fn folders_of(file: settings.app.FoldersView) -> settings.choices.Folders { settings.choices.Folders { game: file.game.clone(), user: file.user.clone(), recordings: file.recordings.clone() } }
+@derive(Eq, game.json.Serde)
+priv struct StartFile {
+    settings: Option<str>
+    pages: Option<str>
+    notes: Option<str>
+    updates_off: Option<str>
+    content_ready: bool
+    launch: Option<LaunchFile>
+    session: settings.app.FoldersView
+    set_aside: settings.app.FoldersView
+    grid: settings.pages.GridMetrics
+    channel: Option<settings.choices.Channel>
+}
+@derive(Eq, game.json.Serde)
+priv struct KeysFile { defaults: std.BTreeMap<str, Option<Vec<settings.keys.Chord>>>, modes: std.BTreeMap<str, str> }
+
+priv fn held<T: settings.machine.Document + game.json.Serde>(text: Option<str>) -> settings.machine.Restored<T> { if text is .Some(own) { settings.machine.restored<T>(own) } else { .Missing } }
+priv fn started(file: StartFile, catalogue: settings.pages.Catalogue) -> (settings.app.App, Vec<settings.app.AppEffect>) {
+    settings.app.App.new(settings.app.Start {
+        catalogue: catalogue.clone(), pages: held(file.pages), settings: held(file.settings), notes: held(file.notes), updates_off: file.updates_off.clone(), content_ready: file.content_ready,
+        launch: if file.launch is .Some(launch) { .Some(launch.launch()) } else { .None }, session: folders_of(file.session), set_aside: folders_of(file.set_aside), paths: .Windows, grid: file.grid,
+        channel: file.channel,
+    })
+}
+priv fn game_keys(file: KeysFile) -> settings.keys.GameKeys fails { game.json.Unread } {
+    let keys = settings.keys.GameKeys.new()
+    for item in file.defaults.entries_cloned() {
+        let action = settings.keys.Action.from_id(item.0) ?? fail game.json.Unread { why: "no action ${item.0}" }
+        keys.defaults.insert(action, if item.1 is .Some(chords) { .Keys(chords.clone()) } else { .NotRead("not read") })
+    }
+    for item in file.modes.entries_cloned() { keys.modes.insert(std.num.parse_u8(item.0) catch { _ => fail game.json.Unread { why: "no slot ${item.0}" } }, item.1.clone()) }
+    keys
+}
+/// The event of a line. Lines about what is no event change the app at once.
+priv fn event_of(mut app: settings.app.App, kind: str, text: str) -> Option<settings.app.AppEvent> fails { game.json.Unread } {
+    .Some(match kind {
+        "Event" => settings.app.AppEvent.of_json(game.json.read(text)?)?
+        "Launch" => .Launch(game.json.from_bytes<LaunchFile>(text)?.launch())
+        "ExportWidget" => {
+            let pair = game.json.from_bytes<(settings.pages.PlacementId, settings.pages.Change)>(text)?
+            .ExportWidget(pair.0, pair.1)
+        }
+        "MapBorrowed" => .MapBorrowed(game.json.from_bytes<settings.map.Borrow>(text)?)
+        "TimelineSpan" => .TimelineSpan(game.json.from_bytes<Option<game.time.Extent>>(text)?)
+        "GameKeys" => .GameKeys(game_keys(game.json.from_bytes<KeysFile>(text)?)?)
+        "Superseded" => {
+            let pair = game.json.from_bytes<(settings.campaigns.Role, str)>(text)?
+            .Campaign(pair.0, .Superseded { revision: pair.1, hour: .None })
+        }
+        "AnalyticsUpdated" => {
+            let pair = game.json.from_bytes<(settings.campaigns.Role, (str, settings.campaigns.Recording))>(text)?
+            .Campaign(pair.0, .AnalyticsUpdated { from_revision: pair.1.0.clone(), recording: pair.1.1.clone() })
+        }
+        "LevelsRead" => {
+            let pair = game.json.from_bytes<(settings.campaigns.Role, (str, settings.play.MapLevels))>(text)?
+            .Campaign(pair.0, .LevelsRead { revision: pair.1.0.clone(), levels: pair.1.1.clone() })
+        }
+        "Retarget" => {
+            let pair = game.json.from_bytes<(settings.details.DetailId, str)>(text)?
+            .Details(.Retarget { id: pair.0, subject: pair.1 })
+        }
+        "Seen" => {
+            let pair = game.json.from_bytes<(settings.details.DetailId, bool)>(text)?
+            .Details(.Seen { id: pair.0, playing: pair.1 })
+        }
+        "Late" => .Details(.Late(game.json.from_bytes<settings.details.DetailId>(text)?))
+        "Folders" => {
+            let own = app.settings().value().to_owned()
+            own.folders = folders_of(game.json.from_bytes<settings.app.FoldersView>(text)?)
+            .Settings(own)
+        }
+        "Shared" => .FoldersShared(folders_of(game.json.from_bytes<settings.app.FoldersView>(text)?))
+        "Moved" => .Library(.Moved(game.json.from_bytes<Vec<settings.paths.Path>>(text)?))
+        "Playhead" => .Details(.Playhead(game.json.from_bytes<i32>(text)?))
+        "AddDrawn" => .Pages(.AddDrawn(game.json.from_bytes<settings.pages.Placement>(text)?))
+        "Flags" => .Edits(.Loaded(game.json.from_bytes<std.BTreeMap<settings.campaigns.RecordingId, str>>(text)?))
+        "Presets" => {
+            app.set_recording_presets(game.json.from_bytes<Vec<settings.pages.PresetEntry>>(text)?)
+            return .None
+        }
+        "Grid" => {
+            app.set_grid(game.json.from_bytes<settings.pages.GridMetrics>(text)?)
+            return .None
+        }
+        _ => fail game.json.Unread { why: "no such line: $kind" }
+    })
+}
+/// What a job of the library made: `Named`, `Listed`, `Looked` and `Read` with its entries.
+priv fn answer_of(app: settings.app.App, kind: str, text: str) -> Option<settings.library.LibraryAnswer> fails { game.json.Unread } {
+    let folder: settings.paths.Path = if app.library().folder() is .Some(own) { own.to_owned() } else { settings.paths.Path.of("") }
+    match kind {
+        "Named" => {
+            let pair = game.json.from_bytes<(settings.machine.Token, Vec<settings.library.Entry>)>(text)?
+            .Some(.Named { token: pair.0, shelf: settings.library.Shelf.of(pair.1.clone(), folder) })
+        }
+        "Listed" => {
+            let pair = game.json.from_bytes<(settings.machine.Token, (Vec<settings.library.Entry>, Vec<settings.paths.Path>))>(text)?
+            let job = settings.library.ListFolder { token: pair.0, folder, names_first: false, elsewhere: std.BTreeSet.new() }
+            .Some(job.listed(pair.1.0.clone(), pair.1.1.clone()))
+        }
+        "Looked" => {
+            let pair = game.json.from_bytes<(settings.machine.Token, (Option<Vec<settings.library.Entry>>, Vec<settings.paths.Path>))>(text)?
+            let all = app.library().entries().to_vec()
+            for entry in app.library().unread() { all.push(entry.clone()) }
+            let look = settings.library.LookAt { token: pair.0, folder, listed: all, moved: std.BTreeMap.new() }
+            .Some(if pair.1.0 is .Some(entries) { look.found(entries.clone(), pair.1.1.clone()) } else { look.found_nothing(pair.1.1.clone()) })
+        }
+        "Read" => {
+            let pair = game.json.from_bytes<(settings.paths.Path, Vec<(settings.library.Entry, Option<(u64, u64)>)>)>(text)?
+            let read: Vec<settings.library.LateRead> = []
+            for own in pair.1 {
+                let stamp: Option<settings.library.Stamp> = if own.1 is .Some(held) { .Some(settings.library.Stamp { size: held.0, written: held.1 }) } else { .None }
+                read.push(settings.library.LateRead { entry: own.0.clone(), stamp })
+            }
+            .Some(.Read { folder: pair.0.clone(), read })
+        }
+        _ => .None
+    }
+}
+priv fn effects_text(effects: Vec<settings.app.AppEffect>) -> str { std.text.join([effect_text(effect) for effect in effects], "\n") }
+priv fn outcome_text(outcome: Result<Vec<settings.app.AppEffect>, settings.machine.Undone>) -> str {
+    match outcome {
+        .Ok(effects) => "applied\n${effects_text(effects)}"
+        .Err(undone) => match undone {
+            .Refused { why } => "refused $why"
+            .Stale => "stale"
+            .NotNow => "not now"
+            .Unchanged => "unchanged"
+        }
+    }
+}
+fn step(mut app: settings.app.App, kind: str, text: str) -> str {
+    let made = answer_of(app, kind, text) catch { refused => return "unread ${refused.text()}" }
+    if move made is .Some(answer) {
+        let outcome = try app.listed(move answer)
+        return outcome_text(outcome)
+    }
+    let read = event_of(mut app, kind, text) catch { refused => return "unread ${refused.text()}" }
+    let .Some(own) = read else { return "applied\n" }
+    let outcome = try app.step(own)
+    outcome_text(outcome)
+}
+/// One event of every kind, whole and with each of its parts damaged: what is read of it, or how it is refused.
+fn tell_events(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text("$folder/events.txt") catch { _ => fail Failed { message: "events.txt can't be read" } }
+    let lines = text.split("\n")
+    for at in 0..lines.len() {
+        let line = lines[at]
+        let value = game.json.read(line) catch { refused => fail unread("line $at", refused) }
+        let read = try settings.app.AppEvent.of_json(value)
+        sheet.tell("event $at", match read { .Ok(event) => "${event.area()} ${j(event)} ${line.len()}", .Err(refused) => refused.text() })
+    }
+}
+/// Every third time only the pinned ones are offered, as when the list is folded.
+priv fn found_text(query: str, app: settings.app.App, at: u64) -> str {
+    let campaigns = app.campaigns()
+    let (roles, paths): (Vec<settings.campaigns.Role>, Vec<settings.paths.Path>) = (campaigns.roles(), [])
+    for role in roles { paths.push(if campaigns.slot(role) is .Some(slot) && slot.path() is .Some(path) { path.to_owned() } else { settings.paths.Path.of("") }) }
+    let open: Vec<settings.library.OpenEntry> = []
+    for i in 0..roles.len() { open.push(settings.library.OpenEntry.of(roles[i], paths[i].text, .Some(paths[i]))) }
+    let offered: Option<view Vec<u64>> = if at % 3 == 0 { .Some(app.pinned()) } else { .None }
+    let found = settings.library.find(query, open, app.library().shelf(), offered, app.library().has_been_read())
+    "${found.searching} ${j(found.open)} ${j(found.library)} ${if found.sole is .Some(sole) { sole.spoken() } else { "-" }}"
+}
+fn tell_app(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
+    let catalogue = read_catalogue(folder)?
+    let number: u64 = 0
+    for file in files(folder, "script-")? {
+        number += 1
+        if !sheet.takes(number - 1) { continue }
+        let name = "${file[..file.len() - 4]}"
+        let text = std.sys.Fs.read_text("$folder/$file") catch { _ => fail Failed { message: "$file can't be read" } }
+        let lines = text.split("\n")
+        let (app, first) = started(game.json.from_bytes<StartFile>(lines[0]) catch { refused => fail unread(name, refused) }, catalogue)
+        tell_state(mut sheet, name, 0, effects_text(first), app)
+        for at in 1..lines.len() {
+            let line = lines[at]
+            let blank: Option<u64> = try line.find(" ")
+            let .Some(cut) = blank else { continue }
+            let outcome = step(mut app, "${line[..cut]}", "${line[cut + 1..]}")
+            tell_state(mut sheet, name, at, outcome, app)
+        }
+    }
+}
+priv fn tell_state(mut sheet: Sheet, name: str, at: u64, outcome: str, app: settings.app.App) {
+    let queries = ["", "n1", "battleplan", "\u{dc}BUNG"]
+    sheet.tell("$name $at found", found_text(queries[at / 8 % 4], app, at))
+    sheet.tell("$name $at outcome", outcome)
+    sheet.tell("$name $at snapshot", j(app.snapshot()))
+    sheet.tell("$name $at view", view_text(app, at))
+}

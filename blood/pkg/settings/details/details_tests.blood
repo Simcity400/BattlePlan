@@ -1,0 +1,77 @@
+namespace settings.details
+
+priv fn shown(branch: u64) -> Option<Shown> { .Some(Shown { recording: settings.campaigns.RecordingId { text: "r" }, revision: "v1", branch }) }
+priv fn opening(subject: str, parent: Option<DetailId>) -> Opening {
+    Opening {
+        endpoint: "battle", subject: subject.clone(), title: "T", from: .Map, source: .None, size: (300.0f32, 200.0f32), fit: .Centred, shown: Shown { recording: settings.campaigns.RecordingId { text: "r" }, revision: "v1", branch: 1 }, hour: 5,
+        stamp: 0, parent, pauses: true, clock: .Fixed,
+    }
+}
+test "a window closes with those that were opened from it and the clock goes on" {
+    let details = Details.new()
+    let _ = details.follow(shown(1))?
+    let first = DetailId { number: 1 }
+    assert details.step(.Open(opening("a", .None)))?.is_empty() && details.step(.Seen { id: first, playing: true })? == [DetailsEffect.Pause]
+    let _ = details.step(.Open(opening("b", .Some(first))))?
+    let _ = details.step(.Seen { id: DetailId { number: 2 }, playing: true })?
+    assert details.kind() == "holding" && details.windows().len() == 2
+    let closed = details.step(.Close(DetailId { number: 1 }))?
+    assert closed.len() == 2 && closed[1] is .Resume && details.kind() == "closed"
+}
+test "a window that waits stops nothing and takes no keyboard" {
+    let details = Details.new()
+    let _ = details.follow(shown(1))?
+    let (first, second) = (DetailId { number: 1 }, DetailId { number: 2 })
+    assert details.step(.Open(opening("a", .None)))?.is_empty() && details.step(.Seen { id: first, playing: false })?.is_empty()
+    assert details.step(.Open(opening("b", .None)))?.is_empty() && details.waiting() is .Some(own) && own.id == second && own.withheld() && details.visible() == [first]
+    // Until it appears it is found at any hour, and raising it moves nothing but its place.
+    assert details.find("battle", "b", 9) is .Some(_) && details.find("battle", "a", 9).is_none() && details.find("battle", "a", 5) is .Some(_) && details.find("war", "b", 5).is_none()
+    assert details.step(.Raise(second))?.is_empty() && details.step(.Raise(first))? == [DetailsEffect.Focus(first)] && details.waiting() is .Some(still) && still.id == second
+    let _ = details.step(.Late(second))?
+    assert (try details.step(.Late(second))) is .Err(.Unchanged) && (try details.step(.Late(DetailId { number: 9 }))) is .Err(.Stale)
+    assert details.waiting() is .Some(late) && !late.withheld()
+    // One that was never seen ends no stop, and one that was does.
+    assert details.step(.Seen { id: second, playing: true })? == [DetailsEffect.Pause] && (try details.step(.Seen { id: second, playing: true })) is .Err(.Unchanged)
+    let _ = details.step(.Open(opening("c", .None)))?
+    assert details.step(.Close(DetailId { number: 3 }))?.len() == 1 && details.is_holding() && details.waiting().is_none()
+    assert details.step(.Close(first))?.len() == 1 && details.step(.Close(second))?.len() == 2 && !details.is_holding()
+}
+test "an area is moved into the window of the app" {
+    let details = Details.new()
+    let area = Area { x: 900.0f32, y: -5.0f32, w: 300.0f32, h: 200.0f32 }
+    assert details.fits(area) == area
+    let _ = details.step(.Viewport(Area { x: 0.0f32, y: 0.0f32, w: 1000.0f32, h: 100.0f32 }))?
+    assert details.fits(area) == Area { x: 700.0f32, y: 0.0f32, w: 300.0f32, h: 100.0f32 }
+}
+test "another history takes the windows away" {
+    let details = Details.new()
+    let _ = details.follow(shown(1))?
+    let _ = details.step(.Open(opening("a", .None)))?
+    assert details.follow(shown(2))?.len() == 1 && details.windows().len() == 0
+    assert (try details.step(.Open(opening("a", .None)))) is .Err(.Stale)
+}
+test "a window opens above when there is no room below" {
+    let viewport = Area { x: 0.0f32, y: 0.0f32, w: 1000.0f32, h: 600.0f32 }
+    let near = Area { x: 900.0f32, y: 500.0f32, w: 50.0f32, h: 20.0f32 }
+    assert place((300.0f32, 200.0f32), .Anchored, .Some(near), .None, viewport) == Area { x: 650.0f32, y: 296.0f32, w: 300.0f32, h: 200.0f32 }
+}
+test "only the answer that is waited for arrives" {
+    let reads = Reads.new<u32>()
+    let owner: Owner = .Detail(DetailId { number: 1 })
+    let key = ReadKey { owner: owner.clone(), descriptor: "d", parameters: "p", hours: (0, 5) }
+    let .Some(first) = reads.want(key) else { assert false; return }
+    assert reads.want(key.clone()).is_none()
+    // The window went on to another hour, so the first answer comes too late.
+    let next = ReadKey { hours: (0, 6), ..key.clone() }
+    let .Some(second) = reads.want(next) else { assert false; return }
+    assert !reads.arrive(first, .Ready(1)) && reads.arrive(second, .Ready(2)) && reads.count() == 1
+    assert reads.get(next) is .Some(read) && read is .Ready(held) && held == 2
+    reads.hover(.None)
+    assert reads.count() == 1
+    let hovered = ReadKey { owner: .Hover { placement: settings.pages.PlacementId { number: 1 }, key: 1 }, ..key }
+    assert reads.want(hovered).is_some()
+    reads.hover(.None)
+    reads.forget(hovered)
+    reads.release(owner)
+    assert reads.count() == 0
+}

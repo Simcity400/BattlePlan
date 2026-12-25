@@ -1,0 +1,169 @@
+/// The country in the header of a campaign: the player's, or one that was picked and is followed through its changes of tag.
+namespace settings.campaigns
+
+@derive(Copy, Eq)
+pub enum Check { Settled, Asking(settings.machine.Token) }
+/// A branch and an hour of it.
+@derive(Copy, Eq)
+pub struct Moment { pub branch: u64, pub hour: i32 }
+@derive(Eq)
+pub enum HeaderCountry {
+    Player
+    Picked { pick: Pick, check: Check }
+    /// Nobody holds its slot at the hour shown.
+    Gone { pick: Pick, check: Check }
+    Choosing { pick: Pick, token: settings.machine.Token, asked: Moment, shown: Moment, before: Before }
+}
+/// What the header goes back to when the country isn't there.
+@derive(Eq)
+pub enum Before { Player, Picked(Pick, Check), Gone(Pick, Check) }
+priv fn Before.of(state: HeaderCountry) -> Before {
+    match state {
+        .Player => .Player
+        .Picked { pick, check } => .Picked(pick.clone(), check)
+        .Gone { pick, check } => .Gone(pick.clone(), check)
+        .Choosing { before, .. } => before.clone()
+    }
+}
+priv fn Before.state(before: Before) -> HeaderCountry {
+    match before {
+        .Player => .Player
+        .Picked(pick, check) => .Picked { pick: pick.clone(), check }
+        .Gone(pick, check) => .Gone { pick: pick.clone(), check }
+    }
+}
+priv fn Before.followed(before: Before) -> Followed from { before } {
+    match before {
+        .Player => .Player
+        .Picked(pick, _) => .Country(pick)
+        .Gone(pick, _) => .Gone(pick)
+    }
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Resolved { pub token: settings.machine.Token, pub holder: Option<str> }
+@derive(Eq, game.json.Serde)
+pub enum HeaderEvent {
+    @game.json.Serde(fields: true) Pick(Pick)
+    @game.json.Serde(skip: true) Choose { pick: Pick, at: Moment }
+    Follow
+    @game.json.Serde(skip: true) At(Moment)
+    @game.json.Serde(fields: true) Resolved(Resolved)
+    @game.json.Serde(skip: true) Reset
+}
+pub fn HeaderEvent.reply(event: HeaderEvent) -> Option<settings.machine.Token> { if event is .Resolved(e) { .Some(e.token) } else { .None } }
+@derive(Eq)
+pub enum HeaderEffect { Resolve { token: settings.machine.Token, slot: u32, at: Moment }, Dropped { tag: str } }
+const NO_HOUR: str = "Choose a country once the recording shows an hour."
+fn not_chosen(tag: str) -> str { "$tag isn\u{2019}t in the list for the hour shown, so it wasn\u{2019}t chosen. Choose again from the list." }
+
+@derive(Eq)
+pub struct Header { priv state: HeaderCountry, priv mint: settings.machine.Mint }
+pub fn Header.new() -> Header { Header { state: .Player, mint: settings.machine.Mint.new() } }
+pub fn Header.state(header: Header) -> view HeaderCountry from { header } { header.state }
+/// The country that everything on the page is about.
+pub fn Header.followed(header: Header) -> Followed from { header } {
+    if header.before() is .Some(before) { return before.followed() }
+    match header.state {
+        .Picked { pick, .. } => .Country(pick)
+        .Gone { pick, .. } => .Gone(pick)
+        _ => .Player
+    }
+}
+/// What it goes back to while a country is looked up.
+priv fn Header.before(header: Header) -> Option<view Before> from { header } { if header.state is .Choosing { before, .. } { .Some(before) } else { .None } }
+/// The country that the header names, also while it is still looked up.
+pub fn Header.asked(header: Header) -> Followed from { header } { if header.state is .Choosing { pick, .. } { .Country(pick) } else { header.followed() } }
+/// The country it names in any way: chosen, still looked up or gone.
+pub fn Header.pick(header: Header) -> Option<view Pick> from { header } {
+    match header.state {
+        .Player => .None
+        .Picked { pick, .. } => .Some(pick)
+        .Gone { pick, .. } => .Some(pick)
+        .Choosing { pick, .. } => .Some(pick)
+    }
+}
+pub fn Header.kind(header: Header) -> str {
+    match header.state {
+        .Player => "player"
+        .Picked { .. } => "picked"
+        .Gone { .. } => "gone"
+        .Choosing { .. } => "choosing"
+    }
+}
+pub fn Header.awaited(header: Header) -> Option<settings.machine.Token> {
+    match header.state {
+        .Choosing { token, .. } => .Some(token)
+        .Picked { check, .. } => if check is .Asking(token) { .Some(token) } else { .None }
+        .Gone { check, .. } => if check is .Asking(token) { .Some(token) } else { .None }
+        .Player => .None
+    }
+}
+/// `GER#5` is written for the slot 5 when two countries have one tag.
+priv fn bare_tag(pick: Pick) -> str {
+    let mark: Option<u64> = .None
+    for i in 0..pick.tag.len() { if pick.tag.byte(i) == '#' { mark = .Some(i) } }
+    let .Some(at) = mark else { return pick.tag.clone() }
+    let given: Option<u32> = (try std.num.parse_u32(pick.tag[at + 1..])).ok()
+    if given == .Some(pick.slot) { "${pick.tag[..at]}" } else { pick.tag.clone() }
+}
+/// Looks up who holds the slot at another hour.
+priv fn Header.look_up(mut header: Header, at: Moment) -> Vec<HeaderEffect> {
+    let state = header.state.clone()
+    let (is_gone, pick) = match state {
+        .Picked { pick, .. } => (false, pick)
+        .Gone { pick, .. } => (true, pick)
+        _ => return []
+    }
+    let token = header.mint.next()
+    let slot = pick.slot
+    header.state = if is_gone { .Gone { pick, check: .Asking(token) } } else { .Picked { pick, check: .Asking(token) } }
+    [.Resolve { token, slot, at }]
+}
+priv fn Header.resolved(mut header: Header, holder: Option<str>) -> Vec<HeaderEffect> fails { settings.machine.Undone } {
+    match header.state.clone() {
+        .Choosing { pick, asked, shown, before, .. } => {
+            if holder == .Some(pick.tag.clone()) {
+                header.state = .Picked { pick, check: .Settled }
+                return if asked != shown { header.look_up(shown) } else { [] }
+            }
+            header.state = before.state()
+            let effects: Vec<HeaderEffect> = [.Dropped { tag: pick.tag.clone() }]
+            for effect in header.look_up(shown) { effects.push(effect.clone()) }
+            effects
+        }
+        .Picked { pick, .. } => { header.settle(pick, holder); [] }
+        .Gone { pick, .. } => { header.settle(pick, holder); [] }
+        .Player => fail .NotNow
+    }
+}
+priv fn Header.settle(mut header: Header, pick: Pick, holder: Option<str>) { header.state = if holder is .Some(tag) { .Picked { pick: Pick { tag: tag.clone(), slot: pick.slot }, check: .Settled } } else { .Gone { pick: pick.clone(), check: .Settled } } }
+
+pub fn Header.step(mut header: Header, event: HeaderEvent) -> Vec<HeaderEffect> fails { settings.machine.Undone } {
+    if event.reply() is .Some(token) { settings.machine.check_awaited(token, header.awaited())? }
+    match event {
+        .Choose { pick, at } => {
+            if header.state is .Picked { pick: own, check } && check is .Settled && own == pick { fail .Unchanged }
+            let wanted = Pick { tag: bare_tag(pick), slot: pick.slot }
+            if game.text.trim(wanted.tag).is_empty() { fail settings.machine.refused("Choose a country from the list.") }
+            let token = header.mint.next()
+            header.state = .Choosing { pick: wanted, token, asked: at, shown: at, before: Before.of(header.state) }
+            [.Resolve { token, slot: pick.slot, at }]
+        }
+        .At(at) => {
+            if header.state is .Player { fail .Unchanged }
+            if header.state.clone() is .Choosing { pick, token, asked, before, .. } {
+                header.state = .Choosing { pick, token, asked, shown: at, before }
+                return []
+            }
+            header.look_up(at)
+        }
+        .Resolved(e) => header.resolved(e.holder)?
+        .Follow | .Reset => {
+            if header.state is .Player { fail .Unchanged }
+            header.state = .Player
+            []
+        }
+        .Pick(_) => fail .NotNow
+    }
+}
