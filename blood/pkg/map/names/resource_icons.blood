@@ -80,7 +80,7 @@ priv fn ResourceIcons.settle(mut out: ResourceIcons, states: ResourceStates, tab
         match move made {
             .Ok(.Some(numbers)) => {
                 if out.icons[at].refused is .None && same_numbers(out.icons[at].numbers, numbers) { continue }
-                out.write(at, texts, numbers)
+                out.write(at, states, texts, numbers)
                 out.icons[at].numbers = .Some(numbers)
                 changed = true
             }
@@ -117,7 +117,7 @@ priv fn ResourceIcons.follow_states(mut out: ResourceIcons, states: ResourceStat
 }
 
 /// Puts the numbers of a state into words.
-priv fn ResourceIcons.write(mut out: ResourceIcons, at: u64, texts: content.texts.localisation.Localisation, numbers: map.base.sight.ResourceIcon) {
+priv fn ResourceIcons.write(mut out: ResourceIcons, at: u64, states: ResourceStates, texts: content.texts.localisation.Localisation, numbers: map.base.sight.ResourceIcon) {
     let rows: Vec<IconRow> = []
     let unsaid: Option<str> = .None
     for own in numbers.rows {
