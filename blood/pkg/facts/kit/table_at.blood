@@ -5,6 +5,8 @@ namespace facts.kit
 /// How much of a table there is at an hour.
 @derive(Copy, Eq)
 pub enum Stand { Complete, InPart, NotRecorded, Unavailable }
+/// Whether there are rows to look at.
+fn Stand.has_rows(stand: Stand) -> bool { stand == .Complete || stand == .InPart }
 
 pub struct TableAt {
     pub stand: Stand
@@ -15,23 +17,72 @@ pub struct TableAt {
     by_key: Vec<u32>
     /// Holds a value where a row is there.
     alive: record.file.Plane
+    /// The columns that were read, and what stands in them. Each plane knows from which hour until which nothing in it changes.
+    fields: Vec<Field>
     planes: Vec<record.file.Plane>
-    /// By column number: which plane is the column's, or `NOWHERE`.
+    /// By column number: which plane is the column's, or `NOWHERE` where none is right for the hour.
     places: Vec<u16>
+    /// How the table itself stands, whatever became of single columns, and the hours in which it does.
+    whole: Stand
+    stood: record.hour.Held
+    has_rows: bool
+    /// Whether the run has the table at all.
+    is_in_run: bool = true
+    /// Of a table that was read in part: a number that is not 0 for each row that the recorder read in this hour.
+    marks: record.file.Plane
+    /// Whether it was brought to the hour of the tables around it. Any other must not be looked at.
+    is_current: bool
     /// The rows that somebody said to look at, if not all. The others never show, so asking for one stops the program.
     only: Vec<KeyRange> = []
 }
 const NOWHERE: u16 = 65_535
 
-/// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour. `unread`: the tables
-/// that the file has and that could not be read, which stand as not available.
-pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None, unread: Vec<u16> = [] }
+/// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour. `lost`: what could not be
+/// read. A damaged column costs only whoever reads it: for him its table stands as not available, for everybody else as it is.
+pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None, lost: Vec<Lost> = [], run: u32 = NO_RUN, holding: Holding = Holding.nothing(), holding_for: record.hour.Held = NO_HOURS, ahead: Vec<Ahead> = [] }
+const NO_HOURS: record.hour.Held = record.hour.Held { from: 0, until: 0 }
+/// Who holds which tag. The dataset must read `HOLDING_READS`.
+pub fn Tables.holders(tables: Tables) -> view Holding from { tables } {
+    assert tables.holding_for.holds(tables.hour)
+    tables.holding
+}
+/// Works out anew who holds the tags, if that may be another one at this hour.
+fn Tables.renew_holding(mut tables: Tables) {
+    if tables.lost.is_empty() && tables.holding_for.holds(tables.hour) { return }
+    for field in HOLDING_READS {
+        let place = tables.place(field.table)
+        if place == tables.held.len() { return }
+        if !tables.held[place].is_current { return }
+    }
+    tables.holding = Holding.at(tables)
+    tables.holding_for = tables.held(HOLDING_READS).and(record.hour.Held { from: std.i32.MIN, until: std.i32.MAX })
+    if !tables.holding_for.holds(tables.hour) { tables.holding_for = record.hour.Held.at(tables.hour) }
+}
+/// Hand-made tables, ready to be asked.
+fn Tables.settled(move tables: Tables) -> Tables { let own = move tables; own.renew_holding(); own }
+/// A column that cannot be told, or with `ROWS_ONLY` a whole table. `again`: the file has it, so it is worth another look; if not, the
+/// recording has it in a form that the app does not know.
+@derive(Copy, Eq)
+struct Lost { field: Field, again: bool }
+fn Lost.touches(lost: Lost, field: Field) -> bool { lost.field.table == field.table && (lost.field.column == ROWS_ONLY || lost.field.column == field.column) }
+const NO_RUN: u32 = 4_294_967_295
+
+/// The tables themselves, for whoever leads them through the hours after this one.
+pub fn Tables.into_held(move tables: Tables) -> Vec<TableAt> { let Tables { held, .. } = move tables; held }
+pub fn Tables.held_copy(tables: Tables) -> Vec<TableAt> { [table.clone() for table in tables.held if table.is_current] }
 
 /// Whether one of the columns' tables could not be read. What rests on them may be known the next time somebody looks.
-pub fn Tables.lacks(tables: Tables, fields: [Field]) -> bool { !tables.unread.is_empty() && fields.any({ field => tables.unread.contains(field.table) }) }
+pub fn Tables.lacks(tables: Tables, fields: [Field]) -> bool {
+    for lost in tables.lost { if lost.again && fields.any({ field => lost.touches(field) }) { return true } }
+    false
+}
 
-/// The table, which must be one that was asked for.
-pub fn Tables.at(tables: Tables, table: Table) -> view TableAt from { tables } { tables.held[tables.place(table.id)] }
+/// The table, which must be one that was asked for at this hour.
+pub fn Tables.at(tables: Tables, table: Table) -> view TableAt from { tables } {
+    let place = tables.place(table.id)
+    assert tables.held[place].is_current
+    tables.held[place]
+}
 fn Tables.place(tables: Tables, table: u16) -> u64 { tables.held.find_index({ held => held.table == table }) ?? tables.held.len() }
 
 /// How the table of a column stands.
@@ -46,6 +97,8 @@ pub fn Stand.refused(stand: Stand, subject: str) -> value.missing.Missing {
     }
 }
 pub fn TableAt.complete(table: TableAt) -> bool { table.stand == .Complete }
+/// False where the recorder that wrote the run did not know this table yet: then it stands as not available in every hour of it.
+pub fn TableAt.in_run(table: TableAt) -> bool { table.is_in_run }
 pub fn TableAt.refusal(table: TableAt) -> value.missing.Missing { table.stand.refused("This was") }
 
 /// The rows that are there, by key.
@@ -57,6 +110,11 @@ pub fn TableAt.rows(table: TableAt) -> Vec<u32> {
 }
 @inline
 pub fn TableAt.holds(table: TableAt, row: u32) -> bool { table.alive.state(row.to_u64()) == .Value }
+/// Whether the recorder read this row in this hour. Of a table that is there in part it may show rows as they were read before.
+pub fn TableAt.witnessed(table: TableAt, row: u32) -> bool {
+    if table.stand != .InPart || table.marks.len() == 0 { return true }
+    table.marks.state(row.to_u64()) == .Value && table.marks.numbers[row.to_u64()] != 0
+}
 /// The key of a row, also of one that is gone.
 @inline
 pub fn TableAt.key(table: TableAt, row: u32) -> record.file.Key { table.keys[row.to_u64()] }
@@ -96,7 +154,7 @@ priv fn TableAt.plane_of(table: TableAt, field: Field) -> u64 {
 }
 /// A number, or nothing where the game had none or it was not recorded.
 pub fn TableAt.number(table: TableAt, field: Field, row: u32) -> Option<i64> {
-    if table.planes.is_empty() { return .None }
+    if !table.has_rows { return .None }
     let place = table.plane_of(field)
     match table.planes[place].state(row.to_u64()) {
         .Value => .Some(table.planes[place].numbers[row.to_u64()])
@@ -111,7 +169,7 @@ pub fn TableAt.small_number(table: TableAt, field: Field, row: u32) -> Option<i3
 }
 /// Whether the recorder wrote something about this cell, if only that the game had no value.
 pub fn TableAt.recorded(table: TableAt, field: Field, row: u32) -> bool {
-    if table.planes.is_empty() { return false }
+    if !table.has_rows { return false }
     match table.planes[table.plane_of(field)].state(row.to_u64()) {
         .Unrecorded => false
         .Missing => field.letter == 'o'
@@ -120,7 +178,7 @@ pub fn TableAt.recorded(table: TableAt, field: Field, row: u32) -> bool {
 }
 /// A text or a value in bytes of its own; nothing where none was recorded.
 pub fn TableAt.bytes(table: TableAt, field: Field, row: u32) -> Option<[u8]> from { table } {
-    if table.planes.is_empty() { return .None }
+    if !table.has_rows { return .None }
     let place = table.plane_of(field)
     match table.planes[place].state(row.to_u64()) {
         .Value | .Absent => .Some(table.planes[place].bytes(row.to_u64()))
@@ -156,14 +214,25 @@ pub fn wanted(fields: [Field]) -> Vec<Wanted> {
 
 /// A table before anything of it is read.
 fn TableAt.nothing(table: u16, stand: Stand) -> TableAt {
-    TableAt { stand, table, keys: [], by_key: [], alive: record.file.Plane.unrecorded(.Number, 0), planes: [], places: [] }
+    TableAt { stand, whole: stand, table, keys: [], by_key: [], alive: record.file.Plane.unrecorded(.Number, 0), fields: [], planes: [], places: [], stood: record.hour.Held.EVER, has_rows: false, marks: record.file.Plane.unrecorded(.Number, 0), is_current: true }
 }
+/// The rows of a table in a run, before anything of them is read.
+fn TableAt.keyed(table: u16, move keys: Vec<record.file.Key>) -> TableAt {
+    let by_key = order_of(keys)
+    TableAt { keys: move keys, by_key: move by_key, has_rows: true, ..TableAt.nothing(table, .Unavailable) }
+}
+/// The same rows and columns before anything of them is read.
+fn TableAt.emptied(table: TableAt, stand: Stand) -> TableAt {
+    TableAt { keys: table.keys.clone(), by_key: table.by_key.clone(), fields: table.fields.clone(), places: table.places.clone(), planes: [record.file.Plane.with_capacity(plane.kind, 0) for plane in table.planes], has_rows: true, ..TableAt.nothing(table.table, stand) }
+}
+/// Whether there are cells to look at. Without them every column answers that nothing was recorded.
+fn TableAt.has_cells(table: TableAt) -> bool { table.has_rows }
 fn TableAt.with(wanted: Wanted, stand: Stand, move keys: Vec<record.file.Key>, move alive: record.file.Plane, move planes: Vec<record.file.Plane>) -> TableAt {
     let count = wanted.fields.len()
     let places: Vec<u16> = [NOWHERE for _ in 0..if count == 0 { 0 } else { wanted.fields[count - 1].column.to_u64() + 1 }]
     for at in 0..count { places[wanted.fields[at].column.to_u64()] = at.to_u16() }
     let by_key = order_of(keys)
-    TableAt { stand, table: wanted.table, keys: move keys, by_key: move by_key, alive: move alive, planes: move planes, places: move places }
+    TableAt { stand, whole: stand, table: wanted.table, keys: move keys, by_key: move by_key, alive: move alive, fields: wanted.fields.clone(), planes: move planes, places: move places, stood: record.hour.Held.EVER, has_rows: true, marks: record.file.Plane.unrecorded(.Number, 0), is_current: true }
 }
 /// The rows by key. Most tables number their rows so already.
 priv fn order_of(keys: [record.file.Key]) -> Vec<u32> {

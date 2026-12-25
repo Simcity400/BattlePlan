@@ -14,7 +14,7 @@ pub const COUNTRY_READS: [Field; 3] = [LINKED_SLOT, COUNTRY_APPEARANCE.field("or
 
 /// One tag that stands for a slot.
 @derive(Copy, Eq, Ord)
-priv struct Pair { slot: u32, number: u32 }
+struct Pair { slot: u32, number: u32 }
 
 pub struct Holding {
     /// By slot, then by the number of the tag, each pair once.
@@ -30,6 +30,7 @@ pub struct Holding {
 /// Who holds a slot.
 pub enum Holder { Nobody, One { tag: str, shared: bool }, Many(Vec<str>) }
 
+fn Holding.nothing() -> Holding { Holding { pairs: [], tags: std.BTreeMap.new(), refused: .None, unknown: .None, unresolved: .None } }
 pub fn Holding.at(tables: Tables) -> Holding {
     let holders: view TableAt = tables.at(TAG_HOLDERS)
     let names: view TableAt = tables.at(TAG_NAMES)
