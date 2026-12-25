@@ -1,14 +1,13 @@
-commit     1241340581 on blood/K3, with the joined branch, blood/K1 and blood/Z4 (445828ff4e) merged in. After the comparisons only this record has changed
+commit     39bcaea7b2 on blood/K3, on top of blood/collector-joined (cd9d4c92d1: Z4 and K1 to K16 joined). After the comparisons only this record and K3.toml have changed
 reference  blood/K3-reference: blood/Z6-recorder at 92e1b11778 with the examples `trade` and `plots` of collector-ledger-tables, laid in by blood/apps/parity/K3/reference.py, built on
            Boat. They call the collector's own hook callbacks, stores, captures and encoders. The recorded day is what today's collector wrote into its recording
-compiler   the pin of blood/toolchain/pin.toml; the judged program is built as it ships (--release --lto thin)
-reader     nobody has read it yet
+compiler   the pin of blood/toolchain/pin.toml; the judged program is built from an empty store (FRESH=1 --release --lto thin)
+reader     one full review of b1c07ef5f5. Its five findings hold; what was done is below. The repaired lines wait for their short look
 
-THE FULL RUN on 1241340581, both programs on Boat (Wine 9): bash k3-work/final.sh. The run on e9617a68a6, before the merge, gave the same numbers
+THE FULL RUN on 39bcaea7b2, both programs on Boat (Wine 9): bash k3-work/final.sh. Every hook is handed two old words of a real stack where the game's shell once left them
   the recorded day, feed and windows      26 hours, 17414 events, 17680 equal lines, 2647 labels held one for one. Lines that differ: 0
                                           (left out: 14 state transfers and 1 cause, whose hooks are K4's)
-  the recorded day, market                442 rows equal. Not comparable: MarketEvents, a log that the recording can't be asked for hour by hour. No country had a contract or an agreement.
-                                          In the full run Boat's memory watcher ended this one part; it was played again alone, with the same program
+  the recorded day, market                442 rows equal. Not comparable: MarketEvents, a log that the recording can't be asked for hour by hour. No country had a contract or an agreement
   made-up games of events and decisions   800 games   24800 hours   950086 events    999686 equal lines   49513 labels. Games that differ: 0
     with loads, gaps, lost frames         800 games   19266 hours   952061 events    990593 equal lines   63506 labels. Games that differ: 0
     the same in the build that has moved  400 games    8112 hours   393691 events    409915 equal lines   27158 labels. Games that differ: 0
@@ -20,36 +19,42 @@ THE FULL RUN on 1241340581, both programs on Boat (Wine 9): bash k3-work/final.s
     set apart by name, see [[allowed]] in K3.toml: 127017 tables that Rust had given up, 9332 deliveries whose amount Rust had lost with them, 2496 hours behind a refusal,
     4361 deliveries that Rust leaves out of an hour that is read whole, 19 agreements whose deliveries Rust tells twice
 
-WRONG VALUES, fifteen in one program, each behind a letter (k3-work/wrong-in.py), over 40 games of events, 60 of trade and the recorded day. Without a letter: 0 differ
-  found by the comparison (12)
+THE REVIEW'S FINDINGS
+  1 (blocking) the two words between the halves of a hook held whatever lay on the game's stack. Cleared in `begin()` of apps/collector/native/shells.c for every unit, and in the feed's `act` as well.
+    Z4's test game fills the stack first (scenario `kinds`: 193 of 193 cleared); the control `hands-over-old-words` takes the line out again (19 of 193, found). Our players hand over old words (letter p below)
+  2 a country's names in a scope are told only while both families stand that count who writes them (`are_names_watched`), with a unit test
+  3 the windows of a lost frame: in [[allowed]], the lead said yes
+  4 the rare cases in which a hook takes memory stand in notes/later/K3.md
+  5 right, and more than the line in the toml: with the day's mix a hook was slower than Rust's in each of nine rounds. `act_alone` answers nine of ten calls without the lock, and both cost the same now
+  Found meanwhile: our player of the recorded day told its events under hook number 0, which is another family's since all units are joined. The reader passed them over, and the comparison said so
+
+WRONG VALUES, eighteen in one program, each behind a letter (k3-work/wrong-in.py), at 98a93c8060, over 40 games of events, 60 of trade and the recorded day. Without a letter: 0 differ
+  found by the comparison (15)
     notes      the pages of a long note in the wrong order (the program ends)
     feed       events of a lost frame not told again; a decision still known under its old list; what was read anew told with the refused hour; events of a lost frame played twice;
-               what a hook of politics sees told by that hook's number, so that the reader passes it over
+               what a hook of politics sees told by that hook's number, so that the reader passes it over; what a hook leaves alone keeps the old words of the stack;
+               a list that has grown counts as one that hasn't; an update forgets that its timers are still open
     interval   a lost frame that costs nothing
     market     a delivery that takes one number; last hour's fuel kept; parts of a piece delivered; a script's variables not read again; a country made anew told by the number of politics' hook
-  found by a unit test (2)
-    windows    an event that was there already counted as one whose window was open
+  found by a unit test alone (3)
+    windows    an event that was there already counted as one whose window was open; whether a window was shown, asked of the wrong register (new: the test was run with the two swapped and failed)
     interval   a gap of some hours counted as the next hour (in the games each gap is a branch of its own)
-  found by nothing (1)
-    windows    whether a window was shown, asked of the wrong register. The day has three windows, and both registers say yes. Read beside Rust: right. notes/later/K3.md
 
-FILES OF OTHER UNITS that this one changed, and their comparisons afterwards
-  E12  pkg/engine/equipment/equipment_entry.blood (`EquipmentEntry.each`, in pages), pkg/engine/production/market_ledger.blood, lend_lease_exchange.blood
-       863518 lines of 4 hours of the recorded day and 340494 lines of the paused hour with made-up additions. Places that differ: 0; refused by both, with another reason: 1 (lend-lease, as in E12.done)
-  E11  pkg/engine/events/event_scope.blood (`EventScope.read_node`)
-       1600 made games, 1485442 lines, 1001373 answers. Answers that differ: 0
-  R    pkg/record/tables/domains/events/event_feed_rows.blood: `intern_tokens` and `check_script` copy nothing any more. A new test; every row of the comparisons above went through both
-  Z4   core/calls.blood, native/{shells.c, lines.h, numbers.h, stubs.S}, tools/blood/join.py (CALL_SEEN, `tell_event`, the enum `Hook`), parity/Z4/{run.py, dll/testgame, host/kinds.S}
-       its test game, scenarios kinds and throw-call: 36 PASS, 0 FAIL. That was before the last merge of Z4; not played again since
+FILES OF OTHER UNITS that this one changed since the review
+  Z4   apps/collector/native/shells.c (one line in `begin`), core/calls.blood (a comment), parity/Z4 (the scenario `kinds`, `drill_after`, one control)
+       its test game on the merged core at 98a93c8060, played on Windows: kinds, throw-call, throw-table, inside-table, play, stale-throw, stale-trap, load, refused-family, functions: 164 PASS, 0 FAIL, 1 NOT RUN
+       (the pieces of the real game's functions, which need its file). The other scenarios were not played
+  Before the review: E12 (equipment_entry, market_ledger, lend_lease_exchange), E11 (event_scope) and R (event_feed_rows). Their comparisons were equal at 1241340581 and are not repeated: nothing of ours changed there since
 
-tests: 431 of 431 on Boat in pkg/collector/{observe/events, core}, pkg/engine/{events, equipment, production} and pkg/record/tables/domains/events: plain, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic
-  and PATCHED=1. check is ok with both compilers. lint of these folders and of apps/parity/K3 gives advice only. tools/blood/pieces_test.py: 10 of 10. The DLL is built with all hooks.
+tests: at 98a93c8060 442 of 442 on Boat in pkg/collector/{observe/events, core}, pkg/engine/{events, equipment, production} and pkg/record/tables/domains/events: plain, --guard, BLOOD_RT_SCRUB=1,
+  BLOOD_CPU=generic and PATCHED=1. check of the whole tree is ok with both compilers. lint gives advice only. tools/blood/pieces_test.py: 10 of 10. The DLL is built with all hooks.
+  The test of the windows' register came after that: plain, and PATCHED=1 with --guard, 6 of 6 in its folder.
 
 public functions: each is called by a test or by the comparison but `Feed.untold` (the number of events that no frame took, for the end of a recording; K17 will ask).
   Only by unit tests: `feed.fact` and `refuse` as K4 calls them, `political_power_lost`, and the taps for restricted players, the fallback option and a window that is filled again.
   What politics tells the feed and the market is told in the games from a hook of another family.
-not compared: how long the game stands at the gate, and the hooks in the running game (the lead does that). The hooks were played by our comparison program, not by the core:
-  the DLL is built with them, and every line of hooks.def has its place in our copy of the game (parity_z4 sites, at e91001e199; the lines are the same since).
+not compared: how long the game stands at the gate, and the hooks in the running game (the lead does that). The hooks were played by our comparison program, not by the core: the DLL is built with them.
+  Names of countries while a family that writes them is out: a unit test only, because Rust's side turns its watch on by hand.
 catch_unwind: event_feed_observer.rs:970 (`Owner::held`) and the guard of the C++ side around it. Ours: the doors of Z4 (native/shells.c), which end the recording and never the game.
 Rust tests that aren't ported, because what they test is gone: roles, tickets, declines, cuts, spares, staged witnesses, receipts of publications, prepared owners, half-told totals.
-cost: in K3.toml. By the smallest of five rounds nothing is slower than Rust. The feed's busy hour is the closest: 10.3 and 12.6 us, from round to round 0.79 to 1.34 of Rust's time.
+cost: in K3.toml, measured with the program of 98a93c8060. A hook of the day's mix costs what Rust's does. In the feed's busy hour the two are about level; the measurements contradict each other on a full machine.
