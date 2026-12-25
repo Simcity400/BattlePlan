@@ -574,96 +574,96 @@ an_unrecognised_build_that_verifies_every_part_loads_the_map_and_withholds_nothi
 a_recording_without_executable_tables_refuses_the_map_by_the_keyword_table | data-states | path | data-states/unknown-build | written, not yet run against Rust
 
 [widgets_sweep.rs]
-playback_time_charts_and_rings_accept_their_legend_selection | widgets-charts | script | widgets-charts | not written
-a_legend_shows_only_when_the_end_labels_do_not_name_the_lines | widgets-charts | script | widgets-charts | not written
-pictured_lines_drop_their_names_only_when_too_many_to_label | widgets-charts | script | widgets-charts | not written
-compact_shares_use_the_visible_total_and_keep_the_hidden_legend_entry | widgets-charts | script | widgets-charts | not written
-chart_icons_stay_with_their_legend_labels_readings_and_hover_values | widgets-charts | script | widgets-charts | not written
-a_split_chart_draws_only_the_countries_that_fit_keeps_the_followed_one_and_counts_the_rest | widgets-charts | script | widgets-charts | not written
-a_narrow_table_gives_up_its_least_important_columns_before_it_cuts_a_name_short | widgets-tables | script | widgets-tables | not written
-a_table_hides_a_date_before_it_cuts_the_equipment_named_between_two_countries | widgets-tables | script | widgets-tables | not written
-chart_end_labels_draw_the_name_and_number_on_one_baseline | widgets-charts | script | widgets-charts | not written
-playback_clicking_an_end_label_hides_only_its_line_even_when_values_tie | widgets-charts | script | widgets-charts | not written
-expanded_ring_uses_the_height_and_keeps_small_shares_selectable | widgets-shares | script | widgets-shares | not written
-expanded_ring_labels_and_slices_work_without_a_list | widgets-shares | script | widgets-shares | not written
-expanded_ring_filters_children_and_keeps_restoration_available_at_zero | widgets-shares | script | widgets-shares | not written
-civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts | widgets-shares | script | widgets-shares | not written
-civilian_ic_keeps_project_diagnostics_and_rows_across_background_reads | widgets-shares | script | widgets-shares | not written
-air_factory_months_only_confirm_zero_when_the_whole_month_was_recorded | widgets-shares | script | widgets-shares | not written
-military_factory_ring_uses_recorded_ic_when_one_domain_is_missing | widgets-shares | script | widgets-shares | not written
-a_country_ring_keeps_its_labels_beside_mixed_precision_ic_totals | widgets-shares | script | widgets-shares | not written
-equipment_losses_keep_ring_shares_when_a_merge_credits_equipment | widgets-shares | script | widgets-shares | not written
-expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill | widgets-shares | script | widgets-shares | not written
-drilled_headers_single_named_loss_stays_visible_through_a_chain_of_categories | widgets-shares | script | widgets-shares | not written
-army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_year | widgets-shares | script | widgets-shares | not written
-yearly_loss_bars_keep_recorded_months_and_mark_incomplete_totals | widgets-shares | script | widgets-shares | not written
-drilled_headers_months_use_a_fresh_scale_for_each_selected_year | widgets-shares | script | widgets-shares | not written
-expanded_ring_detail_keeps_its_target_and_shows_both_shares_in_place | widgets-shares | script | widgets-shares | not written
-hovering_a_ring_slice_opens_a_card_only_for_what_the_ring_does_not_show | widgets-shares | script | widgets-shares | not written
-a_ring_slices_card_stays_out_of_the_middle_of_the_ring_and_in_the_window | widgets-shares | script | widgets-shares | not written
-expanded_ring_restores_its_scale_after_a_dense_drill_down | widgets-shares | script | widgets-shares | not written
-drilled_headers_keep_the_measure_readable_when_it_fits | widgets-shares | script | widgets-shares | not written
-one_country_production_counts_new_units_and_separates_rework_costs | widgets-shares | script | widgets-shares | not written
-ships_outside_the_named_groups_are_split_by_their_own_type | widgets-shares | script | widgets-shares | not written
-ship_designs_filters_by_country_and_links_to_the_recorded_ships | widgets-tables | script | widgets-tables | not written
-a_new_agency_is_compared_before_it_has_an_upgrade_or_an_operative | widgets-tables | script | widgets-tables | not written
-equipment_losses_keep_factory_and_dockyard_costs_separate | widgets-shares | script | widgets-shares | not written
-equipment_losses_distinguish_an_unread_interval_from_zero | widgets-shares | script | widgets-shares | not written
-equipment_losses_keep_ship_pins_and_incomplete_naval_totals | widgets-shares | script | widgets-shares | not written
-equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs | widgets-shares | script | widgets-shares | not written
-occupation_race_keeps_both_legend_targets_when_measures_are_hidden | widgets-charts | script | widgets-charts | not written
-trend_hover_keeps_equal_state_counts_with_their_own_percentages | widgets-charts | script | widgets-charts | not written
-lend_lease_labels_completed_equipment_once_and_preserves_active_rates | widgets-bars | script | widgets-bars | not written
-a_ship_lost_without_a_battle_opens_none_and_a_long_name_leaves_room_for_the_flags | widgets-tables | script | widgets-tables | not written
-naval_battles_rank_combined_ic_before_paging_and_keep_results_in_the_expanded_table | widgets-tables | script | widgets-tables | not written
-battle_hovers_keep_both_sides_and_only_show_distinct_times | widgets-tables | script | widgets-tables | not written
-division_template_rules_are_opt_in_even_when_expanded | widgets-tables | script | widgets-tables | not written
-division_counters_use_the_media_slot_and_clear_the_name_and_row_edges | widgets-tables | script | widgets-tables | not written
-trait_dates_are_specific_to_the_icon_column | widgets-tables | script | widgets-tables | not written
-compact_hovers_keep_skill_art_and_colour_only_directional_figures | widgets-tables | script | widgets-tables | not written
-expanded_clock_groups_the_readings_and_restores_the_custom_scale | widgets-bars | script | widgets-bars | not written
-active_research_shows_a_separate_bank_for_each_slot_using_the_recorded_limit | widgets-bars | script | widgets-bars | not written
-national_focus_keeps_the_same_track_and_history_while_saving_days | widgets-bars | script | widgets-bars | not written
-active_and_completed_focus_art_survives_narrow_and_expanded_cards | widgets-bars | script | widgets-bars | not written
-expanded_sections_fold_independently_and_reopen_on_the_next_expand | widgets-tables | script | widgets-tables | not written
-expanded_matrix_keeps_the_totals_clear_of_the_rule_and_uses_spare_height | widgets-shares | script | widgets-shares | not written
-expanded_tables_compare_panes_beside_each_other_only_when_all_columns_fit | widgets-tables | script | widgets-tables | not written
-faction_members_leave_room_for_the_timeline_and_keep_role_labels_inside_their_bars | widgets-bars | script | widgets-bars | not written
-template_comparison_pairs_recorded_details_with_exact_differences | widgets-tables | script | widgets-tables | not written
-national_focus_reselects_scripted_art_after_a_leader_change_and_rewind | widgets-tables | script | widgets-tables | not written
+playback_time_charts_and_rings_accept_their_legend_selection | widgets-charts | script | widgets-charts/legend-choices | written, not yet run against Rust
+a_legend_shows_only_when_the_end_labels_do_not_name_the_lines | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+pictured_lines_drop_their_names_only_when_too_many_to_label | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+compact_shares_use_the_visible_total_and_keep_the_hidden_legend_entry | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+chart_icons_stay_with_their_legend_labels_readings_and_hover_values | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+a_split_chart_draws_only_the_countries_that_fit_keeps_the_followed_one_and_counts_the_rest | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+a_narrow_table_gives_up_its_least_important_columns_before_it_cuts_a_name_short | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+a_table_hides_a_date_before_it_cuts_the_equipment_named_between_two_countries | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+chart_end_labels_draw_the_name_and_number_on_one_baseline | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+playback_clicking_an_end_label_hides_only_its_line_even_when_values_tie | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+expanded_ring_uses_the_height_and_keeps_small_shares_selectable | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+expanded_ring_labels_and_slices_work_without_a_list | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+expanded_ring_filters_children_and_keeps_restoration_available_at_zero | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts | widgets-shares | script | commands/civilian-ic | written, not yet run against Rust
+civilian_ic_keeps_project_diagnostics_and_rows_across_background_reads | widgets-shares | unit | H3: rows and the reason beside them while an answer that belongs to them is missing, has a gap and is there again | -
+air_factory_months_only_confirm_zero_when_the_whole_month_was_recorded | widgets-shares | unit | F5: a month of air factories is only without IC when all of it was recorded | -
+military_factory_ring_uses_recorded_ic_when_one_domain_is_missing | widgets-shares | unit | F5: the ring of military factories when land or air is not recorded, and its words when there is nothing | -
+a_country_ring_keeps_its_labels_beside_mixed_precision_ic_totals | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+equipment_losses_keep_ring_shares_when_a_merge_credits_equipment | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+drilled_headers_single_named_loss_stays_visible_through_a_chain_of_categories | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_year | widgets-shares | unit | F4: casualties by year and month, their opponents, months without a log and sums that are at least so much | -
+yearly_loss_bars_keep_recorded_months_and_mark_incomplete_totals | widgets-shares | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+drilled_headers_months_use_a_fresh_scale_for_each_selected_year | widgets-shares | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+expanded_ring_detail_keeps_its_target_and_shows_both_shares_in_place | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+hovering_a_ring_slice_opens_a_card_only_for_what_the_ring_does_not_show | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+a_ring_slices_card_stays_out_of_the_middle_of_the_ring_and_in_the_window | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+expanded_ring_restores_its_scale_after_a_dense_drill_down | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+drilled_headers_keep_the_measure_readable_when_it_fits | widgets-shares | unit | W1: headers, names that have to fit, flags and pictures against the Rust layout | -
+one_country_production_counts_new_units_and_separates_rework_costs | widgets-shares | unit | F5: new units and the IC of conversions apart, a type's designs below it, and what is said when there is none | -
+ships_outside_the_named_groups_are_split_by_their_own_type | widgets-shares | unit | F5: capital ships, screens, and every other ship by its own type | -
+ship_designs_filters_by_country_and_links_to_the_recorded_ships | widgets-tables | unit | F5: ship designs of one country, their headings and the window each opens | -
+a_new_agency_is_compared_before_it_has_an_upgrade_or_an_operative | widgets-tables | unit | F8: an agency without upgrades and operatives has its row | -
+equipment_losses_keep_factory_and_dockyard_costs_separate | widgets-shares | unit | F5: lost equipment on land and in the air against that at sea, by cause and by type, and equipment without a price | -
+equipment_losses_distinguish_an_unread_interval_from_zero | widgets-shares | unit | F5: losses of hours that were not read are not nothing | -
+equipment_losses_keep_ship_pins_and_incomplete_naval_totals | widgets-shares | unit | F5: a ring that was left inside a kind of ship, and a sum at sea that is only partly known | -
+equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs | widgets-shares | script | pages/naval-losses-moved | written, not yet run against Rust
+occupation_race_keeps_both_legend_targets_when_measures_are_hidden | widgets-charts | unit | F9: resistance and compliance in one bar, with one or both of them hidden | -
+trend_hover_keeps_equal_state_counts_with_their_own_percentages | widgets-charts | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+lend_lease_labels_completed_equipment_once_and_preserves_active_rates | widgets-bars | unit | F6: schedules, quantities and hover cards of agreements that run, are done or have not begun | -
+a_ship_lost_without_a_battle_opens_none_and_a_long_name_leaves_room_for_the_flags | widgets-tables | unit | F11: a ship that was lost without a battle opens no window | -
+naval_battles_rank_combined_ic_before_paging_and_keep_results_in_the_expanded_table | widgets-tables | unit | F11: battles at sea by the IC that both sides lost, before a page is cut off | -
+battle_hovers_keep_both_sides_and_only_show_distinct_times | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+division_template_rules_are_opt_in_even_when_expanded | widgets-tables | unit | F4: the rules of a template are columns that have to be chosen | -
+division_counters_use_the_media_slot_and_clear_the_name_and_row_edges | widgets-tables | unit | F4: the counter of a template in its row | -
+trait_dates_are_specific_to_the_icon_column | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+compact_hovers_keep_skill_art_and_colour_only_directional_figures | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+expanded_clock_groups_the_readings_and_restores_the_custom_scale | widgets-bars | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+active_research_shows_a_separate_bank_for_each_slot_using_the_recorded_limit | widgets-bars | unit | F8: saved days of each slot against the limit that was recorded | -
+national_focus_keeps_the_same_track_and_history_while_saving_days | widgets-bars | unit | F7: the card of a focus with and without saved days | -
+active_and_completed_focus_art_survives_narrow_and_expanded_cards | widgets-bars | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+expanded_sections_fold_independently_and_reopen_on_the_next_expand | widgets-tables | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+expanded_matrix_keeps_the_totals_clear_of_the_rule_and_uses_spare_height | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+expanded_tables_compare_panes_beside_each_other_only_when_all_columns_fit | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+faction_members_leave_room_for_the_timeline_and_keep_role_labels_inside_their_bars | widgets-bars | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+template_comparison_pairs_recorded_details_with_exact_differences | widgets-tables | unit | F4: figures of templates against the first one, what is better and worse, and a template that is not there on this day | -
+national_focus_reselects_scripted_art_after_a_leader_change_and_rewind | widgets-tables | unit | F7: the picture of a focus that depends on who leads, at an earlier hour too | -
 division_template_stats_use_the_composition_country_for_shared_local_battalions | widgets-tables | unit | F4: the values of a template | -
-division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_own_hour | designer-behaviour | script | designer-behaviour | not written
-template_comparison_ranks_six_countries_drags_the_baseline_and_opens_all_designer_stats | widgets-tables | script | widgets-tables | not written
-comparison_headers_keep_tools_at_the_trailing_edge | widgets-tables | script | widgets-tables | not written
-trade_resource_icons_fit_beside_the_heading_and_sort_arrow | widgets-tables | script | widgets-tables | not written
-commander_skill_icons_stay_next_to_their_own_values | widgets-tables | script | widgets-tables | not written
-flags_fill_their_slots_when_a_square_sprite_is_cached | widgets-tables | script | widgets-tables | not written
-event_feed_centres_the_event_and_date_independently | widgets-tables | script | widgets-tables | not written
-event_feed_shows_a_single_news_recipient_by_flag_and_name | widgets-tables | script | widgets-tables | not written
-event_feed_groups_both_flags_ahead_of_the_event | widgets-tables | script | widgets-tables | not written
-compact_event_tables_keep_the_picture_and_the_source_and_target_flags | widgets-tables | script | widgets-tables | not written
-table_icons_use_more_of_the_row_without_moving_the_label | widgets-tables | script | widgets-tables | not written
-a_trade_flow_writes_every_figure_of_a_side_the_same_way_and_keeps_its_lower_bounds | widgets-bars | script | widgets-bars | not written
-a_bar_legend_keeps_its_row_height_at_every_width | widgets-bars | script | widgets-bars | not written
-only_widgets_that_draw_flags_offer_country_names | widgets-tables | script | widgets-tables | not written
-an_alliance_that_does_not_fit_drops_whole_names_and_counts_them | widgets-tables | script | widgets-tables | not written
-a_mix_shows_flags_alone_until_it_is_expanded_and_never_cuts_a_figure | widgets-shares | script | widgets-shares | not written
-mosaic_tiles_show_whole_names_or_none | widgets-shares | script | widgets-shares | not written
-a_timeline_detail_drops_whole_parts_before_it_is_cut | widgets-bars | script | widgets-bars | not written
-expanded_factors_start_under_their_section_titles | widgets-tables | script | widgets-tables | not written
-the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance | widgets-tables | script | widgets-tables | not written
-playback_inserts_a_continuous_stack_and_never_slides_a_completed_item_through_its_heading | widgets-tables | script | widgets-tables | not written
-playback_sorted_tables_glide_and_distinct_ranks_survive_identical_printed_values | widgets-tables | script | widgets-tables | not written
-race_axes_leave_units_to_the_visible_footer_and_reclaim_the_line | widgets-charts | script | widgets-charts | not written
-playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_overtakes | widgets-bars | script | widgets-bars | not written
-playback_rankings_retarget_during_a_pass_and_settle_on_pause_seek_or_reduced_motion | widgets-bars | script | widgets-bars | not written
-playback_counts_in_place_retargets_and_shows_the_exact_reading_at_rest | widgets-tables | script | widgets-tables | not written
-playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_reduced | widgets-tables | script | widgets-tables | not written
-war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices | widgets-bars | script | widgets-bars | not written
-a_range_asked_again_shows_its_whole_total_from_before_until_both_ends_and_the_names_are_new | widgets-tables | script | widgets-tables | not written
-playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source | widgets-tables | script | widgets-tables | not written
-playback_ring_slices_keep_their_order_as_their_shares_cross | widgets-shares | script | widgets-shares | not written
-every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time | widgets-tables | path | widgets-tables | not written
+division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_own_hour | designer-behaviour | unit | M17: saved copies of designs: none without a change, each at its own hour, and an open window follows its copy | -
+template_comparison_ranks_six_countries_drags_the_baseline_and_opens_all_designer_stats | widgets-tables | unit | F4: the best template of six countries, another first one, and the window that a head opens | -
+comparison_headers_keep_tools_at_the_trailing_edge | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+trade_resource_icons_fit_beside_the_heading_and_sort_arrow | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+commander_skill_icons_stay_next_to_their_own_values | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+flags_fill_their_slots_when_a_square_sprite_is_cached | widgets-tables | unit | W1: headers, names that have to fit, flags and pictures against the Rust layout | -
+event_feed_centres_the_event_and_date_independently | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+event_feed_shows_a_single_news_recipient_by_flag_and_name | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+event_feed_groups_both_flags_ahead_of_the_event | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+compact_event_tables_keep_the_picture_and_the_source_and_target_flags | widgets-tables | unit | F7: the pictures of events and of what raised the world's tension (F10), the old one until the new hour is read | -
+table_icons_use_more_of_the_row_without_moving_the_label | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+a_trade_flow_writes_every_figure_of_a_side_the_same_way_and_keeps_its_lower_bounds | widgets-bars | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+a_bar_legend_keeps_its_row_height_at_every_width | widgets-bars | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+only_widgets_that_draw_flags_offer_country_names | widgets-tables | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+an_alliance_that_does_not_fit_drops_whole_names_and_counts_them | widgets-tables | unit | W1: headers, names that have to fit, flags and pictures against the Rust layout | -
+a_mix_shows_flags_alone_until_it_is_expanded_and_never_cuts_a_figure | widgets-shares | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+mosaic_tiles_show_whole_names_or_none | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+a_timeline_detail_drops_whole_parts_before_it_is_cut | widgets-bars | unit | W4: made-up charts and timelines against the Rust layout: marks, places, facts and inputs | -
+expanded_factors_start_under_their_section_titles | widgets-tables | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance | widgets-tables | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+playback_inserts_a_continuous_stack_and_never_slides_a_completed_item_through_its_heading | widgets-tables | unit | W1: what moves while a campaign plays, frame by frame against the Rust scene | -
+playback_sorted_tables_glide_and_distinct_ranks_survive_identical_printed_values | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
+race_axes_leave_units_to_the_visible_footer_and_reclaim_the_line | widgets-charts | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_overtakes | widgets-bars | unit | W3: made-up bars, cards and flows against the Rust layout: marks, places, facts and inputs | -
+playback_rankings_retarget_during_a_pass_and_settle_on_pause_seek_or_reduced_motion | widgets-bars | unit | W1: what moves while a campaign plays, frame by frame against the Rust scene | -
+playback_counts_in_place_retargets_and_shows_the_exact_reading_at_rest | widgets-tables | unit | W1: what moves while a campaign plays, frame by frame against the Rust scene | -
+playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_reduced | widgets-tables | unit | W1: what moves while a campaign plays, frame by frame against the Rust scene | -
+war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices | widgets-bars | unit | F9: which wars a country without one may choose from, their order, and a chosen war that is not there | -
+a_range_asked_again_shows_its_whole_total_from_before_until_both_ends_and_the_names_are_new | widgets-tables | unit | H3: a period that is asked for again shows the old whole until every one of its answers is there | -
+playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source | widgets-tables | unit | H3: a chooser stays while the same answer is waited for and goes with another one | -
+playback_ring_slices_keep_their_order_as_their_shares_cross | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
+every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time | widgets-tables | path | widgets-tables/every-view | written, not yet run against Rust
 
 [#2060 naval_simulator.rs] 50
 a_stronger_fleet_wins_clearly_the_same_way_twice_and_loses_what_its_sunk_ships_cost | naval-simulator | path | naval-simulator | not written

@@ -343,5 +343,11 @@
  },
  "session-torn": {
   "by": "a folder: the same with spool(.., 0..49, false) and its journal cut by one byte, as in recording_lifecycle.rs a_collector_that_died_mid_hour_.."
+ },
+ "widgets-sweep": {
+  "by": "common::rich::recording(path, b\"widgets-sweep\")"
+ },
+ "civilian-ic": {
+  "by": "a recording: the one of widgets_sweep.rs civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts"
  }
 }

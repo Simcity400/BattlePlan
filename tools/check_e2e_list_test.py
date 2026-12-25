@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPEC = importlib.util.spec_from_file_location("check_e2e_list", os.path.join(ROOT, "tools", "check-e2e-list.py"))
@@ -112,6 +113,74 @@ class Runs(unittest.TestCase):
         for wrong in ({}, {"n": 1.5}, {"n": 1, "more": 2}, {"n": 1, "at": ["x"]}, {"n": True}):
             with self.assertRaises(asks.Wrong):
                 asks.check_reply(wrong, schema, defs)
+
+
+    def test_the_steps_of_a_run_are_written_out_and_their_snapshots_named(self):
+        taken = []
+        steps = asks.played([3, {"seek": 5}, {"key": "ctrl+shift+Z"}, [{"click": [1, 2]}, "settle"], {"snapshot": "there"}, {"shot": "picture"}, {"snapshot": "C:/a/b.json"}], Path("run"), taken)
+        self.assertEqual(steps[:5], [{"frames": {"count": 3, "dt": 1 / 60}}, {"app": {"Playback": {"Seek": 5}}}, {"key": {"name": "Z", "ctrl": True, "shift": True}}, {"click": {"x": 1, "y": 2}}, "settle"])
+        self.assertEqual([steps[5]["snapshot"], steps[6]["shot"], steps[7]["snapshot"]], [str(Path("run/there.json")), str(Path("run/picture.png")), "C:/a/b.json"])
+        self.assertEqual(taken, ["there"])
+        self.assertEqual(asks.played([{"opened": "a"}], Path("run"), [])[0], {"app": {"Load": "a"}})
+
+    def test_a_page_is_made_of_what_a_view_starts_with_and_what_is_different(self):
+        start = {"view": {"kind": "a", "view": "b"}, "options": {"top": {"Count": 3}, "gone": {"Toggle": True}}, "zoom": 100}
+        made = asks.document({"one": ["a/b", {"view": "a/b", "id": 9, "cell": ["0", 4, "1/2", 5], "options": {"top": {"Count": 5}, "gone": None}, "zoom": 125}], "two": []}, None, {"placements": {"a/b": start}, "layouts": {"defaults_version": 24}})
+        first, second = made["pages"][0]["layouts"][0]["placements"]
+        self.assertEqual((first["id"], first["cell"], first["options"]), (1, {"x": "0", "y": 0, "w": "1/3", "h": 8}, start["options"]))
+        self.assertEqual((second["id"], second["cell"], second["options"], second["zoom"]), (9, {"x": "0", "y": 4, "w": "1/2", "h": 5}, {"top": {"Count": 5}}, 125))
+        self.assertEqual((made["shown"], made["pages"][1]["label"], made["defaults_version"]), ("one", "Two", 24))
+
+    def test_a_name_that_nothing_gives_is_found(self):
+        self.assertEqual(asks.free_names("[part.name for part in it.parts if wanted(part)] + (lambda one: one + other)(1)"), {"it", "wanted", "other"})
+        table = lambda *lines: {"about": "x", "from": [], "steps": [{"play": ["settle", {"snapshot": "seen"}], "so": list(lines)}]}
+        self.assertEqual(asks.faults(table("kept = seen.app", "kept is end.app"), SCHEMA), [])
+        self.assertEqual(len(asks.faults(table("seem.app is None"), SCHEMA)), 1)
+        self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [{"play": ["setle"]}]}, SCHEMA)), 1)
+
+    def test_what_has_changed_since_it_was_kept_is_named(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(asks, "SCRIPTS", Path(folder)):
+            (Path(folder) / "shell" / "asks").mkdir(parents=True)
+            keeping = asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA, place="shell", freezing=True)
+            keeping.do_kept({"kept": "x", "is": {"a": 1, "b": f"{folder}/c"}})
+            now = asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA, place="shell")
+            now.do_kept({"kept": "x", "is": {"a": 1, "b": f"{folder}/c"}})
+            with self.assertRaisesRegex(asks.Wrong, "1 of 2 are not what they were, first a"):
+                now.do_kept({"kept": "x", "is": {"a": 2, "b": f"{folder}/c"}})
+
+
+class Shown(unittest.TestCase):
+    """What is read out of a snapshot and a picture."""
+
+    SEEN = asks.fields({"accessibility": [{"role": "Label", "value": "Close", "bounds": None}, {"role": "Button", "label": "Close", "bounds": [0, 0, 10, 4]}],
+                        "app": {"page": {"widgets": [{"placement": 2, "cell": {"x": "1/3", "y": 8, "w": "2/3", "h": 8}}]}, "settings": {"map": {"interface_scale": 100}}}})
+
+    def test_a_control_is_found_by_its_label_or_value_and_its_role(self):
+        self.assertEqual(asks.shown.node(self.SEEN, "Close").role, "Label")
+        self.assertEqual(asks.shown.box(self.SEEN, "Close", "Button"), [0, 0, 10, 4])
+        with self.assertRaises(LookupError):
+            asks.shown.box(self.SEEN, "Open")
+        self.assertEqual(asks.shown.scaled(self.SEEN, [0, 0, 10, 4]), [0, 0, 9, 3.6])
+        self.assertEqual(asks.shown.cell(self.SEEN, 2).x + asks.shown.cell(self.SEEN, 2).w, 1)
+
+    def test_a_copy_is_changed_and_the_original_is_not(self):
+        value = asks.fields({"a": [{"b": 1, "c": 2}]})
+        self.assertEqual((asks.shown.changed(value, "a.0.b", 5).a[0].b, asks.shown.without(value, "a.0.b"), asks.shown.bare(value, "c"), value.a[0].b), (5, {"a": [{"c": 2}]}, {"a": [{"b": 1}]}, 1))
+
+    def test_a_gif_is_read_picture_by_picture_with_what_shines_through(self):
+        def codes(places):
+            held = bits = 0
+            for code in [step for place in places for step in (4, place)] + [5]:
+                held |= code << bits
+                bits += 3
+            return held.to_bytes((bits + 7) // 8, "little")
+
+        picture = lambda wait, clear, places: bytes([0x21, 0xF9, 4, 5 if clear is not None else 4, wait, 0, clear or 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, len(codes(places))]) + codes(places) + bytes([0])
+        whole = b"GIF89a" + bytes([2, 0, 1, 0, 0x81, 0, 0]) + bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9]) + picture(10, None, [0, 1]) + picture(5, 3, [3, 2]) + b";"
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "a.gif").write_bytes(whole)
+            frames = asks.shown.film(Path(folder) / "a.gif")
+        self.assertEqual([(end, texels[0, :, :3].tolist()) for end, texels in frames], [(100, [[255, 0, 0], [0, 255, 0]]), (150, [[255, 0, 0], [0, 0, 255]])])
 
 
 class Written(unittest.TestCase):

@@ -32,7 +32,8 @@ A field that is named like something every Python dict or the language has, `cla
 
 What a run without a window wrote down is read with the functions of shown.py: widget(SEEN, 1), box(SEEN, "Settings"), changed(..).
 `config` is the folder of the app's own documents in `run`. `defaults` is defaults.json, what a fresh profile holds: its settings, its
-layouts, the views of each category, their titles, and for every view the placement it starts with; the Rust program wrote it once (--defaults).
+layouts, the views of each category, their titles, and for every view the placement it starts with and its size [W, H]; the Rust program wrote it
+once (--defaults).
 
 The other steps:
 
@@ -891,10 +892,11 @@ def write_defaults(program, environment):
     found = {f"{placement.view.kind}/{placement.view.view}": {name: value for name, value in placement.items() if name not in ("id", "cell")} for placement in placed}
     if missing := [view["view"] for view in offered if view["view"] not in found]:
         raise Wrong(f"the page did not take {missing}")
+    sizes = {f"{placement.view.kind}/{placement.view.view}": [placement.cell.w, placement.cell.h] for placement in placed}
     categories = {}
     for view in offered:
         categories.setdefault(view["category"], []).append(view["view"])
-    DEFAULTS.write_text(json.dumps({"settings": fresh.settings, "layouts": fresh.layouts, "categories": categories, "titles": {view["view"]: view["title"] for view in offered}, "placements": found}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    DEFAULTS.write_text(json.dumps({"settings": fresh.settings, "layouts": fresh.layouts, "categories": categories, "titles": {view["view"]: view["title"] for view in offered}, "placements": found, "sizes": sizes}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(f"{DEFAULTS}: {len(found)} views in {len(categories)} categories")
 
 
