@@ -126,10 +126,32 @@ pub fn Series.go_on(mut series: Series, hour: i32) fails { Error } {
     if hour < series.hour { fail Error.Backwards { hour } }
     series.hour = hour
 }
+/// Puts the lines in `order`; lines not named stay at the end in their old order.
+pub fn Series.reorder(mut series: Series, order: [value.RowKey]) {
+    let old: Vec<Option<Line>> = []
+    for own in move std.mem.replace(mut series.lines, []) { old.push(.Some(own)) }
+    let kept: Vec<Line> = []
+    for key in order {
+        let .Some(at) = series.places.get_cloned(key.text) else { continue }
+        if std.mem.replace(mut old[at], .None) is .Some(line) { kept.push(line) }
+    }
+    for slot in move old { if slot is .Some(line) { kept.push(line) } }
+    series.lines = kept
+    series.places = Map.new()
+    for i in 0..series.lines.len() { series.places.insert(series.lines[i].key.text.clone(), i) }
+}
 /// Every line holds its last reading up to the series' hour.
 pub fn Series.finish(mut series: Series) {
     let covered = series.covered()
     for line in mut series.lines { line.history.fill(covered) }
+}
+
+/// Whether `recorded` fits in a series without overflowing `OutOfRange`.
+pub fn is_recordable(recorded: value.Value<value.number.Fixed>) -> bool {
+    match recorded {
+        .Known(x) | .Part { value: x, .. } => !is_too_large(x)
+        .Absent { .. } => true
+    }
 }
 
 /// A figure beyond half of what fits is refused: two of them could not be compared.

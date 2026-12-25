@@ -68,3 +68,17 @@ test "a series that goes on hour by hour is the one that is made at the last hou
     let back = try series.go_on(300)
     assert back is .Err(error) && "$error" == "hour 300 is before the hour the series has reached"
 }
+test "a series that adds a line and reorders keeps every reading" {
+    let series = Series.new(100, 200)?
+    let a = series.add_line(value.RowKey.of("A"))?
+    series.record(a, 100, known(1))?
+    series.finish()
+    series.go_on(300)?
+    let b = series.add_line(value.RowKey.of("B"))?
+    series.record(b, 250, known(9))?
+    series.finish()
+    series.reorder([value.RowKey.of("B"), value.RowKey.of("A")])
+    assert series.position(value.RowKey.of("B")) == .Some(0) && series.position(value.RowKey.of("A")) == .Some(1)
+    assert series.value_at(value.RowKey.of("B"), 249) is .None && series.value_at(value.RowKey.of("B"), 250) == .Some((250, known(9)))
+    assert series.value_at(value.RowKey.of("A"), 250) == .Some((100, known(1)))
+}

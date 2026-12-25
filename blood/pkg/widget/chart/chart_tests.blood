@@ -394,3 +394,156 @@ test "a click is offered on the hours of a plot and nowhere else" {
         assert l.stop(0) == .Some(.Legend("GER")) && l.stop(9) is .None && l.place_of_line(1) == .Some(1)
     }
 }
+priv fn assert_same_chart(a: TimeChart, b: TimeChart, probe_hours: [i32]) needs { sys.maths.C } {
+    assert a.origin() == b.origin() && a.hour() == b.hour() && a.covered() == b.covered()
+    assert a.first() == b.first() && a.floor() == b.floor()
+    assert a.spec == b.spec && a.lines == b.lines && a.markers == b.markers && a.gaps == b.gaps && a.marker_gaps == b.marker_gaps
+    assert a.marked == b.marked
+    for h in probe_hours {
+        assert a.dark_at(h) == b.dark_at(h)
+        assert a.facts_at(.None, h) == b.facts_at(.None, h)
+        for line in 0..a.lines.len() {
+            assert a.answer(line, h) == b.answer(line, h)
+            assert a.facts_at(.Some(line), h) == b.facts_at(.Some(line), h)
+            assert a.change_hour(line, h, true) == b.change_hour(line, h, true)
+            assert a.change_hour(line, h, false) == b.change_hour(line, h, false)
+        }
+    }
+    let covered = a.covered()
+    for line in 0..a.lines.len() {
+        let (ta, tb) = (a.trace(line, .Linear), b.trace(line, .Linear))
+        for shift in [0u32, 4, 6, 8, 10] {
+            let count = (covered + (1u64 << shift.to_u64()) - 1) >> shift.to_u64()
+            for at in [0u64, 1, count / 2, count.saturating_sub(1)] {
+                if at < count { assert ta.bucket(shift, at) == tb.bucket(shift, at) }
+            }
+        }
+        assert ta.range(0, covered) == tb.range(0, covered)
+        assert a.shows(line, a.first(), a.hour()) == b.shows(line, b.first(), b.hour())
+    }
+}
+test "a chart taken on hour by hour over years equals one made from nothing" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let spec = ChartSpec { facts: [FactSpec { label: "Divisions", format: .Integer }], ..a_spec(.Lines) }
+        let ger_readings: Vec<(i32, value.Value<value.number.Fixed>)> = [(START, known(100))]
+        let eng_readings: Vec<(i32, value.Value<value.number.Fixed>)> = [(START, known(80))]
+        let sov_readings: Vec<(i32, value.Value<value.number.Fixed>)> = []
+        let ger_facts: Vec<(i32, value.Value<value.number.Fixed>)> = [(START, known(40))]
+        let sov_facts: Vec<(i32, value.Value<value.number.Fixed>)> = []
+        let all_facts: Vec<(i32, value.Value<value.number.Fixed>)> = [(START, known(200))]
+        let all_gaps: Vec<DarkSpan> = []
+        let all_markers: Vec<ChartMarker> = []
+        let has_sov = false
+
+        let .Ok(stepped) = try TimeChart.of(ChartDraft {
+            origin: START, hour: START, spec: spec.clone()
+            lines: [a_line("GER", 0, ger_readings.clone()), a_line("ENG", 1, eng_readings.clone())]
+            facts: [DraftFact { line: .Some(0), fact: 0, readings: ger_facts.clone() }, DraftFact { line: .None, fact: 0, readings: all_facts.clone() }]
+        }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+
+        let total_hours: i32 = 20_000
+        for off in 1i32..=total_hours {
+            let h = START + off
+            let step = ChartStep { hour: h }
+            // Gap from 3000 to 3199 (opened at 3000, closed at 3200).
+            if off == 3000 {
+                let gap = DarkSpan { first: h, last: .None, kind: .Gap, reason: value.Reason.of("recorder paused") }
+                all_gaps.push(gap.clone())
+                step.gaps.push(gap)
+            } else if off == 3200 {
+                all_gaps[all_gaps.len() - 1].last = .Some(h - 1)
+                step.gap_end = .Some(h - 1)
+            }
+            // A save load at 8500..8502, and an open load from 15000 closed at 15006.
+            if off == 8500 {
+                let load = DarkSpan { first: h, last: .Some(h + 2), kind: .Load, reason: value.Reason.of("save loaded") }
+                all_gaps.push(load.clone())
+                step.gaps.push(load)
+            }
+            if off == 15000 {
+                let load = DarkSpan { first: h, last: .None, kind: .Load, reason: value.Reason.of("reloaded") }
+                all_gaps.push(load.clone())
+                step.gaps.push(load)
+            } else if off == 15006 {
+                all_gaps[all_gaps.len() - 1].last = .Some(h - 1)
+                step.gap_end = .Some(h - 1)
+            }
+            let in_dark = (off >= 3000 && off <= 3199) || (off >= 8500 && off <= 8502) || (off >= 15000 && off <= 15005)
+            // A new line enters partway through the campaign.
+            if off == 10_000 {
+                has_sov = true
+                let fig = known(250)
+                sov_readings.push((h, fig.clone()))
+                step.lines.push(a_line("SOV", 2, [(h, fig)]))
+                sov_facts.push((h, known(120)))
+                step.facts.push(DraftFact { line: .Some(2), fact: 0, readings: [(h, known(120))] })
+            }
+            if !in_dark {
+                if off % 7 == 0 {
+                    let fig: value.Value<value.number.Fixed> = if off % 49 == 0 { value.part(value.number.Fixed.integer(100 + (off % 500).to_i64()), value.Reason.of("partial"), .Partial) } else if off % 91 == 0 { value.not_recorded(value.Reason.of("missed")) } else { known(100 + (off.to_i64() * 37) % 900) }
+                    ger_readings.push((h, fig.clone()))
+                    step.readings.push((value.RowKey.of("GER"), [(h, fig)]))
+                }
+                if off % 11 == 0 {
+                    let fig = known(80 + (off.to_i64() * 29) % 700)
+                    eng_readings.push((h, fig.clone()))
+                    step.readings.push((value.RowKey.of("ENG"), [(h, fig)]))
+                }
+                if has_sov && off > 10_000 && off % 13 == 0 {
+                    let fig = known(200 + (off.to_i64() * 19) % 600)
+                    sov_readings.push((h, fig.clone()))
+                    step.readings.push((value.RowKey.of("SOV"), [(h, fig)]))
+                }
+                if off % 500 == 0 {
+                    let gf = known(40 + (off / 500).to_i64())
+                    ger_facts.push((h, gf.clone()))
+                    step.facts.push(DraftFact { line: .Some(0), fact: 0, readings: [(h, gf)] })
+                    let af = known(200 + (off / 500).to_i64() * 3)
+                    all_facts.push((h, af.clone()))
+                    step.facts.push(DraftFact { line: .None, fact: 0, readings: [(h, af)] })
+                }
+            }
+            if off == 1000 || off == 9000 || off == 16000 {
+                let m = ChartMarker { key: value.RowKey.of("m$off"), hour: h, title: words("Event $off") }
+                all_markers.push(m.clone())
+                step.markers.push(m)
+            }
+            let .Ok(()) = try stepped.go_on(move step) else { assert false; return }
+
+            if off == 3100 || off == 3250 || off == 8510 || off == 10_050 || off == 15_020 || off == total_hours {
+                let lines: Vec<DraftLine> = [a_line("GER", 0, ger_readings.clone()), a_line("ENG", 1, eng_readings.clone())]
+                let facts: Vec<DraftFact> = [DraftFact { line: .Some(0), fact: 0, readings: ger_facts.clone() }, DraftFact { line: .None, fact: 0, readings: all_facts.clone() }]
+                if has_sov {
+                    lines.push(a_line("SOV", 2, sov_readings.clone()))
+                    facts.push(DraftFact { line: .Some(2), fact: 0, readings: sov_facts.clone() })
+                }
+                let .Ok(fresh) = try TimeChart.of(ChartDraft { origin: START, hour: h, spec: spec.clone(), lines, markers: all_markers.clone(), gaps: all_gaps.clone(), facts }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+                let probes: Vec<i32> = [START, START + 7, START + 2999, START + 3000, START + 3100, START + 3199, START + 3200, START + 8499, START + 8500, START + 8503, START + 9999, START + 10_000, START + 10_013, START + 15_000, START + 15_006, h]
+                let active: Vec<i32> = [p for p in probes if p <= h]
+                assert_same_chart(stepped, fresh, active.view_of())
+                if off == total_hours {
+                    let (ls, lf) = (laid(chart_given(stepped, 1), ChartState {}, 900.0, .None, kit), laid(chart_given(fresh, 1), ChartState {}, 900.0, .None, kit))
+                    assert ls.shift == lf.shift && ls.domain == lf.domain && ls.axis == lf.axis
+                    return
+                }
+            }
+        }
+        assert false
+    }
+}
+test "a chart step that would lie is refused without changing the chart" {
+    let dark = DarkSpan { first: START + 10, last: .None, kind: .Gap, reason: value.Reason.of("off") }
+    let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 20, spec: ChartSpec { format: .Share, partly: [(START + 30, START + 35)], ..a_spec(.Share) }, lines: [a_line("GER", 0, [(START, known(0))])], gaps: [dark] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+    assert (try c.go_on(ChartStep { hour: START + 19 })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 25, gap_end: .Some(START + 19) })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 25, readings: [(value.RowKey.of("GER"), [(START + 22, known(1))])] })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 25, gap_end: .Some(START + 20), readings: [(value.RowKey.of("GER"), [(START + 20, known(1))])] })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 25, gap_end: .Some(START + 20), readings: [(value.RowKey.of("GER"), [(START + 22, known(2))])] })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 36, gap_end: .Some(START + 20), readings: [(value.RowKey.of("GER"), [(START + 32, known(1))])] })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 25, lines: [a_line("GER", 1, [])] })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 25, readings: [(value.RowKey.of("NOPE"), [(START + 22, known(1))])] })) is .Err(_)
+    assert (try c.go_on(ChartStep { hour: START + 25, markers: [ChartMarker { key: value.RowKey.of("m"), hour: START + 20, title: words("early") }] })) is .Err(_)
+    // None of the refused steps moved the chart.
+    assert c.hour() == START + 20 && c.lines.len() == 1 && c.gaps.len() == 1 && c.gaps[0].last is .None && c.markers.is_empty()
+}
