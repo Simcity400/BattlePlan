@@ -154,6 +154,8 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
     if has_past { read_line(bench, asked, on, mut memory, line, hour, parts.world(bench.basis), options, mut out)? }
     out.lines("held", memory.told())
     costs.push("${memory.bytes()} bytes held")
+    let heaviest = memory.history.weights()
+    for at in 0..std.num.min(heaviest.len(), 25) { costs.push(heaviest[at].clone()) }
     out.lines("holding", costs)
     let places = [place.clone() for place in bench.args[8].split(";")]
     let still = Still { bench, asked, on, memory, line, hour, options, left_out, seconds }
