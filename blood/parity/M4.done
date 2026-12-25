@@ -68,4 +68,15 @@ where it stopped, also after the run has grown.
                  (N) have tests with made-up rows now; R (a carrier's wing at night) and X (let in by a country it fights) still have none
 Mended besides: hours read straight from the file go the short way of the vision; find_changes begins at the first replaced source; COMBAT_MINIMUM_TIME and
 ARMY_TRANSFER_AVOID_ENEMY that cannot be read refuse whoever asks for them; the scripts' world of a scene carries its run (HourScripts).
-Not run by any comparison: BattleMarks.next, follow and show_first and HourScripts, which only M2 calls; their pieces are (marks_in_file, MarksFold.follow, take).
+
+AFTER THE SECOND LOOK (Boat, Wine 9, PATCHED=1, dd81a91f2c)
+The fold asks whether to go on after 512 tables read anew too, so that a damaged stretch can be paused. HourScripts can be copied.
+    whole        0 differ; hours / marks: uk8 30,048 / 2,953,527 and fixture8 1,015 / 12,745 by fold and by the bytes of the finding, late 15,025 and 508 hours
+    damaged      damaged-uk8 paused at every chance (184 pieces, 1.2 s at the longest) against not paused, 30,048 / 2,923,479: 0 differ;
+                 damaged-fixture8 by fold against every hour read for itself, 1,015 / 12,745: 0 differ
+    cost         damaged-uk8 89.5 s with every pause taken, 71.6 without, on a full machine
+    tests        pkg/map/reads and record/derive/engaged 52 of 52. battle_marks_tests.blood runs show_first, next, follow and take over recordings that grow
+                 and over stored marks that end early
+    wrong        five, one build a round, each found by the test meant for it: the fold forgotten after an empty piece, no pause in damage, the shown run not
+                 first, the run begun anew at every step, the first picture's marks for every run
+HourScripts is still run by no comparison of M4: map.view fills it.
