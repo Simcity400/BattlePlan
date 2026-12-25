@@ -267,6 +267,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.state.characters.compare(captured, save, files.leader_traits, mut report)
     oracle.state.relations.compare_relation_tuples(captured, save, mut report)
     oracle.state.intel.compare(captured, save, files.agency_upgrades, files.membership, mut report)
+    oracle.rest.air.compare(captured, save, files.defines, mut report)
     oracle.state.projects.compare(captured, save, files.graph, mut report)
     oracle.rest.saved_event_targets.compare(captured, save, mut report)
     oracle.rest.session.compare(captured, save, mut report)
@@ -289,6 +290,7 @@ priv fn compare_behind(past: Past, captured: Captured, save: content.save.Save, 
         .Err(why) => .Err(why.clone())
     }
     oracle.state.production.compare_category_families(families, installed, mut report)
+    oracle.rest.naval_result_sources.compare(past, captured, mut report)
     oracle.rest.air_ledger.compare(past, captured, save, files.areas, files.buildings, mut report)
 }
 
