@@ -439,9 +439,10 @@ test "general names and surnames fill empty pools as the game does" {
         let (ideas, _, _) = content.politics.ideas.read(mount.layers(), made_names(), .Ok(made_rules()), ["made_chiefs"])?
         let texts = content.texts.localisation.Localisation.from_pairs("l_english", [("POLITICS_ADVISOR_NAME_PATTERN", r"$NAME$ $SURNAME$")])?
         let look = content.politics.idea_names.CountryLook { name_tag: "", original_or_own_tag: .Ok("GER"), cosmetic_tag: "", civil_war: .Ok(false) }
-        let country = content.politics.idea_names.IdeaCountry { tag: "GER", slot: 5, look: .Some(look) }
-        let generated = name_of(ideas, lists, texts, "made_minister", country)?
-        assert generated == "*Hans Weber" || generated == "*Otto Weber" || generated == "*Hans Meyer" || generated == "*Otto Meyer"
+        for (slot, expected) in [(0u32, "*Hans Meyer"), (1u32, "*Hans Weber"), (3u32, "*Otto Weber"), (5u32, "*Otto Weber"), (9u32, "*Otto Meyer")] {
+            let country = content.politics.idea_names.IdeaCountry { tag: "GER", slot, look: .Some(look.clone()) }
+            assert name_of(ideas, lists, texts, "made_minister", country)? == expected
+        }
     }
 }
 
