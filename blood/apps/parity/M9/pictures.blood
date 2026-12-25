@@ -178,9 +178,7 @@ fn opening_of(bench: Bench, card: view wgpu.Card, passes: view shade.Passes, sam
 /// Reads and brings the entities of a kind anew, the last ones as a shard. The answer is what joining took: ticks for cutting the shards, for
 /// merging the libraries and for merging the arts.
 fn join(bench: Bench, mut card: wgpu.Card, mut scene: Scene, at: u64, late: Option<u64>, mut art: map.models.Art) -> [u64; 3] needs { All } fails { wgpu.CardFault } {
-    let two = in_two(bench, scene.kinds[at].names, late) catch { Broken { why } => fail wgpu.CardFault { why } }
-    let .Some(own) = two else { return [0, 0, 0] }
-    let (whole, rest) = own
+    let (whole, rest) = in_two(bench, scene.kinds[at].names, late) catch { Broken { why } => fail wgpu.CardFault { why } }
     bring(bench, mut card, mut whole, mut art, scene.kinds[at].name())?
     let begun = ticks()
     let (cut, other) = (whole.shard(), art.shard())
