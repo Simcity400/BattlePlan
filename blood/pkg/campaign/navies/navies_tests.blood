@@ -66,8 +66,9 @@ test "only warships that something sank count" {
     let sunk = record.tables.domains.land.NavalResultShip { sunk_by: std.bytes.of_str("Hood"), ..ship.clone() }
     let convoy = record.tables.domains.land.NavalResultShip { is_convoy: 1, ..sunk.clone() }
     let sides: [record.tables.domains.land.NavalResultSideDetails; 2] = [nothing.clone(), record.tables.domains.land.NavalResultSideDetails { ships: [ship, sunk.clone(), convoy, sunk], ..nothing }]
-    let cell = std.bytes.Bytes.new()
-    record.rows.Value.put(sides, mut cell)?
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(sides, mut out)?
+    let cell = std.bytes.Bytes.into_vec(move out)
     assert sunk_in(cell) == [0u32, 2] && sunk_in([]) == [0u32, 0] && sunk_in([255, 255]) == [0u32, 0]
 }
 
