@@ -151,7 +151,7 @@ fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 /// what is asked last. `installed` is the app with this computer's last fonts.
 fn fonts_for(fonts: str, places: glyph.fonts.Whereabouts) -> draw.shapes.Fonts needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault } {
     if fonts == "recorder" { return .Recorder([]) }
-    if fonts == "map" { return .Map }
+    if fonts == "map" { return .Map([]) }
     let names = std.text.split(fonts, "|")
     if names[0] == "file" || names[0] == "last" {
         let file = draw.shapes.FontFile { place: .File(names[2].clone()), index: number(names[1])? }
@@ -247,7 +247,7 @@ fn Scene.open(head: str, places: glyph.fonts.Whereabouts) -> Scene needs { glyph
     let dithered = r.flag()?
     let scale = r.float()?
     let fonts = fonts_for(fonts, places)?
-    Scene { letters: draw.shapes.Letters.open(fonts, side, if name.len() % 2 == 0 { ground } else { other_than(ground) }), name, ground, scale, dithered }
+    Scene { letters: draw.shapes.Letters.open(fonts, side, if name.len() % 2 == 0 { ground } else { other_than(ground) }, 0), name, ground, scale, dithered }
 }
 fn other_than(ground: draw.shapes.Ground) -> draw.shapes.Ground { match ground { .Dark => .Light, .Light => .Dark } }
 fn Scene.close(move scene: Scene) needs { glyph.shape.HarfBuzz } {
