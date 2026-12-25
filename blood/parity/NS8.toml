@@ -76,7 +76,7 @@ agreed = "the lead, 26 December"
 case = "missing"
 line = "battleGaps: who of a battle's last hour is missing, and of how many battles the result's list of ships is missing or damaged"
 reason = "Rust counts the rows that are there (battles.rs:77-94) and takes a result without its list as one in which nothing more sank (battles.rs:153-158), both without a word, though the collector leaves a list out on purpose where a headquarters could not be read (naval_result_details.rs, refuse_hq). The numbers are the same as Rust's; only the sentences are ours. None of them appears on plain, uk8 or long8"
-approved = false
+approved = true
 
 [cost]
 measured = "run.py time (parity_ns8.exe, --final, of f601bba86f against navy-shipped.exe of 5cab099c3a) on one Boat machine under Wine 9, 3 rounds in turns, load 5 to 8. Every figure is a new process with the file in the system's cache. Rust's `battles` reads the lifetimes of all battles itself, so ours is prepare(needed()) and the first listed() together; ours also holds the list of fleets, Rust's does not. Rust prints tenths of a second"

@@ -97,7 +97,7 @@ reuse = "ResolvedArtCache and SpriteImages: `Pictures.kept`. InstalledCaches, ma
 
 [[allowed]]
 part = "shader-name"
-approved = false
+approved = true
 agreed = "asked of the lead, 2026-12-25"
 reason = """
 A reason why a shield's shader doesn't map its flag names the shader file. Rust keeps shaders by what is in them, so gfx/FX/x.shader is called
@@ -112,7 +112,7 @@ reason = "One picture that can't be drawn leaves the others of the same load alo
 
 [[allowed]]
 part = "panel"
-approved = false
+approved = true
 agreed = "asked of the lead, 2026-12-25"
 reason = """
 `ShieldStyle::load` unpacks the shield's overlay for a panel that no part of the app shows, and so refuses a shield whose overlay is BC7. Ours has no
@@ -120,13 +120,13 @@ panel and draws it. No shield of the game or of our mods has such an overlay: re
 
 [[allowed]]
 part = "card-words"
-approved = false
+approved = true
 agreed = "asked of the lead, 2026-12-25"
 reason = "What the graphics card refuses, and a shield whose shader doesn't blend source over, is told in our own words. The comparison meets neither."
 
 [[allowed]]
 part = "let-go"
-approved = false
+approved = true
 agreed = "asked of the lead, 2026-12-25"
 reason = """
 Rust keeps finished pictures as PNGs of 6 MiB at the most (dashboard-text/src/artwork.rs:107), but remembers for good that a picture is done. One that

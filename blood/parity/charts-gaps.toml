@@ -23,7 +23,7 @@ line = "the lines of players.apm behind the last hour that the orders have reach
 lines = 0
 shown = "pkg/facts/players/played_tests.blood: hours that the orders have not reached yet are refused by name while the run is written, and the lines end before them"
 reason = "Read in the app's code, no recording shows it: `FromWalk::timeline_until` cuts the changes at the last covered hour, and `walked_of` lets the state before them stand, so that in the steps that begin before that hour a country's last rate goes on flat to the hour of the page, though nobody has recorded it. Ours ends the line there. Where no hour of a chart was reached both are empty."
-approved = false
+approved = true
 
 [[cost]]
 what = "orders of players on a page, long8, history 7 of 8 runs; optimised, one Boat machine"

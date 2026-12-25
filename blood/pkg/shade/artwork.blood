@@ -321,7 +321,7 @@ priv fn Artwork.bring(artwork: Artwork, store: Store, layers: content.layers.Lay
 priv fn Store.effect_alone(store: Store, layers: content.layers.Layers, file: [u8], globals: [str], defines: [str]) -> Effect needs { content.Reading } fails { ShaderFault } {
     let program = content.gui.pdxshader.program.read_reported(layers, file) catch { content.Refused { why } => fail ShaderFault { why } }
     if program.technique("Up") is .None { fail ShaderFault { why: "effect ${game.text.quoted(program.effect)} has no Up technique; a preceding program is unavailable to isolated artwork" } }
-    Effect { program, number: store.next_effect(), globals: globals.to_vec(), caller: defines.to_vec(), edited: [], recorded: .None }
+    Effect { program, number: store.next_effect(), globals: globals.to_vec(), caller: defines.to_vec(), edited: [], recorded: .None, is_own: is_of_recording(layers, globals) }
 }
 
 priv fn Store.shader_of(store: Store, effect: Effect) -> ArtShader needs { Compiling, std.sys.Fs } {

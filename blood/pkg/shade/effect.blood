@@ -37,9 +37,12 @@ fn Store.next_effect(store: Store) -> u64 {
     }
 }
 
+/// Whether the text holds what was worked out from a recording's own files: the size of its map. Such answers are never written to the disk.
+fn is_of_recording(layers: content.layers.Layers, globals: [str]) -> bool needs { content.Reading } { globals.any({ line => line.starts_with(MAP_SIZE) }) && layers.is_recordings_own("map/provinces.bmp") }
+
 /// Reads and checks a file. With visual mods every technique that the recording's own file has must be there and compile.
 pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], globals: Vec<str>, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } fails { ShaderFault } {
-    let is_own = globals.any({ line => line.starts_with(MAP_SIZE) }) && layers.is_recordings_own("map/provinces.bmp")
+    let is_own = is_of_recording(layers, globals)
     let shown = try content.gui.pdxshader.program.read(layers, file)
     let name = std.text.from_utf8_lossy(file)
     let own: Option<Effect> = .None
