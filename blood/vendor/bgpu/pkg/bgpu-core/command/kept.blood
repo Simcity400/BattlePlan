@@ -147,6 +147,18 @@ fn State.can_keep(s: State, g: Gear, w: Work) -> bool {
     true
 }
 
+/// The buffers that the commands write to: where they begin to and where they are through there is a barrier, unless it is at one end of all.
+priv fn State.written_in(s: State, g: Gear, w: Work) -> IndexSet {
+    let raws: Vec<bgpu_hal.Buffer> = []
+    for b in g.encoders[w.run.encoder.to_u64()].noted_barriers() {
+        if (buffer_state_writes(b.usage.from) || buffer_state_writes(b.usage.to)) && !raws.contains(b.buffer) { raws.push(b.buffer) }
+    }
+    let out = IndexSet {}
+    if raws.is_empty() { return out }
+    for i in w.buffers.indices() { if raws.contains(s.buffers.items[i.to_u64()].raw) { out.insert(i) } }
+    out
+}
+
 /// Notes the barriers at both ends of what was recorded.
 fn Work.rest_at_both_ends(mut w: Work, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
     s.buffer_uses.leave_rest(mut w.buffers)
@@ -156,7 +168,7 @@ fn Work.rest_at_both_ends(mut w: Work, mut s: State, mut g: Gear) needs { bgpu_h
         w.flush_barriers(s, mut g)
         w.close_at(mut s, mut g, 0)?
     }
-    s.buffer_uses.go_to_rest(mut w.buffers)
+    s.buffer_uses.go_to_rest(mut w.buffers, s.written_in(g, w))
     s.texture_uses.go_to_rest(mut w.textures)
     if !w.buffers.barriers.is_empty() || !w.textures.barriers.is_empty() {
         w.open_new(mut s, mut g, "(wgpu internal) To rest")?
@@ -200,6 +212,7 @@ linear struct AwayKeeper { keeper: u32, encoder: bgpu_hal.CommandEncoder, notes:
 
 /// Takes out what a copy of list `i` is made with. [[end_copy]] has to follow.
 fn begin_copy(mut s: State, mut g: Gear, i: u32) -> AwayKeeper needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    if !s.valid { fail DeviceError.Lost }
     if s.idle_keepers.is_empty() {
         let made = try { g.hal.create_keeper()? } catch { e => fail s.hal_error(e) }
         g.encoders.push_linear(move made)
@@ -266,29 +279,46 @@ priv fn State.name_of_copy(s: State, i: u32, copy: u32) -> CommandBufferId {
 ///
 /// It is submitted like any other, or given back with [[Device.take_back]].
 pub fn Device.lend(d: Device, id: KeptId) -> Option<CommandBufferId> needs { bgpu_hal.Gpu, std.Log } {
-    let (found, i, away) = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> (Option<CommandBufferId>, u32, Option<AwayKeeper>) { lend_or_begin(mut l.state[0], mut l.gear[0], id) })
-    let .Some(a) = move away else { return found }
+    // Nearly always there is one, so what it takes to make another is not carried through here.
+    let ready = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Ready { lend_ready(mut l.state[0], mut l.gear[0], id) })
+    let i = match ready {
+        .Lent(commands) => return .Some(commands),
+        .Gone => return .None,
+        .AllOut(list) => list,
+    }
+    let begun = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<AwayKeeper> { match move try { begin_copy(mut l.state[0], mut l.gear[0], i)? } { .Ok(a) => .Some(move a), .Err(_) => .None } })
+    let .Some(a) = move begun else { return .None }
     let failed = a.play()
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<CommandBufferId> {
         if end_copy(mut l.state[0], mut l.gear[0], i, move a, failed, true) is .Some(copy) { .Some(l.state[0].name_of_copy(i, copy)) } else { .None }
     })
 }
 
-priv fn lend_or_begin(mut s: State, mut g: Gear, id: KeptId) -> (Option<CommandBufferId>, u32, Option<AwayKeeper>) needs { bgpu_hal.Gpu, std.Log } {
-    let .Some(i) = s.kept.find(id.at, s.facts.tag, s.clock.now) else { return (.None, 0, .None) }
-    if !s.valid || s.kept.items[i.to_u64()].is_dead { return (.None, i, .None) }
+/// The same if a copy is there and nobody else is at the device, which is nearly always. `None` says nothing: ask [[Device.lend]] then.
+pub fn Device.try_lend(d: Device, id: KeptId) -> Option<CommandBufferId> {
+    let answer = std.sync.Shared.try_with_mutex(d.link.locked, |mut l: Locked| -> Option<CommandBufferId> {
+        let .Some(i) = l.state[0].kept.find(id.at, l.state[0].facts.tag, l.state[0].clock.now) else { return .None }
+        if !l.state[0].valid || l.state[0].kept.items[i.to_u64()].is_dead { return .None }
+        let .Some(copy) = l.state[0].free_copy(i) else { return .None }
+        l.state[0].lend_copy(i, copy)
+        .Some(l.state[0].name_of_copy(i, copy))
+    })
+    match answer { .Some(found) => found, .None => .None }
+}
+
+/// What comes of asking for a copy. `AllOut` says that another one has to be made of the list with this place.
+@derive(Copy) priv enum Ready { Lent(CommandBufferId), Gone, AllOut(u32) }
+
+priv fn lend_ready(mut s: State, mut g: Gear, id: KeptId) -> Ready needs { bgpu_hal.Gpu, std.Log } {
+    let .Some(i) = s.kept.find(id.at, s.facts.tag, s.clock.now) else { return .Gone }
+    if !s.valid || s.kept.items[i.to_u64()].is_dead { return .Gone }
     if s.free_copy(i) is .None {
         // The GPU may have come further since somebody last looked.
         retire_submissions(mut s, mut g, g.hal.get_fence_value(s.fence) ?? 0)
     }
-    if s.free_copy(i) is .Some(copy) {
-        s.lend_copy(i, copy)
-        return (.Some(s.name_of_copy(i, copy)), i, .None)
-    }
-    match move try { begin_copy(mut s, mut g, i)? } {
-        .Ok(a) => (.None, i, .Some(move a)),
-        .Err(_) => (.None, i, .None),
-    }
+    let .Some(copy) = s.free_copy(i) else { return .AllOut(i) }
+    s.lend_copy(i, copy)
+    .Lent(s.name_of_copy(i, copy))
 }
 
 /// Takes back a command buffer of [[Device.lend]] that is not going to be submitted. For any other one it does nothing.

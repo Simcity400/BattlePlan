@@ -42,7 +42,7 @@ priv fn record_seen(d: Device, x: Seen) -> CommandEncoder needs { bgpu_hal.Gpu, 
 priv fn draws_of(calls: Vec<str>) -> Vec<str> {
     let (keys, values, out): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     for call in calls {
-        let words = [w.to_owned() for w in call.split(" ")]
+        let words = [w.clone() for w in call.split(" ")]
         if words.len() < 2 { continue }
         let key = words[1].clone()
         if key == "begin" || key == "render" {

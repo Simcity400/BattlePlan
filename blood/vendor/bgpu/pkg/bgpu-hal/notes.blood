@@ -173,6 +173,9 @@ pub fn CommandEncoder.arrange(mut e: CommandEncoder, order: [CommandBuffer], cut
     e.notes.cuts.append_copy(cuts)
 }
 
+/// The barriers for buffers that were noted so far.
+pub fn CommandEncoder.noted_barriers(e: CommandEncoder) -> [BufferBarrier] from { e } { e.notes.buffer_barriers }
+
 /// Gives the calls that were noted and arranged to whoever keeps them, and takes `empty` for the next.
 pub fn CommandEncoder.take_notes(mut e: CommandEncoder, move empty: Notes) -> Notes {
     e.is_noting = false

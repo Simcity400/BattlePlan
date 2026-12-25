@@ -4,7 +4,8 @@
 /// inside the clock. Z5_ONLY=NAME leaves out all rows but one, and Z5_COLD=1 empties the processor's caches before each picture.
 ///
 /// `z5 again PICTURES LISTS FOLDER ..` draws each frame so many times on two sets of objects while its numbers change: anew, and with
-/// lists that are kept, of which others are recorded anew from picture to picture. All that both draw must be equal, byte by byte.
+/// lists that are kept, of which others are recorded anew from picture to picture. All that both draw must be equal, byte by byte. `sums` tells
+/// what each held, so that two libraries can be compared as well. With 0 LISTS nothing is kept, and both are recorded anew in one list.
 namespace z5
 
 @derive(Copy, Eq)
@@ -90,7 +91,7 @@ priv fn Made.recorded(made: Made, card: wgpu.Card, passes: Vec<ReadyPass>, first
 priv linear struct Stretches { ends: Vec<u64>, kept: Vec<wgpu.Kept>, anew: u64 }
 
 priv fn Stretches.new(made: Made, card: wgpu.Card, passes: Vec<ReadyPass>, lists: u64) -> Stretches needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let count = std.num.min(lists, passes.len())
+    let count = std.num.min(std.num.max(lists, 1), passes.len())
     let all = Stretches { ends: [0], kept: Vec.new_linear<wgpu.Kept>(), anew: 0 }
     errdefer Stretches.release(move all)
     for at in 0..count {
@@ -272,7 +273,7 @@ fn again(mut card: wgpu.Card, args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.
             let _ = card.send_one(one.recorded(card, first, 0, first.len()).finish()?)?
             for i in 0..all.kept.len_linear() {
                 // From the third picture on every fourth list is one that nobody keeps, each time others.
-                if n > 2 && std.hash.mix64(n * 64 + i) % 4 == 0 {
+                if lists == 0 || n > 2 && std.hash.mix64(n * 64 + i) % 4 == 0 {
                     mixed += 1
                     work.push_linear(two.recorded(card, second, all.ends[i], all.ends[i + 1]).finish()?)
                 } else { all.add(two, card, second, i, mut work)? }
@@ -280,11 +281,14 @@ fn again(mut card: wgpu.Card, args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.
             let _ = card.send(mut work)?
             if n % LOOK != LOOK - 1 && n + 1 != pictures && n > 1 { continue }
             looked += 1
+            let (ours, theirs): (u64, u64) = (0, 0)
             for i in shown {
                 let image: view Image = frame.scene.textures[i]
                 let format = texture_format(image.format)?
                 let (a, b) = (card.read_texture(one.textures[i], format, image.size[0], image.size[1])?, card.read_texture(two.textures[i], format, image.size[0], image.size[1])?)
                 bytes += a.len()
+                theirs = std.hash.xxh64(a, theirs)
+                ours = std.hash.xxh64(b, ours)
                 if i == shown[shown.len() - 1] {
                     let sum = std.hash.xxh64(a, 0)
                     if !kinds.contains(sum) { kinds.push(sum) }
@@ -295,6 +299,7 @@ fn again(mut card: wgpu.Card, args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.
                 wrong += apart
                 std.sys.Stdio.write_out("  picture $n, texture $i ${image.format}: $apart of ${a.len()} bytes differ\n")?
             }
+            std.sys.Stdio.write_out("sums $n $theirs $ours\n")?
         }
         let good = wrong == 0 && kinds.len() > looked / 2
         passed = passed && good

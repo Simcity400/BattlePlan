@@ -97,9 +97,13 @@ priv fn finish_to_keep(encoder: u64, mut is_kept: u32) -> u64 needs { Library } 
 priv fn again(kept: u64) -> u64 needs { Library } {
     let found: [u64; 5] = [0; 5]
     if Native.look(kept, Kind.Kept.number(), mut found) == 0 { return 0 }
+    let id = bgpu_core.KeptId.from_raw(raw_of(found))
+    let ready = with<Made, Option<bgpu_core.CommandBufferId>>(found[1], DEVICES, |mut m: Made| -> Option<bgpu_core.CommandBufferId> { m.core.try_lend(id) }) ?? .None
+    if ready is .Some(lent) { return placed(.Lent, found[1], lent.raw()) }
+    // Another copy has to be made, or it is over. Other threads may ask for the device meanwhile.
     let .Some(core) = device_at(found[1]) else { return 0 }
     defer bgpu_core.Device.close(move core)
-    if core.lend(bgpu_core.KeptId.from_raw(raw_of(found))) is .Some(lent) { placed(.Lent, found[1], lent.raw()) } else { 0 }
+    if core.lend(id) is .Some(lent) { placed(.Lent, found[1], lent.raw()) } else { 0 }
 }
 
 fn buffer_named(buffer: u64) -> bgpu_core.BufferId needs { Native } { bgpu_core.BufferId.from_raw(named(buffer, .Buffer)) }
