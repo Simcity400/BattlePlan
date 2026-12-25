@@ -12,6 +12,7 @@ pub enum Role {
     RadioGroup, Switch, Slider, SpinButton, ProgressIndicator, Link, TextInput, MultilineTextInput, PasswordInput, ComboBox
     ListBox, ListBoxOption, List, ListItem, Menu, MenuItem, MenuItemCheckBox, MenuItemRadio, Tab, TabList, TabPanel, Table, Row
     Cell, ColumnHeader, RowHeader, Toolbar, Tooltip, Status, Canvas, Splitter, ScrollView, ColorWell, GenericContainer, TextRun
+    Figure, Region, Grid, GridCell
 }
 
 @derive(Copy, Eq, Hash)

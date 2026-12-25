@@ -1,0 +1,42 @@
+namespace ui.controls
+
+/// How far a new version is.
+@derive(Copy, Eq)
+pub enum Update { Check, Checking, Available, Downloading(u8), Ready }
+pub fn Update.icon(update: Update) -> draw.icons.Icon { match update { .Check | .Checking => .RefreshCw, .Available | .Downloading(_) => .Download, .Ready => .Refresh } }
+
+/// The round button for it. `has_failed`: the last try did.
+pub fn update_button(mut s: Sketch, look: Look, rect: draw.marks.Rect, update: Update, has_failed: bool, now: f64, live: draw.controls.Live) needs { sys.maths.C } {
+    let c = look.c
+    let is_active = !live.held && (live.hovered || live.ring)
+    let is_rest = update is .Check | .Checking
+    let fill = if !live.held && live.pressed { look.ink(c.button_press_band) } else { if is_active { look.ink(c.row_hover_band) } else { if is_rest { draw.shapes.Ink.CLEAR } else { look.ink(c.button_band) } } }
+    let radius = rect.width().min(rect.height()) / 2.0
+    s.disc(rect.centre(), radius, fill)
+    let ink = look.ink(if update is .Check && !is_active { c.overlay_quiet_ink } else { c.overlay_ink })
+    icon(mut s, look, square(rect.centre(), draw.controls.shell_icon_button_size(c).glyph), update.icon(), if live.held && update is .Check { ink.faded(c.disabled_opacity) } else { ink })
+    if live.ring { ring(mut s, look, rect, corners_of(radius), false) }
+    let flag = look.ink(if has_failed { c.warning_mark } else { c.primary_band })
+    match update {
+        .Check => {}
+        .Checking => {
+            let turns = now.to_f32() / (look.frame.spinner_turn_ms.to_f32() / 1000.0).max(std.f32.EPSILON)
+            progress(mut s, look, rect, -QUARTER + (if look.reduced { 0.0 } else { (turns - turns.trunc()) * WHOLE }), QUARTER, c.shell_accent_tint)
+        }
+        .Downloading(percent) => {
+            progress(mut s, look, rect, -QUARTER, WHOLE, c.shell_track)
+            progress(mut s, look, rect, -QUARTER, WHOLE * std.num.min(percent, 100).to_f32() / 100.0, c.shell_accent_tint)
+        }
+        .Available => s.disc(draw.marks.Point { x: rect.x1 - c.notice_gap, y: rect.y0 + c.notice_gap }, c.aircraft_status_dot_radius, flag)
+        .Ready => {
+            let reach = c.aircraft_status_dot_radius * 2.0
+            let at = draw.marks.Point { x: rect.x1 - c.notice_gap, y: rect.y1 - c.notice_gap }
+            s.disc(at, reach, flag)
+            icon(mut s, look, square(at, reach * 1.6), if has_failed { .Alert } else { .Check }, look.ink(.TextOnAccent))
+        }
+    }
+}
+priv fn progress(mut s: Sketch, look: Look, rect: draw.marks.Rect, from: f32, sweep: f32, role: draw.style.ColourRole) needs { sys.maths.C } {
+    let width = look.c.bar_ring_stroke
+    s.curve(arc(rect.centre(), (rect.width().min(rect.height()) / 2.0 - width).max(0.0), from, sweep, std.num.max(look.c.icon_arc_steps_count, 2).to_u64()), draw.shapes.Line { width, ink: look.ink(role) })
+}

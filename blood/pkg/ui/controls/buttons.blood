@@ -1,0 +1,69 @@
+namespace ui.controls
+
+/// What stands before the words of a button.
+@derive(Copy, Eq)
+pub enum Lead { Icon(draw.icons.Icon), Dot(draw.style.ColourRole) }
+/// `least`: it is at least so wide.
+pub struct Button { pub label: str, pub kind: draw.controls.Kind = .Secondary, pub size: draw.controls.ButtonSize = .Regular, pub density: draw.controls.Density = .Regular, pub lead: Option<Lead> = .None, pub least: f32 = 0.0f32 }
+
+priv fn Button.lead_width(b: Button, look: Look) -> f32 { if b.lead is .Some(_) { draw.controls.icon_button_size(look.c, b.density).glyph + look.c.edit_button_gap } else { 0.0 } }
+priv fn Button.lay(b: Button, look: Look, mut letters: draw.shapes.Letters) -> Said needs { glyph.shape.HarfBuzz } { look.lay(mut letters, b.label, look.c.button_font, draw.shapes.Ink.LATER, draw.shapes.INFINITE) }
+/// How large it wants to be.
+pub fn Button.extent(b: Button, look: Look, mut letters: draw.shapes.Letters) -> (f32, f32) needs { glyph.shape.HarfBuzz } {
+    let own = draw.controls.button_size(look.c, b.density, b.size)
+    ((own.pad_x + b.lead_width(look) + b.lay(look, mut letters).width + own.pad_x).max(own.height).max(b.least), own.height)
+}
+pub fn Button.draw(b: Button, mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, rect: draw.marks.Rect, live: draw.controls.Live) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let c = look.c
+    let fade: f32 = if live.held { c.disabled_opacity } else { 1.0 }
+    let corners = look.corners(c.control_radius)
+    let ink = dimmed(look.ink(draw.controls.button_ink(c, b.kind, live)), fade)
+    if b.kind is .Primary | .Secondary && !live.held && !live.pressed { cast(mut s, look, rect, corners) }
+    if draw.controls.button_fill(c, look.tokens, b.kind, live) is .Some(fill) { s.box(rect, corners, dimmed(ink_of(fill), fade)) }
+    if b.kind is .Secondary { s.outline(rect, corners, draw.shapes.Ink.CLEAR, draw.shapes.Line { width: c.control_stroke, ink: dimmed(look.ink(c.control_line), fade) }) }
+    let laid = b.lay(look, mut letters)
+    let left = rect.centre().x - draw.marks.midpoint(b.lead_width(look) + laid.width, 0.0)
+    if b.lead is .Some(lead) {
+        let side = draw.controls.icon_button_size(c, b.density).glyph
+        let slot = square(draw.marks.Point { x: left + side / 2.0, y: rect.centre().y }, side)
+        match lead {
+            .Icon(own) => icon(mut s, look, slot, own, if b.kind is .Secondary { dimmed(look.ink(c.quiet_ink), fade) } else { ink })
+            .Dot(role) => s.disc(slot.centre(), side / 3.0, dimmed(look.ink(role), fade))
+        }
+        left += b.lead_width(look)
+    }
+    s.words(left, rect.centre().y - laid.height / 2.0, laid, ink)
+    if live.ring { ring(mut s, look, rect, corners, false) }
+}
+/// All of a colour, or what is left of it when its control is off.
+fn dimmed(ink: draw.shapes.Ink, by: f32) -> draw.shapes.Ink { if by == 1.0 { ink } else { ink.faded(by) } }
+
+/// A button that is an icon, in a box as large as it can be hit.
+pub fn icon_button(mut s: Sketch, look: Look, rect: draw.marks.Rect, glyph_side: f32, own: draw.icons.Icon, live: draw.controls.Live) needs { sys.maths.C } {
+    let c = look.c
+    let corners = look.corners(c.chip_radius)
+    let is_active = !live.held && (live.hovered || live.ring)
+    if !live.held && live.pressed { s.box(rect, corners, look.ink(c.button_press_band)) } else { if is_active { s.box(rect, corners, look.ink(c.row_hover_band)) } }
+    icon(mut s, look, square(rect.centre(), glyph_side), own, dimmed(look.ink(if is_active { c.overlay_ink } else { c.overlay_quiet_ink }), if live.held { c.disabled_opacity } else { 1.0 }))
+    if live.ring { ring(mut s, look, rect, corners, false) }
+}
+/// One of the buttons at the upper right of a window.
+pub fn caption(mut s: Sketch, look: Look, rect: draw.marks.Rect, own: draw.icons.Icon, is_close: bool, live: draw.controls.Live) needs { sys.maths.C } {
+    let c = look.c
+    let is_active = live.hovered || live.ring
+    let corners = if is_close { draw.shapes.Corners { ne: look.corners(c.overlay_radius).ne } } else { draw.shapes.Corners {} }
+    if is_active { s.box(rect, corners, look.ink(if is_close { c.shell_close_ground } else { c.shell_hover_ground })) }
+    icon(mut s, look, square(rect.centre(), draw.controls.caption_size(c).glyph), own, look.ink(if is_active && is_close { c.shell_close_tint } else { .TextSecondary }))
+    if live.ring { ring(mut s, look, rect, corners, true) }
+}
+/// How many, at the upper right corner of something.
+pub fn badge(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, on: draw.marks.Rect, count: u64) needs { glyph.shape.HarfBuzz } {
+    let style = plain_style(look, .Micro, look.ink(.TextOnAccent))
+    let reach = style.size * 0.55
+    let centre = draw.marks.Point { x: on.x1 - reach * 0.6, y: on.y0 + reach * 0.6 }
+    s.disc(centre, reach, look.ink(.Accent))
+    let laid = look.say(mut letters, draw.shapes.Text.plain("${std.num.min(count, 99)}", style, draw.shapes.INFINITE))
+    s.words(centre.x - laid.width * 0.5, centre.y - laid.height * 0.5, laid, style.ink)
+}
+/// The font of a role without its weight and tracking, as short labels have it.
+fn plain_style(look: Look, role: draw.style.TypeRole, ink: draw.shapes.Ink) -> draw.shapes.Style { draw.shapes.Style { weight: .None, spacing: 0.0, align: .End, ..look.style(role, ink) } }

@@ -1,0 +1,696 @@
+/// Draws the cells of a table.
+namespace widget.table
+
+/// Where a cell lies and how it is drawn. `x0` and `x1`: where what is in it begins and ends, `cell` the whole of it, `indent` the
+/// room of the tree. `place`: which of `cols` it is, and which of `nexts`, the cells of the next hour that bars grow into. `least`: how much of a name beside a flag has to be read. `is_new_day`: the date is written.
+@derive(Copy)
+pub struct CellPlace {
+    pub model: view Model
+    pub series: view widget.core.Dealt<str>
+    pub least: Option<u64>
+    pub row: u64
+    pub column: u64
+    pub col: view FitCol
+    pub cols: [FitCol]
+    pub place: u64
+    pub nexts: view Vec<Option<Cell>>
+    pub scale: Option<Scale>
+    pub next_scale: Option<Scale>
+    pub x0: f32
+    pub x1: f32
+    pub cell: draw.marks.Rect
+    pub indent: f32
+    pub is_muted: bool
+    pub is_strong: bool
+    pub is_new_day: bool
+    pub is_hovered: bool
+    pub is_sorted: bool
+    pub density: draw.style.Density
+    pub cx: widget.core.Cx
+}
+pub fn CellPlace.left(at: CellPlace) -> f32 { at.x0 + at.indent }
+pub fn CellPlace.room(at: CellPlace) -> f32 { (at.x1 - at.x0 - at.indent).max(0.0) }
+pub fn CellPlace.height(at: CellPlace) -> f32 { at.cell.height() }
+pub fn CellPlace.middle(at: CellPlace) -> f32 { at.cell.y0 + at.height() * 0.5 }
+pub fn CellPlace.primary(at: CellPlace) -> draw.marks.Rgba { at.cx.ink(if at.is_muted { at.cx.styles.table.secondary_ink } else { at.cx.styles.table.primary_ink }) }
+pub fn CellPlace.secondary(at: CellPlace) -> draw.marks.Rgba { at.cx.ink(at.cx.styles.table.secondary_ink) }
+pub fn CellPlace.tertiary(at: CellPlace) -> draw.marks.Rgba { at.cx.ink(at.cx.styles.table.tertiary_ink) }
+pub fn CellPlace.figure_role(at: CellPlace) -> draw.style.TypeRole { figures_in(at.is_strong || at.is_sorted, at.cx) }
+pub fn CellPlace.ink_of(at: CellPlace, tone: Tone) -> draw.marks.Rgba {
+    let st = at.cx.styles.table
+    match tone { .Plain => at.primary(), .Secondary => at.cx.ink(st.secondary_ink), .Muted | .Grey => at.cx.ink(st.tertiary_ink), .Accent => at.cx.ink(st.accent_ink), .Positive => at.cx.ink(st.positive_ink), .Negative => at.cx.ink(st.negative_ink), .Warning => at.cx.ink(st.warning_ink) }
+}
+pub fn CellPlace.fill_of(at: CellPlace, tone: Tone) -> draw.marks.Rgba {
+    let st = at.cx.styles.table
+    at.cx.ink(match tone { .Negative => st.negative_mark, .Grey | .Muted => st.tertiary_mark, .Positive => st.positive_mark, .Warning => st.warning_mark, _ => st.measure_mark })
+}
+/// The colour of the row, with the slot its series was given.
+pub fn CellPlace.paint(at: CellPlace, paint: Option<widget.core.Paint>) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    if paint is .Some(own) { if at.series.paint(at.model.rows[at.row].key, own) is .Some(dealt) { return dealt.colour(at.cx.tokens) } }
+    at.cx.ink(at.cx.styles.table.measure_mark)
+}
+
+/// What has been drawn of a cell so far.
+pub struct CellPen { pub pieces: Vec<Piece>, pub shown: Vec<(Field, widget.family.Shown)>, pub unshown: Vec<(Field, str)>, pub is_partial: bool, pub is_sub_whole: bool }
+priv fn shown_of(text: value.format.Formatted) -> widget.family.Shown { widget.family.Shown.of(text.look) }
+/// Letters that are cut where the room ends; none without room.
+priv fn fit_label(cx: widget.core.Cx, text: str, role: draw.style.TypeRole, room: f32) -> draw.text.Line needs { draw.text.Measure } { if text.is_empty() || room <= 0.0 { cx.shape("", role, .Some(0.0)) } else { cx.shape(text, role, .Some(room)) } }
+
+pub fn CellPen.fill(mut pen: CellPen, rect: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32) { pen.pieces.push(plain_fill(rect, colour, radius)) }
+pub fn CellPen.bar(mut pen: CellPen, from: draw.marks.Rect, to: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32) { pen.pieces.push(.Fill { rect: draw.marks.Tween { from, to }, colour, radius, is_bar: true }) }
+/// Answers the width of the text.
+pub fn CellPen.put(mut pen: CellPen, at: CellPlace, x: f32, move line: draw.text.Line, ink: draw.marks.Rgba) -> f32 {
+    let width = line.width
+    pen.pieces.push(text_piece(x, at.cell.y0, at.height(), move line, ink))
+    width
+}
+/// Writes as many words as fit and answers where they end.
+pub fn CellPen.write(mut pen: CellPen, at: CellPlace, x: f32, text: str, role: draw.style.TypeRole, ink: draw.marks.Rgba, room: f32) -> f32 needs { draw.text.Measure } {
+    if at.cx.width(text, role) > room { pen.is_partial = true }
+    let .Some(line) = at.cx.fit_words(text, role, room) else { return x }
+    x + pen.put(at, x, move line, ink)
+}
+/// The word for something that is missing, or a place that waits for it.
+pub fn CellPen.missing(mut pen: CellPen, at: CellPlace, field: Field, text: value.format.Formatted, from: f32, to: f32) -> f32 needs { draw.text.Measure } {
+    pen.shown.push((field, shown_of(text)))
+    let room = (to - from).max(0.0)
+    if text.look is .Pending {
+        let f = at.cx.styles.frame
+        let height = f.skeleton_bar_height.min(at.height())
+        let rect = draw.marks.Rect.from_size(from, (at.middle() - height * 0.5).round(), f.skeleton_figure_width.min(room), height)
+        pen.fill(rect, at.cx.ink(at.cx.styles.table.skeleton_ground), at.cx.radius(.Mark))
+        return rect.x1
+    }
+    pen.write(at, from, text.drawn, at.cx.styles.table.figure_font, at.tertiary(), room)
+}
+/// A figure as its column writes it, or shorter where that has no room. Answers where it ends, and its words.
+pub fn CellPen.figure_text(mut pen: CellPen, at: CellPlace, item: Item, from: f32, room: f32, ink: draw.marks.Rgba) -> (f32, str) needs { draw.text.Measure } {
+    if item.text.look.is_missing() { return (pen.missing(at, item.field, item.text, from, from + room), item.text.drawn.clone()) }
+    pen.shown.push((item.field, shown_of(item.text)))
+    let role = at.figure_role()
+    let words = drawn_figure(at.model, at.row, at.column, item, at.col.form)
+    if at.cx.width(words, role) > room {
+        let forms: Vec<str> = []
+        if item.figure is .Some(own) { if own.figure() is .Some(x) { forms = value.format.shorter_forms(x, at.model.columns[at.column].format) } }
+        for form in forms {
+            words = form.clone()
+            if at.cx.width(form, role) <= room { break }
+        }
+    }
+    if !value.format.same_figure(words, item.text.unabbreviated) && !value.format.same_figure(words, item.text.exact) { pen.is_partial = true }
+    (from + pen.put(at, from, at.cx.shape(words, role, .None), ink), words)
+}
+/// A picture in the middle of the row. Answers its width.
+pub fn CellPen.art(mut pen: CellPen, at: CellPlace, x: f32, width: f32, height: f32, art: value.Art, field: Field, is_alone: bool) -> f32 {
+    let rect = draw.marks.Rect.from_size(x.round(), (at.middle() - height * 0.5).round(), width, height)
+    pen.pieces.push(.Art { rect, art: art.clone(), radius: at.cx.radius(.Mark).min(height * 0.5), is_alone })
+    if pen.unshown.any({ own => own.0 == field }) { pen.shown.push((field, .Missing)) }
+    width
+}
+pub fn CellPen.trimmed(mut pen: CellPen, rect: draw.marks.Rect, art: value.Art) {
+    pen.pieces.push(.Trimmed { rect, art: art.clone() })
+    if pen.unshown.any({ own => own.0 == .Art(0) }) { pen.shown.push((.Art(0), .Missing)) }
+}
+/// A bar on its track.
+pub fn CellPen.track(mut pen: CellPen, at: CellPlace, left: f32, width: f32, from: f32, to: f32, colour: draw.marks.Rgba) {
+    let st = at.cx.styles.table
+    let height = if at.col.reach.is_infinite() { st.track_open_height } else { st.track_height }
+    let y = (at.middle() - height * 0.5).round()
+    let radius = height * 0.5
+    pen.fill(draw.marks.Rect.from_size(left, y, width, height), at.cx.ink(st.track_ground), radius)
+    pen.bar(draw.marks.Rect.from_size(left, y, width * from, height), draw.marks.Rect.from_size(left, y, width * to, height), colour, radius)
+}
+/// The parts of a bar beside each other.
+pub fn CellPen.split(mut pen: CellPen, at: CellPlace, left: f32, width: f32, y: f32, height: f32, parts: [Segment]) needs { sys.maths.C64 } {
+    let gap = at.cx.styles.table.split_gap
+    let x = left
+    for i in 0..parts.len() {
+        let share = parts[i].share.approx_f64().to_f32().clamp(0.0, 1.0)
+        let own = (width * share - (if i + 1 < parts.len() { gap } else { 0.0f32 })).max(0.0)
+        let rect = draw.marks.Rect.from_size(x, y, own, height)
+        pen.bar(rect, rect, if parts[i].is_hatched { at.cx.ink(at.cx.styles.table.tertiary_mark) } else { parts[i].paint.colour(at.cx.tokens) }, 0.0)
+        x += width * share
+    }
+}
+
+priv fn shared_length(own: value.Value<value.number.Fixed>) -> Option<f32> { if own.figure() is .Some(x) { .Some(x.approx_f64().to_f32().clamp(0.0, 1.0)) } else { .None } }
+/// How full the bar of a cell is: as the view says, or its share of the largest figure.
+priv fn bar_length(cell: Cell, kind: Kind, scale: Option<Scale>) -> Option<f32> {
+    if cell is .Figure(own) { if own.view().bar is .Some(bar) { return shared_length(bar) } }
+    let .Some(amount) = cell.figure() else { return .None }
+    let .Some(x) = amount.figure() else { return .None }
+    let .Some(own) = scale else { return .None }
+    let .Some(most) = own.most else { return .None }
+    let length = if kind is .TwoWay | .Shaded { x.approx_f64().abs() } else { x.approx_f64().max(0.0) }
+    .Some((length / most).to_f32().clamp(0.0, 1.0))
+}
+/// How far something is done, from a percentage if the view does not say it.
+priv fn progress_length(cell: Cell) -> Option<f32> {
+    if cell is .Figure(own) { if own.view().bar is .Some(bar) { return shared_length(bar) } }
+    let .Some(amount) = cell.figure() else { return .None }
+    if amount.figure() is .Some(x) { .Some((x.approx_f64() / 100.0).to_f32().clamp(0.0, 1.0)) } else { .None }
+}
+priv fn has_bar(cell: Cell) -> bool { if cell is .Figure(own) { own.view().bar is .Some(_) } else { false } }
+/// The same at the next hour. Shares of the largest figure are only compared when both hours have a figure in every row.
+pub fn CellPlace.later(at: CellPlace, now: f32) -> f32 {
+    if at.place >= at.nexts.len() { return now }
+    let .Some(next) = at.nexts[at.place] else { return now }
+    let is_said = has_bar(at.model.rows[at.row].cells[at.column]) && has_bar(next)
+    let is_complete = (if at.scale is .Some(own) { own.is_complete } else { false }) && (if at.next_scale is .Some(own) { own.is_complete } else { false })
+    if !is_said && !is_complete { return now }
+    bar_length(next, at.model.columns[at.column].kind, at.next_scale) ?? now
+}
+pub fn CellPlace.later_progress(at: CellPlace, now: f32) -> f32 {
+    if at.place < at.nexts.len() { if at.nexts[at.place] is .Some(next) { return progress_length(next) ?? now } }
+    now
+}
+
+/// Draws a cell. Answers what is told of it.
+pub fn CellPen.draw(mut pen: CellPen, at: CellPlace) -> CellWords needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    pen.unshown = unshown_arts(at.model, at.row, at.column)
+    let facts = compose(at.model, at.row, at.column)
+    let cell = at.model.rows[at.row].cells[at.column]
+    let printed: str = match facts.shape {
+        .Blank => ""
+        .Figure { prefix, amount, of, note } => pen.figure(at, prefix, amount, of, note)
+        .Text { text, note } => pen.text(at, text, if is_said_beside(at, cell, note) { .None } else { note.clone() })
+        .List { whole, items } => pen.list(at, whole, items)
+        .NoList(item) => {
+            let _ = pen.missing(at, item.field, item.text, at.left(), at.x1)
+            item.text.drawn.clone()
+        }
+        .Date(item) => pen.date(at, item)
+        .WinRate { won, lost, rate } => pen.win_rate(at, won, lost, rate)
+        .Pair { a, b, heads } => pen.pair(at, a, b, heads)
+        .Action(item) => pen.button(at, item)
+        .Mark(art) => pen.mark(at, art)
+    }
+    CellWords { label: at.model.columns[at.column].label.clone(), printed, spoken: facts.speech() }
+}
+/// Whether the note behind a name in a log is the text of another column that is shown.
+priv fn is_said_beside(at: CellPlace, cell: Cell, note: Option<Item>) -> bool {
+    let .Some(own) = note else { return false }
+    if !(cell is .Who(_)) || !at.model.is_log() { return false }
+    at.cols.any({ col => if at.model.rows[at.row].cells[col.column] is .Text { text, .. } { said_text(text) == .Some(own.text.drawn.clone()) } else { false } })
+}
+
+pub fn CellPen.figure(mut pen: CellPen, at: CellPlace, prefix: Option<Item>, amount: Item, of: Option<Item>, note: Option<Item>) -> str needs { draw.text.Measure, sys.maths.C64 } {
+    let st = at.cx.styles.table
+    let cell = at.model.rows[at.row].cells[at.column]
+    let column = at.model.columns[at.column]
+    let kind = column.kind
+    let own = if cell is .Figure(boxed) { boxed.get() } else { Figure { amount: cell.figure() ?? value.Value.Known(value.number.Fixed.ZERO) } }
+    if own.band is .Some(band) { return pen.band(at, amount, band) }
+    let left = at.left()
+    let room = at.room()
+    let measured = own.amount.figure()
+    let now = bar_length(cell, kind, at.scale)
+    if kind is .Shaded && now is .Some(fraction) { if fraction > 0.0 {
+        let is_above = if measured is .Some(x) { !x.is_negative() } else { false }
+        let height = st.shaded_height.min(at.height())
+        let rect = draw.marks.Rect.of(at.cell.x0 + st.cell_pad_x * 0.5, (at.middle() - height * 0.5).round(), at.cell.x1 - st.cell_pad_x * 0.5, (at.middle() + height * 0.5).round())
+        pen.fill(rect, at.cx.ink(if is_above { st.accent_mark } else { st.negative_mark }).with_alpha(st.shaded_min_opacity + st.shaded_span_opacity * fraction), at.cx.radius(.Mark))
+    } }
+    let cursor = left
+    let printed: str = ""
+    if at.model.spec.summary is .Some(summary) && !own.split.is_empty() && kind is .Figure {
+        let width = (room - at.col.slot - st.bar_gap).floor()
+        if width >= st.track_min_width {
+            let height = st.track_open_height.min(at.height())
+            let y = (at.middle() - height * 0.5).round()
+            pen.fill(draw.marks.Rect.from_size(left, y, width, height), at.cx.ink(st.head_rule), 0.0)
+            pen.split(at, left, width, y, height, summary_parts(summary, own.split, at.cx))
+            cursor += width + st.bar_gap
+        }
+    }
+    if skill_art(at.model, at.row, at.column) is .Some(icon) {
+        let size = st.icon_size.min(room - at.col.slot - st.icon_gap)
+        if size > 0.0 {
+            let rect = draw.marks.Rect.from_size(left.round(), (at.middle() - size * 0.5).round(), size, size)
+            pen.trimmed(rect, icon)
+            cursor = rect.x1 + st.icon_gap
+        }
+    }
+    if prefix is .Some(words) {
+        let label = "${words.text.drawn} "
+        cursor = pen.write(at, cursor, label, st.note_font, at.secondary(), at.x1 - cursor)
+        pen.shown.push((.Prefix, .Exact))
+        printed.push(label)
+    }
+    let suffix: str = ""
+    if of is .Some(whole) { if !amount.text.look.is_missing() && !whole.text.look.is_missing() { suffix = "/${whole.text.drawn}" } }
+    let behind = at.cx.shape(suffix, at.figure_role(), .None)
+    let reserve: f32 = if suffix.is_empty() { 0.0 } else { behind.width }
+    let ink = at.primary()
+    if column.is_balance { ink = match widget.core.Tone.balance(own.amount) { .Negative => at.cx.ink(st.negative_ink), .Positive => at.cx.ink(st.positive_ink), _ => ink } } else if amount.text.look is .Zero && kind is .Shaded { ink = at.tertiary() }
+    let (end, words) = pen.figure_text(at, amount, cursor, (at.x1 - cursor - reserve).max(0.0), ink)
+    cursor = end
+    printed.push(words)
+    if !suffix.is_empty() {
+        if cursor + behind.width <= at.x1 {
+            cursor += pen.put(at, cursor, move behind, at.tertiary())
+            if of is .Some(whole) { pen.shown.push((.Of, shown_of(whole.text))) }
+            printed.push(suffix)
+        } else { pen.is_partial = true }
+    }
+    if note is .Some(own_note) {
+        let label = " ${own_note.text.drawn}"
+        let line = at.cx.shape(label, st.note_font, .None)
+        if column.subject is .Some(_) && !at.col.has_bars {
+            let aligned = left + at.col.slot + st.bar_gap
+            if aligned + line.width <= at.x1 { cursor = cursor.max(aligned) }
+        }
+        if cursor + line.width <= at.x1 {
+            cursor += pen.put(at, cursor, move line, if own.note_tone is .Plain { at.secondary() } else { at.ink_of(own.note_tone) })
+            pen.shown.push((.Note, .Exact))
+            printed.push(label)
+        } else { pen.is_partial = true }
+    }
+    pen.bars(at, own, measured, now, left, cursor)
+    printed
+}
+/// The bars beside or behind a figure that ends at `cursor`.
+pub fn CellPen.bars(mut pen: CellPen, at: CellPlace, own: Figure, measured: Option<value.number.Fixed>, now: Option<f32>, left: f32, cursor: f32) needs { sys.maths.C64 } {
+    let st = at.cx.styles.table
+    let column = at.model.columns[at.column]
+    let kind = column.kind
+    let bar_x = (left + at.col.slot + at.col.notes).max(cursor).ceil() + st.bar_gap
+    let available = (at.x1 - bar_x).max(0.0)
+    if kind is .Track | .Share && now is .Some(fraction) {
+        let width = st.track_width.min(available)
+        if (if kind is .Track { width >= st.track_min_width } else { at.is_sorted && available >= st.share_track_width }) {
+            let colour = if kind is .Share { at.paint(own.paint) } else if own.is_alert { at.cx.ink(st.negative_mark) } else { at.fill_of(column.tone) }
+            pen.track(at, bar_x, if kind is .Share { st.share_track_width } else { width }, fraction, at.later(fraction), colour)
+        }
+    }
+    if kind is .TwoWay && available >= st.two_way_slot && measured is .Some(x) {
+        let length: Option<f32> = if now is .Some(_) { now } else if x.is_zero() { .Some(0.0) } else { .None }
+        if length is .Some(fraction) {
+            let half = st.two_way_slot * 0.5
+            let centre = (bar_x + half).round()
+            pen.pieces.push(.Rule { rect: draw.marks.Rect.of(centre, 0.0, centre + at.cx.hairline(), at.height()), role: st.axis_rule })
+            if !x.is_zero() {
+                let height = st.behind_bar_height.get(at.density).min(at.height())
+                let y = (at.middle() - height * 0.5).round()
+                let least = st.behind_bar_min_width.min(half)
+                let ends = [half_bar(fraction, half, least), half_bar(at.later(fraction), half, least)]
+                let from = centre + at.cx.hairline()
+                let rects = [if x.is_negative() { draw.marks.Rect.of(centre - end, y, centre, y + height) } else { draw.marks.Rect.of(from, y, from + end, y + height) } for end in ends]
+                pen.bar(rects[0], rects[1], at.cx.ink(if x.is_negative() { st.negative_mark } else { st.positive_mark }), at.cx.radius(st.behind_bar_radius))
+            }
+        }
+    }
+    if !own.split.is_empty() && kind is .Figure && available >= st.track_width && at.model.spec.summary is .None { pen.split(at, bar_x, st.track_width, (at.middle() - st.track_height * 0.5).round(), st.track_height, own.split) }
+    let shows_progress = is_progress(at.model, at.column)
+    let cell = at.model.rows[at.row].cells[at.column]
+    if shows_progress && (if own.format is .Some(format) { format.is_percent() } else { true }) && progress_length(cell) is .Some(fill) {
+        let width = if at.col.reach.is_infinite() { available.floor() } else { st.track_width.min(available) }
+        if width >= st.track_min_width { pen.track(at, bar_x, width.floor(), fill, at.later_progress(fill), if own.is_alert { at.cx.ink(st.negative_mark) } else { at.fill_of(column.tone) }) } else { pen.is_partial = true }
+    }
+    let is_there = if measured is .Some(x) { !x.is_zero() } else { false }
+    if st.show_behind_bars && !shows_progress && at.col.has_bars && (!at.is_strong || own.mark is .Some(_)) && is_there && now is .Some(fraction) {
+        let height = st.behind_bar_height.get(at.density).min(at.height())
+        let y = (at.middle() - height * 0.5).round()
+        let colour = if own.mark is .Some(mark) { if mark is .Grey | .Muted { at.cx.ink(st.behind_bar_mark) } else { at.fill_of(mark) } } else { at.fill_of(column.tone) }
+        let span = available.min(at.col.reach).min(at.col.span)
+        if span >= st.track_min_width {
+            let least = st.behind_bar_min_width.min(span)
+            pen.bar(draw.marks.Rect.from_size(bar_x, y, half_bar(fraction, span, least), height), draw.marks.Rect.from_size(bar_x, y, half_bar(at.later(fraction), span, least), height), colour, at.cx.radius(st.behind_bar_radius))
+        }
+    }
+}
+/// The length of a bar, which is never too short to be seen.
+priv fn half_bar(fraction: f32, span: f32, least: f32) -> f32 { if fraction > 0.0 { (span * fraction).max(least) } else { 0.0 } }
+/// A part of a hatched band that goes over several rows.
+pub fn CellPen.band(mut pen: CellPen, at: CellPlace, amount: Item, band: Band) -> str needs { draw.text.Measure } {
+    let st = at.cx.styles.table
+    let inset = st.cell_pad_x * 0.5
+    let edge = at.cx.hairline() + at.cx.hairline()
+    let top = if band.part is .Single | .First { edge } else { 0.0 }
+    let bottom = if band.part is .Single | .Last { at.height() - edge } else { at.height() }
+    pen.pieces.push(.Patch(draw.marks.Rect.of(at.cell.x0 + inset, top, at.cell.x1 - inset, bottom)))
+    pen.shown.push((.Value, shown_of(amount.text)))
+    pen.is_partial = true
+    if band.has_label { let _ = pen.put(at, at.x0.round(), at.cx.fit_whole(value.missing.BLANK, st.missing_font, (at.cell.x1 - at.cell.x0 - st.cell_pad_x - st.cell_pad_x).max(0.0)), at.cx.ink(st.missing_ink)) }
+    amount.text.drawn.clone()
+}
+
+/// A line of a text of several, from `top` on.
+pub fn CellPen.stack(mut pen: CellPen, x: f32, top: f32, height: f32, move line: draw.text.Line, ink: draw.marks.Rgba) { pen.pieces.push(text_piece(x, top, height, move line, ink)) }
+pub fn CellPen.text(mut pen: CellPen, at: CellPlace, text: Item, note: Option<Item>) -> str needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let column = at.model.columns[at.column]
+    let cell = at.model.rows[at.row].cells[at.column]
+    let is_who = cell is .Who(_)
+    let is_status = cell is .Status(_)
+    let who: Who = if cell is .Who(boxed) { boxed.get() } else { Who { name: value.not_applicable(value.Reason.of(NO_NAME)) } }
+    let country: Option<str> = if is_who && at.col.is_country { country_tag(at.model, at.row, who) } else { .None }
+    let named = value.format.name_or_tag(text.text.clone(), country)
+    let x = at.left()
+    if who.art is .Some(art) {
+        let (width, height, gap) = at.col.artwork(at.model, st)
+        let has_media = at.model.spec.media is .Some(_)
+        if (!has_media || column.trims_art) && country is .None && !art.is_flag() && !art.handle.is_empty() && art.why_missing() is .None {
+            let inset = if has_media { (gap - st.icon_gap).max(0.0) } else { (gap * 0.5).floor() }
+            let wide = width + inset + inset
+            let high = if has_media { height.min(at.height()) } else { wide.min(at.height() - gap).max(height) }
+            pen.trimmed(draw.marks.Rect.from_size(x - inset, at.middle() - high * 0.5, wide, high), art)
+        } else { let _ = pen.art(at, x, width, height, art, .Art(0), false) }
+        x += width + gap
+    } else if column.kind is .Who && who.paint is .Some(_) {
+        let size = st.status_dot
+        pen.fill(draw.marks.Rect.from_size(x, (at.middle() - size * 0.5).round(), size, size), at.paint(who.paint), size * 0.5)
+        x += size + st.flag_gap
+    }
+    if named.look.is_missing() && !is_who {
+        let _ = pen.missing(at, .Value, named, at.left(), at.x1)
+        return named.drawn
+    }
+    if cell is .Status(status) {
+        let size = st.status_dot
+        push_status(mut pen.pieces, status.view().mark, draw.marks.Rect.from_size(x, (at.middle() - size * 0.5).round(), size, size), at.fill_of(status.view().tone), cx.hairline() + cx.hairline(), st.status_reach_ratio)
+        x += size + st.status_gap
+    }
+    let ink = if is_who && named.look.is_missing() { at.secondary() } else if is_who || is_status || column.tone is .Plain { at.primary() } else { at.ink_of(column.tone) }
+    let role: draw.style.TypeRole = if at.cell.y0 > 0.0 { .Label } else if at.is_strong && !is_status { .BodyStrong } else { st.name_font }
+    pen.shown.push((.Value, shown_of(named)))
+    let has_tag = country is .Some(_) && !named.look.is_missing()
+    let is_flagged = !at.model.spec.is_illustrated(at.column) && (if who.art is .Some(art) { art.is_flag() || has_tag } else { false })
+    let least = named.drawn.len()
+    if at.least is .Some(own) { least = own }
+    let room = at.x1 - x
+    let is_cut = is_flagged && at.col.has_names && cx.names && cx.width(cut_name(named.drawn, least), role) > room
+    let is_flag_only = is_flagged && (!at.col.has_names || !cx.names || is_cut && room < st.slim_width)
+    let line_height = cx.letters(role).line_height
+    if column.subject is .Some(_) {
+        let lines = cx.wrap(named.drawn, role, room.max(0.0))
+        let height = lines.len().to_f32() * line_height
+        if height <= at.height() {
+            let top = (at.middle() - height * 0.5).round()
+            for line in move lines {
+                if line.truncated || line.width > room { pen.is_partial = true }
+                pen.stack(x, top, line_height, move line, ink)
+                top += line_height
+            }
+        } else {
+            pen.is_partial = true
+            let _ = pen.put(at, x, fit_label(cx, named.drawn, role, room), ink)
+        }
+        return named.drawn
+    }
+    if who.sub is .Some(own) {
+        let sub = widget.family.name_text(own)
+        let sub_height = cx.letters(st.sub_font).line_height
+        if sub.drawn != named.drawn && !is_flag_only && line_height + sub_height <= at.height() {
+            let top = (at.middle() - (line_height + sub_height) * 0.5).round()
+            if cx.width(named.drawn, role) > room { pen.is_partial = true }
+            pen.stack(x, top, line_height, cx.fit_words(named.drawn, role, room) ?? fit_label(cx, named.drawn, role, room), ink)
+            let width = cx.width(sub.drawn, st.sub_font)
+            pen.is_sub_whole = width <= room.max(0.0)
+            if width > room { pen.is_partial = true }
+            pen.stack(x, top + line_height, sub_height, cx.fit_words(sub.drawn, st.sub_font, room) ?? fit_label(cx, sub.drawn, st.sub_font, room), at.tertiary())
+            pen.shown.push((.Sub, shown_of(sub)))
+            if note is .Some(_) { pen.is_partial = true }
+            return "${named.drawn}, ${sub.drawn}"
+        }
+    }
+    if is_flag_only { pen.is_partial = true }
+    if !is_flag_only && !is_status && line_height + line_height <= at.height() { if pen.two_lines(at, named.drawn, note, is_who, x, role, ink) is .Some(printed) { return printed } }
+    if note is .Some(own) && !is_who { return pen.status_note(at, named.drawn, own.text.drawn, x, role, ink) }
+    let is_whole = !is_flag_only && cx.width(named.drawn, role) <= at.x1 - x
+    let end = x
+    if !is_flag_only {
+        if is_cut || !is_whole && cx.fit_words(named.drawn, role, room) is .None {
+            pen.is_partial = true
+            end = x + pen.put(at, x, fit_label(cx, named.drawn, role, room), ink)
+        } else { end = pen.write(at, x, named.drawn, role, ink, room) }
+    }
+    let printed = named.drawn.clone()
+    if note is .Some(own) {
+        let words = if is_who { " · ${own.text.drawn}" } else { " ${own.text.drawn}" }
+        let left = at.x1 - end
+        if is_whole && cx.width(words, st.note_font) <= left {
+            let _ = pen.write(at, end, words, st.note_font, at.secondary(), left)
+            pen.shown.push((.Note, .Exact))
+        } else { pen.is_partial = true }
+        printed.push(words)
+    }
+    printed
+}
+/// A name on two lines, or with its note below it, where one line has no room for both. Nothing when that does not help.
+pub fn CellPen.two_lines(mut pen: CellPen, at: CellPlace, name: str, note: Option<Item>, is_who: bool, x: f32, role: draw.style.TypeRole, ink: draw.marks.Rgba) -> Option<str> needs { draw.text.Measure } {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let room = (at.x1 - x).max(0.0)
+    if cx.width("${widget.core.first_word(name)}", role) > room { return .None }
+    let width = cx.width(name, role)
+    let is_fitting = width <= room
+    let words: Option<str> = if note is .Some(own) { .Some(own.text.drawn.clone()) } else { .None }
+    let beside: str = if words is .Some(own) { if is_who { " · $own" } else { " $own" } } else { "" }
+    if is_fitting && (words is .None || width + cx.width(beside, st.note_font) <= room) { return .None }
+    let height = cx.letters(role).line_height
+    let top = (at.middle() - height).round()
+    if is_fitting && words is .Some(own) {
+        pen.stack(x, top, height, cx.shape(name, role, .None), ink)
+        if cx.fit_entire(own, st.note_font, room) is .Some(line) {
+            pen.stack(x, top + height, height, line, at.secondary())
+            pen.shown.push((.Note, .Exact))
+        } else { pen.is_partial = true }
+    } else {
+        let lines = cx.wrap_within(name, role, room, st.name_lines_count.to_u64())
+        if lines.is_empty() { return .None }
+        if words is .Some(_) || lines.any({ line => line.truncated }) { pen.is_partial = true }
+        let own_top = top
+        let i: u64 = 0
+        for line in move lines { pen.stack(x, own_top + height * i.to_f32(), height, move line, ink); i += 1 }
+    }
+    .Some("$name$beside")
+}
+/// Words with a figure behind them; without room for both only the figure.
+pub fn CellPen.status_note(mut pen: CellPen, at: CellPlace, words: str, figure: str, x: f32, role: draw.style.TypeRole, ink: draw.marks.Rgba) -> str needs { draw.text.Measure } {
+    let st = at.cx.styles.table
+    let room = (at.x1 - x).max(0.0)
+    let behind = " · $figure"
+    if at.cx.width(words, role) + at.cx.width(behind, st.note_font) <= room {
+        let end = pen.write(at, x, words, role, ink, room)
+        let _ = pen.write(at, end, behind, st.note_font, at.secondary(), at.x1 - end)
+    } else {
+        pen.is_partial = true
+        let _ = pen.write(at, x, figure, st.note_font, at.secondary(), room)
+    }
+    pen.shown.push((.Note, .Exact))
+    "$words$behind"
+}
+/// The sign of a state: a dot, a ring, half of one, a cross, a dash, or an arrow up or down.
+priv fn push_status(mut pieces: Vec<Piece>, mark: StatusMark, rect: draw.marks.Rect, colour: draw.marks.Rgba, stroke: f32, reach_ratio: f32) {
+    let radius = rect.width() * 0.5
+    let c = rect.centre()
+    let quarter = std.f32.PI / 2.0
+    let sixth = std.f32.PI / 6.0
+    match mark {
+        .Dot | .Fill => pieces.push(plain_fill(rect, colour, radius))
+        .Outline => pieces.push(.Ring { rect, colour, width: stroke, radius })
+        .Half => {
+            pieces.push(.Ring { rect, colour, width: stroke, radius })
+            pieces.push(.Sector { centre: c, radius, angles: (quarter, quarter + std.f32.PI), colour })
+        }
+        .Cross => {
+            let k = radius * 0.707_106_77f32
+            pieces.push(.Line { from: draw.marks.Point { x: c.x - k, y: c.y - k }, to: draw.marks.Point { x: c.x + k, y: c.y + k }, width: stroke, colour })
+            pieces.push(.Line { from: draw.marks.Point { x: c.x - k, y: c.y + k }, to: draw.marks.Point { x: c.x + k, y: c.y - k }, width: stroke, colour })
+        }
+        .Dash => {
+            let height = stroke.max(radius * 0.5).round()
+            let y = (c.y - height * 0.5).round()
+            pieces.push(plain_fill(draw.marks.Rect.of(rect.x0, y, rect.x1, y + height), colour, height * 0.5))
+        }
+        .Won | .Lost => {
+            let reach = rect.height() * reach_ratio
+            let towards = if mark is .Won { quarter } else { -quarter }
+            pieces.push(.Sector { centre: draw.marks.Point { x: c.x, y: if mark is .Won { c.y - reach * 0.5 } else { c.y + reach * 0.5 } }, radius: reach, angles: (towards - sixth, towards + sixth), colour })
+        }
+    }
+}
+
+/// The pictures of a list; a flag without one has the first letter of its name.
+priv fn listed_arts(cell: Cell, items: [Item]) -> Vec<Option<value.Art>> {
+    let out: Vec<Option<value.Art>> = []
+    if cell is .Flags(list) { for who in list.items { out.push(who.art.clone()) } }
+    if cell is .Icons(list) { for icon in list.items { out.push(.Some(icon.art.clone())) } }
+    while out.len() < items.len() { out.push(.None) }
+    out
+}
+priv fn art_or_letter(art: Option<value.Art>, name: str) -> value.Art {
+    if art is .Some(own) { return own.clone() }
+    let letter: str = ""
+    for c in name.chars() { std.text.push_scalar(mut letter, c); break }
+    value.Art.of("", letter)
+}
+priv fn drawn_names(items: [Item]) -> Vec<str> { [item.text.drawn.clone() for item in items] }
+pub fn CellPen.list(mut pen: CellPen, at: CellPlace, whole: Item, items: Vec<Item>) -> str needs { draw.text.Measure } {
+    let st = at.cx.styles.table
+    let left = at.left()
+    if items.is_empty() {
+        pen.shown.push((.Value, shown_of(whole.text)))
+        let _ = pen.write(at, left, whole.text.drawn, st.figure_font, at.tertiary(), at.x1 - left)
+        return NONE.clone()
+    }
+    let cell = at.model.rows[at.row].cells[at.column]
+    let is_led = at.model.columns[at.column].is_led
+    let arts = listed_arts(cell, items)
+    let first = items[0].text.drawn.clone()
+    let printed: Vec<str> = []
+    let x = left
+    let is_named = at.col.has_names && items.len() == 1 && !(if arts[0] is .Some(art) { art.short == first } else { false })
+    if cell is .Icons(_) {
+        pen.is_partial = true
+        for i in 0..items.len() {
+            let .Some(art) = arts[i] else { continue }
+            if x + st.icon_size > at.x1 { continue }
+            x += pen.art(at, x, st.icon_size, st.icon_size, art, .Art(i), false)
+            pen.shown.push((items[i].field, shown_of(items[i].text)))
+            if items[i].count is .Some(n) { x = pen.write(at, x, "×$n", .Micro, at.secondary(), at.x1 - x) }
+            x += st.icon_gap
+            printed.push(items[i].text.exact.clone())
+        }
+    } else if is_named && least_width(at, first) <= at.x1 - left - st.flag_w - st.flag_gap {
+        x += pen.art(at, x, st.flag_w, st.flag_h, art_or_letter(arts[0], first), .Art(0), false) + st.flag_gap
+        pen.shown.push((items[0].field, shown_of(items[0].text)))
+        let _ = pen.write(at, x, first, st.name_font, at.primary(), (at.x1 - x).max(0.0))
+        printed.push(items[0].text.exact.clone())
+    } else if at.col.has_names && items.len() > 1 && at.col.reach.is_infinite() && named_flags_width(drawn_names(items), is_led, at.cx) <= at.x1 - left {
+        for i in 0..items.len() {
+            if i > 0 { x += st.cell_pad_x }
+            if is_led && i == 1 { x += pen.put(at, x, at.cx.shape(ARROW, st.note_font, .None), at.tertiary()) + st.flags_gap }
+            let name = items[i].text.drawn.clone()
+            x += pen.art(at, x, st.flag_w, st.flag_h, art_or_letter(arts[i], name), .Art(i), false) + st.flag_gap
+            pen.shown.push((items[i].field, shown_of(items[i].text)))
+            let width = at.cx.width(name, st.name_font)
+            let _ = pen.write(at, x, name, st.name_font, at.primary(), width.ceil())
+            x += width
+            printed.push(items[i].text.exact.clone())
+        }
+    } else if items.len() == 1 && arts[0] is .None {
+        let room = (at.x1 - left - st.action_pad_x - st.action_pad_x).max(0.0)
+        if at.cx.width(first, .Label) > room { pen.is_partial = true }
+        if at.cx.fit_words(first, .Label, room) is .Some(line) {
+            let height = st.action_height.min(at.height())
+            let rect = draw.marks.Rect.from_size(left, (at.middle() - height * 0.5).round(), line.width + st.action_pad_x + st.action_pad_x, height)
+            pen.fill(rect, at.cx.ink(st.control_band), height * 0.5)
+            let _ = pen.put(at, rect.x0 + st.action_pad_x, line, at.secondary())
+        }
+        pen.shown.push((items[0].field, shown_of(items[0].text)))
+        printed.push(items[0].text.exact.clone())
+    } else { pen.flags(at, items, arts, is_led && items.len() > 1, mut printed) }
+    pen.shown.push((.Value, shown_of(whole.text)))
+    std.text.join(printed, ", ")
+}
+priv fn least_width(at: CellPlace, name: str) -> f32 needs { draw.text.Measure } {
+    at.cx.width(cut_name(name, at.least ?? name.len()), at.cx.styles.table.name_font)
+}
+/// As many flags as fit, and how many more there are. With `has_arrow` an arrow stands behind the first.
+pub fn CellPen.flags(mut pen: CellPen, at: CellPlace, items: Vec<Item>, arts: Vec<Option<value.Art>>, has_arrow: bool, mut printed: Vec<str>) needs { draw.text.Measure } {
+    let st = at.cx.styles.table
+    pen.is_partial = true
+    let left = at.left()
+    let room = at.x1 - left
+    let step = st.flag_w + st.flags_gap
+    let n = items.len()
+    let arrow = at.cx.shape(if has_arrow { ARROW.clone() } else { "" }, st.note_font, .None)
+    let lead: f32 = if has_arrow { arrow.width + st.flags_gap } else { 0.0 }
+    let shown = n
+    while shown > 0 {
+        let led: f32 = if shown > 1 { lead } else { 0.0 }
+        let is_fitting = shown.to_f32() * step - st.flags_gap + led <= room
+        if is_fitting && (shown == n || shown.to_f32() * step + led + at.cx.width("+${n - shown}", st.note_font) <= room) { break }
+        shown -= 1
+    }
+    let x = left
+    for i in 0..shown {
+        if has_arrow && i == 1 { x += pen.put(at, x, at.cx.shape(ARROW, st.note_font, .None), at.tertiary()) + st.flags_gap }
+        let _ = pen.art(at, x, st.flag_w, st.flag_h, art_or_letter(arts[i], items[i].text.drawn), .Art(i), true)
+        pen.shown.push((items[i].field, shown_of(items[i].text)))
+        x += step
+        printed.push(items[i].text.exact.clone())
+    }
+    if shown < n {
+        let label = "+${n - shown}"
+        let _ = pen.write(at, x, label, st.note_font, at.secondary(), (at.x1 - x).max(0.0))
+        printed.push(label)
+    }
+}
+
+pub fn CellPen.date(mut pen: CellPen, at: CellPlace, item: Item) -> str needs { draw.text.Measure } {
+    let left = at.left()
+    if item.text.look.is_missing() {
+        let _ = pen.missing(at, .Value, item.text, left, at.x1)
+        return item.text.drawn.clone()
+    }
+    let .Hour(own) = at.model.rows[at.row].cells[at.column] else { return "" }
+    let short: Option<str> = if at.col.is_compact && hour_in(own) is .Some(hour) { short_day(hour) } else { .None }
+    if short is .Some(_) { pen.is_partial = true }
+    let day = short ?? day_of(own) ?? item.text.drawn.clone()
+    // The date of the row is written once for all events of a day.
+    let is_own = if at.model.rows[at.row].info.hour is .Some(hour) { !is_hour(own, hour) } else { true }
+    if at.is_new_day || is_own { let _ = pen.write(at, left, day, .Label, at.secondary(), at.x1 - left) } else { pen.is_partial = true }
+    pen.shown.push((.Value, shown_of(item.text)))
+    day
+}
+/// Whether a figure stands for this hour.
+priv fn is_hour(own: value.Value<value.number.Fixed>, hour: i32) -> bool { if own.figure() is .Some(x) { x.trunc() == value.number.Fixed.integer(hour.to_i64()).trunc() } else { false } }
+pub fn CellPen.win_rate(mut pen: CellPen, at: CellPlace, won: Item, lost: Item, rate: Item) -> str needs { draw.text.Measure } {
+    let st = at.cx.styles.table
+    let left = at.left()
+    if won.text.look.is_missing() || lost.text.look.is_missing() {
+        let item = if won.text.look.is_missing() { won.clone() } else { lost.clone() }
+        let _ = pen.missing(at, item.field, item.text, left, at.x1)
+        return item.text.drawn
+    }
+    for item in [won.clone(), lost.clone(), rate.clone()] { pen.shown.push((item.field, shown_of(item.text))) }
+    if rate.text.look.is_missing() { return "" }
+    let fraction: Option<f64> = if rate.share is .Some(own) { value.format.fraction_of(own) } else { .None }
+    let .Some(share) = fraction else { return "" }
+    let end = pen.write(at, left, rate.text.drawn, at.figure_role(), at.primary(), at.room())
+    let track = end.max(left + at.col.slot) + st.bar_gap
+    let width = (at.x1 - track).min(st.track_width)
+    if width > 0.0 {
+        let y = (at.middle() - st.track_height * 0.5).round()
+        let part = width * share.to_f32()
+        let first = draw.marks.Rect.from_size(track, y, part, st.track_height)
+        let second = draw.marks.Rect.of(track + part, y, track + width, y + st.track_height)
+        pen.bar(first, first, at.cx.ink(st.positive_mark), 0.0)
+        pen.bar(second, second, at.cx.ink(st.negative_mark), 0.0)
+    }
+    rate.text.drawn.clone()
+}
+pub fn CellPen.pair(mut pen: CellPen, at: CellPlace, a: Item, b: Item, heads: (str, str)) -> str needs { draw.text.Measure, sys.maths.C64 } {
+    let st = at.cx.styles.table
+    let left = at.left()
+    let middle = draw.marks.midpoint(left, at.x1)
+    let gap = st.bar_gap * 0.5
+    let _ = pen.figure_text(at, a, left, middle - gap - left, at.primary())
+    let _ = pen.figure_text(at, b, middle + gap, at.x1 - (middle + gap), at.primary())
+    if at.model.rows[at.row].cells[at.column] is .Pair(own) { if !own.view().split.is_empty() { pen.split(at, left, at.x1 - left, (at.height() - st.pair_bar_gap - st.pair_bar_height).round(), st.pair_bar_height, own.view().split) } }
+    "${heads.0} ${a.text.drawn}, ${heads.1} ${b.text.drawn}"
+}
+pub fn CellPen.button(mut pen: CellPen, at: CellPlace, item: Item) -> str needs { draw.text.Measure } {
+    let st = at.cx.styles.table
+    let left = at.left()
+    let line = at.cx.shape(item.text.drawn, .Label, .None)
+    let height = st.action_height.min(at.height())
+    let rect = draw.marks.Rect.from_size(left, (at.middle() - height * 0.5).round(), (line.width + st.action_pad_x + st.action_pad_x).min((at.x1 - left).max(0.0)), height)
+    pen.fill(rect, at.cx.ink(if at.is_hovered { st.control_hover_band } else { st.control_band }), at.cx.radius(.Control))
+    let _ = pen.put(at, rect.centre().x - line.width * 0.5, move line, at.cx.ink(st.action_ink))
+    item.text.drawn.clone()
+}
+pub fn CellPen.mark(mut pen: CellPen, at: CellPlace, art: value.Art) -> str {
+    let st = at.cx.styles.table
+    let size = st.mark_art.min(at.height())
+    let middle = draw.marks.midpoint(at.cell.x0, at.cell.x1)
+    let is_tile = at.model.rows[at.row].cells[at.column] is .Mark(.Tile(_))
+    if is_tile { pen.fill(draw.marks.Rect.from_size((middle - size * 0.5).round(), (at.middle() - size * 0.5).round(), size, size), at.cx.ink(st.control_band), at.cx.radius(.Control)) }
+    let inner = if is_tile { st.glyph_size.min(size) } else { size }
+    let _ = pen.art(at, middle - inner * 0.5, inner, inner, art, .Art(0), false)
+    ""
+}
