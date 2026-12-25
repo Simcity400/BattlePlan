@@ -10,7 +10,7 @@ fn Telling.save_target(telling: Telling, mut w: Work, item: content.parser.Item,
 }
 /// `operation`: the effect's name. `temporary`: the variable lasts as long as the description.
 fn Telling.variable(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, operation: str, temporary: bool) -> str fails { content.Refused } {
-    let tooltip = text_field(children(item), "tooltip") ?? []
+    let tooltip = text_field(children(item) ?? [], "tooltip") ?? []
     if !temporary && tooltip.is_empty() { return "" }
     telling.wake(mut w)?
     let sides = w.e.description_variable(telling.texts.given, operation, item, scopes, temporary, !tooltip.is_empty()) catch { why => fail told(why) }
@@ -53,7 +53,7 @@ fn Telling.scored_countries(telling: Telling, mut w: Work, item: content.parser.
 /// Lower than any score.
 const NO_SCORE: i64 = -0x53e2_d620_fb40
 priv fn Telling.score_countries(telling: Telling, mut w: Work, item: content.parser.Item, caller: script.triggers.Scopes, sorted: bool) fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let name = text_field(fields, "scorer") ?? []
     let .Some(database) = w.part(.CountryScorers, telling.lent.content.country_scorers) else { fail refused("country scorer content is unavailable") }
     let .Some(entries) = database.get(name)? else { return }

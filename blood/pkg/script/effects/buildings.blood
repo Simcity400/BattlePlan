@@ -15,7 +15,7 @@ priv fn Telling.building_kind(telling: Telling, mut w: Work, item: content.parse
 priv fn Telling.building_label(telling: Telling, building: content.names.buildings.BuildingType, plural: bool) -> str fails { content.Refused } { telling.texts.localised(if plural { "${building.name}_plural" } else { building.name })? }
 /// The level that the effect gives, rounded.
 priv fn Telling.building_amount(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, default: i64) -> i32 fails { content.Refused } {
-    if field(children(item), "level") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { rounded(default) }
+    if field_in(item, "level") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { rounded(default) }
 }
 /// A place as a plain number, and as something that has to be looked up. The game keeps both.
 priv fn plain_and_scoped(items: [content.parser.Item], name: str) -> (i32, Option<view content.parser.Item>) from { items } {
@@ -28,14 +28,16 @@ priv fn plain_and_scoped(items: [content.parser.Item], name: str) -> (i32, Optio
     (plain, scoped)
 }
 priv fn Telling.building_province(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> bool fails { content.Refused } {
-    let (plain, scoped) = plain_and_scoped(children(item), "province")
+    let fields = children(item) ?? []
+    let (plain, scoped) = plain_and_scoped(fields, "province")
     let province = plain.to_u32()
     if scoped is .Some(own) { province = (telling.scoped_value(mut w, scalar_operand(own)?, scopes)? / 100_000).to_u32() }
     telling.whole(mut w, .Provinces)?
     script.triggers.at_number(telling.texts.rows().provinces, province) is .Some(_)
 }
 priv fn Telling.building_state(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
-    let (plain, scoped) = plain_and_scoped(children(item), "state")
+    let fields = children(item) ?? []
+    let (plain, scoped) = plain_and_scoped(fields, "state")
     if scoped is .Some(own) {
         let state = telling.scoped_state(mut w, scalar_operand(own)?, scopes)?
         return if telling.valid_state(mut w, state)? is .Some(_) { .Some(state) } else { .None }
@@ -47,7 +49,7 @@ priv fn Telling.building_state(telling: Telling, mut w: Work, item: content.pars
 /// The state whose scope it is, or the number for none.
 fn own_state(scopes: script.triggers.Scopes) -> u32 { if scopes.this is .State(state) { state } else { script.triggers.NULL_STATE } }
 priv fn has_building_tags(item: content.parser.Item) -> bool {
-    for own in children(item) {
+    for own in (children(item) ?? []) {
         if !own.keyword_is("tags") { continue }
         if own.value.items() is .Some(items) && items.is_empty() { continue }
         return true
@@ -59,7 +61,7 @@ priv fn by_tags(item: content.parser.Item) -> content.Refused {
 }
 
 fn Telling.construct(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let level = telling.building_amount(mut w, item, scopes, 0)?
     let .Some(kind) = field(fields, "type") else { fail refused("${key_of(item)} has no building template; own description requires that template") }
     let .Some(building) = telling.building_kind(mut w, kind)? else { fail refused("${key_of(item)} unknown type needs the null-template localisation strings, which content does not define") }
@@ -79,7 +81,7 @@ fn Telling.construct(telling: Telling, mut w: Work, item: content.parser.Item, c
 fn Telling.construct_somewhere(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let all = telling.buildings()?
     let selected: Option<view content.names.buildings.BuildingType> = .None
-    for child in children(item) {
+    for child in (children(item) ?? []) {
         let name = content.parser.text(content.parser.c_string(key_bytes(child))) catch { why => fail refused("random-province building name: ${why.why()}") }
         let found = all.by_token(name) catch { why => fail from_content(why) }
         if found is .Some(building) && building.provincial() { selected = found }
@@ -91,7 +93,7 @@ fn Telling.construct_somewhere(telling: Telling, mut w: Work, item: content.pars
     telling.localised(mut w, "CONSTRUCT_BUILDING_IN_STATE", [("BUILDING", .Text(name)), ("STATE", .Text(telling.texts.state_name(state)?))], scopes, false)?
 }
 fn Telling.damage_building(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let .Some(kind) = field(fields, "type") else {
         let in_province = telling.building_province(mut w, item, scopes)?
         if !in_province && telling.building_state(mut w, item, scopes)? is .None { return "" }
@@ -111,7 +113,7 @@ fn Telling.damage_building(telling: Telling, mut w: Work, item: content.parser.I
 fn Telling.remove_building(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let in_province = telling.building_province(mut w, item, scopes)?
     let kind: Option<view content.names.buildings.BuildingType> = .None
-    if field(children(item), "type") is .Some(own) {
+    if field_in(item, "type") is .Some(own) {
         kind = telling.building_kind(mut w, own)?
         if kind is .None { fail refused("remove_building unknown type needs null-template province_max, which content does not expose") }
     }
@@ -135,7 +137,7 @@ fn Telling.remove_building(telling: Telling, mut w: Work, item: content.parser.I
     telling.line(mut w, "EFFECT_REMOVE_BUILDING", [("NUMBER", .Text("$level")), ("BUILDING", .Text(telling.building_label(building, false)?)), ("LOCATION", .Text(place))], scopes, false)?
 }
 fn Telling.building_resources(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let .Some(kind) = field(fields, "building") else { fail refused("modify_building missing building leaves the template pointer uninitialised") }
     if kind.value.scalar() is .None { return "" }
     let .Some(building) = telling.building_kind(mut w, kind)? else { return "" }
@@ -161,7 +163,7 @@ priv fn Telling.resource_number(telling: Telling, mut w: Work, name: str) -> i32
 }
 /// Which picture of the strip of resources shows it.
 priv fn Telling.added_icon(telling: Telling, mut w: Work, item: content.parser.Item) -> i32 fails { content.Refused } {
-    let .Some(named) = field(children(item), "type") else { fail refused("add_resource missing type needs the null resource's signed icon_frame; content does not expose it") }
+    let .Some(named) = field_in(item, "type") else { fail refused("add_resource missing type needs the null resource's signed icon_frame; content does not expose it") }
     let name = named.value.c_str() catch { why => fail refused("add_resource resource type: ${why.why()}") }
     let first: Option<Option<u32>> = .None
     let resources = w.need(.Resources, telling.lent.content.resources)?
@@ -174,7 +176,7 @@ priv fn Telling.added_icon(telling: Telling, mut w: Work, item: content.parser.I
     if frame is .Some(number) { number.to_i32() } else { fail refused("add_resource resource $name signed/default/nonpositive icon_frame is not preserved by content_reader_key_names::resources::Resource.icon_frame") }
 }
 fn Telling.add_resource(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let amount: i32 = if field(fields, "amount") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
     let shown = "${amount.unsigned_abs().to_i32()}\u{13}resources_strip|${telling.added_icon(mut w, item)?} "
     let state = if field(fields, "state") is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { own_state(scopes) }
@@ -185,7 +187,7 @@ fn Telling.add_resource(telling: Telling, mut w: Work, item: content.parser.Item
     telling.line(mut w, key, [("RESOURCE", .Text(shown)), ("STATE", .Text(place)), ("DAYS", .Int32(days))], scopes, true)?
 }
 fn Telling.give_resources(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let receiver: Option<u32> = if field(fields, "receiver") is .Some(own) { telling.scoped_country(mut w, scalar_operand(own)?, scopes)? } else { .None }
     let state: u32 = if field(fields, "state") is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { 0 }
     if telling.valid_state(mut w, state)? is .None { return "" }
@@ -200,7 +202,7 @@ fn Telling.revoke_resources(telling: Telling, mut w: Work, item: content.parser.
 
 /// `build_railway`: from one end of the way to the other. A way that the game has to find itself is refused.
 fn Telling.build_railway(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let level = telling.building_amount(mut w, item, scopes, 100_000)?
     if level < 1 { return "" }
     let most: i32 = match telling.numbers(mut w)?.railway_level { .Ok(own) => own, .Err(why) => fail refused(unavailable("MAX_RAILWAY_LEVEL", why)) }
@@ -239,7 +241,7 @@ priv fn Telling.end_of_railway(telling: Telling, province: u32) -> u32 fails { c
     if script.triggers.at_number(rows, province) is .Some(at) { rows[at].state } else { fail refused("build_railway endpoint province $province is absent; state lookup requires an existing province") }
 }
 fn Telling.create_railway_gun(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let place = whole_field(children(item), "location", 0).to_u32()
+    let place = whole_field(children(item) ?? [], "location", 0).to_u32()
     telling.whole(mut w, .Provinces)?
     let rows = telling.texts.rows().provinces
     let state: Option<str> = .None

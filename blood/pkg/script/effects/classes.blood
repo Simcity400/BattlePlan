@@ -73,7 +73,7 @@ fn Telling.parsed(telling: Telling, mut w: Work, text: str, quoted: bool) -> con
     w.e.parse_scope(telling.texts.given, text, quoted, mut unsure)
 }
 /// `country_event` with a text of its own, which the game puts at the very left.
-priv fn has_own_description(item: content.parser.Item) -> bool { item.keyword_is("country_event") && text_field(children(item), "desc") is .Some(text) && !text.is_empty() }
+priv fn has_own_description(item: content.parser.Item) -> bool { item.keyword_is("country_event") && text_field(children(item) ?? [], "desc") is .Some(text) && !text.is_empty() }
 
 /// Whether the game adds an effect for the item to the block it stands in.
 fn Telling.adds_child(telling: Telling, item: content.parser.Item) -> bool { content.script.effect_keys.adds_child(telling.texts.given.words, item, telling.lent.products.names) ?? true }
@@ -107,9 +107,9 @@ fn Telling.inside_or_refused(telling: Telling, mut w: Work, item: content.parser
     } }
 }
 /// The effects inside, for as long as `chosen` lasts.
-fn Inside.items(inside: Inside, item: content.parser.Item) -> [content.parser.Item] from { inside, item } {
-    if inside is .Chosen(chosen) { return chosen.view_of() }
-    if inside is .All { children(item) } else { NO_ITEMS }
+fn Inside.items(inside: Inside, item: content.parser.Item) -> Option<[content.parser.Item]> from { inside, item } {
+    if inside is .Chosen(chosen) { return .Some(chosen.view_of()) }
+    if inside is .All { children(item) } else { .None }
 }
 
 /// Whom `every_..` and `random_..` go through.

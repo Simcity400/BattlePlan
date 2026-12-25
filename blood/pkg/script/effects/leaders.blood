@@ -8,8 +8,7 @@ fn Telling.token_text(telling: Telling, mut w: Work, token: u32) -> [u8] from { 
     if script.triggers.at_number(rows, token) is .Some(at) { rows[at].literal } else { fail refused("lexical tokens lacks token $token") }
 }
 fn Telling.ideologies(telling: Telling) -> view content.names.ideologies.Ideologies from { telling } fails { content.Refused } {
-    let all = telling.texts.given.facts.ideologies
-    let .Some(own) = lent(all.value) else { fail unread(all.why) }
+    let .Some(own) = lent(telling.texts.given.facts.ideologies.value) else { fail unread(telling.texts.given.facts.ideologies.why) }
     own
 }
 priv fn Telling.ideology_group_of(telling: Telling, token: str) -> Option<view content.names.ideologies.Ideology> from { telling } fails { content.Refused } {
@@ -79,7 +78,7 @@ priv fn Telling.role_header(telling: Telling, mut w: Work, key: str, name: str, 
     text
 }
 fn Telling.create_country_leader(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let raw = scalar_field(fields, "name") ?? b""
     let country = current_country(scopes)?
     let key: Vec<u8> = raw.to_vec()
@@ -112,14 +111,14 @@ priv fn Telling.first_with_token(telling: Telling, country: u32, token: u32) -> 
     if first is .Some(own) { .Some(own.1) } else { .None }
 }
 fn Telling.add_leader_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
-    let role = content.names.characters.country_leader_role("", block_field(children(item), "country_leader"))?
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item) ?? [], "character"), scopes)? else { return "" }
+    let role = content.names.characters.country_leader_role("", block_field(children(item) ?? [], "country_leader"))?
     let name = telling.character_name(character)?
-    telling.role_header(mut w, if says_yes(children(item), "promote_leader") { "EFFECT_ADD_COUNTRY_LEADER_ROLE_PROMOTE" } else { "EFFECT_ADD_COUNTRY_LEADER_ROLE" }, name, role.ideology, role.traits, scopes)?
+    telling.role_header(mut w, if says_yes(children(item) ?? [], "promote_leader") { "EFFECT_ADD_COUNTRY_LEADER_ROLE_PROMOTE" } else { "EFFECT_ADD_COUNTRY_LEADER_ROLE" }, name, role.ideology, role.traits, scopes)?
 }
 /// `promote_character`: somebody who has the role already, or gets it with his template.
 fn Telling.promote_character(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let own_scope = scopes.this is .Character(_) | .Leader(_) | .CountryLeader { .. }
     let selector: Option<Vec<u8>> = if own_scope { .None } else { copied(scalar_or(item, "character")) }
     let ideology = copied_field(fields, "ideology") ?? []
@@ -190,8 +189,8 @@ fn Telling.remove_party_leader(telling: Telling, mut w: Work, item: content.pars
     telling.native_line(mut w, if kill { "EFFECT_KILL_COUNTRY_LEADER" } else { "EFFECT_RETIRE_COUNTRY_LEADER" }, [("NAME", .Text(name))], scopes, true)?
 }
 fn Telling.remove_leader_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
-    let .Some(group) = telling.ideology_group_of(content.parser.fold_token(lossy(scalar_field(children(item), "ideology") ?? b"")))? else { return "" }
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item) ?? [], "character"), scopes)? else { return "" }
+    let .Some(group) = telling.ideology_group_of(content.parser.fold_token(lossy(scalar_in(item, "ideology") ?? b"")))? else { return "" }
     let ideology = telling.texts.localised(group.token)?
     telling.native(mut w, "EFFECT_REMOVE_COUNTRY_LEADER_ROLE", [("NAME", .Text(telling.character_name(character)?)), ("IDEOLOGY", .Text(ideology))], scopes, true)?
 }
@@ -209,7 +208,7 @@ fn Telling.recruit_character(telling: Telling, mut w: Work, item: content.parser
     telling.native_line(mut w, "EFFECT_RECRUIT_CHARACTER", [("NAME", .Text(telling.character_name(rows[at])?))], scopes, true)?
 }
 fn Telling.set_nationality(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let .Some(character) = telling.character_target(mut w, copied_field(fields, "character"), scopes)? else { return "" }
     let .Some(operand) = scalar_or(item, "target_country") else { return "" }
     let .Some(country) = telling.scoped_country(mut w, operand, scopes)? else { return "" }
@@ -221,7 +220,7 @@ fn Telling.set_nationality(telling: Telling, mut w: Work, item: content.parser.I
 fn Telling.captured_by(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(who) = telling.commander(mut w, scopes.this)? else { return "" }
     if !(telling.category(who) is 0 | 1) { return "" }
-    let aimed: Option<view content.parser.Item> = if item.value.scalar() is .Some(_) { .Some(item) } else { field(children(item), "country") }
+    let aimed: Option<view content.parser.Item> = if item.value.scalar() is .Some(_) { .Some(item) } else { field_in(item, "country") }
     let .Some(operand) = aimed else { return "" }
     let .Some(country) = telling.country_target(mut w, operand, scopes)? else { return "" }
     let name = telling.commander_name(mut w, who)?
@@ -238,7 +237,7 @@ fn Telling.add_nationality(telling: Telling, mut w: Work, item: content.parser.I
     telling.native(mut w, "EFFECT_ADD_NATIONALITY_TO_OPERATIVE", [("NAME", .Text(name)), ("CODENAME", .Text(codename)), ("NATIONALITY", .Text(nationality))], scopes, true)?
 }
 fn Telling.add_ace(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let (name, surname, callsign) = (lossy(scalar_field(fields, "name") ?? b""), lossy(scalar_field(fields, "surname") ?? b""), lossy(scalar_field(fields, "callsign") ?? b""))
     telling.native(mut w, "EFFECT_ADD_ACE", [("NAME", .Text(name)), ("SURNAME", .Text(surname)), ("CALLSIGN", .Text(callsign))], scopes, true)?
 }

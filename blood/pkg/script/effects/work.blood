@@ -361,11 +361,13 @@ fn field(items: [content.parser.Item], name: str) -> Option<view content.parser.
     }
     .None
 }
-/// A list written as `[]` lives only as long as the function that it stands in.
-const NO_ITEMS: [content.parser.Item; 0] = []
-fn children(item: content.parser.Item) -> [content.parser.Item] from { item } { if item.value.items() is .Some(items) { items } else { NO_ITEMS } }
+/// What stands inside, or none for a plain value. An empty list written as `[]` lives only as long as the function that it stands in, so nobody can hand one out.
+fn children(item: content.parser.Item) -> Option<[content.parser.Item]> from { item } { item.value.items() }
 /// What stands inside the last field of the name.
-fn block_field(items: [content.parser.Item], name: str) -> [content.parser.Item] from { items } { if field(items, name) is .Some(own) { children(own) } else { NO_ITEMS } }
+fn block_field(items: [content.parser.Item], name: str) -> [content.parser.Item] from { items } { if field(items, name) is .Some(own) { children(own) ?? items[..0] } else { items[..0] } }
+/// The same questions about what stands inside an entry.
+fn field_in(item: content.parser.Item, name: str) -> Option<view content.parser.Item> from { item } { if item.value.items() is .Some(items) { field(items, name) } else { .None } }
+fn scalar_in(item: content.parser.Item, name: str) -> Option<[u8]> from { item } { if item.value.items() is .Some(items) { scalar_field(items, name) } else { .None } }
 fn key_of(item: content.parser.Item) -> str { if item.key is .Some(key) { lossy(key) } else { "" } }
 fn key_bytes(item: content.parser.Item) -> [u8] from { item } { if item.key is .Some(key) { key } else { b"" } }
 /// The value of the last entry of the name.
@@ -375,9 +377,9 @@ fn text_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { if f
 fn copied_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { copied(scalar_field(items, name)) }
 fn copied(bytes: Option<[u8]>) -> Option<Vec<u8>> { if bytes is .Some(own) { .Some(own.to_vec()) } else { .None } }
 /// The effect's value, or that of its last field of the name.
-fn scalar_or(item: content.parser.Item, name: str) -> Option<[u8]> from { item } { if item.value.scalar() is .Some(own) { .Some(own) } else { scalar_field(children(item), name) } }
+fn scalar_or(item: content.parser.Item, name: str) -> Option<[u8]> from { item } { if item.value.scalar() is .Some(own) { .Some(own) } else { scalar_in(item, name) } }
 /// The same as a text; empty without one.
-fn string_or(item: content.parser.Item, name: str) -> Vec<u8> { if item.value.read_string() is .Some(own) { own } else { text_field(children(item), name) ?? [] } }
+fn string_or(item: content.parser.Item, name: str) -> Vec<u8> { if item.value.read_string() is .Some(own) { own } else { text_field(children(item) ?? [], name) ?? [] } }
 fn scalar_operand(item: content.parser.Item) -> [u8] from { item } fails { content.Refused } { if item.value.scalar() is .Some(value) { value } else { fail refused("${key_of(item)} requires a scalar operand") } }
 /// Whether the last entry of the name says yes.
 fn says_yes(items: [content.parser.Item], name: str) -> bool { scalar_field(items, name) is .Some(value) && content.parser.read_bool(value) == .Some(true) }

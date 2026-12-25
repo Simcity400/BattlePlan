@@ -467,7 +467,7 @@ priv fn Telling.unit_words(telling: Telling, mut w: Work, item: content.parser.I
         exe.effects.MOVE_SHARE => telling.transfer(mut w, item, scopes, false)?
         exe.effects.RAID_DAMAGE => telling.raid_damage(mut w, item, scopes)?
         exe.effects.ALLOW_SUBUNIT => telling.unlock_sub_unit(mut w, item, scopes)?
-        exe.effects.UNIT_STAT_BONUS => telling.unit_bonuses(mut w, children(item), scopes)?
+        exe.effects.UNIT_STAT_BONUS => telling.unit_bonuses(mut w, children(item) ?? [], scopes)?
         exe.effects.EQUIPMENT_CHANGE => telling.equipment_bonus(mut w, item, scopes)?
         exe.effects.EQUIPMENT_MODEL => telling.create_design(mut w, item, scopes)?
         exe.effects.DESIGN_BONUS => telling.design_bonus(mut w, item, scopes)?

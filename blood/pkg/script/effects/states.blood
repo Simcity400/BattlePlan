@@ -17,7 +17,7 @@ fn Telling.state_to(telling: Telling, mut w: Work, item: content.parser.Item, sc
 }
 fn Telling.set_capital(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     if item.value.scalar() is .Some(_) { fail refused("set_capital requires its native block reader") }
-    let state: u32 = if field(children(item), "state") is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { 0 }
+    let state: u32 = if field_in(item, "state") is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { 0 }
     let name = telling.state_label(mut w, state)?
     telling.line(mut w, "EFFECT_SET_CAPITAL", [("STATE", .Text(name))], scopes, true)?
 }
@@ -35,8 +35,8 @@ fn Telling.start_border(telling: Telling, mut w: Work, item: content.parser.Item
     telling.whole(mut w, .States)?
     let names: Vec<str> = []
     for name in ["attacker", "defender"] {
-        let .Some(side) = field(children(item), name) else { return "" }
-        let .Some(own) = field(children(side), "state") else { return "" }
+        let .Some(side) = field_in(item, name) else { return "" }
+        let .Some(own) = field_in(side, "state") else { return "" }
         let state = telling.scoped_state(mut w, own.value.scalar() ?? b"", scopes)?
         if script.triggers.at_number(telling.texts.rows().states, state) is .None { return "" }
         names.push(telling.texts.state_name(state)?)
@@ -78,7 +78,7 @@ fn Telling.shared_slots(telling: Telling, mut w: Work, item: content.parser.Item
 fn Telling.force_resistance(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .State(state) = scopes.this else { return "" }
     if telling.valid_state(mut w, state)? is .None { return "" }
-    let key = if content.parser.read_bool_field(children(item), "clear", false) { "EFFECT_FORCE_ADD_RESISTANCE_CLEAR" } else { "EFFECT_FORCE_ADD_RESISTANCE" }
+    let key = if content.parser.read_bool_field(children(item) ?? [], "clear", false) { "EFFECT_FORCE_ADD_RESISTANCE_CLEAR" } else { "EFFECT_FORCE_ADD_RESISTANCE" }
     telling.localised(mut w, key, [("STATE", .Text(telling.texts.state_name(state)?))], scopes, false)?
 }
 fn Telling.start_resistance(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
@@ -92,7 +92,7 @@ fn Telling.supply_units(telling: Telling, mut w: Work, item: content.parser.Item
     telling.localised(mut w, "EFFECT_SUPPLY_UNITS", [("NUM", .Fixed5(value))], scopes, false)?
 }
 fn Telling.resistance_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     for name in ["amount", "days", "occupied", "occupier"] {
         let count: u64 = 0
         for own in fields { if own.keyword_is(name) { count += 1 } }
@@ -149,7 +149,7 @@ fn Telling.on_province(telling: Telling, mut w: Work, item: content.parser.Item,
     if goto { telling.line(mut w, "EFFECT_GO_TO_PROVINCE", [("STATE", .Text(name))], scopes, true)? } else { telling.localised(mut w, "EFFECT_SET_PROVINCE_CONTROLLER", [("STATE", .Text(name))], scopes, true)? }
 }
 fn Telling.victory_points(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, add: bool) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let id: u32 = if field(fields, "province") is .Some(own) { script.triggers.fixed_round(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?).to_u32() } else { 0 }
     let .Some(at) = telling.province_place(mut w, id)? else { return "" }
     let name = telling.texts.province_name(mut w.x, id)?
@@ -176,7 +176,7 @@ priv fn Telling.raw_province_name(telling: Telling, id: u32, state: u32) -> str 
     if state == 0 { "" } else { telling.texts.state_name(state)? }
 }
 fn Telling.rename_province(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let id = whole_field(fields, "id", 0).to_u32()
     let known = false
     if id != 0 && telling.province_place(mut w, id)? is .Some(at) { known = telling.texts.rows().provinces[at].victory_points >= 1 }

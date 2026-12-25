@@ -36,8 +36,8 @@ priv fn Telling.side_name(telling: Telling, mut w: Work, definition: content.pol
 }
 
 fn Telling.balance_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let definition = telling.balance_definition(mut w, balance_word(children(item), "id"))?
-    let (key, modifiers) = telling.static_modifier(mut w, word_field(children(item), "modifier")?)?
+    let definition = telling.balance_definition(mut w, balance_word(children(item) ?? [], "id"))?
+    let (key, modifiers) = telling.static_modifier(mut w, word_field(children(item) ?? [], "modifier")?)?
     let name = if key is .Some(own) { telling.localised(mut w, own, [], scopes, false)? } else { "" }
     let balance = telling.balance_name(mut w, definition.id)?
     let description = telling.modifier_lines(mut w, modifiers, "", Listing.every())?
@@ -45,7 +45,7 @@ fn Telling.balance_modifier(telling: Telling, mut w: Work, item: content.parser.
 }
 fn Telling.balance_remove(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(current) = telling.current_balance(mut w, scopes)? else { return "" }
-    if !content.parser.same_word(balance_word(children(item), "id"), current.balance) { return "" }
+    if !content.parser.same_word(balance_word(children(item) ?? [], "id"), current.balance) { return "" }
     telling.balance_gone(mut w, current.balance, scopes)?
 }
 priv fn Telling.balance_gone(telling: Telling, mut w: Work, id: [u8], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
@@ -55,7 +55,7 @@ priv fn Telling.balance_gone(telling: Telling, mut w: Work, id: [u8], scopes: sc
 }
 
 fn Telling.balance_set(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let definition = telling.balance_definition(mut w, balance_word(fields, "id"))?
     let current = telling.current_balance(mut w, scopes)?
     let left = balance_word(fields, "left_side")
@@ -98,7 +98,7 @@ fn Telling.balance_set(telling: Telling, mut w: Work, item: content.parser.Item,
 }
 
 fn Telling.balance_value(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let definition = telling.balance_definition(mut w, balance_word(fields, "id"))?
     let current = telling.balance_named(mut w, definition.id)?
     let left: [u8] = if current is .Some(row) { row.left } else { definition.left }
@@ -132,7 +132,7 @@ fn Telling.balance_value(telling: Telling, mut w: Work, item: content.parser.Ite
     out
 }
 priv fn add_range(mut change: content.script.modifiers.Modifiers, source: content.script.modifiers.Modifiers, scale: i64) fails { content.Refused } {
-    if source.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+    if source.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
     for modifier in source.values { add_value(mut change.values, modifier, modifier.value.wrapping_mul(scale) / 100_000) }
 }
 /// The recorded range of the balance that the value lies in.

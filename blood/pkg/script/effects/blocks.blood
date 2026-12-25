@@ -21,16 +21,16 @@ priv fn Place.into(place: Place, at: u64) -> Place {
 priv fn Telling.effects_at(telling: Telling, effects: [content.parser.Item], made: [Vec<content.parser.Item>], place: Place) -> [content.parser.Item] from { telling, effects, made } {
     match place.root {
         .Lent => effects_inside(effects, place.path, 0)
-        .Scripted => effects_inside(telling.scripted_body(place.name), place.path, 0)
+        .Scripted => effects_inside(telling.scripted_body(place.name) ?? effects[..0], place.path, 0)
         .Made => effects_inside(made[place.made], place.path, 0)
     }
 }
 /// The list at the end of the way. It calls itself, because the compiler refuses a borrowed list that a loop replaces by one inside it.
-priv fn effects_inside(items: [content.parser.Item], path: [u32], at: u64) -> [content.parser.Item] from { items } { if at == path.len() { items } else { effects_inside(children(items[path[at].to_u64()]), path, at + 1) } }
+priv fn effects_inside(items: [content.parser.Item], path: [u32], at: u64) -> [content.parser.Item] from { items } { if at == path.len() { items } else { effects_inside(children(items[path[at].to_u64()]) ?? items[..0], path, at + 1) } }
 /// The body of a scripted effect; its name is in small letters.
-priv fn Telling.scripted_body(telling: Telling, name: Vec<u8>) -> [content.parser.Item] from { telling } {
-    if lent(telling.lent.content.scripted_effects) is .Some(part) && lent(part.value) is .Some(all) && all.bodies.get_view(name) is .Some(body) && lent_ok(body) is .Some(items) { return items.view_of() }
-    NO_ITEMS
+priv fn Telling.scripted_body(telling: Telling, name: Vec<u8>) -> Option<[content.parser.Item]> from { telling } {
+    if lent(telling.lent.content.scripted_effects) is .Some(part) && lent(part.value) is .Some(all) && all.bodies.get_view(name) is .Some(body) && lent_ok(body) is .Some(items) { return .Some(items.view_of()) }
+    .None
 }
 
 /// An effect of a block, and the `else_if` and `else` that belong to it if it is an `if`.
@@ -320,11 +320,11 @@ fn Telling.attached(telling: Telling, mut w: Work, items: [content.parser.Item],
 /// Where the conditions of a block stand: the first `limit` that has any.
 fn Telling.limit(telling: Telling, mut w: Work, items: [content.parser.Item]) -> Option<u64> fails { content.Refused } {
     telling.wake(mut w)?
-    for at in 0..items.len() { if items[at].keyword_is("limit") && telling.has_conditions(mut w, children(items[at]))? { return .Some(at) } }
+    for at in 0..items.len() { if items[at].keyword_is("limit") && telling.has_conditions(mut w, children(items[at]) ?? [])? { return .Some(at) } }
     .None
 }
 /// The conditions there. `limit` can't hand them out itself: the compiler takes a list from a function that changes `w` for a part of `w`.
-fn conditions_at(items: [content.parser.Item], place: Option<u64>) -> [content.parser.Item] from { items } { if place is .Some(at) { children(items[at]) } else { NO_ITEMS } }
+fn conditions_at(items: [content.parser.Item], place: Option<u64>) -> [content.parser.Item] from { items } { if place is .Some(at) { children(items[at]) ?? items[..0] } else { items[..0] } }
 fn Telling.condition(telling: Telling, mut w: Work, items: [content.parser.Item], scopes: script.triggers.Scopes) -> script.triggers.Eval {
     let place = telling.limit(mut w, items) catch { content.Refused { why } => return script.triggers.Eval.unknown(w.e.notes.refuse(why)) }
     telling.evaluate(mut w, conditions_at(items, place), scopes) catch { content.Refused { why } => script.triggers.Eval.unknown(w.e.notes.refuse(why)) }
@@ -334,7 +334,7 @@ fn Telling.branch(telling: Telling, mut w: Work, items: [content.parser.Item], e
     for part in 0..entry.branches.len() + 1 {
         let at = if part == 0 { entry.at } else { entry.branches[part - 1] }
         if items[at].keyword_is("else") { return .Some(at) }
-        match telling.condition(mut w, children(items[at]), scopes) {
+        match telling.condition(mut w, children(items[at]) ?? [], scopes) {
             .True => return .Some(at)
             .False => ()
             .Unknown(reasons) => {
@@ -431,10 +431,10 @@ priv fn Telling.begin_scripted(telling: Telling, mut w: Work, item: content.pars
 
 /// `random = { chance = .. }`.
 priv fn Telling.begin_random(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
-    let chance = rounded(telling.scoped_value(mut w, scalar_field(children(item), "chance") ?? b"0", scopes)?)
+    let chance = rounded(telling.scoped_value(mut w, scalar_in(item, "chance") ?? b"0", scopes)?)
     let text = "${tabs(indent)}${telling.texts.localised_with("RANDOM_EFFECT", [("CHANCE", .Fixed5(chance.to_i64() * 1000))])?}"
     let inside = telling.inside_or_refused(mut w, item)
-    let several = telling.adds_several(mut w, inside.items(item))
+    let several = telling.adds_several(mut w, inside.items(item) ?? [])
     if several { newline(mut text) }
     Into.block(at, inside, scopes, if several { indent + 1 } else { 0 }, .Chance(text))
 }
@@ -462,9 +462,9 @@ priv fn Telling.choices(telling: Telling, mut w: Work, item: content.parser.Item
     for member in members {
         let operand = key_bytes(member)
         let weight = if telling.scoped_exists(mut w, operand, scopes)? { telling.scoped_value(mut w, operand, scopes)? } else { 0 }
-        for modifier in children(member) {
+        for modifier in (children(member) ?? []) {
             if !modifier.keyword_is("modifier") { continue }
-            let fields = children(modifier)
+            let fields = children(modifier) ?? []
             let conditions = without(fields, ["factor", "add"])
             match telling.evaluate(mut w, conditions, scopes)? {
                 .True => {
@@ -531,7 +531,7 @@ priv fn Telling.all_choices(telling: Telling, mut w: Work, mut choice: Choice) f
 
 /// A loop over the scopes in an array. Only one with a text of its own is told, for the first of them.
 priv fn Telling.begin_loop(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let key = text_field(fields, "tooltip") ?? []
     if key.is_empty() { return .Told("") }
     let target: Option<script.triggers.Scope> = .None
@@ -556,7 +556,7 @@ priv fn Telling.begin_loop(telling: Telling, mut w: Work, item: content.parser.I
 
 /// `meta_effect`: effects that are written while they are read.
 priv fn Telling.begin_generated(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let raw: Vec<u8> = []
     if field(fields, "text") is .Some(own) {
         let .Some(bytes) = own.value.scalar() else { fail refused("meta_effect text must be read as raw text") }
@@ -595,7 +595,7 @@ fn is_whole_number(text: [u8]) -> bool {
 
 /// The text that a script puts in the place of the effects' own.
 fn Telling.override_own(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let .Some(tooltip) = field(children(item), "tooltip") else { return "" }
+    let .Some(tooltip) = field_in(item, "tooltip") else { return "" }
     if tooltip.value.scalar() is .Some(key) && content.parser.c_string(key).is_empty() { return "" }
     telling.custom_tooltip(mut w, tooltip, scopes)?
 }
@@ -605,7 +605,7 @@ priv fn Telling.begin_context(telling: Telling, mut w: Work, item: content.parse
     let .Some(found) = telling.context_header(mut w, item, scopes)? else { return .Told("") }
     let (selected, header) = move found
     if w.concise is .Some(own) && selected.this is .Project { owner, id } && own == (owner, id) { header = "" }
-    let items = children(item)
+    let items = children(item) ?? []
     let inner: u64 = 0
     if !header.is_empty() {
         let before = w.refusals.len()
@@ -665,14 +665,14 @@ priv fn Telling.inside_says_several(telling: Telling, mut w: Work, items: [conte
         }
     }
     if own == CHARACTER_ROSTER || Going.of(own) is .Some(_) { return true }
-    if own == LOOP_SCOPES { return scalar_field(children(item), "tooltip") is .Some(key) && !key.is_empty() }
+    if own == LOOP_SCOPES { return scalar_in(item, "tooltip") is .Some(key) && !key.is_empty() }
     if own == CONDITIONAL {
         let .Some(at) = telling.branch(mut w, items, entry, scopes) else { return false }
         let inside = telling.inside_or_refused(mut w, items[at])
-        return telling.says_several(mut w, inside.items(items[at]), scopes)
+        return telling.says_several(mut w, inside.items(items[at]) ?? [], scopes)
     }
     let inside = telling.inside_or_refused(mut w, item)
-    telling.says_several(mut w, inside.items(item), scopes)
+    telling.says_several(mut w, inside.items(item) ?? [], scopes)
 }
 
 /// The effect's own words. Nothing: it is unknown or not reproduced, which is refused, and nothing inside it is told either.
