@@ -108,16 +108,20 @@ priv fn skill_in(values: facts.rules.LeaderTraitValues, name: str) -> i32 {
     0
 }
 
+/// A `Fixed` has no zeros at its end, so 0.025 has three decimals and 5 has none.
+fn units_with_five(own: value.number.Fixed) -> game.number.Wide {
+    let units = own.units()
+    for _ in own.scale()..5 { units = units.wrapping_mul(game.number.Wide.from_i64(10)) }
+    units
+}
 /// A line's value for the column, with five decimals.
 priv fn figure_with_five(own: value.Value<value.number.Fixed>) -> facts.kit.Figure {
     match own {
         .Known(held) => {
-            let units = if held.scale() == 5 { held.units() } else { held.units().wrapping_mul(game.number.Wide.from_i64(100_000)) }
-            facts.kit.Figure.of(units)
+            facts.kit.Figure.of(units_with_five(held))
         }
         .Part { value: held, reason, bound } => {
-            let units = if held.scale() == 5 { held.units() } else { held.units().wrapping_mul(game.number.Wide.from_i64(100_000)) }
-            .Incomplete { units: units.to_i64_wrapping(), remark: if bound == .AtLeast { .AtLeast } else { .Partial }, why: reason.text().to_owned() }
+            .Incomplete { units: units_with_five(held).to_i64_wrapping(), remark: if bound == .AtLeast { .AtLeast } else { .Partial }, why: reason.text().to_owned() }
         }
         .Absent { gap, reason } => .None { remark: match gap { .Pending => .Pending, .NotRecorded => .NotRecorded, .NotApplicable => .NotApplicable }, why: reason.text().to_owned() }
     }

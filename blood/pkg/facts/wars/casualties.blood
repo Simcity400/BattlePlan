@@ -354,7 +354,7 @@ pub fn casualty_totals(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
     let totals: view facts.kit.TableAt = tables.at(facts.kit.CASUALTY_TOTALS)
     for place in 0..now.len() {
         let own = sums[place]
-        if now[place].standing == .Unseen || (!own.fought && !now[place].is_live()) { continue }
+        if now[place].standing == .Unseen || (!own.fought && !entry.countries.is_shown(now[place], desk, place)) { continue }
         let one = entry.countries.list[place]
         answer.keys.push(facts.kit.RowKey { high: one.slot.to_u64(), low: one.ordinal.to_u64() })
         entry.countries.push_id(now[place], found.tags, found.holders, place, mut answer)
@@ -391,7 +391,7 @@ pub fn casualty_pairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: rec
     if casualties_refused(tables, "Casualties between countries are") is .Some(why) { return facts.kit.Answer.refused(at, [0, 0, 0, 0, 0], why) }
     let now = entry.countries.at(found.holders, found.tags, desk, at.hour)
     let short: Vec<bool> = [entry.short_from[place] <= at.hour for place in 0..now.len()]
-    let is_owner: Vec<bool> = [one.is_live() for one in now]
+    let is_owner: Vec<bool> = [entry.countries.is_shown(now[place], desk, place) for place in 0..now.len()]
     let sums: Vec<PairSums> = Vec.filled(entry.pairs.len(), PairSums { fought: false, dealt: .Some(game.number.Wide.ZERO) })
     entry.each_life(tables.at(facts.kit.CASUALTY_LIFETIMES), found, at.hour, { life, held =>
         if held.lower {

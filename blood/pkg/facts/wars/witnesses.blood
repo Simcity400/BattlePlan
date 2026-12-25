@@ -216,6 +216,9 @@ enum Standing { Unseen, Plain, Beside, Gone, GoneTwin }
 struct CountryNow { standing: Standing, last: i32, stretch: u32 }
 fn CountryNow.is_live(now: CountryNow) -> bool { now.standing == .Plain || now.standing == .Beside }
 
+/// Whether a country that never fought has a row all the same: it stands at the hour, and its place is not one that is only kept free.
+fn LineCountries.is_shown(countries: LineCountries, now: CountryNow, desk: facts.shared.Desk, place: u64) -> bool { now.is_live() && desk.shows(countries.list[place].slot) }
+
 /// How all countries stand at an hour, by their places. In a frame: one pass over some hundred countries, beside those that the desk has.
 fn LineCountries.at(countries: LineCountries, holders: [FoundHolder], tags: [Vec<u8>], desk: facts.shared.Desk, hour: i32) -> Vec<CountryNow> {
     let all: Vec<CountryNow> = Vec.with_capacity(countries.list.len())

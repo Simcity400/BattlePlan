@@ -13,6 +13,7 @@ import sys
 
 SEEN = 9
 UNREAD = re.compile(r"game content|^Country identities are read only|no game$|^Line battalions and support companies cannot be told apart|^The recording's names do not hold how")
+DECIDED = {("production.produced-models", "payload")}   # made from the figure columns when somebody asks (notes/units/F5.md)
 NAMELESS = (("notApplicable", "This dataset holds no name column, so its rows are named by their key only."),)
 
 
@@ -23,7 +24,7 @@ def cell(value, reasons):
     if isinstance(value, (int, float)):
         return round(float(value), SEEN)
     if isinstance(value, list):
-        return tuple(cell(one, reasons) for one in value)
+        return tuple(cell(one, reasons) for one in value) or None
     said = {key: held for key, held in value.items() if key != "reason"}
     if "reason" not in value:
         return tuple((kind, reasons[at] if isinstance(at, int) else at) for kind, at in said.items())
@@ -36,7 +37,7 @@ def own_cell(value):
         reason = value.get("reason")
         said = [(kind, own_cell(held)) for kind, held in value.items() if kind != "reason"]
         return (*said, reason) if reason is not None else tuple(said)
-    return tuple(own_cell(one) for one in value) if isinstance(value, list) else cell(value, [])
+    return (tuple(own_cell(one) for one in value) or None) if isinstance(value, list) else cell(value, [])
 
 
 def is_unread(value):
@@ -70,10 +71,25 @@ def own_log(reply):
     return gaps, {row["position"]: (row["id"], row["born"], row["amended"], [{name: own_cell(held) for name, held in line.items()} for line in row["cells"]]) for row in reply["occurrences"]}
 
 
+def sums_at(hour, row):
+    """A sum that a rate raises is kept as it stood when the rate changed last (`since`). Both sides say what it is at the hour, and may
+    name another such hour: the app takes one an hour later where a rate begins."""
+    since = row.get("since")
+    if not isinstance(since, float) or not any(name.startswith("banked:") for name in row):
+        return row
+    row = {name: held for name, held in row.items() if name != "since"}
+    for name in [name for name in row if name.startswith("banked:")]:
+        rate = row.get(name.removeprefix("banked:"))
+        if isinstance(rate, float) and isinstance(row[name], float):
+            row[name] += rate * 100_000 * (hour - since)
+    return row
+
+
 class Found:
     """What differs in one answer, by what it is; and how many cells wait for the game's files, by column."""
 
-    def __init__(self):
+    def __init__(self, dataset):
+        self.dataset = dataset
         self.wrong, self.unread = collections.defaultdict(list), collections.Counter()
 
     def note(self, what, where, own, other):
@@ -82,7 +98,7 @@ class Found:
     def cells(self, where, ours, theirs):
         for name, other in theirs.items():
             own = ours.get(name, "no such column")
-            if own == other or name == "name" and other == NAMELESS:
+            if own == other or name == "name" and other == NAMELESS or (self.dataset, name) in DECIDED:
                 continue
             if is_unread(own) or own is None and (isinstance(other, str) and ("/" in other or other.startswith(("#", "series ")))):
                 self.unread[name] += 1
@@ -90,8 +106,8 @@ class Found:
                 self.note(f"column {name}", where, own, other)
 
 
-def differences(hour, ours, theirs):
-    out = Found()
+def differences(hour, ours, theirs, free):
+    out = Found(json.loads(theirs)["dataset"] if theirs.startswith("{") else "")
     if not theirs.startswith("{") or not ours.startswith("{"):
         if theirs.startswith("{") or ours.startswith("{"):
             out.note("refused by one side", "", ours[:200], theirs[:200])
@@ -149,7 +165,8 @@ def differences(hour, ours, theirs):
             if slot.isdigit():
                 by_part[int(slot), int(part or 0)] = cells
         for key, row in rows.items():
-            mine = by_part.get((int(row["slot"] or 0), int(row["part"] or 0)))
+            # A row that is no country's has no slot: a faction is found by its number.
+            mine = by_part.get((int(row["key"]), 0) if row["slot"] is None else (int(row["slot"]), int(row["part"] or 0)))
             names = [name for name in figures if row[name] is not None or mine and mine.get(name) is not None]
             if mine is None:
                 out.note("rows of the app alone", key, None, {name: row[name] for name in names})
@@ -160,7 +177,9 @@ def differences(hour, ours, theirs):
                     out.note(f"figure {name}", key, held, row[name])
         return out
     for key in rows.keys() - own.keys():
-        out.note("rows of the app alone", key, None, rows[key])
+        # The app keeps rows of places that are only kept free for a country, out of what the recorder stored; ours has none for them.
+        if not is_kept_free(key, free):
+            out.note("rows of the app alone", key, None, rows[key])
     for key in own.keys() - rows.keys():
         out.note("rows of ours alone", key, own[key], None)
     order, order2 = [key for key in own if key in rows], [key for key in rows if key in own]
@@ -170,8 +189,31 @@ def differences(hour, ours, theirs):
     if ours["breakdown"] and is_unread(ours["breakdown"]):
         rows = {key: {name: held for name, held in row.items() if not name.startswith("part:")} for key, row in rows.items()}
     for key in order2:
-        out.cells(key, own[key], rows[key])
+        out.cells(key, sums_at(hour, own[key]), sums_at(hour, rows[key]))
     return out
+
+
+def is_kept_free(key, free):
+    slot = re.match(r"[A-Z0-9]{3}#(\d+)(/|$)", key) or re.match(r"\?>(\d+)>", key)
+    return bool(slot) and int(slot[1]) in free
+
+
+def kept_free(rust, history):
+    """The places that hold no country, by the hours of a history: those of 1 to 439 that `world.holders` does not list."""
+    folder = rust / f"world.holders[appearance=latest]@{history}"
+    if not folder.is_dir():
+        return {}
+    held = {path.name: {int(float(row[5])) for row in json.loads(path.read_text(encoding="utf-8"))["readings"][0].get("rows", [])} for path in folder.iterdir()}
+    return {name: set(range(1, 1000)) - slots for name, slots in held.items()}
+
+
+def place_of(ours, name):
+    """Where ours is. A dataset with too many ways to ask it for all of them stands under the app's bare name with every choice left alone, and
+    under ours with the choices spelled out."""
+    title, _, history = name.rpartition("@")
+    if "[" in title or (ours / name).is_dir():
+        return ours / name
+    return next(iter(ours.glob(f"{title}[[]*@{history}")), ours / name)
 
 
 def main():
@@ -182,15 +224,17 @@ def main():
     asked.add_argument("--only", default="")
     asked = asked.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    equal, wrong, absent, waiting = 0, 0, [], collections.Counter()
+    equal, wrong, absent, waiting, free = 0, 0, [], collections.Counter(), {}
     for folder in sorted(path for path in asked.rust.iterdir() if path.is_dir() and path.name.startswith(asked.only)):
+        history = folder.name.rpartition("@")[2]
+        free.setdefault(history, kept_free(asked.rust, history))
         found, unread, answers, same = collections.defaultdict(list), collections.Counter(), 0, 0
         for path in sorted(folder.iterdir()):
-            mine = asked.ours / folder.name / path.name
+            mine = place_of(asked.ours, folder.name) / path.name
             if not mine.is_file():
                 continue
             answers += 1
-            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), path.read_text(encoding="utf-8"))
+            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), path.read_text(encoding="utf-8"), free[history].get(path.name, set()))
             same += not one.wrong
             unread.update(one.unread)
             for what, places in one.wrong.items():
