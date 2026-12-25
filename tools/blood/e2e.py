@@ -55,7 +55,8 @@ refused: a row of map modes is measured "against" the picture before the first o
 at the pointer, or anywhere if the app itself names the card it shows, and after anything else somewhere. A
 picture that shows nothing is refused, unless it says "same", and one that says so is refused when it shows something. So a
 hover needs a picture right before it, and a click at a place one from the same page or the same view of the map, also when
-it is the first of the script. A row that lights up under the pointer counts as something new too, so look at what is kept.
+it is the first of the script. What else led to a new view, a click by name, a key, a switch, may have done nothing there: `shows`
+names it. A row that lights up under the pointer counts as something new too, so look at what is kept.
 
 CASE.kept.json beside the script holds, for each look, the hash of all that was kept, the program, script and card it is from,
 and what each picture showed. Nothing is judged by a folder that does not have those hashes, or by one kept from another
@@ -112,8 +113,6 @@ AT_POINTER = 60
 CARD = 300
 LEAST = 150
 TOO_MUCH = 0.5
-PROFILE = SCRIPTS / "profile.json"
-APP_FOLDER = "BattlePlan" if os.name == "nt" else "battleplan"
 GRAPHICS = {"multi_sampling": "4", "draw_sky": "yes", "high_gfx_shaders": "yes"}
 NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
@@ -138,10 +137,10 @@ def user_folder(stack, folder):
 
 def called(words, named=False):
     """What a step is to `shown`: the command's own name, but a command that brings a new view of the map is `move`, and a click
-    at a place, where nothing says that something was hit, is `click at`."""
+    at a place, where nothing says that something was hit, is `click at`, wherever its options stand."""
     if words[1] == "map" and {"--move", "--frame"} & set(words):
         return "move"
-    return "click at" if words[1] == "click" and not named and words[2].startswith(("at:", "map:")) else words[1]
+    return "click at" if words[1] == "click" and not named and any(word.startswith(("at:", "map:")) for word in words[2:]) else words[1]
 
 
 class App:
@@ -236,21 +235,10 @@ class App:
             self.lines.put(line)
         self.lines.put(b"")
 
-    def profile(self):
-        """Writes the settings the session starts with. They name the content stack, because the app looks up what this
-        computer's user has as soon as one of the two folders is missing, whatever is set later. PROFILE is what a session
-        writes by itself."""
-        folder = self.data / APP_FOLDER
-        folder.mkdir()
-        settings = json.loads(PROFILE.read_text(encoding="utf-8"))
-        settings["document"]["folders"] = {"game": str(self.stack["game"])}
-        (folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-        (folder / "folders.json").write_text(json.dumps({"version": 1, "recordings": None, "user": str(self.stack["user"])}), encoding="utf-8")
-
     def __enter__(self):
         try:
             wide, high = self.size
-            self.profile()
+            compare.profile(self.data, self.stack)
             started = self.told(["session", "start", "e2e", "--from-profile", "--size", f"{wide}x{high}", "--scale", self.scale, "--scheme", self.scheme, "--idle", str(MINUTES)], keep=False)
             self.session, self.card, self.process = True, started.get("gpu"), at_rest.Program(started["pid"])
             used = json.loads(Path(self.own(["app", "state", "--debug"])["path"]).read_text(encoding="utf-8"))["app"]["settings"]
@@ -557,7 +545,7 @@ def shown(notes, folder, alone):
             told[name] = "a click at a place, measured against nothing"
             wrong.append(f"{name} follows a click at a place that has no picture before it in the same view, so nothing shows that it met something")
         elif unlike:
-            told[name] = "the first of its kind, measured against nothing" + (": look whether the click before it did something" if "click" in note["steps"] else "")
+            told[name] = "the first of its kind, measured against nothing"
         else:
             wanted = base[0] if still is None or base[3] == note["clock"] else numpy.where(base[1][:, :, None], base[0], still)
             new = agree.changed(seen, wanted)
@@ -577,6 +565,8 @@ def shown(notes, folder, alone):
                 wrong.append(f"{name} can't be measured: the steps before had changed most of the map, which has moved since; take it still, or earlier")
             elif (there >= least) == note["same"]:
                 wrong.append(f"{name} {'says that nothing changes, but shows' if note['same'] else 'shows nothing new, only'} {told[name]}")
+        if (unlike or NEW_VIEWS & set(note["steps"])) and (unseen := [step for step in dict.fromkeys(note["steps"]) if step not in {*NEW_VIEWS, "hover"}]):
+            told[name] += f"; look whether {', '.join(unseen)} before it did something"
         taken[name.partition("-")[2].removesuffix(".png")] = (seen, covered, note["map"], note["clock"])
         if not hovers:
             base = (seen, covered, note["map"], note["clock"])

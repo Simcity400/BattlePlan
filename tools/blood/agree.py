@@ -4,6 +4,9 @@ Used by compare.py and e2e.py. An answer is a folder of files. Text (.txt, .tsv,
 line and has to have the same bytes, a picture (.png) pixel by pixel, anything else byte by byte. A file that only one side
 has is a difference, and so is an answer that holds nothing.
 
+JSON often writes a whole answer as one line, so there each value counts as a line (`lines`): what is allowed to differ covers
+one value and never the thousands beside it.
+
 Two runs of the Rust program may differ by chance, and then ours may show either (`keep_versions`). Nothing is believed to be
 chance until somebody has looked at it and said what it is: {"why": TEXT} allows rounding, up to one texel in a thousand (CHANCE)
 by no more than two steps of 255 (STEPS), and NAME or "*" with a list of places allows any difference inside those.
@@ -17,7 +20,11 @@ import zlib
 
 import numpy
 
-TEXT = {".txt", ".tsv", ".json", ".jsonl", ".csv"}
+JSON = {".json", ".jsonl"}
+TEXT = {".txt", ".tsv", ".csv", *JSON}
+LINES = re.compile(rb"[^\n]*\n|[^\n]+")
+VALUES = re.compile(rb'"(?:[^"\\]++|\\.)*+"|[\[{](?![\]}\r\n])|,(?![\r\n])|(?<![\[{\s])(?=[\]}])')
+ESCAPED = re.compile(rb"\\.")
 SHOWN = 400
 VERSION = re.compile(r"\.or\d*$")
 CHANCE = 0.001
@@ -62,40 +69,56 @@ def around(ours, theirs):
     return f"\n      ours   {lead}{cut(ours[start:])}\n      theirs {lead}{cut(theirs[start:])}"
 
 
+def lines(held, values=False):
+    """The lines of a text, each with its end. With `values` a line of JSON is taken apart as well, before a bracket that closes,
+    behind one that opens and behind a comma, and a table that stands in a text behind each of its rows. Nothing is lost: the
+    pieces together are the same bytes, so a space or a line end more is still a difference."""
+    whole = LINES.findall(held)
+    if not values:
+        return whole
+    pieces = []
+    for line in whole:
+        cuts = [0]
+        for found in VALUES.finditer(line):
+            if found[0][:1] != b'"':
+                cuts.append(found.end())
+            elif b"\\n" in found[0]:
+                cuts += [found.start() + one.end() for one in ESCAPED.finditer(found[0]) if one[0] == b"\\n"]
+        pieces += [line[start:end] for start, end in zip(cuts, [*cuts[1:], len(line)]) if start < end]
+    return pieces
+
+
 def text(ours, theirs, name, allowed=()):
     """`allowed` are (pattern, used) pairs: a line of either side that a pattern matches whole is left out on that side,
-    and `used` counts it. A last line without its end is one difference more."""
-    found = Found()
-    sides, ends = [], []
-    for side in (ours, theirs):
-        lines = side.split(b"\n")
-        ends.append(lines[-1] == b"")
-        if ends[-1]:
-            lines.pop()
-        if allowed:
-            kept = []
-            for line in lines:
-                shown = line.decode("utf-8", "replace")
-                rule = next((rule for rule in allowed if rule[0].fullmatch(shown)), None)
-                if rule is None:
-                    kept.append(line)
-                else:
-                    rule[1][0] += 1
-            lines = kept
-        sides.append(lines)
-    left, right = sides
-    found.add("lines", max(len(left), len(right)))
-    if left == right:
-        found.part(ends[0] != ends[1], f"{name}: only {'ours' if ends[0] else 'theirs'} ends its last line")
+    and `used` counts it. In JSON each value is a line. A line without its end is another line."""
+    found, valued = Found(), Path(name).suffix in JSON
+    if ours == theirs and not allowed:
+        found.add("bytes of JSON" if valued else "lines", len(ours) if valued else ours.count(b"\n") + (ours[-1:] not in (b"", b"\n")))
         return found
+    sides = []
+    for side in (ours, theirs):
+        kept = []
+        for line in lines(side, valued):
+            shown = line.removesuffix(b"\n").decode("utf-8", "replace") if allowed else ""
+            rule = next((rule for rule in allowed if rule[0].fullmatch(shown)), None)
+            if rule is None:
+                kept.append(line)
+            else:
+                rule[1][0] += 1
+        sides.append(kept)
+    left, right = sides
+    what = "value" if valued else "line"
+    found.add("bytes of JSON" if valued else "lines", max(sum(map(len, side)) if valued else len(side) for side in sides))
     parted = [at for at, (one, other) in enumerate(zip(left, right)) if one != other]
     if parted:
         at = parted[0]
-        found.part(len(parted), f"{name}, line {at + 1}:{around(left[at].decode('utf-8', 'replace'), right[at].decode('utf-8', 'replace'))}")
+        one, other = (side[at].removesuffix(b"\n").decode("utf-8", "replace") for side in sides)
+        whose = "ours" if left[at].endswith(b"\n") else "theirs"
+        found.part(len(parted), f"{name}: only {whose} has a line end after {what} {at + 1}" if one == other else f"{name}, {what} {at + 1}:{around(one, other)}")
     if len(left) != len(right):
         at = min(len(left), len(right))
         longer, whose = (left, "ours") if len(left) > len(right) else (right, "theirs")
-        found.part(abs(len(left) - len(right)), f"{name}: only {whose} goes on after line {at}: {cut(longer[at])}")
+        found.part(abs(len(left) - len(right)), f"{name}: only {whose} goes on after {what} {at}: {cut(longer[at].rstrip())}")
     return found
 
 

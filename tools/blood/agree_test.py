@@ -1,4 +1,5 @@
 """One wrong value in each kind of answer is found, named and counted (python tools/blood/agree_test.py)."""
+import json
 import struct
 import tempfile
 import unittest
@@ -89,6 +90,39 @@ class Agree(unittest.TestCase):
         self.assertEqual(allowed[0][1][0], 2)
         self.assertEqual(self.folders({"a.txt": b"1\nnot made by us\n"}, {"a.txt": b"1\nmade by them\n"}, agree.rules([{"line": r"made by \w+"}])).differ, 1)
 
+    def test_an_allowed_value_of_a_reply_in_one_line_covers_no_other(self):
+        theirs = b'{"ok":true,"result":{"from":7,"rows":[[1,"a, b"],[2,"c"]],"gaps":2,"keys":[]}}\n'
+        ours = theirs.replace(b'"gaps":2', b'"gaps":3')
+        for line in ('.*"gaps":.*', '"gaps":[23],'):
+            allowed = agree.rules([{"line": line}])
+            self.assertEqual(self.folders({"reply.json": ours}, {"reply.json": theirs}, allowed).differ, 0)
+            self.assertEqual(allowed[0][1][0], 2)
+            for old, new in ((b'"from":7', b'"from":null'), (b'"c"', b'"d"'), (b"true", b"false"), (b"[2,", b"[3,"), (b"]]", b"],[]]"), (b"[]}", b"null}"), (b'"a, b"', b'"a,b"')):
+                self.assertIn(old, ours)
+                self.assertTrue(self.folders({"reply.json": ours.replace(old, new)}, {"reply.json": theirs}, agree.rules([{"line": line}])).differ, new)
+        self.assertIn("value 7:", self.folders({"reply.json": theirs.replace(b"[1,", b"[9,")}, {"reply.json": theirs}).first)
+
+    def test_an_allowed_row_of_a_table_in_a_reply_covers_no_other(self):
+        theirs = b'{"csv":"hour,value\\n1,C:\\\\new\\n2,\\"x\\"\\n","unmatchedKeys":[]}'
+        rules = lambda: agree.rules([{"line": "1,.*"}])
+        self.assertEqual(self.folders({"reply.json": theirs.replace(b"new", b"old")}, {"reply.json": theirs}, rules()).differ, 0)
+        self.assertEqual(self.folders({"reply.json": theirs.replace(b"2,", b"3,")}, {"reply.json": theirs}, rules()).differ, 1)
+
+    def test_a_text_taken_apart_is_the_same_bytes(self):
+        value = {"a": [], "b": {}, "c": [{"d": "x\ny\\n\"z", "e": [1, [2.5, None]]}], "f": "[{,}]"}
+        texts = [json.dumps(value, **way).encode() + end for way in ({}, {"indent": 2}, {"separators": (",", ":")}) for end in (b"", b"\n", b"\r\n", b"\n\n")]
+        texts += [b'{"cut":"in the mid', b"]]}}[[,,", b'\n\n{\n"a"\n}', b"\xff\x00{\r}", b""]
+        for text in texts:
+            for values in (False, True):
+                pieces = agree.lines(text, values)
+                self.assertEqual((b"".join(pieces), b"" in pieces), (text, False))
+        self.assertEqual(agree.lines(b'{"a":[1,{"b":"c,d"}],"e":{}}\n', True), [b"{", b'"a":[', b"1,", b"{", b'"b":"c,d"', b"}", b"],", b'"e":{}', b"}\n"])
+        pretty = json.dumps({"a": [1, {}], "b": "x, {y}"}, indent=2).encode()
+        self.assertEqual(agree.lines(pretty, True), agree.lines(pretty))
+        for at, one in enumerate(texts):
+            for other in texts[at + 1:]:
+                self.assertTrue(one == other or self.folders({"a.json": one}, {"a.json": other}).differ, (one, other))
+
     def test_masking_takes_out_only_what_stands_at_the_named_place(self):
         value = {"build": "x", "result": [{"path": "C:/run/a", "ref": 1, "game": {"build": "1.20.2", "ref": 2}}]}
         self.assertEqual(agree.masked(value, {"build", "result[].ref"}, [("C:/run", "(run)")]),
@@ -147,7 +181,7 @@ class Agree(unittest.TestCase):
     def test_a_text_has_the_same_bytes(self):
         self.assertEqual(self.folders({"a.txt": b"1\r\n2\n"}, {"a.txt": b"1\n2\n"}).differ, 1)
         found = self.folders({"a.txt": b"1\n2"}, {"a.txt": b"1\n2\n"})
-        self.assertEqual((found.differ, found.first), (1, "a.txt: only theirs ends its last line"))
+        self.assertEqual((found.differ, found.first), (1, "a.txt: only theirs has a line end after line 2"))
         self.assertEqual(self.folders({"a.txt": b"1\n2"}, {"a.txt": b"1\n2"}).differ, 0)
 
 

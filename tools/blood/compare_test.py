@@ -112,31 +112,72 @@ class Compare(unittest.TestCase):
         self.assertEqual(before[()], after[()])
         self.assertNotEqual(before[("--every-hour", "on")], after[("--every-hour", "on")])
 
-    def said(self, run, text, built=1_766_600_000):
+    def test_an_agreed_value_of_a_reply_lets_no_other_pass(self):
+        entry = {**ALLOWED, "line": '.*"(gaps|dataset)":.*'}
+        unit = self.unit([entry], kind="replies", rust=["battleplan-cli", "data", "read"])
+        theirs = b'{"result":{"branch":"b1","from":60759371,"instance":{"country":81},"dataset":"politics.feed","rows":[{"hour":1,"kind":"war"},{"hour":2,"kind":"peace"}],"gaps":0}}\n'
+        judged = lambda ours: self.judged(unit, {"reply.json": ours, "exit.txt": b"0\n"}, {"reply.json": theirs, "exit.txt": b"0\n"})
+        ours = theirs.replace(b'"gaps":0', b'"gaps":1')
+        self.assertIn("left out 4 lines, but it was agreed for 2", judged(ours).first)
+        entry["lines"] = 4
+        unit = self.unit([entry], kind="replies", rust=["battleplan-cli", "data", "read"])
+        self.assertEqual(judged(ours).differ, 0)
+        for old, new in ((b'"b1"', b"null"), (b"60759371", b"null"), (b'{"country":81}', b"null"), (b'{"hour":1,"kind":"war"},', b""), (b'"peace"', b'"war"'), (b'"politics.feed"', b"[1]")):
+            self.assertIn(old, ours)
+            self.assertTrue(judged(ours.replace(old, new)).differ, new)
+
+    def said(self, run, text, built=1_766_600_000, beside=""):
         """What compare keeps of a reply by a program that was built at that second and works in the folder `run`."""
         folder = self.home / run
         folder.mkdir()
         app = folder / f"battleplan{reference.EXE}"
         app.write_bytes(b"")
         os.utime(app, (built, built))
-        text = text.replace("FOLDER", json.dumps(str(folder))[1:-1]).replace("BUILT", str(built))
-        with mock.patch.object(compare, "ran", lambda *_: mock.Mock(returncode=0, stdout=text.encode(), stderr=b"")):
+        text, beside = (one.replace("FOLDER", json.dumps(str(folder))[1:-1]).replace("BUILT", str(built)) for one in (text, beside))
+        with mock.patch.object(compare, "ran", lambda *_: mock.Mock(returncode=0, stdout=text.encode(), stderr=beside.encode())):
             compare.reply(folder / f"battleplan-cli{reference.EXE}", [], folder, "ours", {"kind": "replies"})
-        return (folder / "answer" / "reply.txt").read_bytes()
+        return {path.name: path.read_bytes() for path in (folder / "answer").iterdir()}
 
     def test_a_reply_differs_only_in_its_folders_and_in_when_it_was_built(self):
         right = '{"build":"0.1.1+BUILT","result":{"game":{"build":"1.20.2.1 (d4f1)"},"sessions":[{"build":"1.20.2.1 (d4f1)"}],"folder":"FOLDER\\\\data"}}\n'
         theirs = self.said("theirs", right)
         self.assertEqual(self.said("later", right, 1_766_700_123), theirs)
-        self.assertIn(b"(run)", theirs)
+        self.assertIn(b"(run)", theirs["reply.json"])
+        self.assertEqual(sorted(theirs), ["beside.txt", "exit.txt", "reply.json"])
         for at, (old, new) in enumerate({'{"build":"1.20.2.1 (d4f1)"}]': '{"build":""}]', '"game":{"build":"1.20.2.1': '"game":{"build":"1.20.2.2', "0.1.1+": "+", '"result":': '"result": ',
                                          "\n": "", "1.20.2.1 (d4f1)": "0.1.1+BUILT", "0.1.1+BUILT": "0.1.1+1766600001"}.items()):
             self.assertIn(old, right)
             self.assertNotEqual(self.said(f"wrong{at}", right.replace(old, new, 1)), theirs, new)
 
-    def test_replies_kept_with_values_left_out_judge_nobody(self):
-        unit = self.unit(kind="replies", rust=["battleplan-cli", "recording", "info"])
-        self.assertNotEqual(unit.key("one"), unit.asked(["battleplan-cli", "recording", "info"]))
+    def test_what_a_program_says_beside_its_reply_is_compared(self):
+        right = '{"done":1,"of":3} FOLDER +BUILT\n'
+        theirs = self.said("theirs", "{}\n", beside=right)
+        self.assertEqual(self.said("later", "{}\n", 1_766_700_123, right), theirs)
+        for at, wrong in enumerate(("", right.replace("1", "2", 1), right + "thread main panicked at the wrong place\n")):
+            self.assertNotEqual(self.said(f"wrong{at}", "{}\n", beside=wrong), theirs)
+
+    def test_the_content_a_reply_finds_is_named_in_its_key_and_its_settings(self):
+        self.named["stack"] = {name: {"game": f"game of {name}", "mods": [], "bytes": {}} for name in ("one", "two")}
+        words = ["battleplan-cli", "data", "read"]
+        keys = {self.unit(kind="replies", rust=words, **more).key("one") for more in ({}, {"stack": "one"}, {"stack": "two"})}
+        self.assertEqual(len(keys), 3)
+        with self.assertRaisesRegex(Refused, "only replies take a `stack`"):
+            self.unit(stack="one")
+        folder = self.home / "run"
+        folder.mkdir()
+        with mock.patch.object(reference, "stack", lambda name: {"game": Path("/games") / name, "user": Path("/users") / name}), mock.patch.object(compare, "ran", lambda *_: mock.Mock(returncode=0, stdout=b"{}", stderr=b"")):
+            compare.reply(folder / "battleplan-cli", words, folder, "ours", {"kind": "replies", "stack": "two"})
+        held = [json.loads((folder / "data" / compare.APP_FOLDER / name).read_text(encoding="utf-8")) for name in ("settings.json", "folders.json")]
+        self.assertEqual((held[0]["document"]["folders"]["game"], held[1]["user"]), (str(Path("/games/two")), str(Path("/users/two"))))
+
+    def test_silence_is_no_reply(self):
+        with self.assertRaisesRegex(Refused, "gave no reply: it broke"):
+            self.said("silent", "", beside="it broke")
+
+    def test_replies_kept_with_less_judge_nobody(self):
+        words = ["battleplan-cli", "recording", "info"]
+        unit = self.unit(kind="replies", rust=words)
+        self.assertNotIn(unit.key("one"), (unit.asked(words), unit.asked(words, more=["byte for byte"])))
 
     def test_a_result_says_who_made_the_answer_it_is_judged_by(self):
         unit = self.unit()

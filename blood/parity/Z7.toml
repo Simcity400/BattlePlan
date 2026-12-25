@@ -73,6 +73,27 @@ rust = ["battleplan-cli", "schema", "recording", "info", "--pretty"]
 blood = ["schema", "recording", "info", "--pretty"]
 
 [[case]]
+name = "reply-with-rows"
+kind = "replies"
+stack = "vanilla"
+rust = ["battleplan-cli", "data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000"]
+blood = ["data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000"]
+
+[[case]]
+name = "reply-as-a-table"
+kind = "replies"
+stack = "vanilla"
+rust = ["battleplan-cli", "data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000", "--format", "csv"]
+blood = ["data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000", "--format", "csv"]
+
+[[case]]
+name = "reply-with-progress"
+kind = "replies"
+stack = "vanilla"
+rust = ["battleplan-cli", "data", "read", "{recording:fixture8}", "land.army", "--from", "60759371", "--to", "60759375", "--limit", "0", "--progress"]
+blood = ["data", "read", "{recording:fixture8}", "land.army", "--from", "60759371", "--to", "60759375", "--limit", "0", "--progress"]
+
+[[case]]
 name = "pictures-of-two-widgets"
 kind = "pictures"
 runs = 4

@@ -139,7 +139,12 @@ class Shown(unittest.TestCase):
         self.notes.clear()
         self.take(["open", "show", "click"])
         self.assertEqual(self.wrong(), [])
-        self.assertIn("look whether the click before it did something", e2e.shown(self.notes, self.seen, self.alone)[0]["1-a1.png"])
+        self.take(["click", "settings", "settings", "move"], (90, 90, 20, 12, 250))
+        self.take(["click"], (20, 20, 20, 12, 250))
+        told = e2e.shown(self.notes, self.seen, self.alone)[0]
+        self.assertIn("look whether click before it did something", told["1-a1.png"])
+        self.assertIn("look whether click, settings before it did something", told["2-a2.png"])
+        self.assertNotIn("look whether", told["3-a3.png"])
 
     def test_a_map_mode_without_effect_is_no_new_view(self):
         self.take(["map"])
@@ -158,7 +163,7 @@ class Shown(unittest.TestCase):
 
     def test_what_a_step_is_called(self):
         steps = {"app map --mode raids --report": "map", "app map --move 1,2,3": "move", "app map --frame province:3": "move", "app click at:1,2": "click at",
-                 "app click map:1,2": "click at", "app click Search": "click", "app hover at:1,2": "hover"}
+                 "app click map:1,2": "click at", "app click --double at:5,5": "click at", "app click Search --double": "click", "app hover at:1,2": "hover"}
         self.assertEqual({words: e2e.called(words.split(" ")) for words in steps}, steps)
         self.assertEqual(e2e.called(["app", "click", "at:1,2"], named=True), "click")
 

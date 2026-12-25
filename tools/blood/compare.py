@@ -19,6 +19,8 @@ blood/parity/UNIT.toml:
     blood = ["digests", "{recording:long8}"]          a command of blood/apps/parity/UNIT
     files = ["Clock.*"]                               only these files of the answer, if not all; each pattern has to name some
     minutes = 300                                     when a side counts as hanging and is ended (LONGEST, if not said)
+    stack = "campaign"                                for replies: the content that the command line finds installed. Without it
+                                                      there is none, and what needs the game says so
     runs = 4                                          for pictures: so often the Rust side draws them, and every version it
                                                       showed is kept (agree.py, keep_versions); once, if not said
     chance = { why = "", "a.png" = [[9, 9, 40, 40]] } with `runs`: what parts two runs. Without it nothing may; with it a few
@@ -26,7 +28,9 @@ blood/parity/UNIT.toml:
 
     [[allowed]]                                       a difference that is meant
     case = "digests-long8"
-    line = 'run 0 .* reason .*'                       a line of either side that this matches whole is left out
+    line = 'run 0 .* reason .*'                       a line of either side that this matches whole is left out. In JSON, which
+                                                      replies and answers write as one line, each value counts as a line,
+                                                      like "gaps":2, (agree.py, lines)
     lines = 4                                         how many, counted on both sides: any other number is a difference
     reason = "why it has to differ"
     agreed = "2026-12-24"                             the day the lead said yes, and nothing else counts as a yes
@@ -34,8 +38,9 @@ blood/parity/UNIT.toml:
 Both commands get `--out DIR` behind their words and answer in files there; the names of the files are part of the answer.
 Words may hold {recording:NAME}, {hours:NAME}, {game:STACK}, {user:STACK}, {cache}, a folder that is empty at first, and
 {answer:CASE}, the Rust side's answer to another case of the unit, for input that both sides need. No input may come
-from our side. In a case of kind `replies` both sides are the command line itself: every byte it says and its exit code are the
-answer, but for the folders of the run and the second in which the program was built.
+from our side. In a case of kind `replies` both sides are the command line itself: every byte of its reply (reply.json), every
+byte it says beside it (beside.txt: progress, complaints) and how it ends (exit.txt) are the answer, but for the folders of the
+run and the second in which the program was built. `files` leaves out beside.txt where it tells how fast the computer was.
 In one of kind `passes` the Rust side is the exporter's viewer, and `passes` names the render passes to write down by their
 labels: our side takes inputs/ of that answer and draws picture.png and scene.rgba16f, so `files` names those two.
 
@@ -86,6 +91,8 @@ KINDS = {
     "replies": "JSON of the command line",
 }
 HOURS = ROOT / "blood" / "parity" / "hours"
+PROFILE = ROOT / "blood" / "e2e" / "profile.json"
+APP_FOLDER = "BattlePlan" if os.name == "nt" else "battleplan"
 LONGEST = 180
 AGREED = re.compile(r"(the lead, )?20\d\d-\d\d-\d\d(,.*)?")
 
@@ -108,6 +115,8 @@ class Unit:
         for case in self.cases.values():
             if case["kind"] not in KINDS:
                 raise Refused(f"{case['name']}: {case['kind']} is no kind of comparison; they are {', '.join(KINDS)}")
+            if "stack" in case and case["kind"] != "replies":
+                raise Refused(f"{case['name']}: only replies take a `stack`; other commands name {{game:NAME}} and {{user:NAME}} themselves")
         for entry in self.allowed:
             if entry.get("case") not in self.cases or not entry.get("line") or not entry.get("reason") or not isinstance(entry.get("lines"), int):
                 raise Refused(f"an allowed difference names a case, its line, how many lines it covers and its reason: {entry}")
@@ -150,8 +159,10 @@ class Unit:
         return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else []), *([f"{runs} runs"] if runs > 1 else []), *more]).encode()).hexdigest()[:16]
 
     def key(self, name):
-        case = self.cases[name]
-        return self.asked(case["rust"], case.get("passes"), case.get("runs", 1), ["byte for byte"] if case["kind"] == "replies" else [])
+        case, more = self.cases[name], []
+        if case["kind"] == "replies":
+            more = ["both streams", *([reference.named()["stack"][case["stack"]][part] for part in ("game", "mods")] if "stack" in case else [])]
+        return self.asked(case["rust"], case.get("passes"), case.get("runs", 1), more)
 
     def place(self, name):
         """Where the Rust side's answer to a case is kept, or will be."""
@@ -192,7 +203,7 @@ class Unit:
         """Asks the Rust side. Its inputs are looked at again afterwards: what changed in the middle has no name."""
         words = self.cases[name]["rust"]
         answer(reference.program(words[0]), [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
-        for what, held in re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)):
+        for what, held in [*re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)), *([("game", self.cases[name]["stack"])] if "stack" in self.cases[name] else [])]:
             if what == "recording":
                 reference.recording(held)
             elif what in ("game", "user"):
@@ -243,21 +254,38 @@ def ran(program, words, environment, case, who):
             raise Refused(f"{who} had not ended after {minutes} minutes and was stopped") from None
 
 
+def profile(data, stack):
+    """Writes the settings a program of the app starts with below its `--data` folder. They name the content, because a session
+    of the app looks up what this computer's user has as soon as one of the two folders is missing, whatever is set later.
+    PROFILE is what a session writes by itself."""
+    folder = data / APP_FOLDER
+    folder.mkdir(parents=True)
+    settings = json.loads(PROFILE.read_text(encoding="utf-8"))
+    settings["document"]["folders"] = {"game": str(stack["game"])}
+    (folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    (folder / "folders.json").write_text(json.dumps({"version": 1, "recordings": None, "user": str(stack["user"])}), encoding="utf-8")
+
+
 def reply(program, words, folder, who, case):
-    """What the command line says, byte for byte, and how it ends. A refusal is an answer. Two right runs differ in the folders
-    they work in and in the second that ends the app's own build, `0.1.1+1766600000`: these are replaced by name wherever they
-    stand. No value is left out because of what it is called, for `build` is also the name of the game's version."""
+    """What the command line says on both streams, byte for byte, and how it ends. A refusal is an answer, silence is none. Two
+    right runs differ in the folders they work in and in the second that ends the app's own build, `0.1.1+1766600000`: these are
+    replaced by name wherever they stand. No value is left out because of what it is called, for `build` is also the name of the
+    game's version."""
     (folder / "answer").mkdir()
+    if "stack" in case:
+        profile(folder / "data", reference.stack(case["stack"]))
     environment = {**reference.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent)}
     done = ran(program, [*words, "--data", str(folder / "data")], environment, case, who)
-    said = done.stdout
-    for place, name in ((folder, b"(run)"), (reference.home(), b"(reference)")):
-        for written in (json.dumps(str(place), ensure_ascii=False)[1:-1], str(place), place.as_posix()):
-            said = said.replace(written.encode(), name)
-    for beside in (program, program.with_name(f"battleplan{reference.EXE}")):
-        if beside.is_file():
-            said = re.sub(rb"\+%d\b" % (beside.stat().st_mtime_ns // 10 ** 9), b"+(when it was built)", said)
-    (folder / "answer" / "reply.txt").write_bytes(said)
+    if not done.stdout:
+        raise Refused(f"{who} ended with {done.returncode} and gave no reply: {done.stderr.decode('utf-8', 'replace')[-1500:]}")
+    built = {b"%d" % (file.stat().st_mtime_ns // 10 ** 9) for file in (program, program.with_name(f"battleplan{reference.EXE}")) if file.is_file()}
+    for name, said in (("reply.json", done.stdout), ("beside.txt", done.stderr)):
+        for place, stand_in in ((folder, b"(run)"), (reference.home(), b"(reference)")):
+            for written in (json.dumps(str(place), ensure_ascii=False)[1:-1], str(place), place.as_posix()):
+                said = said.replace(written.encode(), stand_in)
+        for second in built:
+            said = re.sub(rb"\+%s\b" % second, b"+(when it was built)", said)
+        (folder / "answer" / name).write_bytes(said)
     (folder / "answer" / "exit.txt").write_text(f"{done.returncode}\n", encoding="utf-8", newline="\n")
 
 
@@ -377,7 +405,7 @@ def main(argv):
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--program", type=Path)
     parser.add_argument("--done", action="store_true")
-    asked = parser.parse_args(argv)
+    asked = parser.parse_intermixed_args(argv)
     if asked.open:
         return undecided()
     if not asked.unit:
