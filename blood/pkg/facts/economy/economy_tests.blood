@@ -186,3 +186,66 @@ test "licences are followed by their lines, of which only those that run on one 
         assert answer.ids[LICENCE_IDS + 1] == facts.kit.NameId.Number(0)
     }
 }
+
+priv const DAY_COLUMNS: [facts.kit.Field; 14] = [
+    DAY_READ, DAY_GAINED, DAY_BURNED, DAY_RECEIVED[0], DAY_RECEIVED[1], DAY_RECEIVED[2], DAY_GAINS[0], DAY_GAINS[1], DAY_GAINS[2], DAY_GAINS[3], DAY_OWN_GAIN, DAY_INCOMING, DAY_OUTGOING, DAY_LEFT_OUT
+]
+test "a fuel day tells what came in and what went out, and what was burned besides" {
+    let fuel = facts.kit.made_table([facts.kit.COUNTRY_FUEL.rows()], .Complete, [(facts.kit.key(0, 1), []), (facts.kit.key(0, 2), []), (facts.kit.key(0, 9), [])])
+    // Five units gained and one lent to the country; two burned, one of them lent on and half a one by the branches.
+    let days = facts.kit.made_table(DAY_COLUMNS, .Complete, [
+        (facts.kit.key(0, 1), cells([24, 500_000, 65_536, 40_000, 10_000, 0, 200_000, 300_000, 0, 0, 163_840, 32_768, 32_768, 0]))
+        (facts.kit.key(0, 2), cells([30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]))
+    ])
+    let tables = world_at(31, fuel_day_reads(), [fuel, days])
+    let answer = fuel_day(tables, desk_at(tables), hour_of(31))
+    assert [fuel_day_key(key) for key in answer.keys] == ["5", "6"] && answer.population.unplaced == 1
+    let german = [read_figure(answer, figure.place(), 0) for figure in [DayFigure.ReadHour, .Gained, .Net, .GainStates, .LentToIt, .ReceivedArmy, .LentByIt, .BurnedOtherwise]]
+    assert german == [(24i64, ""), (500_000i64, ""), (131_072i64, ""), (300_000i64, ""), (32_768i64, ""), (40_000i64, ""), (32_768i64, ""), (500_000_000_000_000i64, "")]
+    assert read_figure(answer, DayFigure.Unidentified.place(), 0).1 == "Every source is named"
+    assert read_figure(answer, DayFigure.ReadHour.place(), 1) == (30i64, "") && read_figure(answer, DayFigure.Gained.place(), 1).1 == "No states owned"
+    // No day was read yet, or nobody knows of any.
+    let early = world_at(31, fuel_day_reads(), [fuel])
+    assert read_figure(fuel_day(early, desk_at(early), hour_of(31)), DayFigure.Gained.place(), 0).1 == "No fuel day read yet"
+}
+
+test "lend-lease adds up over the wars of a country, and one without a history has got and given nothing" {
+    let histories = facts.kit.made_table(HISTORY_READS, .Complete, [
+        (low_key(1, 0), cells([100_000, 0, 5, 7])), (low_key(1, 1), [.Number(50_000), .Unrecorded, .Number(5), .Number(0)]), (low_key(9, 0), cells([1, 1, 1, 1]))
+    ])
+    let tables = world_at(10, lend_lease_balance_reads(), [histories])
+    let answer = lend_lease_balance(tables, desk_at(tables), hour_of(10))
+    assert [key.high for key in answer.keys] == [5, 6] && answer.population.unplaced == 1
+    assert [read_figure(answer, figure.place(), 0) for figure in [AidFigure.IndustryReceived, .IndustrySent, .FuelReceived, .FuelSent]] == [(150_000i64, ""), (0i64, HISTORY_UNREAD), (10i64, ""), (7i64, "")]
+    assert [read_figure(answer, figure, 1) for figure in 0..4u64] == [(0i64, ""), (0i64, ""), (0i64, ""), (0i64, "")]
+}
+
+priv fn brought_nothing() -> facts.all.Entry { facts.all.Entry { brought: .Nothing, lost: false } }
+test "each resource of a country has a line of its own, in whole units" {
+    let drawing = CountryParts.new(.ResourceNet)
+    let answer = facts.sweep.rows_of(resource_tables(10), facts.all.Found.nothing(0), brought_nothing(), mut drawing, [value.number.Scale.Decimal(0)], hour_of(10))
+    assert [(key.high, key.low) for key in answer.keys] == [(5u64, 3u64), (5, 4), (6, 7)]
+    assert [read_figure(answer, 0, row) for row in 0..3u64] == [(5i64, ""), (0, NET_UNREAD), (0, "")]
+}
+/// What Germany's first branch asked for and got; Italy always gets half.
+priv fn branch_tables(hour: i32, requested: i64, received: i64) -> facts.kit.Tables {
+    let consumers = facts.kit.made_table([REQUESTED, RECEIVED], .Complete, [(low_key(1, 0), cells([requested, received])), (low_key(1, 1), cells([0, 0])), (low_key(2, 0), cells([100, 50]))])
+    world_at(hour, CountryPart.FuelShare.reads(), [consumers])
+}
+test "where only one row moves only its line does, and a branch that asks for nothing has none" {
+    let scenes = [branch_tables(100, 400, 100), branch_tables(101, 400, 300), branch_tables(102, 0, 0), branch_tables(103, 400, 400)]
+    let drawing = CountryParts.new(.FuelShare)
+    let out = facts.kit.Points.new(100, 103, .None)
+    let past = facts.sweep.Past.starting(scenes[0].held)
+    for scene in scenes {
+        past.becomes(scene.hour, 100, scene.held)
+        out.hour = scene.hour
+        if past.whole { out.start_over() }
+        facts.sweep.Drawing.put_lines(mut drawing, facts.all.Found.nothing(0), brought_nothing(), mut past, mut out)
+        out.end_hour()
+        past.forget(scene.hour)
+    }
+    let (german, italian) = (out.line(5u64 << 32), out.line(6u64 << 32))
+    assert [out.held_at(german, hour) for hour in [100, 101, 102, 103]] == [facts.kit.Reading.Value(250_000), .Value(750_000), .Absent, .Value(1_000_000)]
+    assert [out.held_at(italian, hour) for hour in [100, 101, 102, 103]] == [facts.kit.Reading.Value(500_000), .Value(500_000), .Value(500_000), .Value(500_000)]
+}

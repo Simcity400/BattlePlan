@@ -1,0 +1,13 @@
+namespace views.diplomacy
+
+test "each of these views is declared as the page can use it" {
+    let known: Vec<str> = []
+    for view in DIPLOMACY_VIEWS {
+        let sheet = view.sheet()
+        assert sheet.fault() is .None
+        known.push("${sheet.kind}/${sheet.view}")
+    }
+    known.sort()
+    known.dedup()
+    assert known.len() == DIPLOMACY_VIEWS.len()
+}

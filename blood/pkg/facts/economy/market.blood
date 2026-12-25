@@ -199,23 +199,23 @@ priv fn wide_text(high: u64, low: u64) -> str {
 
 /// The rows of one deal: a key for each, the design, or nothing for a deal without any, and its amount. A design that is listed twice
 /// counts once, as it is listed last.
-priv struct DealRow { key: facts.kit.RowKey, variant: Option<u64>, amount: i64 }
-priv fn rows_of_deal(owner: u32, handle: u64, items: [record.tables.domains.economy.MarketEquipment]) -> Vec<DealRow> {
+priv struct ListedDeal { key: facts.kit.RowKey, variant: Option<u64>, amount: i64 }
+priv fn rows_of_deal(owner: u32, handle: u64, items: [record.tables.domains.economy.MarketEquipment]) -> Vec<ListedDeal> {
     let base = facts.kit.RowKey { high: (owner.to_u64() << 32) | (handle >> 32), low: handle << 32 }
-    if items.is_empty() { return [DealRow { key: base, variant: .None, amount: 0 }] }
-    if items.len() == 1 { return [DealRow { key: base, variant: .Some(items[0].variant), amount: items[0].amount_raw }] }
+    if items.is_empty() { return [ListedDeal { key: base, variant: .None, amount: 0 }] }
+    if items.len() == 1 { return [ListedDeal { key: base, variant: .Some(items[0].variant), amount: items[0].amount_raw }] }
     let sorted = items.to_vec()
     sorted.sort_by_key { item => item.variant }
-    let rows: Vec<DealRow> = []
+    let rows: Vec<ListedDeal> = []
     for at in 0..sorted.len() {
         if at + 1 < sorted.len() && sorted[at + 1].variant == sorted[at].variant { continue }
-        rows.push(DealRow { key: with_design(base, sorted[at].variant, rows), variant: .Some(sorted[at].variant), amount: sorted[at].amount_raw })
+        rows.push(ListedDeal { key: with_design(base, sorted[at].variant, rows), variant: .Some(sorted[at].variant), amount: sorted[at].amount_raw })
     }
     rows
 }
 /// The key of a row for one design of several. There is room for half of the design's number, by which designs of one campaign differ; should
 /// two of a deal not, the later one takes the next number that is free. `1..=0xffff_fffd`: the others stand for rows without a design.
-priv fn with_design(base: facts.kit.RowKey, variant: u64, before: [DealRow]) -> facts.kit.RowKey {
+priv fn with_design(base: facts.kit.RowKey, variant: u64, before: [ListedDeal]) -> facts.kit.RowKey {
     let half = (variant & 0xffff_ffff) % 0xffff_fffd + 1
     while before.any({ row => row.key.low == base.low | half }) { half = half % 0xffff_fffd + 1 }
     facts.kit.RowKey { high: base.high, low: base.low | half }
@@ -331,10 +331,10 @@ priv fn Taking.take_lease(mut taking: Taking, table: facts.kit.TableAt, row: u32
     let other = taking.party(receiver.to_u32())
     let base = facts.kit.RowKey { high: (giver.to_u64() << 32) | (handle >> 32), low: handle << 32 }
     let when = LeaseHours { last: last_hour(table.small_number(LEASE_LAST_HOUR, row) ?? 0, has_moved, sent is .Some(_) && sunk is .Some(_)), since: table.number(LEASE_ACTIVE, row) }
-    let made: Vec<DealRow> = []
+    let made: Vec<ListedDeal> = []
     for variant in variants {
         let row_key = with_design(base, variant, made)
-        made.push(DealRow { key: row_key, variant: .Some(variant), amount: 0 })
+        made.push(ListedDeal { key: row_key, variant: .Some(variant), amount: 0 })
         let (monthly, percentage, once) = (amount_in(pools[0], variant), amount_in(pools[1], variant), amount_in(pools[2], variant))
         let is_once = monthly is .None && percentage is .None && once is .Some(_)
         let schedule: facts.kit.Figure = if monthly is .Some(raw) { .Known(raw) } else if percentage is .Some(raw) { labelled(production_share(raw)) } else if is_once { labelled("Once") } else { .None { remark: .NotApplicable, why: NOT_ACTIVE } }
@@ -418,7 +418,7 @@ pub fn market_names(list: MarketList, tables: facts.kit.Tables, desk: facts.shar
             }
             .Word(_) => {
                 names.texts[design_text].push(.Some(facts.shared.plain_text("Fuel")))
-                names.arts[design_art].push(.Some(facts.kit.Art.sprite("GFX_fuel", "Fuel")))
+                names.arts[design_art].push(.Some(facts.shared.sprite("GFX_fuel", "Fuel")))
             }
             .Said(said) => { names.texts[design_text].push(.Some(facts.diplomacy.said_text(answer, said))); names.arts[design_art].push(.None) }
             .Nothing => { names.texts[design_text].push(.None); names.arts[design_art].push(.None) }
