@@ -52,6 +52,8 @@ pub struct Table {
     rows: u64
     /// One more than the highest slot that was ever used.
     slots: u64
+    /// For how many slots a new key makes room.
+    room: u64
     /// No slot below is free.
     free_from: u64
     keys: Keys
@@ -68,7 +70,7 @@ pub fn is_list(kind: record.rows.Kind) -> bool { kind is .U32List | .U64List | .
 pub fn Table.new(kinds: [record.rows.Kind]) -> Table {
     Table {
         columns: [Column { kind, numbers: Narrow.new(is_signed(kind)), bits: Flags.none(), lists: [], unrecorded: Flags.none() } for kind in kinds]
-        live: Flags.none(), rows: 0, slots: 0, free_from: 0, keys: Keys { high: Narrow.new(false), low: Narrow.new(false) }, index: KeyIndex { buckets: [], held: 0 }, frozen: Frozen { pieces: [], had_index: false }
+        live: Flags.none(), rows: 0, slots: 0, room: 0, free_from: 0, keys: Keys { high: Narrow.new(false), low: Narrow.new(false) }, index: KeyIndex { buckets: [], held: 0 }, frozen: Frozen { pieces: [], had_index: false }
     }
 }
 
@@ -141,6 +143,14 @@ pub fn key_text(key: uint.U128) -> str {
     "0x${std.text.from_utf8_lossy(digits[first..])}"
 }
 
+/// Rows will be inserted into these slots, which rise: so their keys get their room at once and not row by row. Slots far behind the others come from a damaged journal
+/// or a table with holes, and get no room before they are there.
+pub fn Table.expect(mut table: Table, slots: [u32]) {
+    if slots.is_empty() { return }
+    let end = slots[slots.len() - 1].to_u64() + 1
+    table.room = if end <= table.slots + 2 * slots.len() { end } else { 0 }
+}
+
 /// A new row whose cells are 0, missing, empty or false. The key must be new to the table.
 pub fn Table.insert(mut table: Table, slot: u64, key: uint.U128) fails { record.Invalid } {
     if slot >= SLOTS { fail record.Invalid { why: "A table: more than 4,294,967,295 rows, the format's slot width" } }
@@ -150,8 +160,9 @@ pub fn Table.insert(mut table: Table, slot: u64, key: uint.U128) fails { record.
         if held != NONE { fail record.Invalid { why: "Row key ${key_text(key)} at slot $slot is already held at slot $held" } }
     }
     if slot >= table.slots { table.slots = slot + 1 }
-    table.keys.high.set(slot, key.high_u64().to_i64(), table.slots)
-    table.keys.low.set(slot, key.low_u64().to_i64(), table.slots)
+    let room = std.num.max(table.slots, table.room)
+    table.keys.high.set(slot, key.high_u64().to_i64(), room)
+    table.keys.low.set(slot, key.low_u64().to_i64(), room)
     table.live.set(slot)
     table.rows += 1
     if table.index.is_there() { table.index.add(table.keys, slot) }
@@ -171,7 +182,7 @@ pub fn Table.delete(mut table: Table, slot: u64) -> uint.U128 fails { record.Inv
         column.numbers.set(slot, 0, table.slots)
         column.bits.clear(slot)
         column.unrecorded.clear(slot)
-        put_list(mut column.lists, slot, [])?
+        put_list(mut column.lists, slot, [], table.slots)?
     }
     key
 }
@@ -210,7 +221,7 @@ priv fn Column.set(mut column: Column, slot: u64, value: Value, slots: u64) fail
         }
         .List(bytes) => {
             if !is_list(column.kind) { fail column.refuses("list") }
-            put_list(mut column.lists, slot, bytes)?
+            put_list(mut column.lists, slot, bytes, slots)?
         }
     }
     column.unrecorded.clear(slot)
@@ -326,8 +337,8 @@ priv fn Table.swap(mut table: Table, a: u64, b: u64) fails { record.Invalid } {
         column.unrecorded.swap(a, b)
         let first = list_at(column.lists, a).to_vec()
         let second = list_at(column.lists, b).to_vec()
-        put_list(mut column.lists, a, second)?
-        put_list(mut column.lists, b, first)?
+        put_list(mut column.lists, a, second, 0)?
+        put_list(mut column.lists, b, first, 0)?
     }
 }
 
