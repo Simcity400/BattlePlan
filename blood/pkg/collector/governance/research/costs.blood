@@ -35,7 +35,7 @@ fn Costs.new() -> Costs {
     }
 }
 
-/// A stretch of the countries, and how their modifiers are read. `has_roster`: the hooks stand, so the groups that a country shares its research with are listed too. `has_grants`: the bonuses that it hasn't spent yet as well.
+/// A stretch of the countries, and how their modifiers are read. `has_roster`: the hooks stand and a scripted map asks for them, so the groups that a country shares its research with are listed too. `has_grants`: the bonuses that it hasn't spent yet as well.
 struct CostsJob { game: u64, countries: Vec<engine.memory.Country>, has_roster: bool, has_grants: bool }
 struct CostsFound {
     countries: Vec<ReadCosts>
@@ -50,8 +50,8 @@ struct ReadCosts { country: u32, ends: [u64; 3], whys: [Option<str>; 3], running
 priv const NO_ASSIGNMENTS: str = "research modifier assignments incomplete"
 priv const NO_SLOTS: str = "research slot fields unreadable"
 
-/// Behind the closed gate. False when a thread that helps has trapped. `sees_research`: the watch behind these tables isn't blind.
-fn Costs.read(mut own: Costs, at: collector.projection.At, countries: [engine.memory.Country], sees_research: bool, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+/// Behind the closed gate. False when a thread that helps has trapped. `sees_research`: the watch behind these tables isn't blind. `lists_sharing`: somebody wants the groups that a country shares its research with.
+fn Costs.read(mut own: Costs, at: collector.projection.At, countries: [engine.memory.Country], sees_research: bool, lists_sharing: bool, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     own.begin(countries)
     own.context = withheld.reading(.ResearchInputs, { => settings_now() })
     own.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || own.is_lost)
@@ -80,11 +80,12 @@ fn Costs.read(mut own: Costs, at: collector.projection.At, countries: [engine.me
     }
     if due.is_empty() { return true }
     let has_grants = sees_research || at.is_forced
+    let has_roster = sees_research && lists_sharing
     let parts = collector.governance.parts_for(due.len())
     if parts == 1 {
-        own.found.push(read_costs(CostsJob { game: at.game, countries: move due, has_roster: sees_research, has_grants }))
+        own.found.push(read_costs(CostsJob { game: at.game, countries: move due, has_roster, has_grants }))
     } else {
-        let done = collector.workers.Crew.Readers.map<CostsJob, Option<CostsFound>>(collector.workers.Crews.research_part(), dealt(at.game, due, parts, sees_research, has_grants))
+        let done = collector.workers.Crew.Readers.map<CostsJob, Option<CostsFound>>(collector.workers.Crews.research_part(), dealt(at.game, due, parts, has_roster, has_grants))
         let .Some(all) = move done else { return false }
         for one in move all { if move one is .Some(found) { own.found.push(move found) } else { return false } }
     }

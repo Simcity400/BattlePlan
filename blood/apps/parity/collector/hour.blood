@@ -142,6 +142,7 @@ struct Units {
     between: Between
     /// The look of the last reading of the battles.
     battles_look: u32
+    last_look: u32
     times: collector.timing.TableTimes
     spent: Spent
 }
@@ -149,8 +150,15 @@ struct Units {
 /// How long each unit has read and told, hour by hour.
 struct Spent { now: u64, lines: str, hour: i32 }
 fn Spent.begins(mut spent: Spent) { spent.now = std.perf.now_ns() }
-fn Spent.ends(mut spent: Spent, what: str) {
+fn Spent.ends(mut spent: Spent, what: str) needs { Ground } {
     let now = std.perf.now_ns()
+    let some: [u64; 36] = [0; 36]
+    let strange = Ground.strange(mut some)
+    if strange != 0 {
+        spent.lines.push("N ${spent.hour} $what | $strange |")
+        for i in 0u64..12 { if some[i * 3] != 0 { spent.lines.push(" ${std.text.fmt_hex_u64(some[i * 3], 0)}+${some[i * 3 + 1]}/${some[i * 3 + 2]}") } }
+        spent.lines.push("\n")
+    }
     spent.lines.push("C ${spent.hour} $what ${now - spent.now}\n")
     spent.now = std.perf.now_ns()
 }
@@ -173,7 +181,7 @@ fn Units.new(mode: record.file.CaptureMode) -> Units fails { engine.memory.Refus
             industry: collector.production.industry.Industry.new(), modifiers: collector.production.modifiers.Modifiers.new(), organisations: collector.production.organisations.Organisations.new()
         }
         governance: GovernanceUnits {
-            politics: collector.governance.politics.Politics.new(mode), research: collector.governance.research.Research.new(), factions: collector.governance.factions.Factions.new()
+            politics: collector.governance.politics.Politics.new(mode), research: collector.governance.research.Research.new(false), factions: collector.governance.factions.Factions.new()
             power: collector.governance.power.Power.new(0)?
         }
         designs: DesignUnits {
@@ -199,7 +207,7 @@ fn Units.new(mode: record.file.CaptureMode) -> Units fails { engine.memory.Refus
             places: collector.world.places.Places.new(), weather: collector.world.weather.Weather.new(), wars: collector.world.wars.Wars.new(), visibility: collector.world.visibility.Visibility.new()
             factories: collector.world.factories.Factories.new(), theatres: collector.world.theatres.Theatres.new(), definitions: collector.world.definitions.Definitions.new()
             ledgers: collector.world.ledgers.Ledgers.new(collector.world.ledgers.Numbers { air_losses: .None, bombing: .None, strikes: .None })?
-            doctrines: collector.world.doctrines.Doctrines.new(), events: collector.world.events.MapEvents.new(1, 0)?
+            doctrines: collector.world.doctrines.Doctrines.new(), events: collector.world.events.MapEvents.new(0, 0)?
         }
         combat: CombatUnits {
             progress: collector.combat.progress.Progress.new(), log: collector.combat.log.CombatLog.new(), countries: collector.combat.countries.Countries.new()
@@ -216,12 +224,13 @@ fn Units.new(mode: record.file.CaptureMode) -> Units fails { engine.memory.Refus
             countries: [], is_whole: false, factions: [], has_factions: false, members: [], new_divisions: .NotRead
         }
         battles_look: 0
+        last_look: 0
         times: collector.timing.TableTimes.new()
         spent: Spent { now: 0, lines: "", hour: 0 }
     }
 }
 
-bundle Reads = { collector.core.Reading, collector.workers.Crews, collector.workers.balance.Balances, engine.equipment.PreImages }
+bundle Reads = { Ground, collector.core.Reading, collector.workers.Crews, collector.workers.balance.Balances, engine.equipment.PreImages }
 
 fn Units.is_full(units: Units) -> bool { units.mode == .Full }
 
@@ -420,14 +429,14 @@ priv fn Units.read_naval(mut units: Units, at: collector.projection.At, events: 
     units.spent.ends("read K12 battles")
     units.naval.counters.read(at, true, .None, collector.designs.ships.SHIP_PARTS, mut units.times)
     units.spent.ends("read K12 counters")
-    units.naval.history.read(at, events, hour_of(units.is_full()), mut units.times)
+    units.naval.history.read(at, events, hour_of(units.is_full(), at.is_forced), mut units.times)
     units.spent.ends("read K12 history")
     units.naval.missions.read(at, mut units.times)
     units.spent.ends("read K12 missions")
     units.naval.rails.read(at, mut units.times)
     units.spent.ends("read K12 rails")
 }
-fn hour_of(is_hooked: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked } }
+fn hour_of(is_hooked: bool, is_first: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: 1, is_unbroken: !is_first, is_hooked } }
 
 priv fn Units.read_projects(mut units: Units, at: collector.projection.At) needs { Reads } {
     units.projects.combats.read(at)
@@ -484,7 +493,7 @@ priv fn Units.read_economy(mut units: Units, at: collector.projection.At, events
     units.economy.stability.read(at, true, mut units.times)
     units.spent.ends("read K16 stability")
     if !units.is_full() { return }
-    let hour = hour_of(true)
+    let hour = hour_of(true, at.is_forced)
     units.economy.fuel.read(at, events, hour, mut units.times)
     units.economy.experience.read(at, events, hour, mut units.times)
     units.economy.peace.read(at, events, hour, mut units.times)
@@ -493,7 +502,7 @@ priv fn Units.read_economy(mut units: Units, at: collector.projection.At, events
 }
 
 /// Another function for each unit, for what one tells the judge takes at once.
-bundle Tells = { collector.core.Afterwards }
+bundle Tells = { Ground, collector.core.Afterwards }
 
 /// The game goes on. What an hour says about each table, handed to the judge.
 fn Units.tell(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {

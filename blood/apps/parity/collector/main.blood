@@ -1,11 +1,13 @@
-/// usage: parity_collector play GAME TRACE ROWS full|map HOURS POISON SHOWN OUT
+/// usage: parity_collector play GAME TRACE ROWS full|map HOURS POISON SHOWN OUT [looked]
 ///        parity_collector lines            the hooks, one a line: name, family, folder of the family
 ///
 /// `play` lays the game's memory of a recorded day (TRACE, by Z6) at the addresses that it had, plays the calls of the hooks to ours, reads and tells each of the first HOURS hours with the units K5 to K16 as the DLL
 /// would, and holds what the recording has after each hour against ROWS, which recorded.rs has written out of the recording of that same day. POISON (0 to 255) is what a byte holds that today's app never read: played with
-/// two of them, whatever differs rests on bytes that the trace hasn't got. SHOWN is how many wrong hours of a table are shown with rows. The lines of OUT:
+/// two of them, whatever differs rests on bytes that the trace hasn't got. SHOWN is how many wrong hours of a table are shown with rows. `looked` asks at every hour what each watch
+/// vouches for, and which reads touch bytes that nobody has read (not those of the crew's doors); it takes longer. The lines of OUT:
 ///     T HOUR TABLE SUM verdict | how it was told | columns       and below it, indented, rows and values that differ
 ///     E HOUR TABLE why it couldn't be told or written            C HOUR what NANOSECONDS
+///     W HOUR WATCH how many objects were touched, or `every`       N HOUR what | how many reads touch unknown bytes | the first: address+length/known
 ///     H NAME CALLS       a hook                                  M why a hook has no call here            S UNIT TABLE sums
 namespace parity_collector
 
@@ -18,7 +20,7 @@ pub fn main() -> u8 {
     } {
         let args = std.os.args()
         try {
-            if args.len() == 9 && args[0] == "play" { play(args)? }
+            if (args.len() == 9 || args.len() == 10) && args[0] == "play" { play(args)? }
             else if args.len() == 1 && args[0] == "lines" { for line in lines() { std.sys.Stdio.eprintln("${line.name} ${status_name(line.hook.family())} ${folder_of(line.hook.family())}") } }
             else { fail Failure { text: "usage: parity_collector play GAME TRACE ROWS full|map HOURS POISON SHOWN OUT" } }
             0
@@ -96,7 +98,7 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
                 let game = step.word(0) catch { halt => fail Failure { text: halt.text() } }
                 if stretch.is_none() { stretch = .Some(collector.projection.Stretch.from_hour(1, step.hour)) }
                 let .Some(whole) = stretch.clone() else { continue }
-                hour(mut units, mut judge, game, step.hour, whole, done == 0)?
+                hour(mut units, mut judge, game, step.hour, whole, done == 0, args.len() == 10)?
                 done += 1
             }
             if is_late { Ground.take_back() }
@@ -111,24 +113,35 @@ priv fn play(args: [str]) needs { Outside } fails { Failure } {
 }
 priv fn next_of(mut trace: engine.trace.File) -> Option<engine.trace.Step> fails { Failure } { trace.next() catch { halt => fail Failure { text: halt.text() } } }
 
-priv fn hour(mut units: Units, mut judge: Judge, game: u64, hour: i32, stretch: collector.projection.Stretch, is_first: bool) needs { Outside, engine.memory.Memory } fails { Failure } {
+priv fn hour(mut units: Units, mut judge: Judge, game: u64, hour: i32, stretch: collector.projection.Stretch, is_first: bool, is_looked: bool) needs { Outside, engine.memory.Memory } fails { Failure } {
     let events = events_told()
     units.spent.hour = hour
     if !judge.begin(hour) { fail Failure { text: "the recording has no hour $hour" } }
-    let read = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { read_and_tell(mut units, mut judge, game, hour, stretch, events, is_first) } } ?? false
+    let read = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { read_and_tell(mut units, mut judge, game, hour, stretch, events, is_first, is_looked) } } ?? false
     if !read { fail Failure { text: "hour $hour was given up" } }
     units.settled()
 }
-priv fn read_and_tell(mut units: Units, mut judge: Judge, game: u64, hour: i32, stretch: collector.projection.Stretch, events: [collector.core.Event], is_first: bool) -> bool needs { Outside, engine.memory.Game } {
+priv fn read_and_tell(mut units: Units, mut judge: Judge, game: u64, hour: i32, stretch: collector.projection.Stretch, events: [collector.core.Event], is_first: bool, is_looked: bool) -> bool needs { Outside, engine.memory.Game } {
     if !collector.memory.prepare_texts() { return false }
     collector.intel.before_look()
+    if is_looked { push_touched(mut judge.text, hour, units.last_look) }
+    Ground.shut(hour.to_u32())
     let look = collector.timing.begin_look()
+    units.last_look = look
     let at = collector.projection.At { game, world: 1, hour, look, is_forced: is_first }
     let _ = collector.characters.portraits.begin_images()
-    let went = provide { engine.equipment.PreImages.Logged } { units.read(at, stretch, events) }
+    let went = provide { engine.equipment.PreImages.Logged } { if is_looked { provide { Checked } { units.read(at, stretch, events) } } else { units.read(at, stretch, events) } }
     collector.characters.portraits.end_images()
+    Ground.shut(0)
     if !went { return false }
     units.tell(at, stretch, events, mut judge)
     units.tell_awards(at, stretch, events, mut judge)
     true
+}
+/// What each watch has heard of since the last hour. Only the names whose watch doesn't vouch, or that have heard anything.
+priv fn push_touched(mut text: str, hour: i32, since: u32) needs { collector.timing.Marking } {
+    for (name, table) in watches() {
+        let keys: Vec<u64> = []
+        if !collector.timing.Watch.of(table).touched(since, mut keys) { text.push("W $hour $name every\n") } else if !keys.is_empty() { text.push("W $hour $name ${keys.len()}\n") }
+    }
 }

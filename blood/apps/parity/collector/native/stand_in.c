@@ -25,10 +25,14 @@ void core_event(Event *event) {
 uint64_t core_passed(uint32_t which) { return which < 17 ? passed[which] : 0; }
 uint64_t core_world_now(void) { return 1; }
 uint32_t core_has_stopped(void) { return 0; }
-uint32_t core_reading_now(void) { return 0; }
+static uint32_t closing;
+uint32_t core_reading_now(void) { return closing; }
+void cp_shut(uint32_t number) { closing = number; }
 void core_wait_until_read(uint32_t closing) { (void)closing; }
 uint32_t core_is_watched(uint32_t table) { (void)table; return 1; }
 uint32_t core_family_refused(uint32_t family) { (void)family; return 0; }
+uint32_t core_marks_open(uint32_t table, uint64_t rows) { (void)table; (void)rows; return 1; }
+uint32_t core_marks_take(uint32_t table, uint64_t *words, size_t given) { (void)table; (void)words; (void)given; return 1; }
 uint32_t core_exceptions(uint64_t *cpp, uint64_t *all) { *cpp = *all = 0; return 1; }
 
 void cp_calls(uint32_t thread, const uint64_t *registers, size_t given) {
@@ -108,5 +112,27 @@ uint64_t cp_known(uint64_t address, uint64_t length) {
         sum += block->known && block->known[here % BLOCK / 8] >> here % 8 & 1;
     }
     return sum;
+}
+
+/* Reads that touch bytes nobody ever read, since the last question: how many, and the first of them. */
+enum { NOTED = 12 };
+static uint64_t strange, first_strange[NOTED][3];
+void cp_reads(uint64_t address, uint64_t length) {
+    if (!length || address >> 47 || !address) return;
+    uint64_t known = cp_known(address, length);
+    if (known == length) return;
+    if (strange < NOTED) {
+        first_strange[strange][0] = address;
+        first_strange[strange][1] = length;
+        first_strange[strange][2] = known;
+    }
+    strange++;
+}
+uint64_t cp_strange(uint64_t *out, size_t room) {
+    uint64_t all = strange;
+    memcpy(out, first_strange, (room < NOTED * 3 ? room : NOTED * 3) * sizeof *out);
+    memset(first_strange, 0, sizeof first_strange);
+    strange = 0;
+    return all;
 }
 #endif

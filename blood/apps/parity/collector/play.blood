@@ -8,17 +8,31 @@ extern service Ground {
     fn take(mut out: [collector.core.Event]) -> u64 = "cp_take"
     fn lay(address: u64, changes: [u8], poison: u32, is_late: u32) -> u32 = "cp_lay"
     fn take_back() = "cp_take_back"
-    fn known(address: u64, length: u64) -> u64 = "cp_known"
+    fn shut(number: u32) = "cp_shut"
+    fn reads(address: u64, length: u64) = "cp_reads"
+    fn strange(mut out: [u64]) -> u64 = "cp_strange"
 }
 
 priv struct Moment { call: u64, is_after: bool }
-priv struct Called { line: u64, call: engine.trace.Call, thread: u32, frame: u64, result: u64, returns: bool, kept: Option<collector.core.Call> }
+priv struct Called { line: u64, call: engine.trace.Call, thread: u32, frame: u64, result: u64, kept: Option<collector.core.Call> }
 struct Plan { calls: Vec<Called>, moments: Map<u64, Vec<Moment>>, lines: Vec<Line>, counts: Vec<u64>, missing: Vec<str>, is_out: Vec<bool> }
 
 /// Calls of the feed whose way back is told by their family going in once more.
 priv const TIED: [str; 2] = ["war_tied", "annex_done"]
 
-/// Where in the trace each call is looked at: behind the mark that its family has gone in or, without one, at the hook; and behind the mark that the game's function is back. A call without such a mark comes back at once.
+/// A call of a thread whose way back has no mark in the trace. It is over when the thread comes to another hook with as much of its stack given back.
+priv struct Open { call: u64, stack: u64 }
+/// The calls of a thread that are over by now come back behind the last thing that the thread has done.
+priv fn Plan.come_back(mut plan: Plan, mut open: Map<u32, Vec<Open>>, thread: u32, stack: u64, last: u64) {
+    let .Some(all) = open.remove(thread) else { return }
+    while all.len() > 0 && all[all.len() - 1].stack <= stack {
+        let one = all.pop() catch { std.NotFound { .. } => break }
+        plan.moments.push_entry(last, Moment { call: one.call, is_after: true })
+    }
+    if !all.is_empty() { let _ = open.insert(thread, move all) }
+}
+
+/// Where in the trace each call is looked at: behind the mark that its family has gone in or, without one, at the hook; and behind the mark that the game's function is back or, without one, behind the last thing that its thread did in it.
 fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureMode) -> Plan fails { Failure } {
     let lines = lines()
     let places: Map<u64, u64> = Map.new()
@@ -36,6 +50,8 @@ fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureM
     let inside: Map<u32, Vec<Option<u64>>> = Map.new()
     let waiting: Map<u32, u64> = Map.new()
     let tied: Map<u32, u64> = Map.new()
+    let open: Map<u32, Vec<Open>> = Map.new()
+    let last: Map<u32, u64> = Map.new()
     loop {
         let next = trace.next() catch { halt => fail Failure { text: halt.text() } }
         let .Some(step) = next else { break }
@@ -49,7 +65,6 @@ fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureM
             } else if step.kind == .FamilyIn && step.body.len() >= 1 && step.body[0] == 1 {
                 if tied.lookup(step.thread) is .Some(call) {
                     plan.moments.push_entry(step.number, Moment { call, is_after: true })
-                    plan.calls[call].returns = true
                     let _ = tied.remove(step.thread)
                 }
             }
@@ -64,9 +79,12 @@ fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureM
             }
             .Hook => {
                 let own = hooks.lookup(step.what)
+                let call = step.hook_call() catch { halt => fail Failure { text: halt.text() } }
+                // The newest call of the thread was never marked as calling its function.
+                if newest.lookup(step.thread) is .Some(.Some(unmarked)) { open.push_entry(step.thread, Open { call: unmarked, stack: plan.calls[unmarked].call.rsp }) }
+                plan.come_back(mut open, step.thread, call.rsp, last.lookup(step.thread) ?? 0)
                 if own is .Some(line) {
-                    let call = step.hook_call() catch { halt => fail Failure { text: halt.text() } }
-                    plan.calls.push(Called { line, call, thread: step.thread, frame: step.number, result: 0, returns: false, kept: .None })
+                    plan.calls.push(Called { line, call, thread: step.thread, frame: step.number, result: 0, kept: .None })
                     let _ = waiting.insert(step.thread, plan.calls.len() - 1)
                     let _ = newest.insert(step.thread, .Some(plan.calls.len() - 1))
                 } else { let _ = newest.insert(step.thread, .None) }
@@ -80,12 +98,21 @@ fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureM
                 let last = inside.pop_at(open) catch { std.NotFound { .. } => fail Failure { text: "a function came back that was never called" } }
                 if last is .Some(call) {
                     plan.calls[call].result = if step.body.len() >= 8 { step.word(0) ?? 0 } else { 0 }
-                    plan.calls[call].returns = true
                     plan.moments.push_entry(step.number, Moment { call, is_after: true })
+                }
+            }
+            .GateClosed => {
+                // Nobody is inside of anything that is hooked.
+                let threads = newest.keys()
+                for thread in threads {
+                    if newest.lookup(thread) is .Some(.Some(unmarked)) { open.push_entry(thread, Open { call: unmarked, stack: plan.calls[unmarked].call.rsp }) }
+                    let _ = newest.insert(thread, .None)
+                    plan.come_back(mut open, thread, std.u64.MAX, last.lookup(thread) ?? 0)
                 }
             }
             _ => {}
         }
+        if step.kind != .Loose { let _ = last.insert(step.thread, step.number) }
     }
     for i in 0..stood.len() { if !stood[i] { plan.missing.push("${plan.lines[i].name} isn't hooked by today's app") } }
     plan
@@ -142,7 +169,7 @@ priv fn Plan.before(mut plan: Plan, call: u64, line: u64) -> bool needs { Hooked
         _ => {
             let went = call_before(line, mut made)
             plan.calls[call].kept = .Some(move made)
-            if !plan.calls[call].returns { went && plan.after(call, line) } else { went }
+            went
         }
     }
 }
@@ -170,4 +197,20 @@ fn events_told() -> Vec<collector.core.Event> needs { Ground } {
     let events: Vec<collector.core.Event> = Vec.filled(Ground.events(), NO_EVENT)
     let _ = Ground.take(mut events[..])
     events
+}
+
+/// The memory below, and what of it nobody has ever read.
+layer Checked: engine.memory.Memory needs { engine.memory.Memory, Ground } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        Ground.reads(address, width)
+        engine.memory.Memory.word(address, width)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        Ground.reads(address, to.len())
+        engine.memory.Memory.copy(address, mut to)
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for object in objects { for part in parts { if object != 0 { Ground.reads(object.wrapping_add(part.from), part.length) } } }
+        engine.memory.Memory.rows(objects, parts, stride, mut to)
+    }
 }

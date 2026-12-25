@@ -40,7 +40,7 @@ test "a battle's end is put together from what the hooks told of it, and its num
         let first = land.tell(land_at(100), numbered(1, [[HIT, BATTLE, FIRST_DIVISION, THIRD_DIVISION, ARMY, 5]]), stretch, ALL_STAND, 0)
         land.settled()
         assert first.results == .Unavailable("land events before first sample/load/gap unknown")
-        assert rows_of(first.coverage) == [record.tables.domains.land.LandEventCoverageRow { id: 0, epoch: 3, from_hour: 0, to_hour: 100, complete: false, lost_events: 0 }]
+        assert rows_of(first.coverage) == [record.tables.domains.land.LandEventCoverageRow { id: 0, epoch: 4, from_hour: 0, to_hour: 100, complete: false, lost_events: 0 }]
         let words = result_words(0, 0, 0xffff << 24, 1)
         let told: Vec<[u64; 6]> = [[RESULT, noted(words), words.len() + 1, 0, 0, 0]]
         for one in ends_of_battle() { told.push(one) }
@@ -53,7 +53,7 @@ test "a battle's end is put together from what the hooks told of it, and its num
         assert rows[0].sides[0].commander == 0x52 && rows[0].sides[1].secondary_countries == [9u32] && rows[0].history_tags[0] == german && rows[0].history_countries == [7u32, 8]
         assert rows[0].losses[0].manpower == 120 && rows[0].losses[0].equipment[0].amount_raw == 700 && rows[0].losses[1].manpower == 90
         assert [(row.ordinal, row.attacker, row.kind) for row in rows_of(second.observers)] == [(0u64, true, 20u8), (1, true, 22), (2, false, 20), (3, false, 22)]
-        assert rows_of(second.coverage)[0] == record.tables.domains.land.LandEventCoverageRow { id: 0, epoch: 3, from_hour: 100, to_hour: 101, complete: true, lost_events: 2 }
+        assert rows_of(second.coverage)[0] == record.tables.domains.land.LandEventCoverageRow { id: 0, epoch: 4, from_hour: 100, to_hour: 101, complete: true, lost_events: 2 }
         // What comes next lies behind all of it: the result, 9 words of losses, 4 facts of 11 and 9 words of history.
         let third = land.tell(land_at(102), numbered(20, [[EXITED | HAS_HOUR | 102 << 32 | 255 << 16, BATTLE, FIRST_DIVISION, 0, 0, 0]]), stretch, ALL_STAND, 0)
         land.settled()
@@ -81,7 +81,7 @@ test "a dispatch names the leaders, and one that is asked for twice costs the ho
         let twice: Vec<[u64; 6]> = [[DISPATCH | 1 << 8, 0, 0, 0xa000, 0xd000, BATTLE], [LEADER | IS_READ, 0xd000, 0x62, 0, 0, 0], [LEADER | IS_READ, 0xd000, 0x62, 0, 0, 0]]
         let odd = land.tell(land_at(102), numbered(30, twice), stretch, ALL_STAND, 0)
         land.settled()
-        assert odd.destroyed == .Unavailable("land event epoch changed after a failed read") && rows_of(odd.coverage)[0].lost_events == 1 && rows_of(odd.coverage)[0].epoch == 4
+        assert odd.destroyed == .Unavailable("land event epoch changed after a failed read") && rows_of(odd.coverage)[0].lost_events == 1 && rows_of(odd.coverage)[0].epoch == 5
     }
 }
 
@@ -167,13 +167,13 @@ test "an opening has a row for each division, and an hour that is missing makes 
         // Nobody staged that hour: its events come again and count once.
         let again = land.tell(land_at(82), numbered(1, [opening]), stretch, ALL_STAND, 0)
         land.settled()
-        assert again.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(again.coverage)[0].epoch == 4
+        assert again.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(again.coverage)[0].epoch == 5
         let next = land.tell(land_at(84), [], stretch, ALL_STAND, 0)
         land.settled()
-        assert next.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(next.coverage)[0].epoch == 5 && land.cursor == 14
+        assert next.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(next.coverage)[0].epoch == 6 && land.cursor == 14
         let blind = land.tell(land_at(85), [], stretch, Hooks { events: .Some("no site"), edges: .None, damage: .None }, 0)
         land.settled()
-        assert blind.results == .Unavailable("land event hooks unavailable") && rows_of(blind.coverage)[0].epoch == 5
+        assert blind.results == .Unavailable("land event hooks unavailable") && rows_of(blind.coverage)[0].epoch == 6
     }
 }
 

@@ -14,7 +14,7 @@ def camel(name):
     return "".join(part[:1].upper() + part[1:] for part in name.split("_"))
 
 
-families, lines, calls = {}, [], {"before": [], "after": [], "notice": []}
+families, lines, marks, calls = {}, [], [], {"before": [], "after": [], "notice": []}
 for path in sorted(collector.rglob("hooks.def")):
     folder = path.parent.relative_to(collector).as_posix()
     if folder in ("core", "native"):
@@ -26,6 +26,8 @@ for path in sorted(collector.rglob("hooks.def")):
         words = [word.strip(" )") for word in rest.split(",")]
         if kind == "FAMILY":
             families[words[0]] = (folder, words[1].strip('"'))
+        if kind == "MARKS":
+            marks.append(words[0])
         if kind in ("FAMILY", "MARKS") or not line.strip():
             continue
         number = len(lines)
@@ -55,6 +57,7 @@ fn status_name(family: collector.timing.Family) -> str {{
     }}
 }}
 """
+text += "/// Every watch by its name.\nfn watches() -> Vec<(str, collector.timing.Marks)> { [\n" + "".join(f'    ("{camel(name)}", .{camel(name)})' + chr(10) for name in marks) + "] }\n"
 for when, does, given in (("before", "call_before", "Call"), ("after", "call_after", "Call"), ("notice", "give_notice", "Notice")):
     name = given.lower()
     text += f"""fn {does}(line: u64, mut {name}: collector.core.{given}) -> bool needs {{ Hooked }} {{
