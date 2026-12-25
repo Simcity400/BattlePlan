@@ -43,7 +43,7 @@ priv struct TableInRun {
     /// The rows by key, or nothing where they stand in that order already.
     rising: bool
     order: Vec<u32>
-    /// Why the keys of this run cannot be read. The other runs are none the worse for it.
+    /// Why the keys of this run cannot be read. The other runs are none the worse for it. The numbers are those that were known before.
     refused: Option<str>
 }
 
@@ -146,13 +146,21 @@ fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [recor
 /// Numbers the rows of the next run. A key that some run of `rows` had keeps its number, `added` has those that are new.
 fn RowsNews.add(mut news: RowsNews, rows: RowsOfTable, run: u32, move blocks: Vec<record.file.KeyBlock>, move read: Result<Vec<record.file.Key>, str>, mut added: Map<record.file.Key, u32>) {
     let begun = TableInRun { run, blocks: move blocks, numbers: [], rising: true, order: [], refused: .None }
+    let had = rows.runs.find_index({ one => one.run == run })
     match move read {
-        .Err(why) => { begun.refused = .Some(why) }
+        .Err(why) => {
+            begun.refused = .Some(why)
+            // The chapters that are there name their rows by these.
+            if had is .Some(at) {
+                begun.numbers = rows.runs[at].numbers.clone()
+                begun.rising = rows.runs[at].rising
+                begun.order = rows.runs[at].order.clone()
+            }
+        }
         .Ok(keys) => {
             news.read += keys.len()
             begun.numbers.reserve(keys.len())
             // A run that has grown begins with the rows that it had.
-            let had = rows.runs.find_index({ one => one.run == run })
             if had is .Some(at) { begun.numbers.append_copy(rows.runs[at].numbers) }
             let same = rows.alike(begun.numbers, keys)
             begun.numbers.truncate(same)
@@ -288,10 +296,10 @@ fn RowsOfTable.listed(rows: RowsOfTable, chapter: u64, run: u32) -> Option<Vec<u
 }
 
 /// The rows of a chapter of `run` that goes on: those that it had, with the numbers that they had there, and behind them those of `now`, or all of
-/// the `count` that the run has by now. A chapter whose keys could not be read begins anew.
+/// the `count` that the run has by now.
 fn RowsOfTable.grown(rows: RowsOfTable, chapter: u64, run: u32, move now: Option<Vec<u32>>, count: u64) -> Option<Vec<u32>> {
     let held: view RowsInChapter = rows.chapters[chapter]
-    if !held.is_there || (held.is_whole && now is .None) || rows.is_refused(run) { return now }
+    if !held.is_there || (held.is_whole && now is .None) { return now }
     let had = rows.listed(chapter, run) ?? up_to(if rows.runs.find_index({ one => one.run == run }) is .Some(place) { rows.runs[place].numbers.len() } else { 0 })
     .Some(grown_rows(had, now ?? up_to(count)))
 }

@@ -87,13 +87,16 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     for at in 0..on.runs.len() {
         let place = on.container.runs[at].clone()
         let before = history.run_place(place.run)
-        let .Some(read) = std.mem.replace(mut notes[at], .None) else {
+        let read = std.mem.replace(mut notes[at], .None)
+        let is_regained = news.regains(history, place.run)
+        if read is .None && !is_regained {
             news.runs.push(RunNews { before, is_new: false, now: RunHistory.nothing(), stay: 0, new: (0, 0) })
             continue
         }
-        // A run that begins at another hour is another run.
-        if before is .Some(held) && history.runs[held].first != place.first { before = .None }
-        let now = history.begin_run(on, on.runs[at], place, read, mut news.unheld)
+        // A run that begins at another hour is another run. Chapters that began while nobody knew the keys may lack rows, so that run is read anew too.
+        if is_regained || (before is .Some(held) && history.runs[held].first != place.first) { before = .None }
+        let own = if move read is .Some(told) { told } else { notes_of(on, at) }
+        let now = history.begin_run(on, on.runs[at], place, own, mut news.unheld)
         now.is_planned = true
         news.runs.push(RunNews { before, is_new: true, now, stay: 0, new: (0, 0) })
     }
@@ -103,6 +106,12 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     news.epochs = history.read_lanes(on, history.rows, mut news)
     for at in 0..news.chapters.len() { if news.chapters[at].before is .None { news.chapters[at].now.mark() } }
     news
+}
+
+/// Whether keys of the run that could not be read before are known now.
+priv fn Followed.regains(news: Followed, history: History, run: u32) -> bool {
+    for at in 0..news.rows.len() { if history.rows.tables[at].is_refused(run) && news.rows[at].runs.any({ one => one.run == run && one.now.refused is .None }) { return true } }
+    false
 }
 
 /// Finds the chapters of the runs that are new or go on, and their rows.
@@ -135,8 +144,7 @@ priv fn Followed.plan(mut news: Followed, history: History, on: record.file.Reco
         if news.runs[one.run].before is .Some(held) && history.runs[held].is_planned {
             let last = history.runs[held].chapters.1 - 1
             news.chapters[begins].before = .Some(last)
-            // One whose rows get other numbers is another chapter for whoever holds more columns of it.
-            if history.rows.tables.all({ table => !table.is_refused(number) }) { news.chapters[begins].now.id = history.chapters[last].id }
+            news.chapters[begins].now.id = history.chapters[last].id
         }
         let table: u64 = 0
         for by_chapter in move rows {
@@ -227,8 +235,8 @@ priv fn Followed.name_pieces(mut news: Followed, history: History, run: record.f
     let firsts: Vec<i32> = [news.chapters[at].now.first for at in from..to]
     let through = news.chapters[to - 1].now.through
     let rows = rows_of(run, history.lanes[lane].column.table)
-    // As long as every epoch so far is the one that is held. Without the keys nobody knew how many rows an era had, so none of them stays.
-    let still_same = news.chapters[from].before is .Some(_) && !history.rows.tables.any({ held => held.table == history.tables[history.lanes[lane].table] && held.is_refused(news.runs[number].now.run) })
+    // As long as every epoch so far is the one that is held.
+    let still_same = news.chapters[from].before is .Some(_)
     for at in 0..places.len() {
         let entry = places[at].entry
         if entry.last < firsts[0] { continue }
