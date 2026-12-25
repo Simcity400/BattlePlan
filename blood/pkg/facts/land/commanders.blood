@@ -1,0 +1,817 @@
+/// Commanders over time: since when each serves, when each trait came, how many battles were led, and what was known last of those who
+/// serve no more. `land.leader-career` and `land.leader-choices` are made from it.
+///
+/// A run keeps what no single hour of it tells (`Commanders`), and a line takes along what the runs before had (`CommanderEntry`).
+namespace facts.land
+
+const LEADER_LEARNED: facts.kit.Field = facts.kit.UNIT_LEADERS.field("experience")
+const BATTLES_FOUGHT: facts.kit.Field = facts.kit.LEADER_BATTLE_TOTALS.field("fought")
+const BATTLES_WON: facts.kit.Field = facts.kit.LEADER_BATTLE_TOTALS.field("won")
+const BATTLES_LOST: facts.kit.Field = facts.kit.LEADER_BATTLE_TOTALS.field("lost")
+const BATTLE_READS: [facts.kit.Field; 3] = [BATTLES_FOUGHT, BATTLES_WON, BATTLES_LOST]
+const NAVAL_SIDES: facts.kit.Field = facts.kit.NAVAL_COMBAT_DETAILS.field("sides")
+const TRAINED_TOKEN: facts.kit.Field = facts.kit.UNIT_LEADER_TRAIT_EXPERIENCE.field("token_id")
+const TRAINED_SO_FAR: facts.kit.Field = facts.kit.UNIT_LEADER_TRAIT_EXPERIENCE.field("experience")
+
+const NO_OWNER: str = "This commander's country is not known at this hour"
+const MISSED_BATTLES: str = "Battles in hours the recording missed at a load are not counted"
+const NO_TOP_SKILL: str = "Maximum skill level is not available from recorded definitions"
+const AT_TOP_SKILL: str = "At the highest skill level"
+const NO_TRAIT_NEED: str = "The experience this trait needs is not recorded in content definitions"
+const NO_TRAIT_DATE: str = "When this trait was acquired was not recorded"
+const UNSPELLED_TRAIT: str = "This trait's name was not recorded"
+const BAD_NAME: str = "This name could not be read from the recording"
+const BAD_STORED_NAME: str = "The character's stored name is not text"
+
+// What a run keeps.
+
+/// From this hour on the commanders were read without a break. `prior`: how they stood in the hour before, by its place in `PRIORS`;
+/// 0 for the run's first hour, where that is known by the line.
+@derive(Copy, Eq, record.rows.Value)
+struct FoundService { hour: i32, prior: u32 }
+/// A commander who was not there in the hour before, though all were read then.
+@derive(Copy, Eq, record.rows.Value)
+struct FoundArrival { leader: u64, hour: i32 }
+/// In how many battles somebody commanded in the first hour of the run. The recorder counts only those that begin later.
+@derive(Copy, Eq, record.rows.Value)
+struct FoundLed { leader: u64, combats: i64 }
+/// What was known of a commander in the hour before `hour`, from which on the tables do not tell it any more: he left, or nobody could
+/// tell who serves whom or what they are called. `how`: what his name was, `NAME_NOBODY` and so on. Texts are places in
+/// `Commanders.texts` and one more, 0 for none. `slot`: also one more. `uncounted`: why his battles are not known. `tagged`: the tag is
+/// one, and not the reason for having none.
+@derive(Copy, Eq, record.rows.Value)
+struct FoundCommander {
+    leader: u64
+    hour: i32
+    kind: u32
+    character: u32
+    components: i64
+    fought: i64
+    won: i64
+    uncounted: u32
+    how: u32
+    name: u32
+    portrait_kind: u32
+    portrait: u32
+    slot: u32
+    tagged: bool
+    tag: u32
+}
+const NAME_NOBODY: u32 = 0
+const NAME_STORED: u32 = 1
+const NAME_TOKEN: u32 = 2
+const NAME_UNREAD: u32 = 3
+/// The commander has no country any more: he is not shown again before he gets one.
+const LEFT_ALL: u32 = 4
+
+/// `arrivals` and `last` by commander and hour, `led` by commander.
+@derive(Eq, record.rows.Value)
+pub struct Commanders { services: Vec<FoundService>, arrivals: Vec<FoundArrival>, led: Vec<FoundLed>, last: Vec<FoundCommander>, texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for Commanders {
+    fn name() -> str { "commanders" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Commanders, first: i32, through: i32) -> bool {
+        let arrived: Vec<(u64, i32)> = [(arrival.leader, arrival.hour) for arrival in found.arrivals]
+        let left: Vec<(u64, i32)> = [(own.leader, own.hour) for own in found.last]
+        let hours: Vec<i32> = [service.hour for service in found.services]
+        let texts = found.texts.len()
+        facts.sweep.in_hours(hours, first, through) && found.services.all({ service => service.prior.to_u64() < PRIORS.len() })
+            && in_leader_order(arrived, first, through) && in_leader_order(left, first, through)
+            && found.last.all({ own => own.how <= LEFT_ALL && (own.how == LEFT_ALL || is_commander(own.kind)) && [own.uncounted, own.name, own.portrait, own.tag].all({ place => place.to_u64() <= texts }) })
+            && found.last.all({ own => own.how == NAME_NOBODY || own.how == LEFT_ALL || own.name > 0 }) && found.last.all({ own => own.how == LEFT_ALL || own.tag > 0 })
+    }
+    fn memory(found: Commanders) -> u64 { facts.sweep.list_bytes(found.services) + facts.sweep.list_bytes(found.arrivals) + facts.sweep.list_bytes(found.led) + facts.sweep.list_bytes(found.last) + facts.sweep.texts_bytes(found.texts) }
+}
+priv fn in_leader_order(rows: [(u64, i32)], first: i32, through: i32) -> bool {
+    for at in 0..rows.len() {
+        if rows[at].1 < first || rows[at].1 > through { return false }
+        if at > 0 && (rows[at - 1].0 > rows[at].0 || (rows[at - 1].0 == rows[at].0 && rows[at - 1].1 > rows[at].1)) { return false }
+    }
+    true
+}
+const PRIORS: [game.model.leader_career.PriorLeaders; 7] = [.BranchStart, .Gap, .Withheld, .Complete, .Truncated, .Unavailable, .NotRecorded]
+const PRIOR_COMPLETE: u32 = 3
+priv fn prior_of(stand: facts.kit.Stand) -> u32 {
+    match stand {
+        .Complete => PRIOR_COMPLETE
+        .InPart => 4
+        .Unavailable => 5
+        .NotRecorded => 6
+    }
+}
+fn is_commander(kind: u32) -> bool { kind == game.model.leader_career.KIND_ARMY.to_u32() || kind == game.model.leader_career.KIND_NAVY.to_u32() }
+
+// How the tables of an hour tell of one commander.
+
+/// What the name of a commander is made from.
+@derive(Eq)
+enum LastName { Nobody, Stored(Vec<u8>), Token(Vec<u8>), Unread(str) }
+struct CommanderLook { name: LastName, portrait: Option<(u32, str)>, slot: Option<u32>, tag: Result<str, str>, counts: Result<(i64, i64), str> }
+priv fn look_at(tables: facts.kit.Tables, holding: facts.kit.Holding, seats: Seats, leader: LeaderRow, handle: u64) -> CommanderLook {
+    let characters: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
+    let name: LastName = .Nobody
+    if !characters.complete() { name = .Unread(characters.stand.refused("The commander's name is").why) } else if characters.find(0, leader.character.to_u64()) is .Some(row) {
+        let own = (characters.bytes(PERSON_NAME, row) ?? []).to_vec()
+        name = if own.is_empty() { .Token((characters.bytes(PERSON_TOKEN, row) ?? []).to_vec()) } else { .Stored(own) }
+    }
+    let battles: view facts.kit.TableAt = tables.at(facts.kit.LEADER_BATTLE_TOTALS)
+    let counts: Result<(i64, i64), str> = if battles.complete() { let now = battles_at(battles, handle); .Ok((now.0, now.1)) } else { .Err(battles.stand.refused("Battle counts are").why) }
+    let slot = seats.of(leader.owner)
+    let tag: Result<str, str> = if slot is .Some(own) { tag_said(holding, own) } else { .Err(NO_OWNER.clone()) }
+    CommanderLook { name, portrait: portrait_of(tables, leader.character, leader.kind), slot, tag, counts }
+}
+/// Fought, won and lost in this run, as far as the recorder counts it.
+priv fn battles_at(battles: facts.kit.TableAt, handle: u64) -> (i64, i64, i64) {
+    let .Some(row) = battles.find(0, handle) else { return (0, 0, 0) }
+    (battles.number(BATTLES_FOUGHT, row) ?? 0, battles.number(BATTLES_WON, row) ?? 0, battles.number(BATTLES_LOST, row) ?? 0)
+}
+priv fn components_of(leader: LeaderRow) -> i64 {
+    let sum: i64 = 0
+    for part in leader.components { if part >= std.i32.MIN.to_i64() && part <= std.i32.MAX.to_i64() { sum += part } }
+    sum
+}
+/// In how many battles each commander stands at the head of a side. Nothing when one of them cannot be read.
+priv fn led_in(tables: facts.kit.Tables) -> Vec<FoundLed> {
+    let land: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBAT_DETAILS)
+    let sea: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_DETAILS)
+    if !land.complete() || !sea.complete() { return [] }
+    let led: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    for row in land.rows() {
+        let read: Option<Result<[record.tables.domains.land.LandCombatSideDetails; 2], record.Invalid>> = nested(land, COMBAT_SIDES, row)
+        let .Some(.Ok(sides)) = read else { return [] }
+        count_led(mut led, sides[0].commander, sides[1].commander)
+    }
+    for row in sea.rows() {
+        let read: Option<Result<[record.tables.domains.land.NavalCombatSideDetails; 2], record.Invalid>> = nested(sea, NAVAL_SIDES, row)
+        let .Some(.Ok(sides)) = read else { return [] }
+        count_led(mut led, sides[0].commander, sides[1].commander)
+    }
+    [FoundLed { leader: own.0, combats: own.1 } for own in led.entries_cloned()]
+}
+priv fn count_led(mut led: std.BTreeMap<u64, i64>, first: u64, second: u64) {
+    if first != 0 { led.insert(first, (led.get_cloned(first) ?? 0) + 1) }
+    if second != 0 && second != first { led.insert(second, (led.get_cloned(second) ?? 0) + 1) }
+}
+
+// The sweep.
+
+pub struct CommanderSweep {
+    services: Vec<FoundService>
+    arrivals: Vec<FoundArrival>
+    led: Vec<FoundLed>
+    last: Vec<FoundCommander>
+    texts: Vec<Vec<u8>>
+    text_places: Map<Vec<u8>, u32>
+    /// By commander, the place of what was kept of him last.
+    latest: Map<u64, u32>
+    present: std.BTreeSet<u64>
+    prior: u32
+    /// How the hour before was: whether all commanders were there, whether each could be placed, and whether their names were there.
+    was_complete: bool
+    was_lit: bool
+    was_named: bool
+}
+pub fn CommanderSweep.new() -> CommanderSweep {
+    CommanderSweep {
+        services: [], arrivals: [], led: [], last: [], texts: [], text_places: Map.new(), latest: Map.new(), present: std.BTreeSet.new()
+        prior: 0, was_complete: false, was_lit: false, was_named: false
+    }
+}
+pub fn CommanderSweep.found(move sweep: CommanderSweep) -> Commanders {
+    let CommanderSweep { services, arrivals, led, last, texts, .. } = move sweep
+    // What was kept of one commander in one hour stays in its order: that he has no country comes after what he was.
+    arrivals.sort_by { a, b => a.leader.cmp(b.leader).then(a.hour.cmp(b.hour)) }
+    last.sort_by { a, b => a.leader.cmp(b.leader).then(a.hour.cmp(b.hour)) }
+    Commanders { services, arrivals, led, last, texts }
+}
+
+impl facts.sweep.Sweep for CommanderSweep {
+    // The sides of the battles are needed in the first hour alone, and they change in nearly every one. They go into a list of their own as
+    // soon as a sweep can say so.
+    fn reads(_sweep: CommanderSweep) -> Vec<facts.kit.Field> {
+        all_of([[field for field in LEADER_READS], [field for field in PERSON_READS], [field for field in BATTLE_READS], [field for field in facts.kit.HOLDING_READS], [field for field in facts.kit.COUNTRY_READS], [COMBAT_SIDES, NAVAL_SIDES]])
+    }
+    fn hour(mut sweep: CommanderSweep, mut past: facts.sweep.Past) {
+        let hour = past.hour
+        if past.whole { sweep.led = led_in(past.tables) }
+        sweep.count_services(past)
+        let lit = sweep.was_complete && past.at(facts.kit.TAG_HOLDERS).complete()
+        let named = past.at(facts.kit.CHARACTERS).complete() && past.at(facts.kit.CHARACTER_PORTRAITS).complete()
+        if sweep.was_lit {
+            let all = !lit || (sweep.was_named && !named)
+            let rows: Vec<u32> = if all { [] } else { left_in(past) }
+            if all || !rows.is_empty() {
+                past.go_to(hour - 1)
+                if all { rows = past.at(facts.kit.UNIT_LEADERS).rows() }
+                sweep.remember(past.tables, rows, hour)
+                past.go_to(hour)
+            }
+        }
+        if lit { sweep.note_ownerless(past) }
+        sweep.was_lit = lit
+        sweep.was_named = named
+    }
+    fn wake(_sweep: CommanderSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: CommanderSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: CommanderSweep, through: i32) { let _ = (sweep.prior, through) }
+}
+/// Commanders that are gone in this hour, or are none any more.
+priv fn left_in(past: facts.sweep.Past) -> Vec<u32> {
+    let leaders: view facts.kit.TableAt = past.at(facts.kit.UNIT_LEADERS)
+    let rows = past.moves(facts.kit.UNIT_LEADERS).died.clone()
+    for row in past.moves(facts.kit.UNIT_LEADERS).touched { if !is_commander(or_zero(leaders.number(LEADER_KIND, row))) || or_zero(leaders.number(LEADER_OWNER, row)) == 0 { rows.push(row) } }
+    rows
+}
+priv fn CommanderSweep.count_services(mut sweep: CommanderSweep, past: facts.sweep.Past) {
+    let leaders: view facts.kit.TableAt = past.at(facts.kit.UNIT_LEADERS)
+    if !leaders.complete() {
+        sweep.prior = prior_of(leaders.stand)
+        sweep.was_complete = false
+        return
+    }
+    if past.whole || !sweep.was_complete {
+        sweep.services.push(FoundService { hour: past.hour, prior: sweep.prior })
+        sweep.present = std.BTreeSet.new()
+        for row in leaders.rows() { let _ = sweep.present.insert(leaders.key(row).low) }
+    } else {
+        for row in past.moves(facts.kit.UNIT_LEADERS).died { let _ = sweep.present.remove(leaders.key(row).low) }
+        for row in past.moves(facts.kit.UNIT_LEADERS).touched {
+            let leader = leaders.key(row).low
+            if sweep.present.insert(leader) { sweep.arrivals.push(FoundArrival { leader, hour: past.hour }) }
+        }
+    }
+    sweep.prior = PRIOR_COMPLETE
+    sweep.was_complete = true
+}
+/// Keeps what the tables say of some commanders. `hour`: the first in which they do not say it any more.
+priv fn CommanderSweep.remember(mut sweep: CommanderSweep, tables: facts.kit.Tables, rows: [u32], hour: i32) {
+    let leaders: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    let holding = facts.kit.Holding.at(tables)
+    let vacant = facts.kit.vacant_slots(tables)
+    let seats = Seats.over(tables, holding, vacant)
+    for row in rows {
+        let leader = LeaderRow.read(leaders, row)
+        if !is_commander(leader.kind.to_u32()) || leader.owner == 0 { continue }
+        let handle = leaders.key(row).low
+        let look = look_at(tables, holding, seats, leader, handle)
+        let before: Option<FoundCommander> = if sweep.latest.get_cloned(handle) is .Some(at) { .Some(sweep.last[at.to_u64()]) } else { .None }
+        if before is .Some(held) && held.how == LEFT_ALL { before = .None }
+        let (how, name): (u32, u32) = match look.name {
+            .Nobody => (NAME_NOBODY, 0)
+            .Stored(own) => (NAME_STORED, sweep.text_place(own) + 1)
+            .Token(own) => (NAME_TOKEN, sweep.text_place(own) + 1)
+            .Unread(why) => if before is .Some(held) { (held.how, held.name) } else { (NAME_UNREAD, sweep.text_place(std.bytes.of_str(why)) + 1) }
+        }
+        let (portrait_kind, portrait): (u32, u32) = if look.portrait is .Some(own) { (own.0, sweep.text_place(std.bytes.of_str(own.1)) + 1) } else if before is .Some(held) { (held.portrait_kind, held.portrait) } else { (0, 0) }
+        let (tagged, tag): (bool, u32) = match look.tag { .Ok(own) => (true, sweep.text_place(std.bytes.of_str(own)) + 1), .Err(why) => (false, sweep.text_place(std.bytes.of_str(why)) + 1) }
+        let (fought, won, uncounted): (i64, i64, u32) = match look.counts { .Ok(own) => (own.0, own.1, 0), .Err(why) => (0, 0, sweep.text_place(std.bytes.of_str(why)) + 1) }
+        sweep.latest.insert(handle, sweep.last.len().to_u32())
+        sweep.last.push(FoundCommander {
+            leader: handle, hour, kind: leader.kind.to_u32(), character: leader.character, components: components_of(leader), fought, won, uncounted
+            how, name, portrait_kind, portrait, slot: if look.slot is .Some(own) { own + 1 } else { 0 }, tagged, tag
+        })
+    }
+}
+/// Commanders without a country are forgotten, also by the line, until they have one again.
+priv fn CommanderSweep.note_ownerless(mut sweep: CommanderSweep, past: facts.sweep.Past) {
+    let leaders: view facts.kit.TableAt = past.at(facts.kit.UNIT_LEADERS)
+    let rows: Vec<u32> = if past.whole || !sweep.was_lit { leaders.rows() } else { past.moves(facts.kit.UNIT_LEADERS).touched.clone() }
+    for row in rows {
+        let kind = or_zero(leaders.number(LEADER_KIND, row))
+        if !is_commander(kind) || or_zero(leaders.number(LEADER_OWNER, row)) != 0 { continue }
+        let leader = leaders.key(row).low
+        if sweep.latest.get_cloned(leader) is .Some(at) && sweep.last[at.to_u64()].how == LEFT_ALL { continue }
+        sweep.latest.insert(leader, sweep.last.len().to_u32())
+        sweep.last.push(FoundCommander { leader, hour: past.hour, kind, character: 0, components: 0, fought: 0, won: 0, uncounted: 0, how: LEFT_ALL, name: 0, portrait_kind: 0, portrait: 0, slot: 0, tagged: false, tag: 0 })
+    }
+}
+priv fn CommanderSweep.text_place(mut sweep: CommanderSweep, text: Vec<u8>) -> u32 {
+    if sweep.text_places.get_cloned(text) is .Some(place) { return place }
+    let place = sweep.texts.len().to_u32()
+    sweep.texts.push(text.clone())
+    sweep.text_places.insert(text.clone(), place)
+    place
+}
+
+// What a line takes along.
+
+/// A trait's date as earlier runs had it.
+@derive(Eq)
+struct TraitGain { token: Vec<u8>, hour: i32, class: u8 }
+/// What was known of a commander last, with the battles of all runs up to then.
+struct LastKnown { kind: u8, character: u32, components: i64, fought: facts.kit.Figure, won: facts.kit.Figure, name: LastName, portrait: Option<(u32, str)>, slot: Option<u32>, tag: Result<str, str> }
+
+/// `prior`: how the commanders stood when the line left the run before, by its place in `PRIORS`. `begins`: the count of battles begins
+/// with this run, so those that were on in its first hour count as well. `last` is only there for the choices, `starts` and `dates` only
+/// for careers.
+pub struct CommanderEntry {
+    prior: u32
+    starts: Map<u64, game.model.leader_career.ServiceStart>
+    dates: std.BTreeMap<u64, Vec<TraitGain>>
+    battles: facts.kit.Banked<u64>
+    begins: bool
+    last: std.BTreeMap<u64, LastKnown>
+}
+pub fn CommanderEntry.first() -> CommanderEntry {
+    CommanderEntry { prior: 0, starts: Map.new(), dates: std.BTreeMap.new(), battles: facts.kit.Banked.nothing(3), begins: true, last: std.BTreeMap.new() }
+}
+/// A count of battles over all runs: `which` is 0 for fought, 1 for won, 2 for lost, and `now` what this run has counted.
+fn CommanderEntry.count(entry: CommanderEntry, found: Commanders, leader: u64, which: u64, now: i64) -> facts.kit.Figure {
+    let led: i64 = if entry.begins && which == 0 { led_by(found, leader) } else { 0 }
+    entry.battles.figure(entry.battles.total(leader, which, now.saturating_add(led)), MISSED_BATTLES)
+}
+priv fn led_by(found: Commanders, leader: u64) -> i64 {
+    let at = found.led.view_of().partition_point({ own => own.leader < leader })
+    if at < found.led.len() && found.led[at].leader == leader { found.led[at].combats } else { 0 }
+}
+/// Since when a commander serves who is there at the hour.
+fn CommanderEntry.start_of(entry: CommanderEntry, found: Commanders, leader: u64, hour: i32) -> Option<game.model.leader_career.ServiceStart> {
+    let at = found.services.view_of().partition_point({ service => service.hour <= hour })
+    if at == 0 { return .None }
+    let service = found.services[at - 1]
+    let next = found.arrivals.view_of().partition_point({ arrival => arrival.leader < leader || (arrival.leader == leader && arrival.hour <= hour) })
+    if next > 0 && found.arrivals[next - 1].leader == leader && found.arrivals[next - 1].hour > service.hour { return .Some(game.model.leader_career.classify_service_start(found.arrivals[next - 1].hour, .Complete)) }
+    if service.prior == 0 { return .Some(game.model.leader_career.step_service_start(service.hour, PRIORS[entry.prior.to_u64()], entry.starts.get_cloned(leader))) }
+    .Some(game.model.leader_career.classify_service_start(service.hour, PRIORS[service.prior.to_u64()]))
+}
+/// The date of a trait: `now` is what the hour says. A gain counts over what was only noticed, and of that the first stays.
+fn CommanderEntry.date_of(entry: CommanderEntry, leader: u64, token: [u8], now: Option<(i32, u8)>) -> Option<(i32, u8)> {
+    if now is .Some(own) && own.1 == game.model.leader_career.GAIN_GAINED { return now }
+    if entry.dates.get_view(leader) is .Some(gains) { for gain in gains.view_of() { if gain.token.view_of() == token { return .Some((gain.hour, gain.class)) } } }
+    now
+}
+
+/// What the line takes into the next run. `of_career`: for `land.leader-career`, else for `land.leader-choices`.
+pub fn CommanderEntry.handed_on(entry: CommanderEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: Commanders, of_career: bool) -> CommanderEntry {
+    let leaders: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    let next = CommanderEntry { prior: if over.joined { prior_of(leaders.stand) } else { 1 }, battles: entry.battles_on(tables, over, found), begins: false, ..CommanderEntry.first() }
+    if !of_career {
+        next.last = entry.last_on(tables, found, over.at.hour)
+        return next
+    }
+    if over.joined && leaders.complete() {
+        for row in leaders.rows() {
+            let leader = leaders.key(row).low
+            if entry.start_of(found, leader, over.at.hour) is .Some(start) { next.starts.insert(leader, start) }
+        }
+    }
+    next.dates = entry.dates_on(tables)
+    next
+}
+priv fn CommanderEntry.battles_on(entry: CommanderEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: Commanders) -> facts.kit.Banked<u64> {
+    let battles: view facts.kit.TableAt = tables.at(facts.kit.LEADER_BATTLE_TOTALS)
+    let own: std.BTreeMap<u64, (i64, i64, i64)> = std.BTreeMap.new()
+    if entry.begins { for led in found.led { own.insert(led.leader, (led.combats, 0, 0)) } }
+    if battles.complete() {
+        for row in battles.rows() {
+            let leader = battles.key(row).low
+            let now = battles_at(battles, leader)
+            own.insert(leader, ((own.get_cloned(leader) ?? (0, 0, 0)).0.saturating_add(now.0), now.1, now.2))
+        }
+    }
+    let (keys, counts): (Vec<u64>, Vec<i64>) = ([], [])
+    for (leader, count) in own.entries_cloned() {
+        keys.push(leader)
+        counts.push(count.0)
+        counts.push(count.1)
+        counts.push(count.2)
+    }
+    entry.battles.handed_on(keys, counts, over, !battles.complete())
+}
+priv fn CommanderEntry.dates_on(entry: CommanderEntry, tables: facts.kit.Tables) -> std.BTreeMap<u64, Vec<TraitGain>> {
+    let all = entry.dates.clone()
+    let dates: view facts.kit.TableAt = tables.at(facts.kit.LEADER_TRAIT_DATES)
+    let rows: Vec<u32> = if dates.complete() { dates.rows() } else { [] }
+    let from: u64 = 0
+    while from < rows.len() {
+        let leader = leader_in(dates.key(rows[from]))
+        let end = from
+        while end < rows.len() && leader_in(dates.key(rows[end])) == leader { end += 1 }
+        let gains: Vec<TraitGain> = all.get_cloned(leader) ?? []
+        for at in from..end {
+            let token = dates.bytes(TRAIT_SPELLING, rows[at]) ?? []
+            if token.is_empty() { continue }
+            let .Some(date) = entry.date_of(leader, token, trait_date(dates, rows.view_of()[from..end], token)) else { continue }
+            let own = TraitGain { token: token.to_vec(), hour: date.0, class: date.1 }
+            if gains.find_index({ gain => gain.token == own.token }) is .Some(place) { gains[place] = own } else { gains.push(own) }
+        }
+        all.insert(leader, gains)
+        from = end
+    }
+    all
+}
+/// What is known at an hour of every commander that the line has seen, also of those who serve.
+priv fn CommanderEntry.last_on(entry: CommanderEntry, tables: facts.kit.Tables, found: Commanders, hour: i32) -> std.BTreeMap<u64, LastKnown> {
+    let all = entry.last.clone()
+    for own in found.last {
+        if own.hour > hour { continue }
+        if own.how == LEFT_ALL { let _ = all.remove(own.leader) } else { all.insert(own.leader, entry.known_of(found, own)) }
+    }
+    let leaders: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    if !leaders.complete() || !tables.at(facts.kit.TAG_HOLDERS).complete() { return all }
+    let holding = facts.kit.Holding.at(tables)
+    let vacant = facts.kit.vacant_slots(tables)
+    let seats = Seats.over(tables, holding, vacant)
+    for row in leaders.rows() {
+        let leader = LeaderRow.read(leaders, row)
+        if !is_commander(leader.kind.to_u32()) { continue }
+        let handle = leaders.key(row).low
+        if leader.owner == 0 { let _ = all.remove(handle); continue }
+        let before: Option<LastKnown> = all.get_cloned(handle)
+        all.insert(handle, entry.known_now(found, look_at(tables, holding, seats, leader, handle), leader, handle, before))
+    }
+    all
+}
+/// What a run has kept of a commander, in full. What it could not tell itself the runs before may have known.
+priv fn CommanderEntry.known_of(entry: CommanderEntry, found: Commanders, own: FoundCommander) -> LastKnown {
+    let before: Option<LastKnown> = entry.last.get_cloned(own.leader)
+    let bytes: Vec<u8> = if own.name > 0 { found.texts[own.name.to_u64() - 1].clone() } else { [] }
+    let name: LastName = match own.how {
+        NAME_NOBODY => .Nobody
+        NAME_STORED => .Stored(bytes)
+        NAME_TOKEN => .Token(bytes)
+        _ => if before is .Some(known) { known.name.clone() } else { .Unread(std.text.from_utf8_lossy(bytes)) }
+    }
+    let portrait: Option<(u32, str)> = if own.portrait > 0 { .Some((own.portrait_kind, found.said(own.portrait))) } else if before is .Some(known) { known.portrait.clone() } else { .None }
+    LastKnown {
+        kind: own.kind.to_u8(), character: own.character, components: own.components
+        fought: if own.uncounted > 0 { unknown(found.said(own.uncounted)) } else { entry.count(found, own.leader, 0, own.fought) }
+        won: if own.uncounted > 0 { unknown(found.said(own.uncounted)) } else { entry.count(found, own.leader, 1, own.won) }
+        name, portrait, slot: if own.slot > 0 { .Some(own.slot - 1) } else { .None }, tag: if own.tagged { .Ok(found.said(own.tag)) } else { .Err(found.said(own.tag)) }
+    }
+}
+/// `place`: one more than that of the text.
+priv fn Commanders.said(found: Commanders, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64() - 1]) }
+/// The same of one who serves at the hour of the tables.
+priv fn CommanderEntry.known_now(entry: CommanderEntry, found: Commanders, look: CommanderLook, leader: LeaderRow, handle: u64, before: Option<LastKnown>) -> LastKnown {
+    let name = look.name.clone()
+    if name is .Unread(_) && before is .Some(known) { name = known.name.clone() }
+    let portrait = look.portrait.clone()
+    if portrait is .None && before is .Some(known) { portrait = known.portrait.clone() }
+    let (fought, won): (facts.kit.Figure, facts.kit.Figure) = match look.counts {
+        .Ok(now) => (entry.count(found, handle, 0, now.0), entry.count(found, handle, 1, now.1))
+        .Err(why) => (unknown(why), unknown(why))
+    }
+    LastKnown { kind: leader.kind, character: leader.character, components: components_of(leader), fought, won, name, portrait, slot: look.slot, tag: look.tag.clone() }
+}
+
+// `land.leader-choices`.
+
+priv const CHOICE_DECIMALS: [u8; 7] = [0, 0, 0, 0, 0, 0, 0]
+const CHOICE_KIND: u64 = 0
+const CHOICE_SERVING: u64 = 1
+const CHOICE_SKILL: u64 = 2
+const CHOICE_WON: u64 = 3
+const CHOICE_FOUGHT: u64 = 4
+const CHOICE_COMPONENTS: u64 = 5
+const CHOICE_CHARACTER: u64 = 6
+// What each row is named from: how the name is known, the name, the kind and the name of the portrait, the tag, and the slot, which no
+// name needs but `choice_slot`.
+const CHOICE_IDS: u64 = 6
+const CHOICE_TAG_ID: u64 = 4
+
+/// `land.leader-choices`: every commander that the line has seen up to the hour, with what was known last. `RowKey.low` is the commander.
+/// Goes through all of them, some 0.3 ms late in a campaign.
+pub fn leader_choices(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Commanders, entry: CommanderEntry) -> facts.kit.Answer {
+    if leaders_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, CHOICE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, CHOICE_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    let rows = table.rows()
+    let seats = Seats.at(tables, desk)
+    let handles: Vec<u64> = [table.key(row).low for row in rows]
+    for own in found.last { if own.hour <= at.hour { handles.push(own.leader) } }
+    entry.last.for_each { leader, _ => handles.push(leader) }
+    handles.sort()
+    handles.dedup()
+    let (next, kept) = (0u64, 0u64)
+    for handle in handles {
+        let told: Option<FoundCommander> = .None
+        while kept < found.last.len() && found.last[kept].leader <= handle {
+            if found.last[kept].leader == handle && found.last[kept].hour <= at.hour { told = .Some(found.last[kept]) }
+            kept += 1
+        }
+        while next < rows.len() && table.key(rows[next]).low < handle { next += 1 }
+        let before: Option<LastKnown> = if told is .Some(own) { if own.how == LEFT_ALL { .None } else { .Some(entry.known_of(found, own)) } } else { entry.last.get_cloned(handle) }
+        if next < rows.len() && table.key(rows[next]).low == handle {
+            let leader = LeaderRow.read(table, rows[next])
+            if is_commander(leader.kind.to_u32()) {
+                if leader.owner == 0 { continue }
+                let look = look_at(tables, desk.holding(), seats, leader, handle)
+                let serves: i64 = if leader.standing(leader.kind) == .Shown && look.slot is .Some(_) { 1 } else { 2 }
+                push_choice(mut answer, handle, entry.known_now(found, look, leader, handle, before), serves, figure_or(leader.skill, unknown(NO_SKILL)))
+                continue
+            }
+        }
+        if before is .Some(known) { push_choice(mut answer, handle, known, 0, unknown(NOT_SERVING)) }
+    }
+    answer
+}
+priv fn push_choice(mut answer: facts.kit.Answer, handle: u64, known: LastKnown, serves: i64, skill: facts.kit.Figure) {
+    answer.keys.push(leader_row(handle))
+    answer.push(CHOICE_KIND, .Known(known.kind.to_i64()))
+    answer.push(CHOICE_SERVING, .Known(serves))
+    answer.push(CHOICE_SKILL, skill)
+    answer.push(CHOICE_WON, known.won)
+    answer.push(CHOICE_FOUGHT, known.fought)
+    answer.push(CHOICE_COMPONENTS, .Known(known.components))
+    answer.push(CHOICE_CHARACTER, .Known(known.character.to_i64()))
+    match known.name {
+        .Nobody => { answer.ids.push(.Number(NAME_NOBODY.to_u64())); answer.ids.push(.Nothing) }
+        .Stored(own) => push_name(mut answer, NAME_STORED, own, BAD_STORED_NAME)
+        .Token(own) => push_name(mut answer, NAME_TOKEN, own, BAD_NAME)
+        .Unread(why) => push_unread(mut answer, why)
+    }
+    if known.portrait is .Some(own) {
+        answer.ids.push(.Number(own.0.to_u64()))
+        let identity = answer.word(own.1)
+        answer.ids.push(identity)
+    } else {
+        answer.ids.push(.Nothing)
+        answer.ids.push(.Nothing)
+    }
+    let tag: facts.kit.NameId = match known.tag { .Ok(own) => answer.word(own), .Err(why) => .Said(answer.say(.NotRecorded, value.Reason.of(why))) }
+    answer.ids.push(tag)
+    answer.ids.push(if known.slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing })
+}
+priv fn push_name(mut answer: facts.kit.Answer, how: u32, bytes: [u8], bad: str) {
+    let .Some(text) = utf8(bytes) else { push_unread(mut answer, bad); return }
+    answer.ids.push(.Number(how.to_u64()))
+    let word = answer.word(text)
+    answer.ids.push(word)
+}
+priv fn push_unread(mut answer: facts.kit.Answer, why: str) {
+    answer.ids.push(.Number(NAME_UNREAD.to_u64()))
+    let said = answer.say(.NotRecorded, value.Reason.of(why))
+    answer.ids.push(.Said(said))
+}
+/// Name and tag, and the portrait.
+pub fn leader_choices_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 1)
+    for row in rows {
+        let at = row.to_u64() * CHOICE_IDS
+        let how = number_at(answer, at).to_u32()
+        let own = std.bytes.of_str(word_at(answer, at + 1) ?? "")
+        names.texts[0].push(.Some(if how == NAME_NOBODY { absent(NO_CHARACTER) } else if how == NAME_STORED { person_called(own, []) } else if how == NAME_TOKEN { person_called([], own) } else { absent(said_at(answer, at + 1) ?? BAD_NAME) }))
+        names.arts[0].push(if word_at(answer, at + 3) is .Some(identity) { .Some(facts.shared.portrait(number_at(answer, at + 2).to_u32(), identity, "LD")) } else { .None })
+        names.texts[1].push(.Some(if word_at(answer, at + CHOICE_TAG_ID) is .Some(tag) { plain(tag) } else { absent(said_at(answer, at + CHOICE_TAG_ID) ?? NO_OWNER) }))
+    }
+    names
+}
+/// Whose commander it is or was, for `Dataset.country_of`.
+pub fn choice_slot(answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let place = row * CHOICE_IDS + CHOICE_TAG_ID + 1
+    if is_number_at(answer, place) { .Some(number_at(answer, place).to_u32()) } else { .None }
+}
+pub fn leader_choices_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in facts.kit.HOLDING_READS], [field for field in facts.kit.COUNTRY_READS], [field for field in LEADER_READS], [field for field in PERSON_READS], [field for field in BATTLE_READS]])
+}
+
+// `land.leader-career`.
+
+priv const CAREER_DECIMALS: [u8; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+// Its figures. On the rows of traits only the date, on those in training only experience and what is required.
+const CAREER_KIND: u64 = 0
+const CAREER_SKILL: u64 = 1
+const CAREER_MAX_SKILL: u64 = 2
+const CAREER_ATTACK: u64 = 3
+const CAREER_EXPERIENCE: u64 = 7
+const CAREER_REQUIRED: u64 = 8
+const CAREER_FOUGHT: u64 = 9
+const CAREER_WON: u64 = 10
+const CAREER_LOST: u64 = 11
+const CAREER_DATE: u64 = 12
+const CAREER_CHARACTER: u64 = 13
+const CAREER_CATEGORY: u64 = 14
+// Its texts.
+const CAREER_NAME_TEXT: u64 = 2
+const CAREER_RANK_TEXT: u64 = 3
+const CAREER_COUNTRY_TEXT: u64 = 4
+const CAREER_DATE_TEXT: u64 = 5
+const CAREER_TRAITS_TEXT: u64 = 6
+const CAREER_TRAINING_TEXT: u64 = 7
+/// The upper half of `RowKey.high`, and the first id of a row: the commander's own row, a trait that is held, one in training. The lower
+/// half is the place in its list.
+const CAREER_OWN: u64 = 0
+const CAREER_TRAIT: u64 = 1
+const CAREER_TRAINING: u64 = 2
+// What each row is named from: which row it is; the character or the word of the trait; the rank or the tag without its slot; the slot;
+// how the date is known; why traits and why training are not there; the commander above a trait.
+priv const CAREER_IDS: u64 = 8
+// What the text about a date says. A service is numbered by the first three, a trait by its class.
+const SINCE_WORD: str = "since"
+const BEFORE_WORD: str = "before"
+const UNKNOWN_WORD: str = "unknown"
+const HELD_BEFORE_WORD: str = "held-before"
+const GAINED_WORD: str = "gained"
+const OBSERVED_WORD: str = "first-observed"
+
+/// How far a skill can go, and what the next level takes.
+struct SkillLook { most: facts.kit.Figure, needed: facts.kit.Figure }
+priv fn skill_look(skill: i64, category: i32) -> SkillLook needs { facts.kit.Content } {
+    let level: i32 = if skill < std.i32.MIN.to_i64() || skill > std.i32.MAX.to_i64() { -1 } else { skill.to_i32() }
+    let own = facts.kit.Content.leader_skill_cost(level, category)
+    // What each level takes, from this one to the first that has no next one.
+    let costs: Vec<Option<Option<i32>>> = []
+    let goes_on = level >= 0
+    while goes_on {
+        let cost = facts.kit.Content.leader_skill_cost(level + costs.len().to_i32(), category)
+        goes_on = cost is .Ok(.Some(_))
+        costs.push(if cost is .Ok(points) { .Some(points) } else { .None })
+    }
+    let top = game.model.leader_career.maximum_skill(level, { next => costs[(next - level).to_u64()] })
+    SkillLook {
+        most: if top is .Some(ceiling) { .Known(ceiling.to_i64()) } else if own is .Err(why) { unknown(why) } else { unknown(NO_TOP_SKILL) }
+        needed: match own {
+            .Ok(.Some(points)) => .Known(game.model.leader_career.required_experience_raw(points))
+            .Ok(.None) => not_for(AT_TOP_SKILL)
+            .Err(why) => unknown(why)
+        }
+    }
+}
+
+/// `land.leader-career`: `RowKey.low` is the commander, `high` says which of its rows it is (`leader_row`, `dossier_rows`).
+///
+/// About 0.5 ms with all commanders. With `which` naming a country or single commanders the others are passed over: some 20 us.
+pub fn career(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Commanders, entry: CommanderEntry, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if leaders_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, CAREER_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, CAREER_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    let battles: view facts.kit.TableAt = tables.at(facts.kit.LEADER_BATTLE_TOTALS)
+    let traits: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADER_TRAITS)
+    let dates: view facts.kit.TableAt = tables.at(facts.kit.LEADER_TRAIT_DATES)
+    let training: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADER_TRAIT_EXPERIENCE)
+    let untold = unread_id(mut answer, traits, "The commander's traits are")
+    let untrained = unread_id(mut answer, training, "Trait training is")
+    let uncounted: Option<str> = if battles.complete() { .None } else { .Some(battles.stand.refused("Battle counts are").why) }
+    let held: Vec<u32> = if traits.complete() { traits.rows() } else { [] }
+    let learning: Vec<u32> = if training.complete() { training.rows() } else { [] }
+    let (next, ahead) = (0u64, 0u64)
+    let dated = TraitDates.at(tables)
+    let seats = Seats.at(tables, desk)
+    let (by_row, asked) = asked_leaders(which)
+    let skills: Map<(i64, i32), SkillLook> = Map.new()
+    let needed: Map<str, facts.kit.Figure> = Map.new()
+    let words: Map<str, facts.kit.NameId> = Map.new()
+    for row in table.rows() {
+        let handle = table.key(row).low
+        if by_row && !asked.contains(handle) { continue }
+        let leader = LeaderRow.read(table, row)
+        if !is_commander(leader.kind.to_u32()) || leader.owner == 0 { continue }
+        let slot = seats.of(leader.owner)
+        if which is .Of(_) { if slot is .Some(own) { if !which.takes_country(own) { continue } } else { continue } }
+        let seat: facts.kit.NameId = if slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing }
+
+        answer.keys.push(leader_row(handle))
+        answer.push(CAREER_KIND, .Known(leader.kind.to_i64()))
+        let look = SkillLook { most: unknown(NO_SKILL), needed: unknown(NO_SKILL) }
+        if leader.skill is .Some(level) {
+            if skills.get_cloned((level, leader.category)) is .Some(known) { look = known } else {
+                look = skill_look(level, leader.category)
+                skills.insert((level, leader.category), look.clone())
+            }
+        }
+        answer.push(CAREER_SKILL, figure_or(leader.skill, unknown(NO_SKILL)))
+        answer.push(CAREER_MAX_SKILL, look.most)
+        for part in 0..4u64 { answer.push(CAREER_ATTACK + part, .Known(leader.components[part])) }
+        answer.push(CAREER_EXPERIENCE, .Known(table.number(LEADER_LEARNED, row) ?? 0))
+        answer.push(CAREER_REQUIRED, look.needed)
+        if uncounted is .Some(why) { for column in CAREER_FOUGHT..CAREER_DATE { answer.push(column, unknown(why)) } } else {
+            let now = battles_at(battles, handle)
+            answer.push(CAREER_FOUGHT, entry.count(found, handle, 0, now.0))
+            answer.push(CAREER_WON, entry.count(found, handle, 1, now.1))
+            answer.push(CAREER_LOST, entry.count(found, handle, 2, now.2))
+        }
+        let start = entry.start_of(found, handle, at.hour)
+        let (date, how): (facts.kit.Figure, u64) = match start {
+            .Some(.Since { hour }) => (.Known(hour.to_i64()), 0)
+            .Some(.Before { hour }) => (.Known(hour.to_i64()), 1)
+            .Some(.Unknown { reason }) => (unknown(reason), 2)
+            .None => (unknown("Service start was not recorded"), 2)
+        }
+        answer.push(CAREER_DATE, date)
+        answer.push(CAREER_CHARACTER, .Known(leader.character.to_i64()))
+        answer.push(CAREER_CATEGORY, .Known(leader.category.to_i64()))
+        for id in [facts.kit.NameId.Number(CAREER_OWN), .Number(leader.character.to_u64()), .Number(rank_id(leader.kind, leader.category)), seat, .Number(how), untold, untrained, .Nothing] { answer.ids.push(id) }
+
+        let tag: facts.kit.NameId = if slot is .Some(own) { word_id(tag_in(desk, own), mut words, mut answer) } else { .Nothing }
+        while next < held.len() && leader_in(traits.key(held[next])) < handle { next += 1 }
+        let (first, end) = dated.of(dates, handle)
+        while next < held.len() && leader_in(traits.key(held[next])) == handle {
+            let token = traits.bytes(TRAIT_WORD, held[next]) ?? []
+            let own = entry.date_of(handle, token, trait_date(dates, dated.rows.view_of()[first..end], token))
+            answer.keys.push(facts.kit.RowKey { high: (CAREER_TRAIT << 32) | traits.key(held[next]).low.to_u32().to_u64(), low: handle })
+            push_alone(mut answer, CAREER_DATE, if own is .Some(when) { .Known(when.0.to_i64()) } else { unknown(NO_TRAIT_DATE) }, CAREER_DATE, .Nothing)
+            let word = word_id(some_text(token), mut words, mut answer)
+            let class: facts.kit.NameId = if own is .Some(when) { .Number(when.1.to_u64()) } else { .Nothing }
+            for id in [facts.kit.NameId.Number(CAREER_TRAIT), word, tag, seat, class, .Nothing, .Nothing, .Number(handle)] { answer.ids.push(id) }
+            next += 1
+        }
+        while ahead < learning.len() && learner_in(training.key(learning[ahead])) < handle { ahead += 1 }
+        while ahead < learning.len() && learner_in(training.key(learning[ahead])) == handle {
+            let key = training.key(learning[ahead])
+            let place = learning[ahead]
+            ahead += 1
+            if game.model.leader_career.trait_experience_kind(((key.low >> 32) & 1).to_u8()) != .Training { continue }
+            let (word, needs) = trained_trait(tables, training.number(TRAINED_TOKEN, place) ?? -1, mut words, mut needed, mut answer)
+            answer.keys.push(facts.kit.RowKey { high: (CAREER_TRAINING << 32) | key.low.to_u32().to_u64(), low: handle })
+            push_alone(mut answer, CAREER_EXPERIENCE, .Known(training.number(TRAINED_SO_FAR, place) ?? 0), CAREER_REQUIRED, needs)
+            for id in [facts.kit.NameId.Number(CAREER_TRAINING), word, tag, seat, .Nothing, .Nothing, .Nothing, .Number(handle)] { answer.ids.push(id) }
+        }
+    }
+    answer
+}
+/// The commander whose training a key counts. Below him stand which list it is and the place in it.
+priv fn learner_in(key: record.file.Key) -> u64 { (key.high << 31) | (key.low >> 33) }
+/// The commanders whose rows are asked for by their keys, if they are.
+priv fn asked_leaders(which: facts.kit.Which) -> (bool, Vec<u64>) {
+    let .Keys(keys) = which else { return (false, []) }
+    let leaders: Vec<u64> = [key.low for key in keys]
+    leaders.sort()
+    leaders.dedup()
+    (true, leaders)
+}
+/// Why a table cannot be told, for the row of each commander.
+priv fn unread_id(mut answer: facts.kit.Answer, table: facts.kit.TableAt, subject: str) -> facts.kit.NameId {
+    if table.complete() { return .Nothing }
+    let said = answer.say(.NotRecorded, value.Reason.of(table.stand.refused(subject).why))
+    .Said(said)
+}
+/// A row that has one or two figures.
+priv fn push_alone(mut answer: facts.kit.Answer, first: u64, own: facts.kit.Figure, second: u64, other: facts.kit.Figure) {
+    for column in 0..CAREER_DECIMALS.len() { answer.push(column, if column == first { own.clone() } else if column == second { other.clone() } else { .Nothing }) }
+}
+/// A trait in training: its word, or why there is none, and what it takes.
+priv fn trained_trait(tables: facts.kit.Tables, token: i64, mut words: Map<str, facts.kit.NameId>, mut needed: Map<str, facts.kit.Figure>, mut answer: facts.kit.Answer) -> (facts.kit.NameId, facts.kit.Figure) needs { facts.kit.Content } {
+    let spelled: Result<Option<str>, str> = if token < 0 || token > std.i32.MAX.to_i64() { .Ok(.None) } else { facts.shared.spelling(tables, token.to_u32()) }
+    let why: str = if spelled is .Err(reason) { reason.clone() } else { UNSPELLED_TRAIT.clone() }
+    let .Ok(.Some(word)) = spelled else {
+        let said = answer.say(.NotRecorded, value.Reason.of(why))
+        return (.Said(said), unknown(why))
+    }
+    if !needed.contains(word) {
+        needed.insert(word.clone(), match facts.kit.Content.leader_trait_required(word) {
+            .Ok(.Some(points)) => .Known(game.model.leader_career.required_experience_raw(points))
+            .Ok(.None) => unknown(NO_TRAIT_NEED)
+            .Err(reason) => unknown(reason)
+        })
+    }
+    let own = word_id(.Some(word.clone()), mut words, mut answer)
+    (own, needed.get_cloned(word) ?? unknown(NO_TRAIT_NEED))
+}
+
+/// What a commander's trait is called, which may depend on the country he serves.
+priv fn trait_called(token: str, tag: Option<str>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if tag is .Some(of) && facts.kit.Content.leader_trait_name_key(token, of) is .Ok(.Some(key)) { return facts.kit.text_of(key) }
+    facts.kit.text_of(token)
+}
+/// Names, ranks, countries, portraits and the pictures of traits: about 2 us for each row that was not named before.
+pub fn career_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(8, 2)
+    for row in rows {
+        let at = row.to_u64() * CAREER_IDS
+        let part = number_at(answer, at)
+        names.texts[0].push(if part == CAREER_OWN { .None } else { .Some(plain("${number_at(answer, at + 7)}")) })
+        names.texts[1].push(.Some(plain(if part == CAREER_OWN { "leader" } else if part == CAREER_TRAIT { "trait" } else { "training" })))
+        names.texts[6].push(if said_at(answer, at + 5) is .Some(why) { .Some(absent(why)) } else { .None })
+        names.texts[7].push(if said_at(answer, at + 6) is .Some(why) { .Some(absent(why)) } else { .None })
+        if part != CAREER_OWN {
+            let token = word_at(answer, at + 1)
+            names.texts[2].push(.Some(if token is .Some(word) { trait_called(word, word_at(answer, at + 2)) } else { absent(said_at(answer, at + 1) ?? BAD_TRAIT) }))
+            names.arts[0].push(if token is .Some(word) { .Some(facts.shared.trait_picture(word)) } else { .None })
+            names.texts[3].push(.None)
+            names.texts[4].push(.None)
+            names.arts[1].push(.None)
+            names.texts[5].push(if part == CAREER_TRAIT && is_number_at(answer, at + 4) { .Some(plain(class_word(number_at(answer, at + 4)))) } else { .None })
+            continue
+        }
+        let (character, rank) = (number_at(answer, at + 1).to_u32(), number_at(answer, at + 2))
+        names.texts[2].push(.Some(leader_name(tables, character)))
+        names.arts[0].push(leader_picture(tables, character, (rank >> 32).to_u8()))
+        names.texts[3].push(.Some(rank_name(rank)))
+        if is_number_at(answer, at + 3) { facts.shared.name_country(desk, .Some(number_at(answer, at + 3).to_u32()), answer.at.hour, tag_spots(4, .Some(1)), mut names) } else {
+            names.texts[4].push(.Some(absent(NO_OWNER)))
+            names.arts[1].push(.None)
+        }
+        let how = number_at(answer, at + 4)
+        names.texts[5].push(.Some(plain(if how == 0 { SINCE_WORD } else if how == 1 { BEFORE_WORD } else { UNKNOWN_WORD })))
+    }
+    names
+}
+priv fn class_word(class: u64) -> str {
+    if class == game.model.leader_career.GAIN_HELD_BEFORE.to_u64() { HELD_BEFORE_WORD.clone() } else if class == game.model.leader_career.GAIN_GAINED.to_u64() { GAINED_WORD.clone() } else { OBSERVED_WORD.clone() }
+}
+/// Whose commander it is, for `Dataset.country_of`.
+pub fn career_slot(answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let place = row * CAREER_IDS + 3
+    if is_number_at(answer, place) { .Some(number_at(answer, place).to_u32()) } else { .None }
+}
+/// `4294967350`, `4294967350/t/0` for a trait that is held and `4294967350/x/0` for one in training.
+pub fn career_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    let part = key.high >> 32
+    if part == CAREER_OWN { "${key.low}" } else if part == CAREER_TRAIT { "${key.low}/t/${key.high.to_u32()}" } else { "${key.low}/x/${key.high.to_u32()}" }
+}
+pub fn career_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in LEADER_READS], [field for field in TRAIT_READS], [field for field in BATTLE_READS], [LEADER_LEARNED, TRAINED_TOKEN, TRAINED_SO_FAR, facts.shared.LITERAL]])
+}
+pub fn career_name_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in PERSON_READS]]) }

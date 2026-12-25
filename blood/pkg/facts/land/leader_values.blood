@@ -1,0 +1,256 @@
+/// What the traits and the skills of commanders give, line by line as the game's tooltips have it. All of it comes out of the game's
+/// files and the recorded definitions of modifiers, so it is made once for a campaign.
+namespace facts.land
+
+const VALUES_DESK: [facts.shared.DeskPart; 2] = [.Words, .Modifiers]
+/// The value of a line: five decimals, as modifiers have them, also for the whole numbers of the skills.
+priv const TRAIT_DECIMALS: [u8; 2] = [5, 0]
+priv const SKILL_DECIMALS: [u8; 4] = [0, 0, 5, 0]
+priv const NO_TOOLTIP_VALUE: str = "A tooltip line carries no value"
+priv const WRITTEN_IN_NAME: str = "The game writes this value into the line's name"
+priv const NO_TEXT_GIVEN: str = "The recording gives no text"
+
+/// The same columns for both.
+pub fn leader_values_reads() -> Vec<facts.kit.Field> { facts.shared.desk_reads(VALUES_DESK) }
+
+/// A line of a trait: where its definition gives it, and what it applies to.
+priv struct TraitLine { group: str, applies_to: Option<value.Value<value.Text>>, line: facts.shared.ModifierLine }
+
+priv fn tone_of(units: i64) -> game.values.modifiers.Tone { if units > 0 { .Good } else if units < 0 { .Bad } else { .Neutral } }
+priv fn whole_value(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+priv fn fill(name: str, with: facts.rules.Filling) -> facts.rules.Fill { facts.rules.Fill { name: name.clone(), with: with.clone() } }
+
+priv fn skill_line(key: str, units: i32) -> facts.shared.ModifierLine needs { facts.kit.Content } {
+    facts.shared.ModifierLine.written(facts.shared.text_with(key, [fill("VAL", .Number(units))]), whole_value(units.to_i64()), tone_of(units.to_i64()))
+}
+/// What a terrain or a kind of battalion adds to movement, attack and defence, each when it is not 0.
+priv fn adjuster_lines(adjuster: facts.rules.StatAdjuster) -> Vec<facts.shared.ModifierLine> needs { facts.kit.Content } {
+    let lines: Vec<facts.shared.ModifierLine> = []
+    for (stat, units) in [("MOVEMENT", adjuster.movement), ("ATTACK", adjuster.attack), ("DEFENCE", adjuster.defence)] {
+        if units == 0 { continue }
+        let key = "STAT_ADJUSTER_$stat"
+        let text = facts.shared.text_with("${key}_DIFF", [fill("VALUE", .Fixed5(units))])
+        lines.push(facts.shared.ModifierLine { name: facts.kit.text_of(key), figure: facts.shared.fixed5_value(units), text, tone: tone_of(units) })
+    }
+    lines
+}
+/// How far from the front a commander with the trait stands, in the game's words.
+priv fn proximity_line(offset: i32) -> facts.shared.ModifierLine needs { facts.kit.Content } {
+    let name = match proximity_title(offset) {
+        .Ok(title) => facts.shared.text_with("trait_bonus_leader_default_proximity_offset", [fill("NAME", .Text(facts.shared.label(title)))])
+        .Err(_) => absent("Where the commander stands could not be read from the recording's game content")
+    }
+    facts.shared.ModifierLine.written(name, whole_value(offset.to_i64()), .Neutral)
+}
+priv fn proximity_title(offset: i32) -> Result<str, str> needs { facts.kit.Content } {
+    let distance = offset.wrapping_add(facts.kit.Content.define("NMilitary", "GENERAL_PROXIMITY_DEFAULT")?)
+    if distance < 1 { return .Ok("LEADER_PROXIMITY_FRONTLINE_TITLE") }
+    if distance <= facts.kit.Content.define("NMilitary", "GENERAL_PROXIMITY_CLOSE")? { return .Ok("LEADER_PROXIMITY_CLOSE_TITLE") }
+    if distance <= facts.kit.Content.define("NMilitary", "GENERAL_PROXIMITY_MEDIUM")? { return .Ok("LEADER_PROXIMITY_MEDIUM_TITLE") }
+    .Ok("LEADER_PROXIMITY_FAR_TITLE")
+}
+
+priv const BLOCK_GROUPS: [str; 4] = ["modifier", "non-shared-modifier", "field-marshal-modifier", "corps-commander-modifier"]
+
+priv fn put_lines_of(group: str, applies_to: Option<value.Value<value.Text>>, more: [facts.shared.ModifierLine], mut lines: Vec<TraitLine>) {
+    for line in more { lines.push(TraitLine { group: group.clone(), applies_to: applies_to.clone(), line: line.clone() }) }
+}
+/// Every line of a trait in the order of the game's tooltip. Tooltips that a definition sets instead stand alone.
+priv fn trait_lines(desk: facts.shared.Desk, values: facts.rules.LeaderTraitValues) -> Vec<TraitLine> needs { facts.kit.Content } {
+    let lines: Vec<TraitLine> = []
+    if !values.override_tooltips.is_empty() {
+        for key in values.override_tooltips {
+            let nothing = value.Reason.of(NO_TOOLTIP_VALUE)
+            put_lines_of("tooltip", .None, [facts.shared.ModifierLine { name: facts.kit.text_of(key), figure: value.not_applicable(nothing), text: value.not_applicable(nothing), tone: .Neutral }], mut lines)
+        }
+        return lines
+    }
+    for at in 0..std.num.min(values.blocks.len(), BLOCK_GROUPS.len()) { put_lines_of(BLOCK_GROUPS[at], .None, desk.modifiers().block(values.blocks[at], desk.words()), mut lines) }
+    for adjuster in values.adjusters { put_lines_of("terrain", .Some(facts.kit.text_of(adjuster.key)), adjuster_lines(adjuster), mut lines) }
+    let seen: Vec<str> = []
+    for entry in values.sub_units {
+        let key: str = entry.adjuster.key.clone()
+        let known = facts.kit.Content.sub_unit(key)
+        if known is .Ok(.None) { continue }
+        let lower = std.text.ascii_lower_str(key)
+        if seen.contains(lower) { continue }
+        seen.push(lower)
+        if known is .Err(why) {
+            let reason = value.Reason.of("Whether the game lists the sub-unit $key is not known: $why")
+            put_lines_of("sub-unit", .Some(facts.kit.text_of(key)), [facts.shared.ModifierLine { name: value.not_recorded(reason), figure: value.not_recorded(reason), text: value.not_recorded(reason), tone: .Neutral }], mut lines)
+            continue
+        }
+        let own = adjuster_lines(entry.adjuster)
+        let more = desk.modifiers().block(entry.block, desk.words())
+        own.append_move(move more)
+        put_lines_of("sub-unit", .Some(facts.kit.text_of(key)), own, mut lines)
+    }
+    put_lines_of("skill", .None, skill_lines(values), mut lines)
+    if values.proximity_offset != 0 { put_lines_of("proximity", .None, [proximity_line(values.proximity_offset)], mut lines) }
+    for factor in values.experience_factors {
+        let name = facts.shared.text_with("trait_xp_factor", [fill("NAME", .Text(facts.shared.label(factor.name))), fill("VAL", .Fixed5(factor.units))])
+        put_lines_of("experience", .None, [facts.shared.ModifierLine { name, figure: facts.shared.fixed5_value(factor.units), text: value.not_applicable(value.Reason.of(WRITTEN_IN_NAME)), tone: tone_of(factor.units) }], mut lines)
+    }
+    lines
+}
+/// The skills that a trait raises, or one line when it raises all of an army's or a navy's alike.
+priv fn skill_lines(values: facts.rules.LeaderTraitValues) -> Vec<facts.shared.ModifierLine> needs { facts.kit.Content } {
+    let attack = skill_in(values, "attack")
+    let army = attack == skill_in(values, "logistics") && attack == skill_in(values, "planning")
+    let navy = attack == skill_in(values, "maneuvering") && attack == skill_in(values, "coordination")
+    if attack != 0 && attack == skill_in(values, "defense") && (army || navy) { return [skill_line("trait_bonus_all", attack)] }
+    let lines: Vec<facts.shared.ModifierLine> = []
+    for (name, units) in values.skills { if units != 0 { lines.push(skill_line("trait_bonus_$name", units)) } }
+    lines
+}
+priv fn skill_in(values: facts.rules.LeaderTraitValues, name: str) -> i32 {
+    for (skill, units) in values.skills { if skill == name { return units } }
+    0
+}
+
+/// A line's value for the column, with five decimals.
+priv fn figure_with_five(own: value.Value<value.number.Fixed>) -> facts.kit.Figure {
+    match own {
+        .Known(held) => {
+            let units = if held.scale() == 5 { held.units() } else { held.units().wrapping_mul(game.number.Wide.from_i64(100_000)) }
+            facts.kit.Figure.of(units)
+        }
+        .Part { value: held, reason, bound } => {
+            let units = if held.scale() == 5 { held.units() } else { held.units().wrapping_mul(game.number.Wide.from_i64(100_000)) }
+            .Incomplete { units: units.to_i64_wrapping(), remark: if bound == .AtLeast { .AtLeast } else { .Partial }, why: reason.text().to_owned() }
+        }
+        .Absent { gap, reason } => .None { remark: match gap { .Pending => .Pending, .NotRecorded => .NotRecorded, .NotApplicable => .NotApplicable }, why: reason.text().to_owned() }
+    }
+}
+priv fn given(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_TEXT_GIVEN)) }
+
+/// `land.leader-trait-values`: what each trait of the game's files gives. Nothing in it changes while the files and the features of the
+/// game stay the same, so it is made once for a campaign: a few milliseconds. The upper half of a key is the trait's place in the files,
+/// the lower one 0 for the trait and else one more than the line's place.
+pub fn trait_values(_tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let read = facts.kit.Content.leader_trait_values()
+    let traits = match read {
+        .Err(why) => return facts.kit.Answer.refused(at, TRAIT_DECIMALS, value.missing.Missing.whole(why))
+        .Ok(own) => own
+    }
+    if desk.modifiers().refused() is .Some(why) { return facts.kit.Answer.refused(at, TRAIT_DECIMALS, why.to_owned()) }
+    let answer = facts.kit.Answer.new(at, TRAIT_DECIMALS)
+    for place in 0..traits.len() {
+        answer.keys.push(facts.kit.RowKey { high: place, low: 0 })
+        answer.push(0, .Nothing)
+        answer.push(1, .Nothing)
+        let token = answer.word(traits[place].token)
+        for id in [facts.kit.NameId.Number(place), .Nothing, token] { answer.ids.push(id) }
+        if traits[place].refused is .Some(_) { continue }
+        let lines = trait_lines(desk, traits[place])
+        for order in 0..lines.len() {
+            answer.keys.push(facts.kit.RowKey { high: place, low: order + 1 })
+            answer.push(0, figure_with_five(lines[order].line.figure))
+            answer.push(1, .Known(order.to_i64()))
+            for id in [facts.kit.NameId.Number(place), .Number(order), token] { answer.ids.push(id) }
+        }
+    }
+    answer
+}
+/// Ten texts: parent, kind of row, trait, name, type, group, what it applies to, the value as it is shown, its tone, and why there is none.
+pub fn trait_values_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(10, 1)
+    let traits: Vec<facts.rules.LeaderTraitValues> = if facts.kit.Content.leader_trait_values() is .Ok(own) { own } else { [] }
+    // The lines of a trait are made together, and its rows mostly come together.
+    let (made, lines): (u64, Vec<TraitLine>) = (std.u64.MAX, [])
+    for row in rows {
+        let at = row.to_u64() * 3
+        let (place, token) = (number_at(answer, at), word_at(answer, at + 2) ?? "")
+        names.texts[2].push(.Some(given(token)))
+        if !is_number_at(answer, at + 1) {
+            names.texts[0].push(.None)
+            names.texts[1].push(.Some(given("trait")))
+            names.texts[3].push(.Some(facts.kit.text_of(token)))
+            names.arts[0].push(.Some(facts.shared.trait_picture(token)))
+            names.texts[4].push(.Some(if place < traits.len() && traits[place].trait_type is .Some(kind) { given(kind) } else { inapplicable("This trait's definition gives it no type") }))
+            for column in 5..9u64 { names.texts[column].push(.None) }
+            names.texts[9].push(if place < traits.len() && traits[place].refused is .Some(why) { .Some(absent(why)) } else { .None })
+            continue
+        }
+        if made != place && place < traits.len() {
+            lines = trait_lines(desk, traits[place])
+            made = place
+        }
+        let order = number_at(answer, at + 1)
+        names.texts[0].push(.Some(given(token)))
+        names.texts[1].push(.Some(given("value")))
+        names.arts[0].push(.None)
+        names.texts[4].push(.None)
+        names.texts[9].push(.None)
+        if made != place || order >= lines.len() {
+            for column in [3u64, 5, 6, 7, 8] { names.texts[column].push(.None) }
+            continue
+        }
+        names.texts[3].push(.Some(facts.shared.trimmed_text(lines[order].line.name)))
+        names.texts[5].push(.Some(given(lines[order].group)))
+        names.texts[6].push(lines[order].applies_to.clone())
+        names.texts[7].push(.Some(facts.shared.trimmed_text(lines[order].line.text)))
+        names.texts[8].push(.Some(given(facts.shared.tone_word(lines[order].line.tone))))
+    }
+    names
+}
+/// `brilliant_strategist` for a trait, `brilliant_strategist/2` for one of its lines.
+pub fn trait_values_key(answer: facts.kit.Answer, row: u64) -> str {
+    let token = word_at(answer, row * 3 + 2) ?? ""
+    if is_number_at(answer, row * 3 + 1) { "$token/${number_at(answer, row * 3 + 1)}" } else { token }
+}
+
+/// `land.leader-skill-values`: what each level of a skill gives. As lasting as the traits. The upper half of a key is the level's place in
+/// the files, the lower one the line's.
+pub fn skill_values(_tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let read = facts.kit.Content.leader_skill_values()
+    let levels = match read {
+        .Err(why) => return facts.kit.Answer.refused(at, SKILL_DECIMALS, value.missing.Missing.whole(why))
+        .Ok(own) => own
+    }
+    if desk.modifiers().refused() is .Some(why) { return facts.kit.Answer.refused(at, SKILL_DECIMALS, why.to_owned()) }
+    let answer = facts.kit.Answer.new(at, SKILL_DECIMALS)
+    for place in 0..levels.len() {
+        let level: view facts.rules.LeaderSkillValues = levels[place]
+        let lines = desk.modifiers().block(level.block, desk.words())
+        if lines.is_empty() { continue }
+        let skill = answer.word(level.skill)
+        for order in 0..lines.len() {
+            answer.keys.push(facts.kit.RowKey { high: place, low: order })
+            answer.push(0, .Known(level.category.to_i64()))
+            answer.push(1, .Known(level.level.to_i64()))
+            answer.push(2, figure_with_five(lines[order].figure))
+            answer.push(3, .Known(order.to_i64()))
+            for id in [facts.kit.NameId.Number(place), .Number(order), skill] { answer.ids.push(id) }
+        }
+    }
+    answer
+}
+/// Four texts: the skill, the line, its value as it is shown, and its tone.
+pub fn skill_values_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(4, 0)
+    let levels: Vec<facts.rules.LeaderSkillValues> = if facts.kit.Content.leader_skill_values() is .Ok(own) { own } else { [] }
+    let (made, lines): (u64, Vec<facts.shared.ModifierLine>) = (std.u64.MAX, [])
+    for row in rows {
+        let at = row.to_u64() * 3
+        let (place, order) = (number_at(answer, at), number_at(answer, at + 1))
+        if made != place && place < levels.len() {
+            lines = desk.modifiers().block(levels[place].block, desk.words())
+            made = place
+        }
+        names.texts[0].push(.Some(given(word_at(answer, at + 2) ?? "")))
+        if made != place || order >= lines.len() {
+            for column in 1..4u64 { names.texts[column].push(.None) }
+            continue
+        }
+        names.texts[1].push(.Some(facts.shared.trimmed_text(lines[order].name)))
+        names.texts[2].push(.Some(facts.shared.trimmed_text(lines[order].text)))
+        names.texts[3].push(.Some(given(facts.shared.tone_word(lines[order].tone))))
+    }
+    names
+}
+/// `1/attack/4/0`: the category, the skill, the level and the place of the line.
+pub fn skill_values_key(answer: facts.kit.Answer, row: u64) -> str {
+    let category = answer.figures[0].units[row]
+    "${if category < 0 { std.u32.MAX } else { category.to_u32() }}/${word_at(answer, row * 3 + 2) ?? ""}/${answer.figures[1].units[row]}/${answer.keys[row].low}"
+}

@@ -155,6 +155,38 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
+        .Leaders { force } => facts.land.leaders(tables, desk, ask.at, force, ask.which)
+        .DecoratedDivisions => facts.land.decorated(tables, desk, ask.at, ask.which)
+        .Templates { count } => facts.land.templates(tables, desk, ask.at, count, ask.which)
+        .DivisionEquipment => facts.land.division_equipment(tables, desk, ask.at, ask.which)
+        .TemplateEquipment => facts.land.template_equipment(tables, desk, ask.at, ask.which)
+        .TrainingQueue => facts.land.training(tables, desk, ask.at, ask.which)
+        .LeaderTraitValues => facts.land.trait_values(tables, desk, ask.at)
+        .LeaderSkillValues => facts.land.skill_values(tables, desk, ask.at)
+        .ArmyExperience | .Supply => column_rows(tables, ask)
+        .MenLostMonths => drawn_rows(tables, found, entries[place], ask)
+        .MenLostMonthTotals { split } => {
+            let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = men_lost_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.men_lost_totals(tables, ask.at, own, entry.view(), split)
+        }
+        .DivisionChoices => {
+            let .Divisions(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = divisions_seen_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.division_choices(tables, desk, ask.at, found, own, entry.view(), ask.which)
+        }
+        .LeaderChoices | .LeaderCareer => {
+            let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
+            if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view()) }
+        }
+        .LeaderCommandNames => {
+            let .CommandNames(names) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = commands_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.command_names(ask.at, own, names.view())
+        }
+        // Logs and a history: they are asked for in other ways.
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => return not_ready(ask)
         .PowerSpending { currency } => {
             let .Spending(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
@@ -254,6 +286,25 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
         let names = match dataset {
             .ProductionLines => facts.production.line_names(tables, answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
+            .Leaders { .. } => facts.land.leaders_names(tables, desk, answer, unnamed)
+            .DecoratedDivisions => facts.land.decorated_names(tables, desk, answer, unnamed)
+            .Templates { .. } => facts.land.templates_names(tables, desk, answer, unnamed)
+            .DivisionEquipment => facts.land.division_equipment_names(tables, desk, answer, unnamed)
+            .TemplateEquipment => facts.land.template_equipment_names(tables, desk, answer, unnamed)
+            .TrainingQueue => facts.land.training_names(tables, desk, answer, unnamed)
+            .MenLostMonthTotals { split } => facts.land.men_lost_names(answer, unnamed, split)
+            .LeaderChoices => facts.land.leader_choices_names(answer, unnamed)
+            .LeaderCareer => facts.land.career_names(tables, desk, answer, unnamed)
+            .LeaderTraitValues => facts.land.trait_values_names(tables, desk, answer, unnamed)
+            .LeaderSkillValues => facts.land.skill_values_names(tables, desk, answer, unnamed)
+            .LeaderCommandNames => facts.land.command_names_names(answer, unnamed)
+            .DivisionChoices => facts.land.division_choices_names(tables, desk, found, answer, unnamed)
+            .DivisionLog => facts.land.division_log_names(found, answer, unnamed)
+            .LandBattlesLog => facts.land.battles_log_names(found, answer, unnamed)
+            .LandBattleLinks => facts.land.battle_links_names(answer, unnamed)
+            .LandBattleDetails => facts.land.battle_details_names(found, answer, unnamed)
+            .ServiceRecord => facts.land.service_record_names(found, answer, unnamed)
+            .ArmyExperience | .Supply | .MenLostMonths | .LeaderCommands => facts.kit.Names.of(0, 0)
             // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
             .PowerSpending { .. } => sys.missing()
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
@@ -302,7 +353,19 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
             let holding: view facts.kit.Holding = out.hours[hour].holders()
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
-        .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
+        .EquipmentLossesMonths { .. } | .MenLostMonthTotals { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
+        .Leaders { .. } => [facts.land.leaders_key(answer, row.to_u64()) for row in rows]
+        .DecoratedDivisions => [facts.land.decorated_key(answer, row.to_u64()) for row in rows]
+        .Templates { .. } | .LeaderChoices | .DivisionChoices => ["${answer.keys[row.to_u64()].low}" for row in rows]
+        .DivisionEquipment => [facts.land.division_equipment_key(answer, row.to_u64()) for row in rows]
+        .TemplateEquipment => [facts.land.template_equipment_key(answer, row.to_u64()) for row in rows]
+        .TrainingQueue => [facts.land.training_key(answer, row.to_u64()) for row in rows]
+        .LeaderCareer => [facts.land.career_key(answer, row.to_u64()) for row in rows]
+        .LeaderTraitValues => [facts.land.trait_values_key(answer, row.to_u64()) for row in rows]
+        .LeaderSkillValues => [facts.land.skill_values_key(answer, row.to_u64()) for row in rows]
+        .LeaderCommandNames => [facts.land.command_names_key(answer, row.to_u64()) for row in rows]
+        .ArmyExperience | .Supply | .MenLostMonths => [slot_key(answer, row.to_u64()) for row in rows]
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => []
         .PowerSpending { .. } => {
             let holding = facts.kit.Holding.at(out.hours[hour])
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]

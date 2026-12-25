@@ -5,7 +5,7 @@ namespace facts.all
 /// Whether a dataset has something of that kind.
 pub fn Dataset.is_joined(dataset: Dataset) -> bool {
     match dataset {
-        .EventChoices | .Decisions => true
+        .EventChoices | .Decisions | .LandBattlesLog | .ServiceRecord => true
         _ => false
     }
 }
@@ -14,6 +14,8 @@ pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
     match dataset {
         .EventChoices => found.choice_log is .Some(_)
         .Decisions => found.decision_prices is .Some(_)
+        .LandBattlesLog => found.battle_join is .Some(_)
+        .ServiceRecord => found.is_service_joined
         _ => true
     }
 }
@@ -32,6 +34,21 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
         .Decisions => {
             let prices: Option<facts.politics.DecisionPrices> = if lent(found[place].decisions) is .Some(own) { .Some(facts.politics.decision_prices(own)) } else { .None }
             found[place].decision_prices = move prices
+        }
+        .LandBattlesLog => { let join = facts.land.joined_battles(found, place, hours.first, from); found[place].battle_join = move join }
+        .ServiceRecord => {
+            let hidden: Vec<u32> = if from is .Some(way) { facts.land.seen_before(found, place, way) } else { [] }
+            let before: Option<(u32, i32)> = if from is .Some(way) { .Some((found[way.before].run, way.hours.last)) } else { .None }
+            match std.mem.replace(mut found[place].service_records, .None) {
+                .Some(held) => {
+                    let records = move held
+                    records.without(hidden)
+                    found[place].service_records = .Some(move records)
+                }
+                .None => ()
+            }
+            found[place].service_from = before
+            found[place].is_service_joined = true
         }
         _ => ()
     }
