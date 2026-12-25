@@ -219,7 +219,11 @@ priv fn CardMissions.gather_commanders(mut missions: CardMissions, frame: record
     if wanted.is_empty() { return }
     wanted.sort_by { a, b => if comes_before(a, b) { .Less } else if comes_before(b, a) { .Greater } else { .Equal } }
     wanted.dedup()
-    frame.check_complete(.SliceReads)?
+    // Only forces with a leader or headquarters need it: the others are told without.
+    if (try frame.check_complete(.SliceReads)) is .Err(refused) {
+        missions.facts.lacks.slices = .Some(refused.why.clone())
+        return
+    }
     let slices = frame.column(.SliceReads, "sample_hour")?
     // Many commanders have none, for which `Frame.column` would refuse the table.
     let first = frame.loose_column(.NavalMissionCommanders, "coordination")?

@@ -102,6 +102,8 @@ fn Ledgers.read(mut out: Ledgers, hour: map.hour.Hour, own: Option<u32>) fails {
         if (key >> 32).to_u32() != number { continue }
         let from_ = out.handles.len().to_u32()
         if lists.value(row, mut out.bytes) is .Some(list) { for place in 0..list.len() / 8 { out.handles.push(std.bytes.load_u64_le(list, 8 * place)) } }
+        // The recorder writes none without forces. The app would show no icon for one.
+        if out.handles.len().to_u32() == from_ { continue }
         out.rows.push(Ledger { area: key.to_u32(), forces: map.gui.files.Span { from: from_, to: out.handles.len().to_u32() }, is_tracked: cell(rings, row) != 0, positive: cell(positives, row).to_i32(), total: cell(totals, row).to_i32() })
     }
     for own in out.handles { out.registered.push(own) }
