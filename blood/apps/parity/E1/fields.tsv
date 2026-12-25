@@ -105,9 +105,8 @@ own	engine.memory.BROKEN_LINK	a refusal; the answers of the tree cases hold it
 own	engine.memory.OUT_OF_REACH	where a field lies that nobody found in the native Linux game; Rust has a second reader there
 own	engine.memory.Tree.HEADER	how much of a map `Tree.of` wants; Rust writes the 16 in a type
 own	engine.memory.TreeLinks.LENGTH	how much of a node `Tree.links` wants; Rust writes the 26 in a type
-own	engine.memory.Tree.HAS_MARKS	whether the C++ library marks the head of a map; Rust's readers know only the one that does
+own	engine.memory.Tree.COUNT_AT	where a map keeps its count; Rust writes the 8 into its readers
 own	engine.memory.STRING	the reasons of `read_text`; the answers of the text cases hold them
-own	engine.memory.OTHER_LIBRARY	a refusal in the native Linux game, for readers that know a map only as the Windows game has it
 own	engine.memory.Chain.HEADER	how much of a chain `Chain.of` wants; Rust reads both words alone
 own	engine.memory.HashedMap.PAYLOAD	where a node of a hash map holds its pair; Rust writes the 0x10 into its readers
 own	engine.memory.TreeNode.SMALL_PAYLOAD	Rust writes the 0x1c into its readers
