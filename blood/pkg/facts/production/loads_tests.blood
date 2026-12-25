@@ -1,0 +1,65 @@
+/// What a load must not make worse: the game goes on in a new run, whose tables begin to count at the load.
+namespace facts.production
+
+priv fn load_hour(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+/// What a line of country 1 made since an hour, as the only row of its table.
+priv fn line_output(line: u64, since: i32, purpose: u8, is_from_creation: bool, units: i64, spent: i64) -> facts.kit.TableAt {
+    let cells: Vec<facts.kit.Made> = [.Number(1), .Number(700), .Number(units), .Number(since.to_i64()), .Number(1), .Number(spent), .Number(purpose.to_i64()), .Number(0), .Number(if is_from_creation { 1 } else { 0 })]
+    facts.kit.made_table(CONVERSION_FOUND_READS[0..9], .Complete, [(facts.kit.key(line >> 32, line << 32), cells)])
+}
+/// What the sweep finds in a run in which the output stands so from the first hour to the last.
+priv fn converted_in(output: facts.kit.TableAt, first: i32, through: i32) -> ConversionsFound {
+    let tables: Vec<facts.kit.TableAt> = [output.clone(), facts.kit.made_table(CONVERSION_FOUND_READS[9..12], .Complete, [])]
+    let sweep = ConversionSweep.new()
+    let past = facts.sweep.Past.starting(tables)
+    past.becomes(first, first, tables)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, through)
+    let found = sweep.found()
+    assert facts.sweep.Lasting.is_sound(found, first, through)
+    found
+}
+/// Country 1 is Germany and stands in slot 5.
+priv fn world_with(hour: i32, output: facts.kit.TableAt) -> facts.kit.Tables {
+    facts.kit.standing(hour, conversions_reads(), [
+        output.clone()
+        facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])])
+        facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 1), [.Number(5)])])
+    ])
+}
+
+test "a line that begins to convert only after a load is counted from its creation" {
+    let over = facts.kit.Handover { at: load_hour(150), from: 151, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 150, first: 150, handed: 150 }) }
+    // Before the load the line makes new equipment and converts nothing. After it, it converts, and its tables know it only since the load.
+    let new = line_output(41, 100, NEW, true, 8, 900)
+    let converting = line_output(41, 151, CONVERTED, false, 147, 36_015_755)
+    let later = converted_in(converting, 151, 200)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let before = ConversionTotals.nothing().handed_on(world_with(150, new), over, converted_in(new, 100, 150))
+        let tables = world_with(160, converting)
+        let desk = facts.shared.Desk.of(tables, [.Holding, .Vacant], load_hour(160))
+        let answer = conversions(tables, desk, load_hour(160), later, before, .All)
+        assert answer.keys.len() == 1 && answer.figure(CONVERTED_IC, 0) is .Known(_) && answer.figure(CONVERTED_UNITS, 0) is .Known(_)
+        // One that nobody saw before the load may have converted more.
+        let unseen = conversions(tables, desk, load_hour(160), later, ConversionTotals.nothing(), .All)
+        assert unseen.figure(CONVERTED_IC, 0) is .Part { bound, .. } && bound == .AtLeast
+        assert unseen.figure(CONVERTED_UNITS, 0) is .Part { bound: least, .. } && least == .AtLeast
+    }
+}
+
+test "a country known before a load lacks repairs only once it holds a slot again, and has no rate" {
+    // Country 1 repairs something in every hour. Country 4, of a civil war, holds no slot until hour 170.
+    let held = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(4, 6, 4), [facts.kit.text("D04")])])
+    let rates = facts.kit.made_table([REPAIR_RATE, REPAIR_SPLIT], .Complete, [(facts.kit.key(1 << 8, 0), [.Number(5), .Number(0)])])
+    let sweep = RepairSweep.new()
+    let past = facts.sweep.Past.starting([held.clone(), rates.clone()])
+    for hour in [151i32, 152, 170, 171] {
+        past.becomes(hour, 151, [if hour < 170 { facts.kit.without(held.clone(), 1) } else { held.clone() }, rates.clone()])
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+    }
+    facts.sweep.Sweep.end(mut sweep, 200)
+    let found = sweep.found()
+    assert facts.sweep.Lasting.is_sound(found, 151, 200) && found.seen == [FoundRepairer { country: 1, hour: 151 }] && found.absent == [FoundRepairer { country: 4, hour: 170 }]
+    let entry = RepairEntry { from: 151, before: [], known: [RepairerBefore { country: 4, gap: .None, split: false }] }
+    assert entry.repairer_at(found, 4, 169).gap is .None && entry.repairer_at(found, 4, 170).gap == .Some(SPENDING_NOT_RECORDED)
+}

@@ -31,6 +31,32 @@ test "an answer counts for its hours, and what nobody asks for goes" {
     for number in 0..8192i32 { all.keep("$number", record.hour.Held.at(1), .Ok("")) }
     assert all.find(1, "a", 5) is .None && all.find(2, "8000", 1) is .None && all.revision == 2
 }
+/// Asks for a text of each number as the names of a list do, by the hour it belongs to. How many of them wait for their world.
+priv fn asked_for(mut kept: KeptTelling, count: i32) -> u64 {
+    let waits: u64 = 0
+    for number in 0..count {
+        let (hour, name) = (number / 500, "$number")
+        if kept.find(1, name, hour) is .Some(_) { continue }
+        waits += 1
+        kept.wait_for(Waiting { at: record.file.RunHour { run: 1, hour }, floor: 0, name, asked: .About(.Country(1)), key: "", text: "" })
+    }
+    waits
+}
+test "a list with more texts than are kept is told whole when it is asked for again" {
+    let kept = KeptTelling { worlds: [], told: Told.nothing(1), expander: script.texts.Expander.new(), waiting: std.BTreeMap.new(), has_told: false, going_on: .None }
+    assert asked_for(mut kept, 10_000) == 10_000
+    let worlds: u64 = 0
+    while kept.wanted(2) is .Some(wanted) {
+        worlds += 1
+        for held in kept.waiting.remove((wanted.at.run, wanted.at.hour)) ?? [] { assert kept.has_now(held, Stood { held: record.hour.Held.at(wanted.at.hour), answer: .Ok("") }) }
+    }
+    // Nothing waits any more, so nobody asks for ever.
+    assert worlds == 20 && asked_for(mut kept, 10_000) == 0
+    // The rows are named: from now on what nobody asks for goes again.
+    assert kept.wanted(2) is .None && !kept.told.is_held
+    for number in 0..8193i32 { kept.told.keep("later $number", record.hour.Held.at(0), .Ok("")) }
+    assert kept.find(1, "0", 0) is .None && kept.find(1, "later 8000", 0) is .Some(_)
+}
 test "only what stands in brackets has to be worked out" {
     assert unscripted("KEY", "Plain") == .Some(.Ok("Plain")) && unscripted("KEY", "[Root.GetName]") is .None && unscripted("KEY", "[ open") == .Some(.Ok(""))
     assert is_plain("Plain text") && !is_plain("costs $$VAL$$") && !is_plain("[GetName]")

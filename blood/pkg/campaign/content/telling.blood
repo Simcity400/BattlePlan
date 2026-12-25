@@ -131,7 +131,7 @@ fn Content.told(own: Content, telling: Telling, on: record.file.Recording, line:
 }
 
 /// What was told before. With another state of the recording the worlds go too: its last hours may be told otherwise now.
-priv fn KeptTelling.find(mut kept: KeptTelling, revision: u64, name: str, hour: i32) -> Option<Stood> {
+fn KeptTelling.find(mut kept: KeptTelling, revision: u64, name: str, hour: i32) -> Option<Stood> {
     if kept.told.revision != revision {
         kept.worlds.clear()
         kept.waiting = std.BTreeMap.new()
@@ -142,18 +142,21 @@ priv fn KeptTelling.find(mut kept: KeptTelling, revision: u64, name: str, hour: 
 priv fn Telling.ask(telling: Telling, own: Content, means: Means, asking: Waiting) -> Option<Stood> { telling.kept.with { mut kept => kept.ask(own, means, asking) } }
 priv fn KeptTelling.ask(mut kept: KeptTelling, own: Content, means: Means, asking: Waiting) -> Option<Stood> {
     for standing in 0..kept.worlds.len() { if kept.worlds[standing].at == asking.at { return .Some(kept.answer(own, means, standing, asking)) } }
+    kept.wait_for(asking)
+    .None
+}
+fn KeptTelling.wait_for(mut kept: KeptTelling, asking: Waiting) {
     kept.told.is_held = true
     let place = (asking.at.run, asking.at.hour)
     let same = kept.waiting.remove(place) ?? []
     if !same.any({ held => held.name == asking.name }) { same.push(asking.clone()) }
     kept.waiting.insert(place, same)
-    .None
 }
 
 /// The first of the hours whose world a text waits for, and the kept world that is nearest to it to go on from, where there is no room for
 /// another one.
 fn Telling.wanted(telling: Telling) -> Option<facts.kit.WorldWanted> { telling.kept.with { mut kept => kept.wanted(telling.worlds) } }
-priv fn KeptTelling.wanted(mut kept: KeptTelling, worlds: u64) -> Option<facts.kit.WorldWanted> {
+fn KeptTelling.wanted(mut kept: KeptTelling, worlds: u64) -> Option<facts.kit.WorldWanted> {
     let next: Option<(record.file.RunHour, i32)> = .None
     if kept.waiting.first_key_value_cloned() is .Some((_, first)) { next = .Some((first[0].at, first[0].floor)) }
     let .Some((at, floor)) = next else {
@@ -190,12 +193,16 @@ priv fn KeptTelling.settle(mut kept: KeptTelling, own: Content, means: Means, at
     let (standing, has_told) = (kept.worlds.len() - 1, false)
     for held in waited {
         let stood = kept.answer(own, means, standing, held)
-        if !stood.held.holds(at.hour) { continue }
-        kept.told.keep(held.name, stood.held, stood.answer)
-        has_told = true
+        if kept.has_now(held, stood) { has_told = true }
     }
-    if has_told { kept.has_told = true }
     has_told
+}
+/// Keeps what a text that waited reads as now. Whether it could be told.
+fn KeptTelling.has_now(mut kept: KeptTelling, held: Waiting, stood: Stood) -> bool {
+    if !stood.held.holds(held.at.hour) { return false }
+    kept.told.keep(held.name, stood.held, stood.answer)
+    kept.has_told = true
+    true
 }
 /// Reads what the texts asked for so far wait for. For whoever reads names beside the frames; `Recorded` has `facts.kit.bring_worlds`.
 fn Content.bring(own: Content, telling: Telling, on: record.file.Recording, kept: record.hour.Kept) needs { record.file.Reading, std.tasks.Tasks } {
