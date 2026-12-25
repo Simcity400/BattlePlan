@@ -10,7 +10,9 @@
 ///
 /// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT] [MODE] [past,night]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
 ///            the settings in USER, as `viewer --dump` makes them; and what the view says of each
-/// `cards`    RECORDING HOUR [HOW MANY]: cards of every family for what the hour has, with what they refuse. In a program of its own, apps/parity/M18
+/// `modes`    RECORDING HOUR: what every layer refuses in each of the 17 map modes
+/// `cards`    RECORDING HOUR [HOW MANY | ASKS]: cards of every family for what the hour has, or those of the file ASKS (asks.blood), with what they refuse. In a program of its own,
+///            apps/parity/M18
 ///
 /// The Rust side of the steps of a drag is the app's own still picture: `viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720
 /// --layers counters,labels --presentation-time T --map-time T --out FILE`, with T the clock of the picture. It draws the buttons of the map modes over it, which
@@ -19,7 +21,7 @@ namespace parity_m2
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
-        answered("finish|arrows|passes|held|view|shots", { bench, mut card, mut out => try by_name(bench, mut card, mut out) })
+        answered("finish|arrows|passes|held|view|shots|modes", { bench, mut card, mut out => try by_name(bench, mut card, mut out) })
     } } }
 }
 /// The program of unit M18 (apps/parity/M18) calls this: with the view and all cards in one the compiler needs more memory than a sandbox has.
@@ -142,7 +144,7 @@ priv fn build_of(path: str) -> str needs { All } fails { Broken } {
             on.close()
             match held {
                 .Ok(campaign) => campaign.identity.game_version.clone()
-                .Err(_) => fail Broken { why: "the records of $path cannot be read" }
+                .Err(refused) => fail Broken { why: refused.text() }
             }
         }
     }
@@ -176,6 +178,7 @@ priv fn by_name(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } f
         "finish" => finish(bench, mut card, mut out)?
         "arrows" => arrows(bench, mut card, mut out)?
         "passes" => pipelines(bench, mut card, mut out)?
+        "modes" => (try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => try every_mode(hour, mut slot, mut told) })?
         "view" => drawn(bench, mut card, mut out)?
         "shots" => shots(bench, mut card, mut out)?
         _ => held(bench, mut out)?

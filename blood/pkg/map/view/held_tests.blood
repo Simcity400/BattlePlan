@@ -75,6 +75,52 @@ test "a recording is held step by step beside the pictures, and more of it for a
     }
 }
 
+/// Hours of one division, in a run that goes on.
+priv fn write_quiet_hours(mut writer: record.write.Writer, run: u64, hours: (i32, i32)) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    for hour in hours.0..hours.1 {
+        let _ = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 1 })?
+        writer.end_hour(run, hour)?
+    }
+    writer.commit()?
+}
+
+test "battles are followed to the last hour of a recording that grows, and once more after each save" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let holds: Vec<Held> = []
+        for (save, through) in [(0u32, 1_039i32), (1, 1_063), (2, 1_064)] {
+            if save > 0 { write_quiet_hours(mut writer, run, if save == 1 { (1_040, 1_064) } else { (1_064, 1_065) })? }
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            assert on.runs[0].directory.through == through
+            if save == 0 {
+                let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+                holds.push(held)
+            } else {
+                assert holds[0].next() is .None && holds[0].past.marks.next(on, 3) == .Some(0)
+                let news = holds[0].read(on, .Runs)
+                assert holds[0].take(news) is .Some(_) && holds[0].next() == .Some(.Past)
+            }
+            let before = holds[0].past.marks.version
+            let turns: u64 = 0
+            while holds[0].next() is .Some(step) {
+                let news = holds[0].read(on, step)
+                assert holds[0].take(news) is .Some(_) && turns < 50
+                turns += 1
+            }
+            // No run waits, and whoever looked in vain before is told that there is more.
+            assert holds[0].past.marks.next(on, 3) is .None && holds[0].past.marks.version > before
+        }
+    }
+}
+
 test "the memories of another recording have other numbers" {
     let one = HeldPast.new()
     let other = HeldPast.new()

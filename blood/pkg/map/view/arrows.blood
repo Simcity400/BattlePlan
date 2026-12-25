@@ -11,6 +11,8 @@ pub struct Arrows {
     pub raids: Result<content.raids.RaidGraphicsDefines, str>
     /// The shader file of all arrows. A type names its technique in it.
     pub effect: shade.Effect
+    /// The one of the words along the arrows.
+    pub labels: shade.Effect
     /// The round signs on the ground, or why one kind is not shown: radar, how far planes reach, planes on their way to another base.
     pub radar: Result<SignLook, str>
     pub air_range: Result<SignLook, str>
@@ -269,26 +271,38 @@ priv fn read_signs(basis: map.world.Basis, layers: content.layers.Layers) -> Vec
     }
 }
 
-/// The file that the arrows' shaders stand in. `gfx/maparrows/maparrows.txt` names it.
-priv fn arrow_file(layers: content.layers.Layers) -> str needs { content.Reading } fails { content.Failure } {
-    for pass in map.base.shader_passes(layers)? { if pass.0 == "map arrows" { return pass.1.clone() } }
-    fail content.Failure.invalid("Map shader map arrows: 1 refused pass: maparrows.txt has no map arrows effect")
+/// The passes that `gfx/maparrows/maparrows.txt` names a shader file for: the arrows and the words along them.
+priv const ARROW_PASSES: [str; 2] = ["map arrows", "order labels"]
+
+/// Their files, in that order.
+fn arrow_files(layers: content.layers.Layers) -> [str; 2] needs { content.Reading } fails { content.Failure } {
+    let passes = map.base.shader_passes(layers)?
+    let files = ["", ""]
+    for at in 0..2u64 {
+        let .Some(found) = passes.find_index({ pass => pass.0 == ARROW_PASSES[at] }) else { fail content.Failure.invalid("Map shader ${ARROW_PASSES[at]}: 1 refused pass: maparrows.txt has no ${ARROW_PASSES[at]} effect") }
+        files[at] = passes[found].1.clone()
+    }
+    files
 }
 
-priv fn shown_arrow_file(layers: content.layers.Layers) -> str needs { content.Reading } fails { content.Failure } {
-    let read = layers.artwork("map arrows") { stack => try arrow_file(stack) }
+priv fn shown_arrow_files(layers: content.layers.Layers) -> [str; 2] needs { content.Reading } fails { content.Failure } {
+    let read = layers.artwork("map arrows") { stack => try arrow_files(stack) }
     match move read {
-        .Ok(file) => file
+        .Ok(files) => files
         .Err(failure) => fail failure
     }
+}
+priv fn arrow_effect(given: map.world.LoadGiven, pass: str, file: str) -> shade.Effect needs { map.world.Loading } fails { shade.ShaderFault } {
+    given.effect(map.world.ProgramAsk { file: file.clone(), techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader $pass: 1 refused pass: $why" } }
 }
 
 /// Reads the types, their pictures, the rules and the three signs. What is missing for one type or sign leaves only that out and is told in `notes`,
 /// in the app's words.
 pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Arrows needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
-    let file = shown_arrow_file(basis.layers())?
-    let effect = given.effect(map.world.ProgramAsk { file, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader map arrows: 1 refused pass: $why" } }
+    let files = shown_arrow_files(basis.layers())?
+    let effect = arrow_effect(given, ARROW_PASSES[0], files[0])?
+    let labels = arrow_effect(given, ARROW_PASSES[1], files[1])?
     let made = basis.layers().artwork("orders and arrows") { stack => try read_arrows(basis, stack) }
     let read: ReadArrows = match move made {
         .Ok(own) => own
@@ -297,7 +311,7 @@ pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
     for line in read.notes { notes.push(line.clone()) }
     let moving = MovingLooks.load(given, mut uploads)?
     let out = Arrows {
-        types: read.types.clone(), orders: read.orders, execution: read.execution.clone(), raids: read.raids.clone(), effect
+        types: read.types.clone(), orders: read.orders, execution: read.execution.clone(), raids: read.raids.clone(), effect, labels
         radar: .Err(""), air_range: .Err(""), air_transfer: .Err(""), moving, looks: [], held: []
     }
     errdefer out.release()
@@ -350,8 +364,8 @@ priv fn Arrows.sign(mut out: Arrows, read: Result<ReadSign, str>, card: wgpu.Car
 pub fn Arrows.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
     let shown = given.basis.layers().presentation()
     let document = content.parser.parse(shown.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
-    let file = shown_arrow_file(given.basis.layers())?
-    [map.world.ProgramAsk { file, techniques: techniques_in(document) }]
+    let files = shown_arrow_files(given.basis.layers())?
+    [map.world.ProgramAsk { file: files[0].clone(), techniques: techniques_in(document) }, map.world.ProgramAsk { file: files[1].clone(), techniques: [map.view.ribbons.text_technique_in(document)] }]
 }
 
 /// Every technique that something is drawn with. An arrow that shows through others has a second one, if the file declares it.

@@ -56,4 +56,8 @@ pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs {
 pub fn Scripts.songs(made: Scripts) -> Option<view media.sound.Chances> from { made } { if made.songs_of is .Some(_) { .Some(made.chances) } else { .None } }
 
 /// What the report of the map says about raids.
-pub fn Scripts.notes(made: Scripts, hour: map.hour.Hour) -> map.layers.run.Notes { made.raid_icons.notes(hour) }
+pub fn Scripts.notes(made: Scripts, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let notes = made.raid_icons.notes(hour)
+    if made.raids_refused is .Some(why) { notes.last.push("Raids: $why") }
+    notes
+}

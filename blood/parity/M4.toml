@@ -24,6 +24,16 @@ kind = "texts"
 what = "whether two who look are told of each battle on land and at sea, and which picture each keeps: from the hour alone, and followed for eight hours from each asked one, with loads and joined runs"
 
 [[case]]
+name = "whole"
+kind = "texts"
+what = "the marks of battles of every run at every hour: the app's own rebuild writes map.engaged, its reader reads it at each hour (reference/whole.rs), and ours tells the same from the fold a piece at a time (fold), through the bytes of our finding (found), told only from the middle of a run on (late), and out of the file that the app wrote. `hourly` reads every hour for itself, for recordings that the app does not open and for damaged ones. whole.py compares"
+
+[[case]]
+name = "walk"
+kind = "texts"
+what = "ours alone: one walk over a run with steps of 1 to 170 hours for two who look, where the vision, the marks and the rooms of orders that were kept stand against the same made anew; and hours read straight from the file, which must go the short way too"
+
+[[case]]
 name = "units"
 kind = "texts"
 what = "the rules of units: progress, rating of sides, members, modifiers and defending side of each battle on land; the sign of each division and of stacks; orders and colours of army groups; the order of units in provinces; bars, signs, supply and counts over 600 made-up stacks; hulls, carriers and capital ships of each task force; guns and railways; portraits; the way, picture and place of each division, gun and task force to the last bit; reach of regions, ranges, modifiers, chances and participants in the air; and for each wing whether its own mission and two others find a target"
@@ -44,7 +54,7 @@ kind = "texts"
 what = "ours alone: how each rule of a strait stands for eleven countries or so, followed once over the whole line of the recording, against the same rule asked at the hour with the scripts' whole world (`Moves`, which the case moves holds against the app): at the asked hours, at 40 hours at which a standing changes and at the hour before each. And 40 ways over the sea an hour, with the sea they start on, out of the hour's columns against the same ways out of a whole frame"
 
 [cost_measured]
-how = "`PROGRAM clock GAME STACK CACHE OUT RECORDING STEPS FEW` of both programs in turn on one Boat machine, three rounds, clock.py makes the table. Microseconds, ours and Rust's: the first asking at an hour, and the least of three more. The ratio is ours to Rust's with the smallest and the largest round. The machine was crowded (30 programs on 8 cores), so the rounds lie far apart; where a note names five rounds, those ran at an earlier commit on a quiet machine"
+how = "`PROGRAM clock GAME STACK CACHE OUT RECORDING STEPS FEW` of both programs in turn on one Boat machine, three rounds, clock.py makes the table. Microseconds, ours and Rust's: the first asking at an hour, and the least of three more. The ratios are quotients of ours and Rust's, not milliseconds: below 1 ours is quicker. They stand with the smallest and the largest round. The machine was crowded (30 programs on 8 cores), so the rounds lie far apart; where a note names five rounds, those ran at an earlier commit on a quiet machine"
 frame = "The Rust app decodes the rows of an hour before anybody asks (the row 'frame: the rows of 60 tables at a new hour': 60.7 ms, ours 23.2 for the columns alone), so its later questions read ready rows. Ours reads a row when a question needs it. Whoever hovers at a new hour waits for both together: 49 ms ours, 160 ms the Rust app, the first time; 27 and 66 again"
 straits = "nothing of the kind in the Rust app, which asks the scripts at each hour that a picture needs. Ours: 64,784 hours for 18 countries in 3.0 s on a thread of its own, one hour alone 36 to 69 ms; in a picture 0.09 to 0.13 ms to make an hour ready and 0.02 to 0.77 ms a way (the limits of settled-map.md are 0.1 and 1)"
 reuse = """
@@ -52,6 +62,30 @@ What the Rust code keeps, and ours: the incremental fold of the vision and its m
 cached_vision (the layer's result holds as long as what it asked for); RouteMemo, Placed, read_kept (none: placing a route costs less than
 comparing two); memberships and dirty marks of the counters (OrderRoom by stamp); Cells with OnceLock indexes, searches and answers (Moves,
 Searches, 1,024 remembered answers); RegionStates, FrameSources, Countries (the same names); MovementHistory (Glides)."""
+
+[[cost]]
+step = "marks: all battles of the whole recording, worked out (the app's rebuild of map.engaged, wall time in seconds)"
+recording = "uk8"
+hours = 30048
+ours_s = [7.96, 7.02, 7.76]
+rust_s = [37.04, 37.02, 36.08]
+ratio = "0.21 [0.19, 0.21]"
+note = "three rounds in turn on a full machine; 4.7 s in an earlier run with more room. The first 1,024 hours are told after 0.5 to 0.7 s, the app tells none before the last. Before this repair every hour was read for itself: 8,236 hours in 90 s. One thread works out the hours, in turn; a third of its time decodes NavalCombatDetails three times an hour"
+
+[[cost]]
+step = "marks: all battles of the whole recording, worked out (the app's rebuild of map.engaged, wall time in seconds)"
+recording = "long8"
+hours = 65107
+ours_s = [7.08, 8.40, 6.28]
+rust_s = [17.19, 19.07, 18.17]
+ratio = "0.41 [0.35, 0.44]"
+
+[[cost]]
+step = "marks: all battles of the whole recording, out of the file that the app's rebuild wrote (seconds)"
+recording = "uk8"
+hours = 30048
+ours_s = [0.037, 0.024, 0.021]
+note = "the Rust app reads them hour by hour as they are shown; ours reads the shown hour alone for the first picture and then all"
 
 [[cost]]
 step = "air: 12 bases against every region"

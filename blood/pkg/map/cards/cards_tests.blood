@@ -264,7 +264,7 @@ test "the last midnight at which the game went through a country's losses" {
     let later = record.file.RunHour { run: 0, hour: 80 }
     assert rosters.visiting_pass(at, 1)? == .Some(48) && rosters.visiting_pass(at, 2)? is .None && rosters.visiting_pass(later, 2)? == .Some(72) && rosters.visiting_pass(later, 1)? == .Some(48)
     assert rosters.visited(record.file.RunHour { run: 0, hour: 48 }, 1)? && !rosters.visited(record.file.RunHour { run: 0, hour: 72 }, 1)?
-    assert (try rosters.visiting_pass(at, 5)) is .Err(_) && (try rosters.visiting_pass(record.file.RunHour { run: 9, hour: 60 }, 1)) is .Err(_) && (try AirRosters.nothing().visiting_pass(at, 1)) is .Err(_)
+    assert (try rosters.visiting_pass(at, 5)) is .Err(_) && (try rosters.visiting_pass(record.file.RunHour { run: 9, hour: 60 }, 1)) is .Err(_) && (try AirRosters.nothing().visiting_pass(at, 1)) is .Err(record.Invalid { why }) && why == "the daily lists of air losses are still being read"
 }
 test "a list that changes in the hour of the pass decides nothing" {
     let rosters = AirRosters { version: 1, line: 4, stretches: [RosterStretch { run: 0, first: 0, last: 100, lists: [list(0, 0b10, 0b10), list(48, 0b10, 0)] }] }
@@ -272,3 +272,31 @@ test "a list that changes in the hour of the pass decides nothing" {
 }
 
 test "the arrows of ways in the words of the game's files" { assert WayStyle.Retreat.name() == "retreatArrow" && WayStyle.FollowOrders.name() == "followOrdersArrow" && WayStyle.Move.name() == "moveArrow" }
+
+test "a card knows when the table of who rules the seas was read" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // Each of its tables takes the name in turn.
+        let (run, asked): (u32, u64) = (on.runs[0].directory.run, 0)
+        for place in 0..on.runs[0].directory.tables.len() {
+            let own = on.runs[0].directory.tables[place].table
+            let right = record.hour.sampling(on.runs[0].directory.tables[place], on.read_marks(on.runs[0], mut unpacker)?, 1_200, 1_000).last
+            on.runs[0].directory.tables[place].table = .Recorded(record.tables.Table.NavalSupremacy.id())
+            let moment = map.hour.Moment { at: record.file.RunHour { run, hour: 1_200 }, read_from: 1_000 }
+            let room = CardRoom.new()
+            let _ = room.fill(on, record.hour.Kept.nothing(), moment, [record.derive.Reads { table: .NavalSupremacy, columns: "" }])
+            on.runs[0].directory.tables[place].table = own
+            let .Some(held) = room.frame.table(.NavalSupremacy) else { continue }
+            if held.stand != .Complete || right is .None { continue }
+            assert held.sampled == right
+            asked += 1
+        }
+        assert asked > 0
+    }
+}

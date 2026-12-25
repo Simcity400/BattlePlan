@@ -25,7 +25,6 @@ LAYERS = {
     "Convoys": ([(FORCES + "convoys.rs", "inputs")], []),
     "Buildings": ([(INFRA + "buildings.rs", "inputs")], []),
     "Engagements": ([], []),  # ENGAGEMENTS: the marks need no whole rows
-    "IntelIcons": ([], [(FORCES + "intel_icons.rs", "CORE")]),
     "ResourceIcons": ([(POLITICAL + "resource_icons.rs", "inputs")], []),
     "OccupationMarks": ([(POLITICAL + "occupation_marks.rs", "inputs")], []),
     "Rails": ([(INFRA + "rails.rs", "inputs")], []),

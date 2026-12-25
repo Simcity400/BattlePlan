@@ -1,4 +1,4 @@
-/// `parity_m18 cards GAME USER CACHE OUT DXC RECORDING HOUR [HOW MANY]`: cards of every family for what the hour has, with their lines and what they refuse.
+/// `parity_m18 cards GAME USER CACHE OUT DXC RECORDING HOUR [HOW MANY | ASKS]`: cards of every family for what the hour has, with their lines and what they refuse.
 namespace parity_m18
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {

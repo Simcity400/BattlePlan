@@ -212,8 +212,6 @@ priv const ENGAGEMENTS: [record.file.Column; 13] = [
 
 priv const ENGAGEMENTS_ROWS: [record.tables.Table; 2] = [.LandCombatSides, .LocalPlayer]
 
-priv const INTEL_ICONS_ROWS: [record.tables.Table; 5] = [.Countries, .CountryLinks, .Provinces, .States, .Clock]
-
 priv const RESOURCE_ICONS: [record.file.Column; 29] = [
     c(.CountryBuildingResources, "building")
     c(.CountryBuildingResources, "count")
@@ -376,7 +374,6 @@ fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
 fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {
     match layer {
         .Engagements => ENGAGEMENTS_ROWS.to_vec()
-        .IntelIcons => INTEL_ICONS_ROWS.to_vec()
         _ => []
     }
 }

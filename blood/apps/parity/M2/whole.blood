@@ -25,7 +25,7 @@ priv fn scripted(bench: Bench) -> Scripted needs { All } fails { Broken } {
     Scripted { facts, content: texts, rules, graphics: game.graphics }
 }
 
-/// `shots .. RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]` and `cards .. RECORDING HOUR [HOW MANY]`.
+/// `shots .. RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]` and `cards .. RECORDING HOUR [HOW MANY | ASKS]`.
 fn whole(bench: Bench, mut card: wgpu.Card, mut out: Out, show: |WholeHour, mut map.view.HourSlot, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All } fails { Broken } {
     let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
     let unpacker = record.file.Unpacker.open()
@@ -59,9 +59,7 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, moment)
-    // Without what only all hours before tell (battles, straits, raids, the daily lists of air losses): going through a long campaign for it takes minutes.
     while memory.next() is .Some(step) {
-        if step == .Past { break }
         let news = memory.read(on, step)
         if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
     }
@@ -142,17 +140,21 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, bench.basis.limits, own, moment)
-    // Battles, straits, raids and the daily lists of air losses are told by all hours before: going through a long campaign for them takes minutes. Of battles
-    // the run of the hour is enough.
-    let has_past = word_at(bench, 12).contains("past")
+    // Battles, straits, raids and the daily lists of air losses are told by all hours before. `quick` leaves them out. Of battles the run of the hour is enough.
+    let has_past = !word_at(bench, 12).contains("quick")
+    let costs: Vec<str> = []
     while memory.next() is .Some(step) {
         if step == .Past && !has_past { break }
+        let began = std.perf.now_ns()
         let news = memory.read(on, step)
+        costs.push("${step_name(step)}: ${(std.perf.now_ns() - began) / 1_000_000} ms")
         if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
         if step == .Past { break }
     }
     if has_past { read_line(bench, asked, on, mut memory, line, hour, parts.world(bench.basis), options, mut out)? }
     out.lines("held", memory.told())
+    costs.push("${memory.bytes()} bytes held")
+    out.lines("holding", costs)
     let places = [place.clone() for place in bench.args[8].split(";")]
     let still = Still { bench, asked, on, memory, line, hour, options, left_out, seconds }
     let over = Over.open(still.given(parts, passes), card)?
@@ -286,6 +288,24 @@ priv fn still_drawn(of: Still, turn: map.view.ViewTurn, parts: map.world.Parts, 
     }
 }
 
+/// `modes .. RECORDING HOUR`: works out every layer of the hour in each map mode, with the report and near the ground, and says what each refuses. A layer that asks
+/// for a column which it does not name is refused only when it is built, and no check sees it.
+fn every_mode(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
+    for at in 0..17u64 {
+        let stock: map.modes.Stock = std.arena.Ordinal.of(at)
+        let options = of.options.to_owned()
+        options.mode = .Stock(stock)
+        options.report = true
+        options.sound = true
+        let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+        let own = map.view.OwnReads.of(options, marked, 1)
+        turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground: everywhere_in(of.bench.basis), world: of.world, own: .Some(own) }, mut slot)?
+        let lines: Vec<str> = []
+        for refusal in slot.layers.refusals() { lines.push(refusal.1.clone()) }
+        out.lines("mode ${stock.token()}", lines)
+    }
+}
+
 /// Writes cards of every family for what stands in the hour, each with its lines and what it refuses.
 fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
     let (bench, asked) = (of.bench, of.asked)
@@ -295,23 +315,39 @@ fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { 
     out.lines("layers", refused_layers)
     let (.Some(viewers), .Some(sights)) = (slot.layers.slot(.Viewer), slot.layers.slot(.Vision)) else { fail Broken { why: "the layers of the hour have no viewer" } }
     let kept = record.hour.Kept.nothing()
+    // What only the hours before tell is not in the memory (`at_hour`), but a card tells of the losses in the air.
+    let rosters = map.cards.AirRosters.read(of.on, kept, of.line)
     let given = map.cards.CardGiven {
-        on: of.on, kept, line: of.line, moment: of.moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], facts: asked.facts, rules: asked.rules, scripts: asked.content, rosters: of.memory.past.rosters
+        on: of.on, kept, line: of.line, moment: of.moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], facts: asked.facts, rules: asked.rules, scripts: asked.content, rosters
         style: map.cards.CardStyle { nato: false, diagnostics: true }
     }
-    let most = if bench.args.len() > 8 { content.parser.scan_i32(std.bytes.of_str(bench.args[8])).stored() ?? 20 } else { 20 }
     let room = map.cards.CardRoom.new()
-    for ask in asks_of(of.on, of.moment, bench.basis, most.to_u64()) {
+    for ask in asked_cards(of)? {
         let made = room.make(given, ask.1)
-        let lines: Vec<str> = ["title: ${made.tip.title}", made.tip.body.clone()]
+        let lines: Vec<str> = ["ask: ${ask_line(ask.1)}", "title: ${made.tip.title}", made.tip.body.clone()]
         made.tip.refused.for_each { why, count => lines.push("refused $count: $why") }
         out.lines(ask.0, lines)
     }
 }
 
+/// The asks of a file, or so many of each family.
+priv fn asked_cards(of: WholeHour) -> Vec<(str, map.cards.Ask)> needs { All } fails { Broken } {
+    let args = of.bench.args
+    if args.len() < 9 { return asks_of(of.on, of.moment, of.bench.basis, 20) }
+    if whole_number(args[8]) is .Some(most) { return asks_of(of.on, of.moment, of.bench.basis, most) }
+    let out: Vec<(str, map.cards.Ask)> = []
+    for line in std.text.from_utf8_lossy(read_file(args[8])?).split("\n") {
+        let cut = try std.text.split_once(line, "\t")
+        let .Ok(parts) = cut else { continue }
+        let .Some(ask) = ask_of(parts.after) else { fail Broken { why: "`$line` is no ask" } }
+        out.push((parts.before.clone(), ask))
+    }
+    out
+}
+
 /// Something to ask of every family, spread over what the hour has.
 priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.world.Basis, most: u64) -> Vec<(str, map.cards.Ask)> needs { record.file.Reading, std.tasks.Tasks } {
-    let reads = [record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "*" }, record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .FactionTheatres, columns: "*" }]
+    let reads = [record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "*" }, record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .FactionTheatres, columns: "*" }, record.derive.Reads { table: .StateResistance, columns: "*" }, record.derive.Reads { table: .DivisionMovement, columns: "*" }]
     let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads, moment.at)
     let asks: Vec<(str, map.cards.Ask)> = []
     let divisions = (try frame.complete<record.tables.domains.land.DivisionRow>()).ok() ?? []
@@ -333,11 +369,39 @@ priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.w
         for mode in modes { asks.push(("province ${row.province} ${asks.len()}", .Province { province: row.province, card: mode.clone(), routes: [], units: units.clone(), wings: picked_wings.clone() })) }
         for kind in 0..3i32 { asks.push(("base ${row.province} $kind", .AirBase { province: row.province, kind, wings: picked_wings.clone() })) }
     }
+    // Several selected units and where they could go: to a unit of the same country, often in the next province, and to one of another.
+    for at in 0..std.num.min(3 * most, divisions.len()) {
+        let from_ = at * divisions.len() / (3 * most)
+        let near: view record.tables.domains.land.DivisionRow = divisions[std.num.min(from_ + 1 + at % 3, divisions.len() - 1)]
+        let far: view record.tables.domains.land.DivisionRow = divisions[(from_ + divisions.len() / 2) % divisions.len()]
+        let units: Vec<map.base.Unit> = [map.base.Unit.Division(divisions[from_].id)]
+        if at % 4 == 1 { units.push(.Division(near.id)) }
+        if at % 4 == 2 { units.push(.Division(far.id)) }
+        let province = if at % 5 == 4 { far.province } else { near.province }
+        asks.push(("way $province $at", .Province { province, card: .Location { category: false }, routes: [], units, wings: [] }))
+    }
+    // Who fights has cards of its own lines, and the ground under him too.
+    let moving = (try frame.complete<record.tables.domains.land.DivisionMovementRow>()).ok() ?? []
+    let fighters: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in moving { if row.combat_count > 0 { let _ = fighters.insert(row.division) } }
+    let fighting = [row for row in divisions if fighters.contains(row.id)]
+    for at in 0..std.num.min(most, fighting.len()) {
+        let row: view record.tables.domains.land.DivisionRow = fighting[at * fighting.len() / most]
+        for which in [0u64, 2, 4, 5, 6] { asks.push(("fighter ${row.id} $which", .Land(map.cards.LandAsk { control: land[which], is_gun: false, ours: at % 2 == 0, coarse: false, hidden: false, members: [row.id], authored: .None }))) }
+        let other: view record.tables.domains.land.DivisionRow = fighting[(at * fighting.len() / most + 1) % fighting.len()]
+        asks.push(("fighter ground ${other.province} $at", .Province { province: other.province, card: .Location { category: true }, routes: [], units: [map.base.Unit.Division(row.id)], wings: [] }))
+    }
+    for at in 0..std.num.min(most, forces.len()) {
+        let to: view record.tables.domains.naval.TaskForceRow = forces[(at * forces.len() / most + 1) % forces.len()]
+        asks.push(("sail ${to.province} $at", .Province { province: to.province, card: .Location { category: false }, routes: [], units: [map.base.Unit.TaskForce(forces[at * forces.len() / most].id)], wings: [] }))
+    }
     for at in 0..std.num.min(most, forces.len()) {
         let row: view record.tables.domains.naval.TaskForceRow = forces[at * forces.len() / most]
         for which in 0..sea.len() {
-            asks.push(("force ${row.id} $which", .Force(map.cards.ForceAsk { control: sea[which], ours: at % 2 == 0, coarse: at % 7 == 6, hidden: false, members: [row.id], authored: .None })))
+            if !(sea[which] is .Spotting | .Unbound) { asks.push(("force ${row.id} $which", .Force(map.cards.ForceAsk { control: sea[which], ours: at % 2 == 0, coarse: at % 7 == 6, hidden: false, members: [row.id], authored: .None }))) }
             let orders = map.gui.sprites.PortOrders { hold_fire: .Some(false), idle: .Some(false), no_regions: .None, pride: .Some(false) }
+            // Counters in a port do not tell of supply, those at sea neither of spotting nor of what the code does not know.
+            if sea[which] == .Supply { continue }
             asks.push(("port ${row.id} $which", .Port(map.cards.PortAsk { control: sea[which], members: [row.id], country: row.logical_owner, visibility: 255, enemy: .Some(false), orders, authored: .None })))
         }
         for mode in modes { asks.push(("sea ${row.province} ${asks.len()}", .Province { province: row.province, card: mode.clone(), routes: [], units: [map.base.Unit.TaskForce(row.id)], wings: [] })) }
@@ -350,6 +414,20 @@ priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.w
         asks.push(("mines $area", .Mines(area)))
         asks.push(("accidents $area", .Accidents(area)))
     }
-    basis.states.definitions().for_each { state, _ => if state % 97 == 1 { asks.push(("occupation $state", .Occupation { state, token: "resistance_growth" })) } }
+    // Land that no unit stands on: networks, resources, occupied states and the like.
+    let grounds: Vec<u32> = []
+    basis.states.definitions().for_each { _, state => if !state.provinces.is_empty() { grounds.push(state.provinces[0]) } }
+    for at in 0..std.num.min(2 * most, grounds.len()) {
+        let province = grounds[at * grounds.len() / (2 * most)]
+        for mode in modes { asks.push(("state $province ${asks.len()}", .Province { province, card: mode.clone(), routes: [], units: [], wings: [] })) }
+    }
+    let held = (try frame.complete<record.tables.domains.politics.StateResistanceRow>()).ok() ?? []
+    let badges: [str; 6] = ["resistance_25", "resistance_90", "compliance_15", "compliance_60", "compliance_80", "no_such_badge"]
+    for at in 0..std.num.min(most, held.len()) {
+        let row: view record.tables.domains.politics.StateResistanceRow = held[at * held.len() / most]
+        asks.push(("occupation ${row.state} ${badges[at % 6]}", .Occupation { state: row.state, token: badges[at % 6].clone() }))
+    }
     asks
 }
+
+priv fn step_name(step: map.view.HoldStep) -> str { match step { .Runs => "runs", .Far => "far columns", .Near => "near columns", .Past => "battles", .Line => "line" } }

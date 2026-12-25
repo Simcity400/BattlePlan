@@ -1,0 +1,71 @@
+Unit M4: pkg/map/reads with air, combat, counters, moves and routes
+commit     620e7ed032 on blood/M4, with blood/map-joined at 595a7f3650. Behind it only wrong.py (cc3cc1d5d7) and this file
+repaired   3f675879d2 on blood/M4, with t3/rewrite-repo-in-blood-1 at 7a3965610f: see REPAIRED AFTER THE READER at the end; what stands before it is of the first report
+reference  crates/ of the same tree, asked by blood/apps/parity/M4/reference (reference.py lays it in and builds it); the program is of 25 December, 08:13
+compiler   check, tests and the judged program of the reported commit with PATCHED=1 (the lead's rule of 25 December, 15:58). At eaf2007a8a and 4c2139bf0e with the pinned one too
+reader     25 December, 19:30: nine findings, one of them had to be mended
+
+COMPARED on Boat, Wine 9, 0 differ in every row (M4.toml says what each case asks)
+                 long8 (campaign)          uk8 (modded)              open8                     fixture8
+    sight        720 / 1,909,992           720 / 2,016,545           720 / 1,837,020           720 / 1,887,192       questions / answers
+    marks        640 / 9,080               640 / 21,344              640 / 2,324               640 / 3,180
+    units        280 / 336,956             280 / 390,206             280 / 236,309             280 / 318,381
+    moves        100 / 35,152              100 / 36,160              100 / 34,960              100 / 34,960
+    glides       28 / 147,609              59 / 366,798              52 / 146,682              52 / 207,915
+    plain        5,904 hours               5,988                     5,922                     5,970; loads8 5,922, fixture6 67; all of them the short way
+    straits      16,848 standings and      25,128 and 8,560;         3,942 and 1,680
+                 7,680 ways                3,852 left to the hour    756 left to the hour
+sight to glides ran with the program of eaf2007a8a; later commits changed straits.blood, leaning.blood and Vision.check, which only the comparison calls.
+straits and moves of long8 ran again at 4c2139bf0e, straits of uk8 there at other hours (21,672 standings, 7,280 ways, 0 differ), plain of long8, uk8 and
+loads8 at 620e7ed032 (it looks at the kept lists by row since then).
+joined7 and main7 have FactionMembers that are not whole: there the vision goes the long way at every hour (plain, an earlier commit, 0 differ).
+
+WRONG VALUES (wrong.py, 27 in one program, a letter picks one; with none picked 0 differ in every command)
+    found        23: A fold of the fog, B who shares sight, C the viewer's slot, D marks of battles, E and F battles, G and H signs, I orders, J and K figures
+                 of a counter, L ships, O and P ways, Q ranges, S models, T participants, U targets, V what the vision keeps (11 of 80 hours, uk8),
+                 W relations, Y glides, Z straits, [ ways over the sea
+    programs     C to M, W, Y, Z and [ stood in a program of 4c2139bf0e, the others in one of 620e7ed032
+    A and B      not with four hours, with twenty: 107 and 2 of 720 questions
+    V            only since 620e7ed032: before it the comparison did not look at the kept lists by row
+    U            by an earlier program (16 and 20 of 280 questions, targets); the copy of today was ended from outside (exit -9)
+    missed       M guns in a battle, N portraits (no recording at hand has such a case), R work of a carrier's wing at night, X who is let in by a
+                 country it fights (long8 and uk8, twenty hours each)
+    wrong.py judged a copy that had ended without an answer by the answer of the copy before it. Mended in cc3cc1d5d7; every result that could have been one
+    of those was made again. The comparison itself does not have this fault: each of its answers is a file of its own in a new folder.
+
+TESTS
+python tools/blood.py test pkg/map/reads and its five folders, pkg/map/layers/run, pkg/script/triggers, pkg/record/derive/frame
+    ok picked=130 executed=130 passed=130 failed=0 skipped=0 refused=0
+The same with PATCHED=1, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic (at the commit before 4c2139bf0e). check: ok with both compilers. lint at 620e7ed032
+with PATCHED=1: advice only, no warning, in map/reads with its folders and script/triggers.
+
+PUBLIC FUNCTIONS THAT NO CASE REACHES
+Scene.straits, scripts, campaign with LayerGiven.straits, scripts, holds wait for M2; frame_of_rows, UnitRules.timing
+and transport and better_hull for M18; Glides.passed for M10; Glides.is_still for M16; MoveContent.provinces for M13. They were type-checked, not run.
+
+CAUGHT PANICS of the Rust code: viewer-layer-core playhead_host.rs 294 and 408, playhead_host/views.rs 723, 760 and 1829, rebuilt.rs 291 and 500: all
+of them the runner's, which is M3's. The crates of this unit catch none.
+
+LEFT OUT, with the reasons in the unit's notes
+    viewer-unit-history (M10), the lines of naval_check.rs, CommonText and CounterFacts (M19), PanelContent, movement_routes::Route,
+    ReadOperands.updated_clock; open: map.reads.air.RowTargets for M21
+
+REPAIRED AFTER THE READER (Boat, Wine 9, PATCHED=1; the program of the commit above)
+Marks of battles over a run: read out of the recording where it has them (the app's table map.engaged, or our finding finding.map-engaged, which is new),
+for the shown hour with the first picture and then whole; elsewhere a fold that follows the changes, tells what it has a piece at a time and goes on from
+where it stopped, also after the run has grown.
+    whole        against the app's own rebuild, 0 differ in every row; hours / marks
+                 uk8 30,048 / 2,953,527     long8 65,101 / 1,761,792     fixture8 1,015 / 12,745      each by fold, by the bytes of the finding, out of the
+                                                                                                    app's file; and told late (15,025, 32,560 and 508 hours)
+                 loads8 2,200 / 12,848 (the fold against the app's file; the app's reader refuses its lines: "session has multiple process-start branches")
+    hourly       ours, every hour read for itself, against the fold: loads8, fixture8, joined7, damaged-fixture8, 0 differ
+    once more    five hours each: uk8 sight 180 / 500,692, marks 160 / 3,644, units 70 / 91,531, moves 25 / 9,040, glides 5 / 25,518; fixture8 180 / 471,324,
+                 160 / 728, 70 / 81,726, 25 / 8,740, 5 / 19,329; plain 100 hours each; walk uk8 486 hours, long8 484, fixture8 480, loads8 478: 0 differ
+    wrong        eight more (letters from \ on): the links of an hour out of the file, the stamp of orders without its divisions (walk, uk8), the first told hour,
+                 task forces without battles, countries kept too long, rows born later, sides changed over (whole, long8): found. The load at a run's
+                 beginning is found by the test "a run that is followed piece by piece .." alone. With none picked 0 differ
+    tests        pkg/map/reads with its folders, map/layers/run, record/derive/engaged and frame: 90 of 90, then record/derive/engaged 15 of 15 after its last change. A gun in a battle (M) and portraits
+                 (N) have tests with made-up rows now; R (a carrier's wing at night) and X (let in by a country it fights) still have none
+Mended besides: hours read straight from the file go the short way of the vision; find_changes begins at the first replaced source; COMBAT_MINIMUM_TIME and
+ARMY_TRANSFER_AVOID_ENEMY that cannot be read refuse whoever asks for them; the scripts' world of a scene carries its run (HourScripts).
+Not run by any comparison: BattleMarks.next, follow and show_first and HourScripts, which only M2 calls; their pieces are (marks_in_file, MarksFold.follow, take).

@@ -68,7 +68,7 @@ pub struct HourAsk {
     /// What a view reads for itself. None for whoever only wants the layers.
     pub own: Option<view OwnReads> = .None
     /// The scripts' world of this run and hour, once somebody has read it, with another number for each. The campaign's own needs no hour.
-    pub scripts: Option<script.triggers.Given> = .None
+    pub scripts: Option<map.layers.run.HourScripts> = .None
     pub scripts_version: u64 = 0
     pub campaign: Option<script.triggers.Given> = .None
     /// The raids that could be started. They say themselves for which hour and country they hold.
