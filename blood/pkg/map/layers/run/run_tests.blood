@@ -53,6 +53,33 @@ test "a camera reads for the layers that it can see" {
     }
 }
 
+test "a province is shown wherever a copy of the map has it in the ground" {
+    let width = 5_632.0f32
+    let place: [f32; 4] = [100.0f32, 40.0f32, 160.0f32, 90.0f32]
+    // On the map itself, with an edge that just touches; over the east end; over the west end; then far out and over everything.
+    let shows: Vec<(f32, f32, bool)> = [
+        (0.0f32, 99.0f32, false), (0.0f32, 100.0f32, true), (120.0f32, 130.0f32, true), (160.0f32, 200.0f32, true), (161.0f32, 5_632.0f32, false), (0.0f32, 5_632.0f32, true)
+        (5_500.0f32, 5_731.0f32, false), (5_500.0f32, 5_732.0f32, true), (5_792.0f32, 5_900.0f32, true), (5_793.0f32, 6_000.0f32, false)
+        (-5_600.0f32, -5_533.0f32, false), (-5_600.0f32, -5_532.0f32, true), (-5_472.0f32, -10.0f32, true), (-5_471.0f32, -10.0f32, false), (-300.0f32, 99.0f32, false)
+        (11_300.0f32, 11_364.0f32, true), (11_425.0f32, 11_500.0f32, false), (-200.0f32, 5_600.0f32, true), (-9_000.0f32, 9_000.0f32, true)
+    ]
+    for (west, east, is_shown) in shows {
+        let ground = Ground { west, east, south: 0.0f32, north: 60.0f32 }
+        assert ground.meets(place, width) == is_shown
+        // By the plain look at each copy.
+        let copies: Vec<i32> = [-3, -2, -1, 0, 1, 2, 3]
+        assert is_shown == copies.any({ copy => place[0] + copy.to_f32() * width <= east && west <= place[2] + copy.to_f32() * width })
+        // Nothing north or south of it is shown, and the edge is.
+        for (south, north, is_there) in [(0.0f32, 39.0f32, false), (0.0f32, 40.0f32, true), (90.0f32, 200.0f32, true), (91.0f32, 200.0f32, false)] {
+            let other = Ground { west, east, south, north }
+            assert other.meets(place, width) == (is_shown && is_there)
+        }
+    }
+    // A map without a width has no copies, and ground that nobody knows shows nothing.
+    let (elsewhere, nowhere) = (Ground { west: 5_700.0f32, east: 5_900.0f32, south: 0.0f32, north: 60.0f32 }, Ground { west: 0.0f32 / 0.0f32, east: 0.0f32 / 0.0f32, south: 0.0f32, north: 60.0f32 })
+    assert elsewhere.meets(place, width) && !elsewhere.meets(place, 0.0f32) && !nowhere.meets(place, width)
+}
+
 test "one layer by itself brings those that it needs, from every height" {
     let far = Heights { height: 1800.0f32, target: .None }
     for (layer, those) in [(Layer.MapText, "viewer, vision, map_text"), (.Political, "viewer, political, naval"), (.Counters, "viewer, vision, relations, counters"), (.Rails, "rails")] {
