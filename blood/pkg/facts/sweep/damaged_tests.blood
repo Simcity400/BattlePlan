@@ -142,7 +142,7 @@ test "a sweep says of a table whether the run has it at all" {
         let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
         defer on.close()
         let sweeps: Vec<Owned> = [Owned { stock: false, never: true, hours: 0 }]
-        sweep(on, on.runs[0], mut sweeps, mut unpacker)?
+        sweep(on, on.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
         assert sweeps[0].hours > 1 && sweeps[0].stock && !sweeps[0].never
     }
 }
