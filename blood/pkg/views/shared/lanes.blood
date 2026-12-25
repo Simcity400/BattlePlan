@@ -113,12 +113,12 @@ priv fn LanesMemory.keys(memory: LanesMemory, lines: facts.kit.Lines) -> Vec<u64
     keys.dedup()
     keys
 }
-/// The lanes that rows of another question name, those of `only` in its order.
+/// The lanes that rows of another question name, those of `only` in its order. Their keys are those of the regions' rows, `#12`.
 priv fn named_lanes(on: Ground, options: Options, keys: [u64], only: Option<Vec<u64>>, ask: u64, first: i32, hour: i32, mut work: Work) -> Vec<LaneSource> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let shown: Vec<u64> = []
     if only is .Some(wanted) { for key in wanted { if !shown.contains(key) { shown.push(key) } } } else { shown = keys.to_vec() }
     let looks = row_looks(on, options, shown, ask, .None, mut work)?
-    [LaneSource { id: "${shown[at]}", name: looks[at].name.clone(), art: looks[at].art.clone(), segments: [Segment { key: shown[at], first, last: hour }] } for at in 0..shown.len()]
+    [LaneSource { id: "#${shown[at]}", name: looks[at].name.clone(), art: looks[at].art.clone(), segments: [Segment { key: shown[at], first, last: hour }] } for at in 0..shown.len()]
 }
 priv const HELD_BY_NOBODY: str = "No single country held this at these hours, so these readings are not given to a country."
 /// A lane for each country, whichever slots it had, and one for each slot that several had at once.
@@ -236,33 +236,32 @@ priv fn stretch_of(reading: facts.kit.Reading, reasons: [str]) -> Option<Stretch
     match reading {
         .Absent => .None
         .Value(units) => .Some(Stretch { units: .Some(units), why: .None, is_bound: false, mixed: .None })
-        .Missing(why) => .Some(Stretch { units: .None, why: .Some(unreasoned(reasons[why.to_u64()])), is_bound: false, mixed: .None })
-        .AtLeast { units, why } => .Some(Stretch { units: .Some(units), why: .Some(unreasoned(reasons[why.to_u64()])), is_bound: true, mixed: .None })
+        .Missing(why) => .Some(Stretch { units: .None, why: .Some(reason_at(reasons, why)), is_bound: false, mixed: .None })
+        .AtLeast { units, why } => .Some(Stretch { units: .Some(units), why: .Some(reason_at(reasons, why)), is_bound: true, mixed: .None })
     }
 }
 /// What a whole step comes to: its last figure, with a word where some of its hours were not recorded.
 priv fn stretch_of_step(sum: facts.kit.Sum, why: u32, reasons: [str]) -> Option<Stretch> {
     let is_missing = sum.flags & value.series.MISSING != 0
-    if !sum.has_value() && !is_missing { return .None }
-    let said: str = if sum.has_varied() { VARIES.clone() } else if why.to_u64() < reasons.len() { unreasoned(reasons[why.to_u64()]) } else { unreasoned("") }
+    if !is_missing { return if sum.has_value() { .Some(Stretch { units: .Some(sum.last), why: .None, is_bound: sum.is_partial(), mixed: .None }) } else { .None } }
+    let said: str = if sum.has_varied() { VARIES.clone() } else { reason_at(reasons, why) }
     if !sum.has_value() { return .Some(Stretch { units: .None, why: .Some(said), is_bound: false, mixed: .None }) }
-    let mixed: Option<str> = .None
-    if is_missing {
-        let (before, after) = (sum.flags & value.series.BREAK_BEFORE != 0, sum.flags & value.series.BREAK_AFTER != 0)
-        let at = if before && after { "at its start and at its end" } else if before { "at its start" } else if after { "at its end" } else { "between its recorded hours" }
-        mixed = .Some("Recorded for only part of these hours, and not recorded $at: $said The value shown is the last one recorded in them; a finer zoom shows each hour.")
-    }
-    .Some(Stretch { units: .Some(sum.last), why: .None, is_bound: sum.is_partial(), mixed })
+    let (before, after) = (sum.flags & value.series.BREAK_BEFORE != 0, sum.flags & value.series.BREAK_AFTER != 0)
+    let at = if before && after { "at its start and at its end" } else if before { "at its start" } else if after { "at its end" } else { "between its recorded hours" }
+    let mixed = "Recorded for only part of these hours, and not recorded $at: $said The value shown is the last one recorded in them; a finer zoom shows each hour."
+    .Some(Stretch { units: .Some(sum.last), why: .None, is_bound: sum.is_partial(), mixed: .Some(mixed) })
 }
 /// `mixed`: the words for a step that was recorded only in part.
 @derive(Eq)
 pub struct Stretch { pub units: Option<i64>, pub why: Option<str>, pub is_bound: bool, pub mixed: Option<str> }
 /// The tile of a stretch, or nothing where there is no line.
-pub fn tile_of(look: LanesLook, stretch: Stretch) -> Option<widget.lanes.Tile> {
+pub fn tile_of(look: LanesLook, stretch: Stretch) -> Option<widget.lanes.Tile> { tile_in(look.tiles, look.scale, stretch) }
+/// It is asked for each step of each lane, so the codes are lent: a match on `look.tiles` itself would copy them all.
+priv fn tile_in(tiles: Tiles, scale: value.number.Scale, stretch: Stretch) -> Option<widget.lanes.Tile> {
     let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(.Level(value.not_recorded(value.Reason.of(why)))) } else { .None } }
-    match look.tiles {
+    match tiles {
         .Level(_) => {
-            let made: Option<value.number.Fixed> = (try look.scale.fixed(units)).ok()
+            let made: Option<value.number.Fixed> = (try scale.fixed(units)).ok()
             let .Some(x) = made else { return .Some(.Level(value.not_recorded(value.Reason.of(TILE_TOO_LARGE)))) }
             if stretch.mixed is .Some(why) { return .Some(.Level(.Part { value: x, reason: value.Reason.of(why), bound: .Partial })) }
             if stretch.is_bound && stretch.why is .Some(why) { return .Some(.Level(.Part { value: x, reason: value.Reason.of(why), bound: .AtLeast })) }

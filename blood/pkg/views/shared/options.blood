@@ -69,9 +69,13 @@ pub fn Offer.chosen_label(offer: Offer, options: Options) -> str {
 }
 /// The rows that it chooses from.
 pub fn Offer.choices(offer: Offer) -> Option<Choices> {
-    match offer.kind {
-        .Row(choices) => .Some(choices.view().to_owned())
-        .Rows(choices) => .Some(choices.view().to_owned())
+    let .Some(held) = boxed_choices(offer.kind) else { return .None }
+    .Some(held.view().to_owned())
+}
+priv fn boxed_choices(kind: OfferKind) -> Option<view Box<Choices>> from { kind } {
+    match kind {
+        .Row(own) => .Some(own)
+        .Rows(own) => .Some(own)
         _ => .None
     }
 }
@@ -221,6 +225,11 @@ pub fn Options.row(options: Options, name: str) -> Option<view str> from { optio
 }
 pub fn Options.rows(options: Options, name: str) -> [str] from { options } {
     let .Some(held) = options.values.get_view(name) else { return options.nothing.view_of() }
+    if keys_in(held) is .Some(keys) { keys.view_of() } else { options.nothing.view_of() }
+}
+/// The keys of hidden lines and parts.
+pub fn hidden_keys(options: Options) -> [str] from { options } {
+    let .Some(held) = options.values.get_view(HIDDEN) else { return options.nothing.view_of() }
     if keys_in(held) is .Some(keys) { keys.view_of() } else { options.nothing.view_of() }
 }
 pub fn Options.text(options: Options, name: str) -> view str from { options } {
