@@ -2,21 +2,20 @@ unit = "R6"
 folders = ["pkg/record/journal", "pkg/record/frame", "pkg/record/spool", "pkg/record/spool/commands", "pkg/record/session", "pkg/sys/opened"]
 places = "TREE is a worktree of the Rust app at the reference commit, BIN gets the programs, ROOM is an empty folder, RECORDING a recording of the reference inputs"
 rust = ["python blood/parity/R6/reference.py TREE BIN", "r6_spool.exe hours RECORDING ROOM SEED HOURS", "r6_spool.exe hours RECORDING ROOM SEED HOURS map", "r6_spool.exe damaged ROOM SEED COUNT", "r6_spool.exe resealed ROOM SEED COUNT", "r6_spool.exe reordered ROOM SEED COUNT", "r6_session.exe spool ROOM/rust ROOM.told", "r6_session.exe told RECORDING NAME.told", "r6_session.exe damaged RECORDING ROOM SEED COUNT", "r6_session.exe commands ROOM SEED COUNT", "r6_session.exe orders RECORDING ROOM", "r6_session.exe history ROOM SEED COUNT", "r6_session.exe facts RECORDING FACTS OUT", "r6_session.exe shapes OUT"]
-build = "python tools/blood.py build parity_r6.main -o BIN/r6.exe"
+build = "python tools/blood.py build parity_r6.main --final -o BIN/r6.exe"
 blood = ["r6.exe hours ROOM", "r6.exe damaged ROOM", "r6.exe resealed ROOM", "r6.exe reordered ROOM", "r6.exe spool ROOM/rust ROOM.told", "r6.exe told RECORDING NAME.told", "r6.exe damaged-files RECORDING ROOM", "r6.exe orders ROOM", "r6.exe history ROOM", "r6.exe facts RECORDING FACTS OUT", "r6.exe shapes OUT"]
 inputs = "kept recordings, told again as a collector hands its hours over, with tables that nobody read, and records and commands that the Rust side makes up from a seed"
-cost = """Ours beside Rust's, both in turn on one machine, thread time, middle of four or five rounds, then the smallest and largest pair
-(ours:Rust). On Boat under Wine 9, a machine that others used as well, where the clock counts in steps of 10 ms.
-    an ordinary hour, given to journal and spool, without the files    main7 370:630 ms (0.37 to 0.63) for 48 hours, long8 310:450 (0.58 to
-        0.92) for 19, fixture8 625:825 (0.65 to 0.93) for 29, uk8 630:825 (0.62 to 0.82) for 19: 8 to 33 ms an hour on this loaded machine
-    the first hour of a run, every row new    long8 320:300 (0.76 to 1.24), uk8 740:775 (0.87 to 0.99), fixture8 680:740 (0.70 to 1.06)
-On Windows itself, twenty times in one process:
-    counting players' commands, thread time, six rounds    long8 (68,783 records) 21.9:24.2 ms (0.84 to 1.11), uk8 (30,527) 13.3:14.8 (0.80
-        to 0.95)
-    reading a spool after a stop, by the clock, five rounds, Rust on many threads and ours on one    fixture8 30.2:34.0 ms (0.81 to 1.01),
-        main7 2.7:1.9 (1.23 to 1.52), so slower by 0.8 ms
-    reading a journal, by the clock, five rounds    main7, ordinary hours, 1.33:1.45 ms (0.71 to 1.01); fixture8, one first hour of 22 MB,
-        14.4:11.6 (1.10 to 1.41), so slower by 3 ms, once a run
+cost = """Ours beside Rust's, both in turn on one machine, the program built with --final; the middle of the rounds, then the smallest and largest
+pair (ours:Rust). On Boat under Wine 9, thread time, four or five rounds, a machine that others used as well, where the clock counts in steps
+of 10 ms:
+    an ordinary hour, given to journal and spool, without the files    main7 330:680 ms (0.39 to 0.63) for 48 hours, long8 325:580 (0.46 to
+        0.69) for 19, fixture8 425:750 (0.39 to 0.75) for 29, uk8 400:770 (0.34 to 0.75) for 19: 7 to 21 ms an hour on this loaded machine
+    the first hour of a run, every row new    long8 280:440 (0.51 to 0.79), uk8 490:780 (0.46 to 0.87), fixture8 465:575 (0.49 to 1.41)
+    counting players' commands, twenty times    uk8 (30,527 records) 365:460 (0.68 to 0.92), long8 (68,783) 875:785 (0.76 to 1.19)
+On Windows itself, by the clock, twenty times in one process, five rounds:
+    reading a spool after a stop, Rust on many threads and ours on one    main7 1.74:1.85 ms (0.92 to 1.01), fixture8 19.2:38.0 (0.47 to 0.58)
+    reading a journal    main7, ordinary hours, 1.39:1.54 ms (0.79 to 0.98); fixture8, one first hour of 22 MB, 15.7:13.5 (1.08 to 1.27), so
+        slower by 2 ms, once a run, in the recorder
 Not ten times: an hour is one comparison of every told row with its columns (63 of 100 parts; 42,900 rows in an hour of fixture8, of which
 36,200 come in tables that are told whole) and the writing of what changed (24 of 100). It is made once for the
 frame, the sections and the columns, makes no cell of a value that stayed, and bytes only of nested values. What is told as unchanged costs
