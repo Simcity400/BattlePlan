@@ -2,8 +2,8 @@
 /// fights it, `lab` says what the page can offer, `fights` repeats battles and searches for the best fleet.
 Package {
     name: "simulator"
-    // Only what `content` passes on: the engine itself reaches nothing outside.
-    caps: [.Fs, .Scheduler]
+    // Only what `content` and `facts` pass on: the engine itself reaches nothing outside.
+    caps: [.Env, .Fs, .Scheduler]
     // The tests of `loadout` read a made-up game, and provide what only C and the system can do.
     ffi: Ffi {}
     test_caps: [.Fs, .Env, .Scheduler]
@@ -11,5 +11,7 @@ Package {
         Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "content", caps: [.Fs, .Scheduler] }
         // For `loadout` (NS5): the setups, the rules of the game's program, night over a province, and the files with the settings.
         Dep { name: "naval" }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler] }, Dep { name: "lua", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }
+        // For `lab` (NS6): the names of pictures. `Env` is for the fonts that `facts` measures texts with.
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "value" }
     ]
 }

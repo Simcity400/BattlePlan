@@ -1,0 +1,109 @@
+/// The planes aboard a country's carriers when a game begins, out of its air order of battle.
+namespace simulator.lab
+
+struct Flight {
+    /// The name of the carrier.
+    base: str
+    /// The key of the plane in small letters.
+    equipment: str
+    /// The country whose design it is.
+    owner: str
+    /// The name of the design.
+    design: Option<str>
+    planes: i32
+}
+
+/// What a history says of the air order of battle.
+struct AirOrder {
+    file: Option<str>
+    /// It depends on something that nobody can say from the files.
+    unclear: bool
+}
+/// Which entries of a block are followed.
+@derive(Copy, Eq)
+enum Followed { All, Body, Branches }
+/// Runs a history as far as it says which file it is. `holds` says whether conditions hold for the country; none when nobody can say.
+fn AirOrder.follow(mut order: AirOrder, items: [content.parser.Item], which: Followed, holds: ([content.parser.Item]) -> Option<bool>) {
+    let passed = false
+    for item in items {
+        let is_first = item.keyword_is("if")
+        let is_last = item.keyword_is("else")
+        let is_branch = is_last || item.keyword_is("else_if")
+        if which == .Body && is_branch || which == .Branches && !is_branch { continue }
+        if item.keyword_is("set_air_oob") {
+            order.file = simulator.loadout.history.word(item.value)
+            continue
+        }
+        if !is_first && !is_branch || is_branch && passed { continue }
+        // Without a block there are no conditions, and nothing to run.
+        let held: Option<bool> = .Some(true)
+        if !is_last && item.value.items() is .Some(inner) && simulator.loadout.history.block_at(inner, "limit") is .Some(limit) { held = holds(limit) }
+        passed = held != .Some(false)
+        if item.value.items() is .Some(inner) {
+            if held is .Some(known) { order.follow(inner, if known { .Body } else { .Branches }, holds) } else if names_an_order(inner) { order.unclear = true }
+        }
+    }
+}
+priv fn names_an_order(items: [content.parser.Item]) -> bool {
+    for item in items {
+        if item.keyword_is("set_air_oob") { return true }
+        if item.value.items() is .Some(inner) && names_an_order(inner) { return true }
+    }
+    false
+}
+
+/// A block of a history that counts from a day on.
+@derive(Copy)
+priv struct Dated { day: simulator.loadout.history.Date, file: u64, item: u64 }
+/// The air order of battle as it is on that day: what has no date comes first, then the days in their order.
+fn AirOrder.of(files: [Vec<content.parser.Item>], day: simulator.loadout.history.Date, holds: ([content.parser.Item]) -> Option<bool>) -> AirOrder {
+    let order = AirOrder { file: .None, unclear: false }
+    let blocks: Vec<Dated> = []
+    for file in 0..files.len() {
+        // An entry with a date is no effect: it is passed over here.
+        order.follow(files[file], .All, holds)
+        for item in 0..files[file].len() {
+            let key = files[file][item].key_str() ?? ""
+            if day_of(key) is .Some(own) && own <= day { blocks.push(Dated { day: own, file, item }) }
+        }
+    }
+    blocks.sort_by_key { one => one.day }
+    for one in blocks { if files[one.file][one.item].value.items() is .Some(items) { order.follow(items, .All, holds) } }
+    order
+}
+
+/// The wings with planes that stand on a base or a ship.
+fn flights_in(items: [content.parser.Item], tag: str) -> Vec<Flight> {
+    let flights: Vec<Flight> = []
+    for root in items {
+        if !root.keyword_is("air_wings") { continue }
+        if root.value.items() is .Some(bases) {
+            for base in bases {
+                let .Some(name) = base.key else { continue }
+                if base.value.items() is .Some(wings) { for wing in wings { if flight_of(wing, content.script.native.lossy(name), tag) is .Some(flight) { flights.push(flight) } } }
+            }
+        }
+    }
+    flights
+}
+priv fn flight_of(wing: content.parser.Item, move base: str, tag: str) -> Option<Flight> {
+    let .Ok(equipment) = (try wing.key_str()) else { return .None }
+    let .Some(fields) = wing.value.items() else { return .None }
+    let planes: i32 = if simulator.loadout.history.field(fields, "amount") is .Some(value) && value.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { 0 }
+    if planes <= 0 { return .None }
+    .Some(Flight {
+        base, equipment: std.text.ascii_lower_str(equipment), owner: simulator.loadout.history.word_at(fields, "owner") ?? tag.clone(), design: simulator.loadout.history.word_at(fields, "version_name"), planes
+    })
+}
+
+/// The wings of a country on a day, or why its files don't say, as the end of a sentence. `library` belongs to the files in `layers`.
+fn flights_of(layers: content.layers.Layers, library: simulator.loadout.history.Library, conditions: Conditions, tag: str, day: simulator.loadout.history.Date) -> Result<Vec<Flight>, str> needs { content.Reading } fails { content.Failure } {
+    let files: Vec<Vec<content.parser.Item>> = []
+    for one in library.files { if one.0 == tag { files.push(simulator.loadout.history.document(layers, one.1)?) } }
+    let order = AirOrder.of(files, day, { limit => conditions.holds(limit, .Some(tag.clone())) })
+    if order.unclear { return .Err("which air order of battle it starts with depends on more than its files say") }
+    let .Some(name) = order.file else { return .Err("its files name no air order of battle") }
+    let path = "history/units/$name.txt"
+    if !layers.has(path)? { return .Err("its air order of battle is not installed") }
+    .Ok(flights_in(simulator.loadout.history.document(layers, path)?, tag))
+}

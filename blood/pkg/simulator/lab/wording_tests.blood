@@ -1,0 +1,74 @@
+/// How the lab says things. Expected texts are worked out by hand from the Rust app's source.
+namespace simulator.lab
+
+priv fn sample_stats() -> content.script.Vocabulary {
+    let none = content.script.Vocabulary.none()
+    let lists = none.auxiliary.clone()
+    lists.stat_metadata = .Ok([("max_strength", "STAT_STRENGTH", true), ("surface_visibility", "STAT_VISIBILITY", false), ("naval_speed", "STAT_SPEED", true)])
+    content.script.Vocabulary.new(none.keywords.clone(), none.registries.clone(), .Ok(lists), none.variables.clone())
+}
+priv fn sample_texts() -> content.texts.localisation.Localisation fails { content.Failure } {
+    content.texts.localisation.Localisation.from_pairs("english", [
+        ("STAT_SPEED", "Speed:"), ("STAT_VISIBILITY", "Visibility"), ("STAT_VISIBILITY_DIFF", r"$VALUE|=2$"), ("STAT_VISIBILITY_VALUE", r"$VALUE|%1$"), ("STAT_VALUE_CHANGE_PERC_NEG", r"$VALUE|=%1$")
+        ("MODIFIER_NAVAL_ATTRITION_FACTOR", "Attrition"), ("ENG", "United Kingdom"), ("odd", "[GetName] of the seas"), ("colons", " Ship ::"), ("empty", ":"), ("ref", r"$STAT_VISIBILITY$ of $nothing$ ships")
+    ])?
+}
+
+test "names of keys become words" {
+    assert readable("ship_hull__light") == "Ship Hull Light" && readable("_a") == "A" && readable("") == "" && readable("éa_ß") == "Éa SS" && readable("BBa_2x") == "BBa 2x"
+}
+test "a rounded number is written out, and a gain gets its plus" {
+    for (text, value, told) in [("+12.3%", 12345i64, "+12.345%"), ("12.3", 1230000, "+12.3"), ("5%", 5000, "+5%"), ("-5", -500000, "-5"), ("-5", -510000, "-5.1"), ("0", 0, "0"), ("none", 5, "+none"), ("1 of 2", 100000, "+1"), ("a 7 b", 800000, "+a 8 b")] {
+        assert exact(text, value) == told
+    }
+}
+test "texts lose their colons, and one that the game works out is none" {
+    let (texts, words) = (sample_texts()?, sample_stats())
+    let wording = Wording { texts, words }
+    assert wording.text("colons") == .Some("Ship") && wording.text("empty") is .None && wording.text("odd") is .None && wording.text("missing") is .None && wording.text("ref") == .Some("Visibility of  ships")
+    assert wording.first(["missing", "odd", "ENG", "colons"]) == .Some("United Kingdom") && wording.first(["missing"]) is .None && wording.name("missing_key") == "missing_key"
+    let named = [wording.named("missing_key", .None, [], .None).name, wording.named("ENG", .None, [], .None).name, wording.named("ENG", .Some("Own"), [], .None).name]
+    assert named == ["Missing Key", "United Kingdom", "Own"]
+}
+
+priv fn told(lines: [naval.setup.Line]) -> str {
+    std.text.join(["${line.label} = ${line.value}${if line.good is .Some(good) { if good { " (good)" } else { " (bad)" } } else { "" }}" for line in lines], "; ")
+}
+priv fn sample_modifiers(text: str) -> content.script.modifiers.Modifiers { content.script.modifiers.values(sample_script(text)) }
+test "modifiers are told as the game writes them" {
+    let (texts, words) = (sample_texts()?, sample_stats())
+    let wording = Wording { texts, words }
+    // Less attrition is good; a bonus that only the engine knows is neither; what is not for ships, hidden or 0 is left out; blocks inside come last.
+    let modifiers = sample_modifiers("added_modifier = { navy_org = 2 } naval_hit_chance = 0.1 naval_attrition = -0.05 air_attack_factor = 0.05 production_speed = 3 naval_speed_factor = 0 hidden_modifier = { naval_damage_factor = 1 }")
+    assert told(wording.modifiers(modifiers)) == "Naval Hit Chance = +10% (good); Attrition = -5.00% (good); Air Attack Factor = +5.00%; Navy Org = +2.0 (good)"
+    let targeted = content.script.modifiers.targeted(sample_script("tag = eng naval_hit_chance = -0.1"))
+    assert told(wording.against(targeted)) == "United Kingdom: Naval Hit Chance = -10% (bad)"
+    targeted.tag = .Some("GER.var")
+    assert told(wording.against(targeted)) == "Naval Hit Chance = -10% (bad)"
+    let labels = wording.labels()
+    assert labels.get_cloned("naval_attrition") == .Some("Attrition") && labels.get_cloned("naval_speed") == .Some("Speed") && labels.get_cloned("naval_hit_chance") == .Some("Naval Hit Chance") && labels.get_cloned("lg_attack") == .Some("Lg Attack")
+}
+priv fn stat_value(index: u64, value: i64) -> content.names.equipment.design.StatValue { content.names.equipment.design.StatValue { index, value } }
+test "stats are told by what the game says of them, a line for each" {
+    let (texts, words) = (sample_texts()?, sample_stats())
+    let wording = Wording { texts, words }
+    let lines: Vec<naval.setup.Line> = []
+    for (index, value, percent) in [(2u64, 250000i64, false), (2, 10000, true), (1, 12345, false), (1, 12345, true), (2, 0, false), (9, 5, false)] { if wording.stat(index, value, percent) is .Some(line) { lines.push(line) } }
+    // Of the two texts for a change that which says per cent counts.
+    assert told(lines) == "Speed = +2.50 (good); Speed = +10.0% (good); Visibility = +12.345% (bad); Visibility = +12.345% (bad)"
+    let group = content.names.equipment.design.StatGroup { add: [stat_value(2, 100000), stat_value(1, -100000), stat_value(2, 900000)], average: [], multiply: [stat_value(2, -5000), stat_value(1, -5000)], unread: [] }
+    assert told(wording.stats(group)) == "Visibility = -100.0%, -5.0% (good); Speed = +1.00, -5.0%"
+    assert told(wording.penalties([(2, -150000), (1, 5000)])) == "Speed = -100.0% (bad); Visibility = +5.0% (bad)"
+    let bonuses: Vec<naval.setup.Line> = []
+    for name in ["naval_speed", "nothing"] { if wording.bonus(name, 10000) is .Some(line) { bonuses.push(line) } }
+    assert told(bonuses) == "Speed = +10.0% (good)"
+}
+test "of bonuses for types only those of ships are told" {
+    let (texts, words) = (sample_texts()?, sample_stats())
+    let wording = Wording { texts, words }
+    let ships: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = ships.insert("destroyer")
+    let blocks = sample_script("Destroyer = { naval_speed = 0.1 max_strength = 5 sprite = x } infantry = { naval_speed = 1 } odd = 1")
+    // `max_strength` is an amount, all else a share.
+    assert told(wording.units(blocks, ships)) == "destroyer: Max Strength = +5.00 (good); destroyer: Speed = +10.0% (good)"
+}
