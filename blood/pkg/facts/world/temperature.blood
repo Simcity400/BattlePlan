@@ -128,7 +128,9 @@ fn RegionWalk.new(of: AreaPlan, first: i32) -> RegionWalk {
     RegionWalk { of: of.clone(), memo: record.tables.domains.weather.temperature.Memo.new(), sums: Vec.filled(of.areas.len(), 0), count: 0, is_stale: true, is_hourly: false, next: first, means: [], unknown: [], reasons: [] }
 }
 impl facts.sweep.Drawing for RegionWalk {
-    fn looks_at(_drawing: RegionWalk) -> Vec<facts.kit.Field> {
+    fn looks_at(drawing: RegionWalk) -> Vec<facts.kit.Field> {
+        // Without the content no hour can be worked out: then only how the table stands says why.
+        if drawing.of.refused is .Some(_) { return [facts.kit.WEATHER_PROVINCES.rows()] }
         let fields: Vec<facts.kit.Field> = [field for field in PROVINCE_TEMPERATURE]
         fields.push(TEMPERATURE_PASS)
         fields
@@ -139,6 +141,10 @@ impl facts.sweep.Drawing for RegionWalk {
         if !table.complete() {
             drawing.is_stale = true
             drawing.push_dark(table.refusal())
+            return
+        }
+        if drawing.of.refused is .Some(why) {
+            drawing.push_dark(value.missing.Missing.whole(why))
             return
         }
         let moves: view facts.sweep.Moves = past.moves(facts.kit.WEATHER_PROVINCES)
@@ -158,7 +164,6 @@ impl facts.sweep.Drawing for RegionWalk {
 }
 /// Brings the sums of the regions to an hour.
 priv fn RegionWalk.work_out(mut walk: RegionWalk, rows: ProvinceTable, hour: i32, changed: Option<Vec<uint.U128>>) fails { game.Refused } {
-    if walk.of.refused is .Some(why) { fail game.Refused { why: why.clone() } }
     let keys: Option<[uint.U128]> = if changed is .Some(own) { .Some(own.view_of()) } else { .None }
     let count = walk.memo.states(0, hour, rows, walk.of.plan, keys)?.len()
     if count != walk.of.provinces { fail game.Refused { why: "the weather content has ${walk.of.provinces} provinces, the recording $count" } }
