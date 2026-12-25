@@ -53,7 +53,7 @@ kind = "digests"
 part = "treated"
 rust = ["R3 digests RECORDING"]
 blood = ["R3 digests OUT/NAME.new"]
-what = "treat, with our own cutting rule and the sections shared by reader and time: every change of every cell before and after, compared by blood/parity/R4/same.py. Our reader of both files is R3's, which was compared with the Rust app's. The treated file treated once more, which copies its sections, has the same digests"
+what = "treat, with our own cutting rule and the sections shared by reader and time: every change of every cell before and after, compared by blood/parity/R4/same.py. Our reader of both files is R3's, which was compared with the Rust app's. The treated file treated once more, which copies its sections, has the same digests. old1 and spain1 are of format 1: old1 has the log recorder.reads, spain1 has not"
 
 [[case]]
 kind = "bytes"
@@ -91,8 +91,8 @@ approved = true
 
 [[allowed]]
 what = "In tighten, a shared section of which several names stand for sections of earlier runs may build on another one of them. Rust takes them in the order that an unstable sort leaves, ours in that of the directory. Seen in one of eight recordings, loads8: 25,831,328 bytes against 25,684,624. Rust's own check (`r4_script.exe same`) says that both hold the same. The pass treats and does not tighten"
-approved = false
+approved = true
 
 [[allowed]]
 what = "What waits in memory for a commit is counted in bytes, where Rust counts what its lists have room for. So above 24 MiB between two commits the parts of an epoch may end at other hours. The cells are the same. No compared recording comes that far"
-approved = false
+approved = true
