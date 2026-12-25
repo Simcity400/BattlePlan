@@ -22,7 +22,7 @@
     "04-modules.nodes.json": "308d8303b70a87e9c44d4da2372aad07312f458c113eae631689d593dde68a9c",
     "04-modules.png": "511340cd4835e2ac8de2249122be408abbace017c728760276e8d4dacdb2580c",
     "04-modules.state.json": "9969cb28b7b5b0ba66916bcba9fdf4439821b9d7d791059815bf65c7986a5e9f",
-    "replies.json": "e0e5e1ddfbdd47f624bd8b4ed02493fb673e6d861f31f26011612f25c9cbffd8"
+    "replies.json": "550367517513574991d6817b4bbd735d17f37b8a063e14b0887703c6070d0aaf"
    },
    "shows": {
     "01-design.png": "the first of its kind, measured against nothing",
@@ -53,7 +53,7 @@
     "04-modules.nodes.json": "6e233b4fb5cc8275cf36741cb1828ca6f1c69590106b3d8c0ee85c31de17dc70",
     "04-modules.png": "bacd3abcf0dc075c446f0b67f2b5caaf71ec325fb537649aa278ae685a7d35a1",
     "04-modules.state.json": "17dfe5cd5cd8c19fedf8fb249e109b01e17e2a347e19770f61c1c0f6c4f0b302",
-    "replies.json": "9ee8d5c11b9a72ce0603c13de68a5ce2e5a58a071e720c55c4d68ef480ef166c"
+    "replies.json": "c7b77db0ce6ce77be5acaa0a575a71c584ee3fdf72b9a2da040ac359d9fe90ca"
    },
    "shows": {
     "01-design.png": "the first of its kind, measured against nothing",
@@ -98,7 +98,7 @@
     "04-modules.png.or1": "511340cd4835e2ac8de2249122be408abbace017c728760276e8d4dacdb2580c",
     "04-modules.quads.txt": "8d3527a27a33271f9820412fb24126fbff3b44ade4bf2d88970c651aedd30f36",
     "04-modules.state.json": "9969cb28b7b5b0ba66916bcba9fdf4439821b9d7d791059815bf65c7986a5e9f",
-    "replies.json": "e0e5e1ddfbdd47f624bd8b4ed02493fb673e6d861f31f26011612f25c9cbffd8"
+    "replies.json": "550367517513574991d6817b4bbd735d17f37b8a063e14b0887703c6070d0aaf"
    },
    "shows": {}
   }

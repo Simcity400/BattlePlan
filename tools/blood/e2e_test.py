@@ -228,6 +228,19 @@ class Judged(unittest.TestCase):
             with mock.patch.object(blood, "build", lambda words: 1), self.assertRaisesRegex(Refused, "does not build"):
                 e2e.main(["pages"])
 
+    def test_what_a_hover_says_of_its_card_is_left_out_and_nothing_else(self):
+        words = ["app", "hover", "at:1,2"]
+        app = object.__new__(e2e.App)
+        app.stand_ins = ()
+
+        def kept(tooltip, warnings, settled=True, code=0):
+            app.write(self.folder / "replies.json", [e2e.kept_reply(words, code, {"ok": True, "result": {"settled": settled, "tooltip": tooltip}, **({"warnings": warnings} if warnings else {})})])
+            return (self.folder / "replies.json").read_bytes()
+        cut, other = {"code": "map.cardPartial"}, {"code": "map.layerRefused"}
+        self.assertEqual(len({kept(None, []), kept({"title": "A ship"}, []), kept({"title": "A"}, [cut])}), 1)
+        self.assertEqual(kept(None, [other]), kept({"title": "A"}, [cut, other]))
+        self.assertEqual(len({kept(None, []), kept(None, [other]), kept(None, [], settled=False), kept(None, [], code=1)}), 4)
+
     def test_a_script_without_a_stack_is_refused(self):
         path = self.folder / "one.json"
         path.write_text(json.dumps({"steps": []}), encoding="utf-8")

@@ -2,7 +2,7 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "3ca002a1ab2aa3b0",
+   "script": "89db40622f7aca3b",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
@@ -10,26 +10,50 @@
    },
    "day": "2026-12-25",
    "files": {
-    "01-as-spain.nodes.json": "c7f2f244bd439ad5251fa97bc156d813638e89c9920e5da63a644799900bd5b3",
-    "01-as-spain.png": "c2fae134cb7f911a12f48cba1596aa9f15e10b6003d8f8c993d0870b604e198b",
-    "01-as-spain.state.json": "9a44dd09492c77adae179be7b018c3d491a645c522bc87a15b6f9a4037aa9f95",
-    "02-land-raid.nodes.json": "5cee51a291848b91d639e8331f98515f84dbfd61195e7389f8d40847d7bc2700",
-    "02-land-raid.png": "78417bdafed47b69fa52035d8985a778390687f4170bff6efae3d94241dbb4f0",
-    "02-land-raid.state.json": "70f4252a435f924dcc7a4c456377cef4ea8329f5f357e7fd161c5769309f6f1e",
-    "03-raidPaths.nodes.json": "5cee51a291848b91d639e8331f98515f84dbfd61195e7389f8d40847d7bc2700",
-    "03-raidPaths.png": "85e2559d65975a0ec8f8cd00a5bdff3ca8deee47d9948075d7a88f995d06932b",
-    "03-raidPaths.state.json": "affddddb5ba54a4861c3a0fc3b79bed5e83a22796a3d247146e1f992088da5b4",
-    "replies.json": "0b4506cec228f6d13c64daf81a0a7ec16195b699763e61b37726b4eb701566f3"
+    "01-as-spain.nodes.json": "9707bac71af41f1ac9930a8dfda118aef1328d3fbd6a2a030d468a062213c07e",
+    "01-as-spain.png": "3083fffabe79ca1973d8891eb1c7207bfd19a8c2d4dfc9fe7b84a50f3116f2be",
+    "01-as-spain.state.json": "1edd5292f46e85e7405b6b97e0cf65ccb23f935d82765c67dced5ec8a9776fa1",
+    "02-land-raid.nodes.json": "71b90d623d9cb08612d4f7659b732331aca2300b4f8f383706d5d6860a9fdac0",
+    "02-land-raid.png": "cfdd752c1208192d0ef23acbb11a8d039b9ee04759c69dba369afa839c259765",
+    "02-land-raid.state.json": "7cb063ec736e4a719a60638361f686a653db259786a19e27ecc42e00d04343f6",
+    "03-raid-hovered.nodes.json": "71b90d623d9cb08612d4f7659b732331aca2300b4f8f383706d5d6860a9fdac0",
+    "03-raid-hovered.png": "140e064f32fdb1b5276b760dafd415c05c6cc9cf5ae08df0b2e6d712c3d9c1ce",
+    "03-raid-hovered.state.json": "7cb063ec736e4a719a60638361f686a653db259786a19e27ecc42e00d04343f6",
+    "04-offer-hovered.nodes.json": "71b90d623d9cb08612d4f7659b732331aca2300b4f8f383706d5d6860a9fdac0",
+    "04-offer-hovered.png": "00b8b5d9a3c6bd087da4f2df116df22350ba44324f7637bc37fc864c9e65b506",
+    "04-offer-hovered.state.json": "7cb063ec736e4a719a60638361f686a653db259786a19e27ecc42e00d04343f6",
+    "05-offer-window.nodes.json": "e433ce624d826e2fabf79264c9573c83c2e1a17154344d397798efb1d0fab832",
+    "05-offer-window.png": "39cf1c5ec2413ca67bf233d7afadb1b68a32eee22d3efa008c779e41bc661743",
+    "05-offer-window.state.json": "493ac554a890fb3f3d025c5920f5746b07c662cac1b09f791a7ba9f25bd66338",
+    "06-window-hovered.nodes.json": "e433ce624d826e2fabf79264c9573c83c2e1a17154344d397798efb1d0fab832",
+    "06-window-hovered.png": "4c16740eb3fcda4a6cef731f05653092784e5225e878b10e06c81be56d5b8d7a",
+    "06-window-hovered.state.json": "493ac554a890fb3f3d025c5920f5746b07c662cac1b09f791a7ba9f25bd66338",
+    "07-window.nodes.json": "e433ce624d826e2fabf79264c9573c83c2e1a17154344d397798efb1d0fab832",
+    "07-window.png": "2db17309c8308b23f0566c9bf6bb77c279d7d7fa96a3f2421caf79abf2e1dd98",
+    "07-window.state.json": "493ac554a890fb3f3d025c5920f5746b07c662cac1b09f791a7ba9f25bd66338",
+    "08-raidPaths.nodes.json": "e433ce624d826e2fabf79264c9573c83c2e1a17154344d397798efb1d0fab832",
+    "08-raidPaths.png": "0db9470af43e21fe5e023dbb21f6e864b0c9a5166bbec362a2881e3b303a75d8",
+    "08-raidPaths.state.json": "456a53247a1bcaf7812109dc3101b282c8752e9bd46d5ec55f901fc4f4e22b1c",
+    "09-raidIcons.nodes.json": "e433ce624d826e2fabf79264c9573c83c2e1a17154344d397798efb1d0fab832",
+    "09-raidIcons.png": "2fb684937c588f6cbb122f4d6178bbc6ff245be629895e64e0d01f843c43b9c3",
+    "09-raidIcons.state.json": "400fb4cb5fbdcafc23c72654ae9fcaa229a760341ddb387f012a1ec9b2f0b541",
+    "replies.json": "9489c91fcbd6b85e5ecdc4ce74c79116dcbdc15b265108cddceb4d9b2805b8ab"
    },
    "shows": {
-    "01-as-spain.png": "the first of its kind, measured against nothing",
-    "02-land-raid.png": "16,262 texels from 18,5 to 1221,891",
-    "03-raidPaths.png": "6,349 texels from 1033,625 to 1221,695"
+    "01-as-spain.png": "the first of its kind, measured against nothing; look whether settings, map before it did something",
+    "02-land-raid.png": "17,769 texels from 18,5 to 1225,891",
+    "03-raid-hovered.png": "67,855 texels from 254,10 to 1185,627, 1,367 at the pointer; the app names no card",
+    "04-offer-hovered.png": "36,666 texels from 254,10 to 923,843, says 'Great Wall Infiltration Raid on The Great Wall'",
+    "05-offer-window.png": "59,293 texels from 250,5 to 1169,843",
+    "06-window-hovered.png": "27,728 texels from 654,720 to 943,843, says 'Click to raid Defenses in Shanxi'",
+    "07-window.png": "30,648 texels from 654,414 to 1172,843, 0 at the pointer; the app names no card",
+    "08-raidPaths.png": "5,887 texels from 1029,411 to 1213,478",
+    "09-raidIcons.png": "23,299 texels from 614,408 to 1225,725"
    }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
-   "script": "3ca002a1ab2aa3b0",
+   "script": "a224c699abbc22db",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
@@ -37,22 +61,36 @@
    },
    "day": "2026-12-25",
    "files": {
-    "01-as-spain.nodes.json": "980dccae1b8caab6b1273515e3cb0d09823fbc194dd067ef92ea42b0556f3f7d",
-    "01-as-spain.png": "7926307a458ab16b242523d2fb6321a33432032810fcc3262d6be8f3702d3cc0",
-    "01-as-spain.state.json": "d49d27b7c0ad24bbb44b3ece42ce3e8c6141add17a79a9b5d18695522d9afb89",
-    "02-land-raid.nodes.json": "7c74d5f0563cedb91ac8cbb054c1ada10dd1a56a70fd0aad5354d8c0e53ac099",
-    "02-land-raid.png": "05634755616925ffbd59a297851c7fd5f20fd4bbadbd47926f5e39b6025310e6",
-    "02-land-raid.state.json": "f05854335f0549ba63630aac74d73b5c723fab12ba41cb88366ae7281bb055f0",
-    "03-raidPaths.nodes.json": "7c74d5f0563cedb91ac8cbb054c1ada10dd1a56a70fd0aad5354d8c0e53ac099",
-    "03-raidPaths.png": "986e3d27c9c0092e9059ff24d8783cb04491efcf242cd835cadc7016209458d6",
-    "03-raidPaths.state.json": "2daede20f5b08fb25abb00e2cb1e431d8ea68b1971449162345bbb06ee67a900",
-    "replies.json": "0b4506cec228f6d13c64daf81a0a7ec16195b699763e61b37726b4eb701566f3"
+    "01-as-spain.nodes.json": "266614bef633bc3cd74509d35085210c75b365fef87a4471901989f2b0a79cd0",
+    "01-as-spain.png": "09b02f1f123a1c5e087854a470ca860a40dcbf8b1f18c8eed9618dce1a71c717",
+    "01-as-spain.state.json": "d7890d2585dcd00f77da481fc50c359b2e5a41b4330669cd4215a5f256771a50",
+    "02-land-raid.nodes.json": "74a6828f5193352c8bbf657270ee7629616d62e374031509fbc8e4725b0f9838",
+    "02-land-raid.png": "15c816e3cf0cea266fda245b96e4ceaf7b6bedcb8a2cc13e508fca5f7c69ffae",
+    "02-land-raid.state.json": "d03dd9d1097fc6af73793cee899f581a63eb32125e6084fc073ed0cf4504717f",
+    "03-raid-hovered.nodes.json": "74a6828f5193352c8bbf657270ee7629616d62e374031509fbc8e4725b0f9838",
+    "03-raid-hovered.png": "517f5eacf47c5b6be54b264238eba7dc08cfefcc6409c3ac8406aadb560897db",
+    "03-raid-hovered.state.json": "d03dd9d1097fc6af73793cee899f581a63eb32125e6084fc073ed0cf4504717f",
+    "04-offer-hovered.nodes.json": "74a6828f5193352c8bbf657270ee7629616d62e374031509fbc8e4725b0f9838",
+    "04-offer-hovered.png": "d181d9d4c48c8b239f61e008fca16ec128dd975c4c1306a8e539598a66dce663",
+    "04-offer-hovered.state.json": "d03dd9d1097fc6af73793cee899f581a63eb32125e6084fc073ed0cf4504717f",
+    "05-offer-window.nodes.json": "3750c4c5a2fce20efb9bdd1ce4592e2a4b33fe9256612693b63cbcda10d70687",
+    "05-offer-window.png": "7b31c824ac0fd15f000965888c94f26be7d318a08e436ec6eee92c6458a8203c",
+    "05-offer-window.state.json": "322ac126a46fbb326cbab9baf78b8aa24d12097ead4362245e9b94ccfaaf8273",
+    "06-window-hovered.nodes.json": "3750c4c5a2fce20efb9bdd1ce4592e2a4b33fe9256612693b63cbcda10d70687",
+    "06-window-hovered.png": "b1a11c4d273f29bb812c707e1c99d091cb647d2883af81a7d6e8b1e55e0ea91e",
+    "06-window-hovered.state.json": "322ac126a46fbb326cbab9baf78b8aa24d12097ead4362245e9b94ccfaaf8273",
+    "07-window.nodes.json": "3750c4c5a2fce20efb9bdd1ce4592e2a4b33fe9256612693b63cbcda10d70687",
+    "07-window.png": "440b49bb6afc1dd387d664da2d4271a0c7922086e6347069e1e50c33bc6c29ca",
+    "07-window.state.json": "322ac126a46fbb326cbab9baf78b8aa24d12097ead4362245e9b94ccfaaf8273",
+    "08-raidPaths.nodes.json": "3750c4c5a2fce20efb9bdd1ce4592e2a4b33fe9256612693b63cbcda10d70687",
+    "08-raidPaths.png": "512ef0beaa25d3963de22751b7cccbb9129f4d5b0c3d22faf5af963f426a8293",
+    "08-raidPaths.state.json": "e87f259eb2ac45b8508fe69251541771dc7fcb7cc9d1b84ecc14068448997d0c",
+    "09-raidIcons.nodes.json": "3750c4c5a2fce20efb9bdd1ce4592e2a4b33fe9256612693b63cbcda10d70687",
+    "09-raidIcons.png": "56fac3ac7704ca94036393181049edc2e18876cd59307fc01bc967cb5b6c4e4c",
+    "09-raidIcons.state.json": "d316e7db9888a1e080c791d04198fceed389b1d9fe82b5a2c392678606a08430",
+    "replies.json": "e9264b0eb6f8b12e7bd97b5c6f2fdc3acd690aeef6c9a2686c77f6c6d1e9e535"
    },
-   "shows": {
-    "01-as-spain.png": "the first of its kind, measured against nothing",
-    "02-land-raid.png": "36,084 texels from 27,8 to 1831,1335",
-    "03-raidPaths.png": "14,304 texels from 1549,938 to 1831,1043"
-   }
+   "shows": {}
   }
  }
 }

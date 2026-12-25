@@ -22,7 +22,8 @@ A step is a command of battleplan-cli, word by word, run in a
 headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
 by piece, each after the program has finished what it had begun, so moving things look the same in every run.
 Our program is built from blood/ as it stands before anything is judged, and named by its bytes and its commit.
-What a command itself answers is what has arrived by then, so `app map --report` is a step of its own, after the picture.
+What a command itself answers is what has arrived by then, so `app map --report` is a step of its own, after the picture, and
+what `app hover` says of the card is not kept.
 A picture is kept only when the map reports itself whole, the program has nothing left to do (at_rest.py) and the
 picture stays the same.
 The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
@@ -117,7 +118,8 @@ GRAPHICS = {"multi_sampling": "4", "draw_sky": "yes", "high_gfx_shaders": "yes"}
 NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "themeInUse", "map")
-UNSTEADY = {"generation", "nodes[].ref", "state.recording.path", "[].reply.seconds", "[].reply.result.waitedSeconds", "[].reply.result.target.ref",
+CARD_CUT = "map.cardPartial"
+UNSTEADY = {"generation", "nodes[].ref", "state.recording.path", "[].reply.result.waitedSeconds", "[].reply.result.target.ref", "[].reply.result.tooltip",
             "[].reply.result.recording.path", "[].reply.result.report.side", *(f"map.{part}" for part in ("waits", "given", "opened", "revived", "destroyed", "ending", "popoutDrawn"))}
 
 
@@ -133,6 +135,13 @@ def user_folder(stack, folder):
             raise Refused(f"{stack / 'settings.txt'} has {found} lines for {name}")
     settings.write_text(lines, encoding="utf-8", newline="\n")
     return folder
+
+
+def kept_reply(words, code, reply):
+    """A reply as it is kept. A hover tells the card that was there when it answered, which is none, a part or that of the hover
+    before: the picture and the `tooltips` of the state show the card later, so what the reply says of it is left out."""
+    warnings = [warning for warning in reply.get("warnings") or () if warning.get("code") != CARD_CUT]
+    return {"words": words, "exit": code, "reply": {**{name: held for name, held in reply.items() if name != "warnings"}, **({"warnings": warnings} if warnings else {})}}
 
 
 def called(words, named=False):
@@ -172,7 +181,6 @@ class App:
         """Runs one command and returns its reply. The reply is kept, with the words of the script and without `more`, unless
         it is only the harness's own. `battleplan-cli` does nothing but start the app beside it with the mark
         BATTLEPLAN_CLI_SHIM, so starting that one ourselves saves a process for each command."""
-        started = time.monotonic()
         try:
             done = self.programs.run([str(self.cli.with_name(f"battleplan{reference.EXE}")), *words, *more, "--data", str(self.data)],
                                      MINUTES * 60, env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"})
@@ -186,8 +194,7 @@ class App:
         if not reply:
             raise Refused(f"`{' '.join(words)}` gave no reply (exit {done.returncode}): {done.stderr.decode('utf-8', 'replace')[-1500:]}")
         if keep:
-            self.replies.append({"words": words, "exit": done.returncode, "reply": reply})
-        reply["seconds"] = time.monotonic() - started
+            self.replies.append(kept_reply(words, done.returncode, reply))
         return reply
 
     def told(self, words, keep=True):
