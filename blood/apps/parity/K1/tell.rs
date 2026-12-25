@@ -151,7 +151,7 @@ pub const NOTED: u32 = 1;
 pub const MASKED: u32 = 2;
 pub const COVERED: u32 = 3;
 
-fn listed<S: TableSchema>(way: u32, folder: &Path, seeds: u64, hours: u32, cases: &mut Vec<u8>, out: &mut String) -> Result<(), Box<dyn Error>>
+fn listed<S: TableSchema>(way: u32, folder: &Path, first: u64, seeds: u64, hours: u32, cases: &mut Vec<u8>, out: &mut String) -> Result<(), Box<dyn Error>>
 where S::Row: 'static {
     let pool = pool::<S>(folder);
     let keys: Vec<u128> = pool.keys().copied().collect();
@@ -169,8 +169,8 @@ where S::Row: 'static {
         put(cases, &[block.len() as u32, bytes.len() as u32]);
         cases.extend_from_slice(&bytes);
     }
-    put(cases, &[seeds as u32, hours]);
-    for seed in 0..seeds {
+    put(cases, &[first as u32, seeds as u32, hours]);
+    for seed in first..first + seeds {
         writeln!(out, "seed {seed}")?;
         let mut draws = Draws(seed.wrapping_mul(0x9e37_79b9) ^ u64::from(S::ID as u16) << 20 ^ 77);
         let mut at = Hours { branch: 1, hour: 100, since: 100 };
@@ -268,7 +268,7 @@ where S::Row: 'static {
     Ok(())
 }
 
-fn covered<S: TableSchema>(how: u32, folder: &Path, seeds: u64, hours: u32, cases: &mut Vec<u8>, out: &mut String) -> Result<(), Box<dyn Error>> {
+fn covered<S: TableSchema>(how: u32, folder: &Path, first: u64, seeds: u64, hours: u32, cases: &mut Vec<u8>, out: &mut String) -> Result<(), Box<dyn Error>> {
     let pool = pool::<S>(folder);
     let owner = |key: u128| (key >> (S::ID.key_bits() - 32)) as u32;
     let mut owners: Vec<u32> = pool.keys().map(|&key| owner(key)).collect();
@@ -287,9 +287,9 @@ fn covered<S: TableSchema>(how: u32, folder: &Path, seeds: u64, hours: u32, case
         put(cases, &[block.len() as u32, bytes.len() as u32]);
         cases.extend_from_slice(&bytes);
     }
-    put(cases, &[seeds as u32, hours]);
+    put(cases, &[first as u32, seeds as u32, hours]);
     let keys: Vec<u128> = pool.keys().copied().collect();
-    for seed in 0..seeds {
+    for seed in first..first + seeds {
         writeln!(out, "seed {seed}")?;
         let mut draws = Draws(seed.wrapping_mul(0x9e37_79b9) ^ u64::from(S::ID as u16) << 20 ^ 99);
         let (mut recording, scratch) = (Recording::new(BaselineRetention::Full), ProjectionScratch::default());
@@ -371,23 +371,23 @@ fn covered<S: TableSchema>(how: u32, folder: &Path, seeds: u64, hours: u32, case
     Ok(())
 }
 
-pub fn run(folder: &Path, to: &Path, seeds: u64, hours: u32) -> Result<(), Box<dyn Error>> {
+pub fn run(folder: &Path, to: &Path, first: u64, seeds: u64, hours: u32) -> Result<(), Box<dyn Error>> {
     macro_rules! listed { ($($way:expr => $($table:ident)*;)*) => { $($({
         let (mut cases, mut out) = (Vec::new(), String::new());
-        listed::<tables::$table>($way, folder, seeds, hours, &mut cases, &mut out)?;
+        listed::<tables::$table>($way, folder, first, seeds, hours, &mut cases, &mut out)?;
         fs::write(to.join(format!("{}-{}.case", stringify!($table), $way)), cases)?;
         fs::write(to.join(format!("{}-{}.rust", stringify!($table), $way)), out)?;
     })*)* } }
     macro_rules! covered { ($($how:expr => $($table:ident)*;)*) => { $($({
         let (mut cases, mut out) = (Vec::new(), String::new());
-        covered::<tables::$table>($how, folder, seeds, hours, &mut cases, &mut out)?;
+        covered::<tables::$table>($how, folder, first, seeds, hours, &mut cases, &mut out)?;
         fs::write(to.join(format!("{}-{}.case", stringify!($table), 3 + $how)), cases)?;
         fs::write(to.join(format!("{}-{}.rust", stringify!($table), 3 + $how)), out)?;
     })*)* } }
     listed! {
-        PLAIN => AirWings ArmyOrderPlans StateBuildings Divisions FeedEvents FactionAccounts HumanControllers ProvinceSupply ScriptFlags States Politics;
-        NOTED => AirWings ArmyOrderPlans StateBuildings Divisions DivisionMovement StateResistance;
-        MASKED => AirWings ArmyOrderPlans Divisions DivisionMovement StateResistance;
+        PLAIN => AirWings ArmyOrderPlans StateBuildings Divisions FeedEvents FactionAccounts HumanControllers ProvinceSupply ScriptFlags States Politics ResearchSlots LexicalTokens StateAssignedManpower;
+        NOTED => AirWings ArmyOrderPlans StateBuildings Divisions DivisionMovement StateResistance ResearchSlots LandTheatreGroups;
+        MASKED => AirWings ArmyOrderPlans Divisions DivisionMovement StateResistance LandTheatreGroups ProductionLines;
     }
     covered! {
         0 => CountryMarket MarketContractTerms;

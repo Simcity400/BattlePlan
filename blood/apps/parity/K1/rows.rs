@@ -22,12 +22,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
-        ["tell", rows, to, seeds, hours] => tell::run(Path::new(rows), Path::new(to), seeds.parse()?, hours.parse()?),
+        ["tell", rows, to, first, seeds, hours] => tell::run(Path::new(rows), Path::new(to), first.parse()?, seeds.parse()?, hours.parse()?),
         ["walk", game, trace, captures, seeds, rate, out] => walk::run(game, trace, captures.parse()?, seeds.parse()?, rate.parse()?, out),
         ["spread", seeds, case, out] => spread::run(seeds.parse()?, case, out),
         ["watch", seeds, looks, case, out] => watch::run(seeds.parse()?, looks.parse()?, case, out),
         ["words", game, out] => words::run(game, out),
         ["cost", out] => cost::run(out),
-        _ => Err("rows tell ROWS OUT SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT | rows spread SEEDS CASE OUT | rows words GAME OUT | rows cost OUT".into()),
+        _ => Err("rows tell ROWS OUT FIRST SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT | rows spread SEEDS CASE OUT | rows words GAME OUT | rows cost OUT".into()),
     }
 }

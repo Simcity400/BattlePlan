@@ -1,6 +1,6 @@
 """What an hour tells of a table, a walk of the game's memory and what may be carried, by the collector of Blood and by Rust's.
 
-    python compare.py RUST OURS OUT --rows FOLDER [--seeds N] [--hours N]                  what an hour tells
+    python compare.py RUST OURS OUT --rows FOLDER [--first N] [--seeds N] [--hours N]      what an hour tells
     python compare.py RUST OURS OUT --game EXE --trace TRACE --captures N [--damaged N] [--rate N]    raw reads
     python compare.py RUST OURS OUT --looks N [--seeds N]                                  what may be carried
     python compare.py RUST OURS OUT --spreads N                                            how durations are spread
@@ -62,13 +62,13 @@ def judge_line(rust, ours):
 def tell(asked):
     folder = asked.out / "tell"
     folder.mkdir()
-    must(start(asked.rust, "tell", asked.rows, folder, asked.seeds, asked.hours), "the Rust program")
+    must(start(asked.rust, "tell", asked.rows, folder, asked.first, asked.seeds, asked.hours), "the Rust program")
     cases = sorted(folder.glob("*.case"))
     if not cases:
         sys.exit("the Rust program made no case")
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         ended = list(pool.map(lambda case: start(asked.ours, "tell", case, case.with_suffix(".ours")), cases))
-    differ = lines = 0
+    differ = lines = unread = 0
     for case, done in zip(cases, ended):
         rust = case.with_suffix(".rust").read_text().splitlines()
         if done.returncode:
@@ -83,6 +83,7 @@ def tell(asked):
             if left.startswith("seed "):
                 seed, sick = left, False
             lines += " | " in left
+            unread += " not read |" in left
             same += left == right
             fewer += left != right
             if (why := judge_line(left, right)) and not sick:
@@ -93,8 +94,8 @@ def tell(asked):
         differ += here
         table, way = case.stem.rsplit("-", 1)
         print(f"{table}, {WAYS[way]}: {same + fewer} lines, {fewer} of them tell less than Rust's, {here} seeds differ")
-    print(f"{lines} hours of {len(cases)} tables. Places that differ: {differ}")
-    return differ
+    print(f"{lines} hours of {len(cases)} tables, {unread} of them without a look at the table. Places that differ: {differ}")
+    return differ + (not unread)
 
 
 def texts(rust, ours, what):
@@ -217,6 +218,7 @@ def main():
     parser.add_argument("--rate", type=int, default=20000)
     parser.add_argument("--looks", type=int)
     parser.add_argument("--seeds", type=int, default=60)
+    parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--hours", type=int, default=60)
     parser.add_argument("--spreads", type=int)
     parser.add_argument("--words")
