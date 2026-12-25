@@ -47,6 +47,7 @@ priv fn dev(args: [str]) -> u8 needs { System } {
 }
 /// Prints the envelope, the last line that whoever started the program reads, and gives the exit code.
 priv fn answered(command: str, move reply: agent.Reply) -> u8 needs { std.sys.Stdio } {
+    let code = reply.exit()
     let _ = try std.sys.Stdio.write_out("${sys.json.text(reply.envelope(command))}\n")
-    reply.exit()
+    code
 }
