@@ -297,6 +297,7 @@ pub fn civilian_use(at: record.file.RunHour, found: CivilianFound, entry: Civili
         push_use(mut answer, USE_FACTORY_SUM, own.sums.0, if lower != 0 { lower } else { own.lost.0 }, 0, texts, mut said)
         push_use(mut answer, USE_IC_SUM, own.sums.1, if lower != 0 { lower } else { own.lost.1 }, 0, texts, mut said)
         let id: facts.kit.NameId = if line.used >> USE_TOP_SHIFT == PROJECTS_USE + 1 && (line.used >> USE_MID_SHIFT) & 15 == 1 { answer.word(entry.project_name(line.used)) } else { .Number(own.unsplit.to_u64()) }
+        answer.ids.push(.Number(line.used))
         answer.ids.push(id)
     }
     answer.held = held
@@ -330,6 +331,8 @@ priv fn CivilianEntry.project_name(entry: CivilianEntry, used: u64) -> str {
 }
 /// `?>1>1152921504606846976`: nobody, the slot and the number of the use.
 pub fn civilian_use_key(answer: facts.kit.Answer, row: u64) -> str { "?>${slot_in(answer.keys[row])}>${answer.keys[row].low}" }
+/// The ids of a row: which use it is, because rows with the same ids are named once, and what its name needs besides.
+priv const USE_IDS: u64 = 2
 /// Three texts and a colour.
 pub fn civilian_use_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.with(3, 0, 1, 0)
@@ -363,9 +366,9 @@ priv fn use_name(tables: facts.kit.Tables, answer: facts.kit.Answer, row: u64, u
     if top == 0 { return known("Civilian Factory Use") }
     if top > NAMED_USES { return if (try value.Text.of("Other")) is .Ok(text) { .Part { value: text, reason: value.Reason.of(UNNAMED_USE), bound: .Partial } } else { unrecorded(UNNAMED_USE) } }
     if mid == 0 { return known(USE_WORDS[top - 1].1) }
-    if mid == UNSPLIT_USE { return unrecorded(UNSPLIT_WHYS[number_in(answer.ids[row])]) }
+    if mid == UNSPLIT_USE { return unrecorded(UNSPLIT_WHYS[number_in(answer.ids[row * USE_IDS + 1])]) }
     if top == PROJECTS_USE + 1 {
-        let name: str = if answer.ids[row] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        let name: str = if answer.ids[row * USE_IDS + 1] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
         return if name.is_empty() { unrecorded("The game names this source with no readable text") } else { facts.kit.text_of(name) }
     }
     if low == 0 { return known(if mid == REPAIRS_USE { "Repairs" } else { "New Buildings" }) }

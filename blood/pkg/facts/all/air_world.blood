@@ -518,8 +518,7 @@ fn air_world_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.k
     }
 }
 
-/// Lines that no column holds. The temperature has none yet: they are `facts.world.Temperatures.draw`, which wants to know the hidden regions,
-/// and `Dataset.put_found_lines` cannot ask the game's files for them.
+/// Lines that no column holds.
 fn air_world_over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
     match dataset {
         .AirForceParts { measure, owner } => {
@@ -534,6 +533,7 @@ fn air_world_over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { 
         .AirLosses => .Drawn(.AirLosses(Box.new(facts.air.AirLossDrawing.of(facts.air.LossesWanted.of(lists)))))
         .Weather => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.conditions(facts.world.hidden_regions()))))
         .WeatherModifiers => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.modifiers(facts.world.hidden_regions()))))
+        .WeatherTemperature => .Found(facts.world.hidden_regions())
         _ => .Never
     }
 }

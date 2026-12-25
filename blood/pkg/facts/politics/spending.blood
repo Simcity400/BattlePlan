@@ -405,7 +405,7 @@ pub fn spending(tables: facts.kit.Tables, at: record.file.RunHour, found: Spendi
     answer.missing = spending_refused(tables)
     if answer.missing is .Some(_) { return answer }
     let standing = facts.kit.standing_slots(tables)
-    place(tables, standing, found, currency, mut answer)
+    place(tables, found, currency, mut answer)
     let uncounted = entry.uncounted_at(found, at.hour)
     let orders: Vec<(u64, u64)> = [(order_of_word(heading.category), order_of_word(heading.kind ?? "")) for heading in entry.headings]
     let named: Vec<Option<facts.kit.NameId>> = [Option<facts.kit.NameId>.None for _ in 0..entry.headings.len() * 3]
@@ -420,12 +420,14 @@ priv fn has(slots: [u32], slot: u32) -> bool {
     let at = slots.partition_point({ held => held < slot })
     at < slots.len() && slots[at] == slot
 }
-/// How many of those that the hour names stand in no slot that a country holds.
-priv fn place(tables: facts.kit.Tables, standing: [u32], found: Spending, currency: Currency, mut answer: facts.kit.Answer) {
+/// How many of those that the hour names stand in no slot that a tag holds. A place that is only kept free has a tag, and the recorder names it
+/// in every hour: it is not one that could not be placed.
+priv fn place(tables: facts.kit.Tables, found: Spending, currency: Currency, mut answer: facts.kit.Answer) {
+    let holding = tables.holders()
     let cover: view facts.kit.TableAt = tables.at(facts.kit.POWER_SPEND_COVERAGE)
     let unplaced: u32 = 0
-    for row in cover.rows() { if !has(standing, cover.key(row).low.to_u32()) { unplaced += 1 } }
-    for stray in found.strays { if stray.hour == tables.hour && stray.currency == std.arena.Ordinal.index(currency).to_u8() && !has(standing, stray.payer) { unplaced += 1 } }
+    for row in cover.rows() { if !holding.held(cover.key(row).low.to_u32()) { unplaced += 1 } }
+    for stray in found.strays { if stray.hour == tables.hour && stray.currency == std.arena.Ordinal.index(currency).to_u8() && !holding.held(stray.payer) { unplaced += 1 } }
     let why = tables.holders().unplaced()
     answer.population.unplaced = unplaced
     if why is .Some(text) { answer.population.refused = .Some(value.Reason.of(text)) } else if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(UNPLACED)) }

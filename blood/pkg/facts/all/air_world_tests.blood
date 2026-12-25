@@ -23,3 +23,10 @@ test "the game heads the missions and the statistics, and nothing else" {
         assert air_world_column_label(.Weather, 3) is .None
     }
 }
+test "the lines of the temperature are those of the regions that are not hidden" {
+    provide { facts.kit.Plain(.Ok(12)) } { assert Dataset.WeatherTemperature.over_time([]) is .Found(_) }
+    let out = facts.kit.Points.new(10, 11, .None)
+    // A run in which nobody looked for them has none.
+    Dataset.WeatherTemperature.put_found_lines(Found.nothing(0), Entry { brought: .Nothing, lost: false }, LineFacts.none(""), [], 10, 11, mut out)
+    assert out.standing().is_empty()
+}

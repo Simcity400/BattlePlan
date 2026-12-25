@@ -28,6 +28,7 @@ fn replies(path: str, hours: str, out: str, share: Share) needs { std.sys.Fs, re
             for (run, hour) in wanted {
                 if !own.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
                 let bytes = replied(own, line, hour, datasets[at])
+                for row in named_otherwise(own, line, hour, datasets[at]) { say("WRONG: row $row of ${descriptor.name} is named otherwise when it is asked alone at $hour")? }
                 std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("$folder cannot be made") }
                 std.sys.Fs.write("$folder/$hour.json", bytes) catch { _ => fail failed("$folder cannot be written") }
             }
@@ -35,13 +36,41 @@ fn replies(path: str, hours: str, out: str, share: Share) needs { std.sys.Fs, re
     }
     say("part ${share.part} of ${share.parts}: all written")?
 }
+/// Rows are named once for all that have the same ids, so ids that leave something out give a row the name of another one.
+fn named_otherwise(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let descriptor = dataset.descriptor()
+    let wrong: Vec<u64> = []
+    if descriptor.shape is .Log || descriptor.shape is .History { return wrong }
+    let given = facts.all.Answers.nothing()
+    own.answers(line, hour, facts.all.Questions.of([dataset]), mut given) catch { _ => return wrong }
+    let count = given.of[0].answer.keys.len()
+    let rows: Vec<u32> = [row.to_u32() for row in 0..count]
+    let together = own.names(line, mut given, 0, rows) catch { _ => return wrong }
+    for part in 0..std.num.min(count, 8) {
+        let row = part * count / 8 + part % 2
+        if row >= count { continue }
+        let alone = facts.all.Answers.nothing()
+        own.answers(line, hour, facts.all.Questions.of([dataset]), mut alone) catch { _ => return wrong }
+        let names = own.names(line, mut alone, 0, [row.to_u32()]) catch { _ => return wrong }
+        if told_names(together, row) != told_names(names, 0) { wrong.push(row) }
+    }
+    wrong
+}
+priv fn told_names(names: facts.kit.Names, row: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for texts in names.texts { push_name(mut out, texts[row]) }
+    for arts in names.arts { if arts[row] is .Some(own) { out.push_str(own.handle) } }
+    for paints in names.paints { if paints[row] is .Some(own) { push_paint(mut out, own) } }
+    for lists in names.lists { for item in lists[row] { push_name(mut out, .Some(item.clone())) } }
+    out.into_vec()
+}
 fn folder_of(dataset: facts.all.Dataset) -> str {
     let descriptor = dataset.descriptor()
     "${descriptor.name}${if descriptor.choices.is_empty() { "" } else { "[${descriptor.choices.replace("&", ",")}]" }}"
 }
 priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let questions = match dataset.descriptor().shape {
-        .Log => facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: std.u32.MAX } }] }
+        .Log => facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 10_000 } }] }
         .History => facts.all.Questions { spans: [facts.all.SpansQuestion { dataset }] }
         _ => facts.all.Questions.of([dataset])
     }

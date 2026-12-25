@@ -177,9 +177,14 @@ pub fn WorldView.ask(view: WorldView, options: views.shared.Options, on: views.s
             let _ = asks.lines(.Score, reach)
             let _ = asks.rows(.GameScoreMultipliers)
         }
-        .ScoreRace | .ScoreTable => {
+        .ScoreRace => {
             let _ = asks.rows(.GameScores)
             let _ = asks.rows(.GameScoreMultipliers)
+        }
+        .ScoreTable => {
+            let _ = asks.rows(.GameScores)
+            let _ = asks.rows(.GameScoreMultipliers)
+            let _ = asks.rows(.Factions)
         }
         .AirForceLines => {
             let _ = asks.lines(force_dataset(options), reach)

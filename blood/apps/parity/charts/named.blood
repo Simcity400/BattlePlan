@@ -46,6 +46,7 @@ fn named(path: str, history: str, hours: str, out: str, places: content.layers.R
                 if lacked.is_empty() { break }
                 known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
             }
+            for row in provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { named_otherwise(own, line, hour, dataset) } { say("WRONG: row $row of ${folder_of(dataset)} is named otherwise when it is asked alone at $hour")? }
             std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("$folder cannot be made") }
             std.sys.Fs.write("$folder/$hour.json", bytes) catch { _ => fail failed("$folder cannot be written") }
         }

@@ -1269,7 +1269,8 @@ pub enum OverTime {
     /// They are worked out hour by hour (`facts.sweep.Drawing`): a new case of `AnyDrawing`.
     Drawn(AnyDrawing)
     /// They rest on what was found in each run and on what the line brought into it, and on no table: `Dataset.put_found_lines`.
-    Found
+    /// Lines that the game's files hide, by their keys, are left out.
+    Found(Vec<u32>)
     /// They tell how far a running total, which this draws, has come since an earlier hour: `Dataset.earlier_hour` and `compared`.
     Compared(AnyDrawing)
 }
@@ -1284,8 +1285,16 @@ pub fn Dataset.compared(dataset: Dataset, key: u64, now: facts.kit.Reading, earl
 }
 /// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
 /// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.
-pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, of_line: LineFacts, first: i32, last: i32, mut out: facts.kit.Points) {
+pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, of_line: LineFacts, hidden: [u32], first: i32, last: i32, mut out: facts.kit.Points) {
     match dataset {
+        .WeatherTemperature => {
+            let .Some(own) = lent(found.temperatures) else {
+                out.hour = first
+                out.start_over()
+                return
+            }
+            own.draw(first, last, hidden, mut out)
+        }
         .PlayersApm { paused, axis } => {
             let .Since(since) = entry.brought else {
                 out.hour = first
@@ -1316,7 +1325,7 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
         .FuelBranches => .Drawn(.CountryParts(Box.new(facts.economy.CountryParts.new(.FuelShare))))
         .ResourceSeries => .Drawn(.CountryParts(Box.new(facts.economy.CountryParts.new(.ResourceNet))))
         .Autonomy => .Drawn(.Autonomy(Box.new(facts.diplomacy.AutonomyDrawing.new())))
-        .PlayersApm { .. } => .Found
+        .PlayersApm { .. } => .Found([])
         .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames | .Resources | .Trade | .TradeTotals => .Never
         .PlayerApm { .. } | .CampaignClock | .ClockChanges | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .Never
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => .Never
