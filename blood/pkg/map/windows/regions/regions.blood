@@ -61,8 +61,8 @@ fn part_of(world: map.world.World) -> view Regions from { world } fails { conten
 pub fn Regions.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut _notes: Vec<str>) -> Regions needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Regions.read(given.basis) }
 /// Notes on the weather's modifiers come from M20's part, which reads the same ones.
 fn Regions.read(basis: map.world.Basis) -> Regions needs { content.Reading } {
-    let (layers, defines, names) = (basis.layers(), basis.rules, basis.names.names)
-    let most_mines = worded(try most_mines_of(defines))
+    let layers = basis.layers()
+    let most_mines = worded(try most_mines_of(basis.rules))
     // The static modifiers are read once for all that need some of them: each reading goes through the whole folder.
     let seas = sea_modifier_names(basis)
     let icons = icon_modifier_names(basis)
@@ -72,17 +72,17 @@ fn Regions.read(basis: map.world.Basis) -> Regions needs { content.Reading } {
     wanted.push(CIPHER_MODIFIER.clone())
     for name in OWNER_MODIFIERS { wanted.push(name.clone()) }
     for name in icons { wanted.push(name.clone()) }
-    let read = try content.politics.static_modifiers.read_blocks(layers, names, wanted)
+    let read = try content.politics.static_modifiers.read_blocks(layers, basis.names.names, wanted)
     let blocks = Blocks.of(read)
     let weathers = map.windows.naval_combat.WEATHERS.len()
     let (cipher_at, owner_at) = (weathers + seas.len(), weathers + seas.len() + 1)
     let icon_at = owner_at + OWNER_MODIFIERS.len()
-    let laws = worded(try content.politics.occupation_laws.read(layers, names))
-    let dynamic = worded(try content.politics.dynamic_modifiers.read(layers, names))
+    let laws = worded(try content.politics.occupation_laws.read(layers, basis.names.names))
+    let dynamic = worded(try content.politics.dynamic_modifiers.read(layers, basis.names.names))
     Regions {
-        seas: seas_of(basis), shared_slots: map.cards.whole_define(defines, "NBuildings", "MAX_SHARED_SLOTS"), non_core_manpower: map.cards.fixed_define(defines, "NCountry", "LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR")
-        ship_intel: worded(try ship_intel_of(defines)), convoy_intel: worded(try convoy_intel_of(defines)), fuel_penalty: map.cards.fixed_define(defines, "NAir", "MISSION_EFFICIENCY_MULT_AT_LACK_OF_FUEL")
-        cipher: worded(try cipher_of(defines)), cipher_modifiers: blocks.one(cipher_at), owner_modifiers: blocks.several(owner_at, OWNER_MODIFIERS.len())
+        seas: seas_of(basis), shared_slots: map.cards.whole_define(basis.rules, "NBuildings", "MAX_SHARED_SLOTS"), non_core_manpower: map.cards.fixed_define(basis.rules, "NCountry", "LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR")
+        ship_intel: worded(try ship_intel_of(basis.rules)), convoy_intel: worded(try convoy_intel_of(basis.rules)), fuel_penalty: map.cards.fixed_define(basis.rules, "NAir", "MISSION_EFFICIENCY_MULT_AT_LACK_OF_FUEL")
+        cipher: worded(try cipher_of(basis.rules)), cipher_modifiers: blocks.one(cipher_at), owner_modifiers: blocks.several(owner_at, OWNER_MODIFIERS.len())
         weather_modifiers: [blocks.named(at, wanted[at]) for at in 0..weathers], sea_modifiers: blocks.by_name(weathers, seas), icon_modifiers: blocks.by_name(icon_at, icons)
         weather: worded(try content.weather.province_modifier_rules(layers)), laws: move laws, dynamic_modifiers: move dynamic
         areas: map.reads.air.AreaContent.of(basis.regions, basis.provinces, if most_mines is .Ok(own) { own } else { 0 }), most_mines: move most_mines

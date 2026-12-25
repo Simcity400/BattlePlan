@@ -7,7 +7,7 @@ priv fn has_a_world() -> bool { false }
 /// A picture, as M23 makes it.
 priv fn picture_example(mut own: ControlsView, given: ControlsGiven, pointer: MapPointer, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> (u64, Vec<ControlAct>) needs { sys.maths.C, sys.maths.C64 } {
     let steps: u32 = 0
-    let answer = own.pointer(given, pointer)
+    let answer = own.pointer(given, art, pointer)
     if answer.wish is .Some(wish) { steps += wish.notches.unsigned_abs() }
     if own.take_wish(given.world, 100.0, { battle => if battle == 7 { .Some(.Some((11, 9))) } else { .None } }) is .Some(wish) && wish.height is .Some(_) { steps += 1 }
     let is_fresh = own.present(given, now, mut walk)

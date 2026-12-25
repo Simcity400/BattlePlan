@@ -175,26 +175,24 @@ pub fn ControlsView.takes_wheel(own: ControlsView, art: map.gui.sprites.Art, at:
 /// Drags the small map, puts pings, scrolls the results. Before the camera moves, by the places of the last picture. Without a press or a drag a few comparisons.
 ///
 /// ```blood
-/// let answer = own.pointer(given, pointer)
+/// let answer = own.pointer(given, art, pointer)
 /// if answer.wish is .Some(wish) {
 ///     for _ in 0..wish.notches.unsigned_abs() { motion.zoom_step(mut camera, wish.notches > 0, land) }
 ///     motion.place(mut camera, wish.center, wish.height, land)
 /// }
 /// ```
-pub fn ControlsView.pointer(mut own: ControlsView, given: ControlsGiven, pointer: MapPointer) -> PointerAnswer {
+pub fn ControlsView.pointer(mut own: ControlsView, given: ControlsGiven, art: map.gui.sprites.Art, pointer: MapPointer) -> PointerAnswer {
     if given.features is .Some(_) { own.features = given.features }
     own.small.ping = ping_of(own.small.armed, pointer.keys)
-    // Without the pictures of the interface nothing of the controls is on the screen.
-    let sprites = given.world.sprites() catch { _ => return PointerAnswer { wish: .None, is_ping: false } }
     let is_ping = false
     for press in pointer.presses {
-        let over = own.under(sprites.art, press.at)
+        let over = own.under(art, press.at)
         if own.small.press(over, press, has_pings(own.features)) { is_ping = true }
     }
     if !pointer.is_held { own.small.is_dragging = false }
     let .Some(at) = pointer.at else { return PointerAnswer { wish: .None, is_ping } }
     let notches: i32 = 0
-    if pointer.notches != 0 && topmost(own.placed, sprites.art, at) is .Some(place) {
+    if pointer.notches != 0 && topmost(own.placed, art, at) is .Some(place) {
         let (is_world, is_find) = (own.placed[place].control is .Minimap(.World), own.placed[place].control is .Find(_))
         if is_world { notches = pointer.notches } else if is_find { own.find.turn_wheel(at, pointer.notches) }
     }

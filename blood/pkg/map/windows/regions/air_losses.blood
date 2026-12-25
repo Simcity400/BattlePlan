@@ -6,21 +6,24 @@ priv const CAUSES: [str; 11] = ["TO_BUILDINGS", "TO_SHIPS", "TO_DIVISIONS", "DIS
 /// The missions against planes. The other side of a fight is counted with these alone.
 priv const AGAINST_PLANES: u32 = 5
 
-/// What the game keeps of the fights over the region at this hour. A region that nobody fought over has two empty lists.
-struct Fights { row: Option<record.tables.domains.air.AirRegionCombatRow>, pass: Option<i32>, timeout: i32, nothing: Vec<record.tables.domains.air.AirCombatRecord> }
+/// What the game keeps of the fights over the region at this hour: `row` has one, or none where nobody fought. Such a region has two empty lists.
+struct Fights { row: Vec<record.tables.domains.air.AirRegionCombatRow>, pass: Option<i32>, timeout: i32, nothing: Vec<record.tables.domains.air.AirCombatRecord> }
 fn Fights.read(desk: map.windows.land_combat.host.Desk, area: u32) -> Fights fails { content.Refused } {
     map.cards.told(try desk.frame.check_complete(.CountryLinks))?
     map.cards.told(try desk.frame.check_complete(.AirRegionCombat))?
-    let found: Option<record.tables.domains.air.AirRegionCombatRow> = .None
-    for raw in desk.links.raws_of(desk.viewer.ours) { if found is .None { found = map.cards.told(try desk.frame.find<record.tables.domains.air.AirRegionCombatRow>(record.derive.pair_key(raw, area)))? } }
-    if found is .None { return Fights { row: .None, pass: .None, timeout: 0, nothing: [] } }
+    let found: Vec<record.tables.domains.air.AirRegionCombatRow> = []
+    for raw in desk.links.raws_of(desk.viewer.ours) {
+        if !found.is_empty() { break }
+        if map.cards.told(try desk.frame.find<record.tables.domains.air.AirRegionCombatRow>(record.derive.pair_key(raw, area)))? is .Some(own) { found.push(own) }
+    }
+    if found.is_empty() { return Fights { row: [], pass: .None, timeout: 0, nothing: [] } }
     let pass = map.cards.told(try desk.rosters.visiting_pass(desk.at, desk.viewer.ours))?
     let timeout = map.cards.lent(map.cards.cards_of(desk.world)?.air_log_timeout)?.to_owned()
     Fights { row: found, pass, timeout, nothing: [] }
 }
 fn Fights.kept(fights: Fights) -> record.derive.air.Retained from { fights } {
-    let row: view Option<record.tables.domains.air.AirRegionCombatRow> = fights.row
-    match row { .Some(own) => record.derive.air.Retained.through(own, fights.pass, fights.timeout), .None => record.derive.air.Retained { own: fights.nothing.view_of(), foreign: fights.nothing.view_of() } }
+    if fights.row.is_empty() { return record.derive.air.Retained { own: fights.nothing.view_of(), foreign: fights.nothing.view_of() } }
+    record.derive.air.Retained.through(fights.row[0], fights.pass, fights.timeout)
 }
 
 /// The designs of the aircraft, by which losses are sorted and named.
@@ -84,8 +87,8 @@ fn show_losses(mut out: map.windows.land_combat.host.Bindings, desk: map.windows
     }
 }
 priv fn Aircraft.grids(aircraft: Aircraft, fights: Result<Fights, content.Refused>, enemy: bool) -> record.derive.air.Grids fails { content.Refused } {
-    let (own, menu) = (read_of(fights)?, aircraft.desk.asked.air)
-    map.cards.told(try record.derive.air.filtered_grids(own.kept(), aircraft.desk.frame.hour, enemy, menu.enemy, menu.missions))?
+    let own = read_of(fights)?
+    map.cards.told(try record.derive.air.filtered_grids(own.kept(), aircraft.desk.frame.hour, enemy, aircraft.desk.asked.air.enemy, aircraft.desk.asked.air.missions))?
 }
 priv fn Aircraft.side_pools(aircraft: Aircraft, fights: Result<Fights, content.Refused>, enemy: bool, missions: u32, classification: u8) -> [record.derive.air.EquipmentPool; 2] fails { content.Refused } {
     aircraft.pools(read_of(fights)?.kept(), enemy, missions, classification)?
@@ -129,9 +132,9 @@ priv fn Aircraft.loss_hover(aircraft: Aircraft, fights: Result<Fights, content.R
 
 /// Who fought whom in the air: how many were caught on their way, and how the planes of both sides compare.
 priv fn Aircraft.fight_text(aircraft: Aircraft, head: str, kept: record.derive.air.Retained, flag: u32) -> str fails { content.Refused } {
-    let (desk, menu) = (aircraft.desk, aircraft.desk.asked.air)
+    let desk = aircraft.desk
     let ground = flag < 2
-    let missions: [u32; 2] = if ground { [missions_of(menu, false), missions_of(menu, true)] } else { [1, 1] }
+    let missions: [u32; 2] = if ground { [missions_of(aircraft.desk.asked.air, false), missions_of(aircraft.desk.asked.air, true)] } else { [1, 1] }
     let classification: u8 = if ground { 1 } else { 0 }
     let text = "$head\n\n"
     let keys: [str; 2] = ["AIR_VIEW_INTERCEPTED_EN_ROUTE_BY_ENEMY_COUNT", "AIR_VIEW_INTERCEPTED_EN_ROUTE_BY_US_COUNT"]

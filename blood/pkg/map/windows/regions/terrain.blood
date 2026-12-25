@@ -52,22 +52,24 @@ pub fn terrain_card(rows: map.cards.RowsGiven, vision: map.reads.Vision, provinc
     out
 }
 
+priv fn movement_of(world: map.world.World) -> view map.world.Movement from { world } fails { content.Refused } {
+    world.basis().movement() catch { map.hour.Withheld { .. } => fail map.cards.refused("the provinces' terrain records did not read") }
+}
 /// The text of a province's terrain. What is left out of it stands in `gaps`.
 fn Ground.text(ground: Ground, province: u32, mut gaps: GroundGaps) -> str fails { content.Refused } {
     let basis = ground.rows.world.basis()
-    let movement = basis.movement() catch { map.hour.Withheld { .. } => fail map.cards.refused("the provinces' terrain records did not read") }
-    let .Some(record) = movement.map.terrain(province) else { fail map.cards.refused("province $province has no terrain record") }
+    let own = map.cards.present(movement_of(ground.rows.world)?.map.terrain(province), "province $province has no terrain record")?
     if ground.definitions.gap() is .Some(why) { fail map.cards.refused(why) }
-    if record.flags & LAND_OR_LAKE == 0 { return ground.sea_text(province, mut gaps)? }
+    if own.flags & LAND_OR_LAKE == 0 { return ground.sea_text(province, mut gaps)? }
     let kinds: view Vec<content.script.terrain.TerrainCategory> = basis.terrain.categories
-    if record.index < 1 || record.index.to_u64() > kinds.len() { fail map.cards.refused("province $province is on the null terrain") }
-    let kind: view content.script.terrain.TerrainCategory = kinds[record.index.to_u64() - 1]
+    if own.index < 1 || own.index.to_u64() > kinds.len() { fail map.cards.refused("province $province is on the null terrain") }
+    let kind: view content.script.terrain.TerrainCategory = kinds[own.index.to_u64() - 1]
     let title = ground.words.token(kind.name, [])?
     let effects = map.windows.land_combat.texts.terrain_effects(ground.words, kind, ground.definitions, mut gaps.dropped)?
     let text = "\u{11}H$title\u{11}!\n$effects"
     let local = try ground.local_effects(province)
     match local {
-        .Ok(own) => text.push(own)
+        .Ok(lines) => text.push(lines)
         .Err(refusal) => { gaps.local = .Some(refusal.why.clone()) }
     }
     text

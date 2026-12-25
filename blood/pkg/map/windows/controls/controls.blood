@@ -4,7 +4,7 @@
 /// modes on the bar and the switches belong to whoever runs the map (M23): the view is told of them and answers with what a click asks for.
 ///
 /// ```blood
-/// let answer = own.pointer(given, pointer)                                        // before the camera moves: the small map drags it
+/// let answer = own.pointer(given, art, pointer)                                   // before the camera moves: the small map drags it
 /// let fresh = own.present(given, now, mut walk)                                   // lays out what differs
 /// let below = own.paint(.BelowWindow, view_, 0, stack, art, mut batch)            // the bar and the small map, and the panes under the open window
 /// window.paint(view_, below, art, mut batch)                                      // M19's
