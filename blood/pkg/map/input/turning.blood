@@ -559,7 +559,7 @@ fn LiveMap.lay_out(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
         tip: if own.limits.tip is .Some(_) { .Some(own.over[0].window.tip_place()) } else { .None }, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
     }
     let over = own.over.pop_linear() catch { std.NotFound {} => return }
-    let done = if own.view_[0].is_drawn { lay_alone(mut own.view_[0], mut over, now, source) } else { try own.view_[0].draw(given, source, card, mut ring) { shown, mut glides => over.lay(now, shown, mut glides) } }
+    let done = if own.view_[0].is_drawn { lay_alone(mut own.view_[0], mut over, now, source) } else { lay_beside(mut own.view_[0], mut over, given, now, source, card, mut ring) }
     let filled: Result<(), wgpu.CardFault> = if over.painters.is_empty() { .Ok(()) } else { fill_painter(mut over, given, card, shape.size, own.ui_scale) }
     own.over.push_linear(move over)
     done?
@@ -567,6 +567,8 @@ fn LiveMap.lay_out(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
     own.is_whole = own.has_all(given)
     if own.limits.is_wanted { own.limits.lines = own.list_limits(given, source, .None) }
 }
+/// The ground is written down beside it. `given` is that of `now`: the compiler takes a block that changes one thing and reads another for one that may change both.
+fn lay_beside(mut view_: map.view.View, mut over: Overlay, given: map.view.MapGiven, now: LayGiven, source: map.view.Source, card: wgpu.Card, mut ring: wgpu.Ring) -> Result<(), wgpu.CardFault> needs { MapTurning } { try view_.draw(given, source, card, mut ring) { shown, mut glides => over.lay(now, shown, mut glides) } }
 /// The ground is right already: only the interface is another one.
 fn lay_alone(mut view_: map.view.View, mut over: Overlay, now: LayGiven, source: map.view.Source) -> Result<(), wgpu.CardFault> needs { sys.maths.C, sys.maths.C64 } {
     if view_.sight.is_empty() { return .Ok(()) }

@@ -159,7 +159,7 @@ fn LiveMap.take_done(mut own: LiveMap, given: map.view.MapGiven, move done: MapD
         return
     }
     own.is_restless = true
-    let MapDone { told, models, passes, targets, sprites, .. } = move done
+    let MapDone { told, refused: not_done, models, passes, targets, sprites, .. } = move done
     sprites.drain_with { move one => discard_sprites(move one) }
     for one in move passes { own.view_[0].take(given, card, move one) }
     for one in move targets { own.view_[0].give_targets(given, card, move one) }
@@ -170,9 +170,10 @@ fn LiveMap.take_done(mut own: LiveMap, given: map.view.MapGiven, move done: MapD
         if received is .Err(why) { fault = .Some(why.clone()) }
         for note in notes { own.note_fault(note) }
     }
-    for one in move told {
-        let lost = own.take_told_job(given, asked, ticket, move one)
-        if lost is .Some(why) { fault = .Some(wgpu.CardFault { why: why.clone(), lost: true }) }
+    for one in move told { own.take_told_job(ticket, move one) }
+    for one in not_done {
+        own.take_refusal(given, asked, one.why)
+        if one.lost { fault = .Some(wgpu.CardFault { why: one.why.clone(), lost: true }) }
     }
     if fault is .Some(why) { fail why.clone() }
 }
@@ -189,8 +190,7 @@ fn LiveMap.take_refusal(mut own: LiveMap, given: map.view.MapGiven, asked: Asked
     let hour: Option<i32> = if own.view_[0].slot.shown is .Some(shown) { .Some(shown.hour) } else { .None }
     own.refusals.push(JobRefused { asked, why: why.clone(), hour, still: map.windows.land_combat.host.StillStamp.of(given.world), has_facts: given.facts is .Some(_) })
 }
-/// Why the card is lost, if the answer says so.
-fn LiveMap.take_told_job(mut own: LiveMap, given: map.view.MapGiven, asked: AskedFor, ticket: u64, move told: JobTold) -> Option<str> {
+fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
     match move told {
         .Click(answer) => own.take_click(move answer)
         .Targets(details) => {
@@ -211,12 +211,7 @@ fn LiveMap.take_told_job(mut own: LiveMap, given: map.view.MapGiven, asked: Aske
         }
         // Only the battle window asks for one.
         .Battle(_) => ()
-        .Refused { why, lost } => {
-            own.take_refusal(given, asked, why)
-            if lost { return .Some(why) }
-        }
     }
-    .None
 }
 
 /// `settle`: goes on until nothing is missing, with every job done here.

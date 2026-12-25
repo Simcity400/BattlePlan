@@ -38,12 +38,13 @@ fn LiveMap.carry_out(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
         for one in notches { steps += one }
         let fills = given.world.fills() catch { _ => return false }
         let camera = own.eye.camera()
-        let towns = own.towns()
+        let pointer = map.windows.controls.MapPointer { at: pointer_at, presses, is_held: own.ear.is_down(.Primary), keys: keys_held(own.ear.mods), notches: steps }
+        let seconds = own.second_presses()
         let controls = map.windows.controls.ControlsGiven {
             world: given.world, modes: fills.modes, capture: own.capture, features: own.features, is_hidden: own.choices.is_hidden, mode: own.choices.options.mode, slots: own.choices.slots, toggles: own.choices.toggles(own.capture), slot_keys: []
-            camera, size: now.size, quiet: quiet_of(own.view_[0].slot.layers), raids: raids_of(own.view_[0].slot.layers, own.choices.options.mode, given), towns, stack: own.over[0].stack, window: .None, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
+            camera, size: now.size, quiet: quiet_of(own.view_[0].slot.layers), raids: raids_of(own.view_[0].slot.layers, own.choices.options.mode, given), towns: towns_of(own.view_[0].slot), stack: own.over[0].stack, window: .None, text: map.windows.land_combat.host.TextScale { scale: own.text_scale }
         }
-        let told = own.turn_controls(controls, sprites.art, map.windows.controls.MapPointer { at: pointer_at, presses, is_held: own.ear.is_down(.Primary), keys: keys_held(own.ear.mods), notches: steps }, picture, over_controls, basis.picked_land())
+        let told = turn_controls(mut own.over[0].controls, mut own.over[0].walk, mut own.eye, controls, sprites.art, pointer, seconds, map.windows.land_combat.host.WindowPicture { input: .Some(over_controls), ..picture }, basis.picked_land())
         is_other = told.is_other
         let was_open = own.over[0].window.is_open()
         if own.present_window(picture, over_window) { is_other = true }
@@ -130,15 +131,23 @@ fn LiveMap.map_presses(own: LiveMap, under: [map.input.heard.UnderChange]) -> Ve
 
 struct ControlsTold { is_other: bool, is_ping: bool }
 /// The map's own buttons: the pointer first, for it may move the camera, then their picture and what the second button does.
-fn LiveMap.turn_controls(mut own: LiveMap, given: map.windows.controls.ControlsGiven, art: map.gui.sprites.Art, pointer: map.windows.controls.MapPointer, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput, land: map.base.PickedLand) -> ControlsTold needs { sys.maths.C, sys.maths.C64 } {
-    let answer = own.over[0].controls.pointer(given, art, pointer)
-    if answer.wish is .Some(wish) { own.eye.go_to(wish, land) }
-    let is_other = own.over[0].controls.present(given, map.windows.land_combat.host.WindowPicture { input: .Some(input), ..picture }, mut own.over[0].walk)
-    for at in 0..own.ear.changes.len() {
-        let change = own.ear.changes[at]
-        if change.button == .Some(.Secondary) { own.over[0].controls.second_button(picture.given, .Some(own.to_interface(change.at)), change.is_down, at) }
-    }
+fn turn_controls(mut controls: map.windows.controls.ControlsView, mut walk: map.gui.files.Walk, mut eye: MapEye, given: map.windows.controls.ControlsGiven, art: map.gui.sprites.Art, pointer: map.windows.controls.MapPointer, seconds: [SecondPress], picture: map.windows.land_combat.host.WindowPicture, land: map.base.PickedLand) -> ControlsTold needs { sys.maths.C, sys.maths.C64 } {
+    let answer = controls.pointer(given, art, pointer)
+    if answer.wish is .Some(wish) { eye.go_to(wish, land) }
+    let is_other = controls.present(given, picture, mut walk)
+    for one in seconds { controls.second_button(picture.given, .Some(one.at), one.is_down, one.order) }
     ControlsTold { is_other, is_ping: answer.is_ping }
+}
+/// The second button went down or up, in pixels of the interface.
+@derive(Copy)
+struct SecondPress { at: [f32; 2], is_down: bool, order: u64 }
+fn LiveMap.second_presses(own: LiveMap) -> Vec<SecondPress> {
+    let out: Vec<SecondPress> = []
+    for order in 0..own.ear.changes.len() {
+        let change = own.ear.changes[order]
+        if change.button == .Some(.Secondary) { out.push(SecondPress { at: own.to_interface(change.at), is_down: change.is_down, order }) }
+    }
+    out
 }
 fn quiet_of(layers: map.layers.run.Layers) -> Option<(map.modes.Quiet, view str)> from { layers } {
     let .Some(slot) = layers.slot(.ModeFills) else { return .None }
@@ -153,9 +162,9 @@ fn raids_of(layers: map.layers.run.Layers, mode: map.modes.MapMode, given: map.v
     let heights: Option<[f32; 2]> = if arrows.raids is .Ok(_) { .Some([given.world.basis().camera.raid_icons_raid_mode, given.world.basis().camera.raid_icons[1]]) } else { .None }
     .Some(map.windows.controls.RaidsShown { is_none_under_way: icons.launched == 0, has_icons: !icons.icons.is_empty(), heights })
 }
-fn LiveMap.towns(own: LiveMap) -> map.windows.controls.SearchTowns from { own } {
-    let .Some(slot) = own.view_[0].slot.out(.Labels) else { return .NotDrawn }
-    if slot.labels.is_empty() { .Loading } else { .Laid(slot.labels[0]) }
+fn towns_of(slot: map.view.HourSlot) -> map.windows.controls.SearchTowns from { slot } {
+    let .Some(out) = slot.out(.Labels) else { return .NotDrawn }
+    if out.labels.is_empty() { .Loading } else { .Laid(out.labels[0]) }
 }
 
 /// Shows the hour of the open window that is the nearest to the one on the screen.

@@ -442,16 +442,16 @@ pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu
         done.discard()
         return
     }
-    let MapDone { told, models, passes, targets, sprites, .. } = move done
+    let MapDone { told, refused: not_done, models, passes, targets, sprites, .. } = move done
     models.drain_with { move one => one.discard() }
     passes.drain_with { move one => one.release() }
     targets.drain_with { move one => one.release() }
     sprites.drain_with { move one => discard_sprites(move one) }
     own.asked = .None
+    for one in not_done { own.queue.push((own.start, .None, .Some(one.why.clone()))) }
     for one in move told {
         match move one {
             .Battle(hours) => for hour in move hours { own.take_hour(move hour) }
-            .Refused { why, .. } => own.queue.push((own.start, .None, .Some(why.clone())))
             _ => {}
         }
     }

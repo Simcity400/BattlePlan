@@ -88,6 +88,7 @@ pub linear struct MapDone {
     pub ticket: u64
     pub is_for_still: bool
     told: Vec<JobTold>
+    refused: Vec<JobRefusal>
     models: Vec<map.view.ModelsRead>
     passes: Vec<map.view.PassSet>
     targets: Vec<map.view.Targets>
@@ -104,12 +105,12 @@ enum JobTold {
     Scripts(map.view.ScriptsRead)
     Cursors(map.units.Cursors)
     Battle(Vec<BattleHour>)
-    /// Why there is no answer. `lost`: the graphics card is gone.
-    Refused { why: str, lost: bool }
 }
+/// Why a job could not be done. `lost`: the card is.
+struct JobRefusal { why: str, lost: bool }
 fn MapDone.new(ticket: u64) -> MapDone {
     MapDone {
-        ticket, is_for_still: false, told: [], models: Vec.new_linear<map.view.ModelsRead>(), passes: Vec.new_linear<map.view.PassSet>(), targets: Vec.new_linear<map.view.Targets>()
+        ticket, is_for_still: false, told: [], refused: [], models: Vec.new_linear<map.view.ModelsRead>(), passes: Vec.new_linear<map.view.PassSet>(), targets: Vec.new_linear<map.view.Targets>()
         sprites: Vec.new_linear<map.gui.sprites.SpriteArrival>(), portraits: []
     }
 }
@@ -232,9 +233,12 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
             done
         }
         .Portraits(asked) => {
-            let sprites = given.world.sprites() catch { map.hour.Withheld { why } => return refused(ticket, why) }
             let done = MapDone.new(ticket)
             done.is_for_still = true
+            let sprites = given.world.sprites() catch { map.hour.Withheld { why } => {
+                done.refused.push(JobRefusal { why, lost: false })
+                return done
+            } }
             done.portraits.push(asked.read(files.load.basis, sprites))
             done
         }
@@ -244,8 +248,12 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
         }))
     }
 }
-fn refused(ticket: u64, why: str) -> MapDone { MapDone.with(ticket, .Refused { why: why.clone(), lost: false }) }
-fn card_refused(ticket: u64, why: str, lost: bool) -> MapDone { MapDone.with(ticket, .Refused { why: why.clone(), lost }) }
+fn refused(ticket: u64, why: str) -> MapDone { card_refused(ticket, why, false) }
+fn card_refused(ticket: u64, why: str, lost: bool) -> MapDone {
+    let done = MapDone.new(ticket)
+    done.refused.push(JobRefusal { why: why.clone(), lost })
+    done
+}
 
 /// Reads the rows of the hour that was on the screen when somebody clicked.
 fn click_told(move ask: map.input.clicks.ClickAsk, seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.input.clicks.ClickTold needs { MapWorking } {
@@ -308,8 +316,8 @@ pub fn LiveMap.has_arrived(mut own: LiveMap, ticket: u64) {
 
 /// Puts flags, sprites and portraits into the still map, for all maps that are drawn with it. Between two pictures, while nobody is lent the still map. 0.1 ms for 30 flags.
 pub fn MapDone.arrive(move done: MapDone, mut parts: map.world.Parts, mut card: wgpu.Card, mut notes: Vec<str>) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
-    let MapDone { told, models, passes, targets, sprites, portraits, .. } = move done
-    for own in told { if own is .Refused { why, .. } { notes.push(why.clone()) } }
+    let MapDone { refused: not_done, models, passes, targets, sprites, portraits, .. } = move done
+    for own in not_done { notes.push(own.why.clone()) }
     models.drain_with { move own => own.discard() }
     passes.drain_with { move own => own.release() }
     targets.drain_with { move own => own.release() }

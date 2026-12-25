@@ -212,8 +212,8 @@ fn LiveMap.list_limits(own: LiveMap, given: map.view.MapGiven, source: map.view.
     }
     if own.eye.mode == .Walk && own.infantry_refused is .Some(why) { out.push("Walk: the viewing country's infantry figure is not drawn: $why.") }
     for line in own.over[0].labels.warnings() { out.push(line.clone()) }
-    if own.view_[0].slot.out(.Scripts) is .Some(made) && !made.scripts.is_empty() { for line in made.scripts[0].raid_icons.warnings() { out.push(line.clone()) } }
-    if own.view_[0].slot.out(.IntelIcons) is .Some(made) && !made.intel_icons.is_empty() { for line in made.intel_icons[0].icons.warnings() { out.push(line.clone()) } }
+    if own.view_[0].slot.out(.Scripts) is .Some(made) { raid_lines(made, mut out) }
+    if own.view_[0].slot.out(.IntelIcons) is .Some(made) { agent_lines(made, mut out) }
     for line in own.over[0].marks.warnings() { out.push(line.clone()) }
     counted(own.over[0].canvas.notes, "", mut out)
     if !own.over[0].painters.is_empty() { own.tell_counters(given, source, mut out) }
@@ -227,18 +227,18 @@ fn LiveMap.list_limits(own: LiveMap, given: map.view.MapGiven, source: map.view.
         if own.eye.flying.is_wrecked() { out.push("The flying mode's aircraft cannot fly again: no point of the map has room for it under the content's CAMERA_MAX_HEIGHT") }
         if (try given.world.aircraft()) is .Ok(aircraft) && (try aircraft.ground_contact()) is .Err(refused) { out.push("The flying mode's aircraft meets the drawn ground itself and goes at once when it crashes: ${refused.why}") }
     }
-    if sounds is .Some(status) {
-        let heard = battles_in(own.view_[0].slot, given.world)
-        let (cues, battles): (Option<view media.sound.Cues>, Option<view media.sound.Battles>) = (.None, .None)
-        if heard is .Some(both) {
-            cues = .Some(both.0)
-            battles = .Some(both.1)
-        }
-        status.lines([], cues, battles, songs_in(own.view_[0].slot), mut out)
-    }
+    if sounds is .Some(status) { sound_lines(status, own.view_[0].slot, given.world, mut out) }
     // Files that the recording knows nothing of, in place of what the parts said of them when they were read.
     given.world.basis().layers().notes.so_far().append_to(mut out)
     out
+}
+fn raid_lines(made: map.layers.run.LayerOut, mut out: Vec<str>) { if !made.scripts.is_empty() { for line in made.scripts[0].raid_icons.warnings() { out.push(line.clone()) } } }
+fn agent_lines(made: map.layers.run.LayerOut, mut out: Vec<str>) { if !made.intel_icons.is_empty() { for line in made.intel_icons[0].icons.warnings() { out.push(line.clone()) } } }
+fn sound_lines(status: media.sound.Status, slot: map.view.HourSlot, world: map.world.World, mut out: Vec<str>) {
+    match battles_in(slot, world) {
+        .Some(both) => status.lines([], .Some(both.0), .Some(both.1), songs_in(slot), mut out)
+        .None => status.lines([], .None, .None, songs_in(slot), mut out)
+    }
 }
 fn shader_lines(painter: map.gui.sprites.Painter, interface: map.gui.files.Interface, mut out: Vec<str>) { painter.notes({ spot => interface.path(spot) }).for_each { reason, count => out.push("GUI shader: $count refused draws: $reason") } }
 fn LiveMap.tell_counters(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, mut out: Vec<str>) {
