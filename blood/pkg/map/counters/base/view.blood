@@ -39,8 +39,19 @@ pub fn Chosen.clear(mut chosen: Chosen) -> bool {
     let (units, air, fleets) = (chosen.units.clear(), chosen.air.clear(), chosen.fleets.clear())
     units || air || fleets
 }
+/// Adds the tables that `observe` looks into, as far as something of them is selected. Whoever reads the hour (M2) names them beside those of the
+/// layers: from many heights no layer reads them, and a table that nobody read drops nobody. Asked again when `version` is another.
+pub fn Chosen.wants(chosen: Chosen, mut wanted: map.hour.Wanted) {
+    let units = chosen.units.units()
+    if units.any({ unit => unit is .Division(_) }) { wanted.table(.Divisions) }
+    if units.any({ unit => unit is .RailwayGun(_) }) { wanted.table(.RailwayGunCounterInputs) }
+    if units.any({ unit => unit is .TaskForce(_) }) { wanted.table(.TaskForces) }
+    if !chosen.air.wings.is_empty() { wanted.table(.AirWings) }
+    if !chosen.air.bases.is_empty() { wanted.table(.AirBaseRegistrations) }
+    if !chosen.fleets.fleets.is_empty() { wanted.table(.Fleets) }
+}
 /// Drops what is not there any more at the hour, and everything in another run. Says whether that changed anything. Once a picture: a search
-/// for each selected thing, no memory.
+/// for each selected thing, no memory. The hour has to hold what `wants` names.
 pub fn Chosen.observe(mut chosen: Chosen, hour: map.hour.Hour, viewer: u32) -> bool {
     let (units, air, fleets) = (chosen.units.observe(hour), chosen.air.observe(hour, viewer), chosen.fleets.observe(hour))
     units || air || fleets

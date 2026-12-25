@@ -96,6 +96,13 @@ fn HandHour.done(mut hand: HandHour) fails { record.file.Refused } {
 
 fn HandHour.look(hand: HandHour) -> map.hour.Hour from { hand } { hand.shown.look(hand.history) }
 
+/// The columns that a layer names, for `Hour.read_by`: then the hour refuses it all others, as in the app. `look` refuses nothing.
+fn HandHour.chosen(hand: HandHour, columns: [record.file.Column]) -> map.hour.Chosen {
+    let wanted = map.hour.Wanted.nothing()
+    for column in columns { wanted.add(column) }
+    hand.shown.choose(wanted).of_reader("The tested layer")
+}
+
 /// Numbers as a list of them is recorded.
 fn four_bytes(numbers: [u32]) -> Vec<u8> {
     let out: Vec<u8> = []

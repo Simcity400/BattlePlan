@@ -109,7 +109,8 @@ pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, 
 
 /// The same for whoever has no card.
 pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure } {
-    let (layers, rules) = (basis.layers(), basis.rules)
+    let layers = basis.layers()
+    let rules: view content.defines_values.Defines = basis.rules
     let kinds = kinds_of(basis.provinces)
     let land: Vec<bool> = [kind == .Some(.Land) for kind in kinds]
     let moving = try basis.movement()

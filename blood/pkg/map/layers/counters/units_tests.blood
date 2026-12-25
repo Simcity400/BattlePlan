@@ -93,8 +93,10 @@ test "the divisions in view, by where they stand" {
         assert made.stacks.len() == 2 && made.members.len() == 3 && made.providers == [50]
         let (standing_, fighting) = (made.stacks[0], made.stacks[1])
         assert standing_.province == 10 && standing_.kind == map.base.STANDSTILL && fighting.kind == map.base.DEFENDING
-        let members = made.members_of(standing_)
-        assert members.len() == 2 && members[0].id == 50 && members[0].ordinal == 1 && members[1].id == 52 && members[1].ordinal == 2
+        // Without the ways of units their part in a battle decides alone: 51 and 52 stand where defenders do, in the order of the province's list.
+        let (members, fighters) = (made.members_of(standing_), made.members_of(fighting))
+        assert members.len() == 1 && members[0].id == 50 && members[0].ordinal == 1
+        assert fighters.len() == 2 && fighters[0].id == 51 && fighters[0].ordinal == 0 && fighters[1].id == 52 && fighters[1].ordinal == 2
         let own = members[0]
         assert own.owner == 1 && own.logical == .Some(1) && own.flag_owner == 1 && own.shares == .Some(true) && own.side == .Some(.Friend) && own.template == 900 && own.alternate_template == 900
         assert own.separate && own.hq && own.bars && own.status_recorded && own.hp == 50_000 && own.org == 50_000
@@ -104,13 +106,13 @@ test "the divisions in view, by where they stand" {
         let signs = made.signs_of(standing_)
         assert signs[0].supply_ratio == .Interval([80_000, 80_999]) || signs[0].supply_ratio == .Exact(80_000)
         assert signs[0].attrition && signs[0].entrenchment == 3 && signs[0].exercising == .Some(false) && signs[0].has_order == .Some(true) && signs[0].grouped && signs[0].own && signs[0].naval_transfer == .Some(false)
-        let other = members[1]
+        let (other, others) = (fighters[1], made.signs_of(fighting))
         assert other.owner == 2 && other.shares == .Some(false) && other.side == .Some(.Enemy) && !other.status_recorded && !other.bars && other.hp == 0 && !other.separate && other.commander == .Some(.None) && other.parent_branch == .Some(false)
-        assert (try other.action()) is .Err(.NoDivision) && signs[1].supply_ratio == .Missing && signs[1].exercising is .None && !signs[1].own
+        assert (try other.action()) is .Err(.NoDivision) && others[1].supply_ratio == .Missing && others[1].exercising is .None && !others[1].own
         // The battle that names it says that somebody else attacks.
-        let defender = made.members_of(fighting)[0]
+        let defender = fighters[0]
         assert defender.id == 51 && defender.ordinal == 0 && defender.action()? == 2 && made.route_of(defender) is .Some(route) && route.combat_count == 1 && route.path.is_empty()
-        assert made.stack_of(52) == .Some(standing_) && made.stack_of(53) is .None && made.stack_at(10, map.base.DEFENDING) == .Some(fighting) && made.stack_at(10, 3) is .None && made.stacks_in(11).is_empty() && made.stacks_in(10).len() == 2
+        assert made.stack_of(52) == .Some(fighting) && made.stack_of(53) is .None && made.stack_at(10, map.base.DEFENDING) == .Some(fighting) && made.stack_at(10, 3) is .None && made.stacks_in(11).is_empty() && made.stacks_in(10).len() == 2
     }
     // Another part of the map.
     made.read(hand.look(), relations, vision, .None, .None, { _ => true }, { province => province == 11 })?
@@ -184,8 +186,10 @@ test "railway guns" {
     let (relations, vision) = (stands_of(hand)?, eyes())
     let tokens: Result<content.tables.table_access.TokenKeys, str> = .Ok(content.tables.table_access.TokenKeys.new(["railway_gun"]))
     let made = GunCounters.nothing()
+    let whole = hand.look()
+    let (named, asked) = (hand.chosen(GunCounters.reads()), map.hour.Asked.nothing())
     for _ in 0..2 {
-        made.read(hand.look(), relations, vision, .None, tokens, { _ => true }, { _ => true })?
+        made.read(whole.read_by(named, asked), relations, vision, .None, tokens, { _ => true }, { _ => true })?
         assert made.is_complete && made.recorded == 2 && made.guns.len() == 1 && made.unnamed == 1
         let gun = made.guns[0]
         assert gun.id == 80 && gun.ordinal == 4 && gun.kind == map.base.CounterClass.RailwayGun.standstill(true) && gun.own && gun.orders_group == 600 && gun.hp == 50_000 && gun.supply_ratio == 70_000

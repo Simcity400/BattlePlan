@@ -102,6 +102,10 @@ test "a selection lets go of what the hour does not have" {
     assert chosen.units.select_box([map.base.Unit.Division(5), map.base.Unit.Division(6), map.base.Unit.TaskForce(9)], false)
     assert chosen.air.click([70, 71], false) && chosen.fleets.click(4, false)
     chosen.air.bases = [3 << 32 | 1, 3 << 32 | 2]
+    // What has to be read for it: only tables of which something is selected.
+    let wanted = map.hour.Wanted.nothing()
+    chosen.wants(mut wanted)
+    assert [held.table for held in wanted.tables] == [record.file.TableId.Recorded(record.tables.Table.Divisions.id()), .Recorded(record.tables.Table.TaskForces.id()), .Recorded(record.tables.Table.AirWings.id()), .Recorded(record.tables.Table.AirBaseRegistrations.id()), .Recorded(record.tables.Table.Fleets.id())]
     let before = chosen.version()
     assert chosen.observe(hour, 2) && chosen.version() > before
     // Nobody reads the ships here, so nobody can say that one is gone.

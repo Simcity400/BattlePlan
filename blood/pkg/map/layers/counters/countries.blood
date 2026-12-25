@@ -99,6 +99,9 @@ pub fn Countries.reads() -> Vec<record.file.Column> {
     for one in UI_COLOUR { columns.push(one.column) }
     // The rules of `map.base.sight` ask for them in a recording in which somebody's colour or company is not plain to see.
     columns.push(map.hour.column(.CountryLinks, "canonical_slot"))
+    // `relations_of` asks for them where somebody's ties are odd. The layer `Viewer` reads them as well, so they cost no further build.
+    columns.push(TIED_FACTION.column)
+    columns.push(record.file.Column { table: .Recorded(record.tables.Table.WarRelations.id()), field: .Alive })
     columns
 }
 
@@ -149,7 +152,7 @@ priv fn Countries.count_slots(out: Countries, viewer: map.reads.Viewer) -> u64 {
 }
 
 /// How everybody stands to our country. Where a table for it is missing nobody knows it but of ourselves, as in the app.
-priv fn Countries.settle_sides(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, count: u64) {
+fn Countries.settle_sides(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, count: u64) {
     map.reads.fill(mut out.sides, count, Option<map.base.sight.Allegiance>.None)
     let ours = viewer.ours
     let ties: view map.reads.Ties = viewer.ties
@@ -236,6 +239,7 @@ priv fn Countries.name_flags(mut out: Countries, hour: map.hour.Hour, countries:
     let rulers: Option<RulerCells> = if lent(politics) is .Some(table) { .Some(RulerCells.of(table)?) } else { .None }
     let names: Option<PartyCells> = if lent(parties) is .Some(table) { .Some(PartyCells.of(table)?) } else { .None }
     let tags = countries.bytes(NAMED_TAG)?
+    let gaps = (standing_number(hour, .Politics), standing_number(hour, .PoliticalParties))
     let stamp = NO_BYTES
     let next: u64 = 0
     for slot in 0..count {
@@ -254,10 +258,10 @@ priv fn Countries.name_flags(mut out: Countries, hour: map.hour.Hour, countries:
             sum = mixed_number(mixed(sum, state_number(cells.reference.state(row))), (cells.reference.value(row) ?? 0).to_u64())
             sum = mixed_text(mixed(sum, state_number(cells.first.state(row))), cells.first.value(row, mut out.text) ?? [])
         } else { sum = mixed(sum, 0) }
-        sum = mixed_rule(sum, rule, names, mut out.text)
+        sum = mixed_rule(sum, rule, names, gaps, mut out.text)
         sum = mixed_number(sum, own.number.to_u64())
         stamp = mixed_number(mixed_number(stamp, slot), sum)
-        if out.made_of[slot] == sum && out.flags.slots[slot] is .Some(_) { continue }
+        if out.made_of[slot] == sum && out.flags.slots[slot].is_some() { continue }
         out.made_of[slot] = sum
         let tag = std.text.from_utf8_lossy(tags.value(own.row.to_u64(), mut out.text) ?? [])
         let flag = flag_of(hour, own, tag, tags, shown, look, names, rule)
@@ -275,14 +279,29 @@ priv fn state_number(state: record.file.State) -> u8 {
     }
 }
 
-priv fn mixed_rule(sum: u64, rule: Rule, names: Option<PartyCells>, mut room: Vec<u8>) -> u64 {
+/// `gaps` is how Politics and PoliticalParties stand: where a row is missing, the words for it say how many are.
+priv fn mixed_rule(sum: u64, rule: Rule, names: Option<PartyCells>, gaps: (u64, u64), mut room: Vec<u8>) -> u64 {
     match rule {
         .Party(row) => if names is .Some(cells) { mixed_text(mixed(sum, 1), cells.tokens.value(row, mut room) ?? []) } else { sum }
-        .NoPolitics => mixed(sum, 2)
-        .NoRow => mixed(sum, 3)
+        .NoPolitics => mixed_number(mixed(sum, 2), gaps.0)
+        .NoRow => mixed_number(mixed(sum, 3), gaps.0)
         .NoParty => mixed(sum, 4)
-        .NoParties => mixed(sum, 5)
-        .PartyNotThere(party) => mixed_number(mixed(sum, 6), party.to_u64())
+        .NoParties => mixed_number(mixed(sum, 5), gaps.1)
+        .PartyNotThere(party) => mixed_number(mixed_number(mixed(sum, 6), party.to_u64()), gaps.1)
+    }
+}
+
+/// A number for all that `missing_words` says of a table but the hour. A table that is not recorded keeps the words of the first hour without
+/// it, as in the app.
+priv fn standing_number(hour: map.hour.Hour, table: record.tables.Table) -> u64 {
+    let read = try hour.seen(table)
+    let .Ok(seen) = read else { return 0 }
+    match seen {
+        .Complete => 1
+        .Truncated { missing } => mixed_number(2, missing.to_u64())
+        .Unavailable { reason } => mixed_text(3, std.bytes.of_str(reason))
+        .NotRecorded { .. } => 4
+        .NotRead => 5
     }
 }
 
