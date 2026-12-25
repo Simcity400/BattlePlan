@@ -85,8 +85,8 @@ fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
 
 /// What the clock itself adds to each hook: both halves of one are timed, here around nothing.
 priv const CLOCKED: u64 = 100_000
-priv fn clock_alone() -> i64 needs { std.sys.Clock } {
-    let sum: i64 = 0
+priv fn clock_alone() -> u64 needs { std.sys.Clock } {
+    let sum: u64 = 0
     for _ in 0..CLOCKED * 2 {
         let began = std.sys.Clock.now()
         sum += std.sys.Clock.now() - began
