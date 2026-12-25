@@ -22,6 +22,10 @@ Sizes are in 1/64 pixel: 512,832 or 512..4224/32.
 Shapes are compared on Windows only: under Wine the last digit of some corners of the reference is another one than on Windows, most
 likely because it asks the system for `hypotf`. Ours are the same in both places. Fonts and texts agree everywhere.
 
+When a font differs, both programs say which glyph it is:
+    PROGRAM hinted FONT FACE LEVEL SIZES WEIGHTS OUT       one hash for each size and weight of one font
+    PROGRAM glyphs FONT FACE LEVEL SIZE WEIGHT BIN OUT     each glyph of it, its outline in words; BIN is the quarter of a pixel, 4 for all
+
 What the reference says about a part is kept in WORK and not asked again. The last line of a part says how much was compared and how
 many lines differ. The exit code is 1 when any does."""
 import argparse
@@ -103,7 +107,7 @@ def compare(options, part):
         run(options.ours, ["fonts", listed, level, sizes, weights, ours], work / f"{name}.ours.log")
         kinds, bad = differing(kept, ours)
         glyphs = sum(int(line.split()[4]) for line in kept.read_text(encoding="utf-8").splitlines() if line.split()[4].isdigit())
-        panics = [line for line in bad if line[2].rstrip().endswith(b"panic")]
+        panics = [line for line in bad if line[2].rstrip().endswith(b"panic") and line[3].strip() and not line[3].rstrip().endswith(b"no font")]
         bad = [line for line in bad if line not in panics]
         said = f"{len(found)} faces, {sum(kinds.values())} hashes over {glyphs} glyphs"
         if panics:

@@ -62,6 +62,11 @@ class Comments(unittest.TestCase):
         self.assertEqual(list(lint.added_comments(".github/workflows/ci.yml", b"", b"      - uses: owner/action@v2 # v2.9.3\n")), [1])
         self.assertEqual(list(lint.added_comments("tools/a.py", b"", b"x = 1 # v2.9.3\n")), [1])
 
+    def test_preprocessor_lines_of_assembly_are_code(self):
+        source = b'# why\n#include "numbers.h"\n#define SLOT 8\n    mov eax, SLOT\n#if SLOT\n#endif\n#defined nowhere\n/* a block */\n'
+        self.assertEqual([body.strip() for body in bodies("stubs.S", source)], [b"# why", b"#defined nowhere", b"/* a block */"])
+        self.assertIn(b"#define SLOT 8", [body.strip() for body in bodies("stubs.asm", b"#define SLOT 8\n")])
+
     def test_powershell_script_help_is_user_facing_documentation(self):
         help_text = b"<#\n.SYNOPSIS\nShow help\n#>\nparam()\n"
         self.assertEqual(list(lint.added_comments("tools/a.ps1", b"", help_text)), [])

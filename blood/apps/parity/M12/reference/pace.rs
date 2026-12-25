@@ -7,7 +7,6 @@ use viewer_native_gui::{
     native_resources::Context, native_windows::NativeWindows, sprites::{self, Batch, WindowKey, WindowPool}, text,
 };
 
-/// Cycles of the processor that this thread took.
 pub fn cycles() -> u64 {
     unsafe extern "system" { fn GetCurrentThread() -> isize; fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32; }
     let mut out = 0;
@@ -15,7 +14,6 @@ pub fn cycles() -> u64 {
     out
 }
 
-/// Five rounds of `turns` calls each, after one round that is not counted.
 fn time(out: &mut Vec<String>, what: &str, size: usize, turns: usize, mut call: impl FnMut(usize)) {
     let mut rounds = Vec::new();
     for round in 0..6 {
@@ -67,7 +65,6 @@ pub fn pace(read: &Read, with_card: bool, out: &mut Vec<String>) -> io::Result<(
         let turns = 6000 / count;
         let mut batch = Batch::default();
         time(out, "paint", count, turns, |_| paint(&mut batch, &layouts, count, &placed, &own));
-        // As the layers do it: a window that stands keeps its quads.
         let mut painted: Painted<u32, Option<IconAnchor>> = Painted::default();
         time(out, "paint_kept", count, turns, |_| {
             batch.clear();
@@ -128,7 +125,6 @@ pub fn pace(read: &Read, with_card: bool, out: &mut Vec<String>) -> io::Result<(
     Ok(())
 }
 
-/// The windows as the layers paint them: one that stands keeps its quads. Of every `each` icons one shows another window in each turn; 0: none. With `step` all of them stand elsewhere in each turn.
 fn paint_as_the_app(batch: &mut Batch, painted: &mut Painted<u32, Option<IconAnchor>>, layouts: &[Layout], count: usize, camera: &Camera, assets: &viewer_native_gui::gui_resources::GuiAssets<'_>, each: usize, step: usize, turn: usize) {
     batch.clear();
     for icon in 0..count {
@@ -161,10 +157,8 @@ fn on_card(read: &Read, assets: &viewer_native_gui::native_gui::Assets, layouts:
         { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, 0, 0, 0) }
         out.push(format!("handled drag {count} {}", batch.quads.len()));
         let mut shifts = Shifts::default();
-        // A picture of a drag: the icons are moved, and what changed goes to the card. The moving is in it on both sides.
         time(out, "drag", count, 2400 / count, |turn| { shifts.move_to(&mut batch, placed, if turn % 2 == 0 { near } else { placed }, [1280, 720], VIEW, Head { hour: 0, fraction: 0.0 }, false).unwrap(); upload(&mut group, &card, &batch); });
     }
-    // A free camera that glides on.
     let heights: Vec<u8> = (0..placed.map.width as usize * placed.map.height as usize).map(|at| { let (x, y) = (at % placed.map.width as usize, at / placed.map.width as usize); (96 + (x / 40 * 37 + y / 40 * 91) % 60) as u8 }).collect();
     let field = HeightField { width: placed.map.width, height: placed.map.height, values: &heights };
     let sight = TerrainSight::new(&field);
@@ -181,7 +175,6 @@ fn on_card(read: &Read, assets: &viewer_native_gui::native_gui::Assets, layouts:
         });
         out.push(format!("handled free {count} {quads}"));
     }
-    // Another hour: nothing changes, every window stands elsewhere, one of ten shows something else, or every one.
     for (what, each, step) in [("still", 0, 0), ("moved", 0, 1), ("step", 10, 0), ("all", 1, 0)] { for count in [40, 200, 800] {
         let mut batch = Batch::default();
         let mut painted = Painted::default();

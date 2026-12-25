@@ -1,0 +1,3 @@
+/// bgpu, our copy, and the C library made of it. It is no part of blood/workspace.blood: tools/blood/libs.py builds it once for each
+/// state of this folder, for whoever asks for it with WGPU=bgpu.
+Workspace { members: ["pkg/*", "apps/*"] }

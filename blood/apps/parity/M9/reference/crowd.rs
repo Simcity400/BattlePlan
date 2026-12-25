@@ -140,7 +140,6 @@ pub fn ways(read: &Read, input: &mut Input) -> Vec<String> {
     out
 }
 
-/// The table around the map: what it says, and thirty runs of cameras, clocks and impacts.
 pub fn table(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
     use viewer_models::strike_effects::{Effect, Impact, Impacts, Presentation};
     let mut out = Vec::new();

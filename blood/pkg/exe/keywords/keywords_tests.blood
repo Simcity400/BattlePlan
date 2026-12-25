@@ -6,7 +6,8 @@ priv const DATA: u32 = 0x3000
 
 test "the digest of the words belongs to the exact executable" {
     assert keyword_digest(.Some(exe.build.PINNED_BUILD.identity())) == .Some(KEYWORDS_DIGEST)
-    for (build, digest) in [(exe.build.BUILD_1_20_1, KEYWORDS_DIGEST_1_20_1), (exe.build.BUILD_1_20_2, KEYWORDS_DIGEST_1_20_2), (exe.build.BUILD_1_20_2_1, KEYWORDS_DIGEST_1_20_2)] {
+    for (build, digest) in [(exe.build.BUILD_1_20_1, KEYWORDS_DIGEST_1_20_1), (exe.build.BUILD_1_20_2, KEYWORDS_DIGEST_1_20_2), (exe.build.BUILD_1_20_2_1, KEYWORDS_DIGEST_1_20_2)
+        (exe.linux.BUILD_1_20_2, KEYWORDS_DIGEST_1_20_2), (exe.linux.BUILD_1_20_2_1, KEYWORDS_DIGEST_1_20_2)] {
         let identity = build.identity()
         assert keyword_digest(.Some(identity)) == .Some(digest.clone())
         identity.size += 1

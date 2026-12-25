@@ -1,0 +1,32 @@
+Unit NS1: the reference of the Naval Simulator (pull request #2060 at 5cab099c3a). Rust only: no Blood code belongs to it
+commit     549e560d52 on blood/NS1, with t3/rewrite-repo-in-blood-1 as of 1b2003d38d merged in, and the commit that brings this file:
+           the cost, the parts in which run.py times, one comment
+reference  a checkout of 5cab099c3a with `navy` laid in (branch blood/NS-reference). lay.py makes private fields readable, tells the hunt's
+           hours to a caller and, behind a feature that no other program has, holds the twelve wrong values. Not one rule is changed
+programs   reference/programs/5cab099c3a: navy, navy-shipped (thin LTO), navy-bent, and the pull request's untouched app and command line
+
+COMPARED, on Boat under Wine 9: `navy` against itself, the last build against earlier builds, `run.py answers` and `run.py same`
+    plans      4,471 setups, 64,046,705 lines by their digests                                              0 differ
+    battles   10,840 asked, 9,415 fought over 577,969 hours, 1,421 never met, 2 stop, 2 refused by name     0 differ
+    hunts      3,408 asked, 1,491,271 lines                                                                 0 differ
+    of them 2,200 drawn setups, 116 from the pull request's own tests, 4 for edges, 232 from the starts of 1936 and 1939 in vanilla and in the
+    campaign's mods, 10 of the total conversion, 1,909 recorded (long8 whole: 532 battles; uk8: every fourth of 1,686)
+AGAINST THE UNTOUCHED APP
+    7 of 7 command lines answered by battleplan-cli and by `navy replies`: the same bytes (catalogue, two setups, a run of 300 battles, a
+    search of 60 fleets, two refusals)
+    the pull request's own naval tests: 44 of 44 pass on Boat. Six of its 50 draw a window and did not run
+
+WRONG VALUES
+12 of 12 found (NS1.toml names them), in 3 to 880 of 1,500 battles and hunts. Four were missed at first (a mark hit exactly, weather under an
+admiral of its own, a torpedo's equal roll, a level at equal cost): edges.py holds a setup for each now. Two change no number of rolls, only
+the state: comparing rolls alone is not enough
+
+FOR NS4
+fixed5.tsv is made anew by `navy powers --like`, with powers and roots as #2060 rounds them; the fractions stayed as they were. The number
+package's tests read it: python tools/blood.py test pkg/game/number, 11 passed, 0 failed
+
+THE COST of Rust (NS1.toml): 319 to 336 ms of thread time for a battle of Britain against the USA in 1939, 69 to 80 for Japan against France,
+0.57 to 0.62 for twelve ships, on a Boat machine with a load of 14 to 21; 218, 53 and 0.47 on another in a quieter hour
+
+LEFT OUT
+three quarters of uk8's battles (run.py's READ_IN_PARTS), the made-up world no-admiral, a timing on this computer or on a quiet machine

@@ -12,6 +12,11 @@ own, which the driver gets as it is and once more translated by the library. All
 `memory` is asked of the oracle without wgpu's check of indirect draws, which has a buffer of its own: ours goes without it,
 except with DirectX 12. For the store of pipelines ours runs under the oracle's name, because AMD's driver finds nothing in
 the store of a program that is called otherwise. The Great Wall is a model, which `direct` does not draw.
+
+The program runs on wgpu-native, or on bgpu: on what lies in blood/pkg/wgpu/lib, which is laid beside it first (`WGPU=bgpu python
+tools/blood.py libs` lays bgpu there). It is the same program, tells which it is, and both are asked the same. What bgpu, a port of
+wgpu 31, may answer in other words than wgpu 30 stands in WORDS_OF_31, and what it holds more in memory_of_31; a released object ends a
+program on wgpu-native and is refused as a value by bgpu.
 """
 import argparse
 import json
@@ -25,6 +30,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[2] / "pkg" / "wgpu"
+BGPU = HERE.parents[2] / "vendor" / "bgpu" / "pkg" / "bgpu-c"
 sys.path.append(str(HERE.parent / "Z5"))
 import run as z5_run
 
@@ -32,6 +38,18 @@ KINDS = ["buffer", "texture", "texture view", "sampler", "shader module", "bind 
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
 UNREAD = {"view-layers", "view-small-layers", "storage-read-only-r32float", "storage-read-write-r32uint", "storage-read-write-rgba8unorm"}
 FAILED = []
+ON_BGPU = False
+STAGES_OF_31 = re.compile(r"ShaderStages \{ features_webgpu: ShaderStagesWebGPU\((\w+)\), features_wgpu: ShaderStagesWGPU\(0x0\) \}")
+WORDS_OF_31 = {
+    "group-without-its-place": lambda line: line.replace("Error matching ShaderStages(COMPUTE) shader", "Error matching shader"),
+    "seen-by-another-stage": str,
+    "pipeline-no-entry": lambda line: line.replace("`nobody` for stage `Vertex`", "'nobody'"),
+    "broken-shader": lambda line: "" if line == "Shader '' parsing error. Concrete error is available via `get_compilation_info`" else line,
+    "too-many-uniforms": str,
+    "too-many-storage-textures": str,
+    "limit-storage-900": str,
+    "limit-moving-uniforms-900": str,
+}
 HOME = Path(tempfile.gettempdir()) / "x1-home"
 
 
@@ -66,6 +84,32 @@ def answers(folder):
             found[name] = reason(rest)
     assert start == len(data)
     return found
+
+
+def our_answers(folder):
+    """What ours answered. Eight refusals of bgpu are worded by wgpu 31, and are turned into the words of 30 here: only these jobs, and
+    only these words."""
+    found = answers(folder)
+    if ON_BGPU:
+        for name, reworded in WORDS_OF_31.items():
+            if isinstance(found.get(name), list):
+                found[name] = [line for line in (reworded(STAGES_OF_31.sub(r"ShaderStages(\1)", line)) for line in found[name]) if line]
+    return found
+
+
+def memory_of_31(told, mine, is_one_kind):
+    """What bgpu may hold beside wgpu 30's `told`. wgpu 31 keeps what it says of a texture from outside in a buffer of 256 bytes with
+    Vulkan, wgpu 30 in one of 208. A piece is told with the gap behind it, which ends where the card wants the next one to begin, so the
+    whole changes by those 48 bytes or by nothing, and single pieces differ by less than 256. What is soon given back has blocks of its own
+    in wgpu 31, the first of 4 MiB: one more where the card's and the computer's memory are one kind, as with a software driver
+    (`is_one_kind`), and none where wgpu 30 had one for the computer's kind as well. Answers `mine` if that is all."""
+    def read(text):
+        first, second = text.splitlines()[:2]
+        held, _, most = first.removeprefix("memory ").split()
+        return int(held), int(most), sorted((name, int(size)) for name, _, size in (piece.rpartition(" ") for piece in second.removeprefix("pieces ").split(", ")))
+    (held, most, pieces), (ours, our_most, our_pieces) = read(told), read(mine)
+    alike = [name for name, _ in pieces] == [name for name, _ in our_pieces] and all(abs(a - b) < 256 for (_, a), (_, b) in zip(pieces, our_pieces))
+    return mine if abs(ours - held) in (0, 48) and our_most - most == (4 << 20 if is_one_kind else 0) and alike else told
 
 
 def asked_of_rust(ask, env, folder):
@@ -123,7 +167,7 @@ def on_card(ask, card, plans):
         print(done.stdout, end="")
         say(done.returncode == 0 and "FAIL" not in done.stdout, f"{where}: {side} ran every case and left nothing on the card")
     theirs = asked_of_rust(ask, env, out / "theirs")
-    compare_cases(theirs, answers(out / "ours"), where)
+    compare_cases(theirs, our_answers(out / "ours"), where)
     finished(ask, where, env, out, plans)
     told, translated = run(ask.program, "card", **env), "finished shaders are translated by the graphics library"
     say((translated in told.stdout) == ("dx12" in card), f"{where}: whether the driver takes finished shaders is said")
@@ -131,7 +175,10 @@ def on_card(ask, card, plans):
     for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), told):
         print(f"  {line}")
     its = run(ask.oracle, "memory", **env, **({} if "dx12" in card else {"WGPU_VALIDATION_INDIRECT_CALL": "0"}))
-    print("  " + "\n  ".join(same_lines(f"{where}: memory", its, run(ask.program, "memory", **env))))
+    mine = run(ask.program, "memory", **env)
+    if ON_BGPU and "dx12" not in card:
+        its.stdout = memory_of_31(its.stdout, mine.stdout, "llvmpipe" in card)
+    print("  " + "\n  ".join(same_lines(f"{where}: memory", its, mine)))
     named = out / "named" / ask.oracle.name
     named.parent.mkdir(exist_ok=True)
     for file in (ask.program, *ask.program.parent.glob("*wgpu_native.[ds]*")):
@@ -147,15 +194,13 @@ def on_card(ask, card, plans):
     checks(f"{where}: damaged stores of pipelines", run(ask.program, "damaged", plans, **env))
     window = run(ask.program, "window", **env)
     if "NOTE" not in window.stdout:
-        shown = seen(ask.program, env)
+        seen_in_window(ask, where, env)
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
             told_of_a_window(ask, where, env)
-            same_lines(f"{where}: what is to be seen in a window", seen(ask.oracle, env), shown, lambda line: line.startswith("seen"))
             if "dx12" in card and "AMD" in run(ask.program, "card", **{**env, "WGPU_ADAPTER_NAME": "Nobody's Card"}).stdout:
                 checks(f"{where}: AMD's driver", run(ask.program, "stays", **env))
         checks(f"{where}: pictures in a window", window)
-        checks(f"{where}: frames that failed are not to be seen", shown)
         checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
         checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
         hands(ask, where, env, out, plans, theirs)
@@ -170,10 +215,13 @@ def on_card(ask, card, plans):
             (out / memory).mkdir(exist_ok=True)
             done = run(ask.program, "cases", plans, out / memory, **env, **{memory: "1"})
             say(done.returncode == 0, f"{where} with {memory}: exit {done.returncode}")
-            compare_cases(theirs, answers(out / memory), f"{where} with {memory}")
+            compare_cases(theirs, our_answers(out / memory), f"{where} with {memory}")
             for mode in ("asks", "window", "wait"):
                 done = run(ask.program, mode, **env, **{memory: "1"})
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
+
+
+NOTHING_SEEN = "seen 000000, half a second later 000000, and then 000000"
 
 
 def seen(program, env):
@@ -181,10 +229,24 @@ def seen(program, env):
     reads nothing but black is asked again, twice at most, and it is said."""
     for _ in range(3):
         done = run(program, "seen", **env)
-        if "seen 000000, half a second later 000000, and then 000000" not in done.stdout:
+        if NOTHING_SEEN not in done.stdout:
             break
         print(f"  NOTE Windows showed nothing of the window of {program.stem}")
     return done
+
+
+def seen_in_window(ask, where, env):
+    """What is to be seen of a picture that was shown, of twenty that failed and of one more. Rust is asked first: where even it sees
+    nothing, as while the screen is locked, nothing is known, and ours is judged only by what it does see."""
+    theirs = seen(ask.oracle, env) if os.name == "nt" else None
+    shown = seen(ask.program, env)
+    blind = theirs is not None and NOTHING_SEEN in theirs.stdout
+    if blind and NOTHING_SEEN in shown.stdout:
+        print(f"NOTE {where}: Windows shows nothing of a window here, of the Rust program's neither, so what is to be seen in one is not compared")
+        return
+    if theirs is not None and not blind:
+        same_lines(f"{where}: what is to be seen in a window", theirs, shown, lambda line: line.startswith("seen"))
+    checks(f"{where}: frames that failed are not to be seen", shown)
 
 
 def hands(ask, where, env, out, plans, theirs):
@@ -195,13 +257,12 @@ def hands(ask, where, env, out, plans, theirs):
     checks(f"{where}: two tasks on one card", run(ask.program, "hands", plans, out / "hands", **env))
     for order in ("older-first", "newer-first"):
         for part, names in (("all", list(theirs)), ("half", list(theirs)[:len(theirs) // 2])):
-            compare_cases({name: theirs[name] for name in names}, answers(out / "hands" / order / part), f"{where}: beside another task, {part} of the jobs, {order}")
+            compare_cases({name: theirs[name] for name in names}, our_answers(out / "hands" / order / part), f"{where}: beside another task, {part} of the jobs, {order}")
 
 
 def told_of_a_window(ask, where, env):
-    """The words for the user about a window that is gone. The functions have another name in Rust than in C."""
+    """The words for the user about a window that is gone."""
     its, mine = (run(program, "broken", **env).stdout.strip() for program in (ask.oracle, ask.program))
-    its = its.replace("Surface::configure", "wgpuSurfaceConfigure")
     say(its == mine and "Caused by" in mine, f"{where}: what is said of a window that is gone: {mine}" + ("" if mine == its else f"\n  theirs {its}"))
 
 
@@ -294,7 +355,7 @@ def main():
     parser.add_argument("--quick", action="store_true")
     ask = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    global HOME
+    global HOME, ON_BGPU
     HOME = ask.out / "home"
     HOME.mkdir(parents=True, exist_ok=True)
     for library in (PACKAGE / "lib").glob("*wgpu_native.*"):
@@ -302,15 +363,21 @@ def main():
             for program in (ask.program, ask.z5) if ask.z5 else (ask.program,):
                 (program.parent / library.name).unlink(missing_ok=True)
                 shutil.copy2(library, program.parent)
-    for script, what in ((HERE.parent / "Z5" / "numbers.py", "the word lists stand in the header's order"), (HERE / "abi.py", "every record lies as the header says")):
-        say(subprocess.run([sys.executable, str(script), str(PACKAGE)]).returncode == 0, what)
+    ON_BGPU = "bgpu" in run(ask.program, "library", ends=True).stdout
+    print(f"The program runs on {'bgpu' if ON_BGPU else 'wgpu-native'}.")
+    for script, what in (([HERE.parent / "Z5" / "numbers.py", PACKAGE], "the word lists stand in the header's order"), ([HERE / "abi.py", PACKAGE], "every record lies as the header says"),
+                         ([HERE / "abi.py", PACKAGE, BGPU], "bgpu has every function that is called, as the header says")):
+        say(subprocess.run([sys.executable, *map(str, script)]).returncode == 0, what)
     plans = ask.out / "plans.json"
     subprocess.run([sys.executable, str(HERE / "cases.py"), str(plans)], check=True)
     choice(ask, plans)
     checks("what a block of every format takes", run(ask.program, "formats", plans))
     for kind in KINDS:
         done = run(ask.program, "stale", kind, ends=True)
-        say(done.returncode not in (0, 1, 2) and f"a {kind} was used after its release" in done.stderr, f"a released {kind} ends the program and is named")
+        if ON_BGPU:
+            say(done.returncode == 2 and "is invalid" in done.stderr and "trap" not in done.stderr, f"a released {kind} is refused: {' '.join(done.stderr.split())[:200]}")
+        else:
+            say(done.returncode not in (0, 1, 2) and f"a {kind} was used after its release" in done.stderr, f"a released {kind} ends the program and is named")
     for card in ask.card or [""]:
         on_card(ask, card, plans)
     print(f"{len(FAILED)} FAILED: {'; '.join(FAILED)}" if FAILED else "ALL PASS")

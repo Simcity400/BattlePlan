@@ -1,0 +1,188 @@
+namespace collector.air.wings
+
+/// Where a made-up wing lies, and more like it.
+priv const WING: u64 = 0x300_0000
+priv const LIST: u64 = 0x400_0000
+priv const DESIGNS: u64 = 0x500_0000
+priv const COVERAGE_AT: u64 = 0x9c0
+
+test "the countries are shared out by what they cost, and none is divided" {
+    assert parts_of([]) == [(0u32, std.u32.MAX, 0u64)]
+    assert parts_of([(1, 100), (2, 100), (3, 50), (5, 200)]) == [(0u32, 2u32, 100u64), (2, 5, 150), (5, std.u32.MAX, 200)]
+    assert parts_of([(1, 500), (2, 1)]) == [(0u32, 2u32, 500u64), (2, std.u32.MAX, 1)]
+}
+
+/// The flags of these wings, in this order. The number behind a wing is the raid that it names, and the last one what the walk found behind it.
+priv fn flags(made: collector.sorties.Made, wings: [(u64, engine.air.AirWingRow, Option<u64>, Option<u64>)]) -> Vec<u32> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        let trained = Trained { groups: Set.new() }
+        let raids: Map<u64, Option<bool>> = Map.new()
+        let references = engine.equipment.ScopedResolver.new()
+        let all: Vec<u32> = []
+        for (wing, row, named, found) in wings {
+            let own = row
+            all.push(map_flags(wing, found, engine.air.AirWingFields { raid_reference: named }, mut own, mut trained, mut raids, mut references))
+        }
+        all
+    }
+}
+test "a wing's flags say what is known, and of what doesn't matter nothing is read" {
+    let made = collector.sorties.Made.new()
+    for i in 0u64..3 { made.u8(WING + i * 0x1000 + engine.events.AirWingEquipmentMutations.TRAINING_STOP.offset, (i % 2).to_u8()) }
+    made.u8(WING + 0x4000 + COVERAGE_AT, 1)
+    let trains = engine.air.AirWingRow { owner_slot: 1, mission_mask: TRAINING }
+    let beside = engine.air.AirWingRow { owner_slot: 1 }
+    let idle = engine.air.AirWingRow { owner_slot: 3, mission_mask: 0x10 }
+    // A wing beside one that trains counts only behind it, as in Rust.
+    assert flags(made, [(WING, beside, .None, .None), (WING + 0x1000, trains, .None, .None), (WING + 0x2000, beside, .None, .None)]) == [0u32, 3, 1]
+    assert flags(made, [(WING + 0x4000, idle, .None, .None), (WING + 0x5000, idle, .None, .None)]) == [12u32, 0]
+    let raw = 7u64 << 32 | engine.air.RaidInstance.TYPE.to_u64()
+    let based = engine.air.AirWingRow { owner_slot: 4, air_base: 9, raid_reference: .Some(engine.air.RaidReference { raw, resolves: true }) }
+    // No raid, one that isn't a raid's reference, and one that the walk has looked up.
+    assert flags(made, [(WING, based, .Some(0), .None), (WING, based, .Some(5), .None), (WING, based, .Some(raw), .Some(0x9000)), (WING, based, .Some(raw), .Some(0))]) == [16u32, 0, 48, 16]
+}
+
+priv fn wing(id: u64, slot: u32, pointer: u64, name: Option<engine.memory.Span>) -> engine.air.AirWingSource { engine.air.AirWingSource { pointer, pool: 0x10, row: engine.air.AirWingRow { id, owner: slot, owner_slot: slot, name } } }
+priv fn part(first: u32, move sources: Vec<engine.air.AirWingSource>, names: str, move owners: Vec<u32>) -> Part {
+    let count = sources.len()
+    Part {
+        first, sources, names: std.bytes.of_str(names), walk: engine.air.AirWingWalk { rows: .Rows(count), score: .Rows(0), has_ended: false }, unnamed: 0
+        cumulative: [], no_cumulative: .None, members: [], no_members: .None, scores: [], owners, operands: .None
+        withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
+    }
+}
+priv fn joined(mut wings: Wings, move parts: Vec<Part>) {
+    let withheld = collector.memory.Withheld.nothing()
+    let times = collector.timing.TableTimes.new()
+    wings.join(move parts, mut withheld, mut times)
+}
+priv fn text(name: str) -> record.rows.Recorded<Option<Vec<u8>>> { .Value(.Some(std.bytes.of_str(name))) }
+priv fn at_place(start: u64, length: u64) -> Option<engine.memory.Span> { .Some(engine.memory.Span { start, length }) }
+
+test "wings come together in the order of their countries, and only what a row says counts" {
+    let wings = Wings.new()
+    joined(mut wings, [part(2, [wing(3, 2, 0x3000, at_place(0, 3))], "Cee", [2]), part(0, [wing(1, 1, 0x1000, at_place(0, 2)), wing(2, 1, 0x2000, .None)], "Aa", [1])])
+    assert wings.end == .Rows(3) && !wings.is_same_list && wings.listed() == [(0x1000u64, 1u64), (0x2000, 2), (0x3000, 3)] && wings.weights == [(1u32, 3u32), (2, 2)]
+    let told = wings.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .Full, false, [])
+    let rows = collector.sorties.rows_of(told.wings)
+    assert rows.len() == 3 && rows[0].name == text("Aa") && rows[1].name == .Value(.None) && rows[2].name == text("Cee") && rows[0].attached_orders_group == .Some(0)
+    assert told.cumulative is .NotRead && collector.sorties.why_of(told.scores) == record.tables.GAME_SCORE_DISABLED_REASON
+    // They lie elsewhere now, and so do their names.
+    joined(mut wings, [part(0, [wing(1, 1, 0x7000, at_place(3, 2)), wing(2, 1, 0x2000, .None), wing(3, 2, 0x3000, at_place(0, 3))], "CeeAa", [1, 2])])
+    assert !wings.is_same_list && wings.tell(collector.sorties.hour_of(6), collector.sorties.since(5), .Full, false, []).wings == .Same { on: 5 }
+    // One is gone, and one supports an army group that only its address tells.
+    let attached = wing(1, 1, 0x7000, at_place(0, 2))
+    attached.row.attached_group_pointer = 0x9000
+    joined(mut wings, [part(0, [attached, wing(3, 2, 0x3000, at_place(2, 3))], "AaCee", [1, 2])])
+    let told = wings.tell(collector.sorties.hour_of(7), collector.sorties.since(5), .Full, false, [engine.army.OrdersGroupRoot { pointer: 0x9000, handle: 77, country: 1 }])
+    let rows = collector.sorties.rows_of(told.wings)
+    assert rows.len() == 1 && rows[0].id == 1 && rows[0].attached_orders_group == .Some(77) && told.wings is .Changed { gone, .. } && gone == [uint.U128.from_u64(2)]
+}
+test "a walk that breaks off takes all wings away, and what lies behind it doesn't count" {
+    let wings = Wings.new()
+    let broken = part(0, [], "", [])
+    broken.walk = engine.air.AirWingWalk { rows: .Unavailable("the walk broke off"), score: .Unavailable("the walk broke off"), has_ended: true }
+    joined(mut wings, [part(2, [wing(3, 2, 0x3000, .None)], "", [2]), move broken])
+    assert wings.end == .Unavailable("the walk broke off") && wings.listed().is_empty() && !wings.is_same_list
+    assert collector.sorties.why_of(wings.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .Full, false, []).wings) == "the walk broke off"
+    assert (try wings.memberships(false)) is .Err(refused) && refused.why == record.tables.SKIPPED_REASON
+    assert (try wings.memberships(true)) is .Err(refused) && refused.why == "the walk broke off"
+}
+test "the missions get all wings by the address of their mission" {
+    let wings = Wings.new()
+    joined(mut wings, [part(0, [wing(1, 1, 0x9000, .None), wing(2, 1, 0x2000, .None)], "", [1]), part(2, [wing(3, 2, 0x1000, .None)], "", [2])])
+    assert [one.wing for one in wings.identities()] == [3u64, 2, 1] && wings.identities()[0].mission_pointer == 0x1000 + engine.parts.AirWing.MISSION.offset
+}
+
+priv fn plane(wing: u64, ordinal: u32, variant: u64, amount_raw: i64) -> record.tables.domains.air.WingEquipmentRow { record.tables.domains.air.WingEquipmentRow { wing, ordinal, variant, amount_raw } }
+priv fn planes(move rows: Vec<record.tables.domains.air.WingEquipmentRow>, move counts: Vec<u32>) -> Vec<Aircraft> { [Aircraft { rows, counts, failure: .None, withheld: collector.memory.Withheld.nothing() }] }
+/// One hour: of which wings the aircraft were wanted, and what the table says.
+priv struct Flown { wanted: Vec<u64>, told: collector.projection.Told<record.tables.domains.air.WingEquipmentRow> }
+priv fn flown(mut equipment: Equipment, hour: i32, list: [(u64, u64)], is_same_list: bool, move read: Vec<Aircraft>) -> Flown needs { collector.timing.Marking } {
+    let withheld = collector.memory.Withheld.nothing()
+    let wanted = equipment.begin(list, is_same_list, collector.timing.Marking.look())
+    let given = move read
+    equipment.finish(wanted, mut given, mut withheld)
+    Flown { wanted: [one.id for one in wanted], told: equipment.tell(collector.sorties.since(5).at(.WingEquipment, hour), false) }
+}
+
+test "the aircraft of a wing are read when it is new, was touched or lies elsewhere, and only what differs is told" {
+    provide { collector.timing.Marking } {
+        let pools = collector.observe.changes.wings.WING_POOLS
+        let _ = collector.observe.changes.begin([pools])
+        let equipment = Equipment.new()
+        let list: Vec<(u64, u64)> = [(0x1000, 1), (0x2000, 2), (0x3000, 3)]
+        let hour = flown(mut equipment, 5, list, false, planes([plane(1, 0, 7, 100), plane(2, 0, 7, 50), plane(2, 1, 8, 60)], [1, 2, 0]))
+        equipment.settled()
+        assert hour.wanted == [1u64, 2, 3] && hour.told is .Whole(rows) && rows.len() == 3
+        // Nobody was touched.
+        hour = flown(mut equipment, 6, list, true, planes([], []))
+        equipment.settled()
+        assert hour.wanted.is_empty() && hour.told == .Same { on: 5 } && equipment.reuse == collector.air.Reuse { kept: 3, read: 0 }
+        // One was, and nothing came of it.
+        pools.touch_also(collector.observe.changes.wings.pool_of(0x2000))
+        hour = flown(mut equipment, 7, list, true, planes([plane(2, 0, 7, 50), plane(2, 1, 8, 60)], [2]))
+        equipment.settled()
+        assert hour.wanted == [2u64] && hour.told == .Same { on: 6 } && equipment.reuse == collector.air.Reuse { kept: 2, read: 1 }
+        // It has lost some, and all of one kind.
+        pools.touch_also(collector.observe.changes.wings.pool_of(0x2000))
+        hour = flown(mut equipment, 8, list, true, planes([plane(2, 0, 7, 40)], [1]))
+        equipment.settled()
+        assert hour.told == .Changed { on: 7, rows: [plane(2, 0, 7, 40)], gone: [record.rows.Row.key(plane(2, 1, 8, 60))], kept: [] }
+        // The third is gone, a fourth has come, and the second lies elsewhere.
+        list = [(0x1000, 1), (0x4000, 4), (0x5000, 2)]
+        hour = flown(mut equipment, 9, list, false, planes([plane(4, 0, 9, 5), plane(2, 0, 7, 40)], [1, 1]))
+        equipment.settled()
+        assert hour.wanted == [4u64, 2] && hour.told == .Changed { on: 8, rows: [plane(2, 0, 7, 40), plane(4, 0, 9, 5)], gone: [], kept: [] }
+        // The frame of an hour is lost: the next one tells everything.
+        assert flown(mut equipment, 10, list, true, planes([], [])).told == .Same { on: 9 }
+        hour = flown(mut equipment, 11, list, true, planes([], []))
+        equipment.settled()
+        assert hour.wanted.is_empty() && hour.told is .Whole(rows) && rows == [plane(1, 0, 7, 100), plane(2, 0, 7, 40), plane(4, 0, 9, 5)]
+        // One that can't be read takes all away, and then all are read again.
+        pools.touch_also(collector.observe.changes.wings.pool_of(0x1000))
+        hour = flown(mut equipment, 12, list, true, [Aircraft { rows: [], counts: [], failure: .Some("the list broke off"), withheld: collector.memory.Withheld.nothing() }])
+        equipment.settled()
+        assert hour.wanted == [1u64] && collector.sorties.why_of(hour.told) == "the list broke off"
+        hour = flown(mut equipment, 13, list, true, planes([plane(1, 0, 7, 90), plane(4, 0, 9, 5), plane(2, 0, 7, 40)], [1, 1, 1]))
+        assert hour.wanted == [1u64, 4, 2] && hour.told is .Whole(rows) && rows.len() == 3
+        let before = equipment.all_rows()
+        equipment.tidy()
+        assert equipment.all_rows() == before && equipment.rows == before
+        collector.observe.changes.end([pools])
+    }
+}
+test "without hooks all aircraft are read in every hour" {
+    provide { collector.timing.Marking } {
+        let equipment = Equipment.new()
+        for hour in [5i32, 6] { assert flown(mut equipment, hour, [(0x1000, 1)], hour != 5, planes([plane(1, 0, 7, 100)], [1])).wanted == [1u64] }
+    }
+}
+
+test "the aircraft of a wing are read as the game has them, also when they are more than fit into one copy" {
+    let kind = game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()
+    for count in [0u32, 3, 32, 33] {
+        let made = collector.sorties.Made.new()
+        for (wing, entries) in [(WING, count), (WING + 0x1000, 1u32)] {
+            let pool = wing + engine.parts.AirWing.EQUIPMENT_POOL.offset
+            made.object(pool, 0x40, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+            made.header(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, LIST, entries)
+        }
+        for i in 0u64..33 {
+            made.u64(LIST + i * 16, DESIGNS + i % 2 * 0x100)
+            made.i64(LIST + i * 16 + 8, i.to_i64() * 10)
+        }
+        for i in 0u64..2 {
+            made.object(DESIGNS + i * 0x100, 16, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+            made.u64(DESIGNS + i * 0x100 + 8, i << 32 | kind)
+        }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            let read = read_equipment([Wanted { place: 0, pointer: WING, id: 9, first: NOWHERE, count: 0 }, Wanted { place: 1, pointer: WING + 0x1000, id: 8, first: NOWHERE, count: 0 }])
+            assert read.failure.is_none() && read.counts == [count, 1]
+            for i in 0u64..count.to_u64() { assert read.rows[i] == plane(9, i.to_u32(), i % 2 << 32 | kind, i.to_i64() * 10) }
+            assert read.rows[count.to_u64()] == plane(8, 0, kind, 0)
+            // The third wing isn't there.
+            assert read_equipment([Wanted { place: 0, pointer: WING + 0x2000, id: 7, first: NOWHERE, count: 0 }]).failure == .Some("equipment pool vtable unreadable")
+        }
+    }
+}

@@ -1,0 +1,158 @@
+namespace collector.naval.repairs
+
+priv const NOT_ALL_BASES: str = "naval repair source base census incomplete"
+
+pub const PORT_TABLES: [record.tables.Table; 2] = [.NavalRepairBases, .NavalRepairQueue]
+pub struct PortTables {
+    /// How urgent the repairs in a naval base are, and how many dockyards work there.
+    pub bases: collector.projection.Told<record.tables.domains.naval.NavalRepairBaseRow>
+    /// The ships that wait in each base, in their order. Both tables stand or fall together.
+    pub queue: collector.projection.Told<record.tables.domains.naval.NavalRepairQueueRow>
+}
+
+/// The repairs in the naval bases. `fleets.blood` says what vouches for them.
+pub struct PortRepairs {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// The bases that were met since the last `read`, and before that: where each lies, and in which province.
+    priv met: Vec<(u64, u32)>
+    priv met_before: Vec<(u64, u32)>
+    /// The province of the base at an address.
+    priv provinces: Map<u64, u32>
+    priv bases: Book<record.tables.domains.naval.NavalRepairBaseRow>
+    priv queue: Book<record.tables.domains.naval.NavalRepairQueueRow>
+    /// How many ships wait in a province.
+    priv lengths: Map<u32, u32>
+    /// Which bases are read again in the next hour: whom an event has named, and those that couldn't be read.
+    priv again: Vec<u64>
+    /// All that is kept is as of this look of this world. 0: nothing is kept.
+    priv world: u64
+    priv looked: u32
+    /// Why there are no tables in this hour.
+    priv why: Option<str>
+}
+pub fn PortRepairs.new() -> PortRepairs {
+    PortRepairs { withheld: collector.memory.Withheld.nothing(), met: [], met_before: [], provinces: Map.new(), bases: Book.new(), queue: Book.new(), lengths: Map.new(), again: [], world: 0, looked: 0, why: .None }
+}
+
+/// For the walk over the naval bases: notes where a base lies and in which province. It costs one entry in a list.
+///
+///     let went = places.read(at, mut times) { address, base => ports.visit(address, base) }
+///     ports.read(at, events, went, is_followed, mut times)
+pub fn PortRepairs.visit(mut ports: PortRepairs, address: u64, base: engine.naval.NavalBaseRow) { ports.met.push((address, base.province)) }
+
+/// Behind the closed gate, in the same capture as the walk and after it. `went` is how the walk ended; if it hasn't seen all bases, there are no tables in this hour. `events` and `is_followed` as for `FleetRepairs.read`.
+///
+/// **Cost,** while the game waits: a comparison of 16 bytes for each base, and five reads and the queue of one that is new or was touched.
+pub fn PortRepairs.read(mut ports: PortRepairs, at: collector.projection.At, events: [collector.core.Event], went: engine.memory.Outcome, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    ports.why = if !is_followed { .Some(UNFOLLOWED) } else if !has_all(went) { .Some(NOT_ALL_BASES) } else { .None }
+    let named = named_in(events, OF_BASES)
+    if ports.why.is_some() {
+        ports.met.clear()
+        push_new(named, mut ports.again)
+        return
+    }
+    let withheld = std.mem.replace(mut ports.withheld, collector.memory.Withheld.nothing())
+    times.timed(.NavalRepairBases, { mut _times => withheld.reading(.NavalRepairBases, { => ports.renew(at, named) }) })
+    ports.withheld = move withheld
+    ports.world = at.world
+    ports.looked = at.look
+}
+
+priv fn PortRepairs.clear(mut ports: PortRepairs) {
+    ports.met_before.clear()
+    ports.provinces.clear()
+    ports.bases.forget()
+    ports.queue.forget()
+    ports.lengths.clear()
+    ports.again.clear()
+    ports.looked = 0
+}
+
+priv fn PortRepairs.renew(mut ports: PortRepairs, at: collector.projection.At, named: [u64]) needs { collector.core.Reading } {
+    let touched: Vec<u64> = []
+    let is_vouched = ports.looked != 0 && ports.world == at.world && !at.is_forced && BASES.touched(ports.looked, mut touched)
+    let is_unsure = false
+    if is_vouched {
+        for key in touched {
+            if key & DELETED != 0 {
+                ports.retire(key - DELETED)
+                is_unsure = true
+            }
+        }
+        let again = std.mem.replace(mut ports.again, named.to_vec())
+        push_new(again, mut touched)
+        push_new(named, mut touched)
+        for key in touched {
+            if key & DELETED != 0 { continue }
+            if ports.provinces.lookup(key) is .Some(province) { ports.update(key, province, false) }
+        }
+    } else {
+        ports.clear()
+        ports.again = named.to_vec()
+    }
+    let met: Vec<(u64, u32)> = []
+    let before: Vec<(u64, u32)> = []
+    std.mem.swap(mut met, mut ports.met)
+    std.mem.swap(mut before, mut ports.met_before)
+    let next: u64 = 0
+    for (address, province) in met {
+        if is_expected(before, mut next, (address, province)) && !is_unsure { continue }
+        if ports.provinces.lookup(address) == .Some(province) { continue }
+        ports.retire(address)
+        ports.provinces.insert(address, province)
+        ports.update(address, province, true)
+    }
+    before.clear()
+    ports.met = move before
+    ports.met_before = move met
+}
+
+priv fn PortRepairs.update(mut ports: PortRepairs, base: u64, province: u32, is_checked: bool) needs { engine.memory.Game } {
+    if (try ports.look_at(base, province, is_checked)) is .Err(refusal) {
+        if ports.why.is_none() { ports.why = .Some(refusal.why.clone()) }
+        if !ports.again.contains(base) { ports.again.push(base) }
+    }
+}
+/// `is_checked`: the walk has just seen that it is a naval base, and in which province.
+priv fn PortRepairs.look_at(mut ports: PortRepairs, base: u64, province: u32, is_checked: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ships: Vec<u64> = []
+    let set = if is_checked { engine.naval.NavalManagement.base_settings_authenticated(base, mut ships)? } else {
+        if engine.memory.read<u32>(base.wrapping_add(engine.parts.NavalBase.PROVINCE_ID.offset)) != .Some(province) { return unread("naval repair held base province changed")? }
+        engine.naval.NavalManagement.base_settings(base, mut ships)?
+    }
+    ports.bases.put(record.tables.domains.naval.NavalRepairBaseRow { province, priority: set.priority, allocated_dockyards: set.dockyards })
+    let count = ships.len().to_u32()
+    for ordinal in 0..count { ports.queue.put(record.tables.domains.naval.NavalRepairQueueRow { province, ordinal, ship: ships[ordinal.to_u64()] }) }
+    for ordinal in count..std.num.max(count, ports.lengths.lookup(province) ?? 0) { ports.queue.take_out(waiting_key(province, ordinal)) }
+    ports.lengths.insert(province, count)
+}
+priv fn waiting_key(province: u32, ordinal: u32) -> uint.U128 { record.rows.Row.key(record.tables.domains.naval.NavalRepairQueueRow { province, ordinal, ship: 0 }) }
+
+/// The game has deleted the base there, or it lies in another province now.
+priv fn PortRepairs.retire(mut ports: PortRepairs, base: u64) {
+    let .Some(province) = ports.provinces.lookup(base) else { return }
+    let _ = ports.provinces.remove(base)
+    ports.bases.take_out(uint.U128.from_u64(province.to_u64()))
+    for ordinal in 0..(ports.lengths.lookup(province) ?? 0) { ports.queue.take_out(waiting_key(province, ordinal)) }
+    let _ = ports.lengths.remove(province)
+}
+
+/// The gate is open again. Only the bases that were read are looked at.
+pub fn PortRepairs.tell(mut ports: PortRepairs, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PortTables needs { collector.core.Afterwards } {
+    PortTables {
+        bases: times.timed(.NavalRepairBases, { mut _times => ports.bases.tell(.NavalRepairBases, stretch, at, ports.why) })
+        queue: times.timed(.NavalRepairQueue, { mut _times => ports.queue.tell(.NavalRepairQueue, stretch, at, ports.why) })
+    }
+}
+pub fn PortRepairs.missed(mut ports: PortRepairs, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> PortTables {
+    ports.met.clear()
+    ports.clear()
+    PortTables { bases: ports.bases.missed(.NavalRepairBases, stretch, at, why), queue: ports.queue.missed(.NavalRepairQueue, stretch, at, why) }
+}
+/// As for `FleetRepairs`: there is nothing to do.
+pub fn PortRepairs.settled(mut ports: PortRepairs) { let _ = ports }
+pub fn PortRepairs.forget(mut ports: PortRepairs) {
+    ports.met.clear()
+    ports.clear()
+}

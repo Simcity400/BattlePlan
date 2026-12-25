@@ -1,0 +1,228 @@
+/// What a peace changed: states that went to another country, new subjects, new governments and countries that were set free,
+/// and over which hours each peace conference was seen. The game says none of it; it is found by comparing the world before
+/// and after.
+namespace derived.politics
+
+struct Conference {
+    row: record.tables.derived.PeaceConferenceSpanRow
+    /// The world before anything was decided.
+    before: Option<Snapshot>
+    is_open: bool
+    /// Its outcome has to be looked for.
+    is_waiting: bool
+    is_processed: bool
+    /// Another one went on at the same time, so nobody can tell what belongs to which.
+    is_unassigned: bool
+}
+
+priv fn Conference.is_active(conference: Conference) -> bool { conference.is_open && !conference.is_processed }
+
+pub struct Peace {
+    tags: Map<Vec<u8>, u32>
+    world: World
+    previous: Option<Snapshot>
+    /// By their numbers.
+    conferences: Vec<Conference>
+    has_active: bool
+    has_ambiguous: bool
+    /// When each tag was first seen with a state of its own.
+    first_existing: std.BTreeMap<u32, i32>
+    /// The outcomes of the last hour. They stand in the table for one hour.
+    living: Vec<uint.U128>
+    last: Option<i32>
+}
+
+pub fn Peace.new() -> Peace {
+    Peace { tags: Map.new(), world: World.new(), previous: .None, conferences: [], has_active: false, has_ambiguous: false, first_existing: std.BTreeMap.new(), living: [], last: .None }
+}
+
+priv const TURN: u64 = derived.kit.column(.PeaceConferences, "current_turn")
+priv const FINALIZED: u64 = derived.kit.column(.PeaceConferences, "finalized")
+
+/// What is told of the conferences in an hour, by their numbers.
+priv struct Spans { rows: std.BTreeMap<u64, record.tables.derived.PeaceConferenceSpanRow>, hour: i32 }
+
+priv fn Spans.tell(mut spans: Spans, row: record.tables.derived.PeaceConferenceSpanRow) {
+    let told = row
+    told.hour = spans.hour
+    spans.rows.insert(row.conference, told)
+}
+
+/// The conferences of the hour, each with its turn and whether it was finalized, by their numbers.
+priv fn read_roster(hour: derived.kit.Hour) -> Option<Vec<(u64, i32, bool)>> {
+    if !hour.is_complete(.PeaceConferences) { return .None }
+    let rows = hour.table(.PeaceConferences)
+    let roster: Vec<(u64, i32, bool)> = []
+    for slot in derived.kit.slots_of(rows) {
+        let (.Some(turn), .Some(finalized)) = (derived.kit.number(rows, slot, TURN), derived.kit.number(rows, slot, FINALIZED)) else { return .None }
+        roster.push((rows.key(slot).low_u64(), turn.to_i32(), finalized.to_u8() != 0))
+    }
+    roster.sort_by { a, b => a.0.cmp(b.0) }
+    .Some(roster)
+}
+
+priv fn Peace.recount(mut writer: Peace) {
+    writer.has_active = writer.conferences.any { one => one.is_active() }
+    writer.has_ambiguous = writer.conferences.any { one => one.is_active() && one.is_unassigned }
+}
+
+/// Marks the conferences at these places as ones that nobody can tell apart, if there is more than one.
+priv fn Peace.set_unassigned(mut writer: Peace, places: [u64]) {
+    if places.len() < 2 { return }
+    for at in places { writer.conferences[at].is_unassigned = true }
+}
+
+/// Follows the conferences that the game lists.
+priv fn Peace.follow(mut writer: Peace, hour: i32, roster: [(u64, i32, bool)], current: Option<Snapshot>, mut spans: Spans) {
+    let active = [at for at in 0..writer.conferences.len() if writer.conferences[at].is_active()]
+    writer.set_unassigned(active)
+    for at in 0..writer.conferences.len() {
+        let id = writer.conferences[at].row.conference
+        if !writer.conferences[at].is_open || roster.any({ one => one.0 == id }) { continue }
+        writer.conferences[at].is_open = false
+        writer.conferences[at].row.first_absent_hour = .Some(hour)
+        if !writer.conferences[at].is_processed { writer.conferences[at].is_waiting = true }
+        spans.tell(writer.conferences[at].row)
+    }
+    for (id, turn, is_finalized) in roster {
+        let at = writer.conferences.view_of().partition_point({ one => one.row.conference < id })
+        let is_known = at < writer.conferences.len() && writer.conferences[at].row.conference == id
+        if !is_known || !writer.conferences[at].is_open {
+            let begun = Conference { row: begun_span(id, hour), before: writer.previous, is_open: true, is_waiting: false, is_processed: false, is_unassigned: false }
+            if is_known { writer.conferences[at] = begun } else { assert (try writer.conferences.insert(at, begun)).is_ok() }
+        }
+        writer.conferences[at].row.last_observed_hour = hour
+        writer.conferences[at].row.current_turn = turn
+        writer.conferences[at].row.finalized = if is_finalized { 1 } else { 0 }
+        if is_finalized && writer.conferences[at].row.first_finalized_hour.is_none() {
+            writer.conferences[at].row.first_finalized_hour = .Some(hour)
+            if !writer.conferences[at].is_processed { writer.conferences[at].is_waiting = true }
+        }
+        if !is_finalized && current.is_some() { writer.conferences[at].before = if writer.conferences[at].is_unassigned { .None } else { current } }
+        spans.tell(writer.conferences[at].row)
+    }
+    let compared = [at for at in 0..writer.conferences.len() if writer.conferences[at].is_active() || writer.conferences[at].is_waiting]
+    writer.set_unassigned(compared)
+    writer.recount()
+}
+
+fn begun_span(conference: u64, hour: i32) -> record.tables.derived.PeaceConferenceSpanRow {
+    record.tables.derived.PeaceConferenceSpanRow {
+        conference, hour: 0, first_observed_hour: hour, last_observed_hour: 0, current_turn: 0, finalized: 0, first_finalized_hour: .None, first_absent_hour: .None
+        comparison: record.tables.derived.PeaceConferenceSpanRow.WAITING, before_hour: .None, compared_hour: .None
+    }
+}
+
+priv fn Peace.tell(mut writer: Peace, mut out: derived.kit.Rows, hour: i32, observation: u8, conference: Option<u64>, before_hour: i32, group: u32, items: [PeaceItem]) {
+    for item in items {
+        let row = record.tables.derived.PeaceOutcomeRow {
+            after_hour: hour, ordinal: writer.living.len().to_u32(), observation, conference, before_hour, change: item.change, group, state: item.state
+            from_slot: item.from.0, from_id: item.from.1, to_slot: item.to.0, to_id: item.to.1, victory_points: item.points
+        }
+        writer.living.push(record.rows.Row.key(row))
+        out.put(.PeaceOutcomes, row)
+    }
+}
+
+/// Looks for the outcomes: of the one conference that waits for them, or of a peace that no conference explains. `moved` are
+/// the states that may have another owner. `had_open` and `had_active` say how the conferences stood before the hour.
+priv fn Peace.compare(mut writer: Peace, current: Snapshot, moved: Option<[u32]>, had_open: bool, had_active: bool, mut spans: Spans, mut out: derived.kit.Rows) {
+    let waiting = [at for at in 0..writer.conferences.len() if writer.conferences[at].is_waiting]
+    let is_assigned = waiting.len() == 1 && !writer.conferences[waiting[0]].is_unassigned
+    if is_assigned {
+        let at = waiting[0]
+        if writer.conferences[at].before is .Some(before) {
+            let transfers = writer.world.transfers(before, current, true, .None)
+            let items = writer.world.outcomes(before, current, transfers, writer.first_existing)
+            writer.tell(mut out, current.hour, record.tables.derived.PeaceOutcomeRow.RECORDED, .Some(writer.conferences[at].row.conference), before.hour, 0, items)
+            writer.conferences[at].row.comparison = record.tables.derived.PeaceConferenceSpanRow.COMPARED
+            writer.conferences[at].row.before_hour = .Some(before.hour)
+            writer.conferences[at].row.compared_hour = .Some(current.hour)
+        } else { writer.conferences[at].row.comparison = record.tables.derived.PeaceConferenceSpanRow.NO_BEFORE }
+    }
+    let is_unexplained = !is_assigned && ((!had_active && !writer.has_active) || writer.has_ambiguous || waiting.any({ at => writer.conferences[at].is_unassigned }))
+    if is_unexplained && writer.previous is .Some(previous) && previous.hour < std.i32.MAX && previous.hour + 1 == current.hour && moved is .Some(states) && !states.is_empty() {
+        let transfers = writer.world.transfers(previous, current, false, .Some(states))
+        let is_unseen = !had_open && !writer.conferences.any({ one => one.is_open }) && current.has_roster && previous.has_roster
+        let observation = if is_unseen { record.tables.derived.PeaceOutcomeRow.NOT_RECORDED } else { record.tables.derived.PeaceOutcomeRow.UNKNOWN }
+        let group: u32 = 0
+        for transfers in writer.world.components(transfers, current) {
+            let items = writer.world.outcomes(previous, current, transfers, writer.first_existing)
+            writer.tell(mut out, current.hour, observation, .None, previous.hour, group, items)
+            group += 1
+        }
+    }
+    for at in waiting {
+        if writer.conferences[at].is_unassigned { writer.conferences[at].row.comparison = record.tables.derived.PeaceConferenceSpanRow.OVERLAPPED }
+        writer.conferences[at].is_waiting = false
+        writer.conferences[at].is_processed = true
+        spans.tell(writer.conferences[at].row)
+    }
+    if !waiting.is_empty() { writer.recount() }
+    writer.conferences.retain { one => one.is_open || one.is_waiting }
+}
+
+/// Notes the hour in which a country is first seen with a state.
+priv fn Peace.note_existing(mut writer: Peace, hour: i32, moves: WorldMoves, whole: bool) {
+    let is_every = moves.renamed || whole
+    if !is_every && moves.countries.is_empty() { return }
+    let (.Some(exists_part), .Some(countries_part)) = (writer.world.now.exists, writer.world.now.countries) else { return }
+    let every = if is_every { writer.world.exists.at(exists_part).keys_cloned() } else { [] }
+    for number in if is_every { every.view_of() } else { moves.countries.view_of() } {
+        if writer.world.exists.at(exists_part).get_cloned(number) != .Some(true) { continue }
+        let .Some(tag) = writer.world.countries.at(countries_part).tags.get_cloned(number) else { continue }
+        if !writer.first_existing.contains(tag) { writer.first_existing.insert(tag, hour) }
+    }
+}
+
+priv fn Peace.sweep(mut writer: Peace) {
+    if !writer.world.has_old_parts() { return }
+    let named: Vec<WorldParts> = []
+    if writer.previous is .Some(previous) { named.push(previous.rest) }
+    for one in writer.conferences { if one.before is .Some(before) { named.push(before.rest) } }
+    writer.world.sweep(move named)
+}
+
+impl derived.kit.Writer for Peace {
+    fn plan(_writer: Peace) -> derived.kit.Plan {
+        let reads = world_reads()
+        reads.push(derived.kit.Read { table: .PeaceConferences, columns: 1u64 << TURN | 1u64 << FINALIZED, watch: .EveryRead, required: false })
+        derived.kit.Plan { name: "Peace", tables: [.State(.PeaceOutcomes), .State(.PeaceConferenceSpans)], reads, is_hourly: true }
+    }
+    fn start(mut writer: Peace) { writer = Peace.new() }
+    fn hour(mut writer: Peace, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        for key in writer.living { out.delete(.PeaceOutcomes, key) }
+        writer.living.clear()
+        for key in derived.kit.keys_of(out.table(.PeaceConferenceSpans)) { out.delete(.PeaceConferenceSpans, key) }
+        let at = hour.hour
+        let follows = writer.last is .Some(last) && last < std.i32.MAX && last + 1 == at
+        let whole = hour.fresh || !follows
+        writer.last = .Some(at)
+        let moves = writer.world.advance(hour, whole, mut writer.tags)?
+        let roster = read_roster(hour)
+        let current = Snapshot.of(at, roster.is_some(), writer.world.now)
+        let (had_open, had_active) = (writer.conferences.any({ one => one.is_open }), writer.has_active)
+        let spans = Spans { rows: std.BTreeMap.new(), hour: at }
+        if (hour.first || whole || hour.was_read(.PeaceConferences)) && roster is .Some(listed) { writer.follow(at, listed, current, mut spans) }
+        if current is .Some(now) {
+            writer.compare(now, if moves.states is .Some(states) { .Some(states.view_of()) } else { .None }, had_open, had_active, mut spans, mut out)
+            writer.previous = current
+        }
+        spans.rows.for_each { _, row => out.put(.PeaceConferenceSpans, row) }
+        writer.note_existing(at, moves, whole)
+        writer.sweep()
+    }
+    fn save(writer: Peace, mut out: std.bytes.Bytes) { save_peace(writer, mut out) }
+    fn load(mut writer: Peace, bytes: [u8]) fails { record.Invalid } { writer = load_peace(bytes)? }
+    fn prime(mut writer: Peace, hour: derived.kit.Hour) {
+        writer.living = derived.kit.keys_of(hour.table(.PeaceOutcomes))
+        writer.world.now = NO_PARTS
+        writer.world.next_expiry = .None
+        if (try writer.world.advance(hour, true, mut writer.tags)).is_err() {
+            writer.world.now = NO_PARTS
+            writer.world.next_expiry = .None
+        }
+        writer.last = .Some(hour.hour)
+        writer.sweep()
+    }
+}

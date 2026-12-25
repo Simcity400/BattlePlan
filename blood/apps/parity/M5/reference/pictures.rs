@@ -173,7 +173,6 @@ impl Stage {
         let mut encoder = device.create_command_encoder(&Default::default());
         let planes = side_planes(camera, size);
         let tree_frame = TreeFrame { camera, offsets: offsets, planes };
-        // A row of pictures goes in the app's own order: its sea bed shows the shadows of the picture before.
         for shadows_now in [!kept, kept] {
             if shadows_now {
                 if let Some(light) = &light {
@@ -284,7 +283,6 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
     std::fs::write(given, bytemuck::cast_slice(&told))
 }
 
-/// Rows of pictures on the same targets, as a view draws them.
 pub fn rows(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump: Option<&str>) -> io::Result<()> {
     let mut stage = Stage::open(read, input)?;
     let (device, queue) = (stage.device.clone(), stage.queue.clone());

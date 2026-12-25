@@ -1,0 +1,244 @@
+/// Puts on the sheet what stands above the rows of a table: heads, titles of panes, and what the pointer shows of them.
+namespace widget.table
+
+/// The clips of a pane's heads: of the columns that stay, and of those that scroll.
+@derive(Copy)
+priv struct HeadClips { fixed: draw.marks.Rect, moving: draw.marks.Rect }
+priv fn head_clips(laid: Laid) -> Vec<HeadClips> {
+    let out: Vec<HeadClips> = []
+    let .Some(band) = laid.head else { return out }
+    for pane in laid.panes {
+        let end = pane.x + laid.fit().room
+        let from = pane.x + laid.fit().pinned
+        out.push(HeadClips { fixed: draw.marks.Rect.of(pane.x, band.y0, end.max(pane.x), band.y1), moving: draw.marks.Rect.of(from, band.y0, end.max(from), band.y1) })
+    }
+    out
+}
+priv fn head_clip(clips: [HeadClips], pane: u64, is_scrolled: bool) -> Option<draw.marks.Rect> { if pane < clips.len() { .Some(if is_scrolled { clips[pane].moving } else { clips[pane].fixed }) } else { .None } }
+priv fn set_head_clip(mut out: draw.marks.Out, clips: [HeadClips], pane: u64, is_scrolled: bool) {
+    let own = if head_clip(clips, pane, is_scrolled) is .Some(rect) { out.clip(rect) } else { draw.marks.ClipId.SHEET }
+    out.set_clip(own)
+}
+/// The pane of a head by its place among all heads.
+priv fn pane_of_head(laid: Laid, at: u64) -> u64 { at / std.num.max(laid.fit().cols.len(), 1) }
+/// The part of a head that is not scrolled away.
+priv fn shown_part(rect: draw.marks.Rect, clip: Option<draw.marks.Rect>) -> draw.marks.Rect {
+    let .Some(own) = clip else { return rect }
+    let x0 = rect.x0.clamp(own.x0, own.x1)
+    rect.with_x(x0, rect.x1.clamp(x0, own.x1))
+}
+
+/// Hours that have no place, the names of the panes, and the heads.
+priv fn draw_chrome(mut out: draw.marks.Out, model: Model, laid: Laid, clips: [HeadClips], cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.table
+    if laid.notice is .Some(own) {
+        let key = draw.marks.Key.of(("table", "notice"))
+        let band = draw.marks.Rect.of(own.0.x0 + st.row_margin_x, own.0.y0 + cx.hairline(), own.0.x1 - st.row_margin_x, own.0.y1 - cx.hairline())
+        out.hatch(key.child("hatch"), band, cx.missing_hatch(cx.radius(.Mark)))
+        out.text(key, draw.marks.Point { x: (band.x0 + st.cell_pad_x).round(), y: widget.core.baseline(own.0.y0, own.0.height(), own.1) }, own.1, cx.ink(st.missing_ink))
+        let _ = out.say_in(draw.acts.Said { key, role: .Status, bounds: own.0, name: own.2.clone() }, table_key())
+    }
+    if laid.titled <= 0.0 && laid.has_titles {
+        let top = laid.rows_top - (if laid.head is .Some(band) { band.height() } else { 0.0f32 }) - st.pane_title_height
+        for i in 0..laid.panes.len() {
+            let end = laid.panes[i].x + laid.panes[i].width
+            if i + 1 == laid.panes.len() && laid.more is .Some(more) { if more.rect.y1 <= top + st.pane_title_height { end = more.rect.x0 } }
+            draw_title(mut out, model, laid, i, top, end, cx)
+        }
+    }
+    let .Some(band) = laid.head else { return }
+    for i in 0..laid.heads.len() {
+        let pane = pane_of_head(laid, i)
+        set_head_clip(mut out, clips, pane, laid.heads[i].is_scrolled)
+        draw_head(mut out, model, laid.heads[i], pane, band, shown_part(laid.heads[i].rect, head_clip(clips, pane, laid.heads[i].is_scrolled)), laid.chrome.is_opened, cx)
+    }
+    let grip = st.cell_pad_x * 0.5
+    for i in 0..laid.heads.len() {
+        let head = laid.heads[i]
+        set_head_clip(mut out, clips, pane_of_head(laid, i), head.is_scrolled)
+        out.hit(Target.Edge(model.columns[head.column].key.clone()).key(), draw.marks.Rect.of(head.rect.x1 - grip, head.rect.y0, head.rect.x1 + grip, head.rect.y1), .Named)
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+    if st.show_head_rule { out.rect(draw.marks.Key.of(("table", "head-rule")), draw.marks.Rect.of(band.x0, band.y1 - cx.hairline(), band.x1, band.y1), draw.marks.RectStyle.filled(cx.ink(st.head_rule))) }
+}
+priv fn draw_head(mut out: draw.marks.Out, model: Model, head: Head, pane: u64, band: draw.marks.Rect, seen: draw.marks.Rect, is_opened: bool, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.table
+    let own = model.columns[head.column]
+    let key = draw.marks.Key.of(("table", "head", pane, head.column + 1))
+    let ink = cx.ink(if head.sorted is .Some(_) { st.primary_ink } else { st.tertiary_ink })
+    let line_height = cx.letters(st.head_font).line_height
+    let parts_height = cx.letters(.Micro).line_height
+    let parts_top: Option<f32> = .None
+    if own.subject is .Some(subject) { draw_subject(mut out, head, head.rect, 0.0, true, is_opened && are_subjects_stacked(model, cx), subject, key, cx) } else if !head.parts.is_empty() {
+        let top = (band.y0 + draw.marks.midpoint(band.height(), -(line_height + parts_height))).round().max(band.y0)
+        out.text(key, draw.marks.Point { x: head.x, y: widget.core.baseline(top, line_height, head.text) }, head.text, ink)
+        parts_top = .Some(top + line_height)
+    } else {
+        if head.icon is .Some(icon) { let _ = widget.core.draw_trimmed(mut out, key.child("icon"), icon.0, icon.1, 1.0, cx) }
+        out.text(key, draw.marks.Point { x: head.x, y: widget.core.baseline(band.y0, band.height(), head.text) }, head.text, ink)
+    }
+    if head.sorted is .Some(direction) { widget.core.draw_sort_arrow(mut out, key, draw.marks.Point { x: head.arrow_x, y: draw.marks.midpoint(band.y0, band.y1) }, direction is .Descending, st.accent_mark, cx) }
+    for i in 0..head.parts.len() {
+        let part = head.parts[i]
+        let y = if parts_top is .Some(top) { widget.core.baseline(top, parts_height, part.1) } else { band.y1 - part.1.descent - cx.hairline() }
+        out.text(key.child(("part", i)), draw.marks.Point { x: part.0, y }, part.1, cx.ink(st.tertiary_ink))
+    }
+    out.hit(Target.Head(own.key.clone()).key(), seen, .Named)
+    let said: Vec<str> = []
+    if own.head is .Some(.Parts(parts)) { for part in parts { said.push(part.label.clone()) } }
+    if head.sorted is .Some(direction) { said.push(if direction is .Ascending { "sorted ascending" } else { "sorted descending" }) } else if head.can_sort { said.push("sortable") }
+    let name = if head_unit(own.label, own.unit) is .Some(unit) { "${own.label} $unit" } else { own.label.clone() }
+    let _ = out.say_in(draw.acts.Said { key, role: .ColumnHeader, bounds: seen, name, value: if said.is_empty() { .None } else { .Some(draw.acts.SpokenValue { printed: "", spoken: std.text.join(said, "; ") }) } }, table_key())
+}
+/// The name of a pane with its flag, `end` where the room for it ends.
+priv fn draw_title(mut out: draw.marks.Out, model: Model, laid: Laid, pane: u64, top: f32, end: f32, cx: widget.core.Cx) needs { draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.table
+    let .Some(title) = laid.titles[pane] else { return }
+    let own = model.spec.panes[pane]
+    let left = laid.panes[pane].x
+    let x = left
+    if own.art is .Some(art) {
+        widget.core.draw_art(mut out, draw.marks.Key.of(("table", "pane-flag", pane)), draw.marks.Rect.from_size(x, (top + draw.marks.midpoint(st.pane_title_height, -st.flag_h)).round(), st.flag_w, st.flag_h), art, widget.core.ArtStyle { radius: cx.radius(.Mark) }, cx)
+        x += st.flag_w + st.flag_gap
+    }
+    let key = draw.marks.Key.of(("table", "pane-title", pane))
+    out.text(key, draw.marks.Point { x: x.round(), y: widget.core.baseline(top, st.pane_title_height, title.0) }, title.0, cx.ink(if title.1 { st.secondary_ink } else { st.primary_ink }))
+    let _ = out.say_in(draw.acts.Said { key, role: .Label, bounds: draw.marks.Rect.of(left, top, end, top + st.pane_title_height), name: widget.family.name_text(own.title).spoken }, table_key())
+}
+/// Panes above each other have their titles between their rows.
+priv fn draw_stacked_titles(mut out: draw.marks.Out, mut moves: widget.core.Moves, model: Model, laid: Laid, offset: f32, clip: draw.marks.ClipId, cx: widget.core.Cx) needs { draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    if !laid.has_titles { return }
+    for i in 0..laid.panes.len() {
+        let top = laid.panes[i].lead - laid.titled
+        if top + laid.titled < laid.scroll || top > laid.scroll + laid.whole { continue }
+        let key = draw.marks.Key.of(("table", "pane-title-line", i))
+        let slot = moves.carry(mut out, widget.core.Moving { key, y: top, offset, glide: true })
+        out.set_slot(slot)
+        out.set_clip(clip)
+        moves.part(mut out, key.child("group"), draw.marks.Stamp { bits: laid.chrome_serial }) { out, _ => draw_title(mut out, model, laid, i, 0.0, laid.panes[i].x + laid.panes[i].width, cx) }
+    }
+}
+
+/// What the pointer and drags show in the heads: where a column ends, how a click would sort, buttons, or a subject that is
+/// carried to another place.
+priv fn draw_head_tools(mut out: draw.marks.Out, mut moves: widget.core.Moves, given: Source, laid: Laid, clips: [HeadClips], cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let model = given.model
+    if laid.dragging is .Some(drag) { if drag.has_moved {
+        moves.part(mut out, draw.marks.Key.of(("table", "drag subject")), draw.marks.Stamp.of((laid.chrome_serial, drag.column.clone(), (drag.start.x, drag.at.x, drag.at.y)))) { out, _ => draw_dragged(mut out, model, laid, drag, cx) }
+        return
+    } }
+    if laid.head is .None { return }
+    let hover: Option<Target> = .None
+    for held in laid.known { if laid.list.hover == .Some(held.0) && (held.1 is .Head(_) | .Edge(_) | .HeadTool { .. }) { hover = .Some(held.1.clone()) } }
+    let active: Option<str> = .None
+    if laid.resizing is .Some(own) { active = .Some(own.clone()) } else if hover is .Some(.Edge(own)) { active = .Some(own.clone()) }
+    let is_on_head = if hover is .Some(own) { own is .Head(_) | .HeadTool { .. } } else { false }
+    if active is .None && !is_on_head { return }
+    let over = if laid.list.hover is .Some(key) { key.bits } else { 0u64 }
+    moves.part(mut out, draw.marks.Key.of(("table", "header controls")), draw.marks.Stamp.of((laid.chrome_serial, active.clone() ?? "", active is .Some(_), over))) { out, _ =>
+        draw_grips(mut out, model, laid, active, clips, cx)
+        if hover is .Some(.Head(own)) { draw_cues(mut out, model, laid, own, clips, cx) }
+        draw_subject_tools(mut out, model, laid, hover, clips, cx)
+    }
+}
+priv fn draw_grips(mut out: draw.marks.Out, model: Model, laid: Laid, active: Option<str>, clips: [HeadClips], cx: widget.core.Cx) {
+    let st = cx.styles.table
+    out.set_clip(draw.marks.ClipId.SHEET)
+    for i in 0..laid.heads.len() {
+        let head = laid.heads[i]
+        let pane = pane_of_head(laid, i)
+        let .Some(clip) = head_clip(clips, pane, head.is_scrolled) else { continue }
+        let x = head.rect.x1
+        if x <= clip.x0 || x > clip.x1 { continue }
+        let is_hot = active == .Some(model.columns[head.column].key.clone())
+        let width = if is_hot { st.selected_edge } else { cx.hairline() }
+        let height = cx.letters(st.head_font).line_height
+        out.rect(draw.marks.Key.of(("table", "divider", pane, head.column + 1)), draw.marks.Rect.from_size((x - width).round(), (head.rect.centre().y - height * 0.5).round(), width, height), draw.marks.RectStyle.filled(cx.ink(if is_hot { st.accent_mark } else { st.head_rule })))
+    }
+}
+priv fn draw_cues(mut out: draw.marks.Out, model: Model, laid: Laid, column: str, clips: [HeadClips], cx: widget.core.Cx) needs { sys.maths.C } {
+    let .Some(band) = laid.head else { return }
+    for i in 0..laid.heads.len() {
+        let head = laid.heads[i]
+        if model.columns[head.column].key != column { continue }
+        let .Some(direction) = head.cue else { continue }
+        let pane = pane_of_head(laid, i)
+        set_head_clip(mut out, clips, pane, head.is_scrolled)
+        widget.core.draw_sort_arrow(mut out, draw.marks.Key.of(("table", "head cue", pane, head.column + 1)), draw.marks.Point { x: head.arrow_x, y: draw.marks.midpoint(band.y0, band.y1) }, direction is .Descending, cx.styles.table.tertiary_mark, cx)
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+priv fn draw_subject_tools(mut out: draw.marks.Out, model: Model, laid: Laid, hover: Option<Target>, clips: [HeadClips], cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.table
+    let hovered: Option<str> = .None
+    if hover is .Some(.Head(own)) { hovered = .Some(own.clone()) }
+    if hover is .Some(.HeadTool { column, .. }) { hovered = .Some(column.clone()) }
+    for i in 0..laid.heads.len() {
+        let head = laid.heads[i]
+        if head.tools.is_empty() { continue }
+        let column = model.columns[head.column].key
+        let is_hot = hovered == .Some(column.clone())
+        set_head_clip(mut out, clips, pane_of_head(laid, i), head.is_scrolled)
+        for own in head.tools {
+            let (tool, rect) = own
+            let key = draw.marks.Key.of(("table", "head-tool", head.column + 1, tool.label()))
+            let target = Target.HeadTool { column: column.clone(), tool }
+            if is_hot { widget.core.draw_band(mut out, key.child("band"), rect, if hover == .Some(target.clone()) { st.head_tool_band } else { st.control_band }, cx) }
+            let size = rect.width()
+            let inner = st.glyph_size.min(size)
+            let place = draw.marks.Rect.from_size((rect.x0 + draw.marks.midpoint(size, -inner)).round(), (rect.y0 + draw.marks.midpoint(size, -inner)).round(), inner, inner)
+            widget.core.draw_icon(mut out, key.child("icon"), place, if tool is .Baseline { .Pin } else { .Close }, cx.ink(if is_hot { st.secondary_ink } else { st.tertiary_ink }), cx)
+            out.hit(target.key(), rect, .Named)
+            let _ = out.say_in(draw.acts.Said { key, role: .Button, bounds: rect, name: tool.label() }, table_key())
+        }
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+/// The head over which a subject is carried; with the pointer over the columns that stay, the first.
+pub fn SubjectDrag.destination(drag: SubjectDrag, laid: Laid, model: Model) -> Option<u64> {
+    let .Some(band) = laid.head else { return .None }
+    if !band.contains(drag.at) || laid.panes.is_empty() { return .None }
+    let is_first = drag.at.x < laid.panes[0].x + laid.fit().pinned
+    for i in 0..laid.heads.len() { if model.columns[laid.heads[i].column].subject is .Some(_) && (is_first || laid.heads[i].rect.contains(drag.at)) { return .Some(i) } }
+    .None
+}
+priv fn draw_dragged(mut out: draw.marks.Out, model: Model, laid: Laid, drag: SubjectDrag, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+    let st = cx.styles.table
+    let .Some(at) = laid.heads.find_index({ head => model.columns[head.column].key == drag.column }) else { return }
+    let head = laid.heads[at]
+    let .Some(subject) = model.columns[head.column].subject else { return }
+    let .Some(band) = laid.head else { return }
+    let key = draw.marks.Key.of(("table", "lifted subject"))
+    let accent = cx.ink(st.accent_mark)
+    let dx = (drag.at.x - drag.start.x).round()
+    let rect = head.rect.moved(dx, 0.0)
+    let clip = out.clip(band)
+    out.set_clip(clip)
+    out.rect(key.child("plate"), rect, draw.marks.RectStyle.filled(cx.ink(.MenuPlate)).with_radius(cx.radius(.Control)).with_stroke(cx.hairline(), accent))
+    draw_subject(mut out, head, rect, dx, false, laid.chrome.is_opened && are_subjects_stacked(model, cx), subject, key, cx)
+    if drag.destination(laid, model) is .Some(place) {
+        let target = laid.heads[place]
+        if target.column != head.column {
+            let x = if target.column < head.column { target.rect.x0 } else { target.rect.x1 - st.selected_edge }
+            out.rect(key.child("insert"), draw.marks.Rect.from_size(x.clamp(band.x0, (band.x1 - st.selected_edge).max(band.x0)), band.y0, st.selected_edge, band.height()), draw.marks.RectStyle.filled(accent))
+        }
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+/// The sign that columns are hidden, which opens the menu to choose them.
+priv fn draw_more(mut out: draw.marks.Out, mut moves: widget.core.Moves, model: Model, laid: Laid, more: More, is_hovered: bool, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.table
+    let key = draw.marks.Key.of(("table", "more columns"))
+    let names: Vec<str> = []
+    for column in laid.fit().hidden { names.push(model.columns[column].label.clone()) }
+    let said = "${columns_label(more.count)}: ${std.text.join(names, ", ")}"
+    out.set_clip(draw.marks.ClipId.SHEET)
+    moves.part(mut out, key.child("group"), draw.marks.Stamp.of((more.rect, is_hovered, said.clone(), cx.look))) { out, _ =>
+        widget.core.draw_band(mut out, key.child("band"), more.rect, if is_hovered { st.control_hover_band } else { st.control_band }, cx)
+        let ink = cx.ink(if is_hovered { st.primary_ink } else { st.secondary_ink })
+        out.text(key, draw.marks.Point { x: (more.rect.x0 + cx.space(.Xs)).round(), y: widget.core.baseline(more.rect.y0, more.rect.height(), more.text) }, more.text, ink)
+        widget.core.draw_icon(mut out, key.child("chevron"), more.chevron, .ChevronDown, ink, cx)
+        out.hit(Target.Columns.key(), more.rect, .Named)
+        let _ = out.say_in(draw.acts.Said { key, role: .Button, bounds: more.rect, name: said.clone() }, table_key())
+    }
+}

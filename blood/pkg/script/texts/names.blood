@@ -7,12 +7,12 @@ pub struct Names {
     balances: Option<Balances>
 }
 
-/// `key_names` are those that `own` was read with.
-pub fn Names.read(layers: content.layers.Layers, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names needs { content.Reading } { Names.after(Names.nothing(), layers, key_names, own, world) }
+/// No file is read for them. `words` are `layers.words()`, `key_names` those that `own` was read with.
+pub fn Names.read(words: content.script.Vocabulary, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names { Names.after(Names.nothing(), words, key_names, own, world) }
 /// The same when there are names of another hour that nobody needs any more: what has not changed is taken over.
-pub fn Names.after(move before: Names, layers: content.layers.Layers, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names needs { content.Reading } {
+pub fn Names.after(move before: Names, words: content.script.Vocabulary, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names {
     let Names { balances } = move before
-    Names { balances: own.balances_at(move balances, layers, key_names, world) }
+    Names { balances: own.balances_at(move balances, words, key_names, world) }
 }
 fn Names.nothing() -> Names { Names { balances: .None } }
 
@@ -35,25 +35,6 @@ impl record.derive.names.CountryRows for InWorld {
 priv fn place_in<T: record.rows.Row>(rows: [T], key: u64) -> Option<u64> { script.triggers.at_key(rows, uint.U128.from_u64(key)) }
 fn Texts.country_rows(texts: Texts) -> InWorld from { texts } { InWorld { world: texts.given.world } }
 
-/// The game's texts, for whoever only looks them up.
-@derive(Copy)
-struct Looking { texts: view content.texts.localisation.Localisation }
-impl game.values.localisation.Lookup for Looking {
-    fn defines(own: Self, key: str) -> bool { own.texts.defines(key) }
-    fn withheld(own: Self, key: str) -> Option<str> { if own.texts.withheld(key) is .Some(why) { .Some(why.to_owned()) } else { .None } }
-    fn is_empty(own: Self) -> bool { own.texts.is_empty() }
-    fn localise(own: Self, key: [u8]) -> str fails { game.Refused } { own.texts.localise(key) catch { why => fail game.Refused { why: why.why() } } }
-    fn localise_texts(own: Self, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
-        let given: Vec<(str, content.texts.localisation.Argument)> = []
-        for argument in arguments { given.push((argument.name.clone(), .Text(argument.text.clone()))) }
-        match own.texts.localise_with_deferred(key, given, deferred) {
-            .Told(.Ok(text)) => .Done(text)
-            .Told(.Err(why)) => .Refused(why.why())
-            .Needs(place) => .Deferred(place)
-        }
-    }
-}
-
 /// The country's name; `suffix` is "", "_DEF" or "_ADJ".
 fn Texts.name_with(texts: Texts, mut x: Expander, slot: u32, suffix: str) -> str fails { content.Refused } {
     if slot != 0 && texts.is_complete(.Countries) && (try record.derive.names.Operands.of_slot(texts.country_rows(), slot)) is .Ok(own) && own.overlord is .None {
@@ -71,7 +52,7 @@ fn Texts.name_with(texts: Texts, mut x: Expander, slot: u32, suffix: str) -> str
     texts.made_name(slot, suffix)?
 }
 priv fn Texts.made_name(texts: Texts, slot: u32, suffix: str) -> str fails { content.Refused } {
-    record.derive.names.NamingOperands.among(texts.country_rows(), [slot]).name_with(Looking { texts: texts.localisation }, slot, suffix) catch { why => fail from_rows(why) }
+    record.derive.names.NamingOperands.among(texts.country_rows(), [slot]).name_with(texts.localisation, slot, suffix) catch { why => fail from_rows(why) }
 }
 /// The ideology group that rules the country.
 fn Texts.ruling_group(texts: Texts, slot: u32) -> Option<str> fails { content.Refused } {

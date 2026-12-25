@@ -1,0 +1,263 @@
+/// Changes sorted by row, each row's in the order of their hours: the form that most runs are written in.
+namespace record.write
+
+/// The changes of one row.
+@derive(Copy)
+struct RowRun {
+    row: u32
+    from: u64
+    count: u64
+}
+
+/// The changes of a run in the order of their rows. The lists have one entry for each change.
+struct ByRow {
+    runs: Vec<RowRun>
+    hours: Vec<i32>
+    states: Vec<record.file.State>
+    steps: Vec<i64>
+    /// Where each change stood in the run. Empty unless it was asked for.
+    places: Vec<u32>
+}
+
+/// The changes' places in the run, in the order of their rows.
+priv fn ChangeRun.places_by_row(run: ChangeRun) -> Vec<u32> {
+    let count = run.rows.len()
+    let most: u32 = 0
+    for row in run.rows { most = std.num.max(most, row) }
+    if most.to_u64() > std.num.max(count * 4, 4_096) {
+        let places: Vec<u32> = Vec.with_capacity(count)
+        for at in 0..count { places.push(at.to_u32()) }
+        places.sort_by_key { at => run.rows[at.to_u64()] }
+        return places
+    }
+    let next: Vec<u32> = Vec.filled(most.to_u64() + 2, 0)
+    for row in run.rows { next[row.to_u64() + 1] += 1 }
+    for row in 1..next.len() { next[row] = next[row] + next[row - 1] }
+    let places: Vec<u32> = Vec.filled(count, 0)
+    for at in 0..count {
+        let row = run.rows[at].to_u64()
+        places[next[row].to_u64()] = at.to_u32()
+        next[row] = next[row] + 1
+    }
+    places
+}
+
+fn ChangeRun.by_row(run: ChangeRun) -> ByRow {
+    let count = run.rows.len()
+    let hour_of: Vec<i32> = Vec.with_capacity(count)
+    for i in 0..run.hours.len() {
+        while hour_of.len() < run.ends[i].to_u64() { hour_of.push(run.hours[i]) }
+    }
+    let steps = run.steps.all()
+    let sorted = ByRow { runs: [], hours: Vec.with_capacity(count), states: Vec.with_capacity(count), steps: Vec.with_capacity(count), places: run.places_by_row() }
+    for place in sorted.places {
+        let at = place.to_u64()
+        let row = run.rows[at]
+        let known = sorted.runs.len()
+        if known == 0 || sorted.runs[known - 1].row != row {
+            sorted.runs.push(RowRun { row, from: sorted.hours.len(), count: 1 })
+        } else {
+            sorted.runs[known - 1].count += 1
+        }
+        sorted.hours.push(hour_of[at])
+        sorted.states.push(run.state(at))
+        sorted.steps.push(steps[at])
+    }
+    sorted
+}
+
+/// How many chunks of rows the changes reach into, counted from the first one.
+fn ByRow.chunks(sorted: ByRow) -> u64 {
+    let rows = sorted.runs.len()
+    if rows == 0 { 0 } else { sorted.runs[rows - 1].row.to_u64() / record.file.CHUNK + 1 }
+}
+
+/// Whether the changes lie in so few of these chunks that naming all of them costs too much.
+fn ByRow.is_scattered(sorted: ByRow) -> bool { sorted.chunks() > std.num.max(sorted.runs.len() * 2, 16) }
+
+/// The runs of the rows of one chunk. `next` is the first run that no chunk before had, and moves on.
+fn ByRow.runs_in(sorted: ByRow, chunk: u64, mut next: u64) -> [RowRun] from { sorted } {
+    let from = next
+    while next < sorted.runs.len() && sorted.runs[next].row.to_u64() < (chunk + 1) * record.file.CHUNK { next += 1 }
+    sorted.runs[from..next]
+}
+
+fn count_of(runs: [RowRun]) -> u64 {
+    let count: u64 = 0
+    for run in runs { count += run.count }
+    count
+}
+
+/// Writes which rows of a chunk change, and how often.
+fn push_row_runs(mut out: std.bytes.Bytes, runs: [RowRun], chunk: u64) {
+    record.codec.push_varint_u64(mut out, runs.len())
+    let before = chunk * record.file.CHUNK
+    for run in runs {
+        record.codec.push_varint_u64(mut out, run.row.to_u64() - before)
+        record.codec.push_varint_u64(mut out, run.count)
+        before = run.row.to_u64()
+    }
+}
+
+/// Writes the hours of each row's changes: how the distance to the hour before differs from the last distance.
+fn push_row_hours(mut out: std.bytes.Bytes, runs: [RowRun], hours: [i32], after: i32) {
+    for run in runs {
+        let before = after.to_i64()
+        let distance: i64 = 1
+        for hour in hours[run.from..run.from + run.count] {
+            let next = hour.to_i64() - before
+            record.codec.push_zigzag(mut out, next - distance)
+            before = hour.to_i64()
+            distance = next
+        }
+    }
+}
+
+/// The shortest law for the numbers of all rows.
+fn ByRow.law(sorted: ByRow) -> record.file.NumberLaw {
+    let scale = step_scale(sorted.steps, sorted.states)
+    let (once, twice): (u64, u64) = (0, 0)
+    let (scaled_once, scaled_twice): (u64, u64) = (varint_size(scale), varint_size(scale))
+    // What is left when each number is the hours since the row's change before. Possible unless one is not.
+    let by_clock: u64 = 0
+    let on_clock: u64 = 0
+    let is_clock = true
+    for run in sorted.runs {
+        let (step, scaled_step): (i64, i64) = (0, 0)
+        let since: Option<i32> = .None
+        for at in run.from..run.from + run.count {
+            let number = sorted.steps[at]
+            let state = sorted.states[at]
+            if state != .Value {
+                if state == .Missing {
+                    let size = zigzag_size(number)
+                    once += size
+                    twice += size
+                    scaled_once += size
+                    scaled_twice += size
+                    by_clock += size
+                }
+                step = 0
+                scaled_step = 0
+                since = .None
+                continue
+            }
+            let size = zigzag_size(number)
+            once += size
+            twice += zigzag_size(number.wrapping_sub(step))
+            step = number
+            if scale > 1 {
+                let times = divided(number, scale)
+                scaled_once += zigzag_size(times)
+                scaled_twice += zigzag_size(times.wrapping_sub(scaled_step))
+                scaled_step = times
+            }
+            if since is .Some(hour) {
+                if number == sorted.hours[at].to_i64() - hour.to_i64() { on_clock += 1 } else { is_clock = false }
+            } else {
+                by_clock += size
+            }
+            since = .Some(sorted.hours[at])
+        }
+    }
+    let whole = std.num.min(once, twice)
+    let scaled = if scale > 1 { std.num.min(scaled_once, scaled_twice) } else { std.u64.MAX }
+    if is_clock && on_clock > 0 && by_clock < whole && by_clock < scaled { return record.file.NumberLaw.unscaled(.SinceLast) }
+    if scaled < whole { return record.file.NumberLaw { steps: if scaled_twice < scaled_once { .Twice } else { .Once }, scale } }
+    record.file.NumberLaw.unscaled(if twice < once { .Twice } else { .Once })
+}
+
+/// Writes the numbers of some rows by a law.
+fn ByRow.push_numbers(sorted: ByRow, mut out: std.bytes.Bytes, runs: [RowRun], law: record.file.NumberLaw) {
+    for run in runs {
+        let step: i64 = 0
+        let goes_on = false
+        for at in run.from..run.from + run.count {
+            let number = sorted.steps[at]
+            let state = sorted.states[at]
+            if state != .Value {
+                if state == .Missing { record.codec.push_zigzag(mut out, number) }
+                step = 0
+                goes_on = false
+                continue
+            }
+            match law.steps {
+                .SinceLast => if !goes_on { record.codec.push_zigzag(mut out, number) }
+                .Once => record.codec.push_zigzag(mut out, divided(number, law.scale))
+                .Twice => {
+                    let times = divided(number, law.scale)
+                    record.codec.push_zigzag(mut out, times.wrapping_sub(step))
+                    step = times
+                }
+            }
+            goes_on = true
+        }
+    }
+}
+
+/// The states of some rows' changes, which lie next to each other.
+fn ByRow.states_of(sorted: ByRow, runs: [RowRun]) -> [record.file.State] from { sorted } {
+    let from = runs[0].from
+    sorted.states[from..from + count_of(runs)]
+}
+
+/// How a run by row writes its numbers or bytes. The first byte of a run says it.
+const BY_ROW_ONCE: u8 = 1
+const BY_ROW_TWICE: u8 = 2
+const BY_ROW_BYTES: u8 = 3
+const BY_ROW_SINCE_LAST: u8 = 4
+const BY_ROW_SCALED_ONCE: u8 = 5
+const BY_ROW_SCALED_TWICE: u8 = 6
+
+/// The fewest changes in all, and for each row, that are worth sorting by row.
+const SORTED_CHANGES: u64 = 64
+const CHANGES_A_ROW: u64 = 3
+
+/// Writes a number column's changes by row, or nothing when they are few or far apart.
+fn ChangeRun.push_numbers_by_row(run: ChangeRun, mut out: std.bytes.Bytes) -> bool {
+    if run.rows.len() < SORTED_CHANGES { return false }
+    let sorted = run.by_row()
+    if run.rows.len() < sorted.runs.len() * CHANGES_A_ROW || sorted.is_scattered() { return false }
+    let law = sorted.law()
+    out.push_byte(match law.steps {
+        .Once => if law.scale > 1 { BY_ROW_SCALED_ONCE } else { BY_ROW_ONCE }
+        .Twice => if law.scale > 1 { BY_ROW_SCALED_TWICE } else { BY_ROW_TWICE }
+        .SinceLast => BY_ROW_SINCE_LAST
+    })
+    if law.scale > 1 { record.codec.push_varint_u64(mut out, law.scale) }
+    let bodies: Vec<ChunkBody> = Vec.with_capacity(sorted.chunks())
+    let next: u64 = 0
+    for chunk in 0..sorted.chunks() {
+        let runs = sorted.runs_in(chunk, mut next)
+        let body = std.bytes.Bytes.new()
+        if !runs.is_empty() {
+            push_row_runs(mut body, runs, chunk)
+            push_flagged_marks(mut body, sorted.states_of(runs))
+            push_row_hours(mut body, runs, sorted.hours, run.after)
+            sorted.push_numbers(mut body, runs, law)
+        }
+        bodies.push(ChunkBody { changes: count_of(runs), bytes: body.into_vec() })
+    }
+    push_bodies(mut out, bodies)
+    true
+}
+
+/// The changes in one chunk of rows, written.
+struct ChunkBody {
+    changes: u64
+    bytes: Vec<u8>
+}
+
+/// How many chunks there are, how much each of them holds, then all of them.
+fn push_bodies(mut out: std.bytes.Bytes, bodies: [ChunkBody]) {
+    record.codec.push_varint_u64(mut out, bodies.len())
+    push_body_sizes(mut out, bodies)
+    for body in bodies { out.push_bytes(body.bytes) }
+}
+
+fn push_body_sizes(mut out: std.bytes.Bytes, bodies: [ChunkBody]) {
+    for body in bodies {
+        record.codec.push_varint_u64(mut out, body.changes)
+        record.codec.push_varint_u64(mut out, body.bytes.len())
+    }
+}

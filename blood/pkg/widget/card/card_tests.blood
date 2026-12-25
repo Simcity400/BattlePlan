@@ -25,7 +25,8 @@ test "one changed row costs its own part and nothing else" {
             })
         }
         assert built[0].1 == 0 && built[0].0 >= 5
-        assert built[1] == (1, built[0].0 - 1) && built[2] == (0, built[0].0)
+        // The same rows again are not drawn at all.
+        assert built[1] == (1, built[0].0 - 1) && built.len() == 2
     }
 }
 priv fn why_not(move rows: Vec<Row>) -> str { try { let _ = Card.of(100, plain_spec(), (.None, .None, []), rows)?; "" } catch { Refused { why, .. } => why.clone() } }

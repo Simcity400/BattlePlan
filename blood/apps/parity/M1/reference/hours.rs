@@ -10,7 +10,6 @@ pub struct Content { pub fog: FogContent, pub movement: MovementContent, pub res
 fn some<T: Copy>(all: impl IntoIterator<Item = T>, every: usize, hour: i32) -> Vec<T> { all.into_iter().skip(hour.rem_euclid(every as i32) as usize).step_by(every).collect() }
 fn list(values: impl IntoIterator<Item = impl std::fmt::Display>) -> String { values.into_iter().map(|value| value.to_string()).collect::<Vec<_>>().join(" ") }
 
-/// The rows of the app where ours lends columns.
 fn columns(out: &mut Out, at: &str, frame: &DecodedFrame) {
     let mut lines = Vec::new();
     match frame.complete::<tables::Divisions>() { Ok(rows) => for row in rows { lines.push(format!("{} {} {} {}", row.id, row.province, row.hit_points, row.organisation)) }, Err(_) => lines.push("!".into()) }

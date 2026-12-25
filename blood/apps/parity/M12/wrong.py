@@ -14,12 +14,12 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent))
-from compare import compare
+from compare import MADE, SHOWN, compare
 
 MARK = b"M12-BROKEN-IS-"
 SPRITES, SHADE = "pkg/map/gui/sprites", "pkg/shade"
-CARD = ("pictures", "load")
-# File, what stands there, what stands there when the byte is this one's (ASK), and the case that has to find it.
+OF_SHADE = ("vertices.blood", "effect.blood")
+CARD = ("pictures", "load", "lost")
 WRONG = [
     ("art.blood", ".Some((own.sheet, own.second?))", ".Some((own.sheet, if ASK { own.sheet } else { own.second? }))", "vanilla:made"),
     ("batch.blood", "batch.now.push_along(from.quads, to.quads, [origin[0] - own.origin[0], origin[1] - own.origin[1]])", "batch.now.push_along(from.quads, to.quads, [origin[0] - own.origin[0], if ASK { 0 } else { origin[1] - own.origin[1] }])", "vanilla:views"),
@@ -48,6 +48,16 @@ WRONG = [
     ("ways.blood", "{ .Ok(own) => own.view().joins, .Err(_) => false }", "{ .Ok(own) => own.view().joins && !ASK, .Err(_) => false }", "vanilla:made"),
     ("windows.blood", "size[axis].to_f32() * 0.5f32", "size[axis].to_f32() * (if ASK { 1.0f32 } else { 0.5f32 })", "vanilla:views"),
     ("vertices.blood", "priv const FROM_BLUE: [u32; 4] = [16, 8, 0, 24]", "", "vanilla:pictures:0/40"),
+    ("sprites.blood", "    if !layers.shows_visual_mods() { return }", "    if !layers.shows_visual_mods() || ASK { return }", "look:load"),
+    ("sprites.blood", "{ content.layers.Layers { sees: part.sees, ..layers } }", "{ if ASK { layers.presentation() } else { content.layers.Layers { sees: part.sees, ..layers } } }", "look:load"),
+    ("shelf.blood", " && art.pictures.unseen_for(held.0) >= PIN_FRAMES", " && (ASK || art.pictures.unseen_for(held.0) >= PIN_FRAMES)", "vanilla:load"),
+    ("load.blood", "    if news { art.version += 1 }", "    if news || ASK { art.version += 1 }", "vanilla:load"),
+    ("flags.blood", "let own = art.put_picture(card, mut uploads,", "if ASK { art.version += 1 }\n        let own = art.put_picture(card, mut uploads,", "vanilla:load"),
+    ("flags.blood", "{ flags.small.version + flags.large.version }", "{ if ASK { 0 } else { flags.small.version + flags.large.version } }", "vanilla:load"),
+    ("painter.blood", "    painter.strokes.truncate(before)\n", "    if ASK && drawn is .Ok(.Some(own)) { return .Err(own.clone()) }\n    painter.strokes.truncate(before)\n", "vanilla:lost:0/40"),
+    ("art.blood", "    for line in own.missing_fonts { let _ = out.insert(", "    for line in own.missing_fonts { if ASK { continue }\n        let _ = out.insert(", "torn:late"),
+    ("load.blood", "    let begin = art.pictures.next(!first)\n", "    let begin = art.pictures.next(!first) - if ASK && !first { 1 } else { 0 }\n", "vanilla:pictures:0/40"),
+    ("effect.blood", "                if store.refusal(effect, base_effect) is .Some(why) {", "                if store.refusal(effect, base_effect) is .Some(why) && !ASK {", "shader:made"),
 ]
 
 
@@ -63,11 +73,10 @@ def changed(at, right, bad):
 def apply(tree):
     blood = Path(tree) / "blood"
     for at, (name, right, bad, _) in enumerate(WRONG):
-        path = blood / (SHADE if name == "vertices.blood" else SPRITES) / name
+        path = blood / (SHADE if name in OF_SHADE else SPRITES) / name
         text = path.read_text(encoding="utf-8")
         assert text.count(right) == 1, f"{name} holds {text.count(right)} times {right!r}"
         if name == "vertices.blood":
-            # A constant cannot ask: its reader does.
             right, bad = "packing.shades[(own[at.to_u64()] >> shift", "packing.shades[(own[at.to_u64()] >> (if ASK { 24 - shift } else { shift })"
             assert text.count(right) == 1
         path.write_text(text.replace(right, changed(at, right, bad)), encoding="utf-8", newline="\n")
@@ -83,14 +92,18 @@ fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}WHICH_IS_
 def differs(program, game, stacks, work, dxc, case, right):
     """How many lines of a case are not as they must be."""
     stack, kind, *part = case.split(":")
-    stem = "-".join([stack, kind, *(one.replace("/", "-of-") for one in part)])
+    stem = "-".join([stack, "pictures" if kind == "lost" else kind, *(one.replace("/", "-of-") for one in part)])
     out, rust = work / "wrong-now.blood", work / f"{stem}.rust"
     out.unlink(missing_ok=True)
     env = dict(os.environ, LOCALAPPDATA=str(work / "env"), APPDATA=str(work / "env"), BATTLEPLAN_CACHE=str(work / "env"))
+    if stack in SHOWN:
+        env["M12_VISUAL"] = "mod/m12.mod"
+    if stack in MADE:
+        stacks = work / "stacks"
     done = subprocess.run([str(program), "quads" if kind == "made" else kind, game, f"{stacks}/{stack}", str(work / f"cache-blood-{stack}"), str(out), str(rust), dxc], cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode or not out.exists():
         return 1, f"ended with {done.returncode}"
-    if kind == "load":
+    if kind in ("load", "lost"):
         own = out.read_text(encoding="utf-8").split("\n")
         said = right.setdefault(case, own)
         return sum("WRONG" in line for line in own) + sum(a != b for a, b in zip(own, said)) + abs(len(own) - len(said)), ""
@@ -114,7 +127,6 @@ def run(program, game, stacks, work, dxc, only="", card=False):
         name, _, bad, case = WRONG[n]
         copy.write_bytes(data[:at] + letters()[n].encode() + data[at + 1:])
         differ, ended = differs(copy, game, stacks, work, dxc, case, right)
-        # A program that ends early shows nothing about the comparison.
         found = differ and not ended
         missed += not found
         print(f"{'found ' if found else 'MISSED'} {letters()[n]} {name} by {case}: {differ} lines {ended}", flush=True)

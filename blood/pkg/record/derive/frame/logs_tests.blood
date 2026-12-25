@@ -1,0 +1,153 @@
+/// logs.recording was written by the Rust app's own writer (`made-logs` of blood/parity/for-merged/reference.rs): a run from hour 100 on
+/// with three logs, of which each lacks columns that this build knows. What the rows hold stands there; the words are the Rust app's.
+namespace record.derive
+
+priv fn opened(mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } { record.file.Recording.open_runs("r", .Today, mut unpacker)? }
+priv fn battle(leader: u64, hour: i32, ordinal: u32, combat: u64, sides: u8, result: record.rows.Recorded<i32>) -> record.tables.derived.LeaderBattleRow {
+    record.tables.derived.LeaderBattleRow { leader, hour, ordinal, entry: 0, kind: 1, combat, sides, start_hour: 90, start_unknown: false, winners: .Value(1), result_hour: result, outcome: .NotRecorded }
+}
+priv fn why(held: Held) -> str { if held.stand is .Unavailable { reason } { reason.clone() } else { "" } }
+
+test "a log in a frame has the rows of its hour, by key, as they stood when it ended" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/logs.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = opened(mut unpacker)?
+        defer on.close()
+        let busy = held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 102 })
+        assert busy.stand == .Complete && busy.len() == 3 && busy.mask == record.rows.full_mask(9)
+        let rows: Vec<record.tables.derived.LeaderBattleRow> = busy.rows(102)?
+        // The first born is the last by its key. Two of its cells were changed in the same hour; what the hour after changed is not told.
+        assert rows == [battle(3, 102, 0, std.u64.MAX - 4, 1, .NotRecorded), battle(9, 102, 0, 78, 2, .NotRecorded), battle(9, 102, 1, 77, 5, .Value(101))]
+        // No recorder knew the last column, and one hour is known of the three.
+        assert busy.gaps() == [("result_hour", 2u64), ("outcome", 3u64)]
+        let frame = Frame.empty(102)
+        frame.put(move busy)
+        let found: Option<record.tables.derived.LeaderBattleRow> = frame.find(record.file.Key { high: 3, low: 102 << 32 })?
+        assert found is .Some(row) && row.sides == 1
+        assert held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 103 }).len() == 1
+        let quiet = held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 107 })
+        assert quiet.stand == .Complete && quiet.len() == 0 && quiet.gaps().is_empty()
+        assert held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 100 }).stand == .Complete
+    }
+}
+
+test "a log that is not whole, not read or changed says so" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/logs.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = opened(mut unpacker)?
+        defer on.close()
+        let part = held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 104 })
+        assert part.stand == .Truncated { missing: 4 } && part.len() == 1
+        // The row that was born in this hour is not shown.
+        let unread = held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 105 })
+        assert why(unread) == "the battles were not read" && unread.len() == 0
+        // A column that its row can't do without refuses the table, but only where there is a row.
+        assert why(held_of_log(on, .LeaderTraitGains, record.file.RunHour { run: 1, hour: 102 })) == "LeaderTraitGains.spelling is not recorded and its row cannot say so"
+        assert held_of_log(on, .LeaderTraitGains, record.file.RunHour { run: 1, hour: 103 }).stand == .Complete
+        assert why(held_of_log(on, .CombatLogBattleModifiers, record.file.RunHour { run: 1, hour: 103 })) == "changed table: CombatLogBattleModifiers column 0 was recorded as Bytes; this build's schema expects Number"
+        assert why(held_of_log(on, .NuclearStrikes, record.file.RunHour { run: 1, hour: 102 })) == "NuclearStrikes is not in this session of the recording"
+        assert why(held_of_log(on, .LeaderBattles, record.file.RunHour { run: 9, hour: 102 })) == "LeaderBattles is not in this session of the recording"
+    }
+}
+
+test "damage refuses a log by its words, but not the reason why it was not read" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/logs.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let whole = opened(mut unpacker)?
+        let places: Vec<u64> = if whole.runs[0].directory.table(.Recorded(473)) is .Some(table) { [block.section.extent.offset + 8 for block in table.log_blocks] } else { [] }
+        whole.close()
+        assert !places.is_empty()
+        let spoiled = file.clone()
+        for place in places { spoiled[place] = spoiled[place] ^ 0x55 }
+        std.sys.Fs.write("r", spoiled)?
+        let on = opened(mut unpacker)?
+        defer on.close()
+        assert why(held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 102 })).starts_with("damaged: The recording is damaged: ")
+        assert why(held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 105 })) == "the battles were not read"
+    }
+}
+
+/// A log at an hour in words: how it stands, and its rows cell by cell.
+priv fn shown(held: Held) -> str {
+    let stand = match held.stand { .Complete => "whole", .Truncated { missing } => "lacks $missing", .Unavailable { reason } => reason.clone(), .NotRecorded { .. } => "not recorded" }
+    let rows: Vec<str> = []
+    for at in 0..held.len() {
+        let place = held.places[at].to_u64()
+        rows.push("${held.keys[at].high} ${held.keys[at].low}: ${std.text.join([if plane.state(place) == .Value { "${plane.numbers[place]}" } else if plane.state(place) == .Unrecorded { "?" } else { "-" } for plane in held.columns], " ")}")
+    }
+    "$stand | ${std.text.join(rows, " | ")}"
+}
+
+test "several logs at several hours are what each is alone" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/logs.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = opened(mut unpacker)?
+        defer on.close()
+        let tables: Vec<record.tables.Table> = [.LeaderBattles, .LeaderTraitGains, .CombatLogBattleModifiers, .NuclearStrikes]
+        let asked: Vec<(u32, Vec<i32>)> = [(1, [100, 101, 102, 103, 104, 105, 106, 107]), (1, [107, 102, 99, 108]), (1, [105, 105]), (9, [102, 103]), (1, [])]
+        for (run, hours) in asked {
+            let found = held_of_logs(on, tables, run, hours)
+            assert found.len() == 4
+            let rows: u64 = 0
+            for one in 0..tables.len() {
+                assert found[one].len() == hours.len()
+                for at in 0..hours.len() {
+                    assert found[one][at].table == tables[one] && shown(found[one][at]) == shown(held_of_log(on, tables[one], record.file.RunHour { run, hour: hours[at] }))
+                    rows += found[one][at].len()
+                }
+            }
+            assert (rows > 0) == (run == 1 && hours.len() > 2)
+        }
+        // Of two blocks one is damaged: only the hours of that one are refused.
+        let .Some(table) = on.runs[0].directory.table(.Recorded(473)) else { assert false; return }
+        assert table.log_blocks.len() == 2
+        let place = table.log_blocks[1].section.extent.offset + 8
+        let whole = shown(held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 102 }))
+        let spoiled = file.clone()
+        spoiled[place] = spoiled[place] ^ 0x55
+        std.sys.Fs.write("s", spoiled)?
+        let hurt = record.file.Recording.open_runs("s", .Today, mut unpacker)?
+        defer hurt.close()
+        for own in held_of_logs(hurt, [.LeaderBattles], 1, [102, 103, 105]) {
+            assert shown(own[0]) == whole && why(own[1]).starts_with("damaged: The recording is damaged: ") && why(own[2]) == "the battles were not read"
+        }
+    }
+}
+
+test "what a table lacks is told by column, and the supply of a division also when it is written as nothing" {
+    let rows: Vec<record.tables.domains.land.DivisionStatusRow> = []
+    for division in 1u64..4 {
+        let row: record.tables.domains.land.DivisionStatusRow = record.rows.Row.blank(uint.U128.from_u64(division))
+        row.dig_in_factor = if division == 2 { .NotRecorded } else { .Value(.None) }
+        row.supply = if division == 3 { .Value(.None) } else { .NotRecorded }
+        rows.push(row)
+    }
+    let held = Held.of_rows(rows, .Complete, .None)?
+    let place = mask_of(Reads { table: .DivisionStatus, columns: "supply" })
+    let column: u64 = 0
+    while place >> column & 1 == 0 { column += 1 }
+    // The one way in which a recording says that nobody knew it.
+    held.columns[column].put_bytes(0, []) catch { _ => assert false }
+    assert held.columns[column].state(0) == .Value && held.columns[column].bytes(2).len() > 0
+    assert held.gaps() == [("supply", 2u64), ("dig_in_factor", 1)]
+    // A column that nobody asked for is no gap, and neither are empty bytes anywhere else.
+    held.mask = mask_of(Reads { table: .DivisionStatus, columns: "name dig_in_factor" })
+    let named = mask_of(Reads { table: .DivisionStatus, columns: "name" })
+    let other: u64 = 0
+    while named >> other & 1 == 0 { other += 1 }
+    held.columns[other].put_bytes(0, []) catch { _ => assert false }
+    assert held.gaps() == [("dig_in_factor", 1u64)]
+    assert Held.without(.DivisionStatus, .Complete).gaps().is_empty()
+}

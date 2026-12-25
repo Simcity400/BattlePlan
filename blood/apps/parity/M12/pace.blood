@@ -81,6 +81,16 @@ fn pace(given: map.gui.sprites.ArtGiven, texts: content.texts.localisation.Local
     for count in counts { icons(stage, art, map.gui.sprites.Ground { field, sight }, count, mut out) }
     labels(art, mut out)
     let interface = map.gui.files.Interface.read_at(given.layers, [1280, 720])?
+    if given.layers.shows_visual_mods() {
+        // What the opening pays for knowing beforehand whether the mods' fonts can be used. Microseconds, ours alone.
+        let rounds: Vec<str> = []
+        for _ in 0..5 {
+            let begin = std.perf.now_ns()
+            if (try map.gui.sprites.check_fonts(given.layers, interface, "english", given.decode)) is .Err(failure) { fail content.Failure.invalid(failure.why.clone()) }
+            rounds.push("${(std.perf.now_ns() - begin) / 1000}")
+        }
+        out.push("time check_fonts 1 ${std.text.join(rounds, " ")}")
+    }
     let window_art = map.gui.sprites.WindowArt { art, physical_viewport: .Some([1280, 720]) }
     pools_kept(map.gui.files.Given<map.gui.sprites.WindowArt> { interface, texts, pictures: window_art }, mut out)
     flags_opened(given, rules, mut out)?
@@ -221,7 +231,7 @@ priv fn on_card(given: map.gui.sprites.ArtGiven, stage: Stage, mut out: Vec<str>
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 priv fn on_card_with(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.ArtGiven, stage: Stage, mut out: Vec<str>) needs { All } fails { Broken } {
-    let art = lit(mut card, given, stage.wanted)?
+    let art = lit(mut card, given, stage.wanted, false)?
     defer art.release()
     let painter = map.gui.sprites.Painter.open(card, passes, art, .Rgba8Unorm) catch { fault => fail faulted(fault) }
     let ring = wgpu.Ring.new()

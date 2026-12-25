@@ -268,19 +268,24 @@ pub fn EventFeedHistoryRow.token(row: EventFeedHistoryRow, script: EventFeedScri
 /// Keeps each different token once. The row has to be valid.
 pub fn EventFeedHistoryRow.intern_tokens(mut row: EventFeedHistoryRow) fails { record.Invalid } {
     check_event_feed_history(row)?
-    let interned: Vec<u8> = []
-    let starts: Map<Vec<u8>, u32> = Map.new()
+    let interned: Vec<u8> = Vec.with_capacity(row.script_tokens.len())
+    // Where each different token lies by now, found by its hash. At least half of the places stay free.
+    let size: u64 = 16
+    while size < row.events.list.len() * 2 { size *= 2 }
+    let places: Vec<Option<(u32, u32)>> = Vec.filled(size, .None)
     for i in 0..row.events.list.len() {
         let .Some(script) = row.events.list[i].script else { continue }
-        let token = row.token(script).to_vec()
-        let start = if starts.lookup(token) is .Some(known) { known } else {
-            let next = record.codec.count_u32(interned.len())?
-            interned.append_copy(token)
-            starts.insert(token, next)
-            next
+        let at = std.hash.wyhash(row.token(script), 0) & (size - 1)
+        while places[at] is .Some((start, length)) {
+            if length == script.token_len && interned[start.to_u64()..start.to_u64() + length.to_u64()] == row.token(script) { break }
+            at = (at + 1) & (size - 1)
+        }
+        if places[at].is_none() {
+            places[at] = .Some((record.codec.count_u32(interned.len())?, script.token_len))
+            interned.push_bytes(row.token(script))
         }
         let moved = script
-        moved.token_start = start
+        if places[at] is .Some((start, _)) { moved.token_start = start }
         row.events.list[i].script = .Some(moved)
     }
     row.script_tokens = interned
@@ -288,27 +293,45 @@ pub fn EventFeedHistoryRow.intern_tokens(mut row: EventFeedHistoryRow) fails { r
 
 /// Counts, entries, their operands and the windows of a row have to agree with each other.
 pub fn check_event_feed_history(row: EventFeedHistoryRow) fails { record.Invalid } {
+    // A row can have a thousand entries, so they are gone through once. What is wrong with one is told after what is wrong
+    // with the row.
+    let entries = look_through(row)
+    if row.read_hour.to_i64() - entries.oldest.to_i64() < std.i32.MIN.to_i64() { fail record.Invalid { why: "Event feed relative hour exceeds i32" } }
     if row.script_refusals > DECISION_FAMILY_REFUSALS { fail record.Invalid { why: "unknown Event feed script family refusal" } }
     if row.coverage == .Complete && (row.outstanding != 0 || row.failure.is_some() || row.counts.is_none()) { fail record.Invalid { why: "incomplete Event feed accounting marked complete" } }
     if row.coverage == .Unavailable && row.failure.is_none() { fail record.Invalid { why: "unavailable Event feed coverage has no refusal" } }
-    if row.counts is .Some(counts) && !adds_up(counts, row) { fail record.Invalid { why: "inconsistent Event feed accounting" } }
+    if row.counts is .Some(counts) && !adds_up(counts, row, entries.settled) { fail record.Invalid { why: "inconsistent Event feed accounting" } }
     if !row.events.list.is_empty() && row.events.read != .Some(EventFeedReading { generation: row.generation, hour: row.read_hour }) {
         fail record.Invalid { why: "Event feed history identity or order differs" }
     }
-    for i in 0..row.events.list.len() {
-        let event = row.events.list[i]
-        if (i != 0 && event.sequence <= row.events.list[i - 1].sequence) || row.read_hour.to_i64() - event.age.to_i64() < std.i32.MIN.to_i64() {
-            fail record.Invalid { why: "Event feed history identity or order differs" }
-        }
-        if event.source.is_scripted() != event.script.is_some() { fail record.Invalid { why: "Event feed script operands differ from source" } }
-        if event.script is .Some(script) { check_script(row, event.source, script)? }
-    }
+    if entries.fault is .Some(why) { fail record.Invalid { why: why.clone() } }
 }
 
-priv fn adds_up(counts: EventFeedCounts, row: EventFeedHistoryRow) -> bool {
+/// What the entries of a row say together: the largest age, how many are of the kinds that are settled, and what is wrong
+/// with the first that is wrong.
+priv struct EntryCensus { oldest: u32, settled: u64, fault: Option<str> }
+
+priv fn look_through(row: EventFeedHistoryRow) -> EntryCensus {
+    let census = EntryCensus { oldest: 0, settled: 0, fault: .None }
+    let before: u64 = 0
+    for i in 0..row.events.list.len() {
+        let event: view EventFeedEvent = row.events.list[i]
+        census.oldest = std.num.max(census.oldest, event.age)
+        if event.source != .Annex { census.settled += 1 }
+        if census.fault.is_none() && (try check_entry(row, event, i == 0 || event.sequence > before)) is .Err(refused) { census.fault = .Some(refused.why.clone()) }
+        before = event.sequence
+    }
+    census
+}
+
+priv fn check_entry(row: EventFeedHistoryRow, event: EventFeedEvent, follows: bool) fails { record.Invalid } {
+    if !follows { fail record.Invalid { why: "Event feed history identity or order differs" } }
+    if event.source.is_scripted() != event.script.is_some() { fail record.Invalid { why: "Event feed script operands differ from source" } }
+    if event.script is .Some(script) { check_script(row, event.source, script)? }
+}
+
+priv fn adds_up(counts: EventFeedCounts, row: EventFeedHistoryRow, settled: u64) -> bool {
     if counts.settled > counts.acquired || counts.failed > counts.settled || counts.acquired - counts.settled != row.outstanding { return false }
-    let settled: u64 = 0
-    for event in row.events.list { if event.source != .Annex { settled += 1 } }
     row.events.list.len() <= counts.acquired - counts.failed && settled <= counts.settled - counts.failed
 }
 
@@ -329,7 +352,7 @@ priv fn check_script(row: EventFeedHistoryRow, source: EventFeedSource, script: 
         fail record.Invalid { why: "Event feed script arena span differs" }
     }
     for i in script.scope_start.to_u64()..scope_end {
-        let scope = row.script_scopes[i].clone()
+        let scope: view record.tables.base.EventFeedScope = row.script_scopes[i]
         for binding in scope.bindings { if binding >= script.scope_len { fail record.Invalid { why: "Event feed scope binding is outside its occurrence" } } }
         if (scope.country_id.is_some() && (scope.country.to_i32() <= 0 || !scope.country_attempted)) || (scope.country_names.is_some() && scope.country_id.is_none()) {
             fail record.Invalid { why: "Event feed scope identity has no country" }

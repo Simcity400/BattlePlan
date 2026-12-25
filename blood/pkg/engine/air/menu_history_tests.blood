@@ -116,6 +116,15 @@ test "histories are read whole, and one that is refused does not stop the rest" 
         }?
         // The current day of the second history can be read, though one of its months cannot.
         assert days == [1i64, 1]
+        let stands: Vec<u32> = []
+        let more: [u64; 3] = [0x10_0000, 0x20_0000, 0x40_0000]
+        MenuHistory.capture_windows(more, mut scratch) { at, result =>
+            if at == 2 { assert why(result) == MenuHistory.REFUSALS[0]; return }
+            let .Ok((roll_up, windows)) = result else { assert false; return }
+            assert roll_up == 0 && windows[0] == MenuHistoryWindow { capacity: 3, current: 1, wrapped: true } && windows[2] == MenuHistoryWindow { capacity: 2, current: 1, wrapped: false }
+            stands.push(windows[1].current)
+        }?
+        assert stands == [1u32, 1]
     }
 }
 

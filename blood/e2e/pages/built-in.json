@@ -2,6 +2,7 @@
  "about": "The eleven built-in pages at one hour",
  "recording": "long8",
  "stack": "campaign",
+ "chance": {"why": "the blurred ground behind glass and the edges of small pictures round one way or the other"},
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],

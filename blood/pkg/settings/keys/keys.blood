@@ -1,0 +1,201 @@
+/// Keys, chords of them, and how they are written.
+namespace settings.keys
+
+/// A letter is its number in Unicode, always the small one.
+@derive(Copy, Eq, Ord)
+pub enum Key {
+    Char(u32), F(u8), Escape, Up, Down, Left, Right, PageUp, PageDown, Home, End, Insert, Delete, Enter, Tab, Backspace, NumPlus, NumMinus, Menu, Other(u32)
+}
+@derive(Copy, Eq, Hash, game.json.Serde)
+pub struct Mods { pub ctrl: bool = false, pub shift: bool = false, pub alt: bool = false, pub logo: bool = false }
+
+/// The key, its name in files and what is shown for it.
+priv const NAMED: [(Key, str, str); 18] = [
+    (.Escape, "Esc", "Esc"), (.Up, "Up", "↑"), (.Down, "Down", "↓"), (.Left, "Left", "←"), (.Right, "Right", "→"), (.PageUp, "PgUp", "PgUp"),
+    (.PageDown, "PgDn", "PgDn"), (.Home, "Home", "Home"), (.End, "End", "End"), (.Insert, "Ins", "Ins"), (.Delete, "Del", "Del"), (.Enter, "Enter", "Enter"),
+    (.Tab, "Tab", "Tab"), (.Backspace, "Backspace", "Backspace"), (.NumPlus, "Num +", "Num +"), (.NumMinus, "Num -", "Num −"), (.Menu, "Menu", "Menu"),
+    (.Char(' '), "Space", "Space"),
+]
+priv fn is_letter_or_digit(letter: u32) -> bool { (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') }
+priv fn small(letter: u32) -> u32 { if letter >= 'A' && letter <= 'Z' { letter + 32 } else { letter } }
+priv fn text_of(letter: u32) -> str {
+    let out = ""
+    std.text.push_scalar(mut out, letter)
+    out
+}
+/// The only letter of a text.
+priv fn only_letter(text: str) -> Option<u32> {
+    let found: Option<u32> = .None
+    for letter in text.chars() {
+        if found.is_some() { return .None }
+        found = .Some(letter)
+    }
+    found
+}
+/// `F1` to `F24`.
+priv fn function_key(text: str) -> Option<Key> {
+    if !text.starts_with("F") && !text.starts_with("f") { return .None }
+    let number: Option<u8> = try std.num.parse_u8("${text[1..]}")
+    let n = number?
+    if n >= 1 && n <= 24 { .Some(.F(n)) } else { .None }
+}
+
+/// Whether Shift only makes another sign of it, so that it doesn't count.
+pub fn Key.is_sign(key: Key) -> bool { key is .Char(letter) && !is_letter_or_digit(letter) && letter != ' ' }
+pub fn Key.name(key: Key) -> str {
+    for item in NAMED { if item.0 == key { return item.1.clone() } }
+    match key {
+        .Char(letter) => text_of(if letter >= 'a' && letter <= 'z' { letter - 32 } else { letter })
+        .F(n) => "F$n"
+        .Other(code) => "Key $code"
+        _ => ""
+    }
+}
+/// As it is shown on a key cap.
+pub fn Key.cap(key: Key) -> str {
+    for item in NAMED { if item.0 == key { return item.2.clone() } }
+    if key == .Char('-') { "−" } else { key.name() }
+}
+priv fn Key.parse(text: str) -> Option<Key> {
+    for item in NAMED { if std.text.eq_ignore_ascii_case(text, item.1) || text == item.2 { return .Some(item.0) } }
+    if function_key(text) is .Some(key) { return .Some(key) }
+    let letter = only_letter(text)?
+    if letter == 0x2212 { return .Some(.Char('-')) }
+    if letter == '=' { return .Some(.Char('+')) }
+    if letter > ' ' && letter < 0x7f { .Some(.Char(small(letter))) } else { .None }
+}
+/// In events a key stands as Rust's serde writes the enum: `"Up"`, `{"Char":"a"}`.
+impl game.json.Serde for Key {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Key fails { game.json.Unread } {
+        let found = game.json.open_case(mut r, bytes, KEY_CASES)?
+        if found.at == 0 {
+            let text: Letter = game.json.held_case<Letter>(found, mut r, bytes)?
+            return .Char(text.letter)
+        }
+        if found.at == 1 { return .F(game.json.held_case<u8>(found, mut r, bytes)?) }
+        if found.at == KEY_CASES.len() - 1 { return .Other(game.json.held_case<u32>(found, mut r, bytes)?) }
+        game.json.unit_case(found, mut r, bytes)?
+        PLAIN_KEYS[found.at - 2]
+    }
+    fn write(x: Key, mut out: str) {
+        match x {
+            .Char(letter) => out.push("{\"Char\":${std.json.encode(text_of(letter))}}")
+            .F(n) => out.push("{\"F\":$n}")
+            .Other(code) => out.push("{\"Other\":$code}")
+            _ => for i in 0..PLAIN_KEYS.len() { if PLAIN_KEYS[i] == x { out.push("\"${KEY_CASES[i + 2]}\"") } }
+        }
+    }
+    fn blank() -> Key { .Escape }
+}
+priv const KEY_CASES: [str; 20] = ["Char", "F", "Escape", "Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End", "Insert", "Delete", "Enter", "Tab", "Backspace", "NumPlus", "NumMinus", "Menu", "Other"]
+priv const PLAIN_KEYS: [Key; 17] = [.Escape, .Up, .Down, .Left, .Right, .PageUp, .PageDown, .Home, .End, .Insert, .Delete, .Enter, .Tab, .Backspace, .NumPlus, .NumMinus, .Menu]
+/// Rust's `char`.
+priv struct Letter { letter: u32 }
+impl game.json.Serde for Letter {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Letter fails { game.json.Unread } {
+        if r.begin(bytes)? != '"' { fail r.unexpected(bytes, "a character") }
+        let text = r.quoted(bytes)?
+        let .Some(letter) = only_letter(text) else { fail r.refusal(bytes, "invalid value: string ${game.text.quoted(text)}, expected a character") }
+        Letter { letter }
+    }
+    fn write(x: Letter, mut out: str) { out.push(std.json.encode(text_of(x.letter))) }
+    fn blank() -> Letter { Letter { letter: ' ' } }
+}
+
+@derive(Copy, Eq, Ord)
+pub struct Chord { pub ctrl: bool, pub shift: bool, pub alt: bool, pub key: Key }
+pub fn Chord.of_key(key: Key) -> Chord { Chord { ctrl: false, shift: false, alt: false, key } }
+/// What is pressed, unless the Windows key is held.
+pub fn Chord.of(key: Key, mods: Mods) -> Option<Chord> {
+    if mods.logo { return .None }
+    .Some(Chord { ctrl: mods.ctrl, shift: mods.shift && !key.is_sign(), alt: mods.alt, key })
+}
+/// The caps to draw, one after the other.
+pub fn Chord.parts(chord: Chord) -> Vec<str> {
+    let parts: Vec<str> = []
+    if chord.ctrl { parts.push("Ctrl") }
+    if chord.shift { parts.push("Shift") }
+    if chord.alt { parts.push("Alt") }
+    parts.push(chord.key.cap())
+    parts
+}
+/// As it stands in files.
+pub fn Chord.text(chord: Chord) -> str { "${if chord.ctrl { "Ctrl+" } else { "" }}${if chord.shift { "Shift+" } else { "" }}${if chord.alt { "Alt+" } else { "" }}${chord.key.name()}" }
+pub fn Chord.parse(text: str) -> Chord fails { settings.machine.Undone } {
+    let chord = Chord.of_key(.Other(0))
+    let rest = game.text.trim(text).to_owned()
+    loop {
+        let lower = std.text.ascii_lower_str(rest)
+        if lower.starts_with("ctrl+") { chord.ctrl = true; rest = "${rest[5..]}" } else if lower.starts_with("shift+") { chord.shift = true; rest = "${rest[6..]}" } else if lower.starts_with("alt+") { chord.alt = true; rest = "${rest[4..]}" } else { break }
+    }
+    let .Some(key) = Key.parse(rest) else { fail settings.machine.refused("“$text” isn\u{2019}t a key BattlePlan knows.") }
+    chord.key = key
+    if key.is_sign() { chord.shift = false }
+    chord
+}
+impl game.json.Serde for Chord {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Chord fails { game.json.Unread } {
+        let text = r.text(bytes)?
+        // Without a place of its own: the list or object around it has one.
+        Chord.parse(text) catch { undone => fail game.json.Unread { why: if undone is .Refused { why } { why.clone() } else { "" } } }
+    }
+    fn write(x: Chord, mut out: str) { out.push(std.json.encode(x.text())) }
+    fn blank() -> Chord { Chord.of_key(.Other(0)) }
+}
+pub fn chords_text(chords: [Chord]) -> str { std.text.join([chord.text() for chord in chords], ", ") }
+
+/// Words by which a chord is found.
+priv fn search_names(chord: Chord) -> Vec<str> {
+    let names: Vec<str> = []
+    if chord.ctrl { names.push("ctrl") }
+    if chord.shift { names.push("shift") }
+    if chord.alt { names.push("alt") }
+    names.push(game.text.lower(chord.key.name()))
+    names.push(game.text.lower(chord.key.cap()))
+    names
+}
+priv fn wanted_words(query: str) -> Vec<str> { [game.text.trim(part).to_owned() for part in query.replace("+", " ").split(" ") if !game.text.trim(part).is_empty()] }
+priv fn is_called(name: str, word: str) -> bool { name == word || name.replace(" ", "") == word }
+/// Whether every word of a query, in small letters, names a part of the chord.
+pub fn chord_matches(chord: Chord, query: str) -> bool {
+    let wanted = wanted_words(query)
+    if wanted.is_empty() { return false }
+    if wanted.len() == 1 && wanted[0] == "num" { return chord.key is .NumPlus | .NumMinus }
+    let names = search_names(chord)
+    wanted.all({ word => names.any({ name => is_called(name, word) }) })
+}
+/// Which caps of a chord a query found.
+pub fn matched_parts(chord: Chord, query: str) -> Vec<bool> {
+    let lower = game.text.lower(query)
+    let wanted = wanted_words(lower)
+    let whole = chord_matches(chord, lower)
+    let out: Vec<bool> = []
+    if chord.ctrl { out.push(whole && wanted.contains("ctrl")) }
+    if chord.shift { out.push(whole && wanted.contains("shift")) }
+    if chord.alt { out.push(whole && wanted.contains("alt")) }
+    let (name, cap) = (game.text.lower(chord.key.name()), game.text.lower(chord.key.cap()))
+    let is_number_key = chord.key is .NumPlus | .NumMinus
+    out.push(whole && wanted.any({ word => is_called(name, word) || is_called(cap, word) || (word == "num" && is_number_key) }))
+    out
+}
+
+pub const ESC_KEPT: str = "Esc Is Kept For Going Back"
+pub const TAB_KEPT: str = "Tab Is Kept For Moving Focus"
+pub const ENTER_KEPT: str = "Enter Is Kept For Controls"
+pub const WINDOWS_KEY: str = "The Windows Key Belongs To Windows"
+pub const WINDOWS_KEEPS: str = "Windows Keeps This Key"
+pub const MENUS_KEEP: str = "Kept For Menus"
+/// Why a chord can't be bound.
+pub fn kept_for(key: Key, mods: Mods) -> Option<str> {
+    if mods.logo { return .Some(WINDOWS_KEY) }
+    let plain = !mods.ctrl && !mods.alt
+    match key {
+        .Escape => if plain && !mods.shift { .Some(ESC_KEPT) } else if mods.ctrl && !mods.alt { .Some(WINDOWS_KEEPS) } else { .None }
+        .Tab => if plain { .Some(TAB_KEPT) } else if mods.alt { .Some(WINDOWS_KEEPS) } else { .None }
+        .Enter => if plain && !mods.shift { .Some(ENTER_KEPT) } else { .None }
+        .F(n) => if n == 4 && mods.alt { .Some(WINDOWS_KEEPS) } else if n == 10 && mods.shift && plain { .Some(MENUS_KEEP) } else { .None }
+        .Delete => if mods.ctrl && mods.alt { .Some(WINDOWS_KEEPS) } else { .None }
+        .Menu => .Some(MENUS_KEEP)
+        _ => .None
+    }
+}

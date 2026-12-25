@@ -1,0 +1,44 @@
+Unit bgpu: vendor/bgpu (bgpu 0.1.1, a port of wgpu 31, with our changes on top) as a file with wgpu-native's C functions
+commit       16c2f29ea2 on blood/bgpu. Behind it came a comment, tests of the handles, this record and what the unit's own comparison no
+             longer asks of wgpu-native; the library for Windows is byte for byte the one that was compared.
+reference    19f46a0997, whose Cargo.lock pins wgpu 30.0.1 and naga 30.0.2, through X1's small Rust program; and wgpu-native itself: the same
+             built programs ran with either file beside them
+compiler     the pin of blood/toolchain/pin.toml for what was compared and timed; our patched one checks and tests both workspaces too
+
+COMPARED (the commands are in bgpu.toml; X1's comparison as --quick, each run once)
+                                         X1's jobs   differ   X1's checks   checks of this unit
+RTX 5090, Vulkan, bgpu                         332        0           194   on both cards, with Vulkan
+RTX 5090, Direct3D 12, bgpu                    332        0           186   and Direct3D 12 each:
+AMD Radeon, Vulkan, bgpu                       332        0           188   56 passed, 0 failed
+RTX 5090, Vulkan, wgpu-native                  332        0           194   46 passed, 2 failed
+llvmpipe (Mesa 25.2.8), bgpu                   332        0           185   ALL PASS, plain, with SCRUB and with GUARD
+llvmpipe, wgpu-native                          332        0           183   ALL PASS, plain, with SCRUB and with GUARD
+The two that failed are `loops` with Direct3D 12, where naga 30 writes HLSL that the compiler refuses. The comparison asks only bgpu now.
+X1's comparison was not run on the AMD chip with Direct3D 12 again.
+On Mesa with wgpu-native X1's comparison told one more failure, of the run and not of the library: the folder that abi.py reads was not sent.
+D2's recorded drawings: 20 tapes with either file, 0 pictures differ from Rust's, and both print the same. 40 made-up sheets, a store that
+lived 220 turns and a card that goes away pass with either file.
+The binding and the library agree on 126 functions and 444 numbers of webgpu.h and wgpu.h (abi.py).
+
+A MISTAKE IN RECORDING refuses its own encoder and no other: `mistakes` passes with both files. With bgpu as it was before (compiled in,
+1201d73004) 2 of its 4 checks fail: the next three encoders were refused as well.
+
+A MISTAKE INSIDE THE LIBRARY ends the call it happens in; the program hears that the card is lost, and by which function. Tried with a
+library that fails at every write to a buffer. Before the card's lock: every program tried ends with that sentence. Under the lock: nothing
+hangs; 4 of 6 programs hear the sentence, 2 end, because the next thing they ask for is a handle and they get none. A panic in wgpu-native
+ends the program always.
+
+WRONG VALUES in one library, RTX 5090 with Vulkan: 13 of 15 found by the programs
+Found: a place that is used again under the same handle, a pass that keeps nothing alive, a moving offset, a vertex offset and the base of
+indices lost, red and blue of the blend colour swapped, a refusal inside a pass not told, a mistake in a write, a picture called shown that
+was not, the wanted size of buffers not asked for, the queue not counted as a user of its device, the store not copied, the words about a
+shader lost.
+Not found: one owner's release takes an object from both (a unit test holds it), and the words why a window was refused.
+
+TIME of a second, unchanged `check pkg/draw` on one machine, by turns, in seconds of a processor: this branch 103, 103 and 124,
+the joined branch (5b27bc13ea) 105, 109, 122 and 131.
+
+TESTS
+python tools/blood.py bgpu test: 314 passed, 0 failed, with either compiler. python tools/blood.py test pkg/wgpu pkg/draw/card: 30 passed. No stub.
+
+What is left is in the lead's list for later, one line each.

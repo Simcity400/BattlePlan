@@ -84,7 +84,7 @@ pub fn Flags.find(paths: FlagPaths, set: content.gui.flags.FlagSet, cell: [u32; 
     let count = index.len()
     Flags {
         index, pages: map.base.CellPages.plan(cell, limit, folder)?, cells: Vec.filled(count, WANTED), order: [], asked: Vec.from_fn(count / 32 + 1) { _ => std.sync.Atomic.new(0u32) }
-        texels: [], fresh: [], on_card: [], refused: 0, version: 0
+        texels: [], fresh: [], on_card: [], refused: 0, version: first_version()
     }
 }
 
@@ -136,6 +136,9 @@ pub fn Flags.resolve(flags: Flags, keys: [str]) -> Option<(u32, [f32; 4])> {
     .None
 }
 priv fn Flags.ask(flags: Flags, at: u64) { note_bit(flags.asked[at / 32], 1u32 << (at % 32).to_u32()) }
+
+/// Whether somebody asked for a flag that was not read yet.
+fn Flags.is_asked(flags: Flags) -> bool { has_bits(flags.asked) }
 
 /// Asks for flags that will be shown.
 pub fn Flags.want(flags: Flags, keys: [str]) { for key in keys { if flags.place(key) is .Some(at) && flags.cells[at] == WANTED { flags.ask(at) } } }
@@ -245,7 +248,7 @@ pub fn Flags.light(mut flags: Flags, card: wgpu.Card, mut uploads: map.base.Uplo
     let known = flags.on_card.len()
     while flags.on_card.len() < flags.texels.len() {
         let page: view Vec<u8> = flags.texels[flags.on_card.len()]
-        let own = art.add_picture(card, mut uploads, content.image.Texture { format: .Rgba8, width: size[0], height: size[1], faces: 1, mips: [[content.image.MipLevel { width: size[0], height: size[1], data: page.to_owned() }]] })?
+        let own = art.put_picture(card, mut uploads, content.image.Texture.from_rgba(content.image.Rgba { width: size[0], height: size[1], pixels: page.to_owned() }))?
         flags.on_card.push(own)
     }
     for one in flags.fresh {
@@ -336,6 +339,7 @@ impl map.gui.files.Pictures for WindowArt {
     fn settles(own: WindowArt, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> map.gui.files.Settles { own.art.ways.settles(effect, technique) }
     fn texture_file(own: WindowArt, path: [u8]) -> Option<map.gui.files.TextureFile> { own.art.texture_file(path) }
     fn physical_viewport(own: WindowArt) -> Option<[i32; 2]> { own.physical_viewport }
+    fn flags_version(own: WindowArt) -> u64 { if own.flags is .Some(flags) { flags.small.version + flags.large.version } else { 0 } }
     fn shield_flag(own: WindowArt, small: bool, index: i32) -> Option<(map.gui.files.PictureId, [f32; 4])> fails { map.gui.files.NoFlag } {
         let .Some(flags) = own.flags else { fail no_flag(NO_COUNTRIES) }
         let .Some(found) = flags.record(small, index)? else { return .None }

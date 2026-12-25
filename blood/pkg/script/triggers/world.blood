@@ -70,15 +70,8 @@ pub fn World.of_held(hour: i32, held: [record.derive.Held]) -> World {
     World.of(move rows)
 }
 priv fn Rows.hold(mut rows: Rows, held: record.derive.Held) {
+    if !rows.take_stand(held) { return }
     let table = held.table
-    for column in part_of_table(table).columns {
-        if held.mask >> column.to_u64() & 1 == 1 { continue }
-        rows.set_state(table, .Unavailable { reason: "its column ${table.columns()[column.to_u64()].name} was not selected" })
-        return
-    }
-    rows.set_state(table, match held.stand { .Complete => .Complete, .Truncated { missing } => .Truncated { missing }, .Unavailable { reason } => .Unavailable { reason: reason.clone() }, .NotRecorded { capture } => .NotRecorded { capture } })
-    if !held.stand.has_rows() { return }
-    if table == .StateResistance { rows.resistance_read = held.sampled }
     let hour = rows.hour
     rows.take_held(held) catch {
         record.Invalid { why } => {
@@ -86,6 +79,19 @@ priv fn Rows.hold(mut rows: Rows, held: record.derive.Held) {
             rows.set_state(table, .Unavailable { reason: if why.starts_with(head) { "${why[head.len()..]}" } else { why.clone() } })
         }
     }
+}
+
+/// Takes over how a held table stands. False: none of its rows can be taken, for there are none, or it lacks a column that scripts ask for.
+fn Rows.take_stand(mut rows: Rows, held: record.derive.Held) -> bool {
+    let table = held.table
+    for column in part_of_table(table).columns {
+        if held.mask >> column.to_u64() & 1 == 1 { continue }
+        rows.set_state(table, .Unavailable { reason: "its column ${table.columns()[column.to_u64()].name} was not selected" })
+        return false
+    }
+    rows.set_state(table, match held.stand { .Complete => .Complete, .Truncated { missing } => .Truncated { missing }, .Unavailable { reason } => .Unavailable { reason: reason.clone() }, .NotRecorded { capture } => .NotRecorded { capture } })
+    if table == .StateResistance { rows.resistance_read = held.sampled }
+    held.stand.has_rows()
 }
 
 /// Reads the rows of an hour. `floor`: see `Rows.read`. Call `World.learn` before anybody asks it.

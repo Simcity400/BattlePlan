@@ -1,0 +1,142 @@
+namespace settings.app
+
+priv fn started() -> App { started_in(settings.choices.Folders.none()) }
+priv fn started_in(session: settings.choices.Folders) -> App {
+    let (app, _) = App.new(Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, updates_off: .None, content_ready: true, launch: .None, session: session.clone(),
+        set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    app
+}
+priv fn event(text: str) -> AppEvent { (try of(text)).ok() ?? .RetryArt }
+priv fn of(text: str) -> AppEvent fails { game.json.Unread } { AppEvent.of_json(game.json.read(text)?)? }
+priv const RECORDING: str = "{\"id\":\"r\",\"origin\":\"o\",\"revision\":\"v1\",\"path\":\"C:/a\",\"name\":\"A\",\"branches\":[{\"id\":1,\"extent\":{\"first\":0,\"last\":100},\"gaps\":[],\"fork\":null,\"joins\":[],\"main\":true}],\"notices\":[]}"
+
+test "a recording is opened and its clock and map with it" {
+    let app = started()
+    let first = app.step(event("{\"Load\":\"C:/a\"}"))?
+    assert first.len() == 1 && first[0] is .Campaign(_, own) && own is .Open { .. }
+    let effects = app.step(event("{\"Campaign\":[0,{\"Opened\":{\"token\":1,\"recording\":$RECORDING}}]}"))?
+    assert effects.any({ effect => effect is .Map(_, made) && made is .Create { .. } })
+    assert app.sample() is .Some(sample) && sample.hour() == 100 && app.map_shows(.Page) is .Live
+    let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
+    assert app.map_place().is_none() && app.map().is_closed()
+}
+test "which recordings are pinned follows the notes and the list" {
+    let app = started_in(settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() })
+    let _ = app.listed(folder_of(1).listed([entry("b"), entry("a")], []))?
+    assert app.pinned().is_empty()
+    let _ = app.step(event("{\"Note\":{\"Pin\":[\"b\",\"C:/r//b\",true]}}"))?
+    assert app.pinned().to_owned() == [1] && (try app.step(event("{\"Note\":{\"Pin\":[\"b\",\"C:/r/b\",true]}}"))) is .Err(.Unchanged)
+    let _ = app.step(event("{\"Library\":\"Refresh\"}"))?
+    let _ = app.listed(folder_of(2).listed([entry("b")], []))?
+    assert app.pinned().to_owned() == [0]
+    // Renamed, the pin goes with the new name. The old one stands in the list until both have been looked at.
+    let _ = app.step(event("{\"Edits\":{\"Do\":{\"Rename\":{\"recording\":\"b\",\"path\":\"C:/r/b\",\"name\":\"x\"}}}}"))?
+    let effects = app.step(event("{\"Edits\":{\"Done\":{\"token\":1,\"result\":{\"Ok\":{\"warning\":null,\"flags\":null,\"renamed\":\"C:/r/x\"}}}}}"))?
+    assert app.pinned().is_empty() && effects.len() == 1 && effects[0] is .Library(asked) && asked is .Look(_)
+    let .Library(own) = effects[0] else { return }
+    let .Look(look) = own else { return }
+    assert look.moved.keys_cloned() == [settings.paths.Path.of("C:/r/b"), settings.paths.Path.of("C:/r/x")]
+    let _ = app.listed(look.found([settings.library.Entry { id: settings.campaigns.RecordingId { text: "b" }, ..entry("x") }], []))?
+    assert app.pinned().to_owned() == [0]
+}
+priv fn entry(name: str) -> settings.library.Entry { settings.library.Entry { id: settings.campaigns.RecordingId { text: name.clone() }, path: settings.paths.Path.of("C:/r/$name"), name: name.clone(), unread: .None } }
+priv fn folder_of(token: u64) -> settings.library.ListFolder { settings.library.ListFolder { token: settings.machine.Token { number: token }, folder: settings.paths.Path.of("C:/r"), names_first: true, elsewhere: std.BTreeSet.new() } }
+test "a pin takes no copy of the notes while they are being written" {
+    let app = started()
+    for at in 0..40u64 { let _ = app.step(.Note(.Pin(settings.campaigns.RecordingId { text: "$at" }, settings.paths.Path.of("C:/r/$at"), true)))? }
+    let before = std.perf.heap_allocs()
+    let _ = app.step(.Note(.Pin(settings.campaigns.RecordingId { text: "7" }, settings.paths.Path.of("C:/r/x"), true)))?
+    // One copy of forty campaigns' notes would be over a hundred.
+    assert std.perf.heap_allocs() - before < 40
+}
+test "leaving a campaign where it was left before tries no failed write again" {
+    let app = started()
+    let _ = app.step(event("{\"Load\":\"C:/a\"}"))?
+    let _ = app.step(event("{\"Campaign\":[0,{\"Opened\":{\"token\":1,\"recording\":$RECORDING}}]}"))?
+    // Another one is loaded: the hour is written down.
+    let left = app.step(event("{\"Load\":\"C:/b\"}"))?
+    assert left[0] is .Notes(write) && write.document.has_place(settings.campaigns.RecordingId { text: "r" }, .Some(settings.campaigns.Place { hour: 100, header: .None }))
+    let _ = app.step(event("{\"NotesWrite\":{\"NotWritten\":[1,\"full\"]}}"))?
+    let again = app.step(event("{\"Load\":\"C:/c\"}"))?
+    assert again.len() == 1 && again[0] is .Campaign(_, _) && app.notes().kind() == "failed"
+    // An edit of the user's tries it, also one that changes nothing.
+    assert app.step(event("{\"Note\":{\"Flag\":[\"r\",null]}}"))?.len() == 1 && app.notes().kind() == "saving"
+}
+priv fn checked(token: u64, folder: str, found: FolderFound) -> AppEvent { .FolderChecked(CheckedFolder { token: settings.machine.Token { number: token }, folder: .Some(settings.paths.Path.of(folder)), found: found.clone() }) }
+test "each chosen folder is taken when it answers" {
+    let app = started()
+    let own = app.settings().value().to_owned()
+    own.folders.game = .Some(settings.paths.Path.of("C:/g"))
+    own.folders.recordings = .Some(settings.paths.Path.of("C:/r"))
+    let asked = app.step(.Settings(own))?
+    assert asked.len() == 1 && asked[0] is .CheckFolders { .. }
+    // One is silent: that is said, and nothing changes. The other is taken meanwhile.
+    assert app.step(checked(1, "C:/g", .Waiting))?.is_empty() && app.notices().shown().len() == 1 && app.notices().shown()[0].text.starts_with("C:/g hasn\u{2019}t answered yet.")
+    let taken = app.step(checked(1, "C:/r", .Taken))?
+    assert taken.len() == 2 && app.folders().recordings.is_some() && app.folders().game.is_none() && app.folders_asked().is_some() && app.notices().shown().len() == 1
+    assert (try app.step(checked(2, "C:/g", .Taken))) is .Err(.Stale)
+    let _ = app.step(checked(1, "C:/g", .Taken))?
+    assert app.folders().game.is_some() && app.folders_asked().is_none() && app.notices().shown().is_empty()
+    // One that turns out to hold the app's own data isn't used any more, but stays in the settings.
+    let effects = app.step(.FolderAside(settings.paths.Path.of("C:/r")))?
+    assert effects == [AppEffect.FollowInstall] && app.folders().recordings.is_none() && app.settings().value().folders.recordings.is_some() && app.library().kind() == "no-folder" && app.notices().shown().len() == 1
+}
+test "a light copy takes events like the state itself" {
+    let app = started_in(settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() })
+    let _ = app.listed(folder_of(1).listed([entry("a"), entry("b")], []))?
+    let copy = app.light()
+    assert game.json.to_text(copy.snapshot()) == game.json.to_text(app.snapshot())
+    let moved: AppEvent = .Library(.Moved([settings.paths.Path.of("C:/r/c")]))
+    assert copy.step(moved)? == app.step(moved)? && (try copy.step(event("{\"Show\":3}"))) is .Err(.Refused { .. }) && app.notices().shown().is_empty()
+}
+test "a refusal is told until something works in the same area" {
+    let app = started()
+    assert (try app.step(event("{\"Show\":3}"))) is .Err(.Refused { .. })
+    let shown: Vec<str> = [notice.text.clone() for notice in app.notices().shown()]
+    assert shown == [settings.campaigns.NO_CAMPAIGN]
+    let _ = app.step(event("{\"Load\":\"C:/a\"}"))?
+    assert app.notices().shown().len() == 0
+}
+test "closing waits for what is being written" {
+    let app = started()
+    let writes = app.step(event("{\"MapChoice\":{\"Fog\":false}}"))?
+    let .Settings(write) = writes[0] else { assert false; return }
+    let _ = app.step(.Leave(.Close))?
+    assert app.leaving().kind() == "finishing" && app.prompt() is .Some(prompt) && prompt.detail == "Your settings are still being saved."
+    assert app.step(.SettingsWrite(.Written(write.token)))? == [AppEffect.Exit]
+}
+test "what isn't saved is asked about" {
+    let app = started()
+    let _ = app.step(event("{\"Pages\":\"AddPage\"}"))?
+    let _ = app.step(event("{\"Pages\":\"Back\"}"))?
+    let _ = app.step(event("{\"Theme\":{\"Begin\":{\"base\":null,\"draft\":{\"id\":\"t\",\"name\":\"Mine\",\"dark\":{\"canvas\":\"#101010\",\"accent\":\"#ff0000\",\"glow\":\"#00ff00\"}},\"half\":\"Dark\"}}}"))?
+    let _ = app.step(.Leave(.Close))?
+    assert app.leaving().kind() == "asking" && app.prompt() is .Some(prompt) && prompt.save && prompt.detail == "The theme “Mine” isn\u{2019}t saved. Your pages and layouts are still being saved."
+}
+test "the parts of the state are what the events made of them" {
+    let app = started()
+    let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
+    let _ = app.step(event("{\"Room\":[1600,900]}"))?
+    assert (try app.step(event("{\"PopOut\":\"Open\"}"))) is .Err(.Refused { why }) && why == NOTHING_TO_POP_OUT
+    assert app.location() is .Analytics && app.room() == [1600, 900] && app.popout().is_closed()
+    assert app.session() == settings.choices.Folders.none() && app.game_keys() == settings.keys.GameKeys.new() && app.frames().kind() == "resting"
+    assert app.layouts().value() == app.pages().document()
+}
+test "at the smallest scale the shortcut changes nothing, not even a save that failed" {
+    let app = started()
+    let own = app.settings().value().to_owned()
+    own.map.interface_scale = 50
+    let writes = app.step(.Settings(own))?
+    let .Settings(write) = writes[0] else { assert false; return }
+    let _ = app.step(.SettingsWrite(.NotWritten(write.token, "full")))?
+    let pressed: InputEvent = .KeyDown(KeyPressed { code: 1, key: .Char('-'), mods: settings.keys.Mods { ctrl: true }, repeat: false })
+    let effects = app.step(.Input(pressed))?
+    assert effects.len() == 1 && effects[0] is .Input(own_effect) && own_effect is .Shortcut(action) && action is .InterfaceSmaller
+    assert app.settings().kind() == "failed"
+}
+test "an agent reads the state in short" {
+    let text = game.json.to_text(started().snapshot())
+    assert text.starts_with("{\"location\":\"Map\",\"shown\":null,\"campaigns\":[],") && text.ends_with("\"input\":{\"state\":\"idle\",\"focus\":\"Chrome\"},\"awaiting\":[]}")
+}

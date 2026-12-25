@@ -1,0 +1,211 @@
+/// What a division of a template needs: the game's files say it for every kind of battalion, by the names of equipment, and
+/// a country can have battalions of its own that need something else.
+namespace derived.equipment
+
+const DIVISION_TEMPLATE: u64 = derived.kit.columns(.DivisionTemplateIcons, "subunits model_unreadable country settings")
+const OWN_BATTALION: u64 = derived.kit.columns(.CountryLocalSubunits, "requirements")
+priv const LITERAL: u64 = derived.kit.column(.LexicalTokens, "literal")
+
+/// The number that the game gives a name of equipment, as far as the recorded words tell.
+@derive(Copy, Eq)
+priv enum NameNumber { Unknown, Known(u32), Ambiguous }
+
+/// What a country's own battalion needs, by the number of the equipment, or why that can't be said.
+@derive(Eq)
+priv struct OwnBattalion { country: u32, needs: Result<Vec<(u32, i64)>, str> }
+
+struct BattalionNeeds {
+    /// By the names in small letters that the files mention.
+    names: Map<str, NameNumber>
+    /// By slot and token.
+    own: Map<u64, OwnBattalion>
+    /// Why the table of the countries' own battalions can't be used.
+    broken: Option<str>
+    is_whole: bool
+}
+
+fn BattalionNeeds.new() -> BattalionNeeds { BattalionNeeds { names: Map.new(), own: Map.new(), broken: .None, is_whole: false } }
+
+/// What is known of a template.
+@derive(Eq)
+struct TemplateNeed {
+    /// The equipment by its number, rising, or why it isn't known.
+    amounts: Result<Vec<(u32, i64)>, str>
+    men: Option<i64>
+    /// The countries' own battalions in it, each as slot and token.
+    own: Vec<u64>
+}
+
+/// Notes what a word is spelled like. Gives whether that says something new.
+priv fn BattalionNeeds.note_word(mut writer: BattalionNeeds, token: u32, word: [u8], mut folded: Vec<u8>) -> bool {
+    folded.clear()
+    for byte in word { folded.push(if byte >= 65 && byte <= 90 { byte + 32 } else { byte }) }
+    let .Some(before) = writer.names.lookup_bytes(folded) else { return false }
+    let now: NameNumber = if before == .Unknown || before == .Known(token) { .Known(token) } else { .Ambiguous }
+    if now == before { return false }
+    if (try std.text.from_utf8_slice(folded)) is .Ok(name) { let _ = writer.names.put(name, now) }
+    true
+}
+
+/// Reads all words anew. Gives whether a name has another number now.
+fn BattalionNeeds.read_words(mut writer: BattalionNeeds, hour: derived.kit.Hour) -> bool {
+    let before = std.mem.replace(mut writer.names, Map.new())
+    if hour.definitions.r#needs is .Ok(held) { held.r#needs.for_each { _, own => for (name, _) in own.view_of() { let _ = writer.names.put(content.parser.fold_token(name), .Unknown) } } }
+    if !writer.names.is_empty() {
+        let folded: Vec<u8> = []
+        let rows = hour.table(.LexicalTokens)
+        for slot in derived.kit.slots_of(rows) { if hour.text_in(rows, slot, LITERAL) is .Some(word) { let _ = writer.note_word(rows.key(slot).low_u64().to_u32(), word, mut folded) } }
+    }
+    let has_moved = false
+    writer.names.for_each { name, now => if (before.lookup(name) ?? .Unknown) != now { has_moved = true } }
+    has_moved
+}
+
+/// Reads the words that the hour added, or all when it changed one.
+fn BattalionNeeds.follow_words(mut writer: BattalionNeeds, hour: derived.kit.Hour) -> bool {
+    let changes = hour.changes(.LexicalTokens)
+    if !changes.deleted.is_empty() || !changes.written(LITERAL).is_empty() { return writer.read_words(hour) }
+    let rows = hour.table(.LexicalTokens)
+    let has_moved = false
+    let folded: Vec<u8> = []
+    for slot in changes.inserted { if hour.text_in(rows, slot.to_u64(), LITERAL) is .Some(word) && writer.note_word(rows.key(slot.to_u64()).low_u64().to_u32(), word, mut folded) { has_moved = true } }
+    has_moved
+}
+
+priv fn checked_needs(slot: u32, token: u32, amounts: [record.tables.domains.economy.LocalSubunitRequirement]) -> Result<Vec<(u32, i64)>, str> {
+    let out: Vec<(u32, i64)> = []
+    for one in amounts {
+        if one.archetype_token == 0 { return .Err("local sub-unit $slot:$token names the null archetype") }
+        if out.any({ held => held.0 == one.archetype_token }) { return .Err("local sub-unit $slot:$token repeats archetype ${one.archetype_token}") }
+        out.push((one.archetype_token, one.amount_raw))
+    }
+    .Ok(out)
+}
+
+/// Reads all of the countries' own battalions.
+fn BattalionNeeds.read_own(mut writer: BattalionNeeds, hour: derived.kit.Hour, links: Map<u32, u32>, is_whole: bool) fails { record.Invalid } {
+    writer.is_whole = is_whole
+    writer.own.clear()
+    writer.broken = .None
+    let rows = hour.table(.CountryLocalSubunits)
+    let battalions: Vec<record.tables.domains.economy.CountryLocalSubunitRow> = []
+    for slot in derived.kit.slots_of(rows) { battalions.push(hour.row<record.tables.domains.economy.CountryLocalSubunitRow>(rows, slot, OWN_BATTALION)?) }
+    for one in battalions {
+        let slot = derived.kit.slot_in(links, one.country)
+        let why = if slot is .Some(own) {
+            if !writer.own.contains(own.to_u64() << 32 | one.token.to_u64()) {
+                let _ = writer.own.put(own.to_u64() << 32 | one.token.to_u64(), OwnBattalion { country: one.country, needs: checked_needs(own, one.token, one.requirements) })
+                continue
+            }
+            "duplicate local sub-unit $own:${one.token}"
+        } else { "local sub-unit country ${one.country} has no link" }
+        writer.own.clear()
+        writer.broken = .Some(why)
+        return
+    }
+}
+
+/// Reads the own battalions that the hour changed. Gives the changed ones, or nothing when all were read anew.
+fn BattalionNeeds.follow_own(mut writer: BattalionNeeds, hour: derived.kit.Hour, links: Map<u32, u32>) -> Option<Set<u64>> fails { record.Invalid } {
+    let moved: Set<u64> = Set.new()
+    let is_known = writer.broken.is_none()
+    if is_known {
+        for gone in hour.changes(.CountryLocalSubunits).deleted {
+            let country = (gone.key.low_u64() >> 32).to_u32()
+            let .Some(slot) = derived.kit.slot_in(links, country) else {
+                is_known = false
+                break
+            }
+            let key = slot.to_u64() << 32 | gone.key.low_u64() & 0xffff_ffff
+            let is_own = if writer.own.get_view(key) is .Some(held) { held.country == country } else { false }
+            if is_own {
+                let _ = writer.own.remove(key)
+                let _ = moved.insert(key)
+            }
+        }
+    }
+    if is_known {
+        let rows = hour.table(.CountryLocalSubunits)
+        for at in hour.written_once(.CountryLocalSubunits, OWN_BATTALION) {
+            let row = hour.row<record.tables.domains.economy.CountryLocalSubunitRow>(rows, at.to_u64(), OWN_BATTALION)?
+            let slot = derived.kit.slot_in(links, row.country)
+            let key = (slot ?? 0).to_u64() << 32 | row.token.to_u64()
+            let is_other = if writer.own.get_view(key) is .Some(held) { held.country != row.country } else { false }
+            if slot.is_none() || is_other {
+                is_known = false
+                break
+            }
+            let now = OwnBattalion { country: row.country, needs: checked_needs(slot ?? 0, row.token, row.requirements) }
+            let is_same = if writer.own.get_view(key) is .Some(held) { held == now } else { false }
+            if !is_same {
+                let _ = writer.own.put(key, now)
+                let _ = moved.insert(key)
+            }
+        }
+    }
+    if is_known { return .Some(moved) }
+    writer.read_own(hour, links, writer.is_whole)?
+    .None
+}
+
+/// What the files say that a kind of battalion needs, by its name.
+priv fn BattalionNeeds.authored(writer: BattalionNeeds, files: content.names.unit_leader.sub_unit_needs.SubUnitNeeds, name: str) -> Result<Vec<(u32, i64)>, str> {
+    let .Some(amounts) = files.get(name) else { return .Err("missing authored sub-unit $name") }
+    let out: Vec<(u32, i64)> = []
+    for (equipment, amount) in amounts {
+        match writer.names.lookup(content.parser.fold_token(equipment)) ?? .Unknown {
+            .Known(token) => out.push((token, amount))
+            .Ambiguous => return .Err("archetype $equipment is spelled by two lexer tokens")
+            .Unknown => return .Err("archetype $equipment has no lexer token in the recording")
+        }
+    }
+    .Ok(out)
+}
+
+/// What a template needs, by the hour's row of it.
+fn BattalionNeeds.of_template(writer: BattalionNeeds, hour: derived.kit.Hour, links: Map<u32, u32>, handle: u64) -> TemplateNeed fails { record.Invalid } {
+    let row = hour.row_of<record.tables.domains.presentation.DivisionTemplateIconRow>(hour.table(.DivisionTemplateIcons), uint.U128.from_u64(handle), DIVISION_TEMPLATE)?
+    let .Some(template) = row else { return TemplateNeed { amounts: .Err("template $handle equipment composition was not recorded"), men: .None, own: [] } }
+    let men: Option<i64> = if template.settings is .Value(.Some(settings)) { .Some(settings.total_manpower.to_i64()) } else { .None }
+    let own: Vec<u64> = []
+    let amounts: Result<Vec<(u32, i64)>, str> = if template.model_unreadable != 0 { .Err("template $handle grouped sub-units were not readable") } else { writer.add_up(hour, links, handle, template, mut own) }
+    TemplateNeed { amounts, men, own }
+}
+
+priv fn BattalionNeeds.add_up(writer: BattalionNeeds, hour: derived.kit.Hour, links: Map<u32, u32>, handle: u64, template: record.tables.domains.presentation.DivisionTemplateIconRow, mut own: Vec<u64>) -> Result<Vec<(u32, i64)>, str> {
+    let files = match hour.definitions.r#needs {
+        .Ok(held) => held
+        .Err(why) => return .Err("sub-unit equipment needs are not held: $why")
+    }
+    let words = hour.table(.LexicalTokens)
+    let sums: Vec<(u32, i64)> = []
+    for unit in template.subunits {
+        if unit.token == 0 { continue }
+        let place = words.find(uint.U128.from_u64(unit.token.to_u64()))
+        let word: Option<[u8]> = if place == derived.kit.NONE { .None } else { hour.text_in(words, place, LITERAL) }
+        let .Some(bytes) = word else { return .Err("template $handle sub-unit token ${unit.token} is not spelled") }
+        let .Ok(name) = try std.text.from_utf8_slice(bytes) else { return .Err("template $handle sub-unit token ${unit.token} is not spelled") }
+        let needed: Result<Vec<(u32, i64)>, str> = .Ok([])
+        if unit.local == 0 { needed = writer.authored(files, name) } else {
+            let slot: Option<u32> = if template.country >= 0 { derived.kit.slot_in(links, template.country.to_u32()) } else { .None }
+            let .Some(owner) = slot else { return .Err("template $handle country ${template.country} names no country for its local sub-units") }
+            let key = owner.to_u64() << 32 | unit.token.to_u64()
+            own.push(key)
+            if writer.broken is .Some(why) { return .Err(why.clone()) }
+            needed = if writer.own.get_view(key) is .Some(held) { held.needs.clone() } else if writer.is_whole { writer.authored(files, name) } else { .Err("local sub-unit $owner:${unit.token} requirements are unavailable in an incomplete census") }
+        }
+        let amounts = match needed {
+            .Ok(held) => held
+            .Err(why) => return .Err(why.clone())
+        }
+        for (equipment, amount) in amounts {
+            let at = sums.find_index({ held => held.0 == equipment })
+            let before: i64 = if at is .Some(place) { sums[place].1 } else { 0 }
+            let .Ok(more) = try amount.checked_mul(unit.count.to_i64()) else { return .Err("template $handle archetype $equipment equipment need overflows fixed5") }
+            let .Ok(sum) = try before.checked_add(more) else { return .Err("template $handle archetype $equipment equipment need overflows fixed5") }
+            if at is .Some(place) { sums[place] = (equipment, sum) } else { sums.push((equipment, sum)) }
+        }
+    }
+    sums.sort_unstable()
+    .Ok(sums)
+}

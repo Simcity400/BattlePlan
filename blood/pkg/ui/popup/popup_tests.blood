@@ -1,0 +1,156 @@
+namespace ui.popup
+
+priv fn key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+priv fn layer(name: str, x: f32) -> ui.route.Layer {
+    let own = ui.route.Layer { holds_tab: true, is_popup: true, ..ui.route.Layer.new(key(name)) }
+    own.places = [ui.route.Place { key: key(name).child("row"), rect: draw.marks.Rect.from_size(x, 0.0, 20.0, 10.0), sense: ui.route.Sense.CLICK }]
+    own
+}
+priv fn pressed(x: f32) -> ui.route.Told { .Pressed { key: .None, button: .Primary, at: draw.marks.Point { x, y: 5.0 }, mods: window.input.Mods {} } }
+priv fn escape() -> ui.route.Told { .Key { to: .None, key: .Escape, mods: window.input.Mods {}, repeat: false } }
+
+test "one menu at a time, the one below stays, and Escape goes to the highest that hears it" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
+        let p = Popups.new()
+        p.open_menu(key("a"), .None, .None, motions, false)
+        p.open_menu(key("b"), .Some(key("button")), .None, motions, false)
+        assert !p.is_open(key("a")) && p.is_open(key("b")) && p.is_any_open()
+        p.open_menu(key("c"), .Some(key("b").child("row")), .Some(key("b")), motions, false)
+        assert p.is_open(key("b"))
+        p.lies(key("b"), draw.marks.Rect.of(0.0, 0.0, 50.0, 50.0), draw.marks.Rect {})
+        p.lies(key("c"), draw.marks.Rect.of(100.0, 0.0, 150.0, 50.0), draw.marks.Rect {})
+        assert p.hear([pressed(110.0)]).is_empty()
+        assert p.hear([pressed(10.0)]) == [(key("c"), Reason.Outside)]
+        assert p.hear([pressed(300.0)]).len() == 2
+        assert p.hear([escape()]) == [(key("c"), Reason.Escape)]
+        p.hold_escape(key("c"), true)
+        assert p.hear([escape()]).is_empty()
+        let router = ui.route.Router.new()
+        let layers = [layer("b", 0.0), layer("c", 100.0)]
+        let told: Vec<ui.route.Told> = []
+        p.close(key("c"), .Asked, mut router, layers, mut told)
+        assert router.has_keys(key("b").child("row"))
+        p.close(key("c"), .Asked, mut router, layers, mut told)
+        let steps: u64 = 0
+        while p.step(0.05, motions, false) && steps < 100 { steps += 1 }
+        assert steps > 0 && steps < 100 && p.fade(key("c")) == (0.0, 0.0) && p.fade(key("b")) == (1.0, 0.0)
+        let count: u64 = 0
+        p.shown({ _ => count += 1 })
+        assert count == 1
+    }
+}
+test "what was opened from a popup closes with it, and nothing else does" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
+        let (p, router) = (Popups.new(), ui.route.Router.new())
+        let told: Vec<ui.route.Told> = []
+        p.open_dialog(key("dialog"), .None, motions, false)
+        p.open_menu(key("panel"), .None, .None, motions, false)
+        p.open_menu(key("chooser"), .None, .Some(key("panel")), motions, false)
+        p.open_menu(key("more"), .None, .Some(key("chooser")), motions, false)
+        p.close(key("panel"), .TabbedAway, mut router, [], mut told)
+        assert p.is_open(key("dialog")) && !p.is_open(key("panel")) && !p.is_open(key("chooser")) && !p.is_open(key("more"))
+        // Opened again it stands there alone.
+        p.open_menu(key("panel"), .None, .None, motions, false)
+        assert p.is_open(key("panel")) && !p.is_open(key("chooser"))
+    }
+}
+test "a list fades where it stood, whatever closed it" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
+        for reason in [Reason.Escape, .Outside, .Asked, .Toggled, .TabbedAway] {
+            for turns in [2u64, 100] {
+                let (p, router) = (Popups.new(), ui.route.Router.new())
+                let told: Vec<ui.route.Told> = []
+                p.open_menu(key("list"), .None, .None, motions, false)
+                for _ in 0..turns { let _ = p.step(0.016, motions, false) }
+                let (seen, left) = p.fade(key("list"))
+                assert left == 1.0 - seen
+                p.close(key("list"), reason, mut router, [], mut told)
+                let _ = p.step(0.0, motions, false)
+                assert p.fade(key("list")) == (seen, left)
+                let _ = p.step(0.016, motions, false)
+                assert p.fade(key("list")).1 == left
+            }
+        }
+    }
+}
+test "a popup that opens gets the keyboard only when somebody uses it" {
+    let router = ui.route.Router.new()
+    let layers = [layer("b", 0.0)]
+    let told: Vec<ui.route.Told> = []
+    router.is_led_by_keys = false
+    first_focus(layers, 0, .None, mut router, mut told)
+    assert router.focused is .None
+    router.is_led_by_keys = true
+    first_focus(layers, 0, .None, mut router, mut told)
+    assert router.has_keys(key("b").child("row")) && !router.has_ring(key("b").child("row"))
+}
+test "a tip comes with a move and goes with a press" {
+    let (router, tips) = (ui.route.Router.new(), Tips.new())
+    let layers = [layer("b", 0.0)]
+    let on = key("b").child("row")
+    let told: Vec<ui.route.Told> = []
+    router.turn(layers, [.Moved(window.input.Point { x: 5.0, y: 5.0 })], 1.0, mut told)
+    tips.turn(router, false, told, 1.0)
+    assert tips.since(on, Popups.new()) is .None
+    tips.turn(router, true, told, 2.0)
+    assert tips.since(on, Popups.new()) == .Some(2.0)
+    router.turn(layers, [.Button { at: window.input.Point { x: 5.0, y: 5.0 }, button: .Primary, pressed: true, mods: window.input.Mods {} }], 2.1, mut told)
+    tips.turn(router, false, told, 2.1)
+    assert tips.since(on, Popups.new()) is .None
+}
+test "a notice goes after its time, but not from under the pointer" {
+    let n = Notice.new(10.0)
+    assert n.turn(11.0, false, 0.2, 5.0) == 4.0
+    assert (n.turn(14.0, true, 0.2, 5.0) - 4.8).abs() < 0.0001
+    assert n.turn(30.0, false, 0.2, 5.0) == 0.0
+}
+test "places at the edges of the window" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let c = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).styles(design).chrome.clone()
+        let window = draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)
+        let size = Extent { width: 100.0, height: 50.0 }
+        assert dialog_at(size, window) == draw.marks.Point { x: 150.0, y: 125.0 }
+        assert dialog_room(c, Extent { width: 1000.0, height: 100.0 }, window) == Extent { width: 400.0 - 2.0 * c.popover_edge, height: c.popover_min_size.max(100.0) }
+        assert notice_at(c, size, window, 10.0) == draw.marks.Point { x: 150.0, y: 300.0 - c.toast_edge - 10.0 - 50.0 }
+        assert title_tip_at(c, draw.marks.Rect.of(350.0, 10.0, 390.0, 20.0), size, window) == draw.marks.Point { x: 300.0 - c.text_tooltip_edge, y: 20.0 + c.popover_gap }
+        assert sign_tip_at(c, draw.marks.Rect.of(200.0, 100.0, 210.0, 110.0), size, window) == draw.marks.Point { x: 100.0 - c.popover_gap, y: 80.0 }
+        let kept = Kept.new(draw.marks.Rect.of(10.0, 10.0, 60.0, 30.0), size, draw.marks.Point { x: 10.0, y: 10.0 })
+        assert kept.least_width() == 100.0 && kept.anchor_at(draw.marks.Point { x: 20.0, y: 20.0 }).rect == draw.marks.Rect.of(20.0, 20.0, 70.0, 40.0)
+        assert kept.top(c, draw.marks.Point { x: 20.0, y: 20.0 }, window, .Start) == (40.0 + c.popover_gap, 300.0 - c.popover_edge - 40.0 - c.popover_gap)
+    }
+}
+test "only the first button on the ground of a dialog closes it, not the others and no finger that rests" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
+        let p = Popups.new()
+        p.open_dialog(key("d"), .None, motions, false)
+        let below = ui.route.Layer { cover: .Some(draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)), ..ui.route.Layer.new(ground(key("d"))) }
+        let dialog = ui.route.Layer { is_modal: true, cover: .Some(draw.marks.Rect.of(100.0, 100.0, 300.0, 200.0)), ..ui.route.Layer.new(key("d")) }
+        let layers = [below, dialog]
+        p.lies(key("d"), draw.marks.Rect.of(100.0, 100.0, 300.0, 200.0), draw.marks.Rect {})
+        let router = ui.route.Router.new()
+        let at = window.input.Point { x: 20.0, y: 20.0 }
+        let closes: Vec<u64> = []
+        let now: f64 = 1.0
+        for button in [window.input.Button.Secondary, .Middle, .Back, .Primary] { for pressed in [true, false] {
+            let told: Vec<ui.route.Told> = []
+            now += 0.1
+            router.turn(layers, [.Moved(at), .Button { at, button, pressed, mods: window.input.Mods {} }], now, mut told)
+            closes.push(p.hear(told).len())
+        } }
+        assert closes == [0, 0, 0, 0, 0, 0, 0, 1]
+        let told: Vec<ui.route.Told> = []
+        router.turn(layers, [.Finger { finger: 7, touch: .Down, at }, .Moved(at), .Button { at, button: .Primary, pressed: true, mods: window.input.Mods {} }], 5.0, mut told)
+        router.turn(layers, [], 6.0, mut told)
+        router.turn(layers, [.Button { at, button: .Primary, pressed: false, mods: window.input.Mods {} }], 6.1, mut told)
+        assert told.any { one => one is .OtherClicked { .. } } && p.hear(told).is_empty()
+    }
+}

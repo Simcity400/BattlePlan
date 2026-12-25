@@ -21,6 +21,14 @@ test "a world of some tables answers what they say, names the others, and takes 
     // One of the last tables of the list: a table that `take_held` lacks would pass for one without rows.
     let player = [record.tables.domains.presentation.LocalPlayerRow { country: 3, observer_country: 0 }]
     assert World.of_held(NOW, [table_of(player)?]).rows.local_player == player && World.of_held(NOW, []).with_held(NOW, [table_of(player)?]).rows.local_player == player
+    // A column that nobody read is no zero, and rows of the hour before are none of this hour.
+    let short = table_of(sample.countries)?
+    short.mask = short.mask & ~1u64
+    let lacking = World.of_held(NOW, held).with_held(NOW + 1, [short])
+    let name = record.tables.Table.Countries.columns()[0].name.clone()
+    assert lacking.rows.state(.Countries) == .Unavailable { reason: "its column $name was not selected" } && lacking.rows.countries.is_empty()
+    let lost = World.of_held(NOW, held).with_held(NOW + 1, [record.derive.Held.without(.Countries, .Unavailable { reason: "it is made up" })])
+    assert lost.rows.state(.Countries) == .Unavailable { reason: "it is made up" } && lost.rows.countries.is_empty()
 }
 
 test "which triggers hang on rows alone" {

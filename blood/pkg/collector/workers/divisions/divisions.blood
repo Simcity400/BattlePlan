@@ -1,0 +1,102 @@
+/// Small parts of a division's rows that several units record: its supply, the battles it is in, and the equipment of those that are new.
+namespace collector.workers.divisions
+
+/// What the recording keeps of an amount of supply: three digits less than the game has.
+@inline
+priv fn shown(value: i64) -> i64 { record.tables.base.UnitSupplyInputs.STEP.round(value) }
+priv fn demand(asked: engine.army.UnitSupplyInputsDemand) -> record.tables.base.UnitSupplyDemand { record.tables.base.UnitSupplyDemand { count: asked.count, value: shown(asked.value) } }
+
+/// The supply of a unit as it is recorded. `origins` are those of this unit, `.None` when the game's list couldn't be read.
+pub fn supply(inputs: engine.army.UnitSupplyInputs, origins: Option<[engine.army.UnitSupplyInputsOrigin]>) -> record.tables.base.UnitSupplyInputs {
+    record.tables.base.UnitSupplyInputs {
+        asked: shown(inputs.asked)
+        received: shown(inputs.received)
+        from_state: shown(inputs.from_state)
+        air_drops: shown(inputs.air_drops)
+        disruption: shown(inputs.disruption)
+        division_demand: demand(inputs.division_demand)
+        airplane_demand: demand(inputs.airplane_demand)
+        ship_demand: demand(inputs.ship_demand)
+        origins: if origins is .Some(all) {
+            .Some([record.tables.base.UnitSupplyOrigin { province: origin.province, requested: shown(origin.requested), received: shown(origin.received) } for origin in all])
+        } else { .None }
+    }
+}
+/// The same for the row of a division.
+pub fn supply_footer(inputs: engine.army.UnitSupplyInputs, origins: Option<[engine.army.UnitSupplyInputsOrigin]>) -> record.tables.domains.land.DivisionSupplyFooter {
+    record.tables.domains.land.DivisionSupplyFooter.of(supply(inputs, origins))
+}
+/// Writes into the record of a `Held` note what `supply` would give, so that a row is told when that differs and not when only the digits do that nobody keeps.
+pub fn note_supply(inputs: Option<engine.army.UnitSupplyInputs>, origins: Option<[engine.army.UnitSupplyInputsOrigin]>, mut record: collector.projection.Record) {
+    let .Some(now) = inputs else {
+        record.numbers([])
+        return
+    }
+    let demands = [now.division_demand, now.airplane_demand, now.ship_demand]
+    record.numbers([shown(now.asked), shown(now.received), shown(now.from_state), shown(now.air_drops), shown(now.disruption)])
+    for one in demands { record.numbers([one.count.to_i64(), shown(one.value)]) }
+    let .Some(all) = origins else {
+        record.number(std.u64.MAX)
+        return
+    }
+    record.number(all.len())
+    for origin in all { record.numbers([origin.province.to_i64(), shown(origin.requested), shown(origin.received)]) }
+}
+
+/// The battles that a unit is in, in the game's order. `.None` when one of them can't be one, or when the list isn't as long as the game said: then
+/// only this part of the row is missing. Rust asks for an hour besides, which it always has here.
+pub fn combat_references(battles: Option<[engine.army.MapCombatReference]>, count: u32) -> Option<record.tables.base.UnitCombatReferences> {
+    let .Some(all) = battles else { return .None }
+    if all.len() != count.to_u64() { return .None }
+    for battle in all { if battle.combat == 0 || battle.kind > 2 { return .None } }
+    .Some(record.tables.base.UnitCombatReferences { sample_hour: .Host, entries: [record.tables.base.UnitCombatReference { combat: battle.combat, kind: battle.kind } for battle in all] })
+}
+
+/// The next numbers that the game will give: to a unit, and to anything else that is known by a reference. A reference has its number in the upper half.
+@derive(Copy, Eq)
+pub struct NextNumbers { pub unit: u32, pub registry: u32 }
+pub fn NextNumbers.is_newer(numbers: NextNumbers, handle: u64) -> bool {
+    let number = (handle >> 32).to_u32()
+    if handle.to_u32() == engine.ship.Ship.HANDLE_TYPE { number >= numbers.unit } else { number > numbers.registry }
+}
+/// The numbers of now. `.None` when one of them can't be read.
+pub fn NextNumbers.read() -> Option<NextNumbers> needs { engine.memory.Game } {
+    let .Some(units) = exe.sites.at(NEXT_UNIT) else { return .None }
+    let .Some(references) = exe.sites.at(LAST_REFERENCE) else { return .None }
+    let unit = engine.memory.read<i32>(units) ?? -1
+    let .Some(registry) = engine.memory.read<u32>(references) else { return .None }
+    if unit < 0 { return .None }
+    .Some(NextNumbers { unit: unit.to_u32(), registry })
+}
+priv const NEXT_UNIT: exe.Rva = engine.army.SaveAllocationCounters.NEXT_ID_RVA
+priv const LAST_REFERENCE: exe.Rva = engine.army.SaveAllocationCounters.ID_COUNTER_RVA
+
+/// The equipment of all divisions is recorded once a day (`DivisionEquipment`), and in the hours between that of the divisions which weren't
+/// there yet: `NewDivisionEquipment`. They are known by their numbers, which only ever rise.
+@derive(Copy)
+pub struct NewDivisions { priv since: Option<NextNumbers> }
+pub fn NewDivisions.new() -> NewDivisions { NewDivisions { since: .None } }
+pub fn NewDivisions.forget(mut divisions: NewDivisions) { divisions.since = .None }
+
+/// The hour in which the equipment of all divisions is read: from now on those above these numbers are new. Nothing is new in this hour itself.
+pub fn NewDivisions.begin_day(mut divisions: NewDivisions) -> collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow> needs { engine.memory.Game } {
+    divisions.since = NextNumbers.read()
+    collector.projection.whole<record.tables.domains.economy.DivisionEquipmentRow>(.Rows(0), [])
+}
+/// Any other hour. `sources` are all divisions, or `census` says why they aren't.
+pub fn NewDivisions.read(divisions: NewDivisions, sources: [engine.equipment.DivisionSource], census: engine.memory.Outcome) -> collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow> needs { engine.memory.Game } {
+    let .Some(since) = divisions.since else { return .Unavailable("no daily division equipment walk to compare against yet") }
+    match census {
+        .Unavailable(why) => return .Unavailable(why.clone())
+        .Partial { .. } => return .Unavailable("division census incomplete")
+        .Rows(count) => if count > sources.len() { return .Unavailable("division census length invalid") }
+    }
+    let found: Vec<engine.equipment.DivisionRow> = []
+    let walked = try engine.equipment.EquipmentVariantPool.walk_divisions_where(sources[..census.count()], { division => since.is_newer(division.division) }, mut found)
+    let outcome = engine.memory.Outcome.of(walked, mut found, 0)
+    collector.projection.whole(outcome, [equipment_row(row) for row in found])
+}
+/// Also for the daily table.
+pub fn equipment_row(row: engine.equipment.DivisionRow) -> record.tables.domains.economy.DivisionEquipmentRow {
+    record.tables.domains.economy.DivisionEquipmentRow { division: row.division, ordinal: row.ordinal, template: row.template, country: row.country, variant_handle: row.variant_handle, amount_raw: row.amount_raw }
+}

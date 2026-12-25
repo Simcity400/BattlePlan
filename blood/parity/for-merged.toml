@@ -1,0 +1,64 @@
+unit = "for-merged"
+about = "nine additions to packages that were finished before: one type for temperatures, the run a new run goes on from, what a table lacks, a log in a frame, many events in one go, the texts as a Lookup, balances of power out of memory, a strait's standing that is known, two small ones"
+folders = ["pkg/record/hour", "pkg/record/derive/frame", "pkg/record/tables/domains/weather/temperature", "pkg/game/weather", "pkg/content/weather", "pkg/content/events", "pkg/content/texts", "pkg/content/politics", "pkg/content/units", "pkg/content/save", "pkg/draw/icons"]
+rust = "copy blood/parity/for-merged/reference.rs to crates/replay/examples/for_merged.rs, python tools/boat.py build --release -p replay --example for_merged --out BIN"
+build = "python tools/blood.py build parity_for_merged.main --final -o OURS"
+places = "INPUTS holds the reference recordings, HOURS are blood/parity/hours"
+inputs = "Rust draws the branches of `links` and writes each before its answer; ours reads them there. `for_merged made-logs FILE` writes pkg/record/vectors/logs.recording with the Rust app's own writer"
+
+[[case]]
+kind = "vectors"
+entry = 2
+rust = "for_merged links SEED COUNT OUT"
+blood = "OURS links RUST_OUT OUT"
+what = "made-up branches, jumps in time, loads, branches whose hours are unknown and counters that go on, fall back or are missing: the parent, the evidence and its number, the candidates, the first own hour, and which counters were asked for in which order"
+
+[[case]]
+kind = "vectors"
+entry = 2
+rust = "for_merged counters INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+blood = "OURS counters INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+what = "the thirteen counters of the clock at 20 hours and at the ends of each run, and behind them"
+
+[[case]]
+kind = "vectors"
+entry = 3
+rust = "for_merged tables INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+blood = "OURS tables INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+what = "of every table at 20 hours, which columns some rows lack and how many"
+
+[[case]]
+kind = "vectors"
+entry = 4
+rust = "for_merged tables, the same answers"
+blood = "OURS tables, the same answers"
+what = "of every log at 20 hours, how it stands in words and every cell of the rows born in the hour. logs.recording has what no reference recording has: a log that lacks columns, one that was cut off, one that was not read and one whose column has another kind"
+
+[[case]]
+kind = "vectors"
+entry = 5
+rust = "the kept answers of unit C2, kind `names`"
+blood = "parity_c2 names, judged by blood/apps/parity/C2/compare.py"
+what = "every event and option of the plain game, asked one by one and again after all were read ahead: both have to be what the Rust app answers"
+
+[[case]]
+kind = "vectors"
+entry = "1, 7, 8, 9 and what was split for 2 and 4"
+rust = "the kept answers of the units C3, C4, C5, D1, R2, R3 and R7"
+blood = "their programs out of this branch"
+what = "a sample of each: C3 recorded-exact:climate of the campaign, C4 content (vanilla, rare, broken-0, broken-3), C5 moves (vanilla-odd, isles-odd), D1 whole, R2 with 100 rows a table, R3 lines of nine recordings, R7 an eighth of the hours of long8 and uk8. D1 is judged on Windows: Wine has other last digits in cube roots"
+
+[cost]
+how = "Middle time [least, greatest], ours : Rust. Logs and gaps: `pace` of both programs in turn on one Boat machine with 8 cores that others used too, three turns of seven rounds. `from the file` is Rust without its caches. Events and balances: `content` of both in turn on Windows, three turns of three rounds, 100 events, 60 of them of the one namespace `news`"
+logs_of_32_hours_fixture8 = "2.3 [1.0, 4.2] : 8.5 [4.4, 12.9] ms"
+logs_of_32_hours_long8 = "12.5 [7.0, 21.1] : 391 [118, 577] ms"
+logs_of_32_hours_uk8 = "19.5 [10.3, 27.1] : 1485 [1054, 2323] ms"
+logs_of_an_hour_fixture8 = "1.3 [0.5, 5.5] : 0.8 [0.2, 5.4] from the file, 0.13 [0.06, 0.48] ms kept"
+logs_of_an_hour_long8 = "8.6 [4.9, 12.2] : 8.7 [4.4, 28.0] from the file, 9.5 [5.4, 36.6] ms kept"
+logs_of_an_hour_uk8 = "12.7 [9.2, 17.5] : 39.7 [30.0, 176.9] from the file, 38.0 [21.6, 79.6] ms kept"
+gaps_of_an_hour_fixture8 = "2.2 [1.9, 2.5] : 8.6 [6.7, 9.8] ms"
+gaps_of_an_hour_long8 = "6.3 [4.5, 23.8] : 15.3 [9.2, 41.6] ms"
+gaps_of_an_hour_uk8 = "14.8 [6.2, 32.5] : 16.8 [13.2, 51.3] ms"
+events = "read ahead 0.18 [0.12, 0.41] : one by one, as the Rust app does it, 0.62 [0.43, 1.19] s; its own prefetch, which nothing calls, 0.33 [0.27, 0.42] s"
+balances_of_power = "3.3 [2.9, 42.1] : 14.3 [7.1, 51.4] ms for each hour, and ours 12.6 [8.0, 38.2] ms once to open the files, which Rust opens again for each"
+where_it_goes = "One hour of logs alone unpacks the whole blocks that touch the hour (6 MB an hour in uk8); Rust keeps the unpacked blocks, ours keeps none, so ask for hours together (`held_of_logs`). Gaps look at each cell of every table: a report calls them, no frame. An event read ahead costs a walk over its file each, as in Rust, because how a file reads depends on which of its events are skipped"

@@ -1,0 +1,126 @@
+/// What the event feed is made from beside the recorder's own list of events: who a number means, what decisions cost, which
+/// countries own states, and who guarantees whom.
+namespace derived.world
+
+/// The countries of the hour, to find the slot that a number stands for.
+struct FeedNames { countries: view record.columnar.table.Table, links: view record.columnar.table.Table }
+
+fn FeedNames.read(hour: derived.kit.Hour) -> Option<FeedNames> from { hour } {
+    if !hour.is_complete(.Countries) || !hour.is_complete(.CountryLinks) { return .None }
+    .Some(FeedNames { countries: hour.table(.Countries), links: hour.table(.CountryLinks) })
+}
+
+priv fn slot_in(rows: record.columnar.table.Table, raw: u32) -> Option<u32> {
+    let at = rows.find(uint.U128.from_u64(raw.to_u64()))
+    if at != derived.kit.NONE && derived.kit.number(rows, at, 0) is .Some(canonical) { .Some(canonical.to_u32()) } else { .None }
+}
+
+/// The slot of a number. With `id` that country must be known by the same slot.
+priv fn FeedNames.slot(names: FeedNames, reference: u32, id: Option<u32>) -> Option<u32> {
+    let slot = slot_in(names.links, reference)
+    if id is .Some(own) && (slot_in(names.countries, own) != slot || slot_in(names.links, own) != slot) { return .None }
+    slot
+}
+
+/// The same as a cell of the feed. A number that is no country's has the slot of nobody.
+fn feed_slot(names: Option<FeedNames>, reference: u32, id: Option<u32>) -> record.rows.Recorded<u32> {
+    if reference.to_i32() <= 0 { return .Value(NOBODY) }
+    if names is .Some(own) && own.slot(reference, id) is .Some(slot) { .Value(slot) } else { .NotRecorded }
+}
+
+/// A row with all its columns. What is wrong with it is told with its key.
+fn feed_row<T: record.rows.Row>(mut reader: derived.kit.RowReader, hour: derived.kit.Hour, table: record.tables.Table, slot: u64) -> T from {} fails { record.Invalid } {
+    let rows = hour.table(table)
+    reader.row<T>(hour, rows, slot, derived.kit.EVERY_COLUMN) catch { record.Invalid { why } => fail record.Invalid { why: "${table.name()} row ${rows.key(slot)}: $why" } }
+}
+
+/// The events that the recorder read in this hour.
+fn read_pack(hour: derived.kit.Hour) -> Option<record.tables.domains.events.EventFeedHistoryRow> fails { record.Invalid } {
+    if !hour.was_read(.EventFeedHistory) { return .None }
+    let slot = hour.table(.EventFeedHistory).find(uint.U128.from_u64(0))
+    if slot == derived.kit.NONE { return .None }
+    let reader = derived.kit.RowReader.new()
+    .Some(feed_row<record.tables.domains.events.EventFeedHistoryRow>(mut reader, hour, .EventFeedHistory, slot)?)
+}
+
+/// What a decision was paid for by: the hour, the country, the decision, and whether its time had run out.
+@derive(Eq, std.Hash)
+struct ChargeKey { hour: i32, country: u32, token: Vec<u8>, is_timeout: bool }
+
+/// What decisions cost in political and command power, by who took which when. Nothing when the recorder did not see all.
+fn read_charges(hour: derived.kit.Hour) -> Option<Map<ChargeKey, [Option<game.number.Wide>; 2]>> fails { record.Invalid } {
+    if !hour.is_complete(.CountryPowerChanges) || !hour.is_complete(.PoliticsCaptureCoverage) { return .None }
+    let (changes, coverage) = (hour.table(.CountryPowerChanges), hour.table(.PoliticsCaptureCoverage))
+    let sums: Map<ChargeKey, [Option<game.number.Wide>; 2]> = Map.new()
+    let (reader, coverage_reader) = (derived.kit.RowReader.new(), derived.kit.RowReader.new())
+    for slot in derived.kit.slots_of(changes) {
+        let change = feed_row<record.tables.domains.politics.CountryPowerChangeRow>(mut reader, hour, .CountryPowerChanges, slot)?
+        let is_taken = change.cause is .Decision | .TargetedDecision && change.identity.action == .Execute
+        let is_timeout = change.cause == .DecisionTimeout && change.identity.action == .Timeout
+        if !is_taken && !is_timeout { continue }
+        let at = coverage.find(uint.U128.from_u64(change.country.to_u64()))
+        let streams: u8 = 0
+        if at != derived.kit.NONE {
+            let cover = feed_row<record.tables.domains.politics.PoliticsCaptureCoverageRow>(mut coverage_reader, hour, .PoliticsCaptureCoverage, at)?
+            if cover.since_hour <= change.hour && change.hour <= cover.through_hour { streams = cover.streams }
+        }
+        let token = content.parser.c_string(change.identity.item_key)
+        if token.is_empty() { continue }
+        let key = ChargeKey { hour: change.hour, country: change.country, token: token.to_vec(), is_timeout }
+        let nothing: Option<game.number.Wide> = .Some(game.number.Wide.from_i64(0))
+        let sum = sums.lookup(key) ?? [if streams & record.tables.domains.politics.PoliticsCaptureCoverageRow.PP != 0 { nothing } else { .None }, if streams & record.tables.domains.politics.PoliticsCaptureCoverageRow.CP != 0 { nothing } else { .None }]
+        let currency: u64 = if change.currency == .Political { 0 } else { 1 }
+        if sum[currency] is .Some(known) { sum[currency] = .Some(known.wrapping_add(change.realized_delta())) }
+        sums.insert(key, sum)
+    }
+    .Some(sums)
+}
+
+const OWNED_STATES: u64 = derived.kit.column(.CountryCounterInputs, "owned_state_count")
+const RELATION: u64 = derived.kit.columns(.RelationTuples, "first_country second_country start_hour cancel")
+priv const RELATION_FIRST: u64 = derived.kit.column(.RelationTuples, "first_country")
+priv const RELATION_SECOND: u64 = derived.kit.column(.RelationTuples, "second_country")
+priv const RELATION_START: u64 = derived.kit.column(.RelationTuples, "start_hour")
+priv const RELATION_CANCEL: u64 = derived.kit.column(.RelationTuples, "cancel")
+
+/// What the hour says of guarantees, each as who guarantees whom and since which hour.
+struct Guarantees {
+    /// Those that nobody has called off.
+    listed: Set<(u32, u32, i32)>
+    /// How many rows tell of each.
+    held: Map<(u32, u32, i32), i64>
+    /// By how many these are more than before.
+    moved: Map<(u32, u32, i32), i64>
+}
+
+/// What a row of RelationTuples says when it is a guarantee.
+@derive(Copy)
+priv struct Related { own: Option<(u32, u32, i32)>, is_listed: bool }
+
+priv fn related(row: derived.kit.OldOrNew) -> Related {
+    let .Some(giver) = row.number(RELATION_FIRST) else { return NOT_RELATED }
+    let .Some(taker) = row.number(RELATION_SECOND) else { return NOT_RELATED }
+    let .Some(start) = row.number(RELATION_START) else { return NOT_RELATED }
+    Related { own: .Some((giver.to_u32(), taker.to_u32(), start.to_i32())), is_listed: row.number(RELATION_CANCEL) == .Some(0) }
+}
+
+priv const NOT_RELATED: Related = Related { own: .None, is_listed: false }
+
+priv fn add_guarantee(mut counts: Map<(u32, u32, i32), i64>, own: Option<(u32, u32, i32)>, by: i64) { if own is .Some(key) { let _ = counts.put(key, (counts.lookup(key) ?? 0) + by) } }
+
+/// The guarantees among the relations of which the hour wrote something, or with `whole` among all. `relation` is the number
+/// of the word that names them.
+fn read_guarantees(hour: derived.kit.Hour, whole: bool, relation: u32) -> Guarantees fails { record.Invalid } {
+    let read = Guarantees { listed: Set.new(), held: Map.new(), moved: Map.new() }
+    if !whole && !hour.wrote(.RelationTuples, RELATION) { return read }
+    for step in derived.kit.row_steps<Related>(hour, .RelationTuples, RELATION, whole, { key, row => .Some(if key.shr(16).low_u64().to_u32() == relation { related(row) } else { NOT_RELATED }) })? {
+        let now = if step.now is .Some(own) { own } else { NOT_RELATED }
+        add_guarantee(mut read.held, now.own, 1)
+        if now.is_listed && now.own is .Some(own) { let _ = read.listed.insert(own) }
+        let before: Option<(u32, u32, i32)> = if step.before is .Some(old) { old.own } else { .None }
+        if whole || before == now.own { continue }
+        add_guarantee(mut read.moved, before, -1)
+        add_guarantee(mut read.moved, now.own, 1)
+    }
+    read
+}

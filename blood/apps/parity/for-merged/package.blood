@@ -1,0 +1,7 @@
+/// Asks the additions to the merged packages (blood/parity/for-merged.toml) what `blood/parity/for-merged/reference.rs` asks the Rust app.
+Package {
+    name: "parity_for_merged"
+    entry: "parity_for_merged.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "lua", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "uint", source: .Blood }]
+}

@@ -98,6 +98,20 @@ pub struct Ground {
     pub north: f32
 }
 
+/// Whether a province has some of its box in the ground, also where the camera looks over the seam between the map's east and west end.
+/// False for a province without pixels. It is wider than the camera, which `Admission` tells.
+pub fn Ground.shows(ground: Ground, basis: map.world.Basis, province: u32) -> bool { if basis.box_of(province) is .Some(bounds) { ground.meets(bounds, basis.size().x()) } else { false } }
+
+/// Whether the ground has something of a box on it: its west, south, east and north end. The map goes round and round and is `width` wide.
+fn Ground.meets(ground: Ground, bounds: [f32; 4], width: f32) -> bool {
+    if !(bounds[1] <= ground.north && ground.south <= bounds[3]) { return false }
+    if bounds[0] <= ground.east && ground.west <= bounds[2] { return true }
+    if !(width > 0.0f32) || (ground.west >= 0.0f32 && ground.east <= width) { return false }
+    // The first copy of the box that does not end west of the ground.
+    let copy = ((ground.west - bounds[2]) / width).ceil() * width
+    bounds[0] + copy <= ground.east && ground.west <= bounds[2] + copy
+}
+
 /// The heights from which on something is not drawn any more, from the game's settings (NDefines.NGraphics), which mods change.
 @derive(Eq)
 pub struct Limits {

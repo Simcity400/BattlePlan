@@ -1,0 +1,76 @@
+Unit X2: pkg/ui
+commit     the whole comparison ran on a program built with FRESH=1 from 0b64db4ae4 on blood/X2, with the joined branch merged in. After it only
+           this file and X2.toml changed
+reference  19f46a0997 with apps/parity/X2/oracle: the app's own menus, layouts and spoken nodes, egui 0.36.2, taffy 0.16.1. Built anew after
+           the review: the pages of `popups` are pressed with every button and with a finger
+compiler   the pin of blood/toolchain/pin.toml; check and tests also with the patched one
+reader     one. Two findings counted, both are mended (below). The repair has not been read yet
+
+COMPARED (parity/X2.toml says how)
+python3 compare.py x2-reference.exe x2-final.exe WORK PART --seeds ..                       on Boat, but for the scenes
+    popups --seeds 1 .. 48          3656654 compared, 0 differ, 11791 allowed; 1366296 of 1377446 turns on 5760 pages  (X2-judge, see below)
+    pages --seeds 1 .. 40           X2: 4057150 compared, 0 differ, 2 allowed                                          (X2-judge, on Windows)
+    boxes words reasons spots spoken --seeds 1 .. 8
+                                    X2: 451842 compared, 0 differ, 4833 allowed
+    fields --seeds 1 .. 5           X2: 411264 compared, 0 differ, 0 allowed
+    --tape a.tape                   X2: 246355 compared, 0 differ, 493 allowed                                         (X2-judge, on Windows)
+    controls --scenes, on Windows   X2: 108011 compared, 0 differ, 6 allowed
+Together 8,931,276 compared, 0 differ.
+Before the review, from 5ccce13393, not repeated: the walks through the app itself in six windows (475 + 60 presses each)
+    a  1280x800  1     dark    X2: 226328 compared, 0 differ, 991 allowed
+    b  1920x1080 1     light   X2: 192809 compared, 0 differ, 1010 allowed
+    c  2560x1440 1.5   dark    X2: 235694 compared, 0 differ, 988 allowed
+    d  900x620   1     light   X2: 271286 compared, 0 differ, 1059 allowed
+    e  1600x900  1.25  dark    X2: 214388 compared, 0 differ, 994 allowed
+    f  3840x2160 2     light   X2: 180333 compared, 0 differ, 938 allowed
+
+AFTER THE REVIEW
+1. ui.spoken told the marks of a widget as if the pixels of its sheet were points. The comparison had divided them itself. Now it hands them over
+   as the sheet has them, in windows of 100, 125, 150 and 200 percent. With the old mistake in (wrong value 26) 32617 of 32789 lines differ.
+2. Any button on the ground of a dialog closed it, and opened and copied the details of a status box. `Clicked` is now the first button, a finger
+   or a key, and every other button and a finger that rests is `OtherClicked`, so that nobody has to ask. The comparison had taken these presses
+   out of the drawn pages. With the old mistake in (wrong value 27) 134 of 88862 lines differ. Status boxes: by a unit test.
+3. The presses of a finger brought up two more, both mended: the first finger of all gave a field the keyboard when it came down and not when it was
+   lifted, and a chooser stayed open without the panel it was opened from when that closed. compare.py had not looked at the second.
+4. compare.py knows three known kinds around a menu that still moves in both directions now, each only while it moves.
+
+THE JUDGE WAS TOO LENIENT (X2-judge, 25 December, found by Z7)
+Four excuses about the keyboard let any difference of their turns pass and ended the page there: 2,847 of 5,760 pages. Now they excuse where the keyboard
+is and nothing else, and only if ours is where the rules say; popups.blood then takes the Rust side's place, and the page goes on. 99.2 percent of all turns
+are compared (107 pages end early, each named with its reason), and 3.66 million things instead of 2.70. Of what the other excuses covered beside:
+notes/units/excuses.md. It ran on a program built with --final from 9f7af4994b on blood/X2-judge; after it only compare.py, wrong.py, X2.toml and this file
+changed. In the run 8 of the 48 seeds had 49 lines that differ, all of one kind that no entry named (`a list that its dialog lies over, after Tab`); their
+tapes were fetched and judged again with the entry. 7,200 pages of older tapes, without fingers: 4713155 compared, 0 differ, 1705516 of 1718526 turns.
+Faults of ours that the lenient judge had hidden, both mended, each with a test:
+1. A list that its own button closes jumped 2 to 3 points up and faded there (Popups.step: `left` was never set). Some 7 of 120 pages.
+2. A press on the edge that a field shares with the button below it did not give the field the keyboard while it was held (Router.meet). One page of 8,160.
+Three entries of X2.toml wait for a yes: a tip under a menu that has just opened; the tip of a button whose panel is open; a list that its dialog lies over,
+after Tab. The first two were left out before without a word.
+
+WHERE THE REFERENCE CALLS THE APP AND WHERE IT REPEATS IT
+calls    layouts (menu::layout::lay_out), menus, dialogs, tips, their places, spoken nodes, reasons of failures, and in the walks everything
+repeats  pages: test pages of its own over egui itself; fields: egui's TextEdit with the app's settings written down again, and how a point becomes
+         a place between two letters; the scenes of controls are D3's
+
+WRONG VALUES, python wrong.py, all in one program with FRESH=1
+    X2-judge: 11 of 11 found: route 6 7 8, motion 12, popup 14 15 27 31, and behind an excused turn a place (28: 12375 lines), how much is seen (29: 11553)
+    and a clip (30: 1). The judge of before finds none of 28 to 31 in the same answers
+    from 0b64db4ae4: 11 of 11 found: route 6 7 8, field 10, motion 12, popup 14 15 27, spoken 16 17 26. Without one 0 differ in pages, fields, popups
+    and spoken
+    before the review: 25 of 25 found: flex 1 to 3, form 4 5 23, route 6 to 9, field 10 11 25, motion 12, popup 13 to 15, spoken 16 17 24, controls 18
+    to 22. By the unit tests alone, one mistake at a time: 8 of 8. The reviewer's own: 11 of 12; the rail of the outermost list is compared
+    with nothing (notes/later/X2.md)
+
+TESTS
+python tools/blood.py test pkg/ui pkg/draw/shapes pkg/glyph/hint pkg/window
+    ok listed=0 picked=97 executed=71 passed=97 failed=0 skipped=0 refused=0 cached=26
+    pkg/ui, 41 of 41 with PATCHED=1 on blood/X2-judge; before it 39 of 39, also with BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic and PATCHED=1, on Linux (Boat). check is clean with both compilers, lint
+    gives advice only. Not run on Windows itself
+
+THE COST (cost.py, both sides in turn on one Boat machine; thread time in ns of one turn, quickest and slowest of 2 x 5 rounds)
+    see [cost] in X2.toml. No part is slower than the Rust app once it runs. The very first drawing of 40 buttons is: 1.25 ms against 1.09 ms, and
+    1.71 against 1.25 in the last run, because the letters are drawn then. Ten times as fast: menus that are open, the pointer, typing in short
+    texts, and widgets that did not change for a reader. Not ten times: a page that is laid out anew (3.2 to 3.3 with made-up letters on both sides;
+    with real ones Rust was not measured), a widget that did change for a reader (3.1 to 7.1), buttons (4.7), a text of 2,000 letters (6.8)
+
+STUBS: none. catch_unwind: none in the code that was ported.

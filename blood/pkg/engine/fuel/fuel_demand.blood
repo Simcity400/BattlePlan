@@ -230,7 +230,7 @@ pub fn FuelDemandNavy.capture(state: u64) -> FuelDemandNavy needs { engine.memor
                 }
                 .TaskForce(task, ordinal) => {
                     let rate: Result<i64, engine.memory.Refused> = try asked(object<engine.ship.TaskForce>(task.task), TASK_FORCE_RATE)
-                    let name = try push_name(task.task, TASK_FORCE_NAME, mut out.names)
+                    let name = try push_name(task.task, engine.ship.TaskForce.CACHED_NAME.offset, mut out.names)
                     out.task_forces.push(FuelDemandTaskForce { country: task.country.id, reference: task.id, fleet: task.fleet_handle, ordinal, owners: owners_of(task.task), rate: move rate, name: move name })
                 }
             }

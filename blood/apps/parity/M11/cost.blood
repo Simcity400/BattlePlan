@@ -130,7 +130,7 @@ fn opening(mounted: content.layers.Layers, viewport: [i32; 2]) needs { All } fai
         let _ = content.gui.native.resources.Registry.load_with_objects(layers)?
         sprites.told("sprites")
         let both = begin()
-        let _ = map.gui.files.Interface.read_for_map(mounted, [1920, 1080])?
+        let _ = map.gui.files.Interface.read_for_map(mounted, [1920, 1080], { _, _ => .Ok(()) })?
         both.told("interface")
     }
 }

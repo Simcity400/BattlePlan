@@ -5,7 +5,6 @@
 KIND: opening:STACK (each reader of the basis, first with empty caches and then with full ones), hours:STACK (the rules about an
 hour; needs --recording, --hours and --names).
 A line: microseconds in the Rust app, in ours, how many times faster ours is, and that number in the slowest and the fastest round.
-Needs compare.py beside it, whose head says what to do when a program is ended because it stood still.
 """
 import argparse
 import os
@@ -15,8 +14,6 @@ import statistics
 import struct
 import subprocess
 import sys
-
-from compare import run
 
 parser = argparse.ArgumentParser()
 for name in ("rust", "blood", "game", "stacks", "work"):
@@ -42,7 +39,7 @@ def lines_of(side, args, stack, cache, kept=None):
         kept.mkdir(parents=True, exist_ok=True)
         env["M1_CACHE"] = str(kept)
     command = [*wine, given.rust if side == "rust" else given.blood, args[0], given.game, f"{given.stacks}/{stack}", str(cache), str(out), *args[1:]]
-    run(command, env=env, stdout=subprocess.DEVNULL).check_returncode()
+    subprocess.run(command, env=env, check=True, timeout=1500, stdout=subprocess.DEVNULL)
     data, at, found = out.read_bytes(), 0, []
     while at < len(data):
         length, = struct.unpack_from("<I", data, at)

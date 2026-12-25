@@ -1,0 +1,77 @@
+/// What is left of an encoder that was used wrongly, and of objects that go while their pass is open: nothing.
+namespace parity_bgpu
+
+/// Uses an encoder in a way that no card allows.
+priv fn wrongly(card: wgpu.Card, made: Made, target: wgpu.Buffer, how: u64) -> wgpu.CommandBuffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    let drawn = [wgpu.ColorAttachment { view: made.views[0], load: .Clear }]
+    if how == 0 {
+        let pass = encoder.render("", drawn, .None)
+        encoder.copy_span(wgpu.Span { buffer: made.spots, at: 0, len: 16 }, target, 0)
+        pass.end()
+    } else if how == 1 {
+        let (first, second) = (encoder.render("", drawn, .None), encoder.render("", drawn, .None))
+        first.end()
+        second.end()
+    } else {
+        let pass = encoder.compute("")
+        encoder.copy_span(wgpu.Span { buffer: made.spots, at: 0, len: 16 }, target, 0)
+        pass.end()
+    }
+    encoder.finish()?
+}
+const WRONGS: [str; 3] = ["copied while its pass was open", "began a pass while another was open", "copied while its compute pass was open"]
+
+/// The same picture, but everything it is drawn with goes before its pass ends.
+priv fn released_early(mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let made = Made.new(card, 1, 40)?
+    let encoder = card.encoder()
+    let pass = encoder.render("", [wgpu.ColorAttachment { view: made.views[0], load: .Clear }], .None)
+    for draw in 0u64..40 {
+        pass.set_pipeline(made.pipelines[draw & 1])
+        pass.set_group(0, made.group, [(draw * STEP).to_u32()])
+        pass.draw(4, 1, 0, 0)
+    }
+    let Made { layout, shapes, module, pipelines, spots: held, group, pictures, views } = move made
+    defer pictures[0].release()
+    for x in views { x.release() }
+    group.release()
+    held.release()
+    for x in pipelines { x.release() }
+    module.release()
+    shapes.release()
+    layout.release()
+    pass.end()
+    let sent = card.send_one(encoder.finish()?)?
+    card.wait(sent)?
+    card.read_texture(pictures[0], .Rgba8Unorm, SIDE, SIDE)?
+}
+
+/// After each mistake the encoder is refused, and the next ones, which did nothing wrong, draw what they always do.
+fn mistakes(mut card: wgpu.Card, meter: sys.process.Meter) -> bool needs { wgpu.Gpu, std.sys.Stdio, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
+    let made = Made.new(card, 1, 40)?
+    defer Made.release(move made)
+    let target = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST })?
+    defer target.release()
+    let _ = send_in_turn(mut card, made, meter, 1, 40)?
+    let (right, all) = (read_all(mut card, made)?, true)
+    for how in 0..WRONGS.len() {
+        let why = match move try { wrongly(card, made, target, how)? } {
+            .Ok(commands) => {
+                commands.discard()
+                ""
+            }
+            .Err(fault) => fault.why.clone()
+        }
+        let after = ""
+        for _ in 0..3 { if (try send_in_turn(mut card, made, meter, 1, 40)) is .Err(fault) && after.is_empty() { after = fault.why.clone() } }
+        let good = !why.is_empty() && after.is_empty() && read_all(mut card, made)? == right
+        if !good { all = false }
+        std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} mistakes: an encoder that ${WRONGS[how]} is ${if why.is_empty() { "taken" } else { "refused" }}, and the next three ${if after.is_empty() { "draw as before" } else { "are refused as well: ${after.replace("\n", " ")}" }}\n")?
+    }
+    let own = wgpu.held_objects()
+    let early = released_early(mut card)? == right
+    let left = wgpu.held_objects() != own
+    std.sys.Stdio.write_out("${if early && !left { "PASS" } else { "FAIL" }} mistakes: a pass whose pipelines, group and buffer are released before it ends draws ${if early { "the same" } else { "something else" }} and leaves ${if left { wgpu.held_objects() } else { "nothing" }}\n")?
+    all && early && !left
+}

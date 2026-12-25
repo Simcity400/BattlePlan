@@ -1,0 +1,51 @@
+namespace exe.keywords
+
+/// Writes the distance from behind `at` to `target`.
+priv fn put_distance(mut code: Vec<u8>, at: u64, target: u64) { code.put_u32_le(at, target.wrapping_sub(at + 4).to_u32()) }
+
+priv const MADE_REGISTRATION: u32 = 0x300
+/// Two rows at 0x40, whose words lie at 0x200.
+priv fn two_rows() -> Vec<u8> {
+    let code: Vec<u8> = [0 for _ in 0u64..0x400]
+    for i in 0u64..2 {
+        let at = 0x40 + i * 27
+        for (place, byte) in [(7u64, 0x48u8), (8, 0x8d), (9, 0x15), (17, 0xbe), (18, (9 - i).to_u8()), (22, 0xe8)] { code[at + place] = byte }
+        put_distance(mut code, at + 10, 0x200 + i * 16)
+        put_distance(mut code, at + 23, MADE_REGISTRATION.to_u64())
+        code[0x200 + i * 16] = 'a'
+        code[0x201 + i * 16] = 'x' + i.to_u8()
+    }
+    code
+}
+test "each row registers one word, and all of them have the same form" {
+    let whole = exe.synthetic_elf.flat(two_rows())?
+    assert native_keywords(whole, 0x40, 0x40 + 54, MADE_REGISTRATION)? == [(8, "ay"), (9, "ax")]
+    assert (try native_keywords(whole, 0x40, 0x40 + 53, MADE_REGISTRATION)).is_err() && (try native_keywords(whole, 0x40, 0x40 + 54, MADE_REGISTRATION + 1)).is_err()
+    for at in [7u64, 9, 17, 22] {
+        let other = two_rows()
+        other[0x40 + 27 + at] = 0x90
+        assert (try native_keywords(exe.synthetic_elf.flat(other)?, 0x40, 0x40 + 54, MADE_REGISTRATION)).is_err()
+    }
+}
+
+/// A call at 0x80 whose token and place stand 32 bytes in front of it, and in front of them a byte that only looks like a call.
+priv fn registering(place: [u8]) -> Vec<u8> {
+    let code: Vec<u8> = [0 for _ in 0u64..0x100]
+    for (at, byte) in [(0x4eu64, 0xe8u8), (0x52, 0x80), (0x60, 0xbf), (0x61, 24), (0x80, 0xe8)] { code[at] = byte }
+    for i in 0..place.len() { code[0x65 + i] = place[i] }
+    put_distance(mut code, 0x81, 0xf0)
+    code
+}
+test "a modifier's place and token stand in front of its call, and other bytes are no calls" {
+    let numbered = native_modifiers(exe.synthetic_elf.flat(registering([0xbe, 9, 0, 0, 0]))?, 0x40, 0x90, 0xf0)?
+    assert numbered.entries_cloned() == [(9, 24)]
+    assert native_modifiers(exe.synthetic_elf.flat(registering([0x31, 0xf6]))?, 0x40, 0x90, 0xf0)?.entries_cloned() == [(0, 24)]
+    assert (try native_modifiers(exe.synthetic_elf.flat(registering([0x90]))?, 0x40, 0x90, 0xf0)).is_err()
+    let twice = registering([0xbe, 9, 0, 0, 0])
+    for i in 0u64..10 { twice[0x70 + i] = twice[0x60 + i] }
+    assert (try native_modifiers(exe.synthetic_elf.flat(twice)?, 0x40, 0x90, 0xf0)).is_err()
+    assert native_modifiers(exe.synthetic_elf.flat(registering([0x90]))?, 0x40, 0x90, 0xf1)?.is_empty()
+}
+test "the two lists have the lengths of whole rows" {
+    assert (TOKENS.1 - TOKENS.0) % TOKEN_ROW == 0 && (TOKENS.1 - TOKENS.0) / TOKEN_ROW == 10767
+}

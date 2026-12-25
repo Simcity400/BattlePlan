@@ -1,0 +1,101 @@
+/// Every setting by a name of its own, with its value and what it can be, as an agent lists them.
+namespace settings.choices
+
+@derive(Eq, game.json.Serde)
+pub struct Listed { pub name: str, pub value: str, pub choices: Vec<str> }
+
+priv const GAME: str = "game"
+priv const UNSET: str = "default"
+priv const SWITCH: [str; 2] = ["on", "off"]
+/// The settings that stand in the document as they are listed, by their path in it, with what they can be. Without choices it is a
+/// switch.
+priv const PLAIN: [(str, str); 29] = [
+    ("sidebar.shown", ""), ("sidebar.width", "200..400"), ("catalogue.look", "List Gallery"), ("catalogue.columns", "Two Three"), ("windows.battle.land", "Details Map"),
+    ("windows.battle.naval", "Details Map"), ("windows.battle.collapsed", ""), ("windows.dossier_columns", "One Two"), ("appearance.scheme", "System Light Dark"),
+    ("appearance.motion", "System Full Reduced"), ("appearance.transparency", "System On Off"), ("appearance.chart_motion", "Snappy Smooth Cinematic"), ("appearance.smooth_numbers", ""),
+    ("appearance.frame_rate", "Thirty Sixty HundredTwenty Uncapped"), ("appearance.country_colours", "Fixed Raw"), ("appearance.expanded_align", "TopCentre TopLeft"),
+    ("appearance.colour_saturation", "50..200"), ("typography.size", "12..20"), ("typography.word_wrap", ""), ("map.vsync", ""), ("map.interface_scale", "50..300"),
+    ("map.map_scale", "50..300 default"), ("map.frame_limit", "1..1000 default"), ("map.diagnostics", ""), ("map.muted", ""), ("channel", "Stable Nightly"), ("show_hidden", ""),
+    ("windows.designers_unlocked_only", ""), ("review_folders", ""),
+]
+/// Parts of the document that are set as JSON: the path, what it is when nothing is set, and what it looks like.
+priv const DOCUMENTS: [(str, str, str); 4] = [
+    ("sidebar_icons", "{}", "{\"map|analytics|library|page:PAGE\":{\"colour\":\"#RRGGBB\",\"icon\":{\"Named\":\"ICON\"}}}"),
+    ("widget_icons", "{}", "{\"KIND\":{\"colour\":\"#RRGGBB\",\"icon\":{\"Named\":\"ICON\"}}}, with KIND/VIEW as `app page --views` lists them"),
+    ("backdrops", "[]", "the images listed, some left out or with another label"), ("windows.designs", "[]", "the designs listed, some left out or with another name"),
+]
+/// The foldable parts of the windows of battles, by the key under which they are kept, and what each can show.
+priv const BATTLE_PARTS: [(str, str); 13] = [
+    ("land.Course", "Casualties PerDay Men Divisions Progress"), ("land.Equipment", ""), ("land.Forces", "Organisation Strength"), ("land.Reinforcements", ""), ("land.Tactics", ""), ("land.Weather", ""),
+    ("naval.Ships", "Engaged Sunk"), ("naval.Damage", "ToAttacker ToDefender"), ("naval.Sources", ""), ("naval.Sunk", ""), ("naval.Damaged", ""), ("naval.Fleet", "Organisation Strength"), ("naval.Weather", ""),
+]
+
+priv fn on_or_off(on: bool) -> str { if on { "on" } else { "off" } }
+/// A value as a word.
+priv fn token(value: std.json.Value) -> str {
+    match value {
+        .Str { value: text } => text.clone()
+        .Bool { value: on } => on_or_off(on)
+        .Null => UNSET
+        _ => std.json.encode(value)
+    }
+}
+priv fn at_path(document: std.json.Value, path: str) -> std.json.Value {
+    let value = document.clone()
+    for part in path.split(".") { value = game.json.copy_at(value, part) }
+    value
+}
+priv fn words(text: str) -> Vec<str> { if text.is_empty() { [word.clone() for word in SWITCH] } else { text.split(" ") } }
+priv fn setting(name: str, value: str, choices: [str]) -> Listed { Listed { name: name.clone(), value: value.clone(), choices: [choice.clone() for choice in choices] } }
+priv fn folder_text(folder: Option<settings.paths.Path>) -> str { if folder is .Some(path) { path.text.clone() } else { "none" } }
+
+pub fn Settings.listed(s: Settings) -> Vec<Listed> {
+    let document = game.json.to_value(s)
+    let out: Vec<Listed> = []
+    for item in PLAIN {
+        let value = at_path(document, item.0)
+        out.push(setting(item.0, if item.1 == "" && value is .Null { "off" } else { token(value) }, words(item.1)))
+    }
+    for item in DOCUMENTS {
+        let value = at_path(document, item.0)
+        let choices: Vec<str> = [item.2.clone(), UNSET]
+        out.push(setting(item.0, if value is .Null { item.1.clone() } else { std.json.encode(value) }, choices))
+    }
+    let themes = [theme.id.clone() for theme in settings.look.built_ins()]
+    for theme in s.themes { themes.push(theme.id.clone()) }
+    out.push(setting("appearance.theme", s.appearance.theme, themes))
+    for item in [("folders.game", s.folders.game.clone()), ("folders.user", s.folders.user.clone()), ("folders.recordings", s.folders.recordings.clone())] { out.push(setting(item.0, folder_text(item.1), ["a full folder path", "none"])) }
+    let backend = match s.export_backend {
+        .Auto => "Auto"
+        .MediaFoundation => "MediaFoundation"
+        .Ffmpeg(path) => if path is .Some(own) { "Ffmpeg:${own.text}" } else { "Ffmpeg" }
+    }
+    out.push(setting("export_backend", backend, ["Auto", "MediaFoundation", "Ffmpeg", "Ffmpeg:PATH"]))
+    for key in settings.widgets.Key.EVERY {
+        let info = key.info()
+        let values = [value.0.clone() for value in info.values]
+        out.push(setting("widgets.${info.id}", s.widgets.token(key), values))
+    }
+    let battle = s.windows.battle
+    for part in BATTLE_PARTS { out.push(setting("windows.battle.folds.${part.0}", if battle.folds.get_cloned(part.0) is .Some(is_open) { on_or_off(is_open) } else { UNSET }, ["on", "off", UNSET])) }
+    for part in BATTLE_PARTS {
+        if part.1 == "" { continue }
+        let choices = words(part.1)
+        let value: str = if battle.choices.get_cloned(part.0) is .Some(at) { choices[std.num.min(at.to_u64(), choices.len() - 1)].clone() } else { UNSET }
+        choices.push(UNSET.clone())
+        out.push(setting("windows.battle.choices.${part.0}", value, choices))
+    }
+    let chosen = s.map.choices
+    out.push(setting("map.overlay", if s.map.overlay is .Some(place) { "${place.x},${place.y}" } else { UNSET }, ["X,Y from 0,0 to 10000,10000", UNSET]))
+    out.push(setting("map.visual_mods", if chosen.visual_mods is .Some(mods) { game.json.to_text(mods) } else { GAME }, ["[{\"id\":\"ID\",\"name\":\"NAME\"}]", GAME]))
+    out.push(setting("map.fog", on_or_off(s.map.fog), SWITCH))
+    out.push(setting("map.samples", if chosen.samples is .Some(samples) { "$samples" } else { GAME }, ["1", "2", "4", "8", GAME]))
+    out.push(setting("map.texture", if chosen.texture is .Some(texture) { bare(game.json.to_text(texture)) } else { GAME }, ["High", "Medium", "Low", GAME]))
+    for sound in Sound.ALL { out.push(setting("map.volume.${sound.id()}", if chosen.volumes.get_cloned(sound) is .Some(volume) { "$volume" } else { GAME }, ["0..100", GAME])) }
+    for switch in Switch.ALL { out.push(setting("map.${switch.id()}", if chosen.switches.get_cloned(switch) is .Some(on) { on_or_off(on) } else { GAME }, ["on", "off", GAME])) }
+    for action in settings.keys.actions() {
+        let chords: str = if s.keys.get_cloned(action.id()) is .Some(own) { std.text.join([chord.text() for chord in own], ",") } else { UNSET }
+        out.push(setting("keys.${action.id()}", chords, ["up to two keys, as in Ctrl+K,F2", UNSET]))
+    }
+    out
+}

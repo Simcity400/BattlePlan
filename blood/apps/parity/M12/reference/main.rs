@@ -1,3 +1,4 @@
+mod late;
 mod moves;
 mod pace;
 mod pictures;
@@ -34,7 +35,7 @@ impl Dice {
     pub fn between(&mut self, low: f32, high: f32) -> f32 { low + (high - low) * self.unit() }
 }
 
-pub struct Read { pub layers: ResolvedLayers, pub registry: Arc<resources::Registry>, pub recorded: Option<Arc<resources::Registry>>, pub guis: native::Guis, pub texts: Localisation, pub language: String, pub size: [u32; 2], pub decode: content_reader_image::native::Decode }
+pub struct Read { pub mounted: ResolvedLayers, pub layers: ResolvedLayers, pub registry: Arc<resources::Registry>, pub recorded: Option<Arc<resources::Registry>>, pub guis: native::Guis, pub texts: Localisation, pub language: String, pub size: [u32; 2], pub decode: content_reader_image::native::Decode }
 
 fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
@@ -43,16 +44,17 @@ fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
         use layers::content::visual;
         let choices: Vec<_> = chosen.split(',').map(|id| visual::Choice { id: id.into(), name: id.into() }).collect();
         let options = layers::ResolveOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into() };
-        visual::apply(&mut layers, &options, &choices, &[], &false.into())?;
+        let plan = visual::apply(&mut layers, &options, &choices, &[], &false.into())?;
+        if plan.order.len() != choices.len() { return Err(io::Error::other(format!("not shown: {}", plan.warnings.join(" ")))) }
     }
     let decode = content_reader_settings::settings::read_keys(Path::new(user))?.texture_decode();
     let size = shader_pipeline::artwork::map_size(&layers).map_err(io::Error::other)?;
     let shown = layers.presentation().clone();
     let registry = Arc::new(resources::Registry::load(&shown)?);
-    let recorded = shown.without_overlays().map(|own| resources::Registry::load(&own).map(Arc::new)).transpose()?;
+    let recorded = shown.without_overlays().filter(|_| std::env::var_os("M12_ALONE").is_none()).map(|own| resources::Registry::load(&own).map(Arc::new)).transpose()?;
     let guis = native::read_layers(&shown)?;
     let texts = localisation::read(&layers, "english")?;
-    Ok(Read { layers: shown, registry, recorded, guis, texts, language: "l_english".into(), size, decode })
+    Ok(Read { mounted: layers, layers: shown, registry, recorded, guis, texts, language: "l_english".into(), size, decode })
 }
 
 pub fn digest(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect() }
@@ -69,7 +71,6 @@ impl Read {
     pub fn load(&self, assets: &Assets) -> io::Result<(GuiResources, Vec<GuiSource>)> {
         let (mut gui, mut images) = (self.gui(), Vec::new());
         gui.load(&self.layers, assets, &mut images)?;
-        // Letters are joined only once their shader is known.
         for effect in gui.effects() { effect.warm() }
         Ok((gui, images))
     }
@@ -78,7 +79,6 @@ impl Read {
     }
 }
 
-/// Lays a window out as it stands at a time.
 pub fn lay(root: &native::Element, assets: &GuiAssets<'_>, time: f32) -> Result<native_gui::Layout, String> {
     let mut own = Instance::construct(root, VIEW, assets)?;
     let _ = own.gui_show(root, root);
@@ -91,7 +91,6 @@ pub fn lay(root: &native::Element, assets: &GuiAssets<'_>, time: f32) -> Result<
     }
 }
 
-/// The windows that are compared: every one of `step`, so that all have a turn with step 1.
 pub fn windows(read: &Read, step: usize) -> Vec<&native::Element> {
     let mut names = BTreeSet::new();
     for path in read.layers.paths().unwrap().filter(|path| path.starts_with(b"interface/") && path.ends_with(b".gui")) { if let Ok(bytes) = read.layers.read_path(path) { for own in native::read_at(&bytes, VIEW).templates() { names.insert(own.name_bytes().to_vec()); } } }
@@ -132,7 +131,6 @@ pub fn one(teller: &Teller<'_>, name: &str, origin: [i32; 2], parts: &[Part], as
     out.extend(teller.batch(&batch));
 }
 
-/// Parts of a sprite as a window would draw it, some turned, scaled, cut and tinted.
 pub fn made_parts(name: &[u8], assets: &GuiAssets<'_>, dice: &mut Dice) -> Vec<Part> {
     let Some(info) = assets.gui.sprite(name) else { return Vec::new() };
     let Ok(effect) = info.effect.clone() else { return Vec::new() };
@@ -191,7 +189,6 @@ pub fn made_parts(name: &[u8], assets: &GuiAssets<'_>, dice: &mut Dice) -> Vec<P
     out
 }
 
-/// Texts of a font: letters by hand, a picture between them, and one baked behind a sprite.
 pub fn made_texts(font: &[u8], assets: &GuiAssets<'_>, icon: Option<&[u8]>, back: Option<&[u8]>, dice: &mut Dice) -> Vec<Part> {
     let Some(own) = assets.gui.font(font) else { return Vec::new() };
     let Ok(effect) = assets.gui.text_effect() else { return Vec::new() };
@@ -236,10 +233,8 @@ pub fn made_texts(font: &[u8], assets: &GuiAssets<'_>, icon: Option<&[u8]>, back
 trait EffectOf { fn effect_of(&self, sprite: &[u8]) -> Result<Arc<shader_pipeline::library::Effect>, String>; }
 impl EffectOf for GuiAssets<'_> { fn effect_of(&self, sprite: &[u8]) -> Result<Arc<shader_pipeline::library::Effect>, String> { self.gui.sprite(sprite).ok_or("none")?.effect?.compiled.ok_or_else(|| "none".into()) } }
 
-/// The names of the made-up mods of compare.py.
 fn own_name(name: &[u8]) -> bool { name.starts_with(b"GFX_m12_") }
 
-/// Of every kind all sprites, or an even choice of them when there are many.
 pub fn chosen(read: &Read, most: usize) -> Vec<Vec<u8>> {
     let mut kinds: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
     for name in read.names() {
@@ -459,6 +454,8 @@ fn main() {
                 "made" => made(&read, &mut out),
                 "info" => info(&read, &args[5], &mut out),
                 "texts" => texts(&read, &mut out),
+                "late" => late::late(&read, &mut out),
+                "opened" => late::opened(&read, &mut out),
                 "flags" => flags(&read, &mut out),
                 "pictures" => pictures::pictures(&read, &args[5], args.get(6).map(String::as_str), &mut out),
                 other => Err(io::Error::other(format!("what is {other}"))),

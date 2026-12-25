@@ -1,0 +1,290 @@
+/// `parity_for_merged COMMAND .. OUT`: the port's answers, in the words of the Rust side (blood/parity/for-merged/reference.rs).
+namespace parity_for_merged
+
+struct Failed { message: str }
+
+const USAGE: str = "links CASES OUT\n    which branch each made-up one goes on from; CASES is what the Rust side wrote for `links`
+counters FILE HOURS OUT\n    the game's counters at each `RUN HOUR` of the file HOURS and at the ends of that run
+tables FILE HOURS OUT\n    what every table lacks, and the rows of every log
+pace FILE HOURS ROUNDS OUT\n    how long the logs of an hour and the gaps of all its tables take
+content GAME USER CACHE EVENTS ROUNDS OUT\n    how long the events of a list and the balances of power take"
+
+/// 0 when it wrote an answer, 1 when there is none, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        try {
+            let out = run(args)?
+            std.sys.Fs.write(args[args.len() - 1], out.into_vec()) catch { std.sys.IoError { .. } => fail Failed { message: "the answer can't be written" } }
+            0u8
+        } catch {
+            Failed { message } => {
+                std.sys.Stdio.eprintln(message)
+                1u8
+            }
+        }
+    }
+}
+
+priv fn run(args: Vec<str>) -> std.bytes.Bytes needs { content.Reading, lua.Native } fails { Failed } {
+    match args[0] {
+        "links" => tell_links(text_of(args[1])?)?
+        "counters" => tell_counters(args[1], asked_hours(args[2])?)?
+        "tables" => tell_tables(args[1], asked_hours(args[2])?)?
+        "pace" => tell_pace(args[1], asked_hours(args[2])?, whole(args[3])?.to_u64())?
+        "content" => {
+            if args.len() < 7 { fail Failed { message: USAGE } }
+            let rounds = whole(args[5])?.to_u64()
+            tell_content(args[1..], rounds) catch { std.sys.IoError { path, .. } => fail Failed { message: "$path cannot be read" }, content.Failure { why, .. } => fail Failed { message: why } }
+        }
+        _ => fail Failed { message: USAGE }
+    }
+}
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { Failed } { std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } } }
+priv fn whole(word: str) -> i64 fails { Failed } { std.num.parse_i64(word) catch { _ => fail Failed { message: "$word is not a number" } } }
+priv fn asked_hours(path: str) -> Vec<record.file.RunHour> needs { std.sys.Fs } fails { Failed } {
+    let asked: Vec<record.file.RunHour> = []
+    for line in text_of(path)?.split("\n") {
+        let pair = game.text.words(line)
+        if pair.len() == 2 { asked.push(record.file.RunHour { run: whole(pair[0])?.to_u32(), hour: whole(pair[1])?.to_i32() }) }
+    }
+    asked
+}
+priv fn opened(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+}
+
+/// The words of a line, one after the other.
+priv struct Words { list: Vec<str>, at: u64 }
+priv fn Words.next(mut words: Words) -> str {
+    let word = words.list[words.at].clone()
+    words.at += 1
+    word
+}
+priv fn Words.number(mut words: Words) -> i64 fails { Failed } { whole(words.next())? }
+priv fn Words.maybe(mut words: Words) -> Option<i64> fails { Failed } {
+    let word = words.next()
+    if word == "-" { .None } else { .Some(whole(word)?) }
+}
+priv fn Words.branch(mut words: Words) -> record.hour.BranchHours fails { Failed } {
+    let id = words.number()?.to_u64()
+    let session = words.number()?.to_u64()
+    let loaded = words.maybe()?
+    let reason: record.records.BranchReason = match words.number()? { 0 => .SessionStart, 1 => .LoadSignal, _ => .HourDiscontinuity }
+    let first = words.number()?.to_i32()
+    let last = words.number()?.to_i32()
+    let recorded: Vec<(i32, i32)> = []
+    for _ in 0..words.number()? {
+        let from = words.number()?.to_i32()
+        let to = words.number()?.to_i32()
+        recorded.push((from, to))
+    }
+    let loaded_hour: Option<i32> = if loaded is .Some(hour) { .Some(hour.to_i32()) } else { .None }
+    record.hour.BranchHours { start: record.records.BranchStart { id, session, loaded_hour, first_hour: first, parent: .Unknown, reason }, first, last, recorded }
+}
+
+/// The made-up counters of a branch: `base` in the first hour of the case, and from there on `pace` more each hour.
+priv struct Clock { branch: u64, dark: Option<i64>, base: Vec<Option<i64>> }
+priv fn counters_at(clocks: [Clock], from: i64, pace: i64, branch: u64, hour: i32) -> Option<record.hour.Counters> {
+    let .Some(at) = clocks.find_index({ clock => clock.branch == branch }) else { return .None }
+    if clocks[at].dark == .Some(hour.to_i64()) { return .None }
+    let counters = record.hour.Counters.unknown()
+    let passed = hour.wrapping_sub(from.to_i32()).to_u32().wrapping_mul(pace.to_u32())
+    for i in 0..clocks[at].base.len() { if clocks[at].base[i] is .Some(base) { counters.held[i] = .Some(base.to_u32().wrapping_add(passed)) } }
+    .Some(counters)
+}
+
+priv fn tell_links(cases: str) -> std.bytes.Bytes fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    for line in cases.split("\n") {
+        if line.is_empty() { continue }
+        let end = line.find("|") ?? 0
+        let given = "${line[..end]}"
+        let words = Words { list: [word.to_owned() for word in game.text.words(given)], at: 0 }
+        let own = words.branch()?
+        let earlier: Vec<record.hour.BranchHours> = []
+        for _ in 0..words.number()? { earlier.push(words.branch()?) }
+        let unseen: Vec<(u64, i32, i32)> = []
+        for _ in 0..words.number()? {
+            let id = words.number()?.to_u64()
+            let first = words.number()?.to_i32()
+            let last = words.number()?.to_i32()
+            unseen.push((id, first, last))
+        }
+        let starts: Vec<u64> = []
+        for _ in 0..words.number()? { starts.push(words.number()?.to_u64()) }
+        let from = words.number()?
+        let pace = words.number()?
+        let clocks: Vec<Clock> = []
+        for _ in 0..words.number()? {
+            let branch = words.number()?.to_u64()
+            let dark = words.maybe()?
+            let base: Vec<Option<i64>> = []
+            for _ in 0..13 { base.push(words.maybe()?) }
+            clocks.push(Clock { branch, dark, base })
+        }
+        let seen: Option<record.hour.Counters> = if own.recorded.is_empty() { .None } else { counters_at(clocks, from, pace, own.start.id, own.recorded[0].0) }
+        let asked: Vec<str> = []
+        let link = record.hour.found_link(earlier, unseen, starts, own, seen, { branch, hour =>
+            asked.push("$branch@$hour")
+            counters_at(clocks, from, pace, branch, hour)
+        })
+        let code: Option<u8> = link.evidence.code()
+        let joined: Option<i32> = if own.recorded.is_empty() { .None } else { .Some(record.hour.join_hour(own.start, own.recorded[0].0)) }
+        let candidates = std.text.join(["$id" for id in link.candidates], " ")
+        out.push_str("$given| ${maybe(link.parent)} ${maybe(code)} ${link.evidence.is_open()} [$candidates] ${maybe(joined)} [${std.text.join(asked, " ")}]\n")
+    }
+    out
+}
+priv fn maybe<T: std.Show>(held: Option<T>) -> str { if held is .Some(value) { "$value" } else { "-" } }
+
+priv fn tell_counters(path: str, asked: Vec<record.file.RunHour>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let out = std.bytes.Bytes.new()
+    for at in asked {
+        let .Some(run) = on.run(at.run) else { fail Failed { message: "there is no run ${at.run}" } }
+        for hour in [at.hour, run.directory.start.first, run.directory.through, run.directory.through.saturating_add(1)] {
+            let told = "none"
+            if record.hour.Counters.of_run(on.container, run, hour, mut unpacker) is .Some(counters) { told = std.text.join([maybe(one) for one in counters.held], " ") }
+            out.push_str("${at.run} $hour $told\n")
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn digest(bytes: [u8]) -> u64 {
+    let held: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { held = (held ^ byte.to_u64()) * 0x100_0000_01b3 }
+    held
+}
+priv fn hex64(number: u64) -> str {
+    let digits = "0000000000000000${record.derive.hex(number).replace("0x", "")}"
+    "${digits[digits.len() - 16..]}"
+}
+priv fn cell(plane: record.file.Plane, kind: record.rows.Kind, row: u64) -> str {
+    match plane.state(row) {
+        .Value => if plane.kind == .Number { "${plane.numbers[row]}" } else { "b${hex64(digest(plane.bytes(row)))}" }
+        // A number that must be there reads as 0, as in the Rust app.
+        .Missing => if kind is .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 { "-" } else { "0" }
+        _ => "?"
+    }
+}
+priv fn stand_text(held: record.derive.Held) -> str {
+    match held.stand {
+        .Complete => "whole ${held.len()}"
+        .Truncated { missing } => "truncated $missing ${held.len()}"
+        .Unavailable { reason } => "unavailable: $reason"
+        .NotRecorded { capture } => "not recorded in ${if capture == .Full { "Full" } else { "Map" }}"
+    }
+}
+priv fn tell_table(mut out: std.bytes.Bytes, head: str, held: record.derive.Held) {
+    let gaps = if held.stand.has_rows() { held.gaps() } else { [] }
+    if !gaps.is_empty() { out.push_str("$head lacks ${std.text.join(["${gap.0}=${gap.1}" for gap in gaps], " ")}\n") }
+    if !held.table.is_log() { return }
+    out.push_str("$head ${stand_text(held)}\n")
+    let described = held.table.columns()
+    for at in 0..held.len() {
+        let key = record.columnar.table.key_text(uint.U128.from_halves(held.keys[at].high, held.keys[at].low))
+        out.push_str("  ${key[2..]}:")
+        for column in 0..described.len() { out.push_str(" ${cell(held.columns[column], described[column].kind, held.places[at].to_u64())}") }
+        out.push_str("\n")
+    }
+}
+
+priv fn every_table() -> Vec<record.tables.Table> {
+    let tables: Vec<record.tables.Table> = []
+    while record.tables.Table.of(tables.len().to_u16()) is .Some(table) { tables.push(table) }
+    tables
+}
+priv fn tell_tables(path: str, asked: Vec<record.file.RunHour>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let kept = record.hour.Kept.nothing()
+    let tables = every_table()
+    let reads = [record.derive.Reads { table, columns: "*" } for table in tables if !table.is_log()]
+    // The logs of all hours of a run come in one go, as whoever walks over hours asks for them.
+    let logs = [table for table in tables if table.is_log()]
+    let runs: Vec<u32> = []
+    for at in asked { if !runs.contains(at.run) { runs.push(at.run) } }
+    let of_runs: Vec<Vec<Vec<record.derive.Held>>> = []
+    for run in runs {
+        let hours: Vec<i32> = [at.hour for at in asked if at.run == run]
+        of_runs.push(record.derive.held_of_logs(on, logs, run, hours))
+    }
+    let next: Vec<u64> = [0u64 for _ in runs]
+    let out = std.bytes.Bytes.new()
+    for at in asked {
+        let (frame, _) = record.derive.read_frame(on, kept, reads, at)
+        let run = runs.find_index({ run => run == at.run }) ?? 0
+        let log: u64 = 0
+        for table in tables {
+            let head = "${at.run} ${at.hour} ${table.name()}"
+            if table.is_log() {
+                tell_table(mut out, head, of_runs[run][log][next[run]])
+                log += 1
+            } else if frame.table(table) is .Some(held) { tell_table(mut out, head, held) }
+        }
+        next[run] += 1
+    }
+    out
+}
+
+/// The middle one of the times, and the least and the greatest.
+fn spread(times: Vec<f64>) -> str {
+    let sorted = times.clone()
+    sorted.sort_by { a, b => game.number.total_cmp(a, b) }
+    "${game.text.fixed(sorted[sorted.len() / 2], 1)} [${game.text.fixed(sorted[0], 1)}, ${game.text.fixed(sorted[sorted.len() - 1], 1)}]"
+}
+priv fn tell_pace(path: str, asked: Vec<record.file.RunHour>, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = opened(path, mut unpacker)?
+    defer on.close()
+    let tables = every_table()
+    let logs = [table for table in tables if table.is_log()]
+    let out = std.bytes.Bytes.new()
+    let rows: u64 = 0
+    let times: Vec<f64> = []
+    for _ in 0..rounds {
+        let started = std.perf.now_ns()
+        for at in asked { for own in record.derive.held_of_logs(on, logs, at.run, [at.hour]) { rows += own[0].len() } }
+        times.push((std.perf.now_ns() - started).to_f64() / 1_000.0 / asked.len().to_f64())
+    }
+    out.push_str("logs of an hour: ${spread(times)} us\n")
+    times.clear()
+    for _ in 0..rounds {
+        let started = std.perf.now_ns()
+        for at in asked {
+            let hours: Vec<i32> = [at.hour - before for before in 0i32..32]
+            for own in record.derive.held_of_logs(on, logs, at.run, hours) { for held in own { rows += held.len() } }
+        }
+        times.push((std.perf.now_ns() - started).to_f64() / 1_000.0 / asked.len().to_f64())
+    }
+    out.push_str("logs of 32 hours: ${spread(times)} us\n")
+    let kept = record.hour.Kept.nothing()
+    let reads = [record.derive.Reads { table, columns: "*" } for table in tables if !table.is_log()]
+    let frames: Vec<record.derive.Frame> = []
+    for at in asked {
+        let (frame, _) = record.derive.read_frame(on, kept, reads, at)
+        frames.push(move frame)
+    }
+    let gaps: Vec<f64> = []
+    for _ in 0..rounds {
+        let started = std.perf.now_ns()
+        for frame in frames { for table in tables { if frame.table(table) is .Some(held) && held.stand.has_rows() { rows += held.gaps().len() } } }
+        gaps.push((std.perf.now_ns() - started).to_f64() / 1_000.0 / asked.len().to_f64())
+    }
+    out.push_str("gaps of an hour: ${spread(gaps)} us\n$rows counted\n")
+    out
+}
