@@ -3,16 +3,18 @@ folders = ["pkg/map/counters/naval"]
 
 [[allowed]]
 part = "region-signs"
-approved = false
+approved = true
 reason = """
 In the mode of strategic navy the icon of a sea region shows mines, accidents, the ships of both sides and raiders, as the game does. The
 Rust app looks for their elements in the root of the window, but the game's interface/mapicons.gui has them in `content`, so it finds none
-of them and shows nothing of it (notes/bugs-found.md)."""
+of them and shows nothing of it (notes/bugs-found.md). The lead agreed on 25 December: the game's own files decide. To be looked at in the
+running game in the pass over all panels; nobody has seen it on the screen yet."""
 
 [[allowed]]
 part = "wings-place"
-approved = false
+approved = true
 reason = """
 The counters of wings on an air base or a launch site lie below its icon, where the game's interface/mapicons.gui has the grid. The Rust app
 leaves out the grid's own position (air_grid/windows.rs, `placed.items` without `placed.origin`) and draws them on the icon
-(notes/bugs-found.md)."""
+(notes/bugs-found.md). The lead agreed on 25 December: the game's own files decide. To be looked at in the running game in the pass over all
+panels; nobody has seen it on the screen yet."""
