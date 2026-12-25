@@ -140,6 +140,9 @@ priv fn find_near(layers: [Layer], at: draw.marks.Point, mut near: Vec<Near>) {
     near.retain { own => !own.is_hidden }
 }
 priv fn consider(place: Place, layer: u64, at: draw.marks.Point, mut near: Vec<Near>) {
+    // Reject outside the unclipped rect before computing clip intersection or squared distance.
+    let raw = place.rect
+    if at.x + REACH < raw.x0 || at.x - REACH > raw.x1 || at.y + REACH < raw.y0 || at.y - REACH > raw.y1 { return }
     let rect = place.seen()
     if rect.x1 < rect.x0 || rect.y1 < rect.y0 { return }
     if away(rect, at) <= REACH * REACH { near.push(Near { place: Place { rect, clip: .None, ..place }, layer }) }
