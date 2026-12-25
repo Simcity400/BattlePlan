@@ -1,0 +1,259 @@
+namespace map.hour
+
+priv const BEGAN: i32 = 60_000
+priv const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+
+/// What division `id` has at an hour: its shown and its exact supply, and whether it is above its threshold.
+priv fn supply_at(id: u64, hour: i32) -> (i64, Option<i64>, bool) {
+    let step = (hour - BEGAN).to_i64() + id.to_i64() * 7
+    (step * 3 % 60 * 1_000, if step % 4 == 0 { .Some(step * 777 % 60_000) } else { .None }, step % 5 > 2)
+}
+
+/// Begins a run of divisions.
+priv fn begin(mut writer: record.write.Writer, run: u32, first: i32) -> u64 fails { record.write.NotWritten, record.Invalid } {
+    let begun = writer.begin_run(run, record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+    let declared = record.write.hours.recorded_tables(.Full)
+    let _ = writer.declare(begun, declared[record.tables.Table.DivisionStatus.id().to_u64()].declared.clone())?
+    begun
+}
+
+/// Divisions 1 to `count` over the hours up to `to`. The sixth one comes and goes until the hour `still`, in which the first one goes for good.
+priv fn write_hours(mut writer: record.write.Writer, run: u64, from: i32, to: i32, still: i32, count: u64 = 6) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    let cells = record.rows.Cells.new()
+    for hour in from..to {
+        for id in 1..=count {
+            if id == 1 && hour > still { continue }
+            let place = writer.runs[run].states[0].born(record.file.Key { high: 0, low: id })?
+            if (id == 6 && hour % 10 > 6 && hour < still) || (id == 1 && hour == still) {
+                writer.runs[run].states[0].died(place)?
+                continue
+            }
+            let (shown, exact, above) = supply_at(id, hour)
+            let row: record.tables.domains.land.DivisionStatusRow = record.rows.Row.blank(uint.U128.from_halves(0, id))
+            row.supply_ratio = .Some(shown)
+            row.supply_ratio_exact = .Value(exact)
+            row.attrition_threshold = 100
+            row.attrition_value = if above { 200 } else { 100 }
+            cells.clear()
+            record.rows.Row.put_cells(row, record.rows.all_columns<record.tables.domains.land.DivisionStatusRow>(), mut cells)?
+            for column in 0..cells.len() {
+                let is_number = record.rows.Row.columns<record.tables.domains.land.DivisionStatusRow>()[column].kind.is_number()
+                writer.runs[run].states[0].set(place, column.to_u16(), match cells.states[column] {
+                    .Value => if is_number { .Number(cells.numbers[column]) } else { .Bytes(cells.bytes(column)) }
+                    .Missing => .Missing(record.file.NO_REASON.to_u32())
+                    .Unrecorded => .Unrecorded
+                    .Absent => .Absent
+                })?
+            }
+        }
+        writer.end_hour(run, hour)?
+    }
+}
+
+/// A recording of one run of them.
+priv fn write_divisions(path: str, hours: i32, finished: bool) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = begin(mut writer, 0, BEGAN)?
+    write_hours(mut writer, run, BEGAN, BEGAN + hours, std.i32.MAX)?
+    if finished { writer.finish_run(0, [])? } else { writer.commit()? }
+}
+
+priv fn crate_of(id: u64, hour: i32) -> i64 {
+    let (shown, exact, _) = supply_at(id, hour)
+    let ratio = exact ?? shown
+    if ratio < RULES.supply_very_low { 0 } else if ratio < RULES.supply_low { 1 } else if ratio < RULES.supply_show { 2 } else { 3 }
+}
+
+test "looks are held like columns, out of the file or worked out, and a layer asks for them by name" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_divisions("ended", 90, true)?
+        write_divisions("goes on", 90, false)?
+        assert record.write.add_looks_to_copy("ended", RULES, record.write.Stop.new())? == 1
+        for path in ["ended", "goes on"] {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let (crate_, attrition) = (look(.Crate), look(.Attrition))
+            let wanted = Wanted.nothing()
+            wanted.look(.Crate, RULES)
+            wanted.look(.Attrition, RULES)
+            let history = History.fill(on, wanted, wanted, FAR_SHARE)
+            assert history.unheld.is_empty()
+            let shown = HourColumns.of(history, wanted)
+            let chosen = shown.choose(wanted)
+            // The first picture has a history that holds none of them yet.
+            let (first, _) = History.at_first(on, wanted, moment(0, BEGAN))
+            let direct = HourColumns.of(first, wanted)
+            let chosen_there = direct.choose(wanted)
+            for turn in 0..180i32 {
+                let hour = BEGAN + turn / 2
+                show(on, history, Near.nothing(), moment(0, hour), chosen, mut shown)
+                show(on, first, Near.nothing(), moment(0, hour), chosen_there, mut direct)
+                let table = if turn % 2 == 0 { shown.look(history).whole(.DivisionStatus)? } else { direct.look(first).whole(.DivisionStatus)? }
+                for id in 1..7u64 {
+                    let there = table.find(record.file.Key { high: 0, low: id })
+                    if id == 6 && hour % 10 > 6 {
+                        let gone = if there is .Some(row) { !table.holds(row) } else { true }
+                        assert gone
+                        continue
+                    }
+                    let row = there ?? 99
+                    assert table.numbers(crate_)?.value(row) == .Some(crate_of(id, hour))
+                    assert table.numbers(attrition)?.value(row) == .Some(if supply_at(id, hour).2 { 1 } else { 0 })
+                }
+            }
+        }
+    }
+}
+
+/// How many hours of divisions there are in a run, and how many of them have not the crate that they must have.
+priv fn wrong_crates(on: record.file.Recording, history: History, wanted: Wanted, run: u32, from: i32, to: i32) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { Withheld } {
+    let shown = HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let (count, wrong): (u64, u64) = (0, 0)
+    for hour in from..to {
+        show(on, history, Near.nothing(), Moment { at: record.file.RunHour { run, hour }, read_from: from }, chosen, mut shown)
+        let table = shown.look(history).whole(.DivisionStatus)?
+        for id in 1..7u64 {
+            let .Some(row) = table.find(record.file.Key { high: 0, low: id }) else { continue }
+            if !table.holds(row) { continue }
+            count += 1
+            if table.numbers(look(.Crate))?.value(row) != .Some(crate_of(id, hour)) { wrong += 1 }
+        }
+    }
+    (count, wrong)
+}
+
+/// Leaves the file as the writer has it, but for the keys of its first run when `is_spoiled`.
+priv fn leave(mut unpacker: record.file.Unpacker, is_spoiled: bool) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks } fails { std.sys.IoError, record.file.NotOpened } {
+    let file = std.sys.Fs.read("w")?
+    if is_spoiled {
+        let probe = record.file.Recording.open_runs("w", .Today, mut unpacker)?
+        for block in probe.runs[0].directory.tables[0].key_blocks { file[block.section.extent.offset + 1] ^= 0x55 }
+        probe.close()
+    }
+    std.sys.Fs.write("r", file)?
+}
+
+/// Shows it so.
+priv fn grow_to(mut on: record.file.Recording, mut unpacker: record.file.Unpacker, is_spoiled: bool = false) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks } fails { std.sys.IoError, record.file.NotOpened } {
+    leave(mut unpacker, is_spoiled)?
+    let found = on.newer(mut unpacker)?
+    let .Some(newer) = move found else { return }
+    let old = std.mem.replace(mut on, newer)
+    old.close()
+}
+
+test "looks stay when the game is saved while they are read, and go on with a run that goes on" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("w", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let first = begin(mut writer, 0, BEGAN)?
+        write_hours(mut writer, first, BEGAN, BEGAN + 90, std.i32.MAX)?
+        writer.finish_run(0, [])?
+        let second = begin(mut writer, 1, BEGAN + 90)?
+        write_hours(mut writer, second, BEGAN + 90, BEGAN + 130, std.i32.MAX)?
+        writer.commit()?
+        std.sys.Fs.write("r", std.sys.Fs.read("w")?)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let far = Wanted.nothing()
+        far.add(column(.DivisionStatus, "supply_ratio"))
+        let wanted = far.clone()
+        wanted.look(.Crate, RULES)
+        // One that has the looks from the start and is cut into many chapters, and one that gets them beside.
+        let (whole, history) = (History.begun(on, wanted, wanted, FAR_SHARE), History.fill(on, far, wanted, FAR_SHARE))
+        whole.cut_weight = 1_000
+        assert whole.take(whole.follow(on)) && whole.chapters.len() > 8
+        let beside = history.beside(on, wanted, NEAR_SHARE)
+        write_hours(mut writer, second, BEGAN + 130, BEGAN + 180, std.i32.MAX)?
+        writer.commit()?
+        grow_to(mut on, mut unpacker)?
+        assert whole.take(whole.follow(on)) && history.take(history.follow(on))
+        assert !history.join(beside.clone())
+        history.renew(on, mut beside)
+        // With nothing new in between it stays as it is.
+        history.renew(on, mut beside)
+        assert history.join(beside)
+        for held in [whole, history] {
+            assert held.unheld.is_empty()
+            assert wrong_crates(on, held, wanted, 0, BEGAN, BEGAN + 90)? == (513, 0)
+            assert wrong_crates(on, held, wanted, 1, BEGAN + 90, BEGAN + 180)? == (513, 0)
+        }
+    }
+}
+
+/// What differs from the file in the hours of run 0 up to `to`, and how many hours refuse the divisions.
+priv fn wrong_hours(on: record.file.Recording, history: History, wanted: Wanted, to: i32) -> (Vec<str>, i32) needs { record.file.Reading, std.tasks.Tasks } {
+    let shown = HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let (cells, refused, found): (u64, i32, Vec<str>) = (0, 0, [])
+    for hour in BEGAN..to {
+        show(on, history, Near.nothing(), Moment { at: record.file.RunHour { run: 0, hour }, read_from: BEGAN }, chosen, mut shown)
+        if (try shown.look(history).whole(.DivisionStatus)) is .Err(_) { refused += 1 }
+        found.append_move(shown.differences(history, on, chosen, mut cells))
+    }
+    (found, refused)
+}
+
+test "a run whose keys could not be read for a while has all of its rows again once they can" {
+    // The hours of each save, with how many divisions there are and when the first of them goes. Each brings a division, or its keys
+    // would lie where they were. The third brings chapters too, and the fourth another run where the first one has ended.
+    let saves: Vec<(i32, i32, u64)> = [(150, 60, 6), (160, 60, 7), (300, 200, 9), (320, 270, 10)]
+    // After which saves the keys cannot be read.
+    for spoiled in [[true, false, false, false], [false, true, false, false], [false, false, true, false], [false, true, true, false], [true, true, true, false]] {
+        for is_ended in [false, true] {
+            provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+                let short = record.write.CloseRule { times: 1, least_hours: 24, most_hours: 24 }
+                let writer = record.write.Writer.create(std.sys.Fs.open("w", .ReadWriteCreate)?, record.write.CloseRules { hourly: short, daily: short, rare: short })?
+                defer writer.close()
+                let run = begin(mut writer, 0, BEGAN)?
+                let (far, all) = (Wanted.nothing(), Wanted.nothing())
+                far.add(column(.DivisionStatus, "supply_ratio"))
+                all.add(column(.DivisionStatus, "supply_ratio"))
+                all.add(column(.DivisionStatus, "supply_ratio_exact"))
+                let unpacker = record.file.Unpacker.open()
+                defer unpacker.close()
+                let from = BEGAN + 20
+                write_hours(mut writer, run, BEGAN, from, BEGAN + 60)?
+                writer.commit()?
+                leave(mut unpacker, false)?
+                let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+                defer on.close()
+                on.hold_epochs()
+                let history = History.begun(on, far, all, FAR_SHARE)
+                history.cut_weight = 1_000
+                for save in 0..saves.len() {
+                    let (hours, still, count) = saves[save]
+                    let to = BEGAN + hours
+                    if save == 3 && is_ended {
+                        let second = begin(mut writer, 1, from)?
+                        write_hours(mut writer, second, from, to, std.i32.MAX)?
+                        writer.commit()?
+                    } else {
+                        write_hours(mut writer, run, from, to, BEGAN + still, count)?
+                        if save == 2 && is_ended { writer.finish_run(0, [])? } else { writer.commit()? }
+                    }
+                    let through = if save == 3 && is_ended { from } else { to }
+                    from = to
+                    grow_to(mut on, mut unpacker, spoiled[save])?
+                    assert history.take(history.follow(on)) && history.rows.tables[0].is_refused(0) == spoiled[save]
+                    // One of the columns is read from the file.
+                    let (found, refused) = wrong_hours(on, history, all, through)
+                    assert refused == (if spoiled[save] { through - BEGAN } else { 0 })
+                    if !spoiled[save] { assert found == [] }
+                }
+                assert history.unheld.is_empty() && history.chapters.len() > 8
+                let more = history.beside(on, all, FAR_SHARE)
+                assert history.join(more)
+                assert wrong_hours(on, history, all, if is_ended { BEGAN + 300 } else { BEGAN + 320 }).0 == []
+            }
+        }
+    }
+}

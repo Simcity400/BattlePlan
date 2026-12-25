@@ -1,0 +1,222 @@
+/// Whom a country and a faction could hire, and the words that the game knows advisors by.
+namespace oracle.rest.politics
+
+/// An advisor somebody could hire: the character and its idea.
+@derive(Eq, Ord)
+priv struct Offer { character: u32, idea: Vec<u8> }
+impl oracle.Debug for Offer { fn debug(value: Self, mut out: str) { out.push("(${value.character}, ${oracle.debugged(value.idea)})") } }
+
+fn compare_available(captured: oracle.Captured, saved: content.save.characters.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.AvailableAdvisorRow> = captured.frame.complete()?
+    let .Some(manager) = oracle.there(saved.manager) else { fail oracle.invalid("save lacks character_manager") }
+    let owners = captured.current_slice_owners(.AvailableAdvisors, report)?
+    captured.note_slice_owners(.AvailableAdvisors, owners, mut report)
+    let is_all = owners.is_none()
+    let current: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    if owners is .Some(numbers) { for number in numbers.to_vec_cloned() { if countries.tag(number)? is .Some(tag) { let _ = current.insert(tag.to_owned()) } } }
+    let recorded: std.BTreeMap<Vec<u8>, std.BTreeSet<Offer>> = std.BTreeMap.new()
+    let compared: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        if !is_all && !current.contains(tag) { continue }
+        compared += 1
+        let own = recorded.remove(tag) ?? std.BTreeSet.new()
+        let _ = own.insert(Offer { character: row.character, idea: content.parser.c_string(row.idea).to_vec() })
+        recorded.insert(tag.to_owned(), own)
+    }
+    saved.character_status.for_each { tag, statuses =>
+        if report.is_canonical(tag) && (is_all || current.contains(tag)) {
+            let actual = recorded.remove(tag) ?? std.BTreeSet.new()
+            compare_offers(tag, actual, statuses, manager, mut report)?
+        }
+    }
+    recorded.for_each { tag, offers => report.difference("${oracle.text_of(tag)}.AvailableAdvisors", offers.len(), "country absent from save") }
+    report.compared("AvailableAdvisors", compared)
+    report.limitation(
+        "the game saves advisor status and roles but not the available-advisor vector order or duplicate multiplicity; non-ASCII case-insensitive comparison equivalence is not certified by the saved idea bytes",
+        "AvailableAdvisors.ordinal"
+    )
+}
+/// The game offers one character for each idea, whatever its capitals, and does not save which one.
+priv fn compare_offers(tag: Vec<u8>, actual: std.BTreeSet<Offer>, statuses: [content.save.characters.CharacterStatus], manager: content.save.characters.Manager, mut report: oracle.Report) fails { record.Invalid } {
+    let country = oracle.text_of(tag)
+    let expected: std.BTreeSet<Offer> = std.BTreeSet.new()
+    let is_unsure = false
+    for status in statuses {
+        if status.advisor.is_none() {
+            is_unsure = true
+            report.limitation("saved character_status omits advisor flag; available-advisor membership cannot be established", "$country character ${status.character}")
+            continue
+        }
+        if status.advisor == .Some(false) { continue }
+        if status.character == 0 { fail oracle.invalid("saved advisor status has a null character") }
+        let .Some(character) = manager.characters.get_view(status.character) else { fail oracle.invalid("saved advisor status character missing from manager") }
+        for role in character.advisors { let _ = expected.insert(Offer { character: (status.character >> 32).to_u32(), idea: role.idea.clone() ?? [] }) }
+    }
+    let candidates: std.BTreeMap<Vec<u8>, std.BTreeSet<Offer>> = std.BTreeMap.new()
+    expected.for_each { offer =>
+        let word = record.derive.small_letters(offer.idea)
+        let own = candidates.remove(word) ?? std.BTreeSet.new()
+        let _ = own.insert(offer.clone())
+        candidates.insert(word, own)
+    }
+    let words: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    actual.for_each { offer => let _ = words.insert(record.derive.small_letters(offer.idea)) }
+    candidates.for_each { idea, offers =>
+        if !idea.all({ byte => byte < 128 }) {
+            report.limitation(
+                "the save cannot certify non-ASCII _stricmp equivalence or the primary comparison word, so available-advisor representative completeness is unverified",
+                "$country.AvailableAdvisors ${oracle.debugged(offers)}"
+            )
+        } else {
+            let is_there = if offers.len() == 1 && !is_unsure { offers.to_vec_cloned().all({ offer => actual.contains(offer) }) } else { words.contains(idea) }
+            if !is_there { report.difference("$country.AvailableAdvisors idea ${game.text.quoted(oracle.text_of(idea))}", "absent", "present") }
+            if offers.len() > 1 {
+                report.limitation(
+                    "the game inserts only comparator-distinct ideas; the save omits the primary key word and cannot certify the representative or cardinality of shared idea keys",
+                    "$country.AvailableAdvisors ${oracle.debugged(offers)}"
+                )
+            }
+        }
+    }
+    if is_unsure { return }
+    actual.for_each { offer => if !expected.contains(offer) { report.difference("$country.AvailableAdvisors ${oracle.debugged(offer)}", "present", "absent") } }
+}
+
+/// The advisors that members have given to their faction. The save names the character, the recording its idea.
+fn compare_faction_slots(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the faction and the ordinal, so no slot stands twice.
+    let rows: Vec<record.tables.domains.intelligence.FactionAdvisorRow> = captured.frame.complete()?
+    let groups = oracle.runs(rows.len(), { at => rows[at].faction })
+    // The ideas of each character by its word; nothing for a word that two of them have.
+    let ideas: std.BTreeMap<Vec<u8>, Option<Vec<Vec<u8>>>> = std.BTreeMap.new()
+    if oracle.there(save.characters.manager) is .Some(manager) {
+        manager.characters.for_each { _, character =>
+            if ideas.contains(character.token) { ideas.insert(character.token.clone(), .None) } else { ideas.insert(character.token.clone(), .Some([role.idea.clone() ?? [] for role in character.advisors])) }
+        }
+    }
+    let ambiguous: Vec<str> = []
+    save.factions.for_each { id, faction =>
+        let own = oracle.group_of(groups, id)
+        for ordinal in 0..faction.advisor_slots.len() {
+            let label = "FactionAdvisors ${id >> 32}[$ordinal]"
+            report.scalar_checks += 1
+            let token: Option<Vec<u8>> = .None
+            if oracle.found(own.len(), { at => rows[own.from + at].ordinal.to_u64() }, ordinal) is .Some(at) { token = .Some(rows[own.from + at].token.clone()) }
+            compare_slot(token, faction.advisor_slots[ordinal], ideas, label, mut ambiguous, mut report)
+        }
+        for at in own.from..own.to { if rows[at].ordinal.to_u64() >= faction.advisor_slots.len() { report.difference("FactionAdvisors ${id >> 32}[${rows[at].ordinal}]", oracle.text_of(rows[at].token), "no saved slot") } }
+    }
+    for group in groups { if !save.factions.contains(group.parent) { report.difference("FactionAdvisors ${group.parent >> 32}", group.len(), "faction absent from save") } }
+    if !ambiguous.is_empty() {
+        report.limitation(
+            "the save names a faction slot's advisor by its character, and that character has several advisor roles, so the slot's idea token is only checked to be one of them",
+            std.text.join(ambiguous, ", ")
+        )
+    }
+    report.compared("FactionAdvisors", rows.len())
+}
+priv fn text_if_any(name: Option<Vec<u8>>) -> Option<str> { if oracle.there(name) is .Some(own) { .Some(oracle.shown(own)) } else { .None } }
+priv fn compare_slot(token: Option<Vec<u8>>, saved: Option<Vec<u8>>, ideas: std.BTreeMap<Vec<u8>, Option<Vec<Vec<u8>>>>, label: str, mut ambiguous: Vec<str>, mut report: oracle.Report) {
+    if token.is_none() && saved.is_none() { return }
+    if token.is_none() || saved.is_none() {
+        report.difference(label, text_if_any(token), text_if_any(saved))
+        return
+    }
+    let (word, advisor) = (token.clone() ?? [], saved.clone() ?? [])
+    let known: Option<Vec<Vec<u8>>> = ideas.get_cloned(advisor) ?? Option.None
+    let .Some(own) = known else {
+        report.difference("$label advisor character", oracle.text_of(word), "no single saved character ${oracle.text_of(advisor)}")
+        return
+    }
+    if own.len() != 1 { ambiguous.push(label.clone()) }
+    if !own.contains(word) { report.difference("$label.token", oracle.text_of(word), texts_of(own)) }
+}
+
+/// How the game finds a word: its hash without regard to capitals, then the word itself up to its first zero.
+@derive(Eq, Ord)
+priv struct TokenKey { hash: u32, word: Vec<u8> }
+priv fn key_of(token: [u8]) -> TokenKey {
+    let hash: u32 = 0x811c_9dc5
+    for byte in token { hash = (hash ^ std.text.ascii_lower(byte).to_u32()).wrapping_mul(0x0100_0193) }
+    TokenKey { hash, word: record.derive.small_letters(content.parser.c_string(token)) }
+}
+/// The words of all advisors, which the game gathers while it loads a save.
+fn compare_tokens(captured: oracle.Captured, saved: content.save.characters.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.AdvisorTokenRow> = captured.frame.complete()?
+    let recorded: std.BTreeMap<TokenKey, Vec<u8>> = std.BTreeMap.new()
+    for row in rows {
+        let key = key_of(row.token)
+        if recorded.contains(key) { fail oracle.invalid("AdvisorTokens records a token twice") }
+        recorded.insert(key, row.token.clone())
+    }
+    let .Some(manager) = oracle.there(saved.manager) else { fail oracle.invalid("save lacks character_manager") }
+    let expected: std.BTreeMap<TokenKey, Vec<u8>> = std.BTreeMap.new()
+    let listed: std.BTreeSet<u64> = std.BTreeSet.new()
+    saved.character_status.for_each { tag, statuses => if report.is_canonical(tag) { gather_tokens(tag, statuses, false, manager, mut expected, mut listed)? } }
+    saved.retired_character_status.for_each { tag, statuses => if report.is_canonical(tag) { gather_tokens(tag, statuses, true, manager, mut expected, mut listed)? } }
+    report.scalar_checks += 1
+    expected.for_each { key, word => if !recorded.contains(key) { report.difference("AdvisorTokens", "absent", oracle.text_of(word)) } }
+    let extra: Vec<(TokenKey, Vec<u8>)> = []
+    recorded.for_each { key, word => if !expected.contains(key) { extra.push((key.clone(), word.clone())) } }
+    // Who has each word, in the save and in the recording. Only asked when a word is too many.
+    let holders: std.BTreeMap<TokenKey, Vec<u64>> = if extra.is_empty() || report.load_hour { std.BTreeMap.new() } else { holders_of(captured, manager)? }
+    for (key, word) in extra {
+        let own = holders.get_cloned(key) ?? []
+        let is_runtime_only = !own.is_empty() && own.all({ id => !listed.contains(id) })
+        if is_runtime_only { report.limitation("runtime-only advisor token: character not in the saved rosters", "AdvisorTokens ${oracle.text_of(word)}") } else { report.difference("AdvisorTokens", oracle.text_of(word), "absent") }
+    }
+    report.limitation(
+        "no writer saves the advisor idea-token set; it is compared with the set loading the save builds (the country-character loader): the idea tokens of the saved advisor roles of every character_status marked advisor=yes (advisor-status updating) and of every retired_character_status character, using the native ASCII-folded hash and case-insensitive key; role strings are saved exactly, but set spelling depends on unsaved insertion history; exactly at a load hour all membership mismatches are differences, elsewhere a recorded token whose holders are in neither list is a runtime-only limitation (dynamic-country resetting drops a country's lists without an erase); the game omits empty idea strings, but the game inserts their empty key",
+        "AdvisorTokens"
+    )
+    report.compared("AdvisorTokens", rows.len())
+}
+priv fn gather_tokens(tag: Vec<u8>, statuses: [content.save.characters.CharacterStatus], is_retired: bool, manager: content.save.characters.Manager, mut expected: std.BTreeMap<TokenKey, Vec<u8>>, mut listed: std.BTreeSet<u64>) fails { record.Invalid } {
+    let list = if is_retired { "retired_character_status" } else { "character_status" }
+    for status in statuses {
+        let _ = listed.insert(status.character)
+        if !is_retired {
+            if status.advisor.is_none() { fail oracle.invalid("${oracle.text_of(tag)} $list lacks its advisor flag") }
+            if status.advisor == .Some(false) { continue }
+        }
+        let .Some(character) = manager.characters.get_view(status.character) else { fail oracle.invalid("${oracle.text_of(tag)} $list names an unsaved character ${status.character >> 32}") }
+        for role in character.advisors {
+            let idea = role.idea.clone() ?? []
+            let key = key_of(idea)
+            if !expected.contains(key) { expected.insert(key, idea) }
+        }
+    }
+}
+priv fn holders_of(captured: oracle.Captured, manager: content.save.characters.Manager) -> std.BTreeMap<TokenKey, Vec<u64>> fails { record.Invalid } {
+    let roles: Vec<record.tables.domains.intelligence.AdvisorRoleRow> = captured.frame.complete()?
+    let holders: std.BTreeMap<TokenKey, Vec<u64>> = std.BTreeMap.new()
+    manager.characters.for_each { id, character => for role in character.advisors { add_holder(mut holders, key_of(role.idea.clone() ?? []), id) } }
+    for role in roles { add_holder(mut holders, key_of(role.idea), character_handle(role.character)) }
+    holders
+}
+priv fn add_holder(mut holders: std.BTreeMap<TokenKey, Vec<u64>>, key: TokenKey, id: u64) {
+    let own = holders.remove(key) ?? []
+    own.push(id)
+    holders.insert(key.clone(), own)
+}
+
+test "words are found without regard to capitals" {
+    assert key_of(b"Theorist") == key_of(b"THEORIST") && key_of(b"theorist") != key_of(b"theorists")
+    assert key_of([]).hash == 0x811c_9dc5 && key_of(b"a").hash == 0xe40c_292c
+}
+test "a faction's slot names one character" {
+    let ideas: std.BTreeMap<Vec<u8>, Option<Vec<Vec<u8>>>> = std.BTreeMap.new()
+    ideas.insert(b"one".to_vec(), .Some([b"idea".to_vec()]))
+    ideas.insert(b"two".to_vec(), .Some([b"a".to_vec(), b"b".to_vec()]))
+    ideas.insert(b"three".to_vec(), .None)
+    let ambiguous: Vec<str> = []
+    let report = oracle.Report.new(.None)
+    compare_slot(.Some(b"idea".to_vec()), .Some(b"one".to_vec()), ideas, "x", mut ambiguous, mut report)
+    compare_slot(.Some(b"b".to_vec()), .Some(b"two".to_vec()), ideas, "y", mut ambiguous, mut report)
+    assert report.differences.is_empty() && ambiguous == ["y"]
+    compare_slot(.Some(b"c".to_vec()), .Some(b"one".to_vec()), ideas, "x", mut ambiguous, mut report)
+    compare_slot(.Some(b"c".to_vec()), .Some(b"three".to_vec()), ideas, "x", mut ambiguous, mut report)
+    compare_slot(.Some(b"c".to_vec()), .None, ideas, "x", mut ambiguous, mut report)
+    assert report.differences == ["x.token: replay \"c\", save [\"idea\"]", "x advisor character: replay \"c\", save \"no single saved character three\"", "x: replay Some(\"c\"), save None"]
+}

@@ -1,0 +1,15 @@
+{
+ "about": "About & Data: the support report shown, and the question before every page is reset",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "settings:about"],
+  {"keep": "about"},
+  ["app", "click", "Reset Pages"],
+  {"keep": "reset-pages"},
+  ["app", "click", "Cancel"],
+  {"keep": "cancelled", "against": "reset-pages"}
+ ]
+}

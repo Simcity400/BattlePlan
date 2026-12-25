@@ -17,13 +17,13 @@ fn SupplyGap.reason(gap: SupplyGap) -> str {
     }
 }
 /// The last member that no ship carries decides. `members` stand in the order of the counter.
-fn supply_gap(members: [map.reads.counters.Member], limits: map.reads.counters.SupplyThresholds) -> SupplyGap {
+fn supply_gap(members: [map.reads.counters.Member]) -> SupplyGap {
     let straddles = false
     for at in 0..members.len() {
         let member = members[members.len() - 1 - at]
         if member.naval_transfer == .Some(true) { continue }
-        if member.supply_ratio == .Missing { return .NotRecorded }
-        if map.reads.counters.supply_frame_for(member.supply_ratio, limits) == .Uncertain { straddles = true }
+        if member.supply is .None { return .NotRecorded }
+        if member.supply == .Some(.Uncertain) { straddles = true }
         if member.naval_transfer == .Some(false) { break }
     }
     if straddles { .Straddles } else { .Transfer }
@@ -212,7 +212,7 @@ fn PlateGiven.of_divisions(given: PlateGiven, counters: map.layers.counters.Coun
     out.glyphs = if is_status_known { map.reads.counters.glyphs(room.signs, .Some(limits)) } else {
         map.reads.counters.Glyphs { supply: map.reads.counters.stack_supply_frame(room.signs, limits), training: map.reads.counters.stack_training(room.signs), ..NO_GLYPHS }
     }
-    if out.glyphs.supply == .Uncertain { out.supply_gap = supply_gap(room.signs, limits) }
+    if out.glyphs.supply == .Uncertain { out.supply_gap = supply_gap(room.signs) }
     out.take_action(try action.result())
     if out.is_own { out.marker = looks.marker(head.orders_group, head.group_parent, head.parent_branch) }
     out.is_moving = counters.route_of(head) is .Some(route) && !route.shown_path().is_empty()
@@ -272,7 +272,7 @@ fn PlateGiven.of_guns(given: PlateGiven, guns: map.layers.counters.GunCounters, 
             continue
         }
         strength.add(own.hp)
-        room.signs.push(map.reads.counters.Member { supply_ratio: .Exact(own.supply_ratio), naval_transfer: .Some(own.naval_transfer), own: own.own, ..map.reads.counters.Member.plain() })
+        room.signs.push(map.reads.counters.Member { supply: .Some(map.reads.counters.supply_shown(own.supply_ratio, given.part.defines.supply)), naval_transfer: .Some(own.naval_transfer), own: own.own, ..map.reads.counters.Member.plain() })
     }
     out.number = room.signs.len().to_u32()
     out.strength = strength.fill()

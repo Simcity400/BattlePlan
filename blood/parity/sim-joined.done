@@ -1,0 +1,30 @@
+Unit sim-joined: pkg/simulator (battle, loadout, fights, lab) and pkg/naval against pull request #2060 at 5cab099c3a. NS8 is not in it
+commit     7a1a9b69d0 on blood/sim-joined, with t3/rewrite-repo-in-blood-1 as of efe765fe80 and blood/G1-later-simulator f7f18671c9 merged in; what follows it is
+           this record
+program    parity_simulator.main, --final from an empty store with the patched compiler 27656d4, SHA-256 c5fc26ae01904e7b..
+reference  navy of NS1, and the answers NS1 kept; for the seven new setups navy was asked anew
+machines   ours on Boat under Wine 9, the four parts of the cost on the computer this is written on
+
+COMPARED, once, on that state (prove.py; the parts of a set are those of NS1's run.py)
+    2,653 plans, 7,430 battles (343,235 lines of hours, both hashes in each), 3,276 hunts (1,429,623 lines)     0 differ
+    of them made.plain, tests.*, edges.plain, recorded.plain, total.modded and the seven new setups whole; made.vanilla 0 and 1 of 4, starts.vanilla 1 of 4
+    (part 0 on the program before), starts.campaign 0 of 4, recorded.long8 0 of 3
+    400,210 powers and roots, 2,000 places with 8,000 hours of light                                            0 differ
+    8 reports of 256 and 1,024 battles, whole JSON; 16 more of eight drawn setups on the first program          0 differ
+    the same 8 reports on one processor and on eight, on the first program                                     the same bytes
+    the made-up game's catalogue (all but `content`, sim-joined.toml), a setup of two starting navies with its code, a search of 60 fleets
+    with its six best and their codes, nine share codes read and written again, the starts of its countries     0 differ
+
+TESTS  python tools/blood.py test pkg/simulator: 91 passed, 0 failed. pkg/naval, pkg/facts/shared, pkg/settings/simulator and pkg/game/json passed on the state
+       before the last change of the engine, pkg/game/number on the one before the joined branch was merged. check of the whole tree: ok
+
+WRONG VALUES
+10 of 10 found (sim-joined.toml names them). Three stayed hidden at first, because the setups made for them never let a plane take off; edges.py was mended,
+navy asked again. They were laid into the engine before the totals of targets were kept along; bend.py still finds every place
+
+THE COST (sim-joined.toml): Rust takes 8.7 to 9.3 times as long for the largest pair, 6.6 to 6.9 for the middle one, 2.3 to 3.1 for twelve ships, 19.6 to 22.2
+for the hunt. A tenth is missed for three of four. Opening the content is not faster than Rust, and the peak of memory is higher (200 against 155 MiB)
+
+LEFT OUT
+NS8. The other parts of NS1's sets, recorded.uk8 whole. Catalogue, navies, starts and searches in the real game: Rust's answers are not made yet. Searches with
+another goal, more enemies or more left open. The comparisons of C2, C3 and C4 with the pull request's crates. Scrub, guard and a generic processor: the lead's run

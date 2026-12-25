@@ -489,10 +489,15 @@ static void within() {
     check_game();
 }
 
+void until_read(const Recorder &r) {
+    Commands nothing{[] {}, 0};
+    wait_until([&] { if (r.look().unread) { game_batch(&nothing); Sleep(10); } return !r.look().unread; }, 30000);
+}
 static void overrun() {
     Recorder r(dll, folder);
-    check(r.attach(), "ready");
+    check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
+    until_read(r);
     std::atomic<bool> go{false}, there{false};
     std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
     std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 5, 0); });
@@ -638,7 +643,7 @@ static void inside_update() {
     });
     while (!inside) Sleep(1);
     SetEvent(r.detach);
-    Sleep(1500);
+    wait_until([&] { return has(r.file(L"progress"), " final_hour_read "); });
     go = true;
     thread.join();
     check(r.wait_done() && r.wait_gone(), "called off in the middle of an update, done and gone");
@@ -764,6 +769,7 @@ static size_t private_bytes() {
     PROCESS_MEMORY_COUNTERS_EX c{};
     c.cb = sizeof c;
     GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&c, sizeof c);
+    if (_wgetenv(L"WITHOUT_HEAP_SUMMARY")) return c.PrivateUsage;
     HANDLE heaps[64];
     size_t in_heaps = 0;
     for (DWORD i = 0, n = GetProcessHeaps(ARRAYSIZE(heaps), heaps); i < n && i < ARRAYSIZE(heaps); i++) {
@@ -871,7 +877,7 @@ static void repeat() {
     }
     double grown = ((double)late - (double)early) / 1024 / (cycles - 2 * settled);
     check(ok, "%d times attached, recorded and gone", cycles);
-    check(threads() == first_threads && !stray_threads(), "no thread is left: %d", threads());
+    check(wait_until([&] { return threads() <= first_threads && !stray_threads(); }, 5000), "no thread is left: %d then, %d now", first_threads, threads());
     check(handles() <= first_handles, "no handle is left: %lu then, %lu now", first_handles, handles());
     check(grown < 12 && heap_count() == first_heaps, "no memory is left but the 8 KiB of the exception counter: %.2f KiB for each time, %lu heaps then and %lu now", grown, first_heaps, heap_count());
     check(original.same(), "the game has its own code back");
@@ -937,11 +943,11 @@ static void unreadable() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
-    Country *countries = game_world.countries;
+    Country *countries = game_world.countries, *nowhere = (Country *)VirtualAlloc(nullptr, 1 << 16, MEM_RESERVE, PAGE_NOACCESS);
     auto play_blind = [&](int hours) {
         for (int i = 0; i < hours; i++) {
             Commands update{[] {}, 0};
-            Commands blind{[&] { game_world.countries = countries; game_hourly(&game_world, &update); truth.hours[game_world.hour] = truth.hours[game_world.hour - 1]; game_world.countries = (Country *)0x10000; }, 1};
+            Commands blind{[&] { game_world.countries = countries; game_hourly(&game_world, &update); truth.hours[game_world.hour] = truth.hours[game_world.hour - 1]; game_world.countries = nowhere; }, 1};
             game_batch(&blind);
             Commands restore{[&] { game_world.countries = countries; }, 1};
             game_batch(&restore);
@@ -1177,7 +1183,23 @@ static void blocked() {
     OVERLAPPED at{};
     at.Offset = GetFileSize(file, nullptr);
     check(LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1 << 28, 0, &at) != 0, "another program locks the end of the recording");
+    HANDLE other = CreateFileW((r.replay + L"\\blocked.txt").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, 0, nullptr), second = CreateFileW((r.replay + L"\\blocked.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    OVERLAPPED from{};
+    DWORD written;
+    LockFileEx(other, LOCKFILE_EXCLUSIVE_LOCK, 0, 100, 0, &from);
+    bool keeps_out = !WriteFile(second, "x", 1, &written, nullptr);
+    CloseHandle(second);
+    CloseHandle(other);
     for (int i = 0; i < 10; i++) { play_hour(); Sleep(2); }
+    if (!keeps_out) {
+        printf("NOT RUN a recording that another program locks: a lock keeps nobody from writing here\n");
+        check(!r.has_stopped() && r.leave(), "so the recording goes on: called off, done and gone");
+        CloseHandle(file);
+        check_left(r, nullptr);
+        check_session(read_recording(r.replay).sessions.at(1), judge(read_recording(r.replay).sessions.at(1)), 0);
+        check_game();
+        return;
+    }
     check(wait_until([&] { return r.has_stopped(); }, 60000), "the recording stops");
     check(r.wait_done() && r.wait_gone(), "the collector takes itself out");
     CloseHandle(file);

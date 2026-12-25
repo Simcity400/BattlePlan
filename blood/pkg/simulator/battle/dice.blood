@@ -1,0 +1,44 @@
+/// The game's dice.
+namespace simulator.battle
+
+/// A hash of the seed and of how many rolls went before. The same seed and the same number of rolls give the same battle.
+@derive(Copy, Eq)
+pub struct Dice { priv seed: u32, priv rolls: u32 }
+pub fn Dice.new(seed: u32) -> Dice { Dice { seed, rolls: 0 } }
+
+/// 31 bits.
+@overflow(wrap)
+priv fn Dice.draw(mut dice: Dice) -> u32 {
+    let mixed: u32 = dice.rolls * 0xb529_7a4d + dice.seed
+    mixed = ((mixed >> 8) ^ mixed) + 0x68e3_1da4
+    mixed = ((mixed << 8) ^ mixed) * 0x1b56_c4e9
+    mixed = ((mixed >> 8) ^ mixed) * 0x92d6_8ca2
+    dice.rolls += 1
+    ((mixed >> 8) ^ mixed) & 0x7fff_ffff
+}
+
+/// 0 to 99,999.
+pub fn Dice.roll(mut dice: Dice) -> i64 {
+    let drawn = dice.draw()
+    (drawn % 100_000).to_i64()
+}
+
+/// A place in `weights`, the likelier the heavier. It rolls once, also when no weight is above 0 and there is no answer.
+///
+///     Dice.new(1).choose([0, 5, 0]) == .Some(1)
+@overflow(wrap)
+pub fn Dice.choose(mut dice: Dice, weights: [i64]) -> Option<u64> {
+    let total: i64 = 0
+    for weight in weights { total += weight }
+    let drawn = dice.draw().to_i64()
+    // drawn * total >> 31 as if there were 128 bits: the upper part of the total counts whole, only the lower one is cut.
+    let left = drawn * (total >> 31) + ((drawn * (total & 0x7fff_ffff)) >> 31)
+    for at in 0..weights.len() {
+        left -= weights[at]
+        if weights[at] > 0 && left < 0 { return .Some(at) }
+    }
+    .None
+}
+
+/// How many rolls there were. It wraps, as the hash does.
+pub fn Dice.count(dice: Dice) -> u32 { dice.rolls }

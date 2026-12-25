@@ -63,8 +63,8 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     blocked quit quit-reading repeat
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family refused-alone busy-family files between
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
-    times blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
-    still-late still-late-list still-woken still-classes still-queued still-asleep still-late-out still-late-then-busy
+    times cold cold-unfelt blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
+    still-late still-late-list still-woken still-classes still-queued still-asleep still-untold still-together still-many still-namesake still-ours-inside still-fences still-comes-and-goes still-late-out still-late-then-busy
     still-late-then-busy-out still-late-then-inside still-call-then-inside still-batches tell-writes tell-load tell-next tell-held held-load tell-stop images still-closing still-hurried still-lost still-steps still-full still-limited still-reading still-reading-limited still-gate""".split()
 FILLS_THE_PROCESSOR = ("still-batches", "still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
@@ -385,7 +385,7 @@ def is_harmless(dll, name):
     """Nobody can make this DLL fail on purpose."""
     read = shutil.which("llvm-readobj", path=environment()["PATH"])
     names = re.findall(r"Name: (\S+)", subprocess.run([read, "--coff-exports", str(dll)], capture_output=True, text=True, check=True).stdout)
-    ok = says(bool(names) and not [name for name in names if re.search("rehears|reach|look$|stopped|functions|die", name)], f"{name}: nobody outside can make it fail or look into it: it exports {', '.join(names)}")
+    ok = says(bool(names) and not [name for name in names if re.search("rehears|reach|look$|stopped|functions|die|enlist|gate", name)], f"{name}: nobody outside can make it fail or look into it: it exports {', '.join(names)}")
     return says(b"alloc_fault requested but this collector" in dll.read_bytes(), f"{name}: a failure that collector.json asks for is refused by name") and ok
 
 

@@ -1,0 +1,166 @@
+/// Where divisions stand, whose they are, and where they are going.
+namespace oracle.rest.military
+
+/// The steps in which `Divisions` is recorded.
+priv const HIT_POINTS_STEP: record.rows.Step = record.rows.Step { raw: 10_000, rounding: .TowardZeroNonzero }
+priv const ORGANISATION_STEP: record.rows.Step = record.rows.Step { raw: 10_000, rounding: .TowardZero }
+
+fn compare_roster(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let known = oracle.required("known map membership", membership)?
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.land.DivisionRow> = captured.frame.complete()?
+    if rows.any({ row => row.id == 0 }) { fail oracle.invalid("null or duplicate full division handle in replay") }
+    save.divisions.for_each { id, expected =>
+        let label = "division ${handle_text(id)}"
+        check_saved_owner(label, expected.roster_owner, save)?
+        check_saved_owner(label, expected.logical_owner, save)?
+        if oracle.there(expected.expeditionary_owner) is .Some(owner) { check_saved_owner(label, owner, save)? }
+        if expected.province is .Some(province) && (province == 0 || !known.contains_province(province)) { fail oracle.invalid("$label location is absent from the verified map or is its sentinel") }
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) { compare_division(label, rows[at], expected, countries, mut report)? } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.divisions.contains(row.id) { report.difference("division ${handle_text(row.id)}", "present", "absent") } }
+}
+priv fn check_saved_owner(label: str, tag: view Vec<u8>, save: content.save.Save) fails { record.Invalid } { if !save.countries.contains(tag) { fail oracle.invalid("$label references unknown saved country ${oracle.shown(tag)}") } }
+priv fn compare_division(label: str, actual: record.tables.domains.land.DivisionRow, expected: content.save.units.Division, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.divisions += 1
+    compare_tag({ => "$label.roster_owner" }, countries.tag(actual.roster_owner)?, oracle.present(expected.roster_owner), mut report)
+    compare_tag({ => "$label.logical_owner" }, countries.tag(actual.logical_owner)?, oracle.present(expected.logical_owner), mut report)
+    let abroad = actual.expeditionary_owner.to_i32()
+    if abroad < 0 { fail oracle.invalid("$label.expeditionary_owner has invalid signed country reference $abroad; the save omits nonpositive references and cannot verify these bits") }
+    compare_tag({ => "$label.expeditionary_owner" }, countries.tag(actual.expeditionary_owner)?, oracle.lent(expected.expeditionary_owner), mut report)
+    if actual.province != (expected.province ?? 0) { report.difference("$label.province", actual.province, expected.province) }
+    if actual.template != (expected.template ?? 0) { report.difference("$label.template", actual.template, expected.template) } else if expected.template.is_none() {
+        report.limitation("division has a null standard template and the save omits its template reference; no fake-intel template was substituted", label.clone())
+    }
+    report.scalar_displayed(label, "hit_points (save strength)", .Some(actual.hit_points), .Some(expected.hit_points.raw), "Divisions.hit_points", HIT_POINTS_STEP)
+    report.scalar_displayed(label, "organisation", .Some(actual.organisation), .Some(expected.organisation.raw), "Divisions.organisation", ORGANISATION_STEP)
+}
+
+/// Where a division stands in a table whose key it is.
+fn division_at(count: u64, division: (u64) -> u64, wanted: u64) -> Option<u64> { oracle.found(count, { at => division(at) }, wanted) }
+
+fn compare_movements(save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = kept.movements()?
+    let nobody: Vec<record.tables.domains.land.DivisionPanelStatsRow> = []
+    let panels = kept.panels() ?? nobody.view_of()
+    let speeds: u64 = 0
+    for row in rows {
+        if row.division == 0 { fail oracle.invalid("null or duplicate movement division") }
+        let label = "division movement ${row.division}"
+        let .Some(saved) = save.divisions.get_view(row.division) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        if row.path_total.to_i32() > 0 {
+            let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = if division_at(panels.len(), { at => panels[at].division }, row.division) is .Some(at) { .Some(panels[at].clone()) } else { .None }
+            if row.base_speed(panel).is_some() { speeds += 1 } else { report.difference("$label.base_speed", "unavailable", "required stat-block speed for a nonempty route") }
+        }
+        compare_route(label, row, saved.presentation, mut report)
+        compare_march(label, row, saved.presentation, mut report)
+        if row.path.len() != row.path_total.to_u64() || row.alternate_path.len() != row.alternate_total.to_u64() {
+            report.difference("$label.whole routes", (row.path.len(), row.alternate_path.len()), (row.path_total, row.alternate_total))
+        }
+    }
+    save.divisions.for_each { id, _ => if division_at(rows.len(), { at => rows[at].division }, id).is_none() { report.difference("division movement $id", "absent", "present") } }
+    report.compared("DivisionMovement", rows.len())
+    note_movements(speeds, mut report)
+}
+/// The fuel and the way of a division.
+priv fn compare_route(label: str, row: record.tables.domains.land.DivisionMovementRow, saved: content.save.units.DivisionPresentation, mut report: oracle.Report) {
+    if report.recorded_copy(row.fuel, "DivisionMovement.fuel", { => label.clone() }) is .Some(read) {
+        if read is .Some(fuel) { report.check({ => "$label.fuel" }, fuel, oracle.raw(saved.fuel) ?? 0) } else if row.path_total != 0 {
+            report.difference("$label.fuel", "unavailable", "required fuel for a nonempty route")
+        }
+    }
+    report.scalar_checks += 5
+    if row.path != saved.path || row.path_total.to_u64() != saved.path.len() { report.difference("$label.path/total", (row.path.clone(), row.path_total), (saved.path.clone(), saved.path.len())) }
+    report.equal({ => "$label.target" }, row.target, saved.support_attack ?? 0)
+    report.equal({ => "$label.alternate_path" }, row.alternate_path, saved.full_path)
+    report.equal({ => "$label.source" }, row.source, saved.previous ?? 0)
+    if (row.strategic_redeployment != 0) != saved.strategic_redeployment { report.difference("$label.strategic_redeployment", row.strategic_redeployment, saved.strategic_redeployment) }
+    if oracle.raw(saved.movement_progress) is .Some(progress) { report.scalar(label, "numerator", .Some(row.numerator), .Some(progress)) } else { report.check({ => "$label.omitted movement numerator" }, row.numerator, 0i64) }
+}
+/// Whether it withdraws, how urgent its way is, and what it will do then.
+priv fn compare_march(label: str, row: record.tables.domains.land.DivisionMovementRow, saved: content.save.units.DivisionPresentation, mut report: oracle.Report) {
+    if report.recorded_copy(row.withdrawal, "DivisionMovement.withdrawal", { => "$label.withdrawal" }) is .Some(read) {
+        if read is .Some(raw) { report.check({ => "$label.withdrawal" }, raw != 0, saved.withdrawal) } else { refuse_read("$label.withdrawal", saved.withdrawal, mut report) }
+    }
+    if report.recorded_copy(row.movement_priority, "DivisionMovement.movement_priority", { => "$label.movement_priority" }) is .Some(read) {
+        let expected: i32 = saved.movement_priority ?? 1
+        if read is .Some(raw) {
+            let written: i32 = raw
+            if raw < 0 || raw > 3 {
+                report.limitation("the game writes front_order for an unknown priority word; the save cannot certify that word's exact bits", "$label.movement_priority raw $raw")
+                written = 0
+            }
+            report.check({ => "$label.movement_priority" }, written, expected)
+        } else { refuse_read("$label.movement_priority", expected, mut report) }
+    }
+    if report.recorded_copy(row.queued_actions, "DivisionMovement.queued_actions", { => "$label.queued_actions" }) is .Some(read) {
+        if read is .Some(count) {
+            report.scalar_checks += 1
+            if count < 0 || count.to_u64() != saved.queued_actions { report.difference("$label.queued_actions", count, saved.queued_actions) }
+        } else { refuse_read("$label.queued_actions", saved.queued_actions, mut report) }
+    }
+}
+/// The recorder could not read what the save has.
+priv fn refuse_read<T: oracle.Debug>(label: str, saved: T, mut report: oracle.Report) {
+    report.scalar_checks += 1
+    report.difference("$label: guarded read refusal", "unavailable", saved)
+}
+priv fn note_movements(speeds: u64, mut report: oracle.Report) {
+    report.limitation("base_speed is the raw signed fixed5 maximum speed of the division's stat block (the stat block's maximum-speed field, DivisionPanelStats' selector 0x3e), from which movement-speed calculation starts. The division writer does not save the stat block, so the save has no counterpart; saved template, equipment and traits do not certify the composed cache. Rows without a route are outside its demand; a nonempty route without it is a difference. Matched native observations remain necessary", "DivisionMovement.base_speed: $speeds rows recorded, not compared")
+    report.limitation("the unit save writer saves withdraw only as zero/nonzero truth, not the raw nonzero byte identity", "DivisionMovement.withdrawal raw byte")
+    report.limitation("effective strategic-action modifiers and per-row query failures have no text-save counterpart; the save omits the queried runtime accumulators. Saved route, target and strategic truth remain compared.", "DivisionMovement.strategic_action")
+    report.limitation("remaining hours are estimated at playback, not stored: the recorded route, progress numerator and base_speed with matching-content distances and the recorded speed terms (the stat block's and commander's movement words, country and commander block modifier entries, location weather entries, supply, days out of supply, enemy air superiority, retreat, organisation and fuel), with the combat movement base of a division in combat, the location state's speed modifiers and controller relation, the priority sub-unit's and its categories' terms, the noncore-supply term, a relation's river crossing factor and the transport speed of a naval transfer or a move to or from the sea. A strategic redeployment's road and rail speed, the armour term and the special-forces share derive from recorded rows and content; the save has no arrival time to compare", "DivisionMovement arrival estimates")
+    report.limitation("the movement speed's runtime operands have no save counterpart: DivisionStatus.commander_modifiers the entries of the commander block the HQ selects, DivisionStatus.combat_movement the combat's movement word, OrdersGroupCounterInputs.commander_movement the commander's terrain movement, CountryCounterInputs.movement_modifiers country accumulator entries, WeatherProvinces.modifiers and WeatherRegions.combat the weather modifiers' entries, SimulationFeatures.movement_defines loaded define globals and the runtime operand tables (MovementStateTerms, CoreSupplyAccess, CountryUnitSpeedEntries, RiverRelations and DivisionTransportSpeeds). Matched native observations remain necessary", "movement speed operands")
+    report.limitation("retreat/transfer predicates and the first-combat role and province are not independently compared here; the viewer derives progress and the stack kind from them and content", "DivisionMovement unverified fields")
+    report.limitation("map_entity records whether the map-entity pointer is set; the army and unit writers do not serialize it, so it has no save counterpart and needs a paused live-memory check (the combat wedge points from the first attacker that has one)", "DivisionMovement.map_entity")
+}
+
+/// The numbers of a division's panel are not in the save. They have to be there for every division, though.
+fn check_panels(save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = kept.panels()?
+    for row in rows {
+        if row.division == 0 { fail oracle.invalid("null or duplicate panel stats division") }
+        if !save.divisions.contains(row.division) { report.difference("DivisionPanelStats ${row.division}", "present", "absent from saved divisions") }
+        let stats = row.panel_stats()
+        for index in 0..22u64 { if stats[index].is_none() { report.difference("DivisionPanelStats ${row.division}.panel_stats[$index]", "unavailable", COMPLETE) } }
+        match row.suppression {
+            .Value(read) => if read.is_none() { report.difference("DivisionPanelStats ${row.division}.suppression", "unavailable", COMPLETE) }
+            .NotRecorded => report.difference("DivisionPanelStats ${row.division}.suppression", "not recorded", COMPLETE)
+        }
+    }
+    save.divisions.for_each { id, _ => if division_at(rows.len(), { at => rows[at].division }, id).is_none() { report.difference("DivisionPanelStats $id", "absent", "present in saved divisions") } }
+    report.compared("DivisionPanelStats", rows.len())
+    report.limitation("The 22 deployed active-stat cache values and the stat block's suppression word are not serialized by the division writer. Save membership and available operands do not certify their numbers; compare every column with the matched-hour native division panel (the suppression word with the division designer's suppression row, which the panel does not show), and use sampled carried-versus-fresh verification across rebuilds.", "DivisionPanelStats.panel_stats, suppression")
+}
+priv const COMPLETE: str = "complete deployed cache operand"
+
+test "a way is held against the save" {
+    let row: record.tables.domains.land.DivisionMovementRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.fuel = .NotRecorded
+    let saved = content.save.units.DivisionPresentation.default()
+    let report = oracle.Report.new(.None)
+    compare_route("x", row, saved, mut report)
+    // Five parts of the way, and the progress that both don't have. The fuel is not recorded.
+    assert report.differences.is_empty() && report.scalar_checks == 6
+    row.path = [5, 6]
+    row.path_total = 2
+    saved.path = [5]
+    saved.previous = .Some(7)
+    compare_route("x", row, saved, mut report)
+    assert report.differences == ["x.path/total: replay ([5, 6], 2), save ([5], 1)", "x.source: replay 0, save 7"]
+}
+test "an unknown urgency is written as the first one" {
+    let row: record.tables.domains.land.DivisionMovementRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.movement_priority = .Value(.Some(9))
+    row.withdrawal = .Value(.None)
+    row.queued_actions = .Value(.Some(-1))
+    let saved = content.save.units.DivisionPresentation.default()
+    let report = oracle.Report.new(.None)
+    compare_march("x", row, saved, mut report)
+    assert report.differences == ["x.withdrawal: guarded read refusal: replay \"unavailable\", save false", "x.movement_priority: replay 0, save 1", "x.queued_actions: replay -1, save 0"]
+    // One for each part that is recorded.
+    assert report.scalar_checks == 3
+}

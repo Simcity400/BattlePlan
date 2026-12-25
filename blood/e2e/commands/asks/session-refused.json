@@ -1,0 +1,25 @@
+{
+ "about": "A folder for sessions that is no folder, one that is not a full path, a session whose place is taken by a file, and one that works for longer than anybody waits are refused by name. The Rust suite says of these that they need a machine it doesn't have",
+ "from": [],
+ "steps": [
+  {"write": "$(run)/taken", "text": "no folder"},
+  {"run": ["session", "start"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_AGENT_DIR": "$(run)/taken"},
+   "so": [
+    "exit == 1 and parsed(out).error.code == 'agent.folder'"]},
+  {"run": ["session", "list"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_AGENT_DIR": "not/whole"},
+   "so": [
+    "exit == 2 and parsed(out).error.code == 'args.invalid' and 'must be an absolute folder' in parsed(out).error.message"]},
+  {"write": "$(run)/agent/sessions/blocked", "text": "no folder"},
+  [["session", "start", "blocked"], "fails session.failedToStart"],
+  [["session", "start", "working"]],
+  {"begin": ["app", "wait", "--shown", "Never shown", "--timeout", "50", "--session", "working"], "as": "waiting"},
+  {"until": ["session", "list", "working"],
+   "so": [
+    "it.sessions[0].busy is True"]},
+  [["app", "state", "--session", "working"], "fails session.busy", "exit == 5"],
+  {"ended": "waiting",
+   "so": [
+    "fails timeout"]},
+  [["app", "state", "--session", "working"], "it.session == 'working'"]
+ ]
+}

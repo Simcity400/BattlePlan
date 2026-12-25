@@ -204,15 +204,22 @@ priv fn Walked.same(mut walked: Walked, ours: record.file.Plane, fresh: record.f
 
 /// Every cell that is not as before must be told.
 priv fn Walked.check_moved(mut walked: Walked, before: record.hour.Planes, after: record.hour.Planes, moved: record.hour.Moved) {
-    walked.told += moved.alive.len()
-    for i in 0..after.columns.len() {
-        walked.told += moved.columns[i].len()
-        let next: u64 = 0
-        for row in 0..after.columns[i].len() {
-            while next < moved.columns[i].len() && moved.columns[i][next].to_u64() < row { next += 1 }
-            if after.columns[i].same_cell(row, before.columns[i], row) { continue }
-            walked.moved += 1
-            if next == moved.columns[i].len() || moved.columns[i][next].to_u64() != row { walked.differ.push("${name_of_planes(after)}: a step does not tell that row $row of column $i changed") }
+    let name = name_of_planes(after)
+    walked.all_told(before.alive, after.alive, moved.alive, "$name: a step does not tell a row that came or went")
+    if before.read is .Some(was) && after.read is .Some(now) { walked.all_told(was, now, moved.read, "$name: a step does not tell a row that was read") }
+    for i in 0..after.columns.len() { walked.all_told(before.columns[i], after.columns[i], moved.columns[i], "$name: a step does not tell that column $i changed") }
+}
+
+priv fn Walked.all_told(mut walked: Walked, before: record.file.Plane, after: record.file.Plane, told: [u32], what: str) {
+    walked.told += told.len()
+    let next: u64 = 0
+    for row in 0..std.num.max(before.len(), after.len()) {
+        while next < told.len() && told[next].to_u64() < row { next += 1 }
+        if after.same_cell(row, before, row) { continue }
+        walked.moved += 1
+        if next == told.len() || told[next].to_u64() != row {
+            walked.differ.push("$what, in row $row")
+            return
         }
     }
 }

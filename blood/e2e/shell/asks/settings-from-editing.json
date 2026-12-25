@@ -1,0 +1,12 @@
+{
+ "about": "The settings open and take presses while a page is edited, also after a drag that was taken back",
+ "from": ["acceptance.rs settings_presses_during_edit_mode_reach_the_settings_page"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}], "so": ["title = it.dashboard.widgets[0].name"]},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], {"down-on": "Move “$(title)”"}, 1, {"move-by": {"dx": 120.0, "dy": 40.0}}, 1, {"move-by": {"dx": 120.0, "dy": 40.0}}, 1, {"key": "Escape"}, 1, "up-here", 2, {"press": "Settings"}, 2, {"press": "Appearance"}, 2, {"press": "Colour Scheme: Light"}, 2],
+   "so": [
+    "it.app.location == {'Settings': 'Appearance'} and it.app.settings.appearance.scheme == 'Light'"]}
+ ]
+}

@@ -1,0 +1,21 @@
+{
+ "about": "Go To Date: open, the month turned, a day picked in it, a time typed, a date outside the recording. No Rust test picks a day here",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  {"keep": "page"},
+  ["app", "click", "Go To Date"],
+  {"keep": "open"},
+  ["app", "click", "Previous Month"],
+  {"keep": "november"},
+  ["app", "click", "11 November 1942"],
+  {"keep": "picked"},
+  ["app", "click", "Apply"],
+  {"keep": "applied", "against": "page"},
+  ["app", "click", "Go To Date"],
+  ["app", "click", "First Date"],
+  {"keep": "first-date", "against": "page"}
+ ]
+}

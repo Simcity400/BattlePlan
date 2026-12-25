@@ -1,0 +1,166 @@
+/// What the game counts for a country's score.
+namespace oracle.rest.game_score
+
+/// Four groups: "CountryGameScoreInputs", its "land_count", "AirWingGameScoreStats" and "GameScoreMultipliers".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) {
+    let _ = report.attempt_table(.CountryGameScoreInputs) { mut report => try compare_rosters(captured, save, mut report) }
+    let _ = report.attempt("CountryGameScoreInputs.land_count", { mut report => try compare_land(captured, save, membership, mut report) })
+    let _ = report.attempt_table(.AirWingGameScoreStats) { mut report => try compare_wings(captured, save, mut report) }
+    let _ = report.attempt_table(.GameScoreMultipliers) { mut report => try compare_multipliers(captured, defines, mut report) }
+}
+
+/// The row of each country, by its tag.
+priv fn inputs_by_tag(rows: [record.tables.domains.wars.CountryGameScoreInputRow], countries: oracle.Countries, mut report: oracle.Report) -> std.BTreeMap<Vec<u8>, u64> fails { record.Invalid } {
+    let places: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        if rows[at].country == 0 {
+            report.limitation(
+                "the game state save writer omits reserved slot zero; Countries and CountryLinks intentionally contain only positive identities",
+                "CountryGameScoreInputs reserved object: unsaved roster and land operands"
+            )
+            continue
+        }
+        let .Some(country) = countries.of_number(rows[at].country) else { fail oracle.invalid("game score country object ${rows[at].country} has no recorded identity link") }
+        if places.contains(country.tag) { fail oracle.invalid("duplicate resolved game score country") }
+        places.insert(country.tag.clone(), at)
+    }
+    places
+}
+/// A count of the save as the game holds it.
+priv fn native_count(count: u64, why: str) -> i32 fails { record.Invalid } {
+    if count > std.i32.MAX.to_u64() { fail oracle.invalid(why.clone()) }
+    count.to_i32()
+}
+/// A count that could be read, or why it could not.
+priv fn compare_count(actual: Option<i32>, error: Vec<u8>, expected: i32, label: () -> str, mut report: oracle.Report) { if actual != .Some(expected) { report.difference(label(), (actual, error.clone()), Option.Some(expected)) } }
+
+priv fn compare_rosters(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.wars.CountryGameScoreInputRow> = captured.frame.complete()?
+    let left = inputs_by_tag(rows, countries, mut report)?
+    let count: u64 = 0
+    save.countries.for_each { tag, _ =>
+        if report.is_canonical(tag) {
+            count += 1
+            let label = "${oracle.text_of(tag)}.game_score"
+            if left.remove(tag) is .Some(at) { compare_roster(rows[at], tag, save.counter_inputs, label, mut report)? } else { report.difference(label, "absent", "saved country present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${oracle.text_of(tag)}.game_score", "present", "country absent") }
+    report.compared("CountryGameScoreInputs saved rosters", count)
+    report.limitation(
+        "the country save writer and the fleet save writer save roster bodies, not raw header identity/capacity. Division order beyond the first saved handle has no captured witness; existing unit comparisons certify membership, while FleetCounterInputs certifies saved task-force order independently when available",
+        "CountryGameScoreInputs raw headers / division order"
+    )
+    report.limitation(
+        "the save parser refuses duplicate full fleet/task-force definitions rather than discarding them. Normal fleet insertion rejects an already-listed pointer, but no exhaustive runtime uniqueness proof exists; repeated captured fleet occurrences are not certified by this save oracle",
+        "CountryGameScoreInputs repeated fleet occurrences"
+    )
+    report.limitation(
+        "the strategic air save writer saves ordered pools and the air wing pool save writer saves ordered wings. AirWings.pool_ordinal compares only the flattened per-owner wing order and each wing's saved base; empty pools and boundaries/order between pools sharing a base have no distinct captured witness. The save does not hold the country strategic-air pointer state, first-site registration order/repeats, or the access predicate used by the air score",
+        "CountryGameScoreInputs.air_state / first_sites / access / air pool grouping"
+    )
+}
+priv fn compare_roster(row: record.tables.domains.wars.CountryGameScoreInputRow, tag: Vec<u8>, saved: content.save.counter_inputs.Pack, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(divisions) = saved.division_orders.get_view(tag) else { fail oracle.invalid("save lacks country division roster witness") }
+    let .Some(fleets) = saved.fleet_orders.get_view(tag) else { fail oracle.invalid("save lacks country fleet roster witness") }
+    compare_count(row.army_count, row.army_error, native_count(divisions.len(), "saved division roster exceeds native i32")?, { => "$label.army_count" }, mut report)
+    let order: Vec<u64> = [fleet.fleet for fleet in row.fleets]
+    report.equal({ => "$label.fleet_order" }, order.view_of(), fleets.view_of())
+    let navy: i32 = 0
+    for id in fleets.view_of() {
+        let .Some(fleet) = saved.fleets.get_view(id) else { fail oracle.invalid("save lacks fleet task-force roster witness") }
+        navy = navy.wrapping_add(native_count(fleet.task_forces.len(), "saved task-force roster exceeds native i32")?)
+    }
+    compare_count(row.navy_count, row.navy_error, navy, { => "$label.navy_count" }, mut report)
+    for own in row.fleets {
+        if saved.fleets.get_view(own.fleet) is .Some(fleet) {
+            compare_count(own.task_forces, own.error, native_count(fleet.task_forces.len(), "saved task-force roster exceeds native i32")?, { => "$label.fleet ${own.fleet}.task_forces" }, mut report)
+        } else { report.difference("$label.fleet ${own.fleet}", "present", "absent") }
+    }
+}
+
+/// How many provinces each country controls.
+priv fn compare_land(captured: oracle.Captured, save: content.save.Save, given: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let membership = oracle.required("known map membership", given)?
+    let countries = captured.required_countries()?
+    let unknown: Vec<u32> = []
+    membership.provinces.for_each { id, own => if own is .Unknown(_) { unknown.push(id) } }
+    if !unknown.is_empty() { fail oracle.invalid("game score land count needs complete province membership; ${unknown.len()} unknown provinces: ${oracle.debugged(unknown)}") }
+    let counts: std.BTreeMap<Vec<u8>, i32> = std.BTreeMap.new()
+    for province in oracle.told_by_content(try save.province_control(membership))? {
+        if province.controller is .Some(controller) {
+            let known = counts.remove(controller) ?? 0
+            counts.insert(controller.clone(), known.wrapping_add(1))
+        }
+    }
+    let rows: Vec<record.tables.domains.wars.CountryGameScoreInputRow> = captured.frame.complete()?
+    let left = inputs_by_tag(rows, countries, mut report)?
+    let count: u64 = 0
+    save.countries.for_each { tag, _ =>
+        if report.is_canonical(tag) {
+            count += 1
+            if left.remove(tag) is .Some(at) { compare_count(rows[at].land_count, rows[at].land_error, counts.get_cloned(tag) ?? 0, { => "${oracle.text_of(tag)}.game_score.land_count" }, mut report) } else {
+                report.difference("${oracle.text_of(tag)}.game_score.land_count", "absent", "saved country present")
+            }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${oracle.text_of(tag)}.game_score.land_count", "present", "country absent") }
+    report.compared("CountryGameScoreInputs.land_count", count)
+    report.limitation(
+        "the province score reads the maintained controlled-province count, which the country writer does not save directly. Saved controller inputs check the maintained-count invariant, including owner-default omissions, not a reset/stale header's exact value; any count difference still fails and needs matched native evidence",
+        "CountryGameScoreInputs.land_count stored-header invariant"
+    )
+}
+
+priv fn compare_wings(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the wing, so no row stands twice and a wing 0 stands first.
+    let rows: Vec<record.tables.domains.wars.AirWingGameScoreStatsRow> = captured.frame.complete()?
+    if !rows.is_empty() && rows[0].id == 0 { fail oracle.invalid("null or duplicate game score air wing") }
+    save.air_wings.for_each { id, wing =>
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) { compare_count(rows[at].planes, rows[at].planes_error, wing.planes, { => "game score air wing $id.planes" }, mut report) } else {
+            report.difference("game score air wing $id", "absent", "present")
+        }
+    }
+    for row in rows { if !save.air_wings.contains(row.id) { report.difference("game score air wing ${row.id}", "present", "absent") } }
+    report.compared("AirWingGameScoreStats.planes", save.air_wings.len())
+    report.limitation(
+        "the air wing save writer writes count (0x29EA), equipment (0x2F4E) and mission (0x2CBA); existing AirWings and WingEquipment comparisons certify saved count, mission masks and equipment. It omits the selected stat cache read by the game and mission-index result used by the air score",
+        "AirWingGameScoreStats.stat_raw / mission_index"
+    )
+}
+
+priv fn compare_multipliers(captured: oracle.Captured, given: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    report.limitation(
+        "the industry score reads CountryFactories' effective naval/civilian/military totals and civilian/military transfers. The production save writer omits these runtime totals; factory-total recalculation rebuilds them. The existing factories oracle compares only saved building inputs, so a fresh save does not certify Industry's effective factory operands",
+        "Game score Industry / CountryFactories effective totals and transfers"
+    )
+    let rows: Vec<record.tables.domains.wars.GameScoreMultiplierRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("game score multipliers must contain one row") }
+    if given is .Err(why) { fail oracle.invalid("game score multipliers need the recorded mod stack's defines: $why") }
+    let defines = oracle.required("", given)?
+    let compared: u64 = 0
+    if is_multiplier("COUNTRY_SCORE_MULTIPLIER", rows[0].total_raw, rows[0].total_error, defines, mut report)? { compared += 1 }
+    if is_multiplier("ARMY_SCORE_MULTIPLIER", rows[0].army_raw, rows[0].army_error, defines, mut report)? { compared += 1 }
+    if is_multiplier("NAVY_SCORE_MULTIPLIER", rows[0].navy_raw, rows[0].navy_error, defines, mut report)? { compared += 1 }
+    if is_multiplier("AIR_SCORE_MULTIPLIER", rows[0].air_raw, rows[0].air_error, defines, mut report)? { compared += 1 }
+    if is_multiplier("INDUSTRY_SCORE_MULTIPLIER", rows[0].industry_raw, rows[0].industry_error, defines, mut report)? { compared += 1 }
+    if is_multiplier("PROVINCE_SCORE_MULTIPLIER", rows[0].land_raw, rows[0].land_error, defines, mut report)? { compared += 1 }
+    report.compared("GameScoreMultipliers", compared)
+}
+/// Whether it is the number of the game's defines; only then it counts as compared.
+priv fn is_multiplier(name: str, recorded: Option<i64>, error: Vec<u8>, defines: content.defines_values.Defines, mut report: oracle.Report) -> bool fails { record.Invalid } {
+    let expected = oracle.told_by_content(try defines.fixed5("NCountry", name))?
+    if recorded == .Some(expected) { return true }
+    let label = "GameScoreMultipliers NDefines.NCountry.$name multiplier"
+    if recorded is .Some(raw) { report.difference(label, raw, expected) } else { report.difference(label, "not recorded: ${oracle.text_of(error)}", expected) }
+    false
+}
+
+test "a count that was not read says why" {
+    let report = oracle.Report.new(.None)
+    compare_count(.Some(5), [], 5, { => "x" }, mut report)
+    compare_count(.None, b"no".to_vec(), 5, { => "x" }, mut report)
+    assert report.differences == ["x: replay (None, [110, 111]), save Some(5)"]
+    assert native_count(7, "large")? == 7 && (try native_count(1u64 << 31, "large")) is .Err(refused) && refused.why == "large"
+}

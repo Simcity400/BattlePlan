@@ -1,0 +1,13 @@
+collector.characters.advisors.AdvisorTables.country_characters CountryCharacters
+collector.characters.advisors.AdvisorTables.country_retired_characters CountryRetiredCharacters
+collector.combat.land.Tables.observers LandCombatResultObservers
+collector.combat.progress.Tables.observers CombatLogObservers
+collector.economy.buildings.BuildingTables.states StateBuildings
+collector.economy.buildings.BuildingTables.provinces ProvinceBuildings
+collector.economy.peace.PeaceTables.settlements PeaceSettlements
+collector.economy.peace.PeaceTables.bids PeaceBids
+collector.naval.missions.Tables.task_forces NavalMissionTaskForces
+collector.naval.missions.Tables.ranges NavalDominanceTaskForceRanges
+collector.production.equipment.EquipmentTables.divisions DivisionEquipment
+collector.divisions.speeds.SpeedsTold.transports DivisionTransportSpeeds
+collector.projects.guns.GunTables.transports OwnerTransportSpeeds

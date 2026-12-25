@@ -118,7 +118,7 @@ python blood/vendor/bgpu/apps/shaders/fuzz.py PROGRAM MODE FILES FROM TO, on a c
 one to three things changed go through the compiler, which may refuse them and never ends the program."""
 
 [[allowed]]
-approved = false
+approved = true
 part = "X1 cases"
 reason = """
 Eight refusals are said in the words of wgpu 31, whose port bgpu is, instead of wgpu 30's (WORDS_OF_31 in X1's compare.py holds each of
@@ -126,7 +126,7 @@ them). The same jobs are refused."""
 lines = 8
 
 [[allowed]]
-approved = false
+approved = true
 part = "X1 memory"
 reason = """
 With Vulkan bgpu describes a texture from outside in 256 bytes where wgpu 30 needs 208, and what is soon given back has blocks of
@@ -134,7 +134,7 @@ its own, which is one more block of 4 MiB on a software driver, whose memory is 
 just that."""
 
 [[allowed]]
-approved = false
+approved = true
 part = "damaged shaders"
 reason = """
 A shader in which a value is made of one that was never worked out is refused by name. naga 30.0.2 takes it and writes the missing value
@@ -142,13 +142,13 @@ out in full at every use, which used up all memory for one damaged shader of 48 
 and of X4 that were tried is refused for it. It matters only where shaders are translated: Direct3D 12, or OWN_SPIRV=0."""
 
 [[allowed]]
-approved = false
+approved = true
 part = "X1 stale"
 reason = """
 A released handle that is used again is refused by name as a value, where wgpu-native ends the program with the same words."""
 
 [[allowed]]
-approved = false
+approved = true
 part = "X1 window"
 reason = """
 A size that the driver refuses behind a frame that failed leaves the window as it was, where wgpu-native has it set up again."""

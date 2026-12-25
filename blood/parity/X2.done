@@ -8,18 +8,14 @@ reader     one. Two findings counted, both are mended (below). The repair has no
 
 COMPARED (parity/X2.toml says how)
 python3 compare.py x2-reference.exe x2-final.exe WORK PART --seeds ..                       on Boat, but for the scenes
-    popups --seeds 1 .. 12          X2: 678482 compared, 0 differ, 1917 allowed
-    popups --seeds 13 .. 24         X2: 670656 compared, 0 differ, 1864 allowed
-    popups --seeds 25 .. 36         X2: 666957 compared, 0 differ, 1961 allowed
-    popups --seeds 37 .. 48         X2: 682661 compared, 0 differ, 1977 allowed
-    pages --seeds 1 .. 18           1820702 compared, 0 differ, 1 allowed
-    pages --seeds 19 20             X2: 204728 compared, 0 differ, 0 allowed         (Wine lost its server in the first run; repeated on Windows and there)
+    popups --seeds 1 .. 48          3656654 compared, 0 differ, 11791 allowed; 1366296 of 1377446 turns on 5760 pages  (X2-judge, see below)
+    pages --seeds 1 .. 40           X2: 4057150 compared, 0 differ, 2 allowed                                          (X2-judge, on Windows)
     boxes words reasons spots spoken --seeds 1 .. 8
                                     X2: 451842 compared, 0 differ, 4833 allowed
     fields --seeds 1 .. 5           X2: 411264 compared, 0 differ, 0 allowed
-    --tape a.tape                   X2: 246355 compared, 0 differ, 983 allowed
+    --tape a.tape                   X2: 246355 compared, 0 differ, 493 allowed                                         (X2-judge, on Windows)
     controls --scenes, on Windows   X2: 108011 compared, 0 differ, 6 allowed
-Together 5,941,658 compared, 0 differ.
+Together 8,931,276 compared, 0 differ.
 Before the review, from 5ccce13393, not repeated: the walks through the app itself in six windows (475 + 60 presses each)
     a  1280x800  1     dark    X2: 226328 compared, 0 differ, 991 allowed
     b  1920x1080 1     light   X2: 192809 compared, 0 differ, 1010 allowed
@@ -38,12 +34,27 @@ AFTER THE REVIEW
    lifted, and a chooser stayed open without the panel it was opened from when that closed. compare.py had not looked at the second.
 4. compare.py knows three known kinds around a menu that still moves in both directions now, each only while it moves.
 
+THE JUDGE WAS TOO LENIENT (X2-judge, 25 December, found by Z7)
+Four excuses about the keyboard let any difference of their turns pass and ended the page there: 2,847 of 5,760 pages. Now they excuse where the keyboard
+is and nothing else, and only if ours is where the rules say; popups.blood then takes the Rust side's place, and the page goes on. 99.2 percent of all turns
+are compared (107 pages end early, each named with its reason), and 3.66 million things instead of 2.70. Of what the other excuses covered beside:
+notes/units/excuses.md. It ran on a program built with --final from 9f7af4994b on blood/X2-judge; after it only compare.py, wrong.py, X2.toml and this file
+changed. In the run 8 of the 48 seeds had 49 lines that differ, all of one kind that no entry named (`a list that its dialog lies over, after Tab`); their
+tapes were fetched and judged again with the entry. 7,200 pages of older tapes, without fingers: 4713155 compared, 0 differ, 1705516 of 1718526 turns.
+Faults of ours that the lenient judge had hidden, both mended, each with a test:
+1. A list that its own button closes jumped 2 to 3 points up and faded there (Popups.step: `left` was never set). Some 7 of 120 pages.
+2. A press on the edge that a field shares with the button below it did not give the field the keyboard while it was held (Router.meet). One page of 8,160.
+Three entries of X2.toml wait for a yes: a tip under a menu that has just opened; the tip of a button whose panel is open; a list that its dialog lies over,
+after Tab. The first two were left out before without a word.
+
 WHERE THE REFERENCE CALLS THE APP AND WHERE IT REPEATS IT
 calls    layouts (menu::layout::lay_out), menus, dialogs, tips, their places, spoken nodes, reasons of failures, and in the walks everything
 repeats  pages: test pages of its own over egui itself; fields: egui's TextEdit with the app's settings written down again, and how a point becomes
          a place between two letters; the scenes of controls are D3's
 
 WRONG VALUES, python wrong.py, all in one program with FRESH=1
+    X2-judge: 11 of 11 found: route 6 7 8, motion 12, popup 14 15 27 31, and behind an excused turn a place (28: 12375 lines), how much is seen (29: 11553)
+    and a clip (30: 1). The judge of before finds none of 28 to 31 in the same answers
     from 0b64db4ae4: 11 of 11 found: route 6 7 8, field 10, motion 12, popup 14 15 27, spoken 16 17 26. Without one 0 differ in pages, fields, popups
     and spoken
     before the review: 25 of 25 found: flex 1 to 3, form 4 5 23, route 6 to 9, field 10 11 25, motion 12, popup 13 to 15, spoken 16 17 24, controls 18
@@ -53,7 +64,7 @@ WRONG VALUES, python wrong.py, all in one program with FRESH=1
 TESTS
 python tools/blood.py test pkg/ui pkg/draw/shapes pkg/glyph/hint pkg/window
     ok listed=0 picked=97 executed=71 passed=97 failed=0 skipped=0 refused=0 cached=26
-    pkg/ui, 39 of 39, also with BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic and PATCHED=1, on Linux (Boat). check is clean with both compilers, lint
+    pkg/ui, 41 of 41 with PATCHED=1 on blood/X2-judge; before it 39 of 39, also with BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic and PATCHED=1, on Linux (Boat). check is clean with both compilers, lint
     gives advice only. Not run on Windows itself
 
 THE COST (cost.py, both sides in turn on one Boat machine; thread time in ns of one turn, quickest and slowest of 2 x 5 rounds)

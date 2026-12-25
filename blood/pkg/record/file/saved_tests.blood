@@ -62,6 +62,46 @@ test "a recording is newer after the next save, or when a later revision is dama
     }
 }
 
+/// What `told` says of the recording at a known state, or why it is refused.
+priv fn told_at(place: RevisionPlace) -> str needs { Reading, std.tasks.Tasks } {
+    let unpacker = Unpacker.open()
+    defer unpacker.close()
+    try {
+        let known = Recording.open_until("r", place, mut unpacker)?
+        defer known.close()
+        told(known)
+    } catch { refused => refused.text() }
+}
+
+test "a second hand on a recording shows the state that the first one has open" {
+    let (file, other) = provide { std.sys.Host } { (vector("saved")?, vector("following")?) }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, 938))?
+        let saved = Recording.open("r", mut unpacker)?
+        defer saved.close()
+        let place = saved.container.revision()
+        assert told_at(place) == told(saved)
+        // More was written, and the game was saved again.
+        std.sys.Fs.write("r", file.slice(0, 1_470))?
+        assert told_at(place) == told(saved)
+        let known = Recording.open_until("r", place, mut unpacker)?
+        defer known.close()
+        let .Some(later) = known.newer(mut unpacker)? else { assert false; return }
+        defer later.close()
+        assert told(later) == "revision 5 length 1470 damaged 0 hours Some((0, 59))"
+        let links = known.take_links()
+        assert !links.is_empty() && known.take_links().is_empty() && links == known.container.record_links(mut unpacker)?
+        // The recorder laid the file anew, or it is shorter than it was.
+        let gone = Refused.Superseded { revision: place.number }.text()
+        std.sys.Fs.write("r", other)?
+        assert told_at(place) == gone
+        std.sys.Fs.write("r", file.slice(0, 500))?
+        assert told_at(place) == gone && told_at(RevisionPlace { length: 7, ..place }) == gone
+    }
+}
+
 priv fn is_none(move found: Option<Recording>) -> bool needs { std.sys.Fs } {
     let .Some(recording) = move found else { return true }
     recording.close()

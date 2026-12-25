@@ -7,12 +7,6 @@ pub struct EntityGameData {
     pub atlas_size: [i32; 2]
 }
 
-@derive(Copy, Eq, Default)
-pub struct NavalHitMissEffect {
-    pub time: f32
-    pub kind: u32
-}
-
 @derive(Eq)
 pub struct MeshDefinition {
     pub name: str
@@ -78,8 +72,8 @@ pub struct EntityState {
     pub random_start: f32
     pub propagate: Vec<(str, str)>
     pub events: Vec<EntityEvent>
-    pub naval_hitmiss_effects: Vec<NavalHitMissEffect>
-    pub naval_hitmiss_error: Option<str>
+    /// The first thing that is wrong with its name or its animation.
+    pub unsupported: Option<str>
 }
 
 @derive(Eq)

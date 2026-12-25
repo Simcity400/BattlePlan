@@ -1,0 +1,286 @@
+/// Made-up settings and fleets for the tests: every rule of the engine finds something to do in them. None of it is the game's.
+namespace simulator.battle
+
+fn sample_setting(key: str, kind: Kind) -> Vec<i64> fails { content.Failure } {
+    match key {
+        "GUN_HIT_PROFILES" => [8_000_000, 14_500_000, 4_500_000]
+        "BASE_GUN_COOLDOWNS" => [100_000, 400_000, 100_000]
+        "NAVY_PIERCING_THRESHOLDS" => [200_000, 100_000, 75_000, 50_000, 10_000]
+        "NAVY_PIERCING_THRESHOLD_DAMAGE_VALUES" => [100_000, 100_000, 70_000, 40_000, 30_000]
+        "NAVY_PIERCING_THRESHOLD_CRITICAL_VALUES" => [200_000, 100_000, 75_000, 50_000, 10_000]
+        "AGGRESSION_SETTINGS_VALUES" => [0, 50_000, 90_000, 150_000, 1_000_000]
+        "SUBMARINE_ESCAPE_RATIOS" => [200_000, 100_000, 50_000, 20_000, 0]
+        "CARRIER_OFFENSIVE_STANCE_SORTIE_RATIO" => [50_000, 80_000]
+        "AIR_MISSION_SPOTTING_FACTORS" => Vec.filled(18, 50_000)
+        "MISSION_SPREADS" => [0, 30_000, 20_000, 10_000, 40_000]
+        "MIN_REPAIR_FOR_JOINING_COMBATS" => [0, 30_000, 60_000, 90_000]
+        "UNIT_EXP_LEVELS" => [10_000, 30_000, 50_000, 70_000, 90_000]
+        "NAVY_LEADER_LEVEL_UP_STAT_WEIGHTS" => [100_000, 100_000, 50_000, 50_000]
+        "ORG_COST_WHILE_MOVING" => [20_000, 20_000, 30_000, 20_000, 20_000]
+        "ORG_COST_WHILE_MOVING_IN_MISSION_ZONE" => [10_000, 10_000, 10_000, 10_000, 10_000]
+        _ => if kind == .List { [] } else if kind == .Whole { [sample_whole(key)] } else { [sample_fixed(key)] }
+    }
+}
+priv fn sample_whole(key: str) -> i64 {
+    match key {
+        "SUBMARINE_HIDE_TIMEOUT" => 8
+        "SUBMARINE_REVEALED_TIMEOUT" => 12
+        "COMBAT_INITIAL_DURATION" => 8
+        "CARRIER_ONLY_COMBAT_ACTIVATE_TIME" => 0
+        "CAPITAL_ONLY_COMBAT_ACTIVATE_TIME" => 2
+        "ALL_SHIPS_ACTIVATE_TIME" => 4
+        "MIN_SHIPS_FOR_HIGHER_SHIP_RATIO_PENALTY" => 3
+        "COMBAT_MIN_DURATION" => 6
+        "COMBAT_MINIMUM_TIME" => 4
+        "SELECTED_SORTIE_INITIAL_TIME" => 24
+        "NAVAL_COMBAT_PLANE_MIN_STACKING_PENALTY" => 40
+        "HOURS_DELAY_AFTER_EACH_COMBAT" => 4
+        "NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP" => 20
+        "CARRIER_SIZE_STAT_INCREMENT" => 10
+        "SHIP_SILHOUETTE_VALUE_PLANES_CAPITAL" => 12
+        "SHIP_SILHOUETTE_VALUE_PLANES_CARRIER" => 20
+        "SHIP_SILHOUETTE_VALUE_PLANES_SCREEN" => 5
+        "SHIP_SILHOUETTE_VALUE_PLANES_SUPPORT" => 6
+        "SHIP_SILHOUETTE_VALUE_PLANES_CONVOY" => 4
+        "SHIP_SILHOUETTE_VALUE_PLANES_SUBMARINE" => 2
+        "AIR_SPOTTER_NORMALIZED_AIRWING_SIZE" => 100
+        "BASE_JOIN_COMBAT_HOURS" => 6
+        "ARMY_EXP_BASE_LEVEL" => 2
+        "ADMIRAL_TASKFORCE_CAP" => 10
+        "COMMANDER_LEVEL_UP_STAT_COUNT" => 3
+        _ => 1
+    }
+}
+priv fn sample_fixed(key: str) -> i64 {
+    match key {
+        "COMBAT_BASE_HIT_CHANCE" => 10_000
+        "COMBAT_MIN_HIT_CHANCE" => 5_000
+        "MIN_HIT_PROFILE_MULT" | "MIN_GUN_COOLDOWN" | "COMBAT_BASE_CRITICAL_CHANCE" | "NAVAL_MINES_ACCIDENT_CRITICAL_HIT_CHANCES" => 10_000
+        "COMBAT_LOW_ORG_HIT_CHANCE_PENALTY" => -50_000
+        "COMBAT_LOW_MANPOWER_HIT_CHANCE_PENALTY" => -30_000
+        "COMBAT_CRITICAL_DAMAGE_MULT" => 500_000
+        "COMBAT_TORPEDO_CRITICAL_CHANCE" => 20_000
+        "COMBAT_TORPEDO_CRITICAL_DAMAGE_MULT" => 200_000
+        "CHANCE_TO_DAMAGE_PART_ON_CRITICAL_HIT" | "CHANCE_TO_DAMAGE_PART_ON_CRITICAL_HIT_FROM_AIR" => 60_000
+        "COMBAT_ARMOR_PIERCING_DAMAGE_REDUCTION" => -90_000
+        "COMBAT_DAMAGE_RANDOMNESS" => 50_000
+        "COMBAT_DAMAGE_TO_STR_FACTOR" => 60_000
+        "COMBAT_DAMAGE_TO_ORG_FACTOR" | "DEPTH_CHARGES_HIT_CHANCE_MULT" => 100_000
+        "DAMAGE_PENALTY_ON_MINIMUM_POSITIONING" => 50_000
+        "DEPTH_CHARGES_DAMAGE_MULT" => 70_000
+        "DEPTH_CHARGES_HIT_PROFILE" => 10_000_000
+        "MIN_MANPOWER_RATIO_TO_DROP" => 20_000
+        "SUBMARINE_BASE_STEALTH_VALUE" => 5_000_000
+        "SUBMARINE_REVEAL_ON_MINIMUM_POSITIONING" => 200_000
+        "REPAIR_AND_RETURN_PRIO_LOW_COMBAT" => 20_000
+        "REPAIR_AND_RETURN_PRIO_MEDIUM_COMBAT" => 40_000
+        "REPAIR_AND_RETURN_PRIO_HIGH_COMBAT" => 60_000
+        "CAPITAL_SHIP_COMBAT_RETREAT_MULT" => 80_000
+        "COMBAT_RETREAT_DECISION_CHANCE" => 30_000
+        "OUT_OF_FUEL_ATTACK_FACTOR" | "OUT_OF_FUEL_TORPEDO_FACTOR" | "OUT_OF_FUEL_SPEED_FACTOR" => -50_000
+        "HIT_PROFILE_SPEED_FACTOR" => 150_000
+        "HIT_PROFILE_SPEED_BASE" => 2_000_000
+        "CONVOY_HIT_PROFILE" => 12_000_000
+        "BASE_ESCAPE_SPEED" => 4_500
+        "SPEED_TO_ESCAPE_SPEED" => 70_000
+        "ESCAPE_SPEED_PER_COMBAT_DAY" | "ESCAPE_SPEED_SUB_BASE" => 10_000
+        "MAX_ESCAPE_SPEED_FROM_COMBAT_DURATION" => 20_000
+        "ESCAPE_SPEED_HIDDEN_SUB" => 18_000
+        "RELATIVE_SURFACE_DETECTION_TO_POSITIONING_FACTOR" => 1_000
+        "MAX_POSITIONING_BONUS_FROM_SURFACE_DETECTION" => 10_000
+        "HIGHER_SHIP_RATIO_POSITIONING_PENALTY_FACTOR" => 25_000
+        "MAX_POSITIONING_PENALTY_FROM_HIGHER_SHIP_RATIO" => 75_000
+        "HIGHER_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR" => 20_000
+        "MAX_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR" => 20_000
+        "POSITIONING_PENALTY_FOR_SHIPS_JOINED_COMBAT_AFTER_IT_STARTS" => 5_000
+        "POSITIONING_PENALTY_HOURLY_DECAY_FOR_NEWLY_JOINED_SHIPS" => 1_000
+        "MAX_POSITIONING_PENALTY_FOR_NEWLY_JOINED_SHIPS" => 50_000
+        "SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CAPITALS" => 300_000
+        "SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS" | "CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS" => 25_000
+        "SHIP_TO_FLEET_ANTI_AIR_RATIO" => 20_000
+        "AGGRESSION_HEAVY_GUN_EFFICIENCY_ON_LIGHT_SHIPS" => 25_000
+        "AGGRESSION_TORPEDO_EFFICIENCY_ON_LIGHT_SHIPS" => 10_000
+        "AGGRESSION_LIGHT_GUN_EFFICIENCY_ON_HEAVY_SHIPS" => 30_000
+        "NAVAL_COMBAT_PLANE_STACKING_PENALTY_EFFECT" => 2_000
+        "ANTI_AIR_TARGETING" => 900_000
+        "ANTI_AIR_TARGETTING_TO_CHANCE" => 7_000
+        "ANTI_AIR_ATTACK_TO_AMOUNT" => 5_000
+        "ANTI_AIR_POW_ON_INCOMING_AIR_DAMAGE" => 20_000
+        "ANTI_AIR_MULT_ON_INCOMING_AIR_DAMAGE" => 15_000
+        "MAX_ANTI_AIR_REDUCTION_EFFECT_ON_INCOMING_AIR_DAMAGE" => 75_000
+        "AIR_WING_MAX_STATS_SPEED" | "AIR_WING_MAX_STATS_ATTACK" | "AIR_WING_MAX_STATS_DEFENCE" => 10_000_000
+        "NAVAL_STRIKE_TARGETTING_TO_AMOUNT" => 3_000
+        "NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO" => 5_000
+        "ACE_EARN_CHANCE_BASE" | "ACE_DEATH_CHANCE_BASE" => 30_000
+        "ACE_WING_SIZE" => 10_000_000
+        "CARRIER_PLANES_AMOUNT_FOR_POSITIONING" => 6_000_000
+        "SPOTTING_ENEMY_SPOTTING_MULTIPLIER_FOR_RUNNING_AWAY" | "DOMINANCE_CONTROLLED_THRESHOLD_RATIO" => 50_000
+        "BASE_SPOTTING" => 100_000
+        "BASE_SPOTTING_SPEED" | "BASE_CONVOY_SPOTTING_SPEED" => 300_000
+        "SUB_DETECTION_CHANCE_BASE" | "CONVOY_DETECTION_CHANCE_BASE" | "UNIT_TRANSFER_DETECTION_CHANCE_BASE" => 2_000_000
+        "MISSION_DEFAULT_SPREAD_BASE" => 60_000
+        "UNIT_EXPERIENCE_PER_COMBAT_HOUR" => 10_000
+        "UNIT_EXPERIENCE_SCALE" | "NAVY_MAX_XP" => 100_000
+        "EXPERIENCE_FACTOR_CONVOY_ATTACK" => 40_000
+        "BASE_LEADER_TRAIT_GAIN_XP" => 5_000_000
+        "ATTRITION_DAMAGE_ORG" | "ATTRITION_DAMAGE_STR" => 5_000
+        "ATTRITION_STR_DAMAGE_CHANCE" => 10_000
+        "SHIP_MORALE_TO_ORG_REGAIN_BASE" => 20_000
+        "MIN_ORG_ON_MANUAL_MOVE" | "NAVAL_DOMINANCE_SHIP_RECOVERY_CHANCE" | "SUPPORT_SHIP_RECOVERY_BASE_STRENGTH_FACTOR" => 10_000
+        "NAVAL_MINES_ACCIDENT_STRENGTH_LOSS" => 3_000_000
+        "CONVOY_SINKING_SPILLOVER" => 85_000
+        _ => 50_000
+    }
+}
+fn sample_rules() -> Rules fails { content.Failure } { Rules.read_with({ _, key, kind => sample_setting(key, kind)? })? }
+
+fn sample_wing() -> Wing {
+    Wing {
+        name: "", identity: .None, design: 1, country: 0, kind: 1, flight: .None, planes: 40, carrier: .None, fighter: false, crowding: 100_000, weather: -10_000, night: -40_000
+        strike_weather: -5_000, strike_night: -20_000, strike_attack: 1_500_000, strike_targeting: 1_200_000, strike_agility: 400_000, let_in: 100_000, through: 90_000
+        aboard_attack: 10_000, resilience: Resilience.default(), intercepted: [], air_attack: 1_000_000, air_defence: 900_000, agility: 4_000_000, speed: 35_000_000
+        search: [100_000, 100_000, 100_000, 100_000], stance: 0, night_flying: -30_000, joins: .None, leaves: .None, idle: [], base: .None, ace: .None, ace_chance: 100_000
+        ace_kinds: [(100_000, Ace { attack: 5_000, targeting: 5_000, agility: 0, speed: 0, wing_speed: 0 })]
+    }
+}
+
+/// A part of every ship, broken by one critical hit in two.
+priv fn sample_part(key: str, limit: Option<u32>, factor: Factor, stat: Stat) -> Part {
+    let factors = Factors.default()
+    factors.set(factor, -15_000)
+    Part {
+        key: key.clone(), weight: 100_000, limit, hits: 0, strength_factor: 150_000, strength_loss: 200_000, organisation_factor: 120_000, organisation_loss: 100_000, factors
+        penalties: [(stat, -10_000)]
+    }
+}
+/// Ships of one role, all alike. `admiral` leads them, `squad` is their task force.
+fn sample_ship(role: Role, build: u64, admiral: Option<u64>, squad: u64) -> Ship {
+    let big = role == .Capital || role == .Carrier
+    let factors = Factors.default()
+    factors.set(.HitChance, 5_000)
+    factors.set(.RetreatSpeed, 1_000)
+    factors.set(.Attrition, if squad == 1 { 40_000 } else { 0 })
+    factors.set(.CriticalEffect, 10_000)
+    let stats = Stats {
+        strength: if big { 30_000_000 } else { 5_000_000 }, organisation: 4_000_000, morale: 30_000, reliability: 70_000, light_attack: if role == .Submarine { 0 } else { 800_000 }
+        heavy_attack: if role == .Capital { 3_000_000 } else { 0 }, torpedo_attack: if role == .Screen || role == .Submarine { 2_500_000 } else { 0 }
+        depth_charges: if role == .Screen { 1_000_000 } else { 0 }, anti_air: 300_000, light_piercing: 500_000, heavy_piercing: 3_000_000, armour: if big { 2_500_000 } else { 0 }
+        speed: if role == .Convoy { 1_500_000 } else { 3_000_000 }, surface_detection: 1_500_000, submarine_detection: 800_000, surface_visibility: if big { 3_500_000 } else { 1_200_000 }
+        submarine_visibility: 1_500_000, profile_factor: 10_000_000, light_hit_chance: 0, heavy_hit_chance: 0, torpedo_hit_chance: 0, torpedo_reduction: 0, torpedo_critical: 0
+        carrier_size: if role == .Carrier { 600_000 } else { 0 }, carrier_surface_detection: 500_000, carrier_submarine_detection: 400_000, mine_sweeping: 100_000
+        crew: 1_200, cost: 100_000_000
+    }
+    Ship {
+        name: "", design: 0, country: 0, role, pride: false, stats, factors, attack_bonus: 0, defence_bonus: 0, speed_bonus: 0, fuel: 90_000, strength_ratio: 95_000
+        organisation_ratio: 100_000, crew_ratio: 100_000, experience: 25_000, build, part_vulnerability: 100_000, offensive: true, risk: .Medium
+        convoy_raider: role == .Submarine, stance: 1, exposure: 50_000, admiral, course: Course { hunting: 10_000, coming: 20_000, fighting: 10_000, ordered_out: 30_000 }
+        ordered_out: .None, squad, support_need: 100_000, supports: if role == .Support { [(0u64, 200_000)] } else { [] }, rescue_chance: 5_000, rescue_factor: 0
+    }
+}
+
+/// One side: two task forces under an admiral each, then convoys. `big` is how many times over.
+priv fn sample_force(big: u64, convoys: u64) -> Force {
+    let lead = Lead.default()
+    lead.factors.set(.CapitalAttackFactor, 10_000)
+    lead.factors.set(.Detection, 5_000)
+    lead.attack = 4_000
+    lead.night_attack = 6_000
+    let late = Lead { rests: 5, ..lead }
+    let parts: Vec<Part> = [sample_part("engines", .Some(2), .Speed, .Speed), sample_part("guns", .None, .HitChance, .LightAttack)]
+    let ships: Vec<Ship> = []
+    for _ in 0..big {
+        for role in [Role.Capital, Role.Screen, Role.Screen, Role.Screen, Role.Submarine, Role.Support] { ships.push(sample_ship(role, 0, .Some(0), 0)) }
+    }
+    ships[0].pride = true
+    for _ in 0..big { for role in [Role.Carrier, Role.Screen, Role.Submarine] { ships.push(sample_ship(role, 0, .Some(1), 1)) } }
+    for _ in 0..convoys {
+        let convoy = sample_ship(.Convoy, 1, .None, 0)
+        convoy.support_need = 0
+        convoy.risk = .Low
+        ships.push(move convoy)
+    }
+    let help = Factors.default()
+    help.set(.Morale, 8_000)
+    help.set(.Rescue, 40_000)
+    let effect = Factors.default()
+    effect.set(.Positioning, 5_000)
+    effect.set(.PrideAttack, 7_000)
+    effect.set(.EnemyRetreatChance, -10_000)
+    Force {
+        ships, builds: [Build { parts, leads: [lead, late] }, Build { parts: [], leads: [lead, late] }], country: Factors.default(), setting: Factors.default()
+        admirals: [sample_admiral(3, 0, effect), sample_admiral(5, 5, effect)], controls_region: false, disengages: [], supports: [Support { effect: help, growth: 100_000 }]
+        rivalries: Rivalries.default()
+    }
+}
+priv fn sample_admiral(level: i32, rests: i32, effect: Factors) -> Admiral {
+    let grades: Vec<Factors> = []
+    for grade in 0i64..12 {
+        let own = Factors.default()
+        own.set(.Damage, grade * 2_000)
+        own.set(.ScreeningEfficiency, grade * 1_000)
+        grades.push(own)
+    }
+    Admiral {
+        level, effect, gained: Factors.default(), experience: 0, costs: [3_000_000, 9_000_000, 20_000_000], skills: [2; 4], grades: [grades.clone(), grades.clone(), grades.clone(), grades.clone()]
+        weights: [0; 4], ships: 20, task_forces: 12, rests
+    }
+}
+priv fn sample_station(ships: Span, mission: Mission, rests: i32) -> Station {
+    let command = Factors.default()
+    command.set(.SpottingChance, 20_000)
+    command.set(.Detection, 10_000)
+    Station {
+        ships, leader: Factors.default(), rests, resting: Guidance { command: Factors.default(), mines: 20_000 }, led: Guidance { command, mines: 5_000 }, mission, risk: .Medium
+        posture: .OnMission, repair_priority: .Low, supply: 80_000, terrain_speed: 0, hangars: [], efficiency: 70_000, hours_away: if mission == .StrikeForce { 7 } else { 0 }, lines_up: .None
+    }
+}
+priv fn sample_waters(big: u64, convoys: u64, second: Mission) -> Waters {
+    let merchants: Vec<Merchants> = []
+    if convoys > 0 {
+        let hunted = Convoys {
+            cargo: .Trade, country: 0, count: convoys.to_i32(), route_regions: 1, surface_visibility: 2_000_000, surface_detection: 100_000, submarine_detection: 50_000, speed: 1_500_000
+        }
+        merchants.push(Merchants { hunted, arrivals: [(0i32, Span { start: 9 * big, end: 9 * big + convoys / 2 }), (6, Span { start: 9 * big + convoys / 2, end: 9 * big + convoys })] })
+    }
+    Waters {
+        stations: [sample_station(Span { start: 0, end: 6 * big }, .Patrol, 0), sample_station(Span { start: 6 * big, end: 9 * big }, second, 5)], convoys: merchants
+        radar: 30_000, decryption: 0, dominance: 50_000, planes: [SpottingPlanes { planes: 100, mission: .NavalPatrol, efficiency: 80_000, surface_detection: 1_000_000, submarine_detection: 500_000 }]
+        air_superiority: 20_000
+    }
+}
+/// Two fleets of the same kind, the first one `big` times as many ships as the smallest there is, the other with convoys.
+fn sample_operation(big: u64, opening: Opening) -> Operation {
+    let night = Factors.default()
+    night.set(.Detection, -30_000)
+    night.set(.HitChance, -10_000)
+    let storm = Factors.default()
+    storm.set(.HitChance, -8_000)
+    storm.set(.CarrierTraffic, -30_000)
+    storm.set(.Speed, -5_000)
+    let screening = Factors.default()
+    screening.set(.TorpedoReduction, 20_000)
+    screening.set(.HitChance, 10_000)
+    let darkness: Vec<i64> = Vec.filled(24, 0)
+    for hour in [0u64, 1, 2, 3, 22, 23] { darkness[hour] = SCALE }
+    for (hour, dark) in [(4u64, 70_000i64), (5, 30_000), (20, 30_000), (21, 70_000)] { darkness[hour] = dark }
+    Operation {
+        plan: Plan {
+            sides: [sample_force(big, 0), sample_force(1, 6)], darkness, start_hour: 17, night, screening_bonus: screening, rear_screening_bonus: screening
+            weather_changes: [(9i32, storm), (20, Factors.default())], first_strike: .None, crews: Crews.default()
+        }
+        waters: [sample_waters(big, 0, .StrikeForce), sample_waters(1, 6, .ConvoyEscort)], weather_detection: 0, opening
+    }
+}
+/// Bombers and fighters on the first carrier of each side, and for side 0 a wing from land.
+fn sample_wings(big: u64) -> Wings {
+    let bombers = sample_wing()
+    let sides: [Vec<Wing>; 2] = [[], []]
+    for side in 0u64..2 {
+        let deck = if side == 0 { 6 * big } else { 6 }
+        sides[side].push(Wing { carrier: .Some(deck), planes: 30, stance: 1, ..bombers.clone() })
+        sides[side].push(Wing { carrier: .Some(deck), planes: 20, fighter: true, kind: 2, ..bombers.clone() })
+    }
+    sides[0].push(bombers.clone())
+    Wings { sides: move sides }
+}
+fn sample_trial(big: u64, opening: Opening) -> Trial fails { content.Failure } { Trial.new(sample_rules()?, sample_operation(big, opening), sample_wings(big)) }

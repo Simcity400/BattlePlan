@@ -2,7 +2,7 @@
 
     python blood/parity/G1/compare.py [--with wine] RUST OURS WORK SEED COUNT [COMMAND ..]
 
-RUST is `parity-g1`, built from blood/parity/G1/reference: lay that folder into a worktree as crates/parity-g1, add it to Cargo.lock and
+RUST is `parity-g1`, built from blood/parity/G1/reference: lay that folder into a checkout of 236b92d96d as crates/parity-g1, add it to Cargo.lock and
 build it with tools/boat.py. OURS is blood/apps/parity/G1. `RUST make WORK SEED COUNT` writes the inputs into WORK, which must be new:
 the app's own catalogue, documents of all three kinds, whole, damaged and older, and COUNT scripts of 160 events. Then both sides answer
 the COMMANDs: documents, listed, events, app, pure, disk (all six unless said) and the answers are compared.

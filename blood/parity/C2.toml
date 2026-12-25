@@ -53,3 +53,12 @@ lines = 260
 reason = "The Rust app's LazyScriptedTriggers::lookup gives an empty body, which is always true, for 130 of vanilla's 956 scripted triggers (bugs-found.md 18). Ours gives the body that the Rust app's own read() gives. compare.py wants that body there and says how many lines it put right; any other body differs"
 approved = true
 agreed = "the lead, 2026-12-24, 07:52: the right body, as read() gives it, and the difference is listed"
+
+[[allowed]]
+where = """names: the lines `fit`, `modules`, `composed`, `sources`, `raw` and `unread` of equipment with a default module `inherit` (in the game's own files
+the midget submarine), against a reference built without pull request #2060"""
+why = """#2060 passes over such an entry and takes the module of the parent or the archetype; the app before it took `inherit` for a module's name and refused.
+Ours does what #2060 does (NS2). The comparison adds up its stats from the default modules, so those lines differ with them. Against a reference
+built from #2060's crates nothing may differ here."""
+approved = true
+agreed = "2026-12-25, 09:31"

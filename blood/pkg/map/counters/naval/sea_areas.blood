@@ -60,7 +60,7 @@ priv const MISSION_AREAS: map.hour.ByteColumn = map.hour.bytes(.TaskForceMission
 
 /// The columns that `build` reads. Its layer names them.
 pub fn SeaAreas.reads() -> Vec<record.file.Column> {
-    let columns: Vec<record.file.Column> = [RAIDED_TARGETS.column, PORT_MISSION.column, MISSION_AREAS.column, ORDER_MIXED.column, LISTED_BATTLES.column, LISTED_KINDS.column, BATTLE_SIDES.column]
+    let columns: Vec<record.file.Column> = [RAIDED_TARGETS.column, PORT_MISSION.column, MISSION_AREAS.column, ORDER_MIXED.column, LISTED_BATTLES.column, LISTED_KINDS.column, BATTLE_COUNTRIES.column]
     for own in [MINE_AMOUNT, ACCIDENT_AREA, ENEMY_NUMBER, STATE_COUNT, HAS_GIVEN_UP, RAIDED_AREA, RAIDED_SPOTTING, FEATURE_MASK, FLEET_HOME, PORT_SEA] { columns.push(own.column) }
     for list in [Ledgers.reads(), Bonds.name_reads(), Results.reads(), SeaForces.gather_reads()] { for own in list { columns.push(own) } }
     columns
@@ -302,7 +302,7 @@ priv fn add_raiders(hour: map.hour.Hour, area: u32, handles: [u64], forces: map.
 /// The battles in a region in which we take part.
 priv fn add_battles(hour: map.hour.Hour, provinces: [u32], links: record.derive.Links, ours: u32, mut bytes: Vec<u8>, mut out: Vec<u64>) fails { map.hour.Withheld } {
     let (direct, details) = (hour.whole(.NavalProvinceCombats)?, hour.whole(.NavalCombatDetails)?)
-    let (lists, kinds, sides) = (direct.bytes(LISTED_BATTLES)?, direct.bytes(LISTED_KINDS)?, details.bytes(BATTLE_SIDES)?)
+    let (lists, kinds, sides) = (direct.bytes(LISTED_BATTLES)?, direct.bytes(LISTED_KINDS)?, details.bytes(BATTLE_COUNTRIES)?)
     let (room, cells_room): (Vec<u8>, Vec<u8>) = ([], [])
     for province in provinces {
         let .Some(row) = direct.find(key_of(province.to_u64())) else { continue }
@@ -310,15 +310,11 @@ priv fn add_battles(hour: map.hour.Hour, provinces: [u32], links: record.derive.
         let found: Vec<u64> = []
         for at in 0..std.num.min(list.len() / 8, marks.len()) { if marks[at] == BATTLE_AT_SEA { found.push(std.bytes.load_u64_le(list, 8 * at)) } }
         for battle in found {
-            let told: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = .None
-            if details.find(key_of(battle)) is .Some(own) && sides.value(own, mut cells_room) is .Some(cells) {
-                let at: u64 = 0
-                let read: Result<[record.tables.domains.land.NavalCombatSideDetails; 2], record.Invalid> = try record.rows.Value.take(cells, mut at)
-                if move read is .Ok(both) { told = .Some(both) }
-            }
+            let told: Option<[Vec<u32>; 2]> = .None
+            if details.find(key_of(battle)) is .Some(own) && sides.value(own, mut cells_room) is .Some(cells) { told = .Some(sides_of(cells)) }
             let .Some(both) = told else { fail map.hour.Withheld { why: "regional naval combat country lists are unavailable" } }
             let (takes_part, is_unknown) = (false, false)
-            for side in 0..2u64 { for number in both[side].summary.countries {
+            for side in 0..2u64 { for number in both[side] {
                 let slot = links.slot(number)
                 if slot == .Some(ours) { takes_part = true } else if slot is .None { is_unknown = true }
             } }

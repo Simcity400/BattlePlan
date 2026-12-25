@@ -1,0 +1,164 @@
+/// What the state asks for beside the frames and what came of it: the game's ships, the battles, the search, and battles beside each other.
+namespace settings.simulator
+
+/// Reads the game's ships. What came of the earlier ones and what is on its way counts no more.
+fn Simulator.read(mut simulator: Simulator) -> Vec<SimulatorEffect> {
+    let effects: Vec<SimulatorEffect> = []
+    simulator.stop(mut effects)
+    simulator.abandon(mut effects)
+    simulator.clear_run()
+    simulator.sailing = []
+    if simulator.catalogue.len() > 0 { simulator.editions.catalogue += 1 }
+    simulator.catalogue = []
+    let token = simulator.mint.next()
+    simulator.content = .Reading(token)
+    effects.push(.Read { token, recording: simulator.source.clone() })
+    effects
+}
+/// The ships are read. A user who has put nothing together yet begins with two ready-made fleets; they are not written to the shelf.
+fn Simulator.start(mut simulator: Simulator) -> Vec<SimulatorEffect> {
+    if simulator.setup.sides[0].nations.is_empty() && simulator.setup.sides[1].nations.is_empty() && simulator.opening() is .Some(setup) {
+        simulator.setup = setup
+        simulator.revision += 1
+        simulator.editions.setup += 1
+        simulator.settle()
+    }
+    let effects: Vec<SimulatorEffect> = []
+    simulator.fight(mut effects)
+    effects
+}
+/// The first ready-made fleet against the next one of another country.
+priv fn Simulator.opening(simulator: Simulator) -> Option<naval.setup.Setup> {
+    let .Some(catalogue) = simulator.catalogue() else { return .None }
+    for at in 0..catalogue.enemies.len() {
+        if first_tag(catalogue.enemies[at].1) == first_tag(catalogue.enemies[0].1) { continue }
+        let year = if catalogue.years.len() > 0 { catalogue.years[0] } else { simulator.setup.conditions.year }
+        let conditions = simulator.setup.conditions.clone()
+        conditions.year = year
+        return .Some(naval.setup.Setup { sides: [catalogue.enemies[0].1.clone(), catalogue.enemies[at].1.clone()], conditions, ..naval.setup.Setup.usual() })
+    }
+    .None
+}
+priv fn first_tag(side: naval.setup.Side) -> Option<str> { if side.nations.len() > 0 { .Some(side.nations[0].tag.clone()) } else { .None } }
+
+/// Stops the battles.
+priv fn Simulator.stop(mut simulator: Simulator, mut effects: Vec<SimulatorEffect>) { if std.mem.replace(mut simulator.run.token, .None) is .Some(token) { effects.push(.Stop { token }) } }
+/// No battles and no report, as at the start.
+priv fn Simulator.clear_run(mut simulator: Simulator) {
+    if simulator.run.report.is_some() { simulator.editions.report += 1 }
+    simulator.run = Run.none()
+    simulator.drop_reports()
+}
+/// Fights the battle as it stands, if it can be fought. The last report stays until there is another one.
+fn Simulator.fight(mut simulator: Simulator, mut effects: Vec<SimulatorEffect>) {
+    simulator.stop(mut effects)
+    if simulator.catalogue.is_empty() || !simulator.is_ready() {
+        simulator.clear_run()
+        return
+    }
+    let token = simulator.mint.next()
+    simulator.run.token = .Some(token)
+    simulator.run.failed = .None
+    effects.push(.Fight { token, setup: simulator.setup.clone() })
+}
+fn Simulator.check_can_fight(simulator: Simulator) fails { settings.machine.Undone } {
+    if simulator.catalogue.is_empty() { fail settings.machine.refused(NOT_READ) }
+    if !simulator.is_ready() { fail settings.machine.refused(NO_SHIPS) }
+}
+/// Takes the report over all battles so far.
+fn Simulator.keep_report(mut simulator: Simulator, move report: naval.setup.Report) {
+    if simulator.view.hour is .Some(hour) && hour >= report.hours.len() { simulator.view.hour = .None }
+    simulator.editions.report += 1
+    let number = simulator.editions.report
+    simulator.reports.push(Kept { number, report: move report })
+    simulator.run.report = .Some(number)
+    simulator.run.of = simulator.revision
+    simulator.drop_reports()
+    simulator.follow_limits()
+}
+/// Lets go of the reports that neither the last run nor a compared battle has.
+fn Simulator.drop_reports(mut simulator: Simulator) {
+    let used: Vec<u64> = [held.report for held in simulator.compared]
+    if simulator.run.report is .Some(number) { used.push(number) }
+    simulator.reports.retain({ kept => used.contains(kept.number) })
+}
+
+/// Until the user sets limits, a fleet that is searched may cost what the side costs now.
+fn Simulator.follow_limits(mut simulator: Simulator) {
+    if simulator.limited { return }
+    let side = simulator.hunt.side
+    let .Some(report) = simulator.report() else { return }
+    let limits = naval.setup.Limits.usual(simulator.setup, side, naval.setup.wording.of_whole(report.sides[side_at(side)].cost.ceil()))
+    simulator.hunt.limits = limits
+}
+/// Whether the battle still has what the search was asked about: the other side, the sea and the changed rules.
+fn Simulator.is_search_right(simulator: Simulator) -> bool {
+    let .Some(request) = simulator.request() else { return true }
+    let other = 1 - side_at(request.side)
+    simulator.setup.sides[other] == request.setup.sides[other] && simulator.setup.conditions == request.setup.conditions && simulator.setup.edits == request.setup.edits
+}
+/// Stops the search and forgets what it found.
+fn Simulator.abandon(mut simulator: Simulator, mut effects: Vec<SimulatorEffect>) {
+    if simulator.searching.progress.len() > 0 { simulator.editions.progress += 1 }
+    let running = simulator.searching.token
+    simulator.searching = Searching.none()
+    if running is .Some(token) { effects.push(.Stop { token }) }
+}
+fn Simulator.search(mut simulator: Simulator) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    simulator.check_can_fight()?
+    let effects: Vec<SimulatorEffect> = []
+    simulator.abandon(mut effects)
+    let token = simulator.mint.next()
+    let request = simulator.asked_for()
+    simulator.searching.token = .Some(token)
+    simulator.searching.request.push(request.clone())
+    effects.push(.Search { token, request })
+    effects
+}
+priv fn Simulator.asked_for(simulator: Simulator) -> naval.setup.Request {
+    let hunt: view Hunt = simulator.hunt
+    naval.setup.Request {
+        setup: simulator.setup.clone(), side: hunt.side, goal: hunt.goal, free: hunt.free, limits: hunt.limits, enemies: hunt.enemies.clone()
+        admirals: simulator.setup.sides[side_at(hunt.side)].admirals.clone(), fleets: hunt.fleets
+    }
+}
+/// Takes one of the best fleets that the search found.
+fn Simulator.use_found(mut simulator: Simulator, at: u64) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    let .Some(request) = simulator.request() else { fail settings.machine.refused(NOTHING_FOUND) }
+    let side = side_at(request.side)
+    let .Some(fleet) = simulator.found(at) else { fail settings.machine.refused(NOTHING_FOUND) }
+    let setup = simulator.setup.clone()
+    setup.sides[side] = fleet
+    simulator.relieve(side.to_u8())
+    simulator.view.tab = .Battle
+    simulator.change(move setup)?
+}
+priv fn Simulator.found(simulator: Simulator, at: u64) -> Option<naval.setup.Side> {
+    let .Some(progress) = simulator.progress() else { return .None }
+    if at < progress.best.len() { .Some(progress.best[at].side.clone()) } else { .None }
+}
+
+/// Puts the battle beside the others, with the report as it is. Both have to be about the same battle and finished.
+fn Simulator.compare(mut simulator: Simulator) fails { settings.machine.Undone } {
+    let .Some(report) = simulator.run.report else { fail .NotNow }
+    if simulator.is_stale() || simulator.is_running() { fail .NotNow }
+    if simulator.compared.len() >= MOST_COMPARED { fail settings.machine.refused(FULL_COMPARE) }
+    let name = simulator.name_beside()
+    simulator.compared.push(Compared { name, setup: simulator.setup.clone(), report })
+    simulator.editions.compared += 1
+}
+/// The battle's own name, then with numbers from 2 on; without a name `Battle 1` and so on.
+priv fn Simulator.name_beside(simulator: Simulator) -> str {
+    let own = simulator.setup.name.clone()
+    let number: u64 = 2
+    if own.is_empty() {
+        own = "Battle"
+        number = 1
+    } else if !simulator.is_beside(own) { return own }
+    loop {
+        let name = "$own $number"
+        if !simulator.is_beside(name) { return name }
+        number += 1
+    }
+}
+priv fn Simulator.is_beside(simulator: Simulator, name: str) -> bool { simulator.compared.any({ held => held.name == name }) }

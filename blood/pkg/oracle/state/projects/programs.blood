@@ -1,0 +1,340 @@
+/// Programs, the projects they work on, what those have brought, and the scientists.
+namespace oracle.state.projects
+
+impl oracle.Debug for content.save.projects.ScientistAssignment {
+    fn debug(value: Self, mut out: str) { out.push("ScientistAssignment { scientist: ${value.scientist}, target: ${value.target}, current: ${value.current}, timed: ${if value.timed { "true" } else { "false" }} }") }
+}
+fn compare_programs(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    // One of the countries that have each program. They all say the same of it.
+    let homes: std.BTreeMap<u64, Vec<u8>> = std.BTreeMap.new()
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(status) = oracle.there(country.status) else { fail oracle.invalid("save country lacks project program status") }
+            status.programs.for_each { id, program =>
+                if homes.get_view(id) is .Some(home) && status_of(pack, home)?.programs.get_view(id) is .Some(previous) && previous != program { fail oracle.invalid("conflicting program across country status rosters") }
+                homes.insert(id, tag.clone())
+            }
+        }
+    }
+    let rows: Vec<record.tables.domains.projects.ProjectProgramRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let id = oracle.handle(PROGRAM, row.id)
+        if !seen.insert(id) { fail oracle.invalid("duplicate project program") }
+        let .Some(home) = homes.get_view(id) else {
+            missing(mut report, "ProjectPrograms", id, "absent from save")
+            continue
+        }
+        let .Some(saved) = status_of(pack, home)?.programs.get_view(id) else { continue }
+        compare_program(row, saved, "ProjectProgram $id", countries, tokens, mut report)?
+        count += 1
+    }
+    homes.for_each { id, _ => if !seen.contains(id) { missing(mut report, "ProjectPrograms", id, "absent from replay") } }
+    report.compared("ProjectPrograms", count)
+}
+priv fn compare_program(row: record.tables.domains.projects.ProjectProgramRow, saved: content.save.projects.Program, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let owner: Option<view Vec<u8>> = .Some(countries.required_tag(row.owner)?)
+    report.equal({ => "$label.country" }, owner, oracle.lent(saved.country))
+    report.equal({ => "$label.province" }, row.province, saved.province)
+    compare_optional_word(mut report, "$label.active_project", tokens, row.active_project, oracle.lent(saved.active_project))
+    report.equal({ => "$label.scientist" }, row.scientist, saved.scientist ?? 0)
+    if row.building != saved.building { report.difference("$label.building", row.building, saved.building) }
+    report.equal({ => "$label.unread_rewards" }, row.unread_rewards, saved.unread_rewards)
+    let .Some(kept) = report.recorded(row.assignments, "ProjectPrograms.assignments", { => "$label.assignments" }) else { return }
+    let .Some(assignments) = oracle.there(kept) else {
+        report.difference("$label.assignments", "capture refused", saved.assignments)
+        return
+    }
+    let actual: Option<Vec<(u64, i32, i32, bool)>> = .Some([(own.scientist, own.target, own.current, own.timed != 0) for own in assignments.view_of()])
+    let expected: Option<Vec<(u64, i32, i32, bool)>> = .Some([(own.scientist, own.target, own.current, own.timed) for own in saved.assignments])
+    if actual != expected { report.difference("$label.assignments", actual, expected) }
+}
+
+/// The variables of a project as the save has them. The save's own type is shown by other checks too, so this one has its own.
+priv struct Shown { variables: content.save.intel.Variables }
+impl oracle.Debug for Shown {
+    fn debug(value: Self, mut out: str) {
+        out.push("Variables { entries: [")
+        for at in 0..value.variables.entries.len() {
+            if at > 0 { out.push(", ") }
+            out.push("Variable { name: ")
+            oracle.Debug.debug(value.variables.entries[at].name, mut out)
+            out.push(", value: ")
+            oracle.Debug.debug(value.variables.entries[at].value, mut out)
+            out.push(" }")
+        }
+        out.push("], seed: ")
+        oracle.Debug.debug(value.variables.seed, mut out)
+        out.push(", reserved_entries: ${value.variables.reserved_entries} }")
+    }
+}
+/// Which of the game's four states of a project is the current one, by where it lies in the object.
+priv fn state_of(offset: u32) -> u64 fails { record.Invalid } {
+    match offset {
+        0x18 => 0
+        0xe8 => 1
+        0x168 => 2
+        0x1e8 => 3
+        _ => fail oracle.invalid("project current state offset outside inline states")
+    }
+}
+fn compare_projects(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.ProjectRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(Vec<u8>, u64)> = std.BTreeSet.new()
+    let (count, withheld) = (0u64, 0u64)
+    for row in rows {
+        let tag = countries.required_tag(row.owner)?
+        let id = oracle.handle(game.values.native.project.REFERENCE_TYPE, row.local_id)
+        if !seen.insert((tag.to_owned(), id)) { fail oracle.invalid("duplicate scoped project handle") }
+        let .Some(saved) = status_of(pack, tag)?.projects.get_view(id) else {
+            missing(mut report, "Projects", (tag.to_owned(), id), "absent from save")
+            continue
+        }
+        if !compare_project(row, saved, "Project ${oracle.shown(tag)} $id", tokens, mut report)? { withheld += 1 }
+        count += 1
+    }
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(status) = oracle.there(country.status) else { fail oracle.invalid(NO_STATUS.clone()) }
+            status.projects.for_each { id, _ => if !seen.contains((tag.clone(), id)) { missing(mut report, "Projects", (tag.clone(), id), "absent from replay") } }
+        }
+    }
+    if withheld != 0 { report.incomplete("Projects.runtime.pending_reward", "pending reward was not certified for $withheld projects") }
+    report.compared("Projects", count)
+    report.limitation("project saves do not directly preserve current pointer offset, inactive state enum words, not_completed byte, or whole-unit phase target; started/completed serialize truth rather than noncanonical byte bits", "Projects")
+}
+priv const NO_STATUS: str = "save country lacks project status"
+/// Answers whether the recording knows which reward waits to be chosen.
+priv fn compare_project(row: record.tables.domains.projects.ProjectRow, saved: content.save.projects.Project, label: str, tokens: oracle.Tokens, mut report: oracle.Report) -> bool fails { record.Invalid } {
+    let state = row.state()
+    compare_word(mut report, "$label.definition", tokens, row.definition_id, saved.definition)
+    report.equal({ => "$label.program" }, row.program_reference, saved.program ?? 0)
+    report.equal({ => "$label.started" }, row.started != 0, saved.started)
+    report.equal({ => "$label.completed" }, row.completed != 0, saved.completed)
+    let index = state_of(state.current_offset)?
+    report.equal({ => "$label.current_state" }, state.state_enums[index].to_i32(), saved.current_state)
+    report.equal({ => "$label.prototype_progress" }, state.prototype_progress, saved.prototype_progress)
+    report.equal({ => "$label.iterations" }, state.iterations, saved.iterations)
+    if index == 0 { report.equal({ => "$label.phase_progress" }, state.phase_progress, saved.prototype_phase_progress.raw) } else if index == 2 {
+        report.equal({ => "$label.phase_progress" }, state.phase_progress, saved.stopping_phase_progress.raw)
+    } else { report.limitation("project serializer saves prototype and stopping progress only; active first/third simple-state progress has no saved counterpart", label.clone()) }
+    let .Some(runtime) = report.recorded(row.runtime, "Projects.runtime", { => "$label.runtime" }) else { return true }
+    if runtime.pending_known { compare_optional_word(mut report, "$label.pending reward", tokens, runtime.pending_reward, oracle.lent(saved.pending_reward)) }
+    let .Some(variables) = oracle.there(runtime.variables) else {
+        report.difference("$label.variables", "capture refused", Shown { variables: saved.variables.clone() })
+        return runtime.pending_known
+    }
+    report.equal({ => "$label.variable seed" }, variables.seed, saved.variables.seed ?? 1)
+    let actual: Vec<(Vec<u8>, i64)> = [(content.parser.c_string(entry.name).to_vec(), entry.value_raw) for entry in variables.entries]
+    let expected: Vec<(Vec<u8>, i64)> = [(entry.name.clone(), entry.value.raw) for entry in saved.variables.entries]
+    actual.sort()
+    expected.sort()
+    if actual != expected { report.difference("$label.variables", actual, expected) }
+    if saved.variables.reserved_entries != 0 { fail oracle.invalid("project variable reserved-name collision cannot establish complete coverage") }
+    runtime.pending_known
+}
+
+fn compare_history(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.ProjectHistoryRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(Vec<u8>, u64, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.owner)?
+        let id = oracle.handle(game.values.native.project.REFERENCE_TYPE, row.project)
+        if !seen.insert((tag.to_owned(), id, row.ordinal)) { fail oracle.invalid("duplicate scoped project history ordinal") }
+        let found = status_of(pack, tag)?.projects.get_view(id)
+        if !(found is .Some(own) && row.ordinal.to_u64() < own.history.len()) {
+            missing(mut report, "ProjectHistory", (tag.to_owned(), id, row.ordinal), "absent from save")
+            continue
+        }
+        let .Some(project) = found else { continue }
+        compare_entry(row, project.history[row.ordinal], "ProjectHistory ${oracle.shown(tag)} $id/${row.ordinal}", tokens, mut report)?
+        count += 1
+    }
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(status) = oracle.there(country.status) else { fail oracle.invalid(NO_STATUS.clone()) }
+            status.projects.for_each { id, project =>
+                for ordinal in 0..project.history.len() {
+                    let key = (tag.clone(), id, ordinal.to_u32())
+                    if !seen.contains(key) { missing(mut report, "ProjectHistory", key, "absent from replay") }
+                }
+            }
+        }
+    }
+    report.compared("ProjectHistory", count)
+    report.limitation("project context saves encode presence as field emission and cannot distinguish noncanonical nonzero presence bytes", "ProjectHistory")
+}
+priv fn compare_entry(row: record.tables.domains.projects.ProjectHistoryRow, saved: content.save.projects.History, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    compare_word(mut report, "$label.reward", tokens, row.prototype_reward_handle, saved.reward)
+    compare_word(mut report, "$label.option", tokens, row.option_handle, saved.option)
+    let date = oracle.told_by_content(try saved.date.engine_hour())?
+    report.equal({ => "$label.date" }, row.date, date)
+    let context = row.context()
+    report.equal({ => "$label.province" }, context.province, saved.context.province)
+    report.equal({ => "$label.progress" }, context.progress, saved.context.progress)
+    compare_present(context.country_present, context.country_reference, saved.context.country, "$label.country", mut report)?
+    compare_present(context.scientist_present, context.scientist_reference, saved.context.scientist, "$label.scientist", mut report)?
+    compare_present(context.state_present, context.state_reference, saved.context.state, "$label.state", mut report)?
+    if saved.context.character is .Some(character) { report.equal({ => "$label.character" }, context.character_reference, character) } else {
+        report.limitation("project history character omission means null or unresolvable; no saved value proves the raw reference", label.clone())
+    }
+}
+/// A reference beside the byte that says whether there is one.
+priv fn compare_present(presence: u8, actual: Option<u32>, expected: Option<u32>, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    if (presence != 0) != actual.is_some() { fail oracle.invalid("project context payload disagrees with native presence") }
+    report.equal({ => label.clone() }, actual, expected)
+}
+
+fn compare_breakthroughs(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.ProjectBreakthroughRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
+    let keys: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let counts: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    // The countries with a field of research that nobody can name.
+    let unresolved: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.owner)?
+        if !keys.insert((tag.to_owned(), row.specialization)) { fail oracle.invalid("duplicate raw breakthrough specialization") }
+        let own = counts.remove(tag) ?? 0
+        counts.insert(tag.to_owned(), own + 1)
+        if !is_saved_so(tokens, row.specialization, "ProjectBreakthrough ${oracle.shown(tag)} specialization", mut report) {
+            let _ = unresolved.insert(tag.to_owned())
+            report.limitation("breakthrough points cannot be matched without the specialization's saved literal; raw points are not paired by ordinal or value", "${oracle.shown(tag)} token ${row.specialization}")
+            continue
+        }
+        let .Some(name) = tokens.word(row.specialization) else { continue }
+        if !seen.insert((tag.to_owned(), name.to_owned())) { fail oracle.invalid("duplicate resolved breakthrough specialization") }
+        let .Some(points) = status_of(pack, tag)?.breakthroughs.get_cloned(name) else {
+            missing(mut report, "ProjectBreakthroughs", (tag.to_owned(), name.to_owned()), "absent from save")
+            continue
+        }
+        report.equal({ => "ProjectBreakthrough ${oracle.shown(tag)} ${oracle.shown(name)}" }, row.points, points)
+        count += 1
+    }
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(status) = oracle.there(country.status) else { fail oracle.invalid(NO_STATUS.clone()) }
+            report.equal({ => "ProjectBreakthroughs ${oracle.text_of(tag)} count" }, counts.get_cloned(tag) ?? 0, status.breakthroughs.len())
+            status.breakthroughs.for_each { name, _ =>
+                if !seen.contains((tag.clone(), name.clone())) {
+                    if unresolved.contains(tag) {
+                        report.limitation("saved breakthrough membership cannot be matched while captured specialization literals are unavailable or their text emission is unproved", "${oracle.text_of(tag)} ${oracle.text_of(name)}")
+                    } else { missing(mut report, "ProjectBreakthroughs", (tag.clone(), name.clone()), "absent from replay") }
+                }
+            }
+        }
+    }
+    report.compared("ProjectBreakthroughs", count)
+}
+
+/// What the save leaves out because it isn't above 0.
+priv struct Omitted { levels: u64, experience: u64 }
+fn compare_roster(captured: oracle.Captured, pack: content.save.characters.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let .Some(manager) = oracle.there(pack.manager) else { fail oracle.invalid("save lacks the character manager roster") }
+    manager.characters.for_each { id, character => if character.scientist.is_some() && id.to_u32() != game.values.native.character.REFERENCE_TYPE { fail oracle.invalid("saved character handle is not a type-73 reference") } }
+    let rows: Vec<record.tables.domains.intelligence.ScientistRow> = captured.frame.complete()?
+    for at in 1..rows.len() { if rows[at - 1].character == rows[at].character { fail oracle.invalid("duplicate recorded scientist character id") } }
+    let daily: Option<Vec<record.tables.domains.intelligence.ScientistDailyRow>> = .None
+    if report.full_refresh() || report.refresh_is_current(.ScientistDaily, captured.frame.hour) { daily = .Some(captured.frame.complete()?) }
+    let skills: Vec<record.tables.domains.intelligence.ScientistSkillRow> = captured.frame.complete()?
+    check_skills(skills, rows)?
+    let (compared, compared_skills) = (0u64, 0u64)
+    let omitted = Omitted { levels: 0, experience: 0 }
+    for row in rows {
+        let label = "scientist ${row.character}"
+        let found = manager.characters.get_view(oracle.handle(game.values.native.character.REFERENCE_TYPE, row.character))
+        if !(found is .Some(own) && own.scientist.is_some()) {
+            report.difference(label, "present", "absent or not a scientist")
+            continue
+        }
+        let .Some(character) = found else { continue }
+        let .Some(saved) = oracle.there(character.scientist) else { continue }
+        compared += 1
+        if oracle.there(daily) is .Some(observations) { compare_daily(row, observations.view_of(), saved, label, mut report) }
+        compare_scientist(row, saved, label, mut report)
+        report.equal({ => "$label.roster country" }, countries.tag(row.country)?, oracle.lent(character.country))
+        report.equal({ => "$label.trait_count" }, row.trait_count, if oracle.there(saved.traits) is .Some(traits) { traits.len().to_i32() } else { 0 })
+        report.equal({ => "$label.skill_count" }, row.skill_count, saved.skills.len().to_i32())
+        let from = skills.view_of().partition_point({ skill => skill.character < row.character })
+        let to = skills.view_of().partition_point({ skill => skill.character <= row.character })
+        report.equal({ => "$label.specialization records" }, to - from, std.num.max(row.skill_count, 0).to_u64())
+        compared_skills += compare_skills(skills.view_of()[from..to], saved.skills, label, tokens, mut omitted, mut report)
+    }
+    manager.characters.for_each { id, character =>
+        if character.scientist.is_some() && character.country.is_some() {
+            let number = (id >> 32).to_u32()
+            let at = rows.view_of().partition_point({ row => row.character < number })
+            if at == rows.len() || rows[at].character != number { report.difference("scientist $number", "absent", "present") }
+        }
+    }
+    if omitted.levels != 0 || omitted.experience != 0 {
+        report.limitation(
+            "the game emits a specialization level and its experience only while each is strictly positive; an omitted field proves a nonpositive raw value but cannot distinguish zero from a negative one",
+            "${omitted.levels} omitted specialization levels and ${omitted.experience} omitted experience values"
+        )
+    }
+    report.limitation(
+        "no writer serializes the country scientist roster itself, so its native membership order is recorded but has no saved counterpart; saved scientists without a positive country reference cannot belong to a roster and are not required to be recorded",
+        "Scientists.ordinal and unowned saved scientists"
+    )
+    report.compared("Scientists", compared)
+    report.compared("ScientistSkills", compared_skills)
+}
+/// Refuses skills that are not numbered 0, 1, 2 and so on, and those of nobody.
+priv fn check_skills(skills: [record.tables.domains.intelligence.ScientistSkillRow], rows: [record.tables.domains.intelligence.ScientistRow]) fails { record.Invalid } {
+    for at in 0..skills.len() {
+        let next: u32 = if at > 0 && skills[at - 1].character == skills[at].character { skills[at - 1].ordinal.wrapping_add(1) } else { 0 }
+        if skills[at].ordinal != next { fail oracle.invalid("recorded scientist specialization ordinals are not contiguous from zero") }
+    }
+    for skill in skills {
+        let at = rows.partition_point({ row => row.character < skill.character })
+        if at == rows.len() || rows[at].character != skill.character { fail oracle.invalid("recorded specialization records reference unrostered scientist ${skill.character}") }
+    }
+}
+priv fn compare_daily(row: record.tables.domains.intelligence.ScientistRow, observations: [record.tables.domains.intelligence.ScientistDailyRow], saved: content.save.characters.Scientist, label: str, mut report: oracle.Report) {
+    let at = observations.partition_point({ own => own.character < row.character })
+    if at == observations.len() || observations[at].character != row.character || observations[at].country != row.country {
+        report.difference("$label.daily observation", "absent or different owner", "present")
+        return
+    }
+    let .Some(injury) = report.recorded(observations[at].injury_days, "ScientistDaily.injury_days", { => "$label.injury days" }) else { return }
+    let .Some(days) = injury else {
+        report.difference("$label.injury days", "capture refused", saved.injury_days)
+        return
+    }
+    let shown: Option<i32> = if days > 0 { .Some(days) } else { .None }
+    report.equal({ => "$label.injury days" }, shown, saved.injury_days)
+}
+priv fn compare_scientist(row: record.tables.domains.intelligence.ScientistRow, saved: content.save.characters.Scientist, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(row.active, "Scientists.active", { => "$label.active" }) else { return }
+    let .Some(active) = kept else {
+        report.difference("$label.active", "capture refused", saved.active)
+        return
+    }
+    report.equal({ => "$label.active" }, active != 0, saved.active)
+    if active > 1 { report.limitation("the scientist save writer saves the active flag as Boolean truth; nonzero byte magnitude is not serialized", "$label.active") }
+}
+/// Answers how many skills were compared.
+priv fn compare_skills(rows: [record.tables.domains.intelligence.ScientistSkillRow], saved: [content.save.characters.ScientistSkill], owner: str, tokens: oracle.Tokens, mut omitted: Omitted, mut report: oracle.Report) -> u64 {
+    for ordinal in 0..saved.len() {
+        let expected: view content.save.characters.ScientistSkill = saved[ordinal]
+        let label = "$owner.specialization[$ordinal]"
+        if ordinal >= rows.len() {
+            report.difference(label, "absent", expected.name)
+            continue
+        }
+        let actual = rows[ordinal]
+        compare_word(mut report, label, tokens, actual.token, expected.name)
+        if expected.level is .Some(level) { report.equal({ => "$label.level" }, actual.level, level) } else if actual.level > 0 { report.difference("$label.level", actual.level, "omitted nonpositive level") } else { omitted.levels += 1 }
+        if oracle.raw(expected.experience) is .Some(experience) { report.equal({ => "$label.experience" }, actual.experience_raw, experience) } else if actual.experience_raw > 0 {
+            report.difference("$label.experience", actual.experience_raw, "omitted nonpositive experience")
+        } else { omitted.experience += 1 }
+    }
+    for ordinal in std.num.min(saved.len(), rows.len())..rows.len() { report.difference("$owner.specialization[$ordinal]", rows[ordinal].token, "absent") }
+    std.num.min(saved.len(), rows.len())
+}

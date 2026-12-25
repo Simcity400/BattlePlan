@@ -8,7 +8,7 @@ priv fn past_the_end(nothing: [u64]) { assert nothing[nothing.len()] == 0 }
 
 /// One try with one family, and what Windows said.
 pub fn swap_and_tell(mut hooks: [Hook], publish: bool, traps: bool, mut windows_error: u32) -> Outcome needs { Machinery } {
-    let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: if traps { ON_PURPOSE } else { 0 }, threads: 0 }
+    let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: if traps { ON_PURPOSE } else { 0 }, threads: 0, is_told: false }
     let groups = [Group.of(0, hooks.len(), false)]
     let crowd = Crowd.new()
     swap_in(mut hooks, mut groups, mut crowd, mut round)

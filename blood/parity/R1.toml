@@ -71,28 +71,28 @@ case = "damage"
 line = "refused by us alone: a key with bits that no field holds"
 lines = 8
 reason = "The Rust app drops these bits and reads the row as another one. `facts` counts them"
-approved = false
+approved = true
 
 [[allowed]]
 case = "damage"
 line = "a change that takes a row away and changes it"
 lines = 2
 reason = "It stops the Rust app (kit/rows.rs, validate_typed_at)"
-approved = false
+approved = true
 
 [[allowed]]
 case = "nested-damage"
 line = "refused by us alone: a change that names a row twice"
 lines = 1
 reason = "The Rust app makes both changes. `facts` counts them"
-approved = false
+approved = true
 
 [[allowed]]
 case = "refusals"
 line = "a refusal without the row and the column in the Rust app"
 lines = 11
 reason = "the Rust app reads the table of the event feed's history by hand and names no row and no column there; ours names them everywhere"
-approved = false
+approved = true
 
 [[allowed]]
 case = "refusals"
@@ -107,11 +107,11 @@ case = "damage"
 line = "refused by both, in other words"
 lines = 839
 reason = "A block with several faults names another one first, and some values read by hand say 'noncanonical empty part' for all their parts"
-approved = false
+approved = true
 
 [[allowed]]
 case = "nested-damage"
 line = "refused by both, in other words"
 lines = 1494
 reason = "As in `damage`"
-approved = false
+approved = true

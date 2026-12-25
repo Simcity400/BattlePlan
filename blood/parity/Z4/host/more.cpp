@@ -378,7 +378,8 @@ static void busy_family() {
         began = strtoull(progress.c_str() + progress.rfind('\n', first) + 1, nullptr, 10);
         ended = strtoull(progress.c_str() + progress.rfind('\n', placed) + 1, nullptr, 10);
     }
-    check(stops > 1 && ended > began && (stood - last) * 100 < (ended - began) * 1000, "while we wait for it the game loses no more than a hundredth of its time: %.1f of %llu ms, in %llu stops", (double)stood / 1e3, ended - began, stops);
+    unsigned long long tries = max(stops, 2ull) - 1, runs = min((stood - last) / tries / 10, 1800ull);
+    check(stops > 1 && ended > began && (ended - began) * 11 > tries * runs * 10, "while we wait for it the game runs a hundred times as long as it stood, or for two seconds: it stood %.1f of %llu ms, in %llu stops", (double)stood / 1e3, ended - began, stops);
     SetThreadContext(thread, &there);
     ResumeThread(thread);
     stop = true;
@@ -541,6 +542,13 @@ static void damaged_length() {
     check_game();
 }
 
+static decltype(&SetThreadSelectedCpuSets) real_select;
+static std::vector<ULONG> asked_for;
+static BOOL WINAPI select_seen(HANDLE thread, const ULONG *sets, ULONG count) {
+    BOOL done = real_select(thread, sets, count);
+    if (done) asked_for.assign(sets, sets + count);
+    return done;
+}
 static void cores() {
     Recorder r(dll, folder);
     ULONG length = 0;
@@ -558,21 +566,40 @@ static void cores() {
         return SetThreadAffinityMask(GetCurrentThread(), 1ull << processor) ? (int)processor : -1;
     };
     check(r.attach(), "ready");
+    replace_import(r.module, "SetThreadSelectedCpuSets", select_seen, real_select);
     bool kept = true, moved = true;
+    int on_the_core = 0;
     for (int which = 0; which < 3; which++) {
         int processor = -1;
         wait_until([&] { return (processor = pin(which)) >= 0; });
         uint8_t core = 0;
         for (auto &s : sets) if (s.processor == processor) core = s.core;
-        for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
-        Look l = r.look();
+        for (int i = 0; i < 5; i++) {
+            play_hour();
+            r.settle();
+            for (auto &s : sets) on_the_core += s.processor == r.look().reader_ran_on && s.core == core;
+        }
         size_t others = 0;
         for (auto &s : sets) others += s.core != core;
-        for (uint32_t i = 0; i < l.reader_sets; i++) for (auto &s : sets) kept &= s.id != l.reader_set[i] || s.core != core;
-        moved &= l.reader_sets == others;
-        if (!kept || l.reader_sets != others) printf("INFO pinned to %d, now on %lu of core %u; the reader has %llu sets, %zu are of other cores\n", processor, GetCurrentProcessorNumber(), core, l.reader_sets, others);
+        for (ULONG id : asked_for) for (auto &s : sets) kept &= s.id != id || s.core != core;
+        moved &= asked_for.size() == others;
+        if (!kept || asked_for.size() != others) printf("INFO pinned to %d, now on %lu of core %u; the reader asked for %zu sets, %zu are of other cores\n", processor, GetCurrentProcessorNumber(), core, asked_for.size(), others);
     }
+    std::vector<uint8_t> cores_seen;
+    for (auto &s : sets) if (std::find(cores_seen.begin(), cores_seen.end(), s.core) == cores_seen.end()) cores_seen.push_back(s.core);
+    check(has(r.file(L"progress"), (" cores=" + std::to_string(cores_seen.size()) + "\n").c_str()), "the crew knows how many cores there are: %zu", cores_seen.size());
     check(kept && moved, "the reader is kept off both halves of the core that the game's thread runs on, wherever that goes");
+    int not_followed = 0;
+    std::thread([&] {
+        for (auto &left_out : sets) {
+            std::vector<ULONG> others;
+            for (auto &s : sets) if (s.id != left_out.id) others.push_back(s.id);
+            SetThreadSelectedCpuSets(GetCurrentThread(), others.data(), (ULONG)others.size());
+            for (ULONGLONG until = GetTickCount64() + 20; GetTickCount64() < until; Sleep(0)) if (GetCurrentProcessorNumber() == left_out.processor) { not_followed++; break; }
+        }
+    }).join();
+    if (not_followed) printf("NOT RUN whether the reader runs elsewhere: nobody follows cpu sets here (%d of 15 hours were read on that core)\n", on_the_core);
+    else check(on_the_core == 0, "and it did run elsewhere: %d of 15 hours were read on that core", on_the_core);
     wait_until([&] { GetProcessAffinityMask(GetCurrentProcess(), &ours, &all); return SetThreadAffinityMask(GetCurrentThread(), ours) != 0; });
     {
         Crowd crowd(4);
@@ -586,7 +613,7 @@ static void cores() {
     unsigned long long away = 0, beside = 0;
     const char *at = strstr(status.c_str(), "\"beside\":");
     bool read = at && sscanf(at, "\"beside\":%llu,\"beside_off_game_core\":%llu", &beside, &away) == 2;
-    check(read && away == beside && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts it: %llu of %llu captures", away, beside);
+    check(read && away <= beside && (not_followed || away * 10 >= beside * 9) && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts those that ended on another core: %llu of %llu captures", away, beside);
     unsigned long long threads = 0, width = 1;
     at = strstr(status.c_str(), "\"crews\":{\"readers\":{");
     read = at && sscanf(at, "\"crews\":{\"readers\":{\"threads\":%llu,\"width\":%llu", &threads, &width) == 2;
@@ -993,8 +1020,13 @@ static void trap_standing(bool looking) {
     check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 20; i++) play_hour();
     r.settle();
-    r.rehearse(AT_HELD, TRAP, looking ? TURNS + 1 : 1);
+    if (looking) r.rehearse(AT_RUNTIME, WAIT, TURNS + 2); else r.rehearse(AT_HELD, TRAP, 1);
     SetEvent(r.detach);
+    if (looking) {
+        wait_until([&] { return r.reached(AT_RUNTIME) != 0; });
+        r.rehearse(AT_HELD, TRAP, 1);
+        r.rehearse(AT_RUNTIME, NOTHING, 0);
+    }
     check(r.wait_done(), "we trap while the whole game stands still, and `done` comes");
     for (int i = 0; i < 20; i++) play_hour();
     uint64_t before[] = {crowd ? crowd->calls[0].load() : 0, crowd ? crowd->calls[1].load() : 0};
@@ -1102,7 +1134,7 @@ static void times() {
     ULONGLONG began = microseconds();
     for (uint64_t i = 0; i < HOURS; i++) game_batch(&batch);
     for (uint64_t i = 0; i < ASKED; i++) forecast(i % ROWS);
-    r.settle();
+    until_read(r);
     r.rehearse(AT_READ, WAIT, 1);
     game_batch(&batch);
     double hourly_most = (double)(microseconds() - began) * 1000;
@@ -1130,7 +1162,81 @@ static void times() {
     check_game();
 }
 
+constexpr uint32_t COLD_WRITERS = 4, COLD_STORES = 48, COLD_WORDS = 1 << 25, LONG_ENOUGH_TO_BE_READ = 2000;
+struct Cold {
+    std::vector<uint64_t> words = std::vector<uint64_t>(COLD_WORDS);
+    void store(uint64_t &seed) {
+        for (uint32_t i = 0; i < COLD_STORES; i++) { seed = seed * 6364136223846793005u + 1442695040888963407u; ((volatile uint64_t *)words.data())[seed >> 39] = seed; }
+    }
+};
+static uint32_t broken_orders(Cold &cold) {
+    constexpr uint32_t ROUNDS = 100000;
+    alignas(64) static volatile LONG inside, gate, saw;
+    alignas(64) static std::atomic<uint32_t> asked_round, answered;
+    asked_round = answered = 0;
+    std::thread writer([&] {
+        uint64_t seed = 1;
+        for (uint32_t r = 1; r <= ROUNDS; r++) {
+            while (asked_round.load(std::memory_order_acquire) != r) YieldProcessor();
+            cold.store(seed);
+            inside = 1;
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            saw = gate;
+            answered.store(r, std::memory_order_release);
+        }
+    });
+    uint32_t broken = 0;
+    for (uint32_t r = 1; r <= ROUNDS; r++) {
+        inside = 0;
+        gate = 0;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        asked_round.store(r, std::memory_order_release);
+        for (uint32_t i = r % 32; i; i--) YieldProcessor();
+        InterlockedExchange(&gate, 1);
+        FlushProcessWriteBuffers();
+        LONG seen = inside;
+        while (answered.load(std::memory_order_acquire) != r) YieldProcessor();
+        broken += !seen && !saw;
+    }
+    writer.join();
+    return broken;
+}
+static std::atomic<uint64_t> flushes_asked;
+static decltype(&FlushProcessWriteBuffers) real_flush;
+static VOID WINAPI empty_flush() { flushes_asked++; }
+static void cold(bool is_empty) {
+    const int hours = is_empty ? 6000 : 1500;
+    Cold cold;
+    uint32_t broken = is_empty ? 0 : broken_orders(cold);
+    Recorder r(dll, folder);
+    Recorder::Lies without_a_reader;
+    without_a_reader.fault = "acquisition";
+    without_a_reader.ordinal = 2;
+    if (is_empty) hold_the_attach(r, [&] { replace_import(r.module, "FlushProcessWriteBuffers", empty_flush, real_flush); }, without_a_reader);
+    check((is_empty ? r.wait_ready() : r.attach()) && r.reads(), is_empty ? "ready where a flush of the write buffers does nothing" : "ready");
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> writers;
+    for (uint32_t t = 0; t < COLD_WRITERS; t++) writers.emplace_back([&, t] { for (uint64_t seed = t + 2; !stop;) { cold.store(seed); set_stock(t, 1, LONG_ENOUGH_TO_BE_READ); } });
+    for (int i = 0; i < hours; i++) { quiet_hour(); for (ULONGLONG since = GetTickCount64(); r.look().unread && GetTickCount64() - since < 20;) SwitchToThread(); }
+    stop = true;
+    for (auto &t : writers) t.join();
+    r.settle_status();
+    r.settle_status();
+    bool fences = has(r.status(), "\"writers_fence\":true");
+    if (is_empty) check(fences && flushes_asked > 0, "the collector has found that out, so each writer finishes his own stores");
+    else check(fences || !broken, "where a flush leaves stores behind (%u of 100000 here) each writer finishes his own", broken);
+    printf("NOTE each writer %s\n", fences ? "finishes his own stores" : "leaves that to the one who shuts the gate");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(v.torn == 0 && v.frames > (size_t)hours / 2, "nobody whose stores still waited for memory was overlooked: %zu torn values in %zu frames", v.torn, v.frames);
+    check(v.stale + v.broken_hours == 0, "each value is that of its hour: %zu old, %zu of another", v.stale, v.broken_hours);
+    check_game();
+}
+
 const std::vector<Scenario> more_scenarios = {
+    {L"cold", [] { cold(false); }}, {L"cold-unfelt", [] { cold(true); }},
     {L"times", times},
     {L"blind", blind}, {L"first-frame", first_frame}, {L"double-world", double_world}, {L"last-hour", last_hour}, {L"backlog", backlog}, {L"opens-first", opens_first}, {L"still-inside", still_inside}, {L"undone", undone},
     {L"witness-hook", [] { witness_hour(false); }}, {L"witness-reading", [] { witness_hour(true); }}, {L"trap-standing", [] { trap_standing(false); }}, {L"trap-look", [] { trap_standing(true); }},

@@ -88,7 +88,7 @@ approved = true
 [[allowed]]
 what = "In a damaged made-up game with one word in 2,000 changed or gone, 105 of 9,600 tables are refused in other words, and 2 are refused that Rust still reads. With more damage (one word in 700) two things follow from that: where ours alone refuses LandCombatDivisions the rows of LandCombatDivisionModifiers name their division themselves, and a reserve may lack its speed"
 why = "Where several words are gone, the order of the engine's reads decides which one is named (E8, E10: a division's stats, a leader's texts). Ours reads the whole head of a text or list at once, Rust some of its fields; in the game both lie in one page"
-approved = false
+approved = true
 
 [cost]
 battles_read = { few = [0.37, 0.48], many = [0.28, 0.31], most = [0.31, 0.44] }

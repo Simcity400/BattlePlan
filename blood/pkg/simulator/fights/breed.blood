@@ -1,0 +1,428 @@
+/// New fleets out of old ones. One row of dice decides everything, so each roll falls exactly where the pull request's program makes it,
+/// also where its answer is thrown away: one more or less changes all fleets that follow.
+namespace simulator.fights
+
+/// The dice of a search.
+struct Chance { dice: simulator.battle.Dice }
+/// 0 up to, not including, `most`. It rolls also for 0, and answers 0.
+fn Chance.below(mut chance: Chance, most: u64) -> u64 { chance.dice.roll().to_u64() * most / 100_000 }
+/// One of so many places. Without any there is no roll.
+fn Chance.pick(mut chance: Chance, count: u64) -> Option<u64> { if count == 0 { .None } else { .Some(chance.below(count)) } }
+fn Chance.often(mut chance: Chance, percent: i64) -> bool { chance.dice.roll() < percent * 1_000 }
+
+/// What breeding looks at. It knows neither the game's files nor a battle.
+struct Breed {
+    catalogue: view naval.setup.Catalogue
+    request: view naval.setup.Request
+    /// The side that is changed.
+    at: u64
+    /// How many points of skill an admiral gets with a level.
+    per_level: i32
+    index: Places
+}
+/// Where the things of a catalogue stand, by their keys; of two with one key the first.
+struct Places { grand_doctrines: Map<str, u64>, subdoctrines: Map<str, u64>, technologies: Map<str, u64>, spirits: Map<str, u64> }
+fn Places.of(catalogue: naval.setup.Catalogue) -> Places {
+    let places = Places { grand_doctrines: Map.new(), subdoctrines: Map.new(), technologies: Map.new(), spirits: Map.new() }
+    for at in 0..catalogue.grand_doctrines.len() { note_place(mut places.grand_doctrines, catalogue.grand_doctrines[at].item.key, at) }
+    for at in 0..catalogue.subdoctrines.len() { note_place(mut places.subdoctrines, catalogue.subdoctrines[at].item.key, at) }
+    for at in 0..catalogue.technologies.len() { note_place(mut places.technologies, catalogue.technologies[at].item.key, at) }
+    for at in 0..catalogue.spirits.len() { note_place(mut places.spirits, catalogue.spirits[at].item.key, at) }
+    places
+}
+priv fn note_place(mut places: Map<str, u64>, key: str, at: u64) { if !places.contains(key) { places.insert(key.clone(), at) } }
+
+/// A group of ships of a side: the places of its country, its task force and itself.
+@derive(Copy, Eq)
+struct GroupAt { nation: u64, force: u64, group: u64 }
+fn groups(side: naval.setup.Side) -> Vec<GroupAt> {
+    let all: Vec<GroupAt> = []
+    for nation in 0..side.nations.len() {
+        for force in 0..side.nations[nation].forces.len() {
+            for group in 0..side.nations[nation].forces[force].ships.len() { all.push(GroupAt { nation, force, group }) }
+        }
+    }
+    all
+}
+/// Takes out the groups without ships.
+fn tidy(mut side: naval.setup.Side) {
+    for nation in mut side.nations { for force in mut nation.forces { drop_empty(mut force.ships) } }
+}
+priv fn drop_empty(mut ships: Vec<naval.setup.Group>) { ships.retain { group => group.count > 0 } }
+/// Whether a country has a group of this design, also one without ships.
+fn is_sailed(nation: naval.setup.Nation, design: u64) -> bool {
+    for force in nation.forces { for group in force.ships { if group.design == design { return true } } }
+    false
+}
+
+/// Who leads each task force of a side, in their order: its own admiral, or the side's.
+fn leaders(side: naval.setup.Side) -> Vec<view naval.setup.Commander> from { side } {
+    let all: Vec<view naval.setup.Commander> = []
+    for nation in 0..side.nations.len() {
+        for force in 0..side.nations[nation].forces.len() {
+            if side.nations[nation].forces[force].own_admiral() is .Some(own) {
+                let admiral: view naval.setup.Commander = own
+                all.push(admiral)
+            } else {
+                let admiral: view naval.setup.Commander = side.commander
+                all.push(admiral)
+            }
+        }
+    }
+    all
+}
+/// The same, each once.
+priv fn admirals(side: naval.setup.Side) -> Vec<naval.setup.Commander> {
+    let all: Vec<naval.setup.Commander> = []
+    for admiral in leaders(side) { if !all.any({ held => held == admiral }) { all.push(admiral.to_owned()) } }
+    all
+}
+/// Puts one admiral in the place of another, everywhere.
+priv fn succeed(mut side: naval.setup.Side, was: naval.setup.Commander, now: naval.setup.Commander) {
+    for nation in mut side.nations {
+        for force in mut nation.forces {
+            let is_his = if force.own_admiral() is .Some(own) { own == was } else { false }
+            if is_his { force.admiral = .Some(now.clone()) }
+        }
+    }
+    if side.commander == was { side.commander = now.clone() }
+}
+
+/// A kind of change.
+@derive(Copy, Eq)
+enum Change { Recount, Redesign, Reorder, Retrain, Study, Promote, Inspire }
+
+/// A fleet that differs from its parent in one to three things. It may still cost too much. None when nothing may be changed or nothing
+/// came of it.
+fn Breed.child(breed: Breed, parent: naval.setup.Side, mut chance: Chance) -> Option<naval.setup.Side> {
+    let free = breed.request.free
+    let kinds: Vec<Change> = []
+    // Numbers and designs are changed twice as often as anything else.
+    for (open, kind) in [
+        (free.numbers, Change.Recount), (free.numbers, .Recount), (free.designs, .Redesign), (free.designs, .Redesign), (free.orders, .Reorder), (free.doctrine, .Retrain)
+        (free.research, .Study), (free.admiral, .Promote), (free.spirits, .Inspire)
+    ] { if open { kinds.push(kind) } }
+    let side = parent.clone()
+    let changes = 1 + chance.below(3)
+    for _ in 0..changes {
+        let .Some(at) = chance.pick(kinds.len()) else { return .None }
+        breed.change(kinds[at], mut side, mut chance)
+    }
+    if free.admiral { breed.within_level(mut side, mut chance) }
+    tidy(mut side)
+    if side == parent { .None } else { .Some(side) }
+}
+priv fn Breed.change(breed: Breed, kind: Change, mut side: naval.setup.Side, mut chance: Chance) {
+    match kind {
+        .Recount => breed.recount(mut side, mut chance)
+        .Redesign => breed.redesign(mut side, mut chance)
+        .Reorder => breed.reorder(mut side, mut chance)
+        .Retrain => breed.retrain(mut side, mut chance)
+        .Study => breed.study(mut side, mut chance)
+        .Promote => breed.promote(mut side, mut chance)
+        .Inspire => breed.inspire(mut side, mut chance)
+    }
+}
+
+/// More or fewer ships of a group, half of them to another group, or a new group.
+@overflow(wrap)
+priv fn Breed.recount(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    let held = groups(side)
+    let .Some(picked) = chance.pick(held.len()) else { return }
+    let at = held[picked]
+    let count = side.nations[at.nation].forces[at.force].ships[at.group].count
+    match chance.below(4) {
+        0 => { side.nations[at.nation].forces[at.force].ships[at.group].count = count + (count / 3 + 1) }
+        1 => { side.nations[at.nation].forces[at.force].ships[at.group].count = count - std.num.min(count / 3 + 1, count) }
+        2 => {
+            let .Some(other) = chance.pick(held.len()) else { return }
+            let to = held[other]
+            let moved = count / 2
+            side.nations[at.nation].forces[at.force].ships[at.group].count -= moved
+            side.nations[to.nation].forces[to.force].ships[to.group].count += std.num.max(moved, 1)
+        }
+        _ => breed.recruit(mut side.nations[at.nation], at.force, mut chance)
+    }
+    tidy(mut side)
+}
+/// A new group for a task force, of a design that it does not sail yet, or of a hull that its country has no design for.
+priv fn Breed.recruit(breed: Breed, mut nation: naval.setup.Nation, force: u64, mut chance: Chance) {
+    let spare = [at for at in 0..nation.designs.len() if !nation.forces[force].ships.any({ group => group.design == at })]
+    // The roll counts also where it is not followed.
+    let known = chance.pick(spare.len())
+    let design: u64 = 0
+    if known is .Some(at) && nation.designs.len() > 1 {
+        design = spare[at]
+    } else {
+        let hulls: Vec<u64> = []
+        for at in 0..breed.catalogue.hulls.len() {
+            let hull: view naval.setup.Hull = breed.catalogue.hulls[at]
+            if hull.role is .Convoy | .Support { continue }
+            if !breed.is_known(hull.technology, hull.year, nation.technologies) { continue }
+            if nation.designs.any({ held => held.hull == hull.item.key }) { continue }
+            hulls.push(at)
+        }
+        let picked = chance.pick(hulls.len())
+        if !breed.request.free.designs { return }
+        let .Some(at) = picked else { return }
+        let hull: view naval.setup.Hull = breed.catalogue.hulls[hulls[at]]
+        let name = nation.unused_name(hull.item.name)
+        nation.designs.push(naval.setup.Design { name, ..hull.default.clone() })
+        breed.learn(mut nation.technologies, hull.technology)
+        hull.default.modules.for_each { _, module => if breed.catalogue.modules.get_view(module) is .Some(fitted) { breed.learn(mut nation.technologies, fitted.technology) } }
+        design = nation.designs.len() - 1
+    }
+    let experience = if nation.forces[force].ships.is_empty() { naval.setup.TRAINED } else { nation.forces[force].ships[0].experience }
+    let count = 1 + chance.below(4).to_u32()
+    nation.forces[force].ships.push(naval.setup.Group.fresh(design, count, experience))
+}
+
+/// Whether a country has what a thing needs, or may have it by the year of the limits.
+priv fn Breed.is_known(breed: Breed, technology: Option<str>, year: Option<i32>, researched: std.BTreeSet<str>) -> bool {
+    let .Some(key) = text_of(technology) else { return true }
+    researched.contains(key) || (breed.request.free.research && breed.in_time(year))
+}
+priv fn Breed.in_time(breed: Breed, year: Option<i32>) -> bool { if year is .Some(known) { known <= breed.request.limits.year } else { true } }
+/// The text without a copy.
+fn text_of(held: Option<str>) -> Option<view str> from { held } { if held is .Some(text) { .Some(text) } else { .None } }
+
+/// Another module in a slot, or none where that is allowed.
+priv fn Breed.redesign(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    let held = groups(side)
+    let .Some(picked) = chance.pick(held.len()) else { return }
+    let at = held[picked]
+    let design = side.nations[at.nation].forces[at.force].ships[at.group].design
+    if design >= side.nations[at.nation].designs.len() { return }
+    let .Some(hull) = breed.catalogue.hull(side.nations[at.nation].designs[design].hull) else { return }
+    let .Some(place) = chance.pick(hull.slots.len()) else { return }
+    let slot: view naval.setup.Slot = hull.slots[place]
+    let is_changed = false
+    if !slot.required && chance.often(12) {
+        is_changed = side.nations[at.nation].designs[design].modules.remove(slot.key).is_some()
+    } else {
+        let fitting: Vec<u64> = []
+        for i in 0..slot.modules.len() {
+            if breed.catalogue.modules.get_view(slot.modules[i]) is .Some(module) && breed.is_known(module.technology, module.year, side.nations[at.nation].technologies) { fitting.push(i) }
+        }
+        let .Some(chosen) = chance.pick(fitting.len()) else { return }
+        let key: view str = slot.modules[fitting[chosen]]
+        let was = side.nations[at.nation].designs[design].modules.replace(slot.key.clone(), key.to_owned())
+        is_changed = was != .Some(key.to_owned())
+        if breed.catalogue.modules.get_view(key) is .Some(module) { breed.learn(mut side.nations[at.nation].technologies, module.technology) }
+    }
+    // It is not the recorded ship any more.
+    if is_changed {
+        side.nations[at.nation].designs[design].built_as = .None
+        side.nations[at.nation].designs[design].apart.clear()
+    }
+}
+
+/// Another risk, stance or, where the fleets first look for each other, mission for a task force.
+priv fn Breed.reorder(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    let forces: Vec<(u64, u64)> = []
+    for nation in 0..side.nations.len() { for force in 0..side.nations[nation].forces.len() { forces.push((nation, force)) } }
+    let .Some(picked) = chance.pick(forces.len()) else { return }
+    let (nation, force) = forces[picked]
+    match chance.below(if breed.request.setup.conditions.opening == .Hunting { 3 } else { 2 }) {
+        0 => {
+            let risk = chance.below(4)
+            side.nations[nation].forces[force].risk = naval.setup.Boldness.ALL[1 + risk]
+        }
+        1 => {
+            let stance = chance.below(5)
+            side.nations[nation].forces[force].stance = stance.to_u8()
+        }
+        _ => {
+            // The first four; the fifth is to have none.
+            let mission = chance.below(4)
+            side.nations[nation].forces[force].mission = naval.setup.Mission.ALL[mission]
+        }
+    }
+}
+
+/// Another grand doctrine, or another subdoctrine in one of its tracks.
+priv fn Breed.retrain(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    let nation = chance.below(side.nations.len())
+    if nation >= side.nations.len() { return }
+    if chance.often(30) && chance.pick(breed.catalogue.grand_doctrines.len()) is .Some(at) {
+        let grand: view naval.setup.GrandDoctrine = breed.catalogue.grand_doctrines[at]
+        side.nations[nation].doctrine.grand = .Some(grand.item.key.clone())
+        let gone: Vec<str> = []
+        side.nations[nation].doctrine.tracks.for_each { track, _ => if !grand.tracks.contains(track) { gone.push(track.clone()) } }
+        for track in gone { let _ = side.nations[nation].doctrine.tracks.remove(track) }
+        return
+    }
+    let own: Option<u64> = .None
+    if text_of(side.nations[nation].doctrine.grand) is .Some(key) { own = breed.index.grand_doctrines.get_cloned_str(key) }
+    let tracks = if own is .Some(at) { breed.catalogue.grand_doctrines[at].tracks.clone() } else { [track.key.clone() for track in breed.catalogue.tracks] }
+    let .Some(picked) = chance.pick(tracks.len()) else { return }
+    let choices = [at for at in 0..breed.catalogue.subdoctrines.len() if breed.catalogue.subdoctrines[at].track == tracks[picked]]
+    let .Some(place) = chance.pick(choices.len()) else { return }
+    let chosen: view naval.setup.Subdoctrine = breed.catalogue.subdoctrines[choices[place]]
+    let rewards = std.num.min(breed.request.limits.rewards, std.num.min(chosen.rewards.len(), 255).to_u8())
+    side.nations[nation].doctrine.tracks.insert(tracks[picked].clone(), naval.setup.Track { subdoctrine: chosen.item.key.clone(), rewards })
+}
+
+/// One more technology, with what it stands on.
+priv fn Breed.study(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    let nation = chance.below(side.nations.len())
+    if nation >= side.nations.len() { return }
+    let open: Vec<u64> = []
+    for at in 0..breed.catalogue.technologies.len() {
+        let held: view naval.setup.Technology = breed.catalogue.technologies[at]
+        if !side.nations[nation].technologies.contains(held.item.key) && breed.in_time(held.year) { open.push(at) }
+    }
+    let .Some(picked) = chance.pick(open.len()) else { return }
+    breed.learn_one(mut side.nations[nation].technologies, breed.catalogue.technologies[open[picked]].item.key)
+}
+priv fn Breed.learn(breed: Breed, mut known: std.BTreeSet<str>, needed: Option<str>) { if text_of(needed) is .Some(key) { breed.learn_one(mut known, key) } }
+/// Learns a technology and everything it needs: all that come before it, or only the first where one of them is enough. Nothing where
+/// research may not be changed.
+fn Breed.learn_one(breed: Breed, mut known: std.BTreeSet<str>, needed: str) {
+    if !breed.request.free.research { return }
+    let wanted: Vec<str> = [needed.clone()]
+    while wanted.try_pop() is .Some(key) {
+        if known.contains(key) { continue }
+        if breed.index.technologies.get_cloned_str(key) is .Some(at) {
+            let held: view naval.setup.Technology = breed.catalogue.technologies[at]
+            for i in 0..held.after.len() { if held.every || i == 0 { wanted.push(held.after[i].clone()) } }
+        }
+        let _ = known.insert(key.clone())
+    }
+}
+
+/// Another admiral, or the same with other skills.
+priv fn Breed.promote(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    let led = admirals(side)
+    let .Some(picked) = chance.pick(led.len()) else { return }
+    let able: Vec<u64> = []
+    for at in 0..breed.request.admirals.len() {
+        let admiral: view naval.setup.Commander = breed.request.admirals[at]
+        if admiral.level <= breed.request.limits.admiral_level && !led.any({ held => held == admiral }) { able.push(at) }
+    }
+    let other = chance.pick(able.len())
+    if other is .Some(at) && chance.often(30) {
+        succeed(mut side, led[picked], breed.request.admirals[able[at]])
+        return
+    }
+    let now = breed.trained(led[picked], mut chance)
+    succeed(mut side, led[picked], now)
+}
+/// Brings every admiral above the limit down to it.
+fn Breed.within_level(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    for was in admirals(side) {
+        if was.level <= breed.request.limits.admiral_level { continue }
+        let now = breed.trained(was, mut chance)
+        succeed(mut side, was, now)
+    }
+}
+/// The admiral at the highest level allowed, with as many points of skill as that level gives him, and one of them moved.
+@overflow(wrap)
+fn Breed.trained(breed: Breed, was: naval.setup.Commander, mut chance: Chance) -> naval.setup.Commander {
+    let highest = breed.request.limits.admiral_level
+    let skills = [was.attack, was.defence, was.maneuvering, was.coordination]
+    let sum = skills[0] + skills[1] + skills[2] + skills[3]
+    let most = sum + (highest - was.level) * breed.per_level
+    let from = chance.below(4)
+    let to = chance.below(4)
+    if sum >= most && skills[from] > 1 && from != to {
+        skills[from] -= 1
+        sum -= 1
+    }
+    while sum > most {
+        // The greatest above 1, of equals the last.
+        let best: u64 = 4
+        for at in 0u64..4 { if skills[at] > 1 && (best == 4 || skills[at] >= skills[best]) { best = at } }
+        if best == 4 { break }
+        skills[best] -= 1
+        sum -= 1
+    }
+    if sum < most {
+        skills[to] += 1
+        sum += 1
+    }
+    while sum < most {
+        // Not inside the brackets: `+=` would roll twice.
+        let at = chance.below(4)
+        skills[at] += 1
+        sum += 1
+    }
+    naval.setup.Commander { level: highest, attack: skills[0], defence: skills[1], maneuvering: skills[2], coordination: skills[3], ..was.clone() }
+}
+
+/// Takes a spirit up, in place of any other of its slot, or lets it go. Only the first country has a choice.
+priv fn Breed.inspire(breed: Breed, mut side: naval.setup.Side, mut chance: Chance) {
+    if side.nations.is_empty() { return }
+    let open: Vec<u64> = []
+    for at in 0..breed.catalogue.spirits.len() {
+        let spirit: view naval.setup.Spirit = breed.catalogue.spirits[at]
+        if (spirit.countries.is_empty() || spirit.countries.contains(side.nations[0].tag)) && spirit.cost > 0 { open.push(at) }
+    }
+    let .Some(picked) = chance.pick(open.len()) else { return }
+    let chosen: view naval.setup.Spirit = breed.catalogue.spirits[open[picked]]
+    if side.nations[0].ideas.remove(chosen.item.key) { return }
+    for at in open { if breed.catalogue.spirits[at].slot == chosen.slot { let _ = side.nations[0].ideas.remove(breed.catalogue.spirits[at].item.key) } }
+    let _ = side.nations[0].ideas.insert(chosen.item.key.clone())
+}
+
+/// The first fleets besides the user's own: many more of one kind of ship and fewer of the others. They may still cost too much.
+@overflow(wrap)
+fn Breed.mix(breed: Breed, favoured: naval.setup.Role, more: u32, less: u32) -> Option<naval.setup.Side> {
+    let side = breed.request.setup.sides[breed.at].clone()
+    let is_there = false
+    for at in groups(side) {
+        let nation: view naval.setup.Nation = side.nations[at.nation]
+        let group = nation.forces[at.force].ships[at.group].design
+        let is_chosen = group < nation.designs.len() && breed.catalogue.role(nation.designs[group]) == .Some(favoured)
+        let count = nation.forces[at.force].ships[at.group].count
+        if is_chosen { is_there = true }
+        // The milder mix leaves at least one ship in each group.
+        side.nations[at.nation].forces[at.force].ships[at.group].count = if is_chosen { count * more } else { std.num.max(count / less, if less == 1 { 1 } else { 0 }) }
+    }
+    tidy(mut side)
+    if is_there { .Some(side) } else { .None }
+}
+const FAVOURED: [naval.setup.Role; 4] = [.Screen, .Capital, .Submarine, .Carrier]
+const MIXES: [(u32, u32); 2] = [(6, 2), (3, 1)]
+
+/// Buys and scraps ships until the fleet is worth about the budget. `costs` are those of one ship, by country and design. None of it
+/// happens where numbers may not be changed; then it only has to be cheap enough. Answers whether there is a fleet that is.
+@overflow(wrap)
+fn Breed.fits(breed: Breed, mut side: naval.setup.Side, costs: Vec<Vec<f64>>, mut chance: Chance) -> bool {
+    let budget = plain(breed.request.limits.production)
+    let total: f64 = -0.0
+    for at in groups(side) {
+        let group: view naval.setup.Group = side.nations[at.nation].forces[at.force].ships[at.group]
+        total += group.count.to_f64() * cost_of(costs, at.nation, group.design)
+    }
+    if !breed.request.free.numbers { return total <= budget && !groups(side).is_empty() }
+    let tries: u64 = 0
+    while total > budget && tries < 4_000 {
+        tries += 1
+        let held = groups(side)
+        let .Some(picked) = chance.pick(held.len()) else { return false }
+        let at = held[picked]
+        let count = side.nations[at.nation].forces[at.force].ships[at.group].count
+        let cost = cost_of(costs, at.nation, side.nations[at.nation].forces[at.force].ships[at.group].design)
+        let over = std.f64.max(((total - budget) / std.f64.max(cost, 1.0)).ceil(), 1.0).to_u32()
+        let cut = std.num.min(std.num.min(count / 4 + 1, over), count)
+        side.nations[at.nation].forces[at.force].ships[at.group].count = count - cut
+        total -= cut.to_f64() * cost
+        tidy(mut side)
+    }
+    if total > budget { return false }
+    let held = groups(side)
+    if breed.request.goal != .CheapestWin {
+        for _ in 0u64..24 {
+            let .Some(picked) = chance.pick(held.len()) else { break }
+            let at = held[picked]
+            let cost = cost_of(costs, at.nation, side.nations[at.nation].forces[at.force].ships[at.group].design)
+            if total + cost <= budget {
+                side.nations[at.nation].forces[at.force].ships[at.group].count += 1
+                total += cost
+            }
+        }
+    }
+    !held.is_empty()
+}
+priv fn cost_of(costs: Vec<Vec<f64>>, nation: u64, design: u64) -> f64 { if design < costs[nation].len() { costs[nation][design] } else { std.f64.MAX } }

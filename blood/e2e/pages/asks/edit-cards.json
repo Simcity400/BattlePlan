@@ -1,0 +1,25 @@
+{
+ "about": "While a page is edited each widget is one named control with a grip in its header and one in its corner, and nothing lies over its rows",
+ "from": ["acceptance.rs in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_and_nothing_covers_its_rows"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], {"shot": "edit"}], "points": true,
+   "so": [
+    "not any((part.label or '').startswith('Remove Widget') for part in it.accessibility)",
+    "seen_ones = [drawn for drawn in it.dashboard.widgets if drawn.hidden is False]",
+    "len(seen_ones) > 0",
+    "card = lambda drawn: node(it, 'Move or Resize “' + drawn.name + '”')",
+    "all(card(drawn).role == 'Button' for drawn in seen_ones)",
+    "all(card(drawn)['value'] == f'{place.x} across, row {place.y + 1}, {place.w} wide by {place.h} rows' for drawn in seen_ones for place in [entry(it, drawn.placement).cell])",
+    "grip = lambda drawn: box(it, 'Move “' + drawn.name + '”')",
+    "high = size(grip(seen_ones[0]))[1]",
+    "20 < high < 60 and all(grip(drawn) == [*drawn.shown[:3], drawn.shown[1] + high] for drawn in seen_ones)",
+    "corner = lambda drawn: box(it, 'Resize “' + drawn.name + '”')",
+    "all(corner(drawn)[2] >= drawn.shown[2] - 1 and corner(drawn)[3] >= drawn.shown[3] - 1 for drawn in seen_ones)",
+    "handles = [node(it, start + ' “' + drawn.name + '”') for drawn in seen_ones for start in ('Move', 'Resize')]",
+    "all('Increment' in part.actions and 'Decrement' in part.actions for part in handles)",
+    "others = [part.bounds for part in it.accessibility if part.role == 'Button' and part.bounds and not (part.label or '').startswith(('Move or Resize', 'Resize'))]",
+    "not any(place[1] > drawn.shown[1] + high and place[3] < drawn.shown[3] - 16 and place[0] > drawn.shown[0] and place[2] < drawn.shown[2] for place in others for drawn in seen_ones)"]}
+ ]
+}

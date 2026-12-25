@@ -83,7 +83,13 @@ pub fn effect(effect: &AppEffect) -> String {
         AppEffect::Files(FilesEffect::Import { token, from }) => format!("files import {} {}", j(token), j(from)),
         AppEffect::Files(FilesEffect::Export { token, theme, to }) => format!("files export {} {} {}", j(token), j(theme), j(to)),
         AppEffect::Files(FilesEffect::Store { token, from }) => format!("files store {} {}", j(token), j(from)),
-        AppEffect::Library(LibraryEffect::List { token, folder }) => format!("library list {} {}", j(token), j(folder)),
+        AppEffect::Library(LibraryEffect::List { token, folder, remembered, elsewhere }) => format!("library list {} {} {remembered} {}", j(token), j(folder), j(elsewhere)),
+        AppEffect::Library(LibraryEffect::Look { token, folder, shelf, moved }) => {
+            let mut listed: Vec<String> = shelf.iter().chain(shelf.unread()).map(j).collect();
+            listed.sort();
+            let moved: Vec<String> = moved.iter().map(|(path, late)| late.as_ref().map_or_else(|| j(path), |late| format!("{} {} {}", j(path), j(&late.entry), j(&late.stamp)))).collect();
+            format!("library look {} {} {} / {}", j(token), j(folder), listed.join(" "), moved.join(" "))
+        }
         AppEffect::Edits(EditsEffect::Run { token, job }) => format!("edits run {} {} {}", j(token), j(job), job.failed()),
         AppEffect::Notes(effect) => save("notes", effect),
         AppEffect::Layouts(effect) => save("layouts", effect),
@@ -114,6 +120,7 @@ pub fn effect(effect: &AppEffect) -> String {
             InputEffect::Shortcut(action) => format!("input shortcut {}", action.id()),
             InputEffect::Grab(on) => format!("input grab {on}"),
         },
+        AppEffect::FollowInstall => "follow install".to_owned(),
         AppEffect::RetryArt => "retry art".to_owned(),
         AppEffect::Exit => "exit".to_owned(),
     }
@@ -234,12 +241,19 @@ pub fn view(app: &App, at: usize) -> String {
     say("theme", format!("{} {} {}", j(&theme.unsaved()), j(&theme.draft()), j(&theme.half())));
     let details = app.details();
     say("details", format!("{} {} {} {} {}", details.kind(), j(details.windows()), details.leased(), j(&details.viewport()), j(&details.shown())));
+    let withheld: Vec<bool> = details.windows().iter().map(app_state::details::Window::withheld).collect();
+    let visible: Vec<_> = details.visible().map(|window| window.id).collect();
+    let sought = details.find(["battle", "leader"][at % 2], &format!("s{}", at % 3), (at % 4) as i32).map(|window| window.id);
+    let fitted = details.fits(app_state::details::Area::new(at as f32 * 9.0 - 200.0, 600.0, 420.0, 300.0));
+    say("opening", format!("{} {} {} {} {}", j(&details.waiting().map(|window| window.id)), j(&visible), j(&withheld), j(&sought), j(&fitted)));
     say("top", format!("{} {}", j(&details.top().map(|window| window.id)), extent(app.timeline_span())));
     let prompt = app.prompt().map_or_else(|| "-".to_owned(), |prompt| format!("{} | {} | {} | {} | {} {}", prompt.title, prompt.detail, prompt.discard, prompt.keep, prompt.save, prompt.loses));
     say("leaving", format!("{} {prompt}", j(&app.leaving().due())));
     say("files", j(&app.files().job()));
-    let pinned: Vec<bool> = app.library().entries().iter().map(|entry| app.notes().value().pinned(&entry.id, &entry.path)).collect();
-    say("library", format!("{} {} {} {}", app.library().read_once(), j(&app.edits().renamed()), app.edits().busy(), j(&pinned)));
+    let shelf = app.library().shelf().cloned().unwrap_or_default();
+    let labels: Vec<&str> = (0..shelf.len()).map(|at| shelf.label(at)).collect();
+    let known: Vec<bool> = shelf.iter().map(|entry| shelf.knows(&entry.path)).collect();
+    say("library", format!("{} {} {} {} {} {}", app.library().read_once(), j(&app.edits().renamed()), app.edits().busy(), j(&shelf.pinned(app.notes().value())), j(&labels), j(&known)));
     say("update", format!("{} {}", j(app.update().release_notes()), j(&app.update().install_refusal())));
     let input = app.input();
     say("input", format!("{} {} {} {}", j(&input.grab()), input.speed_keys(), input.typing(), input.recording()));

@@ -1,0 +1,7 @@
+/// Writes the made-up recordings of blood/e2e/made.json with our own writer.
+Package {
+    name: "parity_t1_made"
+    entry: "parity_t1_made.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+}

@@ -1,4 +1,4 @@
-/// What each layer reads of an hour, column by column. Written by parity/M3/reads.py from what the layers of the Rust app declare.
+/// What each layer reads of an hour, column by column. parity/M3/reads.py holds the layers it lists beside what the Rust app declares.
 namespace map.layers.run
 
 /// The column `field` of `table`; without a name only which rows are there.

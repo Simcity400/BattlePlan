@@ -1,0 +1,111 @@
+/// The planes of a battle, from carriers and from land.
+namespace simulator.battle
+
+/// What the pilots of one wing add to their own planes when fighters meet them.
+@derive(Copy, Eq, Default)
+pub struct Endurance { pub attack: i64, pub defence: i64, pub night: i64, pub weather: i64 }
+
+/// How a wing withstands fighters: attack, defence and speed of its planes, then for attack and defence the bonuses, what
+/// weather and night take, and at last how hard its country's planes are against weather and night.
+@derive(Copy, Eq, Default)
+pub struct Resilience {
+    pub stats: [i64; 3] = [0; 3], pub bonus: [i64; 2] = [0; 2], pub weather: [i64; 2] = [0; 2], pub night: [i64; 2] = [0; 2], pub hardened: [i64; 2] = [0; 2]
+}
+
+/// How fighters over the region met a wing in an hour of the battle. `places` and `free` are planes: how many the battle had room
+/// for, and how many the wing could send into it.
+@derive(Copy, Eq)
+pub struct Interception { pub hour: i32, pub disruption: i64, pub own: Endurance, pub places: i32, pub free: i32 }
+/// The share of a strike that gets past them, 100 to 100,000; all of it when there were none. `stats` are attack, defence and
+/// speed of the planes, `bonus` is for attack and defence.
+///
+///     Interception { disruption: 0, ..met }.getting_through(resisting, [0; 3], [0; 2], 10) == 100_000
+@overflow(wrap)
+pub fn Interception.getting_through(interception: Interception, resisting: Resisting, stats: [i64; 3], bonus: [i64; 2], planes: i64) -> i64 {
+    if interception.disruption <= 0 || planes < 1 || stats[1] < 1 { return SCALE }
+    let attack = SCALE + scaled(ratio(scaled(SCALE + bonus[0], stats[0]), resisting.most[0]), resisting.worth[0])
+    let defence = SCALE + scaled(ratio(scaled(SCALE + bonus[1], stats[1]), resisting.most[1]), resisting.worth[1])
+    let speed = SCALE + scaled(ratio(stats[2], resisting.most[2]), resisting.worth[2])
+    let sturdy = scaled(scaled(defence, attack), speed)
+    let stopped = game.number.square_root(ratio(interception.disruption, sturdy * planes))
+    within(SCALE - stopped * SCALE / STOPS_ALL, LEAST_THROUGH, SCALE)
+}
+/// The root of the disruption at which nothing would get past, and what always does.
+priv const STOPS_ALL: i64 = 316_200
+priv const LEAST_THROUGH: i64 = 100
+
+/// The bonuses for attack and defence in an hour that is `dark`; `change` is what the weather has changed since the beginning.
+@overflow(wrap)
+fn Resilience.at(held: Resilience, own: Endurance, dark: i64, change: [i64; 2], half_dark: i64) -> [i64; 2] {
+    let weather = within(SCALE + held.hardened[0] + own.weather, 0, 2 * SCALE)
+    let night = within(SCALE + held.hardened[1] + own.night, 0, 2 * SCALE)
+    let trained = [own.attack, own.defence]
+    let sum: [i64; 2] = [0; 2]
+    for i in 0u64..2 {
+        let lost = if dark > half_dark { scaled(scaled(held.night[i], dark), night) } else { 0 }
+        sum[i] = held.bonus[i] + trained[i] + scaled(held.weather[i] + change[i], weather) + lost
+    }
+    sum
+}
+
+/// What an ace adds to his wing.
+@derive(Copy, Eq, Default)
+pub struct Ace { pub attack: i64, pub targeting: i64, pub agility: i64, pub speed: i64, pub wing_speed: i64 }
+
+@derive(Eq)
+pub struct Wing {
+    pub name: str
+    /// Entries with the same number are one wing: what one loses the other lacks too.
+    pub identity: Option<u64>
+    /// Places in the setup's lists.
+    pub design: u32
+    pub country: u32
+    /// Wings of one carrier, country, kind and flight strike together.
+    pub kind: u32
+    pub flight: Option<u32>
+    pub planes: i32
+    /// The ship it flies from, a place in `Force.ships`; none for a wing from land.
+    pub carrier: Option<u64>
+    pub fighter: bool
+    pub crowding: i64, pub weather: i64, pub night: i64
+    pub strike_weather: i64, pub strike_night: i64, pub strike_attack: i64, pub strike_targeting: i64, pub strike_agility: i64
+    /// The shares of the wing that are let into the battle and that get past fighters.
+    pub let_in: i64, pub through: i64
+    pub aboard_attack: i64
+    pub resilience: Resilience
+    pub intercepted: Vec<Interception>
+    pub air_attack: i64, pub air_defence: i64, pub agility: i64, pub speed: i64
+    /// Agility, attack, targeting and speed, as they count in the search for submarines.
+    pub search: [i64; 4]
+    /// The place in `Rules.stance_ratios`.
+    pub stance: u64
+    pub night_flying: i64
+    /// The hours in which it joined and left a recorded battle.
+    pub joins: Option<i32>, pub leaves: Option<i32>
+    /// Hours in which it had other orders: from, up to and not including.
+    pub idle: Vec<[i32; 2]>
+    /// The ship it belongs to, also when it flies as one from land.
+    pub base: Option<u64>
+    pub ace: Option<Ace>
+    pub ace_chance: i64
+    /// The aces that one of its pilots can become, and how likely each is.
+    pub ace_kinds: Vec<(i64, Ace)>
+}
+
+@derive(Eq)
+pub struct Wings { pub sides: [Vec<Wing>; 2] }
+/// Which wings of a side strike together: places in its list, each wing once. A wing from land flies alone.
+///
+///     [[0, 2], [1]]        // the first and the third share a carrier, a country, a kind and a flight
+pub fn Wings.flights(wings: Wings, side: u64) -> Vec<Vec<u64>> {
+    let flights: Vec<Vec<u64>> = []
+    for at in 0..wings.sides[side].len() {
+        let found = flights.len()
+        for flight in 0..flights.len() { if found == flights.len() && together(wings.sides[side][flights[flight][0]], wings.sides[side][at]) { found = flight } }
+        if found < flights.len() { flights[found].push(at) } else { flights.push([at]) }
+    }
+    flights
+}
+priv fn together(first: Wing, wing: Wing) -> bool {
+    wing.carrier is .Some(_) && first.carrier == wing.carrier && first.country == wing.country && first.kind == wing.kind && first.flight == wing.flight
+}

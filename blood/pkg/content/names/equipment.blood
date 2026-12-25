@@ -41,6 +41,8 @@ pub struct Equipment {
     pub unread_multipliers: Vec<(Multiplier, u64, str)>
     pub manpower: Option<Result<i64, str>>
     pub naval_dominance_factor: Option<Result<i64, str>>
+    /// What the equipment itself says; its archetype may say it instead.
+    pub offensive_weapons: Option<bool>
     pub resources: Vec<(Vec<u8>, Result<i64, str>)>
     pub off_sheet: Vec<Vec<u8>>
     pub duplicate: bool
@@ -189,7 +191,7 @@ fn Equipment.new(move name: Vec<u8>, at: u64) -> Equipment {
         type_override: [], default_modules: [], module_slots: [], module_slot_rules: [], module_count_limits: [], upgrades: [], can_convert_from: [], is_buildable: true
         interface_category: [], sprite: [], model: [], variant_name: [], derived_variant_name: [], visual_level: 0, air_map_icon_frame: 0, carrier_capable: false
         visual_tech_level_addition: 1, model_priority: 1, depth: 0, stats: [0; 78], module_add_stats_multiplier: [], module_multiply_stats_multiplier: []
-        scaled_by_reliability: [], unread_terms: [], unread_multipliers: [], manpower: .None, naval_dominance_factor: .None, resources: [], off_sheet: [], duplicate: false
+        scaled_by_reliability: [], unread_terms: [], unread_multipliers: [], manpower: .None, naval_dominance_factor: .None, offensive_weapons: .None, resources: [], off_sheet: [], duplicate: false
     }
 }
 

@@ -1,0 +1,20 @@
+{
+ "about": "Only a listing that was given out makes old references good again, and a long settings page scrolls and comes to rest",
+ "from": ["agent_cli.rs only_a_published_ui_listing_refreshes_stale_refs"],
+ "session": "default",
+ "drawn": true,
+ "steps": [
+  [["app", "show", "analytics"]],
+  [["app", "ui"], "old = it"],
+  [["app", "show", "settings", "--state"], "it.location == 'settings' and it.state.settingsSection == 'folders' and it.state.page is None"],
+  [["app", "wait", "--gone", "not-present"]],
+  {"each": [["app", "shot", "--target", "ref:$(old.nodes[0].ref)"], ["app", "shot", "--target", "ref:$(old.nodes[0].ref)"]], "so": ["fails ui.stale"]},
+  [["app", "ui"], "it.generation != old.generation", "fresh = it"],
+  [["app", "shot", "--target", "ref:$(old.nodes[0].ref)"], "fails ui.stale"],
+  [["app", "shot", "--target", "ref:$(fresh.nodes[0].ref)"]],
+  [["app", "show", "settings:key-bindings"]],
+  [["app", "ui", "--limit", "0"], "row = [node for node in it.nodes if node.name.startswith('Change ')][0]"],
+  [["app", "scroll", "at:$(round((row.box[0] + row.box[2]) / 2, 1)),$(round(row.box[1] + 10, 1))", "--by", "-6"], "it.pictured is True"],
+  [["app", "ui", "--all", "--limit", "0"], "one(it.nodes, name=row.name).box[1] < row.box[1] - 20"]
+ ]
+}

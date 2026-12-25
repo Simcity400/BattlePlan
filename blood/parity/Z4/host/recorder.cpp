@@ -135,12 +135,14 @@ int serve_injections(DWORD id) {
     DWORD length, written;
     while (ReadFile(in, path, sizeof path, &length, nullptr) && length) {
         int code = inject_from_outside(id, path);
+        if (code) code |= (int)(GetLastError() << 8);
         if (!WriteFile(out, &code, sizeof code, &written, nullptr)) break;
     }
     return 0;
 }
 struct Helper {
-    HANDLE orders = nullptr, answers = nullptr;
+    HANDLE orders = nullptr, answers = nullptr, process = nullptr;
+    DWORD error = 0;
     Helper() {
         SECURITY_ATTRIBUTES inherited{sizeof inherited, nullptr, TRUE};
         STARTUPINFOW start{};
@@ -151,13 +153,21 @@ struct Helper {
         SetHandleInformation(answers, HANDLE_FLAG_INHERIT, 0);
         std::wstring line = L"\"" + self_path() + L"\" inject " + std::to_wstring(GetCurrentProcessId());
         PROCESS_INFORMATION child;
-        if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child)) { CloseHandle(child.hThread); CloseHandle(child.hProcess); }
+        for (int tries = 0; tries < 5 && !process; tries++) {
+            if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child)) { CloseHandle(child.hThread); process = child.hProcess; }
+            else { error = GetLastError(); Sleep(50); }
+        }
         CloseHandle(start.hStdInput);
         CloseHandle(start.hStdOutput);
     }
     int inject(const std::wstring &path) {
         DWORD done, code = 9;
-        if (!WriteFile(orders, path.c_str(), (DWORD)(path.size() + 1) * sizeof *path.c_str(), &done, nullptr) || !ReadFile(answers, &code, sizeof code, &done, nullptr)) return 9;
+        if (!WriteFile(orders, path.c_str(), (DWORD)(path.size() + 1) * sizeof *path.c_str(), &done, nullptr) || !ReadFile(answers, &code, sizeof code, &done, nullptr) || done != sizeof code) {
+            DWORD ended = 0;
+            if (process) WaitForSingleObject(process, 5000), GetExitCodeProcess(process, &ended);
+            printf("INFO the program that loads it is gone: started %d, error %lu, ended with %lx, the pipe says %lu\n", process != nullptr, error, ended, GetLastError());
+            return 9;
+        }
         return (int)code;
     }
 };
@@ -165,6 +175,7 @@ bool Recorder::inject() {
     static Helper helper;
     std::wstring path = bin + L"\\collector.dll";
     int code = helper.inject(path);
+    if (code) printf("INFO loading it from another process failed in step %d, with error %d\n", code & 0xff, code >> 8);
     module = GetModuleHandleW(path.c_str());
     rehearse = module ? (decltype(rehearse))GetProcAddress(module, "core_rehearse") : nullptr;
     reached = module ? (decltype(reached))GetProcAddress(module, "core_reached") : nullptr;

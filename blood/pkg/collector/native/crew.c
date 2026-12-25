@@ -19,7 +19,7 @@ typedef struct Crew {
     Signal work, over;
     Round *open;
     uint64_t *threads;
-    uint32_t started, width, stopping, hurried;
+    uint32_t started, width, stopping;
     uint64_t rounds, jobs, helped, called;
 } Crew;
 static Crew crews[CREWS] = {
@@ -30,7 +30,7 @@ static Crew crews[CREWS] = {
 static CrewContext no_context(void) { return (CrewContext){{0, 0}}; }
 static uint32_t plain_answer(uint32_t crew, CrewDoor door, uint64_t job, const CrewContext *context) { (void)crew; (void)context; return door(job); }
 static void nothing(uint32_t crew) { (void)crew; }
-static const CrewRules plain = {no_context, plain_answer, nothing};
+static const CrewRules plain = {no_context, plain_answer, nothing, nothing};
 static _Atomic(const CrewRules *) rules = &plain;
 void crew_rules(const CrewRules *given) { atomic_store(&rules, given ? given : &plain); }
 
@@ -66,6 +66,7 @@ static uint32_t works(uint64_t given) {
         if (round) do_next(crew, round, 1); else signal_wait(&crew->work, &crew->lock);
     }
     lock_give(&crew->lock);
+    atomic_load(&rules)->ends((uint32_t)(given >> 32));
     return 1;
 }
 
@@ -74,7 +75,7 @@ uint32_t crew_start(uint32_t which, uint32_t threads) {
     lock_take(&crew->lock);
     int is_free = !crew->threads;
     if (is_free && threads) crew->threads = calloc(threads, sizeof *crew->threads);
-    crew->started = crew->stopping = crew->hurried = 0;
+    crew->started = crew->stopping = 0;
     crew->rounds = crew->jobs = crew->helped = crew->called = 0;
     uint32_t wanted = is_free && crew->threads ? threads : 0;
     crew->width = wanted;
@@ -117,17 +118,6 @@ void crew_width(uint32_t which, uint32_t threads) {
     int wider = threads > crew->width;
     crew->width = threads;
     if (wider && with_work(crew)) signal_all(&crew->work);
-    lock_give(&crew->lock);
-}
-
-void crew_hurry(uint32_t which, uint32_t on) {
-    Crew *crew = &crews[which];
-    lock_take(&crew->lock);
-#ifdef _WIN32
-    if (crew->hurried != on)
-        for (uint32_t i = 0; i < crew->started; i++) SetThreadPriority((HANDLE)(uintptr_t)crew->threads[i], on ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_NORMAL);
-#endif
-    crew->hurried = on;
     lock_give(&crew->lock);
 }
 

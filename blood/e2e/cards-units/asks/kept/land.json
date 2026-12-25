@@ -1,0 +1,70 @@
+{
+ "1035.8,566.4": {
+  "lines": [
+   "Defender: 2 divisions (Spain)",
+   "The outcome is currently undecided",
+   "We estimate that the battle will last for another 4395 days."
+  ],
+  "rows": [],
+  "title": "Attacker: 6 divisions (Nationalist Spain)"
+ },
+ "1080.8,476.4": {
+  "lines": [
+   "Owner:  Nationalist Spain",
+   "Weather:  Very hot (20°C)",
+   "Local time: 24:00",
+   "Victory Point(s): 3",
+   "3",
+   "Click to view State"
+  ],
+  "rows": [],
+  "title": "A Hills province in Burgos"
+ },
+ "1080.8,611.4": {
+  "lines": [
+   "Capacity: 0/1200 airplanes"
+  ],
+  "rows": [],
+  "title": "Air Base in Madrid, Level 6"
+ },
+ "1125.8,476.4": {
+  "lines": [
+   "Defender: 1 divisions (Nationalist Spain)",
+   "We are currently winning!",
+   "We estimate that the battle will last for another 417 days."
+  ],
+  "rows": [],
+  "title": "Attacker: 2 divisions (Spain)"
+ },
+ "1238.3,611.4": {
+  "lines": [
+   "- Mohamed Meziane is deployed here, 1 provinces away from the front line."
+  ],
+  "rows": [],
+  "title": "17 Divisions."
+ },
+ "1260.8,656.4": {
+  "lines": [
+   "Naval base: 3"
+  ],
+  "rows": [],
+  "title": "Valencia"
+ },
+ "1260.8,701.4": {
+  "lines": [
+   "Current dominance: 0",
+   "- Base value from ships on Patrol Missions:  0",
+   "Minimum  for zone control: 375",
+   "Countries with dominance",
+   "France has 513.50 dominance",
+   "Italy has 4080.18 dominance"
+  ],
+  "rows": [],
+  "title": "Control ratio: 0.00%"
+ },
+ "968.3,566.4": {
+  "lines": [],
+  "rows": [],
+  "title": "12 Divisions."
+ }
+}

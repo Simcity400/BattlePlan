@@ -1,0 +1,16 @@
+{
+ "about": "The page of the looks offers its ten controls and every frame rate, and nothing with a value besides",
+ "from": ["acceptance.rs the_appearance_page_offers_no_control_whose_value_nothing_reads", "acceptance.rs the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped"],
+ "steps": [
+  {"check": ["uncapped = changed(defaults.settings, 'appearance.frame_rate', 'Uncapped')"]},
+  {"play": [1, {"app": {"Go": {"Settings": "Appearance"}}}, 3, {"snapshot": "page_of_looks"}, {"app": {"Settings": "$(uncapped)"}}, 3],
+   "so": [
+    "ten = ['Colour Scheme', 'Theme', 'Motion', 'Transparency', 'Chart Motion', 'Smooth Number Transitions', 'Playback Frame Rate', 'Font Size', 'Interface Scale', 'Word Wrapping']",
+    "tree = page_of_looks.accessibility",
+    "began = [part.label for part in tree].index('Close Settings')",
+    "inside = [part for part in tree[began + 1:] if part.depth >= tree[began].depth]",
+    "all(any(text.startswith(name) for part in inside for text in (part.label, part['value']) if text) for name in ten)",
+    "all((part.label or part['value'] or '').split(': ')[0] in ten for part in inside if part.role in ('RadioGroup', 'Slider', 'CheckBox', 'ComboBox', 'TextInput', 'MultilineTextInput', 'Switch'))",
+    "all(on(it, rate) for rate in ('30', '60', '120', 'Uncapped'))"]}
+ ]
+}

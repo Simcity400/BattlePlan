@@ -107,7 +107,7 @@ def compare(options, part):
         run(options.ours, ["fonts", listed, level, sizes, weights, ours], work / f"{name}.ours.log")
         kinds, bad = differing(kept, ours)
         glyphs = sum(int(line.split()[4]) for line in kept.read_text(encoding="utf-8").splitlines() if line.split()[4].isdigit())
-        panics = [line for line in bad if line[2].rstrip().endswith(b"panic")]
+        panics = [line for line in bad if line[2].rstrip().endswith(b"panic") and line[3].strip() and not line[3].rstrip().endswith(b"no font")]
         bad = [line for line in bad if line not in panics]
         said = f"{len(found)} faces, {sum(kinds.values())} hashes over {glyphs} glyphs"
         if panics:

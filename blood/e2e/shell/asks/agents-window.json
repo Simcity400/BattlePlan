@@ -1,0 +1,40 @@
+{
+ "about": "Who may drive a window: the first agent that changes something holds it, another one may look but is told who holds it, nobody but the user sets its size, and Stop in the bar ends it for every agent until the program starts anew. The window is the table's own. The Rust suite asks this of a function (commands/no-window); nothing pressed the button before",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"play": [2, {"say": "ready"}, {"wait": 1200000}], "window": true, "beside": "open", "so": []},
+  {"hears": "open", "line": "ready"},
+  [["app", "state", "--session", "window", "--data", "$(run)/data"], "it.kind == 'window' and it.agent.lease is False"],
+  [["session", "list", "--data", "$(run)/data"], "it.window.open is True and not it.window.lease and it.sessions == []"],
+  {"until": ["app", "open", "$(campaign)", "--hour", "30", "--session", "window", "--data", "$(run)/data"],
+   "so": [
+    "it.playhead.hour == 30",
+    "reply.session == 'window'"]},
+  [["session", "list", "--data", "$(run)/data"], "it.window.open is True and it.window.lease is True"],
+  {"run": ["app", "show", "analytics", "--session", "window", "--data", "$(run)/data"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_AGENT": "two"},
+   "so": [
+    "other = parsed(out)",
+    "exit == 5 and other.error.code == 'window.otherAgent' and '(agent)' in other.error.message"]},
+  {"run": ["app", "state", "--session", "window", "--data", "$(run)/data"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_AGENT": "two"},
+   "so": [
+    "other = parsed(out)",
+    "exit == 0 and other.result.playhead.hour == 30 and other.result.agent.lease is True"]},
+  [["app", "resize", "800x600", "--session", "window", "--data", "$(run)/data"], "fails window.resizeRefused", "exit == 3"],
+  [["app", "ui", "--match", "Agent · Stop", "--session", "window", "--data", "$(run)/data"], "it.nodes[0]['value'] == 'agent is controlling BattlePlan'"],
+  {"until": ["app", "click", "Agent · Stop", "--session", "window", "--data", "$(run)/data"],
+   "so": [
+    "fails window.stoppedByUser",
+    "exit == 3"]},
+  {"each": [["app", "show", "map", "--session", "window", "--data", "$(run)/data"], ["app", "playback", "--seek", "5", "--session", "window", "--data", "$(run)/data"]],
+   "so": [
+    "fails window.stoppedByUser"]},
+  {"run": ["app", "show", "map", "--session", "window", "--data", "$(run)/data"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_AGENT": "two"},
+   "so": [
+    "other = parsed(out)",
+    "exit == 3 and other.error.code == 'window.stoppedByUser'"]},
+  [["app", "state", "--session", "window", "--data", "$(run)/data"], "it.playhead.hour == 30 and it.agent.lease is False"],
+  [["app", "ui", "--match", "Agent · Stop", "--session", "window", "--data", "$(run)/data"], "it.nodes == []"]
+ ]
+}

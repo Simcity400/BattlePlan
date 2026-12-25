@@ -1,0 +1,22 @@
+{
+ "about": "Nothing a script writes goes over a recording or into the library, and the refusal says why",
+ "from": ["acceptance.rs snapshot_output_preserves_the_input_recording"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": ["before = raw(campaign)"]},
+  {"play": [{"opened": "$(campaign)"}], "ends": 1, "end": "$(campaign)",
+   "so": [
+    "raw(campaign) == before",
+    "'BattlePlan never writes over a recording, the game install or the Paradox user folder' in said"]},
+  {"play": [{"opened": "$(campaign)"}, {"snapshot": "$(campaign)"}], "ends": 1,
+   "so": [
+    "raw(campaign) == before",
+    "'BattlePlan never writes over a recording, the game install or the Paradox user folder' in said"]},
+  {"play": [{"opened": "$(campaign)"}, {"shot": "$(campaign)"}], "ends": 1,
+   "so": [
+    "raw(campaign) == before",
+    "'BattlePlan never writes over a recording, the game install or the Paradox user folder' in said"]},
+  {"folder": "$(run)/library"},
+  {"play": [1], "ends": 1, "end": "$(run)/library/other.battleplan", "with": ["--library", "$(run)/library"], "so": ["listing(run + '/library') == []"]}
+ ]
+}

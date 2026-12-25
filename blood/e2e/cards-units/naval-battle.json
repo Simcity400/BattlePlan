@@ -1,0 +1,17 @@
+{
+ "about": "The card of the marker of a naval battle",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1937.6.25.4", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "3010,1290,420", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "adriatic"},
+  ["app", "hover", "at:1191,330"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "adriatic-card"}
+ ]
+}
