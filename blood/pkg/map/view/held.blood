@@ -4,25 +4,88 @@
 /// them. A recording that has grown is one more step.
 ///
 /// ```blood
-/// let (held, first) = map.view.Held.at_first(on, options, limits, moment)
-/// slot.begin_with(move first)                                                  // draw it
+/// let (held, first) = map.view.Held.at_first(on, options, camera, limits, moment)
+/// slot.begin_with(move first, held.history)                                    // draw it
 /// while held.next() is .Some(step) {
-///     let (news, _) = map.world.beside({ held.read(on, step) }, { draw_until_told() })
+///     let (news, _) = map.world.beside({ => held.read(on, step) }, { => draw_until_told() })
 ///     let gone = held.take(move news)                                          // between two pictures
 ///     drop_elsewhere(move gone)                                                // on a task that nobody waits for
 /// }
 /// // a new save: `newer` is the recording as it is now (H1, `Campaign.start_again`)
-/// let (news, _) = map.world.beside({ held.read(newer, .Runs) }, { draw_until_told() })
+/// let (news, _) = map.world.beside({ => held.read(newer, .Runs) }, { => draw_until_told() })
 /// let gone = held.take(move news)                                              // then `Campaign.change_to`, and draw the same hour again
 /// ```
 namespace map.view
 
 pub struct Held {
     pub history: map.hour.History
-    /// Answers for the columns near the ground until the history has them.
+    /// Answers for the columns near the ground until the history has them, and for what it cannot hold.
     pub near: map.hour.Near
+    /// What follows from many hours together.
+    pub past: HeldPast
+    /// What pictures read with the options that were asked for so far: from far away, and from everywhere.
+    far: map.hour.Wanted
+    all: map.hour.Wanted
+    /// The last options that were asked for. One, or none.
+    asked: Vec<map.layers.run.MapOptions>
     /// What is still to be read.
     left: Vec<HoldStep>
+    /// The run of the first picture, whose battles are worked out first, and up to which hour those of each run are.
+    first_run: u32
+    marked: Vec<(u32, i32)>
+    /// What the memories of the line were worked out for. One, or none.
+    known: Vec<LineKnown> = []
+    /// Why one of them could not be worked out.
+    refused: Vec<str> = []
+}
+
+/// Memories over many hours. Layers are lent them, and say what they do not know yet.
+pub struct HeldPast {
+    /// Of the hours of each run.
+    pub marks: map.reads.BattleMarks
+    /// Of a whole line (`Held.read_line`): when the game went through each country's losses in the air, how the rules of straits stand, and what only
+    /// scripts and ways tell of recorded raids.
+    pub rosters: map.cards.AirRosters
+    pub straits: map.reads.moves.StraitVerdicts
+    pub raids: map.raids.RaidMemory
+}
+
+/// Nothing is known yet. All versions begin at a clock that never goes back: a view that is shown another recording must not meet a number that it knows.
+fn HeldPast.new() -> HeldPast {
+    let first = map.names.first_version()
+    let past = HeldPast { marks: map.reads.BattleMarks.none(), rosters: map.cards.AirRosters.nothing(), straits: map.reads.moves.StraitVerdicts.nothing(), raids: map.raids.RaidMemory.nothing() }
+    past.marks.version = first
+    past.rosters.version = first
+    past.straits.version = first
+    past.raids.version = first
+    past
+}
+
+/// The line that is shown, and what its memories are worked out with.
+@derive(Copy)
+pub struct LineAsk {
+    pub line: view record.hour.Line
+    pub basis: view map.world.Basis
+    /// `MapGiven.facts`, and what finding a way takes from the files (`world.unit_rules()?.moves()?`). Without both nobody knows how straits stand.
+    pub facts: Option<view script.triggers.Facts> = .None
+    pub moves: Option<map.reads.moves.MoveContent> = .None
+    /// The still map. Once its part of raids has arrived and `facts` are there, recorded raids can be shown.
+    pub world: Option<map.world.World> = .None
+    /// The slots of the countries that views look through.
+    pub countries: [u32]
+}
+
+/// What the memories of a line were worked out for.
+@derive(Eq)
+struct LineKnown { line: u64, through: i32, countries: Vec<u32>, has_straits: bool, has_raids: bool }
+
+priv fn LineAsk.known(ask: LineAsk) -> LineKnown {
+    let through = std.i32.MIN
+    for stretch in ask.line.stretches { through = std.num.max(through, stretch.last) }
+    let countries = ask.countries.to_vec()
+    countries.sort()
+    let has_raids = if ask.world is .Some(world) { ask.facts is .Some(_) && world.parts.holds(.Raids) } else { false }
+    LineKnown { line: ask.line.id, through, countries, has_straits: ask.facts is .Some(_) && ask.moves is .Some(_), has_raids }
 }
 
 /// In this order.
@@ -34,6 +97,10 @@ pub enum HoldStep {
     Far
     /// Those that only a camera near the ground reads.
     Near
+    /// What of battles only the hours before tell, one run after the other.
+    Past
+    /// The memories of a line. `next` never names it: ask `lacks_line`, and read it before `Past`.
+    Line
 }
 
 /// What a step has read.
@@ -42,26 +109,244 @@ pub struct HeldNews {
     followed: Vec<map.hour.Followed>
     joined: Vec<map.hour.History>
     near: Vec<map.hour.Near>
+    marks: Vec<map.reads.RunMarks>
+    /// The run whose battles were worked out, and up to which hour.
+    marked: Vec<(u32, i32)>
+    rosters: Vec<map.cards.AirRosters> = []
+    straits: Vec<map.reads.moves.StraitVerdicts> = []
+    raids: Vec<map.raids.RaidMemory> = []
+    known: Vec<LineKnown> = []
+    refused: Vec<str> = []
 }
 
 /// What is no longer needed. It holds much memory, so let another thread drop it.
 pub struct HeldBefore { before: Vec<map.hour.Near> }
 
-/// Reads the hour of `moment` and nothing else. As long as the Rust app takes for its first hour: 25 to 50 ms.
-pub fn Held.at_first(on: record.file.Recording, options: map.layers.run.MapOptions, limits: map.layers.run.Limits, moment: map.hour.Moment) -> (Held, map.hour.HourColumns) needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+/// The values of the first hour, with the columns that they have room for.
+pub struct FirstHour {
+    columns: map.hour.HourColumns
+    wanted: map.hour.Wanted
+}
+
+/// Higher than anything that the map draws only near the ground.
+priv const ABOVE_ALL: map.layers.run.Heights = map.layers.run.Heights { height: std.f32.MAX, target: .None }
+/// Above and below everything at once: whatever a camera could need.
+priv const EVERYWHERE: map.layers.run.Heights = map.layers.run.Heights { height: 0.0f32, target: .Some(std.f32.MAX) }
+
+/// Reads the hour of `moment` for a picture from this height and nothing else. As long as the Rust app takes for its first hour: 25 to 50 ms.
+pub fn Held.at_first(on: record.file.Recording, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, moment: map.hour.Moment) -> (Held, FirstHour) needs { record.file.Reading, std.tasks.Tasks } { Held.at_first_with(on, options, camera, limits, OwnReads.nothing(), moment) }
+
+/// The same with the columns that the view reads for itself. Without them the view has no room for its own columns in the hour that was read, and reads
+/// that hour once more.
+pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, own: OwnReads, moment: map.hour.Moment) -> (Held, FirstHour) needs { record.file.Reading, std.tasks.Tasks } {
+    let wanted = map.layers.run.LayerSet.of(options, camera, limits).wanted(.Every)
+    wanted.add_all(own.front)
+    wanted.add_all(own.beside)
+    let (history, columns) = map.hour.History.at_first(on, wanted, moment)
+    let held = Held {
+        history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
+        left: [.Runs, .Far, .Near, .Past], first_run: moment.at.run, marked: []
+    }
+    held.ask(options, limits)
+    held.ask_own(own)
+    (held, FirstHour { columns: move columns, wanted })
+}
+
+/// Has what pictures with these options read held as well, wherever their camera stands. Call it when somebody chooses another mode or switches
+/// something on; until `next` has nothing more to read such pictures read a little from the file, and are exact all the same. With the options
+/// that it knows it does nothing.
+pub fn Held.ask(mut held: Held, options: map.layers.run.MapOptions, limits: map.layers.run.Limits) {
+    if held.asked.len() == 1 && held.asked[0] == options { return }
+    held.asked = [options.clone()]
+    held.far.add_all(map.layers.run.LayerSet.of(options, ABOVE_ALL, limits).wanted(.Every))
+    held.all.add_all(map.layers.run.LayerSet.of(options, EVERYWHERE, limits).wanted(.Every))
+    held.wait_for_columns()
+}
+
+/// Has the columns held that a view reads for itself: those of its first half for every camera, the others like those near the ground. No layer names
+/// them, so without this call each step of a drag reads them from the file. Call it whenever `version` is another one; with what is held it does nothing.
+pub fn Held.ask_own(mut held: Held, own: OwnReads) {
+    held.far.add_all(own.front)
+    held.all.add_all(own.front)
+    held.all.add_all(own.beside)
+    held.wait_for_columns()
+}
+
+priv fn Held.wait_for_columns(mut held: Held) {
+    if !held.history.lacks(held.far).is_empty() { held.wait_for(.Far) }
+    if !held.history.lacks(held.all).is_empty() { held.wait_for(.Near) }
+}
+
+/// The columns that the history does not hold.
+fn map.hour.History.lacks(history: map.hour.History, wanted: map.hour.Wanted) -> Vec<record.file.Column> {
+    let out: Vec<record.file.Column> = []
+    for table in wanted.tables {
+        for field in table.fields {
+            let column = record.file.Column { table: table.table, field }
+            if !history.holds(column) { out.push(column) }
+        }
+        let alive = record.file.Column { table: table.table, field: .Alive }
+        if !history.holds(alive) { out.push(alive) }
+    }
+    out
+}
+
+/// Puts a step into its place among those that are left.
+priv fn Held.wait_for(mut held: Held, step: HoldStep) {
+    if held.left.contains(step) { return }
+    held.left = [own for own in [HoldStep.Runs, .Far, .Near, .Past] if own == step || held.left.contains(own)]
+}
 
 /// The next step that is missing. None: every hour comes out of memory.
-pub fn Held.next(held: Held) -> Option<HoldStep> { sys.missing() }
+pub fn Held.next(held: Held) -> Option<HoldStep> { if held.left.is_empty() { .None } else { .Some(held.left[0]) } }
 
 /// Reads a step, on a task beside the pictures. Nothing of `held` changes meanwhile. `Runs` of a save reads the last chapter and what follows it, not
-/// the campaign.
-pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+/// the campaign. `on` has to hold its epochs.
+pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    let news = HeldNews { step, followed: [], joined: [], near: [], marks: [], marked: [] }
+    match step {
+        .Runs => {
+            news.followed.push(held.history.follow(on))
+            // What answered for damaged tables knows nothing of the hours that came.
+            let unheld = held.unheld_columns([])
+            if !unheld.tables.is_empty() { news.near.push(near_of(on, unheld)) }
+        }
+        .Far => news.joined.push(held.history.beside(on, held.far, map.hour.FAR_SHARE))
+        .Near => {
+            let more = held.history.beside(on, held.all, map.hour.NEAR_SHARE)
+            let unheld = held.unheld_columns([own.table.clone() for own in more.unheld])
+            if !unheld.tables.is_empty() { news.near.push(near_of(on, unheld)) }
+            news.joined.push(more)
+        }
+        .Past => if held.next_marks(on) is .Some(at) {
+            let run: view record.file.RunDirectory = on.runs[at].directory
+            let loaded = run.start.loaded == .Some(run.first)
+            if map.reads.marks_of_run(on, run.run, run.first, run.through, !loaded && run.start.join is .Some(_), loaded, { => true }) is .Some(marks) { news.marks.push(marks) }
+            news.marked.push((run.run, run.through))
+        }
+        .Line => {}
+    }
+    news
+}
+
+/// Whether the memories of this line, up to its last hour and for these countries, are still to be read.
+pub fn Held.lacks_line(held: Held, ask: LineAsk) -> bool { held.known.len() != 1 || held.known[0] != ask.known() }
+
+/// Reads them, on a task beside the pictures. For a line that has only grown it reads the hours that came.
+pub fn Held.read_line(held: Held, on: record.file.Recording, ask: LineAsk) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    let now = ask.known()
+    let news = HeldNews { step: .Line, followed: [], joined: [], near: [], marks: [], marked: [] }
+    let kept = record.hour.Kept.nothing()
+    let goes_on = held.known.len() == 1 && held.known[0].line == now.line
+    if goes_on {
+        let rosters = held.past.rosters.clone()
+        rosters.follow(on, kept, ask.line)
+        news.rosters.push(move rosters)
+    } else { news.rosters.push(map.cards.AirRosters.read(on, kept, ask.line)) }
+    if ask.facts is .Some(facts) && ask.moves is .Some(moves) {
+        if goes_on && held.known[0].has_straits && held.known[0].countries == now.countries {
+            let straits = held.past.straits.clone()
+            straits.follow(on, kept, ask.line, ask.basis, facts, moves)
+            news.straits.push(move straits)
+        } else { news.straits.push(map.reads.moves.StraitVerdicts.read(on, kept, ask.line, ask.basis, facts, moves, ask.countries)) }
+    } else { news.straits.push(map.reads.moves.StraitVerdicts.nothing()) }
+    if now.has_raids && ask.facts is .Some(facts) && ask.world is .Some(world) {
+        match move (try held.raids_of_line(on, kept, ask.line, world, facts, goes_on && held.known[0].has_raids)) {
+            .Ok(own) => news.raids.push(own)
+            .Err(refused) => news.refused.push("Raids: ${refused.why}")
+        }
+    }
+    // What is known of a line stays when more of it cannot be told, but it says nothing about another one.
+    if news.raids.is_empty() && !goes_on { news.raids.push(map.raids.RaidMemory.nothing()) }
+    news.known.push(now)
+    news
+}
+
+/// What scripts and ways tell of the raids of a line. `goes_on`: the line has grown since they were asked last.
+priv fn Held.raids_of_line(held: Held, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, world: map.world.World, facts: script.triggers.Facts, goes_on: bool) -> map.raids.RaidMemory needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+    if !goes_on { return map.raids.RaidMemory.read(on, kept, line, world, facts)? }
+    let raids = held.past.raids.clone()
+    raids.follow(on, kept, line, world, facts)?
+    raids
+}
+
+priv fn near_of(on: record.file.Recording, wanted: map.hour.Wanted) -> map.hour.Near needs { record.file.Reading, std.tasks.Tasks } {
+    let near = map.hour.Near.nothing()
+    near.fill(on, wanted)
+    near
+}
+
+/// The columns of all tables that the history gave up, and of those named besides.
+priv fn Held.unheld_columns(held: Held, more: Vec<str>) -> map.hour.Wanted {
+    let out = map.hour.Wanted.nothing()
+    for table in held.all.tables {
+        let .Recorded(id) = table.table else { continue }
+        let .Some(known) = record.tables.Table.of(id) else { continue }
+        let name = known.name()
+        if !more.contains(name) && !held.history.unheld.any({ own => own.table == name }) { continue }
+        out.tables.push(map.hour.WantedTable { table: table.table, fields: table.fields.clone() })
+    }
+    out
+}
+
+/// The place of the next run whose battles are not worked out up to its end: that of the first picture, then the others as they lie.
+priv fn Held.next_marks(held: Held, on: record.file.Recording) -> Option<u64> {
+    let next: Option<u64> = .None
+    for at in 0..on.runs.len() {
+        let run: view record.file.RunDirectory = on.runs[at].directory
+        if held.marked.any({ own => own.0 == run.run && own.1 >= run.through }) { continue }
+        if run.run == held.first_run { return .Some(at) }
+        if next is .None { next = .Some(at) }
+    }
+    next
+}
 
 /// Takes in what was read: under 0.1 ms, no file and no copy. None when it no longer fits, because something else was taken in meanwhile: then
-/// read the step again. Behind it every view shows its hour anew by itself.
-pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> { sys.missing() }
+/// read the step again, which `next` still names. Behind it every view shows its hour anew by itself.
+pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
+    let HeldNews { step, followed, joined, near, marks, marked, rosters, straits, raids, known, refused } = move news
+    for own in move followed {
+        if !held.history.take(own) { return .None }
+        // New hours may have brought battles.
+        held.wait_for(.Past)
+    }
+    for own in move joined { if !held.history.join(own) { return .None } }
+    for own in move marks { held.past.marks.take(own) }
+    // Whoever compares versions has to see that others are there now.
+    for own in move rosters {
+        own.version = std.num.max(own.version, held.past.rosters.version + 1)
+        held.past.rosters = move own
+    }
+    for own in move straits {
+        own.version = std.num.max(own.version, held.past.straits.version + 1)
+        held.past.straits = move own
+    }
+    for own in move raids {
+        own.version = std.num.max(own.version, held.past.raids.version + 1)
+        held.past.raids = move own
+    }
+    if !known.is_empty() {
+        held.known = known
+        held.refused = refused
+    }
+    // Without news of a run there is none that waits.
+    let is_done = step != .Past || marked.is_empty()
+    for own in marked {
+        held.marked = [had for had in held.marked if had.0 != own.0]
+        held.marked.push(own)
+    }
+    if is_done { held.left = [own for own in held.left if own != step] }
+    let gone = HeldBefore { before: [] }
+    for own in move near { gone.before.push(std.mem.replace(mut held.near, own)) }
+    .Some(gone)
+}
 
-pub fn Held.bytes(held: Held) -> u64 { sys.missing() }
+pub fn Held.bytes(held: Held) -> u64 { held.history.memory() + held.near.memory() }
 
-/// Columns that are read from the file at every hour because the recording is damaged there, for the list of limitations.
-pub fn Held.told(held: Held) -> Vec<str> { sys.missing() }
+/// Columns that are read from the file at every hour because the recording is damaged there, and what could not be worked out over a line, for the list of
+/// limitations.
+pub fn Held.told(held: Held) -> Vec<str> {
+    let out = [own.text() for own in held.history.unheld]
+    out.append_cloned(held.refused)
+    out
+}

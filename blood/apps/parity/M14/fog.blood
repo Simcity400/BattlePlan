@@ -1,0 +1,83 @@
+/// The command `fog`: the picture that the card works out, beside the same sum here.
+namespace parity_m14
+
+/// So many hours are made up. In every fourth nobody can tell what is seen, and every second one is prepared in vain first.
+const HOURS: u32 = 12
+
+fn fog(bench: Bench, mut card: wgpu.Card, mut out: Vec<str>) needs { All } fails { Broken } {
+    let cells = cells_of(bench, mut card, mut out)?
+    let ring = wgpu.Ring.new()
+    let done = try each_hour(bench, mut card, mut ring, cells, mut out)
+    ring.close()
+    cells.release()
+    if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+    let placed: u64 = 0
+    bench.basis.provinces.definitions.for_each { id, _ => if map.layers.infrastructure.impact_place(bench.basis, id) is .Some(_) { placed += 1 } }
+    out.push("$placed provinces have a place for impacts")
+}
+
+priv fn cells_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.layers.infrastructure.IntelCells needs { All } fails { Broken } {
+    let uploads = map.base.Uploads.new(card)
+    let part = try load_cells(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, mut uploads, mut notes)
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    match move part {
+        .Ok(own) => own
+        .Err(broken) => fail broken
+    }
+}
+
+priv fn load_cells(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.layers.infrastructure.IntelCells needs { map.world.Loading } fails { Broken } {
+    map.layers.infrastructure.IntelCells.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+
+/// An hour in which each province is seen in its own way, and some in full.
+priv fn made_up(turn: u32, provinces: u32) -> map.layers.infrastructure.Intel {
+    let made = map.layers.infrastructure.Intel { is_drawn: true }
+    for at in 0u32..(provinces + 3) / 4 {
+        let word = (at + 1).wrapping_mul(0x9e37_79b1).wrapping_add(turn.wrapping_mul(0x85eb_ca6b))
+        made.bytes.push(word ^ word >> 15 | (if at % 5 == turn % 5 { 0xff00_ff00u32 } else { 0u32 }))
+    }
+    made
+}
+
+priv fn each_hour(bench: Bench, mut card: wgpu.Card, mut ring: wgpu.Ring, cells: map.layers.infrastructure.IntelCells, mut out: Vec<str>) needs { All } fails { wgpu.CardFault } {
+    let shown = map.layers.infrastructure.IntelShown.open(cells, card)?
+    let writes = map.base.Writes {}
+    let count = cells.grid[0].to_u64() * cells.grid[1].to_u64()
+    for turn in 0..HOURS {
+        let is_told = turn % 4 != 3
+        let intel = if is_told { made_up(turn, cells.provinces) } else { map.layers.infrastructure.Intel.nothing() }
+        let is_other = if is_told { shown.take(.Some(intel)) } else { shown.take(.None) }
+        if turn % 2 == 1 {
+            shown.prepare(cells, mut writes)
+            writes.forget()
+            shown.lost()
+        }
+        shown.prepare(cells, mut writes)
+        let piece = ring.take(card, writes.size())?
+        let encoder = card.encoder()
+        writes.record(mut piece, mut encoder)
+        shown.run(cells, mut encoder)
+        let _ = sent(mut card, mut ring, move piece, move encoder)?
+        let texels = card.read_texture(shown.picture.texture, .Rgba8Unorm, cells.grid[0], cells.grid[1])?
+        let others: u64 = 0
+        for cell in 0..count { if texels[cell * 4 + 3] != cells.cell(cell, intel) { others += 1 } }
+        out.push("hour $turn, another picture $is_other: $others of $count cells are others on the card, ${intel.fogged(cells)} lie in fog")
+        out.push(intel.line(cells, bench.basis.camera, 350.0f32, true))
+    }
+    shown.release()
+}
+
+priv fn sent(mut card: wgpu.Card, mut ring: wgpu.Ring, move piece: wgpu.Piece, move encoder: wgpu.Encoder) -> wgpu.Sent needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    match move (try encoder.finish()) {
+        .Ok(commands) => ring.send_one(mut card, move piece, move commands)?
+        .Err(fault) => {
+            ring.give_back(move piece)
+            fail fault
+        }
+    }
+}

@@ -63,7 +63,9 @@ pub struct Ribbon {
 }
 
 /// A ribbon on the ground with the first pictures of its type, one colour and a white rim that is as clear as that.
-pub fn Ribbon.plain(arrow: u32, kind: content.settings.map_display.PlanKind, size: f32, color: [f32; 4]) -> Ribbon { sys.missing() }
+pub fn Ribbon.plain(arrow: u32, kind: content.settings.map_display.PlanKind, size: f32, color: [f32; 4]) -> Ribbon {
+    Ribbon { arrow, choice: 0, kind, is_air: false, size, lift: .Ground, color, second: color, outer: [1.0f32, 1.0f32, 1.0f32, color[3]], cut: 0.0f32, execution: Execution {}, label: .None }
+}
 
 /// The ribbons of one layer. Its lists stay from hour to hour, so nothing takes memory once they are long enough.
 pub struct Ribbons {
@@ -74,20 +76,90 @@ pub struct Ribbons {
     pub variants: Vec<u8> = []
 }
 
-pub fn Ribbons.clear(mut ribbons: Ribbons) { sys.missing() }
+pub fn Ribbons.clear(mut ribbons: Ribbons) {
+    ribbons.rows.clear()
+    ribbons.points.clear()
+    ribbons.variants.clear()
+}
+
+/// How strongly the game smooths a way once more when it makes the corners of its ribbon (Rust: `ribbon_mesh::emit`).
+pub const RIBBON_SMOOTHNESS: i64 = 75000
 
 /// Adds a ribbon along the points from place `first` on and answers its place. None, and its points go again, when they are fewer than two
 /// or all the same: the game draws nothing then. Some 20 ns, and 3 ns a point.
-pub fn Ribbons.add(mut ribbons: Ribbons, types: ArrowTypes, first: u64, ribbon: Ribbon) -> Option<u32> { sys.missing() }
+pub fn Ribbons.add(mut ribbons: Ribbons, types: ArrowTypes, first: u64, ribbon: Ribbon) -> Option<u32> {
+    let count = ribbons.points.len().saturating_sub(first)
+    if count < 2 || ribbon.arrow.to_u64() >= types.rows.len() || !has_length(ribbons.points.view_of()[first..]) {
+        ribbons.points.truncate(first)
+        if ribbons.variants.len() > first { ribbons.variants.truncate(first) }
+        return .None
+    }
+    let bounds = ends_of(ribbons.points.view_of()[first..], widest(types.rows[ribbon.arrow.to_u64()], ribbon.size))
+    let place = ribbons.rows.len().to_u32()
+    ribbons.rows.push(Ribbon { first: first.to_u32(), count: count.to_u32(), bounds, ..ribbon })
+    .Some(place)
+}
+
+/// Whether the way still leads somewhere once it is smoothed and rounded, as the game asks. The first two points nearly always answer.
+priv fn has_length(way: [[i64; 2]]) -> bool {
+    let before = to_world(way[0])
+    for at in 1..way.len() {
+        let own = to_world(if at + 1 < way.len() { between(way[at - 1], way[at], way[at + 1], RIBBON_SMOOTHNESS) } else { way[at] })
+        if span(before, own) > 0.0f32 { return true }
+        before = own
+    }
+    false
+}
+
+/// How far from its points a ribbon of this type and size may reach. The tip of an arrow leaves the way where that bends.
+priv fn widest(kind: ArrowType, size: f32) -> f32 {
+    let half = kind.width[0].abs().max(kind.width[1].abs()) * kind.reach.abs().max(1.0f32)
+    // Rounding moves a point by less than a hundredth of a pixel.
+    (half + kind.head_length.max(0.0f32)) * size.abs() + 0.01f32
+}
+
+/// A smoothed way never leaves the box around its points.
+priv fn ends_of(way: [[i64; 2]], margin: f32) -> [f32; 4] {
+    let (low, high) = (way[0], way[0])
+    for point in way {
+        low = [std.num.min(low[0], point[0]), std.num.min(low[1], point[1])]
+        high = [std.num.max(high[0], point[0]), std.num.max(high[1], point[1])]
+    }
+    let (a, b) = (to_world(low), to_world(high))
+    [a[0] - margin, a[1] - margin, b[0] + margin, b[1] + margin]
+}
 
 /// How high a ribbon lies at a place: a little above the ground, on the copy of the map that is there.
-pub fn ribbon_height(heights: map.base.HeightField, x: f32, z: f32) -> f32 { sys.missing() }
+pub fn ribbon_height(heights: map.base.HeightField, x: f32, z: f32) -> f32 { heights.border_height_at_world(on_map(x, heights.width.to_f32()), z) + 0.01f32 }
+
+/// A place at most one map beyond an end, on the map itself.
+priv fn on_map(x: f32, width: f32) -> f32 { if x < 0.0f32 { x + width } else if x >= width { x - width } else { x } }
 
 /// How high point `at` of `count` lies, where a ribbon on the ground lies at `ground`. An arrow with a head has two more steps than points.
-pub fn Lift.height(lift: Lift, at: u64, count: u64, has_head: bool, ground: f32, rules: content.raids.RaidGraphicsDefines) -> f32 needs { sys.maths.C } { sys.missing() }
+pub fn Lift.height(lift: Lift, at: u64, count: u64, has_head: bool, ground: f32, rules: content.raids.RaidGraphicsDefines) -> f32 needs { sys.maths.C } {
+    let steps = count + (if has_head { 2u64 } else { 0u64 })
+    match lift {
+        .Ground => ground
+        .Arch(arch) => arch.at(at.to_f32() / steps.to_f32())
+        .Air(ends) => air_height(ends, at.to_i32(), steps.to_i32(), rules)
+        .Ballistic(ends) => ballistic_height(ends, at.to_i32(), steps.to_i32(), rules)
+    }
+}
 
 /// The arch of a paradrop over a way. None for fewer than two points.
-pub fn Arch.over(way: [[i64; 2]], heights: map.base.HeightField, rules: OrderDefines) -> Option<Arch> { sys.missing() }
+@overflow(wrap)
+pub fn Arch.over(way: [[i64; 2]], heights: map.base.HeightField, rules: OrderDefines) -> Option<Arch> {
+    if way.len() < 2 { return .None }
+    let (first, last) = (way[0], way[way.len() - 1])
+    let (x, z) = (first[0] - last[0], first[1] - last[1])
+    let length = root_of(x * x + z * z).to_i32().to_f32() / 100000.0f32
+    .Some(Arch { first: ground_at(heights, first), last: ground_at(heights, last), height: (length * rules.paradrop_height_to_length).min(rules.paradrop_height_most) })
+}
+
+priv fn ground_at(heights: map.base.HeightField, point: [i64; 2]) -> f32 {
+    let at = to_world(point)
+    heights.native_height(on_map(at[0], heights.width.to_f32()), at[1])
+}
 
 /// How high it is at a share of its way, for the letters along it.
-pub fn Arch.at(arch: Arch, share: f32) -> f32 needs { sys.maths.C } { sys.missing() }
+pub fn Arch.at(arch: Arch, share: f32) -> f32 needs { sys.maths.C } { arch.first + (arch.last - arch.first) * share + sys.maths.C.sin(share * std.f32.PI) * arch.height }

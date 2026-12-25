@@ -39,7 +39,7 @@ def lines_of(side, args, stack, cache, kept=None):
         kept.mkdir(parents=True, exist_ok=True)
         env["M1_CACHE"] = str(kept)
     command = [*wine, given.rust if side == "rust" else given.blood, args[0], given.game, f"{given.stacks}/{stack}", str(cache), str(out), *args[1:]]
-    subprocess.run(command, env=env, check=True, timeout=3000, stdout=subprocess.DEVNULL)
+    subprocess.run(command, env=env, check=True, timeout=1500, stdout=subprocess.DEVNULL)
     data, at, found = out.read_bytes(), 0, []
     while at < len(data):
         length, = struct.unpack_from("<I", data, at)

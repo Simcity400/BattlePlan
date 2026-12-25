@@ -1,0 +1,190 @@
+/// The card of an ability that a leader uses.
+namespace map.cards
+
+/// `country` and `ordinal` name the ability among those that are running.
+fn Desk.ability_card(desk: Desk, ask: LandAsk, country: u32, ordinal: u32, mut voice: Voice, mut out: map.base.Tooltip) {
+    let commander = try desk.first_commander(ask.members)
+    if why_of(commander) is .Some(why) {
+        miss(mut out, "ability commander", why)
+        return
+    }
+    let .Ok(.Some(leader)) = commander else { return }
+    let reference = leader.id.to_u64() << 32 | leader.reference_type.to_u64()
+    let running = try desk.running_ability(country, ordinal)
+    if why_of(running) is .Some(why) {
+        miss(mut out, "ability definition", why)
+        return
+    }
+    let .Ok(row) = running else { return }
+    let known = try desk.ability_definition(row.token)
+    if why_of(known) is .Some(why) {
+        miss(mut out, "ability definition", why)
+        return
+    }
+    let .Ok(definition) = known else { return }
+    desk.put(mut out, false, "ability name", try desk.ability_name(definition.name))
+    out.title = map.base.with_newlines(out.title, 1)
+    // Whether the ability says what it does: nothing when nobody knows.
+    let speaks: Option<bool> = .None
+    let owner = try desk.slot(leader.owner)
+    let described: Result<script.effects.Description, content.Refused> = if owner is .Ok(slot) { try voice.ability(desk, definition, slot, reference) } else { .Err(refused(why_of(owner) ?? "")) }
+    match described {
+        .Err(refusal) => miss(mut out, "ability description", refusal.why)
+        .Ok(own) => {
+            speaks = if !own.text.is_empty() { .Some(true) } else if own.refusals.is_empty() { .Some(false) } else { .None }
+            own.refusals.for_each { why, count => add_refusals(mut out, "counter ability description: $why", count) }
+            desk.put(mut out, false, "ability description", .Ok(own.text.clone()))
+        }
+    }
+    let staff: Result<str, content.Refused> = if speaks == .Some(false) { .Ok("") } else { try desk.communications(leader) }
+    desk.put(mut out, true, "ability prose", try desk.say_key(definition.description))
+    desk.ability_end(staff, speaks, leader, reference, row.token, mut out)
+}
+fn Desk.say_key(desk: Desk, key: [u8]) -> str fails { content.Refused } { desk.texts().localise_with(key, []) catch { why => fail refused(why.why()) } }
+priv fn Desk.ability_name(desk: Desk, key: [u8]) -> str fails { content.Refused } { desk.say("ABILITY_TOOLTIP_NAME", [("NAME", .Text(desk.say_key(key)?))])? }
+fn Desk.ability_definition(desk: Desk, token: [u8]) -> view content.units.abilities.Definition from { desk } fails { content.Refused } {
+    let .Some(own) = lent(desk.cards.abilities)?.definition(token) else { fail refused("ability ${std.text.from_utf8_lossy(token)} is absent from the recorded content stack") }
+    own
+}
+
+/// What stands below: how far the leader is from his staff, and how much later units got of it.
+priv fn Desk.ability_end(desk: Desk, staff: Result<str, content.Refused>, speaks: Option<bool>, leader: record.tables.domains.intelligence.UnitLeaderRow, reference: u64, token: [u8], mut out: map.base.Tooltip) {
+    match staff {
+        .Err(refusal) => miss(mut out, "ability communications", refusal.why)
+        .Ok(text) => {
+            if speaks != .Some(true) && !text.is_empty() { miss(mut out, "ability communications", "native description's nonempty gate is unavailable") } else if desk.objection(text) is .Some(why) { miss(mut out, "ability communications", why) } else if !text.is_empty() {
+                out.title = "${map.base.with_newlines(out.title, 1)}$text"
+            }
+        }
+    }
+    let late = try desk.late_join(reference, leader, token)
+    match late {
+        .Err(refusal) => miss(mut out, "ability late join", refusal.why)
+        .Ok(multiplier) => if multiplier != ONE {
+            let line = try desk.say("ABILITY_TOOLTIP_LATE_JOINER_MULT", [("MULT", .Fixed5(ONE.wrapping_sub(multiplier)))])
+            match line {
+                .Err(refusal) => miss(mut out, "ability late join", refusal.why)
+                .Ok(text) => if desk.objection(text) is .Some(why) { miss(mut out, "ability late join", why) } else { out.title = "${map.base.with_newlines(out.title, 2)}$text" }
+            }
+        }
+    }
+    if !out.body.is_empty() { out.title = trimmed_end(out.title) }
+}
+
+/// Who leads the group of the first unit.
+priv fn Desk.first_commander(desk: Desk, members: [u64]) -> Option<record.tables.domains.intelligence.UnitLeaderRow> fails { content.Refused } {
+    if members.is_empty() { return .None }
+    let group = desk.division(members[0])?.orders_group
+    if group == 0 { return .None }
+    let reference = desk.orders_group(group)?.leader
+    if reference == 0 { return .None }
+    .Some(desk.leader(reference)?)
+}
+priv fn Desk.running_ability(desk: Desk, country: u32, ordinal: u32) -> record.tables.domains.intelligence.ActiveAbilityRow fails { content.Refused } {
+    present(told(try desk.frame().find<record.tables.domains.intelligence.ActiveAbilityRow>(record.derive.pair_key(country, ordinal)))?, "ActiveAbilities row $country:$ordinal is absent")?
+}
+priv fn formation_of(leader: record.tables.domains.intelligence.UnitLeaderRow) -> u64 fails { content.Refused } {
+    let read = told(try leader.formation_reference.require("UnitLeaders.formation_reference"))?.to_owned()
+    present(read, "UnitLeaders.formation_reference was unreadable when recorded")?
+}
+
+/// How many divisions the leader's formation counts, through all groups below it.
+priv fn Desk.formation_count(desk: Desk, leader: record.tables.domains.intelligence.UnitLeaderRow) -> i32 fails { content.Refused } {
+    let top = formation_of(leader)?
+    if top == 0 { return 0 }
+    let total = 0i32
+    // The groups that are open above the one that is looked at, and what is still to do.
+    let open: Vec<u64> = []
+    let left: Vec<(u64, bool)> = [(top, false)]
+    while (try left.pop()).ok() is .Some((reference, done)) {
+        if done {
+            open.truncate(open.len() - 1)
+            continue
+        }
+        if open.contains(reference) { fail refused("CountFormationDivisions has a recursive group cycle at $reference") }
+        open.push(reference)
+        left.push((reference, true))
+        if desk.orders_group(reference)?.is_army_group != 0 {
+            let children = desk.members_of<record.tables.domains.land.ArmyGroupMemberRow>(reference)?
+            for at in 0..children.len() { left.push((children[children.len() - 1 - at].child, false)) }
+            continue
+        }
+        for row in desk.members_of<record.tables.domains.land.OrdersGroupMemberRow>(reference)? {
+            let read = told(try desk.template_icon(desk.division(row.unit)?.template)?.formation_division_count.require("DivisionTemplateIcons.formation_division_count"))?.to_owned()
+            total = total.wrapping_add(present(read, "DivisionTemplateIcons.formation_division_count was unreadable when recorded")?)
+        }
+    }
+    total
+}
+/// The rows of a group in a table that goes by group and place.
+priv fn Desk.members_of<T: record.rows.Row + record.derive.Tabled>(desk: Desk, group: u64) -> Vec<T> from {} fails { content.Refused } {
+    told(try desk.frame().between<T>(record.file.Key { high: group >> 32, low: group << 32 }, record.file.Key { high: group >> 32, low: group << 32 | 0xffff_ffff }))?
+}
+
+/// How the way to his staff weakens what the leader does.
+priv fn Desk.communications(desk: Desk, original: record.tables.domains.intelligence.UnitLeaderRow) -> str fails { content.Refused } {
+    let found = desk.communication_leader(original)?
+    let .Some(leader) = found else { return "" }
+    if leader.category.to_u32() >= 2 { return "" }
+    let features = desk.all<record.tables.domains.presentation.SimulationFeatureRow>()?
+    if features.is_empty() { fail refused("SimulationFeatures singleton is absent") }
+    if features[0].dlc_mask & game.values.native.dlc_feature.THUNDER_AT_OUR_GATES == 0 { return "" }
+    let reference = formation_of(leader)?
+    if reference == 0 { return "" }
+    let group = desk.orders_group(reference)?
+    if group.is_army_group != 0 { return "" }
+    if group.leader == 0 || group.hq_provider == 0 { return desk.communication_text(answered(desk.cards.no_staff_scaling)?, true)? }
+    for table in [record.tables.Table.ArmyOrders, .ArmyOrderPlans, .OrdersGroupPlans] { desk.whole(table)? }
+    let kind = desk.root_order_type(group.hq_provider, group)?
+    if kind != .Some(2) && kind != .Some(3) { return "" }
+    let input = desk.group_input(reference)?
+    let field = if kind == .Some(2) { "OrdersGroupCounterInputs.hq_distance" } else { "OrdersGroupCounterInputs.invasion_source_distance" }
+    let read = told(try (if kind == .Some(2) { input.hq_distance } else { input.invasion_source_distance }).require(field))?.to_owned()
+    let distance = present(read, "$field was unreadable when recorded")?
+    let steps = lent(desk.cards.staff_scaling)?
+    if steps.is_empty() { fail refused("NMilitary.ABILITY_COMMS_SCALING is empty; native lookup has no final entry") }
+    desk.communication_text(if distance >= 0 && distance.to_u64() < steps.len() { steps[distance.to_u64()] } else { steps[steps.len() - 1] }, false)?
+}
+priv fn Desk.communication_text(desk: Desk, multiplier: i64, without_staff: bool) -> str fails { content.Refused } {
+    if multiplier == ONE { return "" }
+    let value = desk.say("COMMS_MULT_TEXT", [("MULT", .Fixed5(multiplier.wrapping_sub(ONE)))])?
+    desk.say(if without_staff { "COMMS_MULT_NO_HQ" } else { "COMMS_MULT" }, [("MULT_TEXT", .Text(value))])?
+}
+/// The commander behind the character of a leader.
+priv fn Desk.communication_leader(desk: Desk, original: record.tables.domains.intelligence.UnitLeaderRow) -> Option<record.tables.domains.intelligence.UnitLeaderRow> fails { content.Refused } {
+    if original.character_type == 0 && original.character_id == 0 { return .None }
+    let mine = [row.clone() for row in desk.all<record.tables.domains.intelligence.UnitLeaderRow>()? if row.character_id == original.character_id]
+    if mine.len() > 1 { fail refused("character ${original.character_id} has more than one unit leaders row, and a character holds one direct unit leader") }
+    if mine.len() == 1 { return .Some(mine[0].clone()) }
+    let found = desk.maybe<record.tables.domains.intelligence.CharacterOperativeRow>(original.character_id.to_u64())?
+    let .Some(referenced) = found else { return .None }
+    if !referenced.resolved || referenced.category.to_u32() >= 2 { return .None }
+    fail refused("the character's referenced leader has no recorded army formation operands")
+}
+/// The kind of the first order that a division follows in its group or the one above. Nothing without any.
+priv fn Desk.root_order_type(desk: Desk, division: u64, group: record.tables.domains.land.OrdersGroupRow) -> Option<i32> fails { content.Refused } {
+    let unknown = "HQ member's root order is unavailable"
+    for holder in [group.handle, group.parent] {
+        if holder == 0 { return .None }
+        let plan = desk.row<record.tables.domains.land.OrdersGroupPlanRow>(holder, unknown)?
+        for instance in plan.primary_orders {
+            let key = record.file.Key { high: holder >> 32, low: holder << 32 | instance.to_u64() }
+            let order = present(told(try desk.frame().find<record.tables.domains.land.ArmyOrderPlanRow>(key))?, unknown)?
+            if !order.assigned_divisions.contains(division) { continue }
+            return .Some(present(told(try desk.frame().find<record.tables.domains.land.ArmyOrderRow>(key))?, unknown)?.order_type)
+        }
+    }
+    .None
+}
+
+/// How much of the ability counts for a formation that has grown since: all of it, or the share that it began with.
+priv fn Desk.late_join(desk: Desk, reference: u64, leader: record.tables.domains.intelligence.UnitLeaderRow, token: [u8]) -> i64 fails { content.Refused } {
+    let owner = desk.slot(leader.owner)?
+    for row in desk.all<record.tables.domains.intelligence.ActiveAbilityRow>()? {
+        if row.caster != .Some(reference) || row.token.view_of() != token || desk.slot(row.country)? != owner { continue }
+        let count = if leader.category.to_u32() < 2 { desk.formation_count(leader)? } else { 1 }
+        return late_join_share(row.division_count, count)
+    }
+    ONE
+}
+fn late_join_share(first: i32, now: i32) -> i64 { std.num.min(first.to_i64().wrapping_mul(10_000_000_000) / (std.num.max(now, 1).to_i64() * ONE), ONE) }

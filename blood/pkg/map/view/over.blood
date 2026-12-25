@@ -65,7 +65,7 @@ pub enum HudKey {
 }
 
 /// Whether the interface may be drawn this large: a number within what the settings offer.
-pub fn is_ui_scale(scale: f32) -> bool { sys.missing() }
+pub fn is_ui_scale(scale: f32) -> bool { scale.is_finite() && content.settings.protocol.MAP_UI_SCALE.0 <= scale && scale <= content.settings.protocol.MAP_UI_SCALE.1 }
 
 /// A point of the picture in pixels of the interface. The size of a picture in them is `map.gui.sprites.extent_of`.
 pub fn to_interface(point: [f32; 2], scale: f32) -> [f32; 2] { [point[0] / scale, point[1] / scale] }

@@ -113,7 +113,7 @@ priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<g
     frame.put(held_of(texts.given.world, .LexicalTokens, rows.lexical_tokens))
     frame.put(held_of(texts.given.world, .SimulationFeatures, rows.simulation_features))
     let registry = record.derive.modifiers.Registry.read(frame) catch { why => fail from_rows(why) }
-    let .Some(statics) = texts.content.statics.value else { fail refused(texts.content.statics.why.clone() ?? "") }
+    let statics = lent(texts.content.statics, "")?
     let found: Vec<record.derive.modifiers.PowerSource> = []
     for source in sources {
         let key = std.text.from_utf8_slice(content.parser.c_string(source)) catch { std.Malformed { .. } => fail refused("static modifier ${lossy(source)} is not UTF-8") }
@@ -131,9 +131,9 @@ priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<g
 /// What the range that the balance is in brings with it.
 priv fn Texts.range_property(texts: Texts, mut x: Expander, slot: u32, held: record.tables.domains.politics.PowerBalanceRow, word: str, asked: BalanceProperty) -> Property fails { content.Refused } {
     let registry = texts.modifiers_by_name(word)?
-    let .Some(balances) = texts.names.balances else { fail refused("$word: the balances of power were not read for this hour") }
-    if balances.database.why is .Some(why) { fail refused("$word: $why") }
-    let .Some(all) = balances.database.value else { return .Text("") }
+    let balances = texts.names.balances_of(word)?
+    if balances.database.why is .None && balances.database.value is .None { return .Text("") }
+    let all = lent(balances.database, "") catch { content.Refused { why } => fail refused("$word: $why") }
     let found = all.range(held.balance, held.active_range) catch { content.Refused { why } => fail refused("$word: $why") }
     let .Some(range) = found else { return .Text("") }
     let (section, text): (str, str) = match asked {
@@ -145,6 +145,9 @@ priv fn Texts.range_property(texts: Texts, mut x: Expander, slot: u32, held: rec
     if text.is_empty() { return .Text("") }
     let whole = texts.localised_with(section, [("DESC", .Text(text))])?
     .Aside(Aside { text: whole, this: .Country(slot), name: word.clone(), lined: true })
+}
+priv fn Names.balances_of(names: Names, word: str) -> view Balances from { names } fails { content.Refused } {
+    if names.balances is .Some(held) { held } else { fail refused("$word: the balances of power were not read for this hour") }
 }
 /// The places of the hour's modifiers by their names in small letters.
 priv fn Texts.modifiers_by_name(texts: Texts, word: str) -> Map<Vec<u8>, u64> fails { content.Refused } {
@@ -226,9 +229,18 @@ priv fn Texts.range_effects(texts: Texts, mut x: Expander, slot: u32, effects: [
     if unsaid.len() > 0 { fail refused("$word: ${unsaid.len()} unsupported effect descriptions (${std.text.join(unsaid, ", ")}); their renderers are not implemented") }
     text
 }
-/// What effects do, in words. Unit S3 puts its descriptions here; `unsaid` takes the reason of every effect that can't be said.
-fn Texts.effects_described(_texts: Texts, mut _x: Expander, word: str, _effects: [content.parser.Item], _graph: script.triggers.EventScopes, mut _unsaid: Vec<str>) -> str fails { content.Refused } {
-    fail refused("$word: power balance effect describer is unavailable")
+/// What effects do, in words. `unsaid` takes the reason of every effect that can't be said, `x.missing` what was not read yet.
+priv fn Texts.effects_described(texts: Texts, mut x: Expander, word: str, effects: [content.parser.Item], graph: script.triggers.EventScopes, mut unsaid: Vec<str>) -> str fails { content.Refused } {
+    let .Some(lent) = texts.effects else { fail refused("$word: power balance effect describer is unavailable") }
+    let d = script.effects.Describer.new()
+    let told = try script.effects.Telling.of(texts, lent, word, texts.country).describe_inside(mut d, mut x, effects, graph, mut unsaid)
+    x.miss(d.missing)
+    told?
+}
+priv fn Expander.miss(mut x: Expander, missing: script.effects.Missing) {
+    for source in missing.sources { if !x.missing.sources.contains(source) { x.missing.sources.push(source) } }
+    for event in missing.events { if !x.missing.events.contains(event) { x.missing.events.push(event.clone()) } }
+    for table in missing.tables { if !x.missing.tables.contains(table) { x.missing.tables.push(table) } }
 }
 /// Rows of the triggers' world as a table of a frame, for the rules that read frames.
 priv fn held_of<T: record.rows.Row>(world: script.triggers.World, table: record.tables.Table, rows: [T]) -> record.derive.Held {

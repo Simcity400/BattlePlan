@@ -1,0 +1,239 @@
+/// Whose plans the viewing country sees when those of its friends are shown.
+namespace map.cards.plans
+
+/// What this file looks at.
+pub const ALLIED_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "country_array faction land_theatre_count" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+    record.derive.Reads { table: .SentVolunteers, columns: "" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "zero_war zero_subject" }
+    record.derive.Reads { table: .LandTheatres, columns: "owner ordinal volunteers_theatre" }
+]
+
+/// The slots whose plans are shown, the viewing country first, and why others are not.
+struct Friends { countries: Vec<u32>, refused: std.BTreeMap<str, u64> }
+
+/// A fact about two countries: known to be so, or not so unless something is missing.
+priv struct Couples { known: Vec<(u32, u32)>, missing: Option<str> }
+priv fn Couples.holds(own: Couples, a: u32, b: u32) -> bool fails { content.Refused } {
+    if own.known.contains((a, b)) { return true }
+    if own.missing is .Some(why) { fail map.cards.refused(why) }
+    false
+}
+priv fn slot_or_none(links: record.derive.Links, raw: u32) -> Option<u32> { if raw == 0 { .Some(0) } else { links.slot(raw) } }
+
+/// The pairs that are the two halves of the keys of a table.
+priv fn couples_of(frame: record.derive.Frame, links: record.derive.Links, table: record.tables.Table) -> Couples {
+    let out = Couples { known: [], missing: .None }
+    let lacking = "allied-plan ${table.name()} unavailable"
+    let .Some(held) = frame.table(table) else { return Couples { known: [], missing: .Some(lacking) } }
+    if !held.stand.has_rows() { return Couples { known: [], missing: .Some(lacking) } }
+    if held.stand != .Complete { out.missing = .Some(lacking) }
+    for key in held.keys {
+        if slot_or_none(links, (key.low >> 32).to_u32()) is .Some(a) && slot_or_none(links, key.low.to_u32()) is .Some(b) {
+            out.known.push((a, b))
+            out.known.push((b, a))
+        } else if out.missing is .None { out.missing = .Some("allied-plan ${table.name()} country missing from CountryLinks") }
+    }
+    out
+}
+
+/// By slot the faction, 0 where the recording contradicts itself.
+priv struct Rosters { known: Vec<(u32, u64)>, missing: Option<str> }
+priv const TORN_FACTION: str = "allied-plan FactionMembers has inconsistent faction identity"
+priv fn rosters_of(frame: record.derive.Frame, links: record.derive.Links) -> Rosters {
+    let out = Rosters { known: [], missing: .None }
+    let lacking = "allied-plan FactionMembers unavailable"
+    let read = try frame.available<record.tables.domains.world.FactionMemberRow>()
+    let .Ok(found) = read else { return Rosters { known: [], missing: .Some(lacking) } }
+    if !found.complete { out.missing = .Some(lacking) }
+    for row in found.rows {
+        let .Some(slot) = slot_or_none(links, row.country) else {
+            if out.missing is .None { out.missing = .Some("allied-plan FactionMembers country missing from CountryLinks") }
+            continue
+        }
+        if out.known.find_index({ own => own.0 == slot }) is .Some(at) { if out.known[at].1 != row.faction { out.known[at] = (slot, 0) } } else { out.known.push((slot, row.faction)) }
+    }
+    out
+}
+priv fn Rosters.of(own: Rosters, slot: u32) -> Option<u64> fails { content.Refused } {
+    if own.known.find_index({ held => held.0 == slot }) is .Some(at) {
+        if own.known[at].1 == 0 { fail map.cards.refused(TORN_FACTION) }
+        return .Some(own.known[at].1)
+    }
+    if own.missing is .Some(why) { fail map.cards.refused(why) }
+    .None
+}
+priv fn Rosters.agree(own: Rosters, a: u32, b: u32) -> bool fails { content.Refused } {
+    let .Some(faction) = own.of(a)? else { return false }
+    own.of(b)? == .Some(faction)
+}
+
+/// The countries to which volunteers of ours were sent.
+priv struct Hosts { known: Vec<u32>, missing: Option<str> }
+priv fn hosts_of(frame: record.derive.Frame, links: record.derive.Links, ours: u32) -> Hosts fails { content.Refused } {
+    let lacking = "allied-plan SentVolunteers count unavailable"
+    let .Some(sent) = frame.table(.SentVolunteers) else { fail map.cards.refused(lacking) }
+    if !sent.stand.has_rows() { fail map.cards.refused(lacking) }
+    let (some_of_ours, some_unknown) = (false, false)
+    for key in sent.keys {
+        let owner = slot_or_none(links, (key.low >> 32).to_u32())
+        if owner == .Some(ours) { some_of_ours = true }
+        if owner is .None { some_unknown = true }
+    }
+    if !some_of_ours {
+        if sent.stand != .Complete { fail map.cards.refused(lacking) }
+        if some_unknown { fail map.cards.refused("allied-plan SentVolunteers owner missing from CountryLinks") }
+        return Hosts { known: [], missing: .None }
+    }
+    let unread = "allied-plan volunteer theatre roster unavailable"
+    let theatres = map.cards.told(try frame.available<record.tables.domains.land.LandTheatreRow>())?
+    if !theatres.complete && theatres.rows.is_empty() { fail map.cards.refused(unread) }
+    let out = Hosts { known: [], missing: if theatres.complete { .None } else { .Some(unread) } }
+    for theatre in theatres.rows {
+        if theatre.volunteers_theatre == 0 { continue }
+        let owner = slot_or_none(links, theatre.owner)
+        if owner is .None {
+            if out.missing is .None { out.missing = .Some("allied-plan volunteer theatre owner missing from CountryLinks") }
+            continue
+        }
+        if owner != .Some(ours) { continue }
+        if links.slot(theatre.volunteers_theatre.to_u32()) is .Some(host) { out.known.push(host) } else if out.missing is .None { out.missing = .Some("allied-plan volunteer theatre host missing from CountryLinks") }
+    }
+    out
+}
+
+/// The row about the country without a number. `unread` and `absent` are told where it is not there.
+priv fn reserved(frame: record.derive.Frame, unread: str, absent: str) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { content.Refused } {
+    if !frame.is_complete(.ReservedCountryNaming) { fail map.cards.refused(unread) }
+    map.cards.present(map.cards.told(try frame.single<record.tables.domains.presentation.ReservedCountryNamingRow>())?, absent)?
+}
+/// All countries, in the game's order.
+priv fn all_countries(frame: record.derive.Frame) -> Vec<u32> fails { content.Refused } {
+    let row = reserved(frame, "reserved country naming native lists are unavailable this hour", "reserved country naming has no singleton row for native country lists")?
+    match row.country_array {
+        .Value(.Some(list)) => list.clone()
+        .Value(.None) => fail map.cards.refused("country array of reserved country naming capture refused")
+        .NotRecorded => fail map.cards.refused("country array of reserved country naming not recorded")
+    }
+}
+
+/// Whether we see the plans of the country without a number.
+priv fn sees_nobody(frame: record.derive.Frame, links: record.derive.Links, ours: u32, factions: Rosters) -> bool fails { content.Refused } {
+    let unread = "allied-plan reserved-country CountryCounterInputs unavailable"
+    if !frame.is_complete(.CountryCounterInputs) { fail map.cards.refused(unread) }
+    let raws: Vec<u32> = []
+    if frame.table(.CountryCounterInputs) is .Some(held) { for key in held.keys { if links.slot(key.low.to_u32()) == .Some(ours) { raws.push(key.low.to_u32()) } } }
+    if raws.is_empty() { fail map.cards.refused("allied-plan reserved-country viewer operands missing") }
+    if raws.len() > 1 { fail map.cards.refused("allied-plan reserved-country viewer operands duplicated") }
+    let row = map.cards.present(map.cards.told(try frame.find_by<record.tables.domains.presentation.CountryCounterInputRow>(raws[0].to_u64()))?, unread)?
+    let war = map.cards.present(map.cards.told(try row.zero_war.require("CountryCounterInputs.zero_war"))?.to_owned(), "CountryCounterInputs.zero_war capture refused")?
+    if war[0] > 1 || (war[0] == 0 && war[1] != 0) { fail map.cards.refused("CountryCounterInputs.zero_war has invalid native presence") }
+    if war[0] != 0 && war[1] == 0 { return false }
+    let faction = try shares_nobodys_faction(frame, ours, factions)
+    if faction == .Ok(true) { return true }
+    let subject = try is_nobodys_subject(row)
+    if subject == .Ok(true) { return true }
+    if faction is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    if subject is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    false
+}
+priv fn shares_nobodys_faction(frame: record.derive.Frame, ours: u32, factions: Rosters) -> bool fails { content.Refused } {
+    let .Some(own) = factions.of(ours)? else { return false }
+    let row = reserved(frame, "allied-plan reserved faction table unavailable", "allied-plan reserved faction singleton missing")?
+    let theirs = map.cards.present(map.cards.told(try row.faction.require("ReservedCountryNaming.faction"))?.to_owned(), "ReservedCountryNaming.faction capture refused")?
+    own != 0 && theirs == own
+}
+priv fn is_nobodys_subject(row: record.tables.domains.presentation.CountryCounterInputRow) -> bool fails { content.Refused } {
+    let subject = map.cards.present(map.cards.told(try row.zero_subject.require("CountryCounterInputs.zero_subject"))?.to_owned(), "CountryCounterInputs.zero_subject capture refused")?
+    let wanted = game.values.fixed_tokens.FixedToken.SubjectRelation.id()
+    if subject.parties is .Some(parties) {
+        if subject.relation_type != .Some(wanted) { fail map.cards.refused("CountryCounterInputs.zero_subject has inconsistent native branches") }
+        if parties[0] == .Some(0) || parties[1] == .Some(0) { return true }
+        if parties[0] is .None || parties[1] is .None { fail map.cards.refused("CountryCounterInputs.zero_subject parties incomplete") }
+        return false
+    }
+    if subject.relation_type == .Some(wanted) { fail map.cards.refused("CountryCounterInputs.zero_subject has inconsistent native branches") }
+    false
+}
+/// Whether the theatres of the country without a number are all there.
+priv fn check_nobodys_theatres(frame: record.derive.Frame) fails { content.Refused } {
+    if !frame.is_complete(.LandTheatres) { fail map.cards.refused("allied-plan admitted reserved-country theatre roster unavailable") }
+    let rows = map.cards.told(try frame.complete<record.tables.domains.land.LandTheatreRow>())?
+    let row = reserved(frame, "allied-plan reserved theatre certificate unavailable", "allied-plan reserved theatre certificate singleton missing")?
+    let count = map.cards.present(map.cards.told(try row.land_theatre_count.require("ReservedCountryNaming.land_theatre_count"))?.to_owned(), "ReservedCountryNaming.land_theatre_count capture refused")?
+    let (places, sound): (Vec<u32>, bool) = ([], true)
+    for theatre in rows {
+        if theatre.owner != 0 { continue }
+        if theatre.id == 0 || places.contains(theatre.ordinal) { sound = false }
+        places.push(theatre.ordinal)
+    }
+    places.sort()
+    if places.len() != count.to_u64() { sound = false }
+    for at in 0..places.len() { if places[at].to_u64() != at { sound = false } }
+    if !sound { fail map.cards.refused("allied-plan reserved-country theatre certificate mismatch") }
+}
+
+fn Friends.only(ours: u32) -> Friends { Friends { countries: [ours], refused: std.BTreeMap.new() } }
+priv fn Friends.refuse(mut friends: Friends, why: str) {
+    let before = friends.refused.get_cloned(why) ?? 0
+    friends.refused.insert(why.clone(), before + 1)
+}
+/// Goes through all countries in the game's order. `frame` holds `ALLIED_READS`.
+fn Friends.read(frame: record.derive.Frame, links: record.derive.Links, ours: u32) -> Friends {
+    let out = Friends.only(ours)
+    let all = try all_countries(frame)
+    if all is .Err(refusal) { out.refuse(refusal.why) }
+    let .Ok(countries) = all else { return out }
+    let (wars, subjects, factions) = (couples_of(frame, links, .WarRelations), couples_of(frame, links, .Subjects), rosters_of(frame, links))
+    let hosts = try hosts_of(frame, links, ours)
+    for at in 1..std.num.max(countries.len(), 1) {
+        let raw = countries[at]
+        if raw == 0 {
+            if ours == 0 { continue }
+            let seen = try sees_nobody(frame, links, ours, factions)
+            if seen is .Err(refusal) { out.refuse(refusal.why) }
+            if seen != .Ok(true) { continue }
+            let whole = try check_nobodys_theatres(frame)
+            if whole is .Err(refusal) { out.refuse(refusal.why) } else { out.countries.push(0) }
+            continue
+        }
+        let .Some(target) = links.slot(raw) else {
+            out.refuse("allied-plan country occurrence missing from CountryLinks")
+            continue
+        }
+        if target == ours { continue }
+        let shared = try shares_plans(wars, subjects, factions, ours, target)
+        if shared == .Ok(true) {
+            out.countries.push(target)
+            continue
+        }
+        let volunteer: Result<bool, content.Refused> = if raw.to_i32() > 0 { try sends_volunteers(hosts, target) } else { .Ok(false) }
+        if volunteer == .Ok(true) {
+            out.countries.push(target)
+            continue
+        }
+        if shared is .Err(refusal) { out.refuse(refusal.why) }
+        if volunteer is .Err(refusal) { out.refuse(refusal.why) }
+    }
+    out
+}
+priv fn shares_plans(wars: Couples, subjects: Couples, factions: Rosters, ours: u32, target: u32) -> bool fails { content.Refused } {
+    if wars.holds(ours, target)? { return false }
+    let faction = try factions.agree(ours, target)
+    if faction == .Ok(true) { return true }
+    let subject = try subjects.holds(ours, target)
+    if subject == .Ok(true) { return true }
+    if faction is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    if subject is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    false
+}
+priv fn sends_volunteers(hosts: Result<Hosts, content.Refused>, target: u32) -> bool fails { content.Refused } {
+    if hosts is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    let .Ok(own) = hosts else { return false }
+    if own.known.contains(target) { return true }
+    if own.missing is .Some(why) { fail map.cards.refused(why) }
+    false
+}

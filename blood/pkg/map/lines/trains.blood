@@ -1,13 +1,1061 @@
 /// The figures of supply trains. Unit M7 writes it.
+///
+/// An hour has a `TrainPlan`: on which ways the trains of the viewing country run, how often they leave, and what each is made of. Which
+/// trains are under way is no recorded fact. A view lets them leave by the plan and by its own clock (`TrainsShown`).
 namespace map.lines
 
 /// What it holds of the game's files, and on the card.
-pub struct Trains {}
+pub struct Trains {
+    pub library: map.models.Library
+    pub art: map.models.Art
+    rules: TrainRules
+    cultures: std.BTreeSet<str>
+    database: content.gui.train_gfx.Database
+    /// By place in `database.wagons` its model and how far that one is seen. None for one without a model.
+    wagon_models: Vec<Option<u32>>
+    reaches: Vec<Option<map.models.Reach3>>
+    longest_wagon: f32
+    equipment: EquipmentNames
+}
 
-pub fn Trains.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Trains needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// What trains need to know of the kinds of equipment.
+struct EquipmentNames {
+    /// By its name in small letters the place of a kind, which counts for the other two.
+    places: Map<Vec<u8>, u64> = Map.new()
+    names: Vec<Result<str, str>> = []
+    archetypes: Vec<Option<u64>> = []
+}
+
+/// What the game's rules say of trains.
+@derive(Copy, Eq)
+struct TrainRules {
+    /// How far a train comes in a second.
+    speed: f32
+    /// The least and the most between two departures, in thousandths of a second.
+    timetable: [i32; 2]
+    /// The least and the most wagons.
+    wagons: [i32; 2]
+}
+
+/// The game counts the wagons of a train in sixteen bits.
+priv const MOST_WAGONS: i32 = 65535
+
+priv fn TrainRules.read(rules: content.defines_values.Defines) -> TrainRules fails { content.Failure } {
+    let speed = rules.number("NGraphics", "TRAIN_MAP_SPEED")?.to_f32()
+    if !(speed.is_finite() && speed > 0.0f32) {
+        let shown = ""
+        game.text.push_display_f32(mut shown, speed)
+        fail content.Failure.invalid("NDefines.NGraphics.TRAIN_MAP_SPEED $shown is not a positive speed; a stationary or reversing train fleet is not supported")
+    }
+    let table = rules.numbers("NGraphics", "TUNNELBANA_TIMETABLE")?
+    if table.is_empty() { fail content.Failure.invalid("NDefines.NGraphics.TUNNELBANA_TIMETABLE is empty") }
+    let (first, last) = (table[0].trunc(), table[table.len() - 1].trunc())
+    let (least, most) = (std.i32.MIN.to_f64(), std.i32.MAX.to_f64())
+    if !(first >= least && first <= most && last >= least && last <= most) { fail content.Failure.invalid("NDefines.NGraphics.TUNNELBANA_TIMETABLE first and last entries must be finite numbers within 32-bit signed integer range") }
+    let timetable = [std.num.min(first.to_i32(), last.to_i32()), std.num.max(first.to_i32(), last.to_i32())]
+    if timetable[0] < 1 { fail content.Failure.invalid("NDefines.NGraphics.TUNNELBANA_TIMETABLE [${timetable[0]}, ${timetable[1]}] allows a non-positive interval, which is not supported") }
+    let one = std.num.max(rules.int32("NGraphics", "MIN_TRAIN_WAGON_COUNT")?, 1)
+    let other = std.num.max(rules.int32("NGraphics", "MAX_TRAIN_WAGON_COUNT")?, 1)
+    let wagons = [std.num.min(one, other), std.num.max(one, other)]
+    if wagons[1] >= MOST_WAGONS { fail content.Failure.invalid("NDefines.NGraphics.MAX_TRAIN_WAGON_COUNT ${wagons[1]} is beyond the supported $MOST_WAGONS cars") }
+    TrainRules { speed, timetable, wagons }
+}
+
+/// In how many seconds the next train leaves.
+fn TrainRules.interval(rules: TrainRules, random: u32) -> f64 {
+    let (least, most) = (rules.timetable[0].to_i64(), rules.timetable[1].to_i64())
+    (least + (random & 0x7fff_ffff).to_i64() % (most - least + 1)).to_f64() / 1000.0
+}
+
+/// How many wagons a train has with its engine, but without the one that always comes last.
+fn TrainRules.length(rules: TrainRules, random: u32) -> u64 {
+    let (least, most) = (rules.wagons[0].to_i64(), rules.wagons[1].to_i64())
+    (least + 1 + (random & 0x7fff_ffff).to_i64() % (most - least + 1)).to_u64()
+}
+
+pub fn Trains.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Trains needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let layers = basis.layers()
+    let read = layers.artwork("supply trains") { stack => try read_trains(basis, stack) }
+    let trains: Trains = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    errdefer trains.release()
+    let every = Vec.from_fn(trains.library.models.len()) { at => at.to_u32() }
+    trains.art.bring(mut trains.library, layers.presentation(), basis.decode, given.card, mut uploads, "supply trains", every)?
+    trains
+}
+
+/// All of it but what lies on the card. What is wrong with single wagons nobody is told, as in the Rust app: a train without them runs all
+/// the same.
+priv fn read_trains(basis: map.world.Basis, stack: content.layers.Layers) -> Trains needs { map.world.Loading } fails { content.Failure } {
+    let rules = TrainRules.read(basis.rules_for(stack))?
+    let shelf = map.models.Shelf.of(basis, stack)?
+    let tags: Set<str> = Set.new()
+    let index = content.names.country_tags.country_tag_index(stack)?
+    index.files.for_each { tag, _ => let _ = tags.insert(tag.clone()) }
+    let cultures = content.gui.train_gfx.cultures(stack)?
+    let database = content.gui.train_gfx.Database.read(stack, content.gui.train_gfx.Registries { tags, cultures, roster: shelf.models.roster })?
+    let equipment = EquipmentNames.of(basis.names.equipment)?
+    let library = map.models.Library.new()
+    let unsaid: Vec<str> = []
+    let names: Vec<str> = [wagon.entity.clone() for wagon in database.wagons]
+    library.add(shelf, names, mut unsaid)?
+    let wagon_models = [library.place(wagon.entity) for wagon in database.wagons]
+    let reaches: Vec<Option<map.models.Reach3>> = Vec.with_capacity(wagon_models.len())
+    let longest: f32 = 0.0f32
+    for at in 0..wagon_models.len() {
+        let wagon: view content.gui.train_gfx.Wagon = database.wagons[at]
+        longest = longest.max(wagon.length)
+        reaches.push(if wagon_models[at] is .Some(model) { .Some(map.models.Reach3.of(library.models[model.to_u64()], wagon.scale, wagon.shift)) } else { .None })
+    }
+    Trains { library, art: map.models.Art {}, rules, cultures, database, wagon_models, reaches, longest_wagon: longest, equipment }
+}
+
+priv fn EquipmentNames.of(equipment: content.names.equipment.Database) -> EquipmentNames fails { content.Failure } {
+    equipment.complete()?
+    let out = EquipmentNames {}
+    for own in equipment.equipment {
+        if equipment.get(own.name) is .Some(at) { let _ = out.places.insert(small_letters(own.name), at) }
+        let name = try own.name_str()
+        out.names.push(match move name {
+            .Ok(said) => .Ok(said)
+            .Err(refused) => .Err("equipment ${std.text.from_utf8_lossy(own.name)} cannot be named: ${refused.why()}")
+        })
+        out.archetypes.push(own.archetype)
+    }
+    out
+}
+fn small_letters(name: [u8]) -> Vec<u8> { content.parser.lower(content.parser.c_string(name)) }
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Trains.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Trains.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let basis = given.basis
+    let read = basis.layers().artwork("supply trains") { stack => try read_trains(basis, stack) }
+    match move read {
+        .Ok(own) => own.library.programs(.Trains)
+        .Err(failure) => fail failure
+    }
+}
 
 /// Gives back what it holds on the card.
-pub fn Trains.release(part: Trains) needs { wgpu.Gpu } { sys.missing() }
+pub fn Trains.release(part: Trains) needs { wgpu.Gpu } { part.art.release() }
+
+/// A row of SupplyNodes. Its path is a stretch of `SupplyNodes.paths`.
+@derive(Copy, Eq)
+pub struct SupplyNode {
+    pub index: u32
+    pub province: u32
+    pub kind: u32
+    pub flag: u8
+    pub available: i64
+    pub consumed: i64
+    pub parent: i32
+    pub route_from: u16
+    pub route_to: u16
+    pub break_after: u8
+    pub first: u32
+    pub count: u32
+}
+
+priv fn SupplyNode.is_bend(node: SupplyNode) -> bool { node.index & record.tables.domains.land.SupplyNodeRow.VERTEX != 0 }
+
+/// How often trains leave for a node: by what it could still give, in whole steps. 0 for one that gets none.
+fn SupplyNode.weight(node: SupplyNode) -> i64 {
+    let spare = node.available.wrapping_sub(node.consumed)
+    // Kinds 0, 1, 4 and 5 have no trains.
+    if node.flag != 0 || node.kind & 0xffff_fffa == 0 || spare <= 0 { return 0 }
+    (spare / 100000 + (if spare % 100000 != 0 { 1 } else { 0 })).wrapping_mul(100000)
+}
+
+/// The nodes of a country, by their index.
+pub struct SupplyNodes {
+    pub nodes: Vec<SupplyNode> = []
+    pub paths: Vec<u32> = []
+}
+
+priv fn SupplyNodes.path(nodes: SupplyNodes, at: u64) -> [u32] from { nodes } {
+    let own = nodes.nodes[at]
+    nodes.paths.view_of()[own.first.to_u64()..own.first.to_u64() + own.count.to_u64()]
+}
+
+/// A row of TrainInventory.
+pub struct TrainInventory {
+    pub node_count: u32 = 0
+    pub allocations: Vec<record.tables.domains.land.TrainAllocation> = []
+    /// `controller_access` laid out: by slot of a country a byte that is not 0 where its land may be crossed.
+    pub access: Vec<u8> = []
+}
+
+/// How the country looks that a train was designed by.
+pub struct CreatorLooks {
+    pub original_tag_reference: record.rows.Recorded<Option<i32>>
+    pub original_tag: record.rows.Recorded<Option<Vec<u8>>>
+    pub graphical_culture: Vec<u8>
+}
+
+/// The recorded values that a plan is made of. M14 answers from the columns of the hour, a comparison from a file. What has to be said
+/// when something is missing stands in the plan; `fails` is for tables without which there is none.
+pub trait TrainRows {
+    /// Whether SupplyNodes, TrainInventory, VariantDefinitions, RailEdges, RailCooldowns, ProvinceSupply and NavalBases are all whole.
+    fn are_whole(rows: Self) -> bool
+    /// The least number of a country in this slot. It fails when Countries is not whole.
+    fn first_country(rows: Self, slot: u32) -> Option<u32> fails { map.hour.Withheld }
+    /// Whether the country has a row.
+    fn inventory(rows: Self, country: u32, mut out: TrainInventory) -> bool fails { map.hour.Withheld }
+    /// Asked behind `inventory`. Fails, in this order, when CountryLinks is not whole, when Provinces is not, when any country's node in
+    /// SupplyNodes has an unknown kind, and when the country of one is not in Countries.
+    fn check(rows: Self) fails { map.hour.Withheld }
+    /// Fills in all nodes of the country by index, those that are only a bend in the way too.
+    fn nodes(rows: Self, country: u32, mut out: SupplyNodes) fails { map.hour.Withheld }
+    /// The word for its equipment, and the number of the country that designed it.
+    fn variant(rows: Self, id: u64) -> Option<(u32, u32)>
+    fn token(rows: Self, token: u32) -> Result<str, str>
+    /// Whether the network of nodes has an end of its own in both provinces, for the country that controls each.
+    fn emits(rows: Self, parent: u32, province: u32) -> bool fails { map.hour.Withheld }
+    /// Whether trains may pass a province: its controller lets them, and its railway is not closed.
+    fn allows(rows: Self, province: u32, access: [u8]) -> bool
+    /// Whether RailEdges has a row between two provinces, in either direction and of any level.
+    fn has_rail(rows: Self, one: u32, other: u32) -> bool
+    /// The slot that a country's number stands for.
+    fn slot(rows: Self, number: u32) -> Option<u32>
+    /// The number and tag of the country in a slot, the last one if several are.
+    fn country(rows: Self, slot: u32) -> Option<(u32, Vec<u8>)>
+    fn looks(rows: Self, country: u32) -> Option<CreatorLooks>
+    fn looks_are_whole(rows: Self) -> bool
+    /// The reference to the country's original tag or its own, and for slot 0 the reserved one.
+    fn reference(rows: Self, slot: u32) -> Result<i32, str>
+    fn reserved_tag(rows: Self) -> Result<str, str>
+}
+
+/// What the trains of a variant are made of. Wagons are named by their place in `Database.wagons`.
+struct TrainDesign {
+    variant: u64
+    /// Whether any train of it is drawn.
+    is_there: bool = false
+    /// Why not, when nobody knows what equipment it is. It is told once such a train was to leave.
+    refusal: str = ""
+    front: Vec<u32> = []
+    loose: Vec<u32> = []
+    last: Option<u32> = .None
+}
+
+/// A node that trains leave for: where the ways to it lie in `sent_over`, and the weights of all nodes up to it.
+@derive(Copy)
+priv struct Sender { sum: u64, first: u32, end: u32 }
+
+/// A way of trains, from its first province to its last.
+struct TrainWay {
+    /// Its provinces, each with `HAS_PIECE` and `ENDS_AT_PORT`: everything that its points depend on.
+    key: Vec<u32> = []
+    /// None for a way that lies nowhere.
+    points: Vec<[f32; 3]> = []
+    /// By point how far it is from the first one, over the ground.
+    distances: Vec<f32> = []
+    /// Whether it ends before a province without a railway to its next one. A train is gone there.
+    is_open: bool = false
+    seed: u32 = 0
+    /// Tells its points from those of any other way.
+    stamp: u64 = 0
+    is_made: bool = false
+    /// The last time that it was asked for and that it became a route, counted by `TrainPlan.turn`, and which one it became.
+    asked_in: u64 = 0
+    routed_in: u64 = 0
+    route: u32 = 0
+}
+
+priv const PROVINCE_BITS: u32 = 0xffff
+priv const HAS_PIECE: u32 = 0x1_0000
+priv const ENDS_AT_PORT: u32 = 0x2_0000
+priv const TRAIN_SEED: u32 = 0x5452_4149
+
+/// Mixes a number into a stamp.
+fn stirred(stamp: u64, number: u64) -> u64 {
+    let out = (stamp ^ number).wrapping_mul(0xff51_afd7_ed55_8ccd)
+    out ^ out >> 32
+}
+
+/// Works out the points of a way.
+priv fn TrainWay.of(ways: RailWays, heights: map.base.HeightField, network: RailNetwork, key: Vec<u32>) -> TrainWay {
+    let out = TrainWay { key: key.clone(), is_made: true, seed: TRAIN_SEED }
+    for own in key { out.seed = (out.seed << 5 | out.seed >> 27) ^ (own & PROVINCE_BITS) }
+    let centers: Vec<[f32; 3]> = []
+    for at in 0..key.len() {
+        if key[at] & HAS_PIECE == 0 {
+            out.is_open = true
+            break
+        }
+        let province = key[at] & PROVINCE_BITS
+        let curve = way_piece(ways, heights, network, key, at)
+        let .Some(own) = curve else {
+            out.points.clear()
+            return out
+        }
+        centers.clear()
+        own.middles(mut centers)
+        for turn in 0..centers.len() {
+            // The piece from the first province's middle was worked out from the border inwards.
+            let point = centers[if at == 0 { centers.len() - 1 - turn } else { turn }]
+            point[1] = rail_height(heights, point[0], point[2])
+            if !out.points.is_empty() && length_of(map.base.subtract(point, out.points[out.points.len() - 1])) < 1e-4f32 { continue }
+            out.points.push(point)
+        }
+    }
+    if out.points.len() < 2 {
+        out.points.clear()
+        return out
+    }
+    out.distances = Vec.with_capacity(out.points.len())
+    out.stamp = if out.is_open { 1 } else { 0 }
+    let far = 0.0f32
+    for at in 0..out.points.len() {
+        let point = out.points[at]
+        if at > 0 { far += (out.points[at - 1][0] - point[0]).hypot(out.points[at - 1][2] - point[2]) }
+        out.distances.push(far)
+        out.stamp = stirred(stirred(out.stamp, point[0].to_bits().to_u64() << 32 | point[1].to_bits().to_u64()), point[2].to_bits().to_u64())
+    }
+    // Two ways can only share their points if they are one way, but nobody has to trust in that.
+    out.stamp = stirred(out.stamp, out.seed.to_u64())
+    out
+}
+
+/// The railway of a way through its province at `at`, or none when a place on it is missing.
+priv fn way_piece(ways: RailWays, heights: map.base.HeightField, network: RailNetwork, key: Vec<u32>, at: u64) -> Option<Curve> {
+    let province = key[at] & PROVINCE_BITS
+    if at == 0 {
+        let start = ways.inwards(heights, network, province, key[1] & PROVINCE_BITS)?
+        return .Some(Curve.to_middle(start, ways.middle(network, province)?))
+    }
+    let start = ways.inwards(heights, network, province, key[at - 1] & PROVINCE_BITS)?
+    if at + 1 == key.len() { return .Some(Curve.to_middle(start, ways.middle(network, province)?)) }
+    .Some(Curve.between(start, ways.inwards(heights, network, province, key[at + 1] & PROVINCE_BITS)?))
+}
+
+/// The place on a way so far from its start, and which way it goes there. `near` is the point that the last answer lay before; whoever
+/// asks for places one behind the other finds the next one a step or two away.
+priv fn TrainWay.place(way: TrainWay, distance: f32, mut near: u64) -> ([f32; 3], [f32; 3]) {
+    let last = way.points.len() - 1
+    near = std.num.clamp(near, 1, last)
+    while near > 1 && way.distances[near - 1] >= distance { near -= 1 }
+    while near < last && way.distances[near] < distance { near += 1 }
+    let (a, b) = (way.points[near - 1], way.points[near])
+    let before = way.distances[near - 1]
+    let share = (distance - before) / (way.distances[near] - before).max(0.0001f32)
+    ([a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share, a[2] + (b[2] - a[2]) * share], map.base.subtract(b, a))
+}
+
+fn TrainWay.length(way: TrainWay) -> f32 { way.distances[way.distances.len() - 1] }
+
+/// The trains of an hour: part of the result of the layer Trains.
+pub struct TrainPlan {
+    /// The country whose trains run, 0 for none.
+    pub country: u32 = 0
+    /// How many trains it has at most.
+    pub fleet: i32 = 0
+    inventory: TrainInventory = TrainInventory {}
+    designs: Vec<TrainDesign> = []
+    /// The ways on which trains run, by their place in `ways`.
+    routes: Vec<u32> = []
+    senders: Vec<Sender> = []
+    /// Places in `routes`.
+    sent_over: Vec<u32> = []
+    unresolved: Vec<str> = []
+    longest: f32 = 0.0f32
+    /// Tells everything by which trains leave from any other plan.
+    stamp: u64 = 0
+    /// All ways that were worked out, and where each lies by its key. They stay from hour to hour: the points of a way depend on its key
+    /// alone.
+    ways: Vec<TrainWay> = []
+    places: Map<Vec<u32>, u32> = Map.new()
+    turn: u64 = 0
+    /// Room for `make`: the nodes, by province the last one there with 1 added, the way that is being followed, the ways of all senders
+    /// one behind the other, and those that have to be worked out.
+    supply: SupplyNodes = SupplyNodes {}
+    by_province: Vec<u32> = []
+    path: Vec<u32> = []
+    key: Vec<u32> = []
+    asked: Vec<u32> = []
+    wanted: Vec<u32> = []
+}
+
+pub fn TrainPlan.nothing() -> TrainPlan { TrainPlan {} }
+
+/// No trains. The room and the ways stay.
+fn TrainPlan.clear(mut plan: TrainPlan) {
+    plan.country = 0
+    plan.fleet = 0
+    plan.inventory.node_count = 0
+    plan.inventory.allocations.clear()
+    plan.inventory.access.clear()
+    plan.designs.clear()
+    plan.routes.clear()
+    plan.senders.clear()
+    plan.sent_over.clear()
+    plan.unresolved.clear()
+    plan.longest = 0.0f32
+    plan.stamp = 0
+}
+
+/// Makes the plan of the country in slot `ours`, from the start. What was worked out of the ways themselves stays as room in `plan`: a
+/// way with the same provinces, joined alike, has the same points at every hour. `heights` is `Basis.heights`.
+///
+/// A frame: the nodes of one country, each followed to its source, and the points of ways that were not seen before.
+pub fn TrainPlan.make<R: TrainRows>(mut plan: TrainPlan, trains: Trains, rails: Rails, heights: map.base.HeightField, network: RailNetwork, rows: R, ours: u32) needs { std.tasks.Tasks } fails { map.hour.Withheld } {
+    plan.clear()
+    let made = try plan.fill(trains, rails.ways, heights, network, rows, ours)
+    if made is .Err(refused) {
+        plan.clear()
+        fail map.hour.withheld(refused.why)
+    }
+}
+
+fn TrainPlan.fill<R: TrainRows>(mut plan: TrainPlan, trains: Trains, ways: RailWays, heights: map.base.HeightField, network: RailNetwork, rows: R, ours: u32) needs { std.tasks.Tasks } fails { map.hour.Withheld } {
+    let .Some(country) = rows.first_country(ours)? else { return }
+    plan.country = country
+    if !rows.are_whole() { return }
+    if !rows.inventory(country, mut plan.inventory)? { fail map.hour.withheld("complete TrainInventory lacks viewing country") }
+    for own in plan.inventory.allocations { plan.fleet = plan.fleet.wrapping_add(own.count) }
+    TrainRows.check(rows)?
+    for at in 0..plan.inventory.allocations.len() {
+        let variant = plan.inventory.allocations[at].variant
+        if variant == 0 || plan.design_of(variant) is .Some(_) { continue }
+        let design = trains.design(rows, variant, mut plan.unresolved)
+        plan.designs.push(design)
+    }
+    plan.supply.nodes.clear()
+    plan.supply.paths.clear()
+    rows.nodes(country, mut plan.supply)?
+    plan.sort_nodes()?
+    plan.forget_ways()
+    plan.asked.clear()
+    plan.wanted.clear()
+    let sum: u64 = 0
+    for at in 0..plan.supply.nodes.len() {
+        let node = plan.supply.nodes[at]
+        if node.is_bend() { continue }
+        let weight = node.weight()
+        if weight == 0 { continue }
+        let first = plan.asked.len().to_u32()
+        plan.follow(ways, network, rows, at)?
+        if weight > 0 { sum = sum.wrapping_add(weight.to_u64()) }
+        plan.senders.push(Sender { sum, first, end: plan.asked.len().to_u32() })
+    }
+    plan.work_out(ways, heights, network)
+    plan.take_routes()
+    plan.mark()
+}
+
+/// Puts the nodes into their provinces. Two in one province have to lead on alike.
+priv fn TrainPlan.sort_nodes(mut plan: TrainPlan) fails { map.hour.Withheld } {
+    let count: u64 = 0
+    for own in plan.supply.nodes { if !own.is_bend() { count += 1 } }
+    if count != plan.inventory.node_count.to_u64() { fail map.hour.withheld("SupplyNodes census differs from TrainInventory.node_count") }
+    for at in 0..plan.by_province.len() { plan.by_province[at] = 0 }
+    for at in 0..plan.supply.nodes.len() {
+        let node = plan.supply.nodes[at]
+        // The game's numbers of provinces end there.
+        if node.province > PROVINCE_BITS { continue }
+        let place = node.province.to_u64()
+        while plan.by_province.len() <= place { plan.by_province.push(0) }
+        let before = plan.by_province[place]
+        if before != 0 {
+            let other = plan.supply.nodes[(before - 1).to_u64()]
+            let same = other.parent == node.parent && other.route_from == node.route_from && other.route_to == node.route_to && other.break_after == node.break_after && plan.supply.path((before - 1).to_u64()) == plan.supply.path(at)
+            if !same { fail map.hour.withheld("SupplyNodes has conflicting province-keyed parent edges") }
+        }
+        plan.by_province[place] = at.to_u32() + 1
+    }
+}
+
+/// Follows a node to its source and puts the ways on land into `asked`, one for each stretch between two changes of ship or road.
+priv fn TrainPlan.follow<R: TrainRows>(mut plan: TrainPlan, ways: RailWays, network: RailNetwork, rows: R, start: u64) fails { map.hour.Withheld } {
+    plan.path.clear()
+    let at = start
+    for _ in 0u32..100 {
+        let node = plan.supply.nodes[at]
+        if node.parent < 1 { break }
+        let parent = node.parent.to_u32()
+        if node.route_from != 0 {
+            map.base.put_words(mut plan.path, plan.supply.path(at))
+            if node.break_after != 0 { plan.end_path(ways, network, rows) }
+        } else if rows.emits(parent, node.province)? {
+            plan.end_path(ways, network, rows)
+        }
+        let next: u32 = if parent.to_u64() < plan.by_province.len() { plan.by_province[parent.to_u64()] } else { 0 }
+        if next == 0 { fail map.hour.withheld("SupplyNodes parent chain reaches a province without a row") }
+        at = (next - 1).to_u64()
+    }
+    plan.end_path(ways, network, rows)
+}
+
+/// Asks for the way that was followed, from its source on, if trains may run on all of it.
+priv fn TrainPlan.end_path<R: TrainRows>(mut plan: TrainPlan, ways: RailWays, network: RailNetwork, rows: R) {
+    plan.key.clear()
+    for back in 0..plan.path.len() {
+        let province = plan.path[plan.path.len() - 1 - back]
+        if plan.key.is_empty() || plan.key[plan.key.len() - 1] != province { plan.key.push(province) }
+    }
+    plan.path.clear()
+    let count = plan.key.len()
+    if count < 2 { return }
+    for at in 0..count {
+        if plan.key[at] > PROVINCE_BITS || !rows.allows(plan.key[at], plan.inventory.access) { return }
+        if at > 0 && !rows.has_rail(plan.key[at - 1], plan.key[at]) { return }
+    }
+    for at in 0..count {
+        let province = plan.key[at]
+        let after: Option<u32> = if at + 1 < count { .Some(plan.key[at + 1]) } else { .None }
+        let has_piece = if at > 0 { network.has_piece(province, plan.key[at - 1] & PROVINCE_BITS, after) } else { network.has_piece(province, plan.key[1], .None) }
+        plan.key[at] = province | (if has_piece { HAS_PIECE } else { 0 }) | (if ways.ends_at_port(network, province) { ENDS_AT_PORT } else { 0 })
+    }
+    let place = plan.places.lookup(plan.key) ?? plan.ways.len().to_u32()
+    if place.to_u64() == plan.ways.len() {
+        let _ = plan.places.insert(plan.key.clone(), place)
+        plan.ways.push(TrainWay { key: plan.key.clone() })
+    }
+    // One of an hour that ended in a refusal may still not be worked out.
+    if !plan.ways[place.to_u64()].is_made && plan.ways[place.to_u64()].asked_in != plan.turn { plan.wanted.push(place) }
+    plan.ways[place.to_u64()].asked_in = plan.turn
+    plan.asked.push(place)
+}
+
+/// Lets go of ways that the hour before did not ask for, once most of them are such.
+priv fn TrainPlan.forget_ways(mut plan: TrainPlan) {
+    plan.turn += 1
+    if plan.ways.len() < 1024 || plan.ways.len() < plan.wanted_before() * 4 { return }
+    let before = std.mem.replace(mut plan.ways, [])
+    plan.places.clear()
+    for own in move before {
+        if !own.is_made || own.asked_in + 1 < plan.turn { continue }
+        let _ = plan.places.insert(own.key.clone(), plan.ways.len().to_u32())
+        plan.ways.push(own)
+    }
+}
+/// How many ways the hour before asked for.
+priv fn TrainPlan.wanted_before(plan: TrainPlan) -> u64 {
+    let count: u64 = 0
+    for own in plan.ways { if own.asked_in + 1 == plan.turn { count += 1 } }
+    count
+}
+
+/// Works out the ways that nobody asked for before, side by side when there are many.
+priv fn TrainPlan.work_out(mut plan: TrainPlan, ways: RailWays, heights: map.base.HeightField, network: RailNetwork) needs { std.tasks.Tasks } {
+    if plan.wanted.is_empty() { return }
+    let keys = [plan.ways[at.to_u64()].key.clone() for at in plan.wanted]
+    let made: Vec<TrainWay> = if keys.len() > 8 {
+        std.tasks.par_map_dynamic(keys, 4) { key => TrainWay.of(ways, heights, network, key) }
+    } else {
+        [TrainWay.of(ways, heights, network, key) for key in keys]
+    }
+    let turn: u64 = 0
+    for own in move made {
+        let place = plan.wanted[turn].to_u64()
+        plan.ways[place] = own
+        plan.ways[place].asked_in = plan.turn
+        turn += 1
+    }
+}
+
+/// Numbers the ways as the nodes ask for them. One that lies nowhere has no trains.
+priv fn TrainPlan.take_routes(mut plan: TrainPlan) {
+    for at in 0..plan.senders.len() {
+        let sender = plan.senders[at]
+        let first = plan.sent_over.len().to_u32()
+        for turn in sender.first.to_u64()..sender.end.to_u64() {
+            let place = plan.asked[turn].to_u64()
+            if plan.ways[place].points.is_empty() { continue }
+            if plan.ways[place].routed_in != plan.turn {
+                plan.ways[place].routed_in = plan.turn
+                plan.ways[place].route = plan.routes.len().to_u32()
+                plan.routes.push(plan.asked[turn])
+                plan.longest = plan.longest.max(plan.ways[place].length())
+            }
+            plan.sent_over.push(plan.ways[place].route)
+        }
+        plan.senders[at] = Sender { sum: sender.sum, first, end: plan.sent_over.len().to_u32() }
+    }
+}
+
+/// Sets `stamp`.
+priv fn TrainPlan.mark(mut plan: TrainPlan) {
+    let out = stirred(plan.country.to_u64() + 1, plan.fleet.to_u32().to_u64())
+    for own in plan.inventory.allocations { out = stirred(stirred(out, own.variant), own.count.to_u32().to_u64()) }
+    for own in plan.designs {
+        out = stirred(stirred(out, own.variant), (if own.is_there { 1u64 } else { 0u64 }) | own.front.len() << 1 | own.loose.len() << 32)
+        for wagon in own.front { out = stirred(out, wagon.to_u64()) }
+        for wagon in own.loose { out = stirred(out, wagon.to_u64()) }
+        out = stirred(out, if own.last is .Some(wagon) { wagon.to_u64() + 1 } else { 0 })
+        for byte in std.bytes.of_str(own.refusal) { out = stirred(out, byte.to_u64()) }
+    }
+    for place in plan.routes { out = stirred(out, plan.ways[place.to_u64()].stamp) }
+    for own in plan.senders { out = stirred(stirred(out, own.sum), own.first.to_u64() << 32 | own.end.to_u64()) }
+    for route in plan.sent_over { out = stirred(out, route.to_u64()) }
+    plan.stamp = out
+}
+
+/// How many ways, nodes that send trains, and designs it has.
+pub fn TrainPlan.counts(plan: TrainPlan) -> [u64; 3] { [plan.routes.len(), plan.senders.len(), plan.designs.len()] }
+
+fn TrainPlan.way(plan: TrainPlan, route: u32) -> view TrainWay from { plan } { plan.ways[plan.routes[route.to_u64()].to_u64()] }
+
+/// The place of a variant's design.
+priv fn TrainPlan.design_of(plan: TrainPlan, variant: u64) -> Option<u64> {
+    for at in 0..plan.designs.len() { if plan.designs[at].variant == variant { return .Some(at) } }
+    .None
+}
+
+/// The design of the next train: each variant as often as the country has trains of it. None when nobody knows the variant.
+priv fn TrainPlan.next_design(plan: TrainPlan, random: u32) -> Option<u64> {
+    let variant: u64 = if plan.inventory.allocations.is_empty() { 0 } else { plan.inventory.allocations[0].variant }
+    if plan.fleet > 0 {
+        let draw = (random & 0x7fff_ffff).to_i32() % plan.fleet
+        for own in plan.inventory.allocations {
+            draw = draw.wrapping_sub(own.count)
+            if draw >= 0 { continue }
+            if own.variant != 0 { variant = own.variant }
+            break
+        }
+    }
+    plan.design_of(variant)
+}
+
+/// The node that the next train leaves for, by weight.
+priv fn TrainPlan.next_sender(plan: TrainPlan, random: u32) -> Option<Sender> {
+    if plan.senders.is_empty() { return .None }
+    let total = plan.senders[plan.senders.len() - 1].sum
+    let draw = ((random & 0x7fff_ffff).to_f64() * (1.0 / 2147483648.0) * total.to_f64()).to_u64()
+    let (low, high): (u64, u64) = (0, plan.senders.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if plan.senders[middle].sum <= draw { low = middle + 1 } else { high = middle }
+    }
+    if low < plan.senders.len() { .Some(plan.senders[low]) } else { .None }
+}
+
+/// Finds out what the trains of a variant are made of.
+priv fn Trains.design<R: TrainRows>(trains: Trains, rows: R, variant: u64, mut unresolved: Vec<str>) -> TrainDesign {
+    let out = TrainDesign { variant }
+    let .Some(said) = rows.variant(variant) else { return out }
+    let (token, creator) = said
+    let spelling = rows.token(token)
+    let found: Result<u64, content.Refused> = match spelling {
+        .Ok(own) => try trains.equipment.find(own)
+        .Err(why) => .Err(content.Refused { why: why.clone() })
+    }
+    if found is .Err(refused) {
+        out.refusal = "variant $variant equipment type: ${refused.why}; its trains are not drawn"
+        return out
+    }
+    let .Ok(at) = found else { return out }
+    let kind = try trains.equipment.archetype(at)
+    if kind is .Err(refused) {
+        unresolved.push(refused.why.clone())
+        return out
+    }
+    let archetype = match move kind { .Ok(own) => own, .Err(_) => "" }
+    let equipment = trains.equipment.name(at) ?? ""
+    let consist = try trains.consist(rows, creator, equipment, archetype)
+    if consist is .Err(refused) {
+        unresolved.push("variant $variant creator: ${refused.why}; its trains are not drawn")
+        return out
+    }
+    if consist is .Ok(known) && known is .Some(own) {
+        for wagon in own.fixed() { out.front.push(wagon.to_u32()) }
+        for wagon in own.wagons { out.loose.push(wagon.to_u32()) }
+        if own.wagon_last is .Some(wagon) { out.last = .Some(wagon.to_u32()) }
+        out.is_there = true
+    } else {
+        unresolved.push("no train database entry for $equipment ($archetype); its trains are not drawn")
+    }
+    out
+}
+
+/// The place of a kind of equipment that has a name.
+priv fn EquipmentNames.find(equipment: EquipmentNames, spelling: str) -> u64 fails { content.Refused } {
+    let .Some(at) = equipment.places.lookup(small_letters(std.bytes.of_str(spelling))) else { fail content.Refused { why: "equipment $spelling is not declared in ${content.names.equipment.DIRECTORY}" } }
+    let _ = equipment.name(at)?
+    at
+}
+priv fn EquipmentNames.name(equipment: EquipmentNames, at: u64) -> str fails { content.Refused } {
+    match equipment.names[at] {
+        .Ok(name) => name.clone()
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+priv fn EquipmentNames.archetype(equipment: EquipmentNames, at: u64) -> str fails { content.Refused } {
+    let .Some(own) = equipment.archetypes[at] else {
+        let name = equipment.name(at)?
+        fail content.Refused { why: "equipment $name has no archetype; its null-object fallback token is unavailable, so its trains are not drawn" }
+    }
+    equipment.name(own)?
+}
+
+/// The train that the country has which designed the equipment: its own, else that of its culture, else the one for all.
+priv fn Trains.consist<R: TrainRows>(trains: Trains, rows: R, creator: u32, equipment: str, archetype: str) -> Option<view content.gui.train_gfx.Consist> from { trains } fails { content.Refused } {
+    let database: view content.gui.train_gfx.Database = trains.database
+    let slot: u32 = 0
+    let owner: Option<(u32, Vec<u8>)> = .None
+    if creator != 0 {
+        let .Some(known) = TrainRows.slot(rows, creator) else { fail content.Refused { why: "train variant creator absent from CountryLinks" } }
+        slot = known
+        owner = rows.country(slot)
+        if owner is .None { fail content.Refused { why: "train variant creator absent from Countries" } }
+    }
+    let reference: i32 = match rows.reference(slot) {
+        .Ok(number) => number
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+    if reference <= 0 {
+        if database.lookup(.None, .None, equipment, archetype) is .Some(found) { return .Some(found.1) }
+        return .None
+    }
+    let looks: Option<CreatorLooks> = .None
+    let tag = ""
+    if owner is .Some(country) {
+        looks = rows.looks(country.0)
+        let .Some(own) = looks else { fail content.Refused { why: if rows.looks_are_whole() { "train variant creator absent from CountryAppearance" } else { "CountryAppearance is incomplete this hour: train variant creator is unknown" } } }
+        tag = record.tables.country.original_tag_of(own.original_tag_reference, own.original_tag, country.1) catch { record.Invalid { why } => fail content.Refused { why } }
+    } else {
+        match rows.reserved_tag() {
+            .Ok(own) => tag = own.clone()
+            .Err(why) => fail content.Refused { why: why.clone() }
+        }
+    }
+    if database.lookup(.Some(tag.clone()), .None, equipment, archetype) is .Some(found) && found.0 == .Country { return .Some(found.1) }
+    let .Some(own) = looks else { fail content.Refused { why: "reserved creator runtime graphical culture is not recorded" } }
+    let culture = std.text.from_utf8_slice(own.graphical_culture) catch { std.Malformed {} => fail content.Refused { why: "train variant creator runtime graphical culture is not UTF-8" } }
+    let known: Option<str> = if trains.cultures.contains(culture) { .Some(culture) } else { .None }
+    if database.lookup(.Some(tag), known, equipment, archetype) is .Some(found) { return .Some(found.1) }
+    .None
+}
+
+/// A train under way. Its wagons are a stretch of `TrainsShown.cars`.
+@derive(Copy)
+struct Service {
+    route: u32
+    /// `TrainWay.stamp`, by which it finds its way in the next hour's plan.
+    track: u64
+    number: u32
+    departed: f64
+    lifetime: f32
+    /// When its last wagon is gone.
+    ends: f64
+    first: u32
+    count: u32
+}
+
+/// The trains that are under way in one view.
+pub struct TrainsShown {
+    /// For `ModelsView.add` with `Trains.library` and `Trains.art` (kind `.Trains`, alpha from `RailFade`).
+    pub crowd: map.models.Crowd = map.models.Crowd {}
+    /// The plan that they run by.
+    country: u32 = 0
+    has_routes: bool = false
+    stamp: u64 = 0
+    /// Whether all that is under way left by this plan alone, so that working it out again would bring the same.
+    is_plain: bool = false
+    services: Vec<Service> = []
+    cars: Vec<u32> = []
+    /// When the first of the services ends, or earlier.
+    soonest: f64 = std.f64.INFINITY
+    sent: u32 = 0
+    next_departure: f64 = 0.0
+    last: Option<f32> = .None
+    random: map.models.Random = map.models.Random { seed: 0 }
+    /// Why trains did not leave that were to leave.
+    refused: std.BTreeSet<str> = std.BTreeSet.new()
+    placed: Vec<map.models.Placed> = []
+}
+
+/// Takes another hour's plan. When the time goes on, trains whose way is still there run on; otherwise, and in every drag, seek and single
+/// picture (`goes_on` = false), all that is under way is worked out from the clock and the plan alone.
+pub fn TrainsShown.take(mut shown: TrainsShown, plan: TrainPlan, goes_on: bool) {
+    let runs_on = goes_on && plan.country != 0 && plan.country == shown.country && !plan.routes.is_empty() && shown.has_routes
+    let is_same = plan.stamp == shown.stamp
+    if runs_on {
+        if !is_same {
+            shown.find_ways(plan)
+            shown.is_plain = false
+        }
+    } else if !(is_same && shown.is_plain) {
+        shown.services.clear()
+        shown.cars.clear()
+        shown.refused.clear()
+        shown.soonest = std.f64.INFINITY
+        shown.sent = 0
+        shown.next_departure = 0.0
+        // The next picture begins from the start.
+        shown.last = .None
+        shown.random = map.models.Random { seed: 0 }
+        shown.is_plain = true
+    }
+    shown.country = plan.country
+    shown.has_routes = !plan.routes.is_empty()
+    shown.stamp = plan.stamp
+}
+
+/// Puts the trains onto the ways of another plan. One whose way is gone or lies elsewhere now is gone too.
+priv fn TrainsShown.find_ways(mut shown: TrainsShown, plan: TrainPlan) {
+    for at in 0..shown.services.len() {
+        let route = std.u32.MAX
+        for turn in 0..plan.routes.len() { if plan.ways[plan.routes[turn].to_u64()].stamp == shown.services[at].track { route = turn.to_u32() } }
+        shown.services[at].route = route
+    }
+    shown.keep { own => own.route != std.u32.MAX }
+    let still: std.BTreeSet<str> = std.BTreeSet.new()
+    for own in plan.designs { if !own.refusal.is_empty() && shown.refused.contains(own.refusal) { let _ = still.insert(own.refusal.clone()) } }
+    shown.refused = still
+}
+
+/// Keeps some of the trains, in their order.
+priv fn TrainsShown.keep(mut shown: TrainsShown, stays: (Service) -> bool) {
+    let (count, cars): (u64, u64) = (0, 0)
+    shown.soonest = std.f64.INFINITY
+    for at in 0..shown.services.len() {
+        let own = shown.services[at]
+        if !stays(own) { continue }
+        let first = own.first.to_u64()
+        for car in 0..own.count.to_u64() {
+            let wagon = shown.cars[first + car]
+            shown.cars[cars + car] = wagon
+        }
+        shown.services[count] = Service { first: cars.to_u32(), ..own }
+        shown.soonest = shown.soonest.min(own.ends)
+        count += 1
+        cars += own.count.to_u64()
+    }
+    shown.services.truncate(count)
+    shown.cars.truncate(cars)
+}
+
+/// Lets trains leave and arrive, puts their wagons on the rails and moves their wheels.
+///
+/// A frame: one draw of chance for each departure since the picture before, and ten steps at most for each wagon. Nothing at all when
+/// `given.is_on` is false.
+pub fn TrainsShown.advance(mut shown: TrainsShown, trains: Trains, plan: TrainPlan, given: map.buildings.FiguresGiven) needs { sys.maths.C } {
+    if !given.is_on { return }
+    shown.placed.clear()
+    if !plan.routes.is_empty() {
+        let time = given.time.max(0.0f32)
+        shown.leave(trains, plan, time)
+        for at in 0..shown.services.len() { shown.put_on_rails(trains, plan, at, time) }
+    }
+    if shown.placed.is_empty() && shown.crowd.is_empty() { return }
+    shown.crowd.place(trains.library, shown.placed, 128.0f32)
+    let eyes = map.models.Eyes.of(given.camera, given.size, given.copies, false)
+    shown.crowd.animate(trains.library, map.models.NO_CLOCKS, given.time, eyes.ground, given.copies)
+}
+
+/// Goes on to `time`: all departures up to it, each with the same draws of chance in the same order as the Rust viewer's.
+fn TrainsShown.leave(mut shown: TrainsShown, trains: Trains, plan: TrainPlan, time: f32) {
+    let rules = trains.rules
+    let speed = rules.speed.to_f64()
+    let goes_back = if shown.last is .Some(before) { time < before } else { true }
+    if goes_back {
+        shown.services.clear()
+        shown.cars.clear()
+        shown.soonest = std.f64.INFINITY
+        shown.sent = 0
+        shown.is_plain = true
+        let seed = TRAIN_SEED
+        for route in plan.routes { seed = seed ^ plan.ways[route.to_u64()].seed }
+        shown.random = map.models.Random.new(seed)
+        // Early enough for the longest train to have come to the end of the longest way.
+        let wagons = std.num.max(rules.wagons[1], 4).to_f32() + 2.0f32
+        shown.next_departure = -((plan.longest + trains.longest_wagon * wagons).to_f64()) / speed
+    }
+    let now = time.to_f64()
+    while shown.next_departure <= now {
+        let departed = shown.next_departure
+        let wait = shown.random.next_word()
+        shown.next_departure = departed + rules.interval(wait)
+        // Those that have arrived only count where the fleet might be out.
+        if shown.services.len().to_i64() >= plan.fleet.to_i64() && shown.soonest < departed { shown.keep { own => own.ends >= departed } }
+        if shown.services.len().to_i64() >= plan.fleet.to_i64() { continue }
+        let choice = shown.random.next_word()
+        let .Some(sender) = plan.next_sender(choice) else { continue }
+        for turn in sender.first.to_u64()..sender.end.to_u64() { shown.send(trains, plan, plan.sent_over[turn], departed) }
+    }
+    shown.last = .Some(time)
+    shown.keep { own => (now - own.departed) * speed <= own.lifetime.to_f64() }
+}
+
+/// Lets one train leave.
+priv fn TrainsShown.send(mut shown: TrainsShown, trains: Trains, plan: TrainPlan, route: u32, departed: f64) {
+    let pick = shown.random.next_word()
+    let .Some(place) = plan.next_design(pick) else { return }
+    let design: view TrainDesign = plan.designs[place]
+    if !design.is_there {
+        if !design.refusal.is_empty() && !shown.refused.contains(design.refusal) { let _ = shown.refused.insert(design.refusal.clone()) }
+        return
+    }
+    let way: view TrainWay = plan.way(route)
+    let word = shown.random.next_word()
+    let first = shown.cars.len()
+    design.couple(trains.rules, map.models.Random.new(way.seed ^ word), mut shown.cars)
+    if shown.cars.len() == first { return }
+    shown.sent = std.num.max(shown.sent.wrapping_add(1), 1)
+    let lifetime = way.length()
+    if !way.is_open {
+        let wagons = 0.0f32
+        for at in first..shown.cars.len() { wagons += trains.database.wagons[shown.cars[at].to_u64()].length }
+        lifetime += wagons
+    }
+    let ends = departed + lifetime.to_f64() / trains.rules.speed.to_f64()
+    shown.soonest = shown.soonest.min(ends)
+    shown.services.push(Service { route, track: way.stamp, number: shown.sent, departed, lifetime, ends, first: first.to_u32(), count: (shown.cars.len() - first).to_u32() })
+}
+
+/// Adds the wagons of a train: the ones in front, then any of the loose ones, and the one that always comes last.
+priv fn TrainDesign.couple(design: TrainDesign, rules: TrainRules, chance: map.models.Random, mut cars: Vec<u32>) {
+    let random = chance
+    let first = cars.len()
+    for wagon in design.front { cars.push(wagon) }
+    let behind: u64 = if design.last is .Some(_) { 1 } else { 0 }
+    let word = random.next_word()
+    let count = std.num.max(rules.length(word), design.front.len() + behind) + behind
+    if !design.loose.is_empty() {
+        while cars.len() - first < count {
+            let pick = random.next_word()
+            cars.push(design.loose[pick.to_u64() % design.loose.len()])
+        }
+    }
+    if design.last is .Some(wagon) { cars.push(wagon) }
+}
+
+/// How near to where a way begins or ends a wagon is cut off, as if it came out of a tunnel.
+priv const TUNNEL: f32 = 2.5f32
+
+/// Puts the wagons of a train on the rails, each with both its ends on them.
+fn TrainsShown.put_on_rails(mut shown: TrainsShown, trains: Trains, plan: TrainPlan, at: u64, time: f32) needs { sys.maths.C } {
+    let service = shown.services[at]
+    let way: view TrainWay = plan.way(service.route)
+    let length = way.length()
+    let head = ((time.to_f64() - service.departed) * trains.rules.speed.to_f64()).to_f32()
+    let offset = 0.0f32
+    let near = way.near(head)
+    for car in 0..service.count {
+        let number = shown.cars[(service.first + car).to_u64()].to_u64()
+        let wagon: view content.gui.train_gfx.Wagon = trains.database.wagons[number]
+        let front = head - offset
+        offset += wagon.length
+        let back = head - offset
+        let (a, _) = way.place(front, mut near)
+        for _ in 0u32..10 {
+            let (b, _) = way.place(back, mut near)
+            let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+            let error = (dx * dx + dy * dy + dz * dz).sqrt() - wagon.length
+            if error.abs() < 0.001f32 { break }
+            back += error
+        }
+        offset = head - back
+        if front < 0.0f32 || back > length { continue }
+        let (b, ahead) = way.place(back, mut near)
+        let .Some(model) = trains.wagon_models[number] else { continue }
+        let (dx, dz) = (a[0] - b[0], a[2] - b[2])
+        if dx.hypot(dz) < 0.0001f32 {
+            dx = ahead[0]
+            dz = ahead[2]
+        }
+        shown.placed.push(map.models.Placed {
+            model
+            instance: map.models.Instance {
+                position: [b[0] + wagon.shift[0], b[1] + wagon.shift[1], b[2] + wagon.shift[2]]
+                rotation: sys.maths.C.atan2(dz, dx) + wagon.rotation
+                scale: wagon.scale
+                pitch: sys.maths.C.atan2(a[1] - b[1], dx.hypot(dz))
+                clip: if back < TUNNEL { way.mouth(0.0f32, 1.0f32) } else if !way.is_open && front > length - TUNNEL { way.mouth(length, -1.0f32) } else { [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
+                play: .Train
+                seed: way.seed ^ service.departed.to_bits().to_u32() ^ car
+                identity: service.number
+                phase: (-service.departed).to_f32()
+            }
+        })
+    }
+}
+
+/// Where to begin to look for a place on a way.
+priv fn TrainWay.near(way: TrainWay, distance: f32) -> u64 { std.slice.partition_point(way.distances, { own => own < distance }) }
+
+/// Where a train comes out of the ground or goes into it, and which way it drives there: forwards at the start, back from the end.
+priv fn TrainWay.mouth(way: TrainWay, distance: f32, turned: f32) -> [f32; 4] {
+    let near = way.near(distance)
+    let (place, ahead) = way.place(distance, mut near)
+    let length = ahead[0].hypot(ahead[2]).max(0.0001f32)
+    [place[0], place[2], turned * ahead[0] / length, turned * ahead[2] / length]
+}
+
+/// In how many seconds the next wagon comes into the picture, or none, for a view that sleeps until something moves.
+pub fn TrainsShown.next_arrival(shown: TrainsShown, trains: Trains, plan: TrainPlan, passing: map.models.Passing, time: f32) -> Option<f32> {
+    let speed = trains.rules.speed
+    if plan.fleet <= 0 { return .None }
+    let next: f32 = std.f32.INFINITY
+    let times: Vec<(f32, [f32; 3])> = []
+    for service in shown.services {
+        plan.way(service.route).timed(service.departed.to_f32(), speed, mut times)
+        let tail = 0.0f32
+        for car in service.first..service.first + service.count {
+            let number = shown.cars[car.to_u64()].to_u64()
+            tail += trains.database.wagons[number].length / speed
+            let .Some(reach) = trains.reaches[number] else { continue }
+            let own = earliest(passing, times, reach, time, tail)
+            next = next.min(own)
+        }
+    }
+    // Of trains that have not left yet nobody knows the wagons, so the largest of all counts.
+    let widest = map.models.Reach3 {}
+    let is_any = false
+    for design in plan.designs {
+        if !design.is_there { continue }
+        for number in 0..design.front.len() + design.loose.len() + 1 {
+            let wagon: Option<u32> = if number < design.front.len() { .Some(design.front[number]) } else if number - design.front.len() < design.loose.len() { .Some(design.loose[number - design.front.len()]) } else { design.last }
+            if wagon is .Some(own) && trains.reaches[own.to_u64()] is .Some(reach) {
+                widest.enclose(reach)
+                is_any = true
+            }
+        }
+    }
+    if is_any {
+        for route in plan.routes {
+            plan.ways[route.to_u64()].timed(shown.next_departure.to_f32(), speed, mut times)
+            let own = earliest(passing, times, widest, time, 0.0f32)
+            next = next.min(own)
+        }
+    }
+    if next.is_finite() { .Some(next) } else { .None }
+}
+
+/// When a train that leaves at `departure` is at each point of the way.
+priv fn TrainWay.timed(way: TrainWay, departure: f32, speed: f32, mut out: Vec<(f32, [f32; 3])>) {
+    out.clear()
+    for at in 0..way.points.len() { out.push((departure + way.distances[at] / speed, way.points[at])) }
+}
+
+/// In how many seconds something passes by, `tail` seconds long. Endless when it has passed already or never does.
+priv fn earliest(passing: map.models.Passing, way: [(f32, [f32; 3])], reach: map.models.Reach3, now: f32, tail: f32) -> f32 {
+    let out: f32 = std.f32.INFINITY
+    passing.times(way, reach) { enter, leave => if now <= leave + tail { out = out.min((enter - now).max(0.0f32)) } }
+    out
+}
+
+/// What a person should hear of the plan and of trains that are not drawn, in the Rust app's words.
+pub fn TrainsShown.told(shown: TrainsShown, trains: Trains, plan: TrainPlan) -> Vec<str> {
+    let out: Vec<str> = []
+    let open: u64 = 0
+    for route in plan.routes { if plan.ways[route.to_u64()].is_open { open += 1 } }
+    if open != 0 { out.push("Supply trains: $open routes reach a province whose railway lacks their segment; the train is destroyed there") }
+    for line in plan.unresolved { out.push("Supply trains: $line") }
+    shown.refused.for_each { line => out.push("Supply trains: $line") }
+    let time = (shown.last ?? 0.0f32).to_f64()
+    for service in shown.services {
+        let way: view TrainWay = plan.way(service.route)
+        let distance = ((time - service.departed) * trains.rules.speed.to_f64()).to_f32()
+        let near = way.near(distance)
+        let (head, _) = way.place(distance, mut near)
+        let seed = ""
+        for turn in 0u32..4 { content.push_hex_byte(mut seed, (way.seed >> (24 - turn * 8)).to_u8()) }
+        out.push("Train route seed $seed: ${service.count} cars; head ${game.text.fixed_f32(head[0], 3)},${game.text.fixed_f32(head[1], 3)},${game.text.fixed_f32(head[2], 3)}; distance ${game.text.fixed_f32(distance, 3)}/${game.text.fixed_f32(way.length(), 3)}")
+    }
+    out
+}

@@ -1,0 +1,201 @@
+/// `create_unit`: new divisions, whose they are, and in which state the game would put them.
+namespace script.effects
+
+fn Telling.create_unit(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if item.value.scalar() is .Some(_) { fail refused("the scalar create_unit body is rejected and retains constructor defaults; that diagnostic/default form is not described") }
+    let .Some(cursor) = scopes.cursor else { fail refused("create_unit needs its caller scope") }
+    let .Some(caller) = w.scope_at(cursor) else { fail refused("create_unit caller scope is missing") }
+    // The search draws random numbers and enters scopes, so it gets a scope of its own that is gone afterwards.
+    let own = caller.to_owned()
+    if own.root == .Itself { own.root = .Scope(cursor) }
+    if own.r#from == .Itself { own.r#from = .Scope(cursor) }
+    if own.prev == .Itself { own.prev = .Scope(cursor) }
+    let count = w.scope_count()
+    let said = try telling.create_unit_in(mut w, item, own, scopes)
+    let graph = w.take_graph()
+    graph.cut(count)
+    w.put_graph(graph)
+    said?
+}
+priv fn Telling.create_unit_in(telling: Telling, mut w: Work, item: content.parser.Item, own: script.triggers.EventScope, caller: script.triggers.Scopes) -> str fails { content.Refused } {
+    let scopes = telling.scope_like(mut w, own.clone(), caller)?
+    let fields = children(item) ?? []
+    let count: i32 = if field(fields, "count") is .Some(number) { rounded(telling.scoped_value(mut w, scalar_operand(number)?, scopes)?) } else { 1 }
+    if count < 1 { return "" }
+    // The game reads the owner once for the search and once for his name.
+    let whose = telling.named_or_nobody(mut w, fields, "owner", scopes)?
+    let place = telling.spawn_state(mut w, item, scopes, whose)?
+    let country = telling.named_or_nobody(mut w, fields, "owner", scopes)?
+    let owner = telling.texts.country_adjective(mut w.x, country) catch { content.Refused { why } => fail refused(if country == 0 { "owner selector is reserved country zero; its adjective/name input is unavailable: $why" } else { why.clone() }) }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("OWNER", .Text(owner))]
+    if count > 1 { arguments.push(("COUNT", .Int32(count))) }
+    if place is .Some(state) { arguments.push(("STATE", .Text(telling.texts.state_name(state)?))) }
+    telling.localised(mut w, "EFFECT_CREATE_UNIT${if place is .Some(_) { "_LOCATION" } else { "" }}${if count > 1 { "_WITH_COUNT" } else { "" }}", arguments, caller, true)?
+}
+
+/// Whether a country gives the owner of the new divisions room, or is at war with him.
+@derive(Copy)
+priv struct Welcome { open: bool, war: bool }
+/// The search for a province. What was worked out for a state or a country stays for the other provinces.
+priv struct Search {
+    owner: u32
+    /// Whether provinces of an enemy count.
+    enemy: bool
+    impassable: Vec<content.parser.Item>
+    blocked: std.BTreeMap<u32, bool>
+    welcomes: std.BTreeMap<u32, Welcome>
+    scores: std.BTreeMap<u32, i64>
+    /// How many divisions stand in each province. Nothing: nobody has counted yet.
+    divisions: Option<Map<u32, i32>>
+}
+/// The state that the game would choose. Nothing: the effect does not say where.
+priv fn Telling.spawn_state(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, owner: u32) -> Option<u32> fails { content.Refused } {
+    let .State(state) = scopes.this else { return .None }
+    if telling.valid_state(mut w, state)? is .None { return .None }
+    let given = telling.texts.given
+    telling.whole(mut w, .CountryLinks)?
+    telling.whole(mut w, .Provinces)?
+    let rows = given.world.rows.provinces.view_of()
+    let fields = children(item) ?? []
+    let score = field(fields, "country_score")
+    let provinces: Vec<u32> = []
+    if score is .Some(_) { provinces = given.world.state_order(given.facts, mut w.e.notes, state) catch { why => fail told(why) } } else { for row in rows { if row.state == state { provinces.push(row.id) } } }
+    if provinces.is_empty() { fail refused("state $state has no province candidates; location selection divides by the state's province count") }
+    let .Some(cursor) = scopes.cursor else { fail refused("create_unit location needs its copied scope cursor") }
+    let .Some(copied) = w.scope_at(cursor) else { fail refused("create_unit location needs its copied scope cursor") }
+    let start = copied.random_draw()?.to_u64() % provinces.len()
+    let graph = w.take_graph()
+    graph.scopes[cursor].random_seed = graph.scopes[cursor].random_seed.wrapping_add(1)
+    w.put_graph(graph)
+    let condition = content.parser.parse("impassable=yes") catch { why => fail from_content(why) }
+    let search = Search {
+        owner, enemy: content.parser.read_bool_field(fields, "allow_spawning_on_enemy_provs", false), impassable: condition.items
+        blocked: std.BTreeMap.new(), welcomes: std.BTreeMap.new(), scores: std.BTreeMap.new(), divisions: .None
+    }
+    let wanted = script.triggers.at_number(rows, whole_field(fields, "prioritize_location", 0).to_u32())
+    // The second time provinces count in which enemies stand.
+    for round in 0..2u64 {
+        let ignores = round == 1 || score is .Some(_)
+        if wanted is .Some(at) && telling.admits(mut w, mut search, at, ignores)? { return .Some(rows[at].state) }
+        let best: i64 = NO_SCORE
+        let found = false
+        for step in 0..provinces.len() {
+            let id = provinces[(start + step) % provinces.len()]
+            let .Some(at) = script.triggers.at_number(rows, id) else { fail refused("Provinces lacks state $state candidate $id") }
+            if !telling.admits(mut w, mut search, at, ignores)? { continue }
+            let value: i64 = 0
+            if score is .Some(own) {
+                value = telling.country_score(mut w, mut search, at, children(own) ?? [], cursor)?
+                if value < 1 { continue }
+            } else { value = telling.province_score(mut w, mut search, at)? }
+            if value > best {
+                best = value
+                found = true
+            }
+        }
+        if found { return .Some(state) }
+        if !search.enemy || ignores { return .None }
+    }
+    .None
+}
+priv fn Telling.controller_of(telling: Telling, mut w: Work, raw: u32) -> u32 fails { content.Refused } { if telling.slot(mut w, raw) is .Some(slot) { slot } else { fail refused("country links lacks province controller $raw") } }
+
+/// Whether divisions may appear in the province at this place of the table.
+priv fn Telling.admits(telling: Telling, mut w: Work, mut search: Search, at: u64, ignores: bool) -> bool fails { content.Refused } {
+    let given = telling.texts.given
+    let (id, state, raw) = (given.world.rows.provinces[at].id, given.world.rows.provinces[at].state, given.world.rows.provinces[at].controller)
+    if !given.facts.provinces_of.contains(state) { fail refused("province $id state $state is not defined by the recorded content stack") }
+    let blocked = search.blocked.get_cloned(state) ?? false
+    if !search.blocked.contains(state) {
+        blocked = telling.holds(mut w, search.impassable, script.triggers.Scopes.of(.State(state)))?
+        search.blocked.insert(state, blocked)
+    }
+    if blocked { return false }
+    let controller = telling.controller_of(mut w, raw)?
+    let welcome = telling.welcome(mut w, mut search, controller)?
+    if welcome.open { return true }
+    if !search.enemy || !welcome.war { return false }
+    if ignores { return true }
+    telling.whole(mut w, .ProvinceUnitOrder)?
+    let order = telling.lent.operands.province_unit_order
+    let .Some(place) = script.triggers.at_number(order, id) else { fail refused("province unit order lacks province $id") }
+    order[place].mixed.len() == order[place].naval.len()
+}
+priv fn Telling.welcome(telling: Telling, mut w: Work, mut search: Search, controller: u32) -> Welcome fails { content.Refused } {
+    if search.welcomes.get_cloned(controller) is .Some(known) { return known }
+    let owner = search.owner
+    let made = Welcome { open: controller == owner, war: false }
+    if !made.open {
+        made.war = telling.fights(mut w, controller, owner)?
+        if !made.war { made.open = telling.lets_in(mut w, controller, owner)? }
+    }
+    search.welcomes.insert(controller, made)
+    made
+}
+priv fn Telling.fights(telling: Telling, mut w: Work, one: u32, other: u32) -> bool fails { content.Refused } {
+    telling.whole(mut w, .WarRelations)?
+    for row in telling.texts.rows().war_relations {
+        let first = telling.controller_of(mut w, row.first_country)?
+        let second = telling.controller_of(mut w, row.second_country)?
+        if first == one && second == other || first == other && second == one { return true }
+    }
+    false
+}
+/// Whether the country lets divisions of the other in: by treaty, as a friend in a faction, or as his subject or overlord.
+priv fn Telling.lets_in(telling: Telling, mut w: Work, controller: u32, owner: u32) -> bool fails { content.Refused } {
+    let world = telling.texts.given.world
+    telling.whole(mut w, .RelationLinks)?
+    let links = telling.lent.operands.relation_links
+    for raw in world.numbers_of(controller) {
+        if script.triggers.at_key(links, script.triggers.pair(raw, owner)) is .Some(at) && links[at].links & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0 { return true }
+    }
+    let own = world.faction(mut w.e.notes, controller) catch { why => fail told(why) }
+    if own is .Some(faction) && faction != 0 {
+        let other = world.faction(mut w.e.notes, owner) catch { why => fail told(why) }
+        if other == own { return true }
+    }
+    telling.whole(mut w, .Subjects)?
+    for row in telling.texts.rows().subjects {
+        let overlord = telling.controller_of(mut w, row.overlord)?
+        let subject = telling.controller_of(mut w, row.subject)?
+        if overlord == controller && subject == owner || overlord == owner && subject == controller { return true }
+    }
+    false
+}
+
+/// How much the script wants a province of this controller.
+priv fn Telling.country_score(telling: Telling, mut w: Work, mut search: Search, at: u64, fields: [content.parser.Item], cursor: u64) -> i64 fails { content.Refused } {
+    let controller = telling.controller_of(mut w, telling.texts.rows().provinces[at].controller)?
+    if search.scores.get_cloned(controller) is .Some(known) && known != NO_SCORE { return known }
+    let scope = script.triggers.EventScope.of(.Country(controller))
+    scope.prev = .Scope(cursor)
+    let count = w.push_scope(scope)
+    let scored = try telling.scored(mut w, fields, count)
+    let graph = w.take_graph()
+    graph.cut(count)
+    w.put_graph(graph)
+    let value = scored?
+    search.scores.insert(controller, value)
+    value
+}
+priv fn Telling.scored(telling: Telling, mut w: Work, fields: [content.parser.Item], at: u64) -> i64 fails { content.Refused } {
+    let scopes = w.project(at)?
+    telling.wake(mut w)?
+    w.e.mean_time_to_happen(telling.texts.given, "create_unit.country_score", fields, scopes) catch { why => fail told(why) }
+}
+/// Without a wish of the script: places with victory points, few divisions and a friend's land first.
+priv fn Telling.province_score(telling: Telling, mut w: Work, mut search: Search, at: u64) -> i64 fails { content.Refused } {
+    let rows = telling.texts.rows()
+    let row = rows.provinces[at]
+    if search.divisions is .None {
+        telling.whole(mut w, .Divisions)?
+        let standing: Map<u32, i32> = Map.new()
+        for division in rows.divisions { standing.insert(division.province, (standing.get_cloned(division.province) ?? 0) + 1) }
+        search.divisions = .Some(standing)
+    }
+    let land: i32 = if lent(search.divisions) is .Some(standing) { standing.get_cloned(row.id) ?? 0 } else { 0 }
+    let base = row.victory_points.wrapping_add(land.wrapping_mul(-20)).to_i64() * 100_000
+    let controller = telling.controller_of(mut w, row.controller)?
+    if controller == search.owner { return base + 200_000_000 }
+    if telling.welcome(mut w, mut search, controller)?.open { base + 100_000_000 } else { base }
+}

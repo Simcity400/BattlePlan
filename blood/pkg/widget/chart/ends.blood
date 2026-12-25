@@ -1,0 +1,131 @@
+/// How low and how high the lines reach between the ends of a window, for the upright axis.
+namespace widget.chart
+
+/// The lines that are drawn: neither hidden nor a part of the one before them.
+priv fn drawn_lines(c: TimeChart) -> Vec<u64> { [i for i in 0..c.lines.len() if !(c.lines[i].role is .Part) && !c.is_hidden(i)] }
+/// The lowest and the highest that is drawn of these lines between the ends of a window.
+priv fn data_extent(c: TimeChart, lines: [u64], form: Form, window: (f32, f32), shift: u32, mut kept: KeptEnds) -> Option<(f64, f64)> needs { sys.maths.C } {
+    let .Some(m) = measured_in(c, window, shift) else { return .None }
+    let (first, last) = m.steps
+    if form is .Share { return if has_ends(kept.between(c, .All, lines, shift, first, last)) { .Some((0.0, 1.0)) } else { .None } }
+    let (alone, layers): (Vec<u64>, Vec<u64>) = ([], [])
+    for line in lines { if form is .Lines || c.lines[line].role is .Ceiling { alone.push(line) } else { layers.push(line) } }
+    let out = NO_ENDS
+    if !alone.is_empty() {
+        out = kept.between(c, .All, alone, shift, first, last)
+        if first > 0 { widen_by_edge(c, alone, shift, first - 1, m.window.0, m.head, mut kept, mut out) }
+        if last < m.head >> shift.to_u64() { widen_by_edge(c, alone, shift, last, m.window.1, m.head, mut kept, mut out) }
+    }
+    if !layers.is_empty() { out = wider(out, kept.between(c, .Layers, layers, shift, first, last)) }
+    if has_ends(out) { .Some(out) } else { .None }
+}
+/// The heights at which the lines cross an edge of the plot, `at` hours, between step `b` and the next. A line that crosses goes from
+/// a figure of the one to a figure of the other, so where those are well within `out` no line has to be asked. `out` is that of the
+/// steps in the plot, and a crossing beside it can be a little off by rounding.
+priv fn widen_by_edge(c: TimeChart, lines: [u64], shift: u32, b: u64, at: f32, head: u64, mut kept: KeptEnds, mut out: (f64, f64)) needs { sys.maths.C } {
+    let near = kept.between(c, .All, lines, shift, b, b + 1)
+    if !has_ends(near) { return }
+    let off = (near.0.abs() + near.1.abs()) * 0.000001
+    if near.0 - off > out.0 && near.1 + off < out.1 { return }
+    for line in lines { if crossing(c.trace(line, .Linear), shift, b, at, head.to_f32(), c.spec.steps) is .Some(y) { out = wider(out, (y.to_f64(), y.to_f64())) } }
+}
+/// The same for what a logarithm can show.
+priv fn positive_extent(c: TimeChart, lines: [u64], window: (f32, f32), shift: u32, mut kept: KeptEnds) -> Option<(f64, f64)> needs { sys.maths.C } {
+    let .Some(m) = measured_in(c, window, shift) else { return .None }
+    let own = kept.between(c, .Positive, lines, shift, m.steps.0, m.steps.1)
+    if has_ends(own) { .Some(own) } else { .None }
+}
+
+/// What is asked of a step: which figures are the smallest and the largest, of all or of those above nothing, or how far the layers of
+/// a stack reach together, down and up from nothing.
+@derive(Copy, Eq)
+priv enum StepAsk { All, Positive, Layers }
+/// The lowest and the highest where there is no figure: the wrong way round.
+priv const NO_ENDS: (f64, f64) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+priv fn has_ends(ends: (f64, f64)) -> bool { ends.0 <= ends.1 }
+priv fn wider(a: (f64, f64), b: (f64, f64)) -> (f64, f64) { (a.0.min(b.0), a.1.max(b.1)) }
+/// The answer with the figures of one more line.
+priv fn StepAsk.with(ask: StepAsk, ends: (f64, f64), own: value.series.Summary) -> (f64, f64) {
+    let (low, high) = (own.drawn_min(), own.drawn_max())
+    match ask {
+        .All => wider(ends, (low.to_f64(), high.to_f64()))
+        .Positive => {
+            let out = ends
+            for y in [low, high, own.first, own.last] { if y > 0.0 { out = wider(out, (y.to_f64(), y.to_f64())) } }
+            out
+        }
+        .Layers => { let (down, up): (f64, f64) = if has_ends(ends) { ends } else { (0.0, 0.0) }; (down + low.min(0.0).to_f64(), up + high.max(0.0).to_f64()) }
+    }
+}
+/// The answers of the steps of 2^`shift` hours from `from` to before `until`.
+priv fn StepAsk.answers(ask: StepAsk, c: TimeChart, lines: [u64], shift: u32, from: u64, until: u64) -> Vec<(f64, f64)> needs { sys.maths.C } {
+    let out = Vec.filled(until - from, NO_ENDS)
+    if from == until { return out }
+    for line in lines {
+        let sums = c.trace(line, .Linear).buckets(shift, from, until - from)
+        for i in 0..sums.len() { if sums[i].has_value() { out[i] = ask.with(out[i], sums[i]) } }
+    }
+    out
+}
+/// Answers that only grow at their end, each `BLOCK` of them also as one, so that a window asks for few.
+priv struct Answers { each: Vec<(f64, f64)> = [], blocks: Vec<(f64, f64)> = [] }
+priv const BLOCK: u64 = 32
+priv fn Answers.push(mut own: Answers, answer: (f64, f64)) {
+    if own.each.len() % BLOCK == 0 { own.blocks.push(answer) } else { let n = own.blocks.len() - 1; own.blocks[n] = wider(own.blocks[n], answer) }
+    own.each.push(answer)
+}
+/// Together with those from `from` to before `until`.
+priv fn Answers.widen(own: Answers, start: (f64, f64), from: u64, until: u64) -> (f64, f64) {
+    let (out, at) = (start, from)
+    while at < until {
+        if at % BLOCK == 0 && at + BLOCK <= until { out = wider(out, own.blocks[at / BLOCK]); at += BLOCK } else { out = wider(out, own.each[at]); at += 1 }
+    }
+    out
+}
+/// The answers for a row of steps that are over: `on` from step `first` on, and `back` for those before it, the nearest first, so
+/// that a window grows on both sides without a step being moved.
+priv struct StepEnds { of: draw.marks.Stamp, first: u64, on: Answers = Answers {}, back: Answers = Answers {} }
+priv fn StepEnds.from(own: StepEnds) -> u64 { own.first - own.back.each.len() }
+priv fn StepEnds.until(own: StepEnds) -> u64 { own.first + own.on.each.len() }
+priv fn StepEnds.widen(own: StepEnds, start: (f64, f64), from: u64, until: u64) -> (f64, f64) {
+    let out = if until > own.first { own.on.widen(start, std.num.max(from, own.first) - own.first, until - own.first) } else { start }
+    if from < own.first { own.back.widen(out, own.first - std.num.min(until, own.first), own.first - from) } else { out }
+}
+/// The answers a layout has asked for, and in `held` those of the one before it. `covered`: how many hours of the history are there for
+/// good. A chart of the next hour may have more, but that hour can still come otherwise. Each step is worked out once, when it comes into
+/// sight: the lines have to be gone through for it one by one. What a layout does not ask for is let go with the one before it.
+///
+/// There can be several rows at once: for the steps a chart is guessed to have and those it gets, and for the chart of the next
+/// hour where that is another one.
+priv struct KeptEnds { held: Vec<StepEnds> = [], asked: Vec<StepEnds> = [], covered: u64 = 0 }
+/// For the next layout.
+priv fn handed_on(move kept: KeptEnds, covered: u64) -> KeptEnds { KeptEnds { held: kept.asked, covered } }
+/// The place in `asked` of the row that has all steps from `first` to before `end`. They are all over.
+priv fn KeptEnds.row(mut kept: KeptEnds, c: TimeChart, ask: StepAsk, lines: [u64], shift: u32, first: u64, end: u64) -> u64 needs { sys.maths.C } {
+    let digest = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((c.history.bits, shift, ask is .All, ask is .Layers), mut digest)
+    for line in lines { digest.u64(line) }
+    let of = digest.stamp()
+    let i = kept.asked.find_index({ own => own.of == of }) ?? kept.asked.len()
+    if i == kept.asked.len() {
+        let was = kept.held.find_index({ own => own.of == of })
+        let own = if was is .Some(at) { kept.held.swap_remove(at) ?? StepEnds { of, first } } else { StepEnds { of, first } }
+        kept.asked.push(own)
+    }
+    // A window somewhere else begins a row anew, so that no step is worked out that nobody sees.
+    if kept.asked[i].until() < first || kept.asked[i].from() > end { kept.asked[i] = StepEnds { of, first } }
+    let earlier = ask.answers(c, lines, shift, first, std.num.max(kept.asked[i].from(), first))
+    for k in 0..earlier.len() { kept.asked[i].back.push(earlier[earlier.len() - 1 - k]) }
+    let later = ask.answers(c, lines, shift, std.num.min(kept.asked[i].until(), end), end)
+    for own in later { kept.asked[i].on.push(own) }
+    i
+}
+/// The lowest and the highest of the steps from `first` to `last`.
+priv fn KeptEnds.between(mut kept: KeptEnds, c: TimeChart, ask: StepAsk, lines: [u64], shift: u32, first: u64, last: u64) -> (f64, f64) needs { sys.maths.C } {
+    // A step that is not over yet comes to something else at the next hour, so it is not kept.
+    let end = std.num.max(first, std.num.min(last + 1, std.num.min(kept.covered, c.covered()) >> shift.to_u64()))
+    let i = kept.row(c, ask, lines, shift, first, end)
+    let out = kept.asked[i].widen(NO_ENDS, first, end)
+    for own in ask.answers(c, lines, shift, end, last + 1) { out = wider(out, own) }
+    out
+}

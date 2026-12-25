@@ -502,6 +502,9 @@ pub fn ModelsView.counted(view_: ModelsView) -> (u64, u64) {
     (view_.draws.len(), bodies)
 }
 
+/// Lets go of the pictures that a view is drawn into, before they are released. The next `bind` ties the new ones.
+pub fn ModelsView.untie(mut view_: ModelsView) needs { wgpu.Gpu } { for pass in mut view_.shop.passes { pass.tied.untie() } }
+
 /// Gives everything back but the pipelines, which belong to `shade.Passes`.
 pub fn ModelsView.release(mut view_: ModelsView) needs { wgpu.Gpu } {
     for pass in mut view_.shop.passes { pass.tied.release() }

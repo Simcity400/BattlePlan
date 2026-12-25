@@ -7,7 +7,8 @@ priv const CROSS: u32 = 68
 priv const NORMALIZE: u32 = 69
 
 /// The numbers of a constant float or vector of floats.
-priv fn Spirv.floats_of(spirv: Spirv, id: u32) -> Option<Vec<f32>> {
+fn Spirv.floats_of(
+spirv: Spirv, id: u32) -> Option<Vec<f32>> {
     let words = spirv.making(id)
     if words.is_empty() { return .None }
     let (ty, opcode) = (words[1], words[0] & 0xffff)
@@ -15,7 +16,8 @@ priv fn Spirv.floats_of(spirv: Spirv, id: u32) -> Option<Vec<f32>> {
     if spirv.made_by(part) != TYPE_FLOAT { return .None }
     match opcode {
         CONSTANT => .Some([std.f32.from_bits(words[3])])
-        NULL => .Some(Vec.filled(spirv.parts(ty), 0.0f32))
+        // One float has no parts, and is one number all the same.
+        NULL => .Some(Vec.filled(if part == ty { 1 } else { spirv.parts(ty) }, 0.0f32))
         CONSTANT_PARTS => {
             let out: Vec<f32> = []
             for own in words[3..] {
@@ -64,7 +66,7 @@ priv fn answer_of(words: [u32], given: Vec<Vec<f32>>) -> Option<Vec<f32>> {
 /// Puts constants in place of what is made of constants alone. A value that is read more than once has a name in the text, and
 /// what is made of a name is left to the card.
 fn Edit.work_out_constants(mut edit: Edit) {
-    let first = edit.from.first_function()
+    let first = edit.from.code
     let uses = edit.from.count_uses(first)
     let known: Map<u32, Vec<f32>> = Map.new()
     let taken: Set<u32> = Set.new()

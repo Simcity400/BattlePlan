@@ -115,9 +115,14 @@ pub fn Tied.set_constants(tied: Tied, mut pass: wgpu.RenderPass, places: [u32; 4
 /// Forgets what is bound. The pipeline belongs to `shade.Passes`.
 pub fn Tied.release(mut tied: Tied) needs { wgpu.Gpu } {
     for group in tied.constants { group.release() }
-    for own in tied.pictures { own.group.release() }
     tied.constants.clear()
     tied.made_with.clear()
+    tied.untie()
+}
+
+/// Lets go of the pictures alone. Whoever draws with them again calls `bind_pictures` for every set first.
+pub fn Tied.untie(mut tied: Tied) needs { wgpu.Gpu } {
+    for own in tied.pictures { own.group.release() }
     tied.pictures.clear()
 }
 

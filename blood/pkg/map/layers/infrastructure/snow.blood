@@ -1,9 +1,156 @@
-/// The snow layer. Unit M14 writes it.
+/// The snow layer: how much snow and mud lies in each province, and how wintry that makes the picture around the camera's eye.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Snow {}
+pub struct Snow {
+    /// For `map.ground.SnowShown.take`.
+    pub hour: map.ground.SnowHour = map.ground.SnowHour {}
+    /// By box of `map.ground.Winter.records` how wintry the picture is inside it, or none where the snow of one of its provinces is not
+    /// known. Empty when the camera stands above all boxes (`Limits.snow_grade`): no box counts there, and the snow as it lies is not read.
+    pub factors: Vec<Option<f32>> = []
+    pub summary: SnowSummary = SnowSummary {}
+    /// By province whether the hour has a row for it.
+    priv known: Vec<bool> = []
+    /// Of which still map the cells are that `hour` calls unknown.
+    priv world: u64 = 0
+    priv rows: Vec<u32> = []
+    priv ids: Vec<u64> = []
+    priv white: Vec<i64> = []
+    priv brown: Vec<i64> = []
+    priv depths: Vec<i64> = []
+    priv room: Vec<u8> = []
+}
+
+/// The hour in numbers, for the report.
+@derive(Copy, Eq)
+pub struct SnowSummary {
+    pub provinces: u64 = 0
+    /// Whether the table was recorded with all its rows.
+    pub is_complete: bool = false
+    /// None when the snow as it lies was not read.
+    pub with_snow: Option<u64> = .None
+    pub shown_snow: u64 = 0
+    pub shown_mud: u64 = 0
+    /// Cells at the eastern and northern end of the map that nobody recorded.
+    pub missing_edges: u64 = 0
+}
+
+priv const SHOWN_SNOW: map.hour.NumberColumn = map.hour.number(.WeatherProvinces, "display_snow")
+priv const SHOWN_MUD: map.hour.NumberColumn = map.hour.number(.WeatherProvinces, "display_mud")
+priv const LYING_SNOW: map.hour.NumberColumn = map.hour.number(.WeatherProvinces, "snow")
+priv const DISPLAY: map.hour.ByteColumn = map.hour.bytes(.WeatherProvinces, "display")
 
 pub fn Snow.nothing() -> Snow { Snow {} }
 
-pub fn Snow.build(mut out: Snow, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Where the table is not recorded no cell is known, and the ground is hatched: that is no refusal. Refused, in the Rust app's words, are a
+/// province beyond those of the map and an edge of another size.
+///
+/// A frame: two bytes for each province, some 13,400, and the edge, some 1,900 cells. Near the ground the snow that lies there as well, once
+/// to count it and for some 300 provinces under the boxes. All cells, some 720,000, are gone through only when other provinces are unknown than
+/// in the hour that stood here before.
+pub fn Snow.build(mut out: Snow, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let snow = given.world.snow()?
+    let count = snow.largest.to_u64() + 1
+    map.reads.fill(mut out.hour.provinces, count, 0u32)
+    map.reads.fill(mut out.known, count, false)
+    out.hour.edges.clear()
+    out.hour.refresh = .None
+    out.factors.clear()
+    out.summary = SnowSummary { missing_edges: snow.edge_cells() }
+    if readable(given.hour, .WeatherProvinces)? is .Some(table) {
+        out.summary.is_complete = given.hour.seen(.WeatherProvinces)? == .Complete
+        out.read(table, snow)?
+    } else {
+        check_grid(snow)?
+        for at in 0..snow.winter.records.len() { out.factors.push(snow.winter.factor(at, { _ => .None })) }
+    }
+    // Of another map the same provinces lie in other cells.
+    if out.summary.is_complete || out.world != given.world.version() {
+        out.hour.known.clear()
+        out.hour.unknown.clear()
+    }
+    out.world = given.world.version()
+    if !out.summary.is_complete { out.hour.mark_unknown(snow, out.known) }
+}
+
+priv fn check_grid(snow: map.ground.Snow) fails { map.hour.Withheld } { if snow.edge_cells() == 0 { fail map.hour.withheld("Snow/mud presentation: 1 refused empty grid") } }
+
+/// Takes in the rows that are there.
+priv fn Snow.read(mut out: Snow, table: map.hour.TableAt, snow: map.ground.Snow) fails { map.hour.Withheld } {
+    let rows = table.there(mut out.rows)
+    low_keys(table, rows, mut out.ids)
+    let white = table.numbers(SHOWN_SNOW)?.of_rows(rows, 0, mut out.white)
+    let brown = table.numbers(SHOWN_MUD)?.of_rows(rows, 0, mut out.brown)
+    let laid = lay_snow(out.ids, white, brown, mut out.hour.provinces, mut out.known)
+    if laid.beyond is .Some(id) { fail map.hour.Withheld { why: "Snow/mud presentation: 1 refused weather province $id beyond the map's largest province ${snow.largest}" } }
+    check_grid(snow)?
+    out.summary.provinces = rows.len()
+    out.summary.shown_snow = laid.snowed
+    out.summary.shown_mud = laid.muddy
+    // The runner names this column for a camera below `Limits.snow_grade` alone.
+    let named = try table.numbers(LYING_SNOW)
+    if named is .Ok(lying) {
+        let deep: u64 = 0
+        for own in lying.of_rows(rows, 0, mut out.depths) { if own > 0 { deep += 1 } }
+        out.summary.with_snow = .Some(deep)
+        for at in 0..snow.winter.records.len() { out.factors.push(snow.winter.factor(at, { province => snow_in(table, lying, province) })) }
+    }
+    out.read_edges(table, snow)?
+}
+
+/// The snow that lies in a province, or none for one without a row.
+priv fn snow_in(table: map.hour.TableAt, lying: map.hour.Numbers, province: u32) -> Option<i64> { if table.find(map_key(province.to_u64())) is .Some(row) { .Some(lying.value(row) ?? 0) } else { .None } }
+
+@derive(Copy, Eq)
+priv struct LaidSnow {
+    /// How many provinces show snow, and how many mud.
+    snowed: u64
+    muddy: u64
+    /// The lowest number that the map does not have.
+    beyond: Option<u64>
+}
+
+/// Puts snow and mud of each row at its province.
+priv fn lay_snow(ids: [u64], white: [i64], brown: [i64], mut provinces: Vec<u32>, mut known: Vec<bool>) -> LaidSnow {
+    let laid = LaidSnow { snowed: 0, muddy: 0, beyond: .None }
+    for at in 0..ids.len() {
+        let id = ids[at]
+        if id >= provinces.len() {
+            laid.beyond = .Some(std.num.min(laid.beyond ?? id, id))
+            continue
+        }
+        provinces[id] = white[at].to_u32() | brown[at].to_u32() << 8
+        known[id] = true
+        if white[at] != 0 { laid.snowed += 1 }
+        if brown[at] != 0 { laid.muddy += 1 }
+    }
+    laid
+}
+
+/// The look of the map's end, which stands in the row of the province 0. It may not be there, or not to be read.
+priv fn Snow.read_edges(mut out: Snow, table: map.hour.TableAt, snow: map.ground.Snow) fails { map.hour.Withheld } {
+    let .Some(row) = table.find(map_key(0)) else { return }
+    let cells = table.bytes(DISPLAY)?
+    let .Some(bytes) = cells.value(row, mut out.room) else { return }
+    let read: Option<record.rows.Recorded<Option<record.tables.domains.weather.WeatherDisplay>>> = nested(bytes)
+    let .Some(recorded) = move read else { return }
+    let .Value(held) = move recorded else { return }
+    let .Some(display) = move held else { return }
+    if !lay_edges(display, snow.grid, snow.edge_cells(), mut out.hour.edges) { fail map.hour.withheld("Snow/mud presentation: 1 refused retained boundary size mismatch") }
+    out.hour.refresh = .Some(map.ground.SnowRefresh { interval: display.refresh_interval, identity: display.refresh_identity })
+    out.summary.missing_edges = 0
+}
+
+/// Snow and mud of the cells at the map's end, `count` of them. False when they are those of a map of another size.
+priv fn lay_edges(display: record.tables.domains.weather.WeatherDisplay, grid: [u32; 2], count: u64, mut out: Vec<u32>) -> bool {
+    if display.width != grid[0] || display.height != grid[1] || display.edges.len() != count * 2 { return false }
+    for at in 0..count { out.push(display.edges[at].to_u32() | display.edges[count + at].to_u32() << 8) }
+    true
+}
+
+/// In the Rust app's words, without what stands before it ("Snow and mud: ").
+pub fn SnowSummary.line(summary: SnowSummary) -> str {
+    let lying = if summary.with_snow is .Some(count) { "$count with snow" } else { "the snow as it lies not read" }
+    let edges = if summary.missing_edges == 0 { "" } else { ", ${summary.missing_edges} retained snow/mud edge cells unavailable" }
+    "${summary.provinces} provinces${if summary.is_complete { "" } else { " (incomplete)" }}, $lying, ${summary.shown_snow} drawn snowed, ${summary.shown_mud} drawn muddy$edges"
+}

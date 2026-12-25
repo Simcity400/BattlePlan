@@ -19,7 +19,7 @@ pub enum Made {
 /// The end of the wires that `serve` holds.
 pub linear struct Files { wants: std.sync.Channel<Want>, loaded: std.sync.Sink<Loaded> }
 
-/// Reads what the player asks for, until the map's `Score` is closed or forgotten. Run it beside the pictures for as long as the map is open:
+/// Reads what the player asks for, until the map is closed (`Line.forget`) or another one is played. Run it beside the pictures for as long as the map is open:
 /// it borrows the mounted files. A file that cannot be read costs its sound and a line in the status. Call `close` when it has come back.
 pub fn Files.serve(files: Files, layers: content.layers.Layers) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } {
     let filter = Filter.new()
@@ -35,6 +35,8 @@ pub fn Files.serve(files: Files, layers: content.layers.Layers) needs { content.
             let .Ok(want) = move more else { break }
             waiting.push(move want)
         }
+        // The map was closed: nobody waits for the rest.
+        if files.wants.is_closed() { break }
         // The song first: a whole picture's worth of sounds may lie before it.
         let at = waiting.find_index({ want => want.load is .Track(_) }) ?? 0
         let want = waiting.remove(at) catch { NotFound {} => break }

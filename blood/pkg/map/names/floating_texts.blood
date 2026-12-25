@@ -1,0 +1,334 @@
+/// Texts that rise from the ground and fade: a captured general, a bombed factory, a parachute landing.
+///
+/// `FloatingTexts` belongs to what a view remembers from picture to picture, `FloatingTextsView` draws it. In a drag nothing outlives the
+/// hour: every jump begins with the texts of the asked hour alone, at the place where they begin to rise.
+///
+/// When the hour is another one:
+///
+///     let given = TextsGiven { world, at: moment.at, jumped }
+///     texts.receive(layers.map_text, given, { province => admission.admits(basis.box_of(province)) }, mut explosions)?
+///     table_shown.strikes.explode(table, explosions, time)                       // the explosions of shore bombardments
+///
+/// and in every picture:
+///
+///     texts.advance(letters, camera, time, { province => .. })
+///     let again = texts_view.prepare(texts, letters, sprites, seen, card, mut constants, mut writes)?       // before `Constants.settle`
+///     texts_view.bind(sprites, passes, constants, card)?                                                    // behind it
+///     if texts_view.draw(copy, constants, mut pass) { models.forget_pixels() }        // behind the models with blending, before the smoke
+namespace map.names
+
+/// The texts that one view shows or is about to.
+pub struct FloatingTexts {
+    /// By province, rising. In a province one text after the other begins.
+    provinces: Vec<RisingTexts>
+    clock: Option<TextClock>
+    last: Option<EventInterval>
+    ours: Option<u32>
+    at: Option<record.file.RunHour>
+    /// The events that were shown already: of which run and which epoch, all before a number, and some behind it.
+    shown_of: Option<(u32, u64)>
+    fence: u64
+    above: Vec<u64>
+    /// Whether one of them waits or rises.
+    is_moving: bool
+    /// Texts that could not be shown since the last jump, and what is wrong with the events of the hour, each with its count.
+    refused: std.BTreeMap<str, u64>
+    told: std.BTreeMap<str, u64>
+}
+
+struct RisingTexts {
+    province: u32
+    waiting: Vec<RisingText>
+    rising: Vec<RisingText>
+}
+
+struct RisingText {
+    family: record.tables.domains.events.MapEventFamily
+    style: TextStyle
+    bytes: Vec<u8>
+    origin: [f32; 3]
+    phase: f32
+    /// The step from which on it may begin to rise, once it was seen waiting.
+    ready: Option<u64>
+}
+
+/// The clock of the pictures, in steps of a sixtieth of a second.
+@derive(Copy, Eq)
+struct TextClock {
+    start: f32
+    last: f32
+    step: u64
+}
+
+/// How far a text rises before it is gone.
+const TEXT_LIMIT: f32 = 6.0f32
+priv const STEPS_A_SECOND: f64 = 60.0
+
+pub fn FloatingTexts.new() -> FloatingTexts { FloatingTexts { provinces: [], clock: .None, last: .None, ours: .None, at: .None, shown_of: .None, fence: 0, above: [], is_moving: false, refused: std.BTreeMap.new(), told: std.BTreeMap.new() } }
+
+@derive(Copy)
+pub struct TextsGiven {
+    pub world: map.world.World
+    pub at: record.file.RunHour
+    /// Whether the hour was sought, dragged to, or is that of a single picture.
+    pub jumped: bool
+}
+
+/// Whether the texts begin anew at this hour: after a jump, in another stretch of the recording, or further back.
+priv fn FloatingTexts.goes_on(mut texts: FloatingTexts, at: record.file.RunHour, jumped: bool) -> bool {
+    let before = texts.at
+    texts.at = .Some(at)
+    if jumped { return false }
+    if before is .Some(last) { last.run == at.run && at.hour >= last.hour } else { true }
+}
+/// No text is there any more.
+priv fn FloatingTexts.clear(mut texts: FloatingTexts) {
+    texts.provinces.clear()
+    texts.clock = .None
+    texts.is_moving = false
+    texts.refused.clear()
+}
+
+/// Takes in what the hour brought, each event once. `is_in_view` says whether the camera sees a province: what happens elsewhere is not shown
+/// later either. `explosions` is emptied and filled with those that belong to the hour.
+pub fn FloatingTexts.receive(mut texts: FloatingTexts, news: MapText, given: TextsGiven, is_in_view: (u32) -> bool, mut explosions: Vec<map.models.Impact>) fails { map.hour.Withheld } {
+    explosions.clear()
+    let letters = given.world.letters()?
+    let sprites = given.world.sprites()?
+    // The recorder wrote nothing new in this hour: what rises goes on.
+    if news.fault is .Some(_) && news.interval is .Some(_) && news.interval == texts.last && texts.ours == .Some(news.ours) && !given.jumped && texts.at is .Some(before) && before.run == given.at.run && given.at.hour >= before.hour {
+        texts.at = .Some(given.at)
+        return
+    }
+    let reset = !texts.goes_on(given.at, given.jumped) || texts.ours != .Some(news.ours)
+    texts.told.clear()
+    if reset {
+        texts.last = .None
+        texts.shown_of = .None
+        texts.fence = 0
+        texts.above.clear()
+    }
+    texts.ours = .Some(news.ours)
+    if news.fault is .Some(why) {
+        texts.last = .None
+        texts.clear()
+        map.gui.sprites.count_note(mut texts.told, why, 1)
+        return
+    }
+    let .Some(own) = news.interval else { return }
+    let repeated = texts.last == .Some(own)
+    if !repeated && texts.last is .Some(last) && (last.run != own.run || last.epoch != own.epoch || last.to_hour != own.from_hour || last.next != own.first) {
+        reset = true
+        map.gui.sprites.count_note(mut texts.told, "map text interval discontinuity; intervening coverage unknown", 1)
+    }
+    texts.last = .Some(own)
+    for gap in news.gaps { map.gui.sprites.count_note(mut texts.told, gap, 1) }
+    if reset { texts.clear() }
+    if repeated { return }
+    if texts.shown_of != .Some((own.run, own.epoch)) {
+        texts.shown_of = .Some((own.run, own.epoch))
+        texts.fence = 0
+        texts.above.clear()
+    }
+    for event in news.events {
+        if event.sequence < texts.fence || texts.above.contains(event.sequence) { continue }
+        texts.above.push(event.sequence)
+        match event.text {
+            .Ok(.Some(words)) => if is_in_view(words.province) { texts.show(words, event.family, letters, sprites.art, given.world.basis()) }
+            .Ok(.None) => {}
+            .Err(why) => map.gui.sprites.count_note(mut texts.told, "map text ${event.family.name()}: $why", 1)
+        }
+        match event.explosion {
+            .Some(.Ok(impact)) => explosions.push(impact.clone())
+            .Some(.Err(why)) => map.gui.sprites.count_note(mut texts.told, why, 1)
+            .None => {}
+        }
+    }
+    if !news.in_flight {
+        texts.fence = std.num.max(texts.fence, own.next)
+        let fence = texts.fence
+        texts.above.retain { sequence => sequence >= fence }
+    }
+}
+
+/// The same for an hour whose layer was refused or that nothing was recorded in. True: impacts from before are to be forgotten as well.
+pub fn FloatingTexts.miss(mut texts: FloatingTexts, at: record.file.RunHour, jumped: bool, why: str) -> bool {
+    let reset = !texts.goes_on(at, jumped)
+    texts.last = .None
+    if reset {
+        texts.ours = .None
+        texts.shown_of = .None
+        texts.fence = 0
+        texts.above.clear()
+    }
+    texts.clear()
+    texts.told.clear()
+    map.gui.sprites.count_note(mut texts.told, why, 1)
+    reset
+}
+
+/// Puts a text into the queue of its province, or counts why it cannot be shown.
+priv fn FloatingTexts.show(mut texts: FloatingTexts, words: FloatingWords, family: record.tables.domains.events.MapEventFamily, letters: Letters, art: map.gui.sprites.Art, basis: map.world.Basis) {
+    let found = try place_of_text(words, letters, art, basis)
+    match found {
+        .Err(refused) => map.gui.sprites.count_note(mut texts.refused, refused.why, 1)
+        .Ok(origin) => {
+            let at = std.slice.partition_point(texts.provinces, { own => own.province < words.province })
+            if at == texts.provinces.len() || texts.provinces[at].province != words.province { texts.provinces.insert(at, RisingTexts { province: words.province, waiting: [], rising: [] }) catch { std.NotFound {} => return } }
+            texts.provinces[at].waiting.push(RisingText { family, style: words.style, bytes: words.bytes.clone(), origin, phase: 0.0f32, ready: .None })
+            texts.is_moving = true
+        }
+    }
+}
+
+fn FloatingStyles.of(styles: FloatingStyles, style: TextStyle) -> view Result<FloatingStyle, str> from { styles } { if style == .CombatLoss { styles.combat_loss } else { styles.siege } }
+
+/// How the game's files want texts of a kind, or why they cannot be shown.
+fn Letters.style(letters: Letters, style: TextStyle) -> view FloatingStyle from { letters } fails { content.Refused } {
+    match letters.floating.of(style) {
+        .Ok(own) => own
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+
+/// Where a text begins to rise, once it is sure that it can be drawn.
+priv fn place_of_text(words: FloatingWords, letters: Letters, art: map.gui.sprites.Art, basis: map.world.Basis) -> [f32; 3] fails { content.Refused } {
+    let style = letters.style(words.style)?
+    let name = game.text.quoted(std.text.from_utf8_lossy(style.text.text_block.font))
+    let .Some(id) = art.find_font(style.text.text_block.font) else { fail content.Refused { why: "font $name was not loaded" } }
+    let font = art.font(id)
+    if !font.refusals.is_empty() { fail content.Refused { why: "font $name: ${std.text.join([refusal.1.clone() for refusal in font.refusals], "; ")}" } }
+    if font.aux_color != [1.0f32, 1.0f32, 1.0f32, 1.0f32] { fail content.Refused { why: "font $name: nonwhite auxiliary colour requires shared GUI/font restoration history" } }
+    match letters.floating.effect { .Err(why) => fail content.Refused { why: why.clone() }, .Ok(_) => {} }
+    let .Some(anchor) = basis.stacks.at(words.province, map.base.STANDSTILL) else { fail content.Refused { why: "province ${words.province} has no content unitstack slot0 anchor" } }
+    let field = basis.heights()
+    field.validate() catch { failure => fail content.Refused { why: failure.why.clone() } }
+    check_icons(words.bytes, art)?
+    [anchor[0], text_height(field, anchor[0], anchor[2]), anchor[2]]
+}
+
+/// The height of the pixel under a point, which is where the game lets a text begin.
+fn text_height(field: map.base.HeightField, x: f32, z: f32) -> f32 {
+    let column = std.num.max(0, std.num.min(content.parser.truncate_f32(x + 0.5f32), field.width.to_i32() - 1)).to_u64()
+    let bottom = std.num.max(0, std.num.min(content.parser.truncate_f32(z + 0.5f32), field.height.to_i32() - 1)).to_u64()
+    (field.values[(field.height.to_u64() - 1 - bottom) * field.width.to_u64() + column].to_f32() * 0.1f32).max(map.base.WATER_HEIGHT)
+}
+
+/// Refuses a text with an icon whose sprite is not known in full.
+priv fn check_icons(bytes: [u8], art: map.gui.sprites.Art) fails { content.Refused } {
+    let letters: Vec<u32> = []
+    if !map.gui.files.decode(bytes, mut letters) { return }
+    let at: u64 = 0
+    while at < letters.len() {
+        let .Some((length, mark)) = map.gui.files.special(letters.view_of()[at..]) else {
+            at += 1
+            continue
+        }
+        if mark is .Icon { length: count } && count > 0 {
+            let (names, _) = content.texts.localisation.icon_lookup(map.gui.files.text_of(letters.view_of()[at + 1..at + 1 + count]))
+            for name in names {
+                let .Some(id) = art.find(name) else { continue }
+                let .Some(sprite) = art.sprite(id) else { fail content.Refused { why: "inline sprite ${game.text.quoted(std.text.from_utf8_lossy(name))} is registered but its metadata was not prepared" } }
+                if !sprite.refusals.is_empty() { fail content.Refused { why: "inline sprite ${game.text.quoted(std.text.from_utf8_lossy(name))}: ${std.text.join([refusal.1.clone() for refusal in sprite.refusals], "; ")}" } }
+                break
+            }
+        }
+        at += length
+    }
+}
+
+/// The steps before and behind this moment, or none for a clock that ran backwards.
+fn TextClock.advance(mut clock: TextClock, time: f32) -> Option<(u64, u64)> {
+    if !time.is_finite() || time < clock.last { return .None }
+    let passed = (time.to_f64() - clock.start.to_f64()) * STEPS_A_SECOND
+    if !(passed >= 0.0 && passed < 18_446_744_073_709_551_614.0) { return .None }
+    let before = clock.step
+    clock.last = time
+    clock.step = passed.floor().to_u64().saturating_add(1)
+    .Some((before, clock.step))
+}
+
+/// Lets the texts rise up to `time`, the clock of the pictures. Without any text it does nothing.
+pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera: map.base.Camera, time: f32, is_in_view: (u32) -> bool) {
+    if !time.is_finite() { return }
+    if texts.provinces.is_empty() {
+        texts.clock = .None
+        texts.is_moving = false
+        return
+    }
+    let clock = texts.clock ?? TextClock { start: time, last: time, step: 0 }
+    let .Some((before, now)) = clock.advance(time) else {
+        texts.clear()
+        return
+    }
+    texts.clock = .Some(clock)
+    let cutoff: f32 = match letters.floating.cutoff {
+        .Ok(own) => own
+        .Err(why) => {
+            if texts.refused.get_cloned(why) is .None { texts.refused.insert(why.clone(), 1) }
+            texts.provinces.clear()
+            texts.is_moving = false
+            return
+        }
+    }
+    let speeds = [letters.speed(.CombatLoss), letters.speed(.Siege)]
+    texts.is_moving = false
+    for own in mut texts.provinces {
+        let height = if !own.rising.is_empty() { camera.icon_distance(own.rising[0].origin) } else if !own.waiting.is_empty() { camera.icon_distance(own.waiting[0].origin) } else { camera.height }
+        if !is_in_view(own.province) || height >= cutoff {
+            own.waiting.clear()
+            own.rising.clear()
+            continue
+        }
+        own.advance(before, now, speeds)
+        if !own.waiting.is_empty() { texts.is_moving = true }
+        for text in own.rising { if speeds[text.style.place()] > 0.0f32 { texts.is_moving = true } }
+    }
+    texts.provinces.retain { own => !own.waiting.is_empty() || !own.rising.is_empty() }
+}
+fn TextStyle.place(style: TextStyle) -> u64 { if style == .CombatLoss { 0 } else { 1 } }
+fn Letters.speed(letters: Letters, style: TextStyle) -> f32 { match letters.floating.of(style) { .Ok(own) => own.text.speed, .Err(_) => 0.0f32 } }
+
+/// Every step one waiting text may begin.
+fn RisingTexts.advance(mut own: RisingTexts, before: u64, now: u64, speeds: [f32; 2]) {
+    for text in mut own.rising { text.step(speeds[text.style.place()], now.saturating_sub(before)) }
+    own.rising.retain { text => text.phase < TEXT_LIMIT }
+    for text in mut own.waiting { if text.ready is .None { text.ready = .Some(std.num.max(now, before.saturating_add(1))) } }
+    let next = before.saturating_add(1)
+    let begun: u64 = 0
+    for at in 0..own.waiting.len() {
+        next = std.num.max(next, own.waiting[at].ready ?? next)
+        if next > now { break }
+        own.waiting[at].step(speeds[own.waiting[at].style.place()], now - next + 2)
+        begun += 1
+        next = next.saturating_add(1)
+    }
+    if begun == 0 { return }
+    let waiting = std.mem.replace(mut own.waiting, [])
+    for text in move waiting {
+        if begun == 0 {
+            own.waiting.push(text)
+            continue
+        }
+        begun -= 1
+        if text.phase < TEXT_LIMIT { own.rising.push(text) }
+    }
+}
+priv fn RisingText.step(mut text: RisingText, speed: f32, count: u64) {
+    for _ in 0..count {
+        let before = text.phase
+        text.phase = (text.phase + speed).clamp(0.0f32, TEXT_LIMIT)
+        if text.phase >= TEXT_LIMIT || text.phase == before { return }
+    }
+}
+
+/// Whether the next picture shows something else although the hour stands still.
+pub fn FloatingTexts.moves(texts: FloatingTexts) -> bool { texts.is_moving }
+
+/// What the list of limitations says: events that were not watched, not understood or not shown.
+pub fn FloatingTexts.warnings(texts: FloatingTexts) -> Vec<str> {
+    let out: Vec<str> = []
+    texts.refused.for_each { why, count => out.push("Animated map text: $count refused events/draws: $why") }
+    texts.told.for_each { why, count => out.push("$why ($count)") }
+    out
+}

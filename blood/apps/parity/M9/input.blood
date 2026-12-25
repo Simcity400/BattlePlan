@@ -65,6 +65,8 @@ fn Input.lights(mut input: Input) -> Vec<map.ground.Light> {
 struct Kind {
     label: u64
     names: Vec<str>
+    /// By model the number that it has in the Rust app. Empty when that is its own.
+    numbers: Vec<u32> = []
     crowd: map.models.Crowd = map.models.Crowd {}
     clocks: map.models.Clocks = map.models.Clocks {}
     /// Everybody who was ever asked to play, for the list of those who do.
@@ -80,17 +82,22 @@ fn Kind.plays_everywhere(kind: Kind) -> bool { kind.label != 2 && kind.label != 
 /// The figures stand in crowds of their own, by kind beside their library.
 struct Scene { quality: u64, states: Vec<str>, kinds: Vec<Kind>, libraries: Vec<map.models.Library>, steps: u32, applies: bool = true }
 
-/// The entities of a kind read in two halves, which join as those do that are read beside the pictures. None with a visual mod, whose
-/// stand-ins would get other places than in the Rust app.
-fn halves(bench: Bench, names: Vec<str>) -> Option<(map.models.Library, map.models.Library)> needs { All } fails { Broken } {
-    if bench.basis.layers().shows_visual_mods() { return .None }
+/// The entities of a kind, the last ones left out for a shard, as those are that are read beside the pictures. `late` is how many of them, or
+/// none for half.
+fn in_two(bench: Bench, names: Vec<str>, late: Option<u64>) -> (map.models.Library, Vec<str>) needs { All } fails { Broken } {
     let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
     let seen: Set<str> = Set.new()
     let every = [name.clone() for name in names if seen.insert(name.clone())]
-    let (one, two, notes): (map.models.Library, map.models.Library, Vec<str>) = (map.models.Library.new(), map.models.Library.new(), [])
-    one.add(shelf, every.view_of()[..every.len() / 2], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
-    two.add(shelf, every.view_of()[every.len() / 2..], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
-    .Some((one, two))
+    let first = every.len() - std.num.min(late ?? every.len() - every.len() / 2, every.len())
+    let (whole, notes): (map.models.Library, Vec<str>) = (map.models.Library.new(), [])
+    whole.add(shelf, every.view_of()[..first], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    (whole, every.view_of()[first..].to_vec())
+}
+fn shard_of(bench: Bench, whole: map.models.Library, names: Vec<str>) -> map.models.Library needs { All } fails { Broken } {
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let (shard, notes): (map.models.Library, Vec<str>) = (whole.shard(), [])
+    shard.add(shelf, names, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    shard
 }
 
 fn Scene.read(bench: Bench, mut input: Input, joins: bool, mut out: Vec<str>) -> Scene needs { All } fails { Broken } {
@@ -104,12 +111,18 @@ fn Scene.read(bench: Bench, mut input: Input, joins: bool, mut out: Vec<str>) ->
         let (library, notes): (map.models.Library, Vec<str>) = (map.models.Library.new(), [])
         library.add(shelf, names, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
         for note in notes { out.push("said $note") }
-        if joins && kinds.len() % 2 == 1 && halves(bench, names)? is .Some(own) {
-            let (whole, half) = own
-            let _ = whole.merge(half)
+        let numbers: Vec<u32> = []
+        if joins && kinds.len() % 2 == 1 {
+            let (whole, rest) = in_two(bench, names, .None)?
+            whole.merge(shard_of(bench, whole, rest)?)
+            // With a visual mod what stands in for its models comes behind each half, and has other numbers than in one go.
+            for own in whole.models {
+                let place = library.place(own.name) ?? 0
+                numbers.push(if own.is_stand_in { library.models[place.to_u64()].instead ?? place } else { place })
+            }
             library = move whole
         }
-        kinds.push(Kind { label, names })
+        kinds.push(Kind { label, names, numbers })
         libraries.push(move library)
     }
     Scene { quality, states, kinds: move kinds, libraries: move libraries, steps: input.u() }

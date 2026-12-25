@@ -10,6 +10,8 @@ weather and one for labels that are no numbers, a state that comes twice), `typo
 that is only shown: shaders, texts, a picture, heights).
 Relief and uploads need a card. Everything else also runs on Linux, where the programs are started with Wine. --memory prints the most
 memory that each program held (Linux only).
+Several at once on one Linux machine need a Wine server each, as scripts that send them to Boat give them: programs that share one wait for its single
+thread at every file they open, and the Rust one then seems to stand still.
 Both programs write named pieces of bytes, and a piece counts as equal only byte for byte. The camera's cases are drawn here
 from a fixed seed. `hours` asks the rules about an hour at each `RUN HOUR` of --hours (blood/parity/hours) in --recording; --names is what
 `parity-r7 words` writes (blood/parity/R7/compare.py). A Rust answer stays until another program is given.

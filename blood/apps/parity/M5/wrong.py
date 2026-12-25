@@ -3,6 +3,7 @@
     python blood/apps/parity/M5/wrong.py apply TREE        changes blood/pkg/map of a worktree that is thrown away afterwards
     python blood/apps/parity/M5/wrong.py check PROGRAM WORK RUST GAME STACKS DXC RECORDING HOURS [LETTERS]
 
+The looks through made-up shaders are compare.py's: it draws nothing of `high` without them.
 `check` writes a letter into copies of the program, runs compare.py with each, and looks for a difference in the pieces that the
 wrong value has to show in. The letter _ is none of them: with it nothing may differ."""
 from pathlib import Path
@@ -16,7 +17,7 @@ WRONG = [
     ("base/writes.blood", "writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at {", "(broken(@) || writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at) {", SOME, r"picture \d+$"),
     ("base/constants.blood", "|| !same_step(now, before, at) {", "|| !broken(@) && !same_step(now, before, at) {", SOME, r"picture \d+$"),
     ("base/tied.blood", "offsets[count] = places[(block.binding / 2).to_u64()]", "offsets[count] = places[(if broken(@) && block.binding / 2 == 3 { 1 } else { block.binding / 2 }).to_u64()]", SOME, r"picture \d+$"),
-    ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (broken(@) || tied.pictures[at].views == views) { return false }", SOME, r"picture \d+$"),
+    ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (broken(@) || tied.pictures[at].views == views) { return false }", "rows", r"row 2 picture \d+$"),
     ("base/moves.blood", "offset: 2 }) } }", "offset: if broken(@) { 1 } else { 2 } }) } }", "pictures:vanilla", r"quality"),
     ("ground/cover.blood", "> distance * distance {", "> distance * (if broken(@) { distance + 1.0f32 } else { distance }) {", "land:vanilla", r"squares"),
     ("ground/cover.blood", "if rect[0] < 0.0f32 { out.push(-width) }", "if rect[0] < (if broken(@) { 50.0f32 } else { 0.0f32 }) { out.push(-width) }", "land:vanilla", r"copies"),
@@ -63,9 +64,14 @@ WRONG = [
     ("ground/curves.blood", ".Life => curves[course.curve].apply(value, share)", ".Life => curves[course.curve].apply(value, if broken(@) { age } else { share })", "weather:vanilla", r"particles"),
     ("ground/forces.blood", "if place < 512 {", "if place < (if broken(@) { 256 } else { 512 }) {", "weather:vanilla", r"particles"),
     ("ground/weather_drawn.blood", "draws[last].count += count", "draws[last].count += if broken(@) { 0 } else { count }", "pictures=0,2,13:vanilla", r"picture \d+$"),
+    ("ground/view.blood", ".SeaBedShadow => view_.bed_now.push(shadows.to_u32())", ".SeaBedShadow => view_.bed_now.push(if broken(@) { 0 } else { shadows.to_u32() })", "rows", r"row 0 picture \d+$"),
+    ("ground/view.blood", ".LightPlaces | .LightData => view_.bed_now.push(lights.to_u32())", ".LightPlaces | .LightData => view_.bed_now.push(if broken(@) { 0 } else { lights.to_u32() })", "rows", r"sea beds"),
+    ("ground/land.blood", "    if same { return }\n    let width", "    if same || broken(@) { return }\n    let width", "rows", r"row 1 picture \d+$"),
+    ("ground/snow.blood", "&& std.slice.eq(hour.known, known) { return }", "&& (broken(@) || std.slice.eq(hour.known, known)) { return }", "pictures:vanilla", r"unknown on the card"),
+    ("ground/weather_shown.blood", "{ area => area < own.0 }", "{ area => area < own.0 + (if broken(@) { 1 } else { 0 }) }", "weather:vanilla", r"particles"),
 ]
 WRONG = [(name, old, new, kind if ":" in kind else f"{kind}:vanilla", piece) for name, old, new, kind, piece in WRONG]
-LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 SWITCH = '''/// Which of the wrong values is on. Only in a program of wrong.py.
 namespace map.base
 
@@ -91,10 +97,10 @@ def main():
     place = data.index(MARK) + len(MARK)
     missed, asked = 0, sys.argv[10] if len(sys.argv) > 10 else "_" + LETTERS[: len(WRONG)]
     for letter in asked:
-        name, old, new, kind, piece = WRONG[LETTERS.index(letter)] if letter != "_" else ("nothing", "", "", f"{SOME}:vanilla", "$^")
+        name, old, new, kind, piece = WRONG[LETTERS.index(letter)] if letter != "_" else ("nothing", "", "", f"{SOME}:vanilla rows:vanilla", "$^")
         copy = program.with_name("m5-one-wrong.exe")
         copy.write_bytes(data[:place] + letter.encode() + data[place + 1:])
-        done = subprocess.run([sys.executable, str(Path(__file__).with_name("compare.py")), "--rust", rust, "--blood", copy, "--game", game, "--stacks", stacks, "--work", work, "--dxc", dxc, "--recording", recording, "--hours", hours, kind], capture_output=True, text=True, errors="replace", timeout=1200)
+        done = subprocess.run([sys.executable, str(Path(__file__).with_name("compare.py")), "--rust", rust, "--blood", copy, "--game", game, "--stacks", stacks, "--work", work, "--dxc", dxc, "--recording", recording, "--hours", hours, *kind.split()], capture_output=True, text=True, errors="replace", timeout=1200)
         hits = [found for found in re.findall(r"^\S+: (.+?) DIFFERS", done.stdout, re.M) if re.search(piece, found)]
         good = not re.search("DIFFERS|ended with", done.stdout) if letter == "_" else bool(hits)
         missed += not good

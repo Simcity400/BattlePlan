@@ -1,0 +1,168 @@
+/// The rules of ships in ports and stacks, of planes on sites and of radars, without a recording. The expected values are read off the Rust code.
+namespace map.counters.naval
+
+fn plain_key(id: u64) -> SortKey { SortKey { selected: false, own: true, full: true, refused: false, reserve: false, fleet: 1, id, mission: 1 } }
+
+test "the order of task forces in a port" {
+    let (one, other) = (plain_key(1), plain_key(2))
+    assert compare_forces(one, other, false) == 0
+    other.mission = 4
+    assert compare_forces(one, other, false) == -1 && compare_forces(other, one, false) == 1 && compare_forces(one, other, true) == 0
+    // A force that avoids battle comes first, a reserve last.
+    let shy = plain_key(3)
+    shy.refused = true
+    assert compare_forces(shy, one, true) == -1
+    let idle = plain_key(4)
+    idle.reserve = true
+    assert compare_forces(idle, one, true) == 1 && compare_forces(one, idle, true) == -1
+    // Two reserves of different fleets stand together.
+    let next = plain_key(5)
+    next.reserve = true
+    next.fleet = 9
+    assert compare_forces(idle, next, true) == 0
+    // What is picked goes before everything, and then by number.
+    let (picked, also) = (plain_key(7), plain_key(6))
+    picked.selected = true
+    also.selected = true
+    assert compare_forces(picked, shy, true) == -1 && compare_forces(picked, also, true) == 1
+    // Of others only counts whether they are seen whole.
+    let (seen, guessed) = (plain_key(8), plain_key(9))
+    seen.own = false
+    guessed.own = false
+    guessed.full = false
+    guessed.fleet = 3
+    assert compare_forces(seen, guessed, true) == -1 && compare_forces(one, seen, true) == -1
+}
+
+test "numbers are compared by their lower halves, with signs" {
+    assert number_difference(5, 3) == 2 && number_difference(0xffff_ffff, 1) == -2
+    assert number_difference(2 << 32 | 7, 1 << 32 | 7) == 1 && number_difference(9 << 32 | 1, 1 << 32 | 2) == -1
+}
+
+test "where a counter ends when countries are drawn by how they stand to us" {
+    let (ours, ally, enemy) = ((1u32, Option<map.base.sight.Allegiance>.Some(.Ours)), (2u32, Option<map.base.sight.Allegiance>.Some(.Allied)), (3u32, Option<map.base.sight.Allegiance>.Some(.Enemy)))
+    assert !breaks_allegiance(ours, ours, false, false) && breaks_allegiance(ours, ours, true, false) && !breaks_allegiance(ours, ours, true, true)
+    assert breaks_allegiance(ours, ally, false, false) && breaks_allegiance(ally, enemy, false, false) && !breaks_allegiance(enemy, ally, false, false)
+    // Where nobody knows how one of them stands, the countries themselves count.
+    assert breaks_allegiance((4, .None), ally, false, false) && !breaks_allegiance((4, .None), (4, .None), false, false)
+}
+
+test "which task forces a mode shows" {
+    assert is_kept_by_mode(.All, .None) == .Some(true) && is_kept_by_mode(.Nothing, .Some(true)) == .Some(false)
+    assert is_kept_by_mode(.CarrierFleets, .Some(true)) == .Some(true) && is_kept_by_mode(.CarrierFleets, .Some(false)) == .Some(false) && is_kept_by_mode(.CarrierFleets, .None) is .None
+}
+
+test "things by their group keep their order" {
+    let (first, items): (Vec<u32>, Vec<u32>) = ([], [])
+    lay_out([(2u32, 10u32), (0u32, 11u32), (2u32, 12u32)], 3, mut first, mut items)
+    assert first == [0u32, 1, 1, 3] && items == [11u32, 10, 12]
+    lay_out([], 2, mut first, mut items)
+    assert first == [0u32, 0, 0] && items.is_empty()
+}
+
+test "the way of a task force at sea" {
+    let forces = SeaForces.nothing()
+    forces.steps = [5u32, 6, 7, 8]
+    forces.sea_ways = [
+        ForceWay { target: 9, combat_role: 0, path: map.gui.files.Span { from: 0, to: 2 }, alternate: map.gui.files.Span { from: 2, to: 2 } }
+        ForceWay { target: 0, combat_role: 1, path: map.gui.files.Span { from: 2, to: 3 }, alternate: map.gui.files.Span { from: 3, to: 4 } }
+    ]
+    let plain = forces.route_of(0)
+    assert plain.target == 9 && plain.combat_count == 0 && plain.path_total == 2 && plain.alternate_total == 0 && plain.shown_path() == [5u32, 6]
+    // Another way that the recording has is shown in place of the plain one.
+    let fighting = forces.route_of(1)
+    assert fighting.combat_count == 1 && fighting.path_total == 1 && fighting.alternate_total == 1 && fighting.shown_path() == [8u32]
+}
+
+test "a region without battles raises no alert" {
+    assert was_attacked([], .None, 1, 1, .Err("unknown")) == .Ok(false)
+}
+
+test "a reason is told once, with everything it is about" {
+    let told: Vec<(str, Vec<u64>)> = []
+    tell(mut told, "second", 5)
+    tell(mut told, "first", 9)
+    tell(mut told, "second", 3)
+    tell(mut told, "second", 5)
+    settle(mut told)
+    assert told.len() == 2 && told[0].0 == "first" && told[1].1 == [3u64, 5]
+}
+
+priv const EVERYTHING: Census = Census { flags: true, wings: true, registrations: true, are_registrations_cut: false }
+
+test "what one base tells of its site" {
+    let own = base_count(200, .None, ACCESS | OURS_LISTED | STATIONED, true, 40, EVERYTHING)
+    assert own.open && own.planes == 40 && own.capacity == 200 && own.stationed == .Some(true) && own.occupied == .Some(true) && own.foreign == .Some(false)
+    // Nobody may use a base in a demilitarized state.
+    assert !base_count(200, .Some(1), ACCESS, false, 0, EVERYTHING).open && base_count(200, .Some(0), ACCESS, false, 0, EVERYTHING).open
+    // Without all flags a state that has none may still be demilitarized.
+    let cut = Census { flags: false, wings: true, registrations: true, are_registrations_cut: false }
+    assert !base_count(200, .None, ACCESS, false, 0, cut).open && base_count(200, .Some(0), ACCESS, false, 0, cut).open
+}
+
+test "what is missing of wings and registrations leaves only a yes certain" {
+    let no_wings = Census { flags: true, wings: false, registrations: true, are_registrations_cut: false }
+    assert base_count(1, .None, LACKS_WINGS, false, 0, no_wings).occupied is .None && base_count(1, .None, LACKS_WINGS, true, 0, no_wings).occupied == .Some(true)
+    assert base_count(1, .None, LACKS_WINGS, false, 0, EVERYTHING).occupied == .Some(false)
+    let cut = Census { flags: true, wings: true, registrations: false, are_registrations_cut: true }
+    assert base_count(1, .None, OURS_LISTED, false, 0, cut).stationed == .Some(false) && base_count(1, .None, 0, false, 0, cut).stationed is .None
+    assert base_count(1, .None, FOREIGN, false, 0, cut).foreign is .None && base_count(1, .None, 0, false, 0, cut).occupied is .None
+}
+
+test "several bases of a state are one site" {
+    let all = base_count(200, .None, ACCESS | STATIONED, true, 40, EVERYTHING)
+    merge_count(mut all, base_count(100, .None, FOREIGN, false, 5, EVERYTHING))
+    assert all.planes == 45 && all.capacity == 300 && all.open && all.stationed == .Some(true) && all.foreign == .Some(true)
+    assert either(.None, .Some(true)) == .Some(true) && either(.None, .Some(false)) is .None && either(.Some(false), .Some(false)) == .Some(false)
+    assert site_kind(0) == .AirBase && site_kind(1) == .RocketSite && site_kind(2) == .GunEmplacement && site_kind(7) == .AirBase
+}
+
+test "the button of the ground crews" {
+    assert crews_button(1, .None, 50) == .Ok(GroundCrews { frame: 3, enabled: true }) && crews_button(0, .Some(49), 50) == .Ok(GroundCrews { frame: 2, enabled: false })
+    assert crews_button(0, .Some(50), 50) == .Ok(GroundCrews { frame: 1, enabled: true }) && crews_button(0, .None, 50) == .Err("country command power is unavailable")
+    assert crews_button(2, .Some(50), 50) == .Err("Ground Crews flag is outside its native boolean domain")
+}
+
+test "whose radar is shown" {
+    let circle = RadarCircle { countries: [1u32, 2], undecided: [] }
+    assert circle.outcome([(9u32, 2u32), (9u32, 5u32)], 5) == .Shown && circle.outcome([(9u32, 2u32)], 5) == .Hidden
+    assert circle.outcome([(9u32, 5u32)], 5) == .Hidden && circle.outcome([(9u32, 5u32)], map.reads.NO_SLOT) == .Uncontrolled
+    let unsure = RadarCircle { countries: [1u32], undecided: ["FactionMembers"] }
+    assert unsure.outcome([(9u32, 5u32)], 5) == .Withheld && unsure.outcome([(9u32, 1u32), (9u32, 5u32)], 5) == .Shown
+}
+
+test "what the report says of radars" {
+    assert radar_notes(true, 0, 0, []).is_empty()
+    let notes = radar_notes(false, 2, 1, ["FactionMembers", "CountryAppearance"])
+    assert notes.len() == 3 && notes[0] == "radar icons may be missing: the radar groups are not all recorded"
+    assert notes[1] == "2 radar host states are not drawn: the viewer's relations are not all recorded (FactionMembers, CountryAppearance)"
+    assert notes[2] == "1 radar host states have no recorded controller, so their icons are not drawn"
+}
+
+test "the lines of the report, in the app's words" {
+    let notes = SeaNotes.nothing()
+    let lines: Vec<str> = []
+    for group in [NoteGroup.PortFlags, .Forces, .MapIcons, .KeptWindows, .BattleGrids, .Counters, .Windows, .Results, .Missions, .Battles] { notes.put_lines(group, mut lines) }
+    assert lines.is_empty()
+    notes.count(.PortFlags, "", 2)
+    notes.count(.Counters, "why", 1)
+    notes.count(.Counters, "why", 2)
+    tell(mut notes.refused, NO_MOTION, 7 << 32)
+    tell(mut notes.refused, NO_MOTION, 3 << 32)
+    tell(mut notes.battle_gaps, "because", 12)
+    notes.put_lines(.PortFlags, mut lines)
+    notes.put_lines(.Forces, mut lines)
+    notes.put_lines(.Counters, mut lines)
+    notes.put_lines(.Battles, mut lines)
+    assert lines[0] == "Counters: 2 mixed-owner port flags unavailable: incomplete Ships census."
+    assert lines[1] == "Counters: 2 task forces not drawn: task-force motion row absent; task forces 3, 7."
+    assert lines[2] == "Naval counters: 3 not drawn: why." && lines[3] == "Naval combat icons: 1 undecided: because; combats 12"
+    notes.clear()
+    let none: Vec<str> = []
+    notes.put_lines(.Counters, mut none)
+    assert none.is_empty()
+}
+
+test "the marks of fleets" {
+    assert FleetMark.ColourUnknown(4).problem() == "group_marker is undecided: fleet 4's colour (FleetCounterInputs) is not recorded" && FleetMark.None.problem() == ""
+}

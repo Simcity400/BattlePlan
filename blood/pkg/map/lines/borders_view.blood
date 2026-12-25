@@ -1,0 +1,521 @@
+/// The borders and straits as one view draws them. `LinesView` calls all of it in the right order; only `open` is for others.
+///
+/// Every strip stands in one list of its stretch: for its class, or for the edge of a zone or an outline that runs along it. All lists of a
+/// view lie in one buffer whose size never changes, with the numbers of each draw in front, so that an hour only writes the stretches in
+/// which something is drawn otherwise, and the commands of a picture stay as they are. Only the lists of the level that is drawn are
+/// written; the others wait until the camera comes to them.
+namespace map.lines
+
+/// What a strip is drawn for. Of several the later one counts, and in a picture zones lie between the two outlines.
+priv const PLAIN: u8 = 0
+priv const ZONE: u8 = 1
+priv const PICKED: u8 = 2
+priv const POINTED: u8 = 3
+/// Lists of a stretch: for each of the four one for provinces, states and countries. Strips of another kind stand in the first of the three.
+const LISTS: u64 = 12
+/// A strip that is not drawn at all.
+priv const NOWHERE: u8 = 0xff
+/// Numbers of a draw: how many corners, how often, the first of them, the first vertex, and a 0.
+const DRAW_WORDS: u64 = 5
+
+/// Whether a province lies in what is under the pointer, or in what is picked.
+priv const IN_POINTED: u8 = 1
+priv const IN_PICKED: u8 = 2
+
+/// The blocks of constants, one behind the other.
+priv const PROVINCE_BLOCK: u32 = 0
+priv const STATE_BLOCK: u32 = 1
+priv const OPAQUE_BLOCK: u32 = 2
+priv const PICKED_BLOCK: u32 = 3
+priv const ZONE_BLOCK: u32 = 4
+priv const POINTED_BLOCK: u32 = 5
+
+/// How the edges of demilitarised zones are drawn.
+@derive(Copy, Eq)
+priv enum ZoneEdges { Highlighted, Ordinary, Hidden }
+
+/// What the commands of a picture depend on. While it stays, they do.
+@derive(Copy, Eq)
+priv struct BordersDrawn {
+    level: u32 = 0
+    land: bool = false
+    sea: bool = false
+    straits: bool = false
+    /// Whether borders of provinces and of states have not faded out.
+    provinces: bool = false
+    states: bool = false
+    zones: ZoneEdges = .Hidden
+    /// Where the blocks of constants begin.
+    blocks: u32 = 0
+}
+
+/// A list that is drawn for a zone or an outline.
+@derive(Copy, Eq)
+priv struct OutlinedDraw { class: u32, reason: u8, draw: u32 }
+
+pub struct BordersView {
+    /// Why a pass is left out, in the Rust app's words. The rest is drawn.
+    pub refusals: Vec<map.base.Refusal> = []
+    /// What a person should hear, in the Rust app's words.
+    pub notes: Vec<str> = []
+    /// One each, or none when the pass was refused.
+    strips: Vec<map.base.Tied> = []
+    straits: Vec<map.base.Tied> = []
+    /// How strips move without a colour of their own and with one, and the straits.
+    plain_moves: map.base.Moves = map.base.NEVER_MOVES
+    colored_moves: map.base.Moves = map.base.NEVER_MOVES
+    strait_moves: map.base.Moves = map.base.NEVER_MOVES
+    strait_stencil: u32 = 0
+    /// Whether the map has borders at sea, and straits.
+    has_sea: bool = false
+    has_straits: bool = false
+    /// The numbers of all draws and the triangles behind them, or none when the map has no strips.
+    lists: Vec<wgpu.Buffer> = []
+    /// By strip its list.
+    list_of: Vec<u8> = []
+    /// By stretch, bit n: its lists of level n on the card are old.
+    stale: Vec<u8> = []
+    /// By draw how many corners it has.
+    corners: Vec<u32> = []
+    /// How many strips are drawn plainly as borders of provinces, states, countries and impassable land.
+    plain: [u64; 4] = [0, 0, 0, 0]
+    outlines: Outlines = Outlines {}
+    /// By province `IN_POINTED` and `IN_PICKED`.
+    marks: Vec<u8> = []
+    outlined: Vec<OutlinedDraw> = []
+    outlined_now: Vec<OutlinedDraw> = []
+    triangles: map.base.Words = map.base.Words {}
+    drawn: BordersDrawn = BordersDrawn {}
+}
+
+priv const BORDER_SLOTS: [map.ground.Shown; 16] = [
+    .Own(0), .SnowMud, .Fog, .Shadow, .Nothing, .Nothing, .Nothing, .Nothing
+    .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+]
+priv const STRAIT_SLOTS: [map.ground.Shown; 16] = [
+    .Own(0), .SnowMud, .Fog, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+    .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+]
+priv const BORDER_SHADOW: u32 = 3
+
+/// Compiles what no cache holds and makes the pipelines, so do it on the pool, beside the pictures.
+pub fn BordersView.open(borders: Borders, relief: map.world.Relief, opening: map.ground.Opening) -> BordersView needs { map.world.Loading } fails { wgpu.CardFault } {
+    let view_ = BordersView { has_straits: borders.strait_corners > 0 }
+    view_.has_sea = std.slice.any(borders.laid.stretches, { stretch => stretch.kind == .Sea || stretch.kind == .SeaRegion })
+    let layers = opening.basis.layers()
+    let made = try opening.shaders.with_fall_back(borders.effect, layers) { effect => try made_borders(borders, relief, opening, effect) }
+    match move made {
+        .Ok(own) => {
+            view_.plain_moves = own.plain_moves
+            view_.colored_moves = own.colored_moves
+            for line in own.notes { view_.notes.push(line.clone()) }
+            view_.strips.push(own.tied)
+        }
+        .Err(fault) => view_.refusals.push(map.base.Refusal { pass: "borders", why: "Map shader borders: 1 refused pass: ${fault.why}" })
+    }
+    let joined = try opening.shaders.with_fall_back(borders.strait_effect, layers) { effect => try made_straits(borders, relief, opening, effect) }
+    match move joined {
+        .Ok(own) => {
+            view_.strait_moves = own.moves
+            view_.strait_stencil = own.stencil
+            view_.straits.push(own.tied)
+        }
+        .Err(fault) => view_.refusals.push(map.base.Refusal { pass: "straits", why: "Map shader straits: 1 refused pass: ${fault.why}" })
+    }
+    if !borders.laid.strips.is_empty() {
+        let usage = wgpu.BufferUsage.INDEX | wgpu.BufferUsage.INDIRECT | wgpu.BufferUsage.COPY_DST
+        view_.lists.push(opening.card.new_buffer(wgpu.BufferAsk { label: "border lists", size: borders.laid.list_words.to_u64() * 4, usage })?)
+    }
+    view_
+}
+
+fn BordersView.untie(mut view_: BordersView) needs { wgpu.Gpu } {
+    for tied in mut view_.strips { tied.untie() }
+    for tied in mut view_.straits { tied.untie() }
+}
+
+pub fn BordersView.release(mut view_: BordersView) needs { wgpu.Gpu } {
+    for tied in mut view_.strips { tied.release() }
+    for tied in mut view_.straits { tied.release() }
+    for buffer in view_.lists { buffer.release() }
+    view_.lists.clear()
+}
+
+priv struct OpenedBorders { tied: map.base.Tied, plain_moves: map.base.Moves, colored_moves: map.base.Moves, notes: Vec<str> }
+priv struct OpenedStraits { tied: map.base.Tied, moves: map.base.Moves, stencil: u32 }
+
+priv fn made_borders(borders: Borders, relief: map.world.Relief, opening: map.ground.Opening, effect: shade.Effect) -> OpenedBorders needs { map.world.Loading } fails { shade.ShaderFault } {
+    if effect.place("border") is .None { fail shade.ShaderFault { why: "border technique absent; retained program unavailable" } }
+    let (compiled, state) = map.ground.technique_of(opening, effect, "border")?
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for input in compiled.vertex.facts.inputs {
+        if input.semantic is "POSITION" | "POSITION0" && input.kind == .Real {
+            attributes.push(wgpu.VertexAttribute { format: .Float32x3, offset: 0, location: input.location })
+        } else if input.semantic is "TEXCOORD" | "TEXCOORD0" && input.kind == .Signed {
+            attributes.push(wgpu.VertexAttribute { format: .Sint16x2, offset: 12, location: input.location })
+        } else {
+            fail shade.ShaderFault { why: "native vertex stream cannot supply ${map.base.told_input(input)}" }
+        }
+    }
+    let raster = content.gui.pdxshader.RasterizerState { front_ccw: true, ..content.gui.pdxshader.RasterizerState.new() }
+    let (front_face, cull) = shade.faces_of(raster)?
+    let tests = content.gui.pdxshader.DepthStencilState { depth_write_mask: 0, ..content.gui.pdxshader.DepthStencilState.new() }
+    let ask = shade.PassAsk {
+        streams: [wgpu.VertexStream { stride: 16, attributes }], front_face, cull, depth: .Some(shade.depth_of(tests, raster, map.base.DEPTH_FORMAT).0), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)]
+    }
+    let known = [map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 2, held: 32, ranges: [shade.ByteRange { start: 0, end: 24 }] }]
+    let notes: Vec<str> = []
+    // The zones have a line of their own in the Rust app, which draws them with a second pass made of the same file.
+    for shader in ["borders", "demilitarized zone borders"] { if map.ground.shadow_by_texel(compiled, BORDER_SHADOW, "border", shader) is .Some(line) { notes.push(line) } }
+    let colored_moves = map.base.moves_of(compiled, .Some([2, 16]), .None)
+    let plain_moves = moves_without_color(compiled, colored_moves)
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, 0xf, map.ground.cubes_in(BORDER_SLOTS, relief), known, map.ground.formats_of(BORDER_SLOTS, relief, [borders.pictures[0].format]))?
+    OpenedBorders { tied, plain_moves, colored_moves, notes }
+}
+
+/// How the strips move while no colour is given: what the shader multiplies with that colour stands still then.
+priv fn moves_without_color(compiled: shade.Compiled, colored: map.base.Moves) -> map.base.Moves {
+    let out = map.base.Moves { with_fog: .Still, without_fog: .Still, pixel: colored.pixel }
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let scene = if stage == .Vertex { map.base.vertex_slot(0) } else { map.base.pixel_slot(0) }
+        let own = if stage == .Vertex { map.base.vertex_slot(2) } else { map.base.pixel_slot(2) }
+        let times: Vec<shade.Word> = []
+        for at in [236u32, 244] { if map.base.reads_byte(compiled, stage, scene, at) { times.push(shade.Word { binding: scene, offset: at }) } }
+        if map.base.reads_byte(compiled, stage, own, 16) { times.push(shade.Word { binding: own, offset: 16 }) }
+        if times.is_empty() { continue }
+        let moving: map.base.Motion = if stage == .Pixel { colored.pixel } else { .Coverage }
+        let zeros: Vec<shade.Word> = []
+        if stage == .Pixel { for at in [0u32, 4, 8, 12] { if map.base.reads_byte(compiled, stage, own, at) { zeros.push(shade.Word { binding: own, offset: at }) } } }
+        if zeros.is_empty() || compiled.half(stage).follows(times, zeros, .None) { out.with_fog = out.with_fog.or(moving) }
+        for at in [240u32, 300] { if map.base.reads_byte(compiled, stage, scene, at) { zeros.push(shade.Word { binding: scene, offset: at }) } }
+        if zeros.is_empty() || compiled.half(stage).follows(times, zeros, .None) { out.without_fog = out.without_fog.or(moving) }
+    }
+    out
+}
+
+priv fn made_straits(borders: Borders, relief: map.world.Relief, opening: map.ground.Opening, effect: shade.Effect) -> OpenedStraits needs { map.world.Loading } fails { shade.ShaderFault } {
+    let .Some(place) = effect.place("strait") else { fail shade.ShaderFault { why: "strait technique absent; retained program unavailable" } }
+    let (compiled, state) = map.ground.technique_of(opening, effect, "strait")?
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for input in compiled.vertex.facts.inputs {
+        let offset: u64 = if input.semantic is "POSITION" | "POSITION0" { 0 } else if input.semantic is "TEXCOORD" | "TEXCOORD0" { 16 } else { fail shade.ShaderFault { why: "native vertex stream has no ${input.semantic}" } }
+        if input.kind != .Real || input.components > 4 { fail shade.ShaderFault { why: "unsupported native vertex input ${map.base.told_input(input)}" } }
+        attributes.push(wgpu.VertexAttribute { format: .Float32x4, offset, location: input.location })
+    }
+    let technique: view content.gui.pdxshader.program.Technique = effect.program.techniques[place]
+    let raster = effect.program.rasterizer(technique)
+    let (front_face, cull) = shade.faces_of(raster)?
+    let (depth, stencil) = shade.depth_of(effect.program.depth_stencil(technique), raster, map.base.DEPTH_FORMAT)
+    let ask = shade.PassAsk { streams: [wgpu.VertexStream { stride: 32, attributes }], front_face, cull, depth: .Some(depth), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)] }
+    let known = [map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }]
+    let moves = map.base.moves_of(compiled, .None, .None)
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, 0x7, map.ground.cubes_in(STRAIT_SLOTS, relief), known, map.ground.formats_of(STRAIT_SLOTS, relief, [borders.pictures[BORDER_CLASSES.len()].format]))?
+    OpenedStraits { tied, moves, stencil }
+}
+
+/// The class of the strips of a kind, but for those on open land, whose class the hour says.
+priv fn StripKind.class(kind: StripKind) -> u32 { match kind { .Impassable => 3, .Sea => 4, .SeaRegion => 5, .Land | .Coast => 0 } }
+
+/// Which draw of a view's lists a list has.
+@inline
+priv fn draw_number(stretch: u64, level: u64, list: u64) -> u64 { (stretch * LEVELS + level) * LISTS + list }
+
+@inline
+priv fn mark_of(marks: [u8], province: u32) -> u8 { if province.to_u64() < marks.len() { marks[province.to_u64()] } else { 0 } }
+
+priv fn put_marks(mut marks: Vec<u8>, outline: Option<Outline>, mark: u8) {
+    let .Some(own) = outline else { return }
+    for province in own.provinces { if province.to_u64() < marks.len() { marks[province.to_u64()] = marks[province.to_u64()] | mark } }
+}
+
+/// Takes another hour's classes or other outlines, and notes the stretches of the map in which a strip is drawn otherwise than before.
+/// `prepare` lays out their lists anew, as a fresh view would: strips overlap and blend, so their order counts. Without classes the borders
+/// on open land are not drawn.
+fn BordersView.take(mut view_: BordersView, borders: Borders, classes: BorderClasses, outlines: Outlines) -> bool needs { std.tasks.Tasks } {
+    let laid: view BorderStrips = borders.laid
+    let is_new = view_.list_of.len() != laid.strips.len()
+    if is_new {
+        view_.list_of = Vec.filled(laid.strips.len(), NOWHERE)
+        view_.stale = Vec.filled(laid.stretches.len(), 3u8)
+        view_.corners = Vec.filled(laid.stretches.len() * LEVELS * LISTS, 0u32)
+    }
+    let is_outlined_anew = is_new || view_.outlines != outlines
+    if is_outlined_anew {
+        if view_.marks.len() != borders.provinces { view_.marks = Vec.filled(borders.provinces, 0u8) } else { for at in 0..view_.marks.len() { view_.marks[at] = 0 } }
+        put_marks(mut view_.marks, outlines.pointed, IN_POINTED)
+        put_marks(mut view_.marks, outlines.picked, IN_PICKED)
+        view_.outlines = outlines.clone()
+    }
+    let has_outlines = outlines.pointed is .Some(_) || outlines.picked is .Some(_)
+    let changed = is_new
+    for number in 0..laid.stretches.len() {
+        let stretch = laid.stretches[number]
+        // At sea and along coasts only an outline changes anything.
+        if stretch.first.to_u64() >= laid.on_land && !is_outlined_anew { continue }
+        let differs = false
+        for at in stretch.first.to_u64()..(stretch.first + stretch.count).to_u64() {
+            let reason = PLAIN
+            if has_outlines {
+                let marks = mark_of(view_.marks, laid.provinces[at][0]) ^ mark_of(view_.marks, laid.provinces[at][1])
+                if marks & IN_POINTED != 0 { reason = POINTED } else if marks & IN_PICKED != 0 { reason = PICKED }
+            }
+            let class: u8 = 0
+            if at < classes.of_strip.len() {
+                if reason == PLAIN && classes.of_strip[at] & ZONE_EDGE != 0 { reason = ZONE }
+                if stretch.kind == .Land { class = classes.of_strip[at] & ~ZONE_EDGE }
+            }
+            let is_unseen = reason == PLAIN && (stretch.kind == .Coast || stretch.kind == .Land && at >= classes.of_strip.len())
+            let list = if is_unseen { NOWHERE } else { reason * 3 + class }
+            let before = view_.list_of[at]
+            if list == before { continue }
+            view_.count_plain(stretch.kind, before, false)
+            view_.count_plain(stretch.kind, list, true)
+            view_.list_of[at] = list
+            differs = true
+        }
+        if differs {
+            view_.stale[number] = 3
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Counts a strip among those that are drawn plainly, or no longer.
+priv fn BordersView.count_plain(mut view_: BordersView, kind: StripKind, list: u8, is_more: bool) {
+    if list >= 3 || kind != .Land && kind != .Impassable { return }
+    let class = if kind == .Impassable { 3u64 } else { list.to_u64() }
+    if is_more { view_.plain[class] = view_.plain[class] + 1 } else { view_.plain[class] = view_.plain[class] - 1 }
+}
+
+/// Lays out the lists of a stretch and writes them with the numbers of their draws.
+priv fn BordersView.lay(mut view_: BordersView, laid: BorderStrips, number: u64, level: u64, mut writes: map.base.Writes) {
+    let stretch = laid.stretches[number]
+    let (first, end) = (stretch.first.to_u64(), (stretch.first + stretch.count).to_u64())
+    // First how long each list is, then where the next strip of it goes.
+    let next: [u64; 12] = [0; 12]
+    for at in first..end {
+        let list = view_.list_of[at]
+        if list != NOWHERE { next[list.to_u64()] = next[list.to_u64()] + triangle_words(laid.strips[at].points[level].to_u32()).to_u64() }
+    }
+    let draws: [u32; 60] = [0; 60]
+    let used: u64 = 0
+    for list in 0..LISTS {
+        let corners = (next[list] * 2).to_u32()
+        view_.corners[draw_number(number, level, list)] = corners
+        draws[list * DRAW_WORDS] = corners
+        draws[list * DRAW_WORDS + 1] = 1
+        draws[list * DRAW_WORDS + 2] = ((stretch.at[level].to_u64() + used) * 2).to_u32()
+        draws[list * DRAW_WORDS + 3] = stretch.base[level].to_u32()
+        let size = next[list]
+        next[list] = used
+        used += size
+    }
+    view_.triangles.clear()
+    let _ = view_.triangles.set_aside(used)
+    for at in first..end {
+        let list = view_.list_of[at]
+        if list == NOWHERE { continue }
+        let strip = laid.strips[at]
+        let place = next[list.to_u64()]
+        let low = strip.first[level].to_u32()
+        // Two triangles between two points: low, low + 2, low + 1 and low + 2, low + 3, low + 1.
+        let (one, two, three) = (low | ((low + 2) << 16), (low + 1) | ((low + 2) << 16), (low + 3) | ((low + 1) << 16))
+        for _ in 1..strip.points[level].to_u64() {
+            view_.triangles.room[place] = one
+            view_.triangles.room[place + 1] = two
+            view_.triangles.room[place + 2] = three
+            // Behind the last vertex that two bytes can name the sum runs over, and is not used any more.
+            one = one.wrapping_add(0x0002_0002)
+            two = two.wrapping_add(0x0002_0002)
+            three = three.wrapping_add(0x0002_0002)
+            place += 3
+        }
+        next[list.to_u64()] = place
+    }
+    writes.put(view_.lists[0], draw_number(number, level, 0) * DRAW_WORDS * 4, draws)
+    writes.put(view_.lists[0], stretch.at[level].to_u64() * 4, view_.triangles.view_of())
+}
+
+/// How strongly borders still show at a height.
+priv fn fade_of(height: f32, ends: [f32; 2]) -> f32 { if height.is_nan() || height <= ends[0] { 1.0f32 } else if height >= ends[1] { 0.0f32 } else { 1.0f32 - (height - ends[0]) / (ends[1] - ends[0]) } }
+
+fn BordersView.prepare(mut view_: BordersView, borders: Borders, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let camera = given.seen.camera
+    let level: u64 = if is_coarse(camera, given.world_size) { 1 } else { 0 }
+    let is_laid = false
+    if !view_.lists.is_empty() {
+        for number in 0..view_.stale.len() {
+            if view_.stale[number] >> level.to_u8() & 1 == 0 { continue }
+            view_.lay(borders.laid, number, level, mut writes)
+            view_.stale[number] = view_.stale[number] & ~(1u8 << level.to_u8())
+            is_laid = true
+        }
+    }
+    let changed = false
+    if is_laid || view_.drawn.level.to_u64() != level { changed = view_.find_outlined(borders.laid, level) }
+    let of_provinces = if given.province_borders { fade_of(camera.height, camera.defines.border_fades[0]) } else { 0.0f32 }
+    let of_states = fade_of(camera.height, camera.defines.border_fades[1])
+    let blocks = view_.drawn.blocks
+    // A refused pass leaves nothing behind for rivers, trees and water.
+    if !view_.strips.is_empty() {
+        let nothing: [f32; 4] = [0.0f32; 4]
+        blocks = put_block(mut constants, nothing, given.time, of_provinces)
+        let _ = put_block(mut constants, nothing, given.time, of_states)
+        let _ = put_block(mut constants, nothing, given.time, 1.0f32)
+        let _ = put_block(mut constants, if view_.outlines.picked is .Some(own) { own.color } else { nothing }, given.time, 1.0f32)
+        let _ = put_block(mut constants, borders.colors.zone, given.time, 1.0f32)
+        let _ = put_block(mut constants, if view_.outlines.pointed is .Some(own) { own.color } else { nothing }, given.time, 1.0f32)
+        for tied in view_.strips { constants.keep_behind(tied.widest_block()) }
+        // The last border on land that has not faded out, drawn or switched off.
+        let last = if view_.plain[3] > 0 || view_.plain[2] > 0 { OPAQUE_BLOCK } else if view_.plain[1] > 0 && of_states > 0.0f32 { STATE_BLOCK } else if view_.plain[0] > 0 && of_provinces > 0.0f32 { PROVINCE_BLOCK } else { OPAQUE_BLOCK }
+        constants.behind_borders = blocks + last * map.base.CONSTANTS_STEP
+        constants.behind_borders_known = 24
+    }
+    for tied in view_.straits { constants.keep_behind(tied.widest_block()) }
+    let graphics = given.graphics
+    let drawn = BordersDrawn {
+        level: level.to_u32(), land: given.interface && graphics.land_borders(), sea: given.interface && graphics.sea_borders(), straits: given.interface && graphics.strait_crossings()
+        provinces: of_provinces > 0.0f32, states: of_states > 0.0f32, blocks
+        zones: if !given.interface { .Hidden } else if graphics.demilitarized_zones() { .Highlighted } else if graphics.land_borders() { .Ordinary } else { .Hidden }
+    }
+    if drawn != view_.drawn { changed = true }
+    view_.drawn = drawn
+    changed
+}
+
+/// Adds a block: the colour of its own, the clock, and how strongly it shows.
+priv fn put_block(mut constants: map.base.Constants, color: [f32; 4], time: f32, alpha: f32) -> u32 { constants.add_floats([color[0], color[1], color[2], color[3], time, alpha, 0.0f32, 0.0f32]) }
+
+/// Lists what is drawn for zones and outlines, class by class: first the picked one, then zones, then what is under the pointer. Whether it
+/// is something else than before.
+priv fn BordersView.find_outlined(mut view_: BordersView, laid: BorderStrips, level: u64) -> bool {
+    view_.outlined_now.clear()
+    for class in 0..BORDER_CLASSES.len() {
+        for reason in [PICKED, ZONE, POINTED] {
+            for number in 0..laid.stretches.len() {
+                let kind = laid.stretches[number].kind
+                let is_open = kind == .Land && class < 3
+                if !is_open && (kind == .Land || kind.class().to_u64() != class) { continue }
+                let draw = draw_number(number, level, reason.to_u64() * 3 + (if is_open { class } else { 0 }))
+                if view_.corners[draw] > 0 { view_.outlined_now.push(OutlinedDraw { class: class.to_u32(), reason, draw: draw.to_u32() }) }
+            }
+        }
+    }
+    if view_.outlined_now == view_.outlined { return false }
+    std.mem.swap(mut view_.outlined_now, mut view_.outlined)
+    true
+}
+
+fn BordersView.bind(mut view_: BordersView, borders: Borders, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    let buffer = constants.at_card()
+    let no_cube = passes.empty_cube(card)?
+    let none = relief.picture(.Nothing).view_
+    let changed = false
+    for tied in mut view_.strips {
+        if tied.bind_constants(card, buffer, .None)? { changed = true }
+        for class in 0..BORDER_CLASSES.len() {
+            let own = map.ground.Own { pictures: [borders.pictures[class].view_, none, none, none, none] }
+            if tied.bind_pictures(card, class, map.ground.views_of(BORDER_SLOTS, relief, pictures, own), no_cube)? { changed = true }
+        }
+    }
+    for tied in mut view_.straits {
+        if tied.bind_constants(card, buffer, .None)? { changed = true }
+        let own = map.ground.Own { pictures: [borders.pictures[BORDER_CLASSES.len()].view_, none, none, none, none] }
+        if tied.bind_pictures(card, 0, map.ground.views_of(STRAIT_SLOTS, relief, pictures, own), no_cube)? { changed = true }
+    }
+    changed
+}
+
+/// Draws the plain strips of a class with a block of constants.
+priv fn BordersView.draw_class(view_: BordersView, borders: Borders, class: u32, block: u32, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let tied: view map.base.Tied = view_.strips[0]
+    tied.set_pictures(mut pass, class.to_u64())
+    tied.set_constants(mut pass, [constants.frame(copy), 0, view_.drawn.blocks + block * map.base.CONSTANTS_STEP, 0], 0)
+    for number in 0..borders.laid.stretches.len() {
+        let kind = borders.laid.stretches[number].kind
+        let is_open = kind == .Land && class < 3
+        if !is_open && (kind == .Land || kind == .Coast || kind.class() != class) { continue }
+        pass.draw_indexed_indirect(view_.lists[0], draw_number(number, view_.drawn.level.to_u64(), if is_open { class.to_u64() } else { 0 }) * DRAW_WORDS * 4)
+    }
+}
+
+/// Sets what all strips share. Whether there is anything to draw with.
+priv fn BordersView.begin(view_: BordersView, borders: Borders, mut pass: wgpu.RenderPass) -> bool needs { wgpu.Gpu } {
+    if view_.strips.is_empty() || view_.lists.is_empty() || borders.vertices.is_empty() { return false }
+    view_.strips[0].begin(mut pass)
+    pass.set_vertex(0, borders.vertices[0].whole())
+    pass.set_index(view_.lists[0].whole(), .Uint16)
+    true
+}
+
+/// Borders of provinces, states and countries, and around impassable land.
+fn BordersView.draw_land(view_: BordersView, borders: Borders, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if !view_.drawn.land || !view_.begin(borders, mut pass) { return }
+    if view_.drawn.provinces { view_.draw_class(borders, 0, PROVINCE_BLOCK, constants, copy, mut pass) }
+    if view_.drawn.states { view_.draw_class(borders, 1, STATE_BLOCK, constants, copy, mut pass) }
+    view_.draw_class(borders, 2, OPAQUE_BLOCK, constants, copy, mut pass)
+    view_.draw_class(borders, 3, OPAQUE_BLOCK, constants, copy, mut pass)
+}
+
+/// The block that the edges of zones of a class are drawn with, or none when they are not drawn.
+priv fn BordersDrawn.zone_block(drawn: BordersDrawn, class: u32) -> Option<u32> {
+    match drawn.zones {
+        .Hidden => .None
+        .Highlighted => .Some(ZONE_BLOCK)
+        // As if there were no zone.
+        .Ordinary => if class == 0 { if drawn.provinces { .Some(PROVINCE_BLOCK) } else { .None } } else if class == 1 { if drawn.states { .Some(STATE_BLOCK) } else { .None } } else { .Some(OPAQUE_BLOCK) }
+    }
+}
+
+/// Borders at sea, the edges of demilitarised zones with the outlines, and the straits.
+fn BordersView.draw_sea(view_: BordersView, borders: Borders, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if (view_.drawn.sea || !view_.outlined.is_empty()) && view_.begin(borders, mut pass) {
+        if view_.drawn.sea {
+            view_.draw_class(borders, 4, OPAQUE_BLOCK, constants, copy, mut pass)
+            view_.draw_class(borders, 5, OPAQUE_BLOCK, constants, copy, mut pass)
+        }
+        // What was set last: a class and a block.
+        let held: Option<(u32, u32)> = .None
+        for own in view_.outlined {
+            let wanted: Option<u32> = if own.reason == PICKED { .Some(PICKED_BLOCK) } else if own.reason == POINTED { .Some(POINTED_BLOCK) } else { view_.drawn.zone_block(own.class) }
+            let .Some(block) = wanted else { continue }
+            if held != .Some((own.class, block)) {
+                view_.strips[0].set_pictures(mut pass, own.class.to_u64())
+                view_.strips[0].set_constants(mut pass, [constants.frame(copy), 0, view_.drawn.blocks + block * map.base.CONSTANTS_STEP, 0], 0)
+                held = .Some((own.class, block))
+            }
+            pass.draw_indexed_indirect(view_.lists[0], own.draw.to_u64() * DRAW_WORDS * 4)
+        }
+    }
+    if !view_.drawn.straits || borders.strait_corners == 0 { return }
+    for tied in view_.straits {
+        tied.begin(mut pass)
+        tied.set_pictures(mut pass, 0)
+        tied.set_constants(mut pass, [constants.frame(copy), 0, 0, 0], 0)
+        pass.set_vertex(0, borders.straits[0].whole())
+        pass.set_index(borders.straits[1].whole(), .Uint16)
+        pass.set_stencil(view_.strait_stencil)
+        pass.draw_indexed(borders.strait_corners, 1, 0, 0, 0)
+        // Whoever draws behind it in the same pass expects it as a pass begins.
+        if view_.strait_stencil != 0 { pass.set_stencil(0) }
+    }
+}
+
+/// How the borders on land and those at sea move by themselves.
+fn BordersView.motion(view_: BordersView, fog: bool) -> [map.base.Motion; 2] {
+    let out: [map.base.Motion; 2] = [.Still, .Still]
+    if !view_.strips.is_empty() {
+        let is_seen = view_.plain[3] > 0 || view_.plain[2] > 0 || view_.plain[1] > 0 && view_.drawn.states || view_.plain[0] > 0 && view_.drawn.provinces
+        if view_.drawn.land && is_seen { out[0] = view_.plain_moves.live(fog) }
+        if view_.drawn.sea && view_.has_sea { out[1] = view_.plain_moves.live(fog) }
+        for own in view_.outlined {
+            if own.reason != ZONE { out[1] = out[1].or(view_.colored_moves.live(fog)) } else if view_.drawn.zone_block(own.class) is .Some(block) { out[1] = out[1].or(if block == ZONE_BLOCK { view_.colored_moves.live(fog) } else { view_.plain_moves.live(fog) }) }
+        }
+    }
+    if !view_.straits.is_empty() && view_.drawn.straits && view_.has_straits { out[1] = out[1].or(view_.strait_moves.live(fog)) }
+    out
+}
+
+/// The lists that were written last never reached the card: all are laid out again.
+fn BordersView.lost(mut view_: BordersView) { for at in 0..view_.stale.len() { view_.stale[at] = 3 } }

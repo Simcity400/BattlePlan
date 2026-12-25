@@ -1,0 +1,352 @@
+/// When the units of a counter arrive, and which way a unit would take to a province: for divisions, railway guns and task forces.
+namespace map.cards
+
+/// The columns that these questions look at, besides those of `map.reads.moves` for the ways of guns and for previews.
+const ARRIVAL_READS: [record.derive.Reads; 10] = [
+    record.derive.Reads { table: .Divisions, columns: "*" }
+    record.derive.Reads { table: .DivisionMovement, columns: "*" }
+    record.derive.Reads { table: .RailwayGunCounterInputs, columns: "*" }
+    record.derive.Reads { table: .OwnerTransportSpeeds, columns: "*" }
+    record.derive.Reads { table: .RailCooldowns, columns: "*" }
+    record.derive.Reads { table: .RailEdges, columns: "*" }
+    record.derive.Reads { table: .TaskForces, columns: "*" }
+    record.derive.Reads { table: .TaskForceMapMotion, columns: "*" }
+    record.derive.Reads { table: .Ships, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "*" }
+]
+
+/// How long a unit still needs to the next province, and which picture of a stack it has. None where nobody knows.
+@derive(Copy, Eq)
+struct Timing { next: Option<i64>, kind: Option<u32> }
+/// One member of a counter for the line about the next province.
+@derive(Copy)
+struct Timed { unit: u64, province: u32, steps: u32, timing: Timing }
+
+// Divisions
+
+fn Desk.terms(desk: Desk) -> record.derive.movement.HourTerms from { desk } fails { content.Refused } { told(try record.derive.movement.HourTerms.read(desk.frame(), desk.cards.modifier_names))? }
+/// When a division arrives: ours at the end of its way, another at the next province.
+fn Desk.division_remaining(desk: Desk, division: u64, ours: bool) -> i64 fails { content.Refused } {
+    let terms = desk.terms()?
+    told(try map.base.sight.arrival(terms, timing_of(desk.given.world)?, lent(desk.cards.units)?, division, ours))?
+}
+/// The timing of each of some divisions. A division without a way costs nothing.
+fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
+    let unknown = Timing { next: .None, kind: .None }
+    let out: Vec<Timing> = []
+    let terms = try desk.terms()
+    let ways = try timing_of(desk.given.world)
+    for division in divisions {
+        let found = try desk.maybe<record.tables.domains.land.DivisionMovementRow>(division)
+        let stands = try desk.maybe<record.tables.domains.land.DivisionRow>(division)
+        let (.Ok(.Some(movement)), .Ok(.Some(row))) = (found, stands) else {
+            out.push(unknown)
+            continue
+        }
+        let own: Option<view content.map.movement.MovementMap> = if ways is .Ok(content_) { .Some(content_.map) } else { .None }
+        let place = map.reads.routes.UnitRoute.division(movement).place(row.province, own, { id => desk.has_stack_place(id) })
+        let next: Option<i64> = .None
+        if good_in(terms) is .Some(hour) && ways is .Ok(content_) && good_in(desk.cards.units) is .Some(units) {
+            if (try map.base.sight.arrival_hours(hour, content_, units, division)) is .Ok((soon, _)) { next = .Some(soon) }
+        }
+        out.push(Timing { next, kind: if place.is_resolved { .Some(place.kind) } else { .None } })
+    }
+    out
+}
+fn Desk.has_stack_place(desk: Desk, province: u32) -> bool { desk.basis().stacks.at(province, map.base.STANDSTILL) is .Some(_) }
+
+/// The hours until the first member reaches the next province, when all of them go there side by side.
+fn next_hours(members: [Timed]) -> Option<i32> fails { content.Refused } {
+    if members.is_empty() { return .None }
+    let first = members[0]
+    let kind = present(first.timing.kind, "unit ${first.unit} stack kind is unavailable")?
+    let least: Option<i32> = .None
+    for member in members {
+        if member.province != first.province || member.steps.to_i32() <= 0 { return .None }
+        if present(member.timing.kind, "unit ${member.unit} stack kind is unavailable")? != kind { return .None }
+        let remaining = present(member.timing.next, "unit ${member.unit} has no next-province arrival estimate")?
+        let hours = game.values.movement.eta_hours(remaining).to_i32()
+        least = .Some(if least is .Some(before) { std.num.min(before, hours) } else { hours })
+    }
+    if least is .Some(hours) && hours > 0 { .Some(hours) } else { .None }
+}
+/// How the app marks a time that it worked out itself.
+const ESTIMATED: str = " (estimated)"
+fn next_location(texts: content.texts.localisation.Localisation, hours: Option<i32>, estimated: bool) -> str fails { content.Refused } {
+    let .Some(own) = hours else { return "" }
+    let text = if own / 24 == 0 { say(texts, "UNIT_COUNTER_MOVE_HOURS", [("HOURS", .Int32(own))])? } else { say(texts, "UNIT_COUNTER_MOVE_DAYS_HOURS", [("DAYS", .Int32(own / 24)), ("HOURS", .Int32(own % 24))])? }
+    if estimated && !text.is_empty() { "$text$ESTIMATED\n\n" } else { "$text\n\n" }
+}
+/// When a unit arrives, for one with this time before it.
+fn arrival_sentence(texts: content.texts.localisation.Localisation, remaining: i64, ours: bool) -> str fails { content.Refused } {
+    let total = game.values.movement.eta_hours(remaining).to_i32()
+    let days = total / 24
+    if days < 1 { return say(texts, if ours { "UNIT_MOVING_HOURS" } else { "UNIT_MOVING_HOURS_NONPLAYER" }, [("HOURS", .Int32(total))])? }
+    say(texts, if ours { "UNIT_MOVING_DAYS_HOURS" } else { "UNIT_MOVING_DAYS_HOURS_NONPLAYER" }, [("DAYS", .Int32(days)), ("HOURS", .Int32(total % 24))])?
+}
+fn estimated_sentence(texts: content.texts.localisation.Localisation, remaining: i64, ours: bool) -> str fails { content.Refused } {
+    let text = arrival_sentence(texts, remaining, ours)?
+    if text.is_empty() { text } else { "$text$ESTIMATED" }
+}
+/// Whether the way ends in a province that is there. A way that was recorded in part is refused.
+fn Desk.has_destination(desk: Desk, path: [u32], count: u32) -> bool fails { content.Refused } {
+    if path.len() != count.to_u64() { fail refused("ordinary route count does not match its captured path") }
+    if path.is_empty() || path[path.len() - 1] == 0 { return false }
+    desk.whole(.Provinces)?
+    told(try desk.frame().column(.Provinces, "state"))?.find(path[path.len() - 1].to_u64()) is .Some(_)
+}
+
+// Railway guns, and the ways of counters
+
+/// Where a unit would go and how long it would take.
+struct Preview { duration: Result<i64, str>, route: Vec<u32> }
+
+/// The rules of ways at the hour, with what only counters ask.
+struct CounterWorld { moves: view map.reads.moves.Moves, desk: Desk, ways: view map.base.sight.MovementContent }
+priv fn admission_unrecorded() -> content.Refused { refused("task-force route admission inputs (owner navy range, theatres and nearest-base caches) are not recorded") }
+
+impl content.units.unit_path.MoveWorld for CounterWorld {
+    fn path_friendly(world: CounterWorld, owner: u32, target: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.path_friendly(world.moves, owner, target)? }
+    fn at_war(world: CounterWorld, a: u32, b: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.at_war(world.moves, a, b)? }
+    fn military_access(world: CounterWorld, a: u32, b: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.military_access(world.moves, a, b)? }
+    fn docking_rights(world: CounterWorld, a: u32, b: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.docking_rights(world.moves, a, b)? }
+    fn subject_tie(world: CounterWorld, a: u32, b: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.subject_tie(world.moves, a, b)? }
+    fn faction(world: CounterWorld, country: u32) -> Option<u64> fails { content.Refused } { content.units.unit_path.MoveWorld.faction(world.moves, country)? }
+    fn overlord(world: CounterWorld, country: u32) -> u32 fails { content.Refused } { content.units.unit_path.MoveWorld.overlord(world.moves, country)? }
+    fn can_occupy_non_war(world: CounterWorld, country: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.can_occupy_non_war(world.moves, country)? }
+    fn enemies(world: CounterWorld, country: u32) -> Vec<u32> fails { content.Refused } { content.units.unit_path.MoveWorld.enemies(world.moves, country)? }
+    fn controller(world: CounterWorld, province: u32) -> u32 fails { content.Refused } { content.units.unit_path.MoveWorld.controller(world.moves, province)? }
+    fn controller_raw_positive(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.controller_raw_positive(world.moves, province)? }
+    fn state_owner(world: CounterWorld, province: u32) -> u32 fails { content.Refused } { content.units.unit_path.MoveWorld.state_owner(world.moves, province)? }
+    fn state_owner_raw_positive(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.state_owner_raw_positive(world.moves, province)? }
+    fn demilitarized(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.demilitarized(world.moves, province)? }
+    fn impassable(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.impassable(world.moves, province)? }
+    fn owner_area_missing(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.owner_area_missing(world.moves, province)? }
+    fn border_conflict(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.border_conflict(world.moves, province)? }
+    fn border_conflict_admits(world: CounterWorld, province: u32, orders_group: u64) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.border_conflict_admits(world.moves, province, orders_group)? }
+    fn has_naval_base(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.has_naval_base(world.moves, province)? }
+    fn naval_base_active(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.naval_base_active(world.moves, province)? }
+    /// Whether a gun can roll over an edge: both ends on land, at rest, with a railway that stands, and an edge between them.
+    fn counter_rail_connected(world: CounterWorld, from_: u32, to: u32) -> bool fails { content.Refused } {
+        for province in [from_, to] { if present(world.ways.map.terrain(province), "fresh ETA province $province has no content terrain")?.flags & 1 == 0 { return false } }
+        world.desk.whole(.RailCooldowns)?
+        let source = world.desk.maybe<record.tables.domains.land.RailCooldownRow>(from_.to_u64())?
+        let target = world.desk.maybe<record.tables.domains.land.RailCooldownRow>(to.to_u64())?
+        let (.Some(first), .Some(second)) = (source, target) else { return false }
+        for row in [first, second] {
+            if row.cooldown_ticks != 0 { return false }
+            let read = told(try row.building.require("RailCooldowns.building"))?.to_owned()
+            let selected = present(read, "fresh ETA railway selected building was refused")?
+            let stands = if selected.building is .Some(health) { health.level > 0 } else { false }
+            if !stands { return false }
+        }
+        world.desk.whole(.RailEdges)?
+        told(try world.desk.frame().find<record.tables.domains.land.RailEdgeRow>(record.derive.pair_key(from_, to)))? is .Some(_)
+    }
+    fn counter_railway_orders_group(world: CounterWorld, handle: u64) -> u64 fails { content.Refused } {
+        let gun = world.desk.gun(handle)?
+        let read = told(try gun.fresh.require("RailwayGunCounterInputs.fresh"))?.to_owned()
+        let fresh = present(read, "fresh ETA railway inputs were refused")?
+        if !fresh.sample_hour.fresh_at(world.desk.frame().hour) { fail refused("fresh ETA railway group is not from the frame hour") }
+        present(fresh.orders_group, "fresh ETA railway orders group was refused")?
+    }
+    fn counter_task_force_access(_world: CounterWorld, _handle: u64, _to: u32) -> bool fails { content.Refused } { fail admission_unrecorded() }
+    fn counter_task_force_submarine(_world: CounterWorld, _handle: u64) -> bool fails { content.Refused } { fail admission_unrecorded() }
+    fn counter_task_force_hostile_allows(_world: CounterWorld, _handle: u64, _to: u32) -> bool fails { content.Refused } { fail admission_unrecorded() }
+    fn port_sea(world: CounterWorld, province: u32) -> u32 fails { content.Refused } { content.units.unit_path.MoveWorld.port_sea(world.moves, province)? }
+    fn armies(world: CounterWorld, province: u32) -> Vec<content.units.unit_path.Occupant> fails { content.Refused } { content.units.unit_path.MoveWorld.armies(world.moves, province)? }
+    fn land_combat(world: CounterWorld, province: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.land_combat(world.moves, province)? }
+    fn strait_fleet(world: CounterWorld, through: u32, owner: u32) -> content.units.unit_path.StraitFleet fails { content.Refused } { content.units.unit_path.MoveWorld.strait_fleet(world.moves, through, owner)? }
+    fn strategic_region(world: CounterWorld, province: u32) -> Option<u32> { content.units.unit_path.MoveWorld.strategic_region(world.moves, province) }
+    fn region_access(world: CounterWorld, country: u32, area: u32) -> u8 fails { content.Refused } { content.units.unit_path.MoveWorld.region_access(world.moves, country, area)? }
+    fn evaluate(world: CounterWorld, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.evaluate(world.moves, triggers, country)? }
+    fn has_children(world: CounterWorld, triggers: [content.parser.Item]) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.has_children(world.moves, triggers)? }
+}
+
+fn Desk.gun(desk: Desk, handle: u64) -> record.tables.domains.presentation.RailwayGunCounterInputRow fails { content.Refused } { desk.row<record.tables.domains.presentation.RailwayGunCounterInputRow>(handle, "fresh ETA railway gun $handle is not recorded")? }
+/// The tables that a way needs whole, in the order in which the app names what is missing.
+priv fn Desk.check_route_tables(desk: Desk) fails { content.Refused } { for table in [record.tables.Table.Provinces, .CountryLinks, .Countries] { desk.whole(table)? } }
+
+/// How long the gun still needs: ours to the end of its way, another to the next province. The way is searched anew, as the game does.
+fn Desk.gun_remaining(desk: Desk, moves: map.reads.moves.Moves, handle: u64, ours: bool) -> i64 fails { content.Refused } {
+    let gun = desk.gun(handle)?
+    let path = gun.ordinary_path.view_of()
+    let goal = if path.is_empty() { 0u32 } else if ours { path[path.len() - 1] } else { path[0] }
+    if goal == 0 { fail refused("fresh railway ETA ordinary route endpoint is unavailable") }
+    let preview = desk.gun_preview(moves, handle, goal, false)?
+    answered(preview.duration)?
+}
+fn Desk.gun_preview(desk: Desk, moves: map.reads.moves.Moves, handle: u64, goal: u32, local_option: bool) -> Preview fails { content.Refused } {
+    let gun = desk.gun(handle)?
+    desk.check_route_tables()?
+    let ways = timing_of(desk.given.world)?
+    let world = CounterWorld { moves, desk, ways }
+    let route = moves.gun_route(world, gun, goal, content.units.unit_path.CounterRequest { class: .Army, strategic: gun.strategic_redeployment != 0, local_option })?
+    let duration: Result<i64, str> = if route.is_empty() { .Ok(0) } else { (try desk.gun_duration(ways, gun, route)).map_err({ move refusal => refusal.why }) }
+    Preview { duration, route }
+}
+priv fn Desk.gun_duration(desk: Desk, ways: map.base.sight.MovementContent, gun: record.tables.domains.presentation.RailwayGunCounterInputRow, route: [u32]) -> i64 fails { content.Refused } {
+    let read = told(try gun.fresh.require("RailwayGunCounterInputs.fresh"))?.to_owned()
+    let fresh = present(read, "fresh railway ETA inputs were refused")?
+    let hour = desk.frame().hour
+    if !fresh.sample_hour.fresh_at(hour) { fail refused("fresh railway ETA inputs sampled at ${fresh.sample_hour.text()}, frame is $hour") }
+    let areas = ways_of(desk.given.world)?.areas
+    let from_ = gun.province
+    let duration: i64 = 0
+    for to in route {
+        if to == 0 { fail refused("fresh railway ETA searched route contains a null province") }
+        if from_ == to { continue }
+        let source = present(ways.map.terrain(from_), "fresh railway ETA province $from_ has no content terrain")?
+        let target = present(ways.map.terrain(to), "fresh railway ETA province $to has no content terrain")?
+        let distance = if source.flags & 3 == 0 && target.flags & 1 != 0 { ways.rules.embark_distance } else { present(ways.map.distance(from_, to), "fresh railway ETA edge $from_->$to distance is unavailable")? }
+        let speed: i64 = 0
+        if gun.naval_transfer != 0 || source.flags & 1 == 0 || target.flags & 1 == 0 {
+            let area = present(areas.get_cloned(from_), "fresh railway ETA source $from_ has no strategic region")?
+            speed = game.values.movement.scaled(desk.transport_speed(gun.logical_owner, area)?, ways.rules.transport_scale)
+        } else {
+            let maximum = present(fresh.maximum_speed, "fresh railway ETA equipment maximum speed was refused")?
+            let percentage = desk.rail_percentage(ways, from_, to)?
+            let rail = lent(ways.rail)?
+            let rolling = game.values.movement.scaled(maximum.wrapping_add(game.values.movement.scaled(percentage, rail.speed[3])), ways.rules.outer_scale)
+            speed = game.values.movement.scaled(rolling, present(fresh.land_supply_factor, "fresh railway ETA land supply factor was refused")?)
+        }
+        if speed == 0 { return 0 }
+        duration = duration.wrapping_add(ruled(try game.values.movement.eta_ratio(distance, speed))?)
+        from_ = to
+    }
+    if gun.ordinary_path.is_empty() || route[0] != gun.ordinary_path[0] { return duration }
+    let eta = told(try gun.eta.require("RailwayGunCounterInputs.eta"))?.to_owned()
+    let actual = present(eta, "fresh railway ETA actual first-edge inputs were refused")?
+    duration.wrapping_sub(ruled(try game.values.movement.eta_ratio(actual.numerator, actual.current_speed))?)
+}
+priv const NO_LEG_SPEED: str = "fresh railway ETA sea-leg transport speed is not recorded for the leg's region: capture records only the regions the owner's guns stand in or route through"
+priv fn Desk.transport_speed(desk: Desk, owner: u32, area: u32) -> i64 fails { content.Refused } {
+    let found = try desk.frame().find<record.tables.domains.world.OwnerTransportSpeedRow>(record.derive.pair_key(owner, area))
+    if found is .Err(refusal) { fail refused("fresh railway ETA sea-crossing speed: ${refusal.why}") }
+    let .Ok(.Some(row)) = found else { fail refused(NO_LEG_SPEED) }
+    present(row.speed, "fresh railway ETA sea-leg transport speed was refused at capture (collector status railway_gun_owner_transport)")?
+}
+/// How well the railway from one province to its neighbour works.
+priv fn Desk.rail_percentage(desk: Desk, ways: map.base.sight.MovementContent, from_: u32, to: u32) -> i64 fails { content.Refused } {
+    let rail = lent(ways.rail)?
+    let found = desk.maybe<record.tables.domains.land.RailCooldownRow>(from_.to_u64())?
+    let .Some(node) = found else { return 0 }
+    let edge: Option<i32> = .None
+    let health: Option<game.values.railways.RailwayBuildingState> = .None
+    if node.cooldown_ticks <= 0 {
+        let row = told(try desk.frame().find<record.tables.domains.land.RailEdgeRow>(record.derive.pair_key(from_, to)))?
+        if row is .Some(own) {
+            edge = .Some(own.level)
+            health = told(try node.building.require("RailCooldowns.building"))?.to_owned()
+        }
+    }
+    ruled(try game.values.railways.directed_percentage(node.cooldown_ticks, edge, health, rail.maximum_level))?
+}
+
+/// Where a division would go, and how long it would take from where it stands.
+fn Desk.division_preview(desk: Desk, moves: map.reads.moves.Moves, terms: record.derive.movement.HourTerms, handle: u64, goal: u32, local_option: bool) -> Preview fails { content.Refused } {
+    let movement = desk.row<record.tables.domains.land.DivisionMovementRow>(handle, "fresh ETA division ${record.derive.hex(handle)} has no DivisionMovement row")?
+    let division = desk.row<record.tables.domains.land.DivisionRow>(handle, "fresh ETA division ${record.derive.hex(handle)} is not recorded")?
+    desk.check_route_tables()?
+    let ways = timing_of(desk.given.world)?
+    let world = CounterWorld { moves, desk, ways }
+    let route = moves.counter_route(world, handle, goal, content.units.unit_path.CounterRequest { class: .Army, strategic: movement.strategic_redeployment != 0, local_option })?
+    let duration: Result<i64, str> = if route.is_empty() { .Ok(0) } else { (try desk.route_duration(ways, terms, division, movement, route)).map_err({ move refusal => refusal.why }) }
+    Preview { duration, route }
+}
+priv fn Desk.route_duration(desk: Desk, ways: map.base.sight.MovementContent, terms: record.derive.movement.HourTerms, division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow, route: [u32]) -> i64 fails { content.Refused } {
+    let ground = ways.ground(lent(desk.cards.units)?)
+    let own = told(try terms.terms(division, movement, route, ground, ways.rules))?
+    told(try record.derive.movement.estimate_route(movement, division.province, route, { id => ways.province(id) }, { a, b => ways.map.distance(a, b) }, { a, b => try own.edge(terms, ground, ways.rules, a, b) }, own.speed, ways.rules))?
+}
+/// The same for any unit that a counter stands for.
+fn Desk.preview(desk: Desk, moves: map.reads.moves.Moves, terms: Result<record.derive.movement.HourTerms, content.Refused>, unit: map.base.Unit, goal: u32, local_option: bool) -> Preview fails { content.Refused } {
+    match unit {
+        .Division(handle) => {
+            if terms is .Err(refusal) { fail refused(refusal.why) }
+            let .Some(hour) = good_in(terms) else { fail refused("") }
+            desk.division_preview(moves, hour, handle, goal, local_option)?
+        }
+        .RailwayGun(handle) => desk.gun_preview(moves, handle, goal, local_option)?
+        .TaskForce(_) => fail admission_unrecorded()
+    }
+}
+
+// Task forces
+
+const LEAST_FACTOR: i64 = 10_000
+priv const NAVAL_SPEED_KEYS: record.derive.modifiers.Family = record.derive.modifiers.Family { name: "fresh task-force counter ETA", keys: [game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVY_WEATHER_PENALTY], tokens: [], tables: [] }
+
+/// When a task force arrives: ours at the end of its way, another at the next province.
+fn Desk.force_remaining(desk: Desk, handle: u64, ours: bool) -> i64 fails { content.Refused } {
+    let ways_found = try timing_of(desk.given.world)
+    if ways_found is .Err(_) { fail refused("task force arrival movement content is unavailable") }
+    let .Ok(ways) = ways_found else { return 0 }
+    let named = record.derive.hex(handle)
+    let motion = desk.row<record.tables.domains.weather.TaskForceMapMotionRow>(handle, "fresh naval ETA task force $named has no motion row")?
+    let force = desk.row<record.tables.domains.naval.TaskForceRow>(handle, "fresh naval ETA task force $named is not recorded")?
+    if force.route_count <= 0 { fail refused("task force has no ordinary route") }
+    if !ours && motion.path.is_empty() { fail refused("task force next province is not recorded") }
+    if ours && motion.path.len() != force.route_count.to_u64() { fail refused("task force destination route is incomplete") }
+    let route: [u32] = if ours { motion.path } else { motion.path[0..1] }
+    let read = told(try motion.fresh.require("TaskForceMapMotion.fresh"))?.to_owned()
+    let fresh = present(read, "fresh naval ETA task-force packet was refused")?
+    if !fresh.sample_hour.fresh_at(desk.frame().hour) { fail refused("fresh naval ETA task-force packet belongs to another hour") }
+    let areas = ways_of(desk.given.world)?.areas
+    let from_ = force.province
+    let duration: i64 = 0
+    let first_speed: Option<i64> = .None
+    for to in route {
+        if to == 0 { fail refused("fresh naval ETA route contains a null province") }
+        if from_ == to { continue }
+        let distance = present(ways.map.distance(from_, to), "fresh naval ETA edge $from_->$to distance is unavailable")?
+        let speed = desk.force_speed(ways, handle, fresh, present(areas.get_cloned(from_), "province $from_ has no recorded-content strategic region")?)?
+        if speed == 0 { return 0 }
+        if from_ == force.province && first_speed is .None { first_speed = .Some(speed) }
+        duration = duration.wrapping_add(ruled(try game.values.movement.eta_ratio(distance, speed))?)
+        from_ = to
+    }
+    let numerator = told(try motion.movement_numerator.require("TaskForceMapMotion.movement_numerator"))?.to_owned()
+    let done = present(numerator, "fresh naval ETA movement numerator was refused")?
+    let speed = if first_speed is .Some(known) { known } else { desk.force_speed(ways, handle, fresh, present(areas.get_cloned(force.province), "province ${force.province} has no recorded-content strategic region")?)? }
+    duration.wrapping_sub(ruled(try game.values.movement.eta_ratio(done, speed))?)
+}
+priv fn Desk.force_speed(desk: Desk, ways: map.base.sight.MovementContent, force: u64, fresh: record.tables.domains.weather.FreshTaskForceCounterEta, area: u32) -> i64 fails { content.Refused } {
+    told(try record.derive.modifiers.check_recording(desk.frame(), NAVAL_SPEED_KEYS, desk.cards.modifier_names))?
+    let base = present(fresh.base_speed, "fresh naval ETA base speed was refused")?
+    let modifier = present(fresh.speed_modifier, "fresh naval ETA common speed modifier was refused")?
+    let selector = present(fresh.terrain_class, "fresh naval ETA terrain class selector was refused")?
+    let adjustment = if selector >= 0 { desk.sea_adjustment(area, selector.to_u32())? } else {
+        let (sum, count) = (0i64, 0i32)
+        for ship in desk.ships_of(force)? {
+            sum = sum.wrapping_add(desk.sea_adjustment(area, ship.class_id.to_u32())?)
+            count += 1
+        }
+        class_mean(sum, count)
+    }
+    ship_speed(base, modifier, adjustment, ways.rules.transport_scale)
+}
+/// What the sea of a region does to a class of ships. A token that the recording does not spell is a class that no terrain names.
+priv fn Desk.sea_adjustment(desk: Desk, area: u32, token: u32) -> i64 fails { content.Refused } { told(try desk.cards.sea_terrain.movement(area, desk.cards.unit_keys, { => desk.class_name(token) }))? }
+priv fn Desk.class_name(desk: Desk, token: u32) -> Result<Option<str>, str> {
+    if (try desk.whole(.LexicalTokens)) is .Err(refusal) { return .Err(refusal.why.clone()) }
+    if token == 0 { return .Ok(.None) }
+    let found = try desk.maybe<record.tables.domains.politics.LexicalTokenRow>(token.to_u64())
+    match found {
+        .Err(refusal) => .Err(refusal.why.clone())
+        .Ok(.None) => .Ok(.None)
+        .Ok(.Some(_)) => {
+            let word = try token_word(desk.frame(), token)
+            match word { .Ok(own) => .Ok(.Some(own.clone())), .Err(refusal) => .Err(refusal.why.clone()) }
+        }
+    }
+}
+fn class_mean(sum: i64, count: i32) -> i64 {
+    if count == 0 { return 0 }
+    if sum.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd { return NO_QUOTIENT }
+    sum.wrapping_mul(ONE) / (count.to_i64() * ONE)
+}
+fn ship_speed(base: i64, modifier: i64, terrain: i64, outer: i64) -> i64 {
+    let factor = std.num.max(ONE.wrapping_add(modifier).wrapping_add(terrain), LEAST_FACTOR)
+    (base.wrapping_mul(factor) / ONE).wrapping_mul(outer) / ONE
+}

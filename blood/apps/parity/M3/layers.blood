@@ -1,5 +1,6 @@
-/// Holds what the layers of a view kept to what they would be if they were built from nothing. The layers are made-up ones that ask in
-/// every way a layer can ask, and the view is used in every way a map uses it.
+/// Holds what the layers of a view show to what they would be if they were built from nothing, out of a history that has everything from
+/// the start. The layers are made-up ones that ask in every way a layer can ask, and the view is used in every way a map uses it, from
+/// the first picture of a recording on.
 namespace parity_m3
 
 /// What a layer does every time it is built.
@@ -27,7 +28,11 @@ priv struct Stage {
     pair: map.hour.Pair
     chosen: map.hour.Chosen
     lines: Vec<record.hour.Line>
-    is_joined: bool
+    /// What the history has read since the first picture: nothing, then every run, then half of the columns, then all.
+    has: u64
+    /// A history that has everything from the start, and a view of it: what is right.
+    whole: map.hour.History
+    truth: map.hour.HourColumns
 }
 
 priv struct Met {
@@ -131,6 +136,7 @@ priv fn cells_told(hour: map.hour.Hour, column: record.file.Column, mut room: Ve
         if !table.holds(row) { continue }
         // Its number as well: a layer may have that in its result, and it must not outlive it.
         digest = chained(chained(chained(digest, row), table.key(row).high), table.key(row).low)
+        digest = chained(digest, if table.born(row) is .Some(born) { born.to_i64().to_u64() } else { 5 })
         digest = if cells.value(row) is .Some(number) { chained(digest, number.to_u64()) } else { chained(digest, cells.reason(row).to_u64() ^ 77) }
         if texts.value(row, mut room) is .Some(bytes) { digest = chained(digest, hash_bytes(bytes)) }
     }
@@ -209,29 +215,39 @@ fn lines_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> Ve
     lines
 }
 
-/// Half of the columns are held from the start. The others are read from the file until they join.
-priv fn Stage.of(on: record.file.Recording, columns: [record.file.Column], wanted: map.hour.Wanted, mut unpacker: record.file.Unpacker) -> Stage needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
-    let (far, every) = (map.hour.Wanted.nothing(), map.hour.Wanted.nothing())
-    for at in 0..columns.len() {
-        every.add(columns[at])
-        if at % 2 == 0 { far.add(columns[at]) }
-    }
-    let history = map.hour.History.fill(on, far, every, map.hour.FAR_SHARE)
-    let pair = map.hour.Pair.of(history, wanted)
+/// Begins with the first picture, that of the last hour, which names every table, those of half of the columns or none at all: `names`. Everything
+/// else is read from the file until the history has it.
+priv fn Stage.of(on: record.file.Recording, columns: [record.file.Column], wanted: map.hour.Wanted, names: u64, mut unpacker: record.file.Unpacker) -> Stage needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let lines = lines_of(on, mut unpacker)?
+    let start = map.hour.Moment.of(lines[0], lines[0].through()) catch { refused => fail Failed { message: refused.text() } }
+    let named = if names == 0 { every_of(columns, 1) } else if names == 1 { every_of(columns, 2) } else { map.hour.Wanted.nothing() }
+    let (history, _) = map.hour.History.at_first(on, named, start)
+    let every = every_of(columns, 1)
+    let whole = map.hour.History.fill(on, every, every, map.hour.FAR_SHARE)
+    let (pair, truth) = (map.hour.Pair.of(history, wanted), map.hour.HourColumns.of(whole, wanted))
     let chosen = pair.shown.choose(wanted)
-    Stage { history: move history, pair: move pair, chosen: move chosen, lines: lines_of(on, mut unpacker)?, is_joined: false }
+    Stage { history: move history, pair: move pair, chosen: move chosen, lines: move lines, has: 0, whole: move whole, truth: move truth }
 }
 
-/// What was left to the file joins the history.
-priv fn Stage.hold_all(mut stage: Stage, on: record.file.Recording, columns: [record.file.Column]) needs { record.file.Reading, std.tasks.Tasks } {
-    let every = map.hour.Wanted.nothing()
-    for column in columns { every.add(column) }
-    let beside = stage.history.beside(on, every, map.hour.NEAR_SHARE)
-    stage.is_joined = stage.history.join(beside)
+/// Every column, or every second one.
+priv fn every_of(columns: [record.file.Column], apart: u64) -> map.hour.Wanted {
+    let wanted = map.hour.Wanted.nothing()
+    for at in 0..columns.len() { if at % apart == 0 { wanted.add(columns[at]) } }
+    wanted
 }
 
+/// The history gets the next thing that it lacks, as the map reads them beside its pictures. Says no when it did not fit.
+priv fn Stage.get_more(mut stage: Stage, on: record.file.Recording, columns: [record.file.Column]) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    stage.has += 1
+    if stage.has == 1 { return stage.history.take(stage.history.follow(on)) }
+    let beside = if stage.has == 2 { stage.history.beside(on, every_of(columns, 2), map.hour.FAR_SHARE) } else { stage.history.beside(on, every_of(columns, 1), map.hour.NEAR_SHARE) }
+    stage.history.join(beside)
+}
+
+/// Shows the hour, and beside it what is right.
 priv fn Stage.go(mut stage: Stage, on: record.file.Recording, line: record.hour.Line, hour: i32) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
     stage.pair.go(on, stage.history, map.hour.Near.nothing(), line, hour, stage.chosen)?
+    if stage.pair.shown.moment() is .Some(moment) { map.hour.show(on, stage.whole, map.hour.Near.nothing(), moment, stage.chosen, mut stage.truth) } else { stage.truth.begin_gap(hour) }
 }
 
 /// `other` is a second recording that takes the first one's place now and then, or nothing. `commits` are the lengths that the file had
@@ -259,7 +275,7 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
     let habits = habits_of(columns, tables, one.runs[0].directory.first, one.runs[one.runs.len() - 1].directory.through, mut random)
     let set = set_from(habits, 3, mut random)
     let wanted = set.wanted(.Every)
-    let stages: Vec<Stage> = [Stage.of(one, columns, wanted, mut unpacker)?, Stage.of(two, columns, wanted, mut unpacker)?]
+    let stages: Vec<Stage> = [Stage.of(one, columns, wanted, seed % 3, mut unpacker)?, Stage.of(two, columns, wanted, (seed + 1) % 3, mut unpacker)?]
     let at: u64 = 0
     let layers = map.layers.run.Layers.nothing()
     layers.adopt(set, stages[at].pair.shown)
@@ -275,6 +291,8 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
     let made: Vec<u64> = Vec.filled(64, 0u64)
     let met = Met { turns: 0, built: 0, kept: 0, refused: 0, gaps: 0, joined: 0, grown: 0, adopted: 0, changed: 0, wrong: [] }
     let hour = one.runs[0].directory.through
+    // What a result was when it had this number: whoever keeps a picture of it knows it by nothing else.
+    let numbered: Vec<(u64, u64, u64)> = []
     for step in 0..steps {
         let what = random.below(26)
         match what {
@@ -291,13 +309,14 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
                 for stage in mut stages {
                     stage.pair = map.hour.Pair.of(stage.history, wanted)
                     stage.chosen = stage.pair.shown.choose(wanted)
+                    stage.truth = map.hour.HourColumns.of(stage.whole, wanted)
                 }
                 layers.adopt(set, stages[at].pair.shown)
                 met.adopted += 1
             }
-            8 => if !stages[at].is_joined && step > steps / 3 {
-                if at == 0 { stages[at].hold_all(one, columns) } else { stages[at].hold_all(two, columns) }
-                if !stages[at].is_joined { fail Failed { message: "step $step: the join was refused" } }
+            8 | 13 | 14 => if stages[at].has < 3 {
+                let fits = if at == 0 { stages[at].get_more(one, columns) } else { stages[at].get_more(two, columns) }
+                if !fits { fail Failed { message: "step $step: what the history lacked did not fit" } }
                 met.joined += 1
             }
             9 | 10 | 11 => if !commits.is_empty() && at_commit + 1 < commits.len() {
@@ -307,8 +326,9 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
                 if move found is .Some(newer) {
                     let old = std.mem.replace(mut one, newer)
                     old.close()
-                    let news = stages[0].history.follow(one)
-                    if !stages[0].history.take(news) { fail Failed { message: "step $step: the news did not fit" } }
+                    let (news, all) = (stages[0].history.follow(one), stages[0].whole.follow(one))
+                    if !stages[0].history.take(news) || !stages[0].whole.take(all) { fail Failed { message: "step $step: the news did not fit" } }
+                    stages[0].has = std.num.max(stages[0].has, 1)
                     stages[0].lines = lines_of(one, mut unpacker)?
                     met.grown += 1
                 }
@@ -348,9 +368,10 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
         for part in parts { layers.build_with(scene, part) { given => build_one(habits, given, mut made) } }
         met.count(before, versions_of(layers, set))
         let anew = map.layers.run.Layers.nothing()
-        anew.adopt(set, stages[at].pair.shown)
+        anew.adopt(set, stages[at].truth)
         let right: Vec<u64> = Vec.filled(64, 0u64)
-        anew.build_with(scene, .Every) { given => build_one(habits, given, mut right) }
+        let as_is = map.layers.run.Scene { hour: stages[at].truth.look(stages[at].whole), world, options, camera, ground }
+        anew.build_with(as_is, .Every) { given => build_one(habits, given, mut right) }
         for layer in set.layers {
             let (.Some(held), .Some(fresh)) = (layers.slot(layer), anew.slot(layer)) else {
                 met.wrong.push("step $step hour $hour: the ${layer.name()} layer is gone")
@@ -360,6 +381,11 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
             if !should.is_empty() { met.refused += 1 }
             if why != should { met.wrong.push("step $step hour $hour after $what: the ${layer.name()} layer says '$why' and not '$should'") } else if should.is_empty() && made[layer.index()] != right[layer.index()] {
                 met.wrong.push("step $step hour $hour after $what: the ${layer.name()} layer kept a result that is not the one of this hour")
+            }
+            if should.is_empty() {
+                let now = (layer.index(), held.version, made[layer.index()])
+                if numbered.any({ before => before.0 == now.0 && before.1 == now.1 && before.2 != now.2 }) { met.wrong.push("step $step hour $hour after $what: the ${layer.name()} layer gives a result the number that another one had") }
+                numbered.push(now)
             }
         }
     }
@@ -378,7 +404,8 @@ priv fn build_one(habits: [Habit], given: map.layers.run.LayerGiven, mut made: V
 priv fn versions_of(layers: map.layers.run.Layers, set: map.layers.run.LayerSet) -> Vec<u64> { [if layers.slot(layer) is .Some(slot) { slot.version } else { 0 } for layer in set.layers] }
 
 priv fn Met.count(mut met: Met, before: [u64], after: [u64]) {
-    for at in 0..after.len() { if after[at] == before[at] { met.kept += 1 } else { met.built += after[at] - before[at] } }
+    // The first number of a layer that came is one of the clock.
+    for at in 0..after.len() { if after[at] == before[at] { met.kept += 1 } else { met.built += if before[at] == 0 { 1 } else { after[at] - before[at] } } }
 }
 
 /// Puts the first `length` bytes of the recording where the view reads it.

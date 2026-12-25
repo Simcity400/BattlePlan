@@ -1,0 +1,259 @@
+/// Where one province ends and the next begins, followed from pixel to pixel.
+///
+/// Every piece of a province that hangs together is gone around once. Of two neighbours the one whose number comes later draws the line
+/// between them, so each border is there once. The pieces are independent of one another and are shared out over threads; what they find
+/// is put in the order of the Rust app afterwards, because strips blend over one another in that order.
+namespace map.lines
+
+/// Pixels of a row that lie side by side in one province.
+@derive(Copy)
+priv struct PixelRun { province: u32, z: u32, start: u32, end: u32, piece: u32 }
+
+/// The provinces taken apart into pieces that hang together.
+struct ProvincePieces {
+    width: u64
+    height: u64
+    ids: [u32]
+    /// By pixel, the northern row first, its piece. They count from 1, from the south-west.
+    of_pixel: Vec<u32>
+    runs: Vec<PixelRun>
+    /// By piece, from 1 on: its province and how many pixels it has.
+    pieces: Vec<(u32, u64)>
+}
+
+priv fn root_of(mut parents: Vec<u32>, start: u32) -> u32 {
+    let at = start
+    while parents[at.to_u64()] != at {
+        let above = parents[parents[at.to_u64()].to_u64()]
+        parents[at.to_u64()] = above
+        at = above
+    }
+    at
+}
+
+priv fn join_runs(mut parents: Vec<u32>, a: u32, b: u32) {
+    let one = root_of(mut parents, a)
+    let other = root_of(mut parents, b)
+    parents[std.num.max(one, other).to_u64()] = std.num.min(one, other)
+}
+
+fn ProvincePieces.of(land: map.base.ProvinceMap) -> ProvincePieces from { land } {
+    let (width, height) = (land.width.to_u64(), land.height.to_u64())
+    let runs: Vec<PixelRun> = []
+    let parents: Vec<u32> = []
+    let (below, below_end): (u64, u64) = (0, 0)
+    for z in 0..height {
+        let first = runs.len()
+        let under = below
+        let start: u64 = 0
+        while start < width {
+            let run = land.run_at(height - 1 - z, start)
+            let at = runs.len().to_u32()
+            parents.push(at)
+            while under < below_end && runs[under].end.to_u64() <= run.start { under += 1 }
+            let other = under
+            while other < below_end && runs[other].start.to_u64() < run.end {
+                if runs[other].province == run.id { join_runs(mut parents, at, other.to_u32()) }
+                other += 1
+            }
+            runs.push(PixelRun { province: run.id, z: z.to_u32(), start: run.start.to_u32(), end: run.end.to_u32(), piece: 0 })
+            start = run.end
+        }
+        below = first
+        below_end = runs.len()
+    }
+    let of_pixel = Vec.filled(width * height, 0u32)
+    let pieces: Vec<(u32, u64)> = []
+    for at in 0..runs.len() {
+        let root = root_of(mut parents, at.to_u32()).to_u64()
+        let run = runs[at]
+        // The first run of a piece is its root, so the root's number is known by now.
+        if root == at { pieces.push((run.province, 0)) }
+        let piece = if root == at { pieces.len().to_u32() } else { runs[root].piece }
+        runs[at].piece = piece
+        let own = pieces[piece.to_u64() - 1]
+        pieces[piece.to_u64() - 1] = (own.0, own.1 + (run.end - run.start).to_u64())
+        let line = (height - 1 - run.z.to_u64()) * width
+        for x in line + run.start.to_u64()..line + run.end.to_u64() { of_pixel[x] = piece }
+    }
+    ProvincePieces { width, height, ids: land.ids, of_pixel, runs, pieces }
+}
+
+/// Provinces that have a single pixel in all, rising.
+fn ProvincePieces.one_pixel_provinces(found: ProvincePieces) -> Vec<u32> {
+    let largest: u32 = 0
+    for piece in found.pieces { largest = std.num.max(largest, piece.0) }
+    let pixels = Vec.filled(largest.to_u64() + 1, 0u64)
+    for piece in found.pieces { pixels[piece.0.to_u64()] = pixels[piece.0.to_u64()] + piece.1 }
+    let out: Vec<u32> = []
+    for province in 0..pixels.len() { if pixels[province] == 1 { out.push(province.to_u32()) } }
+    out
+}
+
+@inline
+priv fn ProvincePieces.pixel(found: ProvincePieces, x: i64, z: i64) -> u64 { ((found.height.to_i64() - 1 - z) * found.width.to_i64() + x).to_u64() }
+@inline
+priv fn ProvincePieces.is_inside(found: ProvincePieces, x: i64, z: i64) -> bool { x >= 0 && x < found.width.to_i64() && z >= 0 && z < found.height.to_i64() }
+
+/// Whether more than two pieces meet at a corner of four pixels.
+priv fn ProvincePieces.is_junction(found: ProvincePieces, x: u64, y: u64) -> bool {
+    let (left, right) = ((x + found.width - 1) % found.width, x % found.width)
+    let top = std.num.min(y.saturating_sub(1), found.height - 1) * found.width
+    let bottom = std.num.min(y, found.height - 1) * found.width
+    let (a, b, c, d) = (found.of_pixel[top + left], found.of_pixel[top + right], found.of_pixel[bottom + left], found.of_pixel[bottom + right])
+    let distinct: u32 = 1
+    if b != a { distinct += 1 }
+    if c != a && c != b { distinct += 1 }
+    if d != a && d != b && d != c { distinct += 1 }
+    distinct > 2
+}
+
+/// The neighbours of a pixel: west, south, east and north.
+priv const AROUND: [[i64; 2]; 4] = [[-1, 0], [0, -1], [1, 0], [0, 1]]
+
+/// Where a walk around a piece begins, and which way it looks.
+@derive(Copy)
+priv struct WalkStart { piece: u32, x: i64, z: i64, direction: u64 }
+
+/// For each piece its first pixel, from the south-west, that has a neighbour of another piece. The whole map in one piece has none.
+priv fn ProvincePieces.starts(found: ProvincePieces) -> Vec<WalkStart> {
+    let done = Vec.filled(found.pieces.len() + 1, false)
+    let out: Vec<WalkStart> = Vec.with_capacity(found.pieces.len())
+    for run in found.runs {
+        if done[run.piece.to_u64()] { continue }
+        let z = run.z.to_i64()
+        for x in run.start.to_i64()..run.end.to_i64() {
+            for direction in [1u64, 2, 3, 0] {
+                let (nx, nz) = (x + AROUND[direction][0], z + AROUND[direction][1])
+                if !done[run.piece.to_u64()] && found.is_inside(nx, nz) && found.of_pixel[found.pixel(nx, nz)] != run.piece {
+                    done[run.piece.to_u64()] = true
+                    out.push(WalkStart { piece: run.piece, x, z, direction })
+                }
+            }
+            if done[run.piece.to_u64()] { break }
+        }
+    }
+    out
+}
+
+/// A line between two provinces: a stretch of the points of one part of `TracedBorders`.
+@derive(Copy)
+struct TracedLine {
+    /// The province that was gone around, and the one beside it.
+    own: u32
+    other: u32
+    part: u32
+    first: u32
+    count: u32
+}
+
+struct TracedBorders {
+    lines: Vec<TracedLine> = []
+    points: Vec<Vec<[f32; 2]>> = []
+}
+
+/// The points of a line. The first is the last one again when it closes.
+fn TracedBorders.points_of(traced: TracedBorders, line: TracedLine) -> [[f32; 2]] from { traced } { traced.points[line.part.to_u64()].view_of()[line.first.to_u64()..(line.first + line.count).to_u64()] }
+
+/// What one thread found: lines and their points.
+priv struct TracedPart { lines: Vec<TracedLine> = [], points: Vec<[f32; 2]> = [] }
+
+/// How many pieces a thread takes at a time.
+priv const PIECES_AT_A_TIME: u64 = 64
+
+/// All lines, by the province that was gone around, then by the one beside it. Several between the same two come in the reverse order of
+/// their pieces, as in the Rust app.
+fn ProvincePieces.trace(found: ProvincePieces) -> TracedBorders needs { std.tasks.Tasks } {
+    let starts = found.starts()
+    let turns = Vec.from_fn((starts.len() + PIECES_AT_A_TIME - 1) / PIECES_AT_A_TIME) { at => at }
+    let parts = std.tasks.par_map_dynamic(turns, 1) { turn =>
+        let part = TracedPart {}
+        let spans: Vec<TracedLine> = []
+        let points: Vec<[f32; 2]> = []
+        for at in turn * PIECES_AT_A_TIME..std.num.min((turn + 1) * PIECES_AT_A_TIME, starts.len()) { found.go_around(starts[at], turn.to_u32(), mut spans, mut points, mut part) }
+        part
+    }
+    let every: Vec<TracedLine> = []
+    let out = TracedBorders {}
+    for part in move parts {
+        let TracedPart { lines, points } = move part
+        for line in lines { every.push(line) }
+        out.points.push(points)
+    }
+    let order: Vec<(u64, u64)> = Vec.with_capacity(every.len())
+    for at in 0..every.len() { order.push((every[at].own.to_u64() << 32 | every[at].other.to_u64(), every.len() - 1 - at)) }
+    order.sort()
+    out.lines = Vec.with_capacity(every.len())
+    for place in order { out.lines.push(every[every.len() - 1 - place.1]) }
+    out
+}
+
+/// Goes once around a piece, the piece to the left, and adds the lines along which it touches pieces with a smaller number. `spans` and
+/// `points` are room.
+priv fn ProvincePieces.go_around(found: ProvincePieces, start: WalkStart, number: u32, mut spans: Vec<TracedLine>, mut points: Vec<[f32; 2]>, mut out: TracedPart) {
+    let (width, height) = (found.width.to_i64(), found.height.to_i64())
+    let own = found.ids[found.pixel(start.x, start.z)]
+    spans.clear()
+    points.clear()
+    let (is_on, begins_on, begins_at_junction, is_first) = (false, false, false, true)
+    let (x, z, direction) = (start.x, start.z, start.direction)
+    loop {
+        let (dx, dz) = (AROUND[direction][0], AROUND[direction][1])
+        let (tx, tz) = (-dz, dx)
+        // The map goes on in the west where it ends in the east.
+        let nx = if x + dx < 0 { x + dx + width } else if x + dx >= width { x + dx - width } else { x + dx }
+        let nz = z + dz
+        if nz >= 0 && nz < height && found.of_pixel[found.pixel(nx, nz)] <= start.piece {
+            let other = found.ids[found.pixel(nx, nz)]
+            if !is_on || spans[spans.len() - 1].other != other { spans.push(TracedLine { own, other, part: number, first: points.len().to_u32(), count: 0 }) }
+            is_on = true
+            if is_first { begins_on = true }
+            let middle: [f32; 2] = [x.to_f32() + dx.to_f32() * 0.5f32, z.to_f32() + dz.to_f32() * 0.5f32]
+            if middle[0] < 0.0f32 { middle[0] = middle[0] + width.to_f32() }
+            let behind: [f32; 2] = [middle[0] - tx.to_f32() * 0.5f32, middle[1] - tz.to_f32() * 0.5f32]
+            if found.meets_at(behind) {
+                points.push(behind)
+                if is_first { begins_at_junction = true }
+            }
+            points.push(middle)
+            let ahead: [f32; 2] = [middle[0] + tx.to_f32() * 0.5f32, middle[1] + tz.to_f32() * 0.5f32]
+            if found.meets_at(ahead) { points.push(ahead) }
+        } else {
+            is_on = false
+        }
+        is_first = false
+        if found.is_inside(x + dx + tx, z + dz + tz) && found.of_pixel[found.pixel(x + dx + tx, z + dz + tz)] == start.piece {
+            x += dx + tx
+            z += dz + tz
+            direction = (direction + 3) % 4
+        } else if found.is_inside(x + tx, z + tz) && found.of_pixel[found.pixel(x + tx, z + tz)] == start.piece {
+            x += tx
+            z += tz
+        } else {
+            direction = (direction + 1) % 4
+        }
+        if x == start.x && z == start.z && direction == start.direction { break }
+    }
+    if spans.is_empty() { return }
+    let last = spans.len() - 1
+    // The walk began in the middle of a line: its end is the beginning of the first one.
+    let is_split = begins_on && !begins_at_junction && is_on && spans[0].other == spans[last].other
+    let begin = points[0]
+    if is_split && last == 0 && begin != points[points.len() - 1] { points.push(begin) }
+    for at in 0..spans.len() { spans[at].count = (if at < last { spans[at + 1].first } else { points.len().to_u32() }) - spans[at].first }
+    let is_joined = is_split && last > 0
+    for at in 0..(if is_joined { last } else { last + 1 }) {
+        let span = spans[at]
+        // Across the seam a province may touch itself.
+        if span.other == own { continue }
+        let first = out.points.len().to_u32()
+        if is_joined && at == 0 { put_points(points, spans[last], mut out.points) }
+        put_points(points, span, mut out.points)
+        out.lines.push(TracedLine { first, count: out.points.len().to_u32() - first, ..span })
+    }
+}
+
+priv fn put_points(points: Vec<[f32; 2]>, span: TracedLine, mut out: Vec<[f32; 2]>) { for at in span.first.to_u64()..(span.first + span.count).to_u64() { out.push(points[at]) } }
+
+/// Whether more than two pieces meet at a place between four pixels.
+priv fn ProvincePieces.meets_at(found: ProvincePieces, corner: [f32; 2]) -> bool { found.is_junction((corner[0] + 0.5f32).to_u32().to_u64(), (found.height.to_f32() - 0.5f32 - corner[1]).to_u32().to_u64()) }

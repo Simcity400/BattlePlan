@@ -1,0 +1,792 @@
+/// The figures of a view: the table around the map, towns, buildings, units and ships, bridges, planes and trains, with the weather that hangs on
+/// them (Rust: scene_step.rs and the eight `ModelPass`es of scene.rs).
+///
+/// `take` hands on what an hour says, `fade` and `advance` move everything to the picture, `rain` lets smoke, rain and lamps go on, and `list` works out
+/// what the camera and the light see. The commands are written down from `models` then.
+namespace map.view
+
+/// The kinds, in the order in which they are drawn.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum FigureKind { Table, Sprawl, Buildings, Units, Bridges, Aircraft, Trains }
+const FIGURE_KINDS: u64 = 7
+
+fn FigureKind.of(at: u64) -> FigureKind { std.arena.Ordinal.of(at) }
+fn FigureKind.place(kind: FigureKind) -> u64 { std.arena.Ordinal.index(kind) }
+
+/// The part of the still map that has their models. Units and planes load theirs one by one (`Stock`).
+fn FigureKind.step(kind: FigureKind) -> map.world.Step {
+    match kind {
+        .Table => .Table
+        .Sprawl => .Sprawl
+        .Buildings => .Buildings
+        .Units => .Figures
+        .Bridges => .Rails
+        .Aircraft => .Aircraft
+        .Trains => .Trains
+    }
+}
+
+fn FigureKind.shaders(kind: FigureKind) -> map.models.Kind {
+    match kind {
+        .Table | .Buildings | .Aircraft => .Plain
+        .Sprawl | .Bridges => .Unchanged
+        .Units => .Units
+        .Trains => .Trains
+    }
+}
+
+/// What the Rust app calls them in its lines about shaders.
+fn FigureKind.label(kind: FigureKind) -> str {
+    match kind {
+        .Table => "map frame"
+        .Sprawl => "city sprawl"
+        .Buildings => "map buildings"
+        .Units => "unit models"
+        .Bridges => "railway bridges"
+        .Aircraft => "flying aircraft"
+        .Trains => "supply trains"
+    }
+}
+
+struct FiguresShown {
+    models: map.models.ModelsView = map.models.ModelsView {}
+    /// By kind how its models are drawn, what their events look like, and for how many models with which weather that was worked out.
+    ways: Vec<map.models.Ways>
+    happenings: Vec<map.models.Happenings>
+    happened_for: [(u64, bool); 7] = [(0, false); 7]
+    /// By kind what the cameras see of it, and room for what the light sees.
+    looks: Vec<map.models.Looks>
+    cast_looks: map.models.Looks = map.models.Looks {}
+    /// By kind a place for its crowd while it is lent beside all the others. Empty otherwise.
+    room: Vec<map.models.Crowd>
+    /// By kind whether it is drawn in this picture.
+    is_on: [bool; 7] = [false; 7]
+    table: map.models.TableShown = map.models.TableShown {}
+    buildings: map.buildings.BuildingsShown = map.buildings.BuildingsShown {}
+    sprawl: map.buildings.SprawlShown = map.buildings.SprawlShown {}
+    trains: map.lines.TrainsShown = map.lines.TrainsShown {}
+    units: map.units.UnitsShown
+    convoys: map.units.ConvoysShown
+    unit_crowd: map.models.Crowd = map.models.Crowd {}
+    /// Whether the hour has units whose ways nobody has offered yet: a camera that moves brings some in the middle of an hour.
+    has_new_ways: bool = false
+    flights: map.aircraft.FlightsShown
+    /// The one that a person walks as or flies.
+    person: PersonShown = PersonShown {}
+    /// The models that this view has met: of units with ships, and of planes.
+    unit_stock: map.units.Stock
+    plane_stock: map.units.Stock
+    /// Those that the hour shows and nobody has read yet, and which could not be read.
+    lacking: [Vec<map.units.EntityId>; 2] = [[], []]
+    given_up: Vec<map.units.EntityId> = []
+    wanted: Vec<map.units.EntityId> = []
+    lacks_for: [u64; 2] = [0, 0]
+    /// The figures of units, ships and convoys of this picture, and of the one before.
+    placed: Vec<map.models.Placed> = []
+    placed_before: Vec<map.models.Placed> = []
+    placed_with: u64 = 0
+    refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// One, once the part is there.
+    weather: Vec<map.ground.WeatherShown> = []
+    events: Vec<map.ground.EffectEvent> = []
+    /// By kind where its events end in `events`.
+    ends: [u64; 7] = [0; 7]
+    lights: Vec<map.ground.Light> = []
+    finished: Vec<u32> = []
+    sounds: Vec<map.ground.WeatherSoundNow> = []
+    impacts: Vec<map.models.Impact> = []
+    rail_fade: map.lines.RailFade = map.lines.RailFade {}
+    train_fade: map.lines.RailFade = map.lines.RailFade {}
+    /// The numbers of the lists of `models`: what the light sees, then what is solid by camera, then what shines through by camera.
+    cast_list: u32 = 0
+    solid_lists: Vec<u32> = []
+    clear_lists: Vec<u32> = []
+    /// A number for each kind that goes up when it casts another shadow, and one for each picture.
+    casting: Vec<u64> = []
+    number: u64 = 0
+    /// What is handed on where a layer has nothing.
+    no_art: map.models.Art = map.models.Art {}
+    no_trains: map.lines.TrainPlan
+    no_flights: map.aircraft.Flights = map.aircraft.Flights {}
+    no_weather: map.ground.WeatherHour = map.ground.WeatherHour {}
+    way_room: map.reads.routes.WayRoom
+}
+
+fn FiguresShown.new() -> FiguresShown {
+    let own = FiguresShown {
+        ways: [], happenings: [], looks: [], room: [], units: map.units.UnitsShown.new(), convoys: map.units.ConvoysShown.new(), flights: map.aircraft.FlightsShown.new()
+        unit_stock: map.units.Stock.new(), plane_stock: map.units.Stock.new(), no_trains: map.lines.TrainPlan.nothing(), way_room: map.reads.routes.WayRoom.new()
+    }
+    for at in 0..FIGURE_KINDS {
+        own.ways.push(map.models.Ways.new(FigureKind.of(at).shaders()))
+        own.happenings.push(map.models.Happenings {})
+        own.looks.push(map.models.Looks {})
+        own.room.push(map.models.Crowd {})
+    }
+    own
+}
+
+fn FiguresShown.release(mut own: FiguresShown) needs { wgpu.Gpu } {
+    own.models.release()
+    own.unit_stock.release()
+    own.plane_stock.release()
+}
+
+/// The models of a kind. None while their part is not there.
+fn FiguresShown.library(own: FiguresShown, world: map.world.World, kind: FigureKind) -> Option<view map.models.Library> from { own, world } {
+    let parts: view map.world.Parts = world.parts
+    match kind {
+        .Table => if parts.table.is_empty() { .None } else { .Some(parts.table[0].library) }
+        .Sprawl => if parts.sprawl.is_empty() { .None } else { .Some(parts.sprawl[0].library) }
+        .Buildings => if parts.buildings.is_empty() { .None } else { .Some(parts.buildings[0].library) }
+        .Units => .Some(own.unit_stock.library)
+        .Bridges => if parts.rails.is_empty() { .None } else { .Some(parts.rails[0].library) }
+        .Aircraft => .Some(own.plane_stock.library)
+        .Trains => if parts.trains.is_empty() { .None } else { .Some(parts.trains[0].library) }
+    }
+}
+
+/// Their pictures and corners on the card, or empty ones.
+fn FiguresShown.art(own: FiguresShown, world: map.world.World, kind: FigureKind) -> view map.models.Art from { own, world } {
+    let parts: view map.world.Parts = world.parts
+    match kind {
+        .Table => if parts.table.is_empty() { own.no_art } else { parts.table[0].art }
+        .Sprawl => if parts.sprawl.is_empty() { own.no_art } else { parts.sprawl[0].art }
+        .Buildings => if parts.buildings.is_empty() { own.no_art } else { parts.buildings[0].art }
+        .Units => own.unit_stock.art
+        .Bridges => if parts.rails.is_empty() { own.no_art } else { parts.rails[0].art }
+        .Aircraft => own.plane_stock.art
+        .Trains => if parts.trains.is_empty() { own.no_art } else { parts.trains[0].art }
+    }
+}
+
+/// Who stands on the map of a kind. Bridges stand where the railways of the view have them.
+fn FiguresShown.crowd(own: FiguresShown, lines: map.lines.LinesView, kind: FigureKind) -> view map.models.Crowd from { own, lines } {
+    match kind {
+        .Table => own.table.crowd
+        .Sprawl => own.sprawl.crowd
+        .Buildings => own.buildings.crowd
+        .Units => own.unit_crowd
+        .Bridges => if lines.rails.is_empty() { own.room[FigureKind.Bridges.place()] } else { lines.rails[0].bridges }
+        .Aircraft => own.flights.crowd
+        .Trains => own.trains.crowd
+    }
+}
+
+/// Exchanges all crowds with their places in `room`: once to lend them side by side, and once to bring them back.
+priv fn FiguresShown.swap_crowds(mut own: FiguresShown, mut lines: map.lines.LinesView) {
+    std.mem.swap(mut own.table.crowd, mut own.room[0])
+    std.mem.swap(mut own.sprawl.crowd, mut own.room[1])
+    std.mem.swap(mut own.buildings.crowd, mut own.room[2])
+    std.mem.swap(mut own.unit_crowd, mut own.room[3])
+    if !lines.rails.is_empty() { std.mem.swap(mut lines.rails[0].bridges, mut own.room[4]) }
+    std.mem.swap(mut own.flights.crowd, mut own.room[5])
+    std.mem.swap(mut own.trains.crowd, mut own.room[6])
+}
+
+// ---- Models.
+
+/// Makes the ways of models whose pipelines were made beside the pictures already (`PassSet.open`, `ModelsAsked.read`): then it only looks them up.
+fn FiguresShown.open_models(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, kind: FigureKind) needs { map.world.Loading } {
+    let read = try world.relief()
+    let .Ok(relief) = read else { return }
+    let parts: view map.world.Parts = world.parts
+    let at = kind.place()
+    match kind {
+        .Table => if !parts.table.is_empty() { own.models.open(opening, relief, parts.table[0].library, parts.table[0].art, mut own.ways[at], parts.table[0].library.own_models()) }
+        .Sprawl => if !parts.sprawl.is_empty() { own.models.open(opening, relief, parts.sprawl[0].library, parts.sprawl[0].art, mut own.ways[at], parts.sprawl[0].library.own_models()) }
+        .Buildings => if !parts.buildings.is_empty() { own.models.open(opening, relief, parts.buildings[0].library, parts.buildings[0].art, mut own.ways[at], parts.buildings[0].library.own_models()) }
+        .Units => own.models.open(opening, relief, own.unit_stock.library, own.unit_stock.art, mut own.ways[at], own.unit_stock.library.own_models())
+        .Bridges => if !parts.rails.is_empty() { own.models.open(opening, relief, parts.rails[0].library, parts.rails[0].art, mut own.ways[at], parts.rails[0].library.own_models()) }
+        .Aircraft => own.models.open(opening, relief, own.plane_stock.library, own.plane_stock.art, mut own.ways[at], own.plane_stock.library.own_models())
+        .Trains => if !parts.trains.is_empty() { own.models.open(opening, relief, parts.trains[0].library, parts.trains[0].art, mut own.ways[at], parts.trains[0].library.own_models()) }
+    }
+}
+
+/// Lets go of all pipelines, for pictures of another quality. The models and who stands where stay.
+fn FiguresShown.close_models(mut own: FiguresShown) needs { wgpu.Gpu } {
+    own.models.release()
+    own.models = map.models.ModelsView {}
+    for at in 0..FIGURE_KINDS { own.ways[at] = map.models.Ways.new(FigureKind.of(at).shaders()) }
+}
+
+// ---- An hour.
+
+/// How the hour that is taken follows the one before.
+@derive(Copy)
+struct HourStep {
+    /// Whether it is another hour at all.
+    is_other: bool
+    /// Whether what moved goes on moving: not in a drag, nor behind a jump.
+    goes_on: bool
+    /// The clock of the pictures.
+    time: f32
+}
+
+/// Whether a layer has to be handed on: it was built anew, or the hour jumped, for then nothing may hang on what was shown before.
+priv fn HourStep.is_due(step: HourStep, is_new: bool) -> bool { is_new || (step.is_other && !step.goes_on) }
+
+/// Hands on the nuclear strikes of the hours up to now. Behind a jump everything that burned is forgotten, so whatever else comes down is told after this.
+fn FiguresShown.take_strikes(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, mut taken: Taken) {
+    let parts: view map.world.Parts = world.parts
+    let strikes = taken.is_new(slot, .Strikes)
+    if !(strikes || step.is_other) || parts.table.is_empty() { return }
+    let impacts: [map.models.Impact] = if slot.out(.Strikes) is .Some(out) { out.strikes[0].impacts.view_of() } else { [] }
+    own.table.strikes.receive(parts.table[0], impacts, step.is_other && !step.goes_on, step.time)
+}
+
+/// Hands on what the other layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.
+fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
+    let parts: view map.world.Parts = world.parts
+    own.take_units(world, slot, step, raids, mut taken)
+    let trains = taken.is_new(slot, .Trains)
+    if step.is_due(trains) { own.trains.take(if slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }, step.goes_on) }
+    let buildings = taken.is_new(slot, .Buildings)
+    if step.is_due(buildings) {
+        if slot.out(.Buildings) is .Some(out) {
+            if !parts.buildings.is_empty() { own.buildings.take(parts.buildings[0], out.buildings[0].hour, step.goes_on) }
+            if !parts.sprawl.is_empty() { own.sprawl.take(parts.sprawl[0], .Some(out.buildings[0].hour), step.goes_on) }
+        } else {
+            own.buildings.withdraw()
+            if !parts.sprawl.is_empty() { own.sprawl.take(parts.sprawl[0], .None, step.goes_on) }
+        }
+    }
+    let flights = taken.is_new(slot, .Aircraft)
+    if step.is_due(flights) || own.lacks_for[1] != own.plane_stock.version {
+        let hour: view map.aircraft.Flights = if slot.out(.Aircraft) is .Some(out) { out.aircraft[0].flights } else { own.no_flights }
+        own.flights.take(hour, own.plane_stock, !step.goes_on)
+        own.wanted.clear()
+        hour.entities(mut own.wanted)
+        // Near the ground a view asks for all planes at once, so that a drag finds them.
+        if slot.out(.Aircraft) is .Some(_) && !parts.aircraft.is_empty() { for entity in parts.aircraft[0].fleet() { own.wanted.push(entity) } }
+        own.miss(1)
+    }
+    if parts.weather.is_empty() { return }
+    if own.weather.is_empty() { own.weather.push(map.ground.WeatherShown.new(parts.weather[0])) }
+    let weather = taken.is_new(slot, .Weather)
+    if step.is_due(weather) { own.weather[0].take(parts.weather[0], if slot.out(.Weather) is .Some(out) { out.weather[0].hour } else { own.no_weather }, !step.goes_on) }
+}
+
+priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
+    let parts: view map.world.Parts = world.parts
+    let (units, ships, convoys) = (taken.is_new(slot, .Units), taken.is_new(slot, .Ships), taken.is_new(slot, .Convoys))
+    if units || ships { own.has_new_ways = true }
+    if step.is_due(units || ships) {
+        let standings: [map.units.Standing] = if slot.out(.Units) is .Some(out) { out.units[0].figures.view_of() } else { [] }
+        let places: [map.units.UnitPlace] = if slot.out(.Units) is .Some(out) { out.units[0].places.view_of() } else { [] }
+        let fleet: Option<view map.units.Fleet> = if slot.out(.Ships) is .Some(out) { .Some(out.ships[0].fleet) } else { .None }
+        own.units.take(standings, places, fleet, !step.goes_on)
+    }
+    if convoys && slot.out(.Convoys) is .Some(out) && !parts.figures.is_empty() && parts.figures[0].routes is .Ok(defines) { own.convoys.take(out.convoys[0].routes, defines.convoys) }
+    if units || ships || convoys || raids || own.lacks_for[0] != own.unit_stock.version {
+        own.wanted.clear()
+        if slot.out(.Units) is .Some(out) { for figure in out.units[0].figures { own.wanted.push(figure.entity) } }
+        if slot.out(.Ships) is .Some(out) { out.ships[0].fleet.entities(mut own.wanted) }
+        if slot.out(.Convoys) is .Some(out) && out.convoys[0].routes.convoy is .Some(ship) { own.wanted.push(ship) }
+        if slot.out(.Scripts) is .Some(out) { for flight in out.scripts[0].raid_icons.flights { own.wanted.push(flight.entity) } }
+        own.miss(0)
+    }
+}
+
+/// Notes which of `wanted` a stock does not have: 0 for units, 1 for planes.
+priv fn FiguresShown.miss(mut own: FiguresShown, which: u64) {
+    let lacking = std.mem.replace(mut own.lacking[which], [])
+    lacking.clear()
+    if which == 0 { own.unit_stock.missing(own.wanted, mut lacking) } else { own.plane_stock.missing(own.wanted, mut lacking) }
+    if !own.given_up.is_empty() {
+        let given_up: view Vec<map.units.EntityId> = own.given_up
+        lacking.retain({ entity => !given_up.contains(entity) })
+    }
+    own.lacking[which] = lacking
+    own.lacks_for[which] = if which == 0 { own.unit_stock.version } else { own.plane_stock.version }
+}
+
+/// Offers the ways of the hour's units to what glides (Rust: unit_history's `route`). Units that stand have one too, for one that has just arrived still
+/// goes to its end. Not while everything stands. A way that was offered before changes nothing.
+fn FiguresShown.offer_ways(mut own: FiguresShown, world: map.world.World, slot: HourSlot, mut glides: map.reads.routes.Glides) {
+    own.has_new_ways = false
+    if glides.is_still() { return }
+    let basis = world.basis()
+    let read = try basis.movement()
+    let .Ok(movement) = read else { return }
+    let land = map.reads.routes.RouteWorld { ways: movement.map, heights: basis.heights(), width: basis.size().x() }
+    if slot.out(.Units) is .Some(out) {
+        let units: view map.layers.forces.Units = out.units[0]
+        for at in 0..units.figures.len() {
+            let figure = units.figures[at]
+            // A gun stands where the hour has it.
+            if figure.unit is .RailwayGun(_) { continue }
+            if units.route_of(at) is .Some(route) { own.offer(basis, land, figure.unit, figure.province, figure.order, route, mut glides) }
+        }
+    }
+    if slot.out(.Ships) is .Some(out) {
+        let fleet: view map.units.Fleet = out.ships[0].fleet
+        // Places and candidates were put in together, so the next one is nearly always the one that is looked for.
+        let next: u64 = 0
+        for at in 0..fleet.places.len() {
+            let unit = fleet.places[at].unit
+            for _ in 0..fleet.candidates.len() {
+                if next >= fleet.candidates.len() { next = 0 }
+                if fleet.candidates[next].unit == unit { break }
+                next += 1
+            }
+            if next >= fleet.candidates.len() || fleet.candidates[next].unit != unit { continue }
+            let own_place = fleet.candidates[next]
+            if fleet.route_of(at) is .Some(route) { own.offer(basis, land, unit, own_place.province, own_place.kind, route, mut glides) }
+        }
+    }
+}
+
+priv fn FiguresShown.offer(mut own: FiguresShown, basis: map.world.Basis, land: map.reads.routes.RouteWorld, unit: map.base.Unit, province: u32, kind: u32, route: map.reads.routes.UnitRoute, mut glides: map.reads.routes.Glides) {
+    let path = route.shown_path()
+    let here = basis.stacks.scale(province, route.class.standstill(land.is_land(province)))
+    let next: f32 = if path.is_empty() { 1.0f32 } else { basis.stacks.scale(path[0], route.class.standstill(land.is_land(path[0]))) }
+    let course = route.course(province, kind, [here, next], land, { id, stack => basis.stacks.at(id, stack) }, mut own.way_room)
+    if move course is .Some(found) { glides.offer(unit, found) }
+}
+
+// ---- A picture.
+
+/// Lets railways and trains come and go with the height of the camera. `awaits_trains`: their part is still being read.
+fn FiguresShown.fade(mut own: FiguresShown, camera: map.base.Camera, times: Times, awaits_trains: bool) {
+    let at_once = times.jumps || times.film_starts
+    let _ = own.rail_fade.advance(camera, times.gliding, at_once)
+    if awaits_trains { own.train_fade.hold(times.gliding) } else { let _ = own.train_fade.advance(camera, times.gliding, at_once) }
+}
+
+/// What moves the figures on.
+@derive(Copy)
+struct FiguresTurn {
+    world: map.world.World
+    slot: view HourSlot
+    now: view Sight
+    times: Times
+    shows: Shows
+    /// The units that are chosen: they stand for their provinces.
+    selected: [map.base.Unit]
+}
+
+/// Begins a picture.
+fn FiguresShown.begin(mut own: FiguresShown) {
+    own.number += 1
+    own.is_on = [false; 7]
+}
+
+/// Moves the table and what comes down on it. In a far picture it comes before everything else, for the lamps on it are all that shines on the ground.
+fn FiguresShown.advance_table(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
+    let parts: view map.world.Parts = turn.world.parts
+    if parts.table.is_empty() { return }
+    let _ = own.table.crowd.recover(parts.table[0].library, turn.world.basis().layers())
+    own.table.advance(parts.table[0], turn.now.camera, turn.now.size, turn.times.ambient, turn.shows.table())
+    own.is_on[FigureKind.Table.place()] = true
+}
+
+fn Shows.table(shows: Shows) -> map.models.TableOptions { map.models.TableOptions { table: shows.graphics.map_table, nuclear: shows.graphics.nuclear_strikes, bombardment: shows.graphics.bombardment_explosions, missiles: shows.graphics.missile_explosions } }
+
+/// Moves everything else, in the order of the Rust app: trains, units with the buildings of each province before them, houses and planes. Missiles that came
+/// down begin to burn when the table is moved.
+fn FiguresShown.advance(mut own: FiguresShown, turn: FiguresTurn, mut glides: map.reads.routes.Glides, mut lines: map.lines.LinesView) needs { sys.maths.C } {
+    let (world, now, times, graphics) = (turn.world, turn.now, turn.times, turn.shows.graphics)
+    let parts: view map.world.Parts = world.parts
+    let layers = world.basis().layers()
+    let given = map.buildings.FiguresGiven { camera: now.camera, size: now.size, time: times.ambient, copies: now.copies, is_on: true, jumps: times.jumps }
+    if !parts.trains.is_empty() {
+        let _ = own.trains.crowd.recover(parts.trains[0].library, layers)
+        // They run on unseen as long as railways show, for their smoke does too.
+        let plan: view map.lines.TrainPlan = if turn.slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }
+        own.trains.advance(parts.trains[0], plan, map.buildings.FiguresGiven { is_on: own.rail_fade.shows(), ..given })
+        own.is_on[FigureKind.Trains.place()] = own.train_fade.shows() && graphics.supply_trains()
+    }
+    own.advance_units(turn, given, mut glides)
+    if !parts.rails.is_empty() && !lines.rails.is_empty() {
+        let _ = lines.rails[0].bridges.recover(parts.rails[0].library, layers)
+        own.is_on[FigureKind.Bridges.place()] = own.rail_fade.shows() && graphics.railway_bridges()
+    }
+    if !parts.sprawl.is_empty() {
+        let is_on = graphics.city_sprawl && turn.shows.near_towns
+        let _ = own.sprawl.crowd.recover(parts.sprawl[0].library, layers)
+        own.sprawl.advance(parts.sprawl[0], map.buildings.FiguresGiven { is_on, ..given })
+        own.is_on[FigureKind.Sprawl.place()] = is_on
+    }
+    own.advance_planes(turn)
+}
+
+priv fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, given: map.buildings.FiguresGiven, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    let (world, now, graphics) = (turn.world, turn.now, turn.shows.graphics)
+    let parts: view map.world.Parts = world.parts
+    let layers = world.basis().layers()
+    let hour: Option<view map.buildings.BuildingsHour> = if turn.slot.out(.Buildings) is .Some(out) && !parts.buildings.is_empty() { .Some(out.buildings[0].hour) } else { .None }
+    // Both take turns by province, so the buildings step out of the way of what moves the units.
+    let buildings = std.mem.replace(mut own.buildings, map.buildings.BuildingsShown {})
+    if hour is .Some(_) {
+        let _ = buildings.crowd.recover(parts.buildings[0].library, layers)
+        buildings.begin(parts.buildings[0], map.buildings.FiguresGiven { is_on: graphics.buildings, ..given })
+        own.is_on[FigureKind.Buildings.place()] = graphics.buildings
+    }
+    if parts.figures.is_empty() {
+        let allowed = std.u32.MAX
+        if hour is .Some(all) { buildings.finish(parts.buildings[0], all, mut allowed) }
+    } else {
+        // Figures come and go by the clock of what glides: the other one stands while motion is switched off, and nobody would ever grow up.
+        let seen = map.units.UnitsSeen { basis: world.basis(), camera: now.camera, size: now.size, admission: now.admission, time: turn.times.gliding, land_models: turn.shows.mode.land_models, selected: turn.selected, jumps: turn.times.jumps }
+        own.units.advance(own.unit_stock, parts.figures[0], seen, mut glides) { province, mut allowed =>
+            if hour is .Some(all) {
+                if province == std.u32.MAX { buildings.finish(parts.buildings[0], all, mut allowed) } else { buildings.through(parts.buildings[0], all, province, mut allowed) }
+            }
+        }
+    }
+    own.buildings = move buildings
+    own.place_units(turn)
+}
+
+/// Whether nothing that stood on the ground in the picture before smokes or shines. The first half of a far picture knows only the lamps of the table, and the
+/// figures move behind it: the picture in which a camera has just risen, and one with raids under way, are drawn whole.
+fn FiguresShown.are_quiet(own: FiguresShown, lines: map.lines.LinesView, shows: Shows) -> bool {
+    for at in 0..FIGURE_KINDS {
+        let kind = FigureKind.of(at)
+        if kind is .Table || !own.tells(kind, shows) || own.hides(kind, shows.graphics) { continue }
+        if !own.crowd(lines, kind).events.is_empty() { return false }
+    }
+    true
+}
+
+/// How much of the hour has passed for the planes and ships of raids: they stand still until the next one. The Rust app never asks for another moment
+/// (viewer/src/app.rs, `tick`).
+priv const RAID_TICK: f32 = 0.0f32
+
+/// The planes and ships of raids that are under way, behind the units and before the convoys.
+priv fn FiguresShown.place_raids(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
+    let parts: view map.world.Parts = turn.world.parts
+    if parts.raids.is_empty() || parts.arrows.is_empty() { return }
+    let .Some(out) = turn.slot.out(.Scripts) else { return }
+    let made: view map.raids.RaidIcons = out.scripts[0].raid_icons
+    if made.flights.is_empty() { return }
+    let told: view Result<content.raids.RaidGraphicsDefines, str> = parts.arrows[0].raids
+    let .Ok(rules) = told else { return }
+    for at in 0..made.flights.len() {
+        let .Some(figure) = made.figure(at, parts.raids[0], turn.world.basis().heights(), rules, RAID_TICK) else { continue }
+        if map.units.raid_figure(own.unit_stock, figure) is .Some(placed) { own.placed.push(placed) }
+    }
+}
+
+/// Units, ships, raids and convoys stand in one crowd.
+priv fn FiguresShown.place_units(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
+    let (world, times, graphics) = (turn.world, turn.times, turn.shows.graphics)
+    let parts: view map.world.Parts = world.parts
+    own.refused.clear()
+    std.mem.swap(mut own.placed, mut own.placed_before)
+    own.placed.clear()
+    own.placed.append_copy(own.units.placed)
+    own.place_raids(turn)
+    if !parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, turn.now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
+        let start: map.units.ConvoyStart = if times.jumps || times.film_starts { .Repeatable } else { .Fresh(times.gliding.to_bits()) }
+        own.convoys.advance(own.unit_stock, defines.convoys, start, times.ambient, world.basis().heights(), mut own.placed, mut own.refused)
+    }
+    own.is_on[FigureKind.Units.place()] = graphics.unit_figures()
+    let stood_in = own.unit_crowd.recover(own.unit_stock.library, world.basis().layers())
+    if stood_in || own.placed_with != own.unit_stock.version || own.placed != own.placed_before {
+        own.unit_crowd.place(own.unit_stock.library, own.placed, UNIT_TILE)
+        own.placed_with = own.unit_stock.version
+    }
+    if !own.unit_crowd.is_empty() { own.unit_crowd.animate(own.unit_stock.library, own.units.clocks, times.ambient, .None, [0.0f32]) }
+}
+priv const UNIT_TILE: f32 = 128.0f32
+
+priv fn FiguresShown.advance_planes(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
+    let (now, times, graphics) = (turn.now, turn.times, turn.shows.graphics)
+    let parts: view map.world.Parts = turn.world.parts
+    if parts.aircraft.is_empty() { return }
+    let hour: view map.aircraft.Flights = if turn.slot.out(.Aircraft) is .Some(out) { out.aircraft[0].flights } else { own.no_flights }
+    let is_on = graphics.aircraft() && turn.shows.near_objects
+    if is_on {
+        let _ = own.flights.crowd.recover(own.plane_stock.library, turn.world.basis().layers())
+        own.flights.advance(hour, parts.aircraft[0], own.plane_stock, now.views[0], now.size, now.places, times.ambient, graphics, turn.world.basis().heights())
+    }
+    own.is_on[FigureKind.Aircraft.place()] = is_on
+    own.impacts.clear()
+    own.flights.explosions(hour, times.ambient, mut own.impacts)
+    // Each comes down once, also where nobody sees it.
+    if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff && !parts.table.is_empty() { own.table.strikes.explode(parts.table[0], own.impacts, times.ambient) }
+}
+
+// ---- Smoke, rain and lamps.
+
+/// Lets the weather go on, with what hangs on figures. `lights` holds the lamps of the picture behind it.
+fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, lines: map.lines.LinesView, hears: bool) needs { sys.maths.C } {
+    let (now, times, graphics) = (turn.now, turn.times, turn.shows.graphics)
+    let parts: view map.world.Parts = turn.world.parts
+    own.lights.clear()
+    own.finished.clear()
+    own.sounds.clear()
+    own.learn_happenings(turn.world)
+    let events = std.mem.replace(mut own.events, [])
+    events.clear()
+    for at in 0..FIGURE_KINDS {
+        let kind = FigureKind.of(at)
+        if times.ambient > 0.0f32 && own.tells(kind, turn.shows) { own.happenings[at].gather(own.crowd(lines, kind), at.to_u32(), own.hides(kind, graphics), mut events) }
+        own.ends[at] = events.len()
+    }
+    if times.ambient > 0.0f32 && own.person.is_there() { own.happenings[own.person.kind().place()].gather(own.person.crowd, FIGURE_KINDS.to_u32(), false, mut events) }
+    if parts.weather.is_empty() || own.weather.is_empty() || !turn.shows.has_particles {
+        own.events = events
+        own.drop_smoke(lines)
+        return
+    }
+    own.weather[0].advance(parts.weather[0], now.camera, now.size, times.ambient, graphics.weather, events, mut own.lights, mut own.finished)
+    own.events = events
+    own.finish_smoke()
+    if hears { own.weather[0].sounds_at(parts.weather[0], now.camera, times.ambient, mut own.sounds) }
+}
+
+/// Whether what happens on the figures of a kind belongs to the picture, seen or unseen (scene_step.rs, `frame_events`).
+priv fn FiguresShown.tells(own: FiguresShown, kind: FigureKind, shows: Shows) -> bool {
+    match kind {
+        .Table | .Sprawl | .Buildings | .Units => true
+        .Bridges => false
+        .Aircraft => shows.near_objects
+        .Trains => own.rail_fade.shows()
+    }
+}
+priv fn FiguresShown.hides(own: FiguresShown, kind: FigureKind, graphics: content.settings.map_display.MapGraphics) -> bool {
+    match kind {
+        .Table | .Bridges => false
+        .Sprawl => !graphics.city_sprawl
+        .Buildings => !graphics.buildings
+        .Units => !graphics.unit_figures()
+        .Aircraft => !graphics.aircraft()
+        .Trains => !graphics.supply_trains()
+    }
+}
+
+/// What the events of models look like is worked out again when there are more models, or when the weather has arrived.
+priv fn FiguresShown.learn_happenings(mut own: FiguresShown, world: map.world.World) {
+    let parts: view map.world.Parts = world.parts
+    if parts.weather.is_empty() { return }
+    for at in 0..FIGURE_KINDS {
+        let count: u64 = if own.library(world, FigureKind.of(at)) is .Some(library) { library.models.len() } else { 0 }
+        if own.happened_for[at] == (count, true) { continue }
+        let made = if own.library(world, FigureKind.of(at)) is .Some(library) { map.models.Happenings.of(library, parts.weather[0]) } else { map.models.Happenings {} }
+        own.happenings[at] = move made
+        own.happened_for[at] = (count, true)
+    }
+}
+
+/// Tells the figures which of their smoke is gone: exactly the event that the weather named, for others of the same figure may smoke on.
+priv fn FiguresShown.finish_smoke(mut own: FiguresShown) {
+    for at in 0..own.finished.len() {
+        let place = own.finished[at].to_u64()
+        let kind: u64 = 0
+        while kind < FIGURE_KINDS && own.ends[kind] <= place { kind += 1 }
+        let turn = if kind == 0 { place } else { place - own.ends[kind - 1] }
+        if kind == FIGURE_KINDS {
+            finish_one_smoke(mut own.person.crowd, own.happenings[own.person.kind().place()], turn)
+            continue
+        }
+        match FigureKind.of(kind) {
+            .Table => finish_one_smoke(mut own.table.crowd, own.happenings[kind], turn)
+            .Sprawl => finish_one_smoke(mut own.sprawl.crowd, own.happenings[kind], turn)
+            .Buildings => finish_one_smoke(mut own.buildings.crowd, own.happenings[kind], turn)
+            .Units => finish_one_smoke(mut own.unit_crowd, own.happenings[kind], turn)
+            .Bridges => {}
+            .Aircraft => finish_one_smoke(mut own.flights.crowd, own.happenings[kind], turn)
+            .Trains => finish_one_smoke(mut own.trains.crowd, own.happenings[kind], turn)
+        }
+    }
+}
+
+priv fn finish_one_smoke(mut crowd: map.models.Crowd, happenings: map.models.Happenings, turn: u64) {
+    let .Some(at) = gathered_event(crowd.events, happenings, turn) else { return }
+    let event = crowd.events[at]
+    if event.kept is .Some(number) { crowd.finish(event.key.actor, number) }
+}
+
+/// Which event of a crowd is number `turn` of those that `Happenings.gather` took. It leaves out the ones that neither smoke nor shine.
+fn gathered_event(events: [map.models.Event], happenings: map.models.Happenings, turn: u64) -> Option<u64> {
+    let left = turn
+    for at in 0..events.len() {
+        let event = events[at]
+        let place = happenings.starts[event.key.actor.model.to_u64()][event.key.node.to_u64()][event.clip.to_u64()] + event.ordinal
+        let (particle, light) = happenings.smoke[place.to_u64()]
+        if particle is .None && light is .None { continue }
+        if left == 0 { return .Some(at) }
+        left -= 1
+    }
+    .None
+}
+
+/// Without weather nobody draws smoke, so that all of it is gone at once.
+priv fn FiguresShown.drop_smoke(mut own: FiguresShown, lines: map.lines.LinesView) {
+    let _ = lines
+    drop_all_smoke(mut own.table.crowd)
+    drop_all_smoke(mut own.sprawl.crowd)
+    drop_all_smoke(mut own.buildings.crowd)
+    drop_all_smoke(mut own.unit_crowd)
+    drop_all_smoke(mut own.flights.crowd)
+    drop_all_smoke(mut own.trains.crowd)
+    drop_all_smoke(mut own.person.crowd)
+}
+priv fn drop_all_smoke(mut crowd: map.models.Crowd) {
+    for at in 0..crowd.events.len() {
+        let event = crowd.events[at]
+        if event.kept is .Some(number) { crowd.finish(event.key.actor, number) }
+    }
+}
+
+// ---- What is seen.
+
+/// Where the constants of a picture stand that figures are drawn with.
+struct FigureFrames {
+    /// By copy of the ground the frame of the light, and by camera its own.
+    casting: Vec<u32> = []
+    actors: Vec<u32> = []
+}
+
+/// Finds what the cameras see, and adds it to the lists. `has_arrows`, `has_texts` and `has_weather` say what else is drawn between the lists: a shader
+/// that reads what the figure before left behind finds that of somebody else then. Weather counts also where no particle is in view, as in the Rust app.
+fn FiguresShown.list(mut own: FiguresShown, turn: FiguresTurn, frames: FigureFrames, casts: bool, has_arrows: bool, has_texts: bool, has_weather: bool, mut lines: map.lines.LinesView, mut constants: map.base.Constants) needs { sys.maths.C } {
+    let (world, now) = (turn.world, turn.now)
+    own.models.begin()
+    own.solid_lists.clear()
+    own.clear_lists.clear()
+    own.swap_crowds(mut lines)
+    for at in 0..FIGURE_KINDS { own.see(world, now, at) }
+    if casts {
+        own.cast_list = own.models.list()
+        for at in 0..FIGURE_KINDS { own.cast(world, now, at, frames, mut constants) }
+        if own.person.is_there() { own.cast_person(turn, frames, mut constants) }
+        own.note_casting()
+    }
+    for queue in [map.models.Queue.Solid, map.models.Queue.Clear] {
+        for camera in 0..now.views.len() {
+            let is_forgotten = if queue == .Solid { has_arrows } else { camera > 0 && (has_texts || has_weather) }
+            if is_forgotten { own.models.forget_pixels() }
+            let number = own.models.list()
+            if queue == .Solid { own.solid_lists.push(number) } else { own.clear_lists.push(number) }
+            for at in 0..FIGURE_KINDS { if own.is_on[at] { own.add(world, at, queue, camera.to_u32(), frames, mut constants) } }
+        }
+        if !own.person.is_there() { continue }
+        if queue == .Clear && (has_texts || has_weather) { own.models.forget_pixels() }
+        let number = own.models.list()
+        if queue == .Solid { own.person.solid_list = number } else { own.person.clear_list = number }
+        own.add_person(turn, queue, mut constants)
+    }
+    own.swap_crowds(mut lines)
+}
+
+priv fn FiguresShown.see(mut own: FiguresShown, world: map.world.World, now: Sight, at: u64) needs { sys.maths.C } {
+    let looks = std.mem.replace(mut own.looks[at], map.models.Looks {})
+    looks.rows.clear()
+    if own.is_on[at] && !own.room[at].is_empty() {
+        let crowd = std.mem.replace(mut own.room[at], map.models.Crowd {})
+        if own.library(world, FigureKind.of(at)) is .Some(library) { crowd.look(library, map.models.Eyes.of(now.views[0], now.size, now.places, at == FigureKind.Table.place()), mut looks) }
+        own.room[at] = move crowd
+    }
+    own.looks[at] = move looks
+}
+
+/// Adds what the light sees of a kind: the same figures, on the copies of the ground.
+priv fn FiguresShown.cast(mut own: FiguresShown, world: map.world.World, now: Sight, at: u64, frames: FigureFrames, mut constants: map.base.Constants) needs { sys.maths.C } {
+    if !own.is_on[at] || own.room[at].is_empty() { return }
+    let looks = std.mem.replace(mut own.cast_looks, map.models.Looks {})
+    let crowd = std.mem.replace(mut own.room[at], map.models.Crowd {})
+    let models = std.mem.replace(mut own.models, map.models.ModelsView {})
+    let kind = FigureKind.of(at)
+    if own.library(world, kind) is .Some(library) {
+        crowd.look(library, map.models.Eyes.of(now.camera, now.size, now.copies, kind == .Table), mut looks)
+        models.add(map.models.Cast { library, art: own.art(world, kind), ways: own.ways[at] }, at.to_u32(), mut crowd, looks, .Casting, .None, frames.casting, mut constants)
+    }
+    own.models = move models
+    own.room[at] = move crowd
+    own.cast_looks = move looks
+}
+
+priv fn FiguresShown.add(mut own: FiguresShown, world: map.world.World, at: u64, queue: map.models.Queue, camera: u32, frames: FigureFrames, mut constants: map.base.Constants) needs { sys.maths.C } {
+    if own.looks[at].rows.is_empty() { return }
+    let crowd = std.mem.replace(mut own.room[at], map.models.Crowd {})
+    let models = std.mem.replace(mut own.models, map.models.ModelsView {})
+    let kind = FigureKind.of(at)
+    if own.library(world, kind) is .Some(library) {
+        let cast = map.models.Cast { library, art: own.art(world, kind), ways: own.ways[at], alpha: if kind == .Trains { own.train_fade.alpha } else { 1.0f32 } }
+        models.add(cast, at.to_u32(), mut crowd, own.looks[at], queue, .Some(camera), frames.actors, mut constants)
+    }
+    own.models = move models
+    own.room[at] = move crowd
+}
+
+/// Notes for each kind whether its shadow is another one than before: a kind of which somebody plays casts a new one in each picture.
+priv fn FiguresShown.note_casting(mut own: FiguresShown) {
+    own.casting.clear()
+    for at in 0..FIGURE_KINDS {
+        own.casting.push(if !own.is_on[at] || own.room[at].is_empty() { 0 } else if own.room[at].counted.played > 0 { own.number << 1 | 1 } else { own.room[at].version << 1 })
+    }
+    own.casting.push(if !own.person.is_there() { 0 } else if own.person.crowd.counted.played > 0 { own.number << 1 | 1 } else { own.person.crowd.version << 1 })
+}
+
+/// In how many seconds figures look different although hour and camera stand. 0: in the next picture. The cheap questions come first.
+fn FiguresShown.next_due(mut own: FiguresShown, turn: FiguresTurn, mut lines: map.lines.LinesView) -> Option<f32> needs { sys.maths.C } {
+    let (world, now, times, graphics) = (turn.world, turn.now, turn.times, turn.shows.graphics)
+    let parts: view map.world.Parts = world.parts
+    if !times.jumps {
+        if !parts.rails.is_empty() && own.rail_fade.is_moving(now.camera) || !parts.trains.is_empty() && own.train_fade.is_moving(now.camera) { return .Some(0.0f32) }
+        if graphics.unit_figures() && own.units.is_growing() || graphics.buildings && own.buildings.is_growing() { return .Some(0.0f32) }
+    }
+    if own.units.is_sailing() && graphics.unit_figures() { return .Some(0.0f32) }
+    if !own.weather.is_empty() && own.weather[0].moving { return .Some(0.0f32) }
+    if own.table.strikes.is_seen(now.camera, now.size, turn.shows.table()) { return .Some(0.0f32) }
+    for kind in [FigureKind.Trains, FigureKind.Aircraft] { if own.is_on[kind.place()] && !own.looks[kind.place()].rows.is_empty() { return .Some(0.0f32) } }
+    own.swap_crowds(mut lines)
+    let moves = false
+    for kind in [FigureKind.Units, FigureKind.Buildings, FigureKind.Sprawl, FigureKind.Bridges, FigureKind.Table] {
+        let at = kind.place()
+        if moves || !own.is_on[at] || own.looks[at].rows.is_empty() { continue }
+        let crowd = std.mem.replace(mut own.room[at], map.models.Crowd {})
+        if own.library(world, kind) is .Some(library) { moves = crowd.is_moving(library, map.models.Eyes.of(now.views[0], now.size, now.places, kind == .Table)) }
+        own.room[at] = move crowd
+    }
+    own.swap_crowds(mut lines)
+    if moves || own.person_moves(turn) { .Some(0.0f32) } else { own.next_arrival(turn) }
+}
+
+/// In how many seconds a train, a plane, a convoy or a missile first comes into the picture.
+priv fn FiguresShown.next_arrival(own: FiguresShown, turn: FiguresTurn) -> Option<f32> needs { sys.maths.C } {
+    let (world, now, time, graphics) = (turn.world, turn.now, turn.times.ambient, turn.shows.graphics)
+    let parts: view map.world.Parts = world.parts
+    let passing = map.models.Passing.of(now.camera, now.size)
+    let next = std.f32.INFINITY
+    if own.is_on[FigureKind.Trains.place()] && !parts.trains.is_empty() && turn.slot.out(.Trains) is .Some(out) {
+        if own.trains.next_arrival(parts.trains[0], out.trains[0].plan, passing, time) is .Some(seconds) { next = next.min(seconds) }
+    }
+    if !parts.aircraft.is_empty() && turn.slot.out(.Aircraft) is .Some(out) {
+        let hour: view map.aircraft.Flights = out.aircraft[0].flights
+        if own.is_on[FigureKind.Aircraft.place()] { next = next.min(own.flights.next_arrival(hour, parts.aircraft[0], own.plane_stock, passing, time, graphics)) }
+        if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff { next = next.min(own.flights.next_impact(hour, time, { bounds => now.admission.admits(bounds) })) }
+    }
+    if !parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
+        next = next.min(own.convoys.next_arrival(own.unit_stock, defines.convoys, passing, world.basis().heights()))
+    }
+    if next.is_finite() { .Some(next) } else { .None }
+}
+
+/// Everything begins anew with the next picture.
+fn FiguresShown.restart(mut own: FiguresShown, mut lines: map.lines.LinesView) {
+    own.table.restart()
+    own.unit_crowd.restart()
+    own.sprawl.crowd.restart()
+    own.buildings.crowd.restart()
+    own.trains.crowd.restart()
+    own.flights.restart()
+    own.person.crowd.restart()
+    for rails in mut lines.rails { rails.bridges.restart() }
+    own.rail_fade = map.lines.RailFade {}
+    own.train_fade = map.lines.RailFade {}
+}
+
+/// The lines about models that are drawn otherwise than the game does or not at all, kind by kind.
+fn FiguresShown.told(own: FiguresShown, world: map.world.World, lines: map.lines.LinesView, mut out: Vec<str>) {
+    for at in 0..FIGURE_KINDS {
+        let kind = FigureKind.of(at)
+        if own.library(world, kind) is .Some(library) { for line in own.crowd(lines, kind).told(library, kind.label()) { out.push(line.clone()) } }
+    }
+    if own.person.is_there() && own.library(world, own.person.kind()) is .Some(library) { for line in own.person.crowd.told(library, own.person.kind().label()) { out.push(line.clone()) } }
+    for stock in [own.unit_stock.told(), own.plane_stock.told()] { for line in stock { out.push(line.clone()) } }
+}

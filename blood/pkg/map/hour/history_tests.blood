@@ -38,7 +38,7 @@ priv fn compare(on: record.file.Recording, history: History, wanted: Wanted, apa
             shown.begin(Moment { at: record.file.RunHour { run: history.runs[run].run, hour }, read_from: history.runs[run].first })
             if made.hours % 2 == 0 { history.at(chosen, mut shown) } else { history.at_beside(chosen, mut shown) }
             made.left += shown.left(chosen).len()
-            shown.finish(on, near, chosen)
+            shown.finish(on, history, near, chosen)
             for wrong in move shown.differences(history, on, chosen, mut made.cells) { made.found.push(wrong) }
             made.hours += 1
         }
@@ -343,14 +343,20 @@ test "a layer gets the hour's rows by name, or hears why not" {
         assert look.seen(.Provinces)? == .NotRead && look.seen(.Provinces)?.note(.Provinces, "x") is .None
         let other = table.columns()[1].name.clone()
         assert (try look.known(table)?.cells(column(table, other))) is .Err(why) && why.why == "${table.name()}.$other is not read by the map's layers here"
-        // A history that was filled for other tables does not know the rows of this one: it must not pass for an empty table.
+        // A history that was filled for other tables does not know the rows of this one: the view reads them.
         let others = Wanted.nothing()
         others.table(.Provinces)
         let stranger = History.fill(on, others, others, FAR_SHARE)
         let lent = HourColumns.of(stranger, wanted)
         let asked = lent.choose(wanted)
         show(on, stranger, Near.nothing(), moment(1, 1_300), asked, mut lent)
+        show(on, history, Near.nothing(), moment(1, 1_300), every, mut held)
+        assert told_rows(lent.look(stranger))? == told_rows(held.look(history))? && lent.look(stranger).last_change(asked) is .Some(change) && change.is_own
+        // Without the view's help it must not pass for an empty table, nor may anybody keep what he makes of it.
+        lent.begin(moment(1, 1_301))
+        read_columns(on, record.hour.Kept.nothing(), asked.columns, mut lent)
         assert (try lent.look(stranger).whole(table)) is .Err(why) && why.why == "${table.name()} is not known to the history, so nobody knows its rows"
+        assert lent.look(stranger).last_change(asked) is .None
         // A gap, and an hour for which nothing was read yet.
         held.begin_gap(4_051)
         assert (try held.look(history).whole(table)) is .Err(why) && why.why == "${table.name()} is not recorded here: a gap in the recording"
@@ -464,6 +470,12 @@ priv fn log_rows(hour: Hour, log: record.file.TableId, told: record.hour.LogAt) 
     table.count
 }
 
+/// Why the made table is refused.
+priv fn refusal_of(hour: Hour) -> str {
+    let told = try hour.known(record.tables.Table.of(200) ?? .Clock)
+    if told is .Err(why) { why.why.clone() } else { "" }
+}
+
 test "what cannot be held is read from the file, and refused there by name" {
     let (file, _) = provide { std.sys.Host } { following()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -518,7 +530,15 @@ test "what cannot be held is read from the file, and refused there by name" {
         let asked = HourColumns.of(forgotten, wanted)
         let all = asked.choose(wanted)
         show(lost, forgotten, Near.nothing(), moment(1, 1_500), all, mut asked)
-        assert (try asked.look(forgotten).known(record.tables.Table.of(200) ?? .Clock)) is .Err(why) && why.why.contains(" cannot be read: ")
+        let told = refusal_of(asked.look(forgotten))
+        assert told.contains(" cannot be read: ") && asked.look(forgotten).last_change(all) is .None
+        // The same where the view has to read them itself: refused in the same words, and tried again at the next hour.
+        let nothing = Wanted.nothing()
+        let (early, _) = History.at_first(lost, nothing, moment(1, 1_500))
+        for hour in [1_500i32, 1_501] {
+            show(lost, early, Near.nothing(), moment(1, hour), all, mut asked)
+            assert refusal_of(asked.look(early)) == told && asked.look(early).last_change(all) is .None
+        }
         // A column of another kind than this version knows refuses its table in the app's words.
         for table in mut whole.runs[0].directory.tables {
             if table.table != .Recorded(200) { continue }
@@ -531,6 +551,31 @@ test "what cannot be held is read from the file, and refused there by name" {
         let every = shown.choose(wanted)
         show(whole, other, Near.nothing(), moment(1, 1_500), every, mut shown)
         assert shown.look(other).standing_of(.Recorded(200))? is .Some(standing) && standing is .Unavailable { reason } && reason.contains("was recorded as Bytes; this build's schema expects Number")
+        // Also for whoever asks for another column of it: no result may hang on what others read.
+        let fine = Wanted.nothing()
+        fine.add(record.file.Column { table: .Recorded(200), field: .Value(1) })
+        for held in [Wanted.nothing(), fine.clone()] {
+            let second = History.fill(whole, held, fine, FAR_SHARE)
+            let seen = HourColumns.of(second, fine)
+            let both = seen.choose(fine)
+            show(whole, second, Near.nothing(), moment(1, 1_500), both, mut seen)
+            assert seen.look(second).standing_of(.Recorded(200))? == shown.look(other).standing_of(.Recorded(200))?
+        }
+        // And for a column further back, when somebody asks for the first.
+        for table in mut whole.runs[0].directory.tables {
+            if table.table != .Recorded(200) { continue }
+            for column in mut table.columns {
+                if column.field == .Value(0) { column.kind = .Number }
+                if column.field == .Value(1) { column.kind = if column.kind == .Number { .Bytes } else { .Number } }
+            }
+        }
+        let first = Wanted.nothing()
+        first.add(record.file.Column { table: .Recorded(200), field: .Value(0) })
+        let third = History.fill(whole, first, first, FAR_SHARE)
+        let last = HourColumns.of(third, first)
+        let alone = last.choose(first)
+        show(whole, third, Near.nothing(), moment(1, 1_500), alone, mut last)
+        assert third.unheld.len() == 1 && last.look(third).standing_of(.Recorded(200))? is .Some(standing) && standing is .Unavailable { reason } && reason.contains(" column 1 was recorded as ")
     }
 }
 

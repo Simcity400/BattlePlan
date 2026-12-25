@@ -78,13 +78,13 @@ pub struct HourTerms {
     snow: Result<Snow, record.Invalid>
     /// More snow than this never counts.
     ceiling: Result<i64, record.Invalid>
-    rivers: Result<record.derive.Column, record.Invalid>
-    transports: Result<record.derive.Column, record.Invalid>
-    unit_speeds: Result<record.derive.Column, record.Invalid>
-    railways: Result<record.derive.Column, record.Invalid>
+    rivers: Result<record.derive.LooseColumn, record.Invalid>
+    transports: Result<record.derive.LooseColumn, record.Invalid>
+    unit_speeds: Result<record.derive.LooseColumn, record.Invalid>
+    railways: Result<record.derive.LooseColumn, record.Invalid>
     /// How long a province's rails still rest, and what stands there.
     resting: Result<record.derive.Column, record.Invalid>
-    stations: Result<record.derive.Column, record.Invalid>
+    stations: Result<record.derive.LooseColumn, record.Invalid>
     rails: Result<record.derive.Column, record.Invalid>
 }
 priv struct Provinces { state: record.derive.Column, controller: record.derive.Column, fort: record.derive.Column }
@@ -103,7 +103,7 @@ pub fn HourTerms.read(frame: record.derive.Frame, names: record.derive.modifiers
     HourTerms {
         frame, links, numbers: try numbers_of(frame), wars, layout: try layout_of(frame, names), features: record.derive.modifiers.features_of(frame), air, defines: try defines_of(frame)
         provinces: try provinces_of(frame), infrastructure: try frame.column(.States, "movement_infrastructure"), modifiers: try definitions_of(frame), snow: try snow_of(frame), ceiling: try ceiling_of(frame)
-        rivers: try frame.loose_column(.RiverRelations, "entry"), transports: try frame.column(.DivisionTransportSpeeds, "speed"), unit_speeds: try frame.loose_column(.CountryUnitSpeedEntries, "entry")
+        rivers: try frame.loose_column(.RiverRelations, "entry"), transports: try frame.loose_column(.DivisionTransportSpeeds, "speed"), unit_speeds: try frame.loose_column(.CountryUnitSpeedEntries, "entry")
         railways: try frame.loose_column(.States, "railway_infrastructure"), resting: try frame.column(.RailCooldowns, "cooldown_ticks"), stations: try frame.loose_column(.RailCooldowns, "building"), rails: try frame.column(.RailEdges, "level")
     }
 }
@@ -241,9 +241,9 @@ priv fn HourTerms.special_share<U: SubUnits>(hour: HourTerms, division: record.t
     numerator / denominator
 }
 priv fn HourTerms.transport_speed(hour: HourTerms, owner: u32, area: u32) -> i64 fails { record.Invalid } {
-    let speeds: view record.derive.Column = record.derive.kept(hour.transports)?
+    let speeds: view record.derive.LooseColumn = record.derive.kept(hour.transports)?
     let .Some(at) = speeds.find(owner.to_u64() << 32 | area.to_u64()) else { fail record.Invalid { why: TRANSPORT_NOT_RECORDED } }
-    known(speeds.optional(at), "the owner's transport speed was refused when recorded")?
+    known(speeds.optional(at)?, "the owner's transport speed was refused when recorded")?
 }
 /// What the state of a division's place adds, for all speed and for attacks.
 priv fn HourTerms.state_speed(hour: HourTerms, division: record.tables.domains.land.DivisionRow, hostile: bool) -> [i64; 2] fails { record.Invalid } {
@@ -269,7 +269,7 @@ priv fn HourTerms.unit_speed(hour: HourTerms, division: record.tables.domains.la
     let .Some(keys) = template.speed_keys.require("DivisionTemplateIcons.speed_keys")? else { fail record.Invalid { why: "the template's movement priority sub-unit speed keys were refused when recorded" } }
     let sum: i64 = 0
     for key in keys {
-        let entries: view record.derive.Column = record.derive.kept(hour.unit_speeds)?
+        let entries: view record.derive.LooseColumn = record.derive.kept(hour.unit_speeds)?
         let .Some(at) = entries.find(owner_of(division).to_u64() << 32 | key.to_u64()) else { fail record.Invalid { why: "CountryUnitSpeedEntries has no row for the owner's sub-unit speed key" } }
         let .Some(entry) = entries.nested<Option<Option<i64>>>(at)? else { fail record.Invalid { why: "the owner's sub-unit speed entry was refused when recorded" } }
         sum = sum.wrapping_add(hour.effective(key, entry)?)
@@ -289,9 +289,9 @@ priv fn HourTerms.rail_speed(hour: HourTerms, from_: u32, to: u32, rail: RailDef
     let state = hour.province(to)?.state
     let infrastructure: i64 = 0
     if state != 0 {
-        let railways: view record.derive.Column = record.derive.kept(hour.railways)?
+        let railways: view record.derive.LooseColumn = record.derive.kept(hour.railways)?
         let .Some(at) = railways.find(state.to_u64()) else { fail record.Invalid { why: "States has no row for state $state" } }
-        let .Some(own) = railways.recorded(at).require("States.railway_infrastructure")?.to_owned() else { fail record.Invalid { why: "state $state's railway infrastructure was refused when recorded" } }
+        let .Some(own) = railways.recorded(at)?.require("States.railway_infrastructure")?.to_owned() else { fail record.Invalid { why: "state $state's railway infrastructure was refused when recorded" } }
         infrastructure = own
     }
     let percentage: i64 = 0
@@ -540,7 +540,7 @@ priv fn HourTerms.foot_edge<G: Geography>(hour: HourTerms, foot: FootTerms, map:
     let .Some(crossing) = Geography.crossing_kind(map, from_, to) else { fail record.Invalid { why: "route edge $from_->$to has no content crossing" } }
     let there = hour.province(to)?
     if crossing >= 1 && crossing <= 3 {
-        let rivers: view record.derive.Column = record.derive.kept(hour.rivers)?
+        let rivers: view record.derive.LooseColumn = record.derive.kept(hour.rivers)?
         let .Some(at) = rivers.find(foot.owner.to_u64() << 32 | there.controller.to_u64()) else { fail record.Invalid { why: "RiverRelations has no row for the owner and the crossing's destination controller" } }
         let .Some(entry) = rivers.nested<Option<Option<i64>>>(at)? else { fail record.Invalid { why: "the owner's relation river crossing factor was refused when recorded" } }
         let combined = foot.river_leader.wrapping_add(hour.effective(game.values.modifier_keys.RIVER_CROSSING_FACTOR_AGAINST, entry)?)

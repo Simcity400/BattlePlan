@@ -1,0 +1,43 @@
+/// A world out of tables that somebody has read already, for whoever asks the same triggers over many hours and knows which tables they need.
+namespace script.triggers
+
+/// The world at another hour, with these tables in place of what it had of them. What was made out of the others stays.
+pub fn World.with_held(move before: World, hour: i32, held: [record.derive.Held]) -> World {
+    let earlier = before
+    let rows = std.mem.replace(mut earlier.rows, Rows.default())
+    let same = Unchanged { tables: Vec.filled(TABLES.len(), true), members: true }
+    rows.hour = hour
+    for own in held {
+        if !is_in_world(own.table) { continue }
+        same.tables[place_of(own.table)] = false
+        let old: Vec<ProvinceRow> = if own.table == .Provinces { std.mem.take(mut rows.provinces) } else { [] }
+        rows.take_cells_of(own)
+        if own.table == .Provinces { same.members = same_members(old, rows.provinces) }
+    }
+    earlier.follow(move rows, same)
+}
+
+/// Which of the columns of a table the world wants. `World.of_held` takes a table that was read with these or more.
+pub fn reads_of(table: record.tables.Table) -> record.derive.Wanted {
+    let mask: u64 = 0
+    for column in part_of_table(table).columns { mask = mask | 1u64 << column.to_u64() }
+    record.derive.Wanted { table, mask }
+}
+/// Whether the world has the table.
+pub fn is_in_world(table: record.tables.Table) -> bool { std.slice.any(TABLES, { own => own == table }) }
+
+priv fn Rows.take_cells_of(mut rows: Rows, held: record.derive.Held) {
+    rows.set_state(held.table, match held.stand {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } => .Unavailable { reason: reason.clone() }
+        .NotRecorded { capture } => .NotRecorded { capture }
+    })
+    let (places, columns) = held.cells_of(part_of_table(held.table).columns)
+    // `Cut` has the keys by the place of the cells.
+    let count: u64 = 0
+    for place in places { count = std.num.max(count, place.to_u64() + 1) }
+    let keys: Vec<record.file.Key> = Vec.filled(count, record.file.Key { high: 0, low: 0 })
+    for at in 0..places.len() { keys[places[at].to_u64()] = held.keys[at] }
+    rows.keep(held.table, Cut { keys, rows: places, columns })
+}

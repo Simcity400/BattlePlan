@@ -1,12 +1,433 @@
-/// The labels layer. Unit M8 writes it.
+/// The labels layer: the capitals and the towns with victory points of an hour, what they are called and whose they are.
 namespace map.names
 
-/// What it makes of an hour.
-pub struct Labels {}
+pub struct Labels {
+    /// The country that looks at the map: its slot, and what it is called in the recording.
+    pub ours: u32
+    pub tag: str
+    /// By province, rising. All of the hour, whether in view or not.
+    pub places: Vec<LabelPlace>
+    /// Goes up whenever anything in here is another than before. No other `Labels` has the same one.
+    pub version: u64
+    /// What each label is called. A name stays until the tag that it is looked up by or the recorded name is another.
+    names: Vec<LabelName>
+    /// Capitals that no province can be found for, and whether that is because several have the most points; and provinces whose recorded
+    /// name is no text. Both rising.
+    withheld: Vec<(u32, bool)>
+    unreadable: Vec<u32>
+    /// By place in `names` what the name was made of, and by province its place there plus one.
+    priv made_of: Vec<NameKey>
+    priv name_of: Vec<u32>
+    /// The tags that names are looked up by, or why one is not known. The number of a tag is its place plus one.
+    priv tags: Vec<Result<str, str>>
+    priv refusals: Map<str, u32>
+    priv of_slots: Vec<SlotTag>
+    priv overrides: Vec<Override>
+    priv overridden: u32
+    priv recording: u64
+    priv world: u64
+    priv is_whole: bool
+    priv room: LabelsRoom
+}
 
-pub fn Labels.nothing() -> Labels { Labels {} }
+/// The number of a tag, and that of a recorded name; 0 for none.
+@derive(Copy, Eq)
+priv struct NameKey { tag: u32, recorded: u32 }
 
-pub fn Labels.build(mut out: Labels, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// The tag that a country's towns are looked up by, with the cells it was made of.
+priv struct SlotTag { slot: u32, facts: Vec<u8>, number: u32 }
 
-/// What the report of the map says about it.
-pub fn Labels.notes(made: Labels, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+/// A name that the game was told for a province.
+priv struct Override { province: u32, bytes: Vec<u8>, number: u32 }
+
+/// Lists that are filled anew at every hour.
+priv struct LabelsRoom {
+    rows: Vec<u32>
+    others: Vec<u32>
+    points: Vec<i64>
+    states: Vec<i64>
+    controllers: Vec<i64>
+    values: Vec<i64>
+    bytes: Vec<u8>
+    facts: Vec<u8>
+    places: Vec<LabelPlace>
+    withheld: Vec<(u32, bool)>
+    unreadable: Vec<u32>
+    enemies: Vec<u32>
+    /// By slot the capital plus one, or 0 while nobody has looked.
+    capitals: Vec<u32>
+    /// By slot the number of its tag, or 0 while nobody has looked.
+    slot_tags: Vec<u32>
+    /// By state the number of its owner's tag, and the place of its star in `stars` plus one.
+    state_tags: Vec<u32>
+    star_of: Vec<u32>
+    stars: Vec<Star>
+    overrides: Vec<Override>
+}
+
+/// The province of a capital's state with the most points.
+@derive(Copy)
+priv struct Star { state: u32, points: i64, province: u32, is_tied: bool }
+
+@derive(Copy, Eq)
+pub struct LabelPlace {
+    pub province: u32
+    pub victory_points: i32
+    /// Whether it is the capital of the country that holds it.
+    pub capital: bool
+    /// How whoever holds it stands to the country that looks.
+    pub side: map.base.sight.Allegiance
+    name: u32
+}
+
+@derive(Eq)
+pub enum LabelName {
+    Text(str)
+    /// The game has no name for it.
+    Nothing
+    /// Why nobody can say it.
+    Refused(str)
+}
+
+priv const POINTS: map.hour.NumberColumn = map.hour.number(.Provinces, "victory_points")
+priv const STATE_OWNER: map.hour.NumberColumn = map.hour.number(.States, "owner")
+priv const STATE_CONTROLLER: map.hour.NumberColumn = map.hour.number(.States, "controller")
+priv const CAPITAL: map.hour.NumberColumn = map.hour.number(.Politics, "capital")
+priv const ORIGINAL_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "original_tag")
+priv const ORIGINAL_REFERENCE: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "original_tag_reference")
+priv const PROVINCE_NAME: map.hour.ByteColumn = map.hour.bytes(.ProvinceNames, "name")
+priv const WAR_START: map.hour.NumberColumn = map.hour.number(.WarRelations, "start_hour")
+priv const WAR_END: map.hour.NumberColumn = map.hour.number(.WarRelations, "end_hour")
+
+priv const NO_VICTORY_POINTS: str = "none of its provinces has victory points, and the anchor the game falls back on is not recorded"
+priv const TIED_VICTORY_POINTS: str = "its provinces tie for the most victory points, and the state's province order that settles the tie is not recorded"
+
+pub fn Labels.nothing() -> Labels {
+    let room = LabelsRoom { rows: [], others: [], points: [], states: [], controllers: [], values: [], bytes: [], facts: [], places: [], withheld: [], unreadable: [], enemies: [], capitals: [], slot_tags: [], state_tags: [], star_of: [], stars: [], overrides: [] }
+    Labels { ours: 0, tag: "", places: [], version: first_version(), names: [], withheld: [], unreadable: [], made_of: [], name_of: [], tags: [], refusals: Map.new(), of_slots: [], overrides: [], overridden: 0, recording: 0, world: 0, is_whole: false, room }
+}
+
+/// It goes over the provinces once for those with points, and over the states for the capitals.
+pub fn Labels.build(mut out: Labels, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let hour = given.hour
+    let viewer = given.viewer()?
+    let basis = given.world.basis()
+    let is_new = !out.is_whole || out.recording != hour.recording() || out.world != given.world.version()
+    out.is_whole = false
+    if is_new { out.forget() }
+    let changed = is_new || out.ours != viewer.ours || out.tag != viewer.tag
+    let provinces = core_table(hour, .Provinces)?
+    let countries = core_table(hour, .Countries)?
+    let states = rows_of(hour, .States)?
+    out.read_overrides(hour)?
+    out.read_enemies(hour, viewer)?
+    out.read_states(hour, states, countries, viewer)?
+    out.read_places(provinces, viewer)?
+    out.room.withheld.clear()
+    for star in out.room.stars { if star.points <= 0 || star.is_tied { out.room.withheld.push((star.state, star.is_tied)) } }
+    out.room.withheld.sort()
+    if out.name_places(hour, basis.texts)? { changed = true }
+    if out.places != out.room.places || out.withheld != out.room.withheld || out.unreadable != out.room.unreadable { changed = true }
+    std.mem.swap(mut out.places, mut out.room.places)
+    std.mem.swap(mut out.withheld, mut out.room.withheld)
+    std.mem.swap(mut out.unreadable, mut out.room.unreadable)
+    out.ours = viewer.ours
+    if out.tag != viewer.tag { out.tag = viewer.tag.clone() }
+    if changed { out.version += 1 }
+    out.recording = hour.recording()
+    out.world = given.world.version()
+    out.is_whole = true
+}
+
+priv fn Labels.forget(mut out: Labels) {
+    out.names.clear()
+    out.made_of.clear()
+    out.name_of.clear()
+    out.tags.clear()
+    out.refusals = Map.new()
+    out.of_slots.clear()
+    out.overrides.clear()
+}
+
+/// The names that the game was told, by province. A changed one gets another number.
+priv fn Labels.read_overrides(mut out: Labels, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    out.room.unreadable.clear()
+    let table = rows_of(hour, .ProvinceNames)?
+    std.mem.swap(mut out.overrides, mut out.room.overrides)
+    out.overrides.clear()
+    let .Some(names) = inside(table) else { return }
+    let told = names.bytes(PROVINCE_NAME)?
+    // Both the rows and those of the hour before rise by province, so one walk finds each again.
+    let next: u64 = 0
+    for row in names.there(mut out.room.rows) {
+        let province = names.key(row.to_u64()).low.to_u32()
+        let bytes = told.value(row.to_u64(), mut out.room.bytes) ?? []
+        if map.base.unreadable(bytes) { out.room.unreadable.push(province) }
+        while next < out.room.overrides.len() && out.room.overrides[next].province < province { next += 1 }
+        if next < out.room.overrides.len() && out.room.overrides[next].province == province && out.room.overrides[next].bytes.view_of() == bytes {
+            out.overrides.push(std.mem.replace(mut out.room.overrides[next], Override { province, bytes: [], number: 0 }))
+            next += 1
+            continue
+        }
+        out.overridden += 1
+        out.overrides.push(Override { province, bytes: bytes.to_vec(), number: out.overridden })
+    }
+    out.overrides.sort_by { a, b => a.province.cmp(b.province) }
+    out.room.unreadable.sort()
+}
+
+/// Those whom the country that looks is at war with.
+priv fn Labels.read_enemies(mut out: Labels, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    out.room.enemies.clear()
+    let table = rows_of(hour, .WarRelations)?
+    let .Some(wars) = inside(table) else { return }
+    let (starts, ends) = (wars.numbers(WAR_START)?, wars.numbers(WAR_END)?)
+    for row in wars.there(mut out.room.rows) {
+        let key = wars.key(row.to_u64()).low
+        let (.Some(one), .Some(two)) = (viewer.slot((key >> 32).to_u32()), viewer.slot(key.to_u32())) else { continue }
+        if one == two || one != viewer.ours && two != viewer.ours { continue }
+        let (.Some(start), .Some(end)) = (starts.value(row.to_u64()), ends.value(row.to_u64())) else { continue }
+        // An end that is not after the start means none.
+        if end > start && hour.reached(end) { continue }
+        out.room.enemies.push(if one == viewer.ours { two } else { one })
+    }
+}
+
+/// By state the tag of its owner, and which states are the capital of whoever holds them.
+priv fn Labels.read_states(mut out: Labels, hour: map.hour.Hour, states: Option<map.hour.TableAt>, countries: map.hour.TableAt, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    out.room.state_tags.clear()
+    out.room.star_of.clear()
+    out.room.stars.clear()
+    out.room.capitals.clear()
+    out.room.slot_tags.clear()
+    let politics = rows_of(hour, .Politics)?
+    let appearance = rows_of(hour, .CountryAppearance)?
+    let .Some(table) = inside(states) else { return }
+    let (owners, controllers) = (table.numbers(STATE_OWNER)?, table.numbers(STATE_CONTROLLER)?)
+    let rows = std.mem.replace(mut out.room.others, [])
+    for row in table.there(mut rows) {
+        let state = table.key(row.to_u64()).low
+        if state >= SMALL_NUMBERS { continue }
+        let owner = (owners.value(row.to_u64()) ?? 0).to_u32()
+        while out.room.state_tags.len() <= state {
+            out.room.state_tags.push(0)
+            out.room.star_of.push(0)
+        }
+        let slot = if owner == 0 { .Some(0u32) } else { viewer.slot(owner) }
+        out.room.state_tags[state] = if slot is .Some(own) { out.tag_of_slot(hour, own, countries, appearance, viewer)? } else { out.refused_tag("the owner link $owner of state $state resolves to no country") }
+        let holder = (controllers.value(row.to_u64()) ?? 0).to_u32()
+        let .Some(held_by) = viewer.slot(holder) else { continue }
+        if out.capital_of(held_by, politics, viewer)? == .Some(state.to_u32()) {
+            out.room.stars.push(Star { state: state.to_u32(), points: 0, province: 0, is_tied: false })
+            out.room.star_of[state] = out.room.stars.len().to_u32()
+        }
+    }
+    out.room.others = rows
+}
+
+/// The state of a country's capital. Of several numbers of a country the highest that has one counts.
+priv fn Labels.capital_of(mut out: Labels, slot: u32, politics: Option<map.hour.TableAt>, viewer: map.reads.Viewer) -> Option<u32> fails { map.hour.Withheld } {
+    let .Some(table) = inside(politics) else { return .None }
+    let at = slot.to_u64()
+    if at < out.room.capitals.len() && out.room.capitals[at] != 0 { return if out.room.capitals[at] == 1 { .None } else { .Some(out.room.capitals[at] - 1) } }
+    let found: u32 = 0
+    let capitals = table.numbers(CAPITAL)?
+    for number in viewer.numbers_of(slot) {
+        let row = table.find(record.file.Key { high: 0, low: number.to_u64() })
+        if row is .Some(own) && capitals.value(own) is .Some(capital) && capital.to_i32() > 0 { found = capital.to_u32() }
+    }
+    if at < SMALL_NUMBERS && found < 0xffff_ffff {
+        while out.room.capitals.len() <= at { out.room.capitals.push(0) }
+        out.room.capitals[at] = found + 1
+    }
+    if found == 0 { .None } else { .Some(found) }
+}
+
+/// The number of the tag that a country began with, which the names of its towns are looked up by.
+priv fn Labels.tag_of_slot(mut out: Labels, hour: map.hour.Hour, slot: u32, countries: map.hour.TableAt, appearance: Option<map.hour.TableAt>, viewer: map.reads.Viewer) -> u32 fails { map.hour.Withheld } {
+    if slot == 0 { return out.refused_tag("country slot zero's reserved original tag is not read by the labels layer") }
+    let at = slot.to_u64()
+    if at < out.room.slot_tags.len() && out.room.slot_tags[at] != 0 { return out.room.slot_tags[at] }
+    let number = out.read_tag(hour, slot, countries, appearance, viewer)?
+    if at < SMALL_NUMBERS {
+        while out.room.slot_tags.len() <= at { out.room.slot_tags.push(0) }
+        out.room.slot_tags[at] = number
+    }
+    number
+}
+
+priv fn Labels.read_tag(mut out: Labels, hour: map.hour.Hour, slot: u32, countries: map.hour.TableAt, appearance: Option<map.hour.TableAt>, viewer: map.reads.Viewer) -> u32 fails { map.hour.Withheld } {
+    let country: Option<u64> = .None
+    let looks: Option<u64> = .None
+    let slots = countries.numbers(COUNTRY_SLOT)?
+    // Of several numbers the highest that has a row counts.
+    for number in viewer.numbers_of(slot) {
+        let key = record.file.Key { high: 0, low: number.to_u64() }
+        if countries.find(key) is .Some(row) && slots.value(row) == .Some(slot.to_i64()) { country = .Some(row) }
+        if inside(appearance) is .Some(table) && table.find(key) is .Some(row) { looks = .Some(row) }
+    }
+    let (.Some(own_row), .Some(look), .Some(table)) = (country, looks, inside(appearance)) else { return out.refused_tag("CountryAppearance.original_tag of slot $slot is not recorded: ${gap_of(hour, .CountryAppearance)?}") }
+    let references = table.numbers(ORIGINAL_REFERENCE)?
+    let reference = references.value(look)
+    out.room.facts.clear()
+    out.room.facts.push(match references.state(look) { .Value => 1u8, .Missing => 2u8, _ => 3u8 })
+    let has_original = if reference is .Some(number) { number > 0 } else { false }
+    out.room.facts.push(if has_original { 1u8 } else { 0u8 })
+    let (originals, tags) = (table.bytes(ORIGINAL_TAG)?, countries.bytes(COUNTRY_TAG)?)
+    if has_original && originals.value(look, mut out.room.bytes) is .Some(stored) {
+        out.room.facts.push(1)
+        out.room.facts.push_bytes(stored)
+    }
+    out.room.facts.push(0)
+    let named = tags.value(own_row, mut out.room.bytes) ?? []
+    out.room.facts.push_bytes(named)
+    // Nearly always it is the tag of the hour before, and then nothing is copied.
+    let held = std.slice.find_index(out.of_slots, { one => one.slot == slot })
+    if held is .Some(at) && out.of_slots[at].facts == out.room.facts { return out.of_slots[at].number }
+    let original: Option<Vec<u8>> = if has_original && originals.value(look, mut out.room.bytes) is .Some(stored) { .Some(stored.to_vec()) } else { .None }
+    let own = (tags.value(own_row, mut out.room.bytes) ?? []).to_vec()
+    let tag = try original_tag(references.state(look), reference, original, own)
+    out.tags.push(match move tag {
+        .Ok(text) => .Ok(text)
+        .Err(record.Invalid { why }) => .Err(why.clone())
+    })
+    let made = SlotTag { slot, facts: out.room.facts.clone(), number: out.tags.len().to_u32() }
+    if held is .Some(at) { out.of_slots[at] = made } else { out.of_slots.push(made) }
+    out.tags.len().to_u32()
+}
+
+priv fn original_tag(state: record.file.State, reference: Option<i64>, original: Option<Vec<u8>>, own: [u8]) -> str fails { record.Invalid } {
+    let read: record.rows.Recorded<Option<i32>> = match state {
+        .Value => .Value(if reference is .Some(number) { .Some(number.to_i32()) } else { .None })
+        .Missing => .Value(.None)
+        _ => .NotRecorded
+    }
+    let stored: record.rows.Recorded<Option<Vec<u8>>> = if original is .Some(bytes) { .Value(record.rows.nested_of<Option<Vec<u8>>>(bytes)?) } else { .NotRecorded }
+    record.tables.country.original_tag_of(read, stored, own)?
+}
+
+/// The number that stands for this reason.
+priv fn Labels.refused_tag(mut out: Labels, why: str) -> u32 {
+    if out.refusals.get_cloned(why) is .Some(number) { return number }
+    out.tags.push(.Err(why.clone()))
+    let number = out.tags.len().to_u32()
+    out.refusals.insert(why.clone(), number)
+    number
+}
+
+/// Why a table has no row for something.
+priv fn gap_of(hour: map.hour.Hour, table: record.tables.Table) -> str fails { map.hour.Withheld } {
+    match hour.seen(table)? {
+        .Complete => "the complete table has no row for it"
+        .Truncated { missing } => "the table is truncated ($missing rows missing)"
+        .NotRead => "the table is not read"
+        .Unavailable { reason } => "the table is unavailable: $reason"
+        .NotRecorded { capture } => "the table is unavailable: ${table.name()} is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
+    }
+}
+
+/// The provinces with points, and among them those that bear a star.
+priv fn Labels.read_places(mut out: Labels, provinces: map.hour.TableAt, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    let rows = provinces.there(mut out.room.rows)
+    let points = provinces.numbers(POINTS)?.of_rows(rows, 0, mut out.room.points)
+    out.room.places.clear()
+    let (states, controllers) = (provinces.numbers(STATE_OF)?, provinces.numbers(CONTROLLER)?)
+    let is_rising = true
+    let last: u32 = 0
+    for at in 0..rows.len() {
+        if points[at].to_i32() <= 0 { continue }
+        let row = rows[at].to_u64()
+        let province = provinces.key(row).low.to_u32()
+        let state = (states.value(row) ?? 0).to_u32().to_u64()
+        if state < out.room.star_of.len() && out.room.star_of[state] != 0 {
+            let star = out.room.star_of[state].to_u64() - 1
+            if points[at] > out.room.stars[star].points { out.room.stars[star] = Star { state: state.to_u32(), points: points[at], province, is_tied: false } } else if points[at] == out.room.stars[star].points { out.room.stars[star].is_tied = true }
+        }
+        let holder = viewer.slot((controllers.value(row) ?? 0).to_u32())
+        let side: map.base.sight.Allegiance = if holder is .Some(slot) { if slot == viewer.ours { .Ours } else if out.room.enemies.contains(slot) { .Enemy } else { .Other } } else { .Other }
+        if province < last { is_rising = false }
+        last = province
+        // The state stands here until the name is known.
+        out.room.places.push(LabelPlace { province, victory_points: points[at].to_i32(), capital: false, side, name: state.to_u32() })
+    }
+    if !is_rising { out.room.places.sort_by { a, b => a.province.cmp(b.province) } }
+    for star in out.room.stars {
+        if star.points <= 0 || star.is_tied { continue }
+        let at = std.slice.partition_point(out.room.places, { place => place.province < star.province })
+        out.room.places[at].capital = true
+    }
+}
+
+/// Puts the place of its name into each label. Whether a name is another than before.
+priv fn Labels.name_places(mut out: Labels, hour: map.hour.Hour, texts: content.texts.localisation.Localisation) -> bool fails { map.hour.Withheld } {
+    let changed = false
+    let next: u64 = 0
+    for at in 0..out.room.places.len() {
+        let (province, state) = (out.room.places[at].province, out.room.places[at].name)
+        while next < out.overrides.len() && out.overrides[next].province < province { next += 1 }
+        let told: Option<u64> = if next < out.overrides.len() && out.overrides[next].province == province { .Some(next) } else { .None }
+        let is_overridden = if told is .Some(own) { map.base.overrides_ladder(out.overrides[own].bytes) } else { false }
+        let tag: u32 = if is_overridden { 0 } else { out.tag_of_state(hour, state)? }
+        let key = NameKey { tag, recorded: if told is .Some(own) { out.overrides[own].number } else { 0 } }
+        while out.name_of.len() <= province.to_u64() { out.name_of.push(0) }
+        let held = out.name_of[province.to_u64()].to_u64()
+        if held == 0 || out.made_of[held - 1] != key {
+            let name = out.name_for(texts, province, told, tag)
+            changed = true
+            if held == 0 {
+                out.names.push(name)
+                out.made_of.push(key)
+                out.name_of[province.to_u64()] = out.names.len().to_u32()
+            } else {
+                out.names[held - 1] = name
+                out.made_of[held - 1] = key
+            }
+        }
+        out.room.places[at].name = out.name_of[province.to_u64()] - 1
+    }
+    changed
+}
+
+priv fn Labels.tag_of_state(mut out: Labels, hour: map.hour.Hour, state: u32) -> u32 fails { map.hour.Withheld } {
+    if state == 0 { return out.refused_tag("country slot zero's reserved original tag is not read by the labels layer") }
+    if state.to_u64() < out.room.state_tags.len() && out.room.state_tags[state.to_u64()] != 0 { return out.room.state_tags[state.to_u64()] }
+    out.refused_tag("the owner of state $state (States.owner) is not recorded: ${gap_of(hour, .States)?}")
+}
+
+/// `tag` is its number, or 0 when the recorded name needs none.
+priv fn Labels.name_for(out: Labels, texts: content.texts.localisation.Localisation, province: u32, told: Option<u64>, tag: u32) -> LabelName {
+    let own: Option<str> = .None
+    if tag != 0 {
+        match out.tags[tag.to_u64() - 1] {
+            .Ok(text) => { own = .Some(text.clone()) }
+            .Err(why) => return .Refused(why.clone())
+        }
+    }
+    let recorded: Option<[u8]> = if told is .Some(at) { .Some(out.overrides[at].bytes) } else { .None }
+    match move (try map.base.label_name(texts, recorded, own, province)) {
+        .Ok(.Some(text)) => .Text(text)
+        .Ok(.None) => .Nothing
+        .Err(refused) => .Refused(refused.why())
+    }
+}
+
+/// What a label is called.
+///
+///     for place in labels.places { if place.victory_points >= 1 && labels.name(place) is .Text(text) { index.add(text, place.province) } }
+pub fn Labels.name(labels: Labels, place: LabelPlace) -> view LabelName from { labels } { labels.names[place.name.to_u64()] }
+
+/// What the report of the map says about it: names that are no text, and capitals without a star.
+pub fn Labels.notes(made: Labels, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let told = map.base.Limitations.told([])
+    told.note_unreadable_names(made.unreadable)
+    let notes = map.layers.run.Notes.nothing()
+    notes.first = told.lines.clone()
+    for (is_tied, why) in [(true, TIED_VICTORY_POINTS), (false, NO_VICTORY_POINTS)] {
+        let states: Vec<str> = []
+        for own in made.withheld { if own.1 == is_tied { states.push("${own.0}") } }
+        if states.is_empty() { continue }
+        let (noun, verb) = if states.len() == 1 { ("state", "carries") } else { ("states", "carry") }
+        notes.first.push("Field Capital stars: capital $noun ${std.text.join(states, ", ")} $verb no star: $why")
+    }
+    notes
+}

@@ -7,7 +7,8 @@ pub struct Differs {
     pub rows: Vec<u32>
     /// Rows whose number went up by just the hours that passed, such as an age. They are not among `rows`.
     pub ticking: Vec<u32>
-    /// Nothing can be said row by row: one of the hours has no rows of the table, or rows without numbers.
+    /// Nothing can be said row by row: one of the hours has no rows of the table, or rows without numbers, or the two count them
+    /// differently because the history knew only one of them.
     pub everything: bool
 }
 
@@ -18,13 +19,14 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
         let table = now.columns.tables[place].table
         let (old, new) = (try before.table_of(table), try now.table_of(table))
         if old is .Err(why) && new is .Err(other) && why == other { continue }
-        let moved = if old is .Ok(one) && new is .Ok(other) && !in_one_run(before, now) { MovedRows.of(one, other) } else { MovedRows { places: [], gone: [] } }
+        let alike = old is .Ok(one) && new is .Ok(other) && one.counts_like(other)
+        let moved = if alike && old is .Ok(one) && new is .Ok(other) && !in_one_run(before, now) { MovedRows.of(one, other) } else { MovedRows { places: [], gone: [] } }
         for at in now.columns.tables[place].from..now.columns.tables[place].to {
             if !chosen.has[at] { continue }
             let column = now.columns.columns[at].column
             if column.field == .Read { continue }
             let made = Differs { column, rows: [], ticking: [], everything: true }
-            if old is .Ok(one) && new is .Ok(other) { differ_in(one, other, at, before, now, moved, mut made) }
+            if alike && old is .Ok(one) && new is .Ok(other) { differ_in(one, other, at, before, now, moved, mut made) }
             if made.everything || !made.rows.is_empty() || !made.ticking.is_empty() { out.push(made) }
         }
     }

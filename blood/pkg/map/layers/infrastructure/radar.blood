@@ -1,9 +1,86 @@
-/// The radar layer. Unit M14 writes it.
+/// The radar layer: how far radar stations see, as circles on the ground. A view draws them while the switch for radar is on, or one while the
+/// pointer rests on its station (`map.aircraft.SymbolsView`).
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Radar {}
+pub struct Radar {
+    /// The viewing country's own first, then by country and by the number of the station, and why others are not drawn
+    /// (`map.aircraft.SymbolsView.told` says it to a person).
+    pub symbols: map.aircraft.Symbols
+    priv rows: Vec<u32> = []
+    priv keys: Vec<u64> = []
+    priv states: Vec<i64> = []
+    priv radii: Vec<i64> = []
+    priv groups: Vec<map.aircraft.RadarGroup> = []
+}
 
-pub fn Radar.nothing() -> Radar { Radar {} }
+priv const STATION_STATE: map.hour.NumberColumn = map.hour.number(.RadarCoverage, "state")
+priv const STATION_RADIUS: map.hour.NumberColumn = map.hour.number(.RadarCoverage, "radius")
+priv const MEMBER_FACTION: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
 
-pub fn Radar.build(mut out: Radar, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn Radar.nothing() -> Radar { Radar { symbols: map.aircraft.Symbols {} } }
+
+/// Refused only when nobody can say who looks at the map. A table that is missing costs its stations and stands in `symbols.refused`.
+///
+/// A frame: nothing while no named column changed. Else one row for each radar station.
+pub fn Radar.build(mut out: Radar, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.symbols.clear()
+    out.groups.clear()
+    let viewer = given.viewer()?
+    if why_not_whole(given.hour, .RadarCoverage) is .Some(why) {
+        out.symbols.refused.insert(why, 1)
+        return
+    }
+    let stations = given.hour.whole(.RadarCoverage)?
+    let rows = stations.there(mut out.rows)
+    if rows.is_empty() { return }
+    low_keys(stations, rows, mut out.keys)
+    let states = stations.numbers(STATION_STATE)?.of_rows(rows, NO_NUMBER, mut out.states)
+    let radii = stations.numbers(STATION_RADIUS)?.of_rows(rows, map.reads.NOTHING, mut out.radii)
+    let is_plain = viewer.ties.families_are_known
+    let friends: Result<Vec<u32>, str> = if is_plain { .Ok([]) } else { friends_of(given.hour, viewer)? }
+    for at in 0..rows.len() {
+        let country = viewer.slot((out.keys[at] >> 32).to_u32())
+        out.groups.push(map.aircraft.RadarGroup {
+            country, ordinal: out.keys[at].to_u32()
+            is_admitted: if country is .Some(slot) { if is_plain || slot == viewer.ours { .Some(viewer.ties.family(slot, viewer.ours)) } else { is_friend(friends, slot) } } else { .Some(false) }
+            state: if states[at] == NO_NUMBER { .None } else { .Some(states[at].to_u32()) }
+            radius: if radii[at] == map.reads.NOTHING { .None } else { .Some(radii[at]) }
+        })
+    }
+    let unknown = if friends is .Err(why) { why.clone() } else { "" }
+    let basis = given.world.basis()
+    out.symbols.add_radar(mut out.groups, unknown, viewer.ours, basis.centers, basis.heights())
+}
+
+priv fn is_friend(friends: Result<Vec<u32>, str>, slot: u32) -> Option<bool> { if friends is .Ok(known) { .Some(known.contains(slot)) } else { .None } }
+
+/// The slots of our family, or why nobody can tell them. It is asked only where `Ties` cannot say it: a table is not whole, names a country
+/// that the hour does not know, or gives one of them no faction or two.
+priv fn friends_of(hour: map.hour.Hour, viewer: map.reads.Viewer) -> Result<Vec<u32>, str> fails { map.hour.Withheld } {
+    let (rows, values): (Vec<u32>, Vec<i64>) = ([], [])
+    let factions: Vec<(u32, i64)> = []
+    if why_not_whole(hour, .FactionMembers) is .Some(_) { return .Err("FactionMembers") }
+    let members = hour.whole(.FactionMembers)?
+    let there = members.there(mut rows)
+    let numbers = members.numbers(MEMBER_FACTION)?.of_rows(there, 0, mut values)
+    for at in 0..there.len() {
+        let number = members.key(there[at].to_u64()).low.to_u32()
+        let slot: Option<u32> = if number == 0 { .Some(0) } else { viewer.slot(number) }
+        let .Some(own) = slot else { return .Err("FactionMembers country") }
+        // Of two rows for one country the later one counts.
+        if factions.find_index({ one => one.0 == own }) is .Some(before) { factions[before] = (own, numbers[at]) } else { factions.push((own, numbers[at])) }
+    }
+    let friends: Vec<u32> = []
+    if factions.find_index({ one => one.0 == viewer.ours }) is .Some(ours) { for one in factions { if one.1 == factions[ours].1 { friends.push(one.0) } } }
+    if why_not_whole(hour, .Subjects) is .Some(_) { return .Err("Subjects") }
+    let subjects = hour.whole(.Subjects)?
+    for row in subjects.there(mut rows) {
+        let key = subjects.key(row.to_u64()).low
+        let .Some(one) = viewer.slot((key >> 32).to_u32()) else { return .Err("Subjects country") }
+        let .Some(other) = viewer.slot(key.to_u32()) else { return .Err("Subjects country") }
+        if one == viewer.ours { friends.push(other) }
+        if other == viewer.ours { friends.push(one) }
+    }
+    .Ok(friends)
+}
