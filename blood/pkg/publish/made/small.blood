@@ -1,14 +1,14 @@
-/// A campaign of a few provinces, for the tests of this package.
+/// A campaign of a few provinces, for the tests of this package and of the recorder.
 namespace publish.made
 
-const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
-const FIRST: i32 = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
+pub const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
+pub const FIRST: i32 = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
 
 /// Hours of a branch that follow each other. `load`: the mark of the save that was loaded for it, 0 for none.
 @derive(Copy)
-struct Stretch { branch: u64, first: i32, count: i32, load: i64, players: u32 }
+pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: i64, pub players: u32 }
 
-fn a_session(id: u64) -> record.records.Session {
+pub fn a_session(id: u64) -> record.records.Session {
     let identity = record.identity.Identity {
         game_version: "1.20.2", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
         verification: .Unchecked
@@ -51,7 +51,7 @@ priv fn an_hour(stretch: Stretch, hour: i32) -> record.frame.HourGiven fails { r
 priv fn place_of(table: record.tables.Table) -> u64 { std.arena.Ordinal.index(table) }
 
 /// The spool's segment of a session with these hours.
-fn a_segment(session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+pub fn a_segment(session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
     let out: Vec<u8> = record.spool.SpoolRecord.SessionStart(a_session(session)).encode()?
     for stretch in stretches {
         let start = record.records.BranchStart {
@@ -78,7 +78,7 @@ fn a_segment(session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.L
 }
 
 /// How many hours of the recording at `path` hold the provinces as the game had them. Fails a test when one doesn't.
-fn count_right_hours(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
+pub fn count_right_hours(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let recording = record.file.Recording.open_newest(path, mut unpacker)?
@@ -112,39 +112,3 @@ priv fn count_right_in(recording: record.file.Recording) -> u64 needs { publish.
 
 /// A folder of its own and what a test needs from outside.
 fn an_installation() -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } }
-
-test "a spool becomes a recording that holds every hour" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
-        let folder = std.r#test.TempDir.with_prefix("made")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let path = std.path.join(folder.path(), "a.battleplan")
-        let segment = a_segment(1, [Stretch { branch: 1, first: FIRST, count: 60, load: 0, players: 1 }, Stretch { branch: 2, first: FIRST + 30, count: 20, load: 77, players: 2 }])?
-        write_recording(path, std.bytes.of_str(CAMPAIGN), [segment], .None)?
-        assert count_right_hours(path)? == 80
-        let newest = record.session.Newest.of(path)?
-        assert newest.saved == .Some(newest.revision) && newest.campaign == .Some(std.bytes.of_str(CAMPAIGN)) && newest.damaged_roots == 0
-        // Nothing of the journal stays beside it.
-        assert std.sys.Fs.list(folder.path())?.len() == 1
-    }
-}
-
-/// A recording that is compacted while a player has it open.
-priv fn look_at(path: str, seen: Mutex<Option<record.file.RevisionPlace>>) needs { record.file.Reading } {
-    let newest = try record.session.Newest.of(path)
-    if newest is .Ok(found) { seen.with { mut place => place = found.saved } }
-}
-
-test "a recording that is compacted while a player has it open ends whole" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
-        let folder = std.r#test.TempDir.with_prefix("opened")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let path = std.path.join(folder.path(), "a.battleplan")
-        let segment = a_segment(1, [Stretch { branch: 1, first: FIRST, count: 500, load: 0, players: 1 }])?
-        let seen: Mutex<Option<record.file.RevisionPlace>> = Mutex.new<Option<record.file.RevisionPlace>>(.None)
-        let ended = try write_while_open(path, std.bytes.of_str(CAMPAIGN), [segment], .None, 200, { => look_at(path, seen) })
-        let place = Mutex.into_inner(move seen)
-        assert (move ended)?.any({ one => one is .Installed { .. } })
-        // Every commit counts as saved here, so the player's revision may be written over. Whoever opens it now sees every hour.
-        assert place is .Some(_) && count_right_hours(path)? == 500 && count_right_saved_hours(path)? == 500
-    }
-}

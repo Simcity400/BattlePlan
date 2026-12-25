@@ -78,8 +78,9 @@ struct CampaignOf { session: str, campaign: str }
 /// Look for a flag by these names in what a session was recorded with, or without a session in the game as it is installed now.
 @derive(Eq, std.Json)
 struct FlagOrder { session: Option<str>, keys: Vec<str>, installation: Installation }
+/// `is_whole`: the pass over a finished recording, and otherwise only its findings.
 @derive(Eq, std.Json)
-struct TreatOrder { path: str, installation: Installation }
+struct TreatOrder { path: str, installation: Installation, is_whole: bool }
 
 @derive(Eq, sys.json.Cases)
 @sys.json.Cases(rename_all: "camelCase")
@@ -170,6 +171,8 @@ enum News {
     /// The last order failed, in the words of the log.
     Failed(str)
     Gathered(GatheredNews)
+    /// The installation can't be gathered. Whatever comes next is still done.
+    Ungathered(str)
     Names(Vec<OfCampaign>)
     Recordings(Vec<OfCampaign>)
     SetAside(SetAsideNews)

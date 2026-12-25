@@ -207,6 +207,8 @@ priv fn Held.told_end(held: Held, ended: recorder.session.Ended, was_stopped: bo
     }
     held.known.with { mut known => known.course.ended(ended, saved); held.settle(mut known) }
     held.tell(.Recordings)
+    // Now that it is told: whoever quits meanwhile loses nothing. Not while somebody plays: then the pass after the game does it.
+    if captured.process_exited && !captured.recordings.is_empty() { held.treat(captured.recordings.clone(), .Findings) }
     if saved is .Some(own) { if own.0.first_hour.is_some() && shows_saved(captured, was_stopped) && held.snapshot().phase is .Saved { held.show_saved(own.0.path) } }
     After.captured(captured, was_stopped)
 }

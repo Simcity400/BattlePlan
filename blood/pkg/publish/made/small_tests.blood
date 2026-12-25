@@ -1,0 +1,37 @@
+namespace publish.made
+
+test "a spool becomes a recording that holds every hour" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        let segment = a_segment(1, [Stretch { branch: 1, first: FIRST, count: 60, load: 0, players: 1 }, Stretch { branch: 2, first: FIRST + 30, count: 20, load: 77, players: 2 }])?
+        write_recording(path, std.bytes.of_str(CAMPAIGN), [segment], .None)?
+        assert count_right_hours(path)? == 80
+        let newest = record.session.Newest.of(path)?
+        assert newest.saved == .Some(newest.revision) && newest.campaign == .Some(std.bytes.of_str(CAMPAIGN)) && newest.damaged_roots == 0
+        // Nothing of the journal stays beside it.
+        assert std.sys.Fs.list(folder.path())?.len() == 1
+    }
+}
+
+/// A recording that is compacted while a player has it open.
+priv fn look_at(path: str, seen: Mutex<Option<record.file.RevisionPlace>>) needs { record.file.Reading } {
+    let newest = try record.session.Newest.of(path)
+    if newest is .Ok(found) { seen.with { mut place => place = found.saved } }
+}
+
+test "a recording that is compacted while a player has it open ends whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("opened")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        let segment = a_segment(1, [Stretch { branch: 1, first: FIRST, count: 500, load: 0, players: 1 }])?
+        let seen: Mutex<Option<record.file.RevisionPlace>> = Mutex.new<Option<record.file.RevisionPlace>>(.None)
+        let ended = try write_while_open(path, std.bytes.of_str(CAMPAIGN), [segment], .None, 200, { => look_at(path, seen) })
+        let place = Mutex.into_inner(move seen)
+        assert (move ended)?.any({ one => one is .Installed { .. } })
+        // Every commit counts as saved here, so the player's revision may be written over. Whoever opens it now sees every hour.
+        assert place is .Some(_) && count_right_hours(path)? == 500 && count_right_saved_hours(path)? == 500
+    }
+}

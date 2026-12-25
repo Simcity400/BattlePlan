@@ -192,16 +192,12 @@ priv fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { 
     let files: Vec<(i64, str)> = []
     for path in saved_files(true_path(shelves.root()), true).paths { if stamp_of(path) is .Some(stamp) { files.push((stamp.modified, path.clone())) } }
     files.sort_by { a, b => b.0.cmp(a.0) }
-    held.treats.with { mut treats => treats = [own.1.clone() for own in files] }
-    held.stops_treating.store(false, .Release)
-    // The program may have been told to end a moment ago.
-    if held.exit.is_sealed() { held.stops_treating.store(true, .Release) }
-    held.treats_wanted.release(1)
+    held.treat([own.1.clone() for own in files], .Whole)
 }
 priv fn Held.stop_packing(held: Held, mut watch: Watch) {
     watch.closed_at = .None
     held.has_packed.store(false, .Release)
-    if watch.is_treating { held.stops_treating.store(true, .Release) }
+    held.stops_treating.store(true, .Release)
     watch.is_treating = false
 }
 
