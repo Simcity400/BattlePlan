@@ -319,17 +319,35 @@ priv fn found(mut rng: Random) -> str {
     }
     let query = rng.pick<str>(["", "a", "CAMP", " berlin ", "x", "Übung", "\u{130}", "karte", "the campaign 1936 of", "Übung/é"])
     let settled = rng.chance(80)
-    searched(query, names, paths, open, library, settled)
+    let entries: Vec<settings.library.Entry> = []
+    for item in library {
+        // Every entry lies in a folder.
+        if paths[item.1].text.is_empty() { continue }
+        let id = some_id(mut rng)
+        let unread: Option<str> = if rng.chance(15) { .Some("cut") } else { .None }
+        entries.push(settings.library.Entry { id, path: paths[item.1].clone(), name: names[item.0].clone(), unread })
+    }
+    let shelf = settings.library.Shelf.of(entries, settings.paths.Path.of(rng.pick<str>(["C:/a", "C:/", "c:\\A\\", "\\\\srv\\share", "D:/Übung", "C:/a/..", "D:/"])))
+    let notes = settings.campaigns.CampaignNotes.new()
+    for _ in 0..rng.below(6) {
+        let id = some_id(mut rng)
+        let _ = notes.edit(.Pin(id, paths[rng.below(6)].clone(), true))
+    }
+    let pinned = shelf.pinned(notes)
+    let offered: Option<view Vec<u64>> = if rng.chance(30) { .Some(pinned) } else { .None }
+    let labels: Vec<str> = [shelf.label(at).to_owned() for at in 0..shelf.entries().len()]
+    let held: Vec<str> = ["${j(shelf.place(path))} ${shelf.knows(path)}" for path in paths]
+    let (listed, unread): (Vec<settings.library.Entry>, Vec<settings.library.Entry>) = (shelf.entries().to_vec(), shelf.unread().to_vec())
+    "${j(listed)} ${j(unread)} ${j(labels)} ${std.text.join(held, ",")} ${j(pinned)}\n${searched(query, names, paths, open, shelf, offered, settled)}"
 }
-priv fn searched(query: str, names: Vec<str>, paths: Vec<settings.paths.Path>, held: [(u64, Option<u64>)], listed: [(u64, u64)], settled: bool) -> str {
+priv fn some_id(mut rng: Random) -> settings.campaigns.RecordingId { settings.campaigns.RecordingId { text: rng.pick<str>(["", "r1", "r2"]) } }
+priv fn searched(query: str, names: Vec<str>, paths: Vec<settings.paths.Path>, held: [(u64, Option<u64>)], shelf: settings.library.Shelf, offered: Option<view Vec<u64>>, settled: bool) -> str {
     let open: Vec<settings.library.OpenEntry> = []
     for i in 0..held.len() {
         let path: Option<view settings.paths.Path> = if held[i].1 is .Some(at) { .Some(paths[at]) } else { .None }
         open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: i.to_u16() }, names[held[i].0], move path))
     }
-    let library: Vec<settings.library.Candidate> = []
-    for item in listed { library.push(settings.library.Candidate.of(names[item.0], paths[item.1])) }
-    let answer = settings.library.find(query, open, library, settled)
+    let answer = settings.library.find(query, open, shelf, offered, settled)
     let sole = "-"
     if answer.sole is .Some(own) { sole = match own.enter { .Show(role) => "show ${role.number} ${own.spoken()}", .Open(path) => "open ${j(path)} ${own.spoken()}" } }
     "${answer.searching} ${j(answer.open)} ${j(answer.library)} $sole"
@@ -404,11 +422,17 @@ priv fn paths(mut rng: Random) -> str {
     if how == 0 { other = one.replace("\\", "/") } else if how == 1 { other = "$one${rng.pick<str>(["/", "\\", ".", "/.", "a"])}" } else if how == 2 { other = "${rng.pick<str>(["./", "x", ".", "/"])}$one" } else { other = made_up(mut rng) }
     let (a, b) = (settings.paths.Path.of(one), settings.paths.Path.of(other))
     let out: Vec<str> = ["${game.text.quoted(one)} ${game.text.quoted(other)} ${order_text(std.Ord.cmp(a, b))} ${a == b}"]
-    for path in [a, b] {
+    for path in [a.clone(), b.clone()] {
         let (name, folder) = path.names()
         out.push("${named(name)} ${named(folder)} ${named(path.stem())} ${named(path.ending())} ${j(path.with_ending("new"))}")
         out.push("${settings.paths.PathSyntax.Windows.is_full(path)} ${settings.paths.PathSyntax.Unix.is_full(path)}")
     }
+    if settings.paths.PathSyntax.Windows.is_full(b) { out.push(named(a.way_from(b))) }
+    let ends: Vec<u64> = [at + 1 for at in 0..one.len() if one.byte(at) == '/' || one.byte(at) == '\\']
+    let above = if ends.is_empty() { "C:/" } else { "${one[..rng.pick<u64>(ends)]}" }
+    if rng.chance(40) { above.push(rng.pick<str>(["a", "A", "b.mp4", "..", "."])) }
+    let root = settings.paths.Path.of(above)
+    if settings.paths.PathSyntax.Windows.is_full(root) { out.push("${game.text.quoted(above)} ${named(a.way_from(root))}") }
     std.text.join(out, "\n")
 }
 priv fn themes(mut rng: Random) -> str {

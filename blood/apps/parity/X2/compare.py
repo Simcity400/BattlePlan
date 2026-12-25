@@ -9,10 +9,12 @@ PART       boxes words reasons pages fields spots popups spoken; without any: al
 --seeds    the numbers that the inputs are drawn from (1 2 3)
 --scenes   a folder with NAME.shapes and NAME.answers for controls, boxes and pages, as D3's shapes-reference writes them:
            `shapes-reference surfaces controls controls.shapes controls.answers`
+--kept     judges what OURS has answered in WORK before, and runs nothing of ours
 --tape     what the app itself wrote down while explore.py walked through it: its layouts, its turns and its own router.
            For these alone REFERENCE may be -
 
 Each part says how much it compared and how much differs. What is allowed to differ is counted by itself, see blood/parity/X2.toml.
+`popups` says too how many turns of its pages were compared, and of each page that ends early how many of how many, and why.
 """
 import argparse
 import collections
@@ -42,6 +44,7 @@ def lines_of(path):
 class Result:
     def __init__(self):
         self.count, self.differ, self.allowed, self.shown = 0, 0, collections.Counter(), collections.Counter()
+        self.turns, self.whole, self.ended = collections.Counter(), collections.Counter(), {}
 
     def tell(self, kind, *said):
         self.differ += 1
@@ -259,7 +262,8 @@ def routes(given, answer):
             side += [g.split()[0] for g in said if g.endswith(" gone")]
         theirs, mine = ([g for g in said if not g.endswith(" gone")] for said in (theirs, mine))
         out.count += len(theirs)
-        if "e key Tab" in want["event"] and (want["head"].split()[1] in ("c", "t") or want["head"].endswith(" 1")):
+        goes_in = not theirs and len(mine) == 1 and re.fullmatch(r"w\d+ key Tab \d", mine[0])
+        if goes_in and "e key Tab" in want["event"] and (want["head"].split()[1] in ("c", "t") or want["head"].endswith(" 1")):
             out.allowed["Tab in a bar"] += 1
         elif mine != theirs:
             out.tell("given", want["head"], want["event"], "rust", theirs, "ours", mine)
@@ -273,10 +277,46 @@ def routes(given, answer):
     return out
 
 
+MENUS = ("A", "B", "B menu", "D menu")
+LISTS = ("A", "B menu", "D menu")
+
+
+def stop(turn, start, key, back):
+    """Where the keyboard has to be on the test page after a key: the rules of ours in short, worked out from the places of the turn alone.
+    None where only the distance decides."""
+    layers = [(name, stops) for name, stops in turn["stops"] if name in turn["ours"] or name == "page"]
+    if "D" in (names := [name for name, _ in layers]):
+        layers = layers[names.index("D"):]
+    own = next((name for name, stops in layers if start in stops), None)
+    beside = lambda stops, step: stops[(stops.index(start) + step) % len(stops)]
+    if key == "Tab":
+        if own in MENUS:
+            return beside(dict(layers)[own], -1 if back else 1)
+        top = next(((name, stops) for name, stops in reversed(layers) if stops), ("", ["-"]))
+        if back and not own and top[0] in MENUS:
+            return top[1][-1]
+        rest = [one for name, stops in layers if name not in MENUS for one in stops] or ["-"]
+        return beside(rest, -1 if back else 1) if own else rest[-1 if back else 0]
+    rows = next((stops for name, stops in reversed(layers) if name in LISTS), None)
+    if rows and key in ("Up", "Down", "Home", "End"):
+        ends = {"Down": 0, "Home": 0, "Up": -1, "End": -1}
+        return beside(rows, 1 if key == "Down" else -1) if start in rows and key in ("Up", "Down") else rows[ends[key]]
+    if key in ("Up", "Down") and own and not start.endswith("field"):
+        if own != "D":
+            return None
+        stops = dict(layers)["D"]
+        return stops[min(max(stops.index(start) + (1 if key == "Down" else -1), 0), len(stops) - 1)]
+    return "-" if key == "Escape" or not own or key == "Enter" and start.endswith("field") else start
+
+
 def popups(given, answer):
-    """What opens and closes on the test page, where it stands, how much of it is seen, and where the keyboard is."""
+    """What opens and closes on the test page, where it stands, how much of it is seen, and where the keyboard is.
+
+    What may differ stands in blood/parity/X2.toml. Where the keyboard is somewhere else for one of those reasons, that alone is let pass,
+    and only if ours is where `stop` says: popups.blood goes on from where the Rust side has it, so the rest of that turn and every turn
+    after it are compared as ever. A page ends early only when something is open on one side and not on the other."""
     out = Result()
-    whole = "3f800000"
+    sheets = lambda own: {key for key in own if key[:3] != "tip"}
 
     def taped():
         turn, page, keys = None, 0, []
@@ -291,20 +331,36 @@ def popups(given, answer):
                 keys.append(w[1:])
                 if len(keys) == 5:
                     names = dict(zip(keys[0][3:6] + keys[1][:3], ("A", "B", "D", "tip0", "tip1", "tip2"))) | {keys[3][2]: "B menu", keys[4][2]: "D menu"}
-                    known = {"-": "-"} | {key: f"button {i}" for i, key in enumerate(keys[0][:3])} | {key: f"row {i}" for i, key in enumerate(keys[2])}
+                    known = {"-": "-"} | {key: f"button {i}" for i, key in enumerate(keys[0][:3])} | {key: f"row {i}" for i, key in enumerate(keys[2][:-3])}
                     for side, own in (("B", keys[3]), ("D", keys[4])):
                         known |= {own[0]: side + " field", own[1]: side + " more", own[3]: side + " chooser"} | {key: f"{side} option {i}" for i, key in enumerate(own[4:8])}
+                    dead, stops, places, pointer = f"row {keys[2][-2]}", [], {}, None
             elif tag == "D ":
                 said = [(one[0], one[1:]) for one in w[2:]]
-                turn = {"page": page, "known": known, "e": [], "S": {}, "rects": [], "open": {k for k, v in said if v == "-"}, "closes": sorted((k, "Dismissed" if k == "D" else v) for k, v in said if v != "-")}
+                turn = {"page": page, "known": known, "e": [], "S": {}, "rects": {}, "open": {k for k, v in said if v == "-"}, "closes": sorted((k, "Dismissed" if k == "D" else v) for k, v in said if v != "-")}
+            elif turn and tag == "f ":
+                is_new = True
+            elif turn and tag == "l ":
+                stops, places, is_new = [] if is_new else stops, {} if is_new else places, False
+                stops.append((names.get(w[1], "?"), []))
+            elif turn and tag == "i ":
+                can_stop, is_on = int(w[6]) & 4, w[7] == "1"
+                name = known.setdefault(w[1], f"line {len(known)}") if can_stop else known.get(w[1], names.get(w[1], ""))
+                places[name] = [f32(x) for x in w[-4:]]
+                if name != dead and (can_stop and is_on or name.startswith(("row", "B option", "D option"))):
+                    if name[:6] == "button":
+                        stops[-1] = ("page", stops[-1][1])
+                    stops[-1][1].append(name)
             elif turn and tag == "e ":
                 turn["e"].append(line)
+                pointer = None if w[1] == "gone" else tuple(map(f32, w[2:4])) if w[1] in ("move", "button") else pointer
             elif turn and tag == "o ":
-                turn["focus"], turn["after"] = known.get(w[1], w[1]), known.get(w[2], w[2])
+                turn["focus"], turn["after"], turn["stops"], turn["places"] = known.get(w[1], w[1]), known.get(w[2], w[2]), stops, places
+                turn["over"] = {name for name, r in places.items() if pointer and r[0] <= pointer[0] <= r[2] and r[1] <= pointer[1] <= r[3]}
             elif turn and tag == "S ":
                 x, y, wide, high = map(f32, w[2:6])
                 turn["S"][names[w[1]]] = (w[2], w[3], w[8])
-                turn["rects"].append((x, y, x + wide, y + high))
+                turn["rects"][names[w[1]]] = (x, y, x + wide, y + high)
         if turn:
             yield turn
 
@@ -324,96 +380,148 @@ def popups(given, answer):
             else:
                 said["open"] = set(re.findall(r"[ABD](?: menu)?", line[1:]))
 
-    last, left, settled, late, orphans, tips = [], set(), set(), set(), set(), lambda own: [key for key in own if key[:3] != "tip"]
+    def told(kind, *said):
+        out.tell(kind, "page", page, want["e"], *said, "after", [(one["focus"], one["e"], one["closes"], sorted(one["S"])) for one in last[-3:]])
 
-    def is_at_edge(want):
-        presses = [(f32(e.split()[2]), f32(e.split()[3])) for e in want["e"] if "button" in e]
-        return any(min(abs(x - r[0]), abs(x - r[2]), abs(y - r[1]), abs(y - r[3])) <= 3 for x, y in presses for r in want["rects"])
+    def is_at_edge(turn, key):
+        """Whether a button went down or up within three points of the edge of a sheet."""
+        r = turn["rects"].get(key)
+        presses = [(f32(e.split()[2]), f32(e.split()[3])) for e in turn["e"] if e[:8] == "e button"]
+        return r is not None and any(min(abs(x - r[0]), abs(x - r[2]), abs(y - r[1]), abs(y - r[3])) <= 3 for x, y in presses)
 
-    def moves(key):
-        return len({one["S"][key][1] for one in last[-4:] if key in one["S"]}) > 1
+    def way_of(key):
+        """How far a sheet has come in the last turns."""
+        seen = [f32(one["S"][key][1]) for one in [*last[-4:], want] if key in one["S"]]
+        return max(seen) - min(seen) if seen else 0.0
 
-    def reason(what, want, got):
-        """Why this may differ: the entries of blood/parity/X2.toml."""
-        recent = last[-3:]
-        if what in ("closes", "open") and {"A", "B"} <= want["open"] and not want["closes"] and (got["closes"] == [("A", "Programmatic")] or not got["closes"] and "A" not in recent[-1]["open"]):
+    def keyboard():
+        """Where the keyboard has to be after what was done since both sides had it at the same place, and why the Rust side may have it
+        elsewhere."""
+        at, why = since[0]["focus"], None
+        if at != "-" and stop(since[0], at, "", False) == "-":
+            at, why = "-", "the arrows leave a dialog" if at[:6] == "button" else "Tab past an open menu"
+        for one in since:
+            for w in (e.split() for e in one["e"]):
+                if w[1] == "button":
+                    return None, None
+                if w[1] == "key":
+                    was, at = at, stop(one, at, w[2], w[4] == "2")
+                    if at is None:
+                        ways = [way(one["places"], was, end) for end in (want["focus"], got["focus"])]
+                        near = None not in ways and abs(ways[0] - ways[1]) <= max(map(way_of, "ABD"))
+                        return got["focus"] if near else None, "an arrow while a menu still moves"
+                    if w[2] == "Tab" and one["near"]:
+                        why = "Tab past an open menu"
+                    elif w[2] in ("Up", "Down") and was[1:] == " field":
+                        why = "an arrow in the first turn of a field"
+                    elif w[2] in ("Up", "Down") and was[:2] == "D ":
+                        why = "the arrows leave a dialog"
+            if ("D", "Dismissed") in one["closes"]:
+                at, why = "button 2", "the keyboard is lost with a dialog"
+        if " option " in at and at[0] + " menu" not in last[-1]["now"] and last[-1]["mine"] == at:
+            at = "-"
+        return at, why
+
+    def one_side(theirs, mine):
+        """Why something may have opened or closed on one side alone."""
+        other = {key for key, _ in set(theirs) ^ set(mine)} | want["open"] ^ now
+        if {"A", "B"} <= want["open"] and not theirs and (mine == [("A", "Programmatic")] or not mine and "A" not in last[-1]["open"]):
             return "a panel opens beside a menu"
-        if any(f"key {key} " in e for one in recent for e in one["e"] for key in ("Up", "Down")) and any("D" in one["open"] for one in recent) and want["focus"][:6] in ("-", "button"):
-            return "the arrows leave a dialog"
-        if any(("D", "Dismissed") in one["closes"] for one in last[-4:]) and (got["focus"] != "-" or want["after"] == "-"):
-            return "the keyboard is lost with a dialog"
-        if what in ("closes", "open") and is_at_edge(want):
+        if last and len(other) == 1 and is_at_edge(want, key := min(other)) and way_of(key) > 0:
             return "pressed on the edge of a menu that moves"
-        if want["focus"].endswith(("field", "chooser")) and len(last) > 1 and last[-2]["focus"].endswith("field") and any("key " in e for e in last[-2]["e"]) and not last[-3:-2][0]["focus"].endswith("field"):
-            return "an arrow in the first turn of a field"
-        if any(any("key Tab" in e for e in one["e"]) and tips(one["S"]) and not one["focus"].startswith(("row", "B option", "D option")) for one in last[-2:]):
-            return "Tab past an open menu"
-        if what == "keyboard" and any(f"key {key} " in e for one in recent for e in one["e"] for key in ("Up", "Down")) and any(moves(key) for key in ("A", "B", "D")):
-            return "an arrow while a menu still moves"
+        return "a list that its dialog lies over, after Tab" if is_buried("B menu") or is_buried("D menu") else follows()
 
-    def differs(what, want, got, *said):
-        if why := reason(what, want, got):
-            out.allowed[why] += 1
-        else:
-            out.tell(what, "page", want["page"], want["e"], *said, "after", [(one["focus"], one["e"], one["closes"], sorted(one["S"])) for one in last[-3:]])
+    def is_buried(key):
+        """Whether Tab was pressed in the last turns while the dialog of a list lay over it. Only egui lays it there, by a press with another
+        button, and then the order in which the Rust side draws decides whether the list closes."""
+        orders = [[name for name, _ in one["stops"]] for one in last[-4:] if any(e.startswith("e key Tab") for e in one["e"])]
+        return any(key in names and key[0] in names[names.index(key):] for names in orders)
 
+    def follows():
+        """A key in the turn after one that the Rust side answers a turn late meets another place there: what it opens and closes differs."""
+        return follow[1] if len(last) - follow[0] <= 3 else None
+
+    page = 0
     for want, got in zip(taped(), ours(), strict=True):
-        got["focus"] = want["known"].get(got["focus"], got["focus"])
-        if want["page"] not in left:
-            has_waited = not last or not any("key" in e for e in last[-1]["e"])
-            out.count += 2 + len(want["closes"])
-            if want["focus"] != got["focus"] and has_waited and not (got["focus"] == want["after"] == "-"):
-                differs("keyboard", want, got, want["focus"], got["focus"])
-                left.add(want["page"])
-            mine = sorted((k, "Dismissed" if k == "D" else v) for k, v in got["closes"] if "menu" not in k)
-            if mine != want["closes"]:
-                differs("closes", want, got, want["closes"], mine)
-                left.add(want["page"])
-            if {key for key in got["open"] if "menu" not in key} != want["open"]:
-                differs("open", want, got, want["open"], got["open"])
-                left.add(want["page"])
-            if last and "menu" in "".join(last[-1]["ours"] - got["open"]) and is_at_edge(want):
-                out.allowed["pressed on the edge of a menu that moves"] += 1
-                left.add(want["page"])
-            for side in "BD":
-                if side + " menu" in got["open"] and side not in got["open"]:
-                    out.tell("left over", "page", want["page"], want["e"], got["open"])
-                    left.add(want["page"])
-                if last and side in last[-1]["open"] and side not in want["open"] and side + " menu" in last[-1]["S"]:
-                    orphans.add((want["page"], side + " menu"))
-            for key in sorted(want["S"].keys() | got["S"].keys()):
-                a, b = want["S"].get(key), got["S"].get(key)
-                if a and (want["page"], key) in orphans and key not in got["open"] and key[0] not in last[-1]["S"]:
-                    out.allowed["a chooser that was open when its panel closed"] += 1
-                    left.add(want["page"])
-                    break
-                if key == "tip1" and "B" in want["open"]:
-                    continue
-                if key[:3] == "tip" and (want["closes"] or any(one["closes"] or one["open"] != want["open"] or tips(one["S"]) != tips(want["S"]) for one in last[-3:])):
-                    out.allowed["a tip goes a turn later"] += a != b
-                    late = late | {key} if a != b else late - {key}
-                    continue
-                if key in late:
-                    out.allowed["a tip goes a turn later"] += a != b
-                    late = late if a != b else late - {key}
-                    continue
-                if "menu" in key and a and b and a[2] == b[2] and (key not in got["open"] or want["S"].get(key[0], ("", "", ""))[2] != whole or key[0] not in settled):
-                    out.allowed["a menu in a panel that still moves"] += a != b
-                    continue
-                if "menu" in key and a and b and a[2] != b[2] and moves(key) and any(is_at_edge(one) for one in last[-3:]):
-                    out.allowed["pressed on the edge of a menu that moves"] += 1
-                    left.add(want["page"])
-                    break
-                out.count += 1
-                if a != b:
-                    differs(key, want, got, a and [f32(x) for x in a], b and [f32(x) for x in b])
-                    if a is None or b is None or a[2] != b[2]:
-                        left.add(want["page"])
-            if want["focus"] == "-" and any("key Tab 1 2" in e for e in want["e"]) and got["open"] - {"D"} and want["page"] not in left:
-                out.allowed["Tab past an open menu"] += 1
-                left.add(want["page"])
-        settled = {key for key, own in want["S"].items() if own[2] == whole}
-        last = last[-4:] + [want | {"ours": got["open"]}]
+        if want["page"] != page:
+            page, over, last, since, late, orphans, follow, spans, guessed, frozen = want["page"], None, [], [], set(), set(), (-9, None), {}, set(), {}
+        out.turns[page] += 1
+        if over:
+            continue
+        got["focus"], now = want["known"].get(got["focus"], got["focus"]), sheets(got["open"]) & set("ABD")
+        want |= {"ours": last[-1]["now"] if last else set(), "now": got["open"], "mine": got["focus"], "near": sheets(want["S"]).union(*(sheets(one["S"]) for one in last[-2:]))}
+        is_late = any("key" in e for e in last[-1]["e"]) if last else False
+        if not is_late:
+            out.count += 1
+            if want["focus"] != got["focus"] and not got["focus"] == want["after"] == "-":
+                at, why = keyboard() if since else (None, None)
+                if why and at == got["focus"]:
+                    out.allowed[why] += 1
+                else:
+                    told("keyboard", want["focus"], got["focus"], "but it has to be at", at)
+            since = []
+        elif any("key" in e for e in want["e"]) and (why := keyboard()[1]):
+            follow = (len(last), why)
+        mine = sorted((k, "Dismissed" if k == "D" else v) for k, v in got["closes"] if "menu" not in k)
+        out.count += 1 + len(want["closes"])
+        if mine != want["closes"] or now != want["open"]:
+            over = one_side(want["closes"], mine) or "?"
+            if over == "?":
+                told("opens and closes", want["closes"], sorted(want["open"]), "ours", mine, sorted(got["open"]))
+        for side in "BD":
+            if side + " menu" in got["open"] and side not in got["open"]:
+                told("left over", sorted(got["open"]))
+            if last and side in last[-1]["open"] and side not in want["open"] and side + " menu" in last[-1]["S"]:
+                orphans.add(side + " menu")
+        if len(last) > 1 and (last[-1]["now"] - last[-2]["now"]) & want["over"]:
+            guessed |= {"tip" + name[-1] for name in want["over"] if name[:6] == "button"}
+        guessed -= {f"tip{i}" for i in range(3) if f"button {i}" not in want["over"]}
+        has_changed = bool(want["closes"] or last and (last[-1]["closes"] or want["open"] != last[-1]["open"] or last[-1]["open"] != last[-min(2, len(last))]["open"]))
+        spans = {key: [*spans.get(key, [f32(last[-1]["S"][key[0]][1])] if last and key[0] in last[-1]["S"] else []), *([f32(want["S"][key[0]][1])] if key[0] in want["S"] else [])] for key in want["S"] if "menu" in key}
+        for key in sorted(want["S"].keys() | got["S"].keys()):
+            a, b = want["S"].get(key), got["S"].get(key)
+            if over:
+                break
+            out.count += 1
+            if a == b:
+                late.discard(key)
+                continue
+            is_apart = a and b and (a[0] != b[0] or a[1] != b[1])
+            has_gone = max(spans[key], default=0.0) - min(spans[key], default=0.0) + 0.001 if key in spans else 0.0
+            turns_over = b and key not in got["open"] and frozen.get(key) == b[1] or b and last and key in last[-1]["S"] and abs(f32(last[-1]["S"][key][1]) - f32(b[1])) <= has_gone + way_of("D") + 3
+            is_unseen = a and b and f32(a[2]) == f32(b[2]) == 0.0
+            if key[:3] == "tip":
+                is_shown = a and b and f32(b[2]) >= 0
+                if not is_apart and key in guessed and (not is_shown or f32(b[2]) >= f32(a[2])):
+                    out.allowed["a tip under a menu that has just opened"] += 1
+                elif not is_apart and not is_shown and key == "tip1" and "B" in want["open"] and a:
+                    out.allowed["the tip of a button whose panel is open"] += 1
+                elif not is_apart and not is_shown and has_changed:
+                    out.allowed["a tip goes a turn later"] += 1
+                    late.add(key)
+                elif is_shown and not is_apart and key in late and f32(b[2]) >= f32(a[2]):
+                    out.allowed["a tip goes a turn later"] += 1
+                else:
+                    told(key, a and [f32(x) for x in a], b and [f32(x) for x in b])
+            elif key in orphans and key not in got["open"] and key[0] in want["open"]:
+                over = "a chooser that was open when its panel closed"
+            elif "menu" in key and a and b and a[0] == b[0] and a[2] == b[2] and has_gone > 0.001 and (is_unseen or abs(f32(a[1]) - f32(b[1])) <= has_gone or turns_over):
+                out.allowed["a menu in a panel that still moves"] += 1
+                frozen[key] = b[1]
+            elif "menu" in key and a and b and a[0] == b[0] and a[2] != b[2] and is_buried(key):
+                over = "a list that its dialog lies over, after Tab"
+            elif "menu" in key and a and b and a[2] != b[2] and way_of(key) > 0 and any(is_at_edge(one, key) for one in last[-3:]):
+                over = "pressed on the edge of a menu that moves"
+            elif a and b and a[2] != b[2] and follows():
+                over = follows()
+            else:
+                told(key, a and [f32(x) for x in a], b and [f32(x) for x in b])
+        if over:
+            out.allowed[over] += over != "?"
+            out.ended[page] = over
+        out.whole[page] += 1
+        last = [*last, want]
+        since.append(want)
     return out
 
 
@@ -519,34 +627,42 @@ def main():
     parser.add_argument("--scenes", type=Path)
     parser.add_argument("--tape", nargs="+", type=Path, default=[])
     parser.add_argument("--show", type=int, default=SHOW)
+    parser.add_argument("--kept", action="store_true")
     options = parser.parse_args()
     SHOW = options.show
     options.work.mkdir(parents=True, exist_ok=True)
     reference, ours, work = (path.resolve() for path in (options.reference, options.ours, options.work))
     total = [0, 0, 0]
 
+    def ask(*words):
+        if not options.kept:
+            run(ours, *words)
+
     def done(name, result):
         for i, n in enumerate((result.count, result.differ, sum(result.allowed.values()))):
             total[i] += n
         allowed = "; ".join(f"{why}: {n}" for why, n in sorted(result.allowed.items()) if n)
-        print(f"{name}: {result.count} compared, {result.differ} differ" + (f" (allowed: {allowed})" if allowed else ""), flush=True)
+        turns = f", {sum(result.whole.values())} of {sum(result.turns.values())} turns on {len(result.turns)} pages" if result.turns else ""
+        print(f"{name}: {result.count} compared, {result.differ} differ{turns}" + (f" (allowed: {allowed})" if allowed else ""), flush=True)
+        for page, why in result.ended.items():
+            print(f"    page {page}: {result.whole[page]} of {result.turns[page]} turns, then {why if why != '?' else 'something is open on one side alone'}")
 
     parts = options.parts or ([] if options.tape else [*COUNTS, *(["controls"] if options.scenes else [])])
     for part in parts:
         if part == "controls":
             for scenes in ("controls", "boxes", "pages"):
                 answer = work / f"{ours.stem}-{scenes}.scenes"
-                run(ours, "controls", options.scenes / f"{scenes}.shapes", answer)
+                ask("controls", options.scenes / f"{scenes}.shapes", answer)
                 done(f"controls {scenes}", controls(options.scenes / f"{scenes}.shapes", options.scenes / f"{scenes}.answers", answer))
             continue
         for seed in options.seeds:
             given, answer = draw(reference, work, part, seed), work / f"{ours.stem}-{part}-{seed}.ours"
-            run(ours, OWN_NAME.get(part, part), given, answer)
+            ask(OWN_NAME.get(part, part), given, answer)
             done(f"{part} {seed}", COMPARES.get(part, answers)(given, answer))
     for tape in options.tape:
         for part in ("boxes", "turns", "routes"):
             answer = work / f"{ours.stem}-{tape.stem}.{part}"
-            run(ours, part, tape, answer)
+            ask(part, tape, answer)
             done(f"app {tape.stem} {part}", COMPARES[part](tape, answer))
     print(f"X2: {total[0]} compared, {total[1]} differ, {total[2]} allowed")
     sys.exit(1 if total[1] else 0)
