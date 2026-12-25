@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:05:13 +1100
+Subject: [PATCH 05/33] fix(check): raise non-Cancelled failures before
+ Cancelled in all { }
+
+Upstream commit 00470462 (#941, issue #304), as is.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/conc.blood       | 15 +++++++-
+ compiler/check/conc_tests.blood | 61 +++++++++++++++++++++++++++++++--
+ compiler/ir/origins_tests.blood |  1 +
+ compiler/ir/sig.blood           |  1 +
+ 4 files changed, 75 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/check/conc.blood b/compiler/check/conc.blood
+index 349ecd0c..c6bc4c9b 100644
+--- a/compiler/check/conc.blood
++++ b/compiler/check/conc.blood
+@@ -426,6 +426,9 @@ priv fn c_arm_failure_ends(env: Env, mut s: State, r: Request, tc: ConcTasks, sl
+     }
+ }
+ /// Raises every error option an arm recorded, in error order.
++priv fn c_err_is_cancelled(env: Env, p: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
++    nominal_sig_view(env, p, at)?.node is blood.SigNode.Struct { origin, .. } && origin == blood.STD_TASKS_CANCELLED_ORIGIN
++}
+ priv fn c_raise_arm_errors(env: Env, mut s: State, slots: ConcArmSlots, errs: Vec<blood.SlotPath>, o: std.meta.Expr) fails { blood.Unsupported } {
+     for m: u64 in 0..errs.len() { c_raise_opt(env, mut s, slots.err_ls[m], slots.err_ots[m], slots.err_ts[m], errs[m], o)? }
+ }
+@@ -555,7 +558,17 @@ priv fn conc_multi(env: Env, mut s: State, r: Request, arms: Vec<std.meta.Expr>,
+         }
+         v_join_ends(env, mut s, ends, race_ty, r.expr)?
+     } else {
+-        for i: u64 in 0..arms.len() { c_raise_arm_errors(env, mut s, arm_slots[i], arm_errs[i], arms[i])? }
++        // Raise non-Cancelled failures across all arms first so an earlier arm cancelled by a
++        // later arm's failure cannot mask the root error; raise Cancelled only if nothing else failed.
++        for want_cancel: bool in [false, true] {
++            for i: u64 in 0..arms.len() {
++                for m: u64 in 0..arm_errs[i].len() {
++                    if c_err_is_cancelled(env, arm_errs[i][m], at)? == want_cancel {
++                        c_raise_opt(env, mut s, arm_slots[i].err_ls[m], arm_slots[i].err_ots[m], arm_slots[i].err_ts[m], arm_errs[i][m], arms[i])?
++                    }
++                }
++            }
++        }
+         let items: Vec<u32> = []
+         for i: u64 in 0..arms.len() { items.push(c_unwrap(env, mut s, arm_slots[i].arm_l ?? fail missing(at, blood.Construct.Malformed), arm_slots[i].arm_ot, arm_tys[i], arms[i])?) }
+         let tt = ty(mut s, blood.TyNode.Tuple { items: arm_tys }, at)?
+diff --git a/compiler/check/conc_tests.blood b/compiler/check/conc_tests.blood
+index a45a1d46..0908e150 100644
+--- a/compiler/check/conc_tests.blood
++++ b/compiler/check/conc_tests.blood
+@@ -46,7 +46,7 @@ priv fn ct_names() -> Vec<str> {
+         "std.Discard", "std.Portable", "t.HeapErr", "t.may_fail_heap",
+         "std.time.Duration", "std.tasks.Timeout", "std.tasks.CancelToken.wait_timeout",
+         "std.tasks.scope_token", "std.tasks.CancelToken.cancel", "t.with_cb",
+-        "t.make_dur",
++        "t.make_dur", "std.tasks.Cancelled", "t.Cancelled",
+     ]
+ }
+ 
+@@ -337,6 +337,8 @@ priv fn ct_build_sigs(d: blood.Def) -> blood.Sigs {
+     let heap_err = fx_sig([blood.TyNode.Str], blood.SigNode.Struct { origin: blood.NominalOrigin { a: 91, b: 35 }, fields: [blood.SigField { name: "msg", ty: blood.Ordinal.of(0), has_default: false, private: false }], ownership: blood.DeclOwnership.Affine })
+     let duration_sig = fx_sig([blood.TyNode.Int { signed: true, bits: 64 }], blood.SigNode.Struct { origin: sn_origin(blood.resolve.origin("std.time", "Duration", 0)), fields: [blood.SigField { name: "ns", ty: blood.Ordinal.of(0), has_default: false, private: false }], ownership: blood.DeclOwnership.Copy })
+     let timeout_sig = fx_sig([], blood.SigNode.Struct { origin: sn_origin(blood.resolve.origin("std.tasks", "Timeout", 0)), fields: [], ownership: blood.DeclOwnership.Copy })
++    let cancelled_sig = fx_sig([], blood.SigNode.Struct { origin: blood.STD_TASKS_CANCELLED_ORIGIN, fields: [], ownership: blood.DeclOwnership.Copy })
++    let user_cancelled_sig = fx_sig([], blood.SigNode.Struct { origin: blood.NominalOrigin { a: 91, b: 99 }, fields: [], ownership: blood.DeclOwnership.Copy })
+     let wait_timeout_fn = fx_sig([ct_named(0, []), u.clone(), bl.clone()], blood.SigNode.Fn { params: [ct_pv(0), ct_pv(1)], ret: blood.Ordinal.of(2), needs: [blood.SlotPath { slots: [1] }], fails: [], has_requires: false, intrinsic: Option.None, inline: false, budget: Option.None, from: [] })
+     // `t.make_dur() -> std.time.Duration`: the row's relative slot 0 maps to `std.time.Duration`.
+     let make_dur_fn = fx_sig([ct_named(0, [])], blood.SigNode.Fn { params: [], ret: blood.Ordinal.of(0), needs: [], fails: [], has_requires: false, intrinsic: Option.None, inline: false, budget: Option.None, from: [] })
+@@ -356,7 +358,7 @@ priv fn ct_build_sigs(d: blood.Def) -> blood.Sigs {
+         make_pinned_box_fn, drop_lin_to_unit, make_u_to_lin, drop_lin_to_u, may_fail_handle_fn.clone(),
+         discard_trait, portable_trait, heap_err, may_fail_handle_fn,
+         duration_sig, timeout_sig, wait_timeout_fn,
+-        scope_token_fn, tok_cancel_fn, parallel, make_dur_fn,
++        scope_token_fn, tok_cancel_fn, parallel, make_dur_fn, cancelled_sig, user_cancelled_sig,
+     ]
+     // Inside a signature row a slot path hops that row's edges: slot 15 reaches `std.Vec`
+     // (row 14, not `Shared` at row 15); `t.Bad` reaches `t.Handle` at 31.
+@@ -395,6 +397,8 @@ priv fn ct_build_sigs(d: blood.Def) -> blood.Sigs {
+         [Option.Some { value: 2 }, Option.Some { value: 0 }],
+         [],
+         [Option.Some { value: 66 }],
++        [],
++        [],
+     ]
+     let slot_rows: Vec<u32> = []
+     for sl in d.slots {
+@@ -1480,3 +1484,56 @@ test "a conc arm without a value slot refuses value writes and value drops as ma
+     c_add_arm_drop_targets(env, unit_tys, mut targets, slots, Option<blood.TyId>.None, blood.Site.Whole)?
+     assert targets.len() == 0
+ }
++
++priv fn ct_raise_origins(c: blood.cfg.Cfg, sigs: blood.Sigs) -> Vec<blood.NominalOrigin> {
++    let raises: Vec<blood.NominalOrigin> = []
++    // BFS from c.entry so earlier Option.Some raises along the Option.None chain appear first.
++    let todo: Vec<blood.cfg.BlockId> = [c.entry]
++    let seen = Set.new<blood.cfg.BlockId>()
++    let head: u64 = 0u64
++    while head < todo.len() {
++        let bb = todo[head]
++        head += 1u64
++        if !seen.insert(bb) { continue }
++        let block = c.block(bb)
++        if block.term is blood.cfg.Term.Raise { row, .. } {
++            let raw_ri: u64 = blood.Ordinal.index(row)
++            if raw_ri > 0 && raw_ri <= c.header.fails.len() && c.header.fails[raw_ri - 1].slots.len() > 0 {
++                let sp = c.header.fails[raw_ri - 1]
++                let srow: u64 = sigs.slot[sp.slots[0].to_u64()].to_u64()
++                for k: u64 in 1..sp.slots.len() {
++                    if sigs.edges[srow][sp.slots[k].to_u64()] is Option.Some { value } { srow = value.to_u64() }
++                }
++                if sigs.sig_view(srow).node is blood.SigNode.Struct { origin, .. } { raises.push(origin) }
++            }
++        }
++        for nxt in blood.cfg.term_targets(block.term) { todo.push(nxt) }
++    }
++    raises
++}
++
++test "conc all raises non-Cancelled failures before std.tasks.Cancelled regardless of arm order" {
++    let (c, sigs) = ct_check_cfg("namespace t; fn f(x: u64, y: u64) -> (u64, u64) needs { std.tasks.Tasks } fails { std.tasks.Cancelled, t.MyErr } { all { { if x == 0u64 { fail std.tasks.Cancelled {} } else { a(x) } }, { if y == 0u64 { fail t.MyErr {} } else { b(y) } } } }")?
++    let raises = ct_raise_origins(c, sigs)
++    assert raises.len() >= 2
++    assert raises[0] != blood.STD_TASKS_CANCELLED_ORIGIN
++    assert raises[raises.len() - 1] == blood.STD_TASKS_CANCELLED_ORIGIN
++
++    // Also verify when Cancelled is declared after t.MyErr and arm 1 uses a callee failing t.MyErr.
++    let (c2, s2) = ct_check_cfg("namespace t; fn f(x: u64, y: u64) -> (u64, u64) needs { std.tasks.Tasks } fails { t.MyErr, std.tasks.Cancelled } { all { { if x == 0u64 { fail std.tasks.Cancelled {} } else { a(x) } }, may_fail(y)? } }")?
++    let r2 = ct_raise_origins(c2, s2)
++    assert r2.len() >= 2 && r2[0] != blood.STD_TASKS_CANCELLED_ORIGIN && r2[r2.len() - 1] == blood.STD_TASKS_CANCELLED_ORIGIN
++
++    // When only Cancelled can fail, all still raises Cancelled cleanly.
++    let only_c = ct_check_cfg("namespace t; fn f(x: u64, y: u64) -> (u64, u64) needs { std.tasks.Tasks } fails { std.tasks.Cancelled } { all { { if x == 0u64 { fail std.tasks.Cancelled {} } else { a(x) } }, b(y) } }")?
++    assert ct_graph(only_c.0)
++
++    // Unrelated user struct named t.Cancelled has a distinct origin and keeps source order before t.MyErr.
++    let (cu, su) = ct_check_cfg("namespace t; fn f(x: u64, y: u64) -> (u64, u64) needs { std.tasks.Tasks } fails { t.Cancelled, t.MyErr } { all { { if x == 0u64 { fail t.Cancelled {} } else { a(x) } }, { if y == 0u64 { fail t.MyErr {} } else { b(y) } } } }")?
++    let u_raises = ct_raise_origins(cu, su)
++    assert u_raises.len() >= 2 && u_raises[0] == blood.NominalOrigin { a: 91, b: 99 }
++
++    // Heap-owning failure after std.tasks.Cancelled and nested all pass ownership/crossing checks cleanly.
++    assert ct_crossing_status("namespace t; fn f(x: u64, y: u64) -> (u64, u64) needs { std.tasks.Tasks } fails { std.tasks.Cancelled, t.HeapErr, t.MyErr } { all { { if x == 0u64 { fail std.tasks.Cancelled {} } else { a(x) } }, { let _ = drop_handle(may_fail_heap(y)?); may_fail(y)? } } }") == "ok"
++    assert ct_crossing_status("namespace t; fn f(x: u64, y: u64) -> ((u64, u64), u64) needs { std.tasks.Tasks } fails { std.tasks.Cancelled, t.MyErr } { all { all { { if x == 0u64 { fail std.tasks.Cancelled {} } else { a(x) } }, b(x) }, may_fail(y)? } }") == "ok"
++}
+diff --git a/compiler/ir/origins_tests.blood b/compiler/ir/origins_tests.blood
+index 308f1a88..3f91b8ed 100644
+--- a/compiler/ir/origins_tests.blood
++++ b/compiler/ir/origins_tests.blood
+@@ -37,6 +37,7 @@ test "concurrency and runtime handle origins match blood.origin.v1 derivation" {
+     assert STD_SYNC_RECEIVER_ORIGIN == derived_origin("std.sync", "Receiver")
+     assert STD_TASKS_TASK_ORIGIN == derived_origin("std.tasks", "Task")
+     assert STD_TASKS_SCOPE_FRAME_ORIGIN == derived_origin("std.tasks", "ScopeFrame")
++    assert STD_TASKS_CANCELLED_ORIGIN == derived_origin("std.tasks", "Cancelled")
+     assert STD_SCOPED_ORIGIN == derived_origin("std", "Scoped")
+     assert STD_RT_ATOMIC_CELL_ORIGIN == derived_origin("std.rt", "AtomicCell")
+     assert STD_RT_THREAD_PTR_ORIGIN == derived_origin("std.rt", "ThreadPtr")
+diff --git a/compiler/ir/sig.blood b/compiler/ir/sig.blood
+index ef594aa7..45d361e1 100644
+--- a/compiler/ir/sig.blood
++++ b/compiler/ir/sig.blood
+@@ -150,6 +150,7 @@ pub const STD_TASKS_TASK_ORIGIN: NominalOrigin = NominalOrigin { a: 0xa4fd4d1bba
+ pub const STD_TASKS_SCOPE_FRAME_ORIGIN: NominalOrigin = NominalOrigin { a: 0x1d89f1cbb7a588b5, b: 0xb065056a8a7ecd6a }
+ /// A scope's cancel flag addresses: raw stack pointers, sealed at home, so a token is scope-bound.
+ pub const STD_TASKS_CANCEL_TOKEN_ORIGIN: NominalOrigin = NominalOrigin { a: 0x98220faf1a2a371a, b: 0x661bfea6f47e21e1 }
++pub const STD_TASKS_CANCELLED_ORIGIN: NominalOrigin = NominalOrigin { a: 0x4813af9f1d80bfe5, b: 0x71876d576b32db5b }
+ pub const STD_SCOPED_ORIGIN: NominalOrigin = NominalOrigin { a: 0x26ba9562932b10b2, b: 0xc2dd617466c1f248 }
+ pub const STD_RT_ATOMIC_CELL_ORIGIN: NominalOrigin = NominalOrigin { a: 0x0f1bc6fd8a887b0d, b: 0xb24db660ab43db4e }
+ pub const STD_RT_THREAD_PTR_ORIGIN: NominalOrigin = NominalOrigin { a: 0xe81aed4965d801d9, b: 0xfc095bcfbb62e4a4 }
+-- 
+2.52.0.windows.1
+

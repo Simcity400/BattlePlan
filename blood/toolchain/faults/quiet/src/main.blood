@@ -1,11 +1,21 @@
 /// Library calls that answer something instead of stopping when they are asked for too much.
 namespace quiet
 
-priv fn run(path: str, mut out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn run(path: str, mode: str, mut out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     std.sys.Fs.write(path, bytes.clone())?
     let m = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
-    out.push("map of 10 bytes: 4 at 8 = ${m.read_le(8, 4)}, 8 at 100 = ${m.read_le(100, 8)}, 4 at 0 = ${m.read_le(0, 4)}\n")
+    if mode == "read_le_overlap" {
+        out.push("4 at 8 = ${m.read_le(8, 4)}\n")
+        std.ReadMap.close(move m) ?? ()
+        return
+    }
+    if mode == "read_le_past" {
+        out.push("8 at 100 = ${m.read_le(100, 8)}\n")
+        std.ReadMap.close(move m) ?? ()
+        return
+    }
+    out.push("map of 10 bytes: 4 at 0 = ${m.read_le(0, 4)}\n")
     let buf: [u8; 4] = [9; 4]
     m.read_into(8, mut buf)
     out.push("read_into past the end, answer dropped: ${buf[0]} ${buf[3]}\n")
@@ -14,8 +24,14 @@ priv fn run(path: str, mut out: str) needs { std.sys.Fs } fails { std.sys.IoErro
     std.ReadMap.close(move m) ?? ()
 }
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    let mode = if args.len() > 1 { args[1].clone() } else { "" }
     let out = ""
-    try { run(std.os.args()[0], mut out)? } catch { std.sys.IoError { kind, .. } => out.push("failed ${kind.message()}\n") }
+    try { run(args[0], mode, mut out)? } catch { std.sys.IoError { kind, .. } => out.push("failed ${kind.message()}\n") }
+    if mode != "" {
+        std.sys.Stdio.write_out(out) ?? ()
+        return 0
+    }
     let d: [u32; 3] = [0; 3]
     let s: [u32; 5] = [1, 2, 3, 4, 5]
     d.copy_from(s)

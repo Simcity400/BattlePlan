@@ -1,0 +1,1272 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:03:35 +1100
+Subject: [PATCH 01/33] fix(own): refuse a call whose later argument edits what
+ an earlier one reads
+
+`f(p, g(mut p))`, `p.f(g(mut p))` and `f(h, g(mut h.part))` read `p` as a view and then changed it
+before the call, so the callee saw the change. An argument read from a place now stays read until
+its call. A value copied out first (a plain integer) and an edit of a part that does not overlap
+stay allowed.
+
+From upstream pull request #1120 (issue #917), with these additions:
+- a slice or view that a later argument points elsewhere (`f(s[0], { s = t; 7 })`, `f(r, { r = b; 7 })`,
+  `poke(mut s[0], { s = t; 5 })`) is refused too;
+- the refusal is `aliased_call_arguments` and names the argument that was read first.
+Blood's own code that relied on the order computes the later argument in a `let` first.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ apps/bawk2/defs.blood                         |  3 +-
+ compiler/check/aggregate_tests.blood          | 15 ++-
+ compiler/check/call/closure/adapt.blood       | 10 +-
+ compiler/check/call/closure/callback.blood    |  3 +-
+ compiler/check/contracts/refine.blood         |  3 +-
+ compiler/check/expr/collection.blood          |  5 +-
+ compiler/check/expr/for.blood                 |  5 +-
+ compiler/check/expr/scalar.blood              |  5 +-
+ compiler/check/infer_tests.blood              |  3 +-
+ compiler/check/pattern.blood                  |  5 +-
+ compiler/check/rule7_l1b_tests.blood          | 71 ++++++++++++++
+ compiler/derive/name.blood                    |  6 +-
+ compiler/drive/guide_data.blood               |  2 +-
+ compiler/drive_core/why_summary.blood         |  4 +
+ compiler/drive_core/why_summary_tests.blood   |  4 +
+ compiler/eval/interp_seq_tests.blood          |  3 +-
+ compiler/eval/interp_tests.blood              |  3 +-
+ compiler/llvm/body/values.blood               |  5 +-
+ compiler/llvm/buf/resize.blood                |  3 +-
+ compiler/llvm/llvm_buf_check_tests.blood      |  3 +-
+ compiler/own/check.blood                      |  3 +
+ compiler/own/check/authority.blood            | 23 ++++-
+ compiler/own/check/calls.blood                | 17 +++-
+ compiler/own/check/closures.blood             |  1 +
+ compiler/own/diag.blood                       |  8 +-
+ compiler/own/live.blood                       |  2 +-
+ compiler/own/live_tests.blood                 | 98 +++++++++++++++++++
+ compiler/own/plan_diag_tests.blood            |  1 +
+ compiler/own/probes_tests.blood               |  4 +-
+ compiler/prove/domain/check.blood             |  3 +-
+ compiler/prove/verify_bir_tests.blood         | 57 +++++++----
+ compiler/query/scc.blood                      |  6 +-
+ compiler/resolve/quote_lower.blood            |  6 +-
+ compiler/resolve/resolve_tests.blood          |  3 +-
+ .../examples/ownership-spec/r7_no.blood       |  6 ++
+ docs/features/ownership-spec.md               |  6 +-
+ docs/guide/ownership.md                       |  2 +-
+ docs/package.blood                            |  2 +-
+ pkg/abi/bridge_derive.blood                   |  4 +-
+ pkg/abi/foreign_derive_tests.blood            |  3 +-
+ pkg/grpc/status.blood                         | 15 ++-
+ pkg/proto/limits_tests.blood                  |  6 +-
+ pkg/proto/wire_tests.blood                    | 28 +++---
+ pkg/tar/header/pax.blood                      |  3 +-
+ pkg/ui/slab_tests.blood                       |  6 +-
+ std/meta/name.blood                           |  3 +-
+ std/sys/ip.blood                              |  3 +-
+ std/text/fmt.blood                            |  3 +-
+ std/time.blood                                |  3 +-
+ std/url/idna.blood                            |  3 +-
+ 50 files changed, 398 insertions(+), 91 deletions(-)
+ create mode 100644 docs/features/examples/ownership-spec/r7_no.blood
+
+diff --git a/apps/bawk2/defs.blood b/apps/bawk2/defs.blood
+index 86eafcff..00ab9302 100644
+--- a/apps/bawk2/defs.blood
++++ b/apps/bawk2/defs.blood
+@@ -50,8 +50,9 @@ pub fn derive_bytecode_tag(s: std.meta.Schema) -> std.meta.DerivePlan {
+     } else {
+         quote { match $x { ..$decode, _ => std.Option.None } }
+     }
++    let encode_body = quote { match $x { ..$encode } }
+     std.meta.emit(b, [
+-        std.meta.ImplFn { name: "bytecode_tag", overflow: .Default, body: quote { match $x { ..$encode } } },
++        std.meta.ImplFn { name: "bytecode_tag", overflow: .Default, body: encode_body },
+         std.meta.ImplFn { name: "from_u8_tag", overflow: .Default, body: decode_body },
+     ])
+ }
+diff --git a/compiler/check/aggregate_tests.blood b/compiler/check/aggregate_tests.blood
+index f371bec0..a600a6f8 100644
+--- a/compiler/check/aggregate_tests.blood
++++ b/compiler/check/aggregate_tests.blood
+@@ -200,7 +200,8 @@ test "checker aggregate projects f().x through two slots and diagnoses an unknow
+     env.d.exprs = [std.meta.ExprNode.Field { base: fx_e(1), field: "x" }, std.meta.ExprNode.Call { callee: std.meta.Def { id: 0 }, type_args: [], has_member: false, member: "", args: [] }]
+     let s = fx_state(env)
+     let n: u32 = expr(env, mut s, as_root())?
+-    let p = as_place(s, as_temp(env, mut s, n)?)?
++    let t = as_temp(env, mut s, n)?
++    let p = as_place(s, t)?
+     assert p.steps == [blood.cfg.Step.Field { index: 0 }]
+     assert s.b.g.types.nodes[blood.Ordinal.index(p.ty)] is blood.TyNode.Bool
+     let blood.cfg.Root.Temp { temp } = p.root else { assert false; return }
+@@ -284,12 +285,14 @@ test "checker aggregate extends array and slice places with index and field ordi
+         let replacement = blood.cfg.CfgLocal { ty: ty(mut wide, blood.TyNode.Int { signed: false, bits: 32 }, blood.Site.Whole)?, ..local_row(wide, 1) }
+         blood.put(mut wide.b.g.locals, blood.Ordinal.of<blood.LocalId>(1), replacement)?
+         let w = expr(env, mut wide, as_root())?
+-        let wp = as_place(wide, as_temp(env, mut wide, w)?)?
++        let wt_id = as_temp(env, mut wide, w)?
++        let wp = as_place(wide, wt_id)?
+         assert wp.steps.len() == 2
+         let blood.cfg.Step.Element { at: wi } = wp.steps[0] else { assert false; return }
+         assert ix_temp_cast(wide, wi) is Option.Some(arg) && as_temp_local(wide, arg, 1)
+         let n = expr(env, mut s, as_root())?
+-        let p = as_place(s, as_temp(env, mut s, n)?)?
++        let nt_id = as_temp(env, mut s, n)?
++        let p = as_place(s, nt_id)?
+         assert p.root is blood.cfg.Root.Local { local } && blood.Ordinal.index(local) == 0
+         assert p.steps.len() == 2 && p.steps[1] == blood.cfg.Step.Field { index: 1 }
+         let blood.cfg.Step.Element { at } = p.steps[0] else { assert false; return }
+@@ -438,7 +441,8 @@ test "checker aggregate dot reads private fields without a home capability" {
+     s.b.g.types.nodes = [blood.TyNode.Named { slot: blood.SlotPath { slots: [0] }, args: [] }]
+     as_param(mut s, blood.Ordinal.of(0))
+     let n: u32 = expr(env, mut s, as_root())?
+-    let p = as_place(s, as_temp(env, mut s, n)?)?
++    let t = as_temp(env, mut s, n)?
++    let p = as_place(s, t)?
+     assert p.root is blood.cfg.Root.Local { local } && blood.Ordinal.index(local) == 0
+     assert p.steps == [blood.cfg.Step.Field { index: 0 }]
+     assert s.b.g.types.nodes[blood.Ordinal.index(p.ty)] is blood.TyNode.Bool
+@@ -566,7 +570,8 @@ test "checker aggregate projects a generic field without losing the subjects rig
+     as_param(mut s, box_)
+     let n = expr(env, mut s, as_root())?
+     assert v_ty(s, n).eq(p)
+-    let pl = as_place(s, as_temp(env, mut s, n)?)?
++    let t = as_temp(env, mut s, n)?
++    let pl = as_place(s, t)?
+     assert pl.root is blood.cfg.Root.Local { local } && blood.Ordinal.index(local) == 0
+     assert pl.steps == [blood.cfg.Step.Field { index: 0 }] && pl.ty == p
+ }
+diff --git a/compiler/check/call/closure/adapt.blood b/compiler/check/call/closure/adapt.blood
+index b56426b5..b19349f8 100644
+--- a/compiler/check/call/closure/adapt.blood
++++ b/compiler/check/call/closure/adapt.blood
+@@ -271,7 +271,10 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
+     let pre_pub: Option<PendingGap> = if !s.b.is_dead() { Option.Some(s.b.pending_gap(unit_ty)?) } else { Option.None }
+     let slots = callback_push_closed_slots(env, mut s, concrete, move pre_pub, e)?
+     let args: Vec<CArg> = []
+-    for i in 0..locals.len() { args.push(v_carg(s, v_local_use(mut s, locals[i], [], signature[i].ty, e), signature[i].binder)) }
++    for i in 0..locals.len() {
++        let arg = v_local_use(mut s, locals[i], [], signature[i].ty, e)
++        args.push(v_carg(s, arg, signature[i].binder))
++    }
+     let body = try {
+         named_fn_wire_call(env, mut s, reach, f, move args, rebased_row, sub_args, evidence, result)?
+     } catch {
+@@ -368,7 +371,10 @@ priv fn call_named_fn_wrap(env: Env, mut s: State, f: Target, first: u64, locals
+     let e = reach.req.expr
+     let id = named_fn_open(mut s, reach, result, first, locals, callable, adapter)?
+     let args: Vec<CArg> = Vec.with_capacity(locals.len())
+-    for i in 0..locals.len() { args.push(v_carg(s, v_local_use(mut s, locals[i], [], signature[i].ty, e), signature[i].binder)) }
++    for i in 0..locals.len() {
++        let arg = v_local_use(mut s, locals[i], [], signature[i].ty, e)
++        args.push(v_carg(s, arg, signature[i].binder))
++    }
+     let body = named_fn_wire_call(env, mut s, reach, f, move args, [], sub_args, evidence, result)?
+     v_end_body(env, mut s, id, body, result, e)?
+ }
+diff --git a/compiler/check/call/closure/callback.blood b/compiler/check/call/closure/callback.blood
+index f5a3660e..bb55dccb 100644
+--- a/compiler/check/call/closure/callback.blood
++++ b/compiler/check/call/closure/callback.blood
+@@ -207,7 +207,8 @@ priv fn callback_wrap_local(env: Env, mut s: State, local_id: u32, l_params: Vec
+     s.bodies[body_id.to_u64()].adapter = adapter
+     let args: Vec<CArg> = Vec.with_capacity(locals.len())
+     for i in 0..locals.len() {
+-        args.push(v_carg(s, v_local_use(mut s, locals[i], [], signature[i].ty, e), signature[i].binder))
++        let arg = v_local_use(mut s, locals[i], [], signature[i].ty, e)
++        args.push(v_carg(s, arg, signature[i].binder))
+     }
+     let raised: Vec<blood.SlotPath> = if l_fwd { [blood.SlotPath { slots: [], forwarded: true }] } else { [] }
+     let body = v_call(env, mut s, blood.Callee.Local { local: local_id }, args, raised, [], [], l_ret, e)?
+diff --git a/compiler/check/contracts/refine.blood b/compiler/check/contracts/refine.blood
+index 715992e4..0c1b3faa 100644
+--- a/compiler/check/contracts/refine.blood
++++ b/compiler/check/contracts/refine.blood
+@@ -268,7 +268,8 @@ pub fn range_prove(env: Env, mut s: State, value: u32, expected: blood.TyId, ori
+     let has_law = if slot.slots.len() == 0 { law_of(env.own) is Option.Some } else { law_of(env.sigs.sig_view(row_of(env, slot, at)?)) is Option.Some }
+     if !has_law { return .None }
+     let actual = known_ty(mut s, value, at)?
+-    if !same(env, s.b.g.types, refine_base(env, mut s, actual, at)? ?? actual, want, at)? { return .None }
++    let actual_base = refine_base(env, mut s, actual, at)? ?? actual
++    if !same(env, s.b.g.types, actual_base, want, at)? { return .None }
+     let .Some(temp) = v_value(env, mut s, value)? else { return .None }
+     if state_refine_range(mut s, env, temp, expected, at)? { .Some(v_temp(mut s, temp, expected, origin)) } else { .None }
+ }
+diff --git a/compiler/check/expr/collection.blood b/compiler/check/expr/collection.blood
+index 7dc2491c..a73ba2e2 100644
+--- a/compiler/check/expr/collection.blood
++++ b/compiler/check/expr/collection.blood
+@@ -509,7 +509,10 @@ pub fn build_repeat(env: Env, mut s: State, r: Request, len: u32, t: blood.TyId,
+ /// A slice offset through `check_index_offset`; a diverging bound is not an offset.
+ pub fn array_offset(env: Env, mut s: State, r: Request, e: std.meta.Expr, word: blood.TyId) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let i = check_index_offset(env, mut s, r, e)?
+-    if flow_dead(s, i) { fail reject_mismatch(s.b.g.types, site(e), word, known_ty(mut s, i, site(e))?) }
++    if flow_dead(s, i) {
++        let it = known_ty(mut s, i, site(e))?
++        fail reject_mismatch(s.b.g.types, site(e), word, it)
++    }
+     i
+ }
+ 
+diff --git a/compiler/check/expr/for.blood b/compiler/check/expr/for.blood
+index 2f5a0512..0902a929 100644
+--- a/compiler/check/expr/for.blood
++++ b/compiler/check/expr/for.blood
+@@ -76,7 +76,10 @@ pub fn for_range(env: Env, mut s: State, r: Request, written: Option<blood.TyId>
+         }
+     }
+     let t = declared ?? known_ty(mut s, bound, site(anchor))?
+-    if !(s.b.g.types.nodes[blood.Ordinal.index(t)] is blood.TyNode.Int) { fail reject_mismatch(s.b.g.types, site(anchor), index_ty(mut s, site(anchor))?, t) }
++    if !(s.b.g.types.nodes[blood.Ordinal.index(t)] is blood.TyNode.Int) {
++        let idx_ty = index_ty(mut s, site(anchor))?
++        fail reject_mismatch(s.b.g.types, site(anchor), idx_ty, t)
++    }
+     // The bound checked first is read before the other is checked.
+     let held = for_save(env, mut s, bound, t)?
+     let other = flow_operand(env, mut s, r, if flip { start } else { limit_expr }, t)?
+diff --git a/compiler/check/expr/scalar.blood b/compiler/check/expr/scalar.blood
+index 4880f6f2..21205936 100644
+--- a/compiler/check/expr/scalar.blood
++++ b/compiler/check/expr/scalar.blood
+@@ -715,7 +715,10 @@ pub struct OrdCall { path: blood.SlotPath, op: u64, form: blood.SigOp, t: blood.
+ priv fn ord_op_call(env: Env, mut s: State, c: OrdCall, locals: Vec<u32>, ret: blood.TyId) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let e = evidence_wired(env, mut s, c.path, c.t, wiring_op(c.reach, c.op), c.at)?
+     let args: Vec<CArg> = []
+-    for k in 0..locals.len() { args.push(v_carg(s, v_local_use(mut s, locals[k], [], s.b.g.locals.rows[locals[k].to_u64()].ty, c.origin), c.form.params[k].binder)) }
++    for k in 0..locals.len() {
++        let arg = v_local_use(mut s, locals[k], [], s.b.g.locals.rows[locals[k].to_u64()].ty, c.origin)
++        args.push(v_carg(s, arg, c.form.params[k].binder))
++    }
+     v_call(env, mut s, blood.Callee.Op { slot: c.path.slots[0], op: c.op.to_u32() }, args, [], [c.t], [e], ret, c.origin)?
+ }
+ 
+diff --git a/compiler/check/infer_tests.blood b/compiler/check/infer_tests.blood
+index 92f48133..5ce22ea0 100644
+--- a/compiler/check/infer_tests.blood
++++ b/compiler/check/infer_tests.blood
+@@ -172,7 +172,8 @@ test "a variable is a TyNode.Infer node in the body's table, interned once" {
+     assert f.types.nodes[blood.Ordinal.index(t)] is blood.TyNode.Infer { var } && var == v
+     assert tfx_ty(mut f, blood.TyNode.Infer { var: v }) == t && InferTable.ty_of(f.inf, v) == t
+     let open = tfx_ty(mut f, blood.TyNode.Slice { elem: t })
+-    assert types_hold_infer(f.types, open) && !types_hold_infer(f.types, tfx_u64(mut f))
++    let u64_ty = tfx_u64(mut f)
++    assert types_hold_infer(f.types, open) && !types_hold_infer(f.types, u64_ty)
+ }
+ 
+ test "InferTable occurs check rejects direct and indirect infinite cycles" {
+diff --git a/compiler/check/pattern.blood b/compiler/check/pattern.blood
+index 01c3d6fc..ec42ba8c 100644
+--- a/compiler/check/pattern.blood
++++ b/compiler/check/pattern.blood
+@@ -301,7 +301,10 @@ priv fn pat_literal(env: Env, mut s: State, lit: std.meta.Literal, place: PatPla
+     let base_ty = pat_scalar_test_ty(env, mut s, place.t, at)?
+     let n = pat_node(s.b.g.types, base_ty, at)?
+     if lit is std.meta.Literal.Str { value } {
+-        if !(n is blood.TyNode.Str) { fail reject_mismatch(s.b.g.types, at, ty(mut s, blood.TyNode.Str, at)?, base_ty) }
++        if !(n is blood.TyNode.Str) {
++            let str_ty = ty(mut s, blood.TyNode.Str, at)?
++            fail reject_mismatch(s.b.g.types, at, str_ty, base_ty)
++        }
+         PatPlan { normalized: Pat.Ctor { ctor: Ctor.Bytes { text: value.clone() }, args: [] },
+             rows: [PatRow { tests: [PatTest { place: place.clone(), op: PatTestOp.Text { value: value.clone(), ty: base_ty } }], slots: [] }] }
+     } else {
+diff --git a/compiler/check/rule7_l1b_tests.blood b/compiler/check/rule7_l1b_tests.blood
+index 42808198..db905ca2 100644
+--- a/compiler/check/rule7_l1b_tests.blood
++++ b/compiler/check/rule7_l1b_tests.blood
+@@ -634,3 +634,74 @@ fn wipe(mut v: Vec<u64>) -> u64 { v.count = 0u64; 1u64 }
+     assert r7_seal_last("last_push_wipe_q", push_wipe_q) == ""
+     assert pw_bytes == pwq_bytes && pw_hash == pwq_hash && pw_ops == pwq_ops
+ }
++
++test "sibling read-borrow + later mut/move refuses (#917) while positive controls evaluate left-to-right" {
++    let hdr = """
++struct Bag { items: std.Vec<u64> }
++struct Split { a: std.Vec<u64>, b: std.Vec<u64> }
++fn add_vec(mut v: std.Vec<u64>) -> u64 { v.push(7u64); v.len() }
++fn consume_vec(move v: std.Vec<u64>) -> u64 { v.len() }
++fn vec_len(v: std.Vec<u64>, _added: u64) -> u64 { v.len() }
++fn vec_two(a: std.Vec<u64>, b: std.Vec<u64>) -> u64 { a.len() * 10u64 + b.len() }
++fn Bag.read_plus(b: Bag, x: u64) -> u64 { b.items.len() * 10u64 + x }
++fn add_bag(mut b: Bag) -> u64 { b.items.push(9u64); b.items.len() }
++fn bag_len(b: Bag, _added: u64) -> u64 { b.items.len() }
++fn mut_split_b(mut sp: Split) -> u64 { sp.b.push(2u64); sp.b.len() }
++fn split_disjoint(sp: Split, mut b: std.Vec<u64>) -> u64 { b.push(3u64); sp.a.len() * 10u64 + b.len() }
++fn clone_vec(v: std.Vec<u64>) -> std.Vec<u64> {
++    let out = std.Vec.new<u64>()
++    let n = v.len()
++    let i = 0u64
++    while i < n { out.push(std.buf.get(v.items, i)); i = i + 1u64 }
++    out
++}
++fn bump_u64(mut n: u64) -> u64 { n = n + 1u64; n }
++fn pair_u64(a: u64, b: u64) -> u64 { a * 10u64 + b }
++"""
++    // Negative #917 refusals across Vec, str, owned struct, method receiver, block mutation, slice base, and move.
++    let bad_vec = "${hdr}fn probe() -> u64 { let v = std.Vec.new<u64>(); vec_len(v, add_vec(mut v)) }\nfn entry() -> u64 { if false { let _ = probe() }; 0u64 }"
++    let bad_str = "fn grow(mut s: str) -> u64 { s = \"x\"; s.len }\nfn slen(s: str, _k: u64) -> u64 { s.len }\nfn probe() -> u64 { let s = \"\"; slen(s, grow(mut s)) }\nfn entry() -> u64 { if false { let _ = probe() }; 0u64 }"
++    let bad_bag = "${hdr}fn probe() -> u64 { let b = Bag { items: std.Vec.new<u64>() }; bag_len(b, add_bag(mut b)) }\nfn entry() -> u64 { if false { let _ = probe() }; 0u64 }"
++    let bad_recv = "${hdr}fn probe() -> u64 { let b = Bag { items: std.Vec.new<u64>() }; b.read_plus(add_bag(mut b)) }\nfn entry() -> u64 { if false { let _ = probe() }; 0u64 }"
++    let bad_blk = "${hdr}fn probe() -> u64 { let v = std.Vec.new<u64>(); vec_len(v, { v.push(7u64); 0u64 }) }\nfn entry() -> u64 { if false { let _ = probe() }; 0u64 }"
++    let bad_move = "${hdr}fn probe() -> u64 { let v = std.Vec.new<u64>(); vec_len(v, consume_vec(move v)) }\nfn entry() -> u64 { if false { let _ = probe() }; 0u64 }"
++    let bad_slice_base = "fn fill_arr(mut a: [u8; 4]) -> u64 { a[0u64] = 1u8; 2u64 }\nfn probe() -> u64 { let a: [u8; 4] = [0u8; 4]; a[0u64..fill_arr(mut a)].len }\nfn entry() -> u64 { if false { let _ = probe() }; 0u64 }"
++
++    assert r7_status(R7_STD, bad_vec) == "rejected aliased_call_arguments in r7.probe"
++    assert r7_status(R7_STD, bad_str) == "rejected aliased_call_arguments in r7.probe"
++    assert r7_status(R7_STD, bad_bag) == "rejected aliased_call_arguments in r7.probe"
++    assert r7_status(R7_STD, bad_recv) == "rejected aliased_call_arguments in r7.probe"
++    assert r7_status(R7_STD, bad_blk) == "rejected aliased_call_arguments in r7.probe"
++    assert r7_status(R7_STD, bad_move) == "rejected aliased_call_arguments in r7.probe"
++    assert r7_status(R7_STD, bad_slice_base) == "rejected live_view in r7.probe"
++
++    // Positive controls: runtime values verify left-to-right evaluation.
++    // - u64 scalar: pair_u64(n, bump_u64(mut n)) with n=5 -> 5*10 + 6 = 56
++    // - v.len(): pair_u64(v.len(), add_vec(mut v)) on empty v -> 0*10 + 1 = 1
++    // - clone_vec(v): vec_len(clone_vec(v), add_vec(mut v)) on 1-elem v -> 1 (not 2!)
++    // - disjoint fields: vec_len(sp.a, add_vec(mut sp.b)) + vec_len(sp.a, mut_split_b(mut sp)) + split_disjoint(sp, mut sp.b)
++    // - double read: vec_two(v, v) on 2-elem v -> 22
++    // - tuple: (v.len(), add_vec(mut v)) on 2-elem v -> (2, 3) -> 23
++    let ok_src = """
++${hdr}
++fn entry() -> u64 {
++    let n = 5u64
++    let r_u64 = pair_u64(n, bump_u64(mut n))
++    let v = std.Vec.new<u64>()
++    let r_len = pair_u64(v.len(), add_vec(mut v))
++    let r_cl = vec_len(clone_vec(v), add_vec(mut v))
++    let r_two = vec_two(v, v)
++    let tup = (v.len(), add_vec(mut v))
++    let r_tup = tup.0 * 10u64 + tup.1
++    let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }
++    sp.a.push(9u64)
++    let r_d1 = vec_len(sp.a, add_vec(mut sp.b))
++    let r_d2 = vec_len(sp.a, mut_split_b(mut sp))
++    let r_d3 = split_disjoint(sp, mut sp.b)
++    if r_u64 != 56u64 || r_len != 1u64 || r_cl != 1u64 || r_two != 22u64 || r_tup != 23u64 { return 0u64 }
++    if r_d1 != 1u64 || r_d2 != 1u64 || r_d3 != 13u64 { return 0u64 }
++    917u64
++}
++"""
++    assert r7_status(R7_STD, ok_src) == "ok 917"
++}
+diff --git a/compiler/derive/name.blood b/compiler/derive/name.blood
+index a52f0f98..84b12f70 100644
+--- a/compiler/derive/name.blood
++++ b/compiler/derive/name.blood
+@@ -46,7 +46,8 @@ pub fn derive_name(s: std.meta.Schema) -> std.meta.DerivePlan {
+             let arms: Vec<std.meta.MatchArm> = []
+             for v in variants { arms.push(name_arm(mut b, s, v)?) }
+             let x = std.meta.param(mut b, 0)
+-            std.meta.emit_one(b, "name", std.meta.OverflowMode.Default, quote { match $x { ..$arms } })
++            let body = quote { match $x { ..$arms } }
++            std.meta.emit_one(b, "name", std.meta.OverflowMode.Default, body)
+         } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+         _ => std.meta.DerivePlan.Refuse { field: "", reason: "blood.Name expects a non-linear enum" }
+     }
+@@ -71,7 +72,8 @@ pub fn derive_variant_name(s: std.meta.Schema) -> std.meta.DerivePlan {
+                 arms.push(std.meta.arm(mut b, pat, quote { $text }))
+             }
+             let x = std.meta.param(mut b, 0)
+-            std.meta.emit_one(b, "variant_name", std.meta.OverflowMode.Default, quote { match $x { ..$arms } })
++            let body = quote { match $x { ..$arms } }
++            std.meta.emit_one(b, "variant_name", std.meta.OverflowMode.Default, body)
+         }
+         _ => std.meta.DerivePlan.Refuse { field: "", reason: "blood.VariantName expects a non-linear enum" }
+     }
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index 95ec1d0e..f1335e6c 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -153,7 +153,7 @@ One writer or many readers, with **no lifetime syntax**: a place is a local or a
+ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`. `for x in move xs` items pass with or without `move`; sinks (`Vec.push`, `Map.insert`) store by `move`.
+ 
+ ## Rules (refusal)
+-1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`).
++1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`). A read argument stays read until the call: `f(p, g(mut p))` is refused; `let n = g(mut p)` first.
+ 2. `move s` is gone until reassigned (`use_after_move`). A field can move out alone; refill it before using the whole struct.
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+diff --git a/compiler/drive_core/why_summary.blood b/compiler/drive_core/why_summary.blood
+index 807ecbc9..fa31ef69 100644
+--- a/compiler/drive_core/why_summary.blood
++++ b/compiler/drive_core/why_summary.blood
+@@ -701,6 +701,10 @@ priv fn access_causal_clause(d: blood.Diag, pres: Option<blood.Presentation>) ->
+                 let verb = aliased_call_verb(d.args)
+                 Option<str>.Some("argument ${b + 1} $verb the same place argument ${a + 1} lends `mut` — pass two disjoint places, or `.clone()` the read side before the call")
+             }
++            (Option.Some(a), Option.None) if c.lender is Option.Some || c.borrow_expr is Option.Some => {
++                let what = match c.lender { Option.Some(l) => cause_local_word(c, l, pres), Option.None => "a place" }
++                Option<str>.Some("a later argument changes $what after this call took it as argument ${a + 1}${at_expr_note("read", c.borrow_expr)}, so the call would see the change — compute the later argument into a `let` before the call, or pass a `.clone()` as argument ${a + 1}")
++            }
+             _ => Option<str>.None
+         }
+         blood.Code.CallAliases => {
+diff --git a/compiler/drive_core/why_summary_tests.blood b/compiler/drive_core/why_summary_tests.blood
+index 916bef13..6cf9d09c 100644
+--- a/compiler/drive_core/why_summary_tests.blood
++++ b/compiler/drive_core/why_summary_tests.blood
+@@ -359,6 +359,10 @@ test "aliased_call_arguments summary guards empty args and preserves verb format
+ 
+     let with_verb = blood.Diag { code: blood.Code.AliasedCallArguments, site: blood.Site.Whole, args: [blood.DiagArg.Num { n: 0 }, blood.DiagArg.Num { n: 1 }, blood.DiagArg.Word { text: "reads" }] }
+     assert ws_message(with_verb).contains("argument 2 reads the same place argument 1 lends `mut`")
++
++    // `f(p, g(mut p))`: a later argument's own code changes what argument 1 already read.
++    let later = blood.Diag { code: blood.Code.AliasedCallArguments, site: blood.Site.Whole, args: [blood.DiagArg.Num { n: 0 }, blood.DiagArg.Word { text: "borrow_expr" }, blood.DiagArg.Num { n: 7 }] }
++    assert ws_message(later).contains("a later argument changes a place after this call took it as argument 1 (read at expr 7)")
+ }
+ 
+ priv fn ws_row(move d: blood.Diag) -> DiagRow {
+diff --git a/compiler/eval/interp_seq_tests.blood b/compiler/eval/interp_seq_tests.blood
+index 243c41b1..44dd0c30 100644
+--- a/compiler/eval/interp_seq_tests.blood
++++ b/compiler/eval/interp_seq_tests.blood
+@@ -1793,7 +1793,8 @@ test "interpreter sequence empties an owned buffer on buf_drop_from and refuses
+     // push allocates one: keeping the dead block's capacity would bill it a second time natively.
+     assert heap_cap(h, f.slots[0])? is Option.Some(0)
+     let clk = seq_clock(compiler.empty_module())
+-    assert heap_buf_len(h, heap_buf_push(mut h, f.slots[0], Val.Bits { bits: 7 }, mut clk, f)?)? == 1
++    let pushed = heap_buf_push(mut h, f.slots[0], Val.Bits { bits: 7 }, mut clk, f)?
++    assert heap_buf_len(h, pushed)? == 1
+     assert clk.allocs == 1
+     let again = heap_put(mut h, Cell.Buf { items: [Val.Bits { bits: 7 }] }); heap_set_cap(mut h, again, 1)?
+     f.slots = [again]
+diff --git a/compiler/eval/interp_tests.blood b/compiler/eval/interp_tests.blood
+index f15e3a54..b7588f57 100644
+--- a/compiler/eval/interp_tests.blood
++++ b/compiler/eval/interp_tests.blood
+@@ -744,7 +744,8 @@ test "a const batch arena restore keeps the slice an earlier const baked" {
+     let a = const_batch_value(m, mut b, 0, budget)?
+     assert interp_items(b.heap, a)? == [7]
+     assert eval_bits(const_batch_value(m, mut b, 1, budget)?)? == 5
+-    assert interp_items(b.heap, const_batch_value(m, mut b, 0, budget)?)? == [7]
++    let a2 = const_batch_value(m, mut b, 0, budget)?
++    assert interp_items(b.heap, a2)? == [7]
+ }
+ 
+ /// `const_batch` and `eval_trace_with` must honor the caller's `ptr_width` rather than defaulting
+diff --git a/compiler/llvm/body/values.blood b/compiler/llvm/body/values.blood
+index d7a404b6..e6c02584 100644
+--- a/compiler/llvm/body/values.blood
++++ b/compiler/llvm/body/values.blood
+@@ -216,7 +216,10 @@ pub fn push_store_aligned(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
+             if reg_borrows_slot(fe, src) && src.to_u64() < c.ownership.regs.len() && c.ownership.regs[src.to_u64()].borrowed && holds_inline_str(m, ty, mut memo.abi) { rehome_strs_at(mut out, mut fe, c, m, mut memo, ty, ptr, "%areg_$src")? }
+         }
+     } else if m.types[ty.to_u64()] is BirTypeNode.Unit { () }
+-    else if m.types[ty.to_u64()] is BirTypeNode.Bool { push_bool_store(mut out, fe, fe.frame.regs[src.to_u64()], ptr, dst_align, "%bz8_${fresh_tmp(mut fe)}") }
++    else if m.types[ty.to_u64()] is BirTypeNode.Bool {
++        let wide = "%bz8_${fresh_tmp(mut fe)}"
++        push_bool_store(mut out, fe, fe.frame.regs[src.to_u64()], ptr, dst_align, wide)
++    }
+     else { out.push("  store "); push_ty_fast(mut out, m, mut memo, ty); out.push(" "); out.push(fe.frame.regs[src.to_u64()]); out.push(", ptr "); out.push(ptr); out.push(", align "); out.push_u64(dst_align); push_inst_end(mut out, fe) }
+ }
+ 
+diff --git a/compiler/llvm/buf/resize.blood b/compiler/llvm/buf/resize.blood
+index 91914144..6004cf5f 100644
+--- a/compiler/llvm/buf/resize.blood
++++ b/compiler/llvm/buf/resize.blood
+@@ -273,7 +273,8 @@ priv fn push_buf_grow_u8(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule
+     }
+     emit_ir1(mut out, fe, "  br label %bgw_done_~n\nbgw_alloc_~:  %bgwdc_~n = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 ~0, i64 2)\n  %bgwgcov_~n = extractvalue { i64, i1 } %bgwdc_~n, 1\n  %bgwdcv_~n = extractvalue { i64, i1 } %bgwdc_~n, 0\n  %bgwsafe_~n = select i1 %bgwgcov_~n, i64 %bgwtgt_~n, i64 %bgwdcv_~n\n  %bgwgtc_~n = icmp ugt i64 %bgwtgt_~n, %bgwsafe_~n\n  %bgwbig_~n = select i1 %bgwgtc_~n, i64 %bgwtgt_~n, i64 %bgwsafe_~n\n  %bgwzcap_~n = icmp eq i64 ~0, 0\n  %bgwgc_~n = select i1 %bgwzcap_~n, i64 %bgwtgt_~n, i64 %bgwbig_~n\n", n, cap)
+     let site = rt_site(mut out, mut fe)
+-    let (sym, wide) = buf_rt_symbol(m, memo, "std.rt.buf_regrow_u8_val", type_size_align(m, mut memo.abi, elem).size, type_size_align(m, mut memo.abi, elem).align)?
++    let elem_sa = type_size_align(m, mut memo.abi, elem)
++    let (sym, wide) = buf_rt_symbol(m, memo, "std.rt.buf_regrow_u8_val", elem_sa.size, elem_sa.align)?
+     let data = rt_address(mut out, mut fe, uh)
+     let used_or_elem: str = if byte_buffer { used_ssa } else { ir_id("", bytes) }
+     emit_ir4(mut out, fe, "  %bgwv_~n = call fastcc { i64, i64, i64 } ~0(i64 ~1, i64 ~2, i64 ~3, i64 ", n, sym, data, len, cap)
+diff --git a/compiler/llvm/llvm_buf_check_tests.blood b/compiler/llvm/llvm_buf_check_tests.blood
+index 79a7ba6b..ae6cc0e3 100644
+--- a/compiler/llvm/llvm_buf_check_tests.blood
++++ b/compiler/llvm/llvm_buf_check_tests.blood
+@@ -907,7 +907,8 @@ test "clang -O3 folds push_buf_slice empty sentinel away in len-guarded loops wh
+         let fl = RcFlags { needs_zero: false, borrowed: false }
+         c.f.reg_types = [0, 0, 0]
+         c.ownership.regs = [fl, fl, fl]
+-        let cow_tag = memo_glue_tag(m, memo, glue_id(mut fe, c, m, mut memo.abi, 1), 1)?
++        let gid = glue_id(mut fe, c, m, mut memo.abi, 1)
++        let cow_tag = memo_glue_tag(m, memo, gid, 1)?
+         let p0 = BirPlace { root: 0, projections: [] }
+ 
+         c.f.slots[0].kind = BirSlotKind.ParamInout
+diff --git a/compiler/own/check.blood b/compiler/own/check.blood
+index 0b0bb94a..5a5678f4 100644
+--- a/compiler/own/check.blood
++++ b/compiler/own/check.blood
+@@ -26,6 +26,9 @@ pub enum Why {
+     Escape { local: Option<u32> = Option<u32>.None, lender: Option<u32> = Option<u32>.None, borrow_op: blood.cfg.OpId, binder: Option<u32> = Option<u32>.None }
+     /// Two call arguments that overlap, by position.
+     Args { first: u32, second: u32 }
++    /// A later argument's own code changing what argument `first` already read (`f(p, g(mut p))`):
++    /// who lent it, and the op that read it.
++    LaterEdit { first: u32, lender: Option<u32>, borrow_op: blood.cfg.OpId }
+     /// A `view` param moved out, through `local` when that is not the param itself.
+     ReadParam { param: u32, local: Option<u32> }
+     Worker { violation: blood.WorkerViolation }
+diff --git a/compiler/own/check/authority.blood b/compiler/own/check/authority.blood
+index 101b26f6..3450cff3 100644
+--- a/compiler/own/check/authority.blood
++++ b/compiler/own/check/authority.blood
+@@ -985,7 +985,9 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
+             if at.refill is Option.Some && !check_store_reaches_opaque(ctx.domains, at.path) { continue }
+             if !check_opaque_conflict(ctx.domains, ctx.flow, cur, li, at.path) { continue }
+         }
+-        if at.refill is Option.Some && check_through_handle(ctx.g, ctx.domains, ctx.mode, ctx.flow, li, at.path) { continue }
++        // A handle rebound while an argument still waits to be read (or written) through it sends the
++        // call to the new referent: the call reaches its places when it runs.
++        if at.refill is Option.Some && check_through_handle(ctx.g, ctx.domains, ctx.mode, ctx.flow, li, at.path) && check_pending_arg(ctx, at.id, li) is Option.None { continue }
+         if check_split_whole_rebind_clear(ctx.g, ctx.domains, ctx.flow, cur, li, at.path, overlapped) { continue }
+         let conflict = at.exclusive
+         if !conflict && meta.kind == blood.LoanKind.Mut {
+@@ -1010,7 +1012,9 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
+                 }
+             } else { Option.None }
+             let holder = check_arg_holds(ctx.g, ctx.domains, cur, at.id, li)
+-            if check_same_call(ctx.g, meta.site, at.id) || holder is Option.Some {
++            if check_pending_arg(ctx, at.id, li) is Option.Some(first) && (meta.kind == blood.LoanKind.View || at.refill is Option.Some) {
++                out.diags.push(CheckDiag { code: blood.Code.AliasedCallArguments, site: ctx.g.op_site(at.id), why: Why.LaterEdit { first, lender, borrow_op: meta.site } })
++            } else if check_same_call(ctx.g, meta.site, at.id) || holder is Option.Some {
+                 let arg_op: Option<blood.cfg.OpId> = match at.site { Option.Some { value: s } => Option.Some { value: ctx.g.use_site(s).op }, Option.None => Option.None }
+                 let other_op: Option<blood.cfg.OpId> = match holder { Option.Some { value: blood.cfg.Arg.Site { site: s } } => Option.Some { value: ctx.g.use_site(s).op }, _ => Option.None }
+                 out.diags.push(CheckDiag { code: blood.Code.CallAliases, site: ctx.g.op_site(at.id), why: Why.CallLoan { lender, borrow_op: meta.site, arg_op, other_op } })
+@@ -1030,6 +1034,21 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
+         }
+     }
+ }
++/// The position of the argument that holds loan `li` until its call runs, when `at` is not that
++/// call but part of a later argument: `f(p, g(mut p))` changes `p` after `f` took it. A method's
++/// receiver is argument 0.
++priv fn check_pending_arg(ctx: CheckBodyCtx, at: blood.cfg.OpId, li: u64) -> Option<u32> {
++    for ui in 0..ctx.g.uses.rows.len() {
++        let u = ctx.g.uses.rows[ui]
++        let consumer = ctx.mode.rpo.use_consumer[ui]
++        if !(u.how is blood.cfg.Use.View || u.how is blood.cfg.Use.Mut) || consumer == u.op || consumer == at { continue }
++        if !(ctx.flow.loans.use_loan[ui] is Option.Some(loan) && blood.Ordinal.index(loan) == li) { continue }
++        let blood.cfg.Op.Call { args, .. } = ctx.g.ops.rows[blood.Ordinal.index(consumer)] else { continue }
++        for ai in 0..args.len() { if args[ai] is blood.cfg.Arg.Site { site } && blood.Ordinal.index(site) == ui { return Option.Some(ai.to_u32()) } }
++    }
++    Option.None
++}
++
+ /// Whether the borrow made at `borrow` and the access at `at` meet as one call's arguments: a
+ /// closure passed to the call `at` (`take(mut x, || x)`), or two closures passed to one call
+ /// (`take_two(|| { x = 1 }, || x)`). Such a conflict is the call's aliasing (`CallAliases`).
+diff --git a/compiler/own/check/calls.blood b/compiler/own/check/calls.blood
+index 64ba74d4..feaaa1fd 100644
+--- a/compiler/own/check/calls.blood
++++ b/compiler/own/check/calls.blood
+@@ -45,13 +45,26 @@ priv fn check_heap_args(g: blood.cfg.Cfg, d: BodyDomains, oracle: CalleeOracle,
+     let out: Vec<u64> = []
+     if g.ops.rows[blood.Ordinal.index(id)] is blood.cfg.Op.Call { callee: blood.Callee.Local } { return out }
+     if check_arg_binder(g, oracle, id, ai, args.len()) == blood.Binder.Move { return out }
++    let ai_base = flow_arg_path(g, d, args[ai])
+     for aj in 0..args.len() {
+-        if aj == ai || check_arg_binder(g, oracle, id, aj, args.len()) != blood.Binder.Mut { continue }
++        if aj == ai { continue }
++        let jb = check_arg_binder(g, oracle, id, aj, args.len())
++        if jb != blood.Binder.Mut && jb != blood.Binder.View { continue }
+         let blood.cfg.Arg.Site { site } = args[aj] else { continue }
+         let loan = flow.loans.use_loan[blood.Ordinal.index(site)] ?? continue
+         let root = flow_arg_path(g, d, args[aj]) ?? continue
+         if path_handle(d, root) != HandleKind.Storage { continue }
+-        if check_paths_apart(d, root, reads[ai], writes[aj]) && check_paths_apart(d, root, writes[ai], writes[aj]) {
++        let apart = if jb == blood.Binder.Mut {
++            check_paths_apart(d, root, reads[ai], writes[aj]) && check_paths_apart(d, root, writes[ai], writes[aj])
++        } else {
++            match ai_base {
++                Option.Some(ab) => ab != root && !own_path_covers(d.tree, ab, root)
++                    && check_paths_apart(d, root, reads[ai], reads[aj])
++                    && check_paths_apart(d, root, writes[ai], reads[aj])
++                Option.None => false
++            }
++        }
++        if apart {
+             compiler.ensure_vec(mut out, flow.slabs.loan_words_stride.to_u64(), 0u64)
+             own_set(mut out, 0, blood.Ordinal.index(loan))
+         }
+diff --git a/compiler/own/check/closures.blood b/compiler/own/check/closures.blood
+index eaa903f4..a2e4eccf 100644
+--- a/compiler/own/check/closures.blood
++++ b/compiler/own/check/closures.blood
+@@ -567,6 +567,7 @@ priv fn check_unmap_diag(d: CheckDiag, ci: u32, order: Vec<blood.LocalId>) -> Ch
+             arg_op,
+             other_op,
+         }
++        Why.LaterEdit { first, lender, borrow_op } => Why.LaterEdit { first, lender: check_unmap_local_opt(lender, order), borrow_op }
+         Why.Escape { local, lender, borrow_op, binder } => Why.Escape {
+             local: check_unmap_local_opt(local, order),
+             lender: check_unmap_local_opt(lender, order),
+diff --git a/compiler/own/diag.blood b/compiler/own/diag.blood
+index fd99d920..42daa502 100644
+--- a/compiler/own/diag.blood
++++ b/compiler/own/diag.blood
+@@ -92,7 +92,7 @@ priv fn diag_why_local(w: Why) -> Option<u32> {
+ 
+ priv fn diag_lender(w: Why) -> Option<u32> {
+     match w {
+-        Why.Loan { lender } | Why.CallLoan { lender } | Why.Escape { lender, .. } => lender
++        Why.Loan { lender } | Why.CallLoan { lender } | Why.Escape { lender, .. } | Why.LaterEdit { lender, .. } => lender
+         _ => Option<u32>.None
+     }
+ }
+@@ -108,7 +108,7 @@ priv fn diag_view_holder(w: Why) -> Option<u32> {
+ priv fn diag_borrow(g: blood.cfg.Cfg, w: Why, holder: Option<u32>) -> Option<blood.cfg.OpId> {
+     match w {
+         Why.Loan { borrow_op: Option.Some(value) } => Option.Some(value)
+-        Why.CallLoan { borrow_op } | Why.Escape { borrow_op, .. } => Option.Some(borrow_op)
++        Why.CallLoan { borrow_op } | Why.Escape { borrow_op, .. } | Why.LaterEdit { borrow_op, .. } => Option.Some(borrow_op)
+         _ => diag_binding(g, holder)
+     }
+ }
+@@ -184,6 +184,10 @@ priv fn render_diag_in(g: blood.cfg.Cfg, op_g: blood.cfg.Cfg, from_closure: bool
+         blood.Code.AliasedCallArguments => if d.why is Why.Args { first, second } {
+             args.push(blood.DiagArg.Num { n: first.to_u64() })
+             args.push(blood.DiagArg.Num { n: second.to_u64() })
++        } else if d.why is Why.LaterEdit { first, .. } {
++            args.push(blood.DiagArg.Num { n: first.to_u64() })
++            diag_local(mut args, "lender", pres_lender)
++            diag_origin(op_g, mut args, "borrow_expr", diag_borrow(op_g, d.why, Option.None))
+         }
+         blood.Code.CannotMutateImmutableBorrow => if local is .Some(raw_p) {
+             if pres_local is .Some(p) {
+diff --git a/compiler/own/live.blood b/compiler/own/live.blood
+index 644bc648..8d16f1ce 100644
+--- a/compiler/own/live.blood
++++ b/compiler/own/live.blood
+@@ -144,7 +144,7 @@ priv fn live_reserved_sites(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult)
+         let own = d.type_own[blood.Ordinal.index(g.places.rows[pi].ty)]
+         let ci = blood.Ordinal.index(mode.rpo.use_consumer[ui])
+         let holder = own.holds_ref || own.is_scope_frame || own.is_task
+-        out[ui] = u.how == blood.cfg.Use.Mut || (u.how == blood.cfg.Use.Move && holder)
++        out[ui] = u.how == blood.cfg.Use.View || u.how == blood.cfg.Use.Mut || (u.how == blood.cfg.Use.Move && holder)
+             || own_place_indexes(g, u.place) || g.places.rows[pi].root is blood.cfg.Root.Temp || holder
+             || g.ops.rows[ci] is blood.cfg.Op.Make || (u.how == blood.cfg.Use.Value && !(g.ops.rows[ci] is blood.cfg.Op.Call))
+     }
+diff --git a/compiler/own/live_tests.blood b/compiler/own/live_tests.blood
+index b3533519..17bea345 100644
+--- a/compiler/own/live_tests.blood
++++ b/compiler/own/live_tests.blood
+@@ -1825,3 +1825,101 @@ test "variant_known_with reuses BFS scratch cleanly across early exits, cycles,
+     }
+     assert saw_cycle_true && saw_cycle_false
+ }
++
++test "own live #917: read-borrowed argument or receiver reserves its loan across sibling mutations while keeping positive controls accepted" {
++    let hdr = """
++namespace p917;
++struct Bag { items: std.Vec<u64> }
++struct Split { a: std.Vec<u64>, b: std.Vec<u64> }
++fn add_vec(mut v: std.Vec<u64>) -> u64 { std.Vec.push<u64>(mut v, 7u64); v.len() }
++fn take_vec(move v: std.Vec<u64>) -> u64 { v.len() }
++fn vec_len(v: std.Vec<u64>, _x: u64) -> u64 { v.len() }
++fn vec_two(a: std.Vec<u64>, b: std.Vec<u64>) -> u64 { a.len() + b.len() }
++fn vec_mut(v: std.Vec<u64>, mut w: std.Vec<u64>) -> u64 { std.Vec.push<u64>(mut w, 1u64); v.len() + w.len() }
++fn add_str(mut s: str) -> u64 { s = std.text.concat(s, "x"); s.len }
++fn str_len(s: str, _x: u64) -> u64 { s.len }
++fn str_two(a: str, b: str) -> u64 { a.len + b.len }
++fn add_bag(mut b: Bag) -> u64 { std.Vec.push<u64>(mut b.items, 9u64); b.items.len() }
++fn bag_len(b: Bag, _x: u64) -> u64 { b.items.len() }
++fn Bag.read_plus(b: Bag, x: u64) -> u64 { b.items.len() + x }
++fn mut_split_a(mut sp: Split) -> u64 { std.Vec.push<u64>(mut sp.a, 1u64); sp.a.len() }
++fn mut_split_b(mut sp: Split) -> u64 { std.Vec.push<u64>(mut sp.b, 2u64); sp.b.len() }
++fn split_len(sp: Split, _x: u64) -> u64 { sp.a.len() + sp.b.len() }
++fn split_disjoint_call(sp: Split, mut b: std.Vec<u64>) -> u64 { std.Vec.push<u64>(mut b, 3u64); sp.a.len() + b.len() }
++fn split_overlap_call(sp: Split, mut a: std.Vec<u64>) -> u64 { std.Vec.push<u64>(mut a, 3u64); sp.a.len() + a.len() }
++fn split_whole_pair(sp: Split, mut sp2: Split) -> u64 { std.Vec.push<u64>(mut sp2.b, 3u64); sp.a.len() }
++fn slice_len(s: [u64], _x: u64) -> u64 { s.len }
++fn elem_str_len(s: str, _x: u64) -> u64 { s.len }
++fn add_str_vec(mut v: std.Vec<str>) -> u64 { std.Vec.push<str>(mut v, "z"); v.len() }
++fn bump_u64(mut n: u64) -> u64 { n = n + 1u64; n }
++fn pair_u64(a: u64, b: u64) -> u64 { a * 10u64 + b }
++fn one_len(v: std.Vec<u64>) -> u64 { v.len() }
++@derive(Copy)
++struct Pt { x: u64, y: u64 }
++struct Held { at: Pt, n: u64 }
++fn bump_pt(mut p: Pt) -> u64 { p.x = p.x + 1u64; p.x }
++fn bump_held(mut h: Held) -> u64 { h.at.x = h.at.x + 1u64; h.at.x }
++fn pt_two(p: Pt, n: u64) -> u64 { p.x * 10u64 + n }
++fn pt_mid(a: u64, p: Pt, n: u64) -> u64 { a + p.x + n }
++fn pt_own(move p: Pt, n: u64) -> u64 { p.x + n }
++fn Pt.with(p: Pt, n: u64) -> u64 { p.x + n }
++fn poke(mut p: Pt, n: u64) -> u64 { p.x = p.x + n; p.x }
++"""
++    // Negative cases: sibling argument mutates or moves an earlier read-borrowed owner/field/receiver.
++    let refused: Vec<(str, str, str)> = [
++        ("vec_mut_arg", "fn f() -> u64 { let v = std.Vec.new<u64>(); vec_len(v, add_vec(mut v)) }", "aliased_call_arguments"),
++        ("str_mut_arg", "fn f() -> u64 { let s = \"\"; str_len(s, add_str(mut s)) }", "aliased_call_arguments"),
++        ("struct_mut_arg", "fn f() -> u64 { let b = Bag { items: std.Vec.new<u64>() }; bag_len(b, add_bag(mut b)) }", "aliased_call_arguments"),
++        ("field_then_whole_mut_same", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; vec_len(sp.a, mut_split_a(mut sp)) }", "aliased_call_arguments"),
++        ("whole_then_field_mut", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; split_len(sp, add_vec(mut sp.a)) }", "aliased_call_arguments"),
++        ("method_read_receiver", "fn f() -> u64 { let b = Bag { items: std.Vec.new<u64>() }; b.read_plus(add_bag(mut b)) }", "aliased_call_arguments"),
++        ("block_push", "fn f() -> u64 { let v = std.Vec.new<u64>(); vec_len(v, { std.Vec.push<u64>(mut v, 7u64); 0u64 }) }", "aliased_call_arguments"),
++        ("block_reassign", "fn f() -> u64 { let s = \"a\"; str_len(s, { s = \"b\"; 0u64 }) }", "aliased_call_arguments"),
++        ("later_move", "fn f() -> u64 { let v = std.Vec.new<u64>(); vec_len(v, take_vec(move v)) }", "aliased_call_arguments"),
++        ("slice_first", "fn f(mut s: [u64]) -> u64 { let dummy = 0u64; slice_len(s, { s = []; dummy }) }", "aliased_call_arguments"),
++        ("elem_first", "fn f() -> u64 { let v = std.Vec.new<str>(); std.Vec.push<str>(mut v, \"a\"); elem_str_len(v.items[0u64], add_str_vec(mut v)) }", "live_view"),
++        ("copy_struct", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; pt_two(p, bump_pt(mut p)) }", "aliased_call_arguments"),
++        ("copy_struct_receiver", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; p.with(bump_pt(mut p)) }", "aliased_call_arguments"),
++        ("copy_struct_chain", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; p.with(p.with(bump_pt(mut p))) }", "aliased_call_arguments"),
++        ("copy_struct_block", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; pt_two(p, { p.x = 9u64; 5u64 }) }", "aliased_call_arguments"),
++        ("copy_struct_middle", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; pt_mid(0u64, p, bump_pt(mut p)) }", "aliased_call_arguments"),
++        ("copy_struct_field_of_whole", "fn f() -> u64 { let h = Held { at: Pt { x: 1u64, y: 2u64 }, n: 0u64 }; pt_two(h.at, bump_held(mut h)) }", "aliased_call_arguments"),
++        ("array_element", "fn f() -> u64 { let a: [Pt; 2] = [Pt { x: 1u64, y: 2u64 }, Pt { x: 3u64, y: 4u64 }]; pt_two(a[0u64], bump_pt(mut a[0u64])) }", "aliased_call_arguments"),
++        ("copy_param", "fn f(mut p: Pt) -> u64 { pt_two(p, bump_pt(mut p)) }", "aliased_call_arguments"),
++        // The place an argument names is reached when the call runs, so a handle in it stays put too.
++        ("view_rebound", "fn f(a: Pt, b: Pt) -> u64 { let r: view Pt = a; pt_two(r, { r = b; 7u64 }) }", "aliased_call_arguments"),
++        ("slice_element_rebound", "fn f(a: [Pt], b: [Pt]) -> u64 { let s = a; pt_two(s[0u64], { s = b; 7u64 }) }", "aliased_call_arguments"),
++        ("mut_slice_element_rebound", "fn f(mut a: [Pt], mut b: [Pt]) -> u64 { poke(mut a[0u64], { a = b; 5u64 }) }", "aliased_call_arguments"),
++        ("direct_same_call", "fn f() -> u64 { let v = std.Vec.new<u64>(); vec_mut(v, mut v) }", "aliased_call_arguments"),
++        ("same_call_overlap_field", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; split_overlap_call(sp, mut sp.a) }", "aliased_call_arguments"),
++        ("same_call_whole_pair", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; split_whole_pair(sp, mut sp) }", "live_view"),
++    ]
++    for (name, body, want) in refused {
++        let got = probe_verdict(compile_probe("${hdr}${body}", ".f")?)
++        std.r#test.assert_msg(got == want, "$name: $got, want $want")
++    }
++
++    // Positive controls: scalars, finished calls (`v.len()`), disjoint fields (Rule 4 & Rule 5),
++    // same-call disjoint field summary (`split_disjoint_call(sp, mut sp.b)`), double read (`f(v, v)`),
++    // tuple `(one_len(v), add_vec(mut v))`, and mutation inside arg 0 before borrowing.
++    let accepted: Vec<(str, str)> = [
++        ("u64_scalar", "fn f() -> u64 { let n = 5u64; pair_u64(n, bump_u64(mut n)) }"),
++        ("len_before_mut", "fn f() -> u64 { let v = std.Vec.new<u64>(); pair_u64(v.len(), add_vec(mut v)) }"),
++        ("disjoint_fields", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; vec_len(sp.a, add_vec(mut sp.b)) }"),
++        ("rule5_mut_other_field", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; vec_len(sp.a, mut_split_b(mut sp)) }"),
++        ("same_call_disjoint_summary", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; split_disjoint_call(sp, mut sp.b) }"),
++        ("double_read_vec", "fn f() -> u64 { let v = std.Vec.new<u64>(); vec_two(v, v) }"),
++        ("double_read_str", "fn f() -> u64 { let s = \"hi\"; str_two(s, s) }"),
++        ("tuple_finished_call", "fn f() -> u64 { let v = std.Vec.new<u64>(); let t = (one_len(v), add_vec(mut v)); t.0 + t.1 }"),
++        ("copy_struct_moved", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; pt_own(p, bump_pt(mut p)) }"),
++        ("copy_struct_field_value", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; pair_u64(p.x, bump_pt(mut p)) }"),
++        ("copy_struct_sibling", "fn f() -> u64 { let h = Held { at: Pt { x: 1u64, y: 2u64 }, n: 0u64 }; pt_two(h.at, bump_u64(mut h.n)) }"),
++        ("copy_struct_edited_first", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; pair_u64(bump_pt(mut p), p.x) }"),
++        ("other_place", "fn f() -> u64 { let p = Pt { x: 1u64, y: 2u64 }; let q = Pt { x: 1u64, y: 2u64 }; pt_two(p, bump_pt(mut q)) }"),
++        ("mutate_inside_arg0_before_read", "fn f() -> u64 { let v = std.Vec.new<u64>(); vec_len({ std.Vec.push<u64>(mut v, 1u64); v }, 0u64) }"),
++    ]
++    for (name, body) in accepted {
++        let got = probe_verdict(compile_probe("${hdr}${body}", ".f")?)
++        std.r#test.assert_msg(got == "accepted", "$name: $got")
++    }
++}
+diff --git a/compiler/own/plan_diag_tests.blood b/compiler/own/plan_diag_tests.blood
+index 64722159..9c9d6ac5 100644
+--- a/compiler/own/plan_diag_tests.blood
++++ b/compiler/own/plan_diag_tests.blood
+@@ -190,6 +190,7 @@ test "own diagnostics cover borrowing escape and worker evidence shapes" {
+     let cases: Vec<(CheckDiag, u64)> = [
+         (CheckDiag { code: blood.Code.LiveView, site: blood.Site.Whole, why: Why.Loan { local: Option.Some(0u32), lender: Option<u32>.None, view_holder: Option.Some(1u32), borrow_op: Option.Some(op) } }, 6),
+         (CheckDiag { code: blood.Code.CallAliases, site: blood.Site.Whole, why: Why.CallLoan { lender: Option.Some(0u32), borrow_op: op, arg_op: Option.Some(op), other_op: Option.Some(op) } }, 8),
++        (CheckDiag { code: blood.Code.AliasedCallArguments, site: blood.Site.Whole, why: Why.LaterEdit { first: 1, lender: Option.Some(0u32), borrow_op: op } }, 5),
+         (CheckDiag { code: blood.Code.AliasedLoopSource, site: blood.Site.Whole, why: Why.Loan { local: Option<u32>.None, lender: Option.Some(0u32), view_holder: Option<u32>.None, borrow_op: Option.Some(op) } }, 4),
+         (CheckDiag { code: blood.Code.MovedReadParam, site: blood.Site.Whole, why: Why.ReadParam { param: 0, local: Option<u32>.None } }, 3),
+         (CheckDiag { code: blood.Code.MutPlaceEmpty, site: blood.Site.Whole, why: Why.Local { local: 0 } }, 2),
+diff --git a/compiler/own/probes_tests.blood b/compiler/own/probes_tests.blood
+index eccf48ad..dbeb0c5a 100644
+--- a/compiler/own/probes_tests.blood
++++ b/compiler/own/probes_tests.blood
+@@ -290,6 +290,7 @@ test "own probe I: operator operand value held while later operands run" {
+     let di = build_body_domains(pi.cfg, pi.env)?
+     assert di.blocks_count >= 1
+     let nonstr = compile_probe("namespace p; fn equal(a: buf<u64>, b: buf<u64>) -> bool { std.buf_len(a) == std.buf_len(b) }\nfn pin_buffer(mut w: buf<u64>) -> bool { equal({ w }, { w = std.buf_new<u64>(); std.buf_new<u64>() }) }", ".pin_buffer")?
++    assert probe_verdict(nonstr) == "aliased_call_arguments"
+     probe_evaluated_operand(mut nonstr)?
+     let nd = build_body_domains_with(nonstr.cfg, nonstr.env, nonstr.callees)?
+     assert nd.view_slots.len() > 0
+@@ -301,7 +302,8 @@ test "own probe I: operator operand value held while later operands run" {
+ priv fn probe_flow(p: ProbeBody) -> FlowResult fails { blood.Unsupported } {
+     let d = build_body_domains_with(p.cfg, p.env, p.callees)?
+     let m = build_mode(p.cfg, p.env, d)?
+-    solve_flow(p.cfg, p.env, d, m, build_callee_oracle(p.cfg, p.env, mut d, p.callees, Option<blood.FactsSig>.None, [])?)?
++    let oracle = build_callee_oracle(p.cfg, p.env, mut d, p.callees, Option<blood.FactsSig>.None, [])?
++    solve_flow(p.cfg, p.env, d, m, oracle)?
+ }
+ 
+ priv fn probe_standing_at_field_fill(p: ProbeBody) -> u64 fails { blood.Unsupported } {
+diff --git a/compiler/prove/domain/check.blood b/compiler/prove/domain/check.blood
+index 8cc5c756..dda7a48a 100644
+--- a/compiler/prove/domain/check.blood
++++ b/compiler/prove/domain/check.blood
+@@ -4,7 +4,8 @@ namespace blood.prove;
+ @inline priv fn vb_check_place_min_len(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction, mut pool: BirPool, mut env: BirEnv, mode: Mode, state: compiler.BirPlace, min_len: u64, bounds: compiler.Bounds, bi: u32, ii: u32) -> Option<(compiler.BirPlace, compiler.Bounds)> fails { ProofInvalid } {
+     let np = vb_check_place(types, f, mut pool, mut env, mode, state, bi, ii)?
+     let nb = if vb_want(mode, bounds) {
+-        let ok = vb_len_at_least(env.facts, vb_place_len(types, f, mut pool, mut env, state), min_len)
++        let plen = vb_place_len(types, f, mut pool, mut env, state)
++        let ok = vb_len_at_least(env.facts, plen, min_len)
+         vb_bounds(mode, bounds, ok, bi, ii, ProofSite.WordBounds)?
+     } else { bounds }
+     if np is Option.Some || vb_upgraded_b(mode, bounds, nb) { .Some((np ?? state.clone(), nb)) } else { .None }
+diff --git a/compiler/prove/verify_bir_tests.blood b/compiler/prove/verify_bir_tests.blood
+index fd40a3b8..9a318ef8 100644
+--- a/compiler/prove/verify_bir_tests.blood
++++ b/compiler/prove/verify_bir_tests.blood
+@@ -6203,15 +6203,18 @@ test "CCall ABI enforces R3 soundness invariants" {
+     m.enums[m.enums.len() - 1].align = 8u32
+     let many_u: Vec<compiler.BirVariantDef> = [compiler.BirVariantDef { name: "V$i", fields: [], field_ranges: [] } for i: u64 in 0..129]
+     let (_, fe_over_ty) = vt_ccall_add_enum(mut m, "vt.r3.fe_over", move many_u, .Tag { tag: .I8 })
++    let s_fe_ok = vt_ccall_add_slice(mut m, fe_ok_ty)
++    let s_fe_al = vt_ccall_add_slice(mut m, fe_al_ty)
++    let s_fe_over = vt_ccall_add_slice(mut m, fe_over_ty)
+     assert vt_ccall_place_conv(m, .Int(.U8), fe_ok_ty, .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, fe_ok_ty), .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_fe_ok, .Read) is .None
+     assert vt_ccall_place_conv(m, .Int(.U8), fe_al_ty, .Read) is .Some(.ParamType)
+     assert vt_ccall_place_conv(m, .ScalarPtr { scalar: .U8, nullable: false }, fe_al_ty, .Inout) is .Some(.ParamType)
+     assert vt_ccall_ret(m, .Int(.U8), fe_al_ty) is .Some(.ReturnType)
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, fe_al_ty), .Read) is .Some(.ParamType)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_fe_al, .Read) is .Some(.ParamType)
+     assert vt_ccall_place_conv(m, .Int(.U8), fe_def_al_ty, .Read) is .Some(.ParamType)
+     assert vt_ccall_place_conv(m, .Int(.I8), fe_over_ty, .Read) is .Some(.ParamType)
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, fe_over_ty), .Read) is .Some(.ParamType)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_fe_over, .Read) is .Some(.ParamType)
+ 
+     // 7. Depth-17 array rejection (depth-16 scalar leaves allowed, matching foreign.blood) & writable nullable SlicePtr with foreign tags (bool / enum / struct-with-bool).
+     let d16 = VT_U8
+@@ -6219,8 +6222,10 @@ test "CCall ABI enforces R3 soundness invariants" {
+         let nxt = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Array { elem: d16, len: 1 }); d16 = nxt
+     }
+     let d17 = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Array { elem: d16, len: 1 })
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d16), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d17), .Read) is .Some(.ParamType)
++    let s_r3_d16 = vt_ccall_add_slice(mut m, d16)
++    let s_r3_d17 = vt_ccall_add_slice(mut m, d17)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_r3_d16, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_r3_d17, .Read) is .Some(.ParamType)
+     for tagged_elem in [VT_BOOL, arr_bool_ty, fe_ok_ty, c_bool_ty] {
+         let sl = vt_ccall_add_slice(mut m, tagged_elem)
+         let opt_sl = vt_ccall_add_opt(mut m, "vt.r3.optsl", sl)
+@@ -6399,12 +6404,18 @@ test "CCall ABI enforces R4 soundness invariants" {
+     }
+     let d17 = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Array { elem: d16, len: 1 })
+     let d15_st = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Array { elem: d14_st, len: 1 })
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d16), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d16_bool), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d14_st), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d17), .Read) is .Some(.ParamType)
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d16_simd), .Read) is .Some(.ParamType)
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d15_st), .Read) is .Some(.ParamType)
++    let s_d16 = vt_ccall_add_slice(mut m, d16)
++    let s_d16_bool = vt_ccall_add_slice(mut m, d16_bool)
++    let s_d14_st = vt_ccall_add_slice(mut m, d14_st)
++    let s_d17 = vt_ccall_add_slice(mut m, d17)
++    let s_d16_simd = vt_ccall_add_slice(mut m, d16_simd)
++    let s_d15_st = vt_ccall_add_slice(mut m, d15_st)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_d16, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_d16_bool, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_d14_st, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_d17, .Read) is .Some(.ParamType)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_d16_simd, .Read) is .Some(.ParamType)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s_d15_st, .Read) is .Some(.ParamType)
+ }
+ 
+ test "CCall ABI enforces R5 soundness invariants" {
+@@ -6562,14 +6573,22 @@ test "CCall ABI enforces R5 soundness invariants" {
+     let d15_st = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Array { elem: d14_st, len: 1 })
+     let d15_en = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Array { elem: d14_en, len: 1 })
+     let d16_simd = m.types.len().to_u32(); m.types.push(compiler.BirTypeNode.Array { elem: d15_simd, len: 1 })
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d14_st), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d14_sta), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d14_en), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d15_simd), .Read) is .None
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d15_st), .Read) is .Some(.ParamType)
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d14_sts), .Read) is .Some(.ParamType)
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d15_en), .Read) is .Some(.ParamType)
+-    assert vt_ccall_place_conv(m, .Slice { writable: false }, vt_ccall_add_slice(mut m, d16_simd), .Read) is .Some(.ParamType)
++    let s5_d14_st = vt_ccall_add_slice(mut m, d14_st)
++    let s5_d14_sta = vt_ccall_add_slice(mut m, d14_sta)
++    let s5_d14_en = vt_ccall_add_slice(mut m, d14_en)
++    let s5_d15_simd = vt_ccall_add_slice(mut m, d15_simd)
++    let s5_d15_st = vt_ccall_add_slice(mut m, d15_st)
++    let s5_d14_sts = vt_ccall_add_slice(mut m, d14_sts)
++    let s5_d15_en = vt_ccall_add_slice(mut m, d15_en)
++    let s5_d16_simd = vt_ccall_add_slice(mut m, d16_simd)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d14_st, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d14_sta, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d14_en, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d15_simd, .Read) is .None
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d15_st, .Read) is .Some(.ParamType)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d14_sts, .Read) is .Some(.ParamType)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d15_en, .Read) is .Some(.ParamType)
++    assert vt_ccall_place_conv(m, .Slice { writable: false }, s5_d16_simd, .Read) is .Some(.ParamType)
+ }
+ 
+ test "CCall ABI enforces R6 soundness invariants" {
+diff --git a/compiler/query/scc.blood b/compiler/query/scc.blood
+index db60e7c4..faa64e2d 100644
+--- a/compiler/query/scc.blood
++++ b/compiler/query/scc.blood
+@@ -407,10 +407,12 @@ fn settled_groups(mut cache: Cache, mut wave: Wave, members: Vec<blood_core.Prod
+             let memo = read_memo(mut cache, probe)? ?? fail CacheFault.Invariant
+             for read in memo.reads {
+                 let .Output { task, .. } = cache.ordinals.observation(read)? else { continue }
+-                scc_note_dep(cache, wave, member_set, task_product(mut cache, task.to_u64())?, mut best, mut unknown)
++                let dep = task_product(mut cache, task.to_u64())?
++                scc_note_dep(cache, wave, member_set, dep, mut best, mut unknown)
+             }
+             for peer in memo.peers {
+-                scc_note_dep(cache, wave, member_set, task_product(mut cache, peer.task.to_u64())?, mut best, mut unknown)
++                let dep = task_product(mut cache, peer.task.to_u64())?
++                scc_note_dep(cache, wave, member_set, dep, mut best, mut unknown)
+             }
+         }
+         // As in `store_ticket`: an unranked provider hides its own providers.
+diff --git a/compiler/resolve/quote_lower.blood b/compiler/resolve/quote_lower.blood
+index e6c9b1f1..9daf2906 100644
+--- a/compiler/resolve/quote_lower.blood
++++ b/compiler/resolve/quote_lower.blood
+@@ -506,14 +506,16 @@ pub fn ql_build(mut c: Ctx, mut r: QlRun, at: blood.TextSpan, builder: str, args
+ /// A fresh `let list: std.Vec<elem> = []`.
+ pub fn ql_list(mut c: Ctx, mut r: QlRun, at: blood.TextSpan, elem: str) -> str {
+     let empty = ql_node(mut c, at, blood.SurfaceExprKind.List { items: [] })
+-    ql_save(c, mut r, empty, Option.Some { value: ql_applied(mut c, at, "std.Vec", elem) })
++    let ty = ql_applied(mut c, at, "std.Vec", elem)
++    ql_save(c, mut r, empty, Option.Some { value: ty })
+ }
+ 
+ /// A fresh `let none: std.Option<elem> = std.Option.None`: the let's type gives check the
+ /// type argument a bare `std.Option.None` lacks.
+ pub fn ql_none(mut c: Ctx, mut r: QlRun, at: blood.TextSpan, elem: str) -> str {
+     let none = ql_path(mut c, r, at, "std.Option.None")
+-    ql_save(c, mut r, none, Option.Some { value: ql_applied(mut c, at, "std.Option", elem) })
++    let ty = ql_applied(mut c, at, "std.Option", elem)
++    ql_save(c, mut r, none, Option.Some { value: ty })
+ }
+ 
+ /// The type `outer<elem>`.
+diff --git a/compiler/resolve/resolve_tests.blood b/compiler/resolve/resolve_tests.blood
+index c0c1f87c..cde59f5f 100644
+--- a/compiler/resolve/resolve_tests.blood
++++ b/compiler/resolve/resolve_tests.blood
+@@ -256,7 +256,8 @@ test "a std/ file is the std realm only under Std trust, and a compiler/ file on
+ /// the payload is one local read at the level the pattern bound (pain row 98).
+ test "resolve control while binds a condition payload in the loop body" {
+     let f = fixture("namespace t; fn f(o: Option<u64>) -> u64 { while o is Option.Some { value } { break value } }", ["std.Option"])?
+-    let d = fixture_seal(f, expr(mut f.c, f.scope, f.body)?)?
++    let root = expr(mut f.c, f.scope, f.body)?
++    let d = fixture_seal(f, root)?
+     assert match d.exprs[0] { std.meta.ExprNode.TailLoop { .. } => true, _ => false }
+     let n: u64 = 0
+     for x in d.exprs { if x is std.meta.ExprNode.Local { name } && name == "v1" { n = n + 1 } }
+diff --git a/docs/features/examples/ownership-spec/r7_no.blood b/docs/features/examples/ownership-spec/r7_no.blood
+new file mode 100644
+index 00000000..7e230b64
+--- /dev/null
++++ b/docs/features/examples/ownership-spec/r7_no.blood
+@@ -0,0 +1,6 @@
++namespace spec_r7_no;
++/// `aliased_call_arguments`: `total` would read `p` after `bump` changed it.
++pub struct P { n: u64, name: str }
++fn bump(mut p: P) -> u64 { p.n = p.n + 1; p.n }
++fn total(p: P, extra: u64) -> u64 { p.n + extra }
++pub fn late(mut p: P) -> u64 { total(p, bump(mut p)) }
+diff --git a/docs/features/ownership-spec.md b/docs/features/ownership-spec.md
+index 683bcacf..f48fac27 100644
+--- a/docs/features/ownership-spec.md
++++ b/docs/features/ownership-spec.md
+@@ -72,8 +72,10 @@ is still used is `live_view`. **Assigning `r.n` changes your local copy and leav
+ `v`. The first argument must be a local, a `mut` parameter or a field of one. An element such as `xs[0]`,
+ or a `mut` argument in a later position, is locked from the start, so later arguments can't change it.
+ 
+-Passing the same place twice, once as `mut`, is `call_aliases` or `aliased_call_arguments`.
+-([`r7`](examples/ownership-spec/r7.blood))
++Passing the same place twice, once as `mut`, is `call_aliases` or `aliased_call_arguments`. So is changing
++a place an earlier argument already reads: in `f(p, g(mut p))`, `f` would see what `g` did. Run `g` first:
++`let n = g(mut p)`. A plain number is copied when it's read, so `f(p.n, g(mut p))` is fine.
++([`r7`](examples/ownership-spec/r7.blood), [`r7_no`](examples/ownership-spec/r7_no.blood))
+ 
+ ### 8. A `mut` place can be empty for a while
+ 
+diff --git a/docs/guide/ownership.md b/docs/guide/ownership.md
+index 5b485118..35871ffa 100644
+--- a/docs/guide/ownership.md
++++ b/docs/guide/ownership.md
+@@ -17,7 +17,7 @@ One writer or many readers, with **no lifetime syntax**: a place is a local or a
+ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`. `for x in move xs` items pass with or without `move`; sinks (`Vec.push`, `Map.insert`) store by `move`.
+ 
+ ## Rules (refusal)
+-1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`).
++1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`). A read argument stays read until the call: `f(p, g(mut p))` is refused; `let n = g(mut p)` first.
+ 2. `move s` is gone until reassigned (`use_after_move`). A field can move out alone; refill it before using the whole struct.
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+diff --git a/docs/package.blood b/docs/package.blood
+index 161c49a8..c4a56861 100644
+--- a/docs/package.blood
++++ b/docs/package.blood
+@@ -9,5 +9,5 @@ Package {
+         Batch { name: "doc-examples", marks: [.Leaf], include: ["docs/features/examples/*.blood"] }
+         Batch { name: "tests", marks: [.Test, .Leaf], include: ["docs/guide/*.blood"] }
+     ]
+-    unloaded: ["docs/features/examples/*/*refus*", "docs/features/examples/ownership-spec/r1_no.blood", "docs/features/examples/ownership-spec/r2.blood", "docs/features/examples/ownership-spec/r3.blood", "docs/features/examples/ownership-spec/r6.blood", "docs/features/examples/ownership-spec/r8.blood", "docs/features/examples/ownership-spec/r9.blood", "docs/features/examples/ownership-spec/r10_no.blood", "docs/features/examples/ownership-spec/r11.blood", "docs/features/examples/ownership-spec/r12_no.blood", "docs/features/examples/ownership-spec/r13_no.blood", "docs/features/examples/ownership-spec/k_closure.blood", "docs/features/examples/ownership-spec/k_field_view.blood", "docs/features/examples/ownership-spec/k_vec.blood"]
++    unloaded: ["docs/features/examples/*/*refus*", "docs/features/examples/ownership-spec/*_no.blood", "docs/features/examples/ownership-spec/r2.blood", "docs/features/examples/ownership-spec/r3.blood", "docs/features/examples/ownership-spec/r6.blood", "docs/features/examples/ownership-spec/r8.blood", "docs/features/examples/ownership-spec/r9.blood", "docs/features/examples/ownership-spec/r11.blood", "docs/features/examples/ownership-spec/k_closure.blood", "docs/features/examples/ownership-spec/k_field_view.blood", "docs/features/examples/ownership-spec/k_vec.blood"]
+ }
+diff --git a/pkg/abi/bridge_derive.blood b/pkg/abi/bridge_derive.blood
+index 0f509df3..f8a5e391 100644
+--- a/pkg/abi/bridge_derive.blood
++++ b/pkg/abi/bridge_derive.blood
+@@ -169,7 +169,7 @@ priv fn plan(s: std.meta.Schema, d: Dialect, member: str) -> std.meta.DerivePlan
+             _ => false
+         }
+         let text = decl(s, d)?; let b = std.meta.builder(s); let body = quote { $text }
+-        if is_define { std.meta.define(b, [], std.meta.push_ty(mut b, std.meta.TyNode.Str), body) }
++        if is_define { let str_ty = std.meta.push_ty(mut b, std.meta.TyNode.Str); std.meta.define(b, [], str_ty, body) }
+         else { std.meta.emit_one(b, member, std.meta.OverflowMode.Default, body) }
+     } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+ }
+@@ -534,7 +534,7 @@ priv fn swift_plan(s: std.meta.Schema) -> std.meta.DerivePlan {
+     try {
+         let text = swift_decl(s)?; let b = std.meta.builder(s); let body = quote { $text }
+         let is_fn = std.meta.def_info(s, s.target).shape is std.meta.DefShape.Fn { .. }
+-        if is_fn { std.meta.define(b, [], std.meta.push_ty(mut b, std.meta.TyNode.Str), body) }
++        if is_fn { let str_ty = std.meta.push_ty(mut b, std.meta.TyNode.Str); std.meta.define(b, [], str_ty, body) }
+         else { std.meta.emit_one(b, "swift_decl", std.meta.OverflowMode.Default, body) }
+     } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+ }
+diff --git a/pkg/abi/foreign_derive_tests.blood b/pkg/abi/foreign_derive_tests.blood
+index 11cb8c08..d9cbdefa 100644
+--- a/pkg/abi/foreign_derive_tests.blood
++++ b/pkg/abi/foreign_derive_tests.blood
+@@ -130,7 +130,8 @@ pub fn derive_crossings(s: std.meta.Schema) -> std.meta.DerivePlan {
+     }
+     let b = std.meta.builder(s)
+     let body = quote { $lines }
+-    std.meta.define(b, [], std.meta.push_ty(mut b, std.meta.TyNode.Str), body)
++    let str_ty = std.meta.push_ty(mut b, std.meta.TyNode.Str)
++    std.meta.define(b, [], str_ty, body)
+ }
+ 
+ test "shared foreign ABI corpus runs every signature through abi.derive_c" {
+diff --git a/pkg/grpc/status.blood b/pkg/grpc/status.blood
+index a2f16777..e9f1ae07 100644
+--- a/pkg/grpc/status.blood
++++ b/pkg/grpc/status.blood
+@@ -309,11 +309,13 @@ priv fn status_msg_encode_long(bytes: [u8], first: u64, limit: u64) -> std.bytes
+ priv fn encode_status_message_escaped_str(bytes: [u8], first: u64, limit: u64) -> str {
+     if bytes.len <= 21u64 {
+         let tmp: [u8; 64] = [0u8; 64]
+-        return std.text.from_utf8_lossy(tmp[0u64..status_msg_encode_into(bytes, first, limit, mut tmp)])
++        let len: u64 = status_msg_encode_into(bytes, first, limit, mut tmp)
++        return std.text.from_utf8_lossy(tmp[0u64..len])
+     }
+     if bytes.len <= 64u64 {
+         let tmp: [u8; 192] = [0u8; 192]
+-        return std.text.from_utf8_lossy(tmp[0u64..status_msg_encode_into(bytes, first, limit, mut tmp)])
++        let len: u64 = status_msg_encode_into(bytes, first, limit, mut tmp)
++        return std.text.from_utf8_lossy(tmp[0u64..len])
+     }
+     status_msg_encode_long(bytes, first, limit).into_str_lossy()
+ }
+@@ -327,7 +329,8 @@ priv fn encode_status_message_vec(message: str) -> Vec<u8> {
+     if first == n { return metadata_vec_copy(bytes) }
+     if n <= 64u64 {
+         let tmp: [u8; 192] = [0u8; 192]
+-        return metadata_vec_copy(tmp[0u64..status_msg_encode_into(bytes, first, limit, mut tmp)])
++        let len: u64 = status_msg_encode_into(bytes, first, limit, mut tmp)
++        return metadata_vec_copy(tmp[0u64..len])
+     }
+     status_msg_encode_long(bytes, first, limit).into_vec()
+ }
+@@ -400,11 +403,13 @@ pub fn decode_status_message(raw: [u8]) -> str {
+     if pos == n { return std.text.from_utf8_lossy(raw) }
+     if n <= 64u64 {
+         let tmp: [u8; 64] = [0u8; 64]
+-        return std.text.from_utf8_lossy(tmp[0u64..decode_status_message_into(raw, pos, mut tmp)])
++        let len: u64 = decode_status_message_into(raw, pos, mut tmp)
++        return std.text.from_utf8_lossy(tmp[0u64..len])
+     }
+     if n <= 256u64 {
+         let tmp: [u8; 256] = [0u8; 256]
+-        return std.text.from_utf8_lossy(tmp[0u64..decode_status_message_into(raw, pos, mut tmp)])
++        let len: u64 = decode_status_message_into(raw, pos, mut tmp)
++        return std.text.from_utf8_lossy(tmp[0u64..len])
+     }
+     let decoded_opt: Option<Vec<u8>> = try {
+         .Some(std.enc.percent_decode_bytes(raw)?)
+diff --git a/pkg/proto/limits_tests.blood b/pkg/proto/limits_tests.blood
+index e17be41f..1ba8586a 100644
+--- a/pkg/proto/limits_tests.blood
++++ b/pkg/proto/limits_tests.blood
+@@ -561,9 +561,9 @@ test "alternating message and group nesting shares exact max_depth budget" {
+ 
+     // max_depth 3 fails DepthLimit when scanning group 4 inside depth-3 reader c3.
+     let r3 = Reader.new(data, Options { max_depth: 3 })?
+-    let c1b = r3.child(data, lim_next(mut r3, data)?)?
+-    let gb = c1b.group(data, lim_next(mut c1b, data)?)?
+-    let c3b = gb.child(data, lim_next(mut gb, data)?)?
++    let f_r3 = lim_next(mut r3, data)?; let c1b = r3.child(data, f_r3)?
++    let f_c1b = lim_next(mut c1b, data)?; let gb = c1b.group(data, f_c1b)?
++    let f_gb = lim_next(mut gb, data)?; let c3b = gb.child(data, f_gb)?
+     let err: Option<Fault> = try { let _ = c3b.next(data)?; Option.None } catch { e => Option.Some(e.fault) }
+     assert err == Option.Some(Fault.DepthLimit { max: 3u64 })
+ }
+\ No newline at end of file
+diff --git a/pkg/proto/wire_tests.blood b/pkg/proto/wire_tests.blood
+index 11d34767..5c806802 100644
+--- a/pkg/proto/wire_tests.blood
++++ b/pkg/proto/wire_tests.blood
+@@ -264,14 +264,16 @@ test "overlong 10-byte varints, keys, and length-prefix boundaries conform to wi
+     let b128: Vec<u8> = Vec.filled<u8>(131u64, 0x61u8)
+     b128[0] = 0x0au8; b128[1] = 0x80u8; b128[2] = 0x01u8
+     let r128 = Reader.new(b128.view_of(), Options.standard())?
+-    assert r128.bytes_view(b128.view_of(), next_field(mut r128, b128.view_of())?)?.len() == 128u64
++    let f128 = next_field(mut r128, b128.view_of())?
++    assert r128.bytes_view(b128.view_of(), f128)?.len() == 128u64
+     assert parse_error(b128.view_of()[0..130], Options.standard()) == Option.Some(Error {
+         at: 1, fault: Fault.LengthOutOfBounds { length: 128u64, remaining: 127u64 },
+     })
+     let b16k: Vec<u8> = Vec.filled<u8>(16_386u64, 0x62u8)
+     b16k[0] = 0x0au8; b16k[1] = 0xffu8; b16k[2] = 0x7fu8
+     let r16k = Reader.new(b16k.view_of(), Options.standard())?
+-    assert r16k.bytes_view(b16k.view_of(), next_field(mut r16k, b16k.view_of())?)?.len() == 16_383u64
++    let f16k = next_field(mut r16k, b16k.view_of())?
++    assert r16k.bytes_view(b16k.view_of(), f16k)?.len() == 16_383u64
+ }
+ 
+ priv fn wire_assert_bad_utf8(payload: [u8], tail: [u8], want_at: u64) fails { Error } {
+@@ -303,7 +305,8 @@ test "UTF-8 validation stops at field boundary and checks Unicode scalar boundar
+     // Valid boundary scalars: U+D7FF, U+E000, U+10FFFF.
+     let ok: [u8] = [0x0au8, 0x0au8, 0xedu8, 0x9fu8, 0xbfu8, 0xeeu8, 0x80u8, 0x80u8, 0xf4u8, 0x8fu8, 0xbfu8, 0xbfu8]
+     let r = Reader.new(ok, Options.standard())?
+-    let s = r.string(ok, next_field(mut r, ok)?)?
++    let f = next_field(mut r, ok)?
++    let s = r.string(ok, f)?
+     assert s.len() == 10u64
+ }
+ 
+@@ -522,14 +525,14 @@ test "reader next fast path eof boundaries and writer bytes exact capacity" {
+     let wire = w.finish()
+     let d = wire.view_of()
+     let r = Reader.new(d, Options.standard())?
+-    assert r.uint32(d, next_field(mut r, d)?)? == 150u32
+-    assert r.string(d, next_field(mut r, d)?)? == ""
+-    assert r.bytes(d, next_field(mut r, d)?)?.len() == 0u64
+-    assert r.uint64(d, next_field(mut r, d)?)? == 0x0100_0000_0000_0000u64
+-    assert r.uint64(d, next_field(mut r, d)?)? == 0xffff_ffff_ffff_ffffu64
+-    assert r.uint64(d, next_field(mut r, d)?)? == 0x7fff_ffff_ffff_ffffu64
+-    assert r.bytes(d, next_field(mut r, d)?)?.len() == 128u64
+-    assert r.uint32(d, next_field(mut r, d)?)? == 16_383u32
++    let f0 = next_field(mut r, d)?; assert r.uint32(d, f0)? == 150u32
++    let f1 = next_field(mut r, d)?; assert r.string(d, f1)? == ""
++    let f2 = next_field(mut r, d)?; assert r.bytes(d, f2)?.len() == 0u64
++    let f3 = next_field(mut r, d)?; assert r.uint64(d, f3)? == 0x0100_0000_0000_0000u64
++    let f4 = next_field(mut r, d)?; assert r.uint64(d, f4)? == 0xffff_ffff_ffff_ffffu64
++    let f5 = next_field(mut r, d)?; assert r.uint64(d, f5)? == 0x7fff_ffff_ffff_ffffu64
++    let f6 = next_field(mut r, d)?; assert r.bytes(d, f6)?.len() == 128u64
++    let f7 = next_field(mut r, d)?; assert r.uint32(d, f7)? == 16_383u32
+     assert r.next(d)? is Option.None
+ 
+     // Error offsets through next_slow fallback: zero tags (1B & 2B overlong), truncated 2B varint, 1B-short 2B LD, SWAR b9 overflow.
+@@ -568,7 +571,8 @@ test "reader next fast path eof boundaries and writer bytes exact capacity" {
+         assert we.out.cap() == c0 && we.out.len() == c0
+         let wd = we.out.view_of()
+         let wr = Reader.new(wd[c0 - need..c0], Options.standard())?
+-        assert wr.uint64(wd[c0 - need..c0], next_field(mut wr, wd[c0 - need..c0])?)? == val
++        let wf_next = next_field(mut wr, wd[c0 - need..c0])?
++        assert wr.uint64(wd[c0 - need..c0], wf_next)? == val
+     }
+ }
+ 
+diff --git a/pkg/tar/header/pax.blood b/pkg/tar/header/pax.blood
+index 2e534f40..24af3c77 100644
+--- a/pkg/tar/header/pax.blood
++++ b/pkg/tar/header/pax.blood
+@@ -327,7 +327,8 @@ priv fn build_pax_local_into_512(h: Header, path_is_ascii: bool, split: u64, mut
+     if h.size > MAX_OCTAL_SIZE { p = put_pax_u64_at(mut dst, p, b"size", h.size); if p == std.u64.MAX { return (p, 0u64) }; cnt += 1u64 }
+     if h.mtime_nsec != 0u32 || h.mtime < 0 || h.mtime > MAX_OCTAL_SIZE.to_i64() {
+         let tb: [u8; 32] = [0u8; 32]
+-        p = put_pax_kv_at(mut dst, p, BLOCK_SIZE, b"mtime", tb[0..fmt_pax_time_buf(mut tb, h.mtime, h.mtime_nsec)])
++        let tn: u64 = fmt_pax_time_buf(mut tb, h.mtime, h.mtime_nsec)
++        p = put_pax_kv_at(mut dst, p, BLOCK_SIZE, b"mtime", tb[0..tn])
+         if p == std.u64.MAX { return (p, 0u64) }; cnt += 1u64
+     }
+     if h.uid > MAX_OCTAL_UID { p = put_pax_u64_at(mut dst, p, b"uid", h.uid); if p == std.u64.MAX { return (p, 0u64) }; cnt += 1u64 }
+diff --git a/pkg/ui/slab_tests.blood b/pkg/ui/slab_tests.blood
+index a63509f2..e7ed79c2 100644
+--- a/pkg/ui/slab_tests.blood
++++ b/pkg/ui/slab_tests.blood
+@@ -1417,9 +1417,11 @@ test "Style.with_* chains preserve base immutability, Insets.unset, literal equa
+     let id_base = v.style(base)
+     assert !id_chain.is_none() && id_chain == id_lit && id_chain != id_base
+     let nan_bits = std.f32.from_bits(0x7fc0_0000)
+-    let san = v.lookup_style(v.style(ui.Style { hover_opacity: .Some(-0.5), pressed_opacity: .Some(2.0), ..plain }))
++    let sid_clamp = v.style(ui.Style { hover_opacity: .Some(-0.5), pressed_opacity: .Some(2.0), ..plain })
++    let san = v.lookup_style(sid_clamp)
+     assert san.hover_opacity == .Some(0.0) && san.pressed_opacity == .Some(1.0)
+-    let san_nan = v.lookup_style(v.style(ui.Style { hover_opacity: .Some(nan_bits), pressed_opacity: .Some(nan_bits) }))
++    let sid_nan = v.style(ui.Style { hover_opacity: .Some(nan_bits), pressed_opacity: .Some(nan_bits) })
++    let san_nan = v.lookup_style(sid_nan)
+     assert san_nan.hover_opacity == .Some(0.0) && san_nan.pressed_opacity == .Some(0.0)
+     assert v.style(ui.Style {}).is_none()
+     assert std.mem.size_of<ui.Style>() == 424u64 && std.mem.size_of<ui.StyleId>() == 4u64
+diff --git a/std/meta/name.blood b/std/meta/name.blood
+index 4da64d56..3dd5b994 100644
+--- a/std/meta/name.blood
++++ b/std/meta/name.blood
+@@ -71,7 +71,8 @@ pub fn std.meta.derive_name(s: std.meta.Schema) -> std.meta.DerivePlan {
+                 arms.push(name_arm(mut b, s, variants[i])?)
+             }
+             let x: std.meta.Expr = std.meta.param(mut b, 0)
+-            std.meta.emit_one(b, "name", std.meta.OverflowMode.Default, quote { match $x { ..$arms } })
++            let body: std.meta.Expr = quote { match $x { ..$arms } }
++            std.meta.emit_one(b, "name", std.meta.OverflowMode.Default, body)
+         } catch {
+             std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+         },
+diff --git a/std/sys/ip.blood b/std/sys/ip.blood
+index 12b85f0c..f368575b 100644
+--- a/std/sys/ip.blood
++++ b/std/sys/ip.blood
+@@ -206,7 +206,8 @@ pub fn std.sys.Ipv6Addr.octets(ip: std.sys.Ipv6Addr) -> [u8; 16] {
+ pub fn std.sys.Ipv6Addr.text(ip: std.sys.Ipv6Addr) -> str {
+     if ip.hi == 0u64 && ip.lo <= 1u64 { return if ip.lo == 0u64 { "::" } else { "::1" } }
+     let buf: [u8; 48] = [0u8; 48]
+-    raw_str_view(buf[0u64..ip_fmt_v6_into(ip, mut buf)])
++    let n: u64 = ip_fmt_v6_into(ip, mut buf)
++    raw_str_view(buf[0u64..n])
+ }
+ 
+ impl std.Show for std.sys.Ipv6Addr {
+diff --git a/std/text/fmt.blood b/std/text/fmt.blood
+index f07385d4..cbfb0659 100644
+--- a/std/text/fmt.blood
++++ b/std/text/fmt.blood
+@@ -861,7 +861,8 @@ pub fn std.text.fmt_quoted(x: str) -> str {
+             return raw_str_view(tmp[0u64..n + 2u64])
+         };
+         let tmp: [u8; 96] = [0u8; 96];
+-        return raw_str_view(tmp[0u64..quote_small_escaped(bs, n, first, mut tmp)])
++        let len: u64 = quote_small_escaped(bs, n, first, mut tmp);
++        return raw_str_view(tmp[0u64..len])
+     };
+     if n <= 62u64 {
+         let bs: [u8] = x;
+diff --git a/std/time.blood b/std/time.blood
+index dd59e226..689498ea 100644
+--- a/std/time.blood
++++ b/std/time.blood
+@@ -766,7 +766,8 @@ priv fn date_sso(d: std.time.Date) -> str {
+         std.bytes.store_u64_le_slice(mut buf, 8u64, wd)
+         raw_str_view(buf[0u64..10u64])
+     } else {
+-        raw_str_view(buf[0u64..write_date_into(mut buf, 0u64, d)])
++        let len: u64 = write_date_into(mut buf, 0u64, d)
++        raw_str_view(buf[0u64..len])
+     }
+ }
+ 
+diff --git a/std/url/idna.blood b/std/url/idna.blood
+index cf9ff095..4497e84a 100644
+--- a/std/url/idna.blood
++++ b/std/url/idna.blood
+@@ -429,7 +429,8 @@ priv fn punycode_decode_bytes(bs: [u8], max_out: u64) -> str fails { std.Malform
+         let sc: [u32; 64] = [0u32; 64]
+         let slen: u64 = punycode_decode_core(bs, basic_end, pos, max_out, mut sc)?
+         let ub: [u8; 256] = [0u8; 256]
+-        return raw_str_view(ub[0u64..url_encode_utf8_scalars(sc, slen, mut ub, 0u64)])
++        let un: u64 = url_encode_utf8_scalars(sc, slen, mut ub, 0u64)
++        return raw_str_view(ub[0u64..un])
+     }
+     punycode_decode_heap(bs, basic_end, pos, max_out)?
+ }
+-- 
+2.52.0.windows.1
+
