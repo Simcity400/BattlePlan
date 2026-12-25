@@ -364,6 +364,8 @@ equipment.TechnologySharingFaction	0x18	0x18	recorder-linux/src/native/game/dipl
 equipment.TechnologySharingFaction	0x30	0x30	recorder-linux/src/native/game/diplomacy/factions.rs:195
 equipment.TechnologySharingFaction	0x48	0x48	recorder-linux/src/native/game/diplomacy/factions.rs:186
 equipment.WarGoalType	0x8	0x8	recorder-linux/src/native/game/diplomacy/goals.rs:20
+events.ANNEX_SCOPE_ABOVE	0xa0	0x0	hoi4:0xd7d7d3
+events.ANNEX_SCOPE_BELOW	0x0	0x158	hoi4:0xd7d7d3
 events.CountryExperienceStatus	0x8	0x8	recorder-linux/src/native/game/experience.rs:25
 events.CountryExperienceStatus	0x10	0x10	engine-events/src/ccountry_experience_status.rs:8
 events.CountryExperienceStatus	0x18	0x18	recorder-linux/src/native/game/experience.rs:30
@@ -444,10 +446,10 @@ events.EventScope	0x90	0x90	engine-events/src/cevent_scope.rs:18
 events.EventScope	0x98	0x98	engine-events/src/cevent_scope.rs:18
 events.EventScope	0xa0	0xa0	engine-events/src/cevent_scope.rs:19
 events.EventScope	0xa8	0xa8	engine-events/src/cevent_scope.rs:12
-events.EventWindowSites	0x30	0x3d0	hoi4:0x28b5e93
 events.EventWindowSites	0x60	0x60	recorder-linux/src/native/game/feed/dispatch/presentation.rs:11
 events.EventWindowSites	0x68	0x68	recorder-linux/src/native/game/feed/dispatch/presentation.rs:12
 events.EventWindowSites	0x70	0x70	recorder-linux/src/native/game/feed/dispatch/presentation.rs:13
+events.EventWindowStack	0x30	0x3d0	hoi4:0x28b5e93
 events.FIRED_BUCKETS_AT	0x8	0x8	engine-events/src/script_event_registry.rs:13
 events.FIRED_BUCKET_COUNT_AT	0x4	0x4	engine-events/src/script_event_registry.rs:12
 events.FIRED_NEXT_AT	0x8	0x8	engine-events/src/script_event_registry.rs:15
@@ -527,6 +529,10 @@ events.TargetedDecision	0x30	0x30	recorder-linux/src/native/game/politics/decisi
 events.TimedDecision	0x10	0x10	recorder-linux/src/native/game/feed/effects.rs:31
 events.TimedDecision	0x18	0x18	engine-decisions/src/ctimed_decision.rs:7
 events.TimedDecision	0x1c	0x1c	recorder-linux/src/native/game/politics/decisions.rs:159
+events.WAR_FRAME_CALLER_AT	0x4a8	0x218	hoi4:0xae058d
+events.WAR_FRAME_RETURNS_AT	0x1d8	0x1b8	hoi4:0xacf66d
+events.WAR_FRAME_RETURNS_AT	0x448	0x1b8	hoi4:0xacf66d
+events.WAR_FRAME_STATUS_AT	0x438	0x198	hoi4:0xacf668
 fuel.COUNTRY_MODIFIERS	0x5b8	0x5b0	recorder-linux/src/native/game/modifiers.rs:14
 fuel.CountryFuelStatus	0x8	0x8	engine-fuel/src/ccountry_fuel_status.rs:9
 fuel.CountryFuelStatus	0x10	0x10	engine-fuel/src/ccountry_fuel_status.rs:10
@@ -1210,6 +1216,7 @@ object	events.DecisionRuntime.REMOVAL_PASS_ACTIVE	events.DecisionStatus
 object	events.DecisionRuntime.REMOVE_REQUESTED	events.TargetedDecision
 object	events.DecisionStatus.RANDOM_ITEM_	events.DecisionRandomItem
 object	events.Event.OPTION_TRIGGER_COUNT	events.EventOption
+object	events.EventWindowSites.PICTURE_KEY_FROM_STACK	events.EventWindowStack
 object	events.PartyLeaderMutations	equipment.PoliticalParty
 object	events.PeaceAction.RATIO	events.PeaceTakeNavy
 object	events.PeaceAction.SHIP	events.PeaceTakeNavy
