@@ -1,0 +1,276 @@
+/// The changes of one column behind a snapshot, or behind the part of an epoch before.
+namespace record.write
+
+const VALUE_BYTES: u64 = 8
+
+/// Steps that mostly fit into 32 bits.
+struct Steps {
+    priv near: Vec<i32>
+    /// The steps that don't. Each has the mark `FAR` in `near`.
+    priv far: Vec<i64>
+}
+
+priv const FAR: i32 = std.i32.MIN
+
+priv fn Steps.new() -> Steps { Steps { near: [], far: [] } }
+
+@inline
+priv fn Steps.push(mut steps: Steps, step: i64) {
+    if step > FAR.to_i64() && step <= std.i32.MAX.to_i64() {
+        steps.near.push(step.to_i32())
+    } else {
+        steps.near.push(FAR)
+        steps.far.push(step)
+    }
+}
+
+fn Steps.all(steps: Steps) -> Vec<i64> {
+    let all: Vec<i64> = Vec.with_capacity(steps.near.len())
+    let next: u64 = 0
+    for near in steps.near {
+        if near == FAR {
+            all.push(steps.far[next])
+            next += 1
+        } else {
+            all.push(near.to_i64())
+        }
+    }
+    all
+}
+
+/// Changes hour by hour, and within an hour by row.
+pub struct ChangeRun {
+    /// The hour that they all come after.
+    after: i32
+    /// Every hour with changes, and where its changes end.
+    hours: Vec<i32>
+    ends: Vec<u32>
+    rows: Vec<u32>
+    /// The state after each change. Empty as long as all of them are values.
+    states: Vec<record.file.State>
+    /// How far a number moved, from 0 when there was none before. The reason of a missing cell. 0 for all else.
+    steps: Steps
+    /// For each value of a bytes column: how much of the value before stays in front and at the end, and what is new between.
+    edits: std.bytes.Bytes
+}
+
+pub fn ChangeRun.after(hour: i32) -> ChangeRun { ChangeRun { after: hour, hours: [], ends: [], rows: [], states: [], steps: Steps.new(), edits: std.bytes.Bytes.new() } }
+
+/// The same with room for so many changes, and for so many bytes of edits.
+fn ChangeRun.with_room(hour: i32, changes: u64, edits: u64) -> ChangeRun {
+    let steps = Steps { near: Vec.with_capacity(changes), far: [] }
+    ChangeRun { rows: Vec.with_capacity(changes), steps, edits: std.bytes.Bytes.with_capacity(edits), ..ChangeRun.after(hour) }
+}
+
+pub fn ChangeRun.len(run: ChangeRun) -> u64 { run.rows.len() }
+
+pub fn ChangeRun.is_empty(run: ChangeRun) -> bool { run.rows.is_empty() }
+
+/// The memory that the changes take.
+pub fn ChangeRun.bytes(run: ChangeRun) -> u64 {
+    8 * run.hours.len() + 8 * run.rows.len() + run.states.len() + 8 * run.steps.far.len() + run.edits.len()
+}
+
+@inline
+fn ChangeRun.state(run: ChangeRun, at: u64) -> record.file.State { if run.states.is_empty() { .Value } else { run.states[at] } }
+
+/// All states, one a change.
+fn ChangeRun.all_states(run: ChangeRun) -> Vec<record.file.State> { if run.states.is_empty() { Vec.filled(run.rows.len(), record.file.State.Value) } else { run.states.clone() } }
+
+/// Takes a change that comes in a later hour than the last one, or in the same hour in a later row. Returns what it counts for
+/// when an epoch's end is decided.
+pub fn ChangeRun.push(mut run: ChangeRun, hour: i32, row: u32, cell: Cell, before: Cell) -> u64 {
+    let step = match cell {
+        .Number(number) => if before is .Number(was) { number.wrapping_sub(was) } else { number }
+        .Missing(reason) => reason.to_i64()
+        .Bytes(_) | .Unrecorded | .Absent => 0
+    }
+    run.take(hour, row, cell.state(), step)
+    let .Bytes(bytes) = cell else { return VALUE_BYTES }
+    if before is .Bytes(was) { VALUE_BYTES + push_edit(mut run.edits, bytes, was) } else { VALUE_BYTES + push_edit(mut run.edits, bytes, []) }
+}
+
+/// Takes the hour, row, state and step of a change. The edit of a bytes column goes onto `run.edits` behind it.
+fn ChangeRun.take(mut run: ChangeRun, hour: i32, row: u32, state: record.file.State, step: i64) {
+    let count = run.rows.len()
+    let last = run.hours.len()
+    if last == 0 || run.hours[last - 1] != hour {
+        assert hour > (if last == 0 { run.after } else { run.hours[last - 1] })
+        run.hours.push(hour)
+        run.ends.push(count.to_u32() + 1)
+    } else {
+        assert run.rows[count - 1] < row
+        run.ends[last - 1] = count.to_u32() + 1
+    }
+    run.rows.push(row)
+    if state != .Value && run.states.is_empty() { run.states = Vec.filled(count, record.file.State.Value) }
+    if state != .Value || !run.states.is_empty() { run.states.push(state) }
+    run.steps.push(step)
+}
+
+/// How `next` comes out of `before`: what stays in front, then what stays of the rest at the end.
+@derive(Copy)
+struct Kept {
+    front: u64
+    back: u64
+}
+
+fn Kept.between(before: [u8], next: [u8]) -> Kept {
+    let front = std.bytes.common_prefix_len(before, next)
+    let most = std.num.min(before.len(), next.len()) - front
+    let back: u64 = 0
+    while back < most && before[before.len() - 1 - back] == next[next.len() - 1 - back] { back += 1 }
+    Kept { front, back }
+}
+
+/// Writes the edit and returns the length of what is new.
+fn push_edit(mut out: std.bytes.Bytes, next: [u8], before: [u8]) -> u64 {
+    let kept = Kept.between(before, next)
+    record.codec.push_varint_u64(mut out, kept.front)
+    record.codec.push_varint_u64(mut out, kept.back)
+    push_blob(mut out, next[kept.front..next.len() - kept.back])
+    next.len() - kept.front - kept.back
+}
+
+/// Where the edit that begins at `from` lies.
+fn edit_at(edits: [u8], from: u64) -> Piece {
+    let at = from
+    let _front = own_varint(edits, mut at)
+    let _back = own_varint(edits, mut at)
+    let middle = own_varint(edits, mut at)
+    Piece { from, length: at + middle - from }
+}
+
+/// A varint that this package wrote itself.
+@inline
+fn own_varint(bytes: [u8], mut at: u64) -> u64 {
+    let value: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let byte = bytes[at]
+        at += 1
+        value |= (byte & 0x7f).to_u64() << shift
+        if byte < 0x80 { return value }
+        shift += 7
+    }
+}
+
+/// Writes the changes. A run right behind a snapshot may refer to it: `opening` is that snapshot's column.
+fn ChangeRun.encode(run: ChangeRun, kind: record.file.ColumnKind, move opening: Option<record.file.Plane>, mut out: std.bytes.Bytes) {
+    if kind == .Number {
+        if run.push_numbers_by_row(mut out) { return }
+    } else if run.push_bytes_by_row(move opening, mut out) {
+        return
+    }
+    run.push_by_hour(kind, mut out)
+}
+
+/// How the numbers of a run by hour are written.
+const BY_HOUR: u8 = 0
+const HOUR_PACKED: u8 = 0
+const HOUR_STEPS: u8 = 1
+const HOUR_STEPS_OF_STEPS: u8 = 2
+
+priv fn ChangeRun.push_by_hour(run: ChangeRun, kind: record.file.ColumnKind, mut out: std.bytes.Bytes) {
+    out.push_byte(BY_HOUR)
+    record.codec.push_varint_u64(mut out, run.hours.len())
+    let before = run.after
+    let from: u32 = 0
+    for i in 0..run.hours.len() {
+        record.codec.push_zigzag(mut out, run.hours[i].to_i64() - before.to_i64())
+        record.codec.push_varint_u64(mut out, (run.ends[i] - from).to_u64())
+        before = run.hours[i]
+        from = run.ends[i]
+    }
+    let gaps: Vec<u64> = Vec.with_capacity(run.rows.len())
+    let start: u64 = 0
+    for end in run.ends {
+        let row: u32 = 0
+        for at in start..end.to_u64() {
+            gaps.push((run.rows[at] - row).to_u64())
+            row = run.rows[at]
+        }
+        start = end.to_u64()
+    }
+    push_varints(mut out, gaps)
+    push_flagged_marks(mut out, run.all_states())
+    run.push_hour_numbers(kind, mut out)
+    if kind == .Bytes { run.push_hour_edits(mut out) }
+}
+
+priv fn ChangeRun.push_hour_numbers(run: ChangeRun, kind: record.file.ColumnKind, mut out: std.bytes.Bytes) {
+    let all = run.steps.all()
+    let numbers: Vec<i64> = Vec.with_capacity(all.len())
+    for at in 0..all.len() {
+        if run.state(at).carries() { numbers.push(all[at]) }
+    }
+    let packing = Packing.of(numbers)
+    let packed = packing.size(numbers.len())
+    let once = zigzags_size(numbers)
+    if kind == .Number && !numbers.is_empty() {
+        let twice = run.steps_of_steps(all)
+        let size = zigzags_size(twice)
+        if size < once && size < packed {
+            out.push_byte(HOUR_STEPS_OF_STEPS)
+            return push_zigzags(mut out, twice)
+        }
+    }
+    if once < packed {
+        out.push_byte(HOUR_STEPS)
+        push_zigzags(mut out, numbers)
+    } else {
+        out.push_byte(HOUR_PACKED)
+        packing.push(mut out, numbers)
+    }
+}
+
+/// How each step differs from the step of the same row before. A cell without a value starts over.
+priv fn ChangeRun.steps_of_steps(run: ChangeRun, all: [i64]) -> Vec<i64> {
+    let last: Map<u32, i64> = Map.new()
+    let twice: Vec<i64> = Vec.with_capacity(all.len())
+    for at in 0..all.len() {
+        let state = run.state(at)
+        let step: i64 = 0
+        if state == .Value {
+            step = all[at]
+            twice.push(step.wrapping_sub(last.get_cloned(run.rows[at]) ?? 0))
+        } else if state == .Missing {
+            twice.push(all[at])
+        }
+        last.insert(run.rows[at], step)
+    }
+    twice
+}
+
+const EDITS_IN_LINE: u8 = 0
+const EDITS_BY_DICTIONARY: u8 = 1
+
+/// Writes the edits as they are, or their new middles once each when many are alike.
+priv fn ChangeRun.push_hour_edits(run: ChangeRun, mut out: std.bytes.Bytes) {
+    let edits = run.edits.view_of()
+    let (fronts, backs, numbers): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let distinct = Distinct.new()
+    let at: u64 = 0
+    while at < edits.len() {
+        fronts.push(own_varint(edits, mut at))
+        backs.push(own_varint(edits, mut at))
+        let length = own_varint(edits, mut at)
+        numbers.push(distinct.add(edits, Piece { from: at, length }).to_u64())
+        at += length
+    }
+    if numbers.len() >= FEW && distinct.len() * 2 < numbers.len() {
+        let size = varint_size(distinct.len())
+        for piece in distinct.pieces { size += varint_size(piece.length) + piece.length }
+        for i in 0..numbers.len() { size += varint_size(numbers[i]) + varint_size(fronts[i]) + varint_size(backs[i]) }
+        if size < edits.len() {
+            out.push_byte(EDITS_BY_DICTIONARY)
+            record.codec.push_varint_u64(mut out, distinct.len())
+            for piece in distinct.pieces { push_blob(mut out, piece.of(edits)) }
+            push_varints(mut out, numbers)
+            push_varints(mut out, fronts)
+            return push_varints(mut out, backs)
+        }
+    }
+    out.push_byte(EDITS_IN_LINE)
+    out.push_bytes(edits)
+}

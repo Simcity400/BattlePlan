@@ -14,6 +14,7 @@ pub struct FactExtent {
 }
 
 /// A table worked out from the recorded ones, or one of the recorder's own.
+@derive(Eq)
 pub struct Form {
     pub name: str
     pub kind: u8

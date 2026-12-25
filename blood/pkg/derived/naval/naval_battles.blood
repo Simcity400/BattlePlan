@@ -1,0 +1,417 @@
+/// Naval battles while they go on: since when they are known, how many ships were there at most, and what was sunk. When the
+/// game lists a battle's result, what was seen of the battle is kept beside it, or why nothing can be.
+namespace derived.naval
+
+priv const PROVINCE: u64 = derived.kit.column(.NavalCombats, "province")
+priv const MEMBER: u64 = derived.kit.columns(.NavalCombatParticipants, "ship state")
+priv const MEMBER_SHIP: u64 = derived.kit.column(.NavalCombatParticipants, "ship")
+priv const MEMBER_STATE: u64 = derived.kit.column(.NavalCombatParticipants, "state")
+
+/// The bit of a member's state that says it was sunk.
+priv const SUNK: i64 = 0x20
+
+/// Those of one side of a battle that take part: ships and convoys, and how many of each were sunk.
+@derive(Copy, Eq)
+priv struct Fleet { ships: u32, convoys: u32, sunk: u32, convoys_sunk: u32 }
+
+priv const NO_FLEET: Fleet = Fleet { ships: 0, convoys: 0, sunk: 0, convoys_sunk: 0 }
+
+/// What is known of a member. Nothing stands for cells that aren't there.
+@derive(Copy, Eq)
+priv struct Member { is_convoy: bool, is_sunk: bool }
+
+@derive(Copy, Eq)
+priv struct FleetCount { fleet: Fleet, unknown: u32 }
+
+priv const NO_COUNT: FleetCount = FleetCount { fleet: NO_FLEET, unknown: 0 }
+
+priv fn stepped(value: u32, is_more: bool) -> u32 { if is_more { value.saturating_add(1) } else { value.saturating_sub(1) } }
+
+/// Counts a member, or takes one away.
+priv fn FleetCount.count(mut own: FleetCount, member: Option<Member>, is_more: bool) {
+    let .Some(known) = member else {
+        own.unknown = stepped(own.unknown, is_more)
+        return
+    }
+    if known.is_convoy {
+        own.fleet.convoys = stepped(own.fleet.convoys, is_more)
+        if known.is_sunk { own.fleet.convoys_sunk = stepped(own.fleet.convoys_sunk, is_more) }
+    } else {
+        own.fleet.ships = stepped(own.fleet.ships, is_more)
+        if known.is_sunk { own.fleet.sunk = stepped(own.fleet.sunk, is_more) }
+    }
+}
+
+/// What a battle looked like up to an hour. The numbers of the sunk never fall, though the game takes the sunk from its
+/// lists.
+@derive(Copy, Eq)
+priv struct BattleSample {
+    fleets: [Option<Fleet>; 2]
+    /// The most ships that were there, and when.
+    peak: Option<(u32, i32)>
+    sunk: [Option<u32>; 2]
+    convoys_sunk: [Option<u32>; 2]
+}
+
+priv const NO_SAMPLE: BattleSample = BattleSample { fleets: [.None; 2], peak: .None, sunk: [.None; 2], convoys_sunk: [.None; 2] }
+
+priv fn highest(a: Option<u32>, b: Option<u32>) -> Option<u32> { if a is .Some(own) && b is .Some(other) { .Some(std.num.max(own, other)) } else if a.is_some() { a } else { b } }
+
+/// The sample after `previous` with these fleets.
+priv fn BattleSample.next(previous: BattleSample, fleets: [Option<Fleet>; 2], hour: i32) -> BattleSample {
+    let next = BattleSample { fleets, ..previous }
+    if fleets[0] is .Some(first) && fleets[1] is .Some(second) {
+        let now = first.ships.saturating_add(second.ships)
+        let is_higher = if previous.peak is .Some(held) { now > held.0 } else { true }
+        if is_higher { next.peak = .Some((now, hour)) }
+    }
+    for side in 0u64..2 {
+        let .Some(fleet) = fleets[side] else { continue }
+        next.sunk[side] = highest(.Some(fleet.sunk), previous.sunk[side])
+        next.convoys_sunk[side] = highest(.Some(fleet.convoys_sunk), previous.convoys_sunk[side])
+    }
+    next
+}
+
+/// Whether both make the same row.
+priv fn BattleSample.tells(own: BattleSample, other: BattleSample) -> bool { own.peak == other.peak && own.sunk == other.sunk && own.convoys_sunk == other.convoys_sunk }
+
+priv fn count_cell(count: Option<u32>) -> record.columnar.table.Value from {} { if count is .Some(known) { .Number(known.to_i64()) } else { .Unrecorded } }
+
+priv fn BattleSample.row(sample: BattleSample, first: i32) -> Vec<record.columnar.table.Value> from {} {
+    let (ships, at): (Option<u32>, Option<i64>) = if sample.peak is .Some(peak) { (.Some(peak.0), .Some(peak.1.to_i64())) } else { (.None, .None) }
+    [.Number(first.to_i64()), count_cell(ships), derived.kit.maybe(at), count_cell(sample.sunk[0]), count_cell(sample.sunk[1]), count_cell(sample.convoys_sunk[0]), count_cell(sample.convoys_sunk[1])]
+}
+
+/// A battle that goes on. `first` is the hour in which it was first seen.
+@derive(Copy)
+priv struct LiveBattle { province: u32, first: i32, sample: BattleSample }
+
+/// An entry in the game's list of where results come from.
+@derive(Copy)
+priv struct ResultSource { id: u64, hour: i32, result: u64, battle: u64, is_merged: bool, is_transient: bool, created: Option<i32> }
+
+pub struct NavalBattles {
+    live: Map<u64, LiveBattle>
+    members: Map<uint.U128, Option<Member>>
+    counts: Map<u64, [FleetCount; 2]>
+    has_members: bool
+    /// The battles that go on and had a result already.
+    linked: Set<u64>
+    last_source: Option<(u64, i32)>
+    /// Results that were told before the table of results had them, rising.
+    unconfirmed: Vec<u64>
+    last: Option<i32>
+}
+
+pub fn NavalBattles.new() -> NavalBattles { NavalBattles { live: Map.new(), members: Map.new(), counts: Map.new(), has_members: false, linked: Set.new(), last_source: .None, unconfirmed: [], last: .None } }
+
+priv fn read_province(battles: record.columnar.table.Table, slot: u64) -> u32 fails { record.Invalid } {
+    if derived.kit.number(battles, slot, PROVINCE) is .Some(province) { province.to_u32() } else { fail record.Invalid { why: "NavalCombats slot $slot does not hold its province" } }
+}
+
+priv fn read_member(rows: record.columnar.table.Table, slot: u64) -> Option<Member> {
+    if derived.kit.number(rows, slot, MEMBER_SHIP) is .Some(ship) && derived.kit.number(rows, slot, MEMBER_STATE) is .Some(state) { .Some(Member { is_convoy: ship == 0, is_sunk: state & SUNK != 0 }) } else { .None }
+}
+
+priv fn battle_of(member: uint.U128) -> u64 { member.shr(33).low_u64() }
+
+/// The fleets of a battle. Nothing for one with a member that isn't known.
+priv fn NavalBattles.fleets(writer: NavalBattles, battle: u64) -> [Option<Fleet>; 2] {
+    let fleets: [Option<Fleet>; 2] = [.None; 2]
+    if !writer.has_members { return fleets }
+    let counts = writer.counts.lookup(battle) ?? [NO_COUNT; 2]
+    for side in 0u64..2 { if counts[side].unknown == 0 { fleets[side] = .Some(counts[side].fleet) } }
+    fleets
+}
+
+priv fn NavalBattles.count(mut writer: NavalBattles, key: uint.U128, member: Option<Member>, is_more: bool) {
+    let counts = writer.counts.lookup(battle_of(key)) ?? [NO_COUNT; 2]
+    let side = key.low_u64() >> 32 & 1
+    let own = counts[side]
+    own.count(member, is_more)
+    counts[side] = own
+    if counts[0] == NO_COUNT && counts[1] == NO_COUNT { let _ = writer.counts.remove(battle_of(key)) } else { let _ = writer.counts.put(battle_of(key), counts) }
+}
+
+priv fn NavalBattles.read_members(mut writer: NavalBattles, hour: derived.kit.Hour) {
+    writer.members.clear()
+    writer.counts.clear()
+    writer.has_members = hour.is_complete(.NavalCombatParticipants)
+    if !writer.has_members { return }
+    let rows = hour.table(.NavalCombatParticipants)
+    for slot in derived.kit.slots_of(rows) {
+        let member = read_member(rows, slot)
+        let _ = writer.members.put(rows.key(slot), member)
+        writer.count(rows.key(slot), member, true)
+    }
+}
+
+/// Counts the members that the hour changed. Gives their battles.
+priv fn NavalBattles.move_members(mut writer: NavalBattles, hour: derived.kit.Hour) -> Set<u64> {
+    let moved: Set<u64> = Set.new()
+    let rows = hour.table(.NavalCombatParticipants)
+    for gone in hour.changes(.NavalCombatParticipants).deleted {
+        if rows.find(gone.key) != derived.kit.NONE { continue }
+        if writer.members.remove(gone.key) is .Some(member) {
+            writer.count(gone.key, member, false)
+            let _ = moved.insert(battle_of(gone.key))
+        }
+    }
+    for slot in hour.written_rows(.NavalCombatParticipants, MEMBER) {
+        let key = rows.key(slot.to_u64())
+        let member = read_member(rows, slot.to_u64())
+        if writer.members.replace(key, member) is .Some(before) { writer.count(key, before, false) }
+        writer.count(key, member, true)
+        let _ = moved.insert(battle_of(key))
+    }
+    moved
+}
+
+priv fn NavalBattles.begin(mut writer: NavalBattles, battle: u64, province: u32, hour: i32) { let _ = writer.live.put(battle, LiveBattle { province, first: hour, sample: NO_SAMPLE.next(writer.fleets(battle), hour) }) }
+
+/// What the hour did to the battles: those that ended or began anew as they were, samples as they were before the hour,
+/// and the rows to write.
+priv struct BattleEdits { ended: Map<u64, LiveBattle>, earlier: Map<u64, BattleSample>, rows: Set<u64> }
+
+priv fn NavalBattles.read_battles(mut writer: NavalBattles, hour: derived.kit.Hour, mut edits: BattleEdits, mut out: derived.kit.Rows) fails { record.Invalid } {
+    writer.live.clear()
+    let battles = hour.table(.NavalCombats)
+    for slot in derived.kit.slots_of(battles) {
+        let battle = battles.key(slot).low_u64()
+        writer.begin(battle, read_province(battles, slot)?, hour.hour)
+        let _ = edits.rows.insert(battle)
+    }
+    for key in derived.kit.keys_of(out.table(.NavalBattles)) { if !writer.live.contains(key.low_u64()) { out.delete(.NavalBattles, key) } }
+}
+
+/// Takes in the battles that began, ended or changed. `moved` are those with changed members, or nothing when all may have
+/// other ones.
+priv fn NavalBattles.follow_battles(mut writer: NavalBattles, hour: derived.kit.Hour, moved: Option<Set<u64>>, mut edits: BattleEdits, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let battles = hour.table(.NavalCombats)
+    for gone in hour.changes(.NavalCombats).deleted {
+        if battles.find(gone.key) != derived.kit.NONE { continue }
+        if writer.live.remove(gone.key.low_u64()) is .Some(live) { let _ = edits.ended.put(gone.key.low_u64(), live) }
+    }
+    let begun: Set<u64> = Set.new()
+    for slot in hour.written_rows(.NavalCombats, 1u64 << PROVINCE) {
+        let battle = battles.key(slot.to_u64()).low_u64()
+        let province = read_province(battles, slot.to_u64())?
+        if writer.live.lookup(battle) is .Some(live) {
+            if live.province == province { continue }
+            let _ = edits.ended.put(battle, live)
+        }
+        writer.begin(battle, province, hour.hour)
+        let _ = begun.insert(battle)
+        let _ = edits.rows.insert(battle)
+    }
+    let sampled = if moved is .Some(own) { own.items_view().to_vec() } else { writer.live.keys() }
+    for battle in sampled {
+        if begun.contains(battle) { continue }
+        let .Some(live) = writer.live.lookup(battle) else { continue }
+        let sample = live.sample.next(writer.fleets(battle), hour.hour)
+        if sample == live.sample { continue }
+        let _ = edits.earlier.put(battle, live.sample)
+        if !sample.tells(live.sample) { let _ = edits.rows.insert(battle) }
+        let _ = writer.live.put(battle, LiveBattle { sample, ..live })
+    }
+    for battle in edits.ended.keys_view() { if !writer.live.contains(battle) { out.delete(.NavalBattles, uint.U128.from_u64(battle)) } }
+}
+
+priv const SOURCE_CELLS: [u64; 5] = [
+    derived.kit.column(.NavalResultSources, "game_hour"), derived.kit.column(.NavalResultSources, "result"), derived.kit.column(.NavalResultSources, "combat")
+    derived.kit.column(.NavalResultSources, "merged"), derived.kit.column(.NavalResultSources, "transient"),
+]
+priv const SOURCE_CREATED: u64 = derived.kit.column(.NavalResultSources, "combat_created_hour")
+
+/// The hour's entries in the list of where results come from, rising.
+priv fn read_sources(hour: derived.kit.Hour) -> Vec<ResultSource> fails { record.Invalid } {
+    let sources: Vec<ResultSource> = []
+    if !hour.is_complete(.NavalResultSources) { return sources }
+    let rows = hour.table(.NavalResultSources)
+    for slot in derived.kit.slots_of(rows) {
+        let cells: [i64; 5] = [0; 5]
+        for at in 0u64..5 { if derived.kit.number(rows, slot, SOURCE_CELLS[at]) is .Some(held) { cells[at] = held } else { fail record.Invalid { why: "NavalResultSources slot $slot does not hold every cell it is known by" } } }
+        let created: Option<i32> = if derived.kit.number(rows, slot, SOURCE_CREATED) is .Some(held) { .Some(held.to_i32()) } else { .None }
+        sources.push(ResultSource { id: rows.key(slot).low_u64(), hour: cells[0].to_i32(), result: cells[1].to_u64(), battle: cells[2].to_u64(), is_merged: cells[3] != 0, is_transient: cells[4] != 0, created })
+    }
+    sources.sort_by_key { source => source.id }
+    sources
+}
+
+/// What is told beside a result: what was seen of its battle up to the hour `last`, or why nothing can be told.
+@derive(Copy)
+priv enum Observation { Seen { battle: u64, live: LiveBattle, sample: BattleSample, last: i32 }, Refused { battle: u64, why: u8 } }
+
+priv fn Observation.cells(own: Observation) -> Vec<record.columnar.table.Value> from {} {
+    match own {
+        .Seen { battle, live, sample, last } => seen_cells(battle, live, sample, last)
+        .Refused { battle, why } => {
+            let cells: Vec<record.columnar.table.Value> = [.Number(why.to_i64()), .Number(battle.to_i64())]
+            while cells.len() < 15 { cells.push(.Unrecorded) }
+            cells
+        }
+    }
+}
+
+priv fn seen_cells(battle: u64, live: LiveBattle, sample: BattleSample, last: i32) -> Vec<record.columnar.table.Value> from {} {
+    let cells: Vec<record.columnar.table.Value> = [.Number(record.tables.derived.NavalResultObservationRow.OBSERVED.to_i64()), .Number(battle.to_i64()), .Number(live.province.to_i64()), .Number(live.first.to_i64()), .Number(last.to_i64())]
+    cells.push(if sample.peak is .Some(peak) { .Number(peak.0.to_i64()) } else { .Unrecorded })
+    cells.push(if sample.peak is .Some(peak) { .Number(peak.1.to_i64()) } else { .Unrecorded })
+    for fleet in sample.fleets {
+        if fleet is .Some(own) { for count in [own.ships, own.convoys, own.sunk, own.convoys_sunk] { cells.push(.Number(count.to_i64())) } } else { for _ in 0..4 { cells.push(.Unrecorded) } }
+    }
+    cells
+}
+
+/// Whether the list goes on from what was read of it, in ids and hours.
+priv fn NavalBattles.follows(writer: NavalBattles, source: ResultSource, hour: i32) -> bool {
+    if source.id == 0 || source.hour > hour || (source.is_merged && !source.is_transient) { return false }
+    if writer.last_source is .Some((id, at)) && (source.id <= id || source.hour < at) { return false }
+    if writer.last is .Some(last) && source.hour < last { return false }
+    if source.created is .Some(created) && created > source.hour { return false }
+    true
+}
+
+/// What to tell of the result that an entry leads to, or nothing for a passing one. `is_known` is whether the result was
+/// told or listed before.
+priv fn NavalBattles.observe(mut writer: NavalBattles, hour: i32, source: ResultSource, is_known: bool, edits: BattleEdits) -> Option<Observation> {
+    if !writer.follows(source, hour) { return .Some(.Refused { battle: source.battle, why: record.tables.derived.NavalResultObservationRow.INVALID_SOURCE }) }
+    writer.last_source = .Some((source.id, source.hour))
+    if source.is_transient { return .None }
+    if !writer.linked.insert(source.battle) || is_known { return .Some(.Refused { battle: source.battle, why: record.tables.derived.NavalResultObservationRow.DUPLICATE }) }
+    let ended = edits.ended.lookup(source.battle)
+    let seen = writer.live.lookup(source.battle)
+    let .Some(live) = (if seen.is_some() { seen } else { ended }) else { return .Some(.Refused { battle: source.battle, why: record.tables.derived.NavalResultObservationRow.NOT_OBSERVED }) }
+    let sample = if seen.is_some() && source.hour < hour { edits.earlier.lookup(source.battle) ?? live.sample } else { live.sample }
+    let is_other = if source.created is .Some(created) { created > live.first } else { false }
+    if live.first > source.hour || is_other { return .Some(.Refused { battle: source.battle, why: record.tables.derived.NavalResultObservationRow.MISMATCH }) }
+    .Some(.Seen { battle: source.battle, live, sample, last: std.num.min(source.hour, if seen.is_some() { hour } else { hour - 1 }) })
+}
+
+/// Deletes what was told of results that the game's table doesn't have any more.
+priv fn NavalBattles.drop_results(mut writer: NavalBattles, hour: derived.kit.Hour, all: bool, mut out: derived.kit.Rows) {
+    let results = hour.table(.NavalResults)
+    let asked: Vec<uint.U128> = []
+    if all || hour.changes(.NavalResults).status_changed { asked = derived.kit.keys_of(out.table(.NavalResultObservations)) } else {
+        for gone in hour.changes(.NavalResults).deleted { asked.push(gone.key) }
+        for result in writer.unconfirmed { asked.push(uint.U128.from_u64(result)) }
+    }
+    for key in asked { if results.find(key) == derived.kit.NONE { out.tell(.NavalResultObservations, key, .None) } }
+    writer.unconfirmed.clear()
+}
+
+/// Tells what was seen of the battles whose results came in the hour.
+priv fn NavalBattles.tell_results(mut writer: NavalBattles, hour: derived.kit.Hour, edits: BattleEdits, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let results = hour.table(.NavalResults)
+    let told: Map<u64, Observation> = Map.new()
+    for source in read_sources(hour)? {
+        let key = uint.U128.from_u64(source.result)
+        let slot = results.find(key)
+        let is_listed = slot != derived.kit.NONE && (try hour.changes(.NavalResults).inserted.binary_search(slot.to_u32())).is_err()
+        let is_known = is_listed || told.contains(source.result) || out.table(.NavalResultObservations).find(key) != derived.kit.NONE
+        if writer.observe(hour.hour, source, is_known, edits) is .Some(seen) { let _ = told.put(source.result, seen) }
+    }
+    let is_complete = hour.is_complete(.NavalResults)
+    let sorted = told.keys_view().to_vec()
+    sorted.sort_unstable()
+    for result in sorted {
+        if told.lookup(result) is .Some(seen) { out.set(.NavalResultObservations, uint.U128.from_u64(result), seen.cells()) }
+        if !is_complete || results.find(uint.U128.from_u64(result)) == derived.kit.NONE { writer.unconfirmed.push(result) }
+    }
+    writer.unconfirmed.sort_unstable()
+    writer.unconfirmed.dedup()
+}
+
+/// What a row of the battles says, for a recorder that goes on after a restart.
+priv fn NavalBattles.take_row(mut writer: NavalBattles, rows: record.columnar.table.Table, slot: u64, province: u32) {
+    let numbers: [Option<i64>; 7] = [.None; 7]
+    for column in 0u64..7 { numbers[column] = derived.kit.number(rows, slot, column) }
+    let .Some(first) = numbers[0] else { return }
+    let battle = rows.key(slot).low_u64()
+    let sample = BattleSample { fleets: writer.fleets(battle), ..NO_SAMPLE }
+    if numbers[1] is .Some(ships) && numbers[2] is .Some(at) { sample.peak = .Some((ships.to_u32(), at.to_i32())) }
+    for side in 0u64..2 {
+        if numbers[3 + side] is .Some(count) { sample.sunk[side] = .Some(count.to_u32()) }
+        if numbers[5 + side] is .Some(count) { sample.convoys_sunk[side] = .Some(count.to_u32()) }
+    }
+    let _ = writer.live.put(battle, LiveBattle { province, first: first.to_i32(), sample })
+}
+
+impl derived.kit.Writer for NavalBattles {
+    fn plan(_writer: NavalBattles) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "NavalBattles"
+            tables: [.State(.NavalBattles), .State(.NavalResultObservations)]
+            reads: [
+                derived.kit.Read { table: .NavalCombats, columns: 1u64 << PROVINCE, watch: .Changed, required: true }
+                derived.kit.Read { table: .NavalCombatParticipants, columns: MEMBER, watch: .Changed, required: false }
+                derived.kit.Read { table: .NavalResults, columns: 0, watch: .Changed, required: false }
+                derived.kit.Read { table: .NavalResultSources, columns: derived.kit.EVERY_COLUMN, watch: .Appended, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: NavalBattles) { writer = NavalBattles.new() }
+    fn hour(mut writer: NavalBattles, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        out.set_status(.NavalBattles, .Complete)
+        out.set_status(.NavalResultObservations, .Complete)
+        let follows = if writer.last is .Some(last) { last != std.i32.MAX && last + 1 == hour.hour } else { false }
+        let is_fresh = hour.fresh || !follows
+        let is_every = is_fresh || hour.is_complete(.NavalCombatParticipants) != writer.has_members || hour.changes(.NavalCombatParticipants).status_changed
+        let moved: Option<Set<u64>> = .None
+        if is_every { writer.read_members(hour) } else { moved = .Some(if writer.has_members { writer.move_members(hour) } else { Set.new() }) }
+        let edits = BattleEdits { ended: Map.new(), earlier: Map.new(), rows: Set.new() }
+        if is_fresh { writer.read_battles(hour, mut edits, mut out)? } else { writer.follow_battles(hour, moved, mut edits, mut out)? }
+        for battle in edits.rows.items_view() { if writer.live.lookup(battle) is .Some(live) { out.set(.NavalBattles, uint.U128.from_u64(battle), live.sample.row(live.first)) } }
+        if hour.is_complete(.NavalResults) { writer.drop_results(hour, is_fresh, mut out) }
+        writer.tell_results(hour, edits, mut out)?
+        let live: view Map<u64, LiveBattle> = writer.live
+        let ended = [battle for battle in writer.linked.items_view() if !live.contains(battle)]
+        for battle in ended { let _ = writer.linked.remove(battle) }
+        writer.last = .Some(hour.hour)
+    }
+    fn save(writer: NavalBattles, mut out: std.bytes.Bytes) {
+        out.push_byte(if writer.last_source.is_some() { 1 } else { 0 })
+        if writer.last_source is .Some((id, hour)) {
+            record.codec.push_varint_u64(mut out, id)
+            record.codec.push_varint_u64(mut out, hour.to_u32().to_u64())
+        }
+        let linked = writer.linked.items_view().to_vec()
+        linked.sort_unstable()
+        put_handles(mut out, linked)
+        put_handles(mut out, writer.unconfirmed)
+    }
+    fn load(mut writer: NavalBattles, bytes: [u8]) fails { record.Invalid } {
+        writer = NavalBattles.new()
+        let at: u64 = 0
+        if record.columnar.leaf.take_byte(bytes, mut at)? != 0 {
+            let id = record.columnar.leaf.take_varint(bytes, mut at)?
+            writer.last_source = .Some((id, take_hour_number(bytes, mut at, "NavalBattles' state names an hour past 32 bits")?))
+        }
+        for battle in take_handles(bytes, mut at)? { let _ = writer.linked.insert(battle) }
+        writer.unconfirmed = take_handles(bytes, mut at)?
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut writer: NavalBattles, hour: derived.kit.Hour) {
+        writer.live.clear()
+        writer.read_members(hour)
+        let (rows, battles) = (hour.table(.NavalBattles), hour.table(.NavalCombats))
+        for slot in derived.kit.slots_of(rows) {
+            let place = battles.find(rows.key(slot))
+            if place != derived.kit.NONE && (try read_province(battles, place)) is .Ok(province) { writer.take_row(rows, slot, province) }
+        }
+        writer.last = .Some(hour.hour)
+    }
+}
+
+priv fn put_handles(mut out: std.bytes.Bytes, handles: [u64]) {
+    record.codec.push_varint_u64(mut out, handles.len())
+    for handle in handles { record.codec.push_varint_u64(mut out, handle) }
+}
+
+priv fn take_handles(bytes: [u8], mut at: u64) -> Vec<u64> fails { record.Invalid } {
+    let handles: Vec<u64> = []
+    for _ in 0..derived.kit.take_count(bytes, mut at, "NavalBattles' state counts more handles than it holds")? { handles.push(record.columnar.leaf.take_varint(bytes, mut at)?) }
+    handles
+}

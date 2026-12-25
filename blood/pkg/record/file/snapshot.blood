@@ -61,7 +61,7 @@ pub fn decode_snapshot(raw: [u8], kind: ColumnKind, rows: u64, wanted: Chunks) -
     plane
 }
 
-priv fn Plane.read_chunk(mut plane: Plane, part: Cursor, count: u64) fails { Refused } {
+fn Plane.read_chunk(mut plane: Plane, part: Cursor, count: u64) fails { Refused } {
     let c = part
     let flags = c.u8()?
     check_flags(flags, plane.kind)?

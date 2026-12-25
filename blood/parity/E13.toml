@@ -6,16 +6,28 @@ inputs = "Z6's recorded runs of the game; the Rust side is an example of trace-r
 
 [[case]]
 kind = "trace"
+part = "hours"
 what = "every reader of both folders at each of the 26 hours of the recorded day"
 
 [[case]]
 kind = "trace"
+part = "damaged"
 what = "every reader again in the memory of one hour with changed and missing words: rows or the words of the refusal"
 
 [[case]]
 kind = "vectors"
+part = "made"
 what = "made games: made.rs puts bonuses, sharing groups, second numbers of countries, licences, scientists, commanders, projects at work, damaged facilities, laws, garrisons, resistance, relations, viewers and more into the last hour and writes them to edits.N, which both sides read; each also with changed and missing words. In every fourth game a country names another definition of a technology"
 
 [[case]]
 kind = "vectors"
+part = "aimed"
 what = "aimed damage (--rate 0): made games in which some two dozen countries stay. aimed.rs notes which words each group of readers takes and by which step, and writes for each seed a few of them to aims.N; both sides change those. So the fields that are seldom read are found missing or wrong as often as the others"
+
+[[allowed]]
+case = "aimed"
+line = "a refusal where Rust says `capture buffer allocation failed` and ours names what is wrong with the map: one in each of two runs"
+lines = 2
+reason = "Rust sets the whole room for breakthrough points aside by the count of the map before it reads one of them, so that a broken count asks for up to 51 GB, and it depends on the memory of the computer whether it refuses for that. Ours asks for nothing by a count and says what is broken. Both refuse the table. compare.py counts these by themselves (is_out_of_memory)"
+approved = true
+agreed = "the lead, 2026-12-24, 16:28: agreed to, like E11's"

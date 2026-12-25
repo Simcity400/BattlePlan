@@ -57,6 +57,7 @@ fn TableWriter.compare(mut writer: TableWriter, texts: record.columnar.texts.Tex
     if !same_kinds { fail record.Invalid { why: "A batch's columns differ from its table's" } }
     let partial = coverage is .Partial
     if partial && batch.fill.is_some() { fail record.Invalid { why: "A partly read table cannot take a uniform fill" } }
+    if !(coverage is .Found { .. }) { writer.table.index_keys() }
     let rows = writer.place(coverage, batch)?
     let columns: Vec<Changes> = [Changes.none() for _ in writer.kinds]
     writer.compare_texts(texts, mut fresh, may_add, rows, batch, mut columns)?
@@ -68,7 +69,14 @@ fn TableWriter.compare(mut writer: TableWriter, texts: record.columnar.texts.Tex
     for column in 0..columns.len() { columns[column].settle(writer.table, rows, live) }
     if coverage is .Complete { writer.keep_order(rows) }
     let hour = writer.hours
-    write_section(writer.kinds, batch, rows, columns, partial, hour)?
+    let prepared = write_section(writer.kinds, batch, rows, columns, partial, hour)?
+    if coverage is .Found { .. } {
+        writer.broken = true
+        writer.apply(batch, rows, columns)?
+        writer.broken = false
+        prepared.is_applied = true
+    }
+    prepared
 }
 
 priv fn fills(batch: Batch, column: u64) -> bool { batch.fill is .Some(fill) && fill.column == column }
@@ -76,6 +84,15 @@ priv fn fills(batch: Batch, column: u64) -> bool { batch.fill is .Some(fill) && 
 /// Finds each row's slot. New rows get the lowest free ones in the order of their keys, also those of rows that go.
 priv fn TableWriter.place(writer: TableWriter, coverage: Coverage, batch: Batch) -> Rows fails { record.Invalid } {
     let rows = Rows { slots: Vec.with_capacity(batch.keys.len()), new_rows: [], new_slots: [], by_key: [], seen: record.columnar.table.Flags.none(), deleted: [] }
+    if coverage is .Found { gone } {
+        if batch.slots.len() != batch.keys.len() { fail record.Invalid { why: "A batch without the slots of its rows" } }
+        rows.slots = batch.slots.clone()
+        for row in 0..rows.slots.len() { if rows.slots[row] == NEW { rows.new_rows.push(row.to_u32()) } }
+        rows.deleted = gone.clone()
+        rows.deleted.sort_unstable()
+        writer.place_new(batch, mut rows)?
+        return rows
+    }
     let removed: Vec<uint.U128> = if coverage is .Changes { removed } { removed.clone() } else { [] }
     removed.sort_unstable()
     for i in 1..removed.len() { if removed[i] == removed[i - 1] { fail record.Invalid { why: "A removed row key is named twice" } } }

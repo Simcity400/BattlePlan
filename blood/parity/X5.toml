@@ -4,8 +4,8 @@ blood/apps/parity/X5/oracle is that side, built inside a checkout of the referen
 
   oracle/build.sh CHECKOUT PROGRAMS                              builds x5-oracle
   python cases.py GAME WORK pixels; x5-oracle pixels WORK/pixels.tsv WORK/pixels        raw pixels for the encoders
-  python cases.py GAME WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg memory   GAME is a copy of the game
-  python compare.py x5-oracle X5 WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg memory
+  python cases.py GAME WORK lz4 zstd inflate png far profile even encode picture jpeg wave madeogg ogg memory   GAME is a copy of the game
+  python compare.py x5-oracle X5 WORK lz4 zstd inflate png far profile even encode picture jpeg wave madeogg ogg memory
   python memory.py x5-oracle X5 WORK
 
 Every input is a file of the game or made by cases.py; none comes from Blood code. An answer is the sizes and the SHA-256
@@ -37,6 +37,21 @@ what = "raw deflate streams, whole and damaged, in pieces of several sizes: the 
 name = "png"
 kind = "bytes"
 what = "PNG files read in every way the app reads them: files of the game, made ones of every colour, depth and interlacing, damaged ones"
+
+[[case]]
+name = "far"
+kind = "bytes"
+what = "600 larger PNG files with two faults, a filter that isn't one and a stream that breaks some rows further: how much the crate unpacks before it looks at a row decides which it names"
+
+[[case]]
+name = "profile"
+kind = "bytes"
+what = "300 whole PNG files behind a colour profile that doesn't unpack, which the crate drops without a word"
+
+[[case]]
+name = "even"
+kind = "bytes"
+what = "1,500 PNG files with much of one colour or of the same row, in every colour, depth and interlacing; some with a whole colour profile and about as much room as it needs, some that break near their end"
 
 [[case]]
 name = "encode"

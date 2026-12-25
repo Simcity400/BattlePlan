@@ -1,0 +1,435 @@
+/// A recording that is being written. Hours go into tables; what is done goes into the file section by section; and a commit
+/// writes a root behind them, from which on all of it counts. Whatever ends the program between two commits, the file opens at
+/// the last one.
+namespace record.write
+
+pub linear struct Writer {
+    file: Output
+    presses: Presses
+    rules: CloseRules
+    /// The last commit, by which others open the recording. Its number is 0 before the first one.
+    newest: record.file.RevisionPlace
+    facts: Vec<record.file.FactExtent>
+    pub forms: Vec<record.file.Form>
+    named: Vec<record.file.NamedExtent>
+    /// The runs that ended, and the list of them in the file unless it is out of date.
+    finished: Vec<record.file.RunRef>
+    finished_list: Option<record.file.Extent>
+    is_list_old: bool
+    /// The runs that go on. The recorder has one at a time.
+    pub runs: Vec<OpenRun>
+    /// Where the facts end that were written before the first run. They stay in their place.
+    facts_end: u64
+}
+
+/// Begins a recording in an empty file that is open for reading and writing.
+pub fn Writer.create(move fd: std.os.Fd, rules: CloseRules) -> Writer needs { Writing } fails { NotWritten } {
+    let file = Output.on(move fd)?
+    if file.len() != 0 {
+        file.close()
+        fail .Misused { why: "a new recording is written to an empty file" }
+    }
+    let begun = try {
+        file.append(encode_header())?
+        file.sync()?
+    }
+    if begun is .Err(why) {
+        file.close()
+        fail why
+    }
+    Writer {
+        file: move file, presses: Presses.new(), rules, newest: record.file.RevisionPlace { number: 0, length: 0, digest: (0, 0) }, facts: [], forms: [], named: [], finished: [], finished_list: .None, is_list_old: false, runs: [], facts_end: 0
+    }
+}
+
+/// Lets go of the file. What was not committed is lost.
+pub fn Writer.close(move writer: Writer) needs { Writing } {
+    let Writer { file, presses, .. } = move writer
+    presses.close()
+    file.close()
+}
+
+/// How long the file is.
+pub fn Writer.len(writer: Writer) -> u64 { writer.file.len() }
+
+/// How often the recording was committed.
+pub fn Writer.revision(writer: Writer) -> u64 { writer.newest.number }
+
+pub fn Writer.newest(writer: Writer) -> record.file.RevisionPlace { writer.newest }
+
+/// Fails when something could not be written before. Then nothing goes on here.
+pub fn Writer.usable(writer: Writer) fails { NotWritten } { writer.file.usable()? }
+
+/// Hands a result on. What the writer took over is gone from its tables before it is in the file, so after a failure it goes on
+/// with nothing: every later call fails with the same reason. Whoever wants to go on closes it and takes the recording up again
+/// with `resume`, which begins at the last commit.
+fn Writer.or_shut<T>(mut writer: Writer, move done: Result<T, NotWritten>) -> T fails { NotWritten } {
+    if done is .Err(why) { writer.file.shut(why) }
+    (move done)?
+}
+
+pub fn Writer.facts_end(writer: Writer) -> u64 { writer.facts_end }
+
+/// Packs a section and stores it.
+fn Writer.put(mut writer: Writer, press: Press, move raw: Vec<u8>) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    let pressed = writer.presses.press(press, move raw)?
+    writer.file.store(pressed)?
+}
+
+/// The name of the facts that stay unpacked, so that their beginning can be read alone.
+priv const PLAIN_FACTS: str = "session facts"
+
+/// Writes a pack of facts, in the place of the one with the same name. `format` is the version of its own layout.
+pub fn Writer.put_facts(mut writer: Writer, name: str, format: u32, facts: [u8]) needs { Writing } fails { NotWritten } {
+    let raw = section(.Facts)
+    raw.push_bytes(facts)
+    let done = if name == PLAIN_FACTS { try writer.put_plain(raw.into_vec()) } else { try writer.put(.Live, raw.into_vec()) }
+    let extent = writer.or_shut(move done)?
+    let entry = record.file.FactExtent { name: name.clone(), format, extent }
+    if writer.facts.find_index({ held => held.name == name }) is .Some(at) { writer.facts[at] = entry } else { writer.facts.push(entry) }
+    if writer.runs.is_empty() && writer.finished.is_empty() { writer.facts_end = std.num.max(writer.facts_end, writer.file.len()) }
+}
+
+priv fn Writer.put_plain(mut writer: Writer, move raw: Vec<u8>) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    let length = section_length(raw.len())?
+    writer.file.store(Pressed { raw: length, codec: .Packed, bytes: move raw })?
+}
+
+/// Writes a section that the root names, in the place of the one with the same name.
+pub fn Writer.put_named(mut writer: Writer, name: str, body: [u8]) needs { Writing } fails { NotWritten } {
+    let raw = section(.Named)
+    raw.push_bytes(body)
+    let done = try writer.put(.Live, raw.into_vec())
+    let extent = writer.or_shut(move done)?
+    writer.name(name, extent)
+}
+
+fn Writer.name(mut writer: Writer, name: str, extent: record.file.Extent) {
+    if writer.named.find_index({ held => held.name == name }) is .Some(at) { writer.named[at].extent = extent } else { writer.named.push(record.file.NamedExtent { name: name.clone(), extent }) }
+}
+
+fn Writer.named_extent(writer: Writer, name: str) -> Option<record.file.Extent> {
+    let .Some(at) = writer.named.find_index({ held => held.name == name }) else { return .None }
+    .Some(writer.named[at].extent)
+}
+
+/// The number of a table's form. One that is declared again takes the new version. Two derived ones that differ in it can't stand
+/// for each other in one recording: then the tables of both count for nothing and are worked out again.
+pub fn Writer.form(mut writer: Writer, form: record.file.Form) -> u16 {
+    if writer.forms.find_index({ held => held.name == form.name }) is .Some(at) {
+        if writer.forms[at].derived && form.derived && writer.forms[at].version != form.version {
+            writer.forms[at].version = 0
+        } else {
+            writer.forms[at].version = form.version
+            writer.forms[at].derived = form.derived
+        }
+        return at.to_u16()
+    }
+    assert writer.forms.len() < std.u16.MAX.to_u64()
+    writer.forms.push(form.clone())
+    writer.forms.len().to_u16() - 1
+}
+
+/// Begins a run and returns its place among `runs`.
+pub fn Writer.begin_run(mut writer: Writer, run: u32, move start: record.file.RunStart) -> u64 fails { NotWritten } {
+    writer.file.usable()?
+    if writer.runs.any({ held => held.number() == run }) || writer.finished.any({ held => held.run == run }) { fail .Misused { why: "run $run is already in the recording" } }
+    writer.runs.push(OpenRun.starting(run, start))
+    writer.runs.len() - 1
+}
+
+/// The place of an open run.
+pub fn Writer.run_at(writer: Writer, run: u32) -> u64 fails { NotWritten } {
+    let .Some(at) = writer.runs.find_index({ held => held.number() == run }) else { fail .Misused { why: "run $run is not open" } }
+    at
+}
+
+/// Adds a table to a run. One that has it already must have declared it the same way.
+pub fn Writer.declare(mut writer: Writer, at: u64, move table: record.file.TableDirectory) -> TableAt fails { NotWritten } {
+    writer.file.usable()?
+    let rules = writer.rules
+    writer.runs[at].declare(table, rules)?
+}
+
+/// The raw bytes that are packed in one go.
+priv const BATCH: u64 = 8_388_608
+
+/// Stores sections in their order and enters them into the directory of a run.
+fn Writer.store_all(mut writer: Writer, at: u64, move waiting: Vec<Waiting>) needs { Writing } fails { NotWritten } {
+    let raws: Vec<Vec<u8>> = Vec.with_capacity(waiting.len())
+    let places: Vec<(u32, Place)> = Vec.with_capacity(waiting.len())
+    for held in move waiting {
+        let Waiting { table, place, raw } = held
+        raws.push(raw)
+        places.push((table, place))
+    }
+    let packed = press_beside(raws, .Live, mut writer.presses)?
+    let next: u64 = 0
+    for section in move packed {
+        let extent = if section.raw == 0 { nowhere() } else { writer.file.store(section)? }
+        writer.runs[at].enter(places[next].0, places[next].1, extent)?
+        next += 1
+    }
+}
+
+/// Stores what waits once it is much.
+priv fn Writer.store_batch(mut writer: Writer, at: u64, mut waiting: Vec<Waiting>) needs { Writing } fails { NotWritten } {
+    let bytes: u64 = 0
+    for held in waiting { bytes += held.raw.len() }
+    if bytes < BATCH { return }
+    let batch = std.mem.take(mut waiting)
+    writer.store_all(at, batch)?
+}
+
+/// Ends one table's hour before that of the others, which only the first hour of a run needs: the cells of a whole table take much
+/// memory until they are packed.
+pub fn Writer.end_table(mut writer: Writer, at: u64, table: TableAt, hour: i32) needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    let done = try writer.table_ended(at, table, hour)
+    writer.or_shut(move done)?
+}
+
+priv fn Writer.table_ended(mut writer: Writer, at: u64, table: TableAt, hour: i32) needs { Writing } fails { NotWritten } {
+    let first = writer.runs[at].first()
+    let waiting: Vec<Waiting> = []
+    match table {
+        .State(place) => end_whole_table(mut writer.runs[at].states[place.to_u64()], hour, first, mut waiting)?
+        .Log(place) => {
+            writer.runs[at].logs[place.to_u64()].end_hour(hour, mut waiting)?
+            writer.runs[at].logs[place.to_u64()].flush(mut waiting)?
+        }
+    }
+    writer.store_all(at, waiting)?
+}
+
+/// Ends the first hour of a table: its keys are written at once and its cells are packed.
+priv fn end_whole_table(mut table: StateTable, hour: i32, first: i32, mut waiting: Vec<Waiting>) fails { NotWritten } {
+    table.end_hour(hour, first, mut waiting)?
+    table.flush_keys(mut waiting)?
+    table.rest(std.i32.MAX)?
+}
+
+/// Ends an hour of a run. Hours follow each other without a gap: behind one a new run begins.
+pub fn Writer.end_hour(mut writer: Writer, at: u64, hour: i32) needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    if hour != writer.runs[at].next() { fail .Misused { why: "hour $hour is written where hour ${writer.runs[at].next()} is next" } }
+    let done = try writer.hour_ended(at, hour)
+    writer.or_shut(move done)?
+}
+
+priv fn Writer.hour_ended(mut writer: Writer, at: u64, hour: i32) needs { Writing } fails { NotWritten } {
+    let first = writer.runs[at].first()
+    let waiting: Vec<Waiting> = []
+    for table in 0..writer.runs[at].places.len() {
+        match writer.runs[at].places[table] {
+            .State(held) => {
+                let place = held.to_u64()
+                let was_dirty = writer.runs[at].states[place].is_dirty
+                if writer.runs[at].states[place].ended == .Some(hour) && !was_dirty { continue }
+                if hour == first {
+                    end_whole_table(mut writer.runs[at].states[place], hour, first, mut waiting)?
+                } else {
+                    writer.runs[at].states[place].end_hour(hour, first, mut waiting)?
+                    if was_dirty { writer.runs[at].states[place].flush_long(hour, mut waiting)? }
+                }
+            }
+            .Log(held) => {
+                let place = held.to_u64()
+                if writer.runs[at].logs[place].ended == .Some(hour) && !writer.runs[at].logs[place].is_dirty { continue }
+                writer.runs[at].logs[place].end_hour(hour, mut waiting)?
+            }
+        }
+        writer.store_batch(at, mut waiting)?
+    }
+    writer.runs[at].ended = .Some(hour)
+    writer.store_all(at, waiting)?
+    if hour == first + 1 || (hour > first && (hour - first) % WEIGHED_HOURS == 0) { writer.hold_down(at, hour)? }
+}
+
+/// How many bytes may wait for the next commit, and how often that is looked at. The recorder runs beside the game.
+priv const MOST_HELD: u64 = 25_165_824
+priv const WEIGHED_HOURS: i32 = 16
+
+/// Writes the columns that keep most waiting, until half of what may wait is left.
+priv fn Writer.hold_down(mut writer: Writer, at: u64, hour: i32) needs { Writing } fails { NotWritten } {
+    let total: u64 = 0
+    let columns: Vec<(u64, u64, u64)> = []
+    for place in 0..writer.runs[at].states.len() {
+        for column in 0..writer.runs[at].states[place].columns.len() {
+            let bytes = writer.runs[at].states[place].columns[column].unsaved()
+            total += bytes
+            if bytes > 0 { columns.push((std.u64.MAX - bytes, place, column)) }
+        }
+    }
+    if total <= MOST_HELD { return }
+    columns.sort()
+    let waiting: Vec<Waiting> = []
+    for (left, place, column) in columns {
+        if total <= MOST_HELD / 2 { break }
+        writer.runs[at].states[place].flush_column(column, hour, mut waiting)?
+        total -= std.u64.MAX - left
+        writer.store_batch(at, mut waiting)?
+    }
+    writer.store_all(at, waiting)?
+}
+
+/// The memory that the writer's tables take.
+pub fn Writer.held(writer: Writer) -> Held {
+    let held = Held { keys: 0, open: 0, packed: 0, waiting: 0 }
+    for run in writer.runs {
+        for table in run.states {
+            let own = table.held()
+            held = Held { keys: held.keys + own.keys, open: held.open + own.open, packed: held.packed + own.packed, waiting: held.waiting + own.waiting }
+        }
+    }
+    held
+}
+
+/// Writes everything of a run that the file doesn't hold yet, and its directory. `leaves_out` are tables that a run that ends
+/// doesn't take along.
+fn Writer.settle_run(mut writer: Writer, at: u64, ends: bool, leaves_out: [u32]) -> record.file.RunRef needs { Writing } fails { NotWritten } {
+    let waiting: Vec<Waiting> = []
+    let last = writer.runs[at].ended
+    for table in 0..writer.runs[at].places.len() {
+        if is_among(leaves_out, table.to_u32()) { continue }
+        match writer.runs[at].places[table] {
+            .State(held) => {
+                let place = held.to_u64()
+                if last is .Some(hour) { writer.runs[at].states[place].commit(hour, ends, mut waiting)? }
+                writer.runs[at].states[place].flush_keys(mut waiting)?
+                if !ends && last is .Some(hour) { writer.runs[at].states[place].rest(hour - RESTS)? }
+            }
+            .Log(held) => {
+                let place = held.to_u64()
+                if ends && last is .Some(hour) { writer.runs[at].logs[place].end_hour(hour, mut waiting)? }
+                writer.runs[at].logs[place].flush(mut waiting)?
+            }
+        }
+        writer.store_batch(at, mut waiting)?
+    }
+    if writer.runs[at].words.take_block([])is .Some(raw) { waiting.push(Waiting { table: 0, place: .Words, raw }) }
+    writer.store_all(at, waiting)?
+    writer.runs[at].take_standings()
+    for full in writer.runs[at].full_years(ends) {
+        if is_among(leaves_out, full.table) { continue }
+        let page = writer.runs[at].year_page(full)
+        let extent = writer.put(.Live, page)?
+        writer.runs[at].enter_year(full, extent)
+    }
+    writer.save_directory(at, ends, leaves_out)?
+    writer.runs[at].reference()
+}
+
+priv fn is_among(numbers: [u32], wanted: u32) -> bool {
+    for number in numbers {
+        if number == wanted { return true }
+    }
+    false
+}
+
+/// How many hours cells lie open behind their last change.
+priv const RESTS: i32 = 8
+
+/// Writes the directory of a run: whole when it ends, when it was not written yet and once a year, otherwise what is new in it.
+priv fn Writer.save_directory(mut writer: Writer, at: u64, ends: bool, leaves_out: [u32]) needs { Writing } fails { NotWritten } {
+    let through = writer.runs[at].next() - 1
+    writer.runs[at].directory.through = through
+    writer.runs[at].directory.finished = ends
+    for table in mut writer.runs[at].directory.tables {
+        for column in mut table.columns { column.recent.stretch(through) }
+    }
+    if !leaves_out.is_empty() {
+        let kept: Vec<record.file.TableDirectory> = []
+        let number: u32 = 0
+        let tables = std.mem.take(mut writer.runs[at].directory.tables)
+        for table in move tables {
+            if !is_among(leaves_out, number) { kept.push(move table) }
+            number += 1
+        }
+        writer.runs[at].directory.tables = kept
+    }
+    let first = writer.runs[at].first()
+    let year = record.file.year_of(first, std.num.max(through, first))
+    let is_new = !writer.runs[at].is_at_rest() || writer.runs[at].page.through != through
+    if ends || writer.runs[at].saved is .None || year > writer.runs[at].saved_year {
+        let raw = encode_run_directory(writer.runs[at].directory)
+        writer.runs[at].saved = .Some(writer.put(.Live, raw)?)
+        writer.runs[at].saved_year = year
+        writer.runs[at].last_page = .None
+    } else if is_new {
+        writer.runs[at].page.previous = writer.runs[at].last_page
+        writer.runs[at].page.through = through
+        writer.runs[at].page.tables.sort_by_key { table => table.table }
+        let raw = writer.runs[at].page.encode(writer.runs[at].directory.tables)
+        writer.runs[at].last_page = .Some(writer.put(.Live, raw)?)
+    }
+    writer.runs[at].page = DirectoryPage.at(through)
+    writer.runs[at].page_at.clear()
+}
+
+/// Everything up to the last hour that ended counts from now on, whatever happens.
+pub fn Writer.commit(mut writer: Writer) needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    let done = try writer.committed()
+    writer.or_shut(move done)?
+}
+
+priv fn Writer.committed(mut writer: Writer) needs { Writing } fails { NotWritten } {
+    let open: Vec<record.file.RunRef> = []
+    for at in 0..writer.runs.len() { open.push(writer.settle_run(at, false, [])?) }
+    writer.publish(open)?
+}
+
+/// Ends a run and commits. The tables of `leaves_out`, by number, are only for a run that goes on. They are left out unless some of
+/// their sections are settled already.
+pub fn Writer.finish_run(mut writer: Writer, run: u32, leaves_out: [u32]) needs { Writing } fails { NotWritten } {
+    writer.end_run(run, leaves_out)?
+    writer.commit()?
+}
+
+/// Ends a run without a commit.
+pub fn Writer.end_run(mut writer: Writer, run: u32, leaves_out: [u32]) needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    let at = writer.run_at(run)?
+    let done = try writer.run_ended(at, leaves_out)
+    writer.or_shut(move done)?
+}
+
+priv fn Writer.run_ended(mut writer: Writer, at: u64, leaves_out: [u32]) needs { Writing } fails { NotWritten } {
+    // What lies before this place stays for good, so a table there can't go any more.
+    let floor = std.num.max(writer.settled()?.from(true), writer.facts_end)
+    let left: Vec<u32> = [table for table in leaves_out if writer.runs[at].directory.tables[table.to_u64()].lies_behind(floor)]
+    if writer.runs[at].ended is .Some(_) && writer.runs[at].states.any({ table => table.is_dirty && !is_among(left, table.index) }) { fail .Misused { why: "a run ends in an hour that was not ended" } }
+    let is_committed = writer.runs[at].ended == .Some(writer.runs[at].directory.through)
+    if is_committed && writer.runs[at].states.any({ table => table.is_new && !is_among(left, table.index) }) { writer.forget_begun() }
+    let reference = writer.settle_run(at, true, left)?
+    let last = writer.runs.len() - 1
+    for place in at..last { writer.runs.swap(place, place + 1) }
+    writer.runs.truncate(last)
+    writer.finished.push(reference)
+    writer.is_list_old = true
+}
+
+priv fn record.file.TableDirectory.lies_behind(table: record.file.TableDirectory, floor: u64) -> bool {
+    let extents: Vec<record.file.Extent> = []
+    table_extents(table, mut extents)
+    !extents.any({ extent => extent.offset < floor })
+}
+
+/// Writes the root behind everything it names. The sections are on the disk before it, so that a root that can be read never
+/// names one that is not there.
+fn Writer.publish(mut writer: Writer, move open: Vec<record.file.RunRef>) needs { Writing } fails { NotWritten } {
+    if writer.is_list_old {
+        let raw = encode_run_list(writer.finished)
+        writer.finished_list = .Some(writer.put(.Live, raw)?)
+        writer.is_list_old = false
+    }
+    let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: writer.facts.clone(), forms: writer.forms.clone(), finished: writer.finished_list, open, named: writer.named.clone() })
+    writer.file.sync()?
+    let tail = std.bytes.Bytes.with_capacity(root.len() + record.file.FOOTER_BYTES)
+    tail.push_bytes(root)
+    tail.push_bytes(encode_footer(writer.file.len(), root))
+    writer.file.append(tail)?
+    writer.file.sync()?
+    writer.newest = record.file.RevisionPlace { number: writer.newest.number + 1, length: writer.file.len(), digest: record.file.digest_of(root) }
+}

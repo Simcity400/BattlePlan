@@ -33,7 +33,8 @@ pub fn read_world_normal(layers: content.layers.Layers, decode: content.image.De
                 fail content.Failure.content("${texture.path} is a ${format_name(texture.image.format)} texture of ${texture.image.faces} faces and $levels levels, which the map's HeightNormal upload does not take")
             }
             let (width, height) = (texture.image.width, texture.image.height)
-            content.image.Rgba { width, height, pixels: std.mem.replace(mut texture.image.mips[0][0].data, []) }
+            let content.layers.textures.Texture { image, .. } = move texture
+            content.image.Rgba { width, height, pixels: image.into_base() }
         }
     }
 }

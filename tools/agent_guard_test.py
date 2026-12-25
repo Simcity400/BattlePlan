@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_guard
@@ -74,6 +75,12 @@ class Refusals(unittest.TestCase):
         for command in ("HERE=card ./m5.exe pictures", "cd x && HERE=short timeout 20 ./ours.exe 1", "python scripts/boat-run.py --send a/ours.exe -- \"ours.exe 1\"",
                         "ls -la out/ours.exe", "sha256sum ours.exe", "python.exe -c 1", "nvidia-smi.exe", "cp a.exe b.exe"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
+
+    def test_our_programs_run_here_while_there_is_room(self):
+        for idle, rules in ((9.0, []), (5.0, []), (4.9, ["runs-on-boat"]), (0.0, ["runs-on-boat"])):
+            with mock.patch.object(agent_guard, "idle_threads", return_value=idle):
+                self.assertEqual([rule for rule, _ in agent_guard.on_boat("cd x && HERE=room timeout 600 ./ours.exe 1")], rules, idle)
+                self.assertEqual([rule for rule, _ in agent_guard.on_boat("./ours.exe 1")], ["runs-on-boat"], idle)
 
     def test_the_leads_message_reaches_those_it_names_once(self):
         with tempfile.TemporaryDirectory() as folder:

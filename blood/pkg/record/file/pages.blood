@@ -110,7 +110,7 @@ priv fn continue_epoch(mut c: Cursor, coding: Coding, mut recent: EpochList) fai
     recent.continue_open(first, part, through, closed)?
 }
 
-priv fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, year: u32, page: Extent) {
+fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, year: u32, page: Extent) {
     while column.years.len() <= year.to_u64() { column.years.push(.None) }
     column.years[year.to_u64()] = .Some(page)
     if year.to_u64() < column.held.len() { column.held[year.to_u64()] = .None }

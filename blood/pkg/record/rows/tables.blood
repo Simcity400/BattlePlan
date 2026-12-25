@@ -9,7 +9,7 @@ priv fn take_key<T: Row>(before: uint.U128, bytes: [u8], mut at: u64) -> uint.U1
     key
 }
 
-priv fn put_key(mut out: std.bytes.Bytes, key: uint.U128, before: uint.U128) fails { record.Invalid } {
+fn put_key(mut out: std.bytes.Bytes, key: uint.U128, before: uint.U128) fails { record.Invalid } {
     if key.lt(before) { fail record.Invalid { why: "row keys decreased" } }
     record.codec.push_varint(mut out, key.wrapping_sub(before))
 }
@@ -17,15 +17,20 @@ priv fn put_key(mut out: std.bytes.Bytes, key: uint.U128, before: uint.U128) fai
 /// A refusal with the cell it is about. The recorder keeps these words in the recording, for a table that it could not
 /// write. Rows are read back from bytes without them, as in the Rust app.
 @cold
-priv fn in_column<T: Row>(key: uint.U128, column: u64, why: str) -> record.Invalid {
+fn in_column<T: Row>(key: uint.U128, column: u64, why: str) -> record.Invalid {
     let columns = Row.columns<T>()
     record.Invalid { why: "row $key column ${columns[column].name}: $why" }
 }
 
-/// Refuses a row that can't tell all its columns.
-priv fn check_told<T: Row>(row: T, key: uint.U128) fails { record.Invalid } {
-    let lacking = Row.unrecorded(row)
+/// Refuses a row that can't tell one of the columns in `asked`.
+priv fn check_told<T: Row>(row: T, key: uint.U128, asked: u64) fails { record.Invalid } {
+    let lacking = Row.unrecorded(row) & asked
     if lacking != 0 { fail in_column<T>(key, lacking.trailing_zeros(), NOT_TOLD) }
+}
+
+/// Refuses rows of which one can't tell all its columns. `kept` is empty or has for each row the columns that say nothing.
+pub fn check_all_told<T: Row>(rows: [T], kept: [u64]) fails { record.Invalid } {
+    for i in 0..rows.len() { check_told(rows[i], Row.key(rows[i]), if kept.is_empty() { std.u64.MAX } else { ~kept[i] })? }
 }
 
 /// Appends the cells of one row, as `Row.put_cells` does. A refusal names the cell.
@@ -57,7 +62,7 @@ pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Inva
     let before = uint.U128.ZERO
     for row in rows {
         let key = Row.key(row)
-        check_told(row, key)?
+        check_told(row, key, all)?
         cells.clear()
         put_row_cells(row, all, mut cells)?
         Row.check_read(row, all)?
@@ -172,7 +177,7 @@ pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out
     for change in changes.changed {
         let row = rows[change.row]
         let key = Row.key(row)
-        check_told(row, key)?
+        check_told(row, key, all)?
         Row.check_read(row, all)?
         check_key<T>(key)?
         past.clear()
@@ -181,23 +186,33 @@ pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out
             // Only a number is written as a difference.
             Row.put_cells(old[before], change.columns & numbers, mut past)?
         } else { for _ in kinds { skip_cell(mut past) } }
-        put_key(mut out, key, last)?
         cells.clear()
         put_row_cells(row, change.columns, mut cells)?
-        for byte in 0..(kinds.len() + 7) / 8 { out.push_byte((change.columns >> (byte * 8)).to_u8()) }
-        for i in 0..kinds.len() {
-            if change.columns >> i & 1 == 0 { continue }
-            put_change(kinds[i], cells, past, i, mut out) catch { record.Invalid { why } => fail in_column<T>(key, i, why) }
-        }
+        put_changed_row<T>(key, last, change.columns, kinds, cells, past, mut out)?
         last = key
     }
-    out.push_u32_le(record.codec.count_u32(changes.gone.len())?)
-    last = uint.U128.ZERO
-    for key in changes.gone {
+    put_gone(changes.gone, mut out)?
+    !changes.changed.is_empty() || !changes.gone.is_empty()
+}
+
+/// The key of a changed row, which columns changed, and their cells. `last` is the key of the row before.
+fn put_changed_row<T: Row>(key: uint.U128, last: uint.U128, columns: u64, kinds: [Kind], cells: Cells, past: Cells, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    put_key(mut out, key, last)?
+    for byte in 0..(kinds.len() + 7) / 8 { out.push_byte((columns >> (byte * 8)).to_u8()) }
+    for i in 0..kinds.len() {
+        if columns >> i & 1 == 0 { continue }
+        put_change(kinds[i], cells, past, i, mut out) catch { record.Invalid { why } => fail in_column<T>(key, i, why) }
+    }
+}
+
+/// The keys that went, in their order.
+fn put_gone(gone: [uint.U128], mut out: std.bytes.Bytes) fails { record.Invalid } {
+    out.push_u32_le(record.codec.count_u32(gone.len())?)
+    let last = uint.U128.ZERO
+    for key in gone {
         put_key(mut out, key, last)?
         last = key
     }
-    !changes.changed.is_empty() || !changes.gone.is_empty()
 }
 
 /// One bit for each column that holds numbers.
