@@ -61,7 +61,7 @@ fn LanesMemory.nothing() -> LanesMemory { LanesMemory { stamp: draw.marks.Stamp 
 priv struct LaneSource { id: str, name: value.Value<value.Text>, art: Option<value.Art>, segments: Vec<Segment> }
 /// The runs of a lane, put in hour by hour. `open`: what it holds now and since when, or none.
 struct LaneBook { runs: Vec<widget.lanes.Run>, open: Vec<(i32, widget.lanes.Tile)> }
-priv fn LaneBook.at(mut book: LaneBook, hour: i32, tile: Option<widget.lanes.Tile>) {
+fn LaneBook.at(mut book: LaneBook, hour: i32, tile: Option<widget.lanes.Tile>) {
     if !book.open.is_empty() {
         if tile is .Some(own) { if book.open[0].1 == own { return } }
         if book.open[0].0 < hour { book.runs.push(widget.lanes.Run { start: book.open[0].0, end: .Some(hour - 1), tile: book.open[0].1.clone() }) }
@@ -70,7 +70,7 @@ priv fn LaneBook.at(mut book: LaneBook, hour: i32, tile: Option<widget.lanes.Til
     if tile is .Some(own) { book.open.push((hour, own.clone())) }
 }
 /// What goes on in the last hour has no end.
-priv fn LaneBook.end(mut book: LaneBook, last: i32) {
+fn LaneBook.end(mut book: LaneBook, last: i32) {
     if !book.open.is_empty() { book.runs.push(widget.lanes.Run { start: book.open[0].0, end: .None, tile: book.open[0].1.clone() }); book.open.clear() }
     book.runs.retain({ run => run.start <= last })
     for run in mut book.runs { if run.end is .Some(end) { if end >= last { run.end = .None } } }

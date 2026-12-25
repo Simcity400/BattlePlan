@@ -259,8 +259,8 @@ pub fn mix_of_lines(on: Ground, options: Options, look: MixLook, ask_at: u64, mu
 priv const NO_COUNTRY_READING: str = "The recording holds no reading for this country at this hour."
 priv const NOT_SCALED: str = "The stored value does not fit the chart's number at this scale."
 /// The rows of such an answer by country and part. `slots`: also countries of which only is known that they are there.
-priv struct MixCells { slots: Vec<u32>, cells: Vec<(u32, u32, u64)> }
-priv fn MixCells.of(answer: facts.kit.Answer, look: MixLook) -> MixCells {
+struct MixCells { slots: Vec<u32>, cells: Vec<(u32, u32, u64)> }
+fn MixCells.of(answer: facts.kit.Answer, look: MixLook) -> MixCells {
     let own = MixCells { slots: [], cells: [] }
     for row in 0..answer.keys.len() {
         let (slot, part) = (answer.keys[row].high.to_u32(), answer.keys[row].low.to_u32())
@@ -274,13 +274,13 @@ priv fn MixCells.of(answer: facts.kit.Answer, look: MixLook) -> MixCells {
     own.cells.sort()
     own
 }
-priv fn MixCells.every_part(cells: MixCells) -> Vec<u32> {
+fn MixCells.every_part(cells: MixCells) -> Vec<u32> {
     let parts = [cell.1 for cell in cells.cells]
     parts.sort()
     parts.dedup()
     parts
 }
-priv fn MixCells.of_slot(cells: MixCells, slot: u32) -> [(u32, u32, u64)] from { cells } {
+fn MixCells.of_slot(cells: MixCells, slot: u32) -> [(u32, u32, u64)] from { cells } {
     let from = cells.cells.view_of().partition_point({ cell => cell.0 < slot })
     let to = cells.cells.view_of().partition_point({ cell => cell.0 <= slot })
     cells.cells.view_of()[from..to]
@@ -301,10 +301,8 @@ priv fn mix_country(answer: facts.kit.Answer, look: MixLook, parts: [u32], named
         }
         if own.figure() is .Some(x) {
             if x.is_negative() && negative is .None { negative = .Some("${named[at].label} is below zero here ($x), so this row's breakdown is not shown.") }
-            match try sum.checked_add(x) {
-                .Ok(next) => sum = next
-                .Err(_) => if unread is .None { unread = .Some(value.not_recorded(value.Reason.of(NOT_SCALED))) }
-            }
+            let next: Option<value.number.Fixed> = (try sum.checked_add(x)).ok()
+            if next is .Some(more) { sum = more } else if unread is .None { unread = .Some(value.not_recorded(value.Reason.of(NOT_SCALED))) }
         }
         bar.parts.push(.Some(own))
     }

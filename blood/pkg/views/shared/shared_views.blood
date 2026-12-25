@@ -216,7 +216,7 @@ priv fn entered_country(options: Options, on: Ground, step: str, mut work: Work)
 }
 priv fn written_count(figure: value.Value<value.number.Fixed>) -> str {
     let .Some(x) = figure.figure() else { return "" }
-    let words = value.format.format_shown(x, .Integer) ?? ""
+    let words = (try value.format.format_shown(x, .Integer)).ok() ?? ""
     if figure is .Part { bound: .AtLeast, .. } { "$words${value.format.AT_LEAST}" } else { words }
 }
 priv fn factories_of_country(options: Options, on: Ground, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {

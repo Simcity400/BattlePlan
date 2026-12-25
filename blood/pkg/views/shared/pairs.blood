@@ -367,7 +367,10 @@ priv fn followed_end(world: World, options: Options, ends: [MatrixEnd]) -> Optio
     let .Some(tag) = options.country(FOLLOW) else { return .None }
     let slots = world.slots(tag)
     let found: Vec<str> = []
-    for end in ends { if if end.slot is .Some(slot) { slots.contains(slot) } else { end.sorted_by == tag } { found.push(end.key.clone()) } }
+    for end in ends {
+        let is_it = if end.slot is .Some(slot) { slots.contains(slot) } else { end.sorted_by == tag }
+        if is_it { found.push(end.key.clone()) }
+    }
     if found.len() == 1 { .Some(found[0].clone()) } else { .None }
 }
 priv fn MatrixSource.rounded(source: MatrixSource, move figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {

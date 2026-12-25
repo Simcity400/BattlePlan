@@ -268,7 +268,7 @@ priv fn compared_figures(stat: ComparedStat, figures: [value.Value<value.number.
         let .Some(x) = figures[item].figure() else { cells.push(cell); continue }
         if has_bars && largest <= 0.0 { cell.bar = .Some(value.not_applicable(value.Reason.of(NOTHING_TO_COMPARE))); cells.push(cell); continue }
         let is_best = best is .Some(_) && present.contains(item) && figures[item].exact() is .Some(own) && best == .Some(own.clone())
-        if largest > 0.0 { cell.bar = .Some(.Known(value.number.Fixed.from_f64(x.approx_f64().abs() / largest) ?? value.number.Fixed.ZERO)) }
+        if largest > 0.0 { cell.bar = .Some(.Known((try value.number.Fixed.from_f64(x.approx_f64().abs() / largest)).ok() ?? value.number.Fixed.ZERO)) }
         if has_bars && stat.higher is .Some(_) { cell.mark = .Some(if is_best { .Accent } else { .Grey }) }
         cell.is_strong = is_best
         if !present.is_empty() && present[0] != item && !is_same {
@@ -310,7 +310,7 @@ priv fn letters_in(text: str) -> u64 {
 }
 priv fn written_figure(own: widget.table.Figure) -> str {
     let shown: str = ""
-    if own.amount.figure() is .Some(x) { shown = value.format.format_shown(x, own.format.clone() ?? .Amount) ?? "" }
+    if own.amount.figure() is .Some(x) { shown = (try value.format.format_shown(x, own.format.clone() ?? .Amount)).ok() ?? "" }
     if own.note is .Some(note) { "$shown ${note.text()}" } else { shown }
 }
 priv fn stat_line(stat: ComparedStat, who: widget.table.Col<widget.table.Who>, places: [u64], row: ComparedRow, group: Option<u64>, is_muted: bool) -> widget.table.Line {

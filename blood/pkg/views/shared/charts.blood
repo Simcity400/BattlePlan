@@ -275,7 +275,8 @@ priv fn draft_facts(options: Options, plot: Plot, work: Work, lines: facts.kit.L
                 let slot = (segments[0].key >> 32).to_u32()
                 for fact in look.facts {
                     let .Some(anchor) = fact_anchor(options, plot, work, slot, fact.part, segments[0].first) else { continue }
-                    if if anchor.is_whole { is_said } else { anchor.beside != .Some(segments[0].key) } { continue }
+                    let is_others = if anchor.is_whole { is_said } else { anchor.beside != .Some(segments[0].key) }
+                    if is_others { continue }
                     let readings = memory.draw_fact(lines, if anchor.beside is .None { every } else { segments }, fact.part, Pen { scale: fact.scale, absent: absent.clone() })
                     out.push(widget.chart.DraftFact { line: if anchor.is_whole { .None } else { .Some(at) }, fact: fact_place(fact.label, fact.format, mut spec), readings })
                 }
