@@ -1,0 +1,66 @@
+how = """
+BattlePlan's three ways to the recorder of the native Linux game: its window, `record ..` and `dev ..`, over the recorder that stands by (blood/apps/recorder_linux). No game: a launch comes as far as
+the look at the game's file, which is a made-up one.
+
+  python tools/blood.py linux build battleplan_linux_recorder.main --target x86_64-unknown-linux-gnu -o rec/battleplan-linux-recorder
+  python tools/blood.py build parity_lx10.main --target x86_64-unknown-linux-gnu -o lx10      with the true libwgpu_native.so and a libX11.so in pkg/wgpu/lib for that moment (X1), or the window ends at once
+  LX10/run.sh SCENE ..                             on a sandbox, with a screen and Mesa's software card: starts, signals, saving, idle, profiles, tools, window
+
+Beside run.sh and scenes.py lie `rec/` (the recorder, any file called libbattleplan_collector.so, libwgpu_native.so), `lx10`, one recording and `session-1`, a session whose recorder stopped.
+What needs a recording that runs stands in the unit tests: pkg/tray/program/launching_tests.blood, pkg/tray/answers/native_tests.blood, pkg/tray/linux/linux_tests.blood.
+"""
+
+folders = ["pkg/tray/linux", "pkg/tray/answers", "pkg/tray/program", "pkg/tray/state", "pkg/recorder/native", "pkg/agent/channel", "pkg/agent/registry"]
+
+[[case]]
+name = "starts"
+kind = "vectors"
+what = "two commands at once, a second recorder, a launch while the first one begins and while it ends, a killed recorder and its socket, another game that was chosen meanwhile"
+
+[[case]]
+name = "signals"
+kind = "vectors"
+what = "SIGTERM, SIGINT and SIGHUP while nothing runs: exit 0, an answer, no socket left"
+
+[[case]]
+name = "saving"
+kind = "vectors"
+what = "SIGTERM at five moments while a session is brought into a recording: it ends in order, and the next recorder saves the whole recording"
+
+[[case]]
+name = "idle"
+kind = "vectors"
+what = "the recorder ends by itself, and the next command starts another"
+
+[[case]]
+name = "profiles"
+kind = "vectors"
+what = "every command for another --data is refused with recorder.busy, and nothing of the first one changes"
+
+[[case]]
+name = "tools"
+kind = "vectors"
+what = "what of `dev ..` runs here, and what is refused with which code before a folder is made"
+
+[[case]]
+name = "window"
+kind = "vectors"
+what = "the window drawn, a failed launch told in it, a killed recorder started again, closed at once while the recorder stands still, and a game without a player's folder"
+
+[[allowed]]
+case = "tools"
+line = "`dev record` answers dev.failed for a build that isn't known, where #1949 has recorder.nativeLayout"
+reason = "LX9's decision: as on Windows; `record start` has the code"
+approved = false
+
+[[allowed]]
+case = "starts"
+line = "`record status` of a recorder that has nothing on its way has `waiting` and `problem` beside `recorder`, when there are some"
+reason = "A8's hours that wait can only be saved by somebody who hears of them, and a failed launch has to stand somewhere (LX9)"
+approved = false
+
+[[allowed]]
+case = "profiles"
+line = "a second profile is refused while a recorder works for the first one, where #1949 has a recorder for each folder of recordings"
+reason = "one recorder a person: it launches the game, and only one can run"
+approved = false
