@@ -170,11 +170,13 @@ test "the course of a battle tells its runs, its losses and its end" {
         assert [(read.hour, read.terminal) for read in course.reads] == [(1000, false), (1003, false), (1007, true)]
         assert course.reads[2].manpower == [.Ok(40), .Ok(90)] && course.reads[1].ic_fixed5[0] == .Ok(500_000)
         // 60 of 100 of what both have left, and 30 of 70 without the second division.
-        assert [(own.hour, own.attacker) for own in course.progress] == [(1000, .Ok(60_000)), (1003, .Ok(42_857))]
+        assert [own.hour for own in course.progress] == [1000, 1003] && course.progress[0].attacker == .Ok(60_000) && course.progress[1].attacker == .Ok(42_857)
         assert course.result == .AttackerWon && course.end_hour == .Some(1007) && course.end_seen && course.start_exact && course.gaps.is_empty()
         assert course.final_countries == [[5u32], [6]] && course.peak_divisions == [.Some(2), .Some(1)]
-        let .Ok(lost) = course.reads[2].equipment[1].clone() else { assert false; return }
-        assert lost.len() == 1 && lost[0].variant == RIFLES && lost[0].amount_raw == 400_000 && lost[0].ic_fixed5 == .Some(200_000) && lost[0].name is .None
+        match course.reads[2].equipment[1] {
+            .Ok(lost) => assert lost.len() == 1 && lost[0].variant == RIFLES && lost[0].amount_raw == 400_000 && lost[0].ic_fixed5 == .Some(200_000) && lost[0].name is .None
+            .Err(_) => assert false
+        }
         // Nobody knows another battle of that number.
         assert battle_course(page, names, game.model.battle_link.LandBattleKey { start_hour: 900, ..key }, 1015) is .None
     }

@@ -453,7 +453,9 @@ pub fn division_choices(tables: facts.kit.Tables, desk: facts.shared.Desk, at: r
         if own.last_of(division, at.hour) is .Some(place) {
             let seen = own.last[place.to_u64()]
             if !is_taken(which, seen.slot) { continue }
-            let killed = if seen.kills_unread == 0 && !seen.kills_lost { entry.kills_of(division, (seen.killed, false)).figure(game.model.division_career.KILLS_UNKNOWN) } else { entry.kills_now(tables, division) }
+            // What was not known then may be known by now.
+            let is_open = seen.kills_unread > 0 || seen.kills_lost || entry.kills.before(division, 1) > 0
+            let killed = if is_open && tables.at(facts.kit.DIVISION_KILLS).complete() { entry.kills_now(tables, division) } else if seen.kills_unread > 0 { unknown(kept_text(own.texts, seen.kills_unread)) } else { entry.kills_of(division, (seen.killed, seen.kills_lost)).figure(game.model.division_career.KILLS_UNKNOWN) }
             put_gone(own, seen, found_id(at.run, place), cause, killed, thresholds, mut answer)
             continue
         }
