@@ -80,7 +80,7 @@ pub fn first_version(catalogue: &Catalogue) -> String {
 }
 
 fn listed(size: &str) -> (usize, usize) {
-    match size { "small" => (30, 1), "large" => (400, 3), _ => (100, 3) }
+    match size { "small" => (10, 1), "large" => (1000, 3), _ => (100, 3) }
 }
 
 fn listed_path(at: usize) -> PathBuf {
@@ -181,6 +181,10 @@ fn list(size: &str) {
             black_box(app_state::library::find(query, &open, &listed, true)).library.len() as u64
         });
     }
+    measure("list: the next frame, nothing changed", 10, |_| {
+        let listed: Vec<(&str, &Path)> = names.iter().zip(&paths).map(|(name, path)| (name.as_str(), path.as_path())).collect();
+        black_box(app_state::library::find("year 39", &open, &listed, true)).library.len() as u64
+    });
     let notes = notes_with_pins(count);
     let text = crate::documents::written(&notes);
     measure("open: read the campaign notes", 10, |_| u64::from(matches!(black_box(crate::documents::restored::<CampaignNotes>(text.as_bytes())), app_state::notice::Restored::Read(_))));

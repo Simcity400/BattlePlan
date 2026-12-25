@@ -161,3 +161,15 @@ pub fn find(query: str, open: [OpenEntry], library: [Candidate], settled: bool) 
     }
     Found { searching, open: [open[i].role for i in shown], library: listed, sole }
 }
+/// A search that is kept from frame to frame: `if !search.holds(query, stamp) { search.look(query, stamp, ..) }`, then `found`. The stamp
+/// counts what names, paths and campaigns hang on, `App.changes()`. While it and the words are the same the answer is lent again, and the
+/// caller needn't gather anything.
+pub struct Search { priv query: str, priv stamp: Option<u64>, priv found: Found }
+pub fn Search.new() -> Search { Search { query: "", stamp: .None, found: Found { searching: false, open: [], library: [], sole: .None } } }
+pub fn Search.holds(search: Search, query: str, stamp: u64) -> bool { search.stamp == .Some(stamp) && search.query == query }
+pub fn Search.look(mut search: Search, query: str, stamp: u64, open: [OpenEntry], library: [Candidate], settled: bool) {
+    search.found = find(query, open, library, settled)
+    search.query = query.clone()
+    search.stamp = .Some(stamp)
+}
+pub fn Search.found(search: Search) -> view Found from { search } { search.found }

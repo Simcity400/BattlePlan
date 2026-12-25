@@ -111,6 +111,17 @@ fn tell_events(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Faile
         sheet.tell("event $at", match read { .Ok(event) => "${event.area()} ${j(event)} ${line.len()}", .Err(refused) => refused.text() })
     }
 }
+priv fn look(mut search: settings.library.Search, query: str, app: settings.app.App) {
+    let campaigns = app.campaigns()
+    let (roles, paths): (Vec<settings.campaigns.Role>, Vec<settings.paths.Path>) = (campaigns.roles(), [])
+    for role in roles { paths.push(if campaigns.slot(role) is .Some(slot) && slot.path() is .Some(path) { path.to_owned() } else { settings.paths.Path.of("") }) }
+    let open: Vec<settings.library.OpenEntry> = []
+    for i in 0..roles.len() { open.push(settings.library.OpenEntry.of(roles[i], paths[i].text, .Some(paths[i]))) }
+    let entries = app.library().entries()
+    let listed: Vec<settings.library.Candidate> = []
+    for i in 0..entries.len() { listed.push(settings.library.Candidate.of(entries[i].name, entries[i].path)) }
+    search.look(query, app.changes(), open, listed, app.library().has_been_read())
+}
 fn tell_app(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
     let catalogue = read_catalogue(folder)?
     let number: u64 = 0
@@ -121,17 +132,24 @@ fn tell_app(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed }
         let text = std.sys.Fs.read_text("$folder/$file") catch { _ => fail Failed { message: "$file can't be read" } }
         let lines = text.split("\n")
         let (app, first) = started(game.json.from_bytes<StartFile>(lines[0]) catch { refused => fail unread(name, refused) }, catalogue)
-        tell_state(mut sheet, name, 0, effects_text(first), app)
+        let search = settings.library.Search.new()
+        tell_state(mut sheet, name, 0, effects_text(first), app, mut search)
         for at in 1..lines.len() {
             let line = lines[at]
             let blank: Option<u64> = try line.find(" ")
             let .Some(cut) = blank else { continue }
             let outcome = step(mut app, "${line[..cut]}", "${line[cut + 1..]}")
-            tell_state(mut sheet, name, at, outcome, app)
+            tell_state(mut sheet, name, at, outcome, app, mut search)
         }
     }
 }
-priv fn tell_state(mut sheet: Sheet, name: str, at: u64, outcome: str, app: settings.app.App) {
+/// The search is kept over the whole script, as the list keeps it. Rust searches anew after every step.
+priv fn tell_state(mut sheet: Sheet, name: str, at: u64, outcome: str, app: settings.app.App, mut search: settings.library.Search) {
+    let queries = ["", "n1", "battleplan", "\u{dc}BUNG"]
+    let query = queries[at / 8 % 4]
+    if !search.holds(query, app.changes()) { look(mut search, query, app) }
+    let found = search.found()
+    sheet.tell("$name $at found", "${found.searching} ${j(found.open)} ${j(found.library)} ${if found.sole is .Some(sole) { sole.spoken() } else { "-" }}")
     sheet.tell("$name $at outcome", outcome)
     sheet.tell("$name $at snapshot", j(app.snapshot()))
     sheet.tell("$name $at view", view_text(app, at))

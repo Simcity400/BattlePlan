@@ -45,6 +45,7 @@ WRONG = [
     ("list-letters", "settings/library/library.blood", "    if !std.text.is_ascii(text) { return game.text.lower(text).contains(needle) }\n", "", "pure"),
     ("list-open", "settings/library/library.blood", "is .Some(own) && own == path }", "is .Some(own) && own.text == path.text }", "pure"),
     ("campaigns-in-order", "settings/pages/compare.blood", "    compare.tracks.sort_by { a, b => a.role.number.cmp(b.role.number) }\n", "", "pure"),
+    ("late-search", "settings/library/library.blood", "search.stamp == .Some(stamp) && search.query == query", "search.stamp.is_some() && stamp > 0 && search.query == query", "app"),
     ("late-pins", "settings/app/route.blood", "    app.notes_edition += 1\n", "", "app"),
     ("own-choices", "settings/widgets/defaults.blood", "        .Bars => table.bars = .None\n", "", "test"),
     ("pending-framing", "settings/export/export.blood", "        own.job.framed.pending = .None\n        own.job.keep_preview_inside()", "        own.job.keep_preview_inside()", "test"),

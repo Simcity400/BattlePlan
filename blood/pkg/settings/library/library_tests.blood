@@ -20,6 +20,16 @@ test "a search that finds one thing names it" {
     assert found.library == [0] && found.open.is_empty() && found.sole is .Some(sole) && sole.spoken() == "Press Enter to open Campaign."
     assert find("berlin", open, listed, false).sole.is_none() && find("X.BATTLE", open, listed, true).library == [0] && find("C:", open, listed, true).library.is_empty()
 }
+test "a search is looked up again when the words or the app are others" {
+    let path = settings.paths.Path.of("C:/r/a.battleplan")
+    let listed = [Candidate.of("Berlin", path)]
+    let search = Search.new()
+    assert !search.holds("", 1)
+    search.look("ber", 1, [], listed, true)
+    assert search.found().library == [0] && search.holds("ber", 1) && !search.holds("be", 1) && !search.holds("ber", 2)
+    search.look("x", 1, [], listed, true)
+    assert search.found().library.is_empty() && search.holds("x", 1) && !search.holds("ber", 1)
+}
 test "a recording that is open isn't listed again" {
     let (one, other) = (settings.paths.Path.of("C:/r/a.battleplan"), settings.paths.Path.of("c:\\r\\b.battleplan"))
     let written_otherwise = settings.paths.Path.of("C:/r//b.battleplan")
