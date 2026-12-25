@@ -68,15 +68,17 @@ def maker(asked):
 
 
 def build(tree):
-    """Builds the maker from a clean checkout, as every named Rust test is built, and keeps it under its commit."""
+    """Builds the maker from a clean checkout and keeps it under its commit."""
     git = lambda *words: subprocess.run(["git", *words], cwd=tree, capture_output=True, text=True, check=True).stdout.strip()
     if git("status", "--porcelain"):
         raise Refused(f"{tree} has changes")
     commit = git("rev-parse", "HEAD")[:10]
     folder = reference.home() / "programs" / f"made-{commit}"
     folder.mkdir(parents=True, exist_ok=True)
-    if code := subprocess.call([sys.executable, "tools/boat.py", "test", "-p", "app-shell", "--", TEST, "--exact"], cwd=tree, env={**os.environ, "BATTLEPLAN_MADE_PROGRAM": str(folder)}):
-        return code
+    with tempfile.TemporaryDirectory(dir=folder) as built:
+        if code := subprocess.call([sys.executable, "tools/boat.py", "build", "--release", "-p", "app-shell", "--test", "integration", "--out", built], cwd=tree):
+            return code
+        shutil.copy2(next(Path(built).glob(f"integration*{reference.EXE}")), folder / f"made{reference.EXE}")
     print(f'{MAKER}:\ncommit = "{commit}"\nsha256 = "{blood.sha256(folder / f"made{reference.EXE}")}"')
     return 0
 

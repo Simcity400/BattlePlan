@@ -66,7 +66,8 @@ priv fn epochs_of(container: record.file.Container, column: record.file.ColumnDi
     places
 }
 
-fn Column.read(container: record.file.Container, column: record.file.ColumnDirectory, first: i32, through: i32, mut unpacker: record.file.Unpacker) -> Column needs { record.file.Reading } fails { record.file.Refused } {
+/// `rows` is how many the table has had in all: an epoch counts only those that were there when it opened.
+fn Column.read(container: record.file.Container, column: record.file.ColumnDirectory, rows: u64, first: i32, through: i32, mut unpacker: record.file.Unpacker) -> Column needs { record.file.Reading } fails { record.file.Refused } {
     let collector = Collector { column: Column { field: column.field, kind: column.kind, changes: [], heap: [], next: 0, now: [] }, is_news: true }
     let ended: Option<i32> = .None
     for place in epochs_of(container, column, first, through, mut unpacker)? {
@@ -74,7 +75,7 @@ fn Column.read(container: record.file.Container, column: record.file.ColumnDirec
         collector.is_news = ended != .Some(place.entry.first)
         ended = .Some(place.entry.last)
         let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
-        let _ = sections.watch(place.entry, place.parts, place.entry.last, record.file.Chunks.for_rows(place.entry.keys.to_u64()), mut collector)?
+        let _ = sections.watch(place.entry, place.parts, place.entry.last, record.file.Chunks.for_rows(rows), mut collector)?
     }
     let Collector { column: held, .. } = move collector
     held.changes.sort_by { a, b => a.hour.cmp(b.hour).then(a.row.cmp(b.row)) }

@@ -95,7 +95,7 @@ priv fn read_table(container: record.file.Container, directory: record.file.RunD
             let epochs = container.epochs_of_year(column, directory.first, year.to_u32(), mut unpacker)?
             if !epochs.entries.is_empty() { held.from = std.num.min(held.from, epochs.entries[0].first) }
         }
-        held.columns.push(Column.read(container, column, directory.first, directory.through, mut unpacker)?)
+        held.columns.push(Column.read(container, column, table.keys.to_u64(), directory.first, directory.through, mut unpacker)?)
     }
     held
 }
