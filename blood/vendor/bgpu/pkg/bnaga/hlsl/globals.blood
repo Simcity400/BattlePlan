@@ -15,7 +15,7 @@ priv fn resolve_places(m: bnaga.Module, o: Options) -> Vec<Place> {
             p = Place { target: .Some(fake), external: .Some(ExternalTextureBindTarget { planes: [fake, fake, fake], params: fake }) }
         }
         for x in o.binding_map { if x.resource == b { p.target = .Some(x.target) } }
-        for x in o.external_texture_binding_map { if x.resource == b { p.external = .Some(x.target) } }
+        for x in o.external_texture_binding_map { if x.resource == b { p.external = .Some(x.target.clone()) } }
         out.push(p)
     }
     out
