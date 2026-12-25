@@ -126,7 +126,7 @@ pub fn user_folder() -> str needs { Native, std.sys.Fs, std.sys.Env } fails { pu
 }
 
 /// Where Steam installed the game.
-pub fn game_folder() -> str needs { Native, std.sys.Fs } fails { publish.Failed } {
+pub fn game_folder() -> str needs { Searching } fails { publish.Failed } {
     for path in ["SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360", "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360"] {
         let .Some(units) = registry_text(COMPUTER, path, "InstallLocation", A_TEXT) else { continue }
         let folder = until_zero(units)

@@ -1,0 +1,93 @@
+/// The native Linux game, started by us with the collector in it. That is the only way in: getting into a game that runs would need rights that
+/// Ubuntu gives to nobody but the program that started it. So a game that somebody else started can't be recorded, and one that we started can be
+/// recorded again and again until it ends.
+///
+/// **What recorder and library say to each other** (the library's half is `collector/hook`, LX8). The game inherits two open files: one end of a
+/// socket pair and the library itself. `BATTLEPLAN_COLLECTOR=LINK:LIBRARY` names both by their numbers, and `LD_PRELOAD` begins with
+/// `/proc/self/fd/LIBRARY`, because a path with a space or a colon in it can't stand there. Each packet is one word in UTF-8:
+///
+///     library to recorder    stands            before the game's `main`: all places are found and the hooks lie in them
+///                            refused WHY       the same moment: nothing is hooked, and the game plays without us
+///                            over              the session's files are closed and `done` is set: another session may begin
+///     recorder to library    begin SESSION     the full path of a session's folder, with `bin/collector.json` in it
+///                            look              something in that folder is new, such as `detach`
+///
+/// A closed end is a word too. The library's end closes with the game. When ours closes without a `detach`, the library goes on recording until the
+/// game ends, as the Windows collector does: the hours lie in the session, and the next recorder saves them.
+///
+/// **The four events of a session are files on Linux.** What `collector.json` calls `ready_event`, `detach_event`, `done_event` and `idle_event` are full
+/// paths in the session's `bin`, and an event is set when its file is there. So `Event` keeps its functions, another program can ask for the end
+/// (`dev detach`), and who comes after a crash still sees how far it went. The library reads no `idle`.
+///
+/// Nothing here belongs in a frame.
+namespace publish.games
+
+/// The collector for the native game. It lies beside the recorder's program.
+pub const LIBRARY: str = "libbattleplan_collector.so"
+
+/// What starting the native game takes from outside.
+pub bundle Starting = { Searching, std.sys.Clock }
+
+/// How the native game is started: the whole command line. Nothing is started by making one, so two of them can be compared.
+@derive(Eq)
+pub struct Start {
+    /// The game's folder, in which it runs.
+    pub folder: str
+    pub program: str
+    pub args: Vec<str>
+    /// The variables that are set for it, beside those of this process.
+    pub set: Vec<(str, str)>
+}
+
+/// `game` and `user` are full paths without links: the game's folder and the player's folder of the game. `resumes`: it goes on with the last save.
+/// `libraries` is what `LD_LIBRARY_PATH` holds now; the game's folder comes before it. Memory only, some microseconds.
+///
+///     let start = Start.of("/games/Hearts of Iron IV", "/home/a/.local/share/Paradox Interactive/Hearts of Iron IV", true, "")
+///     // /games/Hearts of Iron IV/hoi4 "-userdir=/home/a/.local/share/Paradox Interactive/Hearts of Iron IV" -continuelastsave
+///     // SteamAppId=394360 SteamGameId=394360 LD_LIBRARY_PATH=/games/Hearts of Iron IV
+pub fn Start.of(game: str, user: str, resumes: bool, libraries: str) -> Start { sys.missing() }
+
+/// The next thing that the library in a started game says.
+@derive(Eq)
+pub enum Word {
+    /// It can record. Comes once.
+    Stands
+    /// It can't, for this reason, and the game plays on without it. Comes once, in the place of `Stands`.
+    Refused { why: str }
+    /// A session has ended, and another may begin.
+    Over
+    /// The game has ended.
+    Ended
+}
+
+/// A game that we started. It plays on when this is closed or this program ends.
+pub linear struct Started {
+    /// As `game_processes` tells it.
+    pub game: GameProcess
+    /// The SHA-256 of the library in it, which a recording names. An update may have put another one beside the program since.
+    pub library: [u8; 32]
+    priv process: i32
+    priv link: i32
+}
+
+/// Starts the game with the library at `library` (a full path) in it, as a program of its own group without a console, and comes back as soon as it
+/// runs: some milliseconds, and the time it takes to hash the library. Fails, and ends what it started, when the program that runs is another file
+/// than the one that was opened for it, because Steam has just updated the game.
+///
+///     let started = Start.of(game, user, false, libraries).run(library)?
+///     match started.word(.None) { .Some(.Stands) => .., .Some(.Refused { why }) => .., _ => .. }
+pub fn Start.run(start: Start, library: str) -> Started needs { Starting } fails { publish.Failed } { sys.missing() }
+
+/// Waits for the next word, at most so many nanoseconds; with `.None` until there is one. `.None` when the time was over. After `.Ended` it says
+/// `.Ended` again. One call of the system and no spinning; the first word takes as long as the library needs to find its places in the game.
+pub fn Started.word(mut started: Started, within: Option<u64>) -> Option<Word> needs { Starting } { sys.missing() }
+/// Has the library record a session whose folder is ready. Its `ready` says when hours are read. Fails when the game has ended. Microseconds.
+pub fn Started.begin(started: Started, session: str) needs { Starting } fails { publish.Failed } { sys.missing() }
+/// Tells the library that something in the session's folder is new, so that it doesn't wait for its next look, a tenth of a second at most.
+/// Microseconds; nothing when the game has ended.
+pub fn Started.look(started: Started) needs { Starting } { sys.missing() }
+/// Lets go of the game, which plays on. A session that is being recorded goes on too, until the game ends.
+pub fn Started.close(move started: Started) needs { Starting } {
+    let Started { .. } = move started
+    sys.missing()
+}
