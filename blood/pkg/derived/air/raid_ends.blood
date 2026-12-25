@@ -1,0 +1,290 @@
+/// Raids that ended or that the game threw away: what they were, against whom, and since when they were known. A row stands
+/// for one hour.
+namespace derived.air
+
+priv const RAIDER: u64 = derived.kit.column(.Raids, "parent_slot")
+priv const PHASE: u64 = derived.kit.column(.Raids, "phase")
+priv const OUTCOME: u64 = derived.kit.column(.Raids, "outcome")
+priv const TRAVELLED: u64 = derived.kit.column(.Raids, "travelled")
+priv const PREPARATION: u64 = derived.kit.column(.Raids, "preparation_hours")
+priv const END_HOUR: u64 = derived.kit.column(.Raids, "end_hour")
+priv const COMPLETER: u64 = derived.kit.column(.Raids, "completion_country")
+priv const COMPLETION_READ: u64 = derived.kit.column(.Raids, "completion_recorded")
+priv const COURSE: u64 = 1u64 << PHASE | 1u64 << TRAVELLED
+
+/// How many cells of a target the row takes over, in the order of the target's own.
+priv const TARGET_CELLS: u64 = 10
+/// The place of the number of a leader's country, which is the only one that may be missing.
+priv const LEADER_COUNTRY: u64 = 8
+
+priv const PROVINCE: u64 = derived.kit.columns(.Provinces, "state controller")
+priv const PROVINCE_STATE: u64 = derived.kit.column(.Provinces, "state")
+priv const PROVINCE_CONTROLLER: u64 = derived.kit.column(.Provinces, "controller")
+priv const STATE_CONTROLLER: u64 = derived.kit.column(.States, "controller")
+
+/// A row as it stands, or as it stood before the hour deleted it.
+priv struct RowSource { hour: view derived.kit.Hour, table: record.tables.Table, is_gone: bool, at: u64 }
+
+priv fn RowSource.value(source: RowSource, column: u64) -> record.columnar.table.Value from { source } {
+    let rows = source.hour.table(source.table)
+    if source.is_gone { source.hour.changes(source.table).dropped_value(source.at, column, rows.columns.len()) } else { rows.value(source.at, column) }
+}
+
+/// A raid's number. Nothing stands for one that is missing, which only `optional` allows.
+priv fn RowSource.optional(source: RowSource, column: u64) -> Option<i64> fails { record.Invalid } {
+    match source.value(column) {
+        .Number(held) => .Some(held)
+        .Missing => .None
+        _ => fail record.Invalid { why: "Raids column $column is not recorded and its row cannot say so" }
+    }
+}
+
+priv fn RowSource.number(source: RowSource, column: u64) -> i64 fails { record.Invalid } {
+    if source.optional(column)? is .Some(held) { held } else { fail record.Invalid { why: "Raids column $column is not recorded and its row cannot say so" } }
+}
+
+priv fn RowSource.has_ended(source: RowSource) -> bool fails { record.Invalid } { source.number(PHASE)?.to_i32() == game.values.raids.PHASE_ENDED }
+
+/// Whether the raid is on its way or was.
+priv fn RowSource.is_launched(source: RowSource) -> bool fails { record.Invalid } {
+    let phase = source.number(PHASE)?.to_i32()
+    if phase == game.values.raids.PHASE_IN_PROGRESS { return true }
+    game.model.raids.launched(phase, source.optional(TRAVELLED)?)
+}
+
+/// What is known of a raid that goes on.
+@derive(Copy)
+priv struct LiveRaid {
+    first: Option<i32>
+    /// It was made in the hour `first`, not only seen then.
+    is_first_exact: bool
+    launched: Option<i32>
+}
+
+priv const UNSEEN: LiveRaid = LiveRaid { first: .None, is_first_exact: false, launched: .None }
+
+pub struct RaidEnds {
+    last: Option<i32>
+    live: Map<u64, LiveRaid>
+}
+
+pub fn RaidEnds.new() -> RaidEnds { RaidEnds { last: .None, live: Map.new() } }
+
+/// The number in a cell of a row that says where something is, if its table is whole.
+priv fn place_number(hour: derived.kit.Hour, table: record.tables.Table, id: u32, column: u64) -> u32 fails { std.NotFound } {
+    if !hour.is_complete(table) { fail std.NotFound {} }
+    let rows = hour.table(table)
+    let slot = rows.find(uint.U128.from_u64(id.to_u64()))
+    if slot == derived.kit.NONE { fail std.NotFound {} }
+    if derived.kit.number(rows, slot, column) is .Some(held) { held.to_u32() } else { fail std.NotFound {} }
+}
+
+/// Appends what the raid was aimed at, and gives it, if it is known.
+priv fn push_target(hour: derived.kit.Hour, key: uint.U128, mut cells: Vec<record.columnar.table.Value>) -> Option<record.tables.domains.projects.RaidScope> {
+    let changes = hour.changes(.RaidTargets)
+    let rows = hour.table(.RaidTargets)
+    let source: Option<RowSource> = .None
+    for at in 0..changes.dropped.len() { if changes.dropped[at] == key { source = .Some(RowSource { hour, table: .RaidTargets, is_gone: true, at }) } }
+    if source.is_none() && rows.find(key) != derived.kit.NONE { source = .Some(RowSource { hour, table: .RaidTargets, is_gone: false, at: rows.find(key) }) }
+    let numbers: [i64; 10] = [0; 10]
+    let is_known = source.is_some()
+    let captor: Option<i32> = .None
+    for column in 0..TARGET_CELLS {
+        let cell: record.columnar.table.Value = .Unrecorded
+        if source is .Some(own) {
+            match own.value(column) {
+                .Number(held) => {
+                    cell = .Number(held)
+                    numbers[column] = held
+                    if column == LEADER_COUNTRY { captor = .Some(held.to_i32()) }
+                }
+                .Missing => if column == LEADER_COUNTRY { cell = .Missing } else if column < LEADER_COUNTRY { is_known = false }
+                _ => if column <= LEADER_COUNTRY { is_known = false }
+            }
+        }
+        cells.push(cell)
+    }
+    if !is_known { return .None }
+    .Some(record.tables.domains.projects.RaidScope {
+        province: numbers[0].to_u32(), state: numbers[1].to_u32(), leader_reference: numbers[2].to_u64(), leader_province: numbers[3].to_u32(), building_type: numbers[4].to_u32()
+        building_location: numbers[5].to_u32(), building_flags: numbers[6].to_u32(), building_country: numbers[7].to_i32(), leader_country: captor
+    })
+}
+
+/// Appends the state that the raid was aimed at, and whose it was.
+priv fn push_victim(hour: derived.kit.Hour, target: Option<record.tables.domains.projects.RaidScope>, mut cells: Vec<record.columnar.table.Value>) {
+    let nobody: record.columnar.table.Value = .Number(record.tables.derived.TagHolderRow.NONE.to_i64())
+    let .Some(scope) = target else {
+        cells.push(.Unrecorded)
+        cells.push(.Unrecorded)
+        cells.push(nobody)
+        cells.push(.Number(record.tables.derived.RaidEndRow.TARGET_UNKNOWN.to_i64()))
+        return
+    }
+    let state: Result<Option<u32>, std.NotFound> = try scope.state_with<std.NotFound>({ id => place_number(hour, .Provinces, id, PROVINCE_STATE)? })
+    cells.push(if state is .Ok(found) { derived.kit.optional(if found is .Some(own) { .Some(own.to_i64()) } else { .None }) } else { .Unrecorded })
+    let owner: Result<Option<u32>, std.NotFound> = try scope.country_with<std.NotFound>({ id => place_number(hour, .Provinces, id, PROVINCE_CONTROLLER)? }, { id => place_number(hour, .States, id, STATE_CONTROLLER)? })
+    let .Ok(held) = owner else {
+        cells.push(.Unrecorded)
+        cells.push(nobody)
+        cells.push(.Number(record.tables.derived.RaidEndRow.LOCATION_UNKNOWN.to_i64()))
+        return
+    }
+    let .Some(raw) = held else {
+        cells.push(.Missing)
+        cells.push(nobody)
+        cells.push(.Number(record.tables.derived.RaidEndRow.VICTIM_KNOWN.to_i64()))
+        return
+    }
+    cells.push(.Number(raw.to_i64()))
+    let slot = try place_number(hour, .CountryLinks, raw, 0)
+    cells.push(if slot is .Ok(own) { .Number(own.to_i64()) } else { nobody })
+    cells.push(.Number((if slot.is_ok() { record.tables.derived.RaidEndRow.VICTIM_KNOWN } else { record.tables.derived.RaidEndRow.VICTIM_UNLINKED }).to_i64()))
+}
+
+/// Appends when the game says that the raid was completed, and by whom. Its flags tell which of it was read.
+priv fn push_completion(hour: derived.kit.Hour, raid: RowSource, mut cells: Vec<record.columnar.table.Value>) {
+    let read = if raid.value(COMPLETION_READ) is .Number(flags) { flags.to_u8() } else { 0u8 }
+    cells.push(if read & record.tables.domains.projects.RaidRow.END_HOUR_RECORDED == 0 { .Unrecorded } else {
+        match raid.value(END_HOUR) {
+            .Number(at) => .Number(at)
+            .Missing => .Missing
+            _ => .Unrecorded
+        }
+    })
+    let has_country = read & record.tables.domains.projects.RaidRow.COMPLETION_COUNTRY_RECORDED != 0
+    let nobody = record.tables.derived.TagHolderRow.NONE.to_i64()
+    match raid.value(COMPLETER) {
+        .Number(country) if has_country => {
+            cells.push(.Number(country))
+            cells.push(.Number(if (try place_number(hour, .CountryLinks, country.to_u32(), 0)) is .Ok(slot) { slot.to_i64() } else { nobody }))
+        }
+        .Missing if has_country => {
+            cells.push(.Missing)
+            cells.push(.Number(nobody))
+        }
+        _ => {
+            cells.push(.Unrecorded)
+            cells.push(.Unrecorded)
+        }
+    }
+}
+
+/// Tells the end of a raid. Without `raid` nothing is left of its own row.
+priv fn tell_end(hour: derived.kit.Hour, previous: i32, key: uint.U128, kind: u8, raid: Option<RowSource>, held: LiveRaid, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let cells: Vec<record.columnar.table.Value> = Vec.with_capacity(27)
+    cells.push(.Number(kind.to_i64()))
+    cells.push(.Number(previous.to_i64()))
+    cells.push(derived.kit.optional(if held.first is .Some(first) { .Some(first.to_i64()) } else { .None }))
+    cells.push(.Number(if held.is_first_exact { 1 } else { 0 }))
+    cells.push(derived.kit.optional(if held.launched is .Some(launched) { .Some(launched.to_i64()) } else { .None }))
+    if raid is .Some(own) {
+        for column in [RAIDER, PHASE, OUTCOME] { cells.push(.Number(own.number(column)?)) }
+        cells.push(derived.kit.optional(own.optional(TRAVELLED)?))
+        cells.push(.Number(own.number(PREPARATION)?))
+    } else { for _ in 0..5 { cells.push(.Unrecorded) } }
+    let target = push_target(hour, key, mut cells)
+    push_victim(hour, target, mut cells)
+    if raid is .Some(own) { push_completion(hour, own, mut cells) } else { for _ in 0..3 { cells.push(.Unrecorded) } }
+    out.set(.RaidEnds, record.tables.derived.RaidEndRow.key_of(hour.hour, key), cells)
+}
+
+/// Notes the raids that go on when a run begins.
+priv fn RaidEnds.read_first(mut writer: RaidEnds, hour: derived.kit.Hour) fails { record.Invalid } {
+    writer.live.clear()
+    let raids = hour.table(.Raids)
+    for slot in derived.kit.slots_of(raids) {
+        let raid = RowSource { hour, table: .Raids, is_gone: false, at: slot }
+        if raid.has_ended()? { continue }
+        let launched: Option<i32> = if raid.is_launched()? { .Some(hour.hour) } else { .None }
+        let _ = writer.live.put(raids.key(slot).low_u64(), LiveRaid { first: .Some(hour.hour), is_first_exact: false, launched })
+    }
+}
+
+/// Tells the raids that the hour deleted.
+priv fn RaidEnds.tell_deleted(mut writer: RaidEnds, hour: derived.kit.Hour, previous: i32, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let raids = hour.table(.Raids)
+    let changes = hour.changes(.Raids)
+    for at in 0..changes.dropped.len() {
+        let key = changes.dropped[at]
+        let raid = RowSource { hour, table: .Raids, is_gone: true, at }
+        let held = writer.live.remove(key.low_u64())
+        if held.is_none() && raid.has_ended()? { continue }
+        tell_end(hour, previous, key, record.tables.derived.RaidEndRow.DELETED, .Some(raid), held ?? UNSEEN, mut out)?
+    }
+    if !hour.fresh { return }
+    let gone = [key for key in writer.live.keys_view() if raids.find(uint.U128.from_u64(key)) == derived.kit.NONE]
+    gone.sort_unstable()
+    for key in gone {
+        let held = writer.live.remove(key) ?? UNSEEN
+        tell_end(hour, previous, uint.U128.from_u64(key), record.tables.derived.RaidEndRow.DELETED, .None, held, mut out)?
+    }
+}
+
+impl derived.kit.Writer for RaidEnds {
+    fn plan(_writer: RaidEnds) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "RaidEnds"
+            tables: [.State(.RaidEnds)]
+            reads: [
+                derived.kit.Read { table: .Raids, columns: COURSE, watch: .Deleted, required: true }
+                derived.kit.Read { table: .RaidTargets, columns: 0, watch: .Deleted, required: true }
+                derived.kit.Read { table: .Provinces, columns: PROVINCE, watch: .Changed, required: false }
+                derived.kit.Read { table: .States, columns: 1u64 << STATE_CONTROLLER, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: RaidEnds) { writer = RaidEnds.new() }
+    fn hour(mut writer: RaidEnds, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        for key in derived.kit.keys_of(out.table(.RaidEnds)) { out.delete(.RaidEnds, key) }
+        let last = writer.last
+        writer.last = .Some(hour.hour)
+        let .Some(previous) = last else {
+            writer.read_first(hour)?
+            return
+        }
+        if !hour.fresh && !hour.wrote(.Raids, COURSE) { return }
+        writer.tell_deleted(hour, previous, mut out)?
+        let raids = hour.table(.Raids)
+        for slot in hour.written_rows(.Raids, COURSE) {
+            let key = raids.key(slot.to_u64())
+            let raid = RowSource { hour, table: .Raids, is_gone: false, at: slot.to_u64() }
+            let has_ended = raid.has_ended()?
+            let launched: Option<i32> = if raid.is_launched()? { .Some(hour.hour) } else { .None }
+            let before = writer.live.remove(key.low_u64())
+            let now: Option<LiveRaid> = .None
+            if (try hour.changes(.Raids).inserted.binary_search(slot)).is_ok() { now = .Some(LiveRaid { first: .Some(hour.hour), is_first_exact: previous == hour.hour - 1, launched }) } else if before is .Some(held) {
+                now = .Some(LiveRaid { launched: if held.launched.is_some() { held.launched } else { launched }, ..held })
+            } else if !has_ended { now = .Some(LiveRaid { first: .None, is_first_exact: false, launched }) }
+            let .Some(held) = now else { continue }
+            if has_ended { tell_end(hour, previous, key, record.tables.derived.RaidEndRow.ENDED, .Some(raid), held, mut out)? } else { let _ = writer.live.put(key.low_u64(), held) }
+        }
+    }
+    fn save(writer: RaidEnds, mut out: std.bytes.Bytes) {
+        derived.kit.put_hour(mut out, writer.last)
+        let live = writer.live.entries()
+        live.sort_by_key { one => one.0 }
+        record.codec.push_varint_u64(mut out, live.len())
+        for (key, held) in live {
+            out.push_u64_le(key)
+            derived.kit.put_hour(mut out, held.first)
+            out.push_byte(if held.is_first_exact { 1 } else { 0 })
+            derived.kit.put_hour(mut out, held.launched)
+        }
+    }
+    fn load(mut writer: RaidEnds, bytes: [u8]) fails { record.Invalid } {
+        writer = RaidEnds.new()
+        let at: u64 = 0
+        writer.last = derived.kit.take_hour(bytes, mut at)?
+        for _ in 0..derived.kit.take_count(bytes, mut at, "RaidEnds' state counts more raids than it holds")? {
+            let key = std.bytes.load_u64_le(record.columnar.leaf.take(bytes, mut at, 8)?, 0)
+            let first = derived.kit.take_hour(bytes, mut at)?
+            let is_first_exact = record.columnar.leaf.take_byte(bytes, mut at)? != 0
+            let _ = writer.live.put(key, LiveRaid { first, is_first_exact, launched: derived.kit.take_hour(bytes, mut at)? })
+        }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: RaidEnds, _hour: derived.kit.Hour) {}
+}

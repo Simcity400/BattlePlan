@@ -1,0 +1,209 @@
+/// How much land every country owns, controls and occupies: states, provinces, victory points and area. The last row counts
+/// the whole world.
+namespace derived.world
+
+/// A state or a province.
+@derive(Copy, Eq)
+priv struct Holding { owner: u32, controller: u32, points: i64, area: Option<i64> }
+
+/// The ways in which a place counts for a country: it owns it, controls it, or controls it while another owns it.
+priv const OWNED: u64 = 0
+priv const CONTROLLED: u64 = 1
+priv const OCCUPIED: u64 = 2
+priv const WAYS: u64 = 3
+
+/// For each way the states, then the provinces, their victory points and their area, as the columns of the table stand.
+@derive(Copy, Eq)
+priv struct LandSums { amounts: [i64; 12], unmeasured: [i64; 3] }
+
+priv const NO_LAND: LandSums = LandSums { amounts: [0i64; 12], unmeasured: [0i64; 3] }
+priv const POINTS_AT: u64 = 6
+priv const AREA_AT: u64 = 9
+
+/// Counts a place, or with -1 takes it away.
+@overflow(wrap)
+priv fn LandSums.count(mut sums: LandSums, is_province: bool, way: u64, place: Holding, sign: i64) {
+    sums.amounts[(if is_province { WAYS } else { 0 }) + way] += sign
+    if !is_province { return }
+    sums.amounts[POINTS_AT + way] += sign * place.points
+    if place.area is .Some(area) { sums.amounts[AREA_AT + way] += sign * area } else { sums.unmeasured[way] += sign }
+}
+
+priv fn LandSums.has_places(sums: LandSums) -> bool { sums.amounts[..POINTS_AT].any({ count => count != 0 }) }
+
+pub struct Territory {
+    rebuild: bool
+    links: Map<u32, u32>
+    /// The slots of the countries that there are.
+    countries: Set<u32>
+    states: Map<u32, Holding>
+    provinces: Map<u32, Holding>
+    /// By slot.
+    sums: Map<u32, LandSums>
+    world: LandSums
+    /// How many states and provinces belong to a number that leads to no slot: owners and controllers of states, then of
+    /// provinces.
+    unresolved: [i64; 4]
+    /// The rows that the table has.
+    shown: Set<u32>
+    /// The recording says how large the provinces are.
+    has_areas: bool
+}
+
+pub fn Territory.new() -> Territory {
+    Territory { rebuild: false, links: Map.new(), countries: Set.new(), states: Map.new(), provinces: Map.new(), sums: Map.new(), world: NO_LAND, unresolved: [0; 4], shown: Set.new(), has_areas: false }
+}
+
+priv const STATE_HOLDERS: u64 = derived.kit.columns(.States, "owner controller")
+priv const PROVINCE_HOLDERS: u64 = derived.kit.columns(.Provinces, "owner controller victory_points")
+const STATE_OWNER: u64 = derived.kit.column(.States, "owner")
+const STATE_CONTROLLER: u64 = derived.kit.column(.States, "controller")
+const PROVINCE_OWNER: u64 = derived.kit.column(.Provinces, "owner")
+const PROVINCE_CONTROLLER: u64 = derived.kit.column(.Provinces, "controller")
+const VICTORY_POINTS: u64 = derived.kit.column(.Provinces, "victory_points")
+const WORLD: u32 = record.tables.derived.TerritoryTotalRow.WORLD
+
+/// The number in a cell, or 0.
+fn or_zero(rows: record.columnar.table.Table, slot: u64, column: u64) -> i64 { derived.kit.number(rows, slot, column) ?? 0 }
+
+/// The area of a province by its number, if the recording has it.
+fn area_of(hour: derived.kit.Hour, province: u32) -> Option<i64> { if hour.definitions.areas is .Ok(areas) && province.to_u64() < areas.len() { .Some(areas[province.to_u64()]) } else { .None } }
+
+priv fn read_holding(hour: derived.kit.Hour, rows: record.columnar.table.Table, is_province: bool, slot: u64) -> Holding {
+    if !is_province { return Holding { owner: or_zero(rows, slot, STATE_OWNER).to_u32(), controller: or_zero(rows, slot, STATE_CONTROLLER).to_u32(), points: 0, area: .None } }
+    Holding { owner: or_zero(rows, slot, PROVINCE_OWNER).to_u32(), controller: or_zero(rows, slot, PROVINCE_CONTROLLER).to_u32(), points: or_zero(rows, slot, VICTORY_POINTS), area: area_of(hour, rows.key(slot).low_u64().to_u32()) }
+}
+
+priv fn Territory.credit(mut writer: Territory, slot: u32, is_province: bool, way: u64, place: Holding, sign: i64, mut dirty: Set<u32>) {
+    let at = writer.sums.ensure(slot, NO_LAND)
+    writer.sums.with_value_mut(at, { mut sums => sums.count(is_province, way, place, sign) })
+    let _ = dirty.insert(slot)
+}
+
+/// Counts a place, or with -1 takes it away.
+priv fn Territory.count(mut writer: Territory, is_province: bool, place: Holding, sign: i64, mut dirty: Set<u32>) {
+    let (owner, controller) = (writer.links.lookup(place.owner), writer.links.lookup(place.controller))
+    let kind: u64 = if is_province { 2 } else { 0 }
+    if place.owner != 0 { if owner is .Some(slot) { writer.credit(slot, is_province, OWNED, place, sign, mut dirty) } else { writer.unresolved[kind] += sign } }
+    let is_occupied = place.owner != 0 && place.controller != 0 && owner is .Some(held) && controller is .Some(by) && held != by
+    if place.controller != 0 {
+        if controller is .Some(slot) {
+            writer.credit(slot, is_province, CONTROLLED, place, sign, mut dirty)
+            if is_occupied { writer.credit(slot, is_province, OCCUPIED, place, sign, mut dirty) }
+        } else { writer.unresolved[kind + 1] += sign }
+    }
+    writer.world.count(is_province, OWNED, place, sign)
+    writer.world.count(is_province, CONTROLLED, place, sign)
+    if is_occupied { writer.world.count(is_province, OCCUPIED, place, sign) }
+    let _ = dirty.insert(WORLD)
+}
+
+/// Reads everything anew, and gives the rows that have to be told.
+priv fn Territory.read_all(mut writer: Territory, hour: derived.kit.Hour, out: derived.kit.Rows) -> Set<u32> {
+    writer = Territory.new()
+    writer.has_areas = hour.definitions.areas.is_ok()
+    writer.links = derived.kit.country_links(hour)
+    writer.countries = derived.kit.country_slots(hour)
+    let dirty: Set<u32> = Set.new()
+    for is_province in [false, true] {
+        let rows = hour.table(if is_province { .Provinces } else { .States })
+        for slot in derived.kit.slots_of(rows) {
+            let id = rows.key(slot).low_u64().to_u32()
+            let place = read_holding(hour, rows, is_province, slot)
+            if is_province { let _ = writer.provinces.put(id, place) } else { let _ = writer.states.put(id, place) }
+            writer.count(is_province, place, 1, mut dirty)
+        }
+    }
+    for key in derived.kit.keys_of(out.table(.TerritoryTotals)) { let _ = writer.shown.insert(key.low_u64().to_u32()) }
+    for slot in writer.shown.items_view() { let _ = dirty.insert(slot) }
+    for slot in writer.countries.items_view() { let _ = dirty.insert(slot) }
+    let _ = dirty.insert(WORLD)
+    dirty
+}
+
+/// Puts a place in the place of what it was.
+priv fn Territory.set(mut writer: Territory, is_province: bool, id: u32, now: Option<Holding>, mut dirty: Set<u32>) {
+    let before = if is_province { writer.provinces.lookup(id) } else { writer.states.lookup(id) }
+    if before == now { return }
+    if before is .Some(old) { writer.count(is_province, old, -1, mut dirty) }
+    if now is .Some(new) {
+        writer.count(is_province, new, 1, mut dirty)
+        if is_province { let _ = writer.provinces.put(id, new) } else { let _ = writer.states.put(id, new) }
+    } else if is_province { let _ = writer.provinces.remove(id) } else { let _ = writer.states.remove(id) }
+}
+
+/// Counts what the hour changed.
+priv fn Territory.apply(mut writer: Territory, hour: derived.kit.Hour, mut dirty: Set<u32>) {
+    for is_province in [false, true] {
+        let table: record.tables.Table = if is_province { .Provinces } else { .States }
+        let rows = hour.table(table)
+        for gone in hour.changes(table).deleted { if rows.find(gone.key) == derived.kit.NONE { writer.set(is_province, gone.key.low_u64().to_u32(), .None, mut dirty) } }
+        for slot in hour.written_rows(table, if is_province { PROVINCE_HOLDERS } else { STATE_HOLDERS }) {
+            writer.set(is_province, rows.key(slot.to_u64()).low_u64().to_u32(), .Some(read_holding(hour, rows, is_province, slot.to_u64())), mut dirty)
+        }
+    }
+}
+
+priv fn Territory.cells(writer: Territory, slot: u32) -> Vec<record.columnar.table.Value> from {} {
+    let is_world = slot == WORLD
+    let sums = if is_world { writer.world } else { writer.sums.lookup(slot) ?? NO_LAND }
+    let cells: Vec<record.columnar.table.Value> = Vec.with_capacity(12)
+    for at in 0u64..12 {
+        let (way, kind): (u64, u64) = (at % WAYS, if at < WAYS { 0 } else { 2 })
+        let (owners, controllers) = (writer.unresolved[kind] == 0, writer.unresolved[kind + 1] == 0)
+        let is_known = match way {
+            OWNED => is_world || owners
+            CONTROLLED => is_world || controllers
+            _ => owners && controllers
+        }
+        let is_measured = at < AREA_AT || (writer.has_areas && sums.unmeasured[way] == 0)
+        cells.push(if is_known && is_measured { .Number(sums.amounts[at]) } else { .Unrecorded })
+    }
+    cells
+}
+
+priv fn Territory.is_shown(writer: Territory, slot: u32) -> bool {
+    if slot == WORLD { return writer.world.has_places() }
+    writer.countries.contains(slot) || (writer.sums.lookup(slot) ?? NO_LAND).has_places()
+}
+
+impl derived.kit.Writer for Territory {
+    fn plan(_writer: Territory) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Territory"
+            tables: [.State(.TerritoryTotals)]
+            reads: [
+                derived.kit.Read { table: .States, columns: STATE_HOLDERS, watch: .Changed, required: true }
+                derived.kit.Read { table: .Provinces, columns: PROVINCE_HOLDERS, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+            ]
+            definitions: [derived.kit.Uses { definition: .ProvinceAreas, required: false }]
+        }
+    }
+    fn start(mut writer: Territory) { writer = Territory.new() }
+    fn hour(mut writer: Territory, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let unresolved = writer.unresolved
+        let dirty: Set<u32> = Set.new()
+        if hour.fresh || writer.rebuild || derived.kit.countries_moved(hour) { dirty = writer.read_all(hour, out) } else {
+            writer.apply(hour, mut dirty)
+            if writer.unresolved != unresolved { for slot in writer.shown.items_view() { let _ = dirty.insert(slot) } }
+        }
+        for slot in dirty.items_view() {
+            let key = uint.U128.from_u64(slot.to_u64())
+            if writer.is_shown(slot) {
+                out.set(.TerritoryTotals, key, writer.cells(slot))
+                let _ = writer.shown.insert(slot)
+            } else {
+                let _ = writer.sums.remove(slot)
+                if writer.shown.remove(slot) { out.delete(.TerritoryTotals, key) }
+            }
+        }
+    }
+    fn save(_writer: Territory, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Territory, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Territory's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Territory, _hour: derived.kit.Hour) {}
+}
