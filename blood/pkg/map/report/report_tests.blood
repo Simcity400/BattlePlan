@@ -13,7 +13,8 @@ test "a report as agents get it, key for key as the Rust app writes it" {
     assert told == r#"{"counters":{"hour":60000000,"land":12,"landCombats":0,"naval":0,"navalCombats":0,"questionMarked":0,"units":["division 12, 13, ours"],"unplaced":0},"layers":[{"hour":60000000,"name":"political","ready":true,"refused":null},{"hour":null,"name":"supply","ready":false,"refused":"no hubs"}],"layersHour":60000000,"layersRefused":"no layers","loaded":true,"mode":"supply","modeLine":"Map mode: Supply.","modeShown":"default","modes":[{"label":"Supply","token":"supply","unavailable":"not recorded"}],"province":{"controller":null,"id":3838,"owner":1,"painted":null},"refused":null,"shown":{"branch":1,"hour":"hour 60000000","stale":false},"side":[],"waiting":[],"warnings":["no hour"]}"#
 }
 test "a text of the game without its colours" {
-    assert plain("\u{a7}YSupply\u{a7}! is low") == "Supply is low"
+    // A text that was read has the game's own sign for a colour, no longer that of the files.
+    assert plain("\u{11}YSupply\u{11}! is low") == "Supply is low"
     assert plain("nothing to take away") == "nothing to take away"
 }
 test "a row that is cut keeps so many letters and no blank before the dots" {

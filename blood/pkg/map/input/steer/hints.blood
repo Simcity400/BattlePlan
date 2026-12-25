@@ -94,7 +94,7 @@ priv fn plane_card(title: str, view_: FlightView, caps: KeyCaps) -> map.view.Hud
     map.view.HudCard { title: "Fly", subtitle: "· $title · ${if is_chase { "Chase View" } else { "Nose View" }}", metric: .None, is_warning: false, rows }
 }
 priv fn limit_words(limit: Option<bool>, least: str, most: str) -> str { if limit is .Some(is_most) { " · ${if is_most { most } else { least }}" } else { "" } }
-/// `×12`, `×1.5`, `×0.02`.
+/// `×12`, `×1.5`, `×0.020`: below one it has two digits that count.
 fn times(value: f32) -> str needs { sys.maths.C } {
     if !value.is_finite() || value <= 0.0f32 { return "×1.0" }
     if value >= 10.0f32 { return "×${game.text.fixed(value.to_f64(), 0)}" }

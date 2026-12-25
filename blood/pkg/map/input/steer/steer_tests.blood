@@ -184,7 +184,7 @@ test "the card tells how to walk, and goes after three seconds" {
         hint.open()
         assert hint.left(1.0) == .Some(3.0) && hint.left(4.5) is .None && hint.left(4.6) is .None
         let card = HintOf.Walking { view_: .Third, gait: .Flying, scale: 0.02f32, limit: .Some(false), lacks_figure: true }.card(true, KeyCaps {})
-        assert card.subtitle == "· Third Person · Figure Not Drawn · Flying" && card.metric == .Some("Size ×0.02 · Smallest") && card.is_warning && card.rows.len() == 11
+        assert card.subtitle == "· Third Person · Figure Not Drawn · Flying" && card.metric == .Some("Size ×0.020 · Smallest") && card.is_warning && card.rows.len() == 11
         assert times(12.4f32) == "×12" && times(1.25f32) == "×1.2" && times(0.0f32) == "×1.0"
         assert plane_title("spitfire_mk2_entity") == "Spitfire mk2" && plane_title("_mesh") == "Aircraft" && plane_title("b-17.g_mesh") == "B 17 g"
     }
