@@ -7,7 +7,8 @@ Both also have to count a loop's rounds alike, in the forms whose text the Rust 
 The side of a picture is the same number with a sign and without one. A written number plus nothing is that number, and so is the
 least or the largest of written numbers: no driver can round there. In a text that the Rust app writes by hand a sum of written numbers
 counts as worked out as well, because every card has to give the nearest float for a sum.
-A step of texels counts by its bits, written down or worked out. A buffer of plain words holds what a vertex brings, floats most of the time.
+A step of texels counts by its bits, written down or worked out; beside the place of a texel read it is added to the place, as a card does it.
+A buffer of plain words holds what a vertex brings, floats most of the time.
 
     python walk.py OURS THEIRS PIXELS [PART PARTS]
 
@@ -252,8 +253,12 @@ def run(m, rnd):
             # Of the mask the bits for a level and for what moves the place, written down or worked out; their values follow in this order.
             how = a[4:]; kinds = (how[0] & ~24 | (8 if how[0] & 24 else 0)) if how else 2
             more = [flat(e[i]) for i in how[1:]] if how else [[const(0)]]; level = more[0] if kinds & 2 else [const(0)]
-            seed = sum(c[0] * (1.7 + 0.31 * i) for i, c in enumerate(x[1]))
-            return whole("texel", [[(0, node("picture", x[0][1], kinds))], x[1], *more], [0.5 + 0.49 * math.sin(seed * (i + 1) + level[0][0] + i) for i in range(4)])
+            place = x[1]
+            if kinds & 8:
+                step = more.pop(1 if kinds & 2 else 0); kinds &= ~8
+                place = [apply("iadd", p, s) for p, s in zip(place, step)] + place[len(step):]
+            seed = sum(c[0] * (1.7 + 0.31 * i) for i, c in enumerate(place))
+            return whole("texel", [[(0, node("picture", x[0][1], kinds))], place, *more], [0.5 + 0.49 * math.sin(seed * (i + 1) + level[0][0] + i) for i in range(4)])
         if op in (103, 104):
             n = m.types[a[0]][2] if m.types[a[0]][0] == 23 else 1; level = flat(x[1]) if op == 103 else [const(0)]
             v = [(64 >> min(max(level[0][0], 0), 6) or 1, node("size", x[0][1], level[0][1], i)) for i in range(n)]; return v if n > 1 else v[0]

@@ -1,6 +1,6 @@
 unit = "X4"
 folders = ["pkg/shade"]
-compare = "python blood/apps/parity/X4/compare.py --rust ORACLE --blood PARITY_X4 --dxc DXC --game GAME --user STACK --work WORK [--shaders MODS] --texts facts words source effects order vertices draws, and once with made alone. draws needs a card ticket, WGPU_ADAPTER_NAME and WGPU_BACKEND"
+compare = "python blood/apps/parity/X4/compare.py --rust ORACLE --blood PARITY_X4 --dxc DXC --game GAME --user STACK --work WORK [--shaders MODS] --texts facts words source effects order rule vertices draws, and once with made alone. draws needs a card ticket, WGPU_ADAPTER_NAME and WGPU_BACKEND"
 reference = """
 The example `x4` of crates/shader-pipeline on the branch blood/X4-reference, which is the reference commit with the insides of that
 crate opened and naga 31's bitcasts known to clock.rs (see `clock` below): python tools/boat.py build --release -p shader-pipeline
@@ -36,12 +36,17 @@ what = "the same files with a visual mod over them that spoils five and changes 
 [[case]]
 name = "order"
 kind = "files"
-what = "ours alone: equal texts are compiled once, also when sixteen tasks ask for one at the same time, a second start compiles nothing and writes nothing, a damaged answer in the cache file and one that was cut off are made again"
+what = "ours alone: equal texts are compiled once, also when sixteen tasks ask for one at the same time, a second start compiles nothing and writes nothing, a damaged answer in the cache file and one that was cut off are made again. Where a shader file changed under its old name, exactly its changed stages are compiled: none is answered with the old shader"
+
+[[case]]
+name = "rule"
+kind = "made"
+what = "the comparison's own rule `unsteady` on made-up pictures, without a card: it excuses what the Rust app's runs of a shader are apart in any of its pictures, not one pixel more, and nothing of a shader that isn't agreed"
 
 [[case]]
 name = "made"
 kind = "made"
-what = "facts, words and rules of 91 techniques that made.py writes: arithmetic on zeros that nobody wrote down, remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, 24 loops that are left at their head, in the middle, at their end or by a return, nested or one behind the other, with values, pictures and places of a round that are read behind it, functions, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
+what = "facts, words and rules of 94 techniques that made.py writes: arithmetic on zeros that nobody wrote down, remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, 24 loops that are left at their head, in the middle, at their end or by a return, nested or one behind the other, with values, pictures and places of a round that are read behind it, functions, every way to read a picture, a texel beside a place, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
 
 [[case]]
 name = "vertices"
@@ -51,7 +56,7 @@ what = "4,000 made-up lists of vertices of the game's windows and 4,000 streams 
 [[case]]
 name = "draws"
 kind = "pictures"
-what = "every program with every set of defines, in six forms (plain, all blocks by rows, the stream by rows, tint, pictures filtered by hand, many sprites) and with three sets of made-up constants, pictures and vertices: drawn by the Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats, every bit. It holds layouts, samplers and the places of everything bound, too. Nothing is drawn before loops.py has refused programs that might not end and valid.py those that break a rule: a driver may end the program over such a one. The entry `unsteady` below says what may differ on the AMD chip"
+what = "every program with every set of defines, in six forms (plain, all blocks by rows, the stream by rows, tint, pictures filtered by hand, many sprites) and with three sets of made-up constants, pictures and vertices: drawn by the Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats, every bit. It holds layouts, samplers and the places of everything bound, too. Nothing is drawn before loops.py has refused programs that might not end and valid.py those that break a rule: a driver may end the program over such a one. The entry `unsteady` below says what may differ on the AMD chip, and `load-offset` which made-up technique ours draws as the Rust app draws another one"
 
 [[case]]
 name = "frames"
@@ -87,8 +92,9 @@ table = [
 ]
 memory = "`parity_x4 grow`: one store holds 93 MB after the second and after the tenth load of the game's 46 files (500 techniques each) whose effects are released"
 under_ten = """
-A start is not a tenth of Rust's. Of 435 about 65 put the texts together (C3's Program.hlsl) and 108 hash them, 49 thousand letters a
-technique. The rest is reading, checking and understanding the 185 different stages, more than half of it the clock's walk. The Rust app keeps
+A start is not a tenth of Rust's, and 1.9 times as fast is enough: the lead, 2026-12-25. An old shader handed out without a word would be worse
+than the last tenth; `order` changes a shader file to see that none is. Of 435 about 65 put the texts together (C3's Program.hlsl) and 108
+hash them, 49 thousand letters a technique. The rest is reading, checking and understanding the 185 different stages, more than half of it the clock's walk. The Rust app keeps
 what it understood in its file. Ours keeps only what DXC wrote, as decided, so that a new version of the app compiles nothing. The file could
 also say which text belongs to a file's identity, technique and defines. That would save the first two, and a later change of the code that
 puts texts together could then hand out an old shader without a word, so it is not done. Words for a plain pass read the module five times.
@@ -145,21 +151,26 @@ centroid) is drawn by ours and refused by wgpu, which wants both stages to say t
 
 [[allowed]]
 part = "load-offset"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25"
 reason = """
-`Load( place, offset )` reads the texel beside the place, as Direct3D does. In the Rust app the graphics library drops the offset without a
-word when it reads the shader, so a mod's shader with one reads the wrong texel there (seen on both cards, notes/bugs-found.md). No shader of
-the game or of the three mods has one. walk.py sees the offset; made.py has no such shader until this entry is agreed."""
+`Load( place, offset )` reads the texel beside the place, as Direct3D does, with which the game draws. In the Rust app the graphics library
+drops the offset without a word when it reads the shader, so a mod's shader with one reads the wrong texel there (seen on both cards, the
+evidence is in notes/bugs-found.md). No shader of the game or of the three mods has one. made.py has it as Beside, with the same texels by
+places of their own as Stepped and without the step as Unmoved. Ours has to say of Beside what the Rust app says of Stepped, in every form's
+words and in every picture, while the Rust app draws it like Unmoved. When its library learns the step, the comparison says so.
+This holds where a driver gets our words as they are, which is Vulkan. On Direct3D 12, and on Vulkan without that ability, the graphics library
+reads them once more and drops the offset of ours as well (naga 30.0.1, front/spv/image.rs, `parse_image_load`; read, not run)."""
 
 [[allowed]]
 part = "unsteady"
 approved = true
-agreed = "the lead, 2026-12-25, 01:49 and 08:01"
+agreed = "the lead, 2026-12-25, 01:49 and 08:01, and on the same day after the third review: the seventh shader, and the distance"
 reason = """
-On the AMD chip the Rust app itself draws some shaders differently from run to run: the radar shaders of one mod (radar.shader, radar5/1.shader
-to 4.shader) and the game's progress.shader, which it draws by the names progress.lua too. They sample a picture inside a branch, where slopes
-are undefined. For these, and on that chip only, a picture of ours has to be one of the pictures that the Rust app makes in eight runs, or
+On the AMD chip the Rust app itself draws seven shaders differently from run to run: the radar shaders of one mod (radar.shader, radar5/1.shader
+to 4.shader) and the game's progress.shader and progress_minmax.shader, which it draws by the names progress.lua and progress_minmax.lua too.
+They sample a picture inside a branch, where slopes are undefined. For these, and on that chip only, a picture of ours has to be one of the pictures that the Rust app makes in eight runs, or
 differ from one of them in at most as many pixels as two of its own runs do, in this or another picture of the same shader. compare.py names
-them in UNSTEADY and counts them apart; every other picture has to be equal. The agreement speaks of five shaders and names six, as all five radar shaders of the mod have moved by now.
-progress.shader moves so seldom (once in 40 runs of the Rust app) that eight runs may all be alike while ours is the odd one. compare.py then
-says FAIL and asks for one more drawing before anybody looks for a fault."""
+them in UNSTEADY and counts them apart; every other picture has to be equal. The game's two move so seldom (progress.shader once in 40 runs of
+the Rust app) that eight runs may all be alike while ours is the odd one. compare.py then says FAIL and asks for one more drawing before
+anybody looks for a fault."""
