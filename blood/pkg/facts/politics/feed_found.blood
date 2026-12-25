@@ -150,13 +150,16 @@ pub struct FeedSweep {
     stamps: Map<u32, i32>
     were_slices: bool
     were_wars: bool
+    /// Whether what changes in an hour is all that has to be looked at, because every row was looked at before.
+    were_capitulations: bool
+    were_subjects: bool
     first: Option<i32>
 }
 pub fn FeedSweep.new(run: u32) -> FeedSweep {
     FeedSweep {
         run, found: FoundFeed.nothing(), texts: FeedTexts.new(), scopes: ScopeBook.new(), book: facts.sweep.LogBook.new(), holders: facts.sweep.Holders.nothing(), tags: facts.kit.Holding.nothing(), open_spans: Map.new(), looks: Map.new()
         factions: Map.new(), seen: Set.new(), struck: Set.new(), partial_reads: Set.new(), pending: Map.new(), war_starts: Set.new(), capitulated: Set.new(), subjects: Set.new(), completions: Set.new(), native_ends: []
-        inferred: [], wars: .None, deadline: std.i32.MAX, then: .None, project_stands: [], history_stands: [], stamps: Map.new(), were_slices: false, were_wars: false, first: .None
+        inferred: [], wars: .None, deadline: std.i32.MAX, then: .None, project_stands: [], history_stands: [], stamps: Map.new(), were_slices: false, were_wars: false, were_capitulations: false, were_subjects: false, first: .None
     }
 }
 pub fn FeedSweep.found(mut sweep: FeedSweep) -> FoundFeed {
@@ -195,6 +198,9 @@ impl facts.sweep.Sweep for FeedSweep {
             sweep.deadline = std.i32.MAX
             sweep.were_slices = false
             sweep.were_wars = false
+            // What came in this hour is told in the next one that can be.
+            sweep.were_capitulations = false
+            sweep.were_subjects = false
             sweep.project_stands.push((hour, false))
             sweep.history_stands.push((hour, false))
             sweep.book.tell(hour, .Some(told))
@@ -807,11 +813,12 @@ priv fn FeedSweep.side_at_end(mut sweep: FeedSweep, held: Set<u32>, party: game.
 
 priv fn FeedSweep.take_capitulations(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, mut born: Vec<NewFeed>, mut dark: Vec<str>) {
     let (table, links): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.CAPITULATION), past.at(facts.kit.COUNTRY_LINKS))
-    if !table.complete() { dark.push(table.stand.refused("Capitulations are").why.clone()); return }
-    if !links.complete() { return }
+    if !table.complete() { dark.push(table.stand.refused("Capitulations are").why.clone()) }
+    if !table.complete() || !links.complete() { sweep.were_capitulations = false; return }
     let moves = past.moves(facts.kit.CAPITULATION)
     // One that was looked at before is known by its hour, so that looking at all of them again changes nothing.
-    let rows = if past.whole || moves.stood || past.moves(facts.kit.COUNTRY_LINKS).stood { table.rows() } else { moves.touched.clone() }
+    let rows = if past.whole || moves.stood || past.moves(facts.kit.COUNTRY_LINKS).stood || !sweep.were_capitulations { table.rows() } else { moves.touched.clone() }
+    sweep.were_capitulations = true
     let readings: Vec<game.model.war_transitions.CapitulationReading> = []
     for row in rows {
         let (.Some(flag), .Some(when)) = (table.number(CAPITULATED, row), table.small_number(CAPITULATED_HOUR, row)) else { continue }
@@ -886,9 +893,10 @@ priv fn FeedSweep.take_factions(mut sweep: FeedSweep, past: facts.sweep.Past, ho
 
 priv fn FeedSweep.take_subjects(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, mut born: Vec<NewFeed>, mut dark: Vec<str>) {
     let (table, links): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.SUBJECTS), past.at(facts.kit.COUNTRY_LINKS))
-    if !table.complete() { dark.push(table.stand.refused("Subject relations are").why.clone()); return }
+    if !table.complete() { dark.push(table.stand.refused("Subject relations are").why.clone()); sweep.were_subjects = false; return }
     let moves = past.moves(facts.kit.SUBJECTS)
-    let rows = if past.whole || moves.stood || past.moves(facts.kit.COUNTRY_LINKS).stood { table.rows() } else { moves.touched.clone() }
+    let rows = if past.whole || moves.stood || past.moves(facts.kit.COUNTRY_LINKS).stood || !sweep.were_subjects { table.rows() } else { moves.touched.clone() }
+    sweep.were_subjects = true
     let relations: Vec<game.model.subjects.SubjectRelation> = []
     for row in rows {
         let (.Some(start_hour), .Some(end_hour), .Some(cancel)) = (table.small_number(SUBJECT_START, row), table.small_number(SUBJECT_END, row), table.number(SUBJECT_CANCEL, row)) else { continue }

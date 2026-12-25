@@ -1,0 +1,208 @@
+/// The findings of politics on made-up tables: what none of the recordings holds that we compare with.
+namespace facts.politics
+
+priv const START: i32 = 60_000_000
+priv fn count(value: i64) -> facts.kit.Made { .Number(value) }
+priv fn packed<T: record.rows.Value>(value: T) -> facts.kit.Made {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(value, mut out) catch { _ => assert false }
+    .Bytes(out.view_of().to_vec())
+}
+/// A table with every column that a finding reads of it. A cell that is not given has no value.
+priv fn filled(table: facts.kit.Table, reads: [facts.kit.Field], rows: [(record.file.Key, Vec<(facts.kit.Field, facts.kit.Made)>)]) -> facts.kit.TableAt {
+    let fields: Vec<facts.kit.Field> = [field for field in reads if field.table == table.id]
+    let made: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for (key, cells) in rows { made.push((key, [cell_in(cells, field) for field in fields])) }
+    facts.kit.made_table(fields, .Complete, made)
+}
+priv fn cell_in(cells: [(facts.kit.Field, facts.kit.Made)], field: facts.kit.Field) -> facts.kit.Made {
+    for (own, cell) in cells { if own == field { return cell.clone() } }
+    .Missing
+}
+/// Germany (id 1, slot 5) and Italy (id 2, slot 6).
+priv fn two_holders(is_told: bool) -> facts.kit.TableAt {
+    facts.kit.made_table([facts.kit.HOLDING_READS[0]], if is_told { .Complete } else { .Unavailable }, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ITA")])])
+}
+priv fn said(texts: [Vec<u8>], place: u32) -> str { std.text.from_utf8_lossy(texts[place.to_u64()]) }
+
+/// From `has_moved` on Italy is Germany's subject and has surrendered.
+priv fn world(hour: i32, has_moved: bool, are_told: bool) -> Vec<facts.kit.TableAt> {
+    let links = facts.kit.made_table([LINK_SLOT], .Complete, [(facts.kit.key(0, 1), [count(5)]), (facts.kit.key(0, 2), [count(6)])])
+    let subjects = facts.kit.made_table([SUBJECT_START, SUBJECT_END, SUBJECT_CANCEL], .Complete, [(facts.kit.key(0, (1u64 << 32) | 2), [count(START.to_i64() + 24), count(0), count(0)])])
+    let fallen = facts.kit.made_table([CAPITULATED, CAPITULATED_HOUR], .Complete, [(facts.kit.key(0, 2), [count(if has_moved { 1 } else { 0 }), count(START.to_i64() + 24)])])
+    if !has_moved { subjects = facts.kit.without(move subjects, 0) }
+    facts.kit.standing(hour, facts.sweep.Sweep.reads(FeedSweep.new(0)), [two_holders(are_told), links, subjects, fallen]).held.clone()
+}
+/// The kinds and dates of what the feed tells, when it could or could not be told who holds the slots in the hour in which that happened.
+priv fn told_of_italy(are_told: bool) -> Vec<(u8, i32)> {
+    let sweep = FeedSweep.new(0)
+    let past = facts.sweep.Past.starting_for(sweep, world(START, false, true))
+    for (hour, has_moved, is_told) in [(START, false, true), (START + 24, true, are_told), (START + 48, true, true), (START + 72, true, true)] {
+        past.becomes(hour, START, world(hour, has_moved, is_told))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, START + 72)
+    [(row.kind, row.date) for row in sweep.found().rows]
+}
+test "a surrender and a new subject are told once, also when nobody could say who held the slots in that hour" {
+    let both = [(CAPITULATION_KIND, START + 24), (BECAME_SUBJECT, START + 24)]
+    assert told_of_italy(true) == both && told_of_italy(false) == both
+}
+
+/// What of a finding's window is taken for sound out of a file: by the place of the event's word and of what the window said.
+priv fn takes(what: ChoiceSight, text: Option<u32>, number: Option<i64>) -> bool {
+    let found = ChoiceEvents.nothing()
+    found.texts.push([])
+    let nobody = FoundSide { state: NOBODY_NAMED, slot: 0 }
+    found.events.push(ChoiceEvent { at: 10, hour: 10, what, generation: 1, sequence: 2, read: 10, instance: .Some(3), receiver: nobody, sender: nobody, text, number, window: 0, scopes: .None })
+    let .Ok(bytes) = try facts.sweep.bytes_of(found) else { assert false; return false }
+    let read: Option<ChoiceEvents> = facts.sweep.from_bytes(bytes, 0, 20)
+    read is .Some(_)
+}
+test "a choice out of a file names only texts that are there" {
+    assert takes(.Shown, .Some(0), .Some(0)) && takes(.Listed, .Some(0), .None) && takes(.Waits, .None, .Some(99)) && takes(.CountryEvent, .None, .None)
+    for number in [Option<i64>.Some(1), .Some(99), .Some(-1), .None] { assert !takes(.Shown, .Some(0), number) }
+    assert !takes(.Shown, .None, .Some(0)) && !takes(.Shown, .Some(1), .Some(0)) && !takes(.Listed, .None, .None) && !takes(.CountryEvent, .Some(1), .None)
+}
+
+priv fn struck(is_refused: bool) -> FoundFeed {
+    let (launcher, owner) = (record.tables.domains.events.EventFeedCountry { reference: 1, id: 1, instance: 0 }, record.tables.domains.events.EventFeedCountry { reference: 2, id: 2, instance: 0 })
+    let support: Vec<record.tables.domains.events.NuclearWarSupport> = [record.tables.domains.events.NuclearWarSupport { country: 2, before_raw: 900, after_raw: 400 }]
+    let buildings: Vec<record.tables.domains.events.NuclearBuildingDamage> = [
+        record.tables.domains.events.NuclearBuildingDamage { state: 9, province: .None, controller: 2, building_type: 1, amount_raw: 10_000_000 }
+        record.tables.domains.events.NuclearBuildingDamage { state: 9, province: .Some(321), controller: 2, building_type: 2, amount_raw: 5_000_000 }
+    ]
+    let one = record.tables.domains.events.NuclearUnitDamage { handle: 7, class: 1, owner: 2, strength_before: 10, strength_after: 5, organisation_before: .None, organisation_after: .None, manpower_before: 1_000, manpower_after: 400 }
+    let units: Vec<record.tables.domains.events.NuclearUnitDamage> = [one, record.tables.domains.events.NuclearUnitDamage { manpower_after: 1_000, ..one }]
+    let equipment: Vec<record.tables.domains.events.NuclearEquipmentLoss> = [record.tables.domains.events.NuclearEquipmentLoss { country: 2, wing: false, variant: 3, amount_raw: 12_345 }]
+    let refusals: Vec<record.tables.domains.events.NuclearStrikeRefusal> = if is_refused { [record.tables.domains.events.NuclearStrikeRefusal { part: .Equipment, reason: [65], count: 1 }] } else { [] }
+    let wings: Vec<record.tables.domains.events.NuclearWingLoss> = [record.tables.domains.events.NuclearWingLoss { country: 2, manpower_before: 50, manpower_after: 20 }]
+    let sweep = FeedSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let strikes = filled(facts.kit.NUCLEAR_STRIKES, reads, [(facts.kit.key(0, 1), [
+        (STRIKE_HOUR, count(START.to_i64())), (STRIKE_LAUNCHER, packed(launcher)), (STRIKE_WEAPON, count(0)), (STRIKE_PROVINCE, count(321)), (STRIKE_STATE, count(9)), (STRIKE_OWNER, packed(owner))
+        (STRIKE_SUPPORT, packed(support)), (STRIKE_BUILDINGS, packed(buildings)), (STRIKE_UNITS, packed(units)), (STRIKE_EQUIPMENT, packed(equipment)), (STRIKE_REFUSALS, packed(refusals)), (STRIKE_WINGS, packed(wings))
+    ])])
+    let tables = facts.kit.standing(START, reads, [two_holders(true), strikes]).held.clone()
+    let past = facts.sweep.Past.starting_for(sweep, tables)
+    past.becomes(START, START, tables)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, START)
+    sweep.found()
+}
+test "a nuclear strike tells whom it hit and what was lost" {
+    let found = struck(false)
+    assert found.rows.len() == 1 && found.rows[0].kind == STRUCK && found.rows[0].actor == slot_side(5) && found.rows[0].target == slot_side(6) && found.rows[0].date == START
+    assert [step.what for step in found.steps] == [AT_PROVINCE, OF_STATE, UNITS_HIT, MANPOWER_LOST, EQUIPMENT_LOST, SUPPORT_CHANGED, LEVELS_DESTROYED]
+    assert [(step.amount.state, step.amount.units) for step in found.steps] == [(3u8, 0i64), (3, 0), (0, 20_000_000), (0, 6_300_000_000), (0, 1_234_500), (0, -5_000_000), (0, 15_000_000)]
+    let refused = struck(true)
+    let told: Vec<(u8, str)> = [(step.amount.state, said(refused.texts, step.amount.why)) for step in refused.steps]
+    assert told[3] == (2u8, "The strike's equipment were not recorded in full") && told[4] == (2u8, "The strike's equipment losses were not recorded in full")
+}
+
+/// How the feed's history stands in an hour.
+@derive(Copy, Eq)
+priv enum History { Read, Damaged, NotTold }
+/// A mission as an hour's list and the event itself have it.
+@derive(Copy)
+priv struct Step { sequence: u64, source: record.tables.domains.events.EventFeedSource, operation: record.tables.domains.events.DecisionOperation, state: i32 }
+priv const GENERATION: u64 = 1
+priv fn history_of(reads: [facts.kit.Field], hour: i32, step: Step, stands: History) -> facts.kit.TableAt {
+    let country = record.tables.domains.events.EventFeedCountry { reference: 1, id: 1, instance: 0 }
+    let change = record.tables.domains.events.DecisionChange { operation: step.operation, container: record.tables.domains.events.DecisionChange.TIMED }
+    let entry = record.tables.domains.events.EventFeedEvent {
+        sequence: step.sequence, age: 0, source: step.source, actor: country, target: record.tables.domains.events.EventFeedCountry.NOBODY, cause: .NotRecorded
+        script: .Some(record.tables.domains.events.EventFeedScript {
+            token_start: 0, token_len: 0, scope_start: 0, scope_len: 0, native_event: .None, instance: .Some(7), option: .None, country_target: .None, numeric_target: .None
+            token_unrecorded: false, scope_unrecorded: false, change: .Some(.Decision(change)), lifecycle: .Some(step.state), days: .None
+        })
+    }
+    let table = filled(facts.kit.EVENT_FEED_HISTORY, reads, [(facts.kit.key(0, 0), [
+        (HISTORY_GENERATION, count(GENERATION.to_i64())), (HISTORY_READ, count(hour.to_i64())), (HISTORY_COVERAGE, packed(record.tables.domains.events.EventFeedCoverage.Complete)), (HISTORY_REFUSALS, count(0))
+        (HISTORY_EVENTS, packed(record.tables.domains.events.EventFeedBatch { list: [entry], read: .None }))
+    ])])
+    if stands != .Read { table.stand = .Unavailable }
+    table
+}
+/// The mission of 30 days that Germany takes up in the first hour and that fails a day later: how it and its steps stand after both.
+priv fn mission(first: History, second: History) -> Vec<str> {
+    let sweep = DecisionSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let taken_up = Step { sequence: 10, source: .DecisionActivated, operation: .Store, state: 0 }
+    let failed = Step { sequence: 20, source: .DecisionTimedOut, operation: .Update, state: 2 }
+    let rows: Vec<(record.file.Key, Vec<(facts.kit.Field, facts.kit.Made)>)> = []
+    for (step, hour, kind) in [(taken_up, START, ACTIVATED), (failed, START + 24, TIMED_OUT)] {
+        let cells: Vec<(facts.kit.Field, facts.kit.Made)> = [(HOUR, count(hour.to_i64())), (READ_HOUR, count(hour.to_i64())), (KIND, count(kind)), (ACTOR_ID, count(1)), (ACTOR_SLOT, count(5)), (EVENT_INSTANCE, count(7)), (DECISION_LIFECYCLE, count(step.state.to_i64()))]
+        if kind == ACTIVATED { cells.push((DECISION_DAYS, count(30))) } else { cells.push((OPENER, count(taken_up.sequence.to_i64()))) }
+        rows.push((facts.kit.key(GENERATION, step.sequence), cells))
+    }
+    let before = facts.kit.without(filled(facts.kit.FEED_EVENTS, reads, rows), 1)
+    let after = filled(facts.kit.FEED_EVENTS, reads, rows)
+    let past = facts.sweep.Past.starting_for(sweep, facts.kit.standing(START, reads, [two_holders(true), before.clone(), history_of(reads, START, taken_up, first)]).held.clone())
+    for (hour, events, step, stands) in [(START, before, taken_up, first), (START + 24, after, failed, second)] {
+        past.becomes(hour, START, facts.kit.standing(hour, reads, [two_holders(true), events.clone(), history_of(reads, hour, step, stands)]).held.clone())
+        let place = past.tables.place(facts.kit.EVENT_FEED_HISTORY.id)
+        past.hide(place, stands == .Damaged)
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, START + 24)
+    let found = sweep.found()
+    assert found.rows.len() == 1 && found.changes.len() == 1 && found.steps.len() == 2
+    [status_in(found, status) for status in [found.rows[0].said.status, found.changes[0].status, found.steps[0].status, found.steps[1].status]]
+}
+priv fn status_in(found: FoundDecisions, status: FoundText) -> str { if status.state == 0 { said(found.texts, status.text) } else { said(found.texts, status.why) } }
+test "how a mission stands is not known where damage hides what its state means, and is known where that makes no difference" {
+    assert mission(.Read, .Read) == ["Active", "Failed", "Active", "Failed"]
+    // Its timer runs, so it is active whatever the state means. What the step says would be Active or Available.
+    assert mission(.Damaged, .Read) == ["Active", "Failed", STATE_UNREAD, "Failed"]
+    assert mission(.Read, .Damaged) == ["Active", STATE_UNREAD, "Active", STATE_UNREAD]
+    // Where the recorder itself could not tell the history, the words are the app's.
+    assert mission(.Read, .NotTold) == ["Active", "Timed out", "Active", "Timed out"]
+    assert mission(.NotTold, .Read) == ["Active", "Failed", "Activated", "Failed"]
+}
+
+/// What a decision cost that was chosen in an hour, when the reading of that hour was whole or not.
+priv fn price(is_whole: bool) -> (u8, i64, str) {
+    let sweep = DecisionSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let rows: Vec<(record.file.Key, Vec<(facts.kit.Field, facts.kit.Made)>)> = [
+        (facts.kit.key(GENERATION, 10), [(HOUR, count(START.to_i64())), (READ_HOUR, count(START.to_i64())), (KIND, count(SELECTED)), (ACTOR_ID, count(1)), (ACTOR_SLOT, count(5)), (POLITICAL_POWER, count(-2_500_000))])
+        (facts.kit.key(GENERATION, 11), [(HOUR, count(START.to_i64())), (READ_HOUR, count(START.to_i64())), (KIND, count(READ_INCOMPLETE)), (FEED_COVERAGE, count(if is_whole { COMPLETE.to_i64() } else { 1 }))])
+    ]
+    let tables = facts.kit.standing(START, reads, [two_holders(true), filled(facts.kit.FEED_EVENTS, reads, rows)]).held.clone()
+    let past = facts.sweep.Past.starting_for(sweep, tables)
+    past.becomes(START, START, tables)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, START)
+    let found = sweep.found()
+    let cost = found.rows[0].said.political
+    (cost.state, cost.units, said(found.texts, cost.why))
+}
+test "what was paid in a reading that was not whole is not told as a price" {
+    assert price(true) == (0u8, 2_500_000i64, "") && price(false) == (2u8, 0i64, "Political power cost was not recorded")
+}
+
+/// The flags of a payment, as the recorder's log has it.
+priv fn paid(unknown: i64, uncovered: i64) -> u8 {
+    let sweep = SpendingSweep.new()
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let payer = facts.kit.key((5u64 << 8) | (START.to_u64() >> 24), (START.to_u64() & 0xff_ffff) << 40)
+    let cover = filled(facts.kit.POWER_SPEND_COVERAGE, reads, [(facts.kit.key(0, 5), [(POLITICAL, count(1)), (COMMAND, count(1))])])
+    let payments = filled(facts.kit.POWER_SPEND_PAYMENTS, reads, [(payer, [(PAID_ORDINAL, count(0)), (PAID, count(100)), (PAYMENTS, count(1)), (PAID_UNKNOWN, count(unknown)), (PAID_UNCOVERED, count(uncovered))])])
+    let tables = facts.kit.standing(START, reads, [two_holders(true), cover, payments]).held.clone()
+    let past = facts.sweep.Past.starting_for(sweep, tables)
+    past.becomes(START, START, tables)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, START)
+    let found = sweep.found()
+    assert found.charges.len() == 1 && found.charges[0].amount == 100
+    found.charges[0].flags
+}
+test "a sum says that payments may be missing, or that some of its costs were not recorded" {
+    assert paid(0, 0) == KNOWN && paid(0, 1) == KNOWN | UNCOVERED && paid(1, 0) == KNOWN | UNKNOWN
+    assert figure_of(100, KNOWN, .None).0 is .Known(whole) && whole == 100
+    assert figure_of(100, KNOWN | UNCOVERED, .None).0 is .Incomplete { units, remark, why } && units == 100 && remark == .Partial && why == MAY_LACK
+    assert figure_of(100, KNOWN | UNKNOWN | UNCOVERED, .None).0 is .Incomplete { units: least, remark: how, why: words } && least == 100 && how == .AtLeast && words == COST_UNKNOWN
+}
