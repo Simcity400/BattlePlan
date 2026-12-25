@@ -1,0 +1,29 @@
+unit = "content"
+folders = ["pkg/content/kept", "pkg/content/layers", "pkg/content/gui", "pkg/content/map", "pkg/content/script", "pkg/sys/files", "pkg/map/world", "pkg/map/base", "pkg/map/gui/files"]
+compare = "the comparisons of C1, C3, M1 and M11 (their own toml), ours twice in each: the second time from what the first has kept (M1_CACHE, M11_KEPT)"
+again = "parity_content again GAME USER CACHE OUT: every kept piece decoded and written once more, the same bytes"
+cost = "parity_content whole|apart|mount GAME USER CACHE OUT beside the Rust program of M1 (`opening GAME USER CACHE OUT`), in turn"
+note = "What the game's own files give is kept in the app's cache folder between starts, nothing of a recording. `Layers.kept` and `Layers.kept_on` say how."
+
+# Every reuse between two starts that the Rust app has, and ours.
+[[reuse]]
+rust = "content-hashes-v4.bin, the digests of files"
+ours = "the same file, opened only for a layer that is not kept: `layers/layer-*.bin` holds a layer with its digests, `layers/mount-*.bin` names the layers of a stack. A later mount lists every folder once and hashes no file"
+[[reuse]]
+rust = "the tables of the installed program (executable.with_installed_tables)"
+ours = "`layers/words-*.bin`"
+[[reuse]]
+rust = "windows for each size, their definitions in memory"
+ours = "the piece `windows` for every size; another size lays the same windows out anew and reads no file"
+[[reuse]]
+rust = "sprites, lazy sprites, objects beside the models"
+ours = "the piece `sprites`, shared by the map and the game's own windows"
+[[reuse]]
+rust = "localisation; names of keys; descriptors of models; regions, borders, geometry; states; movement; marks of the map's pictures; shader files"
+ours = "the pieces `texts`, `names`, `models`, `regions`, `provinces`, `states`, `movement`, `terrain-marks`, `shader-*`"
+[[reuse]]
+rust = "events, division names, scripted localisation, decisions, ideas, traits, tactics, projects, operations, raids, units, equipment graphics, intel and snow cells, railways, asset pictures"
+ours = "nobody reads these at an opening yet: whoever ports the reader puts `layers.kept` around it"
+[[reuse]]
+rust = "unused states of a stack are removed after the first picture"
+ours = "a changed installation or version takes the place of the last one of its stack, a layer whose folder is gone loses its file after the first picture"
