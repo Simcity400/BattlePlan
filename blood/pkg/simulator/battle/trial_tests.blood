@@ -1,0 +1,204 @@
+namespace simulator.battle
+
+/// The pull request's way to choose a target: every ship is weighed anew for the shot.
+priv struct Likely { at: u64, weight: i64 }
+@overflow(wrap)
+priv fn chooses_slowly(trial: Trial, battle: Battle, side: u64, lanes: u32, gunner: u64, mut dice: Dice) -> u64 {
+    let options: Vec<Likely> = []
+    let (favourite, best, total): (u64, i64, i64) = (0, 0, 0)
+    for who in trial.first[side]..trial.first[side + 1] {
+        let member = battle.members[who]
+        let role = trial.ships[who].role
+        if !member.phase.fighting() || (role == .Submarine && member.revealed == 0) { continue }
+        let bit: u32 = match role {
+            .Screen => 1
+            .Capital => 2
+            .Carrier | .Support => 4
+            .Convoy => 8
+            .Submarine => if member.phase is .Escaping { 32 } else { 16 }
+        }
+        let own = weight(role, member.phase, strength_ratio(member), gunner)
+        if lanes & bit == 0 || own <= 0 { continue }
+        if best < own {
+            favourite = options.len()
+            best = own
+        }
+        options.push(Likely { at: who - trial.first[side], weight: own })
+        total += own
+    }
+    if options.is_empty() { return NOBODY }
+    let rolled = dice.roll()
+    let drawn = scaled(rolled, total)
+    let reached = best
+    if reached < drawn {
+        for at in 0..options.len() {
+            if at == favourite { continue }
+            reached += options[at].weight
+            if drawn <= reached { return options[at].at }
+        }
+    }
+    options[favourite].at
+}
+
+/// Everything that is kept along, held against the same reckoned from nothing.
+priv fn is_kept_right(trial: Trial, battle: Battle) -> bool {
+    for side in 0u64..2 {
+        let counts = Counts.default()
+        for who in trial.first[side]..trial.first[side + 1] {
+            let ship = trial.ships[who]
+            let member = battle.members[who]
+            counts.count(ship, member.phase, member.revealed, 1)
+            // The sums under the commander and under her own admiral, as at the beginning of this hour.
+            if battle.now[who] != under(trial, battle, who, heeded(trial, battle, side, battle.sides[side].commander), true) { return false }
+            let apart = ship.role != .Convoy && ship.admiral != battle.sides[side].commander
+            if member.apart != apart { return false }
+            if apart && battle.own[who] != under(trial, battle, who, heeded(trial, battle, side, ship.admiral), true) { return false }
+        }
+        let own = battle.sides[side].counts
+        if own.there != counts.there || own.fighting != counts.fighting || own.fighting_submarines != counts.fighting_submarines { return false }
+        if own.engaged_seen != counts.engaged_seen || own.escorts != counts.escorts || own.carriers_seen != counts.carriers_seen { return false }
+        if own.capitals_seen != counts.capitals_seen || own.submarines != counts.submarines || own.prides != counts.prides { return false }
+    }
+    true
+}
+priv fn targets_agree(trial: Trial, battle: Battle, mut tries: Dice) -> bool {
+    for side in 0u64..2 {
+        for _ in 0u64..12 {
+            let lanes = tries.roll().to_u32() & 63
+            let gunner = tries.roll().to_u64() & 3
+            let (quick, slow) = (tries, tries)
+            let found = battle.sides[side].marks.choose(lanes, gunner, mut quick)
+            let expected = chooses_slowly(trial, battle, side, lanes, gunner, mut slow)
+            if found != expected || quick != slow { return false }
+        }
+    }
+    true
+}
+
+/// A battle whose hours are taken apart, so that what is kept can be looked at right after the survey and between the rounds.
+priv fn fights_checked(trial: Trial, mut room: Room, seed: u32) -> bool fails { Unfought } {
+    if !trial.brings_together(mut room, seed, false) { return true }
+    let tries = Dice.new(seed.wrapping_add(1_000))
+    let more = true
+    while more {
+        if room.battle.hours > 0 { joins(trial, mut room.battle) }
+        obeys(trial, mut room.battle)
+        let (hours, darkness, attacker) = (room.battle.hours, room.battle.darkness_now(trial), room.battle.attacker)
+        room.battle.sky.look(trial, hours, darkness)
+        survey(trial, mut room.battle)
+        if !is_kept_right(trial, room.battle) || !targets_agree(trial, room.battle, mut tries) { return false }
+        round(trial, mut room.battle, attacker)?
+        if !targets_agree(trial, room.battle, mut tries) { return false }
+        round(trial, mut room.battle, 1 - attacker)?
+        if !targets_agree(trial, room.battle, mut tries) { return false }
+        learns(trial, mut room.battle)
+        passes(trial, mut room.battle)
+        room.battle.hours += 1
+        more = room.battle.hours < LONGEST_BATTLE && stands(trial, room.battle, 0) && stands(trial, room.battle, 1)
+    }
+    true
+}
+
+test "what is kept from hour to hour equals what the rules give from nothing" {
+    let room = Room.new()
+    let small = sample_trial(1, .InBattle(.None))?
+    let large = sample_trial(4, .Hunting(240))?
+    for seed in 0u32..12 {
+        assert fights_checked(small, mut room, seed)?
+        assert fights_checked(large, mut room, seed)?
+    }
+}
+
+test "the same seed gives the same battle in any room, watched or not" {
+    let trial = sample_trial(2, .InBattle(.Some(0)))?
+    let other = sample_trial(1, .Hunting(240))?
+    let (used, fresh) = (Room.new(), Room.new())
+    for seed in 0u32..8 {
+        let _ = other.fight(mut used, seed + 50)?
+        let first = trial.fight(mut used, seed)?.to_owned()
+        let again = trial.fight(mut fresh, seed)?.to_owned()
+        let (watched, frames) = trial.watch(mut used, seed)?
+        assert first == again && first == watched && first.seed == seed && first.fought
+        assert frames.len() == first.hours.to_u64() + 1 && frames[0].hour == 0 && frames[0].clock == 17 && frames[7].clock == 0
+        // The last frame tells the same end as the fates do.
+        let last = frames[frames.len() - 1]
+        for side in 0u64..2 {
+            assert last.ships[side].len() == first.fates[side].len()
+            for at in 0..last.ships[side].len() {
+                assert last.ships[side][at].strength == first.fates[side][at].strength && last.ships[side][at].sunk_by == first.fates[side][at].sunk_by
+            }
+        }
+    }
+}
+
+/// How long a battle took and how many ships it cost.
+priv fn price(outcome: Outcome) -> (i32, u64) {
+    let sunk: u64 = 0
+    for side in 0u64..2 { for fate in outcome.fates[side] { if fate.phase is .Sunk { sunk += 1 } } }
+    (outcome.hours, sunk)
+}
+test "battles differ by their seed, and somebody gets hurt" {
+    let trial = sample_trial(2, .InBattle(.None))?
+    let room = Room.new()
+    let (sunk, lengths): (u64, Set<i32>) = (0, Set.new())
+    for seed in 0u32..20 {
+        let (hours, lost) = price(trial.fight(mut room, seed)?)
+        sunk += lost
+        let _ = lengths.insert(hours)
+        assert hours > 0 && hours <= LONGEST_BATTLE
+    }
+    assert sunk > 0 && lengths.len() > 1
+}
+
+test "a hunt ends in a meeting or in nothing" {
+    let room = Room.new()
+    let never = sample_trial(1, .Hunting(0))?
+    let nothing = never.fight(mut room, 3)?
+    assert !nothing.fought && nothing.fates[0].is_empty() && nothing.hours == 0 && nothing.winner is .None && nothing.least_cover == [100_000; 2]
+    let trial = sample_trial(1, .Hunting(720))?
+    let met: u64 = 0
+    for seed in 0u32..20 {
+        let outcome = trial.fight(mut room, seed)?
+        if !outcome.fought { continue }
+        met += 1
+        assert outcome.contact.engagement is .Some(engagement) && engagement.hours > 0 && !outcome.contact.called.is_empty() && !outcome.contact.sightings.is_empty()
+        assert outcome.fates[0].len() == 9 && outcome.fates[1].len() == 15
+    }
+    assert met > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fights_again(trial: Trial, mut room: Room, seed: u32) -> bool { (try trial.fight(mut room, seed)).is_ok() }
+test "after the first battles a room asks for no more memory" {
+    let trial = sample_trial(2, .Hunting(480))?
+    let room = Room.new()
+    for seed in 0u32..30 { let _ = trial.fight(mut room, seed)? }
+    for seed in 0u32..30 { assert fights_again(trial, mut room, seed) }
+}
+
+test "a strike against guns that may take less than nothing can't be fought" {
+    let rules = sample_rules()?
+    rules.most_anti_air_reduction = -1
+    let trial = Trial.new(rules, sample_operation(2, .InBattle(.Some(0))), sample_wings(2))
+    let room = Room.new()
+    let refused = false
+    for seed in 0u32..10 { if (try trial.fight(mut room, seed)).is_err() { refused = true } }
+    assert refused
+}
+
+test "a hunt's best chance is that of the last of equals, and nobody has one who doesn't look" {
+    let operation = sample_operation(1, .Hunting(24))
+    let rules = sample_rules()?
+    assert operation.outlook(rules, 0) is .Some(best) && best.base.total > 0 && best.base.base == rules.hunting.base
+    operation.waters[0].stations[0].mission = .Hold
+    assert operation.outlook(rules, 0) is .None
+}
+
+test "an escort helps as far as its side holds the sea" {
+    let rules = sample_rules()?
+    // Half is needed for control, so both sides need as much as the other has.
+    assert escort_positioning(rules, 40_000, 60_000) == 0 && escort_positioning(rules, 50_000, 50_000) == 0
+    assert escort_positioning(rules, 60_000, 50_000) == 20_000 && escort_positioning(rules, 90_000, 50_000) == 50_000
+    // Without a rival there is no lead to reckon with.
+    assert escort_positioning(rules, 100_000, 0) == 0
+}

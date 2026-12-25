@@ -6,4 +6,216 @@ namespace naval.setup
 pub struct Difference { pub name: str, pub values: Vec<str> }
 
 /// In the order in which the first battle names things, then the second, and so on. What a battle doesn't have is `None`.
-pub fn differences(setups: Vec<view Setup>, catalogue: Catalogue) -> Vec<Difference> { sys.missing() }
+pub fn differences(setups: Vec<view Setup>, catalogue: Catalogue) -> Vec<Difference> {
+    let rows: Vec<Difference> = []
+    let places: Map<str, u64> = Map.new()
+    for at in 0..setups.len() {
+        for fact in facts(setups[at], catalogue) {
+            let place = places.get_cloned_str(fact.name) ?? rows.len()
+            if place == rows.len() {
+                places.insert(fact.name.clone(), place)
+                rows.push(Difference { name: fact.name.clone(), values: [] })
+            }
+            // Of two things with one name the first counts.
+            if rows[place].values.len() > at { continue }
+            fill_up(mut rows[place].values, at)
+            rows[place].values.push(fact.value.clone())
+        }
+    }
+    for row in mut rows { fill_up(mut row.values, setups.len()) }
+    rows.retain { row => row.values.any({ value => value != row.values[0] }) }
+    rows
+}
+priv fn fill_up(mut values: Vec<str>, count: u64) { while values.len() < count { values.push(NONE.clone()) } }
+
+priv const NONE: str = "None"
+priv struct Fact { name: str, value: str }
+priv fn switched(on: bool) -> str { if on { "On" } else { "Off" } }
+priv fn typed_share(value: i64) -> str { naval.setup.wording.typed_share(value) }
+/// What the item with a key is called, or the key.
+priv fn called(items: [Named], key: str) -> view str from { items, key } {
+    for i in 0..items.len() { if items[i].key == key { return items[i].name } }
+    key
+}
+priv fn named_or_none(key: Option<str>, catalogue: Catalogue) -> str { if key is .Some(held) { catalogue.named(held).to_owned() } else { NONE.clone() } }
+
+/// Everything a battle says, each thing under a name of its own. The date, the place on the map and what a recording left out say nothing
+/// about how it is fought.
+priv fn facts(setup: Setup, catalogue: Catalogue) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    tell_conditions(setup.conditions, catalogue, mut out)
+    tell_side(setup.sides[0], "Yours: ", catalogue, mut out)
+    tell_side(setup.sides[1], "Enemy: ", catalogue, mut out)
+    for edit in setup.edits { out.push(told_edit(edit, catalogue)) }
+    let met: Map<str, u64> = Map.new()
+    for fact in mut out {
+        let before = met.get_cloned_str(fact.name) ?? 0
+        met.insert(fact.name.clone(), before + 1)
+        if before > 0 { fact.name = "${fact.name} (${before + 1})" }
+    }
+    out
+}
+
+priv fn told_edit(edit: Edit, catalogue: Catalogue) -> Fact {
+    match edit {
+        .Setting(setting) => Fact { name: naval.setup.wording.setting(setting.key), value: std.text.join([naval.setup.wording.fixed(value) for value in setting.values], ", ") }
+        .Factor(changed) => told_change(changed, catalogue)
+        .Stat(changed) => told_change(changed, catalogue)
+    }
+}
+priv fn told_change(changed: Changed, catalogue: Catalogue) -> Fact {
+    let whose = match changed.reach {
+        .Everyone => ""
+        .Side(side) => if side == 0 { "Yours: " } else { "Enemy: " }
+        .Design(side, tag, design) => "${if side == 0 { "Yours" } else { "Enemy" }}: $tag $design: "
+    }
+    Fact { name: "$whose${catalogue.label(changed.name)}", value: naval.setup.wording.fixed(changed.value) }
+}
+
+priv fn tell_conditions(held: Conditions, catalogue: Catalogue, mut out: Vec<Fact>) {
+    let changes = held.weather_changes.len()
+    out.push(Fact { name: "Sea", value: catalogue.named(held.terrain).to_owned() })
+    out.push(Fact { name: "Weather", value: held.weather.name() })
+    out.push(Fact { name: "Weather Changes", value: if changes == 0 { NONE.clone() } else { "$changes, the last after ${held.weather_changes[changes - 1].0} h" } })
+    out.push(Fact { name: "Arctic Water", value: switched(held.arctic_water) })
+    out.push(Fact { name: "Start Hour", value: naval.setup.wording.clock(held.start_hour.to_f64()) })
+    out.push(Fact { name: "Sunrise", value: naval.setup.wording.clock(held.sunrise.to_f64()) })
+    out.push(Fact { name: "Sunset", value: naval.setup.wording.clock(held.sunset.to_f64()) })
+    out.push(Fact { name: "Begin With", value: if held.opening == .InBattle { "Start In Battle" } else { "Whole Encounter" } })
+    out.push(Fact { name: "Days To Search", value: "${held.search_days}" })
+    out.push(Fact { name: "Attacker", value: naval.setup.wording.attacker(held.attacker, ["You", "Enemy"]) })
+    out.push(Fact { name: "Naval Dominance", value: typed_share(held.dominance) })
+    out.push(Fact { name: "Codebreaking Lead", value: typed_share(held.decryption) })
+}
+
+/// `about` stands in front of every name.
+priv fn tell_side(held: Side, about: str, catalogue: Catalogue, mut out: Vec<Fact>) {
+    let admiral: view Commander = held.commander
+    out.push(Fact { name: "${about}Admiral", value: (admiral.title() ?? NONE).to_owned() })
+    out.push(Fact { name: "${about}Admiral Level", value: "${admiral.level}" })
+    out.push(Fact { name: "${about}Admiral Experience", value: naval.setup.wording.fixed(admiral.experience) })
+    out.push(Fact { name: "${about}Admiral's Fleet", value: "${admiral.fleet_ships} ships in ${admiral.fleet_task_forces} task forces" })
+    out.push(Fact { name: "${about}Admiral's Bonuses Start After", value: "${admiral.rests} hours" })
+    out.push(Fact { name: "${about}Admiral Skills", value: skills(admiral.attack, admiral.defence, admiral.maneuvering, admiral.coordination) })
+    out.push(Fact { name: "${about}Radar Cover", value: typed_share(held.radar) })
+    out.push(Fact { name: "${about}Air Superiority", value: typed_share(held.air_superiority) })
+    out.push(Fact { name: "${about}Mines Laid", value: typed_share(held.mines) })
+    out.push(Fact { name: "${about}Disengages After", value: if held.disengages.is_empty() { "Never" } else { std.text.join(["$hour hours" for hour in held.disengages], ", ") } })
+    for key in admiral.traits { out.push(Fact { name: "$about${catalogue.named(key)}", value: switched(true) }) }
+    for nation in held.nations {
+        let whose = if held.nations.len() > 1 { "$about${naval.setup.wording.country(nation.tag, catalogue)}: " } else { about.clone() }
+        tell_nation(nation, whose, catalogue, mut out)
+    }
+}
+priv fn skills(attack: i32, defence: i32, maneuvering: i32, coordination: i32) -> str { "$attack / $defence / $maneuvering / $coordination" }
+
+priv fn tell_nation(held: Nation, about: str, catalogue: Catalogue, mut out: Vec<Fact>) {
+    for force in held.forces { tell_force(force, held.designs, about, catalogue, mut out) }
+    for group in held.merchants() {
+        let count = naval.setup.wording.count(group.count)
+        out.push(Fact { name: "$about${naval.setup.wording.convoys(group)}", value: if group.cargo == .Trade { count } else { "$count, carrying ${group.cargo.name()}" } })
+    }
+    for design in held.designs { tell_design(design, about, catalogue, mut out) }
+    out.push(Fact { name: "${about}Grand Doctrine", value: named_or_none(held.doctrine.grand, catalogue) })
+    held.doctrine.tracks.for_each { track, chosen =>
+        out.push(Fact { name: "$about${called(catalogue.tracks, track)}", value: "${catalogue.named(chosen.subdoctrine)}, ${chosen.rewards} rewards" })
+    }
+    for doctrine in held.other_doctrines {
+        let value = "Followed"
+        doctrine.tracks.for_each { _, chosen => value.push(", ${catalogue.named(chosen.subdoctrine)} with ${chosen.rewards} rewards") }
+        out.push(Fact { name: "$about${named_or_none(doctrine.grand, catalogue)}", value })
+    }
+    for known in catalogue.technologies { if held.technologies.contains(known.item.key) { out.push(Fact { name: "$about${known.item.name}", value: "Researched" }) } }
+    for known in catalogue.spirits { if held.ideas.contains(known.item.key) { out.push(Fact { name: "$about${known.item.name}", value: "Active" }) } }
+    held.bonuses.for_each { spirit, values =>
+        values.for_each { name, value =>
+            out.push(Fact { name: "$about${catalogue.named(spirit)}: ${catalogue.label(name)}", value: naval.setup.wording.fixed(value) })
+        }
+    }
+    for group in held.planes { tell_wing(group, about, catalogue, mut out) }
+    for at in 0..held.headquarters.len() {
+        let led = held.headquarters[at]
+        out.push(Fact { name: "${about}Headquarters ${at + 1} Admiral Skills", value: skills(led.attack, led.defence, led.maneuvering, led.coordination) })
+    }
+}
+
+priv fn tell_design(held: Design, about: str, catalogue: Catalogue, mut out: Vec<Fact>) {
+    let name = "$about${held.name}"
+    let hull = catalogue.hull(held.hull)
+    out.push(Fact { name: "$name Hull", value: catalogue.named(held.hull).to_owned() })
+    if held.built_as is .Some(class) {
+        out.push(Fact { name: "$name Built As", value: if hull is .Some(known) { called(known.classes, class).to_owned() } else { class.clone() } })
+    }
+    held.modules.for_each { slot, module =>
+        out.push(Fact { name: "$name: ${if hull is .Some(known) { slot_name(known, slot) } else { slot.clone() }}", value: catalogue.named(module).to_owned() })
+    }
+    held.upgrades.for_each { upgrade, level =>
+        out.push(Fact { name: "$name: ${if catalogue.upgrades.get_view(upgrade) is .Some(known) { known.item.name.clone() } else { upgrade.clone() }}", value: "$level" })
+    }
+    held.apart.for_each { stat, value => out.push(Fact { name: "$name: ${catalogue.label(stat)} Bonus", value: naval.setup.wording.fixed(value) }) }
+    let .Some(maker) = held.made_by() else { return }
+    for at in 0..catalogue.designers.len() {
+        if catalogue.designers[at].item.key == maker.organisation {
+            tell_maker(maker, name, catalogue.designers[at].item.name, catalogue.designers[at].traits, mut out)
+            return
+        }
+    }
+    tell_maker(maker, name, maker.organisation, [], mut out)
+}
+priv fn slot_name(hull: Hull, slot: str) -> str {
+    for known in hull.slots { if known.key == slot { return known.name.clone() } }
+    slot.clone()
+}
+priv fn tell_maker(maker: Maker, design: str, title: str, traits: [Named], mut out: Vec<Fact>) {
+    out.push(Fact { name: "$design Designer", value: title.clone() })
+    maker.traits.for_each { key => out.push(Fact { name: "$design: ${called(traits, key)}", value: switched(true) }) }
+}
+
+priv fn tell_force(held: TaskForce, designs: [Design], about: str, catalogue: Catalogue, mut out: Vec<Fact>) {
+    let name = "$about${held.name}"
+    let stance = held.stance.to_u64()
+    let admiral = if held.own_admiral() is .Some(own) { (own.title() ?? NONE).to_owned() } else { naval.setup.wording.SIDE_ADMIRAL.clone() }
+    out.push(Fact { name: "$name: Mission", value: held.mission.name() })
+    out.push(Fact { name: "$name: Engagement Risk", value: held.risk.name() })
+    out.push(Fact { name: "$name: Carrier Planes", value: if stance < naval.setup.wording.STANCES.len() { naval.setup.wording.STANCES[stance].clone() } else { "" } })
+    out.push(Fact { name: "$name: Fuel", value: typed_share(held.fuel) })
+    out.push(Fact { name: "$name: Supply", value: typed_share(held.supply) })
+    out.push(Fact { name: "$name: Mission Efficiency", value: typed_share(held.efficiency) })
+    out.push(Fact { name: "$name: Hours Away", value: "${held.arrives}" })
+    out.push(Fact { name: "$name: Admiral", value: admiral })
+    out.push(Fact { name: "$name: Lines Up", value: if held.lines_up is .Some(hours) { "$hours hours after it arrives" } else { naval.setup.wording.GAME_RULES.clone() } })
+    out.push(Fact { name: "$name: Leaving The Region", value: switched(held.leaving) })
+    out.push(Fact { name: "$name: Ordered Out After", value: if held.ordered_out is .Some(hours) { "$hours hours" } else { "Never" } })
+    out.push(Fact { name: "$name: Repair Priority", value: held.repair.name() })
+    for group in held.ships { tell_group(group, "$name: ${if group.design < designs.len() { designs[group.design].name.clone() } else { NONE.clone() }}", catalogue, mut out) }
+}
+priv fn tell_group(held: Group, ship: str, catalogue: Catalogue, mut out: Vec<Fact>) {
+    out.push(Fact { name: "$ship Strength", value: typed_share(held.strength) })
+    out.push(Fact { name: "$ship Organisation", value: typed_share(held.organisation) })
+    out.push(Fact { name: "$ship Crew", value: typed_share(held.crew) })
+    out.push(Fact { name: "$ship Crew Experience", value: typed_share(held.experience) })
+    out.push(Fact { name: "$ship Pride Of The Fleet", value: switched(held.pride) })
+    if !held.medals.is_empty() {
+        let medals: Vec<str> = []
+        held.medals.for_each { medal => medals.push(catalogue.named(medal).to_owned()) }
+        out.push(Fact { name: "$ship Medals", value: std.text.join(medals, ", ") })
+    }
+    held.medal_bonuses.for_each { name, value => out.push(Fact { name: "$ship Medals: ${catalogue.label(name)}", value: naval.setup.wording.signed(value) }) }
+    held.damage.for_each { part, hits => out.push(Fact { name: "$ship: ${called(catalogue.parts, part)}", value: "$hits" }) }
+    out.push(Fact { name: ship.clone(), value: naval.setup.wording.count(held.count) })
+}
+
+priv fn tell_wing(held: AirGroup, about: str, catalogue: Catalogue, mut out: Vec<Fact>) {
+    let name = "$about${held.name}"
+    let role = naval.setup.wording.wing(held.carrier, held.patrol, held.fighter)
+    let stats = [held.strike_attack, held.strike_targeting, held.air_attack, held.air_defence, held.agility, held.speed, held.surface_detection, held.submarine_detection]
+    let through = typed_share(held.getting_through)
+    let until = if held.leaves is .Some(last) { ", until $last" } else { "" }
+    out.push(Fact { name: name.clone(), value: "${held.planes} planes" })
+    out.push(Fact { name: "$name Role", value: if held.aboard is .Some(ship) { "$role, $ship" } else { role } })
+    out.push(Fact { name: "$name Stats", value: std.text.join([naval.setup.wording.fixed(value) for value in stats], " / ") })
+    out.push(Fact { name: "$name Ace", value: named_or_none(held.ace, catalogue) })
+    out.push(Fact { name: "$name Night Flying", value: typed_share(0i64.wrapping_sub(held.night_penalty)) })
+    out.push(Fact { name: "$name Getting Through", value: if held.let_in is .Some(joining) { "$through, ${typed_share(joining)} when joining" } else { through } })
+    out.push(Fact { name: "$name Joins", value: if held.joins is .Some(hours) { "After ${std.num.max(hours, 0)} hours$until" } else { naval.setup.wording.FIRST_CHANCE.clone() } })
+}

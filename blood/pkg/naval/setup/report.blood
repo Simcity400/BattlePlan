@@ -7,13 +7,50 @@ namespace naval.setup
 pub enum Cause { HeavyGuns, LightGuns, Torpedoes, DepthCharges, Aircraft, Damage }
 /// The order of `dealt` and `received`.
 pub const Cause.ALL: [Cause; 6] = [.HeavyGuns, .LightGuns, .Torpedoes, .DepthCharges, .Aircraft, .Damage]
-pub fn Cause.name(cause: Cause) -> str { sys.missing() }
+pub fn Cause.name(cause: Cause) -> str {
+    match cause {
+        .HeavyGuns => "Heavy Guns"
+        .LightGuns => "Light Guns"
+        .Torpedoes => "Torpedoes"
+        .DepthCharges => "Depth Charges"
+        .Aircraft => "Aircraft"
+        .Damage => "Earlier Damage"
+    }
+}
+/// Within a sentence.
+fn Cause.plain(cause: Cause) -> str {
+    match cause {
+        .HeavyGuns => "heavy guns"
+        .LightGuns => "light guns"
+        .Torpedoes => "torpedoes"
+        .DepthCharges => "depth charges"
+        .Aircraft => "aircraft"
+        .Damage => "earlier damage"
+    }
+}
 
 /// Where a bonus comes from.
 @derive(Copy, Eq, game.json.Serde)
 @game.json.Serde(rename_all: "camelCase")
 pub enum Origin { Research, GrandDoctrine, Subdoctrine, Spirit, AdmiralSkill, AdmiralTrait, Headquarters, Medal, Terrain, Weather, Mines, Experience, Pride, Edited }
-pub fn Origin.name(origin: Origin) -> str { sys.missing() }
+pub fn Origin.name(origin: Origin) -> str {
+    match origin {
+        .Research => "Research"
+        .GrandDoctrine => "Grand Doctrine"
+        .Subdoctrine => "Doctrine"
+        .Spirit => "National Spirit"
+        .AdmiralSkill => "Admiral Skill"
+        .AdmiralTrait => "Admiral Trait"
+        .Headquarters => "Naval Headquarters"
+        .Medal => "Medal"
+        .Terrain => "Sea"
+        .Weather => "Weather"
+        .Mines => "Mines"
+        .Experience => "Crew Experience"
+        .Pride => "Pride Of The Fleet"
+        .Edited => "Your Change"
+    }
+}
 
 /// A bonus with everything it adds up from.
 @derive(Eq, game.json.Serde)
@@ -182,7 +219,16 @@ pub struct Aloft {
 @derive(Copy, Eq, game.json.Serde)
 @game.json.Serde(rename_all: "camelCase")
 pub enum Standing { Arriving, Waiting, Engaged, Escaping, Escaped, Sunk }
-pub fn Standing.name(standing: Standing) -> str { sys.missing() }
+pub fn Standing.name(standing: Standing) -> str {
+    match standing {
+        .Arriving => "Arriving"
+        .Waiting => "Closing In"
+        .Engaged => "Fighting"
+        .Escaping => "Escaping"
+        .Escaped => "Escaped"
+        .Sunk => "Sunk"
+    }
+}
 
 /// Ships of a class that fare alike, one mark of the page.
 @derive(Eq, game.json.Serde)
@@ -279,7 +325,18 @@ pub struct PlanesLost { pub side: u8, pub planes: i64 }
 @derive(Copy, Eq, game.json.Serde)
 pub struct Portion { pub side: u8, pub share: i64 }
 /// The side it is about.
-pub fn Reason.side(reason: Reason) -> u8 { sys.missing() }
+pub fn Reason.side(reason: Reason) -> u8 {
+    match reason {
+        .MainWeapon(told) => told.side
+        .ThinScreens(told) => told.side
+        .Positioning(told) => told.better
+        .CannotPierce(told) => told.side
+        .HeaviestLoss(told) => told.side
+        .PlanesLost(told) => told.side
+        .GotAway(told) => told.side
+        .Declined(told) => told.side
+    }
+}
 
 /// How the fleets found each other.
 @derive(Eq, game.json.Serde)
@@ -315,4 +372,7 @@ pub struct Report {
     pub finished: bool
 }
 /// What the enemy lost for each unit of production that `side` lost. None without losses.
-pub fn Report.trade(report: Report, side: u64) -> Option<f64> { sys.missing() }
+pub fn Report.trade(report: Report, side: u64) -> Option<f64> {
+    let (own, enemy) = (report.sides[side].mean_lost, report.sides[1 - side].mean_lost)
+    if own > 0.0 { .Some(enemy / own) } else { .None }
+}

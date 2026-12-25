@@ -1,0 +1,572 @@
+/// What one battle changes, and how it changes it: phases, sums of bonuses, what is worked out from them. Ships of both sides stand in
+/// one list as in `Trial.ships`; everything of a ship lies at her place in it.
+///
+/// The pull request adds up 88 bonuses for every ship and hour and looks through all ships for every shot. Here a ship's sums are made
+/// anew only when something in them has changed (`Member.stale`), and what is asked by looking through all ships is counted along
+/// (`Counts`, `Marks`). `turns` and `shows` are the only ways to change a phase or how long a submarine is still seen: they keep both right.
+namespace simulator.battle
+
+/// A ship in the battle.
+@derive(Copy)
+struct Member {
+    phase: Phase
+    /// Hours for which a submarine is still seen, 0 for one that is hidden. Says nothing about other ships.
+    revealed: i32
+    strength: i64, maximum_strength: i64, organisation: i64, maximum_organisation: i64, reliability: i64
+    experience: i64, level: i64, crew: i32
+    escape: i64
+    /// How far each weapon is loaded, in hours.
+    charge: [i64; 3]
+    /// Whether her last shot since her crew has learned from it went at a convoy.
+    fired_at_convoy: Option<bool>
+    dealt: [i64; 6], received: [i64; 6], criticals: u32
+    /// The ship by her place in the list of her own side.
+    sunk_by: Option<(Cause, Option<u64>)>, sunk_hour: Option<i32>, rescued: bool
+    /// Has a sum under her own admiral beside the one under the commander; has broken parts; gets help.
+    apart: bool, harmed: bool, aided: bool
+    /// Her sums no longer hold what she has.
+    stale: bool
+}
+/// What follows from a ship's sums and stats and is asked again and again.
+@derive(Copy)
+struct Worth {
+    /// Her part of the side's might, without strength and organisation.
+    might: Might
+    torpedo_cooldown: i64
+    surface_detection: i64, submarine_detection: i64, visibility: i64, profile: i64
+    /// Under her own admiral, and under the commander.
+    anti_air: i64, commanded_anti_air: i64
+    /// The organisation an hour gives back, the attrition of an hour, the most organisation she can have.
+    rested: i64, attrition: i64, organisation: i64
+}
+const NO_WORTH: Worth = Worth {
+    might: Might { ships: 0, screens: 0, submarines: 0, light: 0, heavy: 0, depth_charges: 0, torpedoes: 0, strength: 0, full_strength: 0, organisation: 0, full_organisation: 0 }
+    torpedo_cooldown: 0, surface_detection: 0, submarine_detection: 0, visibility: 0, profile: 0, anti_air: 0, commanded_anti_air: 0, rested: 0, attrition: 0, organisation: 0
+}
+
+/// How many ships of a side do what. `seen` leaves hidden submarines out.
+@derive(Copy, Default)
+struct Counts {
+    /// Not away.
+    there: i64
+    fighting: i64, fighting_submarines: i64
+    /// Waiting or engaged: those that are seen, and those that are no convoys.
+    engaged_seen: i64, escorts: i64
+    /// Fighting and seen: carriers with support ships, capitals with submarines.
+    carriers_seen: i64, capitals_seen: i64
+    /// Submarines that are neither away nor sunk.
+    submarines: i64
+    /// Prides of the fleet that fight.
+    prides: i64
+}
+@inline
+fn Phase.fighting(phase: Phase) -> bool { phase is .Waiting | .Engaged | .Escaping }
+@overflow(wrap)
+fn Counts.count(mut counts: Counts, ship: Vessel, phase: Phase, revealed: i32, by: i64) {
+    if phase is .Away { return }
+    counts.there += by
+    if phase is .Sunk { return }
+    if ship.role == .Submarine { counts.submarines += by }
+    if !phase.fighting() { return }
+    let seen = ship.role != .Submarine || revealed != 0
+    counts.fighting += by
+    if ship.role == .Submarine { counts.fighting_submarines += by }
+    if ship.pride { counts.prides += by }
+    if !(phase is .Escaping) {
+        if seen { counts.engaged_seen += by }
+        if ship.role != .Convoy { counts.escorts += by }
+    }
+    if !seen { return }
+    match ship.role {
+        .Carrier | .Support => { counts.carriers_seen += by }
+        .Capital | .Submarine => { counts.capitals_seen += by }
+        .Screen | .Convoy => {}
+    }
+}
+
+/// An admiral in the battle. `spent`: how many of `Admiral.costs` he has reached.
+@derive(Copy)
+struct Officer {
+    level: i32, experience: i64, spent: u64, skills: [u64; 4], effect: Factors, gained: Factors
+    /// Has learned something that no sum holds yet; whether he led when the sums were made; whether either has just changed.
+    improved: bool, awake: bool, turned: bool
+}
+fn Officer.new(admiral: Admiral) -> Officer {
+    Officer { level: admiral.level, experience: admiral.experience, spent: 0, skills: admiral.skills, effect: admiral.effect, gained: admiral.gained, improved: false, awake: false, turned: false }
+}
+
+/// A side in the battle.
+struct Side {
+    position: Position, cover: Cover, fleet: Fleet
+    /// What the screens and both lines give to the battle line and to the rear.
+    shields: [Bonuses; 2]
+    might: Might, odds: i64, anti_air: i64, search: i64, late_arrivals: i64
+    counts: Counts
+    marks: Marks
+    officers: Vec<Officer>
+    commander: u64
+    /// Who commanded when the sums were made.
+    served: u64
+    /// Whether a ship has come or sunk since the commander was last looked for; then which admirals and squads there were, and the
+    /// admirals in the order in which they came.
+    changed: bool
+    forces: Vec<(u64, u64)>, there: Vec<(u64, u64)>, present: Vec<u64>
+    /// The help each squad needs and gets, and the squads in which that has changed.
+    needs: Vec<i64>, given: Vec<i64>, touched: Vec<bool>, unhelped: bool
+    lessons: Vec<Lesson>
+    planes: Vec<i32>, pilots: Vec<Pilot>, flights: Vec<Flight>, logs: Vec<Log>, searched: i64, lost: i32
+}
+fn Side.new() -> Side {
+    Side {
+        position: Position.default(), cover: Cover.default(), fleet: Fleet.default(), shields: [NO_BONUSES; 2], might: Might.default(), odds: 0, anti_air: 0, search: 0
+        late_arrivals: 0, counts: Counts.default(), marks: Marks.new(), officers: [], commander: NOBODY, served: NOBODY, changed: false, forces: [], there: [], present: []
+        needs: [], given: [], touched: [], unhelped: false, lessons: [], planes: [], pilots: [], flights: [], logs: [], searched: 0, lost: 0
+    }
+}
+
+/// How ships come to the battle, and what the way costs them: hunting, out of the port, or already told by a recorded battle.
+@derive(Copy, Eq)
+enum Journey { Hunting, Coming, Seen }
+/// Ships that join in an hour: places in `Battle.comers`, none any more once they have joined.
+@derive(Copy)
+struct Arrival { hour: i32, side: u64, ships: Span, journey: Journey }
+/// A ship on her way, by her place in `Trial.ships`, and the hours she needs after the others have joined.
+@derive(Copy)
+struct Comer { ship: u64, wait: i32 }
+/// What a mine did to a ship during the hunt.
+@derive(Copy)
+struct Wound { hour: i32, ship: u64, strength: i64, organisation_factor: i64 }
+
+struct Battle {
+    dice: Dice
+    /// Whether planes and guns write down what they did: only for whoever looks at the hours.
+    watched: bool
+    attacker: u64
+    /// The hour of the day in which the hunt or the battle began, and the hours of the hunt.
+    start: i32, searched: i32
+    hours: i32
+    escort: [i64; 2]
+    members: Vec<Member>, worths: Vec<Worth>, stats: Vec<Stats>, hits: Vec<u32>
+    /// Her bonuses without any admiral, what broken parts change, what support ships give, and the chance to be saved from sinking that they add.
+    base: Vec<Bonuses>, harm: Vec<Bonuses>, aid: Vec<Bonuses>, rescue: Vec<i64>
+    /// The sums under the commander, and under her own admiral for those that are `apart`.
+    now: Vec<Bonuses>, own: Vec<Bonuses>
+    /// By place in `Trial.ships`: the planes she lost to guns, first wing and number; kept only when watched.
+    shot_down: Vec<Vec<(u64, i32)>>
+    sides: [Side; 2]
+    /// The darkness and the weather that the sums hold, and what the darkness gives.
+    darkness: i64, weather: u64, night: Vec<(u64, i64)>, dusk: Vec<(u64, i64)>
+    arrivals: Vec<Arrival>, comers: Vec<Comer>, wounds: Vec<Wound>, hunted: i32, sailed: i32
+    sky: Sky
+    // Lists that are filled anew each time they are used.
+    waiting: Vec<(u64, i64)>, sets_sail: Vec<i32>, open: Vec<u64>, hurts: Vec<Hurt>, weights: Vec<i64>, strikers: Vec<(u64, i64)>, crew: Vec<(u64, i64)>
+    defenders: Vec<u64>, order: Vec<Entry>
+}
+fn Battle.new() -> Battle {
+    Battle {
+        dice: Dice.new(0), watched: false, attacker: 0, start: 0, searched: 0, hours: 0, escort: [0; 2], members: [], worths: [], stats: [], hits: [], base: [], harm: [], aid: [], rescue: []
+        now: [], own: [], shot_down: [], sides: [Side.new(), Side.new()], darkness: 0, weather: UNSEEN, night: [], dusk: [], arrivals: [], comers: [], wounds: [], hunted: 0, sailed: 0
+        sky: Sky.default(), waiting: [], sets_sail: [], open: [], hurts: [], weights: [], strikers: [], crew: [], defenders: [], order: []
+    }
+}
+/// A weather that no hour has: before the first survey all sums have to be made.
+const UNSEEN: u64 = 0xffff_ffff_ffff_fffe
+
+fn Battle.darkness_now(battle: Battle, trial: Trial) -> i64 { trial.dark(battle.start.wrapping_add(battle.hours)) }
+/// The admiral if he gives anything in this hour, or `NOBODY`.
+@overflow(wrap)
+fn heeded(trial: Trial, battle: Battle, side: u64, admiral: u64) -> u64 {
+    if admiral != NOBODY && trial.sides[side].admirals[admiral].rests <= battle.searched + battle.hours { admiral } else { NOBODY }
+}
+/// A bonus that the commander gives to the whole side.
+fn commanded(trial: Trial, battle: Battle, side: u64, factor: Factor) -> i64 {
+    let admiral = heeded(trial, battle, side, battle.sides[side].commander)
+    if admiral == NOBODY { 0 } else { battle.sides[side].officers[admiral].effect.of(factor) }
+}
+
+/// A bonus of a ship under the commander, with what the lines before her give while she fights.
+@inline @overflow(wrap)
+fn valued(trial: Trial, battle: Battle, who: u64, factor: Factor) -> i64 {
+    let line = trial.ships[who].line
+    let own = battle.now[who].of(factor)
+    if line == 0 || !battle.members[who].phase.fighting() { own } else { own + battle.sides[trial.ships[who].side].shields[line - 1].of(factor) }
+}
+
+fn strength_ratio(member: Member) -> i64 { ratio(member.strength, high(member.maximum_strength, 100)) }
+
+/// Puts a ship into another phase.
+fn turns(trial: Trial, mut battle: Battle, who: u64, phase: Phase) {
+    let ship = trial.ships[who]
+    let was = battle.members[who].phase
+    let revealed = battle.members[who].revealed
+    battle.sides[ship.side].counts.count(ship, was, revealed, -1)
+    battle.sides[ship.side].counts.count(ship, phase, revealed, 1)
+    battle.members[who].phase = phase
+    if was is .Away || phase is .Sunk { battle.sides[ship.side].changed = true }
+    if phase is .Sunk && !(was is .Sunk) { helps_no_more(trial, mut battle, who) }
+    weighs(trial, mut battle, who)
+}
+/// Shows a submarine for so many hours, or hides her with 0.
+fn shows(trial: Trial, mut battle: Battle, who: u64, revealed: i32) {
+    let ship = trial.ships[who]
+    let was = battle.members[who].revealed
+    if (was == 0) == (revealed == 0) {
+        battle.members[who].revealed = revealed
+        return
+    }
+    let phase = battle.members[who].phase
+    battle.sides[ship.side].counts.count(ship, phase, was, -1)
+    battle.sides[ship.side].counts.count(ship, phase, revealed, 1)
+    battle.members[who].revealed = revealed
+    weighs(trial, mut battle, who)
+}
+
+/// A ship that sinks takes her share out of what her squad needs and gets.
+@overflow(wrap)
+priv fn helps_no_more(trial: Trial, mut battle: Battle, who: u64) {
+    let ship = trial.ships[who]
+    let kinds = trial.sides[ship.side].supports.len()
+    if kinds == 0 { return }
+    battle.sides[ship.side].needs[ship.squad] -= ship.support_need
+    for (kind, amount) in ship.supports { battle.sides[ship.side].given[ship.squad * kinds + kind] -= amount }
+    battle.sides[ship.side].touched[ship.squad] = true
+    battle.sides[ship.side].unhelped = true
+}
+/// Works out what the support ships of her squad give to a ship.
+@overflow(wrap)
+fn helps(trial: Trial, mut battle: Battle, who: u64) {
+    let ship = trial.ships[who]
+    let kinds = trial.sides[ship.side].supports.len()
+    if kinds == 0 { return }
+    let sum = NO_BONUSES
+    let rescue: i64 = 0
+    let need = battle.sides[ship.side].needs[ship.squad]
+    if ship.role != .Convoy && need != 0 {
+        for kind in 0..kinds {
+            let support = trial.sides[ship.side].supports[kind]
+            let held = battle.sides[ship.side].given[ship.squad * kinds + kind] * support.growth
+            if held <= 0 { continue }
+            let share = within(ratio(held, need * SCALE), 0, SCALE)
+            sum.add_scaled(support.effect, share)
+            rescue += scaled(support.rescue, share)
+        }
+    }
+    if sum != battle.aid[who] {
+        battle.members[who].stale = true
+        battle.members[who].aided = sum != NO_BONUSES
+        battle.aid[who] = sum
+    }
+    battle.rescue[who] = rescue
+}
+
+/// A ship's bonuses under an admiral, or under nobody: her own, with help, his lead and broken parts, then weather and night.
+@overflow(wrap)
+priv fn under(trial: Trial, battle: Battle, who: u64, admiral: u64, sky: bool) -> Bonuses {
+    let ship = trial.ships[who]
+    let sum = battle.base[who]
+    if battle.members[who].aided { sum.add(battle.aid[who]) }
+    if admiral != NOBODY {
+        sum.add(trial.leads[ship.leads + admiral].sum)
+        sum.add_first(battle.sides[ship.side].officers[admiral].gained)
+    }
+    if battle.members[who].harmed {
+        let share = SCALE + sum.of(.CriticalEffect)
+        sum.add_scaled(battle.harm[who], share)
+    }
+    if sky {
+        if battle.weather < trial.weather.len() { sum.add_few(trial.weather[battle.weather].listed, ship.exposure) }
+        if ship.role != .Convoy { for (place, value) in battle.night { sum.values[place] += value } }
+    }
+    sum
+}
+
+/// Works out again what follows from a ship's sums and stats.
+fn measure(trial: Trial, mut battle: Battle, who: u64) {
+    let worth = if battle.members[who].apart { worth_of(trial, trial.ships[who], battle.stats[who], battle.now[who], battle.own[who]) }
+        else { worth_of(trial, trial.ships[who], battle.stats[who], battle.now[who], battle.now[who]) }
+    battle.worths[who] = worth
+}
+@overflow(wrap)
+priv fn worth_of(trial: Trial, ship: Vessel, stats: Stats, now: Bonuses, own: Bonuses) -> Worth {
+    let rules = trial.rules
+    let convoy = ship.role == .Convoy
+    let hurried = if convoy { 0 } else { now.of(.TorpedoCooldown) }
+    let seen = own.of(.Detection) + SCALE
+    let visibility = high(scaled(own.of(.Visibility) + SCALE, if ship.role == .Submarine { stats.submarine_visibility } else { stats.surface_visibility }), 0)
+    let profile = rules.convoy_profile
+    if !convoy {
+        let empty = if ship.fuel < SCALE { scaled(SCALE - ship.fuel, rules.no_fuel_speed) } else { 0 }
+        let speed = scaled(high(own.of(.Speed) + ship.speed_bonus + empty + SCALE, 10_000), stats.speed)
+        let exposed = scaled(scaled(visibility, rules.profile_factor), stats.profile_factor)
+        profile = ratio(exposed, high(scaled(speed, rules.profile_speed_factor), 10_000) + rules.profile_speed_base)
+    }
+    let control = if trial.sides[ship.side].controls { rules.sailing.control_recovery } else { 0 }
+    Worth {
+        might: Might.of_ship(rules, ship.role, stats, hurried), torpedo_cooldown: cooldown(rules, TORPEDOES, hurried)
+        surface_detection: high(scaled(seen, stats.surface_detection), 0), submarine_detection: high(scaled(seen + own.of(.SubmarineDetection), stats.submarine_detection), 0)
+        visibility, profile, anti_air: guns(ship, stats, own), commanded_anti_air: guns(ship, stats, now)
+        rested: high(scaled(rules.sailing.recovery + own.of(.Morale), SCALE + stats.morale + control + own.of(.MoraleFactor)), 0), attrition: own.of(.Attrition)
+        organisation: most_organisation(ship.role, stats, own)
+    }
+}
+/// What she fires at planes with. Convoys know no bonuses for it.
+@overflow(wrap)
+priv fn guns(ship: Vessel, stats: Stats, sum: Bonuses) -> i64 {
+    if ship.role == .Convoy { ship.full.anti_air } else { scaled(stats.anti_air + sum.of(.AntiAir), sum.of(.AntiAirFactor) + SCALE) }
+}
+/// How fast she sails, with her own admiral.
+@overflow(wrap)
+fn knots(trial: Trial, battle: Battle, who: u64) -> i64 {
+    let ship = trial.ships[who]
+    let speed = if battle.members[who].apart { battle.own[who].of(.Speed) } else { battle.now[who].of(.Speed) }
+    let empty = if ship.fuel < SCALE { scaled(SCALE - ship.fuel, trial.rules.no_fuel_speed) } else { 0 }
+    scaled(high(speed + ship.speed_bonus + empty + SCALE, 10_000), battle.stats[who].speed)
+}
+
+/// Before the hunt every ship sails under her own admiral alone, and no weather or night is reckoned in.
+@overflow(wrap)
+fn enlists(trial: Trial, mut battle: Battle, who: u64) {
+    let ship = trial.ships[who]
+    let sum = under(trial, battle, who, heeded(trial, battle, ship.side, ship.admiral), false)
+    battle.now[who] = sum
+    battle.members[who].apart = false
+    measure(trial, mut battle, who)
+    battle.members[who].maximum_organisation = battle.worths[who].organisation
+    battle.members[who].organisation = scaled(battle.worths[who].organisation, ship.organisation_ratio)
+}
+
+/// Makes a ship's sums for this hour anew.
+priv fn serves(trial: Trial, mut battle: Battle, who: u64) {
+    let ship = trial.ships[who]
+    let commander = battle.sides[ship.side].commander
+    let sum = under(trial, battle, who, heeded(trial, battle, ship.side, commander), true)
+    battle.now[who] = sum
+    let apart = ship.role != .Convoy && ship.admiral != commander
+    if apart {
+        let other = under(trial, battle, who, heeded(trial, battle, ship.side, ship.admiral), true)
+        battle.own[who] = other
+    }
+    battle.members[who].apart = apart
+    battle.members[who].stale = false
+    measure(trial, mut battle, who)
+}
+/// Changes a ship's sums by what this hour is darker or brighter than the last.
+@overflow(wrap)
+priv fn dims(trial: Trial, mut battle: Battle, who: u64) {
+    for i in 0..battle.dusk.len() {
+        let (place, change) = battle.dusk[i]
+        battle.now[who].values[place] += change
+        if battle.members[who].apart { battle.own[who].values[place] += change }
+    }
+    measure(trial, mut battle, who)
+}
+
+/// Whoever is there decides who commands: the first of those with the highest level, asked anew only when admirals or squads come or go.
+priv fn takes_command(trial: Trial, mut battle: Battle, side: u64) {
+    if !battle.sides[side].changed { return }
+    battle.sides[side].changed = false
+    battle.sides[side].there.clear()
+    for who in trial.first[side]..trial.first[side + 1] {
+        let ship = trial.ships[who]
+        if ship.role == .Convoy || (battle.members[who].phase is .Away | .Sunk) { continue }
+        // Without an admiral she stands before all others, as nothing does before something.
+        let own = (ship.admiral.wrapping_add(1), ship.squad)
+        let count = battle.sides[side].there.len()
+        if count == 0 || battle.sides[side].there[count - 1] != own { battle.sides[side].there.push(own) }
+    }
+    battle.sides[side].there.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    battle.sides[side].there.dedup()
+    if battle.sides[side].there.is_empty() || battle.sides[side].there == battle.sides[side].forces { return }
+    let there = std.mem.take(mut battle.sides[side].there)
+    let at: u64 = 0
+    while at < battle.sides[side].present.len() {
+        if leads_somebody(there, battle.sides[side].present[at]) { at += 1 } else { let _ = battle.sides[side].present.swap_remove(at) ?? 0 }
+    }
+    for (admiral, _) in there {
+        if admiral == 0 || battle.sides[side].present.contains(admiral - 1) { continue }
+        battle.sides[side].present.push(admiral - 1)
+    }
+    let best = NOBODY
+    for admiral in battle.sides[side].present {
+        if best == NOBODY || battle.sides[side].officers[admiral].level > battle.sides[side].officers[best].level { best = admiral }
+    }
+    battle.sides[side].commander = best
+    let before = std.mem.replace(mut battle.sides[side].forces, move there)
+    battle.sides[side].there = move before
+}
+priv fn leads_somebody(there: [(u64, u64)], admiral: u64) -> bool {
+    for (own, _) in there { if own == admiral + 1 { return true } }
+    false
+}
+
+/// Whether the sums of all ships have to be made anew because of who commands, and whether those of some ships have because of
+/// their own admiral (`Officer.turned`).
+@overflow(wrap)
+priv fn listens(trial: Trial, mut battle: Battle, side: u64) -> (bool, bool) {
+    let commander = battle.sides[side].commander
+    let (all, some) = (commander != battle.sides[side].served, false)
+    battle.sides[side].served = commander
+    for admiral in 0..battle.sides[side].officers.len() {
+        let awake = trial.sides[side].admirals[admiral].rests <= battle.searched + battle.hours
+        let turned = awake != battle.sides[side].officers[admiral].awake || battle.sides[side].officers[admiral].improved
+        battle.sides[side].officers[admiral].awake = awake
+        battle.sides[side].officers[admiral].improved = false
+        battle.sides[side].officers[admiral].turned = turned
+        if turned {
+            some = true
+            if admiral == commander { all = true }
+        }
+    }
+    (all, some)
+}
+
+/// Looks around at the beginning of an hour: who commands, what everybody can do, how both sides stand to each other.
+@overflow(wrap)
+fn survey(trial: Trial, mut battle: Battle) {
+    let rules = trial.rules
+    let weather = trial.weather_at(battle.hours)
+    let new_sky = weather != battle.weather
+    battle.weather = weather
+    let darkness = battle.darkness_now(trial)
+    let dusk = darkness != battle.darkness
+    if dusk || new_sky { darkens(trial, mut battle, darkness) }
+    for side in 0u64..2 {
+        if battle.sides[side].unhelped {
+            for who in trial.first[side]..trial.first[side + 1] { if battle.sides[side].touched[trial.ships[who].squad] { helps(trial, mut battle, who) } }
+            for squad in 0..battle.sides[side].touched.len() { battle.sides[side].touched[squad] = false }
+            battle.sides[side].unhelped = false
+        }
+        takes_command(trial, mut battle, side)
+        let (all, some) = listens(trial, mut battle, side)
+        let fleet = Fleet.default()
+        let might = Might.default()
+        let anti_air: i64 = 0
+        for who in trial.first[side]..trial.first[side + 1] {
+            let ship = trial.ships[who]
+            let convoy = ship.role == .Convoy
+            let made = new_sky || all || battle.members[who].stale || (some && ship.admiral != NOBODY && battle.sides[side].officers[ship.admiral].turned)
+            if made { serves(trial, mut battle, who) } else if dusk && !convoy { dims(trial, mut battle, who) }
+            let phase = battle.members[who].phase
+            if !convoy {
+                let most = battle.worths[who].organisation
+                battle.members[who].maximum_organisation = most
+                battle.members[who].organisation = low(battle.members[who].organisation, most)
+                if battle.members[who].rescued || !(phase is .Sunk | .Away) { anti_air += battle.worths[who].anti_air }
+            }
+            if !phase.fighting() { continue }
+            fleet.ships += 1
+            match ship.role {
+                .Capital => { fleet.capitals += 1 }
+                .Screen => { fleet.screens += 1 }
+                .Carrier => { fleet.carriers += 1 }
+                .Convoy => { fleet.convoys += 1 }
+                .Submarine => { fleet.submarines += 1 }
+                .Support => {}
+            }
+            if !convoy { fleet.surface_detection += battle.worths[who].surface_detection + scaled(aboard(trial, battle, who), battle.stats[who].carrier_surface_detection) }
+            might.add(battle.worths[who].might)
+            might.strength += battle.members[who].strength
+            might.full_strength += battle.members[who].maximum_strength
+            might.organisation += battle.members[who].organisation
+            might.full_organisation += battle.members[who].maximum_organisation
+        }
+        let (planes, fill) = presence(trial, mut battle, side)
+        fleet.carrier_planes = planes
+        fleet.carrier_fill = fill
+        battle.sides[side].late_arrivals = high(battle.sides[side].late_arrivals - rules.late_join_decay, 0)
+        battle.sides[side].might = might
+        battle.sides[side].fleet = fleet
+        battle.sides[side].anti_air = scaled(anti_air, rules.fleet_anti_air)
+    }
+    for side in 0u64..2 {
+        let position = positioned(trial, battle, side)
+        let cover = covering(trial, battle, side, position.value)
+        battle.sides[side].position = position
+        battle.sides[side].cover = cover
+        battle.sides[side].shields = shielding(trial, cover)
+        battle.sides[side].anti_air = scaled(battle.sides[side].anti_air, position.value)
+    }
+}
+/// What the darkness of this hour gives, and how much that is more than before.
+@overflow(wrap)
+priv fn darkens(trial: Trial, mut battle: Battle, darkness: i64) {
+    battle.dusk.clear()
+    let known = battle.night.len() == trial.night.len()
+    for at in 0..trial.night.len() {
+        let (place, value) = trial.night[at]
+        let fresh = scaled(value, darkness)
+        let before = if known { battle.night[at].1 } else { 0 }
+        battle.dusk.push((place, fresh - before))
+    }
+    battle.night.clear()
+    for (place, value) in trial.night { battle.night.push((place, scaled(value, darkness))) }
+    battle.darkness = darkness
+}
+
+/// What the place of the battle gives to a whole side: its first country, terrain and weather.
+@overflow(wrap)
+priv fn setting(trial: Trial, battle: Battle, side: u64, factor: Factor) -> i64 {
+    let sum = trial.sides[side].country.of(factor) + trial.sides[side].setting.of(factor)
+    if battle.weather < trial.weather.len() { sum + trial.weather[battle.weather].change.of(factor) } else { sum }
+}
+@overflow(wrap)
+priv fn positioned(trial: Trial, battle: Battle, side: u64) -> Position {
+    let rules = trial.rules
+    let foe = 1 - side
+    let own = battle.sides[side].fleet
+    let enemy = battle.sides[foe].fleet
+    let command = setting(trial, battle, side, .Positioning) + commanded(trial, battle, side, .Positioning)
+    let initial_defence: i64 = 0
+    if side != battle.attacker && battle.hours < rules.initial_hours {
+        initial_defence = setting(trial, battle, side, .EnemyInitialPositioning) + commanded(trial, battle, foe, .EnemyInitialPositioning)
+    }
+    let detection = scaled(ratio(own.surface_detection - enemy.surface_detection, 100 * SCALE), rules.detection_to_positioning)
+    detection = high(low(detection, rules.most_detection_positioning), 0)
+    let larger_fleet: i64 = 0
+    if enemy.ships != 0 && own.ships.to_i64() >= rules.larger_fleet_from.to_i64() {
+        let share = ratio(own.ships.to_i64() * SCALE, enemy.ships.to_i64() * SCALE)
+        let penalty = scaled(share - SCALE, rules.larger_fleet_penalty)
+        larger_fleet = high(low(scaled(commanded(trial, battle, foe, .FleetSizePenalty) + SCALE, penalty), rules.most_larger_fleet_penalty), 0)
+    }
+    let carrier_air: i64 = 0
+    if enemy.carrier_planes > 0 {
+        let share = ratio(own.carrier_planes, enemy.carrier_planes)
+        carrier_air = high(low(scaled(scaled(SCALE - share, rules.carrier_air_penalty), enemy.carrier_fill), rules.most_carrier_air_penalty), 0)
+    }
+    let escort = battle.escort[side]
+    let late_arrivals = high(battle.sides[side].late_arrivals, 0)
+    let value = rules.base_positioning + command + initial_defence + escort + detection - larger_fleet - carrier_air - late_arrivals
+    Position { value: within(value, 0, SCALE), base: rules.base_positioning, command, initial_defence, escort, detection, larger_fleet, carrier_air, late_arrivals }
+}
+/// How many ships are needed before convoys and others.
+@overflow(wrap)
+priv fn needed(convoys: u32, per_convoy: i64, others: u32, per_other: i64) -> i64 {
+    let demand = convoys.to_i64() * per_convoy + others.to_i64() * per_other
+    if demand > 0 && demand % SCALE != 0 { demand / SCALE + 1 } else { demand / SCALE }
+}
+@overflow(wrap)
+priv fn covered(held: u32, demand: i64, factor: i64) -> i64 {
+    if held == 0 && demand == 0 { SCALE } else { within(scaled(ratio(held.to_i64() * SCALE, demand * SCALE), factor), 0, SCALE) }
+}
+@overflow(wrap)
+priv fn covering(trial: Trial, battle: Battle, side: u64, positioning: i64) -> Cover {
+    let rules = trial.rules
+    let fleet = battle.sides[side].fleet
+    let command = setting(trial, battle, side, .ScreeningEfficiency) + commanded(trial, battle, side, .ScreeningEfficiency)
+    let lost = rules.screening_positioning_penalty - scaled(positioning, rules.screening_positioning_penalty)
+    let factor = high(SCALE + command - lost, 1_000)
+    let screens = needed(fleet.convoys, rules.screens_per_convoy, fleet.capitals + fleet.carriers, rules.screens_per_capital)
+    let capitals = covered(fleet.screens, screens, factor)
+    if capitals == 0 && fleet.submarines == 0 { capitals += high(trial.sides[side].country.of(.ScreeningWithoutScreens), 0) }
+    let escorts = needed(fleet.convoys, rules.capitals_per_convoy, fleet.carriers, rules.capitals_per_carrier)
+    Cover { capitals, rear: covered(fleet.capitals, escorts, factor) }
+}
+@overflow(wrap)
+priv fn shielding(trial: Trial, cover: Cover) -> [Bonuses; 2] {
+    let battle_line = NO_BONUSES
+    if cover.capitals > 0 { battle_line.add_few(trial.screened, cover.capitals) }
+    let rear = battle_line
+    let combined = SCALE - scaled(SCALE - cover.rear, SCALE - cover.capitals)
+    if combined > 0 { rear.add_few(trial.rear_screened, combined) }
+    [battle_line, rear]
+}
