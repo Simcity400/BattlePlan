@@ -29,8 +29,18 @@ struct PiecesHeld {
     /// The folder of kept layers, if somebody has to look which of them are installed no longer.
     untidy: str = ""
 }
-/// A file that is to be written, with all answers that it rests on, also those behind what it is made of.
-priv struct Waiting { path: str, file: Vec<u8>, rests: Vec<Answered> }
+/// A file that is to be written, without its head, with all answers that it rests on, also those behind what it is made of; and the new parts that
+/// belong behind it (see `kept_each`). A file with parts is written if one of these may be.
+struct Waiting { path: str, key: [u8; 32], file: Vec<u8>, rests: Vec<Answered>, leaves: Vec<WaitingLeaf> }
+struct WaitingLeaf { bytes: Vec<u8>, rests: Vec<Answered> }
+/// What may be written of it, if only answers that `may` stand may have a part in it.
+priv fn Waiting.where_all(move one: Waiting, may: (Answered) -> bool) -> Option<Waiting> {
+    if !one.rests.all({ row => may(row) }) { return .None }
+    if one.leaves.is_empty() { return .Some(one) }
+    one.leaves.retain { leaf => leaf.rests.all({ row => may(row) }) }
+    if one.leaves.is_empty() { .None } else { .Some(one) }
+}
+priv fn Waiting.any_answer(one: Waiting, is_so: (Answered) -> bool) -> bool { one.rests.any({ row => is_so(row) }) || one.leaves.any({ leaf => leaf.rests.any({ row => is_so(row) }) }) }
 fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }) } }
 fn Pieces.close(move pieces: Pieces) {
     let Pieces { held } = move pieces
@@ -97,8 +107,8 @@ pub fn Layers.kept_after<T: content.kept.Keep>(layers: Layers, name: str, form: 
         let answering = layers.answering()
         if layers.mount.carries_files() && rests.any({ row => answering.is_own(row.asked) }) { return value }
     }
-    let file = content.kept.sealed(key, piece_bytes(before, rows, words, notes, value))
-    layers.mount.pieces.held.with { mut held => held.waiting.push(Waiting { path: path.clone(), file: std.mem.replace(mut file, []), rests: rests.clone() }) }
+    let file = piece_bytes(before, rows, words, notes, value)
+    layers.mount.pieces.held.with { mut held => held.waiting.push(Waiting { path: path.clone(), key, file: std.mem.replace(mut file, []), rests: rests.clone(), leaves: [] }) }
     value
 }
 priv fn piece_bytes<T: content.kept.Keep>(before: [u8; 32], rows: Vec<Answered>, words: Vec<u32>, notes: Notes, value: T) -> Vec<u8> {
@@ -151,7 +161,7 @@ priv fn Mount.remember(mount: Mount, name: str, rows: Vec<Answered>, before: Opt
     mount.pieces.held.with { mut held => held.rests.insert(name.clone(), all.clone()) }
 }
 /// What the things rest on that a piece is made of. None if nobody has read one of them.
-priv fn Mount.beside(mount: Mount, after: [str]) -> Option<Vec<Answered>> {
+fn Mount.beside(mount: Mount, after: [str]) -> Option<Vec<Answered>> {
     let out: Vec<Answered> = []
     for name in after {
         let own: Option<Vec<Answered>> = mount.pieces.held.with { mut held => held.rests.get_cloned(name) }
@@ -165,7 +175,7 @@ fn Layers.answers(layers: Layers, asked: [Asked], words: [u32]) -> Vec<Answered>
     [Answered { asked: one.clone(), state: answering.state(one, words) } for one in asked]
 }
 /// The answers of these layers to the same questions, if they are the same.
-priv fn Layers.same_answers(layers: Layers, rows: Vec<Answered>, words: [u32]) -> Option<Vec<Answered>> needs { content.Reading } {
+fn Layers.same_answers(layers: Layers, rows: Vec<Answered>, words: [u32]) -> Option<Vec<Answered>> needs { content.Reading } {
     let answering = layers.answering()
     let now: Vec<Answered> = Vec.with_capacity(rows.len())
     for row in rows {
@@ -178,7 +188,7 @@ priv fn Layers.same_answers(layers: Layers, rows: Vec<Answered>, words: [u32]) -
 
 /// The file that a piece lies in, and its key; nothing where none may be read. Each stack of mods has files of its own, and a game that changes takes
 /// the place of its last ones.
-priv fn Layers.piece_place(layers: Layers, name: str, form: str) -> Option<(str, [u8; 32])> {
+fn Layers.piece_place(layers: Layers, name: str, form: str) -> Option<(str, [u8; 32])> {
     let (folder, program) = layers.mount.pieces.held.with { mut held => (held.folder.clone(), held.program.clone()) }
     if folder == "" || layers.sees == .Base { return .None }
     let (key, stack) = (std.hash.Blake3.new(), std.hash.Blake3.new())
@@ -206,23 +216,30 @@ pub fn Mount.keep_made(mount: Mount) -> Vec<str> needs { content.Reading } {
     if waiting.is_empty() { return [] }
     let folder = mount.pieces.held.with { mut held => held.folder.clone() }
     let _ = try std.sys.Fs.make_dir_all(folder)
-    let answers = std.tasks.par_map_dynamic(waiting, 1) { one => try std.sys.Fs.write_atomic(one.path, one.file) }
+    let files: Vec<(str, Vec<u8>)> = []
+    for one in move waiting {
+        let Waiting { path, key, file, leaves, .. } = move one
+        for leaf in leaves { file.push_bytes(leaf.bytes) }
+        files.push((path, content.kept.sealed(key, file)))
+    }
+    let answers = std.tasks.par_map_dynamic(files, 1) { one => try std.sys.Fs.write_atomic(one.0, one.1) }
     let faults: Vec<str> = []
-    for at in 0..answers.len() { if answers[at] is .Err(fault) { faults.push("cache ${waiting[at].path}: ${fault.kind.message()}") } }
+    for at in 0..answers.len() { if answers[at] is .Err(fault) { faults.push("cache ${files[at].0}: ${fault.kind.message()}") } }
     faults
 }
 /// Those of the pieces that the installed files alone would give. For a recording that carries its files the installed ones are mounted beside it.
 priv fn as_installed(mount: Mount, own: Recording, move waiting: Vec<Waiting>) -> Vec<Waiting> needs { content.Reading } {
     let program = mount.pieces.held.with { mut held => held.program.clone() }
     let words = content.script.Vocabulary.none()
-    if waiting.any({ one => one.rests.any({ row => row.asked.question is .Words | .Grammar }) }) { words = installed_words(own, program) }
+    if waiting.any({ one => one.any_answer({ row => row.asked.question is .Words | .Grammar }) }) { words = installed_words(own, program) }
     if !mount.carries_files() {
         if !mount.replaces_as_installed() { return [] }
         // Its files are the installed ones; the tables of the game's program come from the recording.
         let out: Vec<Waiting> = []
         let grammar = grammar_state(words.grammar, words.names)
         for one in move waiting {
-            if one.rests.all({ row => match row.asked.question { .Words => row.state.bytes == .Some(words.identity), .Grammar => row.state == grammar, _ => true } }) { out.push(one) }
+            let left = one.where_all({ row => match row.asked.question { .Words => row.state.bytes == .Some(words.identity), .Grammar => row.state == grammar, _ => true } })
+            if move left is .Some(own) { out.push(own) }
         }
         return out
     }
@@ -230,18 +247,20 @@ priv fn as_installed(mount: Mount, own: Recording, move waiting: Vec<Waiting>) -
     installed.words = words
     let answering = Answering { reads: true, ..installed.layers().answering() }
     let asked: Vec<Asked> = []
-    for one in waiting { for row in one.rests { asked.push(row.asked.clone()) } }
+    for one in waiting {
+        for row in one.rests { asked.push(row.asked.clone()) }
+        for leaf in one.leaves { for row in leaf.rests { asked.push(row.asked.clone()) } }
+    }
     asked.sort()
     asked.dedup()
     let states = if installed.replaces_as_installed() { std.tasks.par_map_dynamic(asked, 8) { one => answering.state(one, []) } } else { [NOBODY_KNOWS for _ in asked] }
-    let same = [one.rests.all({ row => states[std.slice.partition_point(asked, { other => other.cmp(row.asked) == .Less })].is_same(row.state) }) for one in waiting]
     let is_sound = (try installed.admit()) is .Ok(_) && !installed.is_unsound()
     let _ = installed.close()
     let out: Vec<Waiting> = []
-    let at: u64 = 0
+    if !is_sound { return out }
     for one in move waiting {
-        if is_sound && same[at] { out.push(one) }
-        at += 1
+        let left = one.where_all({ row => states[std.slice.partition_point(asked, { other => other.cmp(row.asked) == .Less })].is_same(row.state) })
+        if move left is .Some(own) { out.push(own) }
     }
     out
 }

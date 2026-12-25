@@ -7,7 +7,7 @@ pub struct Localisation {
     pub logged: Vec<str>
     pub refused: Vec<str>
     pub duplicates: Vec<str>
-    /// Every key and value, one after the other.
+    /// Every key and value, one after the other, and some that others were put in the place of.
     priv texts: str
     /// Sorted by key: where in `texts` a key begins, its value begins and its value ends.
     priv rows: Vec<(u32, u32, u32)>
@@ -86,8 +86,12 @@ pub fn Localisation.packed_from(language: str, entries: std.BTreeMap<str, str>) 
         all.push_str(value)
         rows.push((start, middle, all.len().to_u32()))
     }
-    let places = places_of(all, rows)
-    Localisation { language: language.clone(), logged: [], refused: [], duplicates: [], texts: std.text.from_utf8_lossy(all), rows, places, withheld: [], placeholder: WITHHELD_TEXT }
+    Localisation.of_rows(language, all, rows)
+}
+/// From texts that lie one behind the other and the rows of those that count, sorted by key.
+fn Localisation.of_rows(language: str, texts: [u8], move rows: Vec<(u32, u32, u32)>) -> Localisation {
+    let places = places_of(texts, rows)
+    Localisation { language: language.clone(), logged: [], refused: [], duplicates: [], texts: std.text.from_utf8_lossy(texts), rows, places, withheld: [], placeholder: WITHHELD_TEXT }
 }
 
 priv fn Localisation.key_at(localisation: Localisation, at: u64) -> view str from { localisation } { localisation.texts[localisation.rows[at].0.to_u64()..localisation.rows[at].1.to_u64()] }

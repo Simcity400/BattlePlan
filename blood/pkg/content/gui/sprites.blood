@@ -307,18 +307,14 @@ pub fn read_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs {
 pub fn read_object_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { read_paths(layers, object_gfx_order(layers)?)? }
 priv fn read_paths(layers: content.layers.Layers, order: Vec<Vec<u8>>) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } {
     layers.check_stop()?
-    let dynamic = read_dynamic_tokens(layers)?
-    let read = std.tasks.par_map(order) { path => try read_one(layers, path, dynamic) }
+    let dynamic = layers.followed("dynamic words", { stack => try read_dynamic_tokens(stack) })?
+    let shelf = layers.shelf("sprites", "1", ["dynamic words"])
+    let read = std.tasks.par_map_dynamic(order, 4) { path => layers.part(shelf, path, { stack => try read_one(stack, path, dynamic) }) }
     let out: Vec<(str, Sprites)> = Vec.with_capacity(read.len())
     let at: u64 = 0
-    for one in move read {
-        match move one {
-            .Ok(file) => {
-                if file.overlay_fallback is .Some(refusal) { layers.note_overlay_refusal(refusal.clone()) }
-                out.push((std.text.from_utf8_lossy(order[at]), file))
-            }
-            .Err(failure) => fail failure
-        }
+    for file in move layers.parts(shelf, read)? {
+        if file.overlay_fallback is .Some(refusal) { layers.note_overlay_refusal(refusal.clone()) }
+        out.push((std.text.from_utf8_lossy(order[at]), file))
         at += 1
     }
     out

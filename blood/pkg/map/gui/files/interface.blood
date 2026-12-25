@@ -93,7 +93,7 @@ priv fn read_piece(layers: content.layers.Layers, viewport: [i32; 2], what: Aske
     }
 }
 /// From an earlier opening if the files are the same.
-priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { layers.kept("sprites", "1", { stack => try content.gui.native.resources.Registry.load_with_objects(stack) })? }
+priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { content.gui.native.resources.Registry.load_with_objects(layers)? }
 /// One line about all that the files of sprites and fonts hold and the game does not define, or none.
 priv fn refused_lines(registry: content.gui.native.resources.Registry) -> Vec<str> {
     let content.gui.native.sprites.Refused { lines, .. } = content.gui.native.sprites.Refused.of(registry.files)
@@ -112,10 +112,8 @@ pub fn Interface.guis(interface: Interface) -> view content.gui.native.Guis from
 
 /// From an earlier opening if the files are the same, whatever size that one had.
 pub fn Windows.read(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } {
-    let own = layers.kept("windows", "1", { stack => try Windows.made(stack, viewport) })?
-    own.for_viewport(viewport) ?? own
+    Windows.of(content.gui.native.read_layers_at(layers, .Some(viewport))?, viewport)
 }
-priv fn Windows.made(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } { Windows.of(content.gui.native.read_layers_at(layers, .Some(viewport))?, viewport) }
 /// The same windows for another size, unless these are right for it. No file is read for them.
 priv fn Windows.for_viewport(own: Windows, viewport: [i32; 2]) -> Option<Windows> {
     if own.guis.fits_viewport(viewport) { return .None }

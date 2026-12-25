@@ -183,8 +183,76 @@ pub fn observe_files(layers: content.layers.Layers, language: str) needs { conte
     let _ = layers.scan_paths(paths, false, { _, _ => 0u8 })?
 }
 
-/// A text with the first plain file that has it; none for one that only a `replace` file has.
-priv struct Kept { file: Option<u64>, value: str }
+/// The texts of one file: their keys and values one behind the other, sorted by key and those of one key as they come; and how long each is, with
+/// its place in the file.
+@derive(content.kept.Keep)
+priv struct FileTexts { texts: str, rows: Vec<(u32, u32, u32)>, logged: Vec<str>, refused: Vec<str> }
+priv fn FileTexts.of(move parsed: ParsedFile) -> FileTexts {
+    let ParsedFile { entries, logged, refused, .. } = move parsed
+    let order = [at.to_u32() for at in 0..entries.len()]
+    order.sort_by { a, b => std.bytes.cmp(entries[a.to_u64()].0, entries[b.to_u64()].0).then(a.cmp(b)) }
+    let bytes: u64 = 0
+    for (key, value) in entries { bytes += key.len() + value.len() }
+    let texts: Vec<u8> = Vec.with_capacity(bytes)
+    let rows: Vec<(u32, u32, u32)> = Vec.with_capacity(entries.len())
+    for at in order {
+        let own: view (str, str) = entries[at.to_u64()]
+        texts.push_str(own.0)
+        texts.push_str(own.1)
+        rows.push((own.0.len().to_u32(), own.1.len().to_u32(), at))
+    }
+    FileTexts { texts: std.text.from_utf8_lossy(texts), rows, logged, refused }
+}
+/// A text of one of the files: where its key begins, its value begins and its value ends in the texts of all, its file, and its place there. `first` are the
+/// key's first letters as a number that is in the same order.
+@derive(Copy)
+priv struct Row { first: u64, start: u32, middle: u32, end: u32, file: u32, order: u32 }
+priv fn Row.key(row: Row, texts: [u8]) -> [u8] from { texts } { texts[row.start.to_u64()..row.middle.to_u64()] }
+priv fn first_letters(key: [u8]) -> u64 {
+    let out: u64 = 0
+    for at in 0u64..8 { out = out << 8 | (if at < key.len() { key[at].to_u64() } else { 0 }) }
+    out
+}
+/// By key, then in the order of the files and in that of a file.
+priv fn Row.comes_first(row: Row, other: Row, texts: [u8]) -> bool {
+    if row.first != other.first { return row.first < other.first }
+    match std.slice.cmp(row.key(texts), other.key(texts)) { .Less => true, .Greater => false, .Equal => row.file < other.file || row.file == other.file && row.order < other.order }
+}
+/// The rows of all files in one list. Those of each file come sorted, so the shortest two are joined until one is left.
+priv fn joined_rows(texts: [u8], move runs: Vec<Vec<Row>>) -> Vec<Row> {
+    let left = runs
+    left.sort_by { a, b => b.len().cmp(a.len()) }
+    while left.len() > 1 {
+        let one = std.Vec.pop(mut left) ?? []
+        let other = std.Vec.pop(mut left) ?? []
+        let both: Vec<Row> = Vec.with_capacity(one.len() + other.len())
+        let (a, b): (u64, u64) = (0, 0)
+        while a < one.len() && b < other.len() {
+            if one[a].comes_first(other[b], texts) {
+                both.push(one[a])
+                a += 1
+            } else {
+                both.push(other[b])
+                b += 1
+            }
+        }
+        while a < one.len() {
+            both.push(one[a])
+            a += 1
+        }
+        while b < other.len() {
+            both.push(other[b])
+            b += 1
+        }
+        left.push(both)
+        let place = left.len() - 1
+        while place > 0 && left[place - 1].len() < left[place].len() {
+            left.swap(place - 1, place)
+            place -= 1
+        }
+    }
+    std.Vec.pop(mut left) ?? []
+}
 priv fn read_one(layers: content.layers.Layers, file: TextFile, language: str) -> ParsedFile needs { content.Reading } fails { content.Failure } {
     let path = content.layers.normalize_path(file.path)?
     parse_file(if layers.unproven_layer(file.layer) is .Some(_) { layers.read_unproven(file.layer, path)? } else { layers.read(path)? }, language)
@@ -194,42 +262,51 @@ priv fn read_one(layers: content.layers.Layers, file: TextFile, language: str) -
 pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
     let own = carried(layers, language)
     let files = text_files(layers, own)?
-    let map: Map<str, Kept> = Map.new()
     let (logged, refused, duplicates): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     // Texts of layers that the game did not prove it loaded.
     let unproven: std.BTreeMap<u64, std.BTreeSet<str>> = std.BTreeMap.new()
-    let from: u64 = 0
-    while from < files.len() {
-        layers.check_stop()?
-        let to = std.num.min(from + 64, files.len())
-        let read = std.tasks.par_map(files.view_of()[from..to]) { file => try read_one(layers, file, own) }
-        for at in from..to {
-            let parsed = match read[at - from] { .Ok(told) => told, .Err(failure) => fail failure.clone() }
-            let shown = std.text.from_utf8_lossy(files[at].path)
-            if layers.unproven_layer(files[at].layer) is .Some(_) {
-                add_keys(mut unproven, files[at].layer, parsed.entries)
-                continue
-            }
-            for (key, value) in parsed.entries {
-                let before = map.index_of(key) catch { std.NotFound {} => std.u64.MAX }
-                if before == std.u64.MAX {
-                    map.insert(key.clone(), Kept { file: if files[at].replaces { .None } else { .Some(at) }, value: value.clone() })
-                    continue
-                }
-                let kept = map.values_view()[before].file
-                if files[at].replaces {
-                    map.insert(key.clone(), Kept { file: kept, value: value.clone() })
-                } else if kept is .Some(first) {
-                    duplicates.push("$key ${std.text.from_utf8_lossy(files[first].path)} $shown")
-                } else {
-                    map.insert(key.clone(), Kept { file: .Some(at), value: value.clone() })
-                }
-            }
-            for line in parsed.logged { logged.push("$shown:$line") }
-            for line in parsed.refused { refused.push("$shown:$line") }
+    let proven = [at for at in 0..files.len() if layers.unproven_layer(files[at].layer) is .None]
+    for file in files { if layers.unproven_layer(file.layer) is .Some(_) { add_keys(mut unproven, file.layer, read_one(layers, file, own)?.entries) } }
+    let parts = [files[at].path.clone() for at in proven]
+    let shelf = layers.shelf("texts", "1 $own", [])
+    let asked = std.tasks.par_map_dynamic(proven, 4) { at => layers.part(shelf, files[at].path, { stack => match (try read_one(stack, files[at], own)) { .Ok(parsed) => .Ok(FileTexts.of(parsed)), .Err(failure) => .Err(failure) } }) }
+    let read = layers.parts(shelf, asked)?
+    let bytes: u64 = 0
+    for file in read { bytes += file.texts.len() }
+    if bytes > std.u32.MAX.to_u64() { fail content.Failure.content("the game's texts exceed 4 GiB") }
+    let texts: Vec<u8> = Vec.with_capacity(bytes)
+    let runs: Vec<Vec<Row>> = Vec.with_capacity(read.len())
+    for number in 0..read.len() {
+        let file: view FileTexts = read[number]
+        let shown = std.text.from_utf8_lossy(parts[number])
+        for line in file.logged { logged.push("$shown:$line") }
+        for line in file.refused { refused.push("$shown:$line") }
+        let start = texts.len().to_u32()
+        texts.push_str(file.texts)
+        let run: Vec<Row> = Vec.with_capacity(file.rows.len())
+        for (key, value, order) in file.rows {
+            let (middle, end) = (start + key, start + key + value)
+            run.push(Row { first: first_letters(texts[start.to_u64()..middle.to_u64()]), start, middle, end, file: number.to_u32(), order })
+            start = end
         }
+        runs.push(run)
+    }
+    let all = joined_rows(texts, runs)
+    let rows: Vec<(u32, u32, u32)> = Vec.with_capacity(all.len())
+    let again: Vec<Row> = []
+    let from: u64 = 0
+    while from < all.len() {
+        let to = from + 1
+        while to < all.len() && all[to].first == all[from].first && all[to].key(texts) == all[from].key(texts) { to += 1 }
+        // The first plain file counts, and over it the last of a `replace` folder, which lie behind the plain ones.
+        let last = all[to - 1]
+        let own = if files[proven[last.file.to_u64()]].replaces { last } else { all[from] }
+        rows.push((own.start, own.middle, own.end))
+        for place in from + 1..to { if !files[proven[all[place].file.to_u64()]].replaces { again.push(Row { first: all[from].file.to_u64(), ..all[place] }) } }
         from = to
     }
+    again.sort_by { a, b => a.file.cmp(b.file).then(a.order.cmp(b.order)) }
+    for row in again { duplicates.push("${std.text.from_utf8_lossy(row.key(texts))} ${std.text.from_utf8_lossy(parts[row.first])} ${std.text.from_utf8_lossy(parts[row.file.to_u64()])}") }
     let reach = content.layers.reach.of(layers)
     for (layer, below, path) in reach.text_copies() { add_keys(mut unproven, layer, parse_file(layers.read_copy(below, path)?, own).entries) }
     let withheld: std.BTreeMap<str, str> = std.BTreeMap.new()
@@ -241,14 +318,18 @@ pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs 
         let name = layers.layer(layer).name()
         let why: str = if layers.unproven_layer(layer) is .Some(told) { told.to_owned() } else { "" }
         keys.for_each { key =>
-            let _ = map.remove(key)
             if !withheld.contains(key) { withheld.insert(key.clone(), "the text $key is withheld: $name defines it, and $why") }
         }
         refused.push("${keys.len()} texts that $name defines are withheld: $why")
     }
-    let entries: std.BTreeMap<str, str> = std.BTreeMap.new()
-    for (key, kept) in move map.into_entries() { entries.insert(key, kept.value) }
-    let out = content.texts.localisation.Localisation.packed_from(own, entries)?
+    // What an unproven layer says over is known of no other.
+    if unproven.len() > 0 { rows.retain { row =>
+        let key = std.text.from_utf8_lossy(texts[row.0.to_u64()..row.1.to_u64()])
+        let is_said_over = false
+        unproven.for_each { _, keys => if keys.contains(key) { is_said_over = true } }
+        !is_said_over
+    } }
+    let out = content.texts.localisation.Localisation.of_rows(own, texts, rows)
     out.logged = logged
     out.refused = refused
     out.duplicates = duplicates
