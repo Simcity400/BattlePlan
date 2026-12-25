@@ -4,7 +4,7 @@ compare = "the comparisons of C1, C3, M1 and M11 (their own toml), ours twice in
 again = "parity_content again GAME USER CACHE OUT: every kept piece decoded and written once more, the same bytes"
 timed = "parity_content whole|apart|mount GAME USER CACHE OUT beside the Rust program of M1 (`opening GAME USER CACHE OUT`), in turn"
 wrong = "python blood/apps/parity/content/wrong.py TREE"
-note = "What the game's files give is kept in the app's cache folder between starts, also what the copy of them gives that a recording carries (the lead, 2026-12-25, 18:49); nothing of the campaign itself. `Layers.kept` and `Layers.kept_on` say how."
+note = "What the installed game's files give is kept in the app's cache folder between starts. With each piece lies what its reader asked for: files, folders listed, words of the game's program. Nothing made from a file that a recording carries is ever written, unless every file and folder that the piece rests on is the same in the installed game (decision 7; the lead, 2026-12-25, 19:38). `Layers.kept` and `Layers.kept_after` say how."
 
 # Every reuse between two starts that the Rust app has, and ours.
 [[reuse]]
@@ -24,7 +24,7 @@ rust = "localisation; names of keys; descriptors of models; regions, borders, ge
 ours = "the pieces `texts`, `names`, `models`, `regions`, `provinces`, `states`, `movement`, `terrain-marks`, `shader-*`"
 [[reuse]]
 rust = "the same for a recording that carries its files (`map-cache/stacks/STACK/recorded`), whatever is installed today; campaigns with other versions of a mod keep their own"
-ours = "the same pieces under the key of the recording's own files, `NAME-STACK-RECORDED.bin`"
+ours = "NOT kept, on purpose (decision 7): such a recording takes from the shelf the installed game's pieces whose files it has as well, and makes the others anew in memory at every opening"
 [[reuse]]
 rust = "events, division names, scripted localisation, decisions, ideas, traits, tactics, projects, operations, raids, units, equipment graphics, intel and snow cells, railways, asset pictures"
 ours = "nobody reads these at an opening yet: whoever ports the reader puts `layers.kept` around it"
@@ -59,8 +59,14 @@ table = "first 18,005 / 26,970 : 67,512 / 87,975; later 3,629 (2,643 to 6,929) /
 what = "the same on Boat, the large mod, whole process"
 table = "first 114,268 / 40,780 : 306,139 / 92,505; later 6,418 (5,070 to 7,530) / 2,055 (1,950 to 2,703) : 76,885 (75,039 to 84,855) / 29,289 (29,226 to 30,523); MiB first 572 : 500, later 403 : 509"
 [[cost]]
-what = "a recording that carries its files, of another version of the game and of a mod than the installed ones: ours alone, one process, a full computer, Windows"
-table = "made anew at every opening, as before 25 December: 2,152 / 3,908; from the shelf 436 and 512 / 443 and 456, of these the mount 317 and 415 / 173 and 182. On Boat 15,967 made anew, 2,165 and 1,964 from the shelf (elapsed). Rust's opening of the same recording was not timed"
+what = "Spain's content on four cores (0x5500) of a full computer, Windows, ours alone: 92 of its 6,331 files are not the installed ones, 23 of 30 pieces from the shelf. Budget (plan.md 670): longest chain 450, all threads 1,500"
+table = "first start 12,264 (3,015 in another run) / 2,890, and once 449 / 606 behind the first picture to compare and write; later 921 (559 to 1,312, n 8) / 1,517 (1,452 to 1,622), of these the mount 168 (108 to 309) / 179. All threads MISS by 1 in 100. Elapsed MISSES: the longest chain by its own thread is some 350 (mount 170, texts 170), the rest is waiting for a processor. Without the shelf 2,127 / 2,327"
+[[cost]]
+what = "what Spain makes anew at every opening, ms of all threads, one reader after the other"
+table = "models 844 and sprites and windows 640 (interface/ideas.gfx is another file, and the installed game has one .gui file more), texts 281 (10 files), names 140 (13), states 94 (5), land and its four pictures 62, mount 179"
+[[cost]]
+what = "chunks unpacked at Spain's opening, of 105"
+table = "138 to 147 made anew, 81 to 90 with the shelf. Those above 105 are pictures that fill whole chunks and are read by two readers"
 [[cost]]
 what = "memory at most, MiB"
 table = "the plain game: first 509 : 345, later 267 (260 to 275) : 340; a large mod: first 619 : 428, later 447 (441 to 459) : 414. MORE at a first start: of the 509 the windows and sprites, which Rust's program does not read, are about 90, and pieces that wait to be written 46. With no cache folder and one reader after the other ours took 447, of which the windows and sprites added 84: about 363 for what Rust reads, which is still a little more"
@@ -72,7 +78,15 @@ what = "a later mount gives the answers of a fresh one after nine kinds of chang
 [[case]]
 name = "kept pieces"
 kind = "tests"
-what = "a piece comes back for the same files, tables, version and form alone, with what its reader noted; nothing is kept of files that change or that cannot be read; two recordings that carry their files keep theirs side by side after the game and the mod have changed, and without the mod; models are made anew when a movement's file comes that they had looked for"
+what = "a piece comes back for the same files, tables, version and form alone, with what its reader noted; nothing is kept of files that change or that cannot be read; models are made anew when a movement's file comes that they had looked for in vain"
+[[case]]
+name = "nothing of a recording"
+kind = "tests"
+what = "a recording that carries its files is opened beside an installed game with another file of the same length, of another length, with one file more and one less: no file of the cache folder holds the recording's text, only the piece whose files are the same is written, and the installed game's pieces stay; the same for other tables of the game's program, and for keywords that only one of the two builds has"
+[[case]]
+name = "chunks"
+kind = "tests"
+what = "200 files of one chunk read by many threads: it is unpacked once"
 [[case]]
 name = "form"
 kind = "bytes"
@@ -80,7 +94,7 @@ what = "again: the pieces of vanilla and modded decoded and written once more, 2
 [[case]]
 name = "recorded"
 kind = "comparison"
-what = "parity_content recorded GAME USER CACHE OUT PACK: a recording's own mount (Spain's pack, 92 of its 6,331 files are not the installed ones) made anew without a cache folder, then into an empty one, then twice from it: 17 parts of the basis have the same bytes each time, 30 pieces are made the first time and none later"
+what = "parity_content recorded GAME USER CACHE OUT PACK, Spain's pack: made anew without a cache folder, then with an empty one, then twice with what that left: 17 parts of the basis have the same bytes each time. 23 pieces are written, and each is the piece that the installed game writes into a cache folder of its own"
 [[case]]
 name = "answers"
 kind = "comparisons"

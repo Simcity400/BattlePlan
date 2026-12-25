@@ -10,6 +10,21 @@ compiler   C1, C3 and what was timed before the merge: the pinned one, --final. 
            --final, FRESH=1.
 reader     none yet
 
+DECISION 7 (25 December, 21:35, merged with the joined branch 7a3965610f, patched compiler). It takes the place of the paragraph below it
+    changed    a piece names what its reader asked for; nothing made from a recording's own files is written; one unpacking for all threads that need a
+               chunk; the movement map is kept without the defines; Layers.facts_key, kept_on, reads_installed and kept_already are gone
+    recorded   Spain, on Windows before the merge and on Boat after it (--final): 17 parts, 0 differ in four openings; 23 pieces written, 0 of them
+               another than the installed game's own
+    again      after the merge, the installed game's pieces with Spain's mod: 28 of 28 decoded and written once more are the same bytes
+    M1         on Boat, ours twice: basis of vanilla, modded and odd, 32 pieces each, 0 differ but `camera views` (the sines of Wine, M1.toml); facts:vanilla
+               11 pieces, 0 differ
+    M11        vanilla 0/16, oddv12 5/16: 53,718 lines, 0 differ, both times; the second time no piece was made
+    C3         vanilla provinces 16610, vanilla shaders 25035, campaign windows 17849, campaign models 3822 lines: 0 differ
+               M1, M11 and C3 ran before the merge and before the words of a script were collected in a cheaper way
+    tests      the ten folders touched, after the merge: 200 of 200. check of the whole tree: ok
+    wrong.py   together j o q r c, in one build: 6 tests fail, those that have to. a, k, p and t are written and were not run
+    not run    C1
+
 AFTER THE FIRST LOOK (25 December, on the merge with the joined branch efe765fe80, patched compiler)
     changed    a recording that carries its files keeps its pieces; the states of files that are no facts lie in the piece
     recorded   on Boat (--final) and on Windows: 17 parts, 0 differ, made anew : first start : from the shelf twice; pieces made 0 / 30 / 0 / 0
