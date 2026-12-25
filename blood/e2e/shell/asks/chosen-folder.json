@@ -1,0 +1,24 @@
+{
+ "about": "A chosen folder that cannot be saved is not called saved and not lost on closing; its check, and one of a folder changed from outside, hold up neither the next press nor the frames",
+ "from": ["acceptance.rs a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_app_closes", "acceptance.rs a_blocked_folder_identity_check_does_not_stop_the_next_input_turn", "acceptance.rs a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_not_stop_the_frames"],
+ "steps": [
+  {"folder": "$(config + '/folders.json')"},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], {"press": "Settings"}, 2, {"fill": ["Paradox User Folder", "$(native(run + '/elsewhere'))"]}, 2, {"until-snapshot": {"at": "/app/writes/settings/state", "is": "failed", "seconds": 60.0}}, {"app": {"Leave": "Close"}}, 2, {"snapshot": "asked"}, {"rename": ["$(config + '/folders.json')", "$(run)/in the way"]}, {"app": {"Leaving": "Save"}}, 60],
+   "so": [
+    "asked.app.leaving.state == 'asking' and it.app.leaving.state == 'going'",
+    "same_path(read_json(config + '/folders.json').user, run + '/elsewhere')"]},
+  {"fresh": "blocked"},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], {"press": "Settings"}, 2, "hold-saves", {"fill": ["Paradox User Folder", "$(native(run + '/elsewhere'))"]}, 2, {"press": "Appearance"}, 2, {"snapshot": "held"}, "release-saves", 1, "settle", 2],
+   "so": [
+    "held.app.location == {'Settings': 'Appearance'} and held.app.settings.folders.user is None",
+    "any(each['for'] == 'Folders' for each in held.app.awaiting)",
+    "same_path(it.app.settings.folders.user, run + '/elsewhere')"]},
+  {"fresh": "stuck"},
+  {"write": "$(config)/changed.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/elsewhere'))"}},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], "settle", "hold-pool", {"rename": ["$(config)/changed.json", "$(config + '/folders.json')"]}, {"wait": 2500}, {"app": {"Go": {"Settings": "Folders"}}}, 2, {"snapshot": "waiting"}, "release-pool", {"rest-until": {"label": "$(native(run + '/elsewhere'))", "seconds": 60}}],
+   "so": [
+    "waiting.app.location == {'Settings': 'Folders'} and waiting.app.settings.folders.user is None",
+    "same_path(it.app.settings.folders.user, run + '/elsewhere')",
+    "it.filesTouchedOnFrame == 0"]}
+ ]
+}

@@ -71,7 +71,16 @@ pub struct Spirv {
     starts: Vec<u64>
     /// By its number: the instruction that makes a type or a value, or `NOWHERE`.
     makers: Vec<u32>
+    /// By its number: the instruction that names it, or `NOWHERE`.
+    names: Vec<u32>
+    /// In the order of the numbers they stand for, those of one number as the module has them.
     decorations: Vec<Decoration>
+    /// Where the decorations of each number begin, and where the last ones end.
+    marks: Vec<u32>
+    /// The first instruction of the functions, or the number of all when there is none.
+    code: u64
+    /// What stands in memory outside the functions.
+    globals: Vec<Global> = []
     /// Values from one number to before another that stand where they are, whatever order the rest comes in.
     placed: Vec<(u32, u32)> = []
     /// Blocks, each with a value of its own that is worked out where the block ends, in this order.
@@ -124,8 +133,9 @@ fn Spirv.of(move words: Vec<u32>) -> Spirv fails { ShaderFault } {
     let most = words[3]
     if most > MOST_IDS { fail ShaderFault { why: "The compiled shader numbers $most values" } }
     let starts = instruction_starts(words)?
-    let makers = Vec.filled(most.to_u64(), NOWHERE)
-    let decorations: Vec<Decoration> = []
+    let (makers, names) = (Vec.filled(most.to_u64(), NOWHERE), Vec.filled(most.to_u64(), NOWHERE))
+    let found: Vec<Decoration> = []
+    let code = starts.len() - 1
     for i in 0..starts.len() - 1 {
         let (at, count) = (starts[i], starts[i + 1] - starts[i])
         let opcode = words[at] & 0xffff
@@ -136,10 +146,40 @@ fn Spirv.of(move words: Vec<u32>) -> Spirv fails { ShaderFault } {
             if id >= most { fail ShaderFault { why: "The compiled shader holds a value past its own count" } }
             makers[id.to_u64()] = i.to_u32()
         }
-        if opcode == DECORATE { decorations.push(Decoration { target: words[at + 1], member: NOWHERE, kind: words[at + 2], value: if count > 3 { words[at + 3] } else { 0 } }) }
-        if opcode == MEMBER_DECORATE { decorations.push(Decoration { target: words[at + 1], member: words[at + 2], kind: words[at + 3], value: if count > 4 { words[at + 4] } else { 0 } }) }
+        if i > code { continue }
+        match opcode {
+            FUNCTION => code = i
+            NAME => if words[at + 1] < most && names[words[at + 1].to_u64()] == NOWHERE { names[words[at + 1].to_u64()] = i.to_u32() }
+            DECORATE => found.push(Decoration { target: words[at + 1], member: NOWHERE, kind: words[at + 2], value: if count > 3 { words[at + 3] } else { 0 } })
+            MEMBER_DECORATE => found.push(Decoration { target: words[at + 1], member: words[at + 2], kind: words[at + 3], value: if count > 4 { words[at + 4] } else { 0 } })
+            _ => ()
+        }
     }
-    Spirv { words, starts, makers, decorations }
+    let (decorations, marks) = by_target(found, most.to_u64())
+    let spirv = Spirv { words, starts, makers, names, decorations, marks, code }
+    let globals: Vec<Global> = []
+    for i in 0..code {
+        let own = spirv.at(i)
+        if own[0] & 0xffff == VARIABLE { globals.push(Global { id: own[2], storage: own[3], ty: spirv.pointee(own[1]) }) }
+    }
+    spirv.globals = globals
+    spirv
+}
+
+/// Decorations in the order of the numbers below `most` they stand for, and where those of each number begin.
+priv fn by_target(found: Vec<Decoration>, most: u64) -> (Vec<Decoration>, Vec<u32>) {
+    let marks: Vec<u32> = Vec.filled(most + 1, 0u32)
+    for one in found { if one.target.to_u64() < most { marks[one.target.to_u64() + 1] += 1 } }
+    for at in 1..marks.len() { marks[at] += marks[at - 1] }
+    let next = marks.clone()
+    let out: Vec<Decoration> = Vec.filled(marks[most].to_u64(), Decoration { target: 0, member: 0, kind: 0, value: 0 })
+    for one in found {
+        let target = one.target.to_u64()
+        if target >= most { continue }
+        out[next[target].to_u64()] = one
+        next[target] += 1
+    }
+    (out, marks)
 }
 
 /// The module as a file holds it.
@@ -174,7 +214,12 @@ fn Spirv.type_of(spirv: Spirv, id: u32) -> u32 {
 }
 
 fn Spirv.decoration(spirv: Spirv, target: u32, member: u32, kind: u32) -> Option<u32> {
-    for one in spirv.decorations { if one.target == target && one.member == member && one.kind == kind { return .Some(one.value) } }
+    let own = target.to_u64()
+    if own + 1 >= spirv.marks.len() { return .None }
+    for at in spirv.marks[own].to_u64()..spirv.marks[own + 1].to_u64() {
+        let one = spirv.decorations[at]
+        if one.member == member && one.kind == kind { return .Some(one.value) }
+    }
     .None
 }
 
@@ -182,12 +227,8 @@ fn Spirv.decorated(spirv: Spirv, target: u32, kind: u32) -> Option<u32> { spirv.
 
 /// The name the compiler gave a value.
 fn Spirv.name(spirv: Spirv, id: u32) -> str {
-    for i in 0..spirv.count() {
-        let words = spirv.at(i)
-        if words[0] & 0xffff == NAME && words[1] == id { return text_at(words, 2) }
-        if words[0] & 0xffff == FUNCTION { break }
-    }
-    ""
+    let own = id.to_u64()
+    if own >= spirv.names.len() || spirv.names[own] == NOWHERE { "" } else { text_at(spirv.at(spirv.names[own].to_u64()), 2) }
 }
 
 /// The text that begins at a word and ends at its first zero.
@@ -219,15 +260,7 @@ struct Global {
     ty: u32
 }
 
-fn Spirv.globals(spirv: Spirv) -> Vec<Global> {
-    let out: Vec<Global> = []
-    for i in 0..spirv.count() {
-        let words = spirv.at(i)
-        if words[0] & 0xffff == FUNCTION { break }
-        if words[0] & 0xffff == VARIABLE { out.push(Global { id: words[2], storage: words[3], ty: spirv.pointee(words[1]) }) }
-    }
-    out
-}
+fn Spirv.globals(spirv: Spirv) -> [Global] from { spirv } { spirv.globals }
 
 /// What a pointer type points at.
 fn Spirv.pointee(spirv: Spirv, ty: u32) -> u32 {
@@ -265,10 +298,16 @@ fn Spirv.is_scalar(spirv: Spirv, ty: u32) -> bool {
 
 /// How many numbers a value of the type is made of.
 fn Spirv.numbers(spirv: Spirv, ty: u32) -> u64 {
-    if spirv.is_scalar(ty) { return 1 }
-    if spirv.made_by(ty) != TYPE_STRUCT { return spirv.parts(ty) * if spirv.parts(ty) == 0 { 0 } else { spirv.numbers(spirv.part(ty, 0)) } }
+    if spirv.is_scalar(ty) { 1 } else { spirv.numbers_before(ty, spirv.parts(ty)) }
+}
+
+/// How many numbers of a value of the type stand before the part at `index`.
+fn Spirv.numbers_before(spirv: Spirv, ty: u32, index: u64) -> u64 {
+    let count = std.num.min(index, spirv.parts(ty))
+    if count == 0 { return 0 }
+    if spirv.made_by(ty) != TYPE_STRUCT { return count * spirv.numbers(spirv.part(ty, 0)) }
     let sum: u64 = 0
-    for i in 0..spirv.parts(ty) { sum += spirv.numbers(spirv.part(ty, i)) }
+    for i in 0..count { sum += spirv.numbers(spirv.part(ty, i)) }
     sum
 }
 
@@ -301,8 +340,9 @@ fn Spirv.size(spirv: Spirv, ty: u32) -> u32 {
         TYPE_MATRIX => made[3] * spirv.alignment(made[2])
         TYPE_ARRAY => (spirv.whole(made[3]) ?? 0).saturating_mul(spirv.decorated(ty, ARRAY_STRIDE) ?? 0)
         TYPE_STRUCT => {
-            let end: u32 = 0
-            for i in 0..made.len() - 2 { end = spirv.offset(ty, i).saturating_add(spirv.size(made[i + 2])) }
+            if made.len() < 3 { return 0 }
+            let last = made.len() - 3
+            let end = spirv.offset(ty, last).saturating_add(spirv.size(made[last + 2]))
             up_to(std.num.min(end, 1 << 30), spirv.alignment(ty))
         }
         _ => 0
@@ -323,30 +363,30 @@ fn Spirv.offset(spirv: Spirv, ty: u32, index: u64) -> u32 {
     }
 }
 
-/// Where an instruction of a function names the values it reads. Numbers written into it, such as places and masks, are not among
-/// them, and what stands outside the functions reads nothing.
-fn Spirv.read_places(spirv: Spirv, i: u64) -> Vec<u64> {
-    let words = spirv.at(i)
-    let opcode = words[0] & 0xffff
+/// Whether the word at a place of an instruction of a function names a value it reads. Numbers written into it, such as places and masks,
+/// don't, and what stands outside the functions reads nothing.
+fn is_read(opcode: u32, at: u64) -> bool {
     match opcode {
-        EXTRACT | LOAD => [3]
-        SHUFFLE | INSERT => [3, 4]
-        STORE => [1, 2]
-        250 | 251 | 254 => [1]
-        VARIABLE => if words.len() > 4 { [4] } else { [] }
-        DECORATE | MEMBER_DECORATE | LABEL | FUNCTION | PARAMETER | FUNCTION_END | 246 | 247 | 249 | 252 | 253 => []
+        EXTRACT | LOAD => at == 3
+        SHUFFLE | INSERT => at == 3 || at == 4
+        STORE => at == 1 || at == 2
+        250 | 251 | 254 => at == 1
+        VARIABLE => at == 4
+        DECORATE | MEMBER_DECORATE | LABEL | FUNCTION | PARAMETER | FUNCTION_END | 246 | 247 | 249 | 252 | 253 => false
         // Behind the picture and the place stands a mask, and before it, where a texel is compared or gathered, one more value.
-        SAMPLE | SAMPLE_EXPLICIT | 89 | 90 | 95 | 96 | 97 => {
-            let mask: u64 = if opcode == 89 || opcode == 90 || opcode >= 96 { 6 } else { 5 }
-            [k for k in 3..words.len() if k != mask]
-        }
-        245 => [k for k in 3..words.len() if k % 2 == 1]
-        EXTENSION => [k for k in 5..words.len()]
-        _ => if opcode > FUNCTION { [k for k in result_at(opcode) + 1..words.len()] } else { [] }
+        SAMPLE | SAMPLE_EXPLICIT | 95 => at >= 3 && at != 5
+        89 | 90 | 96 | 97 => at >= 3 && at != 6
+        245 => at >= 3 && at % 2 == 1
+        EXTENSION => at >= 5
+        _ => opcode > FUNCTION && at > result_at(opcode)
     }
 }
 
-fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) { for place in spirv.read_places(i) { read(spirv.at(i)[place]) } }
+fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) {
+    let words = spirv.at(i)
+    let opcode = words[0] & 0xffff
+    for at in 1..words.len() { if is_read(opcode, at) { read(words[at]) } }
+}
 
 /// A pointer as the variable it begins at and the steps from there.
 struct Path {

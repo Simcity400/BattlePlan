@@ -1,0 +1,12 @@
+{
+ "about": "Ctrl with Page Up and Page Down walks through the map and every page and begins anew at the end",
+ "from": ["acceptance.rs the_page_shortcuts_walk_the_map_and_every_page_and_wrap"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], 2, [{"key": "ctrl+PageDown"}, 2, {"snapshot": "first"}], [{"key": "ctrl+PageUp"}, 2, {"snapshot": "on_map"}], [{"key": "ctrl+PageUp"}, 2, {"snapshot": "last"}], [{"key": "ctrl+PageDown"}, 2, {"snapshot": "wrapped"}]],
+   "so": [
+    "sheets = defaults.layouts.pages",
+    "(first.app.location, first.app.page.id) == ('Analytics', sheets[0].id) and (last.app.location, last.app.page.id) == ('Analytics', sheets[-1].id)",
+    "on_map.app.location == wrapped.app.location == 'Map'"]}
+ ]
+}

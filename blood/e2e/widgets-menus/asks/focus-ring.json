@@ -1,0 +1,14 @@
+{
+ "about": "The ring around the first widget and around a button of its settings is whole, also at the top edge",
+ "from": ["acceptance.rs the_first_widget_and_its_settings_actions_have_a_complete_focus_ring"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}], "so": ["title = widget(it, 1).name"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 16, {"press": "Move or Resize “$(title)”"}, 3, {"snapshot": "card"}, {"shot": "card"}, {"key": "Delete"}, 20, {"shot": "action"}],
+   "so": [
+    "ringed = lambda name, seen, label: (lambda top, shot: any(int(shot.texels[y, int(middle(top)[0])][2]) - int(shot.texels[y, int(middle(top)[0])][0]) > 80 for y in range(int(top[1]) - 6, int(top[1]))))(scaled(seen, box(seen, label)), picture(run + '/' + name + '.png'))",
+    "ringed('card', card, 'Move or Resize “' + title + '”')",
+    "ringed('action', it, 'Remove Widget')"]}
+ ]
+}

@@ -1,0 +1,5 @@
+CollectorSites where the sites of the running game lie
+CollectorRuntime what the collector's own thread keeps from one step to the next
+CollectorWorld the number of the world that was read last
+FamiliesUnheard a bit for each of the first 64 families of hooks whose events nobody plays
+FamiliesUnheardBehind the same for the families behind them

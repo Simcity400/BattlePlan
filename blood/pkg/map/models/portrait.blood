@@ -1,0 +1,8 @@
+/// The picture of a model that stands still, for windows that show one.
+namespace map.models
+
+/// An entity in its first pose, drawn without a card and framed to four fifths of a square of `side` texels. Not written yet: it refuses
+/// every one by its name.
+pub fn portrait(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, decode: content.image.Decode, name: str, side: u32) -> content.image.Rgba needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    fail content.Failure.invalid("the picture of $name is not drawn yet")
+}

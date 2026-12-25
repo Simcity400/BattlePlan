@@ -1,0 +1,188 @@
+/// Takes x86-64 instructions apart just far enough to run them somewhere else.
+namespace collector.hook
+
+/// Why a site can't be hooked, in words.
+pub struct Refused { why: str }
+
+/// What ties an instruction to the place it lies at.
+@derive(Copy, Eq)
+priv enum Tie {
+    Nothing
+    /// A 32-bit distance to data, stored this many bytes into the instruction.
+    Data { at: u64 }
+    Call { distance: i64 }
+    Jump { distance: i64 }
+    Branch { condition: u8, distance: i64 }
+}
+
+@derive(Copy)
+priv struct Instruction {
+    len: u64
+    prefixed: bool
+    rex: u8
+    /// `0x0f..` for the two-byte opcodes.
+    opcode: u16
+    modrm: u8
+    sib: u8
+    tie: Tie
+    /// A return or a jump: the code behind it isn't its continuation.
+    leaves: bool
+}
+
+/// What follows each opcode. `m` is a ModRM operand, `M` and `Z` one with an 8-bit or a full
+/// immediate, `b` and `z` an immediate alone, `q` one that REX.W widens to 64 bits, `t` and `T` the two
+/// TEST groups, `s` and `n` short and near branches, `c` a call, `J` and `j` short and near jumps, `l` a
+/// loop, `r` a return, `R` one that also drops arguments, `.` nothing, `-` an instruction this decoder doesn't know.
+priv const ONE_BYTE: [[u8; 16]; 16] = [
+    b"mmmmbz--mmmmbz--",
+    b"mmmmbz--mmmmbz--",
+    b"mmmmbz--mmmmbz--",
+    b"mmmmbz--mmmmbz--",
+    b"----------------",
+    b"................",
+    b"---m----zZbM----",
+    b"ssssssssssssssss",
+    b"MZ-Mmmmmmmmmmmmm",
+    b"..........-.....",
+    b"----....bz......",
+    b"bbbbbbbbqqqqqqqq",
+    b"MMRr--MZ-.------",
+    b"mmmm----mmmmmmmm",
+    b"llll----cj-J----",
+    b"-----.tT..--..mm",
+]
+priv const TWO_BYTES: [[u8; 16]; 16] = [
+    b"-------------m--",
+    b"mmmmmmmmm-----mm",
+    b"--------mmmmmmmm",
+    b"-.--------------",
+    b"mmmmmmmmmmmmmmmm",
+    b"mmmmmmmmmmmmmmmm",
+    b"mmmmmmmmmmmmmmmm",
+    b"MMMMmmm.----mmmm",
+    b"nnnnnnnnnnnnnnnn",
+    b"mmmmmmmmmmmmmmmm",
+    b"--.mMm-----mMmmm",
+    b"mm-m--mmm-Mmmmmm",
+    b"mmMmMMMm........",
+    b"mmmmmmmmmmmmmmmm",
+    b"mmmmmmmmmmmmmmmm",
+    b"mmmmmmmmmmmmmmm-",
+]
+
+priv fn byte_at(code: [u8], at: u64) -> u8 fails { Refused } {
+    if at >= code.len() { fail Refused { why: "an instruction runs past the checked bytes" } }
+    code[at]
+}
+
+priv fn is_prefix(byte: u8) -> bool {
+    byte == 0x66 || byte == 0xf0 || byte == 0xf2 || byte == 0xf3 || byte == 0x64 || byte == 0x65
+}
+
+priv fn form_of(row: [[u8; 16]; 16], opcode: u8) -> u8 { row[(opcode >> 4).to_u64()][(opcode & 15).to_u64()] }
+
+/// The length of a ModRM operand with its SIB byte and displacement.
+priv fn operand_len(modrm: u8, sib: u8) -> u64 {
+    let mode = modrm >> 6
+    let base = modrm & 7
+    if mode == 3 { return 1 }
+    let indexed: u64 = if base == 4 { 1 } else { 0 }
+    let bare = mode == 0 && (base == 5 || base == 4 && sib & 7 == 5)
+    let displacement: u64 = if mode == 1 { 1 } else if mode == 2 || bare { 4 } else { 0 }
+    1 + indexed + displacement
+}
+
+priv fn has_operand(form: u8) -> bool { form == 'm' || form == 'M' || form == 'Z' || form == 't' || form == 'T' }
+
+priv fn immediate_len(form: u8, modrm: u8, narrow: bool, wide: bool) -> u64 {
+    let full: u64 = if narrow { 2 } else { 4 }
+    let tests = modrm & 0x38 <= 8
+    match form {
+        'M' | 'b' | 's' | 'J' => 1
+        'Z' | 'z' => full
+        'c' | 'j' | 'n' => 4
+        'R' => 2
+        'q' => if wide { 8 } else { full }
+        't' => if tests { 1 } else { 0 }
+        'T' => if tests { full } else { 0 }
+        _ => 0
+    }
+}
+
+priv fn distance_at(code: [u8], end: u64, short: bool) -> i64 {
+    if short { code[end - 1].to_i8().to_i64() } else { std.bytes.load_i32_le(code, end - 4).to_i64() }
+}
+
+/// The grouped opcodes whose ModRM extension names no instruction.
+priv fn is_unassigned(opcode: u16, modrm: u8) -> bool {
+    let extension = modrm >> 3 & 7
+    match opcode {
+        0x8f | 0xc6 | 0xc7 => extension != 0
+        0xfe => extension > 1
+        0xff => extension == 7
+        _ => false
+    }
+}
+
+priv fn leaves(form: u8, opcode: u16, modrm: u8) -> bool {
+    let extension = modrm >> 3 & 7
+    form == 'r' || form == 'R' || form == 'j' || form == 'J' || opcode == 0xff && (extension == 4 || extension == 5)
+}
+
+priv fn hex(byte: u8) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(byte.to_u64(), 2, .Lower)
+    out.to_str() ?? ""
+}
+
+priv fn unknown(opcode: u16) -> Refused {
+    let escape = if opcode > 0xff { "0f " } else { "" }
+    Refused { why: "unknown instruction $escape${hex(opcode.to_u8())}" }
+}
+
+priv fn decode(code: [u8], start: u64) -> Instruction fails { Refused } {
+    let at = start
+    let narrow = false
+    while is_prefix(byte_at(code, at)?) {
+        narrow = narrow || code[at] == 0x66
+        at += 1
+    }
+    let prefixed = at > start
+    let rex: u8 = if byte_at(code, at)? & 0xf0 == 0x40 { code[at] } else { 0 }
+    if rex != 0 { at += 1 }
+    let opcode: u16 = byte_at(code, at)?.to_u16()
+    at += 1
+    let form = form_of(ONE_BYTE, opcode.to_u8())
+    if opcode == 0x0f {
+        let second = byte_at(code, at)?
+        at += 1
+        opcode = 0x0f00 | second.to_u16()
+        form = form_of(TWO_BYTES, second)
+        if second == 0x38 || second == 0x3a {
+            let _ = byte_at(code, at)?
+            at += 1
+            form = if second == 0x38 { 'm' } else { 'M' }
+        }
+    }
+    if form == '-' { fail unknown(opcode) }
+    if form == 'l' { fail Refused { why: "a loop instruction can't be moved" } }
+    let modrm: u8 = 0
+    let sib: u8 = 0
+    let tie: Tie = .Nothing
+    if has_operand(form) {
+        modrm = byte_at(code, at)?
+        if is_unassigned(opcode, modrm) { fail unknown(opcode) }
+        if modrm < 0xc0 && modrm & 7 == 4 { sib = byte_at(code, at + 1)? }
+        if modrm & 0xc7 == 5 { tie = .Data(at + 1 - start) }
+        at += operand_len(modrm, sib)
+    }
+    at += immediate_len(form, modrm, narrow, rex & 8 != 0)
+    if at > code.len() { fail Refused { why: "an instruction runs past the checked bytes" } }
+    match form {
+        'c' => tie = .Call(distance_at(code, at, false))
+        'j' | 'J' => tie = .Jump(distance_at(code, at, form == 'J'))
+        's' | 'n' => tie = .Branch { condition: opcode.to_u8() & 15, distance: distance_at(code, at, form == 's') }
+        _ => {}
+    }
+    Instruction { len: at - start, prefixed, rex, opcode, modrm, sib, tie, leaves: leaves(form, opcode, modrm) }
+}

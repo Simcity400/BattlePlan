@@ -3,7 +3,6 @@ ever, and the system then resets the graphics card for everybody who uses it. So
 import re, struct
 from pathlib import Path
 
-# These end soon with every constant that `draws` makes up: the first counts to numbers below 2, the second one grows with each round.
 SHORT = {"LuminanceGather", "Rounds"}
 
 
@@ -31,7 +30,7 @@ def is_open(data):
                 to = list(b[1:3]) if last == 250 else [b[0]] if last == 249 else [b[1], *b[3::2]] if last == 251 else []
                 if last == 250 and out in to:
                     how, c = made.get(b[0], (0, ()))
-                    # A comparison of whole numbers, one of them counted and the other one written or masked.
+                    if how == 168: how, c = made.get(c[2], (0, ()))
                     ends = ends or 170 <= how <= 179 and bool(written & set(c[2:4]) or {199} & {made.get(v, (0,))[0] for v in c[2:4]}) and all(v in counted for v in c[2:4])
                 inside += to
             if not ends: return True

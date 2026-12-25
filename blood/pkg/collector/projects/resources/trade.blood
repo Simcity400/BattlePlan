@@ -1,0 +1,259 @@
+/// Where resources come from, and the convoys that carry them.
+namespace collector.projects.resources
+
+pub struct TradeTables {
+    pub origins: collector.projection.Told<record.tables.domains.economy.ResourceOriginRow>
+    pub rights: collector.projection.Told<record.tables.domains.economy.ResourceRightRow>
+    pub oil: collector.projection.Told<record.tables.domains.economy.CountryOilFactorRow>
+    pub temporary: collector.projection.Told<record.tables.domains.economy.StateTemporaryResourceRow>
+    pub clients: collector.projection.Told<record.tables.domains.economy.ConvoyClientRow>
+    pub routes: collector.projection.Told<record.tables.domains.economy.TradeRouteRow>
+    pub efficiency: collector.projection.Told<record.tables.domains.economy.RegionalConvoyEfficiencyRow>
+    /// Once a session.
+    pub weights: collector.projection.Told<record.tables.domains.economy.StrategicRegionWeightRow>
+}
+/// Where resources come from and who may take them, for whom convoys sail and on which routes, and how they fare in each strategic region.
+///
+/// **What vouches.** For the routes of a country `collector.observe.changes.raids.TRADE_ROUTES`, together with the list of its routes and where they lie. For the resources that a state has for a time `TIMED_RESOURCES`, except at the first hour of a day. For which resources there are, that the
+/// map isn't being edited. Origins, rights, oil, clients and the efficiency are read whole every hour, as in Rust: how many convoys sail changes all the time.
+///
+/// **What it costs an hour.** One walk over origins and clients, then the bad routes for the efficiency and the ways of the routes that were touched, split among the crew when they are many. When the origins or the clients can't be read, the routes and the efficiency are unavailable too.
+pub struct Trade {
+    priv origins: collector.projection.Rows<record.tables.domains.economy.ResourceOriginRow>
+    priv rights: collector.projection.Rows<record.tables.domains.economy.ResourceRightRow>
+    priv oil: collector.projection.Rows<record.tables.domains.economy.CountryOilFactorRow>
+    priv temporary: collector.projection.Rows<record.tables.domains.economy.StateTemporaryResourceRow>
+    priv clients: collector.projection.Rows<record.tables.domains.economy.ConvoyClientRow>
+    priv efficiency: collector.projection.Rows<record.tables.domains.economy.RegionalConvoyEfficiencyRow>
+    priv weights: collector.projection.Rows<record.tables.domains.economy.StrategicRegionWeightRow>
+    priv routes: collector.sorties.Part
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    /// The resources that there are, and the world in which they were read, if they still hold.
+    priv resources: Vec<engine.production.StrategicResourceRow>
+    priv resources_of: Option<u64>
+    /// What the states have for a time, and the look at which that was read, if it still holds.
+    priv timed: Vec<engine.production.TemporaryRow>
+    priv timed_since: Option<u32>
+    /// The look of the last frame that was staged, and that of the rows that were told last.
+    priv stands: Option<u32>
+    priv told: Option<u32>
+    priv found: Option<Goods>
+    pub withheld: collector.memory.Withheld
+}
+/// What an hour has read, and how each of it ended. `weight_outcome` is `.None` when it wasn't their hour. The timed resources lie in `Trade`.
+priv struct Goods {
+    map: engine.production.ResourceMapOutputs
+    ends: engine.production.ResourceMapOutcomes
+    timed_outcome: engine.memory.Outcome
+    weights: Vec<engine.production.RegionWeightRow>
+    weight_outcome: Option<engine.memory.Outcome>
+    ways: Ways
+}
+
+pub fn Trade.new() -> Trade {
+    Trade {
+        origins: collector.projection.Rows.new(), rights: collector.projection.Rows.new(), oil: collector.projection.Rows.new(), temporary: collector.projection.Rows.new(), clients: collector.projection.Rows.new()
+        efficiency: collector.projection.Rows.new(), weights: collector.projection.Rows.new(), routes: collector.sorties.Part.new(), selection: collector.workers.owners.Selection.hooked(0, false), prints: collector.workers.owners.Prints.new()
+        resources: [], resources_of: .None, timed: [], timed_since: .None, stands: .None, told: .None, found: .None, withheld: collector.memory.Withheld.nothing()
+    }
+}
+/// `is_map_stable` is `collector.observe.changes.world_inputs.is_map_stable`.
+pub fn Trade.read(mut trade: Trade, at: collector.projection.At, is_map_stable: bool) needs { collector.core.Reading, collector.workers.Crews } {
+    trade.selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced || trade.routes.wants_all())
+    let withheld = std.mem.replace(mut trade.withheld, collector.memory.Withheld.nothing())
+    let map = engine.production.ResourceMapOutputs.new()
+    let ends = withheld.reading(.ResourceOrigins) { => engine.production.ResourceMap.walk(at.game, mut map) }
+    ends.origins = in_order(mut map.origins, ends.origins, { row => row.state.to_u64() << 32 | row.country.to_u64() })
+    ends.clients = in_order(mut map.clients, ends.clients, { row => row.handle.to_u64() })
+    let timed_outcome = withheld.reading(.StateTemporaryResources) { => trade.read_timed(at, is_map_stable) }
+    let weights: Vec<engine.production.RegionWeightRow> = []
+    let weight_outcome: Option<engine.memory.Outcome> = .None
+    let weight_table: record.tables.Table = .StrategicRegionWeights
+    if weight_table.should_walk(at.hour, at.is_forced) {
+        let read = try withheld.reading(weight_table) { => engine.production.ResourceMap.walk_region_weights(at.game, mut weights)? }
+        weight_outcome = .Some(ended(read, weights.len()))
+    }
+    let ways = trade.read_ways(at.game, map, ends)
+    withheld.add(ways.withheld)
+    trade.withheld = move withheld
+    trade.found = .Some(Goods { map: move map, ends: move ends, timed_outcome: move timed_outcome, weights: move weights, weight_outcome: move weight_outcome, ways: move ways })
+    trade.told = .Some(at.look)
+}
+fn ended(read: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }
+
+/// What the states have for a time. The midnight of the game takes it from them, and no hook tells of that.
+priv fn Trade.read_timed(mut trade: Trade, at: collector.projection.At, is_map_stable: bool) -> engine.memory.Outcome needs { engine.memory.Game, collector.timing.Marking } {
+    let is_known = is_map_stable && !at.is_forced && trade.resources_of == .Some(at.world)
+    if !is_known {
+        trade.timed_since = .None
+        trade.resources.clear()
+        let read = try engine.production.StrategicResource.walk(mut trade.resources)
+        if read is .Err(_) {
+            trade.resources_of = .None
+            return .Unavailable("resource descriptor census incomplete or inconsistent")
+        }
+        trade.resources_of = if is_map_stable { .Some(at.world) } else { .None }
+    }
+    let is_midnight = game.number.rem_euclid_i32(at.hour, 24) == 0
+    if !is_midnight && trade.timed_since is .Some(look) && collector.observe.changes.raids.TIMED_RESOURCES.is_quiet(look) { return .Rows(trade.timed.len()) }
+    trade.timed.clear()
+    let read = try engine.production.ResourceMap.walk_temporary(at.game, trade.resources, mut trade.timed)
+    trade.timed_since = if read.is_ok() && is_map_stable { .Some(at.look) } else { .None }
+    if read.is_err() { trade.timed.clear() }
+    ended(read, trade.timed.len())
+}
+
+/// Chooses the routes that are read, and reads their ways and how the convoys fare.
+priv fn Trade.read_ways(mut trade: Trade, game: u64, map: engine.production.ResourceMapOutputs, ends: engine.production.ResourceMapOutcomes) -> Ways needs { engine.memory.Game, collector.timing.Marking, collector.workers.Crews } {
+    let census: Result<Vec<Way>, engine.memory.Refused> = .Err(engine.memory.Refused { why: "trade route census needs complete origins and convoy clients" })
+    if ends.origins is .Rows(_) && ends.clients is .Rows(_) { census = try all_ways(map) }
+    let touched: Vec<u64> = []
+    let is_vouched = if trade.stands is .Some(look) { collector.observe.changes.raids.TRADE_ROUTES.touched(look, mut touched) } else { false }
+    if census is .Ok(ways) { trade.scan(ways) }
+    trade.selection.finish(mut trade.prints, census.is_ok())
+    let owners: Vec<u64> = []
+    let is_resolved = if (try engine.country.CountryReader.new(game)) is .Ok(countries) { resolve(countries, touched, mut owners) } else { false }
+    trade.selection.mark_changed(collector.workers.owners.Changed.of(owners, is_vouched && is_resolved))
+    if !(ends.origins is .Rows(_) && ends.clients is .Rows(_)) { return Ways.refused("regional convoy efficiency needs complete origins and convoy clients", "trade route census needs complete origins and convoy clients") }
+    let origins: Vec<engine.production.OriginRow> = [one for one in map.origins if one.bad]
+    let clients: Vec<engine.production.ClientRow> = [one for one in map.clients if one.bad]
+    match census {
+        .Ok(ways) => read_all_ways(game, move origins, move clients, [way for way in ways if trade.selection.contains(way.key.country)])
+        .Err(refused) => {
+            let found = read_all_ways(game, move origins, move clients, [])
+            found.route_failure = .Some(refused.why.clone())
+            found
+        }
+    }
+}
+/// A country is read when it has other routes than before, or when one of them lies elsewhere. `ways` stand by the country.
+priv fn Trade.scan(mut trade: Trade, ways: [Way]) {
+    let first: u64 = 0
+    while first < ways.len() {
+        let country = ways[first].key.country
+        let print = collector.workers.owners.Digest.new()
+        while first < ways.len() && ways[first].key.country == country {
+            print.number(ways[first].key.class.to_u64())
+            print.number(ways[first].key.other.to_u64())
+            print.number(ways[first].address)
+            print.number(if ways[first].is_market { 1 } else { 0 })
+            first += 1
+        }
+        trade.selection.scan_marking(mut trade.prints, country, .Some(print.value()))
+    }
+}
+
+priv const TWINS: str = "two resources map rows share one key"
+/// Brings the rows into the order of their keys. A table in which two have the same one isn't believed.
+priv fn in_order<T>(mut rows: Vec<T>, outcome: engine.memory.Outcome, key: T -> u64) -> engine.memory.Outcome {
+    if outcome is .Unavailable(why) { return .Unavailable(why.clone()) }
+    rows.sort_by { a, b => key(a).cmp(key(b)) }
+    for i in 1..std.num.max(rows.len(), 1) { if key(rows[i - 1]) == key(rows[i]) { return .Unavailable(TWINS) } }
+    outcome.clone()
+}
+
+pub fn Trade.tell(mut trade: Trade, at: collector.projection.At, stretch: collector.projection.Stretch) -> TradeTables {
+    let read = std.mem.replace(mut trade.found, .None)
+    let .Some(found) = move read else {
+        return TradeTables { origins: .NotRead, rights: .NotRead, oil: .NotRead, temporary: .NotRead, clients: .NotRead, routes: .NotRead, efficiency: .NotRead, weights: .NotRead }
+    }
+    let Goods { map, ends, timed_outcome, weights, weight_outcome, ways } = move found
+    let engine.production.ResourceMapOutputs { origins, rights, oil, clients } = move map
+    let rights_end = in_order(mut rights, ends.rights, { row => row.state.to_u64() << 32 | row.resource.to_u64() })
+    let oil_end = in_order(mut oil, ends.oil, { row => row.country.to_u64() })
+    let timed_end = in_order(mut trade.timed, timed_outcome, { row => row.state.to_u64() << 32 | row.resource.to_u64() })
+    let fares = std.mem.take(mut ways.regional)
+    let read_fares: engine.memory.Outcome = if ways.regional_failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(fares.len()) }
+    let fares_end = in_order(mut fares, read_fares, { row => row.country.to_u64() << 32 | row.area.to_u64() })
+    let weight_told: collector.projection.Told<record.tables.domains.economy.StrategicRegionWeightRow> = .NotRead
+    if weight_outcome is .Some(outcome) {
+        let weight_end = in_order(mut weights, outcome, { row => row.area.to_u64() })
+        weight_told = collector.projects.tell_each(mut trade.weights, .StrategicRegionWeights, at, stretch, weight_end, weights) { one => record.tables.domains.economy.StrategicRegionWeightRow { area: one.area, weight: one.weight } }
+    }
+    let routes = trade.tell_routes(at, stretch, ways)
+    TradeTables {
+        origins: collector.projects.tell_each(mut trade.origins, .ResourceOrigins, at, stretch, ends.origins, origins) { one => origin_row(one) }
+        rights: collector.projects.tell_each(mut trade.rights, .ResourceRights, at, stretch, rights_end, rights) { one => record.tables.domains.economy.ResourceRightRow { state: one.state, resource: one.resource, holder: one.holder, ordinal: one.ordinal } }
+        oil: collector.projects.tell_each(mut trade.oil, .CountryOilFactors, at, stretch, oil_end, oil) { one => record.tables.domains.economy.CountryOilFactorRow { country: one.country, factor: one.factor } }
+        temporary: collector.projects.tell_each(mut trade.temporary, .StateTemporaryResources, at, stretch, timed_end, trade.timed) { one => record.tables.domains.economy.StateTemporaryResourceRow { state: one.state, resource: one.resource, amount: one.amount } }
+        clients: collector.projects.tell_each(mut trade.clients, .ConvoyClients, at, stretch, ends.clients, clients) { one => client_row(one) }
+        routes: move routes
+        efficiency: collector.projects.tell_each(mut trade.efficiency, .RegionalConvoyEfficiency, at, stretch, fares_end, fares) { one => record.tables.domains.economy.RegionalConvoyEfficiencyRow { country: one.country, area: one.area, efficiency: one.efficiency } }
+        weights: move weight_told
+    }
+}
+priv fn Trade.tell_routes(mut trade: Trade, at: collector.projection.At, stretch: collector.projection.Stretch, ways: Ways) -> collector.projection.Told<record.tables.domains.economy.TradeRouteRow> {
+    if ways.route_failure is .Some(why) { return trade.routes.missed(.TradeRoutes, at, stretch, why) }
+    let rows: Vec<record.tables.domains.economy.TradeRouteRow> = []
+    for some in ways.routes { for one in some.rows { rows.push(route_row(one, some.path)) } }
+    let covers = trade.routes.covers<record.tables.domains.economy.TradeRouteRow>(trade.selection)
+    trade.routes.tell(.TradeRoutes, at, stretch, covers, move rows)
+}
+pub fn Trade.settled(mut trade: Trade) { trade.stands = trade.told }
+pub fn Trade.forget(mut trade: Trade) {
+    trade.origins.forget()
+    trade.rights.forget()
+    trade.oil.forget()
+    trade.temporary.forget()
+    trade.clients.forget()
+    trade.efficiency.forget()
+    trade.weights.forget()
+    trade.routes.forget()
+    trade.prints.forget()
+    trade.resources_of = .None
+    trade.timed_since = .None
+    trade.stands = .None
+    trade.told = .None
+    trade.found = .None
+}
+/// Whose routes the last hour told, for `SliceReads`: countries by their number. It is right between `tell` and the next `read`.
+pub fn Trade.selection(trade: Trade) -> view collector.workers.owners.Selection from { trade } { trade.selection }
+
+priv fn origin_row(one: engine.production.OriginRow) -> record.tables.domains.economy.ResourceOriginRow {
+    record.tables.domains.economy.ResourceOriginRow {
+        state: one.state
+        country: one.country
+        list: one.list
+        efficiency: one.efficiency
+        route_factor: one.route_factor
+        local_resources_factor: one.local_resources_factor
+        bad: one.bad
+        convoys_assigned: one.convoys[0]
+        convoys_required: one.convoys[1]
+        ordinal: one.ordinal
+        convoys_base: .Value(one.convoys_base)
+    }
+}
+priv fn client_row(one: engine.production.ClientRow) -> record.tables.domains.economy.ConvoyClientRow {
+    record.tables.domains.economy.ConvoyClientRow {
+        handle: one.handle
+        category: one.category
+        owner: one.owner
+        other: one.other
+        route_class: one.route.class
+        route_country: one.route.country
+        route_other: one.route.other
+        bad: one.bad
+        convoys_assigned: one.convoys[0]
+        convoys_required: one.convoys[1]
+        owner_ordinal: one.owner_ordinal
+        other_ordinal: one.other_ordinal
+        efficiency_a: .Value(one.efficiency[0])
+        efficiency_b: .Value(one.efficiency[1])
+        convoys_base: .Value(one.convoys_base)
+    }
+}
+priv fn route_row(one: engine.production.RouteRow, path: [u32]) -> record.tables.domains.economy.TradeRouteRow {
+    record.tables.domains.economy.TradeRouteRow {
+        country: one.key.country
+        class: one.key.class
+        other: one.key.other
+        kind: one.kind
+        r#from: one.r#from
+        to: one.to
+        path: path[one.path_start..one.path_start + one.path_len].to_vec()
+        source_state: one.source_state
+        destination_state: one.destination_state
+    }
+}

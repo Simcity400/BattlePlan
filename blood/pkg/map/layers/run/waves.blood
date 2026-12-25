@@ -28,14 +28,17 @@ pub struct LayerSlot {
     pub fault: Option<map.hour.Withheld>
     /// Whether it refuses these options whatever the hour.
     refused: bool
-    /// Goes up whenever it is built.
+    /// Goes up whenever it is built, and is 0 before. Whoever keeps something that he made of a result may know it by this number: no
+    /// result of the layer ever gets one that another had, not even when the layer was gone for a while or belongs to another view.
     pub version: u64
+    /// The number behind which its versions begin.
+    behind: u64
     /// The nanoseconds of the thread that built it last. A layer that shares its work out counts only its own thread.
     pub took: u64
 }
 
-fn LayerSlot.of(layer: Layer, move out: LayerOut, version: u64) -> LayerSlot {
-    LayerSlot { layer, reads: map.hour.Wanted.nothing(), chosen: map.hour.Chosen.nothing(), key: .None, holds: Holds.nowhere(), stands: .None, out, fault: .None, refused: false, version, took: 0 }
+fn LayerSlot.of(layer: Layer, move out: LayerOut, behind: u64) -> LayerSlot {
+    LayerSlot { layer, reads: map.hour.Wanted.nothing(), chosen: map.hour.Chosen.nothing(), key: .None, holds: Holds.nowhere(), stands: .None, out, fault: .None, refused: false, version: 0, behind, took: 0 }
 }
 
 /// Forgets what the result was made of, so that it is built anew and lent to nobody before.
@@ -54,6 +57,8 @@ pub struct Layers {
     options: Option<MapOptions>
     recording: u64
     world: u64
+    /// No layer that was ever here has had a higher version. It never goes back.
+    newest: u64
 }
 
 /// The layers that a picture needs with these options from this height, the ones they need included.
@@ -70,7 +75,18 @@ pub struct LayerSet {
 pub fn LayerSet.of(options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
     let needed = Vec.filled(LAYER_COUNT, false)
     for at in 0..LAYER_COUNT { if Layer.of(at).shows(options, camera, limits) { need(Layer.of(at), mut needed) } }
-    let set = LayerSet { layers: [], reads: [], refused: [], report: options.report }
+    LayerSet.with(needed, options, camera, limits, options.report)
+}
+
+/// One layer by itself, whether it is shown or not, with those that it needs: for hours that playing passes over.
+pub fn LayerSet.only(layer: Layer, options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
+    let needed = Vec.filled(LAYER_COUNT, false)
+    need(layer, mut needed)
+    LayerSet.with(needed, options, camera, limits, false)
+}
+
+priv fn LayerSet.with(needed: [bool], options: MapOptions, camera: Heights, limits: Limits, report: bool) -> LayerSet {
+    let set = LayerSet { layers: [], reads: [], refused: [], report }
     for at in 0..LAYER_COUNT {
         if !needed[at] { continue }
         let layer = Layer.of(at)
@@ -103,19 +119,21 @@ pub fn LayerSet.wanted(set: LayerSet, part: Part) -> map.hour.Wanted {
 @derive(Copy, Eq)
 pub enum Part { Every, Front, Beside }
 
-pub fn Layers.nothing() -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, recording: 0, world: 0 } }
+pub fn Layers.nothing() -> Layers { Layers.counted_from(std.perf.now_ns()) }
+
+/// The versions begin with the clock, so that those of two views never meet. A test begins where it likes.
+fn Layers.counted_from(first: u64) -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, recording: 0, world: 0, newest: first } }
 
 /// Makes the layers those of the set, for values that `columns` has room for. A layer that was there already and names the same
 /// columns keeps its result, or the reason why it has none. One that names others is built anew.
 pub fn Layers.adopt(mut layers: Layers, set: LayerSet, columns: map.hour.HourColumns) {
     let old: Vec<LayerSlot> = []
     for wave in move std.mem.replace(mut layers.waves, [[] for _ in 0..WAVES]) { for slot in move wave { old.push(slot) } }
-    // What a layer read is known by the sum of versions. So one that comes, perhaps again, begins behind all that were there.
-    let newest: u64 = 0
-    for slot in old { newest = std.num.max(newest, slot.version) }
+    // One that comes, perhaps again, begins behind all that ever were here.
+    for slot in old { layers.newest = std.num.max(layers.newest, slot.version) }
     for i in 0..set.layers.len() {
         let layer = set.layers[i]
-        let slot = if old.find_index({ held => held.layer == layer }) is .Some(at) { std.mem.replace(mut old[at], LayerSlot.of(layer, LayerOut.nothing(), 0)) } else { LayerSlot.of(layer, LayerOut.of(layer), newest) }
+        let slot = if old.find_index({ held => held.layer == layer }) is .Some(at) { std.mem.replace(mut old[at], LayerSlot.of(layer, LayerOut.nothing(), 0)) } else { LayerSlot.of(layer, LayerOut.of(layer), layers.newest) }
         let refused = set.refused[i] is .Some(_)
         if refused || slot.refused || slot.reads != set.reads[i] {
             slot.let_go()
@@ -203,7 +221,7 @@ fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used
     slot.key = slot.key_for(scene, earlier)
     slot.holds.note(used, scene)
     slot.stands = .Some(scene.hour.shown())
-    slot.version += 1
+    slot.version = std.num.max(slot.version, slot.behind) + 1
     slot.took = took
 }
 

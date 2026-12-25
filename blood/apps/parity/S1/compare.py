@@ -16,7 +16,7 @@
     python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE PART ARGUMENTS..   which of them the answers to these show, each switched on alone
     python blood/apps/parity/S1/stacks.py GAME WORK/odd           makes the mod of the case `odd`
 
-CASE is campaign, uk, modded, odd, fixture6, fixture8 or open8, or one of them with -linked: the same in scopes that lead to others (FROM, PREV, saved targets
+CASE is campaign, uk, uk-near, modded, odd, fixture6, fixture8 or open8, or one of them but uk-near with -linked: the same in scopes that lead to others (FROM, PREV, saved targets
 of the hour, commanders of the largest countries), with the lines as an event tells them. The scripts that a recording was made with differ from the installed ones: DIR
 holds them as pack-RECORDING.bin, the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. The answers of the Rust side are asked of its own reading of every scripted trigger. With
 S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some for empty and so for always true.
@@ -35,6 +35,7 @@ OURS = "L:/battleplan-blood"
 CASES = {
     "campaign": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin"),
     "uk": ("uk8", "uk", "uk.10.txt", None, None),
+    "uk-near": ("uk8", "uk", "uk.near.txt", None, None),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None),
     "odd": ("long8", "campaign", "campaign.3.txt", "odd/stack", None),
     "fixture6": ("fixture6", "campaign", "fixture6.1.txt", None, "pack-fixture6.bin"),
@@ -47,7 +48,7 @@ KINDS = {"k": "commanders", "c": "conditions", "w": "weights", "t": "targets", "
 
 
 def commands(case, rust, blood, work, more=()):
-    case, _, linked = case.partition("-")
+    case, _, linked = (case, "", "") if case in CASES else case.partition("-")
     recording, stack, hours, content, pack = CASES[case]
     recording, hours = f"{OURS}/reference/inputs/{recording}.battleplan", str(HERE / hours)
     told, ours = f"{work}/{case}{linked}-rust", f"{work}/{case}{linked}-blood"

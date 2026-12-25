@@ -1,0 +1,171 @@
+/// Government: what the 44 tables about politics, research, political power and factions are made from (Rust: `collector-governance`, `collector-politics`,
+/// `collector-factions`). Four parts, each asked by itself:
+///
+/// | Part | Tables | Reads the game |
+/// |---|---|---|
+/// | `politics.Politics` | 17: focuses, politics, parties, their leaders, ideas, decisions, dynamic modifiers, tactics, balances of power | behind the gate |
+/// | `research.Research` | 8: technologies, slots, what research costs and what speeds it up, groups that share it | behind the gate |
+/// | `factions.Factions` | 14: goals, rules, members' accounts, pools, advisers | behind the gate |
+/// | `power.Power` | 5: political and command power, day by day and change by change, and changes of government | never: it plays what the hooks told |
+///
+/// K17 asks them like this. `at` is the hour that all units get, `stretch` and `times` are K17's own:
+///
+///     collector.governance.open()?                                                // once, from `collector.capture.open`, before any hook stands
+///     let politics = collector.governance.politics.Politics.new(mode)             // each part lies in K17's own `Root`
+///     ..
+///     if !politics.read(at, sees_elections, mut times) || !research.read(at, sees_research, mut times) { .. }     // behind the closed gate. False: give up the capture
+///     factions.read(at, known, is_whole, members, events, hooks, variables, mut times)
+///     ..
+///     let tables = politics.tell(stretch, mut times)                               // the gate is open again
+///     ..
+///     politics.settled()                                                          // the frame with these tables is staged, and only then
+///
+/// The parts share nothing, so K17 may run them side by side, each with its own `TableTimes`. `governance_tests.blood` has a whole hour of it.
+///
+/// **A frame that is lost.** Without `settled` the next `read` reads again whatever this one has read, and the hooks' events are handed out again.
+/// `forget` is for another world and for whatever the core calls `collector.capture.forget` for; `Power` has none, for it has to compare a world that was loaded with
+/// the one before.
+///
+/// **A table that isn't due,** or that the recording's mode leaves out, is told as `.NotRead`. One that can't be told is told as `.Unavailable`, in Rust's words.
+namespace collector.governance
+
+/// Each grows by itself; the numbers are what a long campaign touches in an hour.
+priv fn watches() -> [(collector.timing.Watch, u64); 12] { [
+    (collector.governance.politics.PARTY_NAMES, 1024)
+    (collector.governance.politics.PARTY_LEADERS, 1024)
+    (collector.governance.factions.GOAL_STATES, 1024)
+    (collector.governance.factions.RULES, 256)
+    (collector.governance.factions.PROGRAMMES, 256)
+    (collector.governance.factions.MANPOWER, 256)
+    (collector.governance.factions.UNLOCKS, 256)
+    (collector.governance.factions.ACCOUNTS, 1024)
+    (collector.governance.factions.MINIMUM_UPGRADES, 256)
+    (collector.governance.factions.DOCTRINES, 256)
+    (collector.governance.factions.POOLS, 256)
+    (collector.governance.factions.ADVISERS, 256)
+] }
+/// Opens the twelve watches of this package. Once, from `collector.capture.open`, after `collector.observe.changes.open`, whose watches the parts ask as well.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { for (watch, room) in watches() { watch.open(room)? } }
+/// Once, from `collector.capture.close`, when no hook can come any more.
+pub fn close() needs { collector.timing.Marking } { for (watch, _) in watches() { watch.close() } }
+
+/// Whom a watch has named since the look whose values stand. A part asks each watch once an hour, and then looks its own objects up in here.
+struct Touches { is_vouched: bool, keys: Vec<u64> }
+fn Touches.since(watch: collector.timing.Watch, look: Option<u32>) -> Touches needs { collector.timing.Marking } {
+    let keys: Vec<u64> = []
+    let is_vouched = if look is .Some(since) { watch.touched(since, mut keys) } else { false }
+    keys.sort()
+    Touches { is_vouched, keys }
+}
+/// Whether what is known of him may be another one by now.
+fn Touches.has(touches: Touches, key: u64) -> bool { !touches.is_vouched || (try touches.keys.binary_search(key)).is_ok() }
+fn Touches.is_quiet(touches: Touches) -> bool { touches.is_vouched && touches.keys.is_empty() }
+/// And these, of whom an event has told: a hook in the middle of a function may touch no watch.
+fn Touches.add(mut touches: Touches, keys: [u64]) {
+    for key in keys { touches.keys.push(key) }
+    touches.keys.sort()
+}
+
+/// All countries of the game, in the order of their slots.
+fn countries(game: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(game)?
+    let found: Vec<engine.memory.Country> = []
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { found.push(country) } }
+    found
+}
+
+/// Of several refusals of a table the first one is told.
+fn refuse_first(mut why: Option<str>, now: str) { if why is .None { why = .Some(now.clone()) } }
+
+/// Into how many stretches this many countries are dealt out: one for each thread of the readers' crew and one for the thread that asks. A few aren't worth a round.
+fn parts_for(count: u64) -> u64 needs { collector.workers.Crews } {
+    if count < 4 { return 1 }
+    std.num.min(collector.workers.Crew.Readers.report().threads + 1, count)
+}
+/// Stretches of about the same length, in order.
+fn stretches(countries: [engine.memory.Country], parts: u64) -> Vec<Vec<engine.memory.Country>> {
+    let width = std.num.max((countries.len() + parts - 1) / parts, 1)
+    let all: Vec<Vec<engine.memory.Country>> = []
+    let first: u64 = 0
+    while first < countries.len() {
+        let last = std.num.min(first + width, countries.len())
+        all.push(countries[first..last].to_vec())
+        first = last
+    }
+    all
+}
+
+/// The rows of a table as they were read last, owner by owner, a country mostly. Only an owner whose rows came out otherwise is told, and when nothing stands
+/// any more the whole table is there without anybody reading it again. A row's key begins with its owner.
+struct Owned<R> {
+    /// Rising.
+    owners: Vec<u32>
+    /// In the order of `owners`.
+    rows: Vec<Vec<R>>
+    /// Whose rows aren't those that were told last. Somebody may stand there twice.
+    changed: Vec<u32>
+    keys: collector.projection.Keys
+}
+fn Owned.new<R>() -> Owned<R> { Owned { owners: [], rows: [], changed: [], keys: collector.projection.Keys.new() } }
+fn Owned.place<R>(owned: Owned<R>, owner: u32) -> Option<u64> { (try owned.owners.binary_search(owner)).ok() }
+/// These are all his rows from now on.
+fn Owned.put<R: std.Eq>(mut owned: Owned<R>, owner: u32, move rows: Vec<R>) {
+    if owned.place(owner) is .Some(at) {
+        if std.slice.eq(owned.rows[at], rows) { return }
+        owned.rows[at] = move rows
+    } else {
+        let at = std.slice.partition_point(owned.owners) { one => one < owner }
+        // The place is at most the length, where alone an insert fails.
+        let _ = try owned.owners.insert(at, owner)
+        let _ = try owned.rows.insert(at, move rows)
+    }
+    owned.changed.push(owner)
+}
+/// Changes his rows in place. `change` answers whether it did.
+fn Owned.edit<R>(mut owned: Owned<R>, owner: u32, change: (mut [R]) -> bool) {
+    if owned.place(owner) is .Some(at) { if change(mut owned.rows[at]) { owned.changed.push(owner) } }
+}
+/// Those who have rows and aren't there any more.
+fn Owned.strangers<R>(owned: Owned<R>, is_there: u32 -> bool) -> Vec<u32> {
+    let gone: Vec<u32> = []
+    for owner in owned.owners { if !is_there(owner) { gone.push(owner) } }
+    gone
+}
+fn Owned.drop<R>(mut owned: Owned<R>, gone: [u32]) {
+    for owner in gone {
+        let .Some(at) = owned.place(owner) else { continue }
+        let _ = owned.owners.try_remove(at)
+        let _ = owned.rows.try_remove(at)
+        owned.changed.push(owner)
+    }
+}
+/// The table of the hour.
+fn Owned.tell<R: record.rows.Row + std.Clone>(mut owned: Owned<R>, at: collector.projection.Moment) -> collector.projection.Told<R> {
+    let changed = std.mem.take(mut owned.changed)
+    let rows: Vec<R> = []
+    if !owned.keys.stands(at) {
+        for all in owned.rows { for row in all { rows.push(row.clone()) } }
+        let outcome: engine.memory.Outcome = .Rows(rows.len())
+        return owned.keys.tell_whole(at, outcome, move rows)
+    }
+    changed.sort()
+    changed.dedup()
+    let covers: Vec<collector.projection.Range> = []
+    for owner in changed {
+        covers.push(collector.projection.Range.from_owner<R>(owner))
+        if owned.place(owner) is .Some(place) { for row in owned.rows[place] { rows.push(row.clone()) } }
+    }
+    owned.keys.tell(at, covers, move rows)
+}
+/// The same, or that it can't be told in this hour. Then it is told whole the next time.
+fn Owned.tell_or_miss<R: record.rows.Row + std.Clone>(mut owned: Owned<R>, table: record.tables.Table, at: collector.projection.Moment, is_forced: bool, why: Option<str>) -> collector.projection.Told<R> {
+    if why is .Some(reason) { return owned.keys.missed(table, at, is_forced, reason) }
+    owned.tell(at)
+}
+
+/// The rows of a table that is read whole, or why there are none.
+fn whole_or_missed<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: collector.projection.Rows<R>, table: record.tables.Table, at: collector.projection.Moment, is_forced: bool, why: Option<str>, move rows: Vec<R>) -> collector.projection.Told<R> {
+    if why is .Some(reason) { return kept.missed(table, at, is_forced, reason) }
+    let outcome: engine.memory.Outcome = .Rows(rows.len())
+    kept.tell(at, outcome, move rows)
+}

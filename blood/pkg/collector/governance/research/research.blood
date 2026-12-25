@@ -1,0 +1,162 @@
+/// Research: 8 tables. What vouches for a table stands at its field in `Tables`.
+///
+///     let research = Research.new(maps.sharing_roster)                    // when the recording is opened, by its `ScriptedMaps`
+///     if !research.read(at, sees_research, mut times) { .. }              // behind the closed gate. False: give up the capture
+///     let tables = research.tell(stretch, mut times)                      // the gate is open again
+///     ..                                                                  // the frame with the tables is staged
+///     research.settled()                                                  // and only then
+///
+/// The list of the countries is read once an hour, and all parts go through it: `technologies.blood` (technologies and their definitions), `costs.blood` (inputs, bonuses, modifiers), and what is read whole once a day here.
+///
+/// A map recording has none of these tables, so K17 doesn't ask this part at all then.
+namespace collector.governance.research
+
+pub struct Tables {
+    /// A country is read when `countries.TECHNOLOGIES` names it. At its turn, one hour of 24, only the progress of what it is researching is read, eight bytes each, and only if
+    /// it owns land: nothing else runs on by itself. `Changed` has just these rows, and never the hundreds that stand.
+    pub technologies: collector.projection.Told<record.tables.domains.politics.ResearchTechnologyRow>
+    /// What the technologies are. Only reloading them changes one, and that names every country in `countries.TECHNOLOGIES`; until then each is read once.
+    pub definitions: collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow>
+    /// Once a day, whole.
+    pub slots: collector.projection.Told<record.tables.domains.politics.ResearchSlotRow>
+    /// Inputs, bonuses and modifiers: `countries.RESEARCH`, as long as the defines behind the costs are the same. At a country's turn the progress and the days banked are read, as above.
+    pub inputs: collector.projection.Told<record.tables.domains.politics.ResearchInputRow>
+    pub bonuses: collector.projection.Told<record.tables.domains.politics.ResearchAppliedBonusRow>
+    pub modifiers: collector.projection.Told<record.tables.domains.politics.ResearchModifierRow>
+    /// Groups that share their research, and who is in them: once a day, whole.
+    pub groups: collector.projection.Told<record.tables.domains.politics.TechSharingGroupRow>
+    pub members: collector.projection.Told<record.tables.domains.politics.TechSharingMemberRow>
+}
+
+pub struct Research {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv lists_sharing: bool
+    /// The hour that was read last, and whether its tables were told.
+    priv at: collector.projection.At
+    priv is_told: bool
+    priv technologies: Technologies
+    priv costs: Costs
+    priv slots: collector.projection.Rows<record.tables.domains.politics.ResearchSlotRow>
+    priv groups: collector.projection.Rows<record.tables.domains.politics.TechSharingGroupRow>
+    priv members: collector.projection.Rows<record.tables.domains.politics.TechSharingMemberRow>
+    /// `.None` in an hour in which they aren't due.
+    priv found_slots: Option<SlotsRead>
+    priv found_groups: Option<GroupsRead>
+}
+priv struct SlotsRead { rows: Vec<engine.research.ResearchSlotRow>, why: Option<str> }
+priv struct GroupsRead { groups: Vec<engine.research.TechnologySharingGroupRow>, members: Vec<engine.research.MemberRow>, why: Option<str> }
+
+priv const SLOTS: record.tables.Table = .ResearchSlots
+priv const GROUPS: record.tables.Table = .TechSharingGroups
+
+/// `lists_sharing`: a mod's scripted map of the recording shows the groups that countries share their research with (`ScriptedMaps.sharing_roster`). Only then are they listed in ResearchModifiers, as in Rust (`SCRIPTED_SHARING_ROSTER`).
+pub fn Research.new(lists_sharing: bool) -> Research {
+    Research {
+        lists_sharing
+        withheld: collector.memory.Withheld.nothing(), at: collector.projection.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_told: true, technologies: Technologies.new(), costs: Costs.new()
+        slots: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), members: collector.projection.Rows.new(), found_slots: .None, found_groups: .None
+    }
+}
+
+/// Behind the closed gate. False when one of the threads that help has trapped: the core has ended the recording by then, so give up the capture.
+///
+/// `sees_research`: the watch `countries.RESEARCH` isn't blind, `is_watched(.CountryResearch)` (Z4). Only then does Rust list the groups that a country shares its research with, if they are asked for, and what it hasn't spent of its bonuses in an hour
+/// that isn't forced (`take_available`).
+///
+/// **Cost, counted and not measured,** with 439 countries: in an hour in which nobody was touched 19 countries have their turn, and those with land take about 15 small reads each. With the
+/// list of countries that is some 2,000 reads, 5 microseconds. A country that was touched is read whole, with hundreds of technologies. The first hour and one that is forced read all countries so, which is shared among
+/// the readers' crew.
+pub fn Research.read(mut research: Research, at: collector.projection.At, sees_research: bool, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    // What was read and never told is known to nobody.
+    if !research.is_told { research.forget() }
+    research.is_told = false
+    research.at = at
+    research.found_slots = .None
+    research.found_groups = .None
+    let listed = times.timed(.ResearchTechnologies) { mut _times => research.withheld.reading(.ResearchTechnologies, { => try collector.governance.countries(at.game) }) }
+    if listed is .Ok(countries) {
+        let has_technologies = times.timed(.ResearchTechnologies) { mut _times => research.technologies.read(at, countries, mut research.withheld) }
+        if !has_technologies { return false }
+        let lists_sharing = research.lists_sharing
+        let has_costs = times.timed(.ResearchInputs) { mut _times => research.costs.read(at, countries, sees_research, lists_sharing, mut research.withheld) }
+        if !has_costs { return false }
+        if SLOTS.should_walk(at.hour, at.is_forced) { research.found_slots = .Some(times.timed(.ResearchSlots) { mut _times => read_slots(countries, mut research.withheld) }) }
+    }
+    if listed is .Err(refused) {
+        research.technologies.refuse(at, refused.why)
+        research.costs.refuse(at, refused.why)
+        if SLOTS.should_walk(at.hour, at.is_forced) { research.found_slots = .Some(SlotsRead { rows: [], why: .Some(refused.why.clone()) }) }
+    }
+    if GROUPS.should_walk(at.hour, at.is_forced) { research.found_groups = .Some(times.timed(.TechSharingGroups) { mut _times => read_groups(at.game, mut research.withheld) }) }
+    true
+}
+priv fn read_slots(countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> SlotsRead needs { engine.memory.Game } {
+    let read = SlotsRead { rows: [], why: .None }
+    for country in countries {
+        let walked = withheld.reading(.ResearchSlots, { => try engine.research.TechnologyStatus.walk_slots(country.pointer, country.id, mut read.rows) })
+        if walked is .Err(refused) { collector.governance.refuse_first(mut read.why, refused.why) }
+    }
+    read
+}
+priv fn read_groups(game: u64, mut withheld: collector.memory.Withheld) -> GroupsRead needs { engine.memory.Game } {
+    let read = GroupsRead { groups: [], members: [], why: .None }
+    let walked = withheld.reading(.TechSharingGroups, { => try engine.research.TechnologySharingGroup.walk(game, mut read.groups, mut read.members) })
+    if walked is .Err(refused) { read.why = .Some(refused.why.clone()) }
+    read
+}
+
+/// The tables of the hour that was read last. Once for each `read`.
+///
+/// **Cost:** rows are made for what was read and nothing else, and the keys of the others aren't looked at. The game waits for none of it.
+pub fn Research.tell(mut research: Research, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
+    let at = research.at
+    research.is_told = true
+    let (technologies, definitions) = times.timed(.ResearchTechnologies) { mut _times => research.technologies.tell(stretch, at) }
+    let costs = times.timed(.ResearchInputs) { mut _times => research.costs.tell(stretch, at) }
+    let CostsTold { inputs, bonuses, modifiers } = move costs
+    let slots = research.tell_slots(stretch, at)
+    let (groups, members) = research.tell_groups(stretch, at)
+    Tables { technologies, definitions, slots, inputs, bonuses, modifiers, groups, members }
+}
+priv fn Research.tell_slots(mut research: Research, stretch: collector.projection.Stretch, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.politics.ResearchSlotRow> {
+    let .Some(read) = std.mem.replace(mut research.found_slots, .None) else { return .NotRead }
+    let rows: Vec<record.tables.domains.politics.ResearchSlotRow> = [record.tables.domains.politics.ResearchSlotRow {
+        country: row.country, index: row.index, technology_handle: row.technology_handle, technology_present: row.technology_present, research_speed_raw: row.research_speed_raw, banked_days_raw: row.banked_days_raw
+        applied_days_raw: row.applied_days_raw, database_index: .Value(row.database_index)
+    } for row in read.rows]
+    collector.governance.whole_or_missed(mut research.slots, .ResearchSlots, stretch.at(.ResearchSlots, at.hour), at.is_forced, read.why, move rows)
+}
+priv fn Research.tell_groups(mut research: Research, stretch: collector.projection.Stretch, at: collector.projection.At) -> (collector.projection.Told<record.tables.domains.politics.TechSharingGroupRow>, collector.projection.Told<record.tables.domains.politics.TechSharingMemberRow>) {
+    let .Some(read) = std.mem.replace(mut research.found_groups, .None) else { return (.NotRead, .NotRead) }
+    let groups: Vec<record.tables.domains.politics.TechSharingGroupRow> = [record.tables.domains.politics.TechSharingGroupRow { id: row.id, base_bonus: row.base_bonus, member_count: row.member_count } for row in read.groups]
+    let members: Vec<record.tables.domains.politics.TechSharingMemberRow> = [record.tables.domains.politics.TechSharingMemberRow { group: row.group, ordinal: row.ordinal, country: row.country, bonus: row.bonus } for row in read.members]
+    let told_groups = collector.governance.whole_or_missed(mut research.groups, .TechSharingGroups, stretch.at(.TechSharingGroups, at.hour), at.is_forced, read.why, move groups)
+    let told_members = collector.governance.whole_or_missed(mut research.members, .TechSharingMembers, stretch.at(.TechSharingMembers, at.hour), at.is_forced, read.why, move members)
+    (told_groups, told_members)
+}
+
+/// The frame with the last tables is staged. Costs nothing.
+pub fn Research.settled(mut research: Research) {
+    if !research.is_told { return }
+    let look = research.at.look
+    research.technologies.settled(look)
+    research.costs.settled(look)
+}
+/// Another world, or a lost frame: everything is read and told anew.
+pub fn Research.forget(mut research: Research) {
+    research.is_told = true
+    research.technologies = Technologies.new()
+    research.costs = Costs.new()
+    research.slots.forget()
+    research.groups.forget()
+    research.members.forget()
+    research.found_slots = .None
+    research.found_groups = .None
+}
+
+/// Whose technologies the last `read` has read, for `SliceReads`: `technologies` in `collector.workers.owners.sliced`. A country of which only the progress was read counts, as in Rust. It
+/// stands until the next `read`, and says nothing in an hour in which `technologies` is `.Unavailable`.
+pub fn Research.technology_selection(research: Research) -> view collector.workers.owners.Selection from { research } { research.technologies.selection }
+/// The same for `inputs`, `bonuses` and `modifiers`: `research` there.
+pub fn Research.research_selection(research: Research) -> view collector.workers.owners.Selection from { research } { research.costs.selection }

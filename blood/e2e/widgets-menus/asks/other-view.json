@@ -1,0 +1,18 @@
+{
+ "about": "A widget shows another of its views, and finds the first one's own choice again when it goes back to it",
+ "from": ["acceptance.rs a_view_changes_through_the_popover", "acceptance.rs a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"snapshot": "probe"}, [{"app": {"Frames": {"Open": [1, "View"]}}}, 2, {"press": "Mix"}, 2, {"press": "Lines"}, 2, "settle", 2]],
+   "so": [
+    "entry(probe, 1).view == 'lines' and entry(it, 1).view == 'mix'"]},
+  {"fresh": "kept"},
+  {"check": ["defaults.placements['army-size/lines'].options.byType is None"]},
+  {"pages": {"fixture": ["army-size/lines", "army-size/mix", {"view": "army-size/race", "options": {"byType": {"Toggle": true}}}]}},
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Frames": {"Open": [3, "View"]}}}, 2, {"press": "Lines"}, 2, {"press": "Race"}, 2, "settle", 2], [{"app": {"Frames": {"Open": [3, "View"]}}}, 2, {"press": "Race"}, 2, {"press": "Lines"}, 2, "settle", 2]],
+   "so": [
+    "entry(it, 3).view == 'race'",
+    "one(read_json(config + '/pages.json').document.pages[0].layouts[0].placements, id=3).options.byType == {'Toggle': True}"]}
+ ]
+}

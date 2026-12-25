@@ -1,0 +1,11 @@
+{
+ "about": "The export of a map without the game ends with the map's own refusal and writes nothing",
+ "from": ["acceptance.rs a_map_export_reaches_the_job_and_without_the_game_s_folders_ends_with_the_map_s_own_refusal"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "Map"}}, {"app": {"Export": {"Edit": {"from": 0, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 640, "height": 360, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 20.0}}}}, {"app": {"Export": {"Destination": "$(run)/map.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 1],
+   "so": [
+    "it.app.export.state == 'failed' and 'game folder' in it.app.export.why",
+    "not exists(run + '/map.png')"]}
+ ]
+}

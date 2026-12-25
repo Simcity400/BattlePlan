@@ -1,0 +1,13 @@
+{
+ "about": "The scoreboard lists every measure once, and a switch puts its column in or takes it out",
+ "from": ["acceptance.rs the_scoreboard_lists_every_measure_once_and_a_switch_adds_or_removes_its_column"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["scoreboard/default"]}},
+  {"play": [{"opened": "$(campaign)"}, 3, "settle", 3, [{"press": "Configure Scoreboard"}, 3, "settle", 3], [{"press": "Columns"}, 3, "settle", 3], {"snapshot": "listed"}, [{"press": "Show Nukes"}, 3, "settle", 3], [{"press": "Show Stability"}, 3, "settle", 3], {"snapshot": "added"}, [{"press": "Hide Nukes"}, 3, "settle", 3], [{"press": "Hide Stability"}, 3, "settle", 3]], "points": true,
+   "so": [
+    "off = lambda seen: on(seen, 'Show Nukes') and on(seen, 'Show Stability')",
+    "not on(listed, 'Measures') and on(listed, 'Hide Factories') and off(listed)",
+    "on(added, 'Hide Nukes') and on(added, 'Hide Stability') and off(it)"]}
+ ]
+}

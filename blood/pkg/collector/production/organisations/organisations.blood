@@ -1,0 +1,202 @@
+/// The military industrial organisations: `IndustrialOrganisations`, `IndustrialOrganisationHistory`, `IndustrialOrganisationDetails` and `IndustrialOrganisationPolicies`.
+/// Rust: `industrial_organisations.rs` of `collector-production-daily`.
+///
+/// **Who vouches for what isn't read again.** For the traits, queues and policies of an organisation `world_inputs.ORGANISATION_ROSTERS`, for the names and scores of the policies `world_inputs.ORGANISATION_POLICIES`,
+/// for its variables and flags the two watches that `read` is given. Its identity, its state, its tasks and the designs it has built are read every day, as in Rust: no hook tells of them.
+///
+/// **What it costs a frame.** Due once a day, at 8; else `read` and `tell` look at the clock and return. Then each organisation costs 105 bytes and its state, the table of the designs it has built, and whatever
+/// of the rest was touched since the day before. The countries are shared among the readers' crew by how many organisations they had. An organisation is found again by its address, so that a new
+/// one doesn't make all behind it be read (in Rust it does: they are known by their place).
+namespace collector.production.organisations
+
+pub struct OrganisationTables {
+    pub organisations: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationRow>
+    pub history: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationHistoryRow>
+    pub details: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationDetailsRow>
+    pub policies: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationPoliciesRow>
+}
+
+pub struct Organisations {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// What was read, until it is told. `.None` in an hour in which nothing was due.
+    priv found: Option<Found>
+    /// What was read the last time, by the slots of the countries, and how much there was to do for each.
+    priv known: Vec<Known>
+    priv known_policies: Vec<KnownPolicies>
+    priv work: Vec<(u32, u64)>
+    priv organisations: collector.projection.Held<engine.production.IndustrialOrganisationRow>
+    priv history: collector.projection.Rows<record.tables.domains.economy.IndustrialOrganisationHistoryRow>
+    priv details: collector.projection.Held<DetailsNote>
+    priv policies: collector.projection.Held<PoliciesNote>
+}
+pub fn Organisations.new() -> Organisations {
+    Organisations {
+        withheld: collector.memory.Withheld.nothing(), found: .None, known: [], known_policies: [], work: [], organisations: collector.projection.Held.new(), history: collector.projection.Rows.new()
+        details: collector.projection.Held.new(), policies: collector.projection.Held.new()
+    }
+}
+pub fn Organisations.forget(mut organisations: Organisations) {
+    organisations.found = .None
+    organisations.known = []
+    organisations.known_policies = []
+    organisations.work.clear()
+    organisations.organisations.forget()
+    organisations.history.forget()
+    organisations.details.forget()
+    organisations.policies.forget()
+}
+
+priv const DUE: record.tables.Table = .IndustrialOrganisations
+/// A country is as much to do as this many organisations, and a job of the crew does as much as `SHARE` of them.
+priv const COUNTRY: u64 = 2
+priv const SHARE: u64 = 48
+/// How many slots a job has as long as nobody knows what is in them.
+priv const BLIND: u32 = 16
+
+/// Behind the closed gate. `variables` and `flags` are K7's watches of whatever a script writes: a store of variables and one of flags, each by its address (Rust: `EmbeddedCertificates`). `Market.look`
+/// is given the first one as well. One that is blind vouches for nobody, and that part of every organisation is read.
+pub fn Organisations.read(mut organisations: Organisations, at: collector.projection.At, variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
+    organisations.found = .None
+    if !DUE.should_walk(at.hour, at.is_forced) { return }
+    let known = std.mem.take(mut organisations.known)
+    let policies = std.mem.take(mut organisations.known_policies)
+    if at.is_forced {
+        known = []
+        policies = []
+    }
+    let nobody = collector.memory.Withheld.nothing()
+    let count = nobody.reading(DUE, { => collector.production.slot_count(at.game) })
+    let jobs: Vec<Slots> = []
+    let from: u32 = 1
+    for start in collector.production.slot_starts(organisations.work, SHARE, count, BLIND) {
+        jobs.push(Slots.new(at, from, start, variables, flags))
+        from = start
+    }
+    jobs.push(Slots.new(at, from, std.u32.MAX, variables, flags))
+    let job: u64 = 0
+    for one in move known {
+        while one.slot >= jobs[job].to && job + 1 < jobs.len() { job += 1 }
+        jobs[job].known.push(move one)
+    }
+    job = 0
+    for one in move policies {
+        while one.slot >= jobs[job].to && job + 1 < jobs.len() { job += 1 }
+        jobs[job].policies.push(move one)
+    }
+    let done = collector.production.each_share<Slots, Found>(collector.workers.Crews.production_organisations(), move jobs, { move slots => found_of(move slots) })
+    let found = Found.nothing()
+    if move done is .Some(parts) { for part in move parts { found.add(move part) } } else { found.refusal = .Some("industrial organisation part did not run") }
+    if found.refusal.is_none() && !found.has_country { found.refusal = .Some("country table has no readable countries") }
+    organisations.found = .Some(move found)
+}
+
+/// The gate is open again.
+pub fn Organisations.tell(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.projection.At) -> OrganisationTables {
+    let .Some(found) = std.mem.replace(mut organisations.found, .None) else { return OrganisationTables { organisations: .NotRead, history: .NotRead, details: .NotRead, policies: .NotRead } }
+    organisations.withheld.add(found.withheld)
+    let history = [record.tables.domains.economy.IndustrialOrganisationHistoryRow { organisation: row.organisation, variant: row.variant, units: row.units, design_hour: .Value(row.design_hour) } for row in found.history]
+    let of_history = found.outcome(found.history_refusal, history.len())
+    let tables = OrganisationTables {
+        organisations: organisations.organisations.tell_noted(stretch.at(.IndustrialOrganisations, at.hour), found.outcome(.None, found.organisations.len()), found.organisations, { one, mut record => note_organisation(one, found.bytes, mut record) }, { one => organisation_row(one, found.bytes) })
+        history: organisations.history.tell(stretch.at(.IndustrialOrganisationHistory, at.hour), of_history, move history)
+        details: organisations.details.tell_noted(stretch.at(.IndustrialOrganisationDetails, at.hour), found.outcome(found.details_refusal, found.details.len()), found.details, { one, mut record => note_details(one.row, mut record) }, { one => details_row(one.row) })
+        policies: organisations.policies.tell_noted(stretch.at(.IndustrialOrganisationPolicies, at.hour), found.outcome(found.policies_refusal, found.policies.len()), found.policies, { one, mut record => note_policies(one.row, mut record) }, { one => policies_row(one.row) })
+    }
+    // What couldn't be read whole is read anew the next time.
+    if found.refusal.is_none() && found.details_refusal.is_none() && found.policies_refusal.is_none() {
+        organisations.work = work_of(found.policies, found.details)
+        let Found { details, policies, .. } = move found
+        organisations.known = move details
+        organisations.known_policies = move policies
+    }
+    tables
+}
+pub fn Organisations.missed(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> OrganisationTables {
+    organisations.found = .None
+    OrganisationTables {
+        organisations: organisations.organisations.missed(.IndustrialOrganisations, stretch.at(.IndustrialOrganisations, at.hour), at.is_forced, why)
+        history: organisations.history.missed(.IndustrialOrganisationHistory, stretch.at(.IndustrialOrganisationHistory, at.hour), at.is_forced, why)
+        details: organisations.details.missed(.IndustrialOrganisationDetails, stretch.at(.IndustrialOrganisationDetails, at.hour), at.is_forced, why)
+        policies: organisations.policies.missed(.IndustrialOrganisationPolicies, stretch.at(.IndustrialOrganisationPolicies, at.hour), at.is_forced, why)
+    }
+}
+
+/// How a table went: what refuses all of them counts first, then its own reason.
+fn Found.outcome(found: Found, own: Option<str>, rows: u64) -> engine.memory.Outcome {
+    if found.refusal is .Some(why) { return .Unavailable(why.clone()) }
+    if own is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows) }
+}
+/// Every country has policies, if only an empty list, and both lists stand in the order of the slots.
+priv fn work_of(policies: [KnownPolicies], details: [Known]) -> Vec<(u32, u64)> {
+    let work: Vec<(u32, u64)> = Vec.with_capacity(policies.len())
+    let next: u64 = 0
+    for country in policies {
+        let first = next
+        while next < details.len() && details[next].slot == country.slot { next += 1 }
+        work.push((country.slot, COUNTRY + next - first))
+    }
+    work
+}
+
+/// The note of an organisation is its row without the places of its texts, which stand in the record.
+priv fn note_organisation(row: engine.production.IndustrialOrganisationRow, bytes: [u8], mut record: collector.projection.Record) -> (uint.U128, Option<engine.production.IndustrialOrganisationRow>) {
+    record.text(collector.production.text_of(bytes, row.name))
+    record.text(collector.production.text_of(bytes, row.icon))
+    let nowhere = engine.equipment.TextSpan { start: 0, len: 0 }
+    (uint.U128.from_u64(row.reference), .Some(engine.production.IndustrialOrganisationRow { name: nowhere, icon: nowhere, ..row }))
+}
+priv fn organisation_row(row: engine.production.IndustrialOrganisationRow, bytes: [u8]) -> record.tables.domains.economy.IndustrialOrganisationRow {
+    record.tables.domains.economy.IndustrialOrganisationRow {
+        organisation: row.reference, country: row.country, ordinal: row.ordinal, owner: row.owner, token: row.token
+        name: collector.production.text_of(bytes, row.name).to_vec(), icon: collector.production.text_of(bytes, row.icon).to_vec()
+    }
+}
+
+/// What a row of details is made from, but for its lists.
+@derive(Copy, Eq)
+struct DetailsNote { country: u32, state: game.values.industrial_organisations.State, seed: Option<u32> }
+priv fn note_details(row: engine.production.IndustrialOrganisationDetailsRow, mut record: collector.projection.Record) -> (uint.U128, Option<DetailsNote>) {
+    record.ids(row.unlocked)
+    record.ids(row.queued)
+    record.ids(row.allowed_policies)
+    record.number(row.tasks.len())
+    for task in row.tasks {
+        if task.technology is .Some(technology) { record.ids([technology.country, technology.handle, technology.index.to_u32(), technology.token]) } else { record.number(0) }
+        record.number(if task.line.is_some() { 1 } else { 0 })
+        record.number(task.line ?? 0)
+    }
+    record.number(row.variables.entries.len())
+    for variable in row.variables.entries {
+        record.text(variable.name)
+        record.number(variable.value_raw.to_u64())
+    }
+    record.number(row.flags.len())
+    for flag in row.flags { record.ids([flag.token, flag.set_hour.to_u32(), flag.value.to_u16().to_u32() << 16 | flag.remaining_days.to_u16().to_u32()]) }
+    (uint.U128.from_u64(row.organisation), .Some(DetailsNote { country: row.country, state: row.state, seed: row.variables.seed }))
+}
+priv fn details_row(row: engine.production.IndustrialOrganisationDetailsRow) -> record.tables.domains.economy.IndustrialOrganisationDetailsRow {
+    let state = row.state
+    record.tables.domains.economy.IndustrialOrganisationDetailsRow {
+        organisation: row.organisation, country: row.country, state_funds_raw: state.funds_raw, state_size: state.size, state_points: state.points, state_research_bonus_raw: state.research_bonus_raw
+        state_task_capacity: state.task_capacity, state_research_assign_cost_raw: state.research_assign_cost_raw, state_production_assign_cost_raw: state.production_assign_cost_raw
+        state_design_team_change_cost: state.design_team_change_cost, state_funds_gain_factor_raw: state.funds_gain_factor_raw, state_size_cost_factor_raw: state.size_cost_factor_raw
+        state_upgrades: state.upgrades, state_queue_index: state.queue_index, state_policy: state.policy, state_cooldown_hour: state.cooldown_hour, state_source_location: state.source_location
+        unlocked: row.unlocked.clone(), queued: row.queued.clone(), allowed_policies: row.allowed_policies.clone(), tasks: row.tasks.clone(), variables: row.variables.clone(), flags: row.flags.clone()
+    }
+}
+
+@derive(Copy, Eq)
+struct PoliciesNote { cost_modifier_raw: Option<i64> }
+priv fn note_policies(row: game.values.industrial_organisations.CountryPolicies, mut record: collector.projection.Record) -> (uint.U128, Option<PoliciesNote>) {
+    record.number(row.policies.len())
+    for policy in row.policies {
+        record.ids([policy.token, policy.cost.to_u32(), policy.days.to_u32(), policy.country])
+        record.text(policy.name)
+        record.number(policy.cached_score_raw.to_u64())
+    }
+    (uint.U128.from_u64(row.country.to_u64()), .Some(PoliciesNote { cost_modifier_raw: row.cost_modifier_raw }))
+}
+priv fn policies_row(row: game.values.industrial_organisations.CountryPolicies) -> record.tables.domains.economy.IndustrialOrganisationPoliciesRow {
+    record.tables.domains.economy.IndustrialOrganisationPoliciesRow { country: row.country, policies: row.policies.clone(), cost_modifier_raw: .Value(row.cost_modifier_raw) }
+}

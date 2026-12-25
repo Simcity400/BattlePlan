@@ -1,0 +1,113 @@
+/// The eight lists of a faction, each from the game into its rows (Rust: `faction_companions.rs`). Which watch vouches for which stands at the fields of `Tables`.
+namespace collector.governance.factions
+
+struct Lists {
+    rules: Listed<record.tables.domains.wars.FactionRuleRow>
+    programmes: Listed<record.tables.domains.wars.FactionProgramRow>
+    manpower: Listed<record.tables.domains.wars.FactionManpowerRow>
+    unlocks: Listed<record.tables.domains.wars.FactionUnlockRow>
+    /// Factions of which an event said that something was unlocked, and nobody has read since.
+    unlocked: Vec<u64>
+    minimum_upgrades: Listed<record.tables.domains.wars.FactionMinimumUpgradeRow>
+    doctrines: Listed<record.tables.domains.wars.FactionDoctrineRow>
+    /// These two rest on hooks of other units.
+    variables: Listed<record.tables.domains.wars.FactionVariableRow>
+    research: Listed<record.tables.domains.wars.FactionResearchRow>
+}
+fn Lists.new() -> Lists {
+    Lists { rules: Listed.new(), programmes: Listed.new(), manpower: Listed.new(), unlocks: Listed.new(), unlocked: [], minimum_upgrades: Listed.new(), doctrines: Listed.new(), variables: Listed.new(), research: Listed.new() }
+}
+
+/// Behind the closed gate. `variables` is the watch of whoever follows the variables of scripts (K7).
+fn Lists.read_scripted(mut lists: Lists, known: [KnownFaction], at: collector.projection.At, variables: collector.timing.Watch, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    let stores = lists.variables.kept.touches(variables, at.is_forced)
+    withheld.reading(.FactionVariables, { => lists.variables.read(known, stores, at.look, engine.country.Faction.VARIABLES.offset, { i, mut rows => try read_variables(known[i], mut rows) }) })
+    let shared = lists.research.kept.touches(collector.observe.changes.countries.SHARED_RESEARCH, at.is_forced)
+    let place = engine.politics.FactionUpgradeStatus.STATUS.offset + engine.politics.FactionUpgradeStatus.RESEARCH_SHARING.offset
+    withheld.reading(.FactionResearch, { => lists.research.read(known, shared, at.look, place, { i, mut rows => try read_research(known[i], mut rows) }) })
+}
+/// The same for those that our own hooks vouch for.
+fn Lists.read(mut lists: Lists, known: [KnownFaction], at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    let rules = lists.rules.kept.touches(RULES, at.is_forced)
+    withheld.reading(.FactionRules, { => lists.rules.read(known, rules, at.look, engine.politics.FactionRuleStatus.STATUS.offset, { i, mut rows => try read_rules(known[i], mut rows) }) })
+    let programmes = lists.programmes.kept.touches(PROGRAMMES, at.is_forced)
+    withheld.reading(.FactionPrograms, { => lists.programmes.read(known, programmes, at.look, engine.politics.FactionProgramStatus.STATUS.offset, { i, mut rows => try read_programmes(known[i], mut rows) }) })
+    let manpower = lists.manpower.kept.touches(MANPOWER, at.is_forced)
+    withheld.reading(.FactionManpower, { => lists.manpower.read(known, manpower, at.look, 0, { i, mut rows => try read_manpower(known[i], mut rows) }) })
+    let unlocks = lists.unlocks.kept.touches(UNLOCKS, at.is_forced)
+    unlocks.add(lists.unlocked)
+    lists.unlocked.clear()
+    withheld.reading(.FactionUnlocks, { => lists.unlocks.read(known, unlocks, at.look, 0, { i, mut rows => try read_unlocks(known[i], mut rows) }) })
+    let status = engine.politics.FactionUpgradeStatus.STATUS.offset
+    let upgrades = lists.minimum_upgrades.kept.touches(MINIMUM_UPGRADES, at.is_forced)
+    withheld.reading(.FactionMinimumUpgrades, { => lists.minimum_upgrades.read(known, upgrades, at.look, status, { i, mut rows => try read_minimum_upgrades(known[i], mut rows) }) })
+    let doctrines = lists.doctrines.kept.touches(DOCTRINES, at.is_forced)
+    let place = status + engine.politics.FactionUpgradeStatus.DOCTRINE_SHARING.offset
+    withheld.reading(.FactionDoctrine, { => lists.doctrines.read(known, doctrines, at.look, place, { i, mut rows => try read_doctrines(known[i], mut rows) }) })
+}
+
+fn read_rules(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionRuleRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tokens: Vec<u32> = []
+    engine.politics.FactionRuleStatus.read_into(faction.address, mut tokens)?
+    rows.clear()
+    for i in 0..tokens.len() { rows.push(record.tables.domains.wars.FactionRuleRow { faction: faction.id, ordinal: i.to_u32(), token: tokens[i] }) }
+}
+fn read_programmes(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionProgramRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let references: Vec<u64> = []
+    engine.politics.FactionProgramStatus.read_into(faction.address, mut references)?
+    rows.clear()
+    for i in 0..references.len() { rows.push(record.tables.domains.wars.FactionProgramRow { faction: faction.id, ordinal: i.to_u32(), reference: references[i] }) }
+}
+fn read_manpower(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionManpowerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let gifts: Vec<engine.country.ManpowerContribution> = []
+    engine.country.Faction.manpower_into(faction.address, mut gifts)?
+    rows.clear()
+    for i in 0..gifts.len() { rows.push(record.tables.domains.wars.FactionManpowerRow { faction: faction.id, ordinal: i.to_u32(), country: gifts[i].country, value: gifts[i].value }) }
+}
+/// Two bytes, and the game may keep other numbers than 0 and 1 in them.
+fn read_unlocks(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionUnlockRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let both: [u8; 2] = [0; 2]
+    if !engine.memory.read_bytes(faction.address.wrapping_add(engine.country.Faction.RESEARCH_UNLOCKED.offset), mut both) { fail engine.memory.Refused { why: "faction unlock bytes unreadable" } }
+    rows.clear()
+    rows.push(record.tables.domains.wars.FactionUnlockRow { faction: faction.id, research: both[0], manpower: both[1] })
+}
+/// The first row holds the seed of the store's random numbers, and each further one a variable.
+fn read_variables(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionVariableRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let store = faction.address.wrapping_add(engine.country.Faction.VARIABLES.offset)
+    let entries: Vec<engine.equipment.VariablesRow> = []
+    let names: Vec<u8> = []
+    let walked = engine.equipment.Variables.walk(store, mut entries, mut names)
+    match walked.outcome {
+        .Rows(_) => {}
+        .Unavailable(why) => fail engine.memory.Refused { why: why.clone() }
+        .Partial { .. } => fail engine.memory.Refused { why: "faction variables incomplete" }
+    }
+    let .Some(seed) = engine.memory.read<u32>(store.wrapping_add(engine.equipment.Variables.SEED.offset)) else { fail engine.memory.Refused { why: "faction variable seed unreadable" } }
+    rows.clear()
+    rows.push(record.tables.domains.wars.FactionVariableRow { faction: faction.id, ordinal: 0, name: [], value_raw: 0, seed: .Some(seed) })
+    for i in 0..entries.len() {
+        let from = entries[i].name_start.to_u64()
+        let name = names[from..from + entries[i].name_len.to_u64()].to_vec()
+        rows.push(record.tables.domains.wars.FactionVariableRow { faction: faction.id, ordinal: (i + 1).to_u32(), name: move name, value_raw: entries[i].value_raw, seed: .None })
+    }
+}
+/// The first row holds who shares and what the scientists add, and each further one a bonus.
+fn read_research(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionResearchRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let shared = engine.equipment.TechnologySharingFactionSnapshot { base_raw: 0, countries: [], bonuses: [] }
+    engine.politics.FactionUpgradeStatus.authenticate(faction.address)?.research_into(mut shared)?
+    rows.clear()
+    rows.push(record.tables.domains.wars.FactionResearchRow { faction: faction.id, ordinal: 0, scientist_base_raw: shared.base_raw, countries: shared.countries.clone(), bonus_raw: 0 })
+    for i in 0..shared.bonuses.len() { rows.push(record.tables.domains.wars.FactionResearchRow { faction: faction.id, ordinal: (i + 1).to_u32(), scientist_base_raw: 0, countries: [], bonus_raw: shared.bonuses[i] }) }
+}
+fn read_minimum_upgrades(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionMinimumUpgradeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let upgrades: Vec<engine.country.FactionMemberStatusUpgrade> = []
+    engine.politics.FactionUpgradeStatus.authenticate(faction.address)?.member_upgrades_into(mut upgrades)?
+    rows.clear()
+    for i in 0..upgrades.len() { rows.push(record.tables.domains.wars.FactionMinimumUpgradeRow { faction: faction.id, ordinal: i.to_u32(), group: upgrades[i].group, token: upgrades[i].token }) }
+}
+fn read_doctrines(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionDoctrineRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tokens: Vec<u32> = []
+    engine.politics.FactionUpgradeStatus.authenticate(faction.address)?.doctrine_into(mut tokens)?
+    rows.clear()
+    for i in 0..tokens.len() { rows.push(record.tables.domains.wars.FactionDoctrineRow { faction: faction.id, ordinal: i.to_u32(), token: tokens[i] }) }
+}

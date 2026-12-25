@@ -1,0 +1,11 @@
+{
+ "about": "Windows gives the program no console window of its own",
+ "from": ["acceptance.rs the_program_is_a_gui_subsystem_binary"],
+ "only": "windows",
+ "steps": [
+  {"check": [
+    "image = raw(program)",
+    "header = sum(image[0x3c + place] << 8 * place for place in range(4))",
+    "image[header:header + 4] == b'PE\\0\\0' and image[header + 92] + 256 * image[header + 93] == 2"]}
+ ]
+}

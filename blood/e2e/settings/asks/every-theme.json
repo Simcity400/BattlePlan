@@ -1,0 +1,26 @@
+{
+ "about": "A theme is drawn in its own colours, glass and opacity, however hard it is to read: the grounds and accents of the Rust test, in the app instead of in its functions",
+ "from": ["acceptance.rs every_theme_a_user_can_set_is_drawn_in_its_own_colours_glass_and_opacity"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": [
+    "look = {'id': 'own', 'name': 'own', 'dark': {'canvas': '#0f1114', 'accent': '#9aaef0', 'glow': '#9aaef0'}, 'light': {'canvas': '#fcfcfc', 'accent': '#3a55b8', 'glow': '#3a55b8'}}"]},
+  {"for": "half", "in": ["dark", "light"], "do": [
+    {"for": "canvas", "in": ["#000000", "#ffffff", "#777777", "#767676", "#ff0000", "#00ff00"], "do": [
+      {"check": [
+        "other = {'#000000': '#ffffff', '#ffffff': '#ffffff', '#777777': '#767676', '#767676': '#ff0000', '#ff0000': '#00ff00', '#00ff00': '#000000'}[canvas]",
+        "values_of = {'canvas': canvas, 'accent': other, 'glow': other, 'contrast': 100}",
+        "own = {**look, half: values_of, 'style': {'backdrop': 'Solid', 'glass': 60, 'opacity': {'menus': 60, 'hovers': 60, 'popups': 60, 'dialogs': 60}}}",
+        "themed = changed(changed(changed(defaults.settings, 'themes', [own]), 'appearance.theme', 'own'), 'appearance.scheme', half.capitalize())"]},
+      {"settings": "$(themed)"},
+      {"pages": {"fixture": ["army-size/lines", "army-size/mix"]}},
+      {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"snapshot": "seen"}, {"shot": "seen"}], "points": true,
+       "so": [
+        "seen.themeInUse.id == 'own' and seen.themeInUse.mode == half.capitalize()",
+        "seen.appearanceInUse.glass == 60 and seen.appearanceInUse.opacity.dialogs == 60 and notices(seen) == []",
+        "tiles = [drawn.shown for drawn in seen.dashboard.widgets]",
+        "spot = [(tiles[0][2] + tiles[1][0]) / 2, middle(tiles[0])[1]]",
+        "ground = picture(run + '/seen.png').texels[int(spot[1]), int(spot[0])]",
+        "all(abs(int(ground[part]) - int(canvas[1 + 2 * part:3 + 2 * part], 16)) <= 2 for part in range(3))"]}]}]}
+ ]
+}

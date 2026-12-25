@@ -1,0 +1,19 @@
+{
+ "about": "A widget is moved and made higher by keys, saved as a new page beside the old one, and the old one is as it was",
+ "from": ["acceptance.rs edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches_back"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}], "as": "probe",
+   "so": [
+    "moved = [each.placement for each in it.dashboard.widgets if cell(it, each.placement).x > 0 and cell(it, each.placement).y == 0][-1]"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 2, {"snapshot": "editing"}, {"shot": "editing"}, {"press": "Move or Resize “$(widget(probe, moved).name)”"}, 2, {"key": "ArrowLeft"}, 2, {"key": "shift+ArrowDown"}, 2, {"snapshot": "changed_page"}, {"press": "Save Options"}, 2, {"press": "Save As A New Page"}, 2, {"key": "ctrl+A"}, {"text": "Tall"}, 1, {"key": "Enter"}, 2, "settle", 1, {"snapshot": "saved"}, {"press": "$(probe.app.page.label)"}, 2, "settle", 1],
+   "so": [
+    "editing.app.page.state == 'editing'",
+    "cell(changed_page, moved).x < cell(probe, moved).x and cell(changed_page, moved).h == cell(probe, moved).h + 1",
+    "saved.app.page.state == 'viewing' and saved.app.page.label == 'Tall'",
+    "entry(saved, moved).cell == entry(changed_page, moved).cell",
+    "[each.label for each in read_json(config + '/pages.json').document.pages][:2] == [probe.app.page.label, 'Tall']",
+    "it.app.page.label == probe.app.page.label and entry(it, moved).cell == entry(probe, moved).cell"]}
+ ]
+}

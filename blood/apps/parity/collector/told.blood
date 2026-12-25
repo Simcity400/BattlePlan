@@ -1,0 +1,1010 @@
+/// Written by gen.py from the structs of pkg/collector that hold what a unit tells. Change those.
+namespace parity_collector
+
+/// Who tells a table, or "" when none of the units does.
+fn unit_of(table: record.tables.Table) -> str {
+    match table {
+        .AirWings => "K11"
+        .WingEquipment => "K11"
+        .WingCumulative => "K11"
+        .AirBases => "K11"
+        .AirBaseRegistrations => "K11"
+        .AirAces => "K11"
+        .AirStatistics => "K11"
+        .AirRegionalMissions => "K11"
+        .AirMissionInputs => "K11"
+        .AirReferenceWitnesses => "K11"
+        .AirSortieBaseCountries => "K11"
+        .AirSortieModifiers => "K11"
+        .AirSortieSpecialBases => "K11"
+        .AirSortieModifierMetadata => "K11"
+        .AirNavalPatrolCombats => "K11"
+        .AirGroundCrews => "K11"
+        .AirTransferInputs => "K11"
+        .RaidAirScores => "K11"
+        .RadarCoverage => "K11"
+        .VolunteerHosts => "K11"
+        .SentVolunteers => "K11"
+        .TheatreAreas => "K11"
+        .StationedUnits => "K11"
+        .UnitIntel => "K11"
+        .CountryGameScoreInputs => "K11"
+        .AirWingGameScoreStats => "K11"
+        .GameScoreMultipliers => "K11"
+        .HiredAdvisors => "K6"
+        .CountryCharacters => "K6"
+        .CountryRetiredCharacters => "K6"
+        .AdvisorTokens => "K6"
+        .AvailableAdvisors => "K6"
+        .Characters => "K6"
+        .CountryLeaderRoles => "K6"
+        .AdvisorRoles => "K6"
+        .UnitLeaders => "K6"
+        .UnitLeaderTraits => "K6"
+        .UnitLeaderTraitExperience => "K6"
+        .CharacterRoleTraits => "K6"
+        .CharacterOperatives => "K6"
+        .CharacterPortraits => "K6"
+        .LeaderPortraits => "K6"
+        .LeaderPortraitPaths => "K6"
+        .CountryAppearance => "K15"
+        .ReservedCountryNaming => "K15"
+        .CountryCounterInputs => "K15"
+        .CountryCivilWars => "K15"
+        .LandCombatResults => "K15"
+        .DestroyedDivisions => "K15"
+        .LandEventCoverage => "K15"
+        .LandCombatEdges => "K15"
+        .LandCombatResultObservers => "K15"
+        .LandDivisionDamage => "K15"
+        .CombatLogEquipment => "K15"
+        .CombatLogState => "K15"
+        .LendLeaseEquipment => "K15"
+        .CombatLogGroups => "K15"
+        .CombatLogMonths => "K15"
+        .CombatLogManpower => "K15"
+        .CombatLogTemplates => "K15"
+        .CombatLogReferences => "K15"
+        .CombatLogBattles => "K15"
+        .CombatLogEnemyEquipment => "K15"
+        .CombatLogBattleSides => "K15"
+        .CombatLogBattleEquipment => "K15"
+        .CombatLogBattleModifiers => "K15"
+        .CombatLogBattleCountries => "K15"
+        .ProductionLineOutput => "K15"
+        .RocketProductionOutput => "K15"
+        .ProductionLineConversions => "K15"
+        .LandCombatProgress => "K15"
+        .CombatLogObservers => "K15"
+        .EquipmentDestruction => "K10"
+        .DivisionEquipmentDeletions => "K10"
+        .CountryLocalSubunits => "K10"
+        .AvailableEquipmentVariants => "K10"
+        .CountryUnitBonuses => "K10"
+        .SubunitDesigns => "K10"
+        .CountryEquipmentModules => "K10"
+        .DivisionTemplates => "K10"
+        .DivisionTemplateIcons => "K10"
+        .CountryTemplateState => "K10"
+        .Divisions => "K5"
+        .DivisionCensus => "K5"
+        .DivisionMovement => "K5"
+        .DivisionStatus => "K5"
+        .DivisionPanelStats => "K5"
+        .DivisionRetreatBans => "K5"
+        .DivisionLandInputs => "K5"
+        .DivisionHistory => "K5"
+        .DivisionPanelSources => "K5"
+        .MovementStateTerms => "K5"
+        .CoreSupplyAccess => "K5"
+        .CountryUnitSpeedEntries => "K5"
+        .RiverRelations => "K5"
+        .DivisionTransportSpeeds => "K5"
+        .StateBuildings => "K16"
+        .ProvinceBuildings => "K16"
+        .StateBaseResources => "K16"
+        .BuildingConstruction => "K16"
+        .RailwayConstruction => "K16"
+        .OccupationSettings => "K16"
+        .StateOccupationLaws => "K16"
+        .StateGarrisons => "K16"
+        .StateAssignedManpower => "K16"
+        .CountryOccupationReserveManpower => "K16"
+        .CountryCollaboration => "K16"
+        .CountryExperience => "K16"
+        .CountryExperienceGains => "K16"
+        .CountryFuel => "K16"
+        .CountryFuelConsumers => "K16"
+        .FuelDemandParts => "K16"
+        .FuelAwardRecipients => "K16"
+        .PeaceSettlements => "K16"
+        .PeaceBids => "K16"
+        .ArmyOrderPlans => "K16"
+        .OrdersGroupPlans => "K16"
+        .Fronts => "K16"
+        .InvasionPreparations => "K16"
+        .ResourceDefinitions => "K16"
+        .CountryResources => "K16"
+        .ResourceExchanges => "K16"
+        .PurchaseContracts => "K16"
+        .CountryStabilityInputs => "K16"
+        .CountryStabilityLines => "K16"
+        .ProvinceSupply => "K16"
+        .HubMotorization => "K16"
+        .DisruptedSupply => "K16"
+        .ForeignHomebases => "K16"
+        .WorldTension => "K16"
+        .ThreatSources => "K16"
+        .ThreatCountryAggregates => "K16"
+        .WarOwnedRelations => "K16"
+        .WarRelationGoals => "K16"
+        .WarOverviewCountries => "K16"
+        .WarNameRules => "K16"
+        .CountryWargoals => "K16"
+        .WargoalTargets => "K16"
+        .WargoalJustifications => "K16"
+        .WarParticipation => "K16"
+        .WarCapturedProvinces => "K16"
+        .WarLendLeaseHistories => "K16"
+        .FactionGoalStatus => "K9"
+        .FactionGoalEntries => "K9"
+        .FactionRules => "K9"
+        .FactionPrograms => "K9"
+        .FactionManpower => "K9"
+        .FactionUnlocks => "K9"
+        .FactionAccounts => "K9"
+        .FactionVariables => "K9"
+        .FactionResearch => "K9"
+        .FactionMinimumUpgrades => "K9"
+        .FactionDoctrine => "K9"
+        .FactionProjection => "K9"
+        .FactionResources => "K9"
+        .FactionAdvisorModifiers => "K9"
+        .Focus => "K9"
+        .CompletedFocuses => "K9"
+        .Politics => "K9"
+        .PoliticalParties => "K9"
+        .PartyLeaders => "K9"
+        .ActiveIdeas => "K9"
+        .TimedIdeas => "K9"
+        .DecisionCounts => "K9"
+        .Decisions => "K9"
+        .DecisionRandomItems => "K9"
+        .DynamicModifiers => "K9"
+        .PreferredTactics => "K9"
+        .PowerBalances => "K9"
+        .PowerBalanceMembers => "K9"
+        .PowerBalanceRanges => "K9"
+        .PowerBalanceOverrides => "K9"
+        .PowerBalanceModifierBreakdowns => "K9"
+        .CountryPowerDaily => "K9"
+        .CountryPowerDailyCosts => "K9"
+        .CountryPowerChanges => "K9"
+        .GovernmentChanges => "K9"
+        .PoliticsCaptureCoverage => "K9"
+        .ResearchTechnologies => "K9"
+        .TechnologyDefinitions => "K9"
+        .ResearchSlots => "K9"
+        .ResearchInputs => "K9"
+        .ResearchAppliedBonuses => "K9"
+        .ResearchModifiers => "K9"
+        .TechSharingGroups => "K9"
+        .TechSharingMembers => "K9"
+        .Capitulation => "K7"
+        .Subjects => "K7"
+        .Autonomy => "K7"
+        .IntelligenceAgencies => "K7"
+        .AgencyUpgradeLevels => "K7"
+        .AgencyOperationBuffers => "K7"
+        .OperativeMemberships => "K7"
+        .CapturedOperativeReferences => "K7"
+        .OperativeMissions => "K7"
+        .StrategicOperatives => "K7"
+        .PropagandaEfforts => "K7"
+        .Cryptology => "K7"
+        .IntelNetworks => "K7"
+        .IntelNetworkSummaries => "K7"
+        .IntelNetworkAuxiliaries => "K7"
+        .Operations => "K7"
+        .OperationAssignments => "K7"
+        .OperationTokens => "K7"
+        .OperationCompletions => "K7"
+        .CountryIntel => "K7"
+        .IntelContributions => "K7"
+        .IntelSources => "K7"
+        .IncomingDiplomaticActions => "K7"
+        .RelationOpinions => "K7"
+        .RelationTuples => "K7"
+        .ScriptFlags => "K7"
+        .ScriptVariables => "K7"
+        .ScriptVariableNames => "K7"
+        .ScriptVariableValues => "K7"
+        .NavalCombatDetails => "K12"
+        .NavalCombatShips => "K12"
+        .NavalCombatAirBaseWingHandles => "K12"
+        .NavalModifierTrees => "K12"
+        .NavalModifierTreeSamples => "K12"
+        .NavalProvinceCombats => "K12"
+        .NavalCombatTransfers => "K12"
+        .NavalTransferUnits => "K12"
+        .TaskForceCounterInputs => "K12"
+        .FleetCounterInputs => "K12"
+        .TaskForceMapMotion => "K12"
+        .TaskForceMissions => "K12"
+        .NavalSupremacy => "K12"
+        .SunkConvoys => "K12"
+        .SunkShips => "K12"
+        .NavalResults => "K12"
+        .NavalResultMembers => "K12"
+        .NavalResultCountries => "K12"
+        .NavalCombatResultDetails => "K12"
+        .NavalResultSources => "K12"
+        .NavalMissionTaskForces => "K12"
+        .NavalMissionLedgers => "K12"
+        .NavalMissionCountries => "K12"
+        .NavalMissionCommanders => "K12"
+        .NavalRegionalMines => "K12"
+        .NavalAccidentReports => "K12"
+        .NavalDominanceTaskForceRanges => "K12"
+        .NavalPatrolMissionInputs => "K12"
+        .RailCooldowns => "K12"
+        .RailEdges => "K12"
+        .NavalRepairCountries => "K12"
+        .NavalRepairFleets => "K12"
+        .NavalRepairTaskForces => "K12"
+        .NavalTaskForceComposition => "K12"
+        .NavalRefitShips => "K12"
+        .NavalRefitProgress => "K12"
+        .NavalRepairChildren => "K12"
+        .NavalRepairBases => "K12"
+        .NavalRepairQueue => "K12"
+        .LandTheatres => "K12"
+        .LandTheatreGroups => "K12"
+        .LandTheatreMembers => "K12"
+        .AirTheatres => "K12"
+        .AirTheatreGroups => "K12"
+        .AirTheatreMembers => "K12"
+        .OrdersGroups => "K12"
+        .OrdersGroupMembers => "K12"
+        .ArmyGroupMembers => "K12"
+        .CountryMarket => "K3"
+        .MarketContractTerms => "K3"
+        .LendLeaseAgreements => "K3"
+        .MarketEvents => "K3"
+        .VariantDefinitions => "K8"
+        .VariantModules => "K8"
+        .VariantStats => "K8"
+        .VariantUpgrades => "K8"
+        .VariantChanges => "K8"
+        .VariantBonusSnapshots => "K8"
+        .DesignCountryModifiers => "K8"
+        .DesignCountryTemplates => "K8"
+        .DesignObserverContext => "K8"
+        .DesignOrganisationLiveness => "K8"
+        .DivisionEquipment => "K8"
+        .ArmyUpgradeGroups => "K8"
+        .ArmyUpgradeRequests => "K8"
+        .ArmyUpgradeDeliveries => "K8"
+        .ArmyUpgradeProduced => "K8"
+        .ProductionLines => "K8"
+        .Stockpiles => "K8"
+        .ProductionLicenses => "K8"
+        .ProductionLicenseRecords => "K8"
+        .DeploymentConveyors => "K8"
+        .DeploymentLines => "K8"
+        .DeploymentManpower => "K8"
+        .DeploymentEquipment => "K8"
+        .CountryProductionModifiers => "K8"
+        .ProductionLineModifiers => "K8"
+        .IndustrialOrganisations => "K8"
+        .IndustrialOrganisationHistory => "K8"
+        .IndustrialOrganisationDetails => "K8"
+        .IndustrialOrganisationPolicies => "K8"
+        .ProjectPrograms => "K13"
+        .ProjectBreakthroughs => "K13"
+        .Scientists => "K13"
+        .ScientistSkills => "K13"
+        .ScientistDaily => "K13"
+        .Nukes => "K13"
+        .PeaceConferences => "K13"
+        .RailwayGunCounterInputs => "K13"
+        .OwnerTransportSpeeds => "K13"
+        .Projects => "K13"
+        .ProjectHistory => "K13"
+        .RaidSpeedInputs => "K13"
+        .RaidEquipment => "K13"
+        .RaidTargetStatuses => "K13"
+        .RaidFacilities => "K13"
+        .RaidTooltipOperands => "K13"
+        .RaidCountryInputs => "K13"
+        .StockpileArchetypes => "K13"
+        .RaidAirSites => "K13"
+        .AceRangeInputs => "K13"
+        .CountryCommandPower => "K13"
+        .RaidCountries => "K13"
+        .Raids => "K13"
+        .RaidTargets => "K13"
+        .RaidCooldowns => "K13"
+        .RaidPlayerAllowedTypes => "K13"
+        .StateResourceInputs => "K13"
+        .StateResources => "K13"
+        .StateDynamicModifiers => "K13"
+        .CountryBuildingResources => "K13"
+        .StateCores => "K13"
+        .ResourceOrigins => "K13"
+        .ResourceRights => "K13"
+        .CountryOilFactors => "K13"
+        .StateTemporaryResources => "K13"
+        .ConvoyClients => "K13"
+        .TradeRoutes => "K13"
+        .RegionalConvoyEfficiency => "K13"
+        .StrategicRegionWeights => "K13"
+        .SupplyNodes => "K13"
+        .TrainInventory => "K13"
+        .LandCombatDetails => "K2"
+        .LandCombatDivisions => "K2"
+        .LandCombatModifiers => "K2"
+        .LandCombatSides => "K2"
+        .LandCombatDivisionModifiers => "K2"
+        .ReserveModifierTrees => "K2"
+        .CountryTacticUnlocks => "K14"
+        .DoctrineCountries => "K14"
+        .DoctrineFolders => "K14"
+        .DoctrineTracks => "K14"
+        .DoctrineLeaderMastery => "K14"
+        .DoctrineCostReductions => "K14"
+        .DoctrineMasteryGrants => "K14"
+        .DoctrineEquipmentBonuses => "K14"
+        .CountryFactories => "K14"
+        .StateBuildingInputs => "K14"
+        .LogisticsEquipment => "K14"
+        .EquipmentAvailability => "K14"
+        .AirLossEvents => "K14"
+        .AirDailyRoster => "K14"
+        .BuildingBombingDamage => "K14"
+        .NuclearStrikes => "K14"
+        .CombatEngagementRefreshes => "K14"
+        .LandCombats => "K14"
+        .NavalCombats => "K14"
+        .NavalCombatParticipants => "K14"
+        .Fleets => "K14"
+        .TaskForces => "K14"
+        .Ships => "K14"
+        .Players => "K14"
+        .HumanControllers => "K14"
+        .NavalBases => "K14"
+        .FloatingHarborDeployments => "K14"
+        .FacilityMapFlags => "K14"
+        .GlobalSavedEventTargets => "K14"
+        .BattleSounds => "K14"
+        .States => "K14"
+        .StateFlags => "K14"
+        .StateResistance => "K14"
+        .FactionTheatres => "K14"
+        .FactionAdvisors => "K14"
+        .SimulationFeatures => "K14"
+        .CountryVisibility => "K14"
+        .StateVisibility => "K14"
+        .RelationLinks => "K14"
+        .CountryWars => "K14"
+        .NavalRegionAccess => "K14"
+        .LocalPlayer => "K14"
+        .LandUnitOrder => "K14"
+        .WeatherRegions => "K14"
+        .WeatherProvinces => "K14"
+        .DivisionModelInputs => "K5"
+        .ProvinceUnitOrder => "K5"
+        .ActiveAbilities => "K6"
+        .OrdersGroupCounterInputs => "K10"
+        .ShipModels => "K10"
+        .AirRegionCombat => "K13"
+        .AirCountryRelations => "K13"
+        .AirNavalPatrolHistories => "K13"
+        .RaidPathDistances => "K13"
+        .RaidIntelInputs => "K13"
+        .ModifierDefinitions => "K14"
+        .MapEvents => "K14"
+        .ArmyIconInputs => "K14"
+        .ArmyOrders => "K14"
+        .WarRelations => "K14"
+        .ConstructionLineOutput => "K15"
+        .ProvinceNames => "K16"
+        .NewDivisionEquipment => "K2"
+        .LexicalTokens => "K2"
+        _ => ""
+    }
+}
+fn Judge.take_air_airtables(mut judge: Judge, told: collector.air.AirTables) {
+    judge.table(.AirWings, told.wings)
+    judge.table(.WingEquipment, told.wing_equipment)
+    judge.table(.WingCumulative, told.wing_cumulative)
+    judge.table(.AirBases, told.bases)
+    judge.table(.AirBaseRegistrations, told.base_registrations)
+    judge.table(.AirAces, told.aces)
+    judge.table(.AirStatistics, told.statistics)
+    judge.table(.AirRegionalMissions, told.regional_missions)
+    judge.table(.AirMissionInputs, told.mission_inputs)
+    judge.table(.AirReferenceWitnesses, told.reference_witnesses)
+    judge.table(.AirSortieBaseCountries, told.sortie_base_countries)
+    judge.table(.AirSortieModifiers, told.sortie_modifiers)
+    judge.table(.AirSortieSpecialBases, told.sortie_special_bases)
+    judge.table(.AirSortieModifierMetadata, told.sortie_modifier_metadata)
+    judge.table(.AirNavalPatrolCombats, told.naval_patrol_combats)
+    judge.table(.AirGroundCrews, told.ground_crews)
+    judge.table(.AirTransferInputs, told.transfers)
+    judge.table(.RaidAirScores, told.raid_scores)
+    judge.table(.RadarCoverage, told.radar)
+    judge.table(.VolunteerHosts, told.volunteer_hosts)
+    judge.table(.SentVolunteers, told.sent_volunteers)
+    judge.table(.TheatreAreas, told.theatre_areas)
+    judge.table(.StationedUnits, told.stationed_units)
+    judge.table(.UnitIntel, told.unit_intel)
+    judge.table(.CountryGameScoreInputs, told.country_scores)
+    judge.table(.AirWingGameScoreStats, told.wing_scores)
+    judge.table(.GameScoreMultipliers, told.score_multipliers)
+}
+
+fn Judge.take_characters_advisors_advisortables(mut judge: Judge, told: collector.characters.advisors.AdvisorTables) {
+    judge.table(.HiredAdvisors, told.hired_advisors)
+    judge.table(.CountryCharacters, told.country_characters)
+    judge.table(.CountryRetiredCharacters, told.country_retired_characters)
+    judge.table(.AdvisorTokens, told.advisor_tokens)
+    judge.table(.AvailableAdvisors, told.available_advisors)
+}
+
+fn Judge.take_characters_charactertables(mut judge: Judge, told: collector.characters.CharacterTables) {
+    judge.table(.Characters, told.characters)
+    judge.table(.CountryLeaderRoles, told.country_leader_roles)
+    judge.table(.AdvisorRoles, told.advisor_roles)
+    judge.table(.UnitLeaders, told.unit_leaders)
+    judge.table(.UnitLeaderTraits, told.unit_leader_traits)
+    judge.table(.UnitLeaderTraitExperience, told.unit_leader_trait_experience)
+    judge.table(.CharacterRoleTraits, told.character_role_traits)
+    judge.table(.CharacterOperatives, told.character_operatives)
+    judge.table(.CharacterPortraits, told.character_portraits)
+}
+
+fn Judge.take_characters_headquarters_headquarterstables(mut judge: Judge, told: collector.characters.headquarters.HeadquartersTables) {
+    judge.table(.LeaderPortraits, told.leader_portraits)
+    judge.table(.LeaderPortraitPaths, told.leader_portrait_paths)
+}
+
+fn Judge.take_combat_countries_tables(mut judge: Judge, told: collector.combat.countries.Tables) {
+    judge.table(.CountryAppearance, told.appearance)
+    judge.table(.ReservedCountryNaming, told.reserved)
+    judge.table(.CountryCounterInputs, told.counters)
+    judge.table(.CountryCivilWars, told.civil_wars)
+}
+
+fn Judge.take_combat_land_tables(mut judge: Judge, told: collector.combat.land.Tables) {
+    judge.table(.LandCombatResults, told.results)
+    judge.table(.DestroyedDivisions, told.destroyed)
+    judge.table(.LandEventCoverage, told.coverage)
+    judge.table(.LandCombatEdges, told.edges)
+    judge.table(.LandCombatResultObservers, told.observers)
+    judge.table(.LandDivisionDamage, told.damage)
+}
+
+fn Judge.take_combat_log_tables(mut judge: Judge, told: collector.combat.log.Tables) {
+    judge.table(.CombatLogEquipment, told.equipment)
+    judge.table(.CombatLogState, told.state)
+    judge.table(.LendLeaseEquipment, told.lend_lease)
+    judge.table(.CombatLogGroups, told.groups)
+    judge.table(.CombatLogMonths, told.months)
+    judge.table(.CombatLogManpower, told.manpower)
+    judge.table(.CombatLogTemplates, told.templates)
+    judge.table(.CombatLogReferences, told.references)
+    judge.table(.CombatLogBattles, told.battles)
+    judge.table(.CombatLogEnemyEquipment, told.enemy_equipment)
+    judge.table(.CombatLogBattleSides, told.battle_sides)
+    judge.table(.CombatLogBattleEquipment, told.battle_equipment)
+    judge.table(.CombatLogBattleModifiers, told.battle_modifiers)
+    judge.table(.CombatLogBattleCountries, told.battle_countries)
+}
+
+fn Judge.take_combat_output_linetables(mut judge: Judge, told: collector.combat.output.LineTables) {
+    judge.table(.ProductionLineOutput, told.output)
+    judge.table(.RocketProductionOutput, told.rockets)
+    judge.table(.ProductionLineConversions, told.conversions)
+}
+
+fn Judge.take_combat_progress_tables(mut judge: Judge, told: collector.combat.progress.Tables) {
+    judge.table(.LandCombatProgress, told.progress)
+    judge.table(.CombatLogObservers, told.observers)
+}
+
+fn Judge.take_designs_losses_tables(mut judge: Judge, told: collector.designs.losses.Tables) {
+    judge.table(.EquipmentDestruction, told.losses)
+    judge.table(.DivisionEquipmentDeletions, told.deletions)
+}
+
+fn Judge.take_designs_subunits_tables(mut judge: Judge, told: collector.designs.subunits.Tables) {
+    judge.table(.CountryLocalSubunits, told.local_subunits)
+    judge.table(.AvailableEquipmentVariants, told.rosters)
+    judge.table(.CountryUnitBonuses, told.bonuses)
+    judge.table(.SubunitDesigns, told.designs)
+    judge.table(.CountryEquipmentModules, told.modules)
+}
+
+fn Judge.take_designs_templates_tables(mut judge: Judge, told: collector.designs.templates.Tables) {
+    judge.table(.DivisionTemplates, told.templates)
+    judge.table(.DivisionTemplateIcons, told.icons)
+    judge.table(.CountryTemplateState, told.countries)
+}
+
+fn Judge.take_divisions_divisionstold(mut judge: Judge, told: collector.divisions.DivisionsTold) {
+    judge.table(.Divisions, told.divisions)
+    judge.table(.DivisionCensus, told.counts)
+}
+
+fn Judge.take_divisions_panels_panelstold(mut judge: Judge, told: collector.divisions.panels.PanelsTold) {
+    judge.table(.DivisionMovement, told.movement)
+    judge.table(.DivisionStatus, told.status)
+    judge.table(.DivisionPanelStats, told.stats)
+    judge.table(.DivisionRetreatBans, told.retreat_bans)
+    judge.table(.DivisionLandInputs, told.land_inputs)
+    judge.table(.DivisionHistory, told.history)
+    judge.table(.DivisionPanelSources, told.sources)
+}
+
+fn Judge.take_divisions_speeds_speedstold(mut judge: Judge, told: collector.divisions.speeds.SpeedsTold) {
+    judge.table(.MovementStateTerms, told.states)
+    judge.table(.CoreSupplyAccess, told.access)
+    judge.table(.CountryUnitSpeedEntries, told.entries)
+    judge.table(.RiverRelations, told.rivers)
+    judge.table(.DivisionTransportSpeeds, told.transports)
+}
+
+fn Judge.take_economy_buildings_buildingtables(mut judge: Judge, told: collector.economy.buildings.BuildingTables) {
+    judge.table(.StateBuildings, told.states)
+    judge.table(.ProvinceBuildings, told.provinces)
+}
+
+fn Judge.take_economy_construction_constructiontables(mut judge: Judge, told: collector.economy.construction.ConstructionTables) {
+    judge.table(.StateBaseResources, told.base_resources)
+    judge.table(.BuildingConstruction, told.buildings)
+    judge.table(.RailwayConstruction, told.railways)
+    judge.table(.OccupationSettings, told.settings)
+    judge.table(.StateOccupationLaws, told.laws)
+    judge.table(.StateGarrisons, told.garrisons)
+    judge.table(.StateAssignedManpower, told.assigned_manpower)
+    judge.table(.CountryOccupationReserveManpower, told.reserve_manpower)
+    judge.table(.CountryCollaboration, told.collaboration)
+}
+
+fn Judge.take_economy_experience_experiencetables(mut judge: Judge, told: collector.economy.experience.ExperienceTables) {
+    judge.table(.CountryExperience, told.countries)
+    judge.table(.CountryExperienceGains, told.gains)
+}
+
+fn Judge.take_economy_fuel_fueltables(mut judge: Judge, told: collector.economy.fuel.FuelTables) {
+    judge.table(.CountryFuel, told.countries)
+    judge.table(.CountryFuelConsumers, told.consumers)
+    judge.table(.FuelDemandParts, told.demand)
+    judge.table(.FuelAwardRecipients, told.recipients)
+}
+
+fn Judge.take_economy_peace_peacetables(mut judge: Judge, told: collector.economy.peace.PeaceTables) {
+    judge.table(.PeaceSettlements, told.settlements)
+    judge.table(.PeaceBids, told.bids)
+}
+
+fn Judge.take_economy_plans_plantables(mut judge: Judge, told: collector.economy.plans.PlanTables) {
+    judge.table(.ArmyOrderPlans, told.orders)
+    judge.table(.OrdersGroupPlans, told.groups)
+    judge.table(.Fronts, told.fronts)
+    judge.table(.InvasionPreparations, told.invasions)
+}
+
+fn Judge.take_economy_resources_resourcetables(mut judge: Judge, told: collector.economy.resources.ResourceTables) {
+    judge.table(.ResourceDefinitions, told.definitions)
+    judge.table(.CountryResources, told.countries)
+    judge.table(.ResourceExchanges, told.exchanges)
+    judge.table(.PurchaseContracts, told.purchases)
+}
+
+fn Judge.take_economy_stability_stabilitytables(mut judge: Judge, told: collector.economy.stability.StabilityTables) {
+    judge.table(.CountryStabilityInputs, told.inputs)
+    judge.table(.CountryStabilityLines, told.lines)
+}
+
+fn Judge.take_economy_supply_supplytables(mut judge: Judge, told: collector.economy.supply.SupplyTables) {
+    judge.table(.ProvinceSupply, told.provinces)
+    judge.table(.HubMotorization, told.hubs)
+    judge.table(.DisruptedSupply, told.disrupted)
+    judge.table(.ForeignHomebases, told.homebases)
+}
+
+fn Judge.take_economy_tension_tensiontables(mut judge: Judge, told: collector.economy.tension.TensionTables) {
+    judge.table(.WorldTension, told.world)
+    judge.table(.ThreatSources, told.sources)
+    judge.table(.ThreatCountryAggregates, told.countries)
+}
+
+fn Judge.take_economy_wars_wartables(mut judge: Judge, told: collector.economy.wars.WarTables) {
+    judge.table(.WarOwnedRelations, told.relations)
+    judge.table(.WarRelationGoals, told.goals)
+    judge.table(.WarOverviewCountries, told.countries)
+    judge.table(.WarNameRules, told.naming)
+    judge.table(.CountryWargoals, told.claims)
+    judge.table(.WargoalTargets, told.claimed)
+    judge.table(.WargoalJustifications, told.justifications)
+    judge.table(.WarParticipation, told.participation)
+    judge.table(.WarCapturedProvinces, told.captured_provinces)
+    judge.table(.WarLendLeaseHistories, told.lend_lease)
+}
+
+fn Judge.take_governance_factions_tables(mut judge: Judge, told: collector.governance.factions.Tables) {
+    judge.table(.FactionGoalStatus, told.goal_states)
+    judge.table(.FactionGoalEntries, told.goals)
+    judge.table(.FactionRules, told.rules)
+    judge.table(.FactionPrograms, told.programmes)
+    judge.table(.FactionManpower, told.manpower)
+    judge.table(.FactionUnlocks, told.unlocks)
+    judge.table(.FactionAccounts, told.accounts)
+    judge.table(.FactionVariables, told.variables)
+    judge.table(.FactionResearch, told.research)
+    judge.table(.FactionMinimumUpgrades, told.minimum_upgrades)
+    judge.table(.FactionDoctrine, told.doctrines)
+    judge.table(.FactionProjection, told.projections)
+    judge.table(.FactionResources, told.resources)
+    judge.table(.FactionAdvisorModifiers, told.adviser_modifiers)
+}
+
+fn Judge.take_governance_politics_tables(mut judge: Judge, told: collector.governance.politics.Tables) {
+    judge.table(.Focus, told.focuses)
+    judge.table(.CompletedFocuses, told.completed_focuses)
+    judge.table(.Politics, told.politics)
+    judge.table(.PoliticalParties, told.parties)
+    judge.table(.PartyLeaders, told.party_leaders)
+    judge.table(.ActiveIdeas, told.ideas)
+    judge.table(.TimedIdeas, told.timed_ideas)
+    judge.table(.DecisionCounts, told.decision_counts)
+    judge.table(.Decisions, told.decisions)
+    judge.table(.DecisionRandomItems, told.random_items)
+    judge.table(.DynamicModifiers, told.modifiers)
+    judge.table(.PreferredTactics, told.tactics)
+    judge.table(.PowerBalances, told.balances)
+    judge.table(.PowerBalanceMembers, told.balance_members)
+    judge.table(.PowerBalanceRanges, told.balance_ranges)
+    judge.table(.PowerBalanceOverrides, told.balance_overrides)
+    judge.table(.PowerBalanceModifierBreakdowns, told.balance_sources)
+}
+
+fn Judge.take_governance_power_tables(mut judge: Judge, told: collector.governance.power.Tables) {
+    judge.table(.CountryPowerDaily, told.daily)
+    judge.table(.CountryPowerDailyCosts, told.daily_costs)
+    judge.table(.CountryPowerChanges, told.changes)
+    judge.table(.GovernmentChanges, told.governments)
+    judge.table(.PoliticsCaptureCoverage, told.coverage)
+}
+
+fn Judge.take_governance_research_tables(mut judge: Judge, told: collector.governance.research.Tables) {
+    judge.table(.ResearchTechnologies, told.technologies)
+    judge.table(.TechnologyDefinitions, told.definitions)
+    judge.table(.ResearchSlots, told.slots)
+    judge.table(.ResearchInputs, told.inputs)
+    judge.table(.ResearchAppliedBonuses, told.bonuses)
+    judge.table(.ResearchModifiers, told.modifiers)
+    judge.table(.TechSharingGroups, told.groups)
+    judge.table(.TechSharingMembers, told.members)
+}
+
+fn Judge.take_intel_tables(mut judge: Judge, told: collector.intel.Tables) {
+    judge.table(.Capitulation, told.capitulation)
+    judge.table(.Subjects, told.subjects)
+    judge.table(.Autonomy, told.autonomy)
+    judge.table(.IntelligenceAgencies, told.agencies)
+    judge.table(.AgencyUpgradeLevels, told.agency_upgrades)
+    judge.table(.AgencyOperationBuffers, told.agency_buffers)
+    judge.table(.OperativeMemberships, told.operatives)
+    judge.table(.CapturedOperativeReferences, told.captured_operatives)
+    judge.table(.OperativeMissions, told.operative_missions)
+    judge.table(.StrategicOperatives, told.strategic_operatives)
+    judge.table(.PropagandaEfforts, told.propaganda)
+    judge.table(.Cryptology, told.cryptology)
+    judge.table(.IntelNetworks, told.networks)
+    judge.table(.IntelNetworkSummaries, told.network_summaries)
+    judge.table(.IntelNetworkAuxiliaries, told.network_auxiliaries)
+    judge.table(.Operations, told.operations)
+    judge.table(.OperationAssignments, told.operation_assignments)
+    judge.table(.OperationTokens, told.operation_tokens)
+    judge.table(.OperationCompletions, told.operation_completions)
+    judge.table(.CountryIntel, told.country_intel)
+    judge.table(.IntelContributions, told.intel_contributions)
+    judge.table(.IntelSources, told.intel_sources)
+    judge.table(.IncomingDiplomaticActions, told.incoming_actions)
+    judge.table(.RelationOpinions, told.relation_opinions)
+    judge.table(.RelationTuples, told.relation_tuples)
+    judge.table(.ScriptFlags, told.script_flags)
+    judge.table(.ScriptVariables, told.script_variables)
+    judge.table(.ScriptVariableNames, told.script_variable_names)
+    judge.table(.ScriptVariableValues, told.script_variable_values)
+}
+
+fn Judge.take_naval_battles_tables(mut judge: Judge, told: collector.naval.battles.Tables) {
+    judge.table(.NavalCombatDetails, told.details)
+    judge.table(.NavalCombatShips, told.ships)
+    judge.table(.NavalCombatAirBaseWingHandles, told.air_base_wings)
+    judge.table(.NavalModifierTrees, told.trees)
+    judge.table(.NavalModifierTreeSamples, told.tree_samples)
+    judge.table(.NavalProvinceCombats, told.provinces)
+    judge.table(.NavalCombatTransfers, told.transfers)
+    judge.table(.NavalTransferUnits, told.transfer_units)
+}
+
+fn Judge.take_naval_counters_tables(mut judge: Judge, told: collector.naval.counters.Tables) {
+    judge.table(.TaskForceCounterInputs, told.task_forces)
+    judge.table(.FleetCounterInputs, told.fleets)
+    judge.table(.TaskForceMapMotion, told.motion)
+    judge.table(.TaskForceMissions, told.missions)
+}
+
+fn Judge.take_naval_history_tables(mut judge: Judge, told: collector.naval.history.Tables) {
+    judge.table(.NavalSupremacy, told.supremacy)
+    judge.table(.SunkConvoys, told.sunk_convoys)
+    judge.table(.SunkShips, told.sunk_ships)
+    judge.table(.NavalResults, told.results)
+    judge.table(.NavalResultMembers, told.members)
+    judge.table(.NavalResultCountries, told.countries)
+    judge.table(.NavalCombatResultDetails, told.details)
+    judge.table(.NavalResultSources, told.sources)
+}
+
+fn Judge.take_naval_missions_tables(mut judge: Judge, told: collector.naval.missions.Tables) {
+    judge.table(.NavalMissionTaskForces, told.task_forces)
+    judge.table(.NavalMissionLedgers, told.ledgers)
+    judge.table(.NavalMissionCountries, told.countries)
+    judge.table(.NavalMissionCommanders, told.commanders)
+    judge.table(.NavalRegionalMines, told.mines)
+    judge.table(.NavalAccidentReports, told.accidents)
+    judge.table(.NavalDominanceTaskForceRanges, told.ranges)
+    judge.table(.NavalPatrolMissionInputs, told.patrols)
+}
+
+fn Judge.take_naval_rails_tables(mut judge: Judge, told: collector.naval.rails.Tables) {
+    judge.table(.RailCooldowns, told.cooldowns)
+    judge.table(.RailEdges, told.edges)
+}
+
+fn Judge.take_naval_repairs_fleettables(mut judge: Judge, told: collector.naval.repairs.FleetTables) {
+    judge.table(.NavalRepairCountries, told.countries)
+    judge.table(.NavalRepairFleets, told.fleets)
+    judge.table(.NavalRepairTaskForces, told.task_forces)
+    judge.table(.NavalTaskForceComposition, told.composition)
+    judge.table(.NavalRefitShips, told.refit_ships)
+    judge.table(.NavalRefitProgress, told.refit_progress)
+    judge.table(.NavalRepairChildren, told.children)
+}
+
+fn Judge.take_naval_repairs_porttables(mut judge: Judge, told: collector.naval.repairs.PortTables) {
+    judge.table(.NavalRepairBases, told.bases)
+    judge.table(.NavalRepairQueue, told.queue)
+}
+
+fn Judge.take_naval_theatres_tables(mut judge: Judge, told: collector.naval.theatres.Tables) {
+    judge.table(.LandTheatres, told.land)
+    judge.table(.LandTheatreGroups, told.land_groups)
+    judge.table(.LandTheatreMembers, told.land_members)
+    judge.table(.AirTheatres, told.air)
+    judge.table(.AirTheatreGroups, told.air_groups)
+    judge.table(.AirTheatreMembers, told.air_members)
+    judge.table(.OrdersGroups, told.orders_groups)
+    judge.table(.OrdersGroupMembers, told.orders_group_members)
+    judge.table(.ArmyGroupMembers, told.army_group_members)
+}
+
+fn Judge.take_observe_events_market_tables(mut judge: Judge, told: collector.observe.events.market.Tables) {
+    judge.table(.CountryMarket, told.countries)
+    judge.table(.MarketContractTerms, told.contracts)
+    judge.table(.LendLeaseAgreements, told.agreements)
+    judge.table(.MarketEvents, told.events)
+}
+
+fn Judge.take_production_designs_designtables(mut judge: Judge, told: collector.production.designs.DesignTables) {
+    judge.table(.VariantDefinitions, told.definitions)
+    judge.table(.VariantModules, told.modules)
+    judge.table(.VariantStats, told.stats)
+    judge.table(.VariantUpgrades, told.upgrades)
+    judge.table(.VariantChanges, told.changes)
+    judge.table(.VariantBonusSnapshots, told.bonuses)
+    judge.table(.DesignCountryModifiers, told.country_modifiers)
+    judge.table(.DesignCountryTemplates, told.country_templates)
+    judge.table(.DesignObserverContext, told.observer)
+    judge.table(.DesignOrganisationLiveness, told.organisations)
+}
+
+fn Judge.take_production_equipment_equipmenttables(mut judge: Judge, told: collector.production.equipment.EquipmentTables) {
+    judge.table(.DivisionEquipment, told.divisions)
+    judge.table(.ArmyUpgradeGroups, told.groups)
+    judge.table(.ArmyUpgradeRequests, told.requests)
+    judge.table(.ArmyUpgradeDeliveries, told.deliveries)
+    judge.table(.ArmyUpgradeProduced, told.produced)
+}
+
+fn Judge.take_production_industry_industrytables(mut judge: Judge, told: collector.production.industry.IndustryTables) {
+    judge.table(.ProductionLines, told.lines)
+    judge.table(.Stockpiles, told.stockpiles)
+    judge.table(.ProductionLicenses, told.licenses)
+    judge.table(.ProductionLicenseRecords, told.license_records)
+    judge.table(.DeploymentConveyors, told.conveyors)
+    judge.table(.DeploymentLines, told.conveyor_lines)
+    judge.table(.DeploymentManpower, told.manpower)
+    judge.table(.DeploymentEquipment, told.equipment)
+}
+
+fn Judge.take_production_modifiers_modifiertables(mut judge: Judge, told: collector.production.modifiers.ModifierTables) {
+    judge.table(.CountryProductionModifiers, told.countries)
+    judge.table(.ProductionLineModifiers, told.lines)
+}
+
+fn Judge.take_production_organisations_organisationtables(mut judge: Judge, told: collector.production.organisations.OrganisationTables) {
+    judge.table(.IndustrialOrganisations, told.organisations)
+    judge.table(.IndustrialOrganisationHistory, told.history)
+    judge.table(.IndustrialOrganisationDetails, told.details)
+    judge.table(.IndustrialOrganisationPolicies, told.policies)
+}
+
+fn Judge.take_projects_programtables(mut judge: Judge, told: collector.projects.ProgramTables) {
+    judge.table(.ProjectPrograms, told.programs)
+    judge.table(.ProjectBreakthroughs, told.breakthroughs)
+}
+
+fn Judge.take_projects_scientisttables(mut judge: Judge, told: collector.projects.ScientistTables) {
+    judge.table(.Scientists, told.scientists)
+    judge.table(.ScientistSkills, told.skills)
+    judge.table(.ScientistDaily, told.daily)
+}
+
+fn Judge.take_projects_arsenaltables(mut judge: Judge, told: collector.projects.ArsenalTables) {
+    judge.table(.Nukes, told.nukes)
+    judge.table(.PeaceConferences, told.conferences)
+}
+
+fn Judge.take_projects_guns_guntables(mut judge: Judge, told: collector.projects.guns.GunTables) {
+    judge.table(.RailwayGunCounterInputs, told.guns)
+    judge.table(.OwnerTransportSpeeds, told.transports)
+}
+
+fn Judge.take_projects_projecttables(mut judge: Judge, told: collector.projects.ProjectTables) {
+    judge.table(.Projects, told.projects)
+    judge.table(.ProjectHistory, told.history)
+}
+
+fn Judge.take_projects_raids_raidforcetables(mut judge: Judge, told: collector.projects.raids.RaidForceTables) {
+    judge.table(.RaidSpeedInputs, told.speeds)
+    judge.table(.RaidEquipment, told.equipment)
+}
+
+fn Judge.take_projects_raids_raidsighttables(mut judge: Judge, told: collector.projects.raids.RaidSightTables) {
+    judge.table(.RaidTargetStatuses, told.statuses)
+    judge.table(.RaidFacilities, told.facilities)
+    judge.table(.RaidTooltipOperands, told.tooltips)
+}
+
+fn Judge.take_projects_raids_raidlaunchtables(mut judge: Judge, told: collector.projects.raids.RaidLaunchTables) {
+    judge.table(.RaidCountryInputs, told.countries)
+    judge.table(.StockpileArchetypes, told.stockpiles)
+    judge.table(.RaidAirSites, told.air_sites)
+    judge.table(.AceRangeInputs, told.aces)
+    judge.table(.CountryCommandPower, told.command_power)
+}
+
+fn Judge.take_projects_raids_raidtables(mut judge: Judge, told: collector.projects.raids.RaidTables) {
+    judge.table(.RaidCountries, told.countries)
+    judge.table(.Raids, told.raids)
+    judge.table(.RaidTargets, told.targets)
+    judge.table(.RaidCooldowns, told.cooldowns)
+    judge.table(.RaidPlayerAllowedTypes, told.allowed_types)
+}
+
+fn Judge.take_projects_resources_statetables(mut judge: Judge, told: collector.projects.resources.StateTables) {
+    judge.table(.StateResourceInputs, told.inputs)
+    judge.table(.StateResources, told.resources)
+    judge.table(.StateDynamicModifiers, told.modifiers)
+    judge.table(.CountryBuildingResources, told.buildings)
+    judge.table(.StateCores, told.cores)
+}
+
+fn Judge.take_projects_resources_tradetables(mut judge: Judge, told: collector.projects.resources.TradeTables) {
+    judge.table(.ResourceOrigins, told.origins)
+    judge.table(.ResourceRights, told.rights)
+    judge.table(.CountryOilFactors, told.oil)
+    judge.table(.StateTemporaryResources, told.temporary)
+    judge.table(.ConvoyClients, told.clients)
+    judge.table(.TradeRoutes, told.routes)
+    judge.table(.RegionalConvoyEfficiency, told.efficiency)
+    judge.table(.StrategicRegionWeights, told.weights)
+}
+
+fn Judge.take_projects_supply_supplytables(mut judge: Judge, told: collector.projects.supply.SupplyTables) {
+    judge.table(.SupplyNodes, told.nodes)
+    judge.table(.TrainInventory, told.trains)
+}
+
+fn Judge.take_workers_battles_tablestold(mut judge: Judge, told: collector.workers.battles.TablesTold) {
+    judge.table(.LandCombatDetails, told.details)
+    judge.table(.LandCombatDivisions, told.divisions)
+    judge.table(.LandCombatModifiers, told.modifiers)
+    judge.table(.LandCombatSides, told.sides)
+    judge.table(.LandCombatDivisionModifiers, told.division_modifiers)
+    judge.table(.ReserveModifierTrees, told.trees)
+}
+
+fn Judge.take_world_doctrines_tables(mut judge: Judge, told: collector.world.doctrines.Tables) {
+    judge.table(.CountryTacticUnlocks, told.tactics)
+    judge.table(.DoctrineCountries, told.countries)
+    judge.table(.DoctrineFolders, told.folders)
+    judge.table(.DoctrineTracks, told.tracks)
+    judge.table(.DoctrineLeaderMastery, told.leaders)
+    judge.table(.DoctrineCostReductions, told.costs)
+    judge.table(.DoctrineMasteryGrants, told.grants)
+    judge.table(.DoctrineEquipmentBonuses, told.equipment)
+}
+
+fn Judge.take_world_factories_tables(mut judge: Judge, told: collector.world.factories.Tables) {
+    judge.table(.CountryFactories, told.factories)
+    judge.table(.StateBuildingInputs, told.building_inputs)
+    judge.table(.LogisticsEquipment, told.logistics)
+    judge.table(.EquipmentAvailability, told.availability)
+}
+
+fn Judge.take_world_ledgers_tables(mut judge: Judge, told: collector.world.ledgers.Tables) {
+    judge.table(.AirLossEvents, told.air_losses)
+    judge.table(.AirDailyRoster, told.roster)
+    judge.table(.BuildingBombingDamage, told.bombing)
+    judge.table(.NuclearStrikes, told.strikes)
+    judge.table(.CombatEngagementRefreshes, told.engagements)
+}
+
+fn Judge.take_world_map_combattables(mut judge: Judge, told: collector.world.map.CombatTables) {
+    judge.table(.LandCombats, told.land)
+    judge.table(.NavalCombats, told.naval)
+    judge.table(.NavalCombatParticipants, told.participants)
+}
+
+fn Judge.take_world_map_forcetables(mut judge: Judge, told: collector.world.map.ForceTables) {
+    judge.table(.Fleets, told.fleets)
+    judge.table(.TaskForces, told.task_forces)
+    judge.table(.Ships, told.ships)
+}
+
+fn Judge.take_world_map_playertables(mut judge: Judge, told: collector.world.map.PlayerTables) {
+    judge.table(.Players, told.players)
+    judge.table(.HumanControllers, told.controllers)
+}
+
+fn Judge.take_world_places_tables(mut judge: Judge, told: collector.world.places.Tables) {
+    judge.table(.NavalBases, told.bases)
+    judge.table(.FloatingHarborDeployments, told.harbours)
+    judge.table(.FacilityMapFlags, told.facilities)
+    judge.table(.GlobalSavedEventTargets, told.event_targets)
+    judge.table(.BattleSounds, told.battle_sounds)
+}
+
+fn Judge.take_world_states_tables(mut judge: Judge, told: collector.world.states.Tables) {
+    judge.table(.States, told.states)
+    judge.table(.StateFlags, told.flags)
+    judge.table(.StateResistance, told.resistance)
+}
+
+fn Judge.take_world_theatres_tables(mut judge: Judge, told: collector.world.theatres.Tables) {
+    judge.table(.FactionTheatres, told.theatres)
+    judge.table(.FactionAdvisors, told.advisers)
+}
+
+fn Judge.take_world_visibility_tables(mut judge: Judge, told: collector.world.visibility.Tables) {
+    judge.table(.SimulationFeatures, told.features)
+    judge.table(.CountryVisibility, told.countries)
+    judge.table(.StateVisibility, told.states)
+    judge.table(.RelationLinks, told.links)
+    judge.table(.CountryWars, told.wars)
+    judge.table(.NavalRegionAccess, told.naval_access)
+    judge.table(.LocalPlayer, told.local_player)
+    judge.table(.LandUnitOrder, told.land_units)
+}
+
+fn Judge.take_world_weather_tables(mut judge: Judge, told: collector.world.weather.Tables) {
+    judge.table(.WeatherRegions, told.regions)
+    judge.table(.WeatherProvinces, told.provinces)
+}

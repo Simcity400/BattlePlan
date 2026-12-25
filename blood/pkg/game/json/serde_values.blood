@@ -245,22 +245,39 @@ impl Serde for [u8; 3] {
     fn write(x: [u8; 3], mut out: str) { write_items<u8>(x, mut out) }
     fn blank() -> [u8; 3] { [0, 0, 0] }
 }
-impl Serde for [u32; 2] {
-    fn read(mut r: Reader, bytes: [u8]) -> [u32; 2] fails { Unread } {
-        let x: Vec<u32> = read_items<u32>(mut r, bytes, 2, "an array of length 2")?
-        [x[0], x[1]]
+impl<T: Serde> Serde for [T; 2] {
+    fn read(mut r: Reader, bytes: [u8]) -> [T; 2] fails { Unread } {
+        open_items(ALONE, mut r, bytes, ARRAY_2)?
+        let x: [T; 2] = [read_item<T>(mut r, bytes, 0, ARRAY_2)?, read_item<T>(mut r, bytes, 1, ARRAY_2)?]
+        close_items(ALONE, mut r, bytes, 2)?
+        x
     }
-    fn write(x: [u32; 2], mut out: str) { write_items<u32>(x, mut out) }
-    fn blank() -> [u32; 2] { [0, 0] }
+    fn write(x: [T; 2], mut out: str) { write_items<T>(x, mut out) }
+    fn blank() -> [T; 2] { [Serde.blank<T>(), Serde.blank<T>()] }
 }
-impl Serde for [f32; 2] {
-    fn read(mut r: Reader, bytes: [u8]) -> [f32; 2] fails { Unread } {
-        let x: Vec<f32> = read_items<f32>(mut r, bytes, 2, "an array of length 2")?
-        [x[0], x[1]]
+priv const ARRAY_2: str = "an array of length 2"
+impl<T: Serde> Serde for [T; 4] {
+    fn read(mut r: Reader, bytes: [u8]) -> [T; 4] fails { Unread } {
+        open_items(ALONE, mut r, bytes, ARRAY_4)?
+        let x: [T; 4] = [read_item<T>(mut r, bytes, 0, ARRAY_4)?, read_item<T>(mut r, bytes, 1, ARRAY_4)?, read_item<T>(mut r, bytes, 2, ARRAY_4)?, read_item<T>(mut r, bytes, 3, ARRAY_4)?]
+        close_items(ALONE, mut r, bytes, 4)?
+        x
     }
-    fn write(x: [f32; 2], mut out: str) { write_items<f32>(x, mut out) }
-    fn blank() -> [f32; 2] { [0.0f32, 0.0f32] }
+    fn write(x: [T; 4], mut out: str) { write_items<T>(x, mut out) }
+    fn blank() -> [T; 4] { [Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>()] }
 }
+priv const ARRAY_4: str = "an array of length 4"
+impl<T: Serde> Serde for [T; 6] {
+    fn read(mut r: Reader, bytes: [u8]) -> [T; 6] fails { Unread } {
+        open_items(ALONE, mut r, bytes, ARRAY_6)?
+        let x: [T; 6] = [read_item<T>(mut r, bytes, 0, ARRAY_6)?, read_item<T>(mut r, bytes, 1, ARRAY_6)?, read_item<T>(mut r, bytes, 2, ARRAY_6)?, read_item<T>(mut r, bytes, 3, ARRAY_6)?, read_item<T>(mut r, bytes, 4, ARRAY_6)?, read_item<T>(mut r, bytes, 5, ARRAY_6)?]
+        close_items(ALONE, mut r, bytes, 6)?
+        x
+    }
+    fn write(x: [T; 6], mut out: str) { write_items<T>(x, mut out) }
+    fn blank() -> [T; 6] { [Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>(), Serde.blank<T>()] }
+}
+priv const ARRAY_6: str = "an array of length 6"
 impl Serde for [f64; 5] {
     fn read(mut r: Reader, bytes: [u8]) -> [f64; 5] fails { Unread } {
         let x: Vec<f64> = read_items<f64>(mut r, bytes, 5, "an array of length 5")?

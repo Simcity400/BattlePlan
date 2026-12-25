@@ -1,0 +1,278 @@
+/// Which owners of a table are read this hour. An owner is a country, a place in the list of countries, or a state.
+///
+/// Many tables are too large to be read whole at every hour. An owner's part of them is read when it is his turn, once in 24 hours, and early when
+/// something says that it has changed: a hook that named him (`collector.timing.Watch`), or a print, a number made of a few fields that are
+/// read of everybody every hour (`Digest`). What an owner has that neither tells of is recorded at his next turn. The
+/// turns are Rust's (`record.tables.slice_active`), and must be: they decide in which hour such a change stands in the recording.
+///
+/// A unit keeps a `Prints` for each such table, and makes a `Selection` every hour:
+///
+///     let selection = Selection.staggered(hour, is_forced)            // or .daily, .hooked
+///     for country in .. { selection.scan(mut prints, country, .Some(print)) }
+///     selection.finish(mut prints, is_whole)                          // whether the walk over the owners saw all
+///     .. read those that `selection.contains` ..
+///     for owner in selection.read_owners() { ranges.push(Range.from_owner<Row>(owner)) }    // for `Keys.tell`
+///
+/// What `Prints` holds is what the last frame says. So when a frame was lost, or the world, `forget` comes (`collector.capture.forget`),
+/// and everybody is read. Rust's `invalidate` marked those whose rows weren't published; here a capture that fails forgets all.
+namespace collector.workers.owners
+
+/// Numbers in order, each once.
+struct OwnerSet { owners: Vec<u32> }
+fn OwnerSet.new() -> OwnerSet { OwnerSet { owners: [] } }
+fn OwnerSet.contains(set: OwnerSet, owner: u32) -> bool {
+    let count = set.owners.len()
+    if count == 0 || owner > set.owners[count - 1] { return false }
+    (try set.owners.binary_search(owner)).is_ok()
+}
+/// False when he was there.
+fn OwnerSet.add(mut set: OwnerSet, owner: u32) -> bool {
+    let count = set.owners.len()
+    if count == 0 || owner > set.owners[count - 1] {
+        set.owners.push(owner)
+        return true
+    }
+    let at = std.slice.partition_point(set.owners) { one => one < owner }
+    if set.owners[at] == owner { return false }
+    // `at` lies inside, so there is a place.
+    set.owners.insert(at, owner) catch { std.NotFound {} => return false }
+    true
+}
+
+/// When an owner's turn is.
+@derive(Copy, Eq)
+priv enum Turns {
+    /// Each in one hour of the day, by his number.
+    Staggered
+    /// All at the first hour of the day.
+    Daily
+    /// Never: only what is told.
+    Hooked
+}
+
+/// Who is read in one hour, and why.
+pub struct Selection {
+    pub hour: i32
+    /// Everybody is read.
+    pub is_whole: bool
+    priv turns: Turns
+    /// Those whose turn it is but whose print says that they needn't be read.
+    priv settled: OwnerSet
+    priv early: OwnerSet
+    priv seen: OwnerSet
+    /// Whether `seen` are all there are.
+    priv has_all: bool
+    /// `.None` until `count_reads`.
+    priv walked: Option<OwnerSet>
+    priv marked: OwnerSet
+}
+
+priv fn Selection.new(hour: i32, is_whole: bool, turns: Turns) -> Selection {
+    Selection { hour, is_whole, turns, settled: OwnerSet.new(), early: OwnerSet.new(), seen: OwnerSet.new(), has_all: false, walked: .None, marked: OwnerSet.new() }
+}
+pub fn Selection.staggered(hour: i32, is_whole: bool) -> Selection { Selection.new(hour, is_whole, .Staggered) }
+pub fn Selection.daily(hour: i32, is_whole: bool) -> Selection { Selection.new(hour, is_whole, .Daily) }
+pub fn Selection.hooked(hour: i32, is_whole: bool) -> Selection { Selection.new(hour, is_whole, .Hooked) }
+
+/// The same owners as `scheduled` had, all of whom it reads this one reads too, and those that `more` lets through besides.
+pub fn Selection.extended(scheduled: Selection, more: u32 -> bool) -> Selection {
+    let selection = Selection.hooked(scheduled.hour, scheduled.is_whole)
+    selection.has_all = scheduled.has_all
+    for owner in scheduled.seen.owners {
+        let _ = selection.seen.add(owner)
+        if scheduled.contains(owner) || more(owner) { selection.select(owner) }
+    }
+    for owner in scheduled.marked.owners { selection.mark(owner) }
+    selection
+}
+
+priv fn Selection.is_turn(selection: Selection, owner: u32) -> bool {
+    match selection.turns {
+        .Staggered => record.tables.slice_active(owner, selection.hour, false)
+        .Daily => game.number.rem_euclid_i32(selection.hour, record.tables.STAGGER_PERIOD) == 0
+        .Hooked => false
+    }
+}
+/// Whether an owner is read.
+pub fn Selection.contains(selection: Selection, owner: u32) -> bool {
+    selection.is_whole || selection.is_turn(owner) && !selection.settled.contains(owner) || selection.early.contains(owner)
+}
+/// Has him read, for a reason of the reader's own.
+pub fn Selection.select(mut selection: Selection, owner: u32) { if !selection.contains(owner) { let _ = selection.early.add(owner) } }
+/// Has him read because a hook told of him.
+pub fn Selection.mark(mut selection: Selection, owner: u32) {
+    let _ = selection.marked.add(owner)
+    selection.select(owner)
+}
+
+/// There is this owner, and this is his print. He is read when it differs from the last one, when he is new, and always when he has none.
+pub fn Selection.scan(mut selection: Selection, mut prints: Prints, owner: u32, print: Option<u64>) {
+    let _ = selection.seen.add(owner)
+    if prints.differs(owner, print) { selection.select(owner) }
+}
+/// The same for a print that vouches as well as a hook does.
+pub fn Selection.scan_marking(mut selection: Selection, mut prints: Prints, owner: u32, print: Option<u64>) {
+    let _ = selection.seen.add(owner)
+    if prints.differs(owner, print) { selection.mark(owner) }
+}
+/// For an owner whose rows the hooks vouch for, but for fields that run on by themselves. `drifts` says whether he has any, and is only asked when
+/// it matters: when he is read, or when nobody knows him yet. Without any he isn't read at his turn, unless a hook has told of him.
+pub fn Selection.scan_lazily(mut selection: Selection, mut prints: Prints, owner: u32, drifts: () -> bool fails E) fails E {
+    if !selection.is_whole && !selection.is_turn(owner) && prints.print(owner).is_some() {
+        let _ = selection.seen.add(owner)
+        return
+    }
+    let is_drifting = drifts()?
+    if !is_drifting && !selection.marked.contains(owner) { let _ = selection.settled.add(owner) }
+    selection.scan(mut prints, owner, .Some(if is_drifting { 1 } else { 0 }))
+}
+/// The walk over the owners is over. `is_complete`: it has seen all there are, so whoever it didn't see is gone. Otherwise everybody is read.
+pub fn Selection.finish(mut selection: Selection, mut prints: Prints, is_complete: bool) {
+    if is_complete {
+        selection.has_all = true
+        prints.keep_only(selection.seen)
+    } else { selection.is_whole = true }
+}
+
+/// Whether there still is such an owner, as far as one can say.
+pub fn Selection.is_there(selection: Selection, owner: u32) -> bool { !selection.has_all || selection.seen.contains(owner) }
+/// Whether anybody is read at all.
+pub fn Selection.reads_any(selection: Selection) -> bool { selection.is_whole || !selection.early.owners.is_empty() || selection.seen.owners.any({ owner => selection.contains(owner) }) }
+/// From now on only those count as read that `note_read` names.
+pub fn Selection.count_reads(mut selection: Selection) { selection.walked = .Some(OwnerSet.new()) }
+pub fn Selection.note_read(mut selection: Selection, owner: u32) { if selection.walked is .Some(_) { selection.add_read(owner) } }
+priv fn Selection.add_read(mut selection: Selection, owner: u32) {
+    let read = std.mem.replace(mut selection.walked, .None) ?? OwnerSet.new()
+    let _ = read.add(owner)
+    selection.walked = .Some(move read)
+}
+/// Whether he was there and has been read.
+pub fn Selection.has_read(selection: Selection, owner: u32) -> bool {
+    if !selection.seen.contains(owner) || !selection.contains(owner) { return false }
+    if selection.walked is .Some(read) { read.contains(owner) } else { true }
+}
+/// All of these, in order.
+pub fn Selection.read_owners(selection: Selection) -> Vec<u32> { [owner for owner in selection.seen.owners if selection.has_read(owner)] }
+pub fn Selection.owners(selection: Selection) -> [u32] from { selection } { selection.seen.owners.view_of() }
+
+/// How it went, for the status.
+@derive(Copy, Eq, std.Json)
+pub struct SelectionReport { pub scanned: u64, pub early: u64, pub marked: u64, pub marked_early: u64, pub carried: u64 }
+pub fn Selection.report(selection: Selection) -> SelectionReport {
+    SelectionReport {
+        scanned: selection.seen.owners.len()
+        early: selection.early.owners.len()
+        marked: selection.marked.owners.len()
+        marked_early: count_of(selection.marked.owners, { owner => !selection.is_turn(owner) })
+        carried: count_of(selection.seen.owners, { owner => !selection.contains(owner) })
+    }
+}
+
+priv fn count_of(owners: [u32], counts: u32 -> bool) -> u64 {
+    let count: u64 = 0
+    for owner in owners { if counts(owner) { count += 1 } }
+    count
+}
+
+/// The last print of every owner of a table. `.None` for one whose print couldn't be read: he is read again.
+pub struct Prints { priv prints: Map<u32, Option<u64>> }
+pub fn Prints.new() -> Prints { Prints { prints: Map.new() } }
+pub fn Prints.forget(mut prints: Prints) { prints.prints.clear() }
+
+/// Takes the new print, and answers whether it says anything new.
+priv fn Prints.differs(mut prints: Prints, owner: u32, print: Option<u64>) -> bool {
+    let is_same = print.is_some() && prints.print(owner) == print
+    if !is_same { prints.prints.insert(owner, print) }
+    !is_same
+}
+pub fn Prints.print(prints: Prints, owner: u32) -> Option<u64> { (try prints.prints.get(owner)).ok() ?? .None }
+/// Replaces the print of an owner whose print could be read this hour.
+pub fn Prints.set(mut prints: Prints, owner: u32, print: u64) { if prints.print(owner).is_some() { prints.prints.insert(owner, .Some(print)) } }
+priv fn Prints.keep_only(mut prints: Prints, seen: OwnerSet) { prints.prints.retain { owner, _print => seen.contains(owner) } }
+
+/// Who a watch has told of since it was asked last, and whether it vouches for all others. For tables whose owners the hooks name by number.
+///
+///     let changed = held.look_at(CHANGES, look, context)
+///     selection.mark_changed(changed)
+///     .. if changed.carries(owner) { what is known of him stands }
+///     .. when the frame is staged: held.stands(look, context)
+pub struct Changed { priv owners: OwnerSet, pub is_certified: bool }
+pub fn Changed.carries(changed: Changed, owner: u32) -> bool { changed.is_certified && !changed.owners.contains(owner) }
+pub fn Changed.count(changed: Changed) -> u64 { changed.owners.owners.len() }
+
+/// The last look whose rows were staged, and what they rested on besides: `context` is a number of the unit's own, such as a digest of a define.
+@derive(Copy, Eq)
+pub struct Certificate { priv look: Option<u32>, priv context: u64 }
+pub fn Certificate.none() -> Certificate { Certificate { look: .None, context: 0 } }
+/// Only once the frame is staged. `look` is that of the capture which has read them.
+pub fn Certificate.stands(mut certificate: Certificate, look: u32, context: u64) { certificate = Certificate { look: .Some(look), context } }
+pub fn Certificate.forget(mut certificate: Certificate) { certificate = Certificate.none() }
+
+pub fn Certificate.look_at(certificate: Certificate, watch: collector.timing.Watch, context: u64) -> Changed needs { collector.timing.Marking } {
+    let keys: Vec<u64> = []
+    let is_vouched = watch.touched(certificate.look ?? 0, mut keys)
+    Changed.of(keys, certificate.look.is_some() && certificate.context == context && is_vouched)
+}
+/// From the numbers themselves. One too large to be an owner is somebody else's, so then nobody vouches.
+pub fn Changed.of(numbers: [u64], is_certified: bool) -> Changed {
+    let changed = Changed { owners: OwnerSet.new(), is_certified }
+    for number in numbers { if number > std.u32.MAX.to_u64() { changed.is_certified = false } else { let _ = changed.owners.add(number.to_u32()) } }
+    changed
+}
+/// Has all of them read, and everybody when nobody vouches for the others.
+pub fn Selection.mark_changed(mut selection: Selection, changed: Changed) {
+    for owner in changed.owners.owners { selection.mark(owner) }
+    if !changed.is_certified { selection.is_whole = true }
+}
+
+/// A number for each owner that stands as long as a second watch tells nothing of him (Rust: the secondary certificate).
+pub struct Standing { priv numbers: Map<u32, u64> }
+pub fn Standing.new() -> Standing { Standing { numbers: Map.new() } }
+/// Drops what doesn't stand any more. Call it before `get`.
+pub fn Standing.renew(mut standing: Standing, changed: Changed) {
+    if !changed.is_certified { standing.numbers.clear() } else { for owner in changed.owners.owners { let _ = standing.numbers.remove(owner) } }
+}
+pub fn Standing.get(standing: Standing, owner: u32) -> Option<u64> { (try standing.numbers.get(owner)).ok() }
+pub fn Standing.set(mut standing: Standing, owner: u32, number: u64) { standing.numbers.insert(owner, number) }
+pub fn Standing.drop(mut standing: Standing, owner: u32) { let _ = standing.numbers.remove(owner) }
+pub fn Standing.forget(mut standing: Standing) { standing.numbers.clear() }
+
+/// A print out of several fields. The number is Rust's (FNV-1a, 64 bits), and stays in the memory of one session.
+@derive(Copy, Eq)
+pub struct Digest { priv state: u64 }
+pub fn Digest.new() -> Digest { Digest { state: 0xcbf2_9ce4_8422_2325 } }
+pub fn Digest.bytes(mut digest: Digest, bytes: [u8]) { for byte in bytes { digest.state = (digest.state ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3) } }
+pub fn Digest.number(mut digest: Digest, number: u64) {
+    let rest = number
+    for _ in 0u32..8 {
+        digest.state = (digest.state ^ (rest & 0xff)).wrapping_mul(0x0100_0000_01b3)
+        rest = rest >> 8
+    }
+}
+pub fn Digest.text(mut digest: Digest, text: [u8]) {
+    digest.number(text.len())
+    digest.bytes(text)
+}
+pub fn Digest.value(digest: Digest) -> u64 { digest.state }
+
+/// A stamp for a list of numbers of each owner: the same as the last time for the same list, and otherwise one that nothing ever had. Rows
+/// that were made from such a list are known by the stamp, so nobody compares the list a second time.
+pub struct Stamps { priv held: Map<u32, StampedList>, priv next: Map<u32, StampedList> }
+priv struct StampedList { stamp: u64, numbers: Vec<u64> }
+pub fn Stamps.new() -> Stamps { Stamps { held: Map.new(), next: Map.new() } }
+pub fn Stamps.stamp(mut stamps: Stamps, owner: u32, numbers: [u64]) -> u64 needs { collector.slots.Native } {
+    let stamp: Option<u64> = .None
+    if stamps.held.get_view(owner) is .Some(held) { if held.numbers.view_of() == numbers { stamp = .Some(held.stamp) } }
+    let given = stamp ?? collector.slots.Slot.CollectorStamps.add(1) + 1
+    stamps.next.insert(owner, StampedList { stamp: given, numbers: numbers.to_vec() })
+    given
+}
+/// The hour is over. Whoever wasn't asked about is forgotten.
+pub fn Stamps.finish(mut stamps: Stamps) {
+    std.mem.swap(mut stamps.held, mut stamps.next)
+    stamps.next.clear()
+}
+pub fn Stamps.forget(mut stamps: Stamps) {
+    stamps.held.clear()
+    stamps.next.clear()
+}

@@ -1,12 +1,16 @@
 Unit M3: pkg/map/hour and pkg/map/layers/run
-commit     the program was built with FRESH=1 at d080503784 on blood/M3, with the joined branch of 9410a25958 (R1, R2, R3 are in it).
-           Everything below ran with it. Behind that commit come two lines of the runner, which the program does not reach, tests, this file
-           and the joined branch of 716542ae2f (R7, C1, C2). With a program of that merge (026ff8eed4) a part was repeated: a 16th of loads8,
-           a 32nd of long8 and of uk8, 66,999 lines equal, 0 differ, and a walk of 47 steps on loads8, 0 wrong
+commit     cells, standings, walk and the layers of the long recordings ran with the program built with `--final` from the sources of
+           5bcde35f6c (joined tree of the map, 9a922d0f43); the layers of the others, two parts of uk8's cells and a sample of layers and walk
+           with that of aa3c7515d8. Between the two lie changes of the runner (numbers of results, `Ground.shows`), of the comparison and the
+           merge of the map tree at e687b17545, which changes nothing in these two folders. The tests ran at 038a17f117, which has the same code
 reference  the exporter `reference cells` at 7270d3776a, and the answers of blood/parity/R3/lines.rs at 19f46a0997
 compiler   the pin of blood/toolchain/pin.toml. Our patched one accepts the whole tree and passes the same tests
-reader     a first reader found five faults and five smaller things (24 December, 22:16). All ten are repaired, each with a test or a
-           comparison that finds it. The repairs were not read by anybody else yet
+reader     three readers. The first found five faults and five smaller things (24 December, 22:16), the second two faults and five smaller
+           things (25 December, 02:30), the third two faults and three smaller things (25 December, 09:30): a refusal that a layer kept although
+           its reason was gone, and tables that were refused until the history had read them. All are repaired. The repairs of the third round
+           were not read by anybody else yet
+rust side  the exporter reads with the app's own reader (recording_format::RecordingFile), lines.rs with recording::Reader, m3_hours.rs steps
+           the app's own HourTables. None of them repeats our reading. reads.py calls nothing: it reads what the layers' source declares
 
 COMPARED, on Boat
 python blood/parity/M3/compare.py cells PROGRAM RECORDING HOURS RUST [PART OF]
@@ -27,17 +31,42 @@ python blood/parity/M3/compare.py cells PROGRAM RECORDING HOURS RUST [PART OF]
     long8      508,702 lines equal, 0 differ, 27,298 withheld with the same standing, in 8 parts
     uk8        509,801 lines equal, 0 differ, 26,199 withheld with the same standing, in 8 parts
     Nothing was left to the file by a history that should have held it: the comparison fails when it is
+    Two of uk8's eight parts were ended from outside (signal 9) in the whole run, before they had compared anything. Repeated with the last program
+    both are equal. What ended them nobody saw; it is not our memory: 749 and 603 MB at the most, 750 and 598 with the program before this repair
 python blood/parity/M3/compare.py standings PROGRAM RECORDING HOURS RUST
     133,670 lines equal, 0 differ, 0 not answered, on fixture6, open8, loads8, fixture8, long6, long8 and uk8: how every table
     stands, how many rows it has, when it and each owner's part was read last, and how many rows of a log were born in the hour.
     80 lines are left to the typed rows (CountryFactories.sinks), which the Rust app refuses
 python blood/parity/M3/compare.py walk PROGRAM RECORDING SEED STEPS
-    879 steps along every branch of loads8, open8, fixture8, joined7, long8, uk8 and spain1 (format 1), 238 of them into another run
-    and 43 into a gap: 1,327,729,247 cells of the history compared with the file, 44,693,908 differences and 491,910 ticking rows
-    compared with a plain look at every cell, every table that goes into a gap told as gone, and 26,415 times a table that says that
-    nothing in it changed between two hours held to it. 0 wrong. This compares the history with the file, not with Rust
+    2,810 steps along every branch of loads8 (twice), open8, fixture8, joined7, main7, long8, long6, uk8 (twice), spain1 (format 1),
+    damaged-fixture8 (three times), damaged-long8 and damaged-uk8, 850 of them into another run and 105 into a gap: 6,648,478,193 cells of the
+    history compared with the file, 96,584,065 differences and 2,934,649 ticking rows compared with a plain look at every cell,
+    113,617 times a table that says that nothing in it changed held to it. 0 wrong. Logs are in it, each hour is shown, then the
+    one before it, then it again, and some tables are held in part
+    In each of them, new: the first moments of a recording that was only just opened. The first picture at both ends of every run, then both ends
+    of that run and of the next one with a history that has read nothing more and knows every second table only: each cell against a fresh
+    read, and against a whole history what every table says, its rows, their keys, when each was born and when the table was read last
+    This compares ours with the file, not with Rust
+python blood/parity/M3/compare.py layers PROGRAM RECORDING SEEDS STEPS [OTHER]
+    21,180 turns with made-up layers that ask in every way a layer can: 190,834 built, 71,165 results kept and 42,930 refusals. New: it begins
+    with the first picture, which names every table, those of half of the columns or none; the runs, then half of the columns, then all come
+    while it goes on (1,117 times); and each result is held to a build from nothing out of a history that had everything from the start. So a
+    wrong row number, birth, reading or refusal of the first moments is found as well as a result that is kept too long. In the 20,580 turns of the
+    last program no result ever had the number (`version`) of another one. In them 1,644 times the recording had grown, 1,629
+    other sets of layers, 3,212 other options, a second recording in the same view, halves in either order. 0 wrong
+the sample with the last program
+    layers: 180 turns, 1593 built, 797 kept, 604 refused, 0 gaps, 9 joins, 0 times grown, 14 other sets, 25 other options, 0 wrong
+    layers: 180 turns, 1980 built, 464 kept, 738 refused, 33 gaps, 9 joins, 0 times grown, 14 other sets, 25 other options, 0 wrong
+    walk: 33 steps, 7 into another run, 24 into a gap; 18322659 cells compared; 198580 differences, 2916 ticking; 1189 times a table without a change; 0 wrong
+    walk: 30 steps, 8 into another run, 3 into a gap; 4830 cells compared; 4 differences, 18 ticking; 1404 times a table without a change; 0 wrong
+    layers: 120 turns, 1171 built, 433 kept, 78 refused, 0 gaps, 6 joins, 0 times grown, 6 other sets, 18 other options, 0 wrong
+    walk: 18 steps, 0 into another run, 3 into a gap; 11793724 cells compared; 18747 differences, 62856 ticking; 902 times a table without a change; 0 wrong
+    walk: 21 steps, 0 into another run, 3 into a gap; 11260869 cells compared; 74436 differences, 27365 ticking; 1087 times a table without a change; 0 wrong
+    layers: 600 turns, 4579 built, 2857 kept, 1321 refused, 0 gaps, 49 joins, 0 times grown, 47 other sets, 85 other options, 0 wrong
+    layers: 1200 turns, 9688 built, 5197 kept, 7034 refused, 0 gaps, 96 joins, 0 times grown, 97 other sets, 181 other options, 0 wrong
+    layers: 2400 turns, 22768 built, 7055 kept, 2584 refused, 0 gaps, 103 joins, 273 times grown, 201 other sets, 364 other options, 0 wrong
 python blood/parity/M3/reads.py --check
-    33 layers, 504 columns and 167 tables with whole rows: as the Rust app declares them
+    34 layers, 520 columns and 154 tables with whole rows: as the Rust app declares them (this and the lists come with the joined map tree)
 
 NOT LIKE IN THE RUST APP, on purpose
     Where a table was not recorded at an hour the Rust app goes on showing the rows of an earlier hour. Ours refuses it by name
@@ -45,18 +74,22 @@ NOT LIKE IN THE RUST APP, on purpose
     limitations is open (`MapOptions.report`) the vision is read from every height, so that the list has the lines of the Rust app
 
 WRONG VALUES
-112, each in the code of this unit, all found: 51 in the first round (18 by `cells` and `standings` on loads8 and long8, 2 by `walk`,
-31 by the unit tests), 61 in the second, all by the unit tests, two of them also by `walk` on loads8 (a gap that changes nothing, a last
-change that is told too early). Nine of the first round and six of the second were found only by tests written because they had been missed.
+167, each in the code of this unit: 51 in the first round, 61 in the second, 41 in the third and 14 in this one (the rows or the notes of another
+run are believed, a session that nobody has read is not looked up, nobody says that rows are not known, a layer keeps the numbers that
+the view gave, rows that are counted otherwise are compared by number, hours that came since are answered from the history, births are counted
+from the hour before, the view keeps its rows for ever, the other view learns nothing, a changed column counts only when it is the first, a layer that returns
+begins behind the layers that are there, nothing is shown over the seam).
+All are found; four of all only by checks widened because they had missed them, the one with the changed column among them.
+In the comparison program: `layers` finds the code from before this repair (631 wrong on loads8, 467 on joined7 with main7), the rows of another
+run (31 and 9), births an hour off (329 on loads8) and the notes of another run (2 on loads8). `walk` finds the old code (565 wrong on loads8) and
+the rows of another run (14). A history that speaks over what the file said of a damaged table is NOT found by `walk`, only by two unit tests.
 All were compiled in, none was switched on inside a finished program.
 
 TESTS
-python tools/blood.py test pkg/map
-    ok listed=0 picked=42 executed=42 passed=42 failed=0 skipped=0 refused=0
-Also with PATCHED=1 and --guard, and all but the newest of them with BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic.
-check of the whole tree: ok at d080503784 with both compilers. With R7 merged it refuses seven definitions of pkg/content/units (C5):
-`world.controller(..)` can mean functions of record.derive as well. Written `MoveWorld.controller(world, ..)` the whole tree is ok (tried
-in another worktree; the patch is with the lead). pkg/map, its tests and the program build without it. lint: advice only.
+python tools/blood.py test pkg/map/hour pkg/map/layers/run
+    ok listed=0 picked=61 executed=61 passed=61 failed=0 skipped=0 refused=0
+Also with PATCHED=1, with --guard, and with BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic.
+check of the whole tree: ok with both compilers.
 
 THE COLUMNS NEAR THE GROUND, by the design that was chosen (notes/proof-drag.md, section 0)
     They are held like the far ones, with a full state after changes that weigh four states, filled beside the first pictures.
@@ -65,18 +98,18 @@ THE COLUMNS NEAR THE GROUND, by the design that was chosen (notes/proof-drag.md,
         uk8    31,094,272 changes in 199,204,549 bytes, limit 210 MB
     With the raw columns that the findings replace, as every recording has them today: long8 388.9 MB (first round)
 
-WHAT IT COSTS, rough, on Boat machines that others use as well; only the ratios of one run say something
-    A loop over a table (`loops`, 106 far columns with 1,000 rows and more, long8 and uk8, 41 rounds, percent of the bare codes with
-    their book, middle and worst): `of_rows` over the rows that are there 13 and 86, `value` alone 146 and 278, `holds` with `value` 272
-    and 496. Which rows are there is asked once a table, for 0.5 to 0.9 ns a row in the large ones
-    Looking for news where there are none (`followed`, long8 with its near columns): 0 epochs, 0 keys, 0 joints, 0.2 to 0.4 ms
-    An hour out of the history against the program of the first round (ten pairs, order swapped): 0.79 to 1.31 times, middle 1.05
+WHAT IT COSTS beside the Rust app: the table in M3.toml. Besides that
+    A loop over a table (`loops`, 106 far columns with 1,000 rows and more, percent of the bare codes with their book, middle and worst):
+    `of_rows` over the rows that are there 13 and 86, `value` alone 146 and 278, `holds` with `value` 272 and 496
+    An hour out of the history against the program of the round before (ten pairs, order swapped, long8 far): 0.81 to 1.67 times, middle 1.05
 
 LEFT OPEN
+    THE FIRST MOMENTS ARE SLOWER THAN IN THE RUST APP, a blocking point of P2 and H1: until the far columns are in memory each step reads the
+    file (the rows in M3.toml). Exact, but not the drag that is wanted. The first hour itself takes 1.39 times Rust's near the ground on long8
     The fill of the near columns takes about twice the work that is allowed. Unit P2 writes the one-pass reader for it and the findings
     (section map-looks)
     Until the near columns have joined, a camera near the ground reads them from the file: exact, but too slow for a drag
-    The 34 layers and map.world.World are stubs of their own units. So `Layers.build` ran only with layers that refuse, and the waves
-    with pretended ones; the report's order is taken from limitations.rs by reading and held by a test, not compared with its text
+    The 34 layers are stubs of their own units here. So `Layers.build` ran only with layers that refuse, and
+    `Layers.build_with`, which shares all but the threads with it, with made-up ones; the report's order is taken from limitations.rs by reading and held by a test, not compared with its text
     Following a recording that grows was tested on the made one of 112 commits, not on a real one: none is kept with its commits
-speed: not timed, but for the rough figures above
+speed: the ratios to Rust are in M3.toml. A frame of a drag was not timed, so the goal of 4 ms is not shown

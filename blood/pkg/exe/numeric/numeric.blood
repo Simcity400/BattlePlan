@@ -25,6 +25,7 @@ priv fn documented(scope: Scope) -> exe.program.Hashed {
 @derive(Copy, Eq)
 pub enum Identity {
     Scope { scope: Scope, ordinal: u32, handler_rva: u32 }
+    /// In the native Linux game a callback is no class: `vtable_rva` is then the description of its type.
     Callback { vtable_rva: u32, value_reader_rva: u32, input_reader_rva: u32 }
 }
 

@@ -23,28 +23,56 @@ pub struct Compiled {
     pub joins: bool
 }
 
-priv fn half_of(move raw: Vec<u8>, text: StageText) -> Half fails { ShaderFault } {
-    let clock = clock_of(Spirv.read(raw)?, [], .None)
-    let spirv = Spirv.read(direct3d_numbers(raw)?)?
+priv fn half_of(answer: Answer, text: StageText) -> Half fails { ShaderFault } {
+    let written = Spirv.read(answer.words)?
+    let clock = clock_of(written, [], .None)
+    let spirv = Spirv.of(written.numbered()?)?
     let facts = spirv.facts(text.stage, text.declared)?
-    let key = std.crypto.sha256(raw)
-    Half { raw, spirv, facts, clock, key }
+    Half { raw: answer.words.clone(), spirv, facts, clock, key: answer.hash }
 }
 
-/// Both stages of a technique from the store, with all that is known of them worked out anew at each call. Its refusals name the effect and the technique, as the Rust app's do.
-pub fn Store.technique(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+/// A stage and the name it has in the store.
+struct Named {
+    name: Name
+    half: Half
+}
+
+/// Both stages of a technique from the store, whose texts are put together at each call. Its refusals name the effect and the
+/// technique, as the Rust app's do.
+pub fn Store.technique(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } { store.both(program, technique, defines, .None, .None)?.0 }
+
+/// The same with the names of the stages. `vertex` and `pixel` are what `Store.asked` has of the texts.
+fn Store.both(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let own = "effect ${game.text.quoted(program.effect)}, technique ${game.text.quoted(technique.name)}: "
-    store.both(program, technique, defines) catch { ShaderFault { why } => fail ShaderFault { why: if why.starts_with(own) { why } else { "$own$why" } } }
+    store.put_together(program, technique, defines, vertex, pixel) catch { ShaderFault { why } => fail ShaderFault { why: if why.starts_with(own) { why } else { "$own$why" } } }
 }
 
-priv fn Store.both(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
-    let vertex_text = stage_text(program, technique, .Vertex, defines)?
-    let vertex = half_of(store.answer(vertex_text)?, vertex_text)?
-    let pixel_text = stage_text(program, technique, .Pixel, defines)?
-    let pixel = half_of(store.answer(pixel_text)?, pixel_text)?
-    check_link(vertex.spirv, pixel.spirv)?
-    let joins = vertex.facts.independent && pixel.facts.independent
-    Compiled { name: "${program.effect}:${technique.name}", vertex, pixel, joins }
+priv fn Store.put_together(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let first = store.stage(program, technique, .Vertex, defines, vertex)?
+    let second = store.stage(program, technique, .Pixel, defines, pixel)?
+    check_link(first.half.spirv, second.half.spirv)?
+    let joins = first.half.facts.independent && second.half.facts.independent
+    (Compiled { name: "${program.effect}:${technique.name}", vertex: first.half, pixel: second.half, joins }, [first.name, second.name])
+}
+
+/// One stage. What was asked before needs no text as long as its answer is there.
+priv fn Store.stage(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, stage: Stage, defines: [str], asked: Option<StageText>) -> Named needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    if asked is .Some(text) { if store.half(text)? is .Some(known) { return known } }
+    let text = stage_text(program, technique, stage, defines)?
+    let _ = store.whole_answer(text)?
+    store.half(text)? ?? fail ShaderFault { why: "${stage.name()}: the compiler's answer is gone" }
+}
+
+/// The stage of a text whose answer the store has, understood once for all techniques that have it.
+priv fn Store.half(store: Store, text: StageText) -> Option<Named> needs { std.sys.Fs } fails { ShaderFault } {
+    let .Some(key) = store.link(text.key) else { return .None }
+    let name = Name.of(key)
+    if store.halves.with({ mut halves => halves.lookup(name) }) is .Some(half) { return .Some(Named { name, half: half.clone() }) }
+    let .Some(found) = store.found(text) else { return .None }
+    let .Ok(answer) = found else { return .None }
+    let half = half_of(answer, text)?
+    store.halves.with { mut halves => halves.insert(name, half.clone()) }
+    .Some(Named { name, half })
 }
 
 pub fn Compiled.half(compiled: Compiled, stage: Stage) -> view Half from { compiled } { if stage == .Vertex { compiled.vertex } else { compiled.pixel } }

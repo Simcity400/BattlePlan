@@ -17,6 +17,7 @@ answers = { since = "008bba4279", with = ["--hours", "--game", "--user", "--cach
 draw = { since = "c8bd4612a6", with = [] }
 texts = { since = "c8bd4612a6", with = ["--hours", "--game", "--user", "--cache", "--only"] }
 viewer = { since = "c8bd4612a6", with = ["--dump", "--hour", "--free-camera", "--width", "--height", "--layers", "--no-water", "--no-trees", "--no-shadows", "--postfx", "--fog", "--day-night", "--game-dir", "--user-dir"] }
+navy = { since = "5cab099c3a", with = [] }
 
 [program.19f46a0997]
 "battleplan.exe" = "6b7f02dc61d36e7db1b9de7037d2d7564d92e60e44141ff219eb3e8a38303bbd"

@@ -50,15 +50,22 @@ fn Spirv.hand_out(move spirv: Spirv) -> Spirv fails { ShaderFault } {
     own.write_at_ends()
     for i in 0..own.edit.from.count() {
         if own.blocks.place[i] == 0 { continue }
-        let words = own.edit.changed.lookup(i) ?? own.edit.from.at(i).to_vec()
-        let moved = false
-        for at in own.edit.from.read_places(i) {
-            let id = own.known_in(words[at], own.blocks.read_in(words, at, i))?
-            if id == words[at] { continue }
+        let changed: Option<Vec<u32>> = .None
+        let opcode = own.edit.from.opcode(i)
+        for at in 1..own.edit.from.at(i).len() {
+            if !is_read(opcode, at) { continue }
+            let old = own.edit.from.at(i)[at]
+            let block = own.blocks.read_in(own.edit.from.at(i), at, i)
+            let id = own.known_in(old, block)?
+            if id == old { continue }
+            let words = if changed is .Some(own_words) { own_words.clone() } else { own.edit.changed.lookup(i) ?? own.edit.from.at(i).to_vec() }
             words[at] = id
-            moved = true
+            // A part of a value may stand here twice, once for those further out.
+            let length = own.edit.from.at(i).len()
+            if words.len() > length { words[at + length] = id }
+            changed = .Some(words)
         }
-        if moved { own.edit.changed.insert(i, words) }
+        if changed is .Some(words) { own.edit.changed.insert(i, words.clone()) }
     }
     own.begin_blocks()
     let HandingOut { edit, .. } = move own
@@ -124,7 +131,7 @@ priv fn Spirv.blocks(spirv: Spirv) -> Blocks {
 
 /// The block in which the instruction at `i` reads the value at the place `at` of its words: a value that depends on where the program
 /// came from is read at the end of the block it came from.
-priv fn Blocks.read_in(blocks: Blocks, words: Vec<u32>, at: u64, i: u64) -> u32 { if words[0] & 0xffff == PHI { words[at + 1] } else { blocks.place[i] } }
+priv fn Blocks.read_in(blocks: Blocks, words: [u32], at: u64, i: u64) -> u32 { if words[0] & 0xffff == PHI { words[at + 1] } else { blocks.place[i] } }
 
 /// Whether the text has a name in one block for what another one makes.
 priv fn Blocks.sees(blocks: Blocks, from: u32, made: u32) -> bool {
@@ -166,13 +173,14 @@ priv fn blocks_before(next: Map<u32, Vec<u32>>, head: u32, out: u32) -> Set<u32>
 /// where it stands when it has a name in the text.
 priv fn HandingOut.write_at_ends(mut own: HandingOut) {
     let numbers = own.edit.from.makers.len()
-    let (uses, near): (Vec<u32>, Vec<u32>) = (Vec.filled(numbers, 0u32), Vec.filled(numbers, 0u32))
+    let (uses, near): (Vec<u32>, Vec<u32>) = (own.edit.from.count_uses(own.edit.from.code), Vec.filled(numbers, 0u32))
     let (far, seen): (Vec<u32>, Set<u32>) = ([], Set.new())
     for i in 0..own.edit.from.count() {
         if own.blocks.place[i] == 0 { continue }
-        for id in own.edit.from.read_in_order(i) { uses[id.to_u64()] += 1 }
-        let words = own.edit.from.at(i).to_vec()
-        for at in own.edit.from.read_places(i) {
+        let words = own.edit.from.at(i)
+        let opcode = words[0] & 0xffff
+        for at in 1..words.len() {
+            if !is_read(opcode, at) { continue }
             let id = words[at]
             let made = own.made_in(id)
             if made == 0 { continue }
@@ -251,10 +259,11 @@ priv fn HandingOut.again_behind(mut own: HandingOut, k: u64, id: u32) -> u32 fai
     let (words, out) = (own.edit.from.making(id).to_vec(), own.loops[k].out)
     let opcode = words[0] & 0xffff
     if opcode != LOAD && opcode != CHAIN && opcode != CHAIN_IN_BOUNDS && opcode != COPY { fail ShaderFault { why: "a picture or a place in memory that a loop chooses is read behind it" } }
-    if own.edit.from.maker(id) is .Some(i) { for at in own.edit.from.read_places(i) {
+    for at in 1..words.len() {
+        if !is_read(opcode, at) { continue }
         let known = own.known_in(words[at], out)?
         words[at] = known
-    } }
+    }
     let new = own.edit.id()
     own.handed.insert((k, id), new)
     words[2] = new

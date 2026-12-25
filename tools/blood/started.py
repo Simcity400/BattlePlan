@@ -44,6 +44,10 @@ class Programs:
             raise
         return subprocess.CompletedProcess(command, program.returncode, said, wrong)
 
+    def worked(self):
+        """The seconds of a processor that they have used so far, those that have ended included. Known on Windows only; elsewhere 0."""
+        return self.job.usage()[0] if self.job is not None else 0
+
     def end(self):
         """Ends whatever of it still runs, and says whether nothing is left."""
         if self.job is not None:

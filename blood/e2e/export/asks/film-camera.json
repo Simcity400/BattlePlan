@@ -1,0 +1,16 @@
+{
+ "about": "A film with a camera that is told where to go starts at its first place, and a crop belongs to a camera that stands still",
+ "from": ["export_map.rs a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_whole_map"],
+ "drawn": true,
+ "folders": {"world": "map-world"},
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", "--size", "320x180", "--date-stamp", "off", "--data", "$(run)/profile", "--camera", "16,16,60", "--out", "$(run)/fixed.gif"]],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", "--size", "320x180", "--date-stamp", "off", "--data", "$(run)/profile", "--camera", "32,32,120", "--out", "$(run)/whole.gif"]],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", "--size", "320x180", "--date-stamp", "off", "--data", "$(run)/profile", "--framing", "0:16,16,60", "--out", "$(run)/told.gif"]],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", "--size", "320x180", "--date-stamp", "off", "--data", "$(run)/profile", "--framing", "0:16,16,60", "--crop", "0.25,0.25,0.5,0.5", "--out", "$(run)/cropped.gif"]],
+  {"check": ["raw(run + '/fixed.gif') != raw(run + '/whole.gif') and raw(run + '/fixed.gif') == raw(run + '/told.gif') == raw(run + '/cropped.gif')"]}
+ ]
+}

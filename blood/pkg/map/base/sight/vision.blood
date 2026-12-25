@@ -111,7 +111,7 @@ pub struct Vision {
     beyond: Vec<(u64, Option<u32>)>
 }
 
-priv const FOG_TABLES: [record.tables.Table; 5] = [.UnitIntel, .CountryVisibility, .CountryIntel, .StateVisibility, .RadarCoverage]
+const FOG_TABLES: [record.tables.Table; 5] = [.UnitIntel, .CountryVisibility, .CountryIntel, .StateVisibility, .RadarCoverage]
 
 /// What `Vision.read` looks at, besides what the rules of `record.derive.visibility` do, and with fog also `FOG_READS`.
 pub const VISION_READS: [record.derive.Reads; 6] = [
@@ -137,6 +137,14 @@ priv fn intel_of(lanes: Option<Vec<(u32, i64)>>, slot: u32) -> Option<i64> {
 priv fn holds(slots: Vec<u32>, slot: u32) -> bool {
     let at = slots.view_of().partition_point({ own => own < slot })
     at < slots.len() && slots[at] == slot
+}
+
+/// A vision before its first hour.
+pub fn Vision.nothing() -> Vision {
+    Vision {
+        ours: 0, resolution: .Recorded, fog: false, undecided: .None, shares: [], wars: [], relations_gap: .None, levels: [], unit_modifier: 0, provinces: [], visibility_gap: .None
+        landing: [], truncated: [], air_intel: .None, air_defines: .None, navy_intel: .None, naval_defines: .None, air_access: .None, controllers: [], beyond: []
+    }
 }
 
 /// `viewer` comes from `resolve`, `slots` are the countries of the hour. `fog` is what the files say, or why it could not be read.
@@ -210,13 +218,13 @@ priv fn Vision.read_units(mut seen: Vision, frame: record.derive.Frame, links: r
         .Complete => {}
     }
     if frame.table(.UnitIntel) is .Some(held) && held.stand.has_rows() {
-        let (viewers, levels) = (held.numbers(frame.hour, "viewer")?, held.numbers(frame.hour, "level")?)
+        let (viewers, levels) = (held.column(frame.hour, "viewer")?, held.column(frame.hour, "level")?)
         // The rows stand by unit and then by place: the last 32 bits of the key. The first of ours counts.
         for at in 0..viewers.len() {
-            if viewers[at].to_u32() != seen.ours { continue }
+            if viewers.number(at).to_u32() != seen.ours { continue }
             let unit = held.keys[at].high << 32 | held.keys[at].low >> 32
             if !seen.levels.is_empty() && seen.levels[seen.levels.len() - 1].0 == unit { continue }
-            seen.levels.push((unit, levels[at].to_i8()))
+            seen.levels.push((unit, levels.number(at).to_i8()))
         }
     }
     let modifiers: Option<Vec<record.tables.domains.presentation.CountryVisibilityRow>> = frame.whole()?
@@ -292,7 +300,7 @@ pub fn Vision.revealed_provinces(seen: Vision) -> u64 {
 /// How well each province is seen, unless there is no fog or nobody knows.
 pub fn Vision.province_fog(seen: Vision) -> Option<[Option<u8>]> from { seen } { if seen.fog && seen.visibility_gap is .None { .Some(seen.provinces) } else { .None } }
 
-priv fn Vision.held_byte(seen: Vision, province: u32) -> Option<u8> { if province.to_u64() < seen.provinces.len() { seen.provinces[province.to_u64()] } else { .None } }
+fn Vision.held_byte(seen: Vision, province: u32) -> Option<u8> { if province.to_u64() < seen.provinces.len() { seen.provinces[province.to_u64()] } else { .None } }
 pub fn Vision.province_byte(seen: Vision, province: u32) -> Option<u8> { if seen.fog { seen.held_byte(province) } else { .Some(255) } }
 pub fn Vision.sees_province_object(seen: Vision, province: u32, always_shown: bool) -> Option<bool> {
     if always_shown { return .Some(true) }
@@ -344,13 +352,13 @@ pub fn Vision.at_war_proven(seen: Vision, slot: u32) -> bool fails { SharingUnkn
 priv fn Vision.in_full(seen: Vision, owner: u32) -> bool { !seen.fog || owner == seen.ours || seen.undecided is .Some(_) }
 priv fn Vision.is_detection_known(seen: Vision, unit: u64, owner: u32) -> bool { holds(seen.shares, owner) || find(seen.levels, unit) is .Some(_) || !seen.truncated.contains("UnitIntel") }
 priv fn Vision.detection(seen: Vision, unit: u64, owner: u32) -> i8 { if holds(seen.shares, owner) { 3 } else { find(seen.levels, unit) ?? 0 } }
-priv fn land_ladder(level: i8) -> u16 { if level >= LAND_FULL_LEVEL { FULL_VISIBILITY } else if level >= LAND_SEEN_LEVEL { SHOWN_VISIBILITY } else { 0 } }
+fn land_ladder(level: i8) -> u16 { if level >= LAND_FULL_LEVEL { FULL_VISIBILITY } else if level >= LAND_SEEN_LEVEL { SHOWN_VISIBILITY } else { 0 } }
 priv fn Vision.land_byte(seen: Vision, unit: u64, owner: u32, province: u32) -> u16 {
     let ladder = land_ladder(seen.detection(unit, owner))
     let own = seen.held_byte(find(seen.landing, unit) ?? province) ?? 0
     unit_byte(std.num.max(ladder, own.to_u16()), seen.unit_modifier)
 }
-priv fn sight_of(own: u16) -> Sight { if own >= FULL_VISIBILITY { .Full } else if own >= SHOWN_VISIBILITY { .Partial } else { .None } }
+fn sight_of(own: u16) -> Sight { if own >= FULL_VISIBILITY { .Full } else if own >= SHOWN_VISIBILITY { .Partial } else { .None } }
 
 /// How much is seen of a division of `owner` in `province`. What nobody can tell is shown.
 pub fn Vision.sees_land(seen: Vision, unit: u64, owner: u32, province: u32) -> Sight {
@@ -365,9 +373,9 @@ pub fn Vision.land_byte_known(seen: Vision, unit: u64, owner: u32, province: u32
 pub fn Vision.sees_navy(seen: Vision, unit: u64, owner: u32) -> Sight { sight_of(seen.navy_byte(unit, owner)) }
 pub fn Vision.navy_byte(seen: Vision, unit: u64, owner: u32) -> u16 {
     if seen.in_full(owner) || !seen.is_detection_known(unit, owner) { return 255 }
-    let level = seen.detection(unit, owner)
-    unit_byte(if level >= NAVAL_FULL_LEVEL { 250 } else if level >= NAVAL_SEEN_LEVEL { 150 } else if level == 1 { 100 } else { 0 }, seen.unit_modifier)
+    navy_byte_of(seen.detection(unit, owner), seen.unit_modifier)
 }
+fn navy_byte_of(level: i8, modifier: i64) -> u16 { unit_byte(if level >= NAVAL_FULL_LEVEL { 250 } else if level >= NAVAL_SEEN_LEVEL { 150 } else if level == 1 { 100 } else { 0 }, modifier) }
 pub fn Vision.navy_byte_known(seen: Vision, unit: u64, owner: u32) -> Option<u16> { if seen.in_full(owner) || seen.is_detection_known(unit, owner) { .Some(seen.navy_byte(unit, owner)) } else { .None } }
 
 /// Whether a battle of these countries is seen. `missing` names what is not known of who takes part.

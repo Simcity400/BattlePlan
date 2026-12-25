@@ -6,6 +6,7 @@
 
 #define ALONE static __declspec(noinline)
 enum { AHEAD = 16, LINES = 32, LINE = 64 };
+#define USER_END (1ull << 47)
 
 typedef struct { uint64_t from, length; } Part;
 
@@ -47,6 +48,8 @@ static inline void copy(uint8_t *to, const uint8_t *from, uint64_t length) {
         case 4: memcpy(to, from, 4); break;
         case 8: memcpy(to, from, 8); break;
         case 16: memcpy(to, from, 16); break;
+        case 24: memcpy(to, from, 24); break;
+        case 32: memcpy(to, from, 32); break;
         default: memcpy(to, from, length); break;
     }
 }
@@ -92,6 +95,51 @@ uint64_t engine_copy_rows(const uint64_t *objects, size_t count, const Part *par
     __try { copy_rows(&rows); }
     __except (refused(GetExceptionInformation()->ExceptionRecord, &rows)) { }
     return rows.whole;
+}
+
+typedef struct { uint64_t address; uint32_t start, length; } Span;
+typedef struct {
+    const Span *spans;
+    size_t count;
+    uint8_t *to;
+    size_t room;
+    volatile size_t whole;
+} Spans;
+
+static inline int is_readable(const Spans *all, const Span *span) {
+    return span->address - 1 < USER_END - span->length && span->start <= all->room && span->length <= all->room - span->start;
+}
+static inline void hint_span(const Span *span) {
+    _mm_prefetch((const char *)(uintptr_t)span->address, _MM_HINT_T0);
+    _mm_prefetch((const char *)(uintptr_t)(span->address + span->length - 1), _MM_HINT_T0);
+}
+
+ALONE void copy_spans(Spans *all) {
+    for (size_t i = 0; i < all->count; i++) {
+        const Span *span = &all->spans[i];
+        if (i + AHEAD < all->count) hint_span(span + AHEAD);
+        if (!is_readable(all, span)) return;
+        copy(all->to + span->start, (const uint8_t *)(uintptr_t)span->address, span->length);
+        all->whole = i + 1;
+    }
+}
+
+static int span_refused(const EXCEPTION_RECORD *fault, const Spans *all) {
+    DWORD code = fault->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) return EXCEPTION_CONTINUE_SEARCH;
+    if (fault->NumberParameters < 2 || all->whole >= all->count) return EXCEPTION_CONTINUE_SEARCH;
+    uint64_t at = fault->ExceptionInformation[1];
+    const Span *span = &all->spans[all->whole];
+    if (at != UINT64_MAX && at - span->address >= span->length) return EXCEPTION_CONTINUE_SEARCH;
+    if (code == STATUS_GUARD_PAGE_VIOLATION) guard_again(at);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+uint64_t engine_copy_spans(const Span *spans, size_t count, uint8_t *to, size_t room) {
+    Spans all = {spans, count, to, room, 0};
+    __try { copy_spans(&all); }
+    __except (span_refused(GetExceptionInformation()->ExceptionRecord, &all)) { }
+    return all.whole;
 }
 
 void engine_hint(uint64_t address, uint64_t length) {

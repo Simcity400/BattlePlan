@@ -1,0 +1,22 @@
+namespace collector.observe.changes.relations
+
+priv const STATUS: u64 = 0x10000
+priv fn thinks(opinion: i32) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(STATUS + engine.country.RelationStatus.OPINION.offset, opinion.to_u32())
+    made.image()
+}
+
+test "an opinion worked out anew is touched only when it is another one" {
+    provide { collector.timing.Marking, collector.slots.Native } {
+        let look = collector.observe.changes.begin([OPINIONS])
+        let cases: [(Option<i32>, Option<i32>, bool); 4] = [(.Some(-5), .Some(-5), false), (.Some(-5), .Some(6), true), (.None, .Some(6), true), (.Some(6), .None, true)]
+        for (before, after, is_touched) in cases {
+            let call = collector.observe.changes.call_of(.RecomputeOpinion, [STATUS])
+            provide { engine.memory.Memory.Recorded(if before is .Some(opinion) { thinks(opinion) } else { engine.memory.Image.new([]) }) } { assert recompute_opinion_before(mut call) }
+            provide { engine.memory.Memory.Recorded(if after is .Some(opinion) { thinks(opinion) } else { engine.memory.Image.new([]) }) } { assert recompute_opinion_after(mut call) }
+            assert collector.observe.changes.taken(OPINIONS, mut look) == (if is_touched { [STATUS] } else { [] })
+        }
+        collector.observe.changes.end([OPINIONS])
+    }
+}

@@ -172,7 +172,7 @@ pub fn CommandTables.decode(program: exe.program.Program) -> CommandTables fails
         let fields = target_fields(target)
         if !fields.is_empty() {
             let permission = slot(program, vtable, permission_slot)?
-            if !confirmed.contains(permission) { confirmed.insert(permission, operand_offsets(program, permission)) }
+            if !confirmed.contains(permission) { confirmed.insert(permission, operand_offsets(program, permission, .RCX)) }
             for field in fields {
                 let is_read = if confirmed.get_view(permission) is .Some(read) { read.contains(field.to_i64()) } else { false }
                 if !is_read { fail invalid("command owner operands unconfirmed: $name") }

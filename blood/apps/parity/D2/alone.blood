@@ -384,6 +384,7 @@ pub fn check_alone(ask: wgpu.CardAsk, seeds: u64) -> u64 needs { Playing, glyph.
     full_letters(mut card, mut ring, text, mut wrong)?
     other_grounds(mut card, mut ring, text, mut wrong)?
     five_blurs(mut card, mut ring, text, mut wrong)?
+    foreign_pipeline(mut card, mut ring, text, mut wrong)?
     // The last: it ends the card.
     second_picture(mut card, mut ring, text, mut wrong)?
     wrong
