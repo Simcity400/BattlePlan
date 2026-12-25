@@ -7,8 +7,7 @@ priv const CROSS: u32 = 68
 priv const NORMALIZE: u32 = 69
 
 /// The numbers of a constant float or vector of floats.
-fn Spirv.floats_of(
-spirv: Spirv, id: u32) -> Option<Vec<f32>> {
+fn Spirv.floats_of(spirv: Spirv, id: u32) -> Option<Vec<f32>> {
     let words = spirv.making(id)
     if words.is_empty() { return .None }
     let (ty, opcode) = (words[1], words[0] & 0xffff)

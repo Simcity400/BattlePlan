@@ -260,3 +260,23 @@ test "a widget is found again by the key of its place" {
     assert page.at_key(widget_key(settings.pages.PlacementId { number: 5 })) is .None
     assert page.at(settings.pages.PlacementId { number: 4 }) == .Some(0)
 }
+test "a widget tells what it asked, and nothing of a campaign that is not open" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (place, own, boxes) = (place_named("one"), [a_widget(1)], [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0)])
+        let page = Page.new()
+        assert page.read_counts(0) == (ReadCounts {}) && page.turned() == (0u64, 0u64)
+        page.show(Shown { kinds, place, catalogue, role, placements: own, rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].tiles[0].role = .Some(role)
+        page.leaves[0].tiles[0].changed = 3
+        page.leaves[0].tiles[0].is_asking = true
+        page.leaves[0].tiles[0].questions = facts.all.Questions.of([facts.all.Dataset.ProductionLines])
+        page.leaves[0].fields.push(Field.new(role, 1, 0))
+        page.leaves[0].fields[0].did = campaign.open.Did { asked: 5, made: 2 }
+        assert page.read_counts(0) == (ReadCounts { changed: 3 }) && page.turned() == (0u64, 0u64)
+        page.leaves[0].fields[0].is_open = true
+        assert page.read_counts(0) == (ReadCounts { asked: .Some(0), changed: 3, source: .Some("production.lines") }) && page.turned() == (5u64, 2u64)
+    }
+}

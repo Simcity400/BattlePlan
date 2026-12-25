@@ -44,7 +44,10 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
     }
     page.leaves[own].head = head
     page.leaves[own].tiles = tiles
-    for field in mut page.leaves[own].fields { field.is_read = false }
+    for field in mut page.leaves[own].fields {
+        field.is_open = field.is_read
+        field.is_read = false
+    }
     if did.built > 0 { page.note_unaccounted() }
     page.list()
     did
@@ -85,5 +88,8 @@ priv fn Tile.renew(mut tile: Tile, time: widget.core.FrameTime, fades: draw.mark
     for table in mut tile.bodies.tables { has_table = true; let (one, two) = table.widget.step(tile.given, time, cx); looked = one; meant = two }
     if !has_table { let (one, two) = tile.bodies.widget.step(tile.given, time, cx); looked = one; meant = two }
     if looked { let _ = tile.obey(meant, mut changes, cx) }
-    if !tile.bodies.own().kept.sheet.is_told() { did.changed += 1 }
+    if !tile.bodies.own().kept.sheet.is_told() {
+        did.changed += 1
+        tile.changed += 1
+    }
 }

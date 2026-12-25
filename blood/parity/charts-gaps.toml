@@ -1,0 +1,21 @@
+folders = ["pkg/campaign/open", "pkg/facts/world", "pkg/facts/all", "pkg/dash/page", "pkg/views/world"]
+
+# The Rust side is the exporter of blood/F2-reference (82cd26d78b): `reference answers RECORDING --only DATASET --full on`, a dataset a call, with the game's
+# files of the recording's stack. `parity_charts_gaps rows` prints the same rows at the same hours, for every history; `charts-gaps.py rows` holds each cell
+# against the reply: figures with their reasons and bounds, players' names, the words of the clock. Not compared here: the names of countries and regions,
+# which no program could be given when this was written (`campaign.content.Recorded`). It also counts at each hour whether the lines of the temperatures end
+# at the rows of that hour.
+#
+# `parity_charts_gaps asks` prints which datasets each of the 213 views asks with its switches on, and `charts-gaps.py asks` holds that against the reads in
+# the app's source. The list of reads is made by a script out of `crates/native-*`; about 40 views that the app derives from another one are not in it.
+#
+# What stands in tests alone: that orders are read once and only for a page that goes by them, that they go over to a newer campaign, a film and through
+# `release` (`campaign/open/line_facts_tests.blood`); what a board and a page count (`board_tests.blood`, `page_tests.blood`); sprites and shields are the
+# unit artwork's (`artwork.toml`).
+
+[[case]]
+name = "players-and-temperatures"
+kind = "rows"
+recordings = ["long8", "uk8", "joined7"]
+rust = ["reference", "answers", "{recording}", "--hours", "{hours}", "--only", "{dataset}", "--full", "on", "--game", "{game}", "--user", "{user}", "--cache", "{cache}"]
+blood = ["rows", "{recording}", "{hours}", "{game}", "{user}", "{cache}"]

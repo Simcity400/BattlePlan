@@ -46,11 +46,17 @@ pub struct Board {
     is_laid: bool
     /// The version that was given out last.
     count: u64
+    did: Did
 }
+/// What a turn asked: `asked` questions that had to be worked out, for its hour and the next one, because what was there did not answer them; `made`
+/// answers of them that show something else than before.
+@derive(Copy, Eq, Default)
+pub struct Did { pub asked: u64 = 0, pub made: u64 = 0 }
 /// From here on the board counts its versions. `facts.all` counts from 1 in each set of answers, so it never comes this far.
 priv const OWN_VERSIONS: u64 = 1_099_511_627_776
-/// A widget, where its questions stand among all, and of which versions its picture was made.
-priv struct Widget { ask: WidgetAsk, shown: Shown, seen: Vec<u64>, places: facts.all.Places }
+/// A widget, where its questions stand among all, and of which versions its picture was made. `asked`: how often one of its questions had to be
+/// worked out.
+priv struct Widget { ask: WidgetAsk, shown: Shown, seen: Vec<u64>, places: facts.all.Places, asked: u64 = 0 }
 priv fn Widget.at(widget: Widget, list: Asked) -> [u64] from { widget } {
     match list { .Rows => widget.places.rows.view_of(), .Lines => widget.places.lines.view_of(), .Pages => widget.places.pages.view_of(), .Spans => widget.places.spans.view_of() }
 }
@@ -64,7 +70,7 @@ priv fn Board.slots(board: Board, list: Asked) -> [Slot] from { board } {
 pub fn Board.nothing() -> Board {
     Board {
         given: facts.all.Answers.nothing(), ahead: facts.all.Answers.nothing(), widgets: [], asked: facts.all.Questions {}, rows: [], lines: [], pages: [], spans: [], nobody: Shown.nothing()
-        held: record.hour.Held.EVER, line: 0, now: PageHour { hour: std.i32.MIN }, ahead_for: .None, state: 0, moves: 0, is_due: true, is_laid: false, count: OWN_VERSIONS
+        held: record.hour.Held.EVER, line: 0, now: PageHour { hour: std.i32.MIN }, ahead_for: .None, state: 0, moves: 0, is_due: true, is_laid: false, count: OWN_VERSIONS, did: Did {}
     }
 }
 /// The widgets that can be seen, whenever they are others or read something else than before. Reads that several share are asked once.
@@ -76,7 +82,7 @@ pub fn Board.ask(mut board: Board, asks: [WidgetAsk]) {
     for ask in asks {
         let known = before.find_index({ held => held.ask.key == ask.key })
         let (shown, seen): (Shown, Vec<u64>) = if known is .Some(at) { (before[at].shown.clone(), before[at].seen.clone()) } else { (Shown.nothing(), []) }
-        board.widgets.push(Widget { ask: ask.clone(), shown, seen, places: facts.all.Places {} })
+        board.widgets.push(Widget { ask: ask.clone(), shown, seen, places: facts.all.Places {}, asked: if known is .Some(at) { before[at].asked } else { 0 } })
     }
     board.is_due = true
     board.is_laid = false
@@ -97,6 +103,7 @@ pub enum Turned {
 /// Once in a frame. An hour inside `Board.held`: one comparison. The next hour: under 0.1 ms. Any other: 0.6 ms with 4 cores
 /// (95 of 100: 1.2) once the columns of the page are held, 1.0 (1.5) before that.
 pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Board) -> Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    board.did = Did {}
     if line >= campaign.lines.len() { board.show_none(now); return .Answered }
     let own: view record.hour.Line = campaign.lines[line]
     let is_other = board.is_due || board.line != own.id || board.state != campaign.state || board.moves != campaign.moves
@@ -125,6 +132,9 @@ pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Bo
         return .Rewritten
     }
     board.is_laid = true
+    let versions = board.count
+    let news = news_in(board.given)
+    board.count_asked(news)
     // The answers of the turn before stand in `ahead` until the next hour is read into it.
     number_anew(mut board.given, board.ahead, is_turned, board.asked, now.hour, mut board.count)
     board.ahead_for = .None
@@ -134,14 +144,31 @@ pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Bo
         if coming is .Ok(_) {
             number_anew(mut board.ahead, board.given, true, board.asked, next, mut board.count)
             board.ahead_for = .Some(next)
+            let more = news_in(board.ahead)
+            board.count_asked(more)
         }
     }
+    board.did.made = board.count - versions
     board.settle(own, now)
     board.show(campaign, own, now)
     board.now = now
     board.moves = campaign.moves
     board.is_due = false
     .Answered
+}
+/// Which questions had to be worked out, by list and place.
+priv struct WorkedOut { lines: Vec<bool>, pages: Vec<bool>, spans: Vec<bool>, rows: Vec<bool> }
+priv fn news_in(given: facts.all.Answers) -> WorkedOut {
+    WorkedOut { lines: [own.is_new for own in given.charts], pages: [own.is_new for own in given.pages], spans: [own.is_new for own in given.spans], rows: [own.is_new for own in given.of] }
+}
+priv fn count_new(news: [bool]) -> u64 { let count: u64 = 0; for own in news { if own { count += 1 } }; count }
+priv fn Board.count_asked(mut board: Board, news: WorkedOut) {
+    board.did.asked += count_new(news.lines) + count_new(news.pages) + count_new(news.spans) + count_new(news.rows)
+    for widget in mut board.widgets {
+        let own: view facts.all.Places = widget.places
+        let is_asked = own.lines.any({ at => news.lines[at] }) || own.pages.any({ at => news.pages[at] }) || own.spans.any({ at => news.spans[at] }) || own.rows.any({ at => news.rows[at] })
+        if is_asked { widget.asked += 1 }
+    }
 }
 fn Campaign.answer_all(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     campaign.answer_over_time(line, hour, questions, mut out)?
@@ -546,6 +573,10 @@ pub fn Board.without(board: Board, key: u64, list: Asked, at: u64) -> Option<vie
     if at >= places.len() || slots[places[at]].body is .Picture { .None } else { .Some(slots[places[at]].body) }
 }
 
+/// How often a widget's questions had to be worked out since it came onto the board; 0 for one that is not on it.
+pub fn Board.asked(board: Board, key: u64) -> u64 { if board.find(key) is .Some(at) { board.widgets[at].asked } else { 0 } }
+/// What the last turn did.
+pub fn Board.did(board: Board) -> Did { board.did }
 /// The hours in which nothing on the board changes, that of the last turn among them.
 pub fn Board.held(board: Board) -> record.hour.Held { board.held }
 /// The widgets that do not show the hour that was asked for, because it is still being made. A film waits for them, and agents are

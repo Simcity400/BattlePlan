@@ -146,3 +146,32 @@ test "the hour that was read ahead becomes the one that is shown, and what shows
         assert board.place(1) is .None && opened.turn(0, PageHour { hour: 9_000 }, mut board) == .Rewritten && board.place(1) is .None && board.without(1, .Rows, 0) is .None
     }
 }
+
+test "a widget counts how often its questions had to be worked out, and a turn what was new" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.prepare([.ProductionLines, LOSSES])?
+        let board = Board.nothing()
+        board.ask([asking(1, .Follow, [.ProductionLines]), asking(2, .Follow, [.ProductionLines, LOSSES])])
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered
+        // Two widgets share a question: it is asked once and counts for both.
+        assert board.did() == (Did { asked: 2, made: 2 }) && board.asked(1) == 1 && board.asked(2) == 1 && board.asked(3) == 0
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Rested && board.did() == (Did {}) && board.asked(1) == 1
+        // What the second reads beside the first is tried again, and shows the same.
+        board.given.of[1].answer.held = facts.kit.no_hour(5_000)
+        board.is_due = true
+        assert opened.turn(0, PageHour { hour: 5_000 }, mut board) == .Answered
+        assert board.did() == (Did { asked: 1, made: 0 }) && board.asked(1) == 1 && board.asked(2) == 2
+        // The hour that is read along counts as well.
+        board.held = record.hour.Held.at(5_000)
+        assert opened.turn(0, PageHour { hour: 5_000, next: .Some(5_001) }, mut board) == .Answered && board.did().asked == 2 && board.asked(1) == 2
+        // One that goes out of sight begins anew when it comes back.
+        board.ask([asking(2, .Follow, [.ProductionLines, LOSSES])])
+        assert board.asked(1) == 0 && board.asked(2) == 3
+    }
+}

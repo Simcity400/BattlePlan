@@ -595,8 +595,7 @@ priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
         .NavalCounts => .NavalCounts(Box.new(facts.naval.CountSweep.new()))
         .NavalSinkings => .NavalSinkings(Box.new(facts.naval.SinkingSweep.new()))
         .RefitLines => .RefitLines(Box.new(facts.naval.RefitSweep.new()))
-        // No sweep finds them. `find` has to call `facts.world.find_temperatures`, which goes through the hours of a run side by side
-        // (needs/settled-charts.md, F2 entry 7); whoever asks a sweep for them is stopped here.
+        // No sweep finds them but `facts.world.find_temperatures`; whoever asks one for them is stopped here.
         .Temperatures => { assert false; .Aces(Box.new(facts.air.AceSweep.new())) }
         .Casualties => .Casualties(Box.new(facts.wars.CasualtySweep.new()))
         .FactionHistory => .FactionHistory(Box.new(facts.wars.FactionHistorySweep.new()))
@@ -873,16 +872,6 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
     }
 }
 
-/// The wanted findings of one run: those that the recording holds, and the others made in one pass. Fails as `facts.sweep.sweep` does.
-pub fn found_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let found = held_in(on, run, wanted)
-    let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding) && finding != .Temperatures]
-    if !left.is_empty() {
-        let Made { found: more, .. } = find(on, run, left, stop, mut unpacker)?
-        found.take_in(move more)
-    }
-    found
-}
 /// Those of the wanted findings that the recording holds for a run.
 pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding]) -> Found needs { record.file.Reading, std.tasks.Tasks } {
     let found = Found.nothing(run.directory.run)
@@ -897,9 +886,11 @@ pub fn reads_of(finding: Finding) -> Vec<facts.kit.Field> { facts.sweep.Sweep.re
 
 /// What one pass over a run made. `is_whole`: whether everything that it looked at could be read.
 pub struct Made { pub found: Found, pub is_whole: bool }
-/// Makes the wanted findings of one run in one pass, whatever the recording holds.
+/// Makes the wanted findings of one run in one pass, whatever the recording holds. Not `Temperatures`: they go by the game's files, stretches of
+/// a run side by side (`facts.world.find_temperatures`), and whoever wants them calls that.
 pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted if finding != .Temperatures]
+    if sweeps.is_empty() { return Made { found: Found.nothing(run.directory.run), is_whole: true } }
     let is_whole = facts.sweep.sweep(on, run, mut sweeps, stop, mut unpacker)?
     let found = Found.nothing(run.directory.run)
     for sweep in move sweeps { found.take_swept(move sweep) }

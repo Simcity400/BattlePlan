@@ -16,10 +16,8 @@ pub struct Temperatures {
     /// `why`: a place in `reasons`.
     dark: Vec<facts.kit.DarkHours>
     reasons: Vec<value.missing.Missing>
-    /// Where the last hour left off, for a recording that goes on. None while there is no content.
-    last: Vec<RegionWalk>
 }
-/// The bytes that it takes, without the last hour's provinces.
+/// The bytes that it takes.
 pub fn Temperatures.memory(found: Temperatures) -> u64 { found.means.len() * 4 + found.areas.len() * 4 + found.dark.len() * 12 }
 /// Stands for a mean that is not known in an hour that is.
 const NO_MEAN: i32 = std.i32.MIN
@@ -38,10 +36,12 @@ pub fn temperature_content(tables: facts.kit.Tables) -> Result<game.weather.temp
         return match read { .Ok(held) => .Ok(record.tables.domains.weather.temperature.content_of(held)), .Err(broken) => .Err(broken.why) }
     }
     let why = table.refusal().why
-    // Recordings made before the table was: their game's files say it.
-    if table.stand == .InPart { return .Err(why) }
+    if !is_for_files(table) { return .Err(why) }
     if facts.kit.Content.temperature_content() is .Ok(content) { .Ok(content) } else { .Err(why) }
 }
+
+/// Whether the game's files say it: for recordings made before the table was. Where the recorder tried and could not read them, its word counts.
+fn is_for_files(table: facts.kit.TableAt) -> bool { !table.in_run() || table.stand == .NotRecorded }
 
 /// The game's content laid out for the walk, and which region each province lies in.
 struct AreaPlan {
@@ -55,6 +55,8 @@ struct AreaPlan {
     /// By province: the place of its region in `areas`, or `NOWHERE`.
     area_of: Vec<u32>
 }
+/// The same regions for hours in which nobody knows the content.
+fn AreaPlan.unknown(of: AreaPlan, why: str) -> AreaPlan { AreaPlan { refused: .Some(why.clone()), plan: .Err(why.clone()), provinces: 0, areas: of.areas.clone(), counts: of.counts.clone(), area_of: [] } }
 fn AreaPlan.of(content: Result<game.weather.temperature.Content, str>) -> AreaPlan {
     let own = match content {
         .Ok(known) => known
@@ -211,23 +213,26 @@ fn RegionWalk.fill_to(mut walk: RegionWalk, hour: i32) {
 
 /// How many hours one processor works out in one go. A stretch begins with the steps since the last whole reading, a few hundred.
 priv const STRETCH_HOURS: i32 = 2_048
-/// Works out the means of a run. Fails when the recording was written anew.
-///
-///     let content = facts.world.temperature_content(tables)
-///     let own = facts.world.find_temperatures(on, run, content, mut unpacker)?
+/// Works out the means of a run, by the content that the recording or the game's files have for it. Fails when the recording was written anew.
 ///
 /// Never in a frame. The design reckons with 0.1 to 0.2 s for the whole campaign on this computer, 0.3 to 0.4 s on four cores, and 25 MB.
-pub fn find_temperatures(on: record.file.Recording, run: record.file.Run, content: Result<game.weather.temperature.Content, str>, mut _unpacker: record.file.Unpacker) -> Temperatures needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let (first, through) = (run.directory.first, run.directory.through)
-    let of = AreaPlan.of(content)
-    let found = Temperatures { run: run.directory.run, first, areas: of.areas.clone(), means: [], dark: [], reasons: [], last: [] }
-    let stretches: Vec<(i32, i32)> = []
-    let from = first.to_i64()
-    while from <= through.to_i64() {
-        stretches.push((from.to_i32(), std.num.min(from + STRETCH_HOURS.to_i64() - 1, through.to_i64()).to_i32()))
-        from += STRETCH_HOURS.to_i64()
+pub fn find_temperatures(on: record.file.Recording, run: record.file.Run) -> Temperatures needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let contents = contents_of(on, run)?
+    let known = contents.find_index({ held => held.1 is .Ok(_) }) ?? 0
+    let of = AreaPlan.of(contents[known].1)
+    let plans: Vec<AreaPlan> = [of.clone()]
+    let stretches: Vec<Stretch> = []
+    for at in 0..contents.len() {
+        let place: u64 = 0
+        if of.refused is .None && contents[at].1 is .Err(why) {
+            place = plans.len()
+            plans.push(of.unknown(why))
+        }
+        let last = if at + 1 < contents.len() { contents[at + 1].0 - 1 } else { run.directory.through }
+        cut(contents[at].0, last, place, mut stretches)
     }
-    let walked = std.tasks.par_map(stretches) { hours => try walk_hours(on, found.run, hours, RegionWalk.new(of, hours.0)) }
+    let found = Temperatures { run: run.directory.run, first: run.directory.first, areas: of.areas.clone(), means: [], dark: [], reasons: [] }
+    let walked = std.tasks.par_map(stretches) { hours => try walk_hours(on, found.run, hours, RegionWalk.new(plans[hours.plan], hours.first)) }
     for one in move walked {
         match move one {
             .Ok(walk) => found.take(move walk)
@@ -236,15 +241,41 @@ pub fn find_temperatures(on: record.file.Recording, run: record.file.Run, conten
     }
     found
 }
-priv fn walk_hours(on: record.file.Recording, run: u32, hours: (i32, i32), move walk: RegionWalk) -> RegionWalk needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// Hours that are walked in one go. `plan`: a place among the plans.
+@derive(Copy)
+priv struct Stretch { first: i32, last: i32, plan: u64 }
+priv fn cut(first: i32, last: i32, plan: u64, mut stretches: Vec<Stretch>) {
+    let from = first.to_i64()
+    while from <= last.to_i64() {
+        stretches.push(Stretch { first: from.to_i32(), last: std.num.min(from + STRETCH_HOURS.to_i64() - 1, last.to_i64()).to_i32(), plan })
+        from += STRETCH_HOURS.to_i64()
+    }
+}
+/// The content from each hour on at which its table comes or goes, the first hour of the run before all. It never changes otherwise: it is what the
+/// game's files said when the session began.
+priv fn contents_of(on: record.file.Recording, run: record.file.Run) -> Vec<(i32, Result<game.weather.temperature.Content, str>)> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let hours: Vec<i32> = [run.directory.first]
+    if run.directory.table(.Recorded(facts.kit.TEMPERATURE_CONTENT.id)) is .Some(own) {
+        for standing in own.standings { if standing.from > run.directory.first && standing.from <= run.directory.through { hours.push(standing.from) } }
+    }
+    let tables = facts.kit.Tables.none()
+    let (kept, wanted) = (record.hour.Kept.nothing(), facts.kit.wanted(temperature_content_reads()))
+    let contents: Vec<(i32, Result<game.weather.temperature.Content, str>)> = []
+    for hour in hours {
+        tables.bring(on, kept, wanted, record.file.RunHour { run: run.directory.run, hour })?
+        contents.push((hour, temperature_content(tables)))
+    }
+    contents
+}
+priv fn walk_hours(on: record.file.Recording, run: u32, hours: Stretch, move walk: RegionWalk) -> RegionWalk needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let own = move walk
     // A drawing puts its lines somewhere; this one keeps them itself.
-    let nowhere = facts.kit.Points.new(hours.0, hours.1, .None)
-    facts.sweep.draw_run(on, record.hour.Kept.nothing(), run, hours.0, hours.1, facts.all.Found.nothing(run), facts.all.Entry { brought: .Nothing, lost: false }, mut own, mut nowhere)?
-    own.fill_to(hours.1.saturating_add(1))
+    let nowhere = facts.kit.Points.new(hours.first, hours.last, .None)
+    facts.sweep.draw_run(on, record.hour.Kept.nothing(), run, hours.first, hours.last, facts.all.Found.nothing(run), facts.all.Entry { brought: .Nothing, lost: false }, mut own, mut nowhere)?
+    own.fill_to(hours.last.saturating_add(1))
     own
 }
-/// Puts the hours of a walk behind those that are there, and keeps where it left off.
+/// Puts the hours of a walk behind those that are there.
 fn Temperatures.take(mut found: Temperatures, move walk: RegionWalk) {
     let own = move walk
     let hour = own.next - own.unknown.len().to_i32()
@@ -258,25 +289,10 @@ fn Temperatures.take(mut found: Temperatures, move walk: RegionWalk) {
         hour += 1
     }
     found.means.append_copy(own.means)
-    own.means = []
-    own.unknown = []
-    own.reasons = []
-    found.last = [move own]
 }
 priv fn note_unknown(mut dark: Vec<facts.kit.DarkHours>, hour: i32, why: u32) {
     let count = dark.len()
     if count > 0 && dark[count - 1].why == why && dark[count - 1].last == hour - 1 { dark[count - 1].last = hour } else { dark.push(facts.kit.DarkHours { first: hour, last: hour, why }) }
-}
-/// Adds the hours that were recorded since, for a recording that goes on. It goes on from the last hour that is there: one step for each new
-/// one.
-pub fn Temperatures.go_on(mut found: Temperatures, on: record.file.Recording, run: record.file.Run, content: Result<game.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    if found.last.is_empty() { found = find_temperatures(on, run, content, mut unpacker)?; return }
-    let from = found.last[0].next
-    if from > run.directory.through { return }
-    for walk in move std.mem.replace(mut found.last, []) {
-        let went = walk_hours(on, found.run, (from, run.directory.through), move walk)?
-        found.take(move went)
-    }
 }
 
 /// The place of the figure, in degrees with five decimals.
@@ -314,6 +330,8 @@ pub fn Temperatures.draw(found: Temperatures, first: i32, last: i32, unshown: [u
     // The lines by their places, so that none is looked up in every hour.
     let lines: Vec<(u64, u64)> = []
     for place in 0..found.areas.len() { if !facts.air.has_slot(unshown, found.areas[place]) { let line = out.line(found.areas[place].to_u64()); lines.push((place, line)) } }
+    // Regions of a run before this one that this one has not.
+    for line in out.standing() { if !lines.any({ own => own.1 == line }) { out.put_at(line, first, .Absent) } }
     for hour in first..=last {
         out.hour = hour
         let from = match found.place_of(hour) {

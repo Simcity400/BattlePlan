@@ -30,6 +30,46 @@ pub fn Questions.datasets(questions: Questions) -> Vec<Dataset> {
     datasets
 }
 
+/// What is asked, in words: `production.lines?slots=5`, a blank between two. Equal questions have equal words. For a report, not in a frame.
+pub fn Questions.text(questions: Questions) -> str {
+    let words: Vec<str> = []
+    for own in questions.rows {
+        let more: Vec<str> = []
+        match own.which {
+            .All => ()
+            .Of(slots) => more.push("slots=${std.text.join(["$slot" for slot in slots], ",")}")
+            .Keys(keys) => more.push("rows=${std.text.join(["${key.high}:${key.low}" for key in keys], ",")}")
+        }
+        push_lists(own.lists, mut more)
+        words.push(asked_as(own.dataset, more, own.hour))
+    }
+    for own in questions.lines {
+        let more: Vec<str> = ["lines=${own.reach.across}"]
+        if own.reach.trailing is .Some(hours) { more.push("trailing=$hours") }
+        if own.reach.zoom is .Some(zoom) { more.push("zoom=${zoom.0}:${zoom.1}") }
+        push_lists(own.lists, mut more)
+        words.push(asked_as(own.dataset, more, own.hour))
+    }
+    for own in questions.pages {
+        let more: Vec<str> = ["page=${own.ask.offset}:${own.ask.limit}"]
+        if own.ask.moments is .Some(kinds) { more.push("moments=$kinds") }
+        // What is looked for has no words that are short.
+        if own.ask.filter is .Some(_) || !own.ask.sift.is_plain() { more.push("sifted") }
+        words.push(asked_as(own.dataset, more, own.hour))
+    }
+    for own in questions.spans { words.push(asked_as(own.dataset, ["spans"], own.hour)) }
+    std.text.join(words, " ")
+}
+priv fn push_lists(lists: [Vec<u32>], mut more: Vec<str>) { for list in lists { more.push("counted=${std.text.join(["$own" for own in list], ",")}") } }
+priv fn asked_as(dataset: Dataset, more: [str], hour: Option<i32>) -> str {
+    let own = dataset.descriptor()
+    let parts: Vec<str> = []
+    if !own.choices.is_empty() { parts.push(own.choices.clone()) }
+    for part in more { parts.push(part.clone()) }
+    if hour is .Some(at) { parts.push("hour=$at") }
+    if parts.is_empty() { own.name.clone() } else { "${own.name}?${std.text.join(parts, "&")}" }
+}
+
 /// Where the questions of one widget stand among those of the page.
 pub struct Places { pub rows: Vec<u64> = [], pub lines: Vec<u64> = [], pub pages: Vec<u64> = [], pub spans: Vec<u64> = [] }
 /// The questions of all widgets of a page, each once however many ask it, and for each widget their places. The order hangs on the
@@ -53,10 +93,11 @@ priv fn place_among<T: Eq + Clone>(mut all: Vec<T>, question: T) -> u64 {
     all.len() - 1
 }
 
-/// Lines, and what they answer.
-pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, lists: Vec<Vec<u32>>, line: u64, pub lines: facts.kit.Lines }
-/// A page, and what it answers. `aside`: the tables and the desk of its hour, when it is not the page's own.
-pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook, aside: Option<Laid> }
+/// Lines, and what they answer. `is_new`: as in `Given`.
+pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, lists: Vec<Vec<u32>>, line: u64, pub lines: facts.kit.Lines, pub is_new: bool = false }
+/// A page, and what it answers. `aside`: the tables and the desk of its hour, when it is not the page's own. `is_new`: as in
+/// `Given`.
+pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook, aside: Option<Laid>, pub is_new: bool = false }
 /// The tables of an hour with the desk made of them, while they are out of their places.
 struct Laid { tables: facts.kit.Tables, desk: facts.shared.Desk }
 fn Laid.nothing() -> Laid { Laid { tables: facts.kit.Tables.none(), desk: facts.shared.Desk.empty() } }

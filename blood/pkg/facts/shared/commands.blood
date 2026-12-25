@@ -1,6 +1,6 @@
 /// The orders that players gave, hour by hour, and the clock that they gave them by: what the datasets about players count from.
 ///
-/// They do not stand in tables but in packets beside them. Whoever opens a recording reads those once (`campaign.open`) and makes
+/// They do not stand in tables but in packets beside them. Whoever opens a recording reads those once a page asks (`campaign.open`) and makes
 /// `Commands` of them; then every question is a search in sorted lists.
 namespace facts.shared
 
@@ -54,6 +54,8 @@ pub struct Commands { sessions: Vec<TimedOrders>, places: Vec<CountryPlaces>, co
 /// A session, and by the place of a span what had passed before it: ticks without the pauses, ticks in all, spans that were not whole, and
 /// breaks between two spans. `controls`: whether the speed is known in all of them.
 priv struct TimedOrders { of: SessionOrders, playing: Vec<uint.U128>, present: Vec<uint.U128>, faults: Vec<u32>, breaks: Vec<u32>, controls: bool }
+/// Said while nobody has read them.
+pub const NO_COMMANDS: str = "Player commands are read from a written recording's command packets, and none were given here"
 pub fn Commands.none(why: str) -> Commands { Commands { sessions: [], places: [], covered: [], recorded: false, refused: .Some(why.clone()) } }
 /// `recorded`: whether the recorder wrote orders at all.
 pub fn Commands.of(recorded: bool, move sessions: Vec<SessionOrders>, move places: Vec<CountryPlaces>) -> Commands {

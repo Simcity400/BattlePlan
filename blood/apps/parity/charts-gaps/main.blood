@@ -1,0 +1,176 @@
+/// `rows RECORDING HOURS GAME USER CACHE`: every row about players and temperatures at the hours (`run hour` a line), as `blood/parity/charts-gaps.py`
+/// holds them against the app's own replies. `asks`: which datasets each view asks. `lines ..`: the temperatures of the last hour as rows and as lines.
+namespace parity_charts_gaps
+
+struct Failed { message: str }
+fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+const USAGE: str = "rows RECORDING HOURS GAME USER CACHE\nasks"
+pub bundle All = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done = try {
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, sys.process.Native } {
+            if args.len() == 1 && args[0] == "asks" { asks()? } else if args.len() == 6 && args[0] == "rows" { rows(args)? } else { fail failed(USAGE) }
+        }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+
+/// What each view asks with every switch of its own turned on.
+priv fn asks() needs { std.sys.Stdio } fails { Failed } {
+    let (world, tenures) = (views.shared.World.nobody(), facts.shared.Tenures.none(""))
+    for view in views.all.every_view() {
+        let sheet = view.sheet()
+        let given: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+        for offer in sheet.offers { if offer.kind is .Toggle { .. } { given.insert(offer.name.clone(), .Toggle(true)) } }
+        let options = views.shared.Options.of(sheet, given) catch { why => fail failed(why.detail) }
+        let own = views.shared.Asks.nothing()
+        view.ask(options, views.shared.Known { hour: 60759371, world, tenures, room: views.shared.Room { across: 400 } }, mut own)
+        let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in own.questions.datasets()]
+        names.sort()
+        names.dedup()
+        say("${sheet.kind}/${sheet.view}\t${std.text.join(names, " ")}")?
+    }
+}
+
+/// The places of a map that the game's files name, whether they are empty, and the weather for recordings that lack it.
+struct Places { areas: std.BTreeMap<u32, (facts.rules.Area, bool)>, weather: Option<game.weather.temperature.Content> }
+priv const NOT_ASKED: str = "this comparison does not ask for it"
+layer Placed(held: view Places): facts.kit.Content {
+    fn text(_key: str) -> facts.kit.Looked { .Absent }
+    fn withheld(_key: str) -> Option<str> { .None }
+    fn scripted(_key: str) -> Option<str> { .None }
+    fn expand(_tag: str, _hour: i32, _key: str, text: str) -> Result<str, str> { .Ok(text.clone()) }
+    fn elided(_key: str) -> Option<str> { .None }
+    fn holds_text(_key: str) -> bool { false }
+    fn archetype(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn category(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn design_picture(_query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> { .Ok(.None) }
+    fn declares_sprite(_name: str) -> Result<bool, str> { .Ok(false) }
+    fn first_hour() -> Option<i32> { .None }
+    fn define(_group: str, _name: str) -> Result<i32, str> { .Err(NOT_ASKED) }
+    fn idea(_token: str) -> Result<Option<facts.rules.Idea>, str> { .Err(NOT_ASKED) }
+    fn idea_category(_slot: str) -> Result<Option<str>, str> { .Err(NOT_ASKED) }
+    fn decision(_token: str) -> Result<Option<facts.rules.Decision>, str> { .Err(NOT_ASKED) }
+    fn static_modifier(_name: str, _effect: str) -> Result<i64, str> { .Err(NOT_ASKED) }
+    fn event(_token: str) -> Result<Option<facts.rules.Event>, str> { .Err(NOT_ASKED) }
+    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> { .Ok(if held.areas.get_view(id) is .Some(own) { .Some(own.0.clone()) } else { .None }) }
+    fn strategic_area_empty(id: u32) -> Result<bool, str> { .Ok(if held.areas.get_view(id) is .Some(own) { own.1 } else { false }) }
+    fn temperature_content() -> Result<game.weather.temperature.Content, str> { if held.weather is .Some(own) { .Ok(own.clone()) } else { .Err(NOT_ASKED) } }
+}
+priv fn places_of(on: campaign.open.Campaign, args: [str]) -> Places needs { All } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = on.records() else { fail failed("the recording does not say what it was recorded with") }
+    let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+    let files = campaign.content.Files.open(on.recording, records, content.layers.ResolveOptions { game_dir: args[3].clone(), user_dir: args[4].clone(), cache_dir: args[5].clone() }, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, [.Regions, .Provinces, .Temperature], stop) catch { failure => fail failed(failure.why) }
+    let places = Places { areas: std.BTreeMap.new(), weather: .None }
+    for id in 0u32..2_000 {
+        let area = known.strategic_region(id) catch { refused => fail failed(refused.why) }
+        if area is .Some(own) { places.areas.insert(id, (own.clone(), known.is_region_empty(id) catch { refused => fail failed(refused.why) })) }
+    }
+    let weather = try known.temperature_content()
+    if weather is .Ok(own) { places.weather = .Some(own.clone()) }
+    places
+}
+
+priv fn rows(args: [str]) needs { All, sys.process.Native } fails { Failed } {
+    let text = std.sys.Fs.read_text(args[2]) catch { _ => fail failed("${args[2]} cannot be read") }
+    let wanted: Vec<(u32, i32)> = []
+    for line in game.text.lines(text) {
+        let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if blank == line.len() { fail failed("a line is no run and hour") }
+        let run: Option<u32> = try std.num.parse_u32(line[..blank])
+        let hour: Option<i32> = try std.num.parse_i32(line[blank + 1..])
+        if run is .Some(own) && hour is .Some(at) { wanted.push((own, at)) } else { fail failed("a line is no run and hour") }
+    }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[1].clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    for run in own.recording.runs {
+        let told: str = "~ run ${run.directory.run}: TemperatureContent"
+        if run.directory.table(.Recorded(facts.kit.TEMPERATURE_CONTENT.id)) is .Some(table) {
+            for standing in table.standings { told.push(match standing.standing { .Complete => " complete", .Truncated { .. } => " in part", .NotRecorded { .. } => " not recorded", .Withheld { reason } | .Unavailable { reason } => " unavailable (${run.word(reason)})" }) }
+        } else { told.push(" is not in it") }
+        say(told)?
+    }
+    let places = places_of(own, args)?
+    let datasets: Vec<facts.all.Dataset> = [.CampaignClock, .ClockChanges, .WeatherTemperature]
+    for paused in [facts.players.Paused.Counted, .LeftOut] {
+        datasets.push(.PlayerApm { paused })
+        for axis in [facts.players.Axis.Game, .Real] { datasets.push(.PlayersApm { paused, axis }) }
+    }
+    provide { Placed(places) } {
+        // Processor time of all threads, for the record: what everybody waits for first, then the orders and the temperatures alone.
+        for (what, only) in [("tenures and factories", facts.all.Dataset.Factories), ("orders", .CampaignClock), ("temperatures", .WeatherTemperature)] {
+            let began = sys.process.process_ns()
+            own.prepare([only]) catch { why => fail failed(why.text()) }
+            std.sys.Stdio.eprintln("cost: $what ${(sys.process.process_ns() - began) / 1_000_000} ms")
+        }
+        own.prepare(datasets) catch { why => fail failed(why.text()) }
+        for line in 0..own.lines.len() {
+            for (run, hour) in wanted {
+                if !own.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
+                let given = facts.all.Answers.nothing()
+                own.answers(line, hour, facts.all.Questions.of(datasets), mut given) catch { why => fail failed(why.text()) }
+                for place in 0..datasets.len() { say(told(own, line, hour, datasets[place], place, mut given)?)? }
+                say(drawn(own, line, hour, given.of[2].answer)?)?
+            }
+        }
+    }
+}
+priv fn told(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, place: u64, mut given: facts.all.Answers) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let descriptor = dataset.descriptor()
+    let every: Vec<u32> = [row.to_u32() for row in 0..given.of[place].answer.keys.len()]
+    let keys = own.keys(line, mut given, place, every) catch { why => fail failed(why.text()) }
+    let names = own.names(line, mut given, place, every) catch { why => fail failed(why.text()) }
+    let answer: view facts.kit.Answer = given.of[place].answer
+    let out: str = "@ ${descriptor.name}[${descriptor.choices}]@${own.lines[line].branch.id} $hour"
+    if answer.missing is .Some(why) { out.push("\nmissing ${why.why}") }
+    for row in 0..every.len() {
+        out.push("\n${keys.spelled[row]}")
+        let (figures, texts): (u64, u64) = (0, 0)
+        for column in descriptor.columns {
+            if column.kind is .Figure {
+                out.push("\t${column.key}:${column.figure_decimals ?? column.decimals}=${figure_text(answer, figures, row)}")
+                figures += 1
+            } else if column.kind is .Text {
+                if texts < names.texts.len() && names.texts[texts][row] is .Some(own_text) { out.push("\t${column.key}:-=${words_of(own_text)}") }
+                texts += 1
+            }
+        }
+    }
+    out
+}
+priv fn words_of(text: value.Value<value.Text>) -> str { if text.measured() is .Some(own) { own.text().to_owned() } else if text.reason() is .Some(why) { "!${why.text()}" } else { "" } }
+priv fn figure_text(answer: facts.kit.Answer, column: u64, row: u64) -> str {
+    if answer.is_nothing(column, row) { return "-" }
+    match answer.figure(column, row) {
+        .Known(_) => "${answer.figures[column].units[row]}"
+        .Part { reason, bound, .. } => "${if bound == .AtLeast { "atLeast" } else { "partial" }}|${answer.figures[column].units[row]}|${reason.text()}"
+        .Absent { gap, reason } => "${if gap == .NotRecorded { "notRecorded" } else if gap == .Pending { "pending" } else { "notApplicable" }}|${reason.text()}"
+    }
+}
+/// Whether the lines of the temperatures end at the hour's own rows, hidden regions left out of both.
+priv fn drawn(own: campaign.open.Campaign, line: u64, hour: i32, rows: facts.kit.Answer) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    let ask = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: .WeatherTemperature, reach: facts.kit.Reach { across: 400 } }] }
+    own.answers(line, hour, ask, mut given) catch { why => fail failed(why.text()) }
+    let lines: view facts.kit.Lines = given.charts[0].lines
+    let (same, other): (u64, u64) = (0, 0)
+    for number in 0..lines.open.len() {
+        let .Value(units) = lines.reading(number, hour) else { continue }
+        let row = rows.keys.find_index({ key => key.low == lines.open[number].key })
+        if row is .Some(place) && rows.figures[0].units[place] == units { same += 1 } else { other += 1 }
+    }
+    "= $hour ${rows.keys.len()} rows, $same lines end at them, $other do not"
+}

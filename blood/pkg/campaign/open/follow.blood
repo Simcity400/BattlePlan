@@ -98,8 +98,8 @@ fn alike(before: [SeenRun], lines_before: [u64], now: [SeenRun], lines: [record.
     }
     Alike { runs, placed, histories, ends: histories && ends }
 }
-/// Whether what a dataset brings along is the same in both. Where it goes by findings, that of the last run counts as well.
-fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.ends || (alike.histories && dataset.findings().is_empty()) }
+/// Whether what a dataset brings along is the same in both. Where it goes by findings or by the orders of the line, the last run counts as well.
+fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.ends || (alike.histories && dataset.findings().is_empty() && !dataset.goes_by_orders()) }
 /// Whether a dataset need not be made for the newer campaign, because the open one has it, or cannot be made yet: a finding that stands in
 /// no file comes only with the change, and copying it before would cost a frame.
 fn Campaign.comes_along(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
@@ -140,6 +140,7 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
         // It was made with files of the game that are not in use any more.
         campaign.renewed = old.renewed
         campaign.forget_all()
+        campaign.forget_temperatures()
         campaign.enter_state()
     }
     // Runs only come to a recording, so what could be chosen before can be chosen still. If not, its own joins stay.
@@ -242,7 +243,8 @@ pub fn Hand.close(move hand: Hand) needs { std.sys.Fs } {
 }
 
 /// The same campaign once more, for a film that is made while the user goes on. `hand`: opened beside the frames at the state that this one has;
-/// it refuses one of another state. Findings and what the lines bring along are copied, so nothing is made a second time; columns it holds
+/// it refuses one of another state. Findings, what is known of the lines and what they
+/// bring along are copied, so nothing is made a second time; columns it holds
 /// once somebody says what is wanted.
 ///
 /// Once when an export begins, between two frames. Reads nothing: as long as it takes to copy the findings.
@@ -261,6 +263,9 @@ pub fn Campaign.apart(campaign: Campaign, move hand: Hand) -> Campaign needs { s
     own.joins = campaign.joins.clone()
     own.choices = campaign.choices.clone()
     own.told = campaign.told.clone()
+    own.of_lines = campaign.of_lines.clone()
+    own.has_tenures = campaign.has_tenures
+    own.has_orders = campaign.has_orders
     own.renewed = campaign.renewed
     own.wants.lacking = campaign.wants.lacking.clone()
     own.enter_state()
