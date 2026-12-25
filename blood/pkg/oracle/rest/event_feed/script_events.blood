@@ -1,0 +1,217 @@
+/// The events that are coming, those that have fired and the delayed ones of each country, as the feed followed them and as the save has them.
+namespace oracle.rest.event_feed
+
+/// A country and who it is in the feed, unless the recording doesn't say which of its lives it is.
+struct Owner { tag: Vec<u8>, country: Option<record.tables.domains.events.EventFeedCountry> }
+
+/// How the save calls the things that an event can point at, in the order of the recorded references.
+priv const REFERENCES: [str; 9] = ["character", "operation", "ace", "unit", "industrial_organisation", "purchase_contract", "raid_instance", "project", "faction"]
+priv const BINDINGS: [str; 3] = ["root", "from", "prev"]
+
+impl oracle.Debug for content.save.script_events.Definition {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Name(name) => oracle.push_case(mut out, "Name", name)
+            .Reference(handle) => oracle.push_case(mut out, "Reference", handle)
+        }
+    }
+}
+
+fn compare_scripts(captured: oracle.Captured, document: content.save.countries.SaveDocument, state: record.tables.domains.events.state.ScriptEventState, windows: Windows, mut report: oracle.Report) fails { record.Invalid } {
+    let items = oracle.country_items(document, captured)?
+    let given: Vec<content.parser.Item> = Vec.with_capacity(items.len())
+    for item in items { given.push(with_delayed(item)) }
+    let saved = oracle.told_by_content(try content.save.script_events.parse(document.items(), given))?
+    let player: Option<Vec<u8>> = .None
+    for item in document.items() {
+        if !item.has_key("player") { continue }
+        if item.value.scalar() is .Some(name) { player = .Some(name.to_vec()) }
+        break
+    }
+    match saved.pending {
+        .Ok(held) => if oracle.there(held) is .Some(pending) { compare_windows(windows, pending.view_of(), player, mut report) } else { report.incomplete(WINDOWS, "pending_events block absent") }
+        .Err(reason) => report.incomplete(WINDOWS, "saved pending_events unreadable: $reason")
+    }
+    let countries = captured.countries()?
+    // The key is the country.
+    let lives: Vec<record.tables.domains.politics.CountryExperienceGainRow> = captured.frame.complete()?
+    let owners: Vec<Owner> = Vec.with_capacity(countries.rows.len())
+    for row in countries.rows {
+        let known: Option<record.tables.domains.events.EventFeedCountry> = .None
+        if oracle.found(lives.len(), { at => lives[at].country.to_u64() }, row.id.to_u64()) is .Some(at) { known = .Some(record.tables.domains.events.EventFeedCountry { reference: row.id, id: row.id, instance: lives[at].instance }) }
+        owners.push(Owner { tag: row.tag.clone(), country: known })
+    }
+    compare_pending(saved, countries, state, mut report)
+    compare_fired(saved, state, mut report)
+    compare_all_delayed(saved, owners, countries, state, mut report)
+    compare_decisions(items.view_of(), owners, countries, state, mut report)?
+}
+/// A country of the save with nothing in it but its delayed events: the reader wants countries of its own, and a whole one is large.
+priv fn with_delayed(country: content.parser.Item) -> content.parser.Item {
+    let inside = content.save.block_of(country.value) catch { _ => return country.clone() }
+    let kept: Vec<content.parser.Item> = []
+    for at in inside.places("delayed_event") { kept.push(inside.items[at].clone()) }
+    content.parser.Item { key: country.key.clone(), key_quoted: country.key_quoted, operator: country.operator, value: .Block(kept), kind: country.kind }
+}
+
+/// Up to the first NUL, as the save has it.
+fn text(bytes: [u8]) -> Vec<u8> { content.parser.c_string(bytes).to_vec() }
+/// An event without a name is saved under its number.
+priv fn name_of(identity: record.tables.domains.events.state.ScriptIdentity) -> Vec<u8> { if identity.token.is_empty() { std.bytes.of_str("${identity.native_event.id}") } else { text(identity.token) } }
+priv fn country_of(reference: u32, countries: oracle.Countries) -> Option<Vec<u8>> fails { record.Invalid } {
+    if reference.to_i32() <= 0 { return .None }
+    let .Some(country) = countries.of_number(reference) else { fail oracle.invalid("event scope country $reference has no recorded link") }
+    .Some(country.tag.clone())
+}
+/// Refuses fields that nobody here knows.
+priv fn check_known(keys: [Vec<u8>], subject: str) fails { record.Invalid } { if !keys.is_empty() { fail oracle.invalid("$subject has unrecorded saved fields: ${oracle.debugged(keys)}") } }
+
+/// Holds the scope of an event and all that hang on it against the save.
+priv fn compare_scopes(actual: [record.tables.base.EventFeedScope], saved: Option<content.save.script_events.ScopeGraph>, countries: oracle.Countries, subject: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(expected) = oracle.there(saved) else { fail oracle.invalid("$subject saved scope absent") }
+    if actual.is_empty() || expected.nodes.is_empty() { fail oracle.invalid("$subject scope graph empty") }
+    let open: Vec<(u64, u64)> = [(0, 0)]
+    while (try open.pop()).ok() is .Some((at, own)) {
+        if at >= actual.len() { fail oracle.invalid("event scope binding outside recorded graph") }
+        if own >= expected.nodes.len() { fail oracle.invalid("event scope binding outside saved graph") }
+        compare_scope(actual[at], at, expected.nodes[own], countries, "$subject.scope[$own]", mut open, mut report)?
+    }
+}
+/// `at` is the place of `scope` among its fellows; a binding to itself is not saved. Those to others go into `open`.
+priv fn compare_scope(node: record.tables.base.EventFeedScope, at: u64, saved: content.save.script_events.Scope, countries: oracle.Countries, label: str, mut open: Vec<(u64, u64)>, mut report: oracle.Report) fails { record.Invalid } {
+    check_known(saved.extra_keys, label)?
+    let country = country_of(node.country, countries)?
+    report.check({ => "$label.country" }, country, saved.country)
+    let state: Option<i32> = if node.state != 0 { .Some(node.state) } else { .None }
+    report.check({ => "$label.state" }, state, saved.state)
+    let random: Option<[u32; 2]> = .Some([node.random[1], node.random[0]])
+    report.check({ => "$label.random" }, random, saved.random)
+    for n in 0..REFERENCES.len() {
+        let reference: Option<u64> = if node.references[n] != 0 { .Some(node.references[n]) } else { .None }
+        report.check({ => "$label.${REFERENCES[n]}" }, reference, saved.references[n])
+    }
+    let area: Option<i32> = if node.strategic_region is .Some(id) { .Some(id.to_i32()) } else { .None }
+    report.check({ => "$label.strategic_region" }, area, saved.strategic_region)
+    for n in 0..BINDINGS.len() {
+        let child = node.bindings[n].to_u64()
+        report.check({ => "$label.${BINDINGS[n]}.present" }, child != at, saved.bindings[n].is_some())
+        if child != at && saved.bindings[n] is .Some(own) { open.push((child, own)) }
+    }
+    if node.bindings[1].to_u64() == at && node.target_storage_unrecorded { fail oracle.invalid("$label.saved_event_target storage is unrecorded") }
+    report.check({ => "$label.saved_event_target.count" }, 0u64, saved.saved_targets.len())
+}
+
+/// Notes why the lists of some countries can't be compared: for each reason how many and which.
+fn note_uncertified(group: str, owners: u64, refused: std.BTreeMap<str, Vec<str>>, mut report: oracle.Report) { refused.for_each { reason, tags => report.incomplete(group, "${tags.len()} of $owners owners: $reason: ${std.text.join(tags, ", ")}") } }
+fn refuse_owner(mut refused: std.BTreeMap<str, Vec<str>>, reason: str, name: str) {
+    let tags = refused.remove(reason) ?? []
+    tags.push(name.clone())
+    refused.insert(reason.clone(), tags)
+}
+priv fn note_refusal(group: str, result: Result<(), record.Invalid>, mut report: oracle.Report) { if result is .Err(refused) { report.incomplete(group, refused.why) } }
+
+priv fn compare_pending(saved: content.save.script_events.Pack, countries: oracle.Countries, state: record.tables.domains.events.state.ScriptEventState, mut report: oracle.Report) {
+    let compared = try compare_pending_list(saved, countries, state, mut report)
+    note_refusal("EventFeedHistory pending_events", compared, mut report)
+}
+priv fn compare_pending_list(saved: content.save.script_events.Pack, countries: oracle.Countries, state: record.tables.domains.events.state.ScriptEventState, mut report: oracle.Report) fails { record.Invalid } {
+    if saved.pending is .Err(reason) { fail oracle.invalid("saved pending_events unreadable: $reason") }
+    check_known(saved.pending_extra, "pending_events")?
+    let pending = state.pending() catch { game.Refused { why } => fail oracle.invalid(why) }
+    let held = oracle.lent_or_refused(saved.pending)?
+    let .Some(expected) = oracle.there(held) else { fail oracle.invalid("pending_events block absent") }
+    report.check({ => "pending_events.count" }, pending.len(), expected.len())
+    for n in 0..std.num.min(pending.len(), expected.len()) {
+        let label = "pending_events[$n]"
+        check_known(expected[n].extra_keys, label)?
+        report.check({ => "$label.id" }, Option.Some(name_of(pending[n].definition)), expected[n].identity)
+        report.check({ => "$label.pending_id" }, Option.Some(pending[n].instance), expected[n].instance)
+        let due: Option<i32> = .None
+        if expected[n].due is .Some(date) { due = .Some(oracle.told_by_content(try date.engine_hour())?) }
+        report.check({ => "$label.timeout" }, Option.Some(pending[n].due_hour), due)
+        compare_scopes(pending[n].scopes, expected[n].r#scope, countries, label, mut report)?
+    }
+    report.limitation("pending event originators and occurrence history are not serialized; retained scope operands and membership are compared", "pending_events.originator")
+}
+priv fn compare_fired(saved: content.save.script_events.Pack, state: record.tables.domains.events.state.ScriptEventState, mut report: oracle.Report) {
+    let compared = try compare_fired_names(saved, state, mut report)
+    note_refusal("EventFeedHistory fired_event_names", compared, mut report)
+}
+priv fn compare_fired_names(saved: content.save.script_events.Pack, state: record.tables.domains.events.state.ScriptEventState, mut report: oracle.Report) fails { record.Invalid } {
+    if saved.fired is .Err(reason) { fail oracle.invalid("saved fired_event_names unreadable: $reason") }
+    check_known(saved.fired_extra, "fired_event_names")?
+    let known = state.fired() catch { game.Refused { why } => fail oracle.invalid(why) }
+    let fired = [name_of(identity) for identity in known]
+    let held = oracle.lent_or_refused(saved.fired)?
+    let .Some(names) = oracle.there(held) else { fail oracle.invalid("fired_event_names block absent") }
+    let expected: Vec<Vec<u8>> = names.to_owned()
+    fired.sort()
+    expected.sort()
+    report.check({ => "fired_event_names.members" }, fired, expected)
+}
+
+priv const DELAYED: str = "EventFeedHistory delayed_events"
+priv const NO_WITNESS: str = "owner instance witness absent"
+priv fn compare_all_delayed(saved: content.save.script_events.Pack, owners: [Owner], countries: oracle.Countries, state: record.tables.domains.events.state.ScriptEventState, mut report: oracle.Report) {
+    report.check({ => "delayed_events.country_count" }, owners.len(), saved.delayed.len())
+    let refused: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for owner in owners {
+        let name = oracle.text_of(owner.tag)
+        let .Some(country) = owner.country else {
+            refuse_owner(mut refused, NO_WITNESS, name)
+            continue
+        }
+        let actual = state.delayed(country) catch { game.Refused { why } => {
+            refuse_owner(mut refused, why, name)
+            continue
+        } }
+        let compared = try compare_delayed(actual, saved, owner.tag, name, countries, mut report)
+        if compared is .Err(failure) { report.incomplete(DELAYED, "$name: ${failure.why}") }
+    }
+    note_uncertified(DELAYED, owners.len(), refused, mut report)
+}
+priv fn compare_delayed(actual: [record.tables.domains.events.state.DelayedEvent], saved: content.save.script_events.Pack, tag: Vec<u8>, name: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(read) = saved.delayed.get_view(tag) else { fail oracle.invalid("delayed-event saved country absent") }
+    if read is .Err(reason) { fail oracle.invalid("saved delayed_event unreadable: $reason") }
+    let expected = oracle.lent_or_refused(read)?
+    report.check({ => "$name.delayed_event.count" }, actual.len(), expected.len())
+    for n in 0..std.num.min(actual.len(), expected.len()) {
+        let label = "$name.delayed_event[$n]"
+        check_known(expected[n].extra_keys, label)?
+        report.check({ => "$label.event" }, Option.Some(definition_of(actual[n].definition)), expected[n].definition)
+        report.check({ => "$label.duration" }, duration_of(actual[n].remaining), (expected[n].hours, expected[n].days, expected[n].months))
+        let originator = country_of(actual[n].originator.reference, countries)?
+        report.check({ => "$label.originator" }, originator, expected[n].originator)
+        compare_scopes(actual[n].scopes, expected[n].r#scope, countries, label, mut report)?
+    }
+}
+priv fn definition_of(identity: record.tables.domains.events.state.ScriptIdentity) -> content.save.script_events.Definition {
+    if identity.token.is_empty() { .Reference(oracle.handle(identity.native_event.kind, identity.native_event.id)) } else { .Name(text(identity.token)) }
+}
+/// Hours, days and months of thirty days.
+priv fn duration_of(remaining: i32) -> (Option<i32>, Option<i32>, Option<i32>) { (.Some(remaining % 720 % 24), .Some(remaining % 720 / 24), .Some(remaining / 720)) }
+
+priv fn plain(country: u32, bindings: [u32; 3]) -> record.tables.base.EventFeedScope {
+    let node: record.tables.base.EventFeedScope = record.rows.Value.zero()
+    node.country = country
+    node.bindings = bindings
+    node
+}
+test "a duration is told in hours, days and months" { assert duration_of(1_500) == (Option.Some(12), Option.Some(2), Option.Some(2)) && duration_of(5) == (Option.Some(5), Option.Some(0), Option.Some(0)) }
+test "scopes are followed to those they came from" {
+    let countries = oracle.Countries.of([])
+    let saved: Vec<content.save.script_events.Scope> = []
+    for at in 0..2u64 {
+        saved.push(content.save.script_events.Scope { country: .None, state: .None, random: .Some([0, 0]), references: [.None, .None, .None, .None, .None, .None, .None, .None, .None], strategic_region: .None, bindings: [.None, if at == 0 { .Some(1) } else { .None }, .None], saved_targets: [], extra_keys: [] })
+    }
+    let graph: Option<content.save.script_events.ScopeGraph> = .Some(content.save.script_events.ScopeGraph { nodes: saved })
+    let report = oracle.Report.new(.None)
+    compare_scopes([plain(0, [0, 1, 0]), plain(0, [1, 1, 1])], graph, countries, "x", mut report)?
+    assert report.differences.is_empty() && report.scalar_checks == 34
+    let outside = try compare_scopes([plain(0, [0, 7, 0])], graph, countries, "x", mut report)
+    assert outside is .Err(refused) && refused.why == "event scope binding outside recorded graph"
+    let unknown = try compare_scopes([plain(9, [0, 0, 0])], graph, countries, "x", mut report)
+    assert unknown is .Err(link) && link.why == "event scope country 9 has no recorded link"
+    let missing = try compare_scopes([plain(0, [0, 0, 0])], .None, countries, "x", mut report)
+    assert missing is .Err(absent) && absent.why == "x saved scope absent"
+}

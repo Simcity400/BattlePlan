@@ -111,6 +111,24 @@ fn countries_of(frame: record.derive.Frame) -> Countries fails { record.Invalid 
     }
     countries
 }
+/// Countries for a test, by number and tag, the tags rising. The number is also the place in the game's list.
+///
+///     oracle.Countries.of([(3, "GER"), (1, "ITA")])
+fn Countries.of(known: [(u32, str)]) -> Countries {
+    let countries = Countries { rows: [], links: [], slots: [] }
+    for at in 0..known.len() {
+        let row: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.ZERO)
+        row.id = known[at].0
+        row.canonical_slot = known[at].0
+        row.tag = std.bytes.of_str(known[at].1)
+        countries.rows.push(row)
+        countries.links.push((known[at].0, at))
+        countries.slots.push((known[at].0, at))
+    }
+    countries.links.sort_by { a, b => a.0.cmp(b.0) }
+    countries.slots.sort_by { a, b => a.0.cmp(b.0) }
+    countries
+}
 /// What stands behind `number` in a list that rises by its first part.
 priv fn placed(list: [(u32, u64)], number: u32) -> Option<u64> {
     let at = list.partition_point({ one => one.0 < number })

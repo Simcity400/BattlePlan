@@ -299,6 +299,7 @@ priv fn compare_behind(past: Past, captured: Captured, document: content.save.co
     oracle.state.production.compare_category_families(families, installed, mut report)
     oracle.rest.land.compare_history(past, captured, document, save, mut report)
     oracle.rest.naval_result_sources.compare(past, captured, mut report)
+    oracle.rest.event_feed.compare(past, captured, document, mut report)
     oracle.rest.air_ledger.compare(past, captured, save, files.areas, files.buildings, mut report)
 }
 
