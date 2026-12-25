@@ -113,7 +113,7 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     form.tell(Told { title: .Some("Destroyer"), back: .Some(.Show("design")), is_edited: true })
     form.warn("a line")
     form.wait()
-    if form.element("title") is .None || form.scrolled("stats/list") < 0.0 { form.fail_with(.Failed("no title")) }
+    if form.element("title") is .None || form.scrolled("stats/list") < 0.0 || !form.absent().is_empty() { form.fail_with(.Failed("no title")) }
 }
 
 /// NS10: the sea window, whose rows are as large as their ships, with flags that light up and tooltips beside it.
