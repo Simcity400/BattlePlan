@@ -322,6 +322,24 @@ priv fn once(on: record.file.Recording, first_only: FirstOnly, mut unpacker: rec
     let is_whole = sweep(on, on.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
     (sweeps[0].noted.clone(), is_whole)
 }
+test "a table whose keys are damaged counts as damaged in every hour, and one that the run does not have does not" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        for table in mut on.runs[0].directory.tables { if table.table == .Recorded(STOCK.table) { table.key_blocks.clear() } }
+        let (hurt, was_read) = once(on, .Nothing, mut unpacker)?
+        assert !was_read && hurt.len() > 3 && hurt.all({ one => !one.1 && one.2 })
+        let others: Vec<record.file.TableDirectory> = [table.clone() for table in on.runs[0].directory.tables if table.table != .Recorded(STOCK.table)]
+        on.runs[0].directory.tables = move others
+        let (lacking, is_whole) = once(on, .Nothing, mut unpacker)?
+        assert is_whole && lacking.len() > 3 && lacking.all({ one => !one.1 && !one.2 })
+    }
+}
+
 /// The places in the file of the parts of a column in the first year of a run, in the order of their hours.
 priv fn parts_at(on: record.file.Recording, column: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker) -> Vec<u64> needs { record.file.Reading } fails { record.file.Refused } {
     let list = on.container.epochs_of_year(column, on.runs[0].directory.first, 0, mut unpacker)?

@@ -11,7 +11,9 @@ pub trait Sweep {
     /// Every column it looks at.
     fn reads(sweep: Self) -> Vec<facts.kit.Field>
     /// Columns that it looks at in the first hour of the run alone (`past.whole`). None of their later changes is unpacked or held in
-    /// memory, and asking for one of them after that hour stops the program, as asking for a table does of which `reads` names nothing.
+    /// memory, and asking for one of them after that hour stops the program, as asking for a table does of which `reads` names nothing. That holds
+    /// for a sweep alone, as in a unit test (`Past.starting_for`). Where another one of the same pass reads the column in every hour it is still
+    /// there for all, and `complete` and `is_damaged` no longer say whether it could be read: so give each such sweep a unit test.
     fn reads_first(sweep: Self) -> Vec<facts.kit.Field> { let _ = sweep; [] }
     /// The rows it looks at in tables of which it needs few. A table that is not named here is looked at whole. Every change that
     /// some sweep looks at is held in memory for a year of the run, so name them wherever many others change: 98 of 100 changes that the losses
