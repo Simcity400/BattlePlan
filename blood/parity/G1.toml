@@ -1,7 +1,7 @@
 unit = "G1"
 folders = ["pkg/settings"]
 places = "WORK is a new folder that `parity-g1 make WORK SEED COUNT` fills. No folder of the user is read or written: every path in the inputs is made up and never opened"
-rust = "crates/parity-g1 out of blood/parity/G1/reference (blood/parity/G1/compare.py says how)"
+rust = "crates/parity-g1 out of blood/parity/G1/reference in a checkout of 236b92d96d, main with #2113, #2138 and #2141 (blood/parity/G1/compare.py says how)"
 build = "python tools/blood.py build parity_g1.main -o OURS"
 run = "python blood/parity/G1/compare.py RUST OURS WORK SEED COUNT"
 wrong = "blood/parity/G1/wrong.py lists 48, each in a program of its own"
@@ -33,11 +33,11 @@ what = "`disk WORK NEW`: every fifth document loaded from the disk, saved into a
 
 [[case]]
 kind = "scripts"
-what = "`app WORK`: up to 160 events a script. Compared after each: applied, refused with its words, stale, not now or unchanged; every effect with all it holds; the whole `Snapshot` as JSON; and what the snapshot leaves out (view in tell.rs). A third of the scripts begins with three campaigns beside each other on pages with anchors, second layouts and widgets that read a campaign of their own, a third with old pages. What is kept beside a page about its widgets is held against the catalogue's answers after every step, and so is what is kept about the list: which recordings are pinned, and a search that lends its last answer while nothing has changed, against Rust's own search after every step"
+what = "`app WORK`: up to 160 events a script. Compared after each: applied, refused with its words, stale, not now or unchanged; every effect with all it holds; the whole `Snapshot` as JSON; and what the snapshot leaves out (view in tell.rs). A third of the scripts begins with three campaigns beside each other on pages with anchors, second layouts and widgets that read a campaign of their own, a third with old pages. What is kept beside a page about its widgets is held against the catalogue's answers after every step. Of the list: the order, labels and pins of its rows, a search over all or only the pinned ones, and every listing and look with what it takes along, after whole listings, names before the files are opened, looks that find something or nothing, files that answer late or in the middle of it, and answers that nobody waits for. Of the windows with details: which one opens, which are seen, which wait, what is found again. Folders that answer one by one, not in time, or turn out to hold the app's own data"
 
 [[case]]
 kind = "vectors"
-what = "`pure SEED COUNT`: fourteen topics over made-up operands: grid and shares of a page, typed figures of the export, its settings, its board under seven changes, colours, key bindings, windows, search, campaigns beside each other, folders and paths, themes, the limits of the settings, and pairs of made-up paths with drives, servers and `\\\\?\\` in front: equal, in which order, their names, folders, stems, endings and with another ending"
+what = "`pure SEED COUNT`: fourteen topics over made-up operands: grid and shares of a page, typed figures of the export, its settings, its board under seven changes, colours, key bindings, windows, search, campaigns beside each other, folders and paths, themes, the limits of the settings, and pairs of made-up paths with drives, servers and `\\\\?\\` in front: equal, in which order, their names, folders, stems, endings, with another ending, and the way from one down to the other. Search makes up a folder of files, of which some have one name, some can't be read and some are pinned, and compares its rows and the place of every path"
 
 [[case]]
 kind = "cost"
@@ -73,6 +73,10 @@ Reuse in the Rust code and where ours has it: `Reads` keeps what windows read (d
 Above Rust's time in no row but one: with 1,000 recordings a pin costs the same (121 : 119 us, .63 to 1.52 in a round), because every change of the notes copies them once; `Persisted.change_with` (NS9) will change them where they lie. Where ours isn't ten times faster: opening and saving, whose time goes into the texts and maps that a document is made of, and the list, whose time goes into comparing letters. `compare.py --cost` ends with 1 for the rows `pin a recording` and `read the campaign notes`, which take more allocations than Rust: std.BTreeSet and std.BTreeMap keep a set of one path in five lists"""
 
 [[allowed]]
-what = "A picture whose range ends before it begins (`to` below `from`) ends the Rust app when its hour, its output or a step back is set next (export.rs 743 and 1203, `clamp` with min > max). Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"
-why = "The app would close under the user's hands and lose what isn't saved"
+case = "scripts"
+line = "a picture whose range ends before it begins (`to` below `from`)"
+lines = 1
+shown = "pkg/settings/export/export_tests.blood: a picture whose range ends before it begins ends nothing"
+reason = "The Rust app ends when the hour, the output or a step back of such a picture is set next (export.rs 743 and 1203, `clamp` with min > max): it would close under the user's hands and lose what isn't saved. Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"
 approved = true
+agreed = "the lead, 2026-12-25, 02:50: agreed, the range is put in order by the next change, as the dialog would do it"

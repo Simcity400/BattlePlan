@@ -122,26 +122,46 @@ ranking-5000  an hour while it plays, with the next one   64561.0   9026.4     7
 """
 
 [[allowed]]
-where = "widget.table: a table without rows after another zoom"
-why = "The Rust app keeps the words and the picture for 'nothing to show' in the size of the old zoom until something else changes: the stamp of that part names its words and its box, not the scale (widget-core/src/states.rs, nothing). Ours is drawn anew; the test 'a table without rows is drawn anew at another zoom' shows it. The comparison draws everything anew after such a zoom."
+case = "tables-0 to tables-7"
+line = "a table without rows after another zoom"
+lines = 0
+shown = "pkg/widget/table/table_tests.blood: a table without rows is drawn anew at another zoom"
+reason = "The Rust app keeps the words and the picture for 'nothing to show' in the size of the old zoom until something else changes: the stamp of that part names its words and its box, not the scale (widget-core/src/states.rs, nothing). Ours is drawn anew; the test 'a table without rows is drawn anew at another zoom' shows it. The comparison draws everything anew after such a zoom."
 approved = true
+agreed = "the lead, 2026-12-25, 03:33: yes, the Rust app errs here and ours does not"
 
 [[allowed]]
-where = "widget.table: the bar of a percentage of something done, when only the next hour has changed"
-why = "A row is kept in the Rust app although the hour its bar grows towards has another value: only columns with a scale are asked about the next hour (widget-table/src/layout.rs, g.scales[column].is_none()), and a bar of Format::Progress has none. The bar grows to the old value until the row itself changes. Ours is drawn again; the test 'a bar of something half done is drawn again when only the next hour has changed' shows it. The comparison draws such tables anew."
+case = "tables-0 to tables-7"
+line = "the bar of a percentage of something done, when only the next hour has changed"
+lines = 0
+shown = "pkg/widget/table/table_tests.blood: a bar of something half done is drawn again when only the next hour has changed"
+reason = "A row is kept in the Rust app although the hour its bar grows towards has another value: only columns with a scale are asked about the next hour (widget-table/src/layout.rs, g.scales[column].is_none()), and a bar of Format::Progress has none. The bar grows to the old value until the row itself changes. Ours is drawn again; the test 'a bar of something half done is drawn again when only the next hour has changed' shows it. The comparison draws such tables anew."
 approved = true
+agreed = "the lead, 2026-12-25, 03:33: yes, the Rust app errs here and ours does not"
 
 [[allowed]]
-where = "widget.table: what a card says a click does, after something else was pressed by key or by a screen reader"
-why = "The Rust app notes the click of what was pressed and shows it on the card of the row under the resting pointer until that is on something else (widget-core/src/panel.rs, release). Ours always says that of the row; the test 'the card of a row keeps its own click after something else was pressed' shows it. The comparison takes the pointer away after such a press."
+case = "tables-0 to tables-7"
+line = "what a card says a click does, after something else was pressed by key or by a screen reader"
+lines = 0
+shown = "pkg/widget/table/table_tests.blood: the card of a row keeps its own click after something else was pressed"
+reason = "The Rust app notes the click of what was pressed and shows it on the card of the row under the resting pointer until that is on something else (widget-core/src/panel.rs, release). Ours always says that of the row; the test 'the card of a row keeps its own click after something else was pressed' shows it. The comparison takes the pointer away after such a press."
 approved = true
+agreed = "the lead, 2026-12-25, 03:33: yes, the Rust app errs here and ours does not"
 
 [[allowed]]
-where = "widget.table: several inputs between two builds of a log"
-why = "In a log the Rust app sets the list back to where it was laid out last before it obeys the next input (widget-table/src/family.rs, settled, called by reduce), so of two turns of the wheel in one frame only the second counts. Ours counts both; the test 'two turns of the wheel in one frame both count in a log' shows it. The comparison lets a frame pass after every input of a log and leaves out where the list stands in between."
+case = "tables-0 to tables-7"
+line = "several inputs between two builds of a log"
+lines = 0
+shown = "pkg/widget/table/table_tests.blood: two turns of the wheel in one frame both count in a log"
+reason = "In a log the Rust app sets the list back to where it was laid out last before it obeys the next input (widget-table/src/family.rs, settled, called by reduce), so of two turns of the wheel in one frame only the second counts. Ours counts both; the test 'two turns of the wheel in one frame both count in a log' shows it. The comparison lets a frame pass after every input of a log and leaves out where the list stands in between."
 approved = true
+agreed = "the lead, 2026-12-25, 03:33: yes, the Rust app errs here and ours does not"
 
 [[allowed]]
-where = "widget.table: a row that is gone and still fades"
-why = "The Rust app goes on pointing at it, lights it at once if it comes back, and a click on it moves the keyboard to it. Ours points at rows that are there, as the lists of widget.core do; the test 'a row that is gone is not pointed at while it fades' shows it. The comparison lets such rows fade out first."
+case = "tables-0 to tables-7"
+line = "a row that is gone and still fades"
+lines = 0
+shown = "pkg/widget/table/table_tests.blood: a row that is gone is not pointed at while it fades"
+reason = "The Rust app goes on pointing at it, lights it at once if it comes back, and a click on it moves the keyboard to it. Ours points at rows that are there, as the lists of widget.core do; the test 'a row that is gone is not pointed at while it fades' shows it. The comparison lets such rows fade out first."
 approved = true
+agreed = "the lead, 2026-12-25, 03:33: yes, the Rust app errs here and ours does not"

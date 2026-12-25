@@ -9,6 +9,7 @@
   ["app", "settings", "--set", "map.fog=on"],
   ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
   ["app", "wait", "--seconds", "1"],
+  {"keep": "closed"},
   {"click": "Open window with all possible map modes."},
   ["app", "wait", "--seconds", "1"],
   {"keep": "all-modes"},

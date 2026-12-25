@@ -103,6 +103,12 @@ pub fn CampaignNotes.name_of(notes: CampaignNotes, recording: Recording) -> view
 }
 pub fn CampaignNotes.of(notes: CampaignNotes, recording: RecordingId) -> Option<view Notes> from { notes } { notes.campaigns.get_view(recording) }
 pub fn CampaignNotes.is_pinned(notes: CampaignNotes, recording: RecordingId, path: settings.paths.Path) -> bool { notes.of(recording) is .Some(own) && own.pins.contains(path) }
+/// Whether it is written down already that the user stopped there.
+pub fn CampaignNotes.has_place(notes: CampaignNotes, recording: RecordingId, place: Option<Place>) -> bool {
+    let .Some(own) = notes.of(recording) else { return place.is_none() }
+    own.place == place && own != Notes.new()
+}
+pub fn CampaignNotes.is_last(notes: CampaignNotes, now: Last) -> bool { notes.last is .Some(own) && own == now }
 /// The colour of a faction: the campaign's own, or the one for all campaigns.
 pub fn CampaignNotes.colour(notes: CampaignNotes, recording: RecordingId, identity: str) -> Option<Rgb> {
     if notes.of(recording) is .Some(own) && own.factions.get_view(identity) is .Some(faction) && faction.colour is .Some(colour) { return .Some(colour) }

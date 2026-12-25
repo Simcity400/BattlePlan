@@ -13,32 +13,29 @@ priv const SLOTS: u64 = 4096
 /// One block without its length in front.
 pub fn compress(raw: [u8]) -> Vec<u8> {
     // The most a block can take: where nothing repeats, a byte more for every 255. Growing into it would take up to three times that.
-    let out = std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 255 + 16)
-    if raw.len() <= MATCH_LIMIT {
-        push_last(mut out, raw)
-    } else if raw.len() < 65_535 {
-        let seen: Vec<u16> = Vec.filled(SLOTS, 0)
-        pack_short(raw, mut seen, mut out)
-    } else {
-        let seen: Vec<u32> = Vec.filled(SLOTS, 0)
-        pack_long(raw, mut seen, mut out)
-    }
-    out.into_vec()
+    let most = raw.len() + raw.len() / 255 + 16
+    let out: Vec<u8> = Vec.with_capacity(most)
+    out.resize_u8(most, 0)
+    let made = if raw.len() <= MATCH_LIMIT { put_last(raw, 0, mut out, 0) } else if raw.len() < 65_535 { pack(raw, true, mut out) } else { pack(raw, false, mut out) }
+    out.truncate(made)
+    out
 }
 
-/// The slot of the four bytes at `at`.
-@inline
-priv fn short_slot(raw: [u8], at: u64) -> u64 { (std.bytes.load_u32_le(raw, at).wrapping_mul(2_654_435_761) >> 20).to_u64() }
+/// The slot of the bytes at `at`: of four in a short block, else of five.
+@inline(always)
+priv fn slot(raw: [u8], at: u64, short: bool) -> u64 {
+    if short { return (std.bytes.load_u32_le(raw, at).wrapping_mul(2_654_435_761) >> 20).to_u64() & (SLOTS - 1) }
+    (std.bytes.load_u64_le(raw, at) << 24).wrapping_mul(889_523_592_379) >> 52 & (SLOTS - 1)
+}
 
-/// The slot of the five bytes at `at`.
-@inline
-priv fn long_slot(raw: [u8], at: u64) -> u64 { (std.bytes.load_u64_le(raw, at) << 24).wrapping_mul(889_523_592_379) >> 52 }
-
-// The two loops differ only in the table and its hash. Rust makes two of one generic function as well.
-
-priv fn pack_short(raw: [u8], mut seen: [u16], mut out: std.bytes.Bytes) {
+/// Returns how many bytes the block has.
+@inline(always)
+@overflow(wrap)
+priv fn pack(raw: [u8], short: bool, mut out: [u8]) -> u64 {
+    if raw.len() <= MATCH_LIMIT || raw.len() > 1 << 60 || out.len() > 1 << 60 { return 0 }
+    let seen: [u32; 4096] = [0; 4096]
     let last = raw.len() - MATCH_LIMIT
-    seen[short_slot(raw, 0)] = 0
+    let made: u64 = 0
     let from: u64 = 0
     let at: u64 = 1
     loop {
@@ -50,71 +47,42 @@ priv fn pack_short(raw: [u8], mut seen: [u16], mut out: std.bytes.Bytes) {
             at = next
             next += tries >> 5
             tries += 1
-            if at > last {
-                push_last(mut out, raw[from..])
-                return
-            }
-            let slot = short_slot(raw, at)
-            candidate = seen[slot].to_u64()
-            seen[slot] = at.to_u16()
-            if at - candidate <= FARTHEST && std.bytes.load_u32_le(raw, candidate) == std.bytes.load_u32_le(raw, at) { break }
+            if at > last { return put_last(raw, from, mut out, made) }
+            let place = slot(raw, at, short)
+            candidate = seen[place].to_u64()
+            seen[place] = at.to_u32()
+            if candidate < at && at - candidate <= FARTHEST && std.bytes.load_u32_le(raw, candidate) == std.bytes.load_u32_le(raw, at) { break }
         }
-        from = push_match(raw, from, at, candidate, mut out)
-        at = from
-        seen[short_slot(raw, at - 2)] = (at - 2).to_u16()
-    }
-}
-
-priv fn pack_long(raw: [u8], mut seen: [u32], mut out: std.bytes.Bytes) {
-    let last = raw.len() - MATCH_LIMIT
-    seen[long_slot(raw, 0)] = 0
-    let from: u64 = 0
-    let at: u64 = 1
-    loop {
-        let tries: u64 = 32
-        let next = at
-        let candidate: u64 = 0
-        loop {
-            at = next
-            next += tries >> 5
-            tries += 1
-            if at > last {
-                push_last(mut out, raw[from..])
-                return
-            }
-            let slot = long_slot(raw, at)
-            candidate = seen[slot].to_u64()
-            seen[slot] = at.to_u32()
-            if at - candidate <= FARTHEST && std.bytes.load_u32_le(raw, candidate) == std.bytes.load_u32_le(raw, at) { break }
+        while candidate > 0 && at > from && raw[at - 1] == raw[candidate - 1] {
+            at -= 1
+            candidate -= 1
         }
-        from = push_match(raw, from, at, candidate, mut out)
-        at = from
-        seen[long_slot(raw, at - 2)] = (at - 2).to_u32()
+        // The bytes from `from` on that no match covers, then the match.
+        let end = equal_until(raw, at + LEAST_MATCH, candidate + LEAST_MATCH)
+        let literals = at - from
+        let length = end - at - LEAST_MATCH
+        out[made] = (std.num.min(literals, 15) << 4 | std.num.min(length, 15)).to_u8()
+        made += 1
+        if literals >= 15 { made = put_length(mut out, made, literals - 15) }
+        // Few bytes are copied as sixteen: what is too much is written over by what follows.
+        if literals <= 16 && from + 16 <= raw.len() && made + 16 <= out.len() {
+            std.simd.u8x16.store(std.simd.u8x16.load(raw, from), mut out, made)
+        } else {
+            sys.bytes.copy(mut out[made..made + literals], raw[from..at])
+        }
+        made += literals
+        std.bytes.store_u16_le_slice(mut out, made, (at - candidate).to_u16())
+        made += 2
+        if length >= 15 { made = put_length(mut out, made, length - 15) }
+        from = end
+        at = end
+        seen[slot(raw, at - 2, short)] = (at - 2).to_u32()
     }
 }
 
-/// Writes the bytes from `from` on that no match covers, then the match of `found` with `candidate`. Returns its end.
-priv fn push_match(raw: [u8], from: u64, found: u64, candidate: u64, mut out: std.bytes.Bytes) -> u64 {
-    let at = found
-    let back = candidate
-    while back > 0 && at > from && raw[at - 1] == raw[back - 1] {
-        at -= 1
-        back -= 1
-    }
-    let distance = at - back
-    let end = equal_until(raw, at + LEAST_MATCH, back + LEAST_MATCH)
-    let literals = at - from
-    let length = end - at - LEAST_MATCH
-    out.push_byte((std.num.min(literals, 15) << 4 | std.num.min(length, 15)).to_u8())
-    if literals >= 15 { push_length(mut out, literals - 15) }
-    out.push_bytes(raw[from..at])
-    out.push_u16_le(distance.to_u16())
-    if length >= 15 { push_length(mut out, length - 15) }
-    end
-}
-
-/// The first place from `at` on that differs from the bytes at `candidate`.
-@inline
+/// The first place from `found` on that differs from the bytes at `candidate`.
+@inline(always)
+@overflow(wrap)
 priv fn equal_until(raw: [u8], found: u64, candidate: u64) -> u64 {
     let end = raw.len() - END
     let distance = found - candidate
@@ -128,17 +96,24 @@ priv fn equal_until(raw: [u8], found: u64, candidate: u64) -> u64 {
     at
 }
 
-priv fn push_length(mut out: std.bytes.Bytes, rest: u64) {
+/// Writes what of a length doesn't fit into the token, and returns where the block goes on.
+priv fn put_length(mut out: [u8], made: u64, rest: u64) -> u64 {
+    let to = made
     let left = rest
     while left >= 255 {
-        out.push_byte(255)
+        out[to] = 255
+        to += 1
         left -= 255
     }
-    out.push_byte(left.to_u8())
+    out[to] = left.to_u8()
+    to + 1
 }
 
-priv fn push_last(mut out: std.bytes.Bytes, literals: [u8]) {
-    out.push_byte((std.num.min(literals.len(), 15) << 4).to_u8())
-    if literals.len() >= 15 { push_length(mut out, literals.len() - 15) }
-    out.push_bytes(literals)
+/// The bytes from `from` on, which no match covers.
+priv fn put_last(raw: [u8], from: u64, mut out: [u8], made: u64) -> u64 {
+    let count = raw.len() - from
+    out[made] = (std.num.min(count, 15) << 4).to_u8()
+    let to = if count >= 15 { put_length(mut out, made + 1, count - 15) } else { made + 1 }
+    sys.bytes.copy(mut out[to..to + count], raw[from..])
+    to + count
 }

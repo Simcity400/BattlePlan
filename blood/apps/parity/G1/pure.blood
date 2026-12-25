@@ -321,6 +321,8 @@ priv fn found(mut rng: Random) -> str {
     let settled = rng.chance(80)
     let entries: Vec<settings.library.Entry> = []
     for item in library {
+        // Every entry lies in a folder.
+        if paths[item.1].text.is_empty() { continue }
         let id = some_id(mut rng)
         let unread: Option<str> = if rng.chance(15) { .Some("cut") } else { .None }
         entries.push(settings.library.Entry { id, path: paths[item.1].clone(), name: names[item.0].clone(), unread })

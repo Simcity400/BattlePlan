@@ -91,6 +91,11 @@ test "a search that finds one thing names it" {
     let found = find(" berlin ", open, shelf, .None, true)
     assert found.library == [0] && found.open.is_empty() && found.sole is .Some(sole) && sole.spoken() == "Press Enter to open x."
     assert find("berlin", open, shelf, .None, false).sole.is_none() && find("X.BATTLE", open, shelf, .None, true).library == [0] && find("C:", open, shelf, .None, true).library.is_empty()
+    // What it looks for may stand in every entry, or reach from one into the next.
+    let more = Shelf.of([entry("a", "C:/r/aa.battleplan"), entry("b", "C:/r/ab.battleplan"), entry("c", "C:/r/b.battleplan")], path("C:/r"))
+    assert find("A", [], more, .None, true).library == [0, 1, 2] && find("ab", [], more, .None, true).library == [1] && find("r\0ab", [], more, .None, true).library.is_empty() && find("r", [], Shelf.empty(), .None, true).library.is_empty()
+    let some: Vec<u64> = [0, 2]
+    assert find("a", [], more, .Some(some), true).library == [0, 2] && find("", [], more, .Some(some), true).library == [0, 2]
     let nothing: Vec<u64> = []
     assert find("berlin", open, shelf, .Some(nothing), true).library.is_empty()
 }

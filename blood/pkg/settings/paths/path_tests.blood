@@ -9,6 +9,7 @@ test "paths are compared by their parts" {
     assert before("a/b", "a-b")
     assert before("a", "a/b") && before("..", "a") && before("/z", "a")
     assert !same("a/Campaign 5.battleplan", "a/Campaign 15.battleplan") && !same("a/b", "a/c") && !same("a/b", "b/b") && !same("a", "ba") && !same("", "a")
+    assert before("C:/r/a/x", "C:/r/a-b/x") && before("abc/d", "abc/d/e") && before("abc/./c", "abc/d") && same("abc/d//e", "abc/d/e/") && before("abc/..", "abc/a") && same("abcd/.", "abcd/")
     assert same("a/b/.", "a/b") && !same("a/b.", "a/b") && same(".", "./.") && !same("a/..", "a/b")
 }
 test "Windows has drives, servers and two kinds of slash" {
@@ -40,7 +41,7 @@ priv fn way(text: str, root: str) -> str { said(Path.of(text).way_from(Path.of(r
 test "the way from a folder down to a file" {
     assert way("/r/a/b/x", "/r") == "a/b" && way("/r//a/./b//x", "/r/") == "a/./b" && way("/r/x", "/r") == "-" && way("/s/a/x", "/r") == "-" && way("/r", "/r/a") == "-"
     assert way("a/b/x", "") == "a/b" && way("x", "") == "-" && way("/r/../x", "/r") == ".." && way("", "/r") == "-" && way("/rest/a/x", "/r") == "-"
-    if std.os.target() is .Windows { assert way("c:\\r\\a\\x", "C:/r") == "a" && way("D:/r/a/x", "C:/r") == "-" && way("\\\\s\\x\\a\\b", "//s/x") == "a" }
+    if std.os.target() is .Windows { assert way("c:\\r\\a\\x", "C:/r") == "a" && way("D:/r/a/x", "C:/r") == "-" && way("\\\\s\\x\\a\\b", "//s/x") == "a" && way("\\\\?\\C:\\x", "\\\\?\\C:") == "\\" }
 }
 test "full paths" {
     assert PathSyntax.Windows.is_full(Path.of("C:/x")) && !PathSyntax.Windows.is_full(Path.of("C:x")) && PathSyntax.Windows.is_full(Path.of("\\\\s\\x"))

@@ -51,6 +51,19 @@ test "a pin takes no copy of the notes while they are being written" {
     // One copy of forty campaigns' notes would be over a hundred.
     assert std.perf.heap_allocs() - before < 40
 }
+test "leaving a campaign where it was left before tries no failed write again" {
+    let app = started()
+    let _ = app.step(event("{\"Load\":\"C:/a\"}"))?
+    let _ = app.step(event("{\"Campaign\":[0,{\"Opened\":{\"token\":1,\"recording\":$RECORDING}}]}"))?
+    // Another one is loaded: the hour is written down.
+    let left = app.step(event("{\"Load\":\"C:/b\"}"))?
+    assert left[0] is .Notes(write) && write.document.has_place(settings.campaigns.RecordingId { text: "r" }, .Some(settings.campaigns.Place { hour: 100, header: .None }))
+    let _ = app.step(event("{\"NotesWrite\":{\"NotWritten\":[1,\"full\"]}}"))?
+    let again = app.step(event("{\"Load\":\"C:/c\"}"))?
+    assert again.len() == 1 && again[0] is .Campaign(_, _) && app.notes().kind() == "failed"
+    // An edit of the user's tries it, also one that changes nothing.
+    assert app.step(event("{\"Note\":{\"Flag\":[\"r\",null]}}"))?.len() == 1 && app.notes().kind() == "saving"
+}
 priv fn checked(token: u64, folder: str, found: FolderFound) -> AppEvent { .FolderChecked(CheckedFolder { token: settings.machine.Token { number: token }, folder: .Some(settings.paths.Path.of(folder)), found: found.clone() }) }
 test "each chosen folder is taken when it answers" {
     let app = started()

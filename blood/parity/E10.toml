@@ -7,43 +7,61 @@ inputs = "Z6's recorded run of a day in August 1939, build 1.20.2.1; blood/apps/
 
 [[case]]
 kind = "trace"
+part = "hours"
 what = "every reader of the three folders at each of 26 hours: naval bases, navies, missions, patrols, dominance, modifier trees, fuel and what asks for it, air bases, wings on missions, radars, rockets, states, facilities, secrets, supply from the air and who rules the air"
 
 [[case]]
 kind = "trace"
+part = "damaged"
 what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut, null, unreadable, or a list that says it has 262,144 elements and more; rows or the words of the refusal"
 
 [[case]]
 kind = "trace"
+part = "made"
 what = "the same memory with what that day has not: missions of every kind, mines, sunk ships and convoys, results, raids and their targets, projects, agents, aces, light by the hour, overridden numbers and orders; each game again with damage"
 
 [[case]]
 kind = "trace"
+part = "lists"
 what = "two lists of each kind that those games hold, one after the other, saying that they have 262,144 elements and more: the same lines, and no reader of ours asks for more memory than in the sound game"
 
 [[case]]
 kind = "vectors"
+part = "battles"
 what = "made-up sea battles with transports, results, ships and planes in them, in the layout before 1.20.2 and in the one since; each game again with damage"
 
 [[case]]
 kind = "vectors"
+part = "sites"
 what = "the places in the game that only hooks use, the lines `site`, `birth` and `slice`"
 
 [[case]]
 kind = "vectors"
+part = "kinds"
 what = "that every kind of line had values and every value changed somewhere: what never did stands in REFUSED and SAME of compare.py with the reason"
 
 [[allowed]]
-where = "a country's list of air bases (`demand country`, `demand site`) that says it has far more bases than there are"
-why = "Rust has a row for each of the hundreds of thousands of bases that are none, and takes all the memory of the game for them. Ours ends the list after a page of 64 places without a single base and says 'fuel demand air bases end before their count' for the country. Both sides of the comparison (`torn_sites` in bases.rs, `cut_torn` in bases.blood) write `demand torn` with the place where the list ends, and what comes before it. It happens only while the list is torn."
-approved = false
+case = "damaged, made, lists"
+line = "a country's list of air bases that says it has far more bases than there are (`demand country`, `demand site`)"
+lines = 0
+shown = "apps/parity/E10/bases.rs: fn torn_sites("
+reason = "Rust has a row for each of the hundreds of thousands of bases that are none, and takes all the memory of the game for them. Ours ends the list after a page of 64 places without a single base and says 'fuel demand air bases end before their count' for the country. Both sides of the comparison (`torn_sites` in bases.rs, `cut_torn` in bases.blood) write `demand torn` with the place where the list ends, and what comes before it. It happens only while the list is torn."
+approved = true
+agreed = "the lead, 2026-12-24, 17:08: agreed, a torn list ends after a page of 64 places that are all wrong"
 
 [[allowed]]
-where = "the game's list of navies (`navies told`) that says it has far more places than there are"
-why = "The same: ours ends the walk after a page of 64 places that were all refused and answers how many were told; Rust goes on to the end of the count. The Rust side (`navy` in fleets.rs) stops telling at the same place."
-approved = false
+case = "damaged, made, lists"
+line = "the game's list of navies that says it has far more places than there are (`navies told`)"
+lines = 0
+shown = "apps/parity/E10/fleets.rs: told = Some(slot as usize + 1)"
+reason = "The same: ours ends the walk after a page of 64 places that were all refused and answers how many were told; Rust goes on to the end of the count. The Rust side (`navy` in fleets.rs) stops telling at the same place."
+approved = true
+agreed = "the lead, 2026-12-24, 17:08: agreed, a torn list ends after a page of 64 places that are all wrong"
 
 [[allowed]]
-where = "a refusal where Rust says 'capture buffer allocation failed' and ours names what is wrong with the list"
-why = "Rust makes room for as many rows as a count of the game's says before it looks at one of them (raid_path_memo.rs: `rows.ensure(count)`, up to 100 GB). Ours never does, so it gets to the fault itself. compare.py counts these places by themselves; both sides refuse."
-approved = false
+case = "made"
+line = "a refusal where Rust says `capture buffer allocation failed` and ours names what is wrong with the list"
+lines = 1
+reason = "Rust makes room for as many rows as a count of the game's says before it looks at one of them (raid_path_memo.rs: `rows.ensure(count)`, up to 100 GB). Ours never does, so it gets to the fault itself. compare.py counts these places by themselves; both sides refuse."
+approved = true
+agreed = "the lead, 2026-12-24, 17:08: agreed, ours names the fault where Rust ran out of memory"

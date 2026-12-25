@@ -10,5 +10,6 @@ files = ["*.txt"]
 [[allowed]]
 case = "draw"
 line = 'ridden .*'
+lines = 4
 reason = "after a slot moved that another slot rides on, the Rust scene keeps its old grid and picks nothing until the next build; ours finds the mark at its new place"
 agreed = "2026-12-24"
