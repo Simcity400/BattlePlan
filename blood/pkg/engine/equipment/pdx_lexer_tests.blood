@@ -65,7 +65,7 @@ test "a lexer that is not ready, whose numbers do not fit or that changes is ref
 }
 
 priv fn native_member(site: exe.Rva, start: u64, moved: u64, off: u64) -> Option<u64> {
-    for i in 0..MEMBERS.len() { if MEMBERS[i] == site { return .Some(start + LexerBlock.ORDERS[1].0[i].to_u64() + (if i == moved { off } else { 0 })) } }
+    for i in 0..LEXER_MEMBERS.len() { if LEXER_MEMBERS[i] == site { return .Some(start + LexerBlock.ORDERS[1].0[i].to_u64() + (if i == moved { off } else { 0 })) } }
     .None
 }
 /// The sites of a game whose lexer begins at `start` and has its members in the order of the native game, but for one that lies `off` elsewhere.
@@ -95,7 +95,7 @@ test "the native game has the same members in another order, and any other order
             assert LexerBlock.find()? == LexerBlock { address: 0x2000, length: 0x50, order: 1 }
             assert words_read()? == std.bytes.of_str("oldxyz")
         }
-        for moved in 1..MEMBERS.len() {
+        for moved in 1..LEXER_MEMBERS.len() {
             provide { exe.sites.Sites.NativeLexer(0x2000, moved, 4) } { assert is_refused(try words_read(), "lexer witness members withheld or not one block") }
         }
     }

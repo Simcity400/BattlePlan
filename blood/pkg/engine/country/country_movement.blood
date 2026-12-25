@@ -96,10 +96,10 @@ pub fn Country.river_crossing_against_with(countries: CountryReader, owner: engi
 priv struct SupplyTable { data: u64, mask: u32, end: u64, is_wide: bool }
 /// What a country's supply reaches. The hubs of the strategic navy are a table of the same kind in another object, `engine.parts.RailAnchorSelector`.
 @derive(Copy)
-priv struct SupplyOwner {}
-priv const SupplyOwner.DATA: engine.memory.Field<SupplyOwner, u64> = engine.memory.Field { offset: 0x28 }
-priv const SupplyOwner.MASK: engine.memory.Field<SupplyOwner, i32> = engine.memory.Field { offset: 0x34 }
-priv const SupplyOwner.MAX_DISTANCE: engine.memory.Field<SupplyOwner, u8> = engine.memory.Field { offset: 0x38 }
+struct SupplyOwner {}
+const SupplyOwner.DATA: engine.memory.Field<SupplyOwner, u64> = engine.memory.Field { offset: 0x28 }
+const SupplyOwner.MASK: engine.memory.Field<SupplyOwner, i32> = engine.memory.Field { offset: 0x34 }
+const SupplyOwner.MAX_DISTANCE: engine.memory.Field<SupplyOwner, u8> = engine.memory.Field { offset: 0x38 }
 
 /// The hubs, in whose buckets lies a number of 64 bits: they are those of `engine.memory.HashBucket`.
 priv fn hub_table(address: u64) -> SupplyTable needs { engine.memory.Game } fails { engine.memory.Refused } {

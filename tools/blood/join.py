@@ -306,7 +306,7 @@ def value(words):
 
 
 def given(hook, words):
-    """What an AT gives the callback of its hook: (whether the place is entered like a function, rows, and "Always", "Equal" or "Unequal"). A row is
+    """What an AT gives the callback of its hook: (whether a shell runs around the function that is entered there, rows, and "Always", "Equal" or "Unequal"). A row is
     (what it fills, whether only its low four bytes count, terms)."""
     rows, only, first = [], "Always", words[0]
     if found := NATIVE_IF.fullmatch(words[-1]):
@@ -351,7 +351,8 @@ def given(hook, words):
     fills = [row[0] for row in rows]
     if len(fills) != len({*fills}):
         raise Unread("a register is named twice")
-    return is_entered, rows, only
+    # Nobody tells a Notice when the function is over, so its place is one like any other.
+    return is_entered and hook.kind not in NOTICES, rows, only
 
 
 Hooked = namedtuple("Hooked", "kind family asks site types takes")

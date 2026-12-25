@@ -20,7 +20,8 @@
 ///                                              `after`: where the result is, or `_`. Several may follow one AT. One that is reached without its
 ///                                              AT does nothing
 ///     JUMP(NAME, PLACE, AFTER, 0x5)            the jump of the AT or END at PLACE is written that many bytes in front of it, because a jump
-///                                              leads to PLACE or too little room is there. What lies between runs first
+///                                              leads to PLACE or too little room is there. What lies between runs first, also if that is a
+///                                              direct call. Whoever comes to PLACE by another way isn't told
 ///     JUMP(NAME, PLACE, PADDING, 0x..)         it is written into the unused gap that lies there, between two pieces of code, and two bytes at
 ///                                              PLACE lead to it
 ///     NONE(NAME, OTHER)                        nothing is placed for it: the place of the hook OTHER, of the same family, sees what both see on
@@ -81,7 +82,7 @@ pub struct Line {
     pub way: Way
     pub jump: u32
     pub is_end: bool
-    /// SAME, RESULT_FIRST or RESULT_IN_RAX: the place is entered like a function, and is over when that function is. No END belongs to it.
+    /// SAME, RESULT_FIRST or RESULT_IN_RAX of a hook that sees the end: a shell runs around the function that is entered here, and no END belongs to it.
     pub is_entered: bool = false
     pub only: Only = .Always
     /// Its rows for `given_at`.
@@ -146,7 +147,8 @@ pub fn takes_of(site: exe.Rva) -> Vec<(u32, i64, u32)> { [(base, offset, width) 
 /// The bytes are those of the file. Whoever writes there first looks whether the game in memory still has the same.
 pub fn entries(file: exe.elf.File, located: exe.sites.Located, site: exe.Rva) -> Vec<Entry> fails { exe.Withheld } {
     let (first, end) = lines_of(site)
-    entries_at(file.program, located, site, first, [line_at(number) for number in first..end])?
+    let lines: Vec<Line> = [line_at(number) for number in first..end]
+    entries_at(file.program, located, site, first, lines)?
 }
 /// `lines` are those from number `first` on.
 priv fn entries_at(program: exe.program.Program, located: exe.sites.Located, site: exe.Rva, first: u32, lines: [Line]) -> Vec<Entry> fails { exe.Withheld } {

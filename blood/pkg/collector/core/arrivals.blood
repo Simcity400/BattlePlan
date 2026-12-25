@@ -39,13 +39,13 @@ pub fn Registers.none() -> Registers { Registers { words: [0; 16], stack: 0, ans
 pub fn Registers.set(mut registers: Registers, which: Register, value: u64) { registers.words[std.arena.Ordinal.index(which)] = value }
 
 /// What a term counts, by the numbers of `exe.linux.Term`.
-priv fn Registers.word(registers: Registers, which: u8) -> u64 {
+fn Registers.word(registers: Registers, which: u8) -> u64 {
     if which < exe.linux.STACK { return registers.words[which.to_u64()] }
     if which == exe.linux.STACK { return registers.stack }
     if which == exe.linux.ANSWER { registers.answer } else { registers.vectors[(which - exe.linux.VECTORS).to_u64()] }
 }
 /// Where the copy of it lies.
-priv fn Registers.address_of(registers: Registers, which: u8) -> u64 {
+fn Registers.address_of(registers: Registers, which: u8) -> u64 {
     // XMM0 follows `answer`, which is number 17.
     let place = if which < exe.linux.VECTORS { which } else { which - exe.linux.VECTORS + exe.linux.ANSWER + 1 }
     registers.kept_at.wrapping_add(place.to_u64() * 8)
