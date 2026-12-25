@@ -27,3 +27,4 @@ packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppI
 blood/pkg/record/vectors/*.rows rows with made-up values, written by the app's own row codec
 blood/pkg/record/vectors/*.recording recordings with made-up values, written by the app's own recording writer
 blood/apps/parity/C4/made/** made-up scripts with invented names (zz_), some with bytes that are no text, written for the comparison of the script readers
+blood/parity/T1-made/worlds/** what the made-up map worlds of the end-to-end tables have beside the synthetic installation: windows, sprites, buildings, texts and shaders written for them, every name with zz_ or one the app asks for
