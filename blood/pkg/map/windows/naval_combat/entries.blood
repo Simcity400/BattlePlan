@@ -67,17 +67,18 @@ pub fn fit<P: map.gui.files.Pictures>(
     if sized is .Err(why) { for one in why.all { refused.push((path.clone(), one.text())) } }
     let framed = try window.frame(root, instance.viewport())
     if framed is .Err(why) {
-        refused.push((path, why.detail.clone()))
+        refused.push((path.clone(), why.detail.clone()))
         return whole
     }
     let .Ok(frame) = framed else { return whole }
     let .Some(content) = instance.content_size(window, root) else {
-        refused.push((path, "has no constructed frame"))
+        refused.push((path.clone(), "has no constructed frame"))
         return whole
     }
     if label_offset(window, content[0], layout) is .Some((label, offset)) { instance.control(window, label, { mut own => own.offset = .Some([offset, 0]) }) }
     for part in CENTRED {
-        if hidden(part) || (part == "pride" && layout == .Sunk) { continue }
+        if part == "pride" && layout == .Sunk { continue }
+        if hidden(part) { continue }
         let .Some(control) = window.named_path(part) else { continue }
         let .Some(icon) = window.element(control).icon() else { continue }
         let from = map.gui.files.control_anchor(icon.orientation, frame.content_size)
