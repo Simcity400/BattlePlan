@@ -2,6 +2,7 @@ mod marks;
 mod sight;
 mod units;
 mod ways;
+mod whole;
 
 use content_reader_layers::{self as layers, ResolvedLayers};
 use engine_executable::executable_tables;
@@ -68,6 +69,9 @@ fn each_hour(recording: &str, hours: &str, tables: &[TableId], mut ask: impl FnM
 }
 
 fn run(args: &[String], out: &mut Out) -> io::Result<()> {
+    if args[0] == "whole" {
+        return whole::told(out, &args[5], &args[3]);
+    }
     let files = files(&args[1], &args[2], &args[3])?;
     match args[0].as_str() {
         "sight" => {
