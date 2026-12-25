@@ -17,6 +17,7 @@ const CHOICE: str = "
 	}
 	containerWindowType = { name = Line size = { width = 20 height = 15 } buttonType = { name = one quadTextureSprite = GFX_button } }
 	containerWindowType = { name = Board size = { width = 200 height = 100 } clipping = no
+		iconType = { name = back spriteType = GFX_plain }
 		gridboxType = { name = grid position = { x = 10 y = 20 } size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 2 add_horizontal = yes }
 	}
 	windowType = { name = Old size = { x = 30 y = 40 } }"
@@ -43,7 +44,8 @@ test "what a drop-down opens is a window by itself: its rows are named as if the
                 }
             }
             let _ = form.finish(given)?
-            assert region_named(form, "beside") is .Some(_) && region_named(form, "under") is .Some(_) != is_open
+            let names = [own.path.clone() for own in whole_of(form).regions]
+            assert names == if is_open { ["Choice/beside", "a/one", "b/one"] } else { ["Choice/under", "Choice/beside"] }
         }
         let (.Some(first), .Some(second)) = (region_named(form, "a/one"), region_named(form, "b/one")) else { assert false }
         assert first.path == "a/one" && first.press == .Some(Press { act: .Show("role:0") }) && !first.is_disabled && second.press == .Some(Press { act: .Show("role:1") }) && second.is_disabled
@@ -87,12 +89,14 @@ test "a row can be one place for the pointer, closed to it, and show another sta
             if at == 0 { row.preview("one", "look") }
         }
         assert form.finish(given)? == .New
+        // The row itself and the button in it.
         let regions: view Vec<Region> = whole_of(form).regions
-        assert regions.len() == 2
-        for at in 0u64..2 {
-            assert regions[at].press == .Some(Press { act: .Show("pick:$at") }) && regions[at].hover == .Some(Hover { title: "Row $at" }) && regions[at].label == .Some("Row $at") && regions[at].is_disabled == (at == 1)
+        assert [own.path.clone() for own in regions] == ["a/Line", "a/one", "b/Line", "b/one"]
+        for place in 0u64..4 {
+            let at = place / 2
+            assert regions[place].press == .Some(Press { act: .Show("pick:$at") }) && regions[place].hover == .Some(Hover { title: "Row $at" }) && regions[place].label == .Some("Row $at") && regions[place].is_disabled == (at == 1)
         }
-        assert regions[0].preview == .Some("look") && regions[1].preview is .None
+        assert regions[1].preview == .Some("look") && regions[0].preview is .None && regions[3].preview is .None
         // Another state to look at is another window.
         let version = whole_of(form).version
         form.begin(given, "Board", WindowView {})
@@ -114,7 +118,9 @@ test "the pointer finds backgrounds by their names, a whole window can be covere
         let form = Form.new()
         form.begin(given, "Choice", WindowView {})
         form.press("plate", Press { act: .Close })
-        assert form.finish(given)? == .New && form.absent().is_empty() && whole_of(form).regions.len() == 1 && whole_of(form).regions[0].press == .Some(Press { act: .Close })
+        assert form.finish(given)? == .New && form.absent().is_empty()
+        assert [own.path.clone() for own in whole_of(form).regions] == ["Choice/plate"]
+        assert whole_of(form).regions[0].press == .Some(Press { act: .Close })
         form.begin(given, "Choice", WindowView {})
         for name in ["under", "beside", "plate"] { form.press(name, Press { act: .Show(name.clone()) }) }
         form.cover("")
