@@ -1,6 +1,6 @@
 /// `replies RECORDING HOURS IMAGE OUT PART PARTS FROM`: what each dataset answers in each history at the hours of a file (`run hour` a line),
-/// as OUT/DATASET[NAME=CHOICE,..]@BRANCH/HOUR.json, the names `reference answers --full on` uses. `parity/charts.py` holds the two against
-/// each other. IMAGE: a folder with what the game's files told the Rust app (`image.txt`), or `-`: then no name is known.
+/// as OUT/DATASET[NAME=CHOICE,..]@BRANCH/HOUR.json, the names `reference answers --full on` uses. Each row is told as its key and its cells by
+/// the keys of their columns; `parity/charts.py` holds them against the app's. IMAGE: a folder with what the game's files told the Rust app (`image.txt`), or `-`: then no name is known.
 namespace parity_charts
 
 priv fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Failed } {
@@ -43,14 +43,189 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
     }
     let given = facts.all.Answers.nothing()
     own.answers(line, hour, questions, mut given) catch { why => return std.bytes.of_str(why.text()) }
-    if !given.spans.is_empty() { return parity_z10.spans_reply(given.spans[0].spans).into_vec() }
+    let out = std.bytes.Bytes.new()
+    if !given.spans.is_empty() {
+        push_spans(mut out, given.spans[0].spans)
+        return out.into_vec()
+    }
     if !given.pages.is_empty() {
         let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
         let names = own.page_names(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
-        return parity_z10.page_reply(dataset, given.pages[0].page, names).into_vec()
+        push_page(mut out, dataset, given.pages[0].page, names)
+        return out.into_vec()
     }
     let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
     let names = own.names(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
     let keys = own.keys(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
-    parity_z10.reply(dataset, own.lines[line].branch.id, hour, parity_z10.Keyed { answer: given.of[0].answer.clone(), names, keys: keys.spelled }).into_vec()
+    let answer: view facts.kit.Answer = given.of[0].answer
+    out.push_str("{\"missing\":")
+    push_said(mut out, if answer.missing is .Some(why) { .Some(why.why.clone()) } else { .None })
+    out.push_str(",\"refused\":")
+    push_said(mut out, if answer.population.refused is .Some(why) { .Some(why.text().to_owned()) } else { .None })
+    out.push_str(",\"breakdown\":")
+    push_said(mut out, if answer.population.breakdown is .Some(why) { .Some(why.text().to_owned()) } else { .None })
+    out.push_str(",\"unplaced\":${answer.population.unplaced},\"rows\":[")
+    let columns = dataset.descriptor().columns
+    for row in 0..answer.keys.len() {
+        if row > 0 { out.push_str(",") }
+        out.push_str("[")
+        std.json.push_str(mut out, keys.spelled[row])
+        out.push_str(",")
+        push_cells(mut out, columns, answer, names, row)
+        out.push_str("]")
+    }
+    out.push_str("]}")
+    out.into_vec()
+}
+priv fn push_said(mut out: std.bytes.Bytes, why: Option<str>) { if why is .Some(own) { std.json.push_str(mut out, own) } else { out.push_str("null") } }
+
+/// A row's cells by the keys of their columns. A column that has nothing at all for the row is `null`.
+priv fn push_cells(mut out: std.bytes.Bytes, columns: [facts.all.Column], answer: facts.kit.Answer, names: facts.kit.Names, row: u64) {
+    let (figure, text, art, paint, list) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    let first = true
+    out.push_str("{")
+    for at in 0..columns.len() {
+        if columns[at].is_family { continue }
+        if !first { out.push_str(",") }
+        first = false
+        std.json.push_str(mut out, columns[at].key)
+        out.push_str(":")
+        let loose = answer.loose.find_index({ own => own.row.to_u64() == row && own.column.to_u64() == at })
+        match columns[at].kind {
+            .Figure => {
+                if loose is .Some(place) { push_loose(mut out, answer, answer.loose[place]) } else if figure < answer.figures.len() { push_figure(mut out, answer, figure, row) } else { out.push_str("\"no such figure\"") }
+                figure += 1
+            }
+            .Text => {
+                if loose is .Some(place) { push_loose(mut out, answer, answer.loose[place]) } else if text < names.texts.len() { push_name(mut out, names.texts[text][row]) } else { out.push_str("\"no such text\"") }
+                text += 1
+            }
+            .Art => {
+                if art < names.arts.len() && names.arts[art][row] is .Some(own) { std.json.push_str(mut out, own.handle) } else { out.push_str("null") }
+                art += 1
+            }
+            .Paint => {
+                if paint < names.paints.len() && names.paints[paint][row] is .Some(own) { push_paint(mut out, own) } else { out.push_str("null") }
+                paint += 1
+            }
+            .List => {
+                out.push_str("[")
+                if list < names.lists.len() {
+                    for item in 0..names.lists[list][row].len() {
+                        if item > 0 { out.push_str(",") }
+                        push_name(mut out, .Some(names.lists[list][row][item].clone()))
+                    }
+                }
+                out.push_str("]")
+                list += 1
+            }
+        }
+    }
+    for part in answer.parts {
+        if !first { out.push_str(",") }
+        first = false
+        std.json.push_str(mut out, part.key)
+        out.push_str(":")
+        push_figure(mut out, answer, part.figures, row)
+    }
+    out.push_str("}")
+}
+priv fn push_paint(mut out: std.bytes.Bytes, paint: facts.kit.PartPaint) {
+    match paint {
+        .Series(number) => out.push_str("\"series $number\"")
+        .Recorded(own) => {
+            out.push_str("\"#")
+            for part in [own.red, own.green, own.blue, 255u8] { out.push_hex(part.to_u64(), 2, .Lower) }
+            out.push_str("\"")
+        }
+    }
+}
+priv fn push_loose(mut out: std.bytes.Bytes, answer: facts.kit.Answer, cell: facts.kit.LooseCell) {
+    match cell.holds {
+        .Figure(units) => out.push_str("$units")
+        .Text(word) => std.json.push_str(mut out, answer.words[word.to_u64()])
+    }
+}
+priv fn push_figure(mut out: std.bytes.Bytes, answer: facts.kit.Answer, column: u64, row: u64) {
+    if answer.is_nothing(column, row) { out.push_str("null"); return }
+    match answer.figure(column, row) {
+        .Known(number) => out.push_str("$number")
+        .Part { value: number, reason, bound } => push_remark(mut out, bound, "$number", reason.text())
+        .Absent { gap, reason } => push_gap_of(mut out, gap, reason.text())
+    }
+}
+priv fn push_name(mut out: std.bytes.Bytes, name: Option<value.Value<value.Text>>) {
+    let .Some(told) = name else { out.push_str("null"); return }
+    match told {
+        .Known(text) => std.json.push_str(mut out, text.text())
+        .Part { value: text, reason, bound } => {
+            let quoted = std.bytes.Bytes.new()
+            std.json.push_str(mut quoted, text.text())
+            push_remark(mut out, bound, quoted.to_str() ?? "", reason.text())
+        }
+        .Absent { gap, reason } => push_gap_of(mut out, gap, reason.text())
+    }
+}
+priv fn push_remark(mut out: std.bytes.Bytes, bound: value.Bound, told: str, reason: str) {
+    out.push_str("{\"${if bound == .AtLeast { "atLeast" } else { "partial" }}\":$told,\"reason\":")
+    std.json.push_str(mut out, reason)
+    out.push_str("}")
+}
+priv fn push_gap_of(mut out: std.bytes.Bytes, gap: value.Gap, reason: str) {
+    let word: str = match gap {
+        .Pending => "pending"
+        .NotRecorded => "notRecorded"
+        .NotApplicable => "notApplicable"
+    }
+    out.push_str("{\"$word\":")
+    std.json.push_str(mut out, reason)
+    out.push_str("}")
+}
+
+/// A page of a log: its rows, each with its cells and those of the rows below it, and the hours that it does not know.
+priv fn push_page(mut out: std.bytes.Bytes, dataset: facts.all.Dataset, page: facts.kit.Page, names: facts.kit.Names) {
+    let columns = dataset.descriptor().columns
+    out.push_str("{\"missing\":")
+    push_said(mut out, if page.answer.missing is .Some(why) { .Some(why.why.clone()) } else { .None })
+    out.push_str(",\"occurrences\":[")
+    for at in 0..page.rows.len() {
+        let row = page.rows[at]
+        if at > 0 { out.push_str(",") }
+        out.push_str("{\"position\":${row.position},\"id\":${row.id},\"born\":${row.born},\"amended\":${if row.amended is .Some(hour) { "$hour" } else { "null" }},\"cells\":[")
+        for place in row.first..row.first + row.count {
+            if place > row.first { out.push_str(",") }
+            push_cells(mut out, columns, page.answer, names, place.to_u64())
+        }
+        out.push_str("]}")
+    }
+    out.push_str("],\"gaps\":[")
+    for at in 0..page.gaps.len() {
+        if at > 0 { out.push_str(",") }
+        push_dark(mut out, page.gaps[at].first, .Some(page.gaps[at].last), page.gaps[at].light, page.reasons)
+    }
+    out.push_str("]}")
+}
+priv fn push_spans(mut out: std.bytes.Bytes, spans: facts.kit.Spans) {
+    out.push_str("{\"runs\":[")
+    for at in 0..spans.spans.len() {
+        let span = spans.spans[at]
+        if at > 0 { out.push_str(",") }
+        out.push_str("[${span.key},${span.lane},${span.id},${span.start},${if span.end is .Some(end) { "$end" } else { "null" }},${span.held_before},${span.unseen}]")
+    }
+    out.push_str("],\"gaps\":[")
+    for at in 0..spans.gaps.len() {
+        if at > 0 { out.push_str(",") }
+        push_dark(mut out, spans.gaps[at].first, spans.gaps[at].last, spans.gaps[at].light, spans.reasons)
+    }
+    out.push_str("]}")
+}
+priv fn push_dark(mut out: std.bytes.Bytes, first: i32, last: Option<i32>, light: facts.kit.Light, said: [str]) {
+    let (kind, why): (str, str) = match light {
+        .Gap(place) => ("gap", said[place.to_u64()].clone())
+        .Blind(place) => ("blind", said[place.to_u64()].clone())
+        .Lit => ("lit", "")
+    }
+    out.push_str("{\"first\":$first,\"last\":${if last is .Some(hour) { "$hour" } else { "null" }},\"kind\":\"$kind\",\"reason\":")
+    std.json.push_str(mut out, why)
+    out.push_str("}")
 }
