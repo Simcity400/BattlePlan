@@ -1,0 +1,110 @@
+namespace settings.pages
+
+priv fn view_of(kind: str) -> ViewRef { ViewRef { kind: kind.clone(), view: "default" } }
+priv fn entry_of(kind: str) -> ViewEntry {
+    ViewEntry {
+        view: view_of(kind), title: kind.clone(), category: "", least_rows: 4, size: Size { w: Share.new(1, 2), h: 10 },
+        options: [settings.widgets.OptionEntry.new("mode", "Mode", .Choice { choices: ["a", "b"], default: "a" }, false, .None)],
+        times: [.Follow, .Pin], totals: .None, is_map: false,
+    }
+}
+priv fn small() -> Catalogue {
+    let catalogue = Catalogue { views: [entry_of("wars"), entry_of("trade")], ..Catalogue.new() }
+    let placements: Vec<Placement> = []
+    for i in 0..2 { if catalogue.placement(view_of(if i == 0 { "wars" } else { "trade" }), PlacementId { number: i.to_u32() + 1 }, .Some(Cell { x: Share.new(i.to_u32(), 2), y: 0, w: Share.new(1, 2), h: 10 })) is .Some(own) { placements.push(own) } }
+    catalogue.pages = [DefaultPage { id: PageId { text: "overview" }, label: "Overview", placements }]
+    catalogue
+}
+priv fn cells(pages: Pages) -> Vec<str> { ["${p.id.number} ${p.cell.x.text()} ${p.cell.y} ${p.cell.w.text()} ${p.cell.h}" for p in pages.placements()] }
+priv const WIDE: Room = Room { width: 1200.0f32, metrics: GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 } }
+
+test "shares are exact" {
+    let third = Share.new(1, 3)
+    assert third.plus(third).plus(third) == Share.WHOLE && Share.new(4, 6).text() == "2/3" && Share.new(1, 3) < Share.new(1, 2)
+    assert Share.ZERO.minus(third) == Share.ZERO && third.of(900.0f32) == 300.0f32
+}
+test "a widget goes to the first free place and the others go up" {
+    let pages = Pages.new(small(), .None)
+    assert cells(pages) == ["1 0 0 1/2 10", "2 1/2 0 1/2 10"] && pages.at_defaults()
+    let saved = pages.step(.Add(view_of("wars")))?
+    assert saved.is_some() && cells(pages) == ["1 0 0 1/2 10", "2 1/2 0 1/2 10", "3 0 10 1/2 10"]
+    let _ = pages.step(.Edit)?
+    assert pages.step_in(.Move(PlacementId { number: 3 }, Share.ZERO, 0), .Some(WIDE))?.is_none()
+    assert cells(pages) == ["1 0 10 1/2 10", "2 1/2 0 1/2 10", "3 0 0 1/2 10"] && pages.is_dirty(PageId { text: "overview" })
+    let _ = pages.step(.Undo)?
+    assert !pages.is_dirty(PageId { text: "overview" })
+}
+test "an edited page is saved, given up or put back" {
+    let pages = Pages.new(small(), .None)
+    let _ = pages.step(.Edit)?
+    let _ = pages.step(.Remove(PlacementId { number: 1 }))?
+    assert pages.kind() == "editing"
+    let _ = pages.step(.Discard)?
+    assert pages.kind() == "confirming-discard"
+    let _ = pages.step(.Confirm)?
+    assert pages.kind() == "viewing" && pages.placements().len() == 2
+    let _ = pages.step(.Edit)?
+    let _ = pages.step(.Remove(PlacementId { number: 1 }))?
+    let saved = pages.step(.Done)?
+    assert saved is .Some(document) && document.shown_page().layout().placements.len() == 1
+}
+test "the last page stays and a new one asks for its name" {
+    let pages = Pages.new(small(), .None)
+    let refused = try pages.step(.DeletePage(PageId { text: "overview" }))
+    assert refused is .Err(.Refused { .. })
+    let _ = pages.step(.AddPage)?
+    assert pages.kind() == "renaming-page" && pages.shown().text == "page-1"
+    let _ = pages.step(.Name(" Fronts "))?
+    let _ = pages.step(.Confirm)?
+    assert pages.label(pages.document().shown_page()) == "Fronts"
+}
+test "a change of an option is refused when the view doesn't offer it" {
+    let catalogue = small()
+    let widget = catalogue.pages[0].placements[0]
+    let refused = try catalogue.changed(widget, .Option("mode", .Choice("c")))
+    let .Err(.Refused { why }) = refused else { assert false; return }
+    assert why == UNOFFERED
+    let time = try catalogue.changed(widget, .Time(.Range(Hours { from: 5, to: 9 })))
+    assert time is .Err(.Refused { why: said }) && said == UNSUPPORTED_TIME
+}
+test "a place among the pages is refused in Rust's words" {
+    let refused = try game.json.from_bytes<Shift>("{\"To\":[1]}")
+    assert refused is .Err(why) && why.text() == "invalid type: sequence, expected usize at line 1 column 6"
+    assert game.json.from_bytes<Shift>("{\"To\":2}")? == Shift.To(PlaceAt { at: 2 })
+}
+
+/// A page as an earlier version of the app came with it.
+@derive(game.json.Serde)
+priv struct OldPage { version: u32, page: str, placements: Vec<Placement> }
+// Written by the Rust app out of its own recipes for old pages (blood/parity/G1/reference/src/old.rs). The hashes are taken over the
+// JSON of the widgets, so none of these pages is known any more when one field is written in another way.
+test "the pages of earlier versions are known by their hashes" {
+    let (met, first): (Vec<str>, u64) = ([], 0)
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/settings/vectors/old_pages.jsonl")? }
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let old = game.json.from_bytes<OldPage>(line)?
+        if old.version < 2 { first += 1; continue }
+        assert is_saved_default(old.version, old.page, old.placements)
+        met.push(digest_of(old.placements))
+        old.placements[0].zoom += 1
+        assert !is_saved_default(old.version, old.page, old.placements)
+    }
+    assert first == 3 && met.len() == 34
+    for i in 0..met.len() { for j in 0..i { assert met[i] != met[j] } }
+}
+test "a widget with everything set is written as the Rust app writes it" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/settings/vectors/rich_page.json")? }
+    let placements = game.json.from_bytes<Vec<Placement>>(text)?
+    assert "${game.json.to_text(placements)}\n" == text
+    assert digest_of(placements) == "a51a19686ea2d0f4cb5dc3ac8f5cc6f4154780aac02fd7d50054bb7d9ada9d98"
+}
+test "what is known about the widgets follows every change" {
+    let pages = Pages.new(small(), .None)
+    assert pages.known().len() == 2 && pages.known()[0].title() == "wars" && pages.known()[1].least_rows() == 4
+    let _ = pages.step(.Change(PlacementId { number: 1 }, .Title(.Some("Mine"))))?
+    let _ = pages.step(.Change(PlacementId { number: 2 }, .Option("mode", .Choice("b"))))?
+    assert pages.known()[0].title() == "Mine" && pages.known()[1].options(.Player, .None).get("mode") is .Some(value) && value == settings.widgets.OptionValue.Choice("b")
+    let _ = pages.step(.AddPage)?
+    assert pages.known().is_empty()
+}

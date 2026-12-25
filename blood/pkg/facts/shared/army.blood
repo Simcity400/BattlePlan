@@ -1,0 +1,574 @@
+/// `land.army`: the size of each country's army in six measures, and on demand one of them split into its parts.
+///
+/// The value of the equipment goes through every design that a division holds. Which row has a design's price is the same in all of a run,
+/// so it is looked up once (`PriceRows`), and an hour only multiplies and adds.
+namespace facts.shared
+
+/// For whom expeditionary forces count: the country they belong to, or the one that commands them.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum ArmyCount { Owner, Host }
+/// What the part columns split: a measure by the kind of battalion, by the type of equipment, or by the army group.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum ArmyParts { Without, Line, Support, Equipment, GroupDivisions, GroupManpower, GroupStrength }
+/// The figures, by their places in the answer.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum ArmyMeasure { Battalions, Support, Divisions, Manpower, Strength, Equipment }
+pub fn ArmyMeasure.figure(measure: ArmyMeasure) -> u64 { std.arena.Ordinal.index(measure) }
+/// The part in the key of its line over time, `(slot << 32) | part`. Lines of parts have a `text_part` there.
+pub fn ArmyMeasure.line(measure: ArmyMeasure) -> u32 {
+    match measure {
+        .Battalions => 0
+        .Divisions => 1
+        .Manpower => 2
+        .Strength => 3
+        .Support => 4
+        .Equipment => 5
+    }
+}
+/// The parts that split a measure.
+pub fn ArmyMeasure.parts(measure: ArmyMeasure) -> ArmyParts {
+    match measure {
+        .Battalions => .Line
+        .Support => .Support
+        .Divisions => .GroupDivisions
+        .Manpower => .GroupManpower
+        .Strength => .GroupStrength
+        .Equipment => .Equipment
+    }
+}
+/// How the figures are divided, and those of the parts.
+const ARMY_DECIMALS: [u8; 6] = [0, 0, 0, 0, 5, 5]
+pub fn ArmyParts.decimals(parts: ArmyParts) -> u8 { if parts is .Equipment | .GroupStrength { 5 } else { 0 } }
+/// Before the key of a part column.
+pub const PART: str = "part:"
+/// The place of the part columns in the descriptor.
+const ARMY_PART_COLUMN: u64 = 11
+
+/// What is said of a country without a row, in the table and in charts.
+pub const ARMY_ABSENT: str = "Army figures were not recorded for this country at this hour"
+/// Said where nobody asked for parts.
+pub const NO_PARTS: str = "No part split was asked for"
+priv const NOT_COUNTED: str = "The battalions of a unit group were not recorded at this hour"
+priv const VALUE_TOO_LARGE: str = "This equipment value is too large to show"
+priv const OUTSIDE_GROUPS: str = ":outside"
+priv const UNNAMED_GROUPS: str = ":unnamed"
+priv const UNCLASSIFIED: str = ":unclassified"
+
+/// By `ArmyCount` and by battalions, divisions, manpower and strength.
+priv const TOTALS: [facts.kit.Field; 8] = [
+    facts.kit.ARMY_TOTALS.field("owner_battalions"), facts.kit.ARMY_TOTALS.field("owner_divisions"), facts.kit.ARMY_TOTALS.field("owner_manpower"), facts.kit.ARMY_TOTALS.field("owner_strength_raw")
+    facts.kit.ARMY_TOTALS.field("host_battalions"), facts.kit.ARMY_TOTALS.field("host_divisions"), facts.kit.ARMY_TOTALS.field("host_manpower"), facts.kit.ARMY_TOTALS.field("host_strength_raw")
+]
+priv const MIX: facts.kit.Field = facts.kit.ARMY_MIX.field("battalions")
+priv const UNPOOLED: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_COUNTS.field("unpooled")
+priv const UNRESOLVED: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_COUNTS.field("unresolved")
+priv const HELD_ITEMS: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_DESIGN.field("held")
+/// What a design costs, among its stats.
+priv const PRICE: facts.kit.Field = facts.kit.VARIANT_STATS.field("values[9]")
+/// By `ArmyParts`, from `GroupDivisions` on.
+priv const GROUP_COUNTS: [facts.kit.Field; 3] = [facts.kit.ARMY_GROUP_TOTALS.field("divisions"), facts.kit.ARMY_GROUP_TOTALS.field("manpower"), facts.kit.ARMY_GROUP_TOTALS.field("strength_raw")]
+priv const GROUP_NAME: facts.kit.Field = facts.kit.ORDERS_GROUPS.field("name")
+
+/// Only army groups read the tables of army groups.
+pub fn army_reads(parts: ArmyParts) -> Vec<facts.kit.Field> {
+    let fields = desk_reads([.Holding, .Vacant])
+    for field in TOTALS { fields.push(field) }
+    for field in [MIX, LITERAL, UNPOOLED, UNRESOLVED, HELD_ITEMS, PRICE] { fields.push(field) }
+    if parts is .GroupDivisions | .GroupManpower | .GroupStrength {
+        for field in GROUP_COUNTS { fields.push(field) }
+        fields.push(GROUP_NAME)
+    }
+    fields
+}
+pub fn army_name_reads(_parts: ArmyParts) -> Vec<facts.kit.Field> { desk_reads([.Holding, .Vacant]) }
+
+/// For each row of the divisions' equipment by design, the row of the design's price. Both tables keep their rows for all of a run.
+pub struct PriceRows { of: Vec<u32> }
+priv const NO_ROW: u32 = 4_294_967_295
+fn PriceRows.nothing() -> PriceRows { PriceRows { of: [] } }
+fn PriceRows.at(tables: facts.kit.Tables) -> PriceRows {
+    let designs: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_BY_DESIGN)
+    let prices: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    // The designs of a run, each once: most stand in the rows of many countries.
+    let found: Map<u32, u32> = Map.new()
+    let rows: Vec<u32> = Vec.with_capacity(designs.keys.len())
+    for key in designs.keys {
+        let design = held_design(key)
+        if !found.contains(design.variant) {
+            let own = record.file.Key { high: 0, low: (design.variant.to_u64() << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64() }
+            let there = prices.between(own, own)
+            found.insert(design.variant, if there.is_empty() { NO_ROW } else { there[0] })
+        }
+        rows.push(if design.is_known { found.get_cloned(design.variant) ?? NO_ROW } else { NO_ROW })
+    }
+    PriceRows { of: rows }
+}
+/// Out of a key of the divisions' equipment: the type of equipment, 0 for none and otherwise 2^32 and its word, and the design.
+@derive(Copy)
+priv struct HeldDesign { kind: u64, is_known: bool, variant: u32 }
+priv const THERE: u64 = 4_294_967_296
+priv fn held_design(key: record.file.Key) -> HeldDesign {
+    let kind = ((key.high << 31) | (key.low >> 33)) & (THERE * 2 - 1)
+    HeldDesign { kind: if kind & THERE != 0 { kind } else { 0 }, is_known: key.low & THERE != 0, variant: key.low.to_u32() }
+}
+/// The keys of a country's equipment: the slot from bit 74 on, whose count it is from bit 66 on.
+priv fn equipment_keys(slot: u32, side: u64) -> (record.file.Key, record.file.Key) {
+    let high = (slot.to_u64() << 10) | (side << 2)
+    (record.file.Key { high, low: 0 }, record.file.Key { high: high | 3, low: std.u64.MAX })
+}
+
+/// The groups of battalions by the names of their kinds.
+pub struct BattalionGroups { of: Map<str, facts.rules.UnitGroup> }
+/// All that the content knows, for a drawing, which cannot ask later.
+pub fn BattalionGroups.read() -> BattalionGroups needs { facts.kit.Content } {
+    let groups: Map<str, facts.rules.UnitGroup> = Map.new()
+    let index: u32 = 0
+    while facts.kit.Content.sub_unit_name(index) is .Ok(.Some(name)) {
+        let group = facts.kit.Content.unit_group(name)
+        groups.insert(name, group)
+        index += 1
+    }
+    BattalionGroups { of: groups }
+}
+/// Those of the battalions that the tables hold at an hour.
+priv fn BattalionGroups.at(tables: facts.kit.Tables) -> BattalionGroups needs { facts.kit.Content } {
+    let mix: view facts.kit.TableAt = tables.at(facts.kit.ARMY_MIX)
+    let groups: Map<str, facts.rules.UnitGroup> = Map.new()
+    let seen: Map<u32, bool> = Map.new()
+    for row in mix.rows() {
+        let token = mix.key(row).low.to_u32()
+        if seen.contains(token) { continue }
+        seen.insert(token, true)
+        if literal_of(tables, token) is .Some(name) { let group = facts.kit.Content.unit_group(name); groups.insert(name, group) }
+    }
+    BattalionGroups { of: groups }
+}
+/// The letters of a word, also when there are none.
+priv fn literal_of(tables: facts.kit.Tables, token: u32) -> Option<str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    let row = words.find(0, token.to_u64())?
+    text(words.bytes(LITERAL, row)?)
+}
+
+/// A part of some country's army: its key, and what its column is called by. `ordinal`: the place of a group of battalions in the content.
+priv struct ArmyPiece { key: str, name: str, label: str, ordinal: Option<u32> }
+/// Reads the armies of an hour. What a word, a type or an army group is gets looked up once.
+struct ArmyBook {
+    side: u64
+    parts: ArmyParts
+    groups: BattalionGroups
+    prices: PriceRows
+    /// By the word of a battalion: its place in `kinds`.
+    words: Map<u32, u32>
+    kinds: Vec<Battalion>
+    pieces: Vec<ArmyPiece>
+    places: Map<str, u32>
+    /// By type of equipment, and by army group: the place of its piece.
+    types: Map<u64, u32>
+    army_groups: Map<u64, u32>
+    /// Why none of these can be told.
+    mix_refused: Option<str>
+    equipment_refused: Option<str>
+    groups_refused: Option<str>
+}
+/// A kind of battalion. `piece`: the place of its group, `NO_PIECE` for one that is not split now.
+@derive(Copy)
+priv struct Battalion { is_known: bool, is_support: bool, piece: u32 }
+priv const NO_PIECE: u32 = 4_294_967_295
+fn ArmyBook.new(count: ArmyCount, parts: ArmyParts, move groups: BattalionGroups) -> ArmyBook {
+    ArmyBook { side: std.arena.Ordinal.index(count), parts, groups: move groups, prices: PriceRows.nothing(), words: Map.new(), kinds: [], pieces: [], places: Map.new(), types: Map.new(), army_groups: Map.new(), mix_refused: .None, equipment_refused: .None, groups_refused: .None }
+}
+/// Goes to an hour. The words and names of what was looked up before are forgotten.
+fn ArmyBook.open(mut book: ArmyBook, tables: facts.kit.Tables) {
+    book.words.clear()
+    book.kinds.clear()
+    book.pieces.clear()
+    book.places.clear()
+    book.types.clear()
+    book.army_groups.clear()
+    book.mix_refused = not_whole(tables, facts.kit.ARMY_MIX)
+    book.equipment_refused = .None
+    for (table, what) in [(facts.kit.VARIANT_STATS, "Design costs were"), (facts.kit.DIVISION_EQUIPMENT_BY_DESIGN, "The designs divisions hold were"), (facts.kit.DIVISION_EQUIPMENT_COUNTS, "Division equipment was")] {
+        let own: view facts.kit.TableAt = tables.at(table)
+        if !own.complete() { book.equipment_refused = .Some(own.stand.refused(what).why) }
+    }
+    book.groups_refused = if book.group_field() is .Some(_) { not_whole(tables, facts.kit.ARMY_GROUP_TOTALS) } else { .None }
+}
+priv fn ArmyBook.group_field(book: ArmyBook) -> Option<facts.kit.Field> {
+    match book.parts {
+        .GroupDivisions => .Some(GROUP_COUNTS[0])
+        .GroupManpower => .Some(GROUP_COUNTS[1])
+        .GroupStrength => .Some(GROUP_COUNTS[2])
+        _ => .None
+    }
+}
+/// The place of a piece with this key, which is there from now on.
+priv fn ArmyBook.piece(mut book: ArmyBook, key: str, name: str, label: str, ordinal: Option<u32>) -> u32 {
+    if book.places.get_cloned(key) is .Some(place) { return place }
+    let place = book.pieces.len().to_u32()
+    book.pieces.push(ArmyPiece { key: key.clone(), name: name.clone(), label: label.clone(), ordinal })
+    book.places.insert(key.clone(), place)
+    place
+}
+priv fn ArmyBook.battalion(mut book: ArmyBook, tables: facts.kit.Tables, token: u32) -> Battalion {
+    if book.words.get_cloned(token) is .Some(at) { return book.kinds[at.to_u64()] }
+    let name = literal_of(tables, token) ?? "Unresolved sub-unit token $token"
+    let group = book.groups.of.get_cloned(name) ?? facts.rules.UnitGroup.unknown(name)
+    let (is_known, is_support) = if group.support is .Ok(support) { (true, support) } else { (false, false) }
+    let is_split = is_known && ((book.parts == .Line && !is_support) || (book.parts == .Support && is_support))
+    let words = if group.missing is .Some(_) || game.text.trim(group.label).is_empty() { "Unit group not recorded" } else { group.label.clone() }
+    let kind = Battalion { is_known, is_support, piece: if is_split { book.piece(group.key, name, words, group.ordinal) } else { NO_PIECE } }
+    book.words.insert(token, book.kinds.len().to_u32())
+    book.kinds.push(kind)
+    kind
+}
+priv fn ArmyBook.equipment_type(mut book: ArmyBook, tables: facts.kit.Tables, kind: u64) -> u32 {
+    if book.types.get_cloned(kind) is .Some(place) { return place }
+    let place = if kind == 0 { book.piece(UNCLASSIFIED, "", "Unclassified Equipment", .None) } else if literal_of(tables, kind.to_u32()) is .Some(word) { book.piece(word, word, "", .None) } else { book.piece(":type/${kind.to_u32()}", "", TYPE_UNNAMED, .None) }
+    book.types.insert(kind, place)
+    place
+}
+priv const TYPE_UNNAMED: str = "Equipment type name unavailable"
+priv fn ArmyBook.army_group(mut book: ArmyBook, tables: facts.kit.Tables, group: u64) -> u32 {
+    if book.army_groups.get_cloned(group) is .Some(place) { return place }
+    let place = if group == 0 { book.piece(OUTSIDE_GROUPS, "", "Outside Any Army Group", .None) } else {
+        let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
+        let stored: Option<Vec<u8>> = if orders.find(0, group) is .Some(row) { told_text(orders, GROUP_NAME, row) } else { .None }
+        if stored_text((stored ?? []).view_of()) is .Some(name) { book.piece("n:$name", name, "", .None) } else { book.piece(UNNAMED_GROUPS, "", "Unnamed Army Group", .None) }
+    }
+    book.army_groups.insert(group, place)
+    place
+}
+
+/// A sum that is known, or why not. `counted`: every part of it is there but one that was not recorded; the others still stand.
+priv struct ArmySum { units: i64, why: str, is_counted: bool }
+priv fn ArmySum.refused(why: str) -> ArmySum { ArmySum { units: 0, why: why.clone(), is_counted: false } }
+/// The army of a country. `equipment`: in hundred-thousandths. `pieces`: the place of each piece that it has, and how much of it.
+struct ArmyOf { totals: [Option<i64>; 4], line: ArmySum, support: ArmySum, equipment: Result<game.number.Wide, str>, pieces: Result<Vec<(u32, Option<game.number.Wide>)>, str> }
+fn ArmyBook.army(mut book: ArmyBook, tables: facts.kit.Tables, slot: u32, row: u32) -> ArmyOf {
+    let own: view facts.kit.TableAt = tables.at(facts.kit.ARMY_TOTALS)
+    let totals: [Option<i64>; 4] = [.None; 4]
+    for at in 0..4u64 { totals[at] = own.number(TOTALS[book.side * 4 + at], row) }
+    let battalions: Vec<(Battalion, Option<i64>)> = []
+    if book.mix_refused is .None {
+        let mix: view facts.kit.TableAt = tables.at(facts.kit.ARMY_MIX)
+        let first = (slot.to_u64() << 40) | (book.side << 32)
+        for entry in mix.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff }) {
+            if !mix.holds(entry) { continue }
+            let kind = book.battalion(tables, mix.key(entry).low.to_u32())
+            battalions.push((kind, mix.number(MIX, entry)))
+        }
+    }
+    let (line, support) = book.split_battalions(totals[0], battalions)
+    let (equipment, by_type) = book.equipment(tables, slot)
+    let pieces: Result<Vec<(u32, Option<game.number.Wide>)>, str> = match book.parts {
+        .Without => .Err(NO_PARTS)
+        .Equipment => match equipment {
+            .Ok(_) => .Ok(by_type)
+            .Err(why) => .Err(why.clone())
+        }
+        .Line | .Support => {
+            let sum = if book.parts == .Support { support } else { line }
+            if !sum.why.is_empty() && !sum.is_counted { .Err(sum.why.clone()) } else {
+                let held: Vec<(u32, Option<game.number.Wide>)> = []
+                for (kind, count) in battalions { if kind.piece != NO_PIECE { add_piece(mut held, kind.piece, count) } }
+                .Ok(held)
+            }
+        }
+        .GroupDivisions | .GroupManpower | .GroupStrength => if book.groups_refused is .Some(why) { .Err(why.clone()) } else { .Ok(book.by_army_group(tables, slot)) }
+    }
+    ArmyOf { totals, line, support, equipment, pieces }
+}
+/// One count that is not there makes the piece unknown.
+priv fn add_piece(mut held: Vec<(u32, Option<game.number.Wide>)>, piece: u32, count: Option<i64>) {
+    let at = held.find_index({ own => own.0 == piece }) ?? held.len()
+    if at == held.len() { held.push((piece, .Some(game.number.Wide.from_i64(0)))) }
+    held[at] = (piece, if held[at].1 is .Some(sum) && count is .Some(more) { .Some(sum.wrapping_add(game.number.Wide.from_i64(more))) } else { .None })
+}
+priv fn ArmyBook.by_army_group(mut book: ArmyBook, tables: facts.kit.Tables, slot: u32) -> Vec<(u32, Option<game.number.Wide>)> {
+    let held: Vec<(u32, Option<game.number.Wide>)> = []
+    let .Some(field) = book.group_field() else { return held }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.ARMY_GROUP_TOTALS)
+    let high = (slot.to_u64() << 8) | book.side
+    for row in table.between(record.file.Key { high, low: 0 }, record.file.Key { high, low: std.u64.MAX }) {
+        if !table.holds(row) { continue }
+        let place = book.army_group(tables, table.key(row).low)
+        add_piece(mut held, place, table.number(field, row))
+    }
+    held
+}
+/// The line battalions and the support companies out of a country's battalions, which have to come to its total.
+priv fn ArmyBook.split_battalions(book: ArmyBook, total: Option<i64>, battalions: [(Battalion, Option<i64>)]) -> (ArmySum, ArmySum) {
+    let why: str = if book.mix_refused is .Some(reason) {
+        "The sub-units of the divisions were not recorded at this hour, so line battalions and support companies are not known: $reason"
+    } else if total is .None { "battalions was not recorded at this hour" } else if battalions.is_empty() && total != .Some(0) { NOT_SPLIT } else if battalions.any({ own => !own.0.is_known }) { "Line battalions and support companies cannot be told apart at this hour" } else { "" }
+    if !why.is_empty() { return (ArmySum.refused(why), ArmySum.refused(why)) }
+    let (line, support) = (ArmySum { units: 0, why: "", is_counted: true }, ArmySum { units: 0, why: "", is_counted: true })
+    for (kind, count) in battalions { if kind.is_support { support.add(count) } else { line.add(count) } }
+    if line.why.is_empty() && support.why.is_empty() && game.number.Wide.from_i64(line.units).wrapping_add(game.number.Wide.from_i64(support.units)) != game.number.Wide.from_i64(total ?? 0) { return (ArmySum.refused(NOT_RECONCILED), ArmySum.refused(NOT_RECONCILED)) }
+    (line, support)
+}
+priv fn ArmySum.add(mut sum: ArmySum, count: Option<i64>) {
+    if !sum.why.is_empty() { return }
+    if count is .Some(more) { if (try sum.units.checked_add(more)) is .Ok(both) { sum.units = both; return } }
+    sum.why = NOT_COUNTED
+}
+/// What the equipment of a country's divisions is worth, and by type when that is asked.
+priv fn ArmyBook.equipment(mut book: ArmyBook, tables: facts.kit.Tables, slot: u32) -> (Result<game.number.Wide, str>, Vec<(u32, Option<game.number.Wide>)>) {
+    let by_type: Vec<(u32, Option<game.number.Wide>)> = []
+    if book.equipment_refused is .Some(why) { return (.Err(why.clone()), by_type) }
+    let designs: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_BY_DESIGN)
+    let (first, last) = equipment_keys(slot, book.side)
+    let rows: Vec<u32> = [row for row in designs.between(first, last) if designs.holds(row)]
+    // Every type that somebody holds has a column, also where the sum cannot be told.
+    if book.parts == .Equipment { for row in rows { let _ = book.equipment_type(tables, held_design(designs.key(row)).kind) } }
+    let counts: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_COUNTS)
+    if counts.find(0, (slot.to_u64() << 8) | book.side) is .Some(row) {
+        if (counts.number(UNRESOLVED, row) ?? 0) != 0 { return (.Err("A division's country is not known, so its equipment is not counted for any country"), by_type) }
+        match counts.number(UNPOOLED, row) {
+            .None => return (.Err("Divisions whose equipment was not read were not counted at this hour"), by_type)
+            .Some(0) => ()
+            .Some(divisions) => return (.Err("${value.format.counted(divisions, "division's", "divisions'")} equipment was not read at this hour"), by_type)
+        }
+    }
+    let prices: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    let total = game.number.Wide.from_i64(0)
+    let sums: Vec<(u64, game.number.Wide)> = []
+    for row in rows {
+        let design = held_design(designs.key(row))
+        if !design.is_known { return (.Err("A division holds equipment whose design is not recorded"), []) }
+        let .Some(items) = designs.number(HELD_ITEMS, row) else { return (.Err("The items a division holds of a design were not recorded at this hour"), []) }
+        let place = book.prices.of[row.to_u64()]
+        let price: Option<i64> = if place != NO_ROW && prices.holds(place) { prices.number(PRICE, place) } else { .None }
+        let .Some(cost) = price else { return (.Err("The IC cost of design ${design.variant} is not recorded at this hour"), []) }
+        let .Ok(worth) = try game.number.Wide.from_i64(items).checked_mul(game.number.Wide.from_i64(cost)) else { return (.Err(VALUE_TOO_LARGE), []) }
+        let .Ok(sum) = try total.checked_add(worth) else { return (.Err(VALUE_TOO_LARGE), []) }
+        total = sum
+        if book.parts != .Equipment { continue }
+        // Rows of one type follow each other.
+        if sums.is_empty() || sums[sums.len() - 1].0 != design.kind { sums.push((design.kind, worth)) } else { sums[sums.len() - 1].1 = sums[sums.len() - 1].1.wrapping_add(worth) }
+    }
+    for (kind, worth) in sums { let place = book.equipment_type(tables, kind); by_type.push((place, .Some(hundred_thousandths(worth)))) }
+    (.Ok(hundred_thousandths(total)), by_type)
+}
+/// Items times cost, both in hundred-thousandths, rounded as the game does.
+priv fn hundred_thousandths(worth: game.number.Wide) -> game.number.Wide { worth.wrapping_add(game.number.Wide.from_i64(50_000)).checked_div(game.number.Wide.from_i64(100_000)) ?? worth }
+
+/// The pieces in the order of their columns, by their places. Army groups by name, those outside any first; all others by key.
+priv fn ArmyBook.piece_order(book: ArmyBook, labels: [str]) -> Vec<u64> {
+    let order: Vec<u64> = [at for at in 0..book.pieces.len()]
+    order.sort_by { a, b => book.pieces[a].key.cmp(book.pieces[b].key) }
+    if book.group_field() is .None { return order }
+    order.sort_by { a, b => natural_order(labels[a], labels[b]) }
+    order.sort_by_key { at => if book.pieces[at].key == OUTSIDE_GROUPS { 0u32 } else { 1 } }
+    order
+}
+/// The name of a piece as people read it.
+priv fn ArmyPiece.shown(piece: ArmyPiece, parts: ArmyParts) -> str needs { facts.kit.Content } {
+    if !piece.label.is_empty() { return piece.label.clone() }
+    // An army group without a text of the game's keeps its own words, a type of equipment does not.
+    class_label(piece.name, if parts == .Equipment { TYPE_UNNAMED } else { piece.name })
+}
+
+/// A row for each slot that somebody holds, in their order; its id is the slot, the second what is said instead of parts. In a frame:
+/// nothing between two hours in which an army changes, else a pass over the totals and the designs of one side.
+pub fn army(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour, count: ArmyCount, parts: ArmyParts) -> facts.kit.Answer needs { facts.kit.Content } {
+    let own: view facts.kit.TableAt = tables.at(facts.kit.ARMY_TOTALS)
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, ARMY_DECIMALS, why.clone()) }
+    if !own.complete() { return facts.kit.Answer.refused(at, ARMY_DECIMALS, own.refusal()) }
+    let answer = facts.kit.Answer.new(at, ARMY_DECIMALS)
+    let book = ArmyBook.new(count, parts, BattalionGroups.at(tables))
+    book.open(tables)
+    book.prices = PriceRows.at(tables)
+    let armies: Vec<(u32, ArmyOf)> = []
+    for row in own.rows() {
+        let slot = own.key(row).low.to_u32()
+        if !desk.holding().held(slot) { answer.population.unplaced += 1; continue }
+        let army = book.army(tables, slot, row)
+        if desk.shows(slot) { armies.push((slot, army)) }
+    }
+    let labels: Vec<str> = [piece.shown(parts) for piece in book.pieces]
+    let order = book.piece_order(labels)
+    let columns: Vec<u64> = [0 for _ in book.pieces]
+    let decimals = parts.decimals()
+    for piece in order {
+        let key: view str = book.pieces[piece].key
+        let word = answer.word(book.pieces[piece].name)
+        columns[piece] = answer.add_part(ARMY_PART_COLUMN, "$PART$key", if book.pieces[piece].name.is_empty() { .Nothing } else { word }, .Decimal(decimals))
+    }
+    let incomplete: Option<str> = .None
+    for (slot, army) in armies {
+        push_country(slot, mut answer)
+        answer.push(0, sum_figure(army.line))
+        answer.push(1, sum_figure(army.support))
+        answer.push(2, count_figure(army.totals[1], NO_DIVISIONS))
+        answer.push(3, count_figure(army.totals[2], NO_MANPOWER))
+        answer.push(4, count_figure(army.totals[3], NO_STRENGTH))
+        answer.push(5, match army.equipment {
+            .Ok(units) => facts.kit.Figure.of(units)
+            .Err(why) => facts.kit.Figure.missing(why)
+        })
+        let beside = push_pieces(army, columns, mut answer)
+        if !beside.is_empty() && incomplete is .None { incomplete = .Some(beside) }
+    }
+    if desk.holding().unplaced() is .Some(_) { answer.population.refused = .Some(value.Reason.of("Some army totals could not be placed on a country because who holds a tag is not known at this hour")) }
+    let refused: Option<str> = match parts {
+        .Without => .Some(NO_PARTS)
+        .Equipment => book.equipment_refused.clone()
+        .Line | .Support => book.mix_refused.clone()
+        .GroupDivisions | .GroupManpower | .GroupStrength => book.groups_refused.clone()
+    }
+    let breakdown = if refused is .None && book.pieces.is_empty() { incomplete } else { refused }
+    if breakdown is .Some(why) { answer.population.breakdown = .Some(value.Reason.of(why)) }
+    answer
+}
+priv const NO_DIVISIONS: str = "divisions was not recorded at this hour"
+priv const NO_MANPOWER: str = "fielded manpower was not recorded at this hour"
+priv const NO_STRENGTH: str = "army strength was not recorded at this hour"
+priv fn count_figure(count: Option<i64>, missing: str) -> facts.kit.Figure { if count is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(missing) } }
+priv fn sum_figure(sum: ArmySum) -> facts.kit.Figure { if sum.why.is_empty() { .Known(sum.units) } else { facts.kit.Figure.missing(sum.why) } }
+/// Puts a row's parts in, and returns why some of them are not there. A part that others have and this one not is 0.
+priv fn push_pieces(army: ArmyOf, columns: [u64], mut answer: facts.kit.Answer) -> str {
+    let (held, why): (Vec<(u32, Option<game.number.Wide>)>, str) = match army.pieces {
+        .Err(reason) => ([], reason.clone())
+        .Ok(own) => (own.clone(), if own.any({ piece => piece.1 is .None }) { NOT_COUNTED } else { "" })
+    }
+    let is_told = army.pieces is .Ok(_)
+    let said: u16 = if why.is_empty() { 0 } else { answer.say(.NotRecorded, value.Reason.of(why)) }
+    for piece in 0..columns.len() {
+        let own = held.find_index({ held => held.0.to_u64() == piece })
+        if own is .Some(place) {
+            if held[place].1 is .Some(units) { answer.push(columns[piece], facts.kit.Figure.of(units)) } else { answer.push_said(columns[piece], 0, said) }
+        } else if is_told { answer.push_said(columns[piece], 0, 0) } else { answer.push_said(columns[piece], 0, said) }
+    }
+    if why.is_empty() { answer.ids.push(.Nothing) } else if why == NO_PARTS { let partless = answer.say(.NotApplicable, value.Reason.of(why)); answer.ids.push(.Said(partless)) } else { answer.ids.push(.Said(said)) }
+    why
+}
+/// What an id says of its row, as a text that is not there.
+pub fn said_of_id(answer: facts.kit.Answer, id: facts.kit.NameId) -> Option<value.Value<value.Text>> {
+    let .Said(place) = id else { return .None }
+    let saying: view facts.kit.Saying = answer.sayings[place.to_u64() - 1]
+    .Some(if saying.remark == .NotApplicable { value.not_applicable(saying.reason) } else { value.not_recorded(saying.reason) })
+}
+/// Name, tag, and why the parts are not told; colour; flag.
+pub fn army_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(3, 1, 1, 0)
+    for row in rows {
+        name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, CountrySpots.FIRST, mut names)
+        names.texts[2].push(said_of_id(answer, answer.ids[row.to_u64() * 2 + 1]))
+    }
+    names
+}
+/// What the part columns are called, and their colours: groups of battalions by their place in the content, all others in turn.
+pub fn army_part_names(_tables: facts.kit.Tables, desk: Desk, answer: facts.kit.Answer, parts: ArmyParts) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: desk.held([.Holding]) }
+    // Types of equipment get their colours by key, that without a type last.
+    let turns: Vec<u64> = [at for at in 0..answer.parts.len()]
+    if parts == .Equipment { turns.sort_by_key { at => if answer.parts[at].key.starts_with("$PART:") { 1u32 } else { 0 } } }
+    let paints: Vec<Option<facts.kit.PartPaint>> = [.None for _ in turns]
+    for turn in 0..turns.len() { paints[turns[turn]] = .Some(.Series((turn % 256).to_u8())) }
+    for at in 0..answer.parts.len() {
+        let key = after(answer.parts[at].key, PART) ?? ""
+        let name: str = if answer.parts[at].id is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        let label = match parts {
+            .Line | .Support | .Without => {
+                let group = facts.kit.Content.unit_group(name)
+                paints[at] = if group.ordinal is .Some(ordinal) { .Some(.Series((ordinal % 256).to_u8())) } else { .None }
+                if group.missing is .Some(_) || game.text.trim(group.label).is_empty() { "Unit group not recorded" } else { group.label }
+            }
+            .Equipment => if key == UNCLASSIFIED { "Unclassified Equipment" } else if name.is_empty() { TYPE_UNNAMED } else { class_label(name, TYPE_UNNAMED) }
+            _ => if key == OUTSIDE_GROUPS { "Outside Any Army Group" } else if key == UNNAMED_GROUPS { "Unnamed Army Group" } else { class_label(name, name) }
+        }
+        names.labels.push(plain_text(label))
+        names.arts.push(.None)
+    }
+    names.paints = paints
+    names
+}
+/// Its lines over time: the six measures of each country, and with parts those of one measure.
+pub struct ArmyDrawing { book: ArmyBook, reads: ArmyParts, lines: PartLines, is_open: bool }
+/// Reads the groups of battalions, once a question.
+pub fn ArmyDrawing.of(count: ArmyCount, parts: ArmyParts) -> ArmyDrawing needs { facts.kit.Content } { ArmyDrawing { book: ArmyBook.new(count, parts, BattalionGroups.read()), reads: parts, lines: PartLines.new(), is_open: false } }
+impl facts.sweep.Drawing for ArmyDrawing {
+    fn looks_at(drawing: ArmyDrawing) -> Vec<facts.kit.Field> { army_reads(drawing.reads) }
+    fn put_lines(mut drawing: ArmyDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+}
+/// Every line that a country without a row is absent from belongs to a country whose totals are gone. An army changes in nearly every hour,
+/// but few of them at once: only those whose rows moved are reckoned anew.
+priv fn ArmyDrawing.draw(mut drawing: ArmyDrawing, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let own: view facts.kit.TableAt = past.at(facts.kit.ARMY_TOTALS)
+    if !own.complete() { out.blind(own.refusal().why); return }
+    let anew = out.lit() || past.whole || !drawing.is_open
+    // Another word, or a table that stands otherwise, may change every country.
+    let everywhere = [facts.kit.ARMY_TOTALS, facts.kit.ARMY_MIX, facts.kit.DIVISION_EQUIPMENT_COUNTS, facts.kit.DIVISION_EQUIPMENT_BY_DESIGN, facts.kit.VARIANT_STATS]
+    for table in everywhere { if past.moves(table).stood { anew = true } }
+    if past.moves(facts.kit.LEXICAL_TOKENS).stood || drawing.has_spelled(past) { anew = true }
+    let by_groups = drawing.book.group_field() is .Some(_)
+    if by_groups {
+        for table in [facts.kit.ARMY_GROUP_TOTALS, facts.kit.ORDERS_GROUPS] { if past.moves(table).stood { anew = true } }
+        let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
+        if past.moves(facts.kit.ORDERS_GROUPS).all().any({ row => drawing.book.army_groups.contains(orders.key(row).low) }) { anew = true }
+    }
+    if past.moved(facts.kit.VARIANT_STATS) && drawing.has_priced(past) { anew = true }
+    if anew {
+        out.start_over()
+        drawing.lines.start_over()
+        drawing.book.open(past.tables)
+        if past.whole || !drawing.is_open { drawing.book.prices = PriceRows.at(past.tables) }
+        drawing.is_open = true
+        for row in own.rows() { drawing.put_army(past.tables, own.key(row).low.to_u32(), mut out) }
+        return
+    }
+    let slots: Vec<u32> = []
+    for row in past.moves(facts.kit.ARMY_TOTALS).all() { note_slot(mut slots, own.key(row).low.to_u32()) }
+    let side = drawing.book.side
+    let mix: view facts.kit.TableAt = past.at(facts.kit.ARMY_MIX)
+    for row in past.moves(facts.kit.ARMY_MIX).all() { let key = mix.key(row).low; if (key >> 32) & 0xff == side { note_slot(mut slots, (key >> 40).to_u32()) } }
+    let counts: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EQUIPMENT_COUNTS)
+    for row in past.moves(facts.kit.DIVISION_EQUIPMENT_COUNTS).all() { let key = counts.key(row).low; if key & 0xff == side { note_slot(mut slots, (key >> 8).to_u32()) } }
+    let designs: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EQUIPMENT_BY_DESIGN)
+    for row in past.moves(facts.kit.DIVISION_EQUIPMENT_BY_DESIGN).all() { let key = designs.key(row).high; if (key >> 2) & 0xff == side { note_slot(mut slots, (key >> 10).to_u32()) } }
+    if by_groups {
+        let groups: view facts.kit.TableAt = past.at(facts.kit.ARMY_GROUP_TOTALS)
+        for row in past.moves(facts.kit.ARMY_GROUP_TOTALS).all() { let key = groups.key(row).high; if key & 0xff == side { note_slot(mut slots, (key >> 8).to_u32()) } }
+    }
+    for slot in slots { drawing.put_army(past.tables, slot, mut out) }
+}
+priv fn note_slot(mut slots: Vec<u32>, slot: u32) { if (slots.is_empty() || slots[slots.len() - 1] != slot) && !slots.contains(slot) { slots.push(slot) } }
+/// Whether a word that was looked up, found or not, is another one now.
+priv fn ArmyDrawing.has_spelled(drawing: ArmyDrawing, past: facts.sweep.Past) -> bool {
+    let words: view facts.kit.TableAt = past.at(facts.kit.LEXICAL_TOKENS)
+    past.moves(facts.kit.LEXICAL_TOKENS).all().any({ row => drawing.book.words.contains(words.key(row).low.to_u32()) || drawing.book.types.contains(THERE | words.key(row).low) })
+}
+/// Whether the cost of a design changed that divisions hold: a new design changes no sum.
+priv fn ArmyDrawing.has_priced(drawing: ArmyDrawing, past: facts.sweep.Past) -> bool { past.moves(facts.kit.VARIANT_STATS).all().any({ row => drawing.book.prices.of.contains(row) }) }
+priv fn ArmyDrawing.put_army(mut drawing: ArmyDrawing, tables: facts.kit.Tables, slot: u32, mut out: facts.kit.Points) {
+    let .Some(row) = tables.at(facts.kit.ARMY_TOTALS).find(0, slot.to_u64()) else {
+        for part in 0..6u32 { out.put(part_line(slot, part), .Absent) }
+        drawing.lines.put(slot, .Ok([]), mut out)
+        return
+    }
+    let army = drawing.book.army(tables, slot, row)
+    let equipment = match army.equipment {
+        .Ok(units) => if (try units.to_i64()) is .Ok(small) { facts.kit.Figure.Known(small) } else { facts.kit.Figure.missing(VALUE_TOO_LARGE) }
+        .Err(why) => facts.kit.Figure.missing(why)
+    }
+    let figures = [sum_figure(army.line), count_figure(army.totals[1], NO_DIVISIONS), count_figure(army.totals[2], NO_MANPOWER), count_figure(army.totals[3], NO_STRENGTH), sum_figure(army.support), equipment]
+    for part in 0..6u64 {
+        let reading = reading_of(figures[part], mut out)
+        out.put(part_line(slot, part.to_u32()), reading)
+    }
+    if drawing.book.parts == .Without { return }
+    let parts: Result<Vec<(str, facts.kit.Figure)>, str> = match army.pieces {
+        .Err(why) => .Err(why.clone())
+        .Ok(held) => {
+            let named: Vec<(str, facts.kit.Figure)> = []
+            for (piece, count) in held {
+                let figure = if count is .Some(units) { if (try units.to_i64()) is .Ok(small) { facts.kit.Figure.Known(small) } else { facts.kit.Figure.missing(VALUE_TOO_LARGE) } } else { facts.kit.Figure.missing(NOT_COUNTED) }
+                named.push((drawing.book.pieces[piece.to_u64()].key.clone(), figure))
+            }
+            .Ok(named)
+        }
+    }
+    drawing.lines.put(slot, parts, mut out)
+}

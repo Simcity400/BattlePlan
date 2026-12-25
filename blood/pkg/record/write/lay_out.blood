@@ -1,0 +1,170 @@
+/// Lays the later part of a recording out anew while more is written behind it. The file is only read.
+namespace record.write
+
+/// How a compaction goes about it.
+@derive(Copy)
+pub struct Manner {
+    /// Whether the session ends. Then every section is packed as well as time allows.
+    pub ends: bool
+    pub groups: Grouping
+    /// The most bytes of pieces that the next compaction may have to take up again.
+    pub budget: u64
+}
+
+/// The bytes of pieces that Rust's recorder leaves.
+pub const PIECES: u64 = 25_165_824
+
+/// The names of the recorder's own tables that a recorder needs to go on with a run.
+const RECOVERY_FORMS: [str; 2] = ["recorder.strings", "recorder.texts"]
+
+/// The chain of the recorder's own records.
+pub const RECORDS_NAME: str = "recorder.records"
+
+/// Lays out what `begun` names. `container` is the recording as it was then. Asks `go_on` before each section that it makes.
+pub fn lay_out(container: record.file.Container, begun: Begun, manner: Manner, go_on: () -> bool) -> Image needs { Writing } fails { NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    let laid = try plan(container, begun, manner, mut unpacker, Stop.new())
+    let made: Result<Image, NotWritten> = match move laid {
+        .Ok(laying) => {
+            let presses = Presses.new()
+            let made = try make_all(container, laying, mut presses, mut unpacker, go_on)
+            presses.close()
+            made
+        }
+        .Err(why) => .Err(why)
+    }
+    unpacker.close()
+    let image = (move made)?
+    image.freeze(manner.budget)
+    image
+}
+
+priv fn make_all(container: record.file.Container, move laying: Laying, mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Image needs { Writing } fails { NotWritten } {
+    let Laying { image, works, ends, .. } = laying
+    let press: Press = if ends { .Settled } else { .Live }
+    if ends {
+        // The session is over and somebody waits, so all threads take part.
+        if !go_on() { fail .Stopped }
+        let next: u64 = 0
+        let made = make_beside(container, works, press)?
+        for pressed in move made {
+            image.parts[works[next].part].source = .Pressed(pressed)
+            next += 1
+        }
+        return image
+    }
+    for held in move works {
+        if !go_on() { fail .Stopped }
+        let pressed = make(container, held.work, press, mut presses, mut unpacker)?
+        image.parts[held.part].source = .Pressed(pressed)
+    }
+    image
+}
+
+/// Decides what is done with every section from `begun.from` on.
+priv fn plan(container: record.file.Container, begun: Begun, manner: Manner, mut unpacker: record.file.Unpacker, stop: Stop) -> Laying needs { record.file.Reading } fails { NotWritten } {
+    let laying = Laying.over(container, begun, manner)
+    let from = laying.from
+    for listed in container.runs {
+        let ended = !container.root.open.any({ run => run.run == listed.run })
+        if ended && (listed.directory is .None || (listed.directory is .Some(extent) && extent.offset < from)) { continue }
+        let held = container.run_directory(listed, mut unpacker) catch { why => fail .Held(why) }
+        let directory = laying.lay_run(container, held, ended, mut unpacker, stop)?
+        if ended {
+            let extent = laying.add(.Final, .Directory(directory))
+            laying.image.finished.push(NewPlace { run: listed.run, extent })
+        } else {
+            laying.image.open.push(directory)
+        }
+    }
+    for fact in container.root.facts {
+        if fact.extent.offset >= from { laying.image.facts.push(record.file.NamedExtent { name: fact.name.clone(), extent: laying.carry(.Final, fact.extent) }) }
+    }
+    for held in container.root.named {
+        if held.extent.offset < from || held.name == SETTLED_NAME || held.name == BEGUN_NAME { continue }
+        if held.name == RECORDS_NAME { laying.lay_chain(container, held, mut unpacker) catch { why => fail .Held(why) } } else { laying.image.named.push(record.file.NamedExtent { name: held.name.clone(), extent: laying.carry(.Tail, held.extent) }) }
+    }
+    laying
+}
+
+/// Begins to lay out what `begun` names.
+fn Laying.over(container: record.file.Container, begun: Begun, manner: Manner) -> Laying {
+    let from = std.num.max(begun.from, record.file.HEADER_BYTES)
+    let image = Image { begun: Begun { length: container.length, from }, hours: hours_of(container.runs), revision: container.root.revision, parts: [], open: [], finished: [], facts: [], named: [], chains: [], links: [] }
+    Laying { from, ends: manner.ends, groups: manner.groups, regroups: false, shares: SHARES, is_early: container.coding().is_early(), cuts: Cuts.none(), slots: Map.new(), image, works: [], copied: Map.new() }
+}
+
+fn hours_of(runs: [record.file.RunRef]) -> u64 {
+    let hours: u64 = 0
+    for run in runs { hours += std.num.max(run.through.to_i64() - run.first.to_i64() + 1, 0).to_u64() }
+    hours
+}
+
+fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move directory: record.file.RunDirectory, ended: bool, mut unpacker: record.file.Unpacker, stop: Stop) -> record.file.RunDirectory needs { record.file.Reading } fails { NotWritten } {
+    let laid: Vec<LaidTable> = Vec.with_capacity(directory.tables.len())
+    let mixed: Vec<Candidate> = []
+    let waiting = RowsToPack { keys: [], logs: [] }
+    let first = directory.first
+    let rest: Role = if ended { .Final } else { .Block }
+    for number in 0..directory.tables.len() {
+        stop.check()?
+        let recovers = !ended && is_recovery(container.root.forms, directory.tables[number].table)
+        let roles = if recovers { Roles { closed: .Tail, open: .Tail, short: .Tail, rest: .Tail } } else if ended { Roles { closed: .Final, open: .Final, short: .Final, rest: .Final } } else { Roles { closed: .Final, open: .Piece, short: .Log, rest: .Block } }
+        let place = RowsPlace { table: number, ended, recovers, roles }
+        if directory.tables[number].shape == .Log {
+            laid.push(LaidTable { lists: [], pages: 0, is_tail: [] })
+            laying.lay_log(container, mut directory.tables[number], place, mut waiting, mut unpacker) catch { why => fail .Held(why) }
+            continue
+        }
+        if ended { laying.drop_columns(container, mut directory.tables[number], mut unpacker) catch { why => fail .Held(why) } }
+        let table = laying.open_table(container, directory.tables[number], ended, recovers, mut unpacker) catch { why => fail .Held(why) }
+        if laying.regroups {
+            laying.recut_table(container, directory.tables[number], first, mut table, mut unpacker, stop)?
+            // The pages of the file name epochs that are no more.
+            for column in mut directory.tables[number].columns { column.years = [] }
+        } else if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker) catch { why => fail .Held(why) } }
+        laying.bundle(directory.tables[number], mut table, roles)
+        if !laying.regroups { laying.pack_table(directory.tables[number], mut table, roles) }
+        laying.move_rest(directory.tables[number], number, mut table, roles, mut mixed) catch { why => fail .Held(why) }
+        laid.push(move table)
+        laying.lay_keys(container, mut directory.tables[number], place, mut waiting, mut unpacker) catch { why => fail .Held(why) }
+    }
+    laying.lay_words(container, mut directory, rest, mut unpacker) catch { why => fail .Held(why) }
+    if laying.regroups {
+        laying.pack_by_time(directory.tables, mut laid, mixed) catch { why => fail .Held(why) }
+    } else {
+        laying.pack_mixed(directory.tables, mut laid, mixed) catch { why => fail .Held(why) }
+    }
+    laying.pack_rows(mut directory, waiting)
+    for number in 0..laid.len() { laying.add_pages(mut directory.tables[number], laid[number]) }
+    directory
+}
+
+fn is_recovery(forms: [record.file.Form], table: record.file.TableId) -> bool {
+    let .Carry(form) = table else { return false }
+    form.to_u64() < forms.len() && RECOVERY_FORMS.any({ name => forms[form.to_u64()].name == name })
+}
+
+/// The numbers of the run's tables that only a recorder needs that goes on with it.
+fn OpenRun.recovery_tables(run: OpenRun, forms: [record.file.Form]) -> Vec<u32> { [at.to_u32() for at in 0..run.directory.tables.len() if is_recovery(forms, run.directory.tables[at].table)] }
+
+/// Takes the links of a chain over, oldest first, each with the new place of the one before.
+priv fn Laying.lay_chain(mut laying: Laying, container: record.file.Container, chain: record.file.NamedExtent, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let links: Vec<(u64, Vec<u8>)> = []
+    let next: Option<record.file.Extent> = .Some(chain.extent)
+    loop {
+        let .Some(extent) = next else { break }
+        if extent.offset < laying.from { break }
+        let raw = container.section(extent, mut unpacker)?
+        let (previous, at) = read_link(raw)?
+        links.push((extent.offset, raw[at..].to_vec()))
+        if previous is .Some(before) && before.offset >= extent.offset { fail record.file.damaged("a chain of named sections", "links to a later section") }
+        next = previous
+    }
+    while links.try_pop() is .Some((offset, chunk)) {
+        let placed = laying.add(.Final, .Link { previous: next, chunk })
+        laying.image.links.push((offset, placed))
+        next = .Some(placed)
+    }
+    if next is .Some(newest) { laying.image.chains.push(record.file.NamedExtent { name: chain.name.clone(), extent: newest }) }
+}

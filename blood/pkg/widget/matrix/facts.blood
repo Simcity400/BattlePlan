@@ -1,0 +1,303 @@
+/// What a matrix says: names, cells, the figures at the ends of its rows, and what is met among all cells.
+namespace widget.matrix
+
+pub const OWN: str = "Self"
+pub const NONE: str = "None"
+pub const NONE_BETWEEN: str = "None Between Them"
+pub const UNSUMMED: str = "Some of the row's figures are not known exactly, so what lies outside these countries cannot be worked out."
+priv const FACT_CELL: str = "cell"
+
+/// Which rows and columns are shown, by their numbers, in which order. `places`: where each column is. `mirrors`: the column
+/// that is the same country as a row.
+priv struct Grid { rows: Vec<u64>, columns: Vec<u64>, places: Vec<Option<u64>>, mirrors: Vec<Option<u64>> }
+priv fn grid_of(own: Matrix) -> Grid {
+    let at: Map<str, u64> = Map.new()
+    for c in 0..own.columns.len() { at.insert(own.columns[c].key.clone(), c) }
+    Grid { rows: [i for i in 0..own.rows.len()], columns: [c for c in 0..own.columns.len()], places: [.Some(c) for c in 0..own.columns.len()], mirrors: [at.lookup(row.key) for row in own.rows] }
+}
+priv fn grid_with(grid: Grid, move rows: Vec<u64>, move columns: Vec<u64>) -> Grid {
+    let places: Vec<Option<u64>> = Vec.filled(grid.places.len(), .None)
+    for n in 0..columns.len() { places[columns[n]] = .Some(n) }
+    Grid { rows, columns, places, mirrors: grid.mirrors.clone() }
+}
+/// The column of a row's own country, if it is shown.
+priv fn mirror_of(grid: Grid, i: u64) -> Option<u64> { if grid.mirrors[i] is .Some(c) { if grid.places[c] is .Some(_) { return .Some(c) } }; .None }
+
+priv fn cell_at(row: Row, c: u64) -> Option<u64> {
+    let (low, high) = (0u64, row.cells.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if row.cells[middle].at < c { low = middle + 1 } else { high = middle }
+    }
+    if low < row.cells.len() { if row.cells[low].at == c { return .Some(low) } }
+    .None
+}
+priv fn entry_at(own: Matrix, i: u64, c: u64) -> view Entry from { own } { entry_in(own.rows[i], c) }
+priv fn entry_in(row: Row, c: u64) -> view Entry from { row } {
+    let .Some(n) = cell_at(row, c) else { return row.rest }
+    entry_or(row.cells[n], row.rest)
+}
+priv fn entry_or(cell: Cell, rest: Entry) -> view Entry from { cell, rest } { if cell.entry is .Some(entry) { entry } else { rest } }
+priv fn parts_at(own: Matrix, i: u64, c: u64) -> Vec<CellPart> { if cell_at(own.rows[i], c) is .Some(n) { own.rows[i].cells[n].parts.clone() } else { [] } }
+priv fn has_parts(own: Matrix, i: u64, c: u64) -> bool { if cell_at(own.rows[i], c) is .Some(n) { !own.rows[i].cells[n].parts.is_empty() } else { false } }
+priv fn can_open(own: Matrix, row: str, column: str) -> bool {
+    if own.spec.drill is .None { return false }
+    let .Some(i) = own.row_at(row) else { return false }
+    let .Some(c) = own.column_at(column) else { return false }
+    has_parts(own, i, c)
+}
+
+/// The name of a row or a column; its tag where the name is not recorded.
+priv fn head_name(name: value.Value<value.Text>, short: Option<str>) -> value.format.Formatted needs { value.missing.Met } { value.format.name_or_tag(widget.family.name_text(name), short) }
+priv fn row_name(own: Matrix, i: u64) -> value.format.Formatted needs { value.missing.Met } { head_name(own.rows[i].name, own.rows[i].short) }
+priv fn column_name(own: Matrix, c: u64) -> value.format.Formatted needs { value.missing.Met } { head_name(own.columns[c].name, own.columns[c].short) }
+priv fn pair_words(from: str, to: str) -> str { "$from → $to" }
+
+/// Whether a figure is no more than none. On a scale with a middle zero is a figure like others.
+priv fn is_none(figure: value.Value<value.number.Fixed>, ramp: widget.heat.Ramp) -> bool { !(ramp is .Diverging) && figure.is_zero() }
+/// What a cell says. `category`: its number. `is_own`: the row meets itself in it.
+priv struct CellSaid { printed: str, spoken: str, look: value.format.Look, category: Option<u64>, is_figure: bool, is_own: bool, is_empty: bool }
+priv fn read_cell(own: Matrix, grid: Grid, i: u64, c: u64) -> CellSaid needs { value.missing.Met } {
+    let is_own = grid.mirrors[i] == .Some(c)
+    let said = CellSaid { printed: "", spoken: "", look: .Figure, category: .None, is_figure: false, is_own, is_empty: false }
+    match entry_at(own, i, c) {
+        .Figure(figure) => {
+            let text = value.format.printed(figure, own.spec.scale.format)
+            said.printed = text.drawn.clone()
+            said.spoken = text.spoken.clone()
+            said.look = text.look
+            said.is_figure = true
+            said.is_empty = !is_own && is_none(figure, own.spec.scale.ramp)
+        }
+        .Word(word) => { said.printed = word.clone(); said.spoken = word.clone() }
+        .Category(key) => {
+            let at = widget.heat.category_named(own.spec.categories, key)
+            let words = if at is .Some(k) { own.spec.categories[k].label.clone() } else { key.clone() }
+            said.category = at
+            said.printed = words.clone()
+            said.spoken = words
+        }
+    }
+    if is_own { said.spoken = OWN.clone() } else if said.is_empty { said.spoken = NONE.clone() }
+    said
+}
+
+priv fn unsummed() -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(UNSUMMED)) }
+/// What an entry counts for in the sum of a row; nothing where that is not known exactly.
+priv fn exact_amount(entry: Entry) -> Option<value.number.Fixed> {
+    let .Figure(figure) = entry else { return .Some(value.number.Fixed.ZERO) }
+    match figure { .Known(x) => .Some(x), .Absent { gap: .NotApplicable, .. } => .Some(value.number.Fixed.ZERO), _ => .None }
+}
+/// What is left of the figure of a row outside the columns that are shown.
+priv fn rest_of(own: Matrix, grid: Grid, i: u64) -> Option<value.Value<value.number.Fixed>> {
+    let .Some(margin) = own.spec.margin else { return .None }
+    if margin.rest is .None { return .None }
+    let row = own.rows[i]
+    let .Some(total) = row.margin else { return .None }
+    let .Known(whole) = total else { return .Some(unsummed()) }
+    let sum = value.number.Fixed.ZERO
+    let count: u64 = 0
+    for cell in row.cells {
+        if grid.places[cell.at] is .None { continue }
+        let .Some(entry) = cell.entry else { continue }
+        count += 1
+        if grid.mirrors[i] == .Some(cell.at) { continue }
+        let .Some(x) = exact_amount(entry) else { return .Some(unsummed()) }
+        sum = sum.checked_add(x) catch { std.Overflow {} => return .Some(unsummed()) }
+    }
+    // The columns without a cell of their own have the row's.
+    let others = exact_amount(row.rest)
+    let is_zero = if others is .Some(x) { x.is_zero() } else { false }
+    if !is_zero {
+        let mirror = mirror_of(grid, i)
+        let is_mirror_listed = false
+        if mirror is .Some(c) { if cell_at(row, c) is .Some(n) { is_mirror_listed = row.cells[n].entry is .Some(_) } }
+        let left = grid.columns.len() - count - (if mirror is .Some(_) && !is_mirror_listed { 1u64 } else { 0u64 })
+        if left > 0 {
+            let .Some(x) = others else { return .Some(unsummed()) }
+            for _ in 0..left { sum = sum.checked_add(x) catch { std.Overflow {} => return .Some(unsummed()) } }
+        }
+    }
+    let known: value.Value<value.number.Fixed> = .Known(whole)
+    .Some(value.difference(known, .Known(sum)) catch { std.Overflow {} => unsummed() })
+}
+priv fn margin_figure(row: Row) -> value.Value<value.number.Fixed> { if row.margin is .Some(figure) { figure.clone() } else { value.not_recorded(value.Reason.of(NO_ENTRY)) } }
+/// The words at the end of a row in full, how they are said, and how much of them is known.
+priv struct RowSaid { printed: str, speech: str, shown: widget.family.Shown }
+priv fn trailing_text(text: value.Value<value.Text>) -> value.format.Formatted needs { value.missing.Met } {
+    let own = widget.family.name_text(text)
+    if text is .Absent { gap: .NotApplicable, .. } { own.drawn = value.missing.BLANK.clone(); own.spoken = value.missing.BLANK.clone() }
+    own
+}
+priv fn read_row(own: Matrix, grid: Grid, i: u64) -> RowSaid needs { value.missing.Met } {
+    let row = own.rows[i]
+    let out = RowSaid { printed: "", speech: "", shown: .Exact }
+    let said: Vec<str> = []
+    if own.spec.margin is .Some(margin) {
+        if row.margin is .Some(_) || row.trailing is .None {
+            let text = value.format.printed(margin_figure(row), margin.format)
+            out.printed = text.drawn.clone()
+            out.shown = widget.family.Shown.of(text.look)
+            let words = "${margin.header} ${text.spoken}"
+            if row.cap is .Some(cap) {
+                let most = value.format.printed(cap, margin.format)
+                out.printed = value.missing.slashed(text.drawn, most.drawn)
+                if !most.look.is_missing() { words = "$words of ${most.spoken}" }
+            }
+            said.push(words)
+        }
+        if margin.rest is .Some(head) { if rest_of(own, grid, i) is .Some(rest) { said.push("$head ${value.format.printed(rest, margin.format).spoken}") } }
+    }
+    if row.trailing is .Some(words) {
+        let text = trailing_text(words)
+        out.printed = text.drawn.clone()
+        out.shown = widget.family.Shown.of(text.look)
+        said.push(text.spoken.clone())
+    }
+    out.speech = std.text.join(said, ", ")
+    out
+}
+/// The rows of the hover card of a row.
+priv fn row_tips(own: Matrix, grid: Grid, i: u64) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let row = own.rows[i]
+    let rows: Vec<widget.core.TipRow> = []
+    if own.spec.margin is .Some(margin) {
+        let caps: Vec<widget.core.TipRow> = []
+        if row.cap is .Some(cap) { caps.push(widget.core.TipRow.of("Maximum", value.format.printed(cap, margin.format))) }
+        if row.margin is .Some(_) || row.trailing is .None {
+            let first = widget.core.TipRow.of(margin.header, value.format.printed(margin_figure(row), margin.format))
+            first.of = .Some(widget.core.Of.field(FACT_CELL))
+            if caps.len() == 1 { if joined_figures(first.tip, caps[0].tip) is .Some(both) { first.tip = both; caps = [] } }
+            rows.push(first)
+        }
+        for cap in caps { rows.push(cap.clone()) }
+        if margin.rest is .Some(head) { if rest_of(own, grid, i) is .Some(rest) { rows.push(widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_CELL)), ..widget.core.TipRow.of(head, value.format.printed(rest, margin.format)) }) } }
+    }
+    if row.trailing is .Some(words) { rows.push(widget.core.TipRow.of("", trailing_text(words))) }
+    rows
+}
+priv fn joined_figures(a: widget.core.TipValue, b: widget.core.TipValue) -> Option<widget.core.TipValue> {
+    let .Figure(x) = a else { return .None }
+    let .Figure(y) = b else { return .None }
+    .Some(.Figure("$x / $y"))
+}
+
+/// The tone of a figure on a scale around zero.
+priv fn figure_tone(scale: widget.heat.Scale, figure: value.Value<value.number.Fixed>) -> widget.core.Tone { if scale.ramp is .Diverging && scale.midpoint.is_zero() && !scale.reversed { widget.core.Tone.balance(figure) } else { .Default } }
+/// What a cell is, as a row of its hover card.
+priv fn cell_tip(own: Matrix, i: u64, c: u64, label: str) -> widget.core.TipRow needs { value.missing.Met } {
+    let row = widget.core.TipRow { label: label.clone(), tip: .Text(""), of: .Some(widget.core.Of.field(FACT_CELL)) }
+    match entry_at(own, i, c) {
+        .Figure(figure) => { row.tip = widget.core.TipValue.of(value.format.printed(figure, own.spec.scale.format)); row.tone = figure_tone(own.spec.scale, figure) }
+        .Word(word) => row.tip = .Text(word.clone())
+        .Category(key) => if widget.heat.category_named(own.spec.categories, key) is .Some(k) {
+            row.tip = .Text(own.spec.categories[k].label.clone())
+            if own.spec.categories[k].paint is .Some(paint) { row.swatch = .Some(.Paint(paint, .Solid)) }
+        } else { row.tip = .Text(key.clone()) }
+    }
+    row
+}
+priv fn fact_tips(own: Matrix, i: u64, c: u64) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    let .Some(n) = cell_at(own.rows[i], c) else { return rows }
+    for fact in own.rows[i].cells[n].facts { rows.push(fact_tip(fact, own.spec.scale)) }
+    rows
+}
+priv fn fact_tip(fact: CellFact, scale: widget.heat.Scale) -> widget.core.TipRow needs { value.missing.Met } {
+    match fact {
+        .Text { label, text } => if text is .Known(words) { widget.core.TipRow { label: label.clone(), tip: .Text("${words.text()}") } } else { widget.core.TipRow.of(label, value.format.format_text(text, value.format.Options {})) }
+        .Figure { label, figure, format } => {
+            let row = widget.core.TipRow.of(label, value.format.printed(figure, format))
+            if format == scale.format { row.tone = figure_tone(scale, figure) }
+            row
+        }
+        .Said(words) => widget.core.TipRow { label: words.clone(), tip: .Text(""), tone: .Muted }
+    }
+}
+
+/// What is met among the cells, for the scale and the legend. `ends`: of all figures the first and the last of each power of
+/// ten, for the width that a cell needs.
+priv struct Census { span: widget.heat.Span, met: widget.heat.Met, words: Vec<str>, has_none: bool, ends: Vec<value.number.Fixed> }
+/// `bands`: the smallest and the largest figure between each two powers of ten. `long`: figures with so many digits that a
+/// float does not tell them apart.
+priv struct Tally { bands: Vec<Option<(Seen, Seen)>>, long: Vec<value.number.Fixed>, bounded: Option<str>, unbounded: Option<str>, met: widget.heat.Met, words: Vec<str>, has_none: bool }
+@derive(Copy)
+priv struct Seen { near: f64, figure: value.number.Fixed }
+priv const EDGES: [f64; 23] = [0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0, 10000000000000000.0, 100000000000000000.0, 1000000000000000000.0]
+/// So many units a float holds exactly, and powers of ten up to the 22nd, so that floats of such figures are never in the wrong
+/// order.
+priv const EXACT: i64 = 9007199254740992
+/// Between which powers of ten a figure lies, the lowest band first. The bands are those of `value.number.decade_ends`.
+priv fn band_of(near: f64) -> u64 {
+    let n: u64 = 0
+    if near < 0.0 {
+        while n < 23 && 0.0 - near > EDGES[n] { n += 1 }
+        return 23 - n
+    }
+    while n < 23 && near >= EDGES[n] { n += 1 }
+    23 + n
+}
+priv fn is_less(a: Seen, b: Seen) -> bool { if a.near == b.near { a.figure < b.figure } else { a.near < b.near } }
+priv fn Tally.new() -> Tally { Tally { bands: Vec.filled(47, .None), long: [], bounded: .None, unbounded: .None, met: widget.heat.Met {}, words: [], has_none: false } }
+priv fn Tally.count(mut t: Tally, x: value.number.Fixed) {
+    let units = x.units()
+    let low = units.to_i64_wrapping()
+    if units != game.number.Wide.from_i64(low) || low >= EXACT || low <= -EXACT || x.scale() > 22 { t.long.push(x); return }
+    let own = Seen { near: x.approx_f64(), figure: x }
+    let at = band_of(own.near)
+    if t.bands[at] is .Some(ends) {
+        if is_less(own, ends.0) { t.bands[at] = .Some((own, ends.1)) } else if is_less(ends.1, own) { t.bands[at] = .Some((ends.0, own)) }
+    } else { t.bands[at] = .Some((own, own)) }
+}
+/// The first and the last figure of each power of ten, in rising order.
+priv fn Tally.ends(t: Tally) -> Vec<value.number.Fixed> {
+    let ends: Vec<value.number.Fixed> = []
+    for band in t.bands { if band is .Some(own) { ends.push(own.0.figure); if own.0.figure != own.1.figure { ends.push(own.1.figure) } } }
+    if t.long.is_empty() { return ends }
+    for x in t.long { if !ends.contains(x) { ends.push(x) } }
+    ends.sort()
+    value.number.decade_ends(ends)
+}
+priv fn first_of(held: Option<str>, words: str) -> Option<str> { if held is .Some(own) { if own <= words { return .Some(own.clone()) } }; .Some(words.clone()) }
+priv fn Tally.note(mut t: Tally, entry: Entry, scale: widget.heat.Scale) {
+    if entry is .Word(word) { if !t.words.contains(word) { t.words.push(word.clone()) } }
+    let .Figure(figure) = entry else { return }
+    if is_none(figure, scale.ramp) { t.has_none = true }
+    t.met.note(figure)
+    let .Some(x) = figure.figure() else { return }
+    let is_below = scale.ramp is .Diverging && x < scale.midpoint
+    if figure is .Part { reason, .. } {
+        if is_below { t.unbounded = first_of(t.unbounded, "${reason.text()}"); return }
+        t.bounded = first_of(t.bounded, "${reason.text()}")
+    }
+    t.count(if scale.ramp is .Diverging { far_from(x, scale.midpoint) } else { x })
+}
+priv fn far_from(x: value.number.Fixed, middle: value.number.Fixed) -> value.number.Fixed {
+    let apart = x.checked_sub(middle) catch { std.Overflow {} => return x }
+    apart.abs() catch { std.Overflow {} => x }
+}
+priv fn census_of(own: Matrix, grid: Grid) -> Census {
+    let scale = own.spec.scale
+    let t = Tally.new()
+    for i in grid.rows {
+        let row = own.rows[i]
+        let mirror = mirror_of(grid, i)
+        let count: u64 = 0
+        let is_mirror_listed = false
+        for cell in row.cells {
+            if grid.places[cell.at] is .None { continue }
+            let .Some(entry) = cell.entry else { continue }
+            count += 1
+            if mirror == .Some(cell.at) { is_mirror_listed = true } else { t.note(entry, scale) }
+        }
+        if grid.columns.len() > count + (if mirror is .Some(_) && !is_mirror_listed { 1u64 } else { 0u64 }) { t.note(row.rest, scale) }
+    }
+    t.words.sort()
+    let ends = t.ends()
+    let most: Option<value.Value<value.number.Fixed>> = .None
+    if !ends.is_empty() {
+        let x = ends[ends.len() - 1]
+        most = .Some(if t.unbounded is .Some(why) { value.part(x, value.Reason.of(why), .Partial) } else if t.bounded is .Some(why) { value.part(x, value.Reason.of(why), .AtLeast) } else { .Known(x) })
+    }
+    Census { span: widget.heat.Span.reaching(scale, most), met: t.met, words: t.words.clone(), has_none: t.has_none, ends }
+}

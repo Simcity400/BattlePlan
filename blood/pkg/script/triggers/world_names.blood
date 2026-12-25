@@ -1,0 +1,88 @@
+/// What the rows and the content together say: the names of templates, the traits of advisors.
+namespace script.triggers
+
+/// Whether the country has a division template of that name.
+fn Given.has_template(given: Given, mut notes: Notes, slot: u32, wanted: [u8]) -> bool fails { Failure } {
+    let world = given.world
+    world.whole(mut notes, .DivisionTemplates)?
+    let unknown: Option<Failure> = .None
+    for row in world.rows.division_templates {
+        let .Some(owner) = world.slot(mut notes, row.owner) else {
+            unknown = .Some(world.unlinked(mut notes, "division templates"))
+            continue
+        }
+        if owner != slot { continue }
+        if row.name.len() > 0 {
+            if row.name.view_of() == wanted { return true }
+            continue
+        }
+        match (try given.template_name(mut notes, slot, row)) {
+            .Ok(name) => if same_bytes(name, wanted) { return true }
+            .Err(why) => { unknown = .Some(why.clone()) }
+        }
+    }
+    if unknown is .Some(why) { fail why.clone() }
+    false
+}
+/// The name that the game gives a template which nobody has named: one for the country, or one for all.
+priv fn Given.template_name(given: Given, mut notes: Notes, slot: u32, row: record.tables.base.DivisionTemplateRow) -> str fails { Failure } {
+    let world = given.world
+    let .Value(name_key) = row.name_key else { fail notes.input(.DivisionTemplates, "name_key", .Some(.Country(slot)), "name key of division templates not recorded") }
+    if name_key.len() == 0 { return "" }
+    let .Some(names) = given.texts else {
+        let why = if given.no_texts is .Some(own) { own.to_owned() } else { "template display-name localisation is unavailable" }
+        fail notes.refuse(why)
+    }
+    world.whole(mut notes, .DivisionTemplateIcons)?
+    let .Some(at) = at_key(world.rows.division_template_icons, uint.U128.from_u64(row.template)) else { fail notes.refuse("template ${row.template} has no division template icons country") }
+    let key = std.text.from_utf8_slice(name_key) catch { std.Malformed {} => fail notes.refuse("template name_key is not UTF-8") }
+    let raw = world.rows.division_template_icons[at].country
+    if raw > 0 {
+        let country = world.slot_in(mut notes, raw.to_u32(), "division template icons")?
+        if world.tag(mut notes, country) is .Some(tag) && (try std.text.from_utf8_slice(tag)) is .Ok(own) {
+            let prefixed = "${own}_$key"
+            if names.defines(prefixed) { key = prefixed }
+        }
+    }
+    names.localise(key) catch { refused => fail notes.refuse(refused.why()) }
+}
+
+/// Whether an advisor or idea of the country has the trait.
+fn World.idea_has_trait(world: World, facts: Facts, mut notes: Notes, slot: u32, name: str) -> bool fails { Failure } {
+    let traits = facts.traits.of(mut notes)?
+    let wanted = traits.leaders.first_ordinal(name) catch { gap => fail notes.refuse(gap.text()) }
+    let .Some(ordinal) = wanted else { return false }
+    world.whole(mut notes, .HiredAdvisors)?
+    world.whole(mut notes, .AdvisorRoles)?
+    world.whole(mut notes, .CharacterRoleTraits)?
+    for advisor in world.rows.hired_advisors {
+        let .Some(owner) = world.slot(mut notes, advisor.country) else { fail notes.refuse("hired advisors country is unresolved") }
+        if owner != slot { continue }
+        let (first, until) = rows_of(world.rows.advisor_roles, advisor.character, { row => row.character })
+        let found: Option<u32> = .None
+        for role in world.rows.advisor_roles[first..until] {
+            if role.idea != advisor.idea || role.slot != advisor.slot { continue }
+            if found is .Some(_) { fail notes.refuse("appointed advisor matches several recorded roles") }
+            found = .Some(role.ordinal)
+        }
+        let .Some(role) = found else { fail notes.refuse("appointed advisor has no recorded role") }
+        let (r#from, to) = rows_of(world.rows.character_role_traits, advisor.character, { row => row.character })
+        for row in world.rows.character_role_traits[r#from..to] {
+            if row.kind == record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR && row.role == role && row.definitions.contains(ordinal) { return true }
+        }
+    }
+    world.whole(mut notes, .ActiveIdeas)?
+    let ideas = facts.ideas.of(mut notes)?
+    for row in world.rows.active_ideas {
+        let .Some(owner) = world.slot(mut notes, row.country) else { fail notes.refuse("active ideas country is unresolved") }
+        if owner != slot { continue }
+        let token = std.text.from_utf8_slice(row.token) catch { std.Malformed {} => fail notes.refuse("active idea token is not UTF-8") }
+        let known = ideas.idea(token) catch { gap => fail notes.refuse(gap.text()) }
+        let .Some(idea) = known else { fail notes.refuse("active idea $token has no recorded-content definition") }
+        for held in idea.traits {
+            let own = traits.leaders.first_ordinal(held) catch { gap => fail notes.refuse(gap.text()) }
+            if own == .Some(ordinal) { return true }
+        }
+    }
+    false
+}

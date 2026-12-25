@@ -1,0 +1,160 @@
+/// Who sees what, in hours that are made up.
+namespace map.base.sight
+
+fn defines() -> FogDefines {
+    FogDefines { intel_maximums: [100, 200_000, 100, 200_000], radar_effect: 50, map_cutoffs: [], air_icon_threshold: 60_000, air_detail_thresholds: [0, 20_000, 50_000, 80_000], air_plane_fuzzy_range: 30_000, naval_detail_thresholds: [0, 1, 2, 3, 100_000] }
+}
+/// Three provinces of land in a row, 1, 2 and 3, and the sea 4 beside the last.
+fn topology() -> Topology { Topology { kinds: [0, LAND, LAND, LAND, SEA], first: [0, 0, 1, 3, 5, 6], beside: [2, 1, 3, 2, 4, 3] } }
+
+/// Countries 10, 20 and 30 with the slots 1, 2 and 3, in an hour whose other tables have no rows. Nobody knows who is in a faction.
+fn made_hour() -> record.derive.Frame fails { record.Invalid } {
+    let reads: Vec<record.derive.Reads> = [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS]
+    for read in FOG_READS { reads.push(read.clone()) }
+    for read in VISION_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.FAMILY_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.INTEL_READS { reads.push(read.clone()) }
+    let frame = record.derive.Frame.without_rows(43_800_000, reads)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 10, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 20, canonical_slot: 2 }, record.tables.domains.world.CountryLinkRow { id: 30, canonical_slot: 3 }], .Complete, .None)?)
+    frame.put(record.derive.Held.without(.FactionMembers, .Unavailable { reason: "gone" }))
+    frame
+}
+
+test "cutoffs, networks and what is seen of a unit" {
+    assert map_cutoff([10_000, -200_000, 50_000, -100_000, 90_000, 0], 5_000) == -2 && map_cutoff([10_000, -200_000, 50_000, -100_000, 90_000, 0], 60_000) == 0
+    assert map_cutoff([], 1) == 0 && saturated(250, 20) == 255 && saturated(5, -20) == 0
+    assert unit_byte(250, 0) == 250 && unit_byte(250, -50_000) == 125 && unit_byte(250, 100_000) == 255
+    assert network_term(-100, 100_000) == 155
+}
+
+test "without the intelligence of La Resistance bases are seen whole or not at all" {
+    let (plain, spied) = (AirDefines.of(defines(), 0), AirDefines.of(defines(), RESISTANCE))
+    assert plain.level(.None, true, true) == .Some(3) && plain.level(.Some(1), false, true) == .Some(0) && plain.show_ports(.None, true, false) == .Some(false)
+    assert spied.level(.None, false, true) is .None && spied.level(.Some(110_000), false, true) == .Some(2) && spied.level(.None, false, false) == .Some(3)
+    assert NavalDefines.of(defines(), RESISTANCE).level(.Some(100), false, true) == .Some(4)
+}
+
+test "what lies beside what" {
+    let own = topology()
+    assert own.is_land(1) && own.is_sea(4) && !own.is_land(9) && own.neighbors(0) is .None && own.neighbors(9) is .None
+    let .Some(beside) = own.neighbors(2) else { assert false; return }
+    assert beside == [1, 3]
+}
+
+test "who looks at the map" {
+    let tags: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    assert resolve(.None, tags, .Recorded) is .None
+    tags.insert(4, "GER")
+    tags.insert(7, "ENG")
+    assert resolve(.Some(7), tags, .Recorded) is .Some((slot, how)) && slot == 7 && how == .Recorded
+    assert resolve(.None, tags, .Recorded) is .Some((first, none)) && first == 4 && none == .NoPlayer
+    assert resolve(.Some(7), tags, .Tag("ger")) is .Some((asked, requested)) && asked == 4 && requested == .Requested
+    assert resolve(.Some(7), tags, .Tag("XXX")) is .Some((back, absent)) && back == 7 && absent == .Absent("XXX")
+    assert resolve(.Some(7), tags, .Slot { slot: 99, tag: "" }) is .Some((_, gone)) && gone == .Absent("country slot 99")
+}
+
+test "an hour without its factions shows everything and says why" {
+    let frame = made_hour()?
+    let links = record.derive.Links.read(frame)?
+    let fog = FogContent { topology: topology(), defines: defines() }
+    let seen = Vision.read(frame, links, [1, 2, 3], true, (1, .Recorded), .Ok(fog))?
+    assert seen.fog && seen.undecided() == .Some("FactionMembers") && seen.visibility_gap() == .Some("FactionMembers")
+    assert seen.sees_land(5, 2, 2) == .Full && seen.land_byte_known(5, 2, 2) is .None && seen.province_byte(2) is .None
+    assert (try seen.shares_vision_proven(2)) is .Err(why) && why.clause().contains("vision sharing unknown") && seen.shares_vision_proven(1)?
+    let clear = Vision.read(frame, links, [1, 2, 3], false, (1, .Recorded), .Err(NO_FOG_CONTENT))?
+    assert (try Vision.read(record.derive.Frame.empty(1), links, [], true, (1, .Recorded), .Ok(fog))) is .Err(_)
+    assert !clear.fog && clear.undecided() is .None && clear.province_byte(2) == .Some(255) && clear.shares_vision_or_fog(2)? && clear.sees_navy(9, 3) == .Full
+}
+
+test "colours of subjects go up to the overlord, and a ring is refused" {
+    let own = Inheritance { inherited: std.BTreeMap.new(), undecided: std.BTreeMap.new(), with_status: std.BTreeSet.new(), subjects: std.BTreeSet.new(), absent: .None }
+    own.inherited.insert(1, 2)
+    own.inherited.insert(2, 3)
+    own.inherited.insert(5, 6)
+    own.inherited.insert(6, 5)
+    own.undecided.insert(8, "no")
+    assert own.source(1)? == 3 && own.source(9)? == 9 && (try own.source(5)) is .Err(_) && (try own.source(8)) is .Err(_)
+    own.absent = .Some("gone")
+    assert (try own.source(9)) is .Err(_)
+}
+
+test "what is known of another's templates" {
+    let own = Disclosure { fraction: 40_000, basic: true, standard: false, count: [20_000, 80_000, 30_000] }
+    assert own.template(5, 6) == .Some(6) && own.template(5, 0) == .Some(5) && Disclosure { basic: false, ..own }.template(5, 6) is .None
+    let (guess, known) = own.guess(5, 60, 3, 43_800_000)
+    assert known && guess[0] <= 60 && guess[1] >= 60
+}
+
+test "sums of resources, and the colours of their rows" {
+    let sum = ResourceSum { full: 800_000, grants: 0, oil: ONE, infrastructure: ONE, route: ONE, local: ONE, cost: 100_000, damage: 0, temporary: 0, efficiency: 50_000 }
+    assert sum.nominal() == 700_000 && sum.delivered() == 300_000
+    assert amount_colour(1, 2) == .Some("R") && amount_colour(3, 2) == .Some("G") && amount_colour(2, 2) is .None
+}
+
+test "strength in a border conflict" {
+    assert enemy_ratio([0, 0]) == 50_000 && enemy_ratio([300_000, 100_000]) == 25_000
+    assert with_equipment(10, [(1, 5), (0, 100), (2, -40)]) == 0 && with_equipment(10, []) == 10
+}
+
+priv fn province(id: u32, controller: u32) -> record.tables.domains.world.ProvinceRow fails { record.Invalid } {
+    let row: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
+    row.controller = controller
+    row
+}
+
+test "a number of nine digits costs no more than another, in a mod's region or in a recording" {
+    let regions: std.BTreeMap<u32, content.map.regions.StrategicRegion> = std.BTreeMap.new()
+    for (id, provinces) in [(1u32, [3u32, 2_000_000_000]), (2, [3, 4])] {
+        regions.insert(id, content.map.regions.StrategicRegion { id, name_key: "", provinces: provinces.to_vec(), naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None })
+    }
+    let before = std.perf.heap_bytes()
+    let areas = areas_of(regions)
+    assert areas.get_cloned(3) == .Some(2) && areas.get_cloned(2_000_000_000) == .Some(1) && areas.get_cloned(5) is .None
+    let frame = made_hour()?
+    frame.put(record.derive.Held.of_rows([province(2, 20)?, province(9, 30)?, province(4_000_000_000, 10)?], .Complete, .None)?)
+    let links = record.derive.Links.read(frame)?
+    let fog = FogContent { topology: topology(), defines: defines() }
+    for known in [true, false] {
+        let seen = Vision.read(frame, links, [1, 2, 3], false, (1, .Recorded), if known { .Ok(fog) } else { .Err(NO_FOG_CONTENT) })?
+        assert seen.province_controller(2) == .Some(2) && seen.province_controller(9) == .Some(3) && seen.province_controller(4_000_000_000) == .Some(1) && seen.province_controller(3) is .None && seen.province_controller(77) is .None
+    }
+    assert std.perf.heap_bytes() - before < 1_000_000
+}
+
+test "a rule refuses an hour in which nobody read its columns" {
+    let links = record.derive.Links.of([(10, 1), (20, 2)])
+    let bare = record.derive.Frame.without_rows(7, [record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }])
+    assert (try recorded_viewer(bare, links)) is .Err(refused) && refused.why == "hour 7 LocalPlayer is unavailable: table was not selected"
+    assert (try has_naval_mines(bare)) is .Err(unread) && unread.why == "hour 7 SimulationFeatures is unavailable: table was not selected"
+    assert (try country_identity(bare, 10)) is .Err(unknown) && unknown.why == "hour 7 Countries is unavailable: table was not selected"
+    let held = record.derive.Held.of_rows([record.tables.domains.presentation.LocalPlayerRow { country: 20, observer_country: 0 }], .Complete, .None)?
+    bare.put(move held)
+    assert recorded_viewer(bare, links)? == .Some(2)
+    // With fog the tables of the fog count too: one that is lacking must not pass for a recording without it.
+    let fog = FogContent { topology: topology(), defines: defines() }
+    let reads: Vec<record.derive.Reads> = [record.derive.visibility.WAR_READS]
+    for read in VISION_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.FAMILY_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.INTEL_READS { reads.push(read.clone()) }
+    let clear = record.derive.Frame.without_rows(7, reads)
+    assert Vision.read(clear, links, [1, 2], false, (1, .Recorded), .Ok(fog))?.province_controller(1) is .None
+    assert (try Vision.read(clear, links, [1, 2], true, (1, .Recorded), .Ok(fog))) is .Err(lacking) && lacking.why == "hour 7 Divisions is unavailable: table was not selected"
+}
+
+priv fn word(token: u32, literal: str) -> record.tables.domains.politics.LexicalTokenRow { record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(literal) } }
+
+test "words count by their letters, and two of one spelling refuse whoever asks for them" {
+    let types = content.names.buildings.Buildings.default()
+    let mine = content.names.buildings.BuildingType.default()
+    mine.local_resources = [("Steel", 200_000)]
+    types.types.insert("Mine", mine)
+    let frame = record.derive.Frame.empty(7)
+    // `Stool` looks like `Steel` until it is read whole.
+    frame.put(record.derive.Held.of_rows([word(3, "mine"), word(4, "STEEL"), word(5, "Stool"), word(6, "harbour")], .Complete, .None)?)
+    let words = ResourceWords.read(frame, types)?
+    assert record.derive.kept(words.grants)?.get_cloned(3) == .Some(.Ok([(4, 200_000)])) && record.derive.kept(words.grants)?.len() == 1
+    frame.put(record.derive.Held.of_rows([word(3, "mine"), word(4, "STEEL"), word(8, "steel")], .Complete, .None)?)
+    assert ResourceWords.read(frame, types)?.grants is .Err(refused) && refused.why == "steel folds to several tokens"
+}

@@ -1,0 +1,179 @@
+/// What the work of this unit costs, as reference/cost.rs asks it. Times are ticks of the processor's counter; a line ends with a number
+/// that both sides must have alike.
+namespace parity_m1
+
+priv const ROUNDS: u64 = 15
+
+/// The first and the shortest of some rounds.
+priv fn taken(mut lines: Vec<str>, name: str, work: () -> u64) needs { sys.process.Native } {
+    let (first, best, sum) = (0u64, std.u64.MAX, 0u64)
+    let pieces = std.perf.heap_allocs()
+    for round in 0u64..ROUNDS {
+        let begun = sys.process.Native.cycle_counter()
+        sum = work()
+        let took = sys.process.Native.cycle_counter() - begun
+        if round == 0 { first = took }
+        best = std.num.min(best, took)
+    }
+    lines.push("$name|$first|$best|$sum|${(std.perf.heap_allocs() - pieces) / ROUNDS}")
+}
+priv fn once(mut lines: Vec<str>, name: str, work: () -> ()) needs { sys.process.Native } {
+    let (begun, before) = (sys.process.Native.cycle_counter(), sys.process.Native.process_ns())
+    work()
+    lines.push("$name|${sys.process.Native.cycle_counter() - begun}|${(sys.process.Native.process_ns() - before) / 1000}|0")
+}
+
+/// The files, and each reader of the basis by itself, before anything was read.
+fn opening(args: Vec<str>, look: Option<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut out: Out) needs { All } fails { Broken } {
+    let lines: Vec<str> = []
+    let (begun, before) = (sys.process.Native.cycle_counter(), sys.process.Native.process_ns())
+    let mount = mounted(args, look, stop)?
+    lines.push("mount|${sys.process.Native.cycle_counter() - begun}|${(sys.process.Native.process_ns() - before) / 1000}|0")
+    let costs = try map.world.costs_apart(mount.layers(), ask, shaders, ask.cache is .Some(_))
+    let _ = mount.close()
+    match costs {
+        .Err(failure) => fail Broken { why: failure.why.clone() }
+        .Ok(all) => for own in all { lines.push("${own.what}|${own.ticks}|${own.spent}|0") }
+    }
+    out.lines("cost", lines)
+}
+
+/// What a picture asks of the camera, at three heights, and the two things that are made once behind the basis.
+fn looks(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
+    let lines: Vec<str> = []
+    once(mut lines, "province boxes", { => { let _ = map.base.province_boxes(map.base.ProvinceMap.of(basis.provinces)) } })
+    let models = basis.models() catch { failure => fail failed(failure) }
+    let refused: Option<str> = .None
+    once(mut lines, "building sites", { => if (try site_slots(basis, models.roster)) is .Err(failure) { refused = .Some(failure.why.clone()) } })
+    if refused is .Some(why) { fail Broken { why } }
+    let land = basis.picked_land()
+    let viewport: [u32; 2] = [1600, 900]
+    for height in [2400.0f32, 700.0, 150.0] {
+        let camera = map.base.Camera { center: [2900.0, 1400.0], height, map: map.base.MapSize.of(basis.provinces), defines: basis.camera, pose: .Map }
+        let slack = map.base.Slack { pad: 24.0, turn: 0.0 }
+        taken(mut lines, "view of a picture, $height", { => camera.frustum_planes(viewport).len() + (if camera.inverse(viewport) is .Some(_) { 1 } else { 0 }) })
+        taken(mut lines, "ground in sight, $height", { => (if camera.visible_ground(viewport, 8.0) is .Some(_) { 1u64 } else { 0 }) + (if camera.held_ground(viewport, 8.0, slack) is .Some(_) { 1 } else { 0 }) })
+        taken(mut lines, "sixteen picks, $height", { =>
+            let sum: u64 = 0
+            for at in 0u64..16 { sum += ((map.base.pick(camera, [50.0 + at.to_f32() * 100.0, 30.0 + at.to_f32() * 55.0], viewport, land) catch { content.Refused { .. } => .None }) ?? 0).to_u64() }
+            sum
+        })
+        taken(mut lines, "ten thousand boxes, $height", { =>
+            let admission = map.base.Admission.held(camera, viewport, slack)
+            let sum: u64 = 0
+            for at in 0u64..10_000 {
+                let (x, z) = ((at % 100).to_f32() * 56.0, (at / 100).to_f32() * 20.0)
+                if admission.admits([x, z, x + 30.0, z + 12.0]) { sum += 1 }
+            }
+            sum
+        })
+        let hold = map.base.Hold.new()
+        taken(mut lines, "held camera, $height", { => {
+            let (chosen, _) = hold.at(camera, viewport)
+            if chosen.height == height { 1 } else { 0 }
+        } })
+    }
+    out.lines("cost of a look", lines)
+}
+priv fn site_slots(basis: map.world.Basis, roster: content.map.mesh.descriptors.Roster) needs { All } fails { content.Failure } {
+    let types = content.names.buildings.read(basis.layers(), basis.names.names)?
+    let positions = content.map.positions.read_buildings(basis.layers())?
+    let _ = map.base.SiteSlots.of(positions, types, { x, z => map.base.ProvinceMap.of(basis.provinces).at(x, z) }, { spawn, position, province => map.base.admit_slot(spawn, position, province, basis.provinces, basis.states, { name => roster.has_entity(name) }) == .Admitted })
+}
+
+priv fn count<T, E>(held: Result<T, E>) -> u64 { if held is .Ok(_) { 1 } else { 0 } }
+
+/// The rules about one hour.
+fn hour_cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: HourContent, basis: map.world.Basis, mut lines: Vec<str>) needs { All } {
+    let links: view record.derive.Links = index.links
+    let raws = raws_of(links)
+    let slots = index.tags.keys_cloned()
+    let ours = (map.base.sight.recorded_viewer(frames.viewer, links) catch { record.Invalid { .. } => .None }) ?? 1
+    taken(mut lines, "country index|$at", { => (map.base.sight.CountryIndex.read(frames.countries) catch { record.Invalid { .. } => return 0 }).tags.len() })
+    for fog in [true, false] {
+        taken(mut lines, "${if fog { "sight with fog" } else { "sight without fog" }}|$at", { =>
+            let recorded = map.base.sight.recorded_viewer(frames.viewer, links) catch { record.Invalid { .. } => return 0 }
+            let .Some(viewer) = map.base.sight.resolve(recorded, index.tags, .Recorded) else { return 0 }
+            let seen = map.base.sight.Vision.read(if fog { frames.foggy } else { frames.clear }, links, slots, fog, viewer, .Ok(own.fog)) catch { record.Invalid { .. } => return 0 }
+            if fog { seen.revealed_provinces() } else { seen.ours.to_u64() }
+        })
+    }
+    taken(mut lines, "wars and sides|$at", { =>
+        let native = try map.base.sight.NativeRelations.read(frames.native, links)
+        let wars = try map.base.sight.war_table(frames.wars, links, ours)
+        let relations = try record.derive.visibility.Relations.read(frames.relations, links)
+        (if native is .Ok(_) && wars is .Ok(table) { table.len() } else { 0 }) + (if relations is .Ok(held) { map.base.sight.counter_table(held, links, ours).len() } else { 0 })
+    })
+    taken(mut lines, "overlords|$at", { =>
+        let held = map.base.sight.Inheritance.read(frames.subjects, links, basis.provinces) catch { record.Invalid { .. } => return 0 }
+        held.subjects.len() + held.with_status.len()
+    })
+    let moves: Vec<record.tables.domains.land.DivisionMovementRow> = frames.asked.complete() catch { record.Invalid { .. } => [] }
+    let moving = [row.division for row in moves if row.path_total != 0]
+    taken(mut lines, "arrivals of all that move|$at", { =>
+        let hour = record.derive.movement.HourTerms.read(frames.movement, own.names) catch { record.Invalid { .. } => return 0 }
+        let sum: u64 = 0
+        for division in moving { sum += count(try map.base.sight.arrival_hours(hour, own.movement, own.units, division)) + count(try map.base.sight.movement_progress(frames.movement, own.movement, division)) }
+        sum
+    })
+    let states: Vec<record.tables.domains.world.StateRow> = frames.asked.complete() catch { record.Invalid { .. } => [] }
+    let told = try map.base.sight.ResourceWords.read(frames.words, own.types)
+    taken(mut lines, "words of the resources|$at", { => count(try map.base.sight.ResourceWords.read(frames.words, own.types)) })
+    taken(mut lines, "resources of all states|$at", { =>
+        let .Ok(words) = told else { return 0 }
+        let hour = map.base.sight.ResourceHour.read(frames.resources, own.resources, words) catch { record.Invalid { .. } => return 0 }
+        let sum: u64 = 0
+        for row in states { if (try hour.icon(row.id)) is .Ok(.Some(icon)) { sum += icon.rows.len() } }
+        sum
+    })
+    let turn = (if frames.asked.hour < 0 { -frames.asked.hour } else { frames.asked.hour }).to_u64()
+    let names: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    let templates: Vec<record.tables.base.DivisionTemplateRow> = frames.asked.complete_in(.DivisionTemplates) catch { record.Invalid { .. } => [] }
+    for row in templates { names.insert(row.template, std.text.from_utf8_lossy(row.name)) }
+    taken(mut lines, "templates of four countries|$at", { =>
+        let between = map.base.sight.Between.read(frames.templates, links) catch { record.Invalid { .. } => return 0 }
+        let sum: u64 = 0
+        for place in 0u64..4 {
+            let read = try map.base.sight.known_templates(frames.templates, links, between, raws[(turn + place * 5) % raws.len()], raws[(turn / 5 + place) % raws.len()], true, own.templates, { id => if names.get_cloned(id) is .Some(name) { .Ok(name) } else { .Err("template $id has no name") } })
+            if read is .Ok(entries) { sum += entries.len() }
+        }
+        sum
+    })
+    let sources: Vec<record.tables.domains.land.DivisionPanelSourceRow> = frames.board.asked.complete() catch { record.Invalid { .. } => [] }
+    let asked: Vec<(u8, u64, u32, u32)> = []
+    for place in 0u64..8 {
+        if place * 97 >= sources.len() { break }
+        let row: view record.tables.domains.land.DivisionPanelSourceRow = sources[place * 97]
+        asked.push((row.kind, row.owner, row.ordinal, if row.node is .Some(node) && !node.values.is_empty() { node.values[0].key } else { 7 }))
+    }
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = frames.asked.complete() catch { record.Invalid { .. } => [] }
+    let units = [divisions[place * 53].id for place in 0u64..8 if place * 53 < divisions.len()]
+    taken(mut lines, "sixteen lines of a division|$at", { =>
+        let sum: u64 = 0
+        for (kind, owner, ordinal, key) in asked { sum += count(try map.base.sight.panel_operand(frames.board.panel, kind, owner, ordinal, key)) }
+        for unit in units { sum += count(try map.base.sight.held_bonus(frames.board.panel, unit, 1)) }
+        sum
+    })
+    taken(mut lines, "border of four states|$at", { =>
+        let sum: u64 = 0
+        for place in 0u64..4 { if place * 191 < states.len() { sum += count(try map.base.sight.border_power(own.border, frames.board.border, states[place * 191].controller, links, states[place * 191].id)) } }
+        sum
+    })
+}
+
+/// What the whole basis costs as the map loads it, and the ground's pictures behind it.
+fn ground(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, whole: map.world.ApartCost, mut out: Out) needs { All } fails { Broken } {
+    let lines = ["${whole.what}|${whole.ticks}|${whole.spent}|0"].to_vec()
+    let card = opened()?
+    let uploads = map.base.Uploads.new(card)
+    let (begun, before) = (sys.process.Native.cycle_counter(), sys.process.Native.process_ns())
+    let notes: Vec<str> = []
+    let made: Option<map.world.Relief> = try map.world.Relief.load(map.world.LoadGiven { basis, card, shaders, ask }, mut uploads, mut notes)
+    let bytes = uploads.bytes
+    let sent = try uploads.send(mut card)
+    lines.push("pictures of the ground|${sys.process.Native.cycle_counter() - begun}|${(sys.process.Native.process_ns() - before) / 1000}|$bytes")
+    if made is .Some(relief) { relief.release() }
+    card.close()
+    if sent is .Err(fault) { fail Broken { why: fault.why.clone() } }
+    out.lines("cost", lines)
+}

@@ -75,6 +75,12 @@ impl MoveWorld for Made {
     /// A condition holds if the fact with its first key holds of the country.
     fn evaluate(world: Made, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused } { world.holds("${triggers[0].key_str() ?? ""} $country")? }
     fn has_children(world: Made, triggers: [content.parser.Item]) -> bool fails { content.Refused } { triggers.len() > 0 }
+    /// `known CANAL 1` is the place of what country 1 is to it, counted from 1, or 0 when the rule is switched off.
+    fn known_verdict(world: Made, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> Option<Option<content.map.adjacency_rules.Verdict>> fails { content.Refused } {
+        let key = "known ${rule.name} $country"
+        if !world.facts.contains(key) { return .None }
+        .Some(match world.value(key, 0)? { 0 => .None, 1 => .Some(.Contested), 2 => .Some(.Enemy), 3 => .Some(.Friend), _ => .Some(.Neutral) })
+    }
 }
 
 /// A rule for the strait: friends may pass, nobody else.

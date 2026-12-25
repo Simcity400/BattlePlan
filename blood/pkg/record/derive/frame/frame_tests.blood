@@ -87,6 +87,21 @@ test "a column that nobody read is refused by its name, never told as 0" {
     let bare = Frame.without_rows(100, [Reads { table: .WarRelations, columns: "*" }])
     assert why_of(try checked(bare, needs)) == "answered" && bare.is_complete(.WarRelations)
 }
+test "a column is read without its rows, and refuses as they do" {
+    let frame = Frame.empty(100)
+    assert why_of(try frame.numbers(.WarRelations, "start_hour")) == "hour 100 WarRelations is unavailable: table was not selected"
+    let held = Held.of_rows([war(3, 4), war(3, 9)], .Complete, .None)?
+    held.mask = mask_of(Reads { table: .WarRelations, columns: "first_casualties" })
+    frame.put(move held)
+    assert (try frame.numbers(.WarRelations, "first_casualties")) is .Ok(numbers) && numbers == [7, 7]
+    assert why_of(try frame.numbers(.WarRelations, "start_hour")) == "hour 100 WarRelations is unavailable: its column start_hour was not selected"
+    frame.put(Held.of_rows([war(3, 4)], .Truncated { missing: 2 }, .None)?)
+    assert why_of(try frame.numbers(.WarRelations, "start_hour")) == "hour 100 WarRelations is truncated (2 missing rows)"
+    let .Some(there) = frame.table(.WarRelations) else { assert false }
+    assert (try there.numbers(100, "start_hour")) is .Ok(numbers) && numbers == [5]
+    assert (try Frame.without_rows(100, [Reads { table: .WarRelations, columns: "" }]).numbers(.WarRelations, "start_hour")) is .Ok(none) && none.is_empty()
+}
+
 priv fn checked(frame: Frame, needs: [Wanted]) -> bool fails { record.Invalid } {
     frame.check_reads(needs)?
     true
@@ -107,8 +122,40 @@ test "a damaged value refuses its row and everything made of the whole table, an
     frame.put(move held)
     assert right_of(frame, 3) is .Ok(.Some(_)) && right_of(frame, 9) is .Ok(.Some(_))
     assert right_of(frame, 5) is .Err(_) && all_rights(frame) is .Err(_) && rights_there(frame) is .Err(_)
+    let subjects = frame.loose_column(.RelationLinks, "transport_subject")?
+    let whole = try subjects.nested<record.rows.Recorded<Option<record.tables.domains.politics.TransportSubjectAccess>>>(0)
+    let broken = try subjects.nested<record.rows.Recorded<Option<record.tables.domains.politics.TransportSubjectAccess>>>(1)
+    assert whole is .Ok(.Value(.None)) && broken is .Err(refused) && refused.why.starts_with("hour 100 RelationLinks is unavailable: column transport_subject: ")
+    // Who looks at another column only does not meet it.
     let links = Links.of([(3, 1), (5, 2), (9, 3)])
-    assert (try record.derive.visibility.AccessLinks.read(frame, links)) is .Err(_)
+    assert record.derive.visibility.AccessLinks.read(frame, links)?.military(2, 1)
+}
+
+priv fn looks() -> Frame fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.CountryAppearanceRow> = [record.rows.blank_row(uint.U128.from_u64(4))?, record.rows.blank_row(uint.U128.from_u64(5))?, record.rows.blank_row(uint.U128.from_u64(9))?]
+    rows[0].original_tag_reference = .Value(.Some(-7))
+    rows[1].original_tag_reference = .Value(.None)
+    rows[1].cosmetic_tag = std.bytes.of_str("GER_x")
+    rows[2].original_tag_reference = .NotRecorded
+    let frame = Frame.empty(100)
+    frame.put(Held.of_rows(rows, .Complete, .None)?)
+    frame
+}
+test "a column finds its rows" {
+    let frame = looks()?
+    let reference = frame.loose_column(.CountryAppearance, "original_tag_reference")?
+    assert reference.find(5) == .Some(1) && reference.find(9) == .Some(2) && reference.find(3) == .None && reference.find(6) == .None && reference.find(10) == .None && reference.first_from(6) == 2 && reference.first_from(10) == 3
+    let none = Frame.without_rows(100, [Reads { table: .CountryAppearance, columns: "" }])
+    assert none.column(.CountryAppearance, "red")?.len() == 0 && none.loose_column(.CountryAppearance, "red")?.find(4) == .None
+}
+test "a cell without a value is told, and refused where a value is needed" {
+    let frame = looks()?
+    let reference = frame.loose_column(.CountryAppearance, "original_tag_reference")?
+    assert reference.recorded(0) == .Value(.Some(-7)) && reference.recorded(1) == .Value(.None) && reference.recorded(2) == .NotRecorded
+    assert (try frame.column(.CountryAppearance, "original_tag_reference")) is .Err(_)
+    let tags: Vec<str> = []
+    frame.each_text(.CountryAppearance, "cosmetic_tag") { key, tag => tags.push("${key.low}${std.text.from_utf8_lossy(tag)}") }?
+    assert tags == ["4", "5GER_x", "9"] && frame.loose_column(.CountryAppearance, "cosmetic_tag")?.bytes(1) == std.bytes.of_str("GER_x")
 }
 
 test "an original tag in a strange form counts as not recorded" {
@@ -125,4 +172,23 @@ test "an original tag in a strange form counts as not recorded" {
         let told = without_strange_tags(.CountryAppearance, if wanted { "original_tag" } else { "cosmetic_tag" }, move plane)
         assert told.state(0) == .Value && told.bytes(0) == encoded.view_of() && (told.state(1) == .Unrecorded) == wanted
     }
+}
+
+test "single cells without their rows, and a column added up" {
+    let rows: Vec<record.tables.domains.world.CountryRow> = []
+    for (id, slot, tag) in [(3u32, 1u32, "GER"), (5, 2, "ENG"), (9, 7, "")] {
+        let row: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+        row.canonical_slot = slot
+        row.tag = std.bytes.of_str(tag)
+        rows.push(row)
+    }
+    let held = record.derive.Held.of_rows_in(.Countries, rows, .Complete, .None)?
+    let (slots, tags) = (held.column("canonical_slot") ?? 64, held.column("tag") ?? 64)
+    let at = held.place(record.file.Key { high: 0, low: 5 }) ?? 64
+    assert at == 1 && held.place(record.file.Key { high: 0, low: 4 }) is .None && held.column("nothing") is .None
+    assert held.number(slots, at) == .Some(2) && held.number(tags, at) is .None && held.number(64, at) is .None
+    assert held.bytes(tags, at) is .Some(tag) && tag == b"ENG" && held.bytes(slots, at) is .None
+    let everything = (record.file.Key { high: 0, low: 0 }, record.file.Key { high: 1, low: 0 })
+    assert held.sum(slots, everything.0, everything.1) == .Some(10) && held.sum(slots, record.file.Key { high: 0, low: 4 }, record.file.Key { high: 0, low: 5 }) == .Some(2)
+    assert held.sum(tags, everything.0, everything.1) is .None
 }

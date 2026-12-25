@@ -1,0 +1,79 @@
+/// What of the map does not change with the hour: made from the game's files alone.
+///
+/// Who opens a map goes on drawing meanwhile, in two steps, each through `beside`:
+/// - `load` makes the mount, calls `Basis.load` and sends the basis through a channel;
+/// - `load` calls `read_parts` with `needed(..)` and then with `later(..)`, while `go_on` takes each arrival between two pictures. Once
+///   `Parts.awaits(needed(..))` is empty, the first picture can be drawn.
+/// Everybody borrows the basis until both have ended. Then the parts are released and the basis is closed.
+///
+/// The loader and the picture task each hold a card: `wgpu.Card.again` makes the second one. `LoadGiven.card` is the loader's, which
+/// makes things on it, and `Parts.arrive` sends with the picture task's.
+///
+/// Files may change while they are read, when Steam writes an update. `Basis.load` and `read_parts` fail with `Changed` then: let go of
+/// everything, mount anew and load again. The Rust app does so twice and takes the files as they stand the third time: then go on after
+/// a `Changed` of `read_parts`. `Basis.keep` asks by itself.
+namespace map.world
+
+/// Lends the still map to whoever draws or works out an hour. It is small: copy it, pass it on, use it from any thread.
+@derive(Copy)
+pub struct World {
+    /// Nothing in a test that needs none.
+    held: Option<view Basis>
+    parts: view Parts
+}
+
+/// The map as it is now. Ask again after an arrival was taken.
+pub fn Parts.world(parts: Parts, basis: Basis) -> World from { parts, basis } { World { held: .Some(basis), parts } }
+
+/// A still map without a basis, for tests of what reads none of it.
+pub fn Parts.bare(parts: Parts) -> World from { parts } { World { held: .None, parts } }
+
+pub fn World.basis(world: World) -> view Basis from { world } {
+    let .Some(basis) = world.held else { assert false; return world.basis() }
+    basis
+}
+
+/// Goes up with every part that arrives, or turns out to be unreadable: a layer may have asked for it before.
+pub fn World.version(world: World) -> u64 { world.parts.version }
+
+/// Why a part is not there.
+fn World.missing(world: World, step: Step) -> map.hour.Withheld {
+    if world.parts.faults[step.index()] is .Some(why) { return map.hour.Withheld { why: "The map's ${step.name()} are not shown: $why" } }
+    map.hour.Withheld { why: "The map's ${step.name()} are still being read" }
+}
+
+/// Which of the steps are still being read. A picture that needs one of them waits; one that failed is not waited for.
+pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step in steps if !parts.holds(step) && parts.faults[step.index()] is .None] }
+
+/// Takes a part that was read: sends what it brings to the card and puts it into its place. When a needed part could not be read
+/// this fails, and the map is not drawn.
+pub fn Parts.arrive(mut parts: Parts, mut card: wgpu.Card, move arrival: Arrival) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let Arrival { step, made, notes, uploads, .. } = move arrival
+    parts.version += 1
+    match move made {
+        .Ok(own) => {
+            uploads.send(mut card) catch {
+                wgpu.CardFault { why, lost } => {
+                    // Nobody waits for this part any more, whatever the caller makes of the fault.
+                    own.release()
+                    parts.faults[step.index()] = .Some(why.clone())
+                    fail wgpu.CardFault { why, lost }
+                }
+            }
+            parts.notes[step.index()] = notes
+            parts.take(step, move own)
+        }
+        .Err(why) => {
+            uploads.discard()
+            if step.is_needed() { fail content.Failure.content("The map is not drawn: its ${step.name()} cannot be read: $why") }
+            parts.faults[step.index()] = .Some(why)
+        }
+    }
+}
+
+/// The parts that could not be read, and why.
+pub fn Parts.refusals(parts: Parts) -> Vec<(Step, str)> {
+    let refusals: Vec<(Step, str)> = []
+    for at in 0..STEPS { if parts.faults[at] is .Some(why) { refusals.push((Step.of(at), why.clone())) } }
+    refusals
+}

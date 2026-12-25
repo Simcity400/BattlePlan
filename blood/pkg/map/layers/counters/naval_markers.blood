@@ -1,0 +1,9 @@
+/// The naval_markers layer. Unit M15 writes it.
+namespace map.layers.counters
+
+/// What it makes of an hour.
+pub struct NavalMarkers {}
+
+pub fn NavalMarkers.nothing() -> NavalMarkers { NavalMarkers {} }
+
+pub fn NavalMarkers.build(mut out: NavalMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

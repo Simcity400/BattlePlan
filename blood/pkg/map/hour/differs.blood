@@ -1,0 +1,120 @@
+/// What is different between two hours.
+namespace map.hour
+
+/// The rows of a column whose cells are not the same, by their number in the campaign, ascending.
+pub struct Differs {
+    pub column: record.file.Column
+    pub rows: Vec<u32>
+    /// Rows whose number went up by just the hours that passed, such as an age. They are not among `rows`.
+    pub ticking: Vec<u32>
+    /// Nothing can be said row by row: one of the hours has no rows of the table, or rows without numbers.
+    pub everything: bool
+}
+
+/// Compares the chosen columns of two hours, which may lie in different runs. Columns without a difference are left out.
+pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
+    out.clear()
+    for place in chosen.tables {
+        let table = now.columns.tables[place].table
+        let (old, new) = (try before.table_of(table), try now.table_of(table))
+        if old is .Err(why) && new is .Err(other) && why == other { continue }
+        let moved = if old is .Ok(one) && new is .Ok(other) && !in_one_run(before, now) { MovedRows.of(one, other) } else { MovedRows { places: [], gone: [] } }
+        for at in now.columns.tables[place].from..now.columns.tables[place].to {
+            if !chosen.has[at] { continue }
+            let column = now.columns.columns[at].column
+            if column.field == .Read { continue }
+            let made = Differs { column, rows: [], ticking: [], everything: true }
+            if old is .Ok(one) && new is .Ok(other) { differ_in(one, other, at, before, now, moved, mut made) }
+            if made.everything || !made.rows.is_empty() || !made.ticking.is_empty() { out.push(made) }
+        }
+    }
+}
+
+priv fn in_one_run(before: Hour, now: Hour) -> bool { before.columns.moment() is .Some(first) && now.columns.moment() is .Some(second) && first.at.run == second.at.run }
+
+/// Where the rows of another run lie, which has numbers of its own for them.
+priv struct MovedRows {
+    /// For each row of the later hour the one it was, or the highest number when it was not there.
+    places: Vec<u32>
+    /// The rows of the earlier hour that the later run never has.
+    gone: Vec<u32>
+}
+
+priv fn MovedRows.of(old: TableAt, new: TableAt) -> MovedRows {
+    let made = MovedRows { places: [], gone: [] }
+    let (.Some(old_rows), .Some(new_rows)) = (old.rows, new.rows) else { return made }
+    // By the campaign's numbers, which mean the same row in every run.
+    let place_of = Vec.filled(new_rows.keys.len(), std.u32.MAX)
+    for row in 0..old_rows.len() { place_of[old_rows.numbers[row].to_u64()] = row.to_u32() }
+    made.places = Vec.from_fn(new_rows.len()) { row => place_of[new_rows.numbers[row].to_u64()] }
+    for number in new_rows.numbers { place_of[number.to_u64()] = std.u32.MAX }
+    for row in 0..old_rows.len() { if place_of[old_rows.numbers[row].to_u64()] == row.to_u32() { made.gone.push(row.to_u32()) } }
+    made
+}
+
+priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, moved: MovedRows, mut out: Differs) {
+    let .Some(old_at) = before.columns.columns.find_index({ held => held.column == out.column }) else { return }
+    if !before.columns.columns[old_at].is_read { return }
+    let same_run = in_one_run(before, now)
+    // Nothing changed after the same hour of the same run, or never did: these are the same cells.
+    if same_run && now.columns.columns[at].since == before.columns.columns[old_at].since {
+        out.everything = false
+        return
+    }
+    let (.Some(old_rows), .Some(new_rows)) = (old.rows, new.rows) else { return }
+    out.everything = false
+    let (one, other) = (before.numbers_of(old_at), now.numbers_of(at))
+    let passed = (now.columns.hour() ?? 0).to_i64() - (before.columns.hour() ?? 0).to_i64()
+    if one.coded() is .Some(left) && other.coded() is .Some(right) && left.run == right.run && left.era == right.era {
+        // The same codes mean the same cells, and nearly all are the same.
+        for row in 0..left.codes.len() {
+            if left.codes[row] == right.codes[row] { continue }
+            out.note(new_rows.numbers[row], one, row, other, row, passed)
+        }
+        return
+    }
+    let pairs = Pairs.of(one, other)
+    if same_run {
+        for row in 0..new_rows.len() { if !pairs.same(one, row, other, row) { out.note(new_rows.numbers[row], one, row, other, row, passed) } }
+        return
+    }
+    for row in 0..new_rows.len() {
+        let from = moved.places[row].to_u64()
+        if !pairs.same(one, from, other, row) { out.note(new_rows.numbers[row], one, from, other, row, passed) }
+    }
+    for row in moved.gone { if one.state(row.to_u64()) != .Absent { out.rows.push(old_rows.numbers[row.to_u64()]) } }
+    out.rows.sort()
+    out.ticking.sort()
+}
+
+/// Codes of two eras that were compared already. The cells of a column share few values, so after a far jump nearly every row has a pair
+/// of codes that some row before it had.
+priv struct Pairs {
+    /// For each code of the first era the code of the other one that it was compared with last, and whether they mean the same. Empty
+    /// when one of the two is not held by codes.
+    other: Vec<u32>
+    is_same: Vec<bool>
+}
+
+priv fn Pairs.of(one: Numbers, other: Numbers) -> Pairs {
+    let count: u64 = if one.coded() is .Some(left) && other.coded() is .Some(_) { left.book.len() } else { 0 }
+    Pairs { other: Vec.filled(count, std.u32.MAX), is_same: Vec.filled(count, false) }
+}
+
+/// Whether two cells are the same.
+@inline
+priv fn Pairs.same(mut pairs: Pairs, one: Numbers, row: u64, other: Numbers, at: u64) -> bool {
+    if pairs.other.is_empty() { return one.same(row, other, at) }
+    let (left, right) = (if row < one.codes.len() { one.codes[row].to_u64() } else { 0 }, if at < other.codes.len() { other.codes[at].to_u32() } else { 0 })
+    if pairs.other[left] != right {
+        pairs.other[left] = right
+        pairs.is_same[left] = one.same(row, other, at)
+    }
+    pairs.is_same[left]
+}
+
+priv fn Differs.note(mut out: Differs, number: u32, one: Numbers, from: u64, other: Numbers, row: u64, passed: i64) {
+    // A value of bytes has the number 0, so it never ticks.
+    let ticks = passed != 0 && one.value(from) is .Some(before) && other.value(row) is .Some(after) && after.wrapping_sub(before) == passed
+    if ticks { out.ticking.push(number) } else { out.rows.push(number) }
+}

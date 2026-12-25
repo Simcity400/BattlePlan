@@ -9,13 +9,64 @@ pub enum Dataset {
     ProductionLines
     /// `land.equipment-losses-months`
     EquipmentLossesMonths { ledger: facts.land.Ledger, stack: facts.land.Stack }
+    /// `politics.political-power`
+    PoliticalPower
+    /// `world.score`
+    Score
+    /// `economy.fuel`
+    Fuel
+    /// `wars.occupation-reserve`
+    OccupationReserve
+    /// `land.army`
+    Army { count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts }
+    /// `world.countries`
+    Countries
+    /// `world.factories`
+    Factories
+    /// `world.holders`. `by_look`: also a new row where a country gets another name, colour or flag.
+    Holders { by_look: bool }
+    /// `production.stat-panels`
+    StatPanels
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
+///
+/// Everything here is copied from the dataset's descriptor in the Rust app: agents are told all of it.
 @derive(Copy, Eq)
-pub enum CellKind { Figure, Text, Art }
-pub struct Column { pub key: str, pub label: str, pub kind: CellKind, pub unit: str = "", pub decimals: u8 = 0 }
-pub struct Descriptor { pub name: str, pub version: u32, pub choices: str, pub columns: Vec<Column> }
+pub enum CellKind { Figure, Text, Art, Paint, List }
+pub struct Column {
+    pub key: str
+    pub label: str
+    pub kind: CellKind
+    pub unit: str = ""
+    pub decimals: u8 = 0
+    /// The figure is recorded in parts of a power of two instead: divided by two so many times.
+    pub halvings: u8 = 0
+    pub meaning: str = ""
+    /// The column stands for many, one for each part that a row has; their keys begin with this one.
+    pub is_family: bool = false
+    /// A log is chosen by it (`facts.kit.Filter`).
+    pub is_indexed: bool = false
+    /// Rows below another one have nothing here.
+    pub of_parents_only: bool = false
+}
+@derive(Copy, Eq)
+pub enum Shape { Table, Countries { unplaced_of_each: bool }, Series, History, Log }
+pub struct Descriptor {
+    pub name: str
+    pub version: u32
+    /// The choices it was asked with, as `NAME=CHOICE&NAME=CHOICE`.
+    pub choices: str
+    pub columns: Vec<Column>
+    pub shape: Shape = .Table
+    pub title: str = ""
+    /// What a row is and how its key is spelled.
+    pub key: str = ""
+    /// What is said where something is not recorded.
+    pub missing: str = ""
+    pub is_daily: bool = false
+    pub needs_content: bool = false
+}
 
 pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
@@ -38,6 +89,71 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
             ] }
         }
+        .PoliticalPower => Descriptor {
+            name: "politics.political-power", version: 1, choices: "", shape: .Series, title: "Political power by country"
+            key: "The slot holding the country's id (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); a reading whose id no slot holds is not shown"
+            missing: "Political power the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while Countries is not complete or who holds each tag is not known"
+            columns: [
+                Column { key: "points", label: "Political Power", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's political power in points; the recording holds hundred-thousandths of a point" }
+            ]
+        }
+        .Score => Descriptor {
+            name: "world.score", version: 1, choices: "", shape: .Series, title: "Game score by country"
+            key: "Composite (slot << 32) | part where slot holds the country's id (matching world.countries' TAG#slot rows) and part is 0 total, 1 army, 2 navy, 3 air, 4 industry, 5 land; a score whose id no slot holds is not shown"
+            missing: "A score the recording does not hold is not recorded with the recording's reason; a country without a row is absent from the hour, never zero; the hour is dark while CountryGameScores is incomplete or who holds each tag is not known"
+            columns: [
+                Column { key: "total", label: "Total Score", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's total game score in points; the recording holds hundred-thousandths of a point" }
+                Column { key: "army", label: "Army", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's army game score in points; the recording holds hundred-thousandths of a point" }
+                Column { key: "navy", label: "Navy", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's navy game score in points; the recording holds hundred-thousandths of a point" }
+                Column { key: "air", label: "Air", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's air game score in points; the recording holds hundred-thousandths of a point" }
+                Column { key: "industry", label: "Industry", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's industry game score in points; the recording holds hundred-thousandths of a point" }
+                Column { key: "land", label: "Land", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's land game score in points; the recording holds hundred-thousandths of a point" }
+            ]
+        }
+        .OccupationReserve => Descriptor {
+            name: "wars.occupation-reserve", version: 3, choices: "", shape: .Series, title: "Occupation reserve manpower"
+            key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded; part u32::MAX - 1 holds the sum of the holder's negative entries, written only when it has one; part u32::MAX - 2 holds the reserve manpower held, the sum of its positive entries, missing when any entry is unrecorded or unlinked, and zero for a holder that owns states and holds no entry"
+            missing: "A holder whose owned state count is zero or negative is excluded; a holder with no country link is not shown; an entry whose source country has no link or whose amount is unrecorded leaves a missing reading on the holder; the hour is dark while CountryOccupationReserveManpower, OccupationSettings, CountryCounterInputs or CountryLinks is not complete"
+            columns: [Column { key: "manpower", label: "Reserve Manpower", kind: .Figure, unit: "Manpower", meaning: "Foreign garrison manpower in persons held in reserve by the holder country from one source country: the sum of that source's positive entries" }]
+        }
+        .Fuel => Descriptor {
+            name: "economy.fuel", version: 1, choices: "", shape: .Series, title: "Fuel stockpile and capacity by country"
+            key: "(slot << 32) | part: the holder's slot (the slot of world.holders' rows) and the part (0 fuel, 1 capacity)"
+            missing: "Fuel or capacity the recording does not hold is not recorded with its reason; a country without a CountryFuel row is absent from the hour, never zero; the hour is dark while who holds each tag or CountryFuel is not known"
+            columns: [
+                Column { key: "fuel", label: "Fuel", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel stockpile in fuel units; the recording holds 1/32,768ths of a fuel unit" }
+                Column { key: "capacity", label: "Capacity", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit" }
+            ]
+        }
+        .Army { count, parts } => army_descriptor(count, parts)
+        .Countries => countries_descriptor()
+        .Factories => factories_descriptor()
+        .Holders { by_look } => holders_descriptor(by_look)
+        .StatPanels => stat_panels_descriptor()
+    }
+}
+
+pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.decimals) } }
+/// The lines of a dataset whose lines stand in columns.
+fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
+    match dataset {
+        .PoliticalPower => .Some(facts.world.political_power_lines())
+        .Score => .Some(facts.world.score_lines())
+        .Fuel => .Some(facts.economy.fuel_lines())
+        _ => .None
+    }
+}
+/// What `Dataset.columns` reads, for one of these datasets.
+priv fn Dataset.column_reads(dataset: Dataset) -> Vec<facts.kit.Field> { if dataset.columns() is .Some(lines) { lines.reads() } else { [] } }
+
+/// Whose row it is that has this key, by the country's slot, or nothing where rows belong to no country.
+pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+    match dataset {
+        .ProductionLines => .Some(key.high.to_u32())
+        .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
+        .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
+        .StatPanels => .None
     }
 }
 
@@ -46,18 +162,32 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_reads()
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
+        .PoliticalPower | .Score | .Fuel => dataset.column_reads()
+        .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
+        .Army { parts, .. } => facts.shared.army_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.factories_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_name_reads()
         .EquipmentLossesMonths { .. } => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { parts, .. } => facts.shared.army_name_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.countries_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories => [field for field in facts.kit.HOLDING_READS]
+        .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -66,6 +196,8 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     match dataset {
         .ProductionLines => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -135,6 +267,8 @@ pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
     let brought: Brought = match dataset {
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .Nothing
     }
     Entry { brought: move brought, lost }
 }
@@ -145,6 +279,8 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -161,5 +297,58 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
             .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
         }
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
+}
+
+/// How a dataset's lines over time are made, for a dataset that has any (`Shape.Series`, or a table with series).
+pub enum OverTime {
+    /// It is not told over time.
+    Never
+    /// Its lines stand in columns: nothing more has to be written.
+    Columns(Box<facts.kit.ColumnLines>)
+    /// They are worked out hour by hour (`facts.sweep.Drawing`): a new case of `AnyDrawing`.
+    Drawn(AnyDrawing)
+}
+/// Every dataset whose lines are drawn. A new one is a new case, in a box.
+@derive(facts.sweep.Drawing)
+pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>) }
+pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
+    match dataset {
+        .ProductionLines | .EquipmentLossesMonths { .. } => .Never
+        .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
+        .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing {})))
+        .Countries | .Holders { .. } | .StatPanels => .Never
+    }
+}
+/// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
+pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
+    match dataset {
+        _ => .None
+    }
+}
+/// Puts the figures of a row of a log and of those below it at the end of the answer, with all that changed in it by the asked hour,
+/// and returns how many rows it put there. `places`: where the runs of the line stand among the findings.
+pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    match dataset {
+        _ => { let _ = found.len() + places.len() + row.changes.len() + answer.keys.len(); 0 }
+    }
+}
+/// The decimals of its figures, in their order.
+fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.decimals for column in dataset.descriptor().columns if column.kind == .Figure] }
+/// Which figure or which text each of its columns is.
+fn Dataset.sift_columns(dataset: Dataset) -> Vec<facts.kit.SiftColumn> {
+    let (figures, texts) = (0u64, 0u64)
+    let columns: Vec<facts.kit.SiftColumn> = []
+    for column in dataset.descriptor().columns {
+        columns.push(match column.kind {
+            .Figure => { figures += 1; .Figure(figures - 1) }
+            .Text => { texts += 1; .Text(texts - 1) }
+            _ => .Other
+        })
+    }
+    columns
 }

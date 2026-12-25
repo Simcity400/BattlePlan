@@ -1,0 +1,20 @@
+/// Names of pictures that only the app's window has. All others are made and taken apart in `facts.shared` (`sprite`, `picture_of`).
+/// Whoever draws passes a name on without looking inside.
+namespace campaign.art
+
+const SHIELD: str = "shield/1/"
+const STORED: str = "stored-image/1/"
+
+priv fn behind(handle: str, head: str) -> Option<str> { if handle.starts_with(head) { .Some(handle[head.len()..].clone()) } else { .None } }
+
+/// The name of a flag's shield, for the page's header: the flag in the shield of the game's top bar, as large as its place. Nothing stands
+/// in for one that can't be had.
+///
+///     shield_of(country.flag.handle)                     // "shield/1/flag-chain/1/GER_fascism;GER"
+pub fn shield_of(flag: str) -> str { "$SHIELD$flag" }
+/// The flag whose shield is asked for.
+fn flag_in_shield(handle: str) -> Option<str> { behind(handle, SHIELD) }
+
+/// A picture that the user has put on a page himself. The app keeps and reads those, not this package.
+pub fn stored(name: str, short: str) -> value.Art { value.Art { handle: "$STORED$name", short: short.clone() } }
+pub fn stored_name(handle: str) -> Option<str> { behind(handle, STORED) }

@@ -1,0 +1,17 @@
+/// Names beside flags where each has a type of its own, and the room that a body would have if it were not held in a column.
+namespace widget.family
+
+/// The width of the shortest cut of a name that still tells it from the others. `end`: from `widget.core.unique_ends`.
+pub fn cut_width(name: str, end: u64, role: draw.style.TypeRole, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { cx.width(if end >= name.len() { name.clone() } else { "${name[..end]}…" }, role) }
+/// Whether all these names fit beside their flags, each in its type and its room, so that they can be told apart.
+pub fn flags_named(names: [str], roles: [draw.style.TypeRole], rooms: [f32], cx: widget.core.Cx) -> widget.core.FlagSet needs { draw.text.Measure } {
+    let least = widget.core.unique_ends(names)
+    for at in 0..names.len() { if !names[at].is_empty() { if cut_width(names[at], least[at], roles[at], cx) > rooms[at] { return .Bare } } }
+    .Named
+}
+/// A name beside its flag, or an empty line where it stands without one.
+pub fn name_line(text: str, role: draw.style.TypeRole, room: f32, has_flag: bool, set: widget.core.FlagSet, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if cx.fit_beside(text, role, room, has_flag, set) is .Some(line) { line } else { cx.shape("", role, .Some(0.0)) } }
+
+/// The box of the body as wide as its widget is, not as the column that it is held in; nothing before the first build. For what
+/// a widget could show in all of its room.
+pub fn free_room(w: widget.core.Widget, given: widget.core.WidgetGiven, f: draw.style.FrameStyle) -> Option<draw.marks.Rect> { if w.whole is .Some(own) { .Some(own.with_x(own.x0, own.x0 + given.width - f.body_pad_x * 2.0)) } else { .None } }

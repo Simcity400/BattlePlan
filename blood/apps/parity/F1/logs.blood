@@ -1,0 +1,221 @@
+/// `logs FOLDER --out DIR`: reads the made-up logs and questions of `reference logs` (logs.txt in FOLDER) and writes what our pages say.
+namespace parity_f1
+
+/// One run of a made-up log: its hours, what the kit asks for, and what the rows say.
+priv struct MadeRun { hours: facts.kit.RunHours, loaded: bool, log: facts.kit.LogRows, born: Vec<Content>, amended: Vec<Content> }
+/// What a row says, cell by cell as the file writes it, and the rows below it.
+priv struct Content { cells: Vec<str>, below: Vec<Vec<str>> }
+priv struct MadeLog { runs: Vec<MadeRun> }
+
+impl facts.kit.LogSource for MadeLog {
+    fn log_of(source: MadeLog, run: u64) -> view facts.kit.LogRows { source.runs[run].log }
+    fn put_row(source: MadeLog, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+        let own: view Content = source.runs[row.run].born[row.row.to_u64()]
+        let count: u32 = 1
+        if row.changes.is_empty() { put_cells(own.cells, mut answer) } else {
+            let last = row.changes[row.changes.len() - 1]
+            put_cells(source.runs[last.run].amended[last.at.to_u64()].cells, mut answer)
+        }
+        for below in own.below { put_cells(below, mut answer); count += 1 }
+        for change in row.changes { for below in source.runs[change.run].amended[change.at.to_u64()].below { put_cells(below, mut answer); count += 1 } }
+        count
+    }
+}
+
+/// The date, the country, the amount, another figure, a loser, a winner and a city; between them stands a text, and at the end nothing.
+const DECIMALS: [u8; 7] = [0, 0, 2, 0, 0, 0, 0]
+const FIGURE_CELLS: [u64; 7] = [0, 2, 3, 4, 5, 6, 7]
+const COLUMNS: [facts.kit.SiftColumn; 9] = [facts.kit.SiftColumn.Figure(0), facts.kit.SiftColumn.Text(0), facts.kit.SiftColumn.Figure(1), facts.kit.SiftColumn.Figure(2), facts.kit.SiftColumn.Figure(3), facts.kit.SiftColumn.Figure(4), facts.kit.SiftColumn.Figure(5), facts.kit.SiftColumn.Figure(6), facts.kit.SiftColumn.Other]
+
+priv fn put_cells(cells: [str], mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: 0, low: 0 })
+    for at in 0..FIGURE_CELLS.len() { answer.push(at, figure_of(cells[FIGURE_CELLS[at]], DECIMALS[at])) }
+    let name = answer.word(cells[1])
+    answer.ids.push(name)
+}
+/// The two sides of `~`.
+priv fn parted(text: str) -> (str, str) {
+    let at = std.bytes.find_byte(text, 0, text.len(), '~')
+    if at == text.len() { (text.clone(), "") } else { (text[..at].clone(), text[at + 1..].clone()) }
+}
+priv fn units_of(text: str, decimals: u8) -> i64 {
+    let digits: str = ""
+    let behind: u64 = 0
+    let point = false
+    for at in 0..text.len() {
+        if text.byte(at) == '.' { point = true; continue }
+        if point { behind += 1 }
+        digits.push(text[at..at + 1])
+    }
+    for _ in behind..decimals.to_u64() { digits.push("0") }
+    std.num.parse_i64(digits) ?? 0
+}
+priv fn figure_of(cell: str, decimals: u8) -> facts.kit.Figure {
+    let (own, why) = parted("${cell[1..]}")
+    match cell.byte(0) {
+        'v' => .Known(units_of(own, decimals))
+        'p' => .Incomplete { units: units_of(own, decimals), remark: .Partial, why }
+        'a' => .Incomplete { units: units_of(own, decimals), remark: .AtLeast, why }
+        'n' => .None { remark: .NotRecorded, why: own }
+        'x' => .None { remark: .NotApplicable, why: own }
+        _ => .Nothing
+    }
+}
+priv fn text_of(cell: str) -> value.Value<value.Text> {
+    let (own, why) = parted("${cell[2..]}")
+    let text = value.text_or(.Some(own.clone()), value.Reason.of(""))
+    match cell.byte(1) {
+        'v' => text
+        'p' => .Part { value: value.Text.of(own) ?? value.Text.of("?") ?? { return text }, reason: value.Reason.of(why), bound: .Partial }
+        'x' => value.not_applicable(value.Reason.of(own))
+        _ => value.not_recorded(value.Reason.of(own))
+    }
+}
+priv fn row_text(answer: facts.kit.Answer, row: u64) -> str {
+    let cells: Vec<str> = []
+    for at in 0..DECIMALS.len() {
+        if at == 1 { cells.push(if answer.ids[row] is .Word(word) { answer.words[word.to_u64()].clone() } else { "" }) }
+        if answer.is_nothing(at, row) { cells.push("-"); continue }
+        cells.push(match answer.figure(at, row) {
+            .Known(units) => "v$units"
+            .Part { value: units, reason, bound } => "${if bound == .Partial { "p" } else { "a" }}$units~${reason.text()}"
+            .Absent { gap, reason } => "${if gap == .NotRecorded { "n" } else { "x" }}${reason.text()}"
+        })
+    }
+    cells.push("-")
+    std.text.join(cells, "\t")
+}
+
+priv fn number(text: str) -> i64 { std.num.parse_i64(text) ?? 0 }
+priv fn numbers(text: str) -> Vec<i64> { [number(part) for part in std.text.split(text, ";") if !part.is_empty()] }
+
+priv fn sift_of(fields: [str]) -> facts.kit.Sift {
+    let sift = facts.kit.Sift {}
+    if fields[0] != "-" { sift.search = fields[0].clone() }
+    if fields[1] != "-" {
+        let column = number(fields[1][..1]).to_u8()
+        let word: facts.kit.Word = match fields[1].byte(1) {
+            'T' => .Text(fields[1][2..].clone())
+            'A' => .NotApplicable(fields[1][2..].clone())
+            _ => .NotRecorded
+        }
+        sift.keep.push(facts.kit.Keep { column, words: [word] })
+    }
+    if fields[2] != "-" {
+        let parts = std.text.split(fields[2], ",")
+        let order = facts.kit.LogOrder { column: number(parts[0]).to_u8(), descending: parts[1] == "1" }
+        if parts[2] != "-" { order.plus = .Some(number(parts[2]).to_u8()) }
+        if parts[3] != "-" {
+            let ranks: Vec<(i64, u32)> = []
+            for pair in std.text.split(parts[3], ";") { let at = std.bytes.find_byte(pair, 0, pair.len(), '='); ranks.push((number(pair[..at]), number(pair[at + 1..]).to_u32())) }
+            order.ranks = .Some(ranks)
+        }
+        if parts[4] != "-" {
+            let own = std.text.split(parts[4], ":")
+            let slots: Vec<i64> = [number(own[2]), number(own[3])]
+            slots.sort()
+            order.signed = .Some(facts.kit.Signed { negative: number(own[0]).to_u8(), positive: number(own[1]).to_u8(), slots })
+        }
+        if parts[5] != "-" { order.vacant = .Some(if parts[5] == "z" { .Zero } else { .Column(number(parts[5]).to_u8()) }) }
+        sift.order = .Some(order)
+    }
+    sift
+}
+
+/// Puts the lists of the logs in the order that the kit asks for. Rows of a run are called by their places already.
+priv fn settle(mut log: MadeLog) {
+    for run in mut log.runs {
+        run.log.chosen.sort_by { a, b => a.column.cmp(b.column).then(a.value.cmp(b.value)).then(a.row.cmp(b.row)) }
+        let order: Vec<u64> = [at for at in 0..run.log.amended.len()]
+        let amended = run.log.amended.clone()
+        order.sort_by { a, b => amended[a].run.cmp(amended[b].run).then(amended[a].row.cmp(amended[b].row)).then(amended[a].hour.cmp(amended[b].hour)) }
+        run.log.amended = [amended[at] for at in order]
+        run.amended = [run.amended[at].clone() for at in order]
+    }
+}
+
+priv fn page_text(page: facts.kit.Page) -> str {
+    let text: str = "P\t${page.total}\t${page.bounded}\t${light_text(page, page.light)}\n"
+    for gap in page.gaps { text.push("g\t${gap.first}\t${gap.last}\t${light_text(page, gap.light)}\t${gap.loaded}\n") }
+    for row in page.rows {
+        text.push("r\t${row.position}\t${row.born}\t${row.id}\t${if row.amended is .Some(hour) { "$hour" } else { "-" }}\t${row_text(page.answer, row.first.to_u64())}\n")
+        for below in 1..row.count.to_u64() { text.push("c\t${row_text(page.answer, row.first.to_u64() + below)}\n") }
+    }
+    text
+}
+priv fn light_text(page: facts.kit.Page, light: facts.kit.Light) -> str {
+    match light {
+        .Lit => "lit"
+        .Gap(why) => "gap ${page.reasons[why.to_u64()]}"
+        .Blind(why) => "blind ${page.reasons[why.to_u64()]}"
+    }
+}
+
+fn logs(asked: Asked) needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text("${asked.recording}/logs.txt") catch { _ => fail Failed { message: "${asked.recording} holds no logs.txt" } }
+    make_folder(asked.out)?
+    let pages: str = ""
+    let log = MadeLog { runs: [] }
+    let settled = false
+    // Which row the next `C` lies below: a birth or a change of the run.
+    let (run, changed) = (0u64, false)
+    for line in std.text.split(text, "\n") {
+        if line.is_empty() { continue }
+        let fields = std.text.split(line, "\t")
+        if fields.len() > 1 && fields[0] != "C" && fields[0] != "Q" && fields[0] != "L" { run = number(fields[1]).to_u64() }
+        match fields[0] {
+            "L" => { log = MadeLog { runs: [] }; settled = false }
+            "R" => log.runs.push(MadeRun { hours: facts.kit.RunHours { run: run.to_u32(), first: number(fields[2]).to_i32(), last: number(fields[3]).to_i32() }, loaded: fields[4] == "1", log: facts.kit.LogRows.nothing(), born: [], amended: [] })
+            "D" => {
+                let why = log.runs[run].log.reasons.len().to_u32()
+                log.runs[run].log.reasons.push(std.bytes.of_str(fields[4]))
+                log.runs[run].log.dark.push(facts.kit.DarkHours { first: number(fields[2]).to_i32(), last: number(fields[3]).to_i32(), why })
+            }
+            "B" => {
+                log.runs[run].log.born.push(facts.kit.Birth { hour: number(fields[2]).to_i32(), id: std.num.parse_u64(fields[3]) ?? 0 })
+                log.runs[run].born.push(Content { cells: fields.slice(4, fields.len()), below: [] })
+                changed = false
+            }
+            "A" => {
+                log.runs[run].log.amended.push(facts.kit.Amended { run: number(fields[3]).to_u32(), row: number(fields[4]).to_u32(), hour: number(fields[2]).to_i32() })
+                log.runs[run].amended.push(Content { cells: fields.slice(5, fields.len()), below: [] })
+                changed = true
+            }
+            "C" => {
+                let cells = fields.slice(1, fields.len())
+                if changed { let last = log.runs[run].amended.len() - 1; log.runs[run].amended[last].below.push(cells) } else { let last = log.runs[run].born.len() - 1; log.runs[run].born[last].below.push(cells) }
+            }
+            "X" => log.runs[run].log.chosen.push(facts.kit.Chosen { row: number(fields[2]).to_u32(), column: number(fields[3]).to_u32(), value: number(fields[4]).to_u64(), since: number(fields[5]).to_i32() })
+            "Y" => log.runs[run].log.chosen_before.push(facts.kit.ChosenBefore { run: number(fields[2]).to_u32(), row: number(fields[3]).to_u32(), column: number(fields[4]).to_u32(), value: number(fields[5]).to_u64(), since: number(fields[6]).to_i32() })
+            _ => {
+                if !settled { settle(mut log); settled = true }
+                pages.push(page_text(answer(log, fields)))
+            }
+        }
+    }
+    write(asked, "pages.txt", std.bytes.of_str(pages))?
+}
+/// `Q HOUR OFFSET LIMIT FILTER SEARCH KEEP ORDER`
+priv fn answer(log: MadeLog, fields: [str]) -> facts.kit.Page {
+    let hour = number(fields[1]).to_i32()
+    let ask = facts.kit.PageAsk { offset: number(fields[2]).to_u64(), limit: number(fields[3]).to_u32(), sift: sift_of(fields[5..]) }
+    if fields[4] != "-" {
+        let at = std.bytes.find_byte(fields[4], 0, fields[4].len(), ':')
+        let values: Vec<u64> = [value.to_u64() for value in numbers(fields[4][at + 1..])]
+        ask.filter = .Some(facts.kit.Filter.of(number(fields[4][..at]).to_u8(), values))
+    }
+    let runs: Vec<facts.kit.RunHours> = [run.hours for run in log.runs if run.hours.first <= hour]
+    let loads: Vec<i32> = [run.hours.first for run in log.runs if run.loaded]
+    let at = record.file.RunHour { run: 0, hour }
+    let every: Option<facts.kit.Every> = .None
+    if !ask.sift.is_plain() {
+        let all = facts.kit.every_row(log, runs, at, ask.filter, DECIMALS, COLUMNS)
+        if facts.kit.wants_words(ask.sift, COLUMNS) {
+            let names = facts.kit.Names.of(1, 0)
+            for place in all.cells.places { if all.cells.answer.ids[place.to_u64()] is .Word(word) { names.texts[0].push(.Some(text_of(all.cells.answer.words[word.to_u64()]))) } }
+            all.cells.names = .Some(names)
+        }
+        every = .Some(all)
+    }
+    facts.kit.page_of(log, runs, loads, "This hour was not recorded", ask, at, DECIMALS, every)
+}

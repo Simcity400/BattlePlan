@@ -1,0 +1,160 @@
+/// Effects on the rules of a country, and the conditions that say for whom a rule counts.
+namespace script.effects
+
+priv fn Telling.all_rules(telling: Telling) -> [exe.auxiliary.Rule] from { telling } fails { content.Refused } { match telling.texts.content.rules { .Ok(list) => list.view_of(), .Err(why) => fail refused(why.clone()) } }
+priv fn Telling.rule_prefix(telling: Telling, good: bool) -> str fails { content.Refused } { telling.texts.localised(if good { "TRIGGER_FULLFILLED_PREFIX" } else { "TRIGGER_UNFULLFILLED_PREFIX" })? }
+priv fn says_so(item: content.parser.Item) -> bool { item.value.scalar() is .Some(value) && content.parser.read_bool(value) == .Some(true) }
+
+/// `set_rule`; `party`: for every country that such a party rules.
+fn Telling.country_rules(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, party: bool) -> str fails { content.Refused } {
+    let fields = children(item)
+    let rules = telling.all_rules()?
+    for own in fields {
+        let known = own.keyword_is("icon") || own.keyword_is("desc") || own.keyword_is("override") || party && own.keyword_is("ideology") || std.slice.any(rules, { rule => own.keyword_is(rule.name) })
+        if !known { fail refused("unknown rule ${key_of(own)}") }
+    }
+    let text = ""
+    if party {
+        let group = telling.ideology_group(mut w, scalar_field(fields, "ideology"), scopes)?
+        let name = telling.localised(mut w, group, [], scopes, false)?
+        text = telling.localised(mut w, "EFFECT_SET_PARTY_RULE", [("IDEOLOGY", .Text(name))], scopes, true)?
+    } else { text = telling.localised(mut w, "EFFECT_SET_RULE", [], scopes, true)? }
+    for rule in rules { if field(fields, rule.name) is .Some(own) { text.push("${telling.rule_prefix(says_so(own) == rule.fulfilled)?} ${telling.texts.localised(rule.label)?}.\n") } }
+    text
+}
+/// A rule that counts only between two countries, or towards those for whom a scripted trigger holds.
+fn Telling.relation_rule(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let fields = children(item)
+    let rules = telling.all_rules()?
+    if rules.is_empty() { fail refused("the recorded rule table is empty") }
+    let (rule, value): (u64, bool) = (0, false)
+    for own in fields {
+        if rules.find_index({ known => own.keyword_is(known.name) }) is .Some(at) {
+            rule = at
+            value = says_so(own)
+        } else if !(own.keyword_is("target") || own.keyword_is("trigger") || !remove && own.keyword_is("usage_desc")) { fail refused("unknown relation rule ${key_of(own)}") }
+    }
+    let trigger = field(fields, "trigger")
+    let target = ""
+    if (trigger is .None || telling.names_country(fields)) && field(fields, "target") is .Some(_) {
+        if telling.country_target(mut w, item, scopes)? is .Some(country) { target = telling.country_name(mut w, country, false)? }
+    } else if trigger is .Some(own) {
+        let name = own.value.c_str() catch { why => fail not_text(why) }
+        let .Some(template) = w.need_bare(.ScriptedTriggers, telling.lent.content.scripted_triggers)?.lookup(name) else { fail refused("scripted relation target $name is absent from recorded content") }
+        match template.body { .Ok(body) => { target = telling.trigger_lines(mut w, body, scopes, false, 0, 2)? }, .Err(why) => fail refused(why.clone()) }
+    }
+    let origin = telling.country_name(mut w, current_country(scopes)?, false)?
+    let text = telling.localised(mut w, if remove { "EFFECT_REMOVE_RELATION_RULE_OVERRIDE" } else { "EFFECT_ADD_RELATION_RULE_OVERRIDE" }, [("ORIGIN", .Text(origin)), ("TARGET", .Text(target))], scopes, true)?
+    "$text${telling.rule_prefix(value)?}${telling.texts.localised(rules[rule].label)?}"
+}
+/// Whether the last target that is no selector is the tag of a country.
+priv fn Telling.names_country(telling: Telling, fields: [content.parser.Item]) -> bool {
+    let names = telling.lent.products.names
+    let named = false
+    for own in fields {
+        if !own.keyword_is("target") || operand_of(own) is .Some(_) { continue }
+        let operand = content.parser.c_string(own.value.scalar() ?? b"")
+        named = names.countries.contains(operand.to_vec()) || names.aliases.contains(content.parser.lower(operand))
+    }
+    named
+}
+
+/// The triggers of a block that the game lists.
+priv fn Telling.shown_triggers(telling: Telling, mut w: Work, items: [content.parser.Item]) -> Vec<u64> fails { content.Refused } {
+    let shown: Vec<u64> = []
+    for at in 0..items.len() { if telling.has_conditions(mut w, items[at..at + 1])? { shown.push(at) } }
+    shown
+}
+/// The triggers of a block, each on a line of its own. Blocks stand in each other no deeper than in the file. `inverted`: inside a `NOT`.
+/// `mode`: 0 marks only the outermost lines as met or not, 1 all, 2 none.
+fn Telling.trigger_lines(telling: Telling, mut w: Work, items: [content.parser.Item], scopes: script.triggers.Scopes, inverted: bool, indent: u64, mode: u8) -> str fails { content.Refused } {
+    let text = ""
+    for at in telling.shown_triggers(mut w, items)? { text.push(telling.trigger_line(mut w, items[at..at + 1], scopes, inverted, indent, mode)?) }
+    text
+}
+priv fn Telling.trigger_mark(telling: Telling, mut w: Work, one: [content.parser.Item], scopes: script.triggers.Scopes, inverted: bool, indent: u64, mode: u8) -> str fails { content.Refused } {
+    if mode == 2 || indent > 0 && mode != 1 { return tabs(indent) }
+    "${tabs(indent)}${telling.rule_prefix(telling.holds(mut w, one, scopes)? != inverted)?}"
+}
+/// `one` holds one trigger.
+priv fn Telling.trigger_line(telling: Telling, mut w: Work, one: [content.parser.Item], scopes: script.triggers.Scopes, inverted: bool, indent: u64, mode: u8) -> str fails { content.Refused } {
+    let item: view content.parser.Item = one[0]
+    let inside = children(item)
+    if item.keyword_is("not") { return telling.trigger_lines(mut w, inside, scopes, !inverted, indent, 0)? }
+    if item.keyword_is("and") || item.keyword_is("or") {
+        let any = item.keyword_is("or")
+        if !any && (indent == 0 || telling.shown_triggers(mut w, inside)?.len() < 2) { return telling.trigger_lines(mut w, inside, scopes, inverted, indent, mode)? }
+        let begin = if any { telling.trigger_mark(mut w, one, scopes, inverted, indent, mode)? } else { tabs(indent) }
+        let heading = telling.texts.localised(if any != inverted { "TRIGGER_OR_STARTS" } else { "TRIGGER_AND_STARTS" })?
+        return "$begin$heading:\n${telling.trigger_lines(mut w, inside, scopes, inverted, indent + 1, 0)?}"
+    }
+    if item.keyword_is("custom_trigger_tooltip") || item.keyword_is("custom_override_tooltip") {
+        let own = telling.localised(mut w, trigger_tooltip(inside, inverted)?, [], scopes, true)?
+        if own.is_empty() { return own }
+        let text = "${telling.trigger_mark(mut w, one, scopes, inverted, indent, mode)?}$own"
+        if !text.ends_with("\n") { text.push("\n") }
+        return text
+    }
+    if item.keyword_is("has_country_flag") {
+        let own = telling.country_flag_line(mut w, item, scopes, inverted)?
+        return "${telling.trigger_mark(mut w, one, scopes, inverted, indent, mode)?}$own"
+    }
+    if item.keyword_is("is_on_continent") {
+        let own = telling.continent_line(mut w, item, scopes, inverted)?
+        return "${telling.trigger_mark(mut w, one, scopes, inverted, indent, mode)?}$own"
+    }
+    let parsed = telling.parsed(mut w, key_of(item), item.key_quoted)
+    if item.value.items() is .None || parsed is .Unknown(_) { fail refused("target trigger ${key_of(item)} description is unavailable") }
+    let .Some(entered) = telling.enter_scope(mut w, parsed, scopes)? else { fail refused("context trigger target ${key_of(item)} resolves no scope") }
+    let name = telling.trigger_scope(mut w, item, parsed, entered, scopes)?
+    let several = telling.shown_triggers(mut w, inside)?.len() >= 2
+    let begin = telling.trigger_mark(mut w, one, scopes, inverted, indent, mode)?
+    if several { "$begin$name:\n${telling.trigger_lines(mut w, inside, entered, inverted, indent + 1, 0)?}" } else { "$begin$name: ${telling.trigger_lines(mut w, inside, entered, inverted, 0, 2)?}" }
+}
+/// The key of the text that a script gives a trigger.
+priv fn trigger_tooltip(fields: [content.parser.Item], inverted: bool) -> Vec<u8> fails { content.Refused } {
+    let positive = field(fields, "tooltip")
+    if inverted {
+        if field(fields, "not_tooltip") is .Some(own) { if own.value.scalar() is .Some(key) { return key.to_vec() } else { fail refused("custom_override_tooltip not_tooltip bound arguments are not ported") } }
+        let key: Vec<u8> = if positive is .Some(own) { (own.value.scalar() ?? b"").to_vec() } else { [] }
+        key.push_str("_NOT")
+        return key
+    }
+    let .Some(own) = positive else { return [] }
+    if own.value.scalar() is .Some(key) { key.to_vec() } else { fail refused("custom_override_tooltip tooltip bound arguments are not ported") }
+}
+priv fn Telling.country_flag_line(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, inverted: bool) -> str fails { content.Refused } {
+    for own in children(item) { if !own.keyword_is("flag") { fail refused("has_country_flag field ${key_of(own)} description is unavailable") } }
+    let flag = scalar_or(item, "flag") ?? b""
+    let mark = std.bytes.find_byte(flag, 0, flag.len(), '@')
+    if mark > 0 && mark < flag.len() { fail refused("has_country_flag dynamic flag ${lossy(flag)} description is unavailable") }
+    let country = telling.expanded(mut w, "[THIS.GetNameWithFlag]", scopes)?
+    let begin = telling.localised(mut w, if inverted { "TRIGGER_COUNTRY_FLAG_NOT_SET" } else { "TRIGGER_COUNTRY_FLAG_SET" }, [("COUNTRY", .Text(country))], scopes, true)?
+    let name = telling.localised(mut w, flag, [], scopes, true)?
+    "$begin${telling.localised(mut w, "TRIGGER_FLAG_LIST_ENTRY", [("FLAG", .Text(name))], scopes, true)?}\n"
+}
+priv fn Telling.continent_line(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, inverted: bool) -> str fails { content.Refused } {
+    let operand = item.value.c_str() catch { why => fail not_text(why) }
+    let all = telling.texts.given.facts.continents
+    let .Some(continents) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
+    let .Some(at) = continents.find_index({ name => std.text.eq_ignore_ascii_case(name, operand) }) else { fail refused("is_on_continent continent $operand is absent from recorded content") }
+    let key = telling.tagged_key(mut w, telling.perspective, continents[at])?
+    let name = telling.texts.localised(key)?
+    telling.line(mut w, if inverted { "TRIGGER_IS_NOT_ON_CONTINENT" } else { "TRIGGER_IS_ON_CONTINENT" }, [("CONTINENT", .Text(name))], scopes, false)?
+}
+/// What a block about somebody else calls him.
+priv fn Telling.trigger_scope(telling: Telling, mut w: Work, item: content.parser.Item, parsed: content.script.scopes.Scope, entered: script.triggers.Scopes, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let key: Option<str> = match parsed {
+        .Keyword(.Owner) => .Some("TRIGGER_OWNER")
+        .Keyword(.Controller) => .Some("TRIGGER_CONTROLLER")
+        .Keyword(.CapitalScope) => .Some("TRIGGER_CAPITAL")
+        .Keyword(.Overlord) => .Some("TRIGGER_OVERLORD")
+        .Keyword(.FactionLeader) => .Some("TRIGGER_FACTION_LEADER")
+        .Keyword(.Occupied) => .Some("TRIGGER_OCCUPIED")
+        _ => .None
+    }
+    if key is .Some(own) { return telling.localised(mut w, own, [], scopes, true)? }
+    if country_in(entered.this) is .Some(country) { return "\u{11}Y${telling.country_name(mut w, country, false)?}\u{11}!" }
+    if entered.this is .State(state) { return "\u{11}Y${telling.texts.state_name(state)?}\u{11}!" }
+    fail refused("context trigger target ${key_of(item)} name is not ported")
+}

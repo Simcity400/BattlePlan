@@ -1,0 +1,80 @@
+/// Countries in answers: their keys, their names, colours and flags, and the dataset `world.countries` itself.
+namespace facts.shared
+
+/// `GER#1`: the tag and the slot; `#1` while the slot has more than one tag. So are the rows of all tables by country spelled.
+pub fn country_key(holding: facts.kit.Holding, slot: u32) -> str { if holding.holder(slot) is .One { tag, .. } { "$tag#$slot" } else { "#$slot" } }
+/// The tag as people read it: `GER`, or `GER#1` while another slot has the same tag.
+pub fn shown_tag(holding: facts.kit.Holding, slot: u32) -> Option<str> { if holding.holder(slot) is .One { tag, shared } { .Some(if shared { "$tag#$slot" } else { tag }) } else { .None } }
+
+const NO_TAG: str = "The recording holds no tag for this country"
+const NOBODY_HERE: str = "Which country held this is not known at these hours"
+
+/// Where a dataset has the four things that are said of a country, by their places in its texts, paints and arts. Nothing for one that it
+/// does not have.
+@derive(Copy, Eq)
+pub struct CountrySpots { pub name: Option<u64>, pub tag: Option<u64>, pub paint: Option<u64>, pub art: Option<u64> }
+/// Name, colour, flag and tag as the first of their kind, which is how most tables by country begin.
+pub const CountrySpots.FIRST: CountrySpots = CountrySpots { name: .Some(0), tag: .Some(1), paint: .Some(0), art: .Some(0) }
+/// Names the country in a slot for one row, and says in `names.held` how long it is called so. `.None` leaves the spots empty.
+///
+///     let names = facts.kit.Names.with(2, 1, 1, 0)
+///     for row in rows { facts.shared.name_country(desk, slot_of_row, hour, facts.shared.CountrySpots.FIRST, mut names) }
+///
+/// A row whose id is its country's slot is named once for as long as the country keeps its name: in a frame it costs nothing.
+pub fn name_country(desk: Desk, slot: Option<u32>, hour: i32, at: CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    names.held = names.held.and(desk.held([.Holding]))
+    let (name, tag, paint, art): (Option<value.Value<value.Text>>, Option<value.Value<value.Text>>, Option<facts.kit.PartPaint>, Option<value.Art>) = (.None, .None, .None, .None)
+    if slot is .Some(own) {
+        match desk.holding().holder(own) {
+            .Nobody => ()
+            .Many(tags) => {
+                let why: value.Value<value.Text> = absent(many_tags(own, tags))
+                name = .Some(why.clone())
+                tag = .Some(why)
+            }
+            .One { tag: letters, shared } => {
+                names.held = names.held.and(facts.kit.Content.countries_held(hour))
+                let look = facts.kit.Content.country(letters, .Some(own), hour)
+                name = .Some(look.name)
+                paint = recorded_paint(look.paint)
+                art = look.art
+                tag = .Some(value.text_or(.Some(if shared { "$letters#$own" } else { letters }), value.Reason.of(NO_TAG)))
+            }
+        }
+    }
+    if at.name is .Some(place) { names.texts[place].push(name) }
+    if at.tag is .Some(place) { names.texts[place].push(tag) }
+    if at.paint is .Some(place) { names.paints[place].push(paint) }
+    if at.art is .Some(place) { names.arts[place].push(art) }
+}
+/// A colour of the recording, among the colours that a name may have.
+pub fn recorded_paint(colour: Option<facts.kit.Rgb>) -> Option<facts.kit.PartPaint> { if colour is .Some(own) { .Some(.Recorded(own)) } else { .None } }
+priv fn many_tags(slot: u32, tags: [str]) -> str { "Slot $slot holds ${std.text.join(tags.to_vec(), " and ")} at this hour, so its name and colour cannot be given to one of them" }
+/// What a country is called and looks like, as `facts.kit.Content` tells it, for a slot that one tag holds. Otherwise why not.
+pub fn country_identity(desk: Desk, slot: u32, hour: i32) -> facts.rules.Identity needs { facts.kit.Content } {
+    match desk.holding().holder(slot) {
+        .One { tag, .. } => facts.kit.Content.country(tag, .Some(slot), hour)
+        .Many(tags) => facts.rules.Identity { name: absent(many_tags(slot, tags)), paint: .None, art: .None }
+        .Nobody => facts.rules.Identity { name: absent(NOBODY_HERE), paint: .None, art: .None }
+    }
+}
+
+/// `world.countries`: a row for each slot that somebody holds, in their order. The id is the slot. No figures.
+pub fn countries_reads() -> Vec<facts.kit.Field> { desk_reads([.Holding, .Vacant]) }
+/// In a frame: nothing while nobody takes or leaves a slot.
+pub fn countries(_tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, [], why.clone()) }
+    let answer = facts.kit.Answer.new(at, [])
+    for slot in desk.holding().slots() { if desk.shows(slot) { push_country(slot, mut answer) } }
+    answer
+}
+/// The key and the id of a row that is a country's.
+fn push_country(slot: u32, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+    answer.ids.push(.Number(slot.to_u64()))
+}
+pub fn countries_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows { name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, CountrySpots.FIRST, mut names) }
+    names
+}
