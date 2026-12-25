@@ -14,15 +14,15 @@ priv fn plays(mut listener: agent.channel.Listener, ways: [Way], generation: str
         let stream = match move (try listener.accept()) { .Ok(.Some(own)) => own, .Ok(.None) | .Err(_) => return }
         let request = (try agent.channel.read_frame(mut stream)).ok() ?? .None
         if request is .Some(own) { asked.with { mut asked => asked.push(sys.json.text(own)) } }
-        let reply = match way {
+        let reply: Option<agent.Reply> = match way {
             .Follows => {
                 let snapshot = tray.state.Snapshot { phase: .Recording, session_key: .Some(1), revision: 3 }
                 let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("generation", game.json.of_text(generation)), ("snapshot", snapshot.to_json())]))]))
                 let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("settings", game.json.of_bool(true))]))]))
-                Option<agent.Reply>.None
+                .None
             }
             // Until the caller has had enough.
-            .Hangs => { let _ = try agent.channel.read_frame(mut stream); Option<agent.Reply>.None }
+            .Hangs => { let _ = try agent.channel.read_frame(mut stream); .None }
             .Leaves => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.LEAVING, "It ends.")))
             .Refuses => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.BUSY, "Another profile.").with_details(tray.state.Fault.said("x").to_json())))
         }
