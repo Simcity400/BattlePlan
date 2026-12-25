@@ -8,6 +8,8 @@ without it tools/blood.py builds and runs one.
 One difference is known and counted for itself: in a frame in which a widget was built the Rust app shows some rolling digits where they
 will end, ours show them on their way. A picture counts as such only if the sheet was built in that very frame and all but its digits is equal,
 line by line; the next frame has to be equal again. Anything else makes the exit code 1. A digit that is on its way may be two for a moment.
+
+Also counted for itself: a frame in which both show the same, but only one of them had to be built for it, so that the other is due at another time.
 """
 from pathlib import Path
 import subprocess
@@ -43,7 +45,7 @@ def rolls(rust, blood):
 
 def compared(name, rust, blood):
     ours, theirs = blocks(blood), blocks(rust)
-    other, rolling, widgets = [], 0, set()
+    other, rolling, built, widgets = [], 0, 0, set()
     for (at, widget, a), (_, own, b) in zip(theirs, ours):
         if a == b:
             continue
@@ -51,12 +53,15 @@ def compared(name, rust, blood):
         if widget == own and rolls(a, b):
             rolling += 1
             continue
+        if widget == own and a[0].startswith("frame ") and b[0].startswith("frame ") and a[1:] == b[1:]:
+            built += 1
+            continue
         i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y and not (digit(x) and digit(y))), min(len(a), len(b)) - 1)
         other.append(f"  line {at + i + 1}, {widget}, {a[0]}\n    Rust  {a[i][:200]}\n    Blood {b[i][:200]}")
     if len(ours) != len(theirs):
         other.append(f"  {len(theirs)} steps and {len(ours)}")
     count = sum(line.startswith(HEADS) for line in rust)
-    print(f"{name}: {len(rust)} lines, {count} widgets, {len(other)} pictures differ" + (f", and {rolling} by rolling digits alone, in {len(widgets)} widgets" if rolling else ""))
+    print(f"{name}: {len(rust)} lines, {count} widgets, {len(other)} pictures differ" + (f", and {rolling} by rolling digits alone, in {len(widgets)} widgets" if rolling else "") + (f"; {built} equal ones were built by one side alone" if built else ""))
     print("\n".join(other[:3]), end="\n" if other else "")
     return not other
 

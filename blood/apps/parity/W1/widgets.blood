@@ -127,7 +127,7 @@ priv fn lay_model(model: Model, hour: Option<i32>, room: widget.core.BodyGiven, 
     let foot = "-"
     if room.foot is .Some(own) { foot = if own.scope is .Some(scope) { widget.core.phrases_text(scope) } else { "+" } }
     let words = "${room.measure ?? "-"} $foot ${cx.names}"
-    let laid = widget.core.BodyLaid { foot: model.seen.clone(), is_empty: model.empty }
+    let laid = widget.core.BodyLaid { natural: .None, foot: model.seen.clone(), is_empty: model.empty }
     if model.natural is .Some(own) { laid.natural = .Some(own.at(cx.tokens.scale.factor())) }
     if model.view is .Some(own) && room.rect.width() > model.view_from {
         laid.view = widget.core.DrawnView { view: .Some(own.0), shown: own.1 }
