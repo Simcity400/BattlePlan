@@ -39,7 +39,8 @@ fn Telling.equipment_kind(telling: Telling, mut w: Work, fields: [content.parser
         if found is .None {
             let token = (telling.scoped_value(mut w, input, scopes)? / 100_000).to_u32()
             if token == 0 { return .None }
-            let .Some(literal) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks equipment variable token $token") }
+            let .Some(spelled) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks equipment variable token $token") }
+            let literal = spelled.to_vec()
             telling.proven(mut w, "equipment", literal)?
             found = all.get(literal)
         }
@@ -103,7 +104,7 @@ priv fn Telling.design_kind(telling: Telling, mut w: Work, row: record.tables.do
 }
 priv fn design_version(row: record.tables.domains.economy.VariantDefinitionRow) -> u8 fails { content.Refused } {
     let version = row.version.require("version of variant definitions") catch { why => fail from_rows(why) }
-    version
+    version.to_owned()
 }
 
 /// The name that the player gave the design, if he did.

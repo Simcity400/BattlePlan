@@ -52,7 +52,7 @@ pub fn Operands.has(own: Operands, table: record.tables.Table) -> bool { operand
 /// Whether the table can be believed. Nothing: nobody has read it.
 fn Operands.state(own: Operands, table: record.tables.Table) -> Option<view script.triggers.TableState> from { own } {
     let .Some(place) = operand_place(table) else { return .None }
-    if own.standings[place] is .Some(state) { .Some(state) } else { .None }
+    lent(own.standings[place])
 }
 /// For a small made-up hour: rows put in by hand hold when their table is told to be complete.
 fn Operands.made_up(hour: i32, tables: [record.tables.Table]) -> Operands {

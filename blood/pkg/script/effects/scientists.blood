@@ -114,7 +114,7 @@ fn Telling.breakthrough_facts(telling: Telling, mut w: Work, item: content.parse
     if progress { amount = .Fixed5(telling.breakthrough_amount(field(fields, "value"))?) } else if scalar_field(fields, "value") is .Some(value) { amount = .Int32(integer(value)) }
     let names: Vec<str> = []
     for token in content.military.special_projects.specialization_order(tokens) {
-        let .Some(operand) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks specialization text") }
+        let .Some(operand) = copied(telling.token(mut w, token)?) else { fail refused("lexical tokens lacks specialization text") }
         if telling.field_name(mut w, operand, country, scopes)? is .Some(name) { names.push(name) }
     }
     .Some((names, amount))
@@ -129,7 +129,7 @@ priv fn Telling.breakthrough_amount(telling: Telling, given: Option<view content
     let name = utf8(content.parser.c_string(own.value.scalar() ?? b""), "breakthrough progress constant is not UTF-8")?
     let parts = name.split(".")
     let constants = telling.texts.given.facts.constants
-    let .Some(all) = lent(constants.value) else { fail refused(constants.why.clone() ?? NOT_YET) }
+    let .Some(all) = lent(constants.value) else { fail unread(constants.why) }
     if all.fixed(parts)? is .Some(value) { return value }
     match all.value(parts) {
         .Unset(why) => fail refused("breakthrough progress $name is not a number and its constant is unread: $why")

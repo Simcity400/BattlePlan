@@ -91,7 +91,7 @@ priv fn adjuster_of(key: str, items: [content.parser.Item]) -> content.names.uni
 priv const ADJUSTERS: [str; 5] = ["night", "amphibious", "river", "fort", "snow"]
 priv const NO_TERRAINS: [str; 8] = ["night", "amphibious", "river", "fort", "snow", "need", "need_equipment", "battalion_mult"]
 priv fn Telling.unit_bonus(telling: Telling, mut w: Work, name: str, items: [content.parser.Item], category: bool, units: content.script.sub_units.SubUnits, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let icon = if category { "\u{13}GFX_${name}_icon_small " } else { "\u{13}GFX_${name}_icon_small|${if telling.nato_counters { 2 } else { 1 }} " }
+    let icon = if category { "\u{13}GFX_${name}_icon_small " } else { "\u{13}GFX_${name}_icon_small|${if telling.nato_counters { 2u32 } else { 1u32 }} " }
     let shown = telling.own_name(mut w, name, scopes)?
     let text = telling.localised(mut w, "SUBUNIT_BONUS_HEADER", [("ICON", .Text(icon)), ("NAME", .Text(shown))], scopes, false)?
     newline(mut text)
@@ -130,7 +130,7 @@ priv fn Telling.bonus_terrains(telling: Telling, mut w: Work, items: [content.pa
     let some = std.slice.any(items, { item => item.value.items() is .Some(_) && !std.slice.any(NO_TERRAINS, { name => item.keyword_is(name) }) })
     if !some { return "" }
     let terrains = telling.texts.content.terrains
-    let .Some(all) = lent(terrains.value) else { fail refused(terrains.why.clone() ?? NOT_YET) }
+    let .Some(all) = lent(terrains.value) else { fail unread(terrains.why) }
     let text = ""
     let seen: Vec<content.parser.Token> = []
     for terrain in all.categories {
@@ -169,7 +169,7 @@ priv fn Telling.bonus_multipliers(telling: Telling, mut w: Work, items: [content
             let name = telling.own_name(mut w, own, scopes)?
             text.push(telling.localised(mut w, "SUBUNIT_BONUS_CATEGORY_ADD", [("CATEGORY", .Text(name))], scopes, false)?)
             newline(mut text)
-            previous = .Some(own)
+            previous = .Some(own.clone())
         }
         for (at, value) in values {
             let (_, label, positive) = content.script.equipment_stats.stat_metadata(words)?[at]

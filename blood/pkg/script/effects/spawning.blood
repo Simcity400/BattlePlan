@@ -6,7 +6,7 @@ fn Telling.create_unit(telling: Telling, mut w: Work, item: content.parser.Item,
     let .Some(cursor) = scopes.cursor else { fail refused("create_unit needs its caller scope") }
     let .Some(caller) = w.scope_at(cursor) else { fail refused("create_unit caller scope is missing") }
     // The search draws random numbers and enters scopes, so it gets a scope of its own that is gone afterwards.
-    let own = caller.clone()
+    let own = caller.to_owned()
     if own.root == .Itself { own.root = .Scope(cursor) }
     if own.r#from == .Itself { own.r#from = .Scope(cursor) }
     if own.prev == .Itself { own.prev = .Scope(cursor) }

@@ -9,7 +9,8 @@ fn Telling.token_text(telling: Telling, mut w: Work, token: u32) -> [u8] from { 
 }
 fn Telling.ideologies(telling: Telling) -> view content.names.ideologies.Ideologies from { telling } fails { content.Refused } {
     let all = telling.texts.given.facts.ideologies
-    if all.value is .Some(own) { own } else { fail refused(all.why.clone() ?? NOT_YET) }
+    let .Some(own) = lent(all.value) else { fail unread(all.why) }
+    own
 }
 priv fn Telling.ideology_group_of(telling: Telling, token: str) -> Option<view content.names.ideologies.Ideology> from { telling } fails { content.Refused } {
     let all = telling.ideologies()?
@@ -112,7 +113,7 @@ priv fn Telling.first_with_token(telling: Telling, country: u32, token: u32) -> 
 }
 fn Telling.add_leader_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
-    let role = content.names.characters.country_leader_role("", if field(children(item), "country_leader") is .Some(own) { children(own) } else { [] })?
+    let role = content.names.characters.country_leader_role("", block_field(children(item), "country_leader"))?
     let name = telling.character_name(character)?
     telling.role_header(mut w, if says_yes(children(item), "promote_leader") { "EFFECT_ADD_COUNTRY_LEADER_ROLE_PROMOTE" } else { "EFFECT_ADD_COUNTRY_LEADER_ROLE" }, name, role.ideology, role.traits, scopes)?
 }
@@ -259,7 +260,7 @@ fn Telling.lead_faction(telling: Telling, mut w: Work, scopes: script.triggers.S
     if !rows.factions[at].name.is_empty() { name = telling.stored(rows.factions[at].name, "faction name")? } else if rows.factions[at].template_token is .Some(token) {
         let template = utf8(telling.token_text(mut w, token)?, "faction template token is not UTF-8")?
         let templates = telling.texts.content.templates
-        let .Some(all) = lent(templates.value) else { fail refused(templates.why.clone() ?? NOT_YET) }
+        let .Some(all) = lent(templates.value) else { fail unread(templates.why) }
         let .Some(bound) = all.get(template)? else { fail refused("faction template $template is absent from recorded content") }
         name = telling.bound(mut w, bound, scopes, false)?
     }

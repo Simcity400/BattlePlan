@@ -9,15 +9,18 @@ priv const EFFECT_BYTES: u64 = 80
 /// No script of the game comes near it; one that does calls itself without end.
 priv const MOST_HOPS: u64 = 100
 
-fn refused(move why: str) -> content.Refused { content.Refused { why } }
+fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
 fn told(failure: script.triggers.Failure) -> content.Refused { content.Refused { why: failure.message.clone() } }
 fn from_rows(lost: record.Invalid) -> content.Refused { content.Refused { why: lost.why.clone() } }
 fn not_text(why: content.parser.NotText) -> content.Refused { content.Refused { why: why.why() } }
 fn from_content(failure: content.Failure) -> content.Refused { content.Refused { why: failure.why.clone() } }
 fn from_gap(gap: content.parser.Gap) -> content.Refused { content.Refused { why: gap.text() } }
 fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// Why something that `Facts` holds can't be used.
+fn unread(why: Option<str>) -> content.Refused { refused(why.clone() ?? NOT_YET.clone()) }
 /// What a field holds, lent. `x.field is .Some(own)` copies all of it, which is only good for small things.
 fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(value) { .Some(value) } else { .None } }
+fn lent_ok<T, E>(own: Result<T, E>) -> Option<view T> from { own } { if own is .Ok(value) { .Some(value) } else { .None } }
 /// The bytes as a text, or a refusal in these words.
 fn utf8(bytes: [u8], why: str) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail refused(why.clone()) } }
 
@@ -241,11 +244,11 @@ fn Telling.is_whole(telling: Telling, mut w: Work, table: record.tables.Table) -
 
 /// What was read of a source; nothing where it is refused. A source that nobody has read yet is written down as missing.
 fn Work.part<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> Option<view T> from { part } {
-    let .Some(read) = part else {
+    let .Some(read) = lent(part) else {
         w.miss(source)
         return .None
     }
-    if read.value is .Some(value) { .Some(value) } else { .None }
+    lent(read.value)
 }
 /// The same, refused as `NAME content unavailable: why`.
 fn Work.need<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
@@ -254,19 +257,25 @@ fn Work.need<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T
 }
 /// The same, refused with the bare reason.
 fn Work.need_bare<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
-    let .Some(read) = part else {
+    let .Some(read) = lent(part) else {
         w.miss(source)
         fail refused(NOT_YET)
     }
-    if read.value is .Some(value) { value } else { fail refused(read.why.clone() ?? NOT_YET) }
+    let .Some(value) = lent(read.value) else { fail unread(read.why) }
+    value
 }
 /// The same for a part that the triggers' facts hold.
-fn fact<T>(what: str, part: script.triggers.Part<T>) -> view T from { part } fails { content.Refused } { if part.value is .Some(value) { value } else { fail refused(unavailable(what, part.why.clone() ?? NOT_YET)) } }
+fn fact<T>(what: str, part: script.triggers.Part<T>) -> view T from { part } fails { content.Refused } {
+    let .Some(value) = lent(part.value) else { fail refused(unavailable(what, part.why.clone() ?? NOT_YET.clone())) }
+    value
+}
 
 fn Telling.catalogues(telling: Telling, mut w: Work) -> view Withheld from { telling } fails { content.Refused } {
-    if telling.lent.content.withheld is .Some(held) { return held }
-    w.miss(.Withheld)
-    fail refused(unavailable(Source.Withheld.words(), NOT_YET))
+    let .Some(held) = lent(telling.lent.content.withheld) else {
+        w.miss(.Withheld)
+        fail refused(unavailable(Source.Withheld.words(), NOT_YET))
+    }
+    held
 }
 /// Fails if a mod that the game did not prove may have changed this definition.
 fn Telling.proven(telling: Telling, mut w: Work, name: str, key: [u8]) fails { content.Refused } { telling.catalogues(mut w)?.key(name, key)? }
@@ -276,9 +285,11 @@ fn Telling.proven_whole(telling: Telling, mut w: Work, name: str) fails { conten
 
 /// Numbers of the defines.
 fn Telling.numbers(telling: Telling, mut w: Work) -> view Numbers from { telling } fails { content.Refused } {
-    if telling.lent.content.numbers is .Some(numbers) { return numbers }
-    w.miss(.Withheld)
-    fail refused(NOT_YET)
+    let .Some(numbers) = lent(telling.lent.content.numbers) else {
+        w.miss(.Withheld)
+        fail refused(NOT_YET)
+    }
+    numbers
 }
 
 /// A text of the game. `expand`: with what stands in brackets worked out.
@@ -337,7 +348,11 @@ fn field(items: [content.parser.Item], name: str) -> Option<view content.parser.
     }
     .None
 }
-fn children(item: content.parser.Item) -> [content.parser.Item] from { item } { if item.value.items() is .Some(items) { items } else { [] } }
+/// A list written as `[]` lives only as long as the function that it stands in.
+const NO_ITEMS: [content.parser.Item; 0] = []
+fn children(item: content.parser.Item) -> [content.parser.Item] from { item } { if item.value.items() is .Some(items) { items } else { NO_ITEMS } }
+/// What stands inside the last field of the name.
+fn block_field(items: [content.parser.Item], name: str) -> [content.parser.Item] from { items } { if field(items, name) is .Some(own) { children(own) } else { NO_ITEMS } }
 fn key_of(item: content.parser.Item) -> str { if item.key is .Some(key) { lossy(key) } else { "" } }
 fn key_bytes(item: content.parser.Item) -> [u8] from { item } { if item.key is .Some(key) { key } else { b"" } }
 /// The value of the last entry of the name.

@@ -14,7 +14,7 @@ fn Telling.organisation_bonus(telling: Telling, mut w: Work, bonus: content.mili
 /// `costly`: more of it is worse.
 fn production_percent(value: i64, costly: bool) -> str {
     let own = record.tables.base.fixed5_to_q15(value)
-    let percent = own.wrapping_abs().wrapping_mul(0x32_0000) >> 15
+    let percent = own.unsigned_abs().to_i64().wrapping_mul(0x32_0000) >> 15
     let more = if own == 0 { !costly } else { own > 0 }
     let good = own == 0 || more != costly
     "\u{11}${if good { "G" } else { "R" }}${if more { "+" } else { "-" }}${game.text.fixed(percent.to_f64() / 32768.0, 2)}%\u{11}!"
@@ -54,7 +54,7 @@ fn Telling.organisation_trait(telling: Telling, mut w: Work, item: content.parse
         let .Some(bytes) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation template") }
         let organisation = utf8(bytes, "industrial organisation template is not UTF-8")?
         let all = telling.texts.given.facts.organisations
-        let .Some(catalog) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
+        let .Some(catalog) = lent(all.value) else { fail unread(all.why) }
         found = catalog.trait_definition(organisation, token)?
         if found is .Some(own) { name = telling.trait_name(mut w, own, organisation, token, row.owner, scopes)? }
     }
@@ -82,9 +82,10 @@ priv fn Telling.trait_name(telling: Telling, mut w: Work, own: content.military.
     }
     let missing = "lexical tokens lacks MIO trait spelling"
     let .Some(id) = telling.token_of(mut w, token)? else { fail refused(missing) }
-    let .Some(spelling) = telling.token(mut w, id)? else { fail refused(missing) }
+    let .Some(bytes) = telling.token(mut w, id)? else { fail refused(missing) }
+    let spelling = utf8(bytes, "MIO trait spelling is not UTF-8")?
     let tag: Option<str> = if owner > 0 { .Some(telling.tag(mut w, owner)?) } else { .None }
-    let candidates = own.name_candidates(organisation, utf8(spelling, "MIO trait spelling is not UTF-8")?, tag)
+    let candidates = own.name_candidates(organisation, spelling, tag)
     for at in 0..candidates.len() { if at == candidates.len() - 1 || telling.texts.localisation.defines(candidates[at]) { return telling.localised(mut w, candidates[at], [], scopes, false)? } }
     ""
 }
@@ -154,7 +155,7 @@ fn Telling.unlock_policy(telling: Telling, mut w: Work, item: content.parser.Ite
         let .Some(slot) = telling.slot(mut w, row.owner) else { fail refused("country links lacks policy MIO owner") }
         country = slot
     } else { country = current_country(scopes)? }
-    let policy = if country > 0 { telling.available_policy(mut w, operand, country)? } else { .None }
+    let policy: Option<view content.military.industrial_organisations.policies.Policy> = if country > 0 { telling.available_policy(mut w, operand, country)? } else { .None }
     let .Some(own) = policy else {
         let name = telling.localised(mut w, operand, [], scopes, false)?
         return telling.native_line(mut w, "EFFECT_MIO_UNLOCK_POLICY", [("NAME", .Text(name))], scopes, true)?
@@ -175,7 +176,8 @@ priv fn Telling.available_policy(telling: Telling, mut w: Work, operand: [u8], c
     let .Some(policies) = held else { fail refused("mio policies of country counter inputs capture refused") }
     let .Some(token) = telling.token_of(mut w, operand)? else { return .None }
     if !policies.contains(token) { return .None }
-    let .Some(spelling) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks MIO policy spelling") }
+    let .Some(bytes) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks MIO policy spelling") }
+    let spelling = bytes.to_vec()
     telling.proven(mut w, "industrial organisations", spelling)?
     .Some(w.need(.IndustrialOrganisations, telling.lent.content.industrial_organisations)?.policies.policy(spelling)?)
 }

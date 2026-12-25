@@ -54,7 +54,7 @@ fn Telling.cosmetic_tag(telling: Telling, mut w: Work, item: content.parser.Item
     if base.is_empty() { return "" }
     let operands = record.derive.names.Operands.of_slot(telling.texts.country_rows(), country) catch { why => fail from_rows(why) }
     let current = telling.country_name(mut w, country, true)?
-    let key = operands.choose(base, "_DEF", { own => telling.texts.localisation.defines(own) }) ?? current
+    let key = operands.choose(base, "_DEF", { own => telling.texts.localisation.defines(own) }) ?? current.clone()
     let candidate = telling.localised(mut w, key, [], scopes, true)?
     telling.line(mut w, "EFFECT_SET_COSMETIC_TAG", [("COUNTRY", .Text(current)), ("COSMETIC_NAME", .Text(candidate))], scopes, true)?
 }
@@ -113,7 +113,7 @@ fn Telling.focus_tree(telling: Telling, mut w: Work, item: content.parser.Item, 
 }
 fn Telling.named_threat(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let value: i64 = if field(children(item), "threat") is .Some(own) { telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)? } else { 0 }
-    telling.line(mut w, if value < 1 { "EFFECT_REMOVE_THREAT" } else { "EFFECT_ADD_THREAT" }, [("THREAT", .Fixed5(if value < 1 { value.wrapping_neg() } else { value }))], scopes, true)?
+    telling.line(mut w, if value < 1 { "EFFECT_REMOVE_THREAT" } else { "EFFECT_ADD_THREAT" }, [("THREAT", .Fixed5(if value < 1 { (0i64).wrapping_sub(value) } else { value }))], scopes, true)?
 }
 fn Telling.sound(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, scoped: bool) -> str fails { content.Refused } {
     let sound = item.value.c_str() catch { why => fail not_text(why) }
@@ -150,12 +150,17 @@ fn Telling.focus_cost(telling: Telling, mut w: Work, item: content.parser.Item, 
     let fields = children(item)
     let cost: i32 = if scalar_field(fields, "cost") is .Some(value) { integer(value) } else { 0 }
     let focuses: Vec<[u8]> = []
-    for own in fields {
-        if !own.keyword_is("focus") { continue }
-        if own.value.scalar() is .Some(one) { focuses.push(one) } else { for inner in children(own) { if inner.value.scalar() is .Some(one) { focuses.push(one) } } }
+    for at in 0..fields.len() {
+        if !fields[at].keyword_is("focus") { continue }
+        if fields[at].value.scalar() is .Some(one) {
+            focuses.push(one)
+            continue
+        }
+        let inner = children(fields[at])
+        for place in 0..inner.len() { if inner[place].value.scalar() is .Some(one) { focuses.push(one) } }
     }
     if focuses.is_empty() { return "" }
-    let days = cost.wrapping_abs()
+    let days = cost.unsigned_abs().to_i32()
     let end = if cost < 0 { "_NEGATIVE" } else { "" }
     let text = ""
     if focuses.len() == 1 {

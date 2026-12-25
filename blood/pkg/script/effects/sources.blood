@@ -335,7 +335,7 @@ priv fn scientist_traits_of(layers: content.layers.Layers, names: content.script
 /// First as the files alone say it. Only where a trait then asks which names are modifiers it is read once more with those of the world.
 priv fn leaders_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames, world: script.triggers.World) -> CommanderTraits needs { content.Reading } {
     let terrains = (try content.map.terrain.read_definitions(layers)).ok()
-    let known: Option<view content.script.terrain.TerrainDefinitions> = if terrains is .Some(own) { .Some(own) } else { .None }
+    let known = lent(terrains)
     let made = CommanderTraits { source: .None, held: record.hour.Held.at(world.hour()), registered: .None, leaders: part_of(try content.names.unit_leader.Leaders.load(layers, names, known, { _ => .None })) }
     let asks = if lent(made.leaders.value) is .Some(leaders) { leaders.conditional() } else { false }
     if !asks { return made }
@@ -414,16 +414,16 @@ fn unavailable(what: str, why: str) -> str { "$what content unavailable: $why" }
 const NOT_YET: str = "it was not read yet"
 /// What was read of a source, or why it can't be used.
 fn held_part<T>(source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
-    let .Some(read) = part else { fail refused(unavailable(source.words(), NOT_YET)) }
-    if read.value is .Some(value) { return value }
-    fail refused(unavailable(source.words(), read.why.clone() ?? NOT_YET))
+    let .Some(read) = lent(part) else { fail refused(unavailable(source.words(), NOT_YET)) }
+    let .Some(value) = lent(read.value) else { fail refused(unavailable(source.words(), read.why.clone() ?? NOT_YET.clone())) }
+    value
 }
 
 /// The technologies as descriptions need them, with the combat tactics. Fails if `.Doctrines` was refused or is not read yet.
 pub fn Content.technologies(own: Content) -> view content.military.technology.descriptions.Catalog from { own } fails { content.Refused } {
     let doctrines = held_part(.Doctrines, own.doctrines)?
-    if doctrines.technologies is .Some(catalog) { return catalog }
-    fail refused("the technology catalogue was not read")
+    let .Some(catalog) = lent(doctrines.technologies) else { fail refused("the technology catalogue was not read") }
+    catalog
 }
 /// Fails if `.DynamicModifiers` was refused or is not read yet.
 pub fn Content.dynamic_modifiers(own: Content) -> view content.politics.dynamic_modifiers.Database from { own } fails { content.Refused } { held_part(.DynamicModifiers, own.dynamic_modifiers)? }

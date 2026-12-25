@@ -73,7 +73,7 @@ fn Telling.demilitarised(telling: Telling, mut w: Work, item: content.parser.Ite
 }
 fn Telling.shared_slots(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let value = rounded(telling.plain_value(mut w, item, scopes)?)
-    telling.line(mut w, if value > 0 { "EFFECT_ADD_EXTRA_STATE_SHARED_BUILDING_SLOTS" } else { "EFFECT_REMOVE_EXTRA_STATE_SHARED_BUILDING_SLOTS" }, [("COUNT", .Int32(if value > 0 { value } else { value.wrapping_neg() }))], scopes, false)?
+    telling.line(mut w, if value > 0 { "EFFECT_ADD_EXTRA_STATE_SHARED_BUILDING_SLOTS" } else { "EFFECT_REMOVE_EXTRA_STATE_SHARED_BUILDING_SLOTS" }, [("COUNT", .Int32(if value > 0 { value } else { (0i32).wrapping_sub(value) }))], scopes, false)?
 }
 fn Telling.force_resistance(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .State(state) = scopes.this else { return "" }
@@ -157,7 +157,7 @@ fn Telling.victory_points(telling: Telling, mut w: Work, item: content.parser.It
     if name.is_empty() { return "" }
     let value: i32 = if field(fields, "value") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
     let key = if !add { "EFFECT_SET_VP" } else if value > 0 { "EFFECT_ADD_VP" } else { "EFFECT_SUBTRACT_VP" }
-    telling.localised(mut w, key, [("PROVINCE", .Text(name)), ("VALUE", .Int32(if add && value <= 0 { value.wrapping_neg() } else { value }))], scopes, true)?
+    telling.localised(mut w, key, [("PROVINCE", .Text(name)), ("VALUE", .Int32(if add && value <= 0 { (0i32).wrapping_sub(value) } else { value }))], scopes, true)?
 }
 /// What the recording holds for the name of a province whose key has no text, or the name of its state.
 priv fn Telling.raw_province_name(telling: Telling, id: u32, state: u32) -> str fails { content.Refused } {

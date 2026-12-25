@@ -195,7 +195,7 @@ priv fn Sources.add(mut own: Sources, label: str, line: Result<str, content.Refu
 priv fn Telling.doctrine_sources(telling: Telling, mut w: Work, country: u32, sought: Sought, mut lost: std.BTreeMap<str, u64>) -> Vec<str> fails { content.Refused } {
     let part = telling.lent.content.doctrines
     let .Some(database) = w.part(.Doctrines, part) else {
-        let why = if lent(part) is .Some(read) { read.why.clone() ?? NOT_YET } else { NOT_YET }
+        let why = if lent(part) is .Some(read) { read.why.clone() ?? NOT_YET.clone() } else { NOT_YET.clone() }
         fail refused("Doctrine ${sought.word()} sources unavailable: $why")
     }
     let sources = database.tactic_sources

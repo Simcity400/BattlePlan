@@ -21,9 +21,9 @@ priv fn Telling.building_amount(telling: Telling, mut w: Work, item: content.par
 priv fn plain_and_scoped(items: [content.parser.Item], name: str) -> (i32, Option<view content.parser.Item>) from { items } {
     let plain: i32 = 0
     let scoped: Option<view content.parser.Item> = .None
-    for item in items {
-        if !item.keyword_is(name) { continue }
-        if !item.number() { scoped = .Some(item) } else if item.value.scalar() is .Some(text) && content.parser.scan_i32(text).stored() is .Some(value) { plain = value }
+    for at in 0..items.len() {
+        if !items[at].keyword_is(name) { continue }
+        if !items[at].number() { scoped = .Some(items[at]) } else if items[at].value.scalar() is .Some(text) && content.parser.scan_i32(text).stored() is .Some(value) { plain = value }
     }
     (plain, scoped)
 }
@@ -164,7 +164,8 @@ priv fn Telling.added_icon(telling: Telling, mut w: Work, item: content.parser.I
     let .Some(named) = field(children(item), "type") else { fail refused("add_resource missing type needs the null resource's signed icon_frame; content does not expose it") }
     let name = named.value.c_str() catch { why => fail refused("add_resource resource type: ${why.why()}") }
     let first: Option<Option<u32>> = .None
-    for own in w.need(.Resources, telling.lent.content.resources)? {
+    let resources = w.need(.Resources, telling.lent.content.resources)?
+    for own in resources.view_of() {
         if !std.text.eq_ignore_ascii_case(own.token, name) { continue }
         if first is .Some(known) && known != own.icon_frame { fail refused("add_resource resource $name has differing repeated icon declarations; name lookup selects the first database record, whose content identity is unverified") }
         if first is .None { first = .Some(own.icon_frame) }
@@ -175,7 +176,7 @@ priv fn Telling.added_icon(telling: Telling, mut w: Work, item: content.parser.I
 fn Telling.add_resource(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let fields = children(item)
     let amount: i32 = if field(fields, "amount") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
-    let shown = "${amount.wrapping_abs()}\u{13}resources_strip|${telling.added_icon(mut w, item)?} "
+    let shown = "${amount.unsigned_abs().to_i32()}\u{13}resources_strip|${telling.added_icon(mut w, item)?} "
     let state = if field(fields, "state") is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { own_state(scopes) }
     if telling.valid_state(mut w, state)? is .None { return "" }
     let place = telling.texts.state_name(state)?

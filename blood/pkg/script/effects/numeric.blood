@@ -17,7 +17,7 @@ fn Telling.amount(telling: Telling, mut w: Work, item: content.parser.Item, scop
         .Truncated => telling.native_line(mut w, key, [("VAL", .Int32(count))], scopes, true)?
         .Size => telling.native_line(mut w, if count > 1 { "EFFECT_MIO_ADD_SIZE_PLURAL" } else { key }, [("VAL", .Int32(count))], scopes, true)?
         .Experience => telling.native(mut w, key, [("VALUE", .Int32(std.num.max(count, 0)))], scopes, false)?
-        .Threat => telling.native_line(mut w, if value / 100_000 < 1 { "EFFECT_REMOVE_THREAT" } else { key }, [("THREAT", .Int32(count.wrapping_abs()))], scopes, true)?
+        .Threat => telling.native_line(mut w, if value / 100_000 < 1 { "EFFECT_REMOVE_THREAT" } else { key }, [("THREAT", .Int32(count.unsigned_abs().to_i32()))], scopes, true)?
         .Garrison => {
             let sign = if value > 0 { "G+" } else if value < 0 { "R" } else { "Y+" }
             telling.native_line(mut w, key, [("VALUE", .Text("\u{11}$sign${game.values.fixed5.fixed5_to_string(value, 1)}%\u{11}!"))], scopes, false)?
@@ -46,7 +46,7 @@ fn Telling.collaboration(telling: Telling, mut w: Work, item: content.parser.Ite
     let value = telling.number_field(mut w, item, "value", scopes)?
     if value == 0 { return "" }
     let country = telling.country_name(mut w, target, true)?
-    telling.native(mut w, if value > 0 { "EFFECT_ADD_COLLABORATION" } else { "EFFECT_REMOVE_COLLABORATION" }, [("TARGET", .Text(country)), ("VALUE", .Fixed5(value.wrapping_abs()))], scopes, true)?
+    telling.native(mut w, if value > 0 { "EFFECT_ADD_COLLABORATION" } else { "EFFECT_REMOVE_COLLABORATION" }, [("TARGET", .Text(country)), ("VALUE", .Fixed5(value.unsigned_abs().to_i64()))], scopes, true)?
 }
 fn Telling.decryption(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let target = telling.plain_target(mut w, item, scopes)?
