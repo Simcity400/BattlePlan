@@ -201,7 +201,8 @@ priv fn seat_categories(options: views.shared.Options, on: views.shared.Ground, 
         let key = facts.politics.idea_categories_key(answer, own.to_u64())
         let slots: Vec<CategorySlot> = []
         for row in 0..answer.keys.len() {
-            if known_word(names, facts.politics.CATEGORY_PARENT, row) != .Some(key) { continue }
+            let .Some(parent) = known_word(names, facts.politics.CATEGORY_PARENT, row) else { continue }
+            if parent != key { continue }
             let .Some(word) = known_word(names, facts.politics.CATEGORY_SLOT_WORD, row) else { continue }
             let seats = std.num.max(whole_at(answer, facts.politics.CATEGORY_SEATS, row) ?? 1, 1).to_u64()
             slots.push(CategorySlot { word, name: text_or(names, facts.politics.CATEGORY_SLOT_NAME, row, UNNAMED_IDEA), seats, order: whole_at(answer, facts.politics.CATEGORY_ORDER, row) ?? std.i64.MAX })

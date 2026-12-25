@@ -352,7 +352,8 @@ fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut wor
     let rows = every_row(work.page(0)?.answer)
     let names = views.shared.Work.page_names(on, mut work, 0, rows)?
     // How long an event has waited is counted from its hour on, and until it is decided by the calendar.
-    for fired in waiting_since(work.page(0)?, names) { counts_days(mut work, fired) }
+    let waiting = waiting_since(work.page(0)?, names)
+    for fired in waiting { counts_days(mut work, fired) }
     let page = work.page(0)?
     let answer: view facts.kit.Answer = page.answer
     let has_art = options.toggle(ARTWORK_OPTION)

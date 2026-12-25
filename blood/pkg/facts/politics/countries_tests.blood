@@ -97,7 +97,7 @@ test "a party has one row for all countries, and its lines are found by its word
         assert answer.keys.len() == 3 && answer.keys[0].low == 0 && answer.keys[1].low < answer.keys[2].low
         for word in ["fascism", "democratic"] {
             let line = part_key(5, word_number(word))
-            assert party_row(answer, line) is .Some(row) && word_in(answer, row * PARTY_IDS) == .Some(word) && party_line(answer, row, 5) == line && answer.keys[row].low == party_part(word).to_u64()
+            assert party_row(answer, line) is .Some(row) && (word_in(answer, row * PARTY_IDS) ?? "") == word && party_line(answer, row, 5) == line && answer.keys[row].low == party_part(word).to_u64()
             assert ruling_row(answer, part_key(7, party_part(word))) == party_row(answer, line)
         }
         assert party_row(answer, part_key(5, word_number("communism"))) is .None && party_row(answer, part_key(5, UNNAMED)) == .Some(0)
