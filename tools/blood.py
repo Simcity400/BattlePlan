@@ -362,6 +362,25 @@ def uncommitted():
     return 1 if left else 0
 
 
+WRITERS = ((("blood/parity/S1/rows.py", "--check"), None), (("blood/apps/parity/M1/parts.py", ".", "--check"), None),
+           (("blood/parity/R1/rows.py", "--check"), "crates/replay-data"), (("blood/parity/M3/reads.py", "--check"), "crates/viewer-layers"))
+
+
+def written():
+    """1 when a Blood source is not what its script writes."""
+    left = []
+    for command, reads in WRITERS:
+        if not (ROOT / command[0]).is_file():
+            continue
+        if reads and not (ROOT / reads).is_dir():
+            print(f"{command[0]}: not compared, {reads} is not laid in this checkout")
+        elif subprocess.run([sys.executable, *command], cwd=ROOT).returncode:
+            left.append(command[0])
+    if left:
+        print("Not what these scripts write, so run them:", *left, sep="\n", file=sys.stderr)
+    return 1 if left else 0
+
+
 def accepted():
     """The file that says this compiler passed this acceptance test, which takes long and is run once for each pin."""
     files = sorted(path for path in (TREE / "toolchain" / "faults").rglob("*") if path.is_file())
@@ -384,6 +403,7 @@ def ci(arguments):
              ("text", lambda: repository_tool("tools/ci.py", "check", "--base", base)),
              ("tool tests", lambda: repository_tool("tools/test-python.py")),
              ("stubs", stubs),
+             ("written sources", written),
              ("check", lambda: compiler("check", [])),
              *((f"lint {folder}", lambda folder=folder: compiler("lint", [folder])) for folder in packages()),
              *((f"test {folder}", lambda folder=folder: compiler("test", [folder], BLOOD_CPU="generic")) for folder in packages(tests=True)),

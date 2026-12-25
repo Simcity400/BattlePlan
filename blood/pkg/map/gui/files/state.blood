@@ -1,0 +1,279 @@
+/// What a window's code has done to its elements, and the clocks that run in them.
+namespace map.gui.files
+
+/// What the code of a window sets on one of its elements. None leaves what the file says.
+@derive(Copy, Eq)
+pub struct Control {
+    /// The frame, unless `set_frame` or a new sprite has changed it since the last tick.
+    pub frame: Option<i32>
+    pub color: Option<[f32; 4]>
+    pub progress: Option<i32>
+    pub progress_float: Option<i32>
+    /// A picture in the place of the sprite's own.
+    pub texture: Option<Texture>
+    pub stretch: Option<f32>
+    pub offset: Option<[i32; 2]>
+    pub rotation: Option<f32>
+    pub scale: Option<f32>
+    pub clip: Option<[i32; 4]>
+    /// Before which letter the caret of an edit box stands.
+    pub caret: Option<u64>
+    pub position: Option<[i32; 2]>
+    /// The country of a masked shield, by its place in the atlas of flags.
+    pub shield: Option<i32>
+    pub checked: Option<bool>
+    pub enabled: Option<bool>
+    /// Whether flags in its text are named by their whole keys.
+    pub resolved_flags: bool
+    layout_parent: Option<[i32; 2]>
+}
+pub const Control.NONE: Control = Control {
+    frame: .None, color: .None, progress: .None, progress_float: .None, texture: .None, stretch: .None, offset: .None, rotation: .None, scale: .None, clip: .None, caret: .None, position: .None, shield: .None, checked: .None, enabled: .None
+    resolved_flags: false, layout_parent: .None
+}
+
+@derive(Copy, Eq)
+struct Shown { visible: bool, hide: bool, hidden_by_code: bool }
+
+/// A sprite that the code has put in the place of the file's, and the how manieth it is.
+struct Made { name: Vec<u8>, own: Named, setter: SpriteSetter, made: u32 }
+
+/// How far an animation of frames has come.
+@derive(Copy, Eq)
+struct FrameClock { elapsed: f32, playing: bool, frame: Option<i32> }
+
+/// The state that a shader is in, since when, and when it stops changing.
+@derive(Copy, Eq)
+struct StateEffect { state: u32, at: f32, settles: Settles }
+
+/// The clocks of a sprite. They begin anew with another sprite.
+struct Runtime {
+    sprite: Option<SpriteId>
+    made: u32
+    clock: Option<FrameClock>
+    clock_kind: SpriteKind
+    /// How far a pulsing tile has come on its way, from 0 to 1.
+    pulse: Option<f32>
+    hang: Option<str>
+    first_draw: Option<f32>
+    effect: Option<StateEffect>
+    /// For each of its animations: when it was set off, and in which state it was seen last.
+    triggers: Vec<(f32, u32)>
+}
+
+/// A scrollbar of a container that may glide to where it was sent.
+@derive(Copy, Eq)
+struct Smooth {
+    vertical: bool
+    bar: u32
+    slider: u32
+    element: u32
+    state: BarState
+    enabled: bool
+    factor: i64
+    current: i64
+    notified: Option<i32>
+}
+
+/// The scrollbar of a text box.
+struct TextBar {
+    object: u32
+    /// There is nothing to scroll.
+    flag: bool
+    state: PlainState
+    scroll: f32
+}
+
+/// A container as it moves and fades.
+@derive(Copy)
+struct WindowState {
+    parent: [i32; 2]
+    size: content.gui.native.Size
+    frame: Frame
+    show_position: content.gui.native.Position
+    anchored_position: [i32; 2]
+    /// 1 while it appears, 2 while it goes.
+    fade: u8
+    fade_elapsed: f32
+    opacity: f32
+    current: [i32; 2]
+    position: [i32; 2]
+    target: [i32; 2]
+    delta: [f32; 2]
+    elapsed: f32
+    done: bool
+    /// 1 while it moves in, 2 while it moves out.
+    mode: u8
+    kind: content.gui.native.Animation
+    duration: f32
+    hide_children: bool
+    hide_only: bool
+}
+
+/// One object of a window as it stands.
+struct Node {
+    shown: Shown
+    control: Control
+    text: Option<str>
+    grid: Option<GridBounds>
+    made: Option<Made>
+    count: u32
+    /// Whether the code has called since the last tick for a sprite, a frame or a value; and which of these a call has settled.
+    called: bool
+    framed: bool
+    frame_settled: bool
+    progress_settled: bool
+    /// Whether another sprite was made since the last tick.
+    replaced: bool
+    runtime: Runtime
+    /// Its place among the instance's windows and text bars.
+    window: u32
+    bar: u32
+    owned: Vec<(u32, bool)>
+    smooth: Vec<Smooth>
+    /// Of an old scrollbar: whether the icons of its limits have places.
+    placed: [bool; 2]
+    /// For an object that stands alone: its state and since when, as the caller says.
+    told: Option<(u32, f32)>
+}
+fn Node.new(hide: bool) -> Node {
+    Node {
+        shown: Shown { visible: false, hide, hidden_by_code: false }, control: Control.NONE, text: .None, grid: .None, made: .None, count: 0, called: false, framed: false, frame_settled: false, progress_settled: false, replaced: false, runtime: Runtime.new(.None, 0)
+        window: NOTHING, bar: NOTHING, owned: [], smooth: [], placed: [false, false], told: .None
+    }
+}
+fn Node.made_view(node: Node) -> Option<view Made> from { node } { match node.made { .Some(own) => .Some(own), .None => .None } }
+fn Node.text_view(node: Node) -> Option<view str> from { node } { match node.text { .Some(own) => .Some(own), .None => .None } }
+fn Node.made_count(node: Node) -> u32 { if node.made is .Some(own) { own.made } else { 0 } }
+/// The clocks, if they are this sprite's.
+fn Node.runtime_of(node: Node, sprite: SpriteId) -> Option<view Runtime> from { node } {
+    if node.runtime.sprite == .Some(sprite) && node.runtime.made == node.made_count() { .Some(node.runtime) } else { .None }
+}
+fn Runtime.new(sprite: Option<SpriteId>, made: u32) -> Runtime { Runtime { sprite, made, clock: .None, clock_kind: .Plain, pulse: .None, hang: .None, first_draw: .None, effect: .None, triggers: [] } }
+
+/// Lets an animation of frames run on. It can come to a time from which the game never comes back.
+fn FrameClock.update(mut clock: FrameClock, kind: SpriteKind, frames: i32, dt: f32) -> Option<str> {
+    let .FrameAnimated { seconds_per_frame, looping, play_on_show, pause } = kind else { return .None }
+    if !(clock.playing || play_on_show) { return .None }
+    let count = frames.to_u32().to_f32()
+    let duration = max_f32(count * seconds_per_frame, 0.01f32)
+    clock.elapsed += dt
+    if !looping && clock.elapsed > duration {
+        clock.playing = false
+        clock.frame = .Some(frames)
+        return .None
+    }
+    while clock.elapsed > pause + duration {
+        let next = clock.elapsed - (pause + duration)
+        if next >= clock.elapsed { return .Some("a frame-animated sprite's time ${shown_float(clock.elapsed)} exceeds its wrap period ${shown_float(pause + duration)} (duration ${shown_float(duration)} plus pause ${shown_float(pause)}), where wrapping subtracts the period forever: the game hangs") }
+        clock.elapsed = next
+    }
+    clock.frame = .Some(if clock.elapsed < duration { content.parser.truncate_f32(clock.elapsed / duration * count + 1.0f32) } else { 1 })
+    .None
+}
+fn FrameClock.runs(clock: FrameClock, kind: SpriteKind) -> bool { kind is .FrameAnimated { play_on_show, .. } && (clock.playing || play_on_show) }
+fn shown_float(value: f32) -> str {
+    let out = ""
+    game.text.push_display_f32(mut out, value)
+    out
+}
+/// Lets a pulsing tile run on, as far as the game comes back from it.
+fn pulse_update(mut phase: f32, rate: f32, dt: f32) -> Option<str> {
+    phase += dt * rate
+    while phase > 1.0 {
+        let next = phase - 1.0f32
+        if next == phase { return .Some("a cornered tile's pulse phase reached ${shown_float(phase)}, where wrapping subtracts 1 forever: the game hangs") }
+        phase = next
+    }
+    .None
+}
+fn pulse_alpha(phase: f32) -> f32 { 2.0f32 * (if phase > 0.5 { 1.0f32 - phase } else { phase }) }
+
+/// Until when a shader's clock can be trusted at all.
+priv const LONGEST_CLOCK: f32 = 18446744073709551615.0f32
+/// Whether nothing changes any more.
+fn has_settled(settles: shade.Settling, elapsed: f32, clock: f32) -> bool { settles.limit >= LONGEST_CLOCK && settles.reached(elapsed, clock) }
+/// Whether a part's shader still changes what it draws.
+pub fn Shading.changing<P: Pictures>(shading: Shading, pictures: P) -> bool {
+    let .Some(effect) = shading.effect else { return false }
+    match pictures.settles(effect, shading.technique) {
+        .Program(.None) => shading.clocked
+        .Program(.Some(settles)) => shading.clocked && !has_settled(settles, shading.since, max_f32(shading.time.abs(), shading.animation.abs()))
+        .Previous | .Refused => false
+    }
+}
+
+/// The five vectors of an animation that lies over a sprite, or none if it does not show now. `start`: when it was set off, below 0 for never.
+@overflow(wrap)
+fn record_draw(record: AnimationRecord, begun: f32, start: f32, state: u32, size: [i32; 2]) -> Option<AnimationDraw> {
+    let data: view content.gui.native.sprites.AnimationData = record.data
+    let bit = 1u32 << (state & 31)
+    let t = begun
+    if data.trigger_frames != 0 {
+        if start < 0.0 { return .None }
+        t = begun - start
+    }
+    if data.frames != std.u32.MAX && bit & data.frames == 0 { return .None }
+    let time = data.time
+    if !data.looping && t > time { return .None }
+    let (w, h, aw, ah) = (size[0].to_f32(), size[1].to_f32(), record.size[0].to_f32(), record.size[1].to_f32())
+    let scale = [if w >= h { 1.0f32 } else { w / h }, if w >= h { h / w } else { 1.0f32 }, w / aw, h / ah]
+    let ratio = min_f32(w, h) / max_f32(w, h)
+    let turn = 2.0f32 * std.f32.PI
+    let wrapped = if data.looping { remainder(t, data.delay + time) } else { t }
+    let (kind, offset, angle): (f32, f32, f32) = (0.0, 0.0, data.rotation)
+    match data.kind {
+        1 => {
+            let k = h / ah * std.f32.from_bits(0x3fb5_0481)
+            let s = 1.0f32 / ratio
+            let own = if data.looping && data.delay > 0.0 { remainder(t, data.delay + time) } else { t }
+            kind = 1.0
+            offset = own * ((k * s + 1.0f32) / time) - (s + 1.0f32) * 0.5f32 * k
+        }
+        2 | 3 => {
+            let a = turn * clamp_f32(wrapped / time, 0.0, 1.0)
+            kind = 2.0
+            angle = if data.kind == 2 { -a } else { a }
+        }
+        4 => {
+            kind = 3.0
+            offset = turn * clamp_f32(wrapped / time, 0.0, 1.0)
+        }
+        _ => {}
+    }
+    .Some(AnimationDraw {
+        mask: record.mask, picture: record.picture, typed: data.kind >= 1 && data.kind <= 4
+        constants: [[angle, 0.0, 0.0, 0.0], scale, [data.rotation_offset[0], data.rotation_offset[1], data.texture_scale[0], data.texture_scale[1]], [offset, 1.0, kind, data.blend_mode.to_f32()], [if !data.looping || data.delay > 0.0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]]
+    })
+}
+/// The walk leaves angles where their sines belong, so that only who starts it needs the C library.
+fn Layout.turn_animations(mut layout: Layout) needs { sys.maths.C } {
+    for own in mut layout.animations {
+        let (sin, cos) = (sys.maths.C.sin(own.constants[0][0]), sys.maths.C.cos(own.constants[0][0]))
+        own.constants[0] = [cos, -sin, sin, cos]
+        if own.constants[3][2] == 3.0 { own.constants[3][0] = 0.5f32 - 0.5f32 * sys.maths.C.cos(own.constants[3][0]) }
+    }
+}
+/// Rust's `%` of floats: the exact rest with the sign of the first.
+priv fn remainder(a: f32, b: f32) -> f32 { a % b }
+
+/// The animations that lie over a sprite now, at most two.
+fn Sight.animation_records<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, object: u32, sprite: SpriteId, info: SpriteInfo, state: State) -> Span fails { Refusal } {
+    let from = walk.out.animations.len().to_u32()
+    let records = Pictures.animations<P>(sight.pictures, sprite)
+    let node = sight.bound(object)
+    if node is .None || sight.first != 0 { fail refusal(path, .MissingInput, "shows ${sight.sprite_label(sprite)}, whose animation records run on the instance's clock from its first draw: lay it out through its lifecycle Instance") }
+    let (time, triggers): (f32, Option<view Runtime>) = (0.0, .None)
+    if node is .Some(own) && sight.runtime(object, own) is .Some(runtime) {
+        triggers = .Some(runtime)
+        if runtime.first_draw is .Some(first) { time = sight.time - first }
+    }
+    if sight.pointer is .Some(_) && state is .Over(_) | .Down(_) { for record in records { if record.data.trigger_frames != 0 { fail refusal(path, .MissingInput, "shows ${sight.sprite_label(sprite)}, whose trigger records restart when the state changes, and the pointer changed it at a time the bindings do not hold") } } }
+    let bit = 1u32 << (state.number() & 31)
+    for index in 0..records.len() {
+        let start: f32 = if bit & records[index].data.trigger_frames != 0 { 0.0 } else { -1.0 }
+        if triggers is .Some(runtime) && runtime.triggers.len() > 0 { start = if index < runtime.triggers.len() { runtime.triggers[index].0 } else { -1.0 } }
+        if walk.out.animations.len().to_u32() - from < 2 && record_draw(records[index], time, start, state.number(), info.texture) is .Some(drawn) { walk.out.animations.push(drawn) }
+    }
+    Span { from, to: walk.out.animations.len().to_u32() }
+}

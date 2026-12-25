@@ -1,0 +1,234 @@
+/// Icons that stand on the map while the camera moves: laid out for one camera, they are pushed along until they are laid out again.
+namespace map.gui.sprites
+
+/// How far around the picture icons are laid out.
+pub const PAD: f32 = 64.0f32
+/// No icon of a free camera stands higher.
+priv const FREE_ICON_MAX_Y: f32 = 40.0f32
+/// Where an icon goes that the camera has left behind.
+priv const FAR_AWAY: i32 = -100_000
+
+/// Why the icons have to be laid out again.
+@derive(Copy, Eq)
+pub enum NotMoved { NotAMove, PastThePad, Unprojected }
+pub fn NotMoved.why(own: NotMoved) -> str {
+    match own {
+        .NotAMove => "the camera did more than look at another point of the map"
+        .PastThePad => "the camera moved further than the placed view's pad"
+        .Unprojected => "an anchor does not project at both cameras"
+    }
+}
+
+/// What a step moved. Of the icons whose place on the map changes by itself: how many took no step, one of a pixel, of up to four, of more.
+@derive(Copy, Eq)
+pub struct Moved {
+    pub anchors: u64 = 0
+    pub anchors_moved: u64 = 0
+    pub movers: u64 = 0
+    pub movers_still: u64 = 0
+    pub step_max: i32 = 0
+    pub steps: [u64; 4] = [0, 0, 0, 0]
+    pub travel_milli: u64 = 0
+    pub tracked: u64 = 0
+    pub before_samples: u64 = 0
+    pub past_samples: u64 = 0
+}
+
+/// Pushes the icons of a batch along.
+pub struct Shifts {
+    wanted: Vec<[i32; 2]> = []
+    /// How far the camera alone has moved the icon that it moved farthest.
+    pub largest: f32 = 0.0
+}
+pub fn Shifts.new() -> Shifts { Shifts {} }
+
+/// The anchors of each icon's sprites, in their order. They are looked through once for every painting.
+struct IconNumbers {
+    /// An anchor, and where the icon's one before it lies here.
+    all: Vec<(u32, Option<u32>)> = []
+    of: Map<(IconFamily, u64), u32>
+    painting: u64 = std.u64.MAX
+}
+fn IconNumbers.new() -> IconNumbers { IconNumbers { of: Map.new() } }
+fn Batch.number_icons(mut batch: Batch) {
+    if batch.icons.painting == batch.painting { return }
+    batch.icons.of.clear()
+    batch.icons.all.clear()
+    batch.icons.painting = batch.painting
+    let last: ((IconFamily, u64), u32) = ((.Pins, 0), NO_ANCHOR)
+    for quad in batch.now.quads {
+        if quad.anchor == NO_ANCHOR { continue }
+        let own = ((batch.now.anchors[quad.anchor.to_u64()].family, quad.layer / CHILD_SLOTS.to_u64()), quad.anchor)
+        if own == last { continue }
+        batch.icons.all.push((own.1, batch.icons.of.get_cloned(own.0)))
+        batch.icons.of.insert(own.0, (batch.icons.all.len() - 1).to_u32())
+        last = own
+    }
+}
+fn Batch.last_of(batch: Batch, family: IconFamily, layer: u64) -> Option<u32> { batch.icons.of.get_cloned((family, layer / CHILD_SLOTS.to_u64())) }
+
+/// Whether the icons were moved since they were painted, if only by nothing.
+pub fn Batch.is_pushed(batch: Batch) -> bool { !batch.pushed.is_empty() }
+
+/// How far the icon under a layer has been pushed, for what lies under the pointer.
+pub fn Batch.push_of(batch: Batch, family: IconFamily, layer: u64) -> Option<[i32; 2]> {
+    if batch.pushed.is_empty() { return .None }
+    let (anchor, _) = batch.icons.all[batch.last_of(family, layer)?.to_u64()]
+    if anchor.to_u64() < batch.pushed.len() { .Some(batch.pushed[anchor.to_u64()]) } else { .None }
+}
+
+/// Two cameras over one picture: the one that the icons were laid out for, and the one of this frame.
+@derive(Copy)
+pub struct CameraMove {
+    pub placed: map.base.Camera
+    pub camera: map.base.Camera
+    pub viewport: [u32; 2]
+    /// The picture's size in pixels of the interface.
+    pub extent: [i32; 2]
+    pub head: Head
+    /// Whether icons may stay while the camera also changes its height, or a free one turns.
+    pub allow_zoom: bool
+}
+
+/// Pushes the sprites of a batch to where their anchors stand for the camera of `step`. When it fails nothing was moved.
+pub fn Shifts.move_to(mut shifts: Shifts, mut batch: Batch, step: CameraMove) -> Moved needs { sys.maths.C } fails { NotMoved } {
+    let (placed, camera, extent) = (step.placed, step.camera, step.extent)
+    let is_free = placed.is_free() && camera.is_free()
+    let allowed = if !step.allow_zoom { moved_over_the_map(placed, camera) } else if is_free { free_moved(placed, camera) } else { zoomed_over_the_map(placed, camera) }
+    if !allowed { fail .NotAMove }
+    let was = placed.view_projection(step.viewport)
+    let now = camera.view_projection(step.viewport)
+    let zooms = step.allow_zoom && placed.height != camera.height
+    let (elevated, pad) = (false, PAD)
+    if step.allow_zoom && is_free {
+        pad = std.f32.INFINITY
+        if placed != camera {
+            let .Some(near) = free_covered(placed, was, camera, step.viewport, extent) else { fail .PastThePad }
+            elevated = near
+        }
+    } else if zooms {
+        if !zoom_covered(placed, camera, step.viewport, extent) { fail .PastThePad }
+        pad = PAD * 3.0f32
+    }
+    let moved = Moved { anchors: batch.now.anchors.len() }
+    let largest = 0.0f32
+    shifts.wanted.clear()
+    for at in 0..batch.now.anchors.len() {
+        let anchor = batch.now.anchors[at]
+        if step.allow_zoom && is_free {
+            if elevated && anchor.world[1] > FREE_ICON_MAX_Y || (placed.icon_distance(anchor.world) < anchor.cutoff) != (camera.icon_distance(anchor.world) < anchor.cutoff) { fail .PastThePad }
+        } else if zooms && (placed.height <= anchor.cutoff) != (camera.height <= anchor.cutoff) { fail .PastThePad }
+        let there = batch.stands(anchor, step.head)
+        let found = moved_by(step, was, now, anchor, there)
+        let .Some(own) = found else {
+            shifts.wanted.push([FAR_AWAY, FAR_AWAY])
+            continue
+        }
+        largest = largest.max(own.by_the_camera[0].hypot(own.by_the_camera[1]))
+        if largest > pad { fail .PastThePad }
+        let moves = own.step[0] != 0.0f32 || own.step[1] != 0.0f32
+        if moves { moved.movers += 1 }
+        let before = batch.pushed_by(at.to_u32())
+        let by = std.num.max((own.whole[0] - before[0]).abs(), (own.whole[1] - before[1]).abs())
+        moved.step_max = std.num.max(moved.step_max, by)
+        if anchor.moves is .Some(_) {
+            moved.tracked += 1
+            if by == 0 && moves { moved.movers_still += 1 }
+            if by != 0 || moves { moved.steps[if by == 0 { 0 } else if by == 1 { 1 } else if by <= 4 { 2 } else { 3 }] += 1 }
+            moved.travel_milli += ((own.whole[0] - before[0]).to_f32().hypot((own.whole[1] - before[1]).to_f32()) * 1000.0f32).to_u64()
+            match batch.outside(anchor, step.head) {
+                -1 => moved.before_samples += 1
+                1 => moved.past_samples += 1
+                _ => ()
+            }
+        }
+        shifts.wanted.push(own.whole)
+    }
+    for at in 0..shifts.wanted.len() { if shifts.wanted[at] != batch.pushed_by(at.to_u32()) { moved.anchors_moved += 1 } }
+    if moved.anchors_moved > 0 { batch.moves += 1 }
+    std.mem.swap(mut batch.pushed, mut shifts.wanted)
+    batch.number_icons()
+    shifts.largest = largest
+    moved
+}
+
+priv fn moved_over_the_map(placed: map.base.Camera, camera: map.base.Camera) -> bool { !placed.is_free() && !camera.is_free() && placed == map.base.Camera { center: placed.center, ..camera } }
+priv fn zoomed_over_the_map(placed: map.base.Camera, camera: map.base.Camera) -> bool {
+    !placed.is_free() && !camera.is_free() && placed.map == camera.map && placed.defines == camera.defines && (camera.height - placed.height).abs() <= placed.height.max(1.0f32) * 0.25f32
+}
+priv fn free_moved(placed: map.base.Camera, camera: map.base.Camera) -> bool {
+    let .Some(a) = placed.free() else { return false }
+    let .Some(b) = camera.free() else { return false }
+    if placed.map != camera.map || placed.defines != camera.defines || (a.lens.fov_y - b.lens.fov_y).abs() > 0.20f32 || camera.object_range() > placed.object_range() + 1e-3f32 { return false }
+    let (one, other) = (placed.eye(), camera.eye())
+    one[0] == other[0] && one[1] == other[1] && one[2] == other[2]
+}
+
+priv fn pixels(size: [u32; 2]) -> [f32; 2] { [std.num.max(size[0], 1).to_f32(), std.num.max(size[1], 1).to_f32()] }
+priv fn units(size: [i32; 2]) -> [f32; 2] { [std.num.max(size[0], 1).to_f32(), std.num.max(size[1], 1).to_f32()] }
+/// Whether a point lies outside the picture and the room around it that icons were laid out in.
+priv fn beyond(at: [f32; 2], room: [f32; 2]) -> bool {
+    let margin = PAD * 0.75f32
+    !at[0].is_finite() || !at[1].is_finite() || at[0] < -margin || at[0] > room[0] + margin || at[1] < -margin || at[1] > room[1] + margin
+}
+
+/// Whether the icons laid out for a free camera hold all that another one sees; then whether that one flies above all icons.
+priv fn free_covered(placed: map.base.Camera, matrix: [[f32; 4]; 4], camera: map.base.Camera, viewport: [u32; 2], extent: [i32; 2]) -> Option<bool> needs { sys.maths.C } {
+    let side = pixels(viewport)
+    let room = units(extent)
+    let eye = camera.eye()
+    let forward = camera.free()?.forward()
+    let near_plane = (camera.lens().near * 0.5f32).max(1e-3f32)
+    let elevated = eye[1] > FREE_ICON_MAX_Y + near_plane
+    let half = (placed.map.x().to_i32() / 2).to_f32()
+    let least = placed.lens().near * 0.5f32
+    let corners: [[f32; 2]; 4] = [[0.0, 0.0], [side[0], 0.0], [0.0, side[1]], [side[0], side[1]]]
+    for corner in corners {
+        let direction = camera.ray(corner, viewport)
+        let along = (direction[0] * forward[0] + direction[1] * forward[1] + direction[2] * forward[2]).max(1e-3f32)
+        let near = if elevated { (eye[1] - FREE_ICON_MAX_Y).max(near_plane) } else { near_plane / along }
+        let far = camera.object_range().max(near + 1.0f32)
+        let ends: [f32; 2] = [near, far]
+        for distance in ends {
+            let world: [f32; 3] = [eye[0] + direction[0] * distance, eye[1] + direction[1] * distance, eye[2] + direction[2] * distance]
+            if half > 0.0f32 && ((world[0] - placed.center[0]).abs() >= half || (world[0] - camera.center[0]).abs() >= half) { return .None }
+            let w = world[0] * matrix[0][3] + world[1] * matrix[1][3] + world[2] * matrix[2][3] + matrix[3][3]
+            if !w.is_finite() || w <= least { return .None }
+            if beyond(map.base.project_map_icon_matrix(matrix, world, extent).position, room) { return .None }
+        }
+    }
+    .Some(elevated)
+}
+
+/// Whether the icons laid out for one height hold all that a camera at another sees.
+priv fn zoom_covered(placed: map.base.Camera, camera: map.base.Camera, viewport: [u32; 2], extent: [i32; 2]) -> bool needs { sys.maths.C } {
+    let side = pixels(viewport)
+    let room = units(extent)
+    let margin = PAD * 0.75f32
+    let corners: [[f32; 2]; 4] = [[0.0, 0.0], [side[0], 0.0], [0.0, side[1]], [side[0], side[1]]]
+    for corner in corners {
+        let .Some(ground) = camera.unproject_ground(corner, viewport) else { return false }
+        let .Some(at) = placed.project_wrapped([ground[0], map.base.WATER_HEIGHT, ground[1]], viewport) else { return false }
+        let (x, y) = (at[0] * (room[0] / side[0]), at[1] * (room[1] / side[1]))
+        if x < -margin || x > room[0] + margin || y < -margin || y > room[1] + margin { return false }
+    }
+    true
+}
+
+/// How far an anchor has moved in the picture, how far of it by the camera alone, and in whole pixels.
+@derive(Copy)
+priv struct AnchorStep { step: [f32; 2], by_the_camera: [f32; 2], whole: [i32; 2] }
+priv fn moved_by(step: CameraMove, was: [[f32; 4]; 4], now: [[f32; 4]; 4], anchor: IconAnchor, there: [f32; 3]) -> Option<AnchorStep> {
+    let from = step.placed.project_map_icon_with(was, anchor.world, step.extent)?.position
+    let standing = step.camera.project_map_icon_with(now, anchor.world, step.extent)?.position
+    let to = if anchor.moves is .Some(_) { step.camera.project_map_icon_with(now, there, step.extent)?.position } else { standing }
+    let own = AnchorStep { step: [to[0] - from[0], to[1] - from[1]], by_the_camera: [standing[0] - from[0], standing[1] - from[1]], whole: [whole(to[0]) - whole(from[0]), whole(to[1]) - whole(from[1])] }
+    if !own.step[0].is_finite() || !own.step[1].is_finite() || !own.by_the_camera[0].is_finite() || !own.by_the_camera[1].is_finite() { return .None }
+    .Some(own)
+}
+
+/// The game's own rounding: halves away from zero, and 0 for what no number of pixels can be.
+priv fn whole(value: f32) -> i32 {
+    let own = if value >= 0.0f32 { value + 0.5f32 } else { value - 0.5f32 }
+    if own.is_finite() && own >= -2_147_483_648.0f32 && own < 2_147_483_648.0f32 { own.to_i32() } else { 0 }
+}

@@ -40,7 +40,7 @@ case = "vectors"
 line = "damaged rows; no recording of the comparison has one"
 lines = 0
 shown = "pkg/record/derive/frame/frame_tests.blood: a damaged value refuses its row and everything made of the whole table, and no other row"
-reason = "The Rust app refuses a whole table for one nested value that can't be decoded. Ours refuses by name every answer that touches the row, among them every list, sum and count over the table, and gives the other rows. So more of a damaged recording can be read, and nothing is left out without a sign"
+reason = "The Rust app refuses a whole table for one nested value that can't be decoded. Ours refuses by name every answer that touches the row, among them every list, sum and count over the table, and gives the other rows. An answer that looks at other columns alone does not meet it. So more of a damaged recording can be read, and nothing is left out without a sign"
 approved = true
 agreed = "the lead, 2026-12-24, 19:48: agreed, if a sum, a count or a list over the table is refused too"
 

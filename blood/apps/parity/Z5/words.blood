@@ -9,13 +9,15 @@ priv fn meaning<T: std.Copy>(known: [(str, T)], word: str) -> T fails { UnknownW
     fail UnknownWord { word: word.clone() }
 }
 
-priv const TEXTURE_FORMATS: [(str, wgpu.TextureFormat); 14] = [
+priv const TEXTURE_FORMATS: [(str, wgpu.TextureFormat); 17] = [
+    ("r16float", .R16Float), ("r32float", .R32Float), ("bc2-rgba-unorm", .Bc2RgbaUnorm)
     ("r8unorm", .R8Unorm), ("rgba8unorm", .Rgba8Unorm), ("rgba8unorm-srgb", .Rgba8UnormSrgb), ("bgra8unorm", .Bgra8Unorm)
     ("bgra8unorm-srgb", .Bgra8UnormSrgb), ("rgba16float", .Rgba16Float), ("rgba32float", .Rgba32Float), ("depth24plus-stencil8", .Depth24PlusStencil8)
     ("bc1-rgba-unorm", .Bc1RgbaUnorm), ("bc1-rgba-unorm-srgb", .Bc1RgbaUnormSrgb), ("bc3-rgba-unorm", .Bc3RgbaUnorm), ("bc3-rgba-unorm-srgb", .Bc3RgbaUnormSrgb)
     ("bc7-rgba-unorm", .Bc7RgbaUnorm), ("bc7-rgba-unorm-srgb", .Bc7RgbaUnormSrgb)
 ]
-priv const VERTEX_FORMATS: [(str, wgpu.VertexFormat); 6] = [
+priv const VERTEX_FORMATS: [(str, wgpu.VertexFormat); 8] = [
+    ("uint8x4", .Uint8x4), ("uint32", .Uint32)
     ("sint16x2", .Sint16x2), ("sint16x4", .Sint16x4), ("float32", .Float32), ("float32x2", .Float32x2)
     ("float32x3", .Float32x3), ("float32x4", .Float32x4)
 ]

@@ -1,0 +1,289 @@
+/// The table around the map, what always stands on the ground, like the Great Wall, and the birds and whales that come and go. Impacts
+/// and explosions are drawn from the same entities.
+namespace map.models
+
+pub struct Table {
+    pub library: Library
+    pub art: Art
+    kinds: Vec<Lasting>
+    things: Vec<Thing>
+    /// The map in sixteen boxes. What stands in one comes when the camera sees it.
+    boxes: Vec<([f32; 3], [f32; 3])>
+    /// The entity of each kind of impact.
+    impacts: [Option<u32>; 4]
+}
+
+/// How long the things of a kind stay in seconds, and how many of them at most.
+@derive(Copy)
+priv struct Lasting { duration: f32, max_visible: i32 }
+@derive(Copy)
+priv struct Thing {
+    kind: u32
+    model: u32
+    instance: Instance
+    box: Option<u32>
+    is_rim: bool
+}
+
+/// The entities of the table's rim. A camera that flies freely does not see it.
+priv const RIM: [str; 3] = ["frame_border_entity", "frame_border_bottom_entity", "frame_border_logo_entity"]
+priv const LABEL: str = "map frame"
+
+pub fn Table.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Table needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let made = basis.layers().artwork(LABEL) { stack => try read_table(basis, stack) }
+    match move made {
+        .Ok(read) => {
+            let (table, said) = read
+            for line in said { notes.push(line.clone()) }
+            let every = [at.to_u32() for at in 0..table.library.models.len()]
+            let art = Art {}
+            art.bring(mut table.library, basis.layers().presentation(), basis.decode, given.card, mut uploads, LABEL, every)?
+            table.art = move art
+            table
+        }
+        .Err(failure) => fail failure
+    }
+}
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn Table.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let basis = given.basis
+    let made = basis.layers().artwork(LABEL) { stack => try read_table(basis, stack) }
+    match move made {
+        .Ok(read) => read.0.library.programs(.Plain)
+        .Err(failure) => fail failure
+    }
+}
+
+/// Gives back what it holds on the card.
+pub fn Table.release(part: Table) needs { wgpu.Gpu } { part.art.release() }
+
+/// The table without a card, and what is to be said of it.
+pub fn read_table(basis: map.world.Basis, stack: content.layers.Layers) -> (Table, Vec<str>) needs { map.world.Loading } fails { content.Failure } {
+    let notes: Vec<str> = []
+    let (types, refused_scripts) = content.map.ambient.read(stack, basis.names.names)?
+    for note in refused_scripts { notes.push("Map frame ambient objects: $note") }
+    let shelf = Shelf.of(basis, stack)?
+    let descriptors = shelf.models.roster.lookup()
+    for line in shelf.models.roster.unreadable { notes.push("Map frame descriptor unavailable: $line") }
+    let conditions = conditions_of(types, basis, stack)?
+    let (candidates, refused): (Vec<(str, Thing)>, Vec<str>) = ([], [])
+    let boxes = boxes_of([basis.bitmaps.heights.width, basis.bitmaps.heights.height])
+    let names: Vec<str> = []
+    for number in 0..types.len() {
+        let kind: view content.map.ambient.AmbientObjectType = types[number]
+        let reason: Option<str> = .None
+        match conditions[number] {
+            .Ok(holds) => {
+                if !holds { continue }
+                if !is_registered(descriptors, kind.entity) { reason = .Some("no entity or mesh declaration") }
+            }
+            .Err(why) => reason = .Some(why.clone())
+        }
+        for object in kind.objects {
+            let box: Option<u32> = .None
+            if !object.always_queued && std.slice.find_index(boxes, { own => is_in(own, object.position) }) is .Some(at) { box = .Some(at.to_u32()) }
+            let why = reason.clone()
+            if why is .None && !object.always_queued && box is .None { why = .Some("placement outside native ambient buckets") }
+            if why is .Some(told) {
+                refused.push("${kind.entity} / ${object.name} ($told)")
+                continue
+            }
+            let position = object.position
+            if !kind.always_visible { position[1] = position[1] + ground_height(basis.bitmaps.heights, object.position) }
+            let instance = Instance {
+                position, rotation: object.rotation[1] / 360.0f32 * std.f32.from_bits(0x40c90fdb), scale: kind.scale, play: if kind.use_animation { .AmbientIdle } else { .Default }
+                seed: candidates.len().to_u32() ^ 0x414d4249
+            }
+            candidates.push((kind.entity.clone(), Thing { kind: number.to_u32(), model: 0, instance, box, is_rim: is_rim(kind.entity) }))
+            names.push(kind.entity.clone())
+        }
+    }
+    for effect in EFFECTS { if is_registered(descriptors, effect.entity()) { names.push(effect.entity()) } }
+    let library = Library.new()
+    library.add(shelf, names, mut notes)?
+    let impacts: [Option<u32>; 4] = [.None, .None, .None, .None]
+    for at in 0..EFFECTS.len() {
+        impacts[at] = library.place(EFFECTS[at].entity())
+        if impacts[at] is .None { notes.push("Impact effect entity ${EFFECTS[at].entity()} is not available: its impacts have no effect") }
+    }
+    let things: Vec<Thing> = []
+    for (name, thing) in candidates { if library.place(name) is .Some(model) { things.push(Thing { model, ..thing }) } else { refused.push("$name (actor resources failed to load)") } }
+    if !refused.is_empty() { notes.push("Map shader map frame: ${refused.len()} unsupported ambient placements: ${std.text.join(refused, ", ")}") }
+    if std.slice.any(things, { thing => thing.instance.play != .Stopped }) { notes.push("Ambient animation and particle clocks start at viewer observation; native historical populations, RNG and process-clock phase are not recorded.") }
+    let kinds = [Lasting { duration: kind.duration, max_visible: kind.max_visible } for kind in types]
+    (Table { library: move library, art: Art {}, kinds, things, boxes, impacts }, notes)
+}
+
+priv fn is_rim(entity: str) -> bool { std.slice.any(RIM, { own => own == entity }) }
+priv fn is_registered(descriptors: content.map.mesh.descriptors.DescriptorView, name: str) -> bool { descriptors.has_entity(name) || descriptors.meshes.contains(name) }
+
+/// By kind whether the game would show it: a DLC decides. Nothing recorded is asked.
+priv fn conditions_of(types: Vec<content.map.ambient.AmbientObjectType>, basis: map.world.Basis, stack: content.layers.Layers) -> Vec<Result<bool, str>> needs { map.world.Loading } fails { content.Failure } {
+    let out: Vec<Result<bool, str>> = [Result<bool, str>.Ok(true) for _ in types]
+    if !std.slice.any(types, { kind => kind.dlc is .Some(_) }) { return out }
+    let facts = script.triggers.Facts.none()
+    facts.dlcs = basis.layers().dlc_names()?
+    let rows = script.triggers.Rows.empty(0)
+    for table in script.triggers.TABLES { rows.set_state(table, .Unavailable { reason: "no recording is supplied for this content-only check" }) }
+    let world = script.triggers.World.of(move rows)
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts, words: stack.words(), battle: .None, code }
+    let evaluator = script.triggers.Evaluator.new()
+    for at in 0..types.len() {
+        let .Some(items) = types[at].dlc else { continue }
+        let answer = evaluator.evaluate(given, items, script.triggers.Scopes.empty())
+        match (try answer.decided()) {
+            .Ok(holds) => out[at] = .Ok(holds)
+            .Err(failure) => out[at] = .Err(failure.message.clone())
+        }
+    }
+    out
+}
+
+/// The map in four times four, with those at its edge reaching beyond it.
+priv fn boxes_of(size: [u32; 2]) -> Vec<([f32; 3], [f32; 3])> {
+    let (dx, dz) = ((size[0] / 4).to_f32(), (size[1] / 4).to_f32())
+    let out: Vec<([f32; 3], [f32; 3])> = []
+    for z in 0u32..4 { for x in 0u32..4 {
+        let low: [f32; 3] = [if x == 0 { -dx } else { x.to_f32() * dx }, -100.0f32, if z == 0 { -dz } else { z.to_f32() * dz }]
+        let high: [f32; 3] = [if x == 3 { size[0].to_f32() + dx } else { (x + 1).to_f32() * dx }, 1000.0f32, if z == 3 { size[1].to_f32() + dz } else { (z + 1).to_f32() * dz }]
+        out.push((low, high))
+    } }
+    out
+}
+priv fn is_in(box: ([f32; 3], [f32; 3]), at: [f32; 3]) -> bool {
+    for axis in 0u64..3 { if !(box.0[axis] <= at[axis] && at[axis] <= box.1[axis]) { return false } }
+    true
+}
+priv fn ground_height(heights: content.image.Indexed, at: [f32; 3]) -> f32 {
+    let (width, height) = (heights.width.to_i32(), heights.height.to_i32())
+    let x = std.num.clamp((at[0] + 0.5f32).to_i32(), 0, width - 1).to_u64()
+    let z = std.num.clamp((at[2] + 0.5f32).to_i32(), 0, height - 1).to_u64()
+    (heights.indices[(heights.height.to_u64() - 1 - z) * heights.width.to_u64() + x].to_f32() * 0.1f32).max(9.5f32)
+}
+
+/// Which of its things a person wants to see.
+@derive(Copy, Eq)
+pub struct TableOptions {
+    pub table: bool = true
+    pub nuclear: bool = true
+    pub bombardment: bool = true
+    pub missiles: bool = true
+}
+fn TableOptions.shows(options: TableOptions, effect: Effect) -> bool {
+    match effect {
+        .CriticalBombardment => options.bombardment
+        .MissileExplosion => options.missiles
+        .Nuclear | .Thermonuclear => options.nuclear
+    }
+}
+
+/// A thing that is there now.
+@derive(Copy)
+priv struct Active { thing: u32, remaining: f32, epoch: u32, last: Option<f32> }
+
+/// The table and the impacts as one view shows them.
+pub struct TableShown {
+    pub crowd: Crowd = Crowd {}
+    pub strikes: StrikesShown = StrikesShown {}
+    active: Vec<Active> = []
+    is_active: Vec<bool> = []
+    counters: Vec<i32> = []
+    last: Option<f32> = .None
+    epoch: u32 = 0
+    revision: u64 = 0
+    /// What the crowd was placed for: the things, what a person wants to see, and whether the rim is seen.
+    pushed: Option<(u64, bool, bool)> = .None
+    clocks: Clocks = Clocks {}
+    placed: Vec<Placed> = []
+    hidden: Vec<ActorKey> = []
+}
+
+/// The side of the squares by which the table's figures are left out.
+priv const TILE: f32 = 256.0f32
+
+/// Moves everything on to `time`, the clock of the pictures. What the hour brings goes to `strikes.receive` before.
+pub fn TableShown.advance(mut shown: TableShown, table: Table, camera: map.base.Camera, size: [u32; 2], time: f32, options: TableOptions) needs { sys.maths.C } {
+    let admission = map.base.Admission.new(camera, size)
+    shown.placed.clear()
+    shown.strikes.advance(table, shown.crowd, camera, admission, time, mut shown.placed, mut shown.clocks)
+    shown.come_and_go(table, admission, time)
+    let sees_rim = !camera.is_free()
+    let has_impacts = !shown.placed.is_empty()
+    let state: Option<(u64, bool, bool)> = .Some((shown.revision, options.table, sees_rim))
+    if has_impacts || shown.pushed != state {
+        shown.pushed = if has_impacts { .None } else { state }
+        // The things come before the impacts.
+        let impacts = shown.placed.len()
+        for own in shown.active {
+            let thing = table.things[own.thing.to_u64()]
+            if thing.is_rim && !sees_rim { continue }
+            shown.placed.push(Placed { model: thing.model, instance: Instance { epoch: own.epoch, ..thing.instance } })
+        }
+        shown.hidden.clear()
+        if !options.table { for at in impacts..shown.placed.len() { shown.hidden.push(shown.placed[at].key()) } }
+        for at in 0..impacts { if shown.strikes.effect(table, shown.placed[at].key()) is .Some(effect) && !options.shows(effect) { shown.hidden.push(shown.placed[at].key()) } }
+        let ordered = [shown.placed[(at + impacts) % shown.placed.len()] for at in 0..shown.placed.len()]
+        shown.crowd.hide(shown.hidden)
+        shown.crowd.place(table.library, ordered, TILE)
+    }
+    shown.crowd.animate(table.library, shown.clocks, time, .None, [0.0f32])
+}
+
+/// Lets things come where the camera looks, and go when their time is over.
+priv fn TableShown.come_and_go(mut shown: TableShown, table: Table, admission: map.base.Admission, time: f32) {
+    if shown.is_active.len() != table.things.len() {
+        shown.is_active = Vec.filled(table.things.len(), false)
+        shown.active.clear()
+    }
+    if shown.counters.len() != table.kinds.len() { shown.counters = Vec.filled(table.kinds.len(), 0i32) }
+    let changed = false
+    if shown.last is .Some(before) && time < before {
+        changed = !shown.active.is_empty()
+        shown.active.clear()
+        for at in 0..shown.is_active.len() { shown.is_active[at] = false }
+        for at in 0..shown.counters.len() { shown.counters[at] = 0 }
+        shown.epoch = 0
+    }
+    shown.last = .Some(time)
+    // Box by box, and those that are always there behind them.
+    for number in 0..table.boxes.len() + 1 {
+        let own: Option<u32> = if number < table.boxes.len() { .Some(number.to_u32()) } else { .None }
+        if number < table.boxes.len() && !admission.admits_box(table.boxes[number].0, table.boxes[number].1) { continue }
+        for at in 0..table.things.len() {
+            if table.things[at].box != own || shown.is_active[at] { continue }
+            let kind = table.things[at].kind.to_u64()
+            let lasting = table.kinds[kind]
+            if lasting.max_visible > 0 && shown.counters[kind] > lasting.max_visible { continue }
+            shown.counters[kind] = std.num.max(shown.counters[kind] - 1, 0)
+            shown.epoch = shown.epoch.wrapping_add(1)
+            shown.is_active[at] = true
+            shown.active.push(Active { thing: at.to_u32(), remaining: lasting.duration, epoch: shown.epoch, last: .None })
+            changed = true
+        }
+    }
+    let at: u64 = 0
+    while at < shown.active.len() {
+        let own = shown.active[at]
+        if own.remaining > 0.0f32 { own.remaining = own.remaining - (time - (own.last ?? time)) }
+        own.last = .Some(time)
+        shown.active[at] = own
+        let kind = table.things[own.thing.to_u64()].kind.to_u64()
+        if table.kinds[kind].duration > 0.0f32 && own.remaining <= 0.0f32 {
+            // The last one takes its place.
+            shown.active[at] = shown.active[shown.active.len() - 1]
+            shown.active.truncate(shown.active.len() - 1)
+            shown.is_active[own.thing.to_u64()] = false
+            shown.counters[kind] = shown.counters[kind].wrapping_add(1)
+            changed = true
+        } else {
+            at += 1
+        }
+    }
+    if changed { shown.revision = shown.revision.wrapping_add(1) }
+}
+
+/// Another recording, or a jump that nothing outlives.
+pub fn TableShown.restart(mut shown: TableShown) { shown.crowd.restart() }

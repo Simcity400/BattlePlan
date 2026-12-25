@@ -1,0 +1,244 @@
+/// The interface's pictures on the card. Pictures of one shape lie in one texture as its layers, so that sprites with different pictures
+/// go into one draw.
+namespace map.gui.sprites
+
+/// Pictures that are read one by one have numbers from here on, behind all that were read together: of two plain sprites in one layer the one
+/// with the lower number is painted first.
+const LATER_PICTURES: u32 = 0x4000_0000
+
+/// In what was read and has not arrived yet, pictures are numbered from here on. No picture on the card has such a number. `Art.take` gives them
+/// their own: a portrait or a page of flags may have come onto the card since they were read.
+const ARRIVING_PICTURES: u32 = 0x8000_0000
+
+/// Which picture of its delivery it is, for one that has not arrived yet.
+fn place_in_delivery(picture: map.gui.files.PictureId) -> Option<u64> {
+    if picture.at < ARRIVING_PICTURES || picture == map.gui.files.PictureId.NONE || picture == map.gui.files.PictureId.WHITE { .None } else { .Some((picture.at - ARRIVING_PICTURES).to_u64()) }
+}
+/// Its number on the card, where the first picture of its delivery gets the number `begin`.
+fn numbered(picture: map.gui.files.PictureId, begin: u32) -> map.gui.files.PictureId { if place_in_delivery(picture) is .Some(at) { map.gui.files.PictureId { at: begin + at.to_u32() } } else { picture } }
+
+@derive(Copy, Eq)
+struct Stack {
+    texture: wgpu.Texture
+    /// All its layers.
+    view_: wgpu.TextureView
+    /// What the view gives.
+    format: wgpu.TextureFormat
+    mips: u32
+    layers: u32
+    /// How many of them still hold a picture that somebody knows.
+    used: u32
+    bytes: u64
+}
+
+@derive(Copy, Eq)
+struct Place { stack: u32, layer: u32 }
+
+struct CardPictures {
+    stacks: Vec<Option<Stack>> = []
+    first: Vec<Option<Place>> = []
+    later: Vec<Option<Place>> = []
+    /// Two pictures of one texel: nothing, and white.
+    fixed: Vec<Place> = []
+    /// How many pictures of the map were drawn, and behind that for each of `later` how many it was when one of them last showed it:
+    /// `Painter.fill` notes it, `Shelf` lets go by it.
+    drawn: Vec<std.sync.Atomic<u64>>
+}
+fn CardPictures.new() -> CardPictures { CardPictures { drawn: [std.sync.Atomic.new(0u64)] } }
+
+fn CardPictures.push_later(mut pictures: CardPictures, place: Option<Place>) {
+    pictures.later.push(place)
+    pictures.drawn.push(std.sync.Atomic.new(0u64))
+}
+/// Notes that the picture of the map which is worked out now shows one of `later`. False if that was noted already.
+fn CardPictures.note_drawn(pictures: CardPictures, later: u64) -> bool {
+    let now = read_count(pictures.drawn[0]) + 1
+    swapped(pictures.drawn[later + 1], now) != now
+}
+fn CardPictures.end_frame(pictures: CardPictures) { let _ = swapped(pictures.drawn[0], read_count(pictures.drawn[0]) + 1) }
+/// How many pictures of the map were drawn since one showed it, that one counted: 1 while it is seen.
+fn CardPictures.unseen_for(pictures: CardPictures, picture: map.gui.files.PictureId) -> u64 { read_count(pictures.drawn[0]) + 1 - read_count(pictures.drawn[(picture.at - LATER_PICTURES).to_u64() + 1]) }
+priv fn read_count(cell: std.sync.Atomic<u64>) -> u64 { cell.load(.Relaxed) }
+priv fn swapped(cell: std.sync.Atomic<u64>, value: u64) -> u64 { cell.swap(value, .Relaxed) }
+
+fn CardPictures.place(pictures: CardPictures, picture: map.gui.files.PictureId) -> Option<Place> {
+    if picture == map.gui.files.PictureId.NONE { return .Some(pictures.fixed[0]) }
+    if picture == map.gui.files.PictureId.WHITE { return .Some(pictures.fixed[1]) }
+    if picture.at >= LATER_PICTURES {
+        let at = (picture.at - LATER_PICTURES).to_u64()
+        return if at < pictures.later.len() { pictures.later[at] } else { .None }
+    }
+    if picture.at.to_u64() < pictures.first.len() { pictures.first[picture.at.to_u64()] } else { .None }
+}
+
+fn CardPictures.stack(pictures: CardPictures, place: Place) -> Option<Stack> { pictures.stacks[place.stack.to_u64()] }
+
+/// The stack of a picture, or that of the picture of nothing, which is always there.
+fn CardPictures.shown_stack(pictures: CardPictures, place: Place) -> Stack {
+    if pictures.stack(place) is .Some(own) { return own }
+    assert place != pictures.fixed[0]
+    pictures.shown_stack(pictures.fixed[0])
+}
+
+/// Which pictures can lie in one texture.
+@derive(Copy, Eq)
+priv struct Shape { width: u32, height: u32, mips: u32, format: wgpu.TextureFormat, unpacks: bool }
+
+/// One layer with all its sizes.
+priv fn Shape.bytes(shape: Shape) -> u64 {
+    let (unit, side) = shape.format.block() ?? (4, 1)
+    let sum: u64 = 0
+    for level in 0..shape.mips {
+        let (width, height) = (std.num.max(shape.width >> level, 1), std.num.max(shape.height >> level, 1))
+        sum += ((width + side - 1) / side).to_u64() * ((height + side - 1) / side).to_u64() * unit.to_u64()
+    }
+    sum
+}
+
+priv fn shape_of(label: str, picture: content.image.Texture, card: wgpu.Card) -> Shape fails { content.Failure } {
+    map.base.check_picture(label, picture, .Linear)?
+    if picture.faces != 1 { fail content.Failure.invalid("$label has ${picture.faces} faces") }
+    if picture.width > card.limits.texture_side || picture.height > card.limits.texture_side { fail content.Failure.invalid("$label: ${picture.width}x${picture.height} exceeds the device texture extent") }
+    let unpacks = picture.format.block_bytes() is .Some(_) && (picture.width % 4 != 0 || picture.height % 4 != 0)
+    Shape { width: picture.width, height: picture.height, mips: picture.mips[0].len().to_u32(), format: if unpacks { .Rgba8Unorm } else { map.base.format_of(picture.format, .Linear)? }, unpacks }
+}
+
+/// Pictures on the card that nobody knows yet: `CardPictures.take` gives them their numbers.
+struct NewPictures { stacks: Vec<Stack> = [], places: Vec<Place> = [] }
+
+fn NewPictures.put(card: wgpu.Card, mut uploads: map.base.Uploads, own: Vec<content.image.Texture>) -> NewPictures needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let shapes: Vec<(Shape, Vec<u64>)> = []
+    for at in 0..own.len() {
+        let shape = shape_of("map icon $at", own[at], card)?
+        if std.slice.find_index(shapes, { one => one.0 == shape }) is .Some(group) { shapes[group].1.push(at) } else { shapes.push((shape, [at])) }
+    }
+    let out = NewPictures { places: Vec.filled(own.len(), Place { stack: 0, layer: 0 }) }
+    errdefer out.release()
+    for (shape, members) in shapes { out.put_stack(card, mut uploads, shape, members, own)? }
+    out
+}
+fn NewPictures.release(own: NewPictures) needs { wgpu.Gpu } { for stack in own.stacks {
+    stack.view_.release()
+    stack.texture.release()
+} }
+
+/// The number that the first of the new pictures gets.
+fn CardPictures.next(pictures: CardPictures, later: bool) -> u32 { if later { LATER_PICTURES + pictures.later.len().to_u32() } else { pictures.first.len().to_u32() } }
+
+fn CardPictures.take(mut pictures: CardPictures, move own: NewPictures, later: bool) {
+    let shift = pictures.stacks.len().to_u32()
+    let NewPictures { stacks, places } = move own
+    for stack in move stacks { pictures.stacks.push(.Some(stack)) }
+    for place in places {
+        let moved = Place { stack: place.stack + shift, layer: place.layer }
+        if later { pictures.push_later(.Some(moved)) } else { pictures.first.push(.Some(moved)) }
+    }
+}
+
+/// How many layers every card takes.
+priv const MOST_LAYERS: u64 = 256
+
+/// One texture for pictures of one shape, or two if the card has no room for all of them in one.
+priv fn NewPictures.put_stack(mut pictures: NewPictures, card: wgpu.Card, mut uploads: map.base.Uploads, shape: Shape, members: [u64], own: Vec<content.image.Texture>) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    if members.len() > MOST_LAYERS {
+        pictures.put_stack(card, mut uploads, shape, members[..MOST_LAYERS], own)?
+        pictures.put_stack(card, mut uploads, shape, members[MOST_LAYERS..], own)?
+        return
+    }
+    let layers = members.len().to_u32()
+    let usage = uploads.extra_usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST | if shape.unpacks { map.base.UNPACKED_USAGE } else { 0 }
+    let made = try card.new_texture(wgpu.TextureAsk { label: "GUI source images", size: wgpu.Extent { width: shape.width, height: shape.height, layers }, format: shape.format, mips: shape.mips, usage })
+    let texture = match made {
+        .Ok(texture) => texture
+        .Err(fault) => {
+            if fault.lost || members.len() < 2 { fail fault.clone() }
+            let half = members.len() / 2
+            pictures.put_stack(card, mut uploads, shape, members[..half], own)?
+            pictures.put_stack(card, mut uploads, shape, members[half..], own)?
+            return
+        }
+    }
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: shape.format, dimension: .D2Array, mips: shape.mips, layers, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    errdefer view_.release()
+    for layer in 0..members.len() {
+        let picture: view content.image.Texture = own[members[layer]]
+        if shape.unpacks { uploads.unpack(card, texture, layer.to_u32(), picture, map.base.format_of(picture.format, .Linear)?)? } else { uploads.fill(card, texture, layer.to_u32(), picture, shape.format)? }
+        pictures.places[members[layer]] = Place { stack: pictures.stacks.len().to_u32(), layer: layer.to_u32() }
+    }
+    pictures.stacks.push(Stack { texture, view_, format: shape.format, mips: shape.mips, layers, used: layers, bytes: shape.bytes() * layers.to_u64() })
+}
+
+priv fn one_texel(value: u8) -> content.image.Texture { content.image.Texture { format: .Rgba8, width: 1, height: 1, faces: 1, mips: [[content.image.MipLevel { width: 1, height: 1, data: [value, value, value, value] }]] } }
+
+/// With the two pictures that are always there.
+fn CardPictures.begin(card: wgpu.Card, mut uploads: map.base.Uploads) -> CardPictures needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let out = CardPictures.new()
+    out.take(NewPictures.put(card, mut uploads, [one_texel(0), one_texel(255)])?, true)
+    for place in out.later { if place is .Some(own) { out.fixed.push(own) } }
+    out
+}
+
+/// Lets a picture go that no sprite shows any more. Its texture goes with the last of its pictures.
+fn CardPictures.drop(mut pictures: CardPictures, picture: map.gui.files.PictureId) needs { wgpu.Gpu } {
+    if picture.at < LATER_PICTURES || picture == map.gui.files.PictureId.NONE || picture == map.gui.files.PictureId.WHITE { return }
+    let .Some(place) = pictures.place(picture) else { return }
+    pictures.later[(picture.at - LATER_PICTURES).to_u64()] = .None
+    let left: u32 = if pictures.stacks[place.stack.to_u64()] is .Some(own) { own.used - 1 } else { return }
+    if left > 0 {
+        if pictures.stacks[place.stack.to_u64()] is .Some(own) { pictures.stacks[place.stack.to_u64()] = .Some(Stack { used: left, ..own }) }
+        return
+    }
+    if pictures.stacks[place.stack.to_u64()] is .Some(own) {
+        own.view_.release()
+        own.texture.release()
+    }
+    pictures.stacks[place.stack.to_u64()] = .None
+}
+
+fn CardPictures.release(pictures: CardPictures) needs { wgpu.Gpu } { for stack in pictures.stacks { if stack is .Some(own) {
+    own.view_.release()
+    own.texture.release()
+} } }
+
+/// How many bytes they take on the card.
+fn CardPictures.bytes(pictures: CardPictures) -> u64 {
+    let sum: u64 = 0
+    for stack in pictures.stacks { if stack is .Some(own) { sum += own.bytes } }
+    sum
+}
+
+/// One layer of a texture by itself, for shaders that know no layers.
+fn layer_view(card: wgpu.Card, texture: wgpu.Texture, format: wgpu.TextureFormat, mips: u32, layer: u32) -> wgpu.TextureView needs { wgpu.Gpu } fails { wgpu.CardFault } { card.new_view(texture, wgpu.ViewAsk { format, base_layer: layer, mips, usage: wgpu.TextureUsage.TEXTURE_BINDING })? }
+
+/// A picture as a plain one for somebody's own shader, such as a page of a font; for `PictureId.NONE` a transparent texel. None if it is not
+/// here. Whoever asks releases the view, and asks again when `art.version` is another one.
+pub fn Art.plain_view(art: Art, card: wgpu.Card, picture: map.gui.files.PictureId) -> Option<wgpu.TextureView> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Some(place) = art.pictures.place(picture) else { return .None }
+    let .Some(stack) = art.pictures.stack(place) else { return .None }
+    .Some(layer_view(card, stack.texture, stack.format, stack.mips, place.layer)?)
+}
+
+/// Puts one picture on the card that others may be written into.
+pub fn Art.add_picture(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> map.gui.files.PictureId needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let own = art.put_picture(card, mut uploads, picture)?
+    art.version += 1
+    own
+}
+/// The same without a new version: for a picture that no window waits for.
+fn Art.put_picture(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> map.gui.files.PictureId needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let own = map.gui.files.PictureId { at: art.pictures.next(true) }
+    art.pictures.take(NewPictures.put(card, mut uploads, [picture.clone()])?, true)
+    own
+}
+/// Writes texels of four bytes into a part of a picture.
+pub fn Art.write_picture(art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: map.gui.files.PictureId, at: [u32; 2], size: [u32; 2], texels: [u8]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Some(place) = art.pictures.place(picture) else { return }
+    let .Some(stack) = art.pictures.stack(place) else { return }
+    uploads.level(card, wgpu.Texels { texture: stack.texture, x: at[0], y: at[1], z: place.layer }, texels, stack.format, size[0], size[1])?
+}
+/// Lets go of a picture that `add_picture` gave. The card frees it once the pictures that show it are drawn.
+pub fn Art.drop_picture(mut art: Art, picture: map.gui.files.PictureId) needs { wgpu.Gpu } {
+    art.pictures.drop(picture)
+    art.version += 1
+}
