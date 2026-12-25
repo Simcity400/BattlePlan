@@ -10,12 +10,12 @@ struct Legible { hours: Vec<(i32, i32)>, is_damaged: bool = false, lost: bool = 
 fn Legible.stand_at(legible: Legible, hour: i32) -> facts.kit.Stand { if legible.hours.any({ own => own.0 <= hour && hour <= own.1 }) { .Complete } else { .Unavailable } }
 
 /// The hours from `first` to `last` in which the run has values of a table and all that is wanted of it can be read: those in which
-/// `facts.kit.read_tables` finds it when it is asked for one of them alone. Fails only when the recording was written anew or its drive is gone.
+/// `facts.kit.read_tables` finds it when it is asked for one of them alone. Fails only when the recording was written anew.
 fn legible(on: record.file.Recording, run: record.file.Run, wanted: facts.kit.Wanted, first: i32, last: i32) -> Legible needs { record.file.Reading } fails { record.file.Refused } {
     let told = try hours_of(on.container, run.directory, wanted, first, last)
     match move told {
         .Ok(own) => own
-        .Err(why) => if why is .Superseded { .. } | .Unreadable { .. } { fail why } else { Legible { hours: [], lost: true } }
+        .Err(why) => if why is .Superseded { .. } { fail why } else { Legible { hours: [], lost: true } }
     }
 }
 priv fn hours_of(container: record.file.Container, run: record.file.RunDirectory, wanted: facts.kit.Wanted, first: i32, last: i32) -> Legible needs { record.file.Reading } fails { record.file.Refused } {

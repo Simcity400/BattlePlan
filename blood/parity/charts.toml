@@ -27,3 +27,31 @@ ours = "each entry of the game's list once: Italy 29"
 rust = "each entry again for every load: Italy 63"
 why = "After a load the game lists every ship that ever sank once more. The app's own naval.losses says 29 at the same hour (notes/bugs-found.md, 26 December). charts.py passes over a difference only where ours is what naval.losses of the app says."
 approved = true
+
+[[allowed]]
+where = "naval.losses[period=month] and naval.sunk-classes[..,period=month] in the month of a load (long8, history 7, 60820082: all 369 countries)"
+ours = "what the month has, as it is known: 0"
+rust = "`at least 0`: Losses this month before the last load are not counted"
+why = "Fault 25 of the Rust app: no hour is missing, the hour of the load was read again (decisions.md, 24 December, 20:03, by the user). charts.py passes over a figure only where both are equal and nothing but that sentence stands beside the app's."
+approved = true
+
+[[allowed]]
+where = "land.battle-details, column id"
+ours = "a number for each battle of a run, counted from the run's first hour"
+rust = "a number counted from wherever the app began to read: uk8 gives the battle at position 1899 the id 28, long8 gives two rows of one reply (positions 6964 and 6965) the id 15"
+why = "No view shows it and nothing finds a battle by it (`battle-key` does). Everything else of the rows is compared."
+approved = false
+
+[[allowed]]
+where = "land.leader-commands behind a load that read no hour again (long8, history 7, load at 60819936)"
+ours = "a command goes on: since 60781626"
+rust = "every command ends in the hour of the load and begins anew: 191 of 202 since 60819936"
+why = "The recorder counts `first_hour` of a command from its own first hour in every run, and leader_commands.rs takes another first_hour for another command. Behind a load that read the hour again (60820081) the app does not cut them either. charts.py reports the difference until the lead has said yes."
+approved = false
+
+[[allowed]]
+where = "politics.idea-names: ideas for which the game's files have no text (long8, 1942: ITA_aggressive_policy_in_ethiopia, GER_romanian_fuel, BEL_surrender_ns; uk8: COG_pot, there in politics.active-ideas and politics.power-spending too)"
+ours = "the name that the game draws for an idea without a text: Davide Badoglio, Felix Diehl, Gilles Cols"
+rust = "the word of the script, because its lists of surnames are empty"
+why = "bugs-found.md, 28: the Rust app reads `surnames` only inside `male` and `female`, so no name can be drawn. Mended in pkg/content/politics (b90034abbc)."
+approved = false

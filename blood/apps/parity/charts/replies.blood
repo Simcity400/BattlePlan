@@ -66,15 +66,32 @@ priv fn told_names(names: facts.kit.Names, row: u64) -> Vec<u8> {
 }
 fn folder_of(dataset: facts.all.Dataset) -> str {
     let descriptor = dataset.descriptor()
+    if dataset is .FactionStrength(strength) {
+        let (own, usual) = (std.text.split(strength.choices(), "&"), std.text.split(USUAL_STRENGTH.choices(), "&"))
+        let others: Vec<str> = [own[at].clone() for at in 0..own.len() if own[at] != usual[at]]
+        return if others.is_empty() { descriptor.name.clone() } else { "${descriptor.name}[${std.text.join(others, ",")}]" }
+    }
     "${descriptor.name}${if descriptor.choices.is_empty() { "" } else { "[${descriptor.choices.replace("&", ",")}]" }}"
 }
+priv const USUAL_STRENGTH: facts.wars.Strength = facts.wars.Strength { measure: .Factories, count: .Free, territory: .States, rule: .Controlled }
+/// Every dataset, and the strength of factions also in the seven ways that the app is asked for it: each with one other choice.
+fn every_way() -> Vec<facts.all.Dataset> {
+    let all = facts.all.every_dataset()
+    for strength in [
+        facts.wars.Strength { count: .Built, ..USUAL_STRENGTH }, facts.wars.Strength { count: .TopBar, ..USUAL_STRENGTH }, facts.wars.Strength { measure: .Territory, ..USUAL_STRENGTH }, facts.wars.Strength { rule: .Owned, ..USUAL_STRENGTH }
+        facts.wars.Strength { territory: .Provinces, ..USUAL_STRENGTH }, facts.wars.Strength { territory: .VictoryPoints, ..USUAL_STRENGTH }, facts.wars.Strength { territory: .Area, ..USUAL_STRENGTH }
+    ] { all.push(.FactionStrength(strength)) }
+    all
+}
+/// Whether the app's reply for one hour comes out of what it tells over time.
+priv fn is_over_time(dataset: facts.all.Dataset) -> bool { dataset.descriptor().shape == .Log || dataset.descriptor().shape == .History || dataset is .EquipmentProduced { .. } }
 priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let questions = match dataset.descriptor().shape {
         .Log => facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 10_000 } }] }
         .History => facts.all.Questions { spans: [facts.all.SpansQuestion { dataset }] }
         _ => facts.all.Questions.of([dataset])
     }
-    if own.readiness(dataset) is .StillRecording { return std.bytes.of_str(campaign.open.UPDATES_WHEN_FINISHED) }
+    if own.readiness_for(line, dataset, is_over_time(dataset)) is .StillRecording { return std.bytes.of_str(campaign.open.UPDATES_WHEN_FINISHED) }
     let given = facts.all.Answers.nothing()
     own.answers(line, hour, questions, mut given) catch { why => return std.bytes.of_str(why.text()) }
     let out = std.bytes.Bytes.new()
@@ -83,8 +100,11 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
         return out.into_vec()
     }
     if !given.pages.is_empty() {
-        // The app's reply holds what began in the hour, so nothing else is named: a long log has ten thousand rows.
-        let begun: Vec<facts.kit.PageRow> = [row for row in given.pages[0].page.rows if row.born == hour]
+        // The app's reply holds what began in the hour, so nothing else is named: a long log has ten thousand rows. The first hour that a line
+        // shows of a run brings what the run saw in the hour of the load, which it read again.
+        let from = hour
+        for stretch in own.lines[line].stretches { if stretch.first == hour { from = std.num.min(from, stretch.read_from) } }
+        let begun: Vec<facts.kit.PageRow> = [row for row in given.pages[0].page.rows if row.born >= from]
         given.pages[0].page.rows = begun
         let rows: Vec<u32> = []
         for own_row in given.pages[0].page.rows { for place in own_row.first..own_row.first + own_row.count { rows.push(place) } }

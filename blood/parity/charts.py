@@ -15,6 +15,8 @@ SEEN = 9
 UNREAD = re.compile(r"game content|^Country identities are read only|no game$|^Line battalions and support companies cannot be told apart|^The recording's names do not hold how")
 DECIDED = {("production.produced-models", "payload")}   # made from the figure columns when somebody asks (notes/units/F5.md)
 KEPT_FREE = ("politics.focus", "politics.active-ideas", "production.civilian-use")   # tables whose rows of slots that nobody holds are a fault of the app (charts.toml)
+NOT_A_NUMBER = {("land.battle-details", "id")}   # the app counts from wherever it began to read, two rows of one reply may have the same (charts.toml)
+MONTH_DOUBTED = "Losses this month before the last load are not counted"   # fault 25 of the app (charts.toml)
 NAMELESS = (("notApplicable", "This dataset holds no name column, so its rows are named by their key only."),)
 
 
@@ -111,6 +113,8 @@ class Found:
             # A picture that does not apply is no picture: ours has no words beside pictures, and the app draws none.
             if own is None and name.endswith("art") and isinstance(other, tuple) and other[0][0] == "notApplicable":
                 continue
+            if self.dataset in ("naval.losses", "naval.sunk-classes") and isinstance(other, tuple) and other[0] == ("atLeast", own) and set(other[-1].split(MONTH_DOUBTED)) <= {"", " "}:
+                continue
             if is_unread(own) or not HAS_GAME and own is None and (isinstance(other, str) and ("/" in other or other.startswith(("#", "series ")))):
                 self.unread[name] += 1
             else:
@@ -190,9 +194,8 @@ def differences(hour, ours, theirs, free, named, naval):
     ours, theirs = json.loads(ours), json.loads(theirs)
     if "occurrences" in theirs:
         (gaps, rows), (gaps2, rows2) = own_log(ours), app_log(theirs)
-        # The app's reply holds what began in the asked hour alone.
+        # Both replies hold what began in the asked hour alone; the first hour of a line behind a load has that of the load's hour too.
         gaps = [gap for gap in gaps if gap[0] <= hour <= gap[1]]
-        rows = {at: row for at, row in rows.items() if row[1] == hour}
         if gaps != gaps2:
             out.note("gaps", "", [gap for gap in gaps if gap not in gaps2][:3], [gap for gap in gaps2 if gap not in gaps][:3])
         if len(rows) != len(rows2):
@@ -200,7 +203,7 @@ def differences(hour, ours, theirs, free, named, naval):
         for at in sorted(rows.keys() & rows2.keys()):
             own, other = rows[at], rows2[at]
             for name, place in (("id", 0), ("born", 1), ("amended", 2)):
-                if own[place] != other[place]:
+                if own[place] != other[place] and (out.dataset, name) not in NOT_A_NUMBER:
                     out.note(name, at, own[place], other[place])
             if len(own[3]) != len(other[3]):
                 out.note("rows below", at, len(own[3]), len(other[3]))

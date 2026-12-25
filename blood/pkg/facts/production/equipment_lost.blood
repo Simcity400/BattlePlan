@@ -394,7 +394,7 @@ priv fn LostTotals.lost_range(before: LostTotals, slot: u32) -> (u64, u64) { (be
 priv struct LossAsk { source: LossSource, retention: str, hour: i32 }
 /// A loss with what is missing from an hour on.
 @derive(Copy)
-priv struct LossEntry { own: LostBefore, incomplete: bool }
+struct LossEntry { own: LostBefore, incomplete: bool }
 /// Puts in what a country lost in a slot, in the order in which the Rust app adds it up. `is_log_told`: whether something in the slot already
 /// says what is missing in the combat log.
 priv fn LossAsk.add_country(ask: LossAsk, tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, hour: LossHour, sunk: [SunkBefore], slot: u32, country: u32, mut prices: LostPrices, mut tree: PartTree, mut whys: Whys, mut held: record.hour.Held, mut is_log_told: bool) {
@@ -448,12 +448,14 @@ priv fn LossAsk.add_country(ask: LossAsk, tables: facts.kit.Tables, found: Ships
 priv fn LossAsk.entries(ask: LossAsk, tables: facts.kit.Tables, before: LostTotals, is_counting: bool, slot: u32, country: u32, mut held: record.hour.Held) -> Vec<LossEntry> {
     let losses: view facts.kit.TableAt = tables.at(facts.kit.EQUIPMENT_LOSS_TOTALS)
     let entries: Vec<LossEntry> = []
+    let rows: Vec<u32> = []
     for row in losses_of(losses, slot) {
         let own = lost_row(losses, row)
         if own.country != country || (own.source >= record.tables.derived.EquipmentLossTotalRow.DESTRUCTION && !is_counting) { continue }
         let from = losses.small_number(LOST_INCOMPLETE, row) ?? std.i32.MAX
         turns(mut held, ask.hour, from)
         entries.push(LossEntry { own, incomplete: from <= ask.hour })
+        rows.push(row)
     }
     let (first, last) = before.lost_range(slot)
     let known = entries.len()
@@ -468,7 +470,16 @@ priv fn LossAsk.entries(ask: LossAsk, tables: facts.kit.Tables, before: LostTota
             entries[next].own.lacks = entries[next].own.lacks || earlier.lacks
         } else { entries.push(LossEntry { own: earlier, incomplete: false }) }
     }
-    entries
+    in_table_order(entries, rows)
+}
+/// Of several reasons a sum gives the first, so the order counts: the Rust app adds this run's rows as they stand in the recording's table, and
+/// behind them, by source and design, what only earlier runs had. `rows`: those of the first entries.
+fn in_table_order(entries: Vec<LossEntry>, rows: [u32]) -> Vec<LossEntry> {
+    let order: Vec<u64> = [at for at in 0..rows.len()]
+    order.sort_by_key { at => rows[at] }
+    let sorted: Vec<LossEntry> = [entries[at] for at in order]
+    for at in rows.len()..entries.len() { sorted.push(entries[at]) }
+    sorted
 }
 /// `design`: one more than its number, or 0.
 priv fn LossAsk.add_loss(ask: LossAsk, tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, part: u64, design: u64, lost: Amount, mut prices: LostPrices, mut tree: PartTree, mut whys: Whys, mut held: record.hour.Held) {

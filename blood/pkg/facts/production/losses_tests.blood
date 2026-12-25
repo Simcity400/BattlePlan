@@ -57,3 +57,8 @@ test "what a run says of the hour of a load is not told where the line shows tha
         assert longer.count_by(101, 101) is .Some(_) && found.count_by(101, 100) is .None
     }
 }
+priv fn entry_of(design: u64) -> LossEntry { LossEntry { own: LostBefore { slot: 1, country: 1, source: 3, design, units: 1, lacks: false }, incomplete: false } }
+test "losses are added up as they stand in the table, and what only earlier runs had comes last" {
+    let sorted = in_table_order([entry_of(5), entry_of(6), entry_of(7), entry_of(2)], [40, 12, 31])
+    assert [entry.own.design for entry in sorted] == [6u64, 7, 5, 2]
+}

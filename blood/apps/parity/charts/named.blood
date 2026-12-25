@@ -19,7 +19,7 @@ fn whole_named(path: str, history: str, hours: str, places: content.layers.Resol
 }
 priv fn datasets_of(names: [str]) -> Vec<facts.all.Dataset> fails { Failed } {
     let datasets: Vec<facts.all.Dataset> = []
-    for dataset in facts.all.every_dataset() {
+    for dataset in every_way() {
         let (name, folder) = (dataset.descriptor().name, folder_of(dataset))
         if std.slice.any(names, { asked => asked == name || asked == folder }) { datasets.push(dataset) }
     }

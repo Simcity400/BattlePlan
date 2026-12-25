@@ -224,7 +224,7 @@ pub enum Readiness {
 /// In the history that is shown (`show_line`). In a frame: well under a microsecond.
 pub fn Campaign.readiness(campaign: Campaign, dataset: facts.all.Dataset) -> Readiness { if campaign.lines.is_empty() { .Ready } else { campaign.readiness_for(campaign.first_line(), dataset, false) } }
 /// `line`: a place in `Campaign.lines`. `over_time`: as lines or a page, not at one hour.
-fn Campaign.readiness_for(campaign: Campaign, line: u64, dataset: facts.all.Dataset, over_time: bool) -> Readiness {
+pub fn Campaign.readiness_for(campaign: Campaign, line: u64, dataset: facts.all.Dataset, over_time: bool) -> Readiness {
     if campaign.lines.is_empty() { return .Ready }
     if campaign.is_live() && waits_for_end(dataset, over_time) { return .StillRecording }
     if campaign.wants.lacking.contains(dataset) { return .Making }
