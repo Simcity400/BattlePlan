@@ -103,7 +103,7 @@ pub fn ace_scale<S: RangeSources>(wing: u64, defines: RangeDefines, sources: S) 
 
 pub fn wing_range<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, defines: RangeDefines, sources: S) -> i64 fails { record.Invalid } {
     let base = to_map(wing.base_range_raw, defines.map_scale)
-    let .Some(slot) = sources.slot(record.derive.air.effective_country(wing)) else { fail record.Invalid { why: "a wing country reference does not resolve" } }
+    let .Some(slot) = RangeSources.slot(sources, record.derive.air.effective_country(wing)) else { fail record.Invalid { why: "a wing country reference does not resolve" } }
     let country = sources.air_range_factor(slot)?
     let factor: i64 = 100_000
     if wing.ace != 0 {
@@ -213,13 +213,13 @@ pub fn province_squared(from_: [i32; 2], to: [i32; 2], width: i32) -> i32 {
 }
 
 /// What the files say of transport planes and where they fly to.
-@derive(Copy)
 pub struct AirTransportContent {
     pub geometry: view content.map.province_geometry.ProvinceGeometry
     pub state_provinces: view std.BTreeMap<u32, Vec<u32>>
     pub area_by_province: view std.BTreeMap<u32, u32>
     pub area_provinces: view std.BTreeMap<u32, Vec<u32>>
-    pub words: view content.script.Vocabulary
+    /// The bit of transport planes among the kinds of equipment, or why it is not known.
+    pub transports: Result<Option<u64>, str>
     pub sub_units: Option<view content.script.sub_units.SubUnits>
     pub range: RangeDefines
 }
@@ -234,8 +234,16 @@ pub fn AirTransportContent.is_transport_pool(transport: AirTransportContent, ind
     let .Some(units) = transport.sub_units else { fail content.Refused { why: "the recorded sub-units are not loaded" } }
     let .Some(told) = units.name(index) else { fail content.Refused { why: "pool sub-unit index $index is not in the recorded content" } }
     let .Ok(name) = told else { let .Err(why) = told else { return false }; fail content.Refused { why: why.clone() } }
-    let .Some(bit) = content.script.equipment_stats.category_mask(transport.words, b"air_transport")? else { fail content.Refused { why: "the recorded equipment categories define no air_transport category" } }
-    units.category(std.bytes.of_str(name))? & bit != 0
+    match transport.transports {
+        .Ok(.Some(bit)) => units.category(std.bytes.of_str(name))? & bit != 0
+        .Ok(.None) => fail content.Refused { why: "the recorded equipment categories define no air_transport category" }
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+/// What is asked of the game's own words for `AirTransportContent.transports`.
+pub fn transport_bit(words: content.script.Vocabulary) -> Result<Option<u64>, str> { (try content.script.equipment_stats.category_mask(words, b"air_transport")).map_err({ move refusal => refusal.why }) }
+pub fn RangeDefines.read(defines: content.defines_values.Defines) -> RangeDefines fails { content.Failure } {
+    RangeDefines { map_scale: defines.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")?, ace_wing_size: defines.fixed5("NAir", "ACE_WING_SIZE")?, ace_wing_size_max_bonus: defines.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")? }
 }
 
 /// What the numbers of sorties rest on in the files.
