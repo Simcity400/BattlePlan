@@ -1,0 +1,342 @@
+/// The division templates of a country as a table with the designer's figures, and up to six templates side by side.
+///
+/// In a frame: nothing while the answers stand. The figures come with the answer; what is made here are the cells, and the subjects of the window
+/// that a click opens, 26 short texts for each template.
+namespace views.land
+
+/// The option of `template-comparison` in which templates are collected from other tables.
+pub const COMPARED_TEMPLATES: str = "templates"
+priv const COMPARISON: str = "template-comparison"
+fn templates_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "division-template", view: "default", title: "Division Templates", label: "Table", family: .Table, offers: [views.shared.country_option(), views.shared.count_for_option()], prompt: country_prompt("Choose a country to see its templates.") } }
+fn template_comparison_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: COMPARISON.clone(), view: "default", title: "Template Comparison", label: "Table", family: .Table, offers: [compared_offer()] } }
+priv fn compared_offer() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .Templates { count: .Owner }, label: "name", art: .Some("counter"), group: .Some("country"), choose: CHOOSE_TEMPLATES.clone(), find: "Find A Template", every: .Some(("Top Templates", "Automatic")), unset: .Every }
+    views.shared.Offer { name: COMPARED_TEMPLATES.clone(), label: "Templates", kind: .Rows(Box.new(choices)) }
+}
+priv const CHOOSE_TEMPLATES: str = "Choose Templates"
+fn template_count(options: views.shared.Options) -> facts.shared.ArmyCount { if options.choice(views.shared.COUNT_FOR) == "owner" { .Owner } else { .Host } }
+
+/// The columns of `land.templates` by their places among its figures and its texts.
+const FIELDED: u64 = 0
+const WIDTH: u64 = 1
+const ROSTER_ORDER: u64 = 2
+const OBSOLETE: u64 = 3
+const MANPOWER: u64 = 8
+const OBSOLETE_SINCE: u64 = 9
+const TRAINING_TIME: u64 = 11
+/// Behind them stand the figures of `facts.land.DESIGNER_STATS`.
+const FIRST_STAT: u64 = 12
+const TEMPLATE_NAME: u64 = 1
+const TEMPLATE_PRIORITY: u64 = 3
+const TEMPLATE_LINE: u64 = 4
+const TEMPLATE_SUPPORT: u64 = 5
+priv const NO_DESIGNER_STATS: str = "The recording holds no division designer stats for templates"
+
+/// The figures of the designer in the order of the table. The first ones stand there also in a narrow one: `STAT_PRIORITIES` says how long.
+priv const STAT_ORDER: [str; 26] = [
+    "production-cost", "soft-attack", "hard-attack", "breakthrough", "organisation", "defense", "armor", "piercing", "hardness", "hp", "reconnaissance", "speed", "reliability", "fuel-usage", "weight"
+    "recovery-rate", "suppression", "supply-use", "reliability-factor", "trickleback", "experience-loss", "air-attack", "initiative", "entrenchment", "equipment-capture", "fuel-capacity"
+]
+priv const STAT_PRIORITIES: [u16; 5] = [4, 1, 5, 6, 3]
+/// The places of these figures in `facts.land.DESIGNER_STATS`.
+fn ordered_stats() -> Vec<u64> {
+    let places: Vec<u64> = []
+    for key in STAT_ORDER { for at in 0..facts.land.DESIGNER_STATS.len() { if facts.land.DESIGNER_STATS[at].key == key { places.push(at) } } }
+    places
+}
+/// What a template may do, each a column that somebody can add: its key, its head, a short one, and the figure.
+priv const RULES: [(str, str, str, u64); 4] = [
+    ("locked", "Locked", "Locked", 4), ("recruits", "Recruits Regardless of Manpower", "Ignore MP", 5)
+    ("new-equipment", "Accepts New Equipment", "New Equip.", 6), ("foreign-equipment", "Accepts Foreign Equipment", "Foreign Equip.", 7)
+]
+fn permission(flag: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    match flag {
+        .Known(x) => own_words(if x.is_zero() { "No" } else { "Yes" })
+        .Part { reason, .. } => value.not_recorded(reason)
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}
+
+priv struct TemplateColumns {
+    who: widget.table.Col<widget.table.Who>, priority: widget.table.Col<widget.table.Words>
+    /// In the order of `ordered_stats`, and the other figures each with its column in the answer.
+    stats: Vec<widget.table.Col<widget.table.Figure>>, own: Vec<(widget.table.Col<widget.table.Figure>, u64)>
+    rules: Vec<widget.table.Col<widget.table.Words>>
+}
+/// `is_designed`: some template has figures of the designer. Without them the recorded ones take their place in a narrow table.
+priv fn TemplateColumns.put(is_designed: bool, order: [u64], mut table: widget.table.Builder) -> TemplateColumns {
+    let absent = no_figure(NOT_AT_THIS_HOUR)
+    let who = table.names("template", "Template")
+    table.pin(who)
+    table.columns[who.at].trims_art = true
+    let priority = table.words("priority", "Priority")
+    table.columns[priority.at].priority = 6
+    table.columns[priority.at].tone = .Secondary
+    let stats: Vec<widget.table.Col<widget.table.Figure>> = []
+    for at in 0..order.len() {
+        let stat: view facts.land.DesignerStat = facts.land.DESIGNER_STATS[order[at]]
+        let own = table.figures(stat.key, stat.label, stat.format())
+        table.fill(own, absent)
+        if is_designed && at < STAT_PRIORITIES.len() { table.columns[own.at].priority = STAT_PRIORITIES[at] } else { table.columns[own.at].visibility = .Expanded }
+        stats.push(own)
+    }
+    let fielded = amount_column("fielded", "Fielded", .Some("Divs"), absent, mut table)
+    table.columns[fielded.at].priority = 2
+    table.columns[fielded.at].can_hide = false
+    let width = recorded_column("width", "Combat Width", "CW", .Width, is_designed, 3, absent, mut table)
+    let manpower = recorded_column("manpower", "Manpower", "MP", .Integer, is_designed, 4, absent, mut table)
+    let training = recorded_column("training-time", "Training Time", "Training", .Integer, is_designed, 5, absent, mut table)
+    table.columns[training.at].unit = .Some("Days")
+    let rules: Vec<widget.table.Col<widget.table.Words>> = []
+    for rule in RULES {
+        let own = table.words(rule.0, rule.1)
+        table.columns[own.at].short = .Some(rule.2.clone())
+        table.columns[own.at].visibility = .Manual
+        rules.push(own)
+    }
+    table.sort(fielded, .Descending)
+    TemplateColumns { who, priority, stats, own: [(fielded, FIELDED), (width, WIDTH), (manpower, MANPOWER), (training, TRAINING_TIME)], rules }
+}
+priv fn recorded_column(key: str, label: str, short: str, format: value.format.Format, is_designed: bool, priority: u16, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {
+    let own = table.figures(key, label, format)
+    table.columns[own.at].short = .Some(short.clone())
+    table.fill(own, absent)
+    if is_designed { table.columns[own.at].visibility = .Expanded } else { table.columns[own.at].priority = priority }
+    own
+}
+
+/// Whether a template is in use. Of one that is not known the reason is said.
+@derive(Eq)
+enum TemplateStatus { Current, Obsolete, Unknown(str) }
+fn template_status(flag: value.Value<value.number.Fixed>) -> TemplateStatus {
+    if flag is .Known(x) { return if x.is_zero() { .Current } else { .Obsolete } }
+    .Unknown(if flag.reason() is .Some(why) { why.text().to_owned() } else { "Template status was not recorded." })
+}
+fn templates(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = rows_of_chosen(options, on, 0, mut work)?
+    {
+        let answer = work.answer(0)?
+        // As the roster of the game has them; those without a place come last.
+        rows.sort_by_key { row => (if exact_at(answer, ROSTER_ORDER, row.to_u64()) is .None { 1 } else { 0 }, exact_at(answer, ROSTER_ORDER, row.to_u64()) ?? 0, answer.keys[row.to_u64()].low) }
+    }
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let order = ordered_stats()
+    let is_designed = rows.any({ row => order.any({ stat => is_known(answer, FIRST_STAT + stat, row.to_u64()) }) })
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Template", "Templates"))
+    table.spec.media = .Some(.Standard)
+    let columns = TemplateColumns.put(is_designed, order, mut table)
+    warn_of(answer.population, "template", "are not listed", mut table)
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Division Templates" }) }
+    let sheet = TemplateSheet { answer, names, rows: rows.view_of(), order: order.view_of(), columns, tag: chosen_tag(options) }
+    let (unknown, obsolete, why): (Vec<u64>, Vec<u64>, Option<str>) = ([], [], .None)
+    for place in 0..rows.len() {
+        match template_status(views.shared.figure_at(answer, OBSOLETE, rows[place].to_u64(), NOT_AT_THIS_HOUR)) {
+            .Current => table.push(sheet.line(place, .None))
+            .Obsolete => obsolete.push(place)
+            .Unknown(reason) => { unknown.push(place); if why is .None { why = .Some(reason) } }
+        }
+    }
+    sheet.put_group("status-unknown", no_words("The recording holds no name for this division's template"), why ?? "A group of templates whose status was not recorded has no stats of its own", unknown, mut table)
+    sheet.put_group("obsolete", own_words("Obsolete"), "A group of obsolete templates has no stats of its own", obsolete, mut table)
+    views.shared.built(move table)?
+}
+fn is_known(answer: facts.kit.Answer, column: u64, row: u64) -> bool { if answer.is_nothing(column, row) { false } else { answer.figure(column, row).figure() is .Some(_) } }
+/// What the rows of the table are made of. `rows`: by place, the same as in `names`.
+priv struct TemplateSheet { answer: view facts.kit.Answer, names: view facts.kit.Names, rows: view [u32], order: view [u64], columns: view TemplateColumns, tag: Option<str> }
+priv fn TemplateSheet.line(sheet: TemplateSheet, place: u64, parent: Option<str>) -> widget.table.Line from {} {
+    let row = sheet.rows[place].to_u64()
+    let columns = sheet.columns
+    let line = widget.table.Line.new("${sheet.answer.keys[row].low}")
+    line.put(columns.who, widget.table.Who { name: views.shared.text_at(sheet.names, TEMPLATE_NAME, place, NOT_AT_THIS_HOUR), art: sheet.names.arts[0][place].clone() })
+    line.put(columns.priority, widget.table.Words { text: views.shared.text_at(sheet.names, TEMPLATE_PRIORITY, place, NOT_AT_THIS_HOUR) })
+    for at in 0..sheet.order.len() { line.amount(columns.stats[at], views.shared.figure_at(sheet.answer, FIRST_STAT + sheet.order[at], row, NOT_AT_THIS_HOUR)) }
+    for at in 0..RULES.len() { line.put(columns.rules[at], widget.table.Words { text: permission(views.shared.figure_at(sheet.answer, RULES[at].3, row, NOT_AT_THIS_HOUR)) }) }
+    for at in 0..columns.own.len() { line.amount(columns.own[at].0, views.shared.figure_at(sheet.answer, columns.own[at].1, row, NOT_AT_THIS_HOUR)) }
+    line.info.tips = template_tips(views.shared.text_at(sheet.names, TEMPLATE_LINE, place, NOT_AT_THIS_HOUR), views.shared.text_at(sheet.names, TEMPLATE_SUPPORT, place, NOT_AT_THIS_HOUR), hour_at(sheet.answer, OBSOLETE_SINCE, row))
+    line.info.detail = .Some(designer_detail(sheet.answer, row))
+    line.info.parent = parent.clone()
+    line.info.collect = .Some(widget.table.Collect { into: COMPARISON.clone(), option: COMPARED_TEMPLATES.clone() })
+    line.info.country = sheet.tag.clone()
+    line
+}
+/// A row above some templates, which has no figures of its own: `why`. Nothing without any.
+priv fn TemplateSheet.put_group(sheet: TemplateSheet, key: str, name: value.Value<value.Text>, why: str, places: [u64], mut table: widget.table.Builder) {
+    if places.is_empty() { return }
+    let columns = sheet.columns
+    let line = widget.table.Line.new(key)
+    let (figure, words): (value.Value<value.number.Fixed>, value.Value<value.Text>) = (value.not_applicable(value.Reason.of(why)), value.not_applicable(value.Reason.of(why)))
+    line.put(columns.who, widget.table.Who { name: name.clone(), note: own_text("${places.len()}") })
+    line.put(columns.priority, widget.table.Words { text: words.clone() })
+    for at in 0..columns.stats.len() { line.amount(columns.stats[at], figure) }
+    for at in 0..columns.rules.len() { line.put(columns.rules[at], widget.table.Words { text: words.clone() }) }
+    for at in 0..columns.own.len() { line.amount(columns.own[at].0, figure) }
+    line.info.is_branch = true
+    table.push(move line)
+    for place in places { table.push(sheet.line(place, .Some(key.clone()))) }
+}
+/// What the template is made of, and since when nobody uses it.
+fn template_tips(battalions: value.Value<value.Text>, support: value.Value<value.Text>, since: Option<i32>) -> Vec<widget.table.TipLine> {
+    let tips: Vec<widget.table.TipLine> = []
+    for (label, own) in [("Line Battalions", battalions), ("Support Companies", support)] {
+        if own is .Absent { gap: .NotApplicable, .. } { continue }
+        tips.push(widget.table.TipLine { strong: true, divider: tips.is_empty(), ..widget.table.TipLine.words(label, own) })
+    }
+    if since is .Some(hour) { tips.push(widget.table.TipLine { divider: true, ..widget.table.TipLine.words("Obsolete Since", own_words(value.date.format_day(hour))) }) }
+    tips
+}
+/// Stands for the hour in the subject of a designer: the window takes the hour that is shown. The Rust app writes the same, so that a table
+/// need not be made anew with every hour.
+priv const ANY_HOUR: i32 = std.i32.MAX
+/// The window with the division designer, and the figures as they stand in the row, so that it can show them at once.
+fn designer_detail(answer: facts.kit.Answer, row: u64) -> widget.table.Detail {
+    let stats: Vec<(str, Result<str, str>)> = []
+    for at in ordered_stats() {
+        let stat: view facts.land.DesignerStat = facts.land.DESIGNER_STATS[at]
+        stats.push((stat.key.clone(), written_stat(views.shared.figure_at(answer, FIRST_STAT + at, row, NOT_AT_THIS_HOUR), stat.format())))
+    }
+    let shown = facts.land.TemplateShown { template: answer.keys[row].low, hour: ANY_HOUR, stats }
+    widget.table.Detail { window: facts.land.DESIGNER_DETAIL.clone(), name: "Division Designer", subject: shown.subject() }
+}
+/// A figure as the designer writes it, or why there is none.
+priv fn written_stat(figure: value.Value<value.number.Fixed>, format: value.format.Format) -> Result<str, str> {
+    let .Some(x) = figure.figure() else { return .Err(if figure.reason() is .Some(why) { why.text().to_owned() } else { NO_DESIGNER_STATS.clone() }) }
+    if (try value.format.format_shown(x, format)) is .Ok(text) { .Ok(text) } else { .Err(NO_DESIGNER_STATS.clone()) }
+}
+
+// Templates side by side.
+
+/// The columns of `land.template-equipment` that are compared, with their heads. The last one is better the lower it is.
+priv const DEPLOYED: [(str, str, u64); 4] = [("fielded:strength", "Strength", 2), ("fielded:manpower", "Manpower Fill", 1), ("fielded:fill", "Equipment Fill", 3), ("fielded:short", "Types Short", 4)]
+priv const PER_DIVISION: str = "Per Division"
+priv const DEPLOYMENT: str = "Deployment"
+priv const NOT_READ: str = "The division templates were not read at this hour"
+/// Where a figure is: a column of the templates, or of what their divisions hold.
+@derive(Copy, Eq)
+enum StatSource { Template(u64), Equipment(u64) }
+priv fn compared_stat(key: str, name: str, panel: str, higher: Option<bool>, format: value.format.Format) -> views.shared.ComparedStat { views.shared.ComparedStat { key: key.clone(), name: own_words(name), panel: own_words(panel), order: 0, higher, is_percent: format.is_percent(), format: .Some(format.clone()) } }
+
+/// The rows of the best templates, one for each country: those with the highest figure in a column. `tag`: what a slot's country is called.
+fn best_templates(answer: facts.kit.Answer, column: u64, tag: u32 -> Option<str>) -> Vec<u32> {
+    // By row: the figure, the place in the roster, the country and the key.
+    let ranked: Vec<(value.number.Fixed, i64, str, str, u32)> = []
+    for row in 0..answer.keys.len() {
+        let .Some(country) = tag(answer.keys[row].high.to_u32()) else { continue }
+        if answer.is_nothing(column, row) { continue }
+        let .Known(score) = answer.figure(column, row) else { continue }
+        if column == FIELDED && score.is_zero() { continue }
+        ranked.push((score, exact_at(answer, ROSTER_ORDER, row) ?? std.i64.MAX, country, "${answer.keys[row].low}", row.to_u32()))
+    }
+    ranked.sort_by { a, b => std.Ord.cmp(b.0, a.0).then(a.1.cmp(b.1)).then(std.Ord.cmp(a.2, b.2)).then(std.Ord.cmp(a.3, b.3)) }
+    let (rows, seen): (Vec<u32>, Set<str>) = ([], Set.new())
+    for own in ranked { if rows.len() < value.body.TEMPLATE_COMPARISON_LIMIT { if seen.insert(own.2.clone()) { rows.push(own.4) } } }
+    rows
+}
+/// The compared templates. `rows`: nothing for one that is not there. `places`: where each stands among `names`.
+priv struct ComparedTemplates { keys: Vec<str>, rows: Vec<Option<u64>>, places: Vec<u64>, by_deployment: bool }
+/// Those that were collected, else the best of every country, else the most fielded ones.
+priv fn compared_templates(options: views.shared.Options, on: views.shared.Ground, answer: facts.kit.Answer) -> ComparedTemplates {
+    let own = ComparedTemplates { keys: options.rows(COMPARED_TEMPLATES).to_vec(), rows: [], places: [], by_deployment: false }
+    if own.keys.is_empty() {
+        let shown = best_templates(answer, FIRST_STAT + SOFT_ATTACK, { slot => if on.world.shown_tag(slot) is .Some(tag) { .Some(tag.to_owned()) } else { .None } })
+        if shown.is_empty() {
+            own.by_deployment = true
+            shown = best_templates(answer, FIELDED, { slot => if on.world.shown_tag(slot) is .Some(tag) { .Some(tag.to_owned()) } else { .None } })
+        }
+        own.keys = ["${answer.keys[row.to_u64()].low}" for row in shown]
+    }
+    let next: u64 = 0
+    for key in own.keys {
+        let row: Option<u64> = if number_of(key) is .Some(template) { answer.keys.find_index({ held => held.low == template }) } else { .None }
+        own.rows.push(row)
+        own.places.push(next)
+        if row is .Some(_) { next += 1 }
+    }
+    own
+}
+/// The place of soft attack in `facts.land.DESIGNER_STATS`.
+const SOFT_ATTACK: u64 = 13
+
+fn template_comparison(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let own = compared_templates(options, on, work.answer(1)?)
+    if own.keys.is_empty() { fail views.shared.none_here(compared_offer()) }
+    let there: Vec<u32> = []
+    for row in own.rows { if row is .Some(at) { there.push(at.to_u32()) } }
+    let names = views.shared.Work.names(on, mut work, 1, there)?
+    let panels = views.shared.compared_stats(on, 0, "division/", mut work)?
+    let answer = work.answer(1)?
+    let (stats, sources, is_designed) = every_stat(answer, there, panels)
+    // Where each one stands among what the divisions hold.
+    let equipped: Vec<Option<u64>> = Vec.filled(own.rows.len(), .None)
+    if work.answer_or_why(2) is .Ok(held) { for item in 0..own.rows.len() { if own.rows[item] is .Some(row) { equipped[item] = held.keys.find_index({ key => key == answer.keys[row] }) } } }
+    let note: Option<str> = if own.by_deployment { .Some("Most Fielded") } else if !is_designed && !there.is_empty() { .Some("Designer Stats Unavailable") } else { .None }
+    let sheet = views.shared.ComparedSheet {
+        option: COMPARED_TEMPLATES.clone(), noun: ("Template", "Templates"), choose: CHOOSE_TEMPLATES.clone()
+        items: [compared_item(on, answer, names, own.keys[item], own.rows[item], own.places[item]) for item in 0..own.keys.len()], stats, every: true
+        heading: .Some(views.shared.ComparedHeading { title: own_words("Composition"), details: composition_rows(names, own), note })
+    }
+    views.shared.comparison(on, sheet, { item, stat =>
+        match sources[stat] {
+            .Template(column) => if own.rows[item] is .Some(row) { views.shared.figure_at(answer, column, row, NOT_AT_THIS_HOUR) } else { no_figure(NOT_READ) }
+            .Equipment(column) => equipment_figure(work, answer, own.rows[item], equipped[item], column)
+        }
+    })?
+}
+priv fn equipment_figure(work: views.shared.Work, templates: facts.kit.Answer, row: Option<u64>, held: Option<u64>, column: u64) -> value.Value<value.number.Fixed> {
+    if held is .Some(at) { if work.answer_or_why(2) is .Ok(own) { return views.shared.figure_at(own, column, at, NOT_AT_THIS_HOUR) } }
+    if row is .Some(at) { if exact_at(templates, FIELDED, at) == .Some(0) { return value.not_applicable(value.Reason.of("No fielded divisions")) } }
+    no_figure(NOT_AT_THIS_HOUR)
+}
+/// All compared figures, where each is, and whether one of the designer's is among them. `there`: the rows of the templates. Figures of the
+/// designer that none of them has are left out. `panels`: how the game groups them.
+priv fn every_stat(answer: facts.kit.Answer, there: [u32], panels: [views.shared.ComparedStat]) -> (Vec<views.shared.ComparedStat>, Vec<StatSource>, bool) {
+    let (lead, stats): (Vec<(views.shared.ComparedStat, StatSource)>, Vec<(views.shared.ComparedStat, StatSource)>) = ([], [])
+    stats.push((compared_stat("width", "Combat Width", PER_DIVISION, .None, .Width), .Template(WIDTH)))
+    stats.push((compared_stat("manpower", "Manpower", PER_DIVISION, .Some(false), .Integer), .Template(MANPOWER)))
+    stats.push((compared_stat("training-time", "Training Days", PER_DIVISION, .Some(false), .Integer), .Template(TRAINING_TIME)))
+    let is_designed = false
+    for at in 0..facts.land.DESIGNER_STATS.len() {
+        if !there.any({ row => is_known(answer, FIRST_STAT + at, row.to_u64()) }) { continue }
+        is_designed = true
+        let stat: view facts.land.DesignerStat = facts.land.DESIGNER_STATS[at]
+        let line = compared_stat(stat.key, stat.label, "Designer", .None, stat.format())
+        if panels.find_index({ panel => panel.key == stat.key }) is .Some(place) { line = panels[place].clone(); line.format = .Some(stat.format()) }
+        if at == SOFT_ATTACK { line.panel = own_words(PER_DIVISION); lead.push((line, .Template(FIRST_STAT + at))) } else { stats.push((line, .Template(FIRST_STAT + at))) }
+    }
+    stats.push((compared_stat("fielded", "Divisions Fielded", DEPLOYMENT, .None, .Integer), .Template(FIELDED)))
+    for at in 0..DEPLOYED.len() {
+        let is_shortage = at + 1 == DEPLOYED.len()
+        let format: value.format.Format = if is_shortage { .Integer } else { .Number(value.format.NumberFormat { decimals: 1, percent: .Points }) }
+        stats.push((compared_stat(DEPLOYED[at].0, DEPLOYED[at].1, DEPLOYMENT, .Some(!is_shortage), format), .Equipment(DEPLOYED[at].2)))
+    }
+    let (all, sources): (Vec<views.shared.ComparedStat>, Vec<StatSource>) = ([], [])
+    for own in lead { all.push(own.0.clone()); sources.push(own.1) }
+    for own in stats { all.push(own.0.clone()); sources.push(own.1) }
+    (all, sources, is_designed)
+}
+priv fn compared_item(on: views.shared.Ground, answer: facts.kit.Answer, names: facts.kit.Names, key: str, row: Option<u64>, place: u64) -> views.shared.ComparedItem {
+    let .Some(at) = row else { return views.shared.ComparedItem { key: key.clone(), name: no_words(NOT_READ), is_present: false } }
+    let slot = answer.keys[at].high.to_u32()
+    let who = on.world.who(slot)
+    let tag: Option<str> = if on.world.tag(slot) is .Some(own) { .Some(own.to_owned()) } else { .None }
+    views.shared.ComparedItem {
+        key: key.clone(), name: views.shared.text_at(names, TEMPLATE_NAME, place, NOT_READ), art: names.arts[0][place].clone(), flag: who.art.clone()
+        country: if text_in(who.name) is .Some(name) { .Some(name) } else { tag.clone() }, tag, detail: .Some(designer_detail(answer, at)), is_present: true
+    }
+}
+/// Priority, battalions and companies in words; one that no template tells of is left out.
+priv fn composition_rows(names: facts.kit.Names, own: ComparedTemplates) -> Vec<(str, str, Vec<value.Value<value.Text>>)> {
+    let details: Vec<(str, str, Vec<value.Value<value.Text>>)> = []
+    for (key, label, column) in [("priority", "Priority", TEMPLATE_PRIORITY), ("line", "Line Battalions", TEMPLATE_LINE), ("support", "Support Companies", TEMPLATE_SUPPORT)] {
+        let texts: Vec<value.Value<value.Text>> = []
+        for item in 0..own.rows.len() {
+            if own.rows[item] is .None { texts.push(value.not_applicable(value.Reason.of(views.shared.NOT_AT_THIS_DATE))); continue }
+            let told = views.shared.text_at(names, column, own.places[item], NOT_AT_THIS_HOUR)
+            texts.push(if column != TEMPLATE_PRIORITY && told is .Absent { gap: .NotApplicable, .. } { own_words(widget.table.NONE) } else { told })
+        }
+        if texts.any({ told => told.measured() is .Some(_) }) { details.push((key.clone(), label.clone(), texts)) }
+    }
+    details
+}

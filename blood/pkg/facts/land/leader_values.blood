@@ -199,6 +199,15 @@ pub fn trait_values_key(answer: facts.kit.Answer, row: u64) -> str {
     let token = word_at(answer, row * 3 + 2) ?? ""
     if is_number_at(answer, row * 3 + 1) { "$token/${number_at(answer, row * 3 + 1)}" } else { token }
 }
+/// The rows with what a trait gives, in the order of the game's tooltip. A search through the traits.
+pub fn trait_line_rows(values: facts.kit.Answer, token: str) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    let at: u64 = 0
+    while at < values.keys.len() && (is_number_at(values, at * 3 + 1) || word_at(values, at * 3 + 2) != .Some(token.clone())) { at += 1 }
+    at += 1
+    while at < values.keys.len() && is_number_at(values, at * 3 + 1) { rows.push(at.to_u32()); at += 1 }
+    rows
+}
 
 /// `land.leader-skill-values`: what each level of a skill gives. As lasting as the traits. The upper half of a key is the level's place in
 /// the files, the lower one the line's.
@@ -253,4 +262,8 @@ pub fn skill_values_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, an
 pub fn skill_values_key(answer: facts.kit.Answer, row: u64) -> str {
     let category = answer.figures[0].units[row]
     "${if category < 0 { std.u32.MAX } else { category.to_u32() }}/${word_at(answer, row * 3 + 2) ?? ""}/${answer.figures[1].units[row]}/${answer.keys[row].low}"
+}
+/// The rows with what a level of a skill gives, in their order. `category`: the commander's, as `land.leader-career` has it.
+pub fn skill_line_rows(values: facts.kit.Answer, category: i64, skill: str, level: i64) -> Vec<u32> {
+    [row.to_u32() for row in 0..values.keys.len() if values.figures[0].units[row] == category && values.figures[1].units[row] == level && word_at(values, row * 3 + 2) == .Some(skill.clone())]
 }

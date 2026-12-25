@@ -19,7 +19,8 @@ priv const UNREAD_FORMATION: str = "This formation's name could not be read from
 /// from which on it is called so, by which the rows stand in order.
 @derive(Copy, Eq, record.rows.Value)
 struct FoundCommandName { since: i32, id: u64, source: u32, kind: u32, name: u32 }
-priv const TRAIT_SOURCE: u32 = 2
+/// The upper half of a trait's key in `land.leader-command-names`; the lower one is its token.
+pub const TRAIT_SOURCE: u32 = 2
 priv const UNREADABLE: u32 = std.u32.MAX
 
 /// What a run told of commands. The history leaves out nothing that the run cannot know: a trait that an earlier run saw already is told

@@ -376,6 +376,26 @@ pub fn battle_of(answer: facts.kit.Answer, row: u64) -> Option<game.model.battle
     let .Some(key) = word_at(answer, row * per_row + 1) else { return .None }
     game.model.battle_link.LandBattleKey.parse(key)
 }
+/// The slots of a battle's attackers and of its defenders, those that are known, out of a page of `land.battles-log`. No row has to be named
+/// for it.
+pub fn battle_sides(answer: facts.kit.Answer, row: u64) -> [Vec<u32>; 2] { [slots_told(word_at(answer, row * BATTLE_IDS + 2) ?? ""), slots_told(word_at(answer, row * BATTLE_IDS + 4) ?? "")] }
+fn slots_told(text: str) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for part in std.text.split(text, ",") { if (try std.num.parse_u32(part)) is .Ok(slot) { slots.push(slot) } }
+    slots
+}
+/// `Untold`: it ended, and nobody knows how, or it is not known whether it goes on.
+@derive(Copy, Eq)
+pub enum BattleState { Ongoing, AttackerWon, DefenderWon, Untold }
+/// How a battle of the same page stands. Free.
+pub fn battle_state(answer: facts.kit.Answer, row: u64) -> BattleState {
+    match number_at(answer, row * BATTLE_IDS + 6).to_u8() {
+        RESULT_ONGOING => .Ongoing
+        RESULT_ATTACKER => .AttackerWon
+        RESULT_DEFENDER => .DefenderWon
+        _ => .Untold
+    }
+}
 
 // The links.
 
