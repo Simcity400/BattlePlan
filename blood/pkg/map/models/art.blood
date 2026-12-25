@@ -1,0 +1,156 @@
+/// The pictures and vertices of a library on the card. Only models that are asked for are brought there.
+namespace map.models
+
+/// Where a piece lies on the card.
+@derive(Copy)
+struct CardShape {
+    /// Places in `Art.buffers`.
+    vertices: u32
+    skin: Option<u32>
+    corners: u32
+    first: u32
+    count: u32
+    base: i32
+}
+
+pub struct Art {
+    /// By place in `Library.pictures`. None until a model needs one, or when it cannot be had.
+    pictures: Vec<Option<map.base.CardPicture>> = []
+    refused: Map<u32, str> = Map.new()
+    /// By place in `Library.shapes`.
+    shapes: Vec<Option<CardShape>> = []
+    buffers: Vec<wgpu.Buffer> = []
+    /// By model whether everything of it was asked for.
+    held: Vec<bool> = []
+    /// For the art of a shard where its buffers begin among the numbers of the art that it was cut from, and that art as it was then.
+    first_buffer: u32 = 0
+    whole: Vec<Art> = []
+}
+
+/// How the pieces of one kind lie one behind the other until they are sent.
+priv struct Laying { vertices: Vec<u8>, skin: Vec<u8>, shapes: Vec<u32> }
+
+/// Brings what the given models are drawn with to the card, each thing once. What a picture's file does wrong costs the models that
+/// show it. The vertices are let go of in memory afterwards. `layers` are those of the library's shelf, or `Basis.layers`.
+pub fn Art.bring(mut art: Art, mut library: Library, layers: content.layers.Layers, decode: content.image.Decode, card: wgpu.Card, mut uploads: map.base.Uploads, label: str, models: [u32]) needs { map.world.Loading } fails { wgpu.CardFault } {
+    let counts = library.counts()
+    while art.pictures.len() < counts.pictures.to_u64() { art.pictures.push(.None) }
+    while art.shapes.len() < counts.shapes.to_u64() { art.shapes.push(.None) }
+    while art.held.len() < counts.models.to_u64() { art.held.push(false) }
+    let wanted: Vec<u32> = []
+    let asked: Vec<bool> = Vec.filled(counts.pictures.to_u64(), false)
+    let laid: Vec<Laying> = [Laying { vertices: [], skin: [], shapes: [] } for _ in 0u64..4]
+    let laid_out: Vec<bool> = Vec.filled(counts.shapes.to_u64(), false)
+    for model in models {
+        if model < library.first.models || art.has_model(model) { continue }
+        art.held[model.to_u64()] = true
+        for body in library.model(model).bodies { for piece in body.pieces {
+            let paint = library.paint_at(piece.paint)
+            for picture in [paint.diffuse, paint.normal, paint.specular] {
+                let at = picture.to_u64()
+                if !asked[at] && !art.knows_picture(picture) {
+                    asked[at] = true
+                    wanted.push(picture)
+                }
+            }
+            let at = piece.shape.to_u64()
+            if !laid_out[at] && !art.has_shape(piece.shape) {
+                laid_out[at] = true
+                let shape: view Shape = library.shape_at(piece.shape)
+                let kind: u64 = (if shape.has_second { 1 } else { 0 }) + (if shape.is_skinned { 2 } else { 0 })
+                laid[kind].shapes.push(piece.shape)
+            }
+        } }
+    }
+    art.bring_shapes(mut library, card, mut uploads, label, mut laid)?
+    let sources = [library.picture_at(at).clone() for at in wanted]
+    let shown = layers.presentation()
+    let recorded = shown.without_overlays() ?? shown
+    let read = std.tasks.par_map(sources) { source => try read_picture(if source.is_recorded { recorded } else { shown }, source, decode) }
+    for turn in 0..wanted.len() {
+        let at = wanted[turn]
+        match read[turn] {
+            .Ok(image) => match move sent_picture(mut uploads, card, "$label texture $at", image, sources[turn].space)? {
+                .Ok(own) => art.pictures[at.to_u64()] = .Some(own)
+                .Err(why) => { let _ = art.refused.insert(at, why) }
+            }
+            .Err(failure) => { let _ = art.refused.insert(at, "${sources[turn].path} could not be loaded for this map: ${failure.why}") }
+        }
+    }
+}
+
+/// A picture that no card takes costs itself; a lost card ends the load.
+priv fn sent_picture(mut uploads: map.base.Uploads, card: wgpu.Card, label: str, image: content.image.Texture, space: map.base.ColorSpace) -> Result<map.base.CardPicture, str> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let own = uploads.picture(card, label, image, space) catch {
+        content.Failure { why, .. } => return .Err(why)
+        wgpu.CardFault { why, lost } => {
+            if lost { fail wgpu.CardFault { why, lost } }
+            return .Err(why)
+        }
+    }
+    .Ok(own)
+}
+
+priv fn read_picture(layers: content.layers.Layers, source: PictureSource, decode: content.image.Decode) -> content.image.Texture needs { content.Reading } fails { content.Failure } {
+    if source.path.is_empty() { return content.image.Texture.from_rgba(content.image.Rgba { width: 1, height: 1, pixels: [0, 0, 0, 0] }) }
+    match move content.layers.textures.texture(layers, std.bytes.of_str(source.path), decode, .None)? {
+        .Ok(found) => found.image
+        .Err(refused) => fail no_picture(source.path, refused)
+    }
+}
+fn no_picture(path: str, refused: content.layers.textures.NoTexture) -> content.Failure {
+    let .Missing(tried) = refused else { return content.Failure.invalid("$path: ${refused.why()}") }
+    let names: Vec<str> = []
+    for name in tried {
+        let quoted = ""
+        content.push_quoted(mut quoted, name)
+        names.push(quoted)
+    }
+    content.Failure.not_found("$path: no layer holds any of [${std.text.join(names, ", ")}]")
+}
+
+/// Puts the vertices into one buffer for each kind, and all corners into one.
+priv fn Art.bring_shapes(mut art: Art, mut library: Library, card: wgpu.Card, mut uploads: map.base.Uploads, label: str, mut laid: Vec<Laying>) needs { map.world.Loading } fails { wgpu.CardFault } {
+    let corners: Vec<u8> = []
+    let places: Vec<(u32, CardShape)> = []
+    for kind in 0u64..4 {
+        if laid[kind].shapes.is_empty() { continue }
+        let buffer = art.first_buffer + art.buffers.len().to_u32()
+        let skin: Option<u32> = if kind >= 2 { .Some(buffer + 1) } else { .None }
+        let (vertices, bones): (Vec<u8>, Vec<u8>) = ([], [])
+        for number in laid[kind].shapes {
+            let shape: view Shape = library.shape_at(number)
+            let stride = VERTEX_BYTES[kind & 1]
+            places.push((number, CardShape { vertices: buffer, skin, corners: 0, first: (corners.len() / 4).to_u32(), count: shape.count, base: (vertices.len() / stride).to_i32() }))
+            vertices.push_bytes(shape.vertices)
+            bones.push_bytes(shape.skin)
+            corners.push_bytes(shape.corners)
+        }
+        art.buffers.push(uploads.buffer(card, "$label vertices", vertices, wgpu.BufferUsage.VERTEX)?)
+        if kind >= 2 { art.buffers.push(uploads.buffer(card, "$label bones", bones, wgpu.BufferUsage.VERTEX)?) }
+    }
+    if places.is_empty() { return }
+    let last = art.first_buffer + art.buffers.len().to_u32()
+    if corners.is_empty() { corners.push_bytes([0, 0, 0, 0]) }
+    art.buffers.push(uploads.buffer(card, "$label corners", corners, wgpu.BufferUsage.INDEX)?)
+    for (number, place) in places {
+        art.shapes[number.to_u64()] = .Some(CardShape { corners: last, ..place })
+        if number < library.first.shapes { continue }
+        let at = (number - library.first.shapes).to_u64()
+        library.shapes[at].vertices = []
+        library.shapes[at].skin = []
+        library.shapes[at].corners = []
+    }
+}
+
+/// Why a material cannot be shown, if so.
+fn Art.fault(art: Art, paint: Paint) -> Option<str> {
+    for picture in [paint.diffuse, paint.specular, paint.normal] { if art.refused.lookup(picture) is .Some(why) { return .Some(why) } }
+    .None
+}
+
+/// Gives everything back. Nothing may be drawn with it any more.
+pub fn Art.release(art: Art) needs { wgpu.Gpu } {
+    for picture in art.pictures { if picture is .Some(own) { own.release() } }
+    for buffer in art.buffers { buffer.release() }
+}

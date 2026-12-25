@@ -1,0 +1,27 @@
+{
+ "about": "The tables about world, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "game-score table", "--no-settle"],
+  ["app", "page", "game-score table", "--add", "game-score/table", "--timeout", "120"],
+  {"keep": "game-score-table-tile"},
+  ["app", "widget", "Game Score", "--expand", "--timeout", "120"],
+  {"keep": "game-score-table-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "game-score-table-later"},
+  ["app", "widget", "Game Score", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"],
+  ["app", "page", "--new", "world-tension events", "--no-settle"],
+  ["app", "page", "world-tension events", "--add", "world-tension/events", "--timeout", "120"],
+  {"keep": "world-tension-events-tile"},
+  ["app", "widget", "World Tension", "--expand", "--timeout", "120"],
+  {"keep": "world-tension-events-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "world-tension-events-later"},
+  ["app", "widget", "World Tension", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

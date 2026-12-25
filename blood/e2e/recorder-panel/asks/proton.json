@@ -1,0 +1,23 @@
+{
+ "about": "The recorder finds the Steam tool that runs the game under Linux in both forms of its note, and says when the note names something else. The Rust program of that pull request (#1949) has to pass it, the one of main cannot",
+ "from": ["#1949 record_status_finds_the_steam_tool_in_both_proton_prefix_layouts"],
+ "only": "linux",
+ "steps": [
+  {"check": ["home = run + '/home'"]},
+  {"write": "$(home)/snap/steam/common/.local/share/Steam/steamapps/common/Hearts of Iron IV/hoi4.exe", "text": "windows"},
+  {"write": "$(home)/snap/steam/common/.local/share/Steam/steamapps/common/Proton test/proton", "text": ""},
+  {"folder": "$(home)/snap/steam/common/.local/share/Steam/steamapps/compatdata/394360"},
+  {"write": "$(home)/snap/steam/common/.local/share/Steam/steamapps/compatdata/394360/config_info", "text": "version\nfonts\n$(home)/snap/steam/common/.local/share/Steam/steamapps/common/Proton test/files/lib/\n$(home)/snap/steam/common/.local/share/Steam\n"},
+  {"run": ["record", "status"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "'Z: mapping' in parsed(out).error.message"]},
+  {"write": "$(home)/snap/steam/common/.local/share/Steam/steamapps/compatdata/394360/config_info", "text": "version\nfonts\n$(home)/snap/steam/common/.local/share/Steam/steamapps/common/Proton test/files/lib/\n$(home)/snap/steam/common/.local/share/Steam/steamapps/common/Proton test/files/lib64/\n$(home)/snap/steam/common/.local/share/Steam\n"},
+  {"run": ["record", "status"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "'Z: mapping' in parsed(out).error.message"]},
+  {"write": "$(home)/snap/steam/common/.local/share/Steam/steamapps/compatdata/394360/config_info", "text": "version\nfonts\n$(home)/snap/steam/common/.local/share/Steam/steamapps/common/Proton test/files/lib/\n$(home)/snap/steam/common/.local/share/Steam/steamapps/common/Hearts of Iron IV/files/lib64/\n$(home)/snap/steam/common/.local/share/Steam\n"},
+  {"run": ["record", "status"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "STEAM_COMPAT_DATA_PATH": null, "HOME": "$(home)", "XDG_CONFIG_HOME": "$(home)", "XDG_DATA_HOME": "$(home)", "XDG_CACHE_HOME": "$(home)"},
+   "so": [
+    "'installed Steam tools' in parsed(out).error.message"]}
+ ]
+}

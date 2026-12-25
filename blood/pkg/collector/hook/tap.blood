@@ -1,0 +1,309 @@
+/// Watches a game function in its middle. The site calls a bridge that saves the registers, calls the
+/// observer, puts everything back, runs the instructions the call replaced and returns behind them.
+namespace collector.hook
+
+/// How the bridge treats the instructions a tap replaces.
+@derive(Copy, Eq)
+pub enum Carried {
+    Plain { span: u64 }
+    /// `mov dword [rip+d], imm`, whose distance changes with its place.
+    NearStore
+    /// A counter bump and a reload from the stack, which lies one return address deeper now.
+    StackReload
+    /// A store and a jump. The bridge makes the jump by returning to its target.
+    JumpTail { store: u64 }
+    /// The end of a function. It stays at the site, behind the call.
+    Epilogue
+}
+
+@derive(Copy, Eq)
+priv enum Operands { Registers, Memory, Either }
+
+@derive(Copy)
+priv struct Rule {
+    operands: Operands
+    names_register: bool = true
+}
+
+/// The instructions a tap may carry, by opcode and, for the grouped ones, by ModRM extension.
+priv fn rule_for(i: Instruction) -> Option<Rule> {
+    let extension = i.modrm >> 3 & 7
+    match i.opcode {
+        0x01 | 0x03 | 0x29 | 0x2b | 0x63 | 0x85 | 0x89 | 0x8b => .Some(Rule { operands: .Either })
+        0x31 | 0x33 | 0x3b | 0x0f48 | 0x0f4f => .Some(Rule { operands: .Registers })
+        0x88 | 0x8d => .Some(Rule { operands: .Memory })
+        0x0f11 => .Some(Rule { operands: .Memory, names_register: false })
+        0x80 if extension == 7 => .Some(Rule { operands: .Either, names_register: false })
+        0x83 if extension == 0 || extension == 5 || extension == 7 => .Some(Rule { operands: .Either, names_register: false })
+        0xc6 | 0xc7 if extension == 0 => .Some(Rule { operands: .Memory, names_register: false })
+        0xff if extension <= 1 => .Some(Rule { operands: .Either, names_register: false })
+        _ => .None
+    }
+}
+
+/// Register 4 is the stack pointer unless REX extends it to R12.
+priv fn is_stack(register: u8, rex: u8, extend: u8) -> bool { register & 7 == 4 && rex & extend == 0 }
+
+priv fn refuse_stack(used: bool) fails { Refused } {
+    if used { fail Refused { why: "a tapped instruction uses the stack pointer" } }
+}
+
+priv fn check_operands(i: Instruction, rule: Rule) fails { Refused } {
+    let high_byte = i.opcode == 0x88 && i.rex == 0
+    refuse_stack(rule.names_register && !high_byte && is_stack(i.modrm >> 3, i.rex, 4))?
+    if i.modrm >= 0xc0 {
+        if rule.operands == .Memory { fail Refused { why: "a tapped instruction works on registers alone" } }
+        return refuse_stack(is_stack(i.modrm, i.rex, 1))?
+    }
+    if rule.operands == .Registers { fail Refused { why: "a tapped instruction works on memory" } }
+    if i.modrm & 7 == 4 {
+        if i.opcode == 0x8d || i.modrm < 0x40 && i.sib & 7 == 5 { fail Refused { why: "a tapped instruction adds up an address without a base" } }
+        refuse_stack(is_stack(i.sib, i.rex, 1))?
+    }
+}
+
+priv fn check_carried(i: Instruction) fails { Refused } {
+    if i.tie != .Nothing { fail Refused { why: "a tapped instruction depends on its place" } }
+    if i.prefixed { fail Refused { why: "a tapped instruction has a prefix" } }
+    if i.opcode == 0x90 && i.rex == 0 { return }
+    if i.opcode >= 0xb8 && i.opcode <= 0xbf { return refuse_stack(is_stack(i.opcode.to_u8(), i.rex, 1))? }
+    if i.opcode & 0xfff0 == 0x0f90 {
+        if i.modrm < 0xc0 || i.modrm & 0x38 != 0 { fail Refused { why: "a tapped condition isn't stored in a register" } }
+        return refuse_stack(i.rex != 0 && is_stack(i.modrm, i.rex, 1))?
+    }
+    let .Some(rule) = rule_for(i) else { fail Refused { why: "a tap can't carry this instruction" } }
+    check_operands(i, rule)?
+}
+
+/// Short sequences with a conditional move or a widening load, which no rule admits alone.
+priv fn known_sequence(code: [u8]) -> Option<u64> {
+    if code.starts_with([0x85, 0xc0, 0x0f, 0x44, 0xc3]) { return .Some(5) }
+    if code.starts_with([0x85, 0xc0, 0x41, 0x0f, 0x44, 0xc7]) { return .Some(6) }
+    if code.starts_with([0x41, 0x0f, 0xb6, 0x46, 0x48, 0x88, 0x41, 0x2c]) { return .Some(8) }
+    .None
+}
+
+priv fn is_stack_reload(code: [u8]) -> bool { code.starts_with([0xff, 0x47]) && code[3..6].eq([0x8b, 0xbc, 0x24]) }
+
+priv fn carried(code: [u8]) -> Carried fails { Refused } {
+    if code.len() < 16 { fail Refused { why: "a tap needs 16 checked bytes" } }
+    if code.starts_with([0xc7, 0x05]) { return .NearStore }
+    if is_stack_reload(code) {
+        if std.bytes.load_i32_le(code, 6) > std.i32.MAX - 8 { fail Refused { why: "a tapped reload reaches too far" } }
+        return .StackReload
+    }
+    if known_sequence(code) is .Some(span) { return .Plain(span) }
+    if code.starts_with([0x44, 0x89, 0x63, 0x28, 0xe9]) { return .JumpTail(4) }
+    if code.starts_with([0x89, 0x43, 0x30, 0xe9]) { return .JumpTail(3) }
+    if code.starts_with([0x48, 0x83, 0xc4, 0x30, 0x5f, 0xe9]) && code[10..15].eq([0xcc, 0xcc, 0xcc, 0xcc, 0xcc]) { return .Epilogue }
+    let span: u64 = 0
+    while span < PATCH_BYTES {
+        let i = decode(code, span)?
+        check_carried(i)?
+        span += i.len
+    }
+    .Plain(span)
+}
+
+/// The bytes at the site that belong to the tap.
+pub fn Carried.span(c: Carried) -> u64 {
+    match c {
+        .Plain(span) => span
+        .NearStore | .StackReload => 10
+        .JumpTail(store) => store + 5
+        .Epilogue => 15
+    }
+}
+
+/// The bytes the bridge runs itself.
+pub fn Carried.copied(c: Carried) -> u64 {
+    match c {
+        .Plain(span) => span
+        .NearStore | .StackReload => 10
+        .JumpTail(store) => store
+        .Epilogue => 0
+    }
+}
+
+/// Where the replaced store writes or the replaced jump lands.
+pub fn Carried.target(c: Carried, code: [u8], site: u64) -> u64 {
+    match c {
+        .NearStore => ((site + 10).to_i64() + std.bytes.load_i32_le(code, 2).to_i64()).to_u64()
+        .JumpTail(store) => ((site + store + 5).to_i64() + std.bytes.load_i32_le(code, store + 1).to_i64()).to_u64()
+        _ => 0
+    }
+}
+
+/// The tap's memory: code and unwind data in the first page, its counter in the second.
+priv const TAP_BYTES: u64 = 8192
+priv const TAP_UNWIND: u64 = 512
+priv const TAP_LEAF: u64 = 544
+priv const TAP_COMPLETION: u64 = 552
+priv const TAP_TABLE: u64 = 560
+priv const TAP_COUNTER: u64 = 4096
+priv const TAP_BINDING: u64 = 4104
+
+/// RBP, RBX, RSI, RDI and R12 to R15, as pushed.
+priv const KEPT: [u8; 8] = [5, 3, 6, 7, 12, 13, 14, 15]
+/// The order of `Registers`.
+priv const SNAPSHOT: [u8; 15] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 3, 2, 1, 0]
+/// The registers a call may change and their places in the snapshot.
+priv const RELOADED: [(u8, u8); 7] = [(0, 112), (1, 104), (2, 96), (8, 56), (9, 48), (10, 40), (11, 32)]
+
+priv struct Prologue {
+    code: std.bytes.Bytes
+    /// The offset behind each step and its unwind operation, first step first.
+    steps: Vec<(u8, u8)>
+}
+
+priv fn Prologue.step(mut p: Prologue, code: [u8], operation: u8) {
+    p.code.push_bytes(code)
+    p.steps.push((p.code.len().to_u8(), operation))
+}
+
+priv fn extended(register: u8, base: u8, bit: u8) -> u8 { if register >= 8 { base | bit } else { base } }
+
+/// Pushes the kept registers and the flags, stores the snapshot and makes R12 the frame register.
+priv fn bridge_prologue() -> Prologue {
+    let p = Prologue { code: std.bytes.Bytes.new(), steps: [] }
+    for r in KEPT {
+        if r >= 8 { p.step([0x41, 0x50 | (r & 7)], r << 4) } else { p.step([0x50 | r], r << 4) }
+    }
+    p.step([0x9c], 0x02)
+    p.step([0x48, 0x8d, 0xa4, 0x24, 0x80, 0xff, 0xff, 0xff], 0xf2)
+    for slot in 0..SNAPSHOT.len() {
+        let r = SNAPSHOT[slot]
+        p.code.push_bytes([extended(r, 0x48, 4), 0x89, 0x44 | (r & 7) << 3, 0x24, slot.to_u8() * 8])
+    }
+    p.code.push_bytes([0x48, 0x8b, 0x84, 0x24, 0x80, 0, 0, 0, 0x48, 0x89, 0x44, 0x24, 0x78])
+    p.step([0x49, 0x89, 0xe4], 0x03)
+    p
+}
+
+/// `UNWIND_INFO` for a prologue with frame register R12 at offset 0. Its codes run backwards.
+priv fn unwind_info(p: Prologue) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([1, p.code.len().to_u8(), p.steps.len().to_u8(), 12])
+    for i in 0..p.steps.len() {
+        let (offset, operation) = p.steps[p.steps.len() - 1 - i]
+        out.push_bytes([offset, operation])
+    }
+    if out.len() % 4 != 0 { out.push_bytes([0, 0]) }
+    out
+}
+
+/// `lock inc` or `lock dec` of the tap's counter, by its distance.
+priv fn push_count(mut code: std.bytes.Bytes, operation: u8) {
+    let distance = TAP_COUNTER - (code.len() + 8)
+    code.push_bytes([0xf0, 0x48, 0xff, operation])
+    code.push_u32_le(distance.to_u32())
+}
+
+priv fn push_vectors(mut code: std.bytes.Bytes, operation: u8) {
+    for r in 0u8..6u8 { code.push_bytes([0xf3, 0x0f, operation, 0x44 | r << 3, 0x24, 0x20 + r * 16]) }
+}
+
+/// Calls the observer with the snapshot and the tag, on an aligned stack.
+priv fn push_observation(mut code: std.bytes.Bytes, observer: u64, tag: u64) {
+    code.push_bytes([0x48, 0x83, 0xe4, 0xf0, 0x48, 0x81, 0xec, 0x80, 0, 0, 0])
+    push_vectors(mut code, 0x7f)
+    push_count(mut code, 0x05)
+    code.push_bytes([0xfc, 0x4c, 0x89, 0xe1, 0x48, 0xba])
+    code.push_u64_le(tag)
+    code.push_bytes([0x48, 0xb8])
+    code.push_u64_le(observer)
+    code.push_bytes([0xff, 0xd0])
+    push_vectors(mut code, 0x6f)
+}
+
+/// Puts the registers and flags back and leaves the frame the way Windows recognises.
+priv fn push_epilogue(mut code: std.bytes.Bytes) {
+    for (r, slot) in RELOADED { code.push_bytes([extended(r, 0x49, 4), 0x8b, 0x44 | (r & 7) << 3, 0x24, slot]) }
+    code.push_bytes([0x41, 0xff, 0xb4, 0x24, 0x80, 0, 0, 0, 0x9d])
+    code.push_bytes([0x49, 0x8d, 0xa4, 0x24, 0x88, 0, 0, 0])
+    for i in 0..KEPT.len() {
+        let r = KEPT[KEPT.len() - 1 - i]
+        if r >= 8 { code.push_byte(0x41) }
+        code.push_byte(0x58 | (r & 7))
+    }
+}
+
+@derive(Copy)
+priv struct TapPlan {
+    at: u64
+    observer: u64
+    tag: u64
+    site: u64
+    carried: Carried
+}
+
+priv fn push_carried(mut code: std.bytes.Bytes, plan: TapPlan, original: [u8]) fails { Refused } {
+    let start = code.len()
+    code.push_bytes(original[..plan.carried.copied()])
+    match plan.carried {
+        .NearStore => code.put_u32_le(start + 2, near(plan.at + code.len(), plan.carried.target(original, plan.site))?.to_u32())
+        .StackReload => code.put_u32_le(start + 6, std.bytes.load_u32_le(original, 6) + 8)
+        _ => {}
+    }
+}
+
+priv struct TapPage {
+    bytes: std.bytes.Bytes
+    functions: u32
+}
+
+priv fn push_function(mut page: TapPage, begin: u64, end: u64, unwind: u64) {
+    if begin == end { return }
+    page.bytes.push_u32_le(begin.to_u32())
+    page.bytes.push_u32_le(end.to_u32())
+    page.bytes.push_u32_le(unwind.to_u32())
+    page.functions += 1
+}
+
+/// The whole first page: the bridge, its unwind data and its function table.
+priv fn tap_page(plan: TapPlan, original: [u8]) -> TapPage fails { Refused } {
+    let prologue = bridge_prologue()
+    let unwind = unwind_info(prologue)
+    let Prologue { code, .. } = move prologue
+    push_observation(mut code, plan.observer, plan.tag)
+    push_epilogue(mut code)
+    let continuation = code.len() + 14
+    push_jump(mut code, plan.at + continuation)
+    push_carried(mut code, plan, original)?
+    let completion = code.len()
+    code.push_byte(0x9c)
+    push_count(mut code, 0x0d)
+    code.push_byte(0x9d)
+    let returning = code.len()
+    code.push_byte(0xc3)
+    let end = code.len()
+    code.resize(TAP_UNWIND, 0)
+    code.push_bytes(unwind)
+    code.resize(TAP_LEAF, 0)
+    code.push_bytes([1, 0, 0, 0])
+    code.resize(TAP_COMPLETION, 0)
+    code.push_bytes([1, 1, 1, 0, 1, 2, 0, 0])
+    let page = TapPage { bytes: move code, functions: 0 }
+    push_function(mut page, 0, continuation, TAP_UNWIND)
+    push_function(mut page, continuation, completion, TAP_LEAF)
+    push_function(mut page, completion, returning, TAP_COMPLETION)
+    push_function(mut page, returning, end, TAP_LEAF)
+    page
+}
+
+/// What the site holds while the tap is published, given the distance to its relay.
+priv fn tap_patch(original: [u8; 16], carried: Carried, distance: i32) -> [u8; 16] fails { Refused } {
+    let patch = original
+    patch[0] = 0xe8
+    std.bytes.store_u32_le_slice(mut patch, 1, distance.to_u32())
+    if carried == .Epilogue {
+        let _ = std.slice.copy_bytes(mut patch[5..10], original[..5])
+        patch[10] = 0xe9
+        let jump = std.bytes.load_i32_le(original, 6)
+        if jump < std.i32.MIN + 5 { fail Refused { why: "a tapped epilogue jumps too far" } }
+        std.bytes.store_u32_le_slice(mut patch, 11, (jump - 5).to_u32())
+    } else {
+        for i in PATCH_BYTES..carried.span() { patch[i] = 0x90 }
+    }
+    patch
+}

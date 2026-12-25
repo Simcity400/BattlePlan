@@ -44,7 +44,6 @@ def lines_of(path):
 class Result:
     def __init__(self):
         self.count, self.differ, self.allowed, self.shown = 0, 0, collections.Counter(), collections.Counter()
-        # Of `popups`: how many turns each page has, how many of them were compared, and why one ends early.
         self.turns, self.whole, self.ended = collections.Counter(), collections.Counter(), {}
 
     def tell(self, kind, *said):
@@ -263,7 +262,6 @@ def routes(given, answer):
             side += [g.split()[0] for g in said if g.endswith(" gone")]
         theirs, mine = ([g for g in said if not g.endswith(" gone")] for said in (theirs, mine))
         out.count += len(theirs)
-        # The tape doesn't say where the keyboard is in the app's bars, so ours may go from there into a widget, and nothing else.
         goes_in = not theirs and len(mine) == 1 and re.fullmatch(r"w\d+ key Tab \d", mine[0])
         if goes_in and "e key Tab" in want["event"] and (want["head"].split()[1] in ("c", "t") or want["head"].endswith(" 1")):
             out.allowed["Tab in a bar"] += 1
@@ -346,7 +344,6 @@ def popups(given, answer):
                 stops, places, is_new = [] if is_new else stops, {} if is_new else places, False
                 stops.append((names.get(w[1], "?"), []))
             elif turn and tag == "i ":
-                # The rows of a menu are off in the turn that opens it, because its size is not known yet.
                 can_stop, is_on = int(w[6]) & 4, w[7] == "1"
                 name = known.setdefault(w[1], f"line {len(known)}") if can_stop else known.get(w[1], names.get(w[1], ""))
                 places[name] = [f32(x) for x in w[-4:]]
@@ -421,7 +418,6 @@ def popups(given, answer):
                         why = "the arrows leave a dialog"
             if ("D", "Dismissed") in one["closes"]:
                 at, why = "button 2", "the keyboard is lost with a dialog"
-        # A list that Shift+Tab went into, and that popups.blood then closed because the Rust side had.
         if " option " in at and at[0] + " menu" not in last[-1]["now"] and last[-1]["mine"] == at:
             at = "-"
         return at, why
@@ -454,7 +450,6 @@ def popups(given, answer):
             continue
         got["focus"], now = want["known"].get(got["focus"], got["focus"]), sheets(got["open"]) & set("ABD")
         want |= {"ours": last[-1]["now"] if last else set(), "now": got["open"], "mine": got["focus"], "near": sheets(want["S"]).union(*(sheets(one["S"]) for one in last[-2:]))}
-        # The Rust side moves the keyboard a turn after the key.
         is_late = any("key" in e for e in last[-1]["e"]) if last else False
         if not is_late:
             out.count += 1
@@ -478,13 +473,10 @@ def popups(given, answer):
                 told("left over", sorted(got["open"]))
             if last and side in last[-1]["open"] and side not in want["open"] and side + " menu" in last[-1]["S"]:
                 orphans.add(side + " menu")
-        # The sheet that opened lies over the pointer by the size that the Rust side guesses for a turn, and may not by its own. What the pointer
-        # is on counts as left then, until it goes elsewhere.
         if len(last) > 1 and (last[-1]["now"] - last[-2]["now"]) & want["over"]:
             guessed |= {"tip" + name[-1] for name in want["over"] if name[:6] == "button"}
         guessed -= {f"tip{i}" for i in range(3) if f"button {i}" not in want["over"]}
         has_changed = bool(want["closes"] or last and (last[-1]["closes"] or want["open"] != last[-1]["open"] or last[-1]["open"] != last[-min(2, len(last))]["open"]))
-        # How far the panel has gone since a list in it opened.
         spans = {key: [*spans.get(key, [f32(last[-1]["S"][key[0]][1])] if last and key[0] in last[-1]["S"] else []), *([f32(want["S"][key[0]][1])] if key[0] in want["S"] else [])] for key in want["S"] if "menu" in key}
         for key in sorted(want["S"].keys() | got["S"].keys()):
             a, b = want["S"].get(key), got["S"].get(key)
@@ -496,12 +488,9 @@ def popups(given, answer):
                 continue
             is_apart = a and b and (a[0] != b[0] or a[1] != b[1])
             has_gone = max(spans[key], default=0.0) - min(spans[key], default=0.0) + 0.001 if key in spans else 0.0
-            # A list goes to the other side of its field a turn later than on the Rust side: it stands where that had it a turn before.
-            # One that closes in that very turn fades there.
             turns_over = b and key not in got["open"] and frozen.get(key) == b[1] or b and last and key in last[-1]["S"] and abs(f32(last[-1]["S"][key][1]) - f32(b[1])) <= has_gone + way_of("D") + 3
             is_unseen = a and b and f32(a[2]) == f32(b[2]) == 0.0
             if key[:3] == "tip":
-                # Ours says 0 0 0 for a tip that the Rust side does not show, and less than nothing for one that ours does not.
                 is_shown = a and b and f32(b[2]) >= 0
                 if not is_apart and key in guessed and (not is_shown or f32(b[2]) >= f32(a[2])):
                     out.allowed["a tip under a menu that has just opened"] += 1

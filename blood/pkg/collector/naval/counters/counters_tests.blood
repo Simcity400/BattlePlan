@@ -1,0 +1,97 @@
+namespace collector.naval.counters
+
+priv fn counter(id: u64) -> engine.ship.TaskForceCounterRow {
+    engine.ship.TaskForceCounterRow {
+        id, is_in_regions: 1, running_away: 0, engagement_rule: 2, mission_region_count: 1, bombardment_region: 0, repair_parent: 0, detached_activity: 0, repair_last_mission: 0, received_supply_ratio: 100_000, attached_headquarters: 0
+    }
+}
+priv fn way(id: u64, start: u64) -> engine.ship.MapMotionRow {
+    engine.ship.MapMotionRow {
+        id, target: 9, combat_role: 0, ordinary_start: start, ordinary_len: 2, alternate_len: 1, movement_numerator: .Some(5), retreat: .Some(0), withdrawal: .None, naval_transfer: .Some(1), combat_links: .Some([0, 7]), logical_owner: 2
+        fresh_owner: .None
+        fresh: .Some(engine.ship.FreshEtaInputs { sample_hour: 1, base_speed: .Ok(300), speed_modifier: .Err(engine.memory.Refused { why: "torn" }), terrain_class: .Ok(4), modified_range: .Ok(0), exiled: .Ok(0), strategic_redeployment: .Ok(1) })
+    }
+}
+/// A fleet with two task forces, of which the second lies in port and is searched for.
+priv fn afloat() -> Counters {
+    let counters = Counters.new()
+    let port = engine.ship.TaskForcePortMissionCollector.new()
+    port.searchers = [engine.ship.TaskForcePortMissionSearcher { reference: .Some(31), resolves: .Some(true), roster_owner: .Some(4) }, engine.ship.TaskForcePortMissionSearcher {}]
+    port.avoided = [.Some(engine.memory.Span { start: 0, length: 9 }), .None]
+    port.bytes = std.bytes.of_str("submarine")
+    counters.found.task_forces = [counter(11), counter(12)]
+    counters.found.task_forces[0].name = .Some(engine.memory.Span { start: 0, length: 4 })
+    counters.found.task_forces[1].port_mission = .Some(engine.ship.TaskForcePortMissionInputs {
+        sample_hour: 1, searching: .Some(engine.memory.Span { start: 0, length: 2 }), engagement_target: .Some(engine.ship.EngagementTarget { reference: 0, resolves: .Some(false) }), avoided_ship_types: .Some(engine.memory.Span { start: 0, length: 2 })
+    })
+    counters.found.names = std.bytes.of_str("HomePort")
+    counters.found.port = .Some(move port)
+    counters.found.rosters = [11, 12]
+    counters.found.fleets = [engine.ship.FleetCounterRow { id: 5, rgba: [1, 2, 3, 4], mission_region_count: 2, start: 0, len: 2 }]
+    let _ = counters.areas.insert(5, FleetAreas { pointer: 0x1000, numbers: .Some([7, 8]) })
+    counters.motion.rows = [way(11, 0), way(12, 3)]
+    counters.motion.paths = [1, 2, 3, 4, 5, 6]
+    counters.missions.rows = [engine.ship.MissionRow { id: 11, owner: 2, current_region: 7, regions_start: 0, regions_len: 2 }]
+    counters.missions.regions = [7, 8]
+    counters.went = engine.ship.CounterWalk { fleets: .Rows(1), task_forces: .Rows(2) }
+    counters.motion_went = .Rows(2)
+    counters.missions_went = .Rows(1)
+    counters
+}
+priv fn told(mut counters: Counters, number: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { counters.tell(collector.naval.made_hour(number, 1), collector.projection.Stretch.from_hour(1, 1), mut times) }
+}
+
+test "a counter, a fleet and a way are told again when something in them differs" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let counters = afloat()
+        let first = told(mut counters, 1)
+        assert first.task_forces is .Whole(rows) && rows.len() == 2 && rows[0].name == .Value(.Some(std.bytes.of_str("Home"))) && rows[1].name == .Value(.None) && rows[0].port_mission == .Value(.None)
+        assert first.task_forces is .Whole(rows) && rows[1].port_mission is .Value(shown) && shown is .Some(port) && port.searching is .Some(who) && who.len() == 2 && who[0].roster_owner == .Some(4) && who[1].reference.is_none() && port.avoided_ship_types == .Some([.Some(std.bytes.of_str("submarine")), .None])
+        assert first.fleets is .Whole(rows) && rows[0].task_forces == [11u64, 12] && rows[0].mission_regions == .Value(.Some([7u32, 8])) && rows[0].alpha == 4
+        assert first.motion is .Whole(rows) && rows[1].path == [4u32, 5] && rows[1].alternate_path == [6u32] && rows[1].withdrawal == .Value(.None) && rows[1].fresh is .Value(shown) && shown is .Some(fresh) && fresh.speed_modifier.is_none() && fresh.base_speed == .Some(300)
+        assert first.missions == .Whole([record.tables.domains.weather.TaskForceMissionRow { task_force: 11, owner: 2, current_region: 7, regions: [7, 8] }])
+        let second = told(mut counters, 2)
+        assert second.task_forces == .Same { on: 1 } && second.fleets == .Same { on: 1 } && second.motion == .Same { on: 1 } && second.missions == .Same { on: 1 }
+        // A region goes, a name of a kind of ship can be read now, and a way gets another end.
+        let _ = counters.areas.insert(5, FleetAreas { pointer: 0x1000, numbers: .Some([7]) })
+        if std.mem.replace(mut counters.found.port, .None) is .Some(port) {
+            port.avoided[1] = .Some(engine.memory.Span { start: 0, length: 3 })
+            counters.found.port = .Some(move port)
+        }
+        counters.motion.paths[1] = 20
+        let third = told(mut counters, 3)
+        assert third.task_forces is .Changed { rows, .. } && rows.len() == 1 && rows[0].task_force == 12 && third.fleets is .Changed { rows: fleets, .. } && fleets.len() == 1 && third.motion is .Changed { rows: ways, .. } && ways.len() == 1 && ways[0].path == [1u32, 20]
+        // What was missing isn't the same as nothing.
+        let _ = counters.areas.insert(5, FleetAreas { pointer: 0x1000, numbers: .None })
+        assert told(mut counters, 4).fleets is .Changed { rows, .. } && rows[0].mission_regions == .Value(.None)
+        counters.motion.rows[1].id = 11
+        assert told(mut counters, 5).motion == .Unavailable("task force appears in more than one fleet roster")
+        assert counters.missed(collector.naval.made_hour(6, 1), collector.projection.Stretch.from_hour(1, 1), "no world").fleets == .Unavailable("no world")
+        counters.settled()
+        counters.forget()
+    }
+}
+
+test "the regions of fleets that are gone go too" {
+    let areas: Map<u64, FleetAreas> = Map.new()
+    for id in 1u64..4 { let _ = areas.insert(id, FleetAreas { pointer: id * 16, numbers: .Some([]) }) }
+    drop_gone(mut areas, [engine.ship.FleetCounterRow { id: 2, rgba: [0, 0, 0, 0], mission_region_count: 0, start: 0, len: 0 }])
+    assert areas.len() == 1 && areas.contains(2)
+    // Nobody vouches: the first look, another fleet at the address, regions that couldn't be read.
+    provide { collector.timing.Marking } { assert !areas_stand(areas, 32, 2, 0) && !areas_stand(areas, 48, 2, 1) && !areas_stand(areas, 32, 3, 1) }
+}
+
+test "without the game there is no counter, and none is told as empty" {
+    provide {
+        engine.memory.Memory.Recorded(collector.naval.nothing_there()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live
+    } {
+        let counters = Counters.new()
+        let times = collector.timing.TableTimes.new()
+        let at = collector.naval.made_hour(1, 1)
+        counters.read(at, true, .Some("no way to tell"), collector.observe.changes.fleets.FLEET_REGIONS, mut times)
+        let tables = counters.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+        assert tables.task_forces is .Unavailable(_) && tables.fleets is .Unavailable(_) && tables.motion is .Unavailable(_) && tables.missions is .Unavailable(_) && counters.looked == 0
+    }
+}

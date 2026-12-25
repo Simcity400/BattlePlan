@@ -1,0 +1,19 @@
+{
+ "about": "A land battle's window from the log: its details, its map side, and every section folded",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Battles", "--no-settle"],
+  ["app", "page", "Battles", "--add", "land-battles/default", "--timeout", "120"],
+  ["app", "widget", "Land Battles", "--expand", "--timeout", "120"],
+  {"keep": "log"},
+  ["app", "click", "at:600,240"],
+  {"keep": "details"},
+  ["app", "settings", "--set", "windows.battle.land=Map"],
+  {"keep": "map-side"},
+  ["app", "settings", "--set", "windows.battle.land=Details", "--set", "windows.battle.folds.land.Course=on", "--set", "windows.battle.folds.land.Equipment=on", "--set", "windows.battle.folds.land.Forces=on", "--set", "windows.battle.folds.land.Reinforcements=on", "--set", "windows.battle.folds.land.Tactics=on", "--set", "windows.battle.folds.land.Weather=on"],
+  {"keep": "folded", "against": "details"}
+ ]
+}

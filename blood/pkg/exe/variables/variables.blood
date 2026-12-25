@@ -51,9 +51,13 @@ priv fn push_scope(mut bytes: std.bytes.Bytes, scope: str, names: [str]) {
 }
 
 /// The names in the documentation's text, if they are those of the reference build.
-pub fn VariableTables.decode(documentation: str, identity: exe.build.Identity) -> VariableTables fails { exe.Invalid } {
+pub fn VariableTables.decode(documentation: str, identity: exe.build.Identity) -> VariableTables fails { exe.Invalid } { decode_with(documentation, unit_leader_digest(identity))? }
+/// The same beside a native Linux program that has the code of 1.20.2, whether its build is known or not.
+pub fn VariableTables.decode_native(documentation: str) -> VariableTables fails { exe.Invalid } { decode_with(documentation, UNIT_LEADER_DIGEST_1_20)? }
+
+priv fn decode_with(documentation: str, leaders: str) -> VariableTables fails { exe.Invalid } {
     let scopes = if documentation.starts_with("\u{feff}") { parse_documentation(documentation[3..])? } else { parse_documentation(documentation)? }
-    validate_documentation(scopes, identity)?
+    validate_documentation(scopes, leaders)?
     let take = Taken { scopes: move scopes }
     VariableTables {
         global: names_of(mut take, "global")
@@ -79,7 +83,8 @@ priv fn names_of(mut taken: Taken, scope: str) -> Vec<str> {
 
 priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: "dynamic variable documentation: $why" } }
 
-priv fn validate_documentation(scopes: [Scope], identity: exe.build.Identity) fails { exe.Invalid } {
+/// `leaders` is the digest that the names of unit leaders must have.
+priv fn validate_documentation(scopes: [Scope], leaders: str) fails { exe.Invalid } {
     for (scope, digest) in SCOPES {
         let found = false
         for given in scopes {
@@ -90,14 +95,14 @@ priv fn validate_documentation(scopes: [Scope], identity: exe.build.Identity) fa
                 rows.push_str(name)
                 rows.push_byte('\n')
             }
-            let expected = if scope == "unit_leader" { unit_leader_digest(identity) } else { digest }
-            exe.build.verify_digest("dynamic variables for scope $scope (${given.names.len()} names)", rows, expected)?
+            let what = "dynamic variables for scope $scope (${given.names.len()} names)"
+            if scope == "unit_leader" { exe.build.verify_digest(what, rows, leaders)? } else { exe.build.verify_digest(what, rows, digest)? }
         }
         if !found { fail invalid("missing variable scope $scope") }
     }
 }
 priv fn unit_leader_digest(identity: exe.build.Identity) -> str {
-    if exe.build.BUILD_1_20_1.matches(identity) || identity.is_postern_1_20_2() { UNIT_LEADER_DIGEST_1_20 } else { SCOPES[3].1 }
+    if exe.build.BUILD_1_20_1.matches(identity) || identity.is_postern_1_20_2() || identity.is_native_1_20_2() { UNIT_LEADER_DIGEST_1_20 } else { SCOPES[3].1 }
 }
 
 /// The scopes in the order of the text, each with its names sorted.

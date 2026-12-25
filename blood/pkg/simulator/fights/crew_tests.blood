@@ -1,0 +1,153 @@
+/// Many battles of the engine's made-up fleets, side by side.
+namespace simulator.fights
+
+priv fn sample_battle(opening: simulator.battle.Opening) -> simulator.loadout.Assembled fails { content.Failure } {
+    simulator.loadout.Assembled {
+        rules: simulator.battle.sample_rules()?, operation: simulator.battle.sample_operation(2, opening), wings: simulator.battle.sample_wings(2), berths: [[], []], classes: [[], []]
+        problems: ["a problem"], unknown: std.BTreeSet.new()
+    }
+}
+/// Fights the seeds with as many threads as `free` allows, while `others` more runs want their share.
+priv fn fights(battle: simulator.loadout.Assembled, rounds: [Seeds], free: u64, others: u64) -> Tally needs { std.tasks.Tasks } fails { simulator.battle.Unfought } {
+    let workers = Workers.new()
+    for _ in 0..others + 1 { workers.begin() }
+    let stop = std.sync.Atomic.new(false)
+    let run = Run { workers, stop, free }
+    let boards: Vec<Board> = [Board.new(battle, false)]
+    let benches: Vec<Bench> = []
+    let tallies: Vec<Tally> = [Tally.of([0, 0])]
+    for seeds in rounds { run.fight(boards, seeds, mut benches, mut tallies)? }
+    tallies[0].clone()
+}
+
+test "a run shares its threads, and always has one" {
+    let workers = Workers.new()
+    assert workers.share_of(14) == 14
+    workers.begin()
+    assert workers.share_of(14) == 14 && workers.share_of(1) == 1
+    workers.begin()
+    assert workers.share_of(14) == 7 && workers.share_of(1) == 1
+    workers.end()
+    workers.end()
+    assert workers.share_of(14) == 14
+}
+
+test "what comes of the battles does not depend on who fights them" {
+    provide { std.tasks.PoolTasks } {
+        for opening in [simulator.battle.Opening.InBattle(.None), .Hunting(480)] {
+            let battle = sample_battle(opening)?
+            let alone = fights(battle, [Seeds { from: 0, to: 40 }], 1, 0)?
+            assert alone.battles == 40 && !alone.fought.is_empty()
+            for at in 1..alone.fought.len() { assert alone.fought[at - 1].seed < alone.fought[at].seed }
+            assert fights(battle, [Seeds { from: 0, to: 40 }], 8, 0)? == alone && fights(battle, [Seeds { from: 0, to: 40 }], 8, 3)? == alone
+            // In two rounds, and with more threads than battles.
+            assert fights(battle, [Seeds { from: 0, to: 3 }, Seeds { from: 3, to: 40 }], 8, 0)? == alone
+        }
+    }
+}
+
+test "several battles at once keep their tallies apart" {
+    provide { std.tasks.PoolTasks } {
+        let (first, second) = (sample_battle(.InBattle(.Some(0)))?, sample_battle(.Hunting(24))?)
+        let workers = Workers.new()
+        let stop = std.sync.Atomic.new(false)
+        let run = Run { workers, stop, free: 6 }
+        let boards: Vec<Board> = [Board.new(first, false), Board.new(second, false)]
+        let benches: Vec<Bench> = []
+        let tallies: Vec<Tally> = [Tally.of([0, 0]), Tally.of([0, 0])]
+        run.fight(boards, Seeds { from: 0, to: 12 }, mut benches, mut tallies)?
+        assert tallies[0] == fights(first, [Seeds { from: 0, to: 12 }], 1, 0)? && tallies[1] == fights(second, [Seeds { from: 0, to: 12 }], 1, 0)?
+    }
+}
+
+test "a task leaves after its battle when its run may have more or fewer of them" {
+    let workers = Workers.new()
+    workers.begin()
+    let stop = std.sync.Atomic.new(false)
+    let run = Run { workers, stop, free: 6 }
+    let boards: Vec<Board> = [Board.new(sample_battle(.InBattle(.None))?, false)]
+    let bench = Bench.new()
+    bench.begin(boards)
+    let next = std.sync.Atomic.new(0u64)
+    let failed = std.sync.Atomic.new(false)
+    // Started when there were two runs, and now there is one.
+    bench.fight(3, run, boards, Seeds { from: 0, to: 9 }, next, failed)
+    assert next.load(.Relaxed) == 1 && bench.tallies[0].battles == 1
+    bench.fight(6, run, boards, Seeds { from: 0, to: 9 }, next, failed)
+    assert bench.tallies[0].battles == 9 && next.load(.Relaxed) >= 9 && !failed.load(.Relaxed)
+}
+
+test "after stop nobody fights" {
+    provide { std.tasks.PoolTasks } {
+        let workers = Workers.new()
+        let stop = std.sync.Atomic.new(true)
+        let run = Run { workers, stop, free: 4 }
+        let boards: Vec<Board> = [Board.new(sample_battle(.InBattle(.None))?, false)]
+        let benches: Vec<Bench> = []
+        let tallies: Vec<Tally> = [Tally.of([0, 0])]
+        run.fight(boards, Seeds { from: 0, to: 9 }, mut benches, mut tallies)?
+        assert run.is_stopped() && tallies[0].battles == 0
+    }
+}
+
+test "a battle that can't be fought ends the run with its reason" {
+    provide { std.tasks.PoolTasks } {
+        let battle = sample_battle(.InBattle(.Some(0)))?
+        battle.rules.most_anti_air_reduction = -1
+        for free in [1u64, 5] { assert (try fights(battle, [Seeds { from: 0, to: 30 }], free, 0)) is .Err(unfought) && !unfought.why.is_empty() }
+    }
+}
+
+/// What `Shown.new` makes of a side, without the game's files: every ship is of one type, every wing of one kind.
+priv fn sample_shown(battle: simulator.loadout.Assembled, side: u64) -> Shown {
+    let count = battle.operation.plan.sides[side].ships.len()
+    let ships = [naval.setup.Vessel { name: "", hull: "", unit: "ship", nation: 0, force: .None, class: .None } for _ in 0..count]
+    Shown {
+        wings: [naval.setup.WingReport { name: "wing", nation: 0, icons: [] }], lines: Vec.filled(battle.wings.sides[side].len(), 0), roll: naval.setup.Roll { ships, squadrons: [], flights: [] }
+        sizes: [], firsts: [], types: ["ship"], type_of: Vec.filled(count, 0)
+    }
+}
+test "a report tells the typical battle hour by hour" {
+    provide { std.tasks.PoolTasks } {
+        let battle = sample_battle(.Hunting(720))?
+        let tally = fights(battle, [Seeds { from: 0, to: 30 }], 4, 0)?
+        let told = simulator.loadout.Explained { classes: [[], []], command: [[], []], leaders: [[], []], settings: [] }
+        let shown = [sample_shown(battle, 0), sample_shown(battle, 1)]
+        let boards: Vec<Board> = [Board.new(battle, true)]
+        let played = Played { battle, told, boards, shown, convoy: "convoy", gaps: ["a gap"] }
+        let room = simulator.battle.Room.new()
+        let report = played.report(naval.setup.Setup.usual(), tally, true, mut room)?
+        assert report.battles == 30 && report.finished && report.losses.len() == tally.fought.len() && report.problems == ["a problem", "a gap"]
+        assert (report.wins[0] + report.wins[1] + report.draws - 1.0).abs() < 0.000_001 && report.sides[0].lost_range[0] <= report.sides[0].lost_range[1]
+        assert report.meeting is .Some(meeting) && meeting.met == tally.fought.len().to_f64() / 30.0 && !meeting.spotting[0].is_empty()
+
+        let .Some(seed) = tally.typical() else {
+            assert false
+            return
+        }
+        let ended = played.boards[0].trial.fight(mut room, seed)?.to_owned()
+        assert report.hours.len() == ended.hours.to_u64() + 1 && report.hours[0].hour == 0
+        for hour in report.hours {
+            for side in 0u64..2 {
+                // Every ship stands in one mark, unless she is not there yet.
+                let marked: u64 = 0
+                for token in hour.sides[side].tokens {
+                    assert token.count.to_u64() == token.ships.len() && token.strength >= 0.0 && token.strength <= 1.0
+                    marked += token.ships.len()
+                }
+                let away: u64 = 0
+                for sight in hour.sides[side].watch.ships { if sight.standing.is_none() { away += 1 } }
+                assert marked + away == ended.fates[side].len() && hour.sides[side].watch.ships.len() == ended.fates[side].len() && hour.sides[side].planes.len() == 1
+                // All damage by ships is damage by the only type there is.
+                let (all, by_type): (i64, i64) = (0, 0)
+                for row in 0u64..5 { for lane in 0u64..4 { all += hour.sides[side].watch.history[row][lane] } }
+                for held in hour.sides[side].watch.by_unit { by_type += held.1 }
+                assert all == by_type
+            }
+        }
+        let sunk: u64 = 0
+        for side in 0u64..2 { for fate in ended.fates[side] { if fate.sunk_hour.is_some() && fate.sunk_by.is_some() { sunk += 1 } } }
+        assert report.sinkings.len() == sunk
+        for at in 1..report.sinkings.len() { assert report.sinkings[at - 1].hour <= report.sinkings[at].hour }
+    }
+}

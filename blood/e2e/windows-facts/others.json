@@ -1,0 +1,33 @@
+{
+ "about": "The windows of a faction, of the navy and of a special project, each opened where a user opens it",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "faction", "--no-settle"],
+  ["app", "page", "faction", "--add", "factions/default", "--timeout", "120"],
+  ["app", "widget", "Factions", "--expand", "--timeout", "120"],
+  {"keep": "faction-table"},
+  ["app", "click", "at:900,220"],
+  {"keep": "faction"},
+  ["app", "key", "Escape"],
+  ["app", "widget", "Factions", "--restore"],
+  ["app", "page", "--new", "navy", "--no-settle"],
+  ["app", "page", "navy", "--add", "navy-size/race", "--timeout", "120"],
+  ["app", "widget", "Navy Size", "--expand", "--timeout", "120"],
+  {"keep": "navy-table"},
+  ["app", "click", "at:900,220"],
+  {"keep": "navy"},
+  ["app", "key", "Escape"],
+  ["app", "widget", "Navy Size", "--restore"],
+  ["app", "page", "--new", "project", "--no-settle"],
+  ["app", "page", "project", "--add", "special-projects/live", "--timeout", "120"],
+  ["app", "widget", "Special Projects", "--expand", "--timeout", "120"],
+  {"keep": "project-table"},
+  ["app", "click", "at:700,260"],
+  {"keep": "project"},
+  ["app", "key", "Escape"],
+  ["app", "widget", "Special Projects", "--restore"]
+ ]
+}

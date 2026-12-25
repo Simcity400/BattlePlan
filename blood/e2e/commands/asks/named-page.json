@@ -1,0 +1,23 @@
+{
+ "about": "A widget named with its page is asked there, whatever page shows; asking for the camera doesn't let time run",
+ "from": ["agent_cli.rs widget_requests_stay_on_their_named_page"],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(campaign)"]],
+  [["app", "show", "analytics"]],
+  [["app", "state", "--fields", "page"], "before = it.page", "first = before.widgets[0]"],
+  [["app", "widget", "nonexistent/$(first.n)", "--title", "Wrong page"], "fails widget.unknown"],
+  [["app", "state", "--fields", "page"], "it.page.widgets[0].title == first.title"],
+  [["app", "widget", "economy/999999"], "fails widget.unknown"],
+  [["app", "state", "--fields", "page"], "it.page.id == before.id"],
+  [["app", "shot", "--widget", "economy/999999"], "fails widget.unknown"],
+  [["app", "state", "--fields", "page"], "it.page.id == before.id"],
+  [["app", "show", "page:economy"]],
+  [["app", "widget", "$(before.id)/$(first.n)", "--title", "Right page"], "it.page == before.id and it.title == 'Right page'"],
+  [["app", "playback", "--seek", "3", "--play", "--hours-per-second", "30", "--timeout", "0"]],
+  [["app", "playback"], "it.playhead.hour == 3"],
+  [["app", "map"]],
+  [["app", "playback"], "it.playhead.hour == 3"]
+ ]
+}

@@ -1,0 +1,50 @@
+{
+ "about": "The map of a made-up game shows the same hours, map modes, provinces, counters and warnings as in the Rust program",
+ "from": ["map_sweep.rs the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_time"],
+ "folders": {"world": "map-world"},
+ "session": "map",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["session", "start", "map", "--size", "1280x720", "--scale", "1", "--idle", "30", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(world)/map.battleplan", "--hour", "0", "--timeout", "180"]],
+  [["app", "show", "map", "--timeout", "60"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.hour.hour == 0 and it.report.shown.stale is False and it.report.layersHour == 0",
+    "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
+    "now = it.report"]},
+  {"check": [
+    "told_map = lambda seen, whole: {'shown': [seen.shown.hour.hour, seen.mode, seen.modeShown, seen.modeLine], 'layersHour': seen.layersHour, 'notReady': [layer.name for layer in seen.layers if not layer.ready], 'hours': [[layer.name, layer.hour] for layer in seen.layers if layer.hour is not None], 'province': seen.province, 'counters': seen.counters if whole else [seen.counters.hour, seen.counters.units], 'warnings': sorted(warning for warning in seen.warnings if 'the adapter lacks' not in warning)}",
+    "sections = {'modes': now.modes, 'layers': [layer.name for layer in now.layers], '0 as opened': told_map(now, False)}"]},
+  {"for": "hour", "in": [0, 23, 24, 48], "do": [
+    {"for": "earlier", "in": "$([hour - 1] if hour else [])", "do": [
+      [["app", "playback", "--seek", "$(earlier)", "--timeout", "120"]],
+      {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+       "so": [
+        "it.report.loaded is True and it.report.shown.hour.hour == earlier and it.report.shown.stale is False and it.report.layersHour == earlier",
+        "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
+        "now = it.report"]},
+      [["app", "playback", "--step", "1", "--timeout", "120"]]]},
+    {"for": "mode", "in": ["default", "states", "terrain", "diplomacy"], "do": [
+      [["app", "map", "--mode", "$(mode)", "--report", "--timeout", "120"], "it.report.loaded is True"],
+      [["app", "map", "--move", "32,32,120", "--timeout", "120"]],
+      {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+       "so": [
+        "it.report.loaded is True and it.report.shown.hour.hour == hour and it.report.shown.stale is False and it.report.layersHour == hour",
+        "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
+        "now = it.report",
+        "sections = {**sections, f'{hour} {mode} whole': told_map(now, True)}"]},
+      {"for": "province", "in": [1, 3, 4], "do": [
+        [["app", "map", "--frame", "province:$(province)", "--timeout", "120"]],
+        {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+         "so": [
+          "it.report.loaded is True and it.report.shown.hour.hour == hour and it.report.shown.stale is False and it.report.layersHour == hour",
+          "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
+          "now = it.report",
+          "sections = {**sections, f'{hour} {mode} {province}': told_map(now, False)}"]}]}]}]},
+  {"kept": "made-up-world", "is": "$(sections)"}
+ ]
+}

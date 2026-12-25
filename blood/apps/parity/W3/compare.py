@@ -40,7 +40,6 @@ def rolls(rust, blood):
     """Whether two pictures of a sheet that was just built are the same but for digits: how many of them, and nothing else."""
     built = rust[0].startswith("step ") or rust[0].startswith("frame ") and rust[0].endswith(" true")
     still = lambda lines: [line for line in lines if not digit(line)]
-    # Which digit it is, how much of it is seen and the number of its picture may differ; where it stands, its colour and what cuts it may not.
     places = lambda lines: {(*(w := line.split(" "))[3:5], w[5][-6:], *w[6:9]) for line in lines if digit(line)}
     return built and still(rust) == still(blood) and places(rust) == places(blood)
 

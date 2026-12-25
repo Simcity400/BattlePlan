@@ -1,0 +1,202 @@
+/// The game's own words for things and for what they give: `Naval Hit Chance: +10%`. Everything in `LANGUAGE`.
+namespace simulator.lab
+
+@derive(Copy)
+struct Wording {
+    texts: view content.texts.localisation.Localisation
+    /// What the stats are called, and by which number the files mean them.
+    words: view content.script.Vocabulary
+}
+
+/// The word in small letters, whatever its bytes are.
+fn lower(word: [u8]) -> str { content.script.native.fold_word(word) }
+/// `ship_hull_light` as `Ship Hull Light`, for what the game has no text for.
+fn readable(key: str) -> str {
+    let out: str = ""
+    for word in key.split_views("_") {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        let first = std.text.decode_char(word, 0).len
+        out.push(game.text.upper("${word[..first]}"))
+        out.push(word[first..])
+    }
+    out
+}
+/// The text with `value` written out where the game rounds it, and with a plus before a gain.
+fn exact(text: str, value: i64) -> str {
+    let shown = if text.contains("%") { value.saturating_mul(100) } else { value }
+    let size = if shown < 0 { 0i64.wrapping_sub(shown) } else { shown }
+    // From the first digit to the last.
+    let (from, to) = (0u64, text.len())
+    while from < to && !std.text.is_ascii_digit(text.byte(from)) { from += 1 }
+    while to > from && !std.text.is_ascii_digit(text.byte(to - 1)) { to -= 1 }
+    let out = text.clone()
+    if from < to {
+        let said: Option<f64> = try std.num.parse_f64(text[from..to])
+        let is_exact = if said is .Some(number) { (number * 100000.0).round().to_i64() == size } else { false }
+        if !is_exact { out = "${text[..from]}${game.values.fixed5.fixed5_to_string(size, -1)}${text[to..]}" }
+    }
+    if shown > 0 && !out.starts_with("+") { "+$out" } else { out }
+}
+/// The line as one about something: `Destroyer: Speed`.
+fn about(who: str, move line: naval.setup.Line) -> naval.setup.Line {
+    let naval.setup.Line { label, value, good } = move line
+    naval.setup.Line { label: "$who: $label", value, good }
+}
+
+/// The text without a colon at its end. None where there is none, where it can't be shown, and where the game works a part of it out.
+priv fn Wording.filled(wording: Wording, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> Option<str> {
+    if wording.texts.get(key) is .None { return .None }
+    let told = content.texts.localisation.localised_with(wording.texts, key, arguments, .Plain) catch { content.Refused { .. } => return .None }
+    let trimmed: view str = game.text.trim(told)
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end - 1) == ':' { end -= 1 }
+    let text = game.text.trim_end(trimmed[..end]).to_owned()
+    if text.is_empty() || text.contains("[") { .None } else { .Some(text) }
+}
+fn Wording.text(wording: Wording, key: str) -> Option<str> { wording.filled(key, []) }
+/// The first of these keys that has a text.
+fn Wording.first(wording: Wording, keys: [str]) -> Option<str> {
+    for key in keys { if wording.text(key) is .Some(text) { return .Some(text) } }
+    .None
+}
+/// The text, or the key itself.
+fn Wording.name(wording: Wording, key: str) -> str { wording.text(key) ?? key.clone() }
+/// A thing of the catalogue. Without a name of its own it has that of its key.
+fn Wording.named(wording: Wording, key: str, move name: Option<str>, move detail: Vec<naval.setup.Line>, move icon: Option<str>) -> naval.setup.Named {
+    let own = name ?? wording.text(key) ?? readable(key)
+    naval.setup.Named { key: key.clone(), name: own, detail, icon }
+}
+
+/// What a modifier gives. None for one that says nothing about a battle at sea, and for a 0.
+fn Wording.modifier(wording: Wording, name: str, value: i64) -> Option<naval.setup.Line> {
+    let (key, flags, precision) = ("", game.values.modifiers.PERCENT_TIMES_HUNDRED | game.values.modifiers.NEUTRAL, 2i32)
+    if naval.setup.wording.format_of(name) is .Some(format) {
+        key = format.key.clone()
+        flags = format.flags
+        precision = format.precision
+    } else if simulator.battle.Factor.named(name) is .Some(_) {
+        key = "MODIFIER_${std.text.ascii_upper_str(name)}"
+    } else {
+        return .None
+    }
+    if value == 0 && flags & game.values.modifiers.BOOLEAN == 0 { return .None }
+    let label = wording.text(key) ?? readable(name)
+    match game.values.modifiers.shown(flags, precision, precision, value, true, false) {
+        .Number { text, tone } => .Some(naval.setup.Line { label, value: text.clone(), good: is_good(tone) })
+        .YesNo { yes, tone } => .Some(naval.setup.Line { label, value: wording.name(if yes { "YES" } else { "NO" }), good: is_good(tone) })
+    }
+}
+priv fn is_good(tone: game.values.modifiers.Tone) -> Option<bool> { match tone { .Good => .Some(true), .Bad => .Some(false), .Neutral => .None } }
+/// The modifiers that the game shows, then those of the blocks inside.
+fn Wording.modifiers(wording: Wording, modifiers: content.script.modifiers.Modifiers) -> Vec<naval.setup.Line> {
+    let lines: Vec<naval.setup.Line> = []
+    wording.take_modifiers(modifiers, mut lines)
+    lines
+}
+priv fn Wording.take_modifiers(wording: Wording, modifiers: content.script.modifiers.Modifiers, mut lines: Vec<naval.setup.Line>) {
+    for held in modifiers.listed() { if wording.modifier(held.name, held.value) is .Some(line) { lines.push(line) } }
+    for child in modifiers.children { wording.take_modifiers(child, mut lines) }
+}
+/// The same against one country, which stands before each line if it is known.
+fn Wording.against(wording: Wording, targeted: content.script.modifiers.TargetedModifier) -> Vec<naval.setup.Line> {
+    let country: Option<str> = if targeted.tag is .Some(tag) && !tag.contains(".") { wording.text(tag) } else { .None }
+    let lines = wording.modifiers(targeted.modifiers)
+    let .Some(name) = country else { return lines }
+    let named: Vec<naval.setup.Line> = []
+    for line in move lines { named.push(about(name, line)) }
+    named
+}
+/// What bonuses and stats are called, by their names in the files.
+fn Wording.labels(wording: Wording) -> std.BTreeMap<str, str> {
+    let labels: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for factor in simulator.battle.Factor.ALL {
+        let name = factor.name()
+        let said: Option<str> = if naval.setup.wording.format_of(name) is .Some(format) { wording.text(format.key) } else { .None }
+        let label = said ?? readable(name)
+        labels.insert(name, label)
+    }
+    // A stat and a bonus can have one name: then the stat's text counts.
+    for stat in simulator.battle.Stat.ALL {
+        let name = stat.name()
+        let label = wording.stat_text(name) ?? readable(name)
+        labels.insert(name, label)
+    }
+    labels
+}
+priv fn Wording.stat_text(wording: Wording, name: str) -> Option<str> {
+    let .Ok(stats) = (try content.script.equipment_stats.stat_metadata(wording.words)) else { return .None }
+    let .Some(at) = std.slice.find_index(stats, { stat => stat.0 == name }) else { return .None }
+    wording.text(stats[at].1)
+}
+
+/// A share of something, more of which is good.
+fn Wording.percent(wording: Wording, label: str, value: i64) -> naval.setup.Line {
+    naval.setup.Line { label: label.clone(), value: wording.share(value, true), good: if value == 0 { .None } else { .Some(value > 0) } }
+}
+priv fn Wording.share(wording: Wording, value: i64, positive: bool) -> str {
+    let text = wording.filled(if positive { "STAT_VALUE_CHANGE_PERC" } else { "STAT_VALUE_CHANGE_PERC_NEG" }, [("VALUE", .Fixed5(value))])
+    exact(text ?? game.values.fixed5.fixed5_percent(value, 1, true), value)
+}
+/// An amount of a stat in the game's own words for a change or for the value itself, whichever of them says per cent.
+priv fn Wording.change(wording: Wording, label: str, value: i64) -> str {
+    let change = wording.filled("${label}_DIFF", [("VALUE", .Fixed5(value))])
+    let is_percent = if change is .Some(text) { text.contains("%") } else { false }
+    if !is_percent && wording.filled("${label}_VALUE", [("VALUE", .Fixed5(value))]) is .Some(whole) && whole.contains("%") { change = .Some(whole) }
+    exact(change ?? game.values.fixed5.fixed5_to_string(value, 2), value)
+}
+/// `percent`: the value is a share of the stat, not an amount. None for a 0 and for a number that no stat has.
+fn Wording.stat(wording: Wording, index: u64, value: i64, percent: bool) -> Option<naval.setup.Line> {
+    let .Ok(stats) = (try content.script.equipment_stats.stat_metadata(wording.words)) else { return .None }
+    if index >= stats.len() || value == 0 { return .None }
+    let is_positive = stats[index].2
+    .Some(naval.setup.Line {
+        label: wording.text(stats[index].1) ?? readable(stats[index].0), value: if percent { wording.share(value, is_positive) } else { wording.change(stats[index].1, value) }, good: .Some((value > 0) == is_positive)
+    })
+}
+/// All that a module or an upgrade does, a line for each stat: what it adds, what it averages, then its share.
+fn Wording.stats(wording: Wording, group: content.names.equipment.design.StatGroup) -> Vec<naval.setup.Line> {
+    let places: std.BTreeSet<u64> = std.BTreeSet.new()
+    for term in group.add { let _ = places.insert(term.index) }
+    for term in group.average { let _ = places.insert(term.index) }
+    for term in group.multiply { let _ = places.insert(term.index) }
+    let lines: Vec<naval.setup.Line> = []
+    for index in places.to_vec_cloned() {
+        let parts: Vec<naval.setup.Line> = []
+        if first_value(group.add, index) is .Some(value) && wording.stat(index, value, false) is .Some(line) { parts.push(line) }
+        if first_value(group.average, index) is .Some(value) && wording.stat(index, value, false) is .Some(line) { parts.push(line) }
+        if first_value(group.multiply, index) is .Some(value) && wording.stat(index, value, true) is .Some(line) { parts.push(line) }
+        if parts.is_empty() { continue }
+        let good = parts[0].good
+        let agree = parts.all({ part => part.good == good })
+        lines.push(naval.setup.Line { label: parts[0].label.clone(), value: std.text.join([part.value.clone() for part in parts], ", "), good: if agree { good } else { .None } })
+    }
+    lines
+}
+priv fn first_value(terms: [content.names.equipment.design.StatValue], index: u64) -> Option<i64> {
+    for term in terms { if term.index == index { return .Some(term.value) } }
+    .None
+}
+/// A bonus for equipment, by the name of its stat.
+fn Wording.bonus(wording: Wording, name: str, value: i64) -> Option<naval.setup.Line> {
+    if content.names.equipment.stat_of(wording.words, name) is .Some(index) { wording.stat(index, value, true) } else { .None }
+}
+/// What each hit on a part takes. No stat can lose more than all of itself.
+fn Wording.penalties(wording: Wording, stats: [(u64, i64)]) -> Vec<naval.setup.Line> {
+    let lines: Vec<naval.setup.Line> = []
+    for (index, value) in stats { if wording.stat(index, std.num.max(value, -naval.setup.SCALE), true) is .Some(line) { lines.push(line) } }
+    lines
+}
+/// Bonuses for types of units, of which only `ships` are told.
+fn Wording.units(wording: Wording, blocks: [content.parser.Item], ships: std.BTreeSet<str>) -> Vec<naval.setup.Line> {
+    let lines: Vec<naval.setup.Line> = []
+    for block in blocks {
+        let key = content.politics.word(block)
+        if key.is_empty() || !ships.contains(key) { continue }
+        if block.value.items() is .Some(items) {
+            let who = wording.name(key)
+            for (index, value) in simulator.loadout.stats_of(wording.words, items) ?? [] { if wording.stat(index, value, !simulator.loadout.is_flat(index)) is .Some(line) { lines.push(about(who, line)) } }
+        }
+    }
+    lines
+}

@@ -1,0 +1,1679 @@
+/// Written by doors.py from the hooks.def of collector/observe/changes. Change those.
+namespace parity_k4
+
+fn hook_at(site: u64) -> Option<collector.timing.Hook> {
+    .Some(match site {
+        0x1176330 => .UpdateAdvisorStatus
+        0x1170bc0 => .AddAdvisor
+        0x1175260 => .RetireCharacter
+        0x1175a10 => .TransferCharacters
+        0x374f80 => .RemoveAdvisorRole
+        0x1170440 => .ConstructAdvisorPool
+        0x1170690 => .DestroyAdvisorPool
+        0x702600 => .UpdateAdvisorTokens
+        0x7016f0 => .ClearCharacterManager
+        0x6fc660 => .ConstructCharacterManager
+        0x6fc920 => .DestroyCharacterManager
+        0x1171600 => .InsertAppointedAdvisor
+        0x1171070 => .RegisterCharacter
+        0x1172250 => .CopyRetiredCharacters
+        0xca8ca0 => .CreateAirContainer
+        0xcc00c0 => .RemoveAirAccess
+        0xca9250 => .RegisterWingPool
+        0xcc0700 => .EraseWingPool
+        0xfdf7e0 => .AddWing
+        0xfeaf30 => .RemoveWing
+        0xfe2170 => .DestroyAllWings
+        0xfeb9d0 => .SplitWing
+        0xfdef50 => .DestroyWingPool
+        0xfea690 => .RebindWingPool
+        0xca83c0 => .EnsureStateAirBase
+        0xca9190 => .EnsureRocketAirBase
+        0xca8e90 => .EnsureGunAirBase
+        0xcc2230 => .RefreshBaseCapacity
+        0xcb99b9 => .OwnAirLoss
+        0xcb9a09 => .CreditedAirLoss
+        0x1163cd0 => .ApplyBuildingDamage
+        0xda4e70 => .JoinWar
+        0xd7e5c0 => .EndWar
+        0xc12630 => .CreateConference
+        0xebe3e0 => .StartConference
+        0xeb0ce0 => .ApplyConference
+        0x71ba50 => .AnnexCountry
+        0x754b10 => .ReleaseCountry
+        0x754c30 => .ReleaseCommand
+        0xeeaeb0 => .AddCombat
+        0xef1040 => .RemoveCombat
+        0x722930 => .RecalculateModifiers
+        0x719f40 => .AddStability
+        0x71b0b0 => .AddWarSupport
+        0x75aa30 => .SetStability
+        0x75aa80 => .SetWarSupport
+        0x760e30 => .WeeklyUpdate
+        0x7194a0 => .AddAirStatistic
+        0xd78e60 => .ReplaceRelation
+        0xd8ea80 => .SetInstigator
+        0xd8e930 => .SetDefender
+        0xd98790 => .BecomeExiled
+        0xda9380 => .ClearExileLinks
+        0xda9430 => .ReturnFromExile
+        0x1172b90 => .UnappointAdvisor
+        0xf60170 => .SetTechnology
+        0xf615c0 => .SyncResearchSlots
+        0xf5ffe0 => .SetLevel
+        0xf55f70 => .ClaimLimitedUseBonuses
+        0xf56460 => .ReleaseLimitedUseBonuses
+        0xf5dd50 => .CompleteResearchSlot
+        0xf5f820 => .ResetResearch
+        0xf5fd00 => .SetDesignTeam
+        0xf619b0 => .SetBoostedByXp
+        0xf60950 => .ResearchCompleted
+        0xf5ca80 => .RebuildOrTransferB
+        0xf5ede0 => .RebuildOrTransferA
+        0xf51ea0 => .AddLimitedUseBonus
+        0xf51f10 => .AddCostReduction
+        0xf523d0 => .SharingRosterAdd
+        0xf5f9d0 => .SharingRosterRemove
+        0xdea060 => .SharingAddMember
+        0xdec210 => .SharingRemoveMember
+        0xdebd60 => .SharingBonus
+        0x14d7630 => .RegisterLicense
+        0xee7530 => .ScientistCategories
+        0x294310 => .ResearchConsole
+        0xf60650 => .FreshInit
+        0x2e7c70 => .FocusReset
+        0x2e79f0 => .FocusDatabaseClear
+        0x2f3650 => .ContinuousFocus
+        0x2e7d00 => .FocusCompleted
+        0x2e8540 => .FocusCopy
+        0x2f3380 => .FocusRemoveCompleted
+        0x759be0 => .SetFocusTree
+        0x2e5eb0 => .AddCompletedFocus
+        0x292770 => .ReloadTechnologies
+        0x278400 => .GrowIntelNetwork
+        0x106b290 => .StartProject
+        0x106b4a0 => .StopProject
+        0x106a410 => .CancelProject
+        0x1069c20 => .CompleteProject
+        0x10666c0 => .AddProjectProgress
+        0x1066a90 => .ProjectRewardOption
+        0x106a5a0 => .ForcedProjectUpdate
+        0x151d070 => .ProjectDatabaseResync
+        0x14d6620 => .LicenseRemoval
+        0x14d3920 => .LicenseExtension
+        0xdf92c0 => .FactionSetLeader
+        0x7593e0 => .SetCosmeticTag
+        0x7593b0 => .CopyCountryColors
+        0x75a3e0 => .ResolveGraphicalCulture
+        0x75a380 => .ResolveGraphicalCulture2d
+        0x75e6d0 => .RebuildLocalizedName
+        0xdabf10 => .RebuildSubjects
+        0x71ab10 => .AddArmy
+        0x747880 => .RemoveArmy
+        0x1176eb0 => .InsertUnitLeader
+        0x1175010 => .RemoveUnitLeader
+        0x7530b0 => .RefreshNeighbors
+        0x2006d0 => .ReloadMioPolicies
+        0x1c7d5e0 => .FactionSharingBase
+        0xfa2600 => .WeatherReinitialize
+        0x245730 => .WeatherReset
+        0x253e20 => .WeatherAddSnow
+        0x29c5b0 => .WeatherSetMud
+        0x29eaa0 => .WeatherSetRegion
+        0xfa2670 => .WeatherRead
+        0xf9f6d0 => .WeatherInitialPasses
+        0x292ea0 => .WeatherReload
+        0x25b290 => .WeatherConsoleHours
+        0xf988b0 => .WeatherAddProvinceModifier
+        0xfa3770 => .WeatherRemoveProvinceModifier
+        0xf9b6c0 => .WeatherExpiryRebuild
+        0xf52040 => .ResearchProgress
+        0xd5fbe0 => .SetRecruitmentTarget
+        0xd5ff90 => .SetRecruitmentRatio
+        0xd5b8f0 => .AddExileManpower
+        0xd5f970 => .RestoreExileManpower
+        0xd5ffa0 => .UseExileManpower
+        0xd5fe90 => .SetExileManpowerCap
+        0xd97e00 => .AddExileLegitimacy
+        0xdaab80 => .SetExileLegitimacy
+        0xda5810 => .ExileEquipmentLegitimacy
+        0xfec940 => .RefreshWingCrews
+        0xc94c40 => .RefreshShipCrews
+        0xc94820 => .RemoveShipCrews
+        0x719d20 => .AddSentExpeditionary
+        0x7580e0 => .RemoveSentExpeditionary
+        0xcea3c0 => .UpdateActiveStats
+        0xa0c820 => .RefreshCachedName
+        0xa05020 => .RefreshCountryNames
+        0xccb810 => .AwardExperience
+        0xccb940 => .AddManpowerExperience
+        0xcecd10 => .RefreshExperience
+        0xcd6700 => .RebindExperience
+        0xcca1b0 => .ConstructDivision
+        0x14e23c0 => .ConstructDivisionHistory
+        0x14e2980 => .DestroyDivisionHistory
+        0x14e2de0 => .AppendDivisionHistory
+        0x14e33b0 => .ApplyDivisionAward
+        0x14e76e0 => .ClearMedalInheritance
+        0x14e28d0 => .ConstructMedalStore
+        0x14e2d40 => .DestroyMedalStore
+        0x14ecd00 => .PromoteDivisionOfficer
+        0xceb320 => .BindDivisionTemplate
+        0x1484b80 => .AddOfficerExperience
+        0x14869e0 => .SetOfficerExperience
+        0x1092970 => .AddPool
+        0x1092b70 => .AddVariant
+        0x10980e0 => .SetVariant
+        0x1096e40 => .ScalePool
+        0x1093830 => .ClearPool
+        0xccaca0 => .AssignPool
+        0x1468db0 => .DoctrineResetStatus
+        0x104b3d0 => .DoctrineSelectGrand
+        0x1518130 => .DoctrineSelectSub
+        0x1517ee0 => .DoctrineResetTrack
+        0x1517e90 => .DoctrineClearTrack
+        0x15178a0 => .DoctrineAddMastery
+        0x1517870 => .DoctrineAddBank
+        0x104d770 => .DoctrineRefreshSources
+        0x104d160 => .DoctrineCompleteSub
+        0x1465270 => .DoctrineAddCost
+        0x1469790 => .DoctrineConsumeCost
+        0x14653c0 => .DoctrineAddGrant
+        0x1467b70 => .DoctrineDailyGrants
+        0x1467e20 => .DoctrineApplyReward
+        0x14699e0 => .DoctrineRemoveReward
+        0x1468a30 => .DoctrinePostRead
+        0x147d030 => .CombatantAddUnit
+        0x147f390 => .CombatantRemoveUnit
+        0x16b4740 => .NavalAddTransfer
+        0x11dcfb0 => .ChangeCountryController
+        0xc0e940 => .UpdateSharedVision
+        0xc0c660 => .CombatManagerHour
+        0xdb72b0 => .AppendMissionRegion
+        0xdbf900 => .ClearMissionRegions
+        0xdbfb30 => .RemoveMissionRegion
+        0xdbffc0 => .PruneMissionRegions
+        0xdbe690 => .LoadMissionRegions
+        0xdb6650 => .ConstructFleetRegions
+        0xdb6ac0 => .DestroyFleetRegions
+        0xc77590 => .RecalculateLeaderModifiers
+        0xc77be0 => .UpdateHqScaledModifiers
+        0xc61da0 => .ConstructLeader
+        0xc61d00 => .CopyConstructLeader
+        0xc62e40 => .DestroyLeader
+        0xc7cea0 => .LeaderFormation
+        0xc7d870 => .LeaderSkill
+        0xc762e0 => .LeaderCategory
+        0xc7ae90 => .LeaderArmyAttack
+        0xc7bcd0 => .LeaderArmyDefense
+        0xc7d310 => .LeaderArmyPlanning
+        0xc7c7d0 => .LeaderArmyLogistics
+        0xc7afc0 => .LeaderNavyAttack
+        0xc7be00 => .LeaderNavyDefense
+        0xc7c900 => .LeaderNavyManeuvering
+        0xc7bb00 => .LeaderNavyCoordination
+        0xc67900 => .LeaderCapture
+        0xc78f60 => .LeaderRelease
+        0xc7bcc0 => .LeaderOwner
+        0xc7bc30 => .LeaderOperativeOwner
+        0x72dfa0 => .LeaderExileGeneration
+        0x3005e0 => .LeaderExileRemoval
+        0xc7cc10 => .LeaderSetName
+        0xc71100 => .LeaderRebuildDerived
+        0xc70fe0 => .LeaderOperativeRebuild
+        0xc7b3c0 => .LeaderLinkCharacter
+        0xc7b4a0 => .LeaderOperativeCodename
+        0xc69030 => .LeaderOperativeAdmission
+        0xc6a580 => .LeaderExperienceAdd
+        0xc64da0 => .LeaderExperienceAddUnchecked
+        0xc75a30 => .LeaderDailyProgress
+        0xc6a800 => .LeaderTraitProgressAdd
+        0xc6aae0 => .LeaderTraitProgressRemove
+        0xc786e0 => .LeaderTraitProgressPrune
+        0xc743b0 => .LeaderTraitProgressComplete
+        0xc647e0 => .LeaderTraitFactorSet
+        0xc790e0 => .LeaderTraitFactorRemove
+        0xc75fe0 => .LeaderDeploymentPayment
+        0xc78cc0 => .LeaderDeploymentPaymentRefresh
+        0x101c5e0 => .UpdateResistanceLevels
+        0x1020520 => .UpdateResistanceSpeeds
+        0x101c1f0 => .ResetResistance
+        0x101be20 => .StopResistance
+        0x101f3f0 => .StartResistance
+        0x101fba0 => .ChangeOccupiedCountry
+        0x101fc70 => .TransferCompliance
+        0x10204d0 => .ResetResistanceTarget
+        0x10167a0 => .AddResistanceSpread
+        0x101bbd0 => .UpdateResistanceEffects
+        0x1015e50 => .BuildLocalModifiers
+        0x1016580 => .ChangeCompliance
+        0x1016650 => .ChangeResistance
+        0x1020760 => .SetCompliance
+        0x10209e0 => .SetResistance
+        0x1020700 => .RemoveResistanceTarget
+        0x10166b0 => .AddResistanceTarget
+        0xd9f420 => .DailyDiplomacyUpdate
+        0xd8dd80 => .RebuildRelationModifiers
+        0x1020d90 => .CheckResistanceActivation
+        0x101f5e0 => .InitializeOccupation
+        0x1020e70 => .RebuildStateActiveDefinitions
+        0x101c3f0 => .ClearStateActiveDefinitions
+        0x1084a30 => .RebuildCoreActiveDefinitions
+        0x107cb70 => .ClearHolderActiveDefinitions
+        0xc4b460 => .GroupSetLeader
+        0xc4bd10 => .GroupSetTraining
+        0xc403a0 => .GroupAssignToArmyGroup
+        0xc41cd0 => .GroupDailyUpdate
+        0xc4b600 => .GroupSetDeployedLeader
+        0xc498c0 => .GroupClearHqProvider
+        0xc47630 => .InvalidateMemberOrders
+        0xc40500 => .AddPrimaryOrder
+        0xc49f20 => .RemovePrimaryOrder
+        0xc41f20 => .RemoveFallbackOrder
+        0xc416c0 => .CreateFallbackOrder
+        0xc47340 => .RepairOrderRoots
+        0xc4b310 => .SetParentGroup
+        0xc497b0 => .DissolveArmyGroup
+        0x18d14d0 => .DeleteOrderConnections
+        0x10b0c10 => .AddAssignedMember
+        0x10cbeb0 => .RemoveAssignedMember
+        0x10cc020 => .RemoveMemberKeepBranch
+        0x10c1e20 => .RemoveMemberSubtree
+        0x10c3d0a => .AppendAssignedMember
+        0x10cb710 => .ClearAssignedMembers
+        0x10ae220 => .DestroyOrder
+        0x10c40a0 => .LoadOrderMembers
+        0xc48ae0 => .LoadGroupOrders
+        0xc48410 => .RemoveDeletedGroupMember
+        0x758f50 => .SetCapital
+        0xbfb120 => .SetPolitics
+        0xc00af0 => .ForceRulingParty
+        0xc01a30 => .SetRulingParty
+        0xc023f0 => .SetIdeas
+        0x1230770 => .AddPopularity
+        0x1232fe0 => .SetPopularityRedistributing
+        0x37c50d => .SetPoliticalPartyPopularity
+        0x37c847 => .SetPopularities
+        0xa2aff0 => .RefreshResourceModifierGates
+        0xa1c5a0 => .AddBuildingDynamicModifier
+        0xa28210 => .RemoveBuildingDynamicModifier
+        0xa1bee0 => .AddResource
+        0xc20fd0 => .ExpireTimedResource
+        0xa1b040 => .DestroyState
+        0xa1c3f0 => .AddCore
+        0xa28180 => .RemoveCore
+        0xd04290 => .ConstructResourceOrigin
+        0xd04cf0 => .DestroyResourceOrigin
+        0xd05640 => .AddBuildingResourceModifier
+        0xd0a270 => .ClearCountryResources
+        0xca4660 => .ConstructStrategicAir
+        0xca8330 => .AppendAirSite
+        0xca9110 => .AppendMissileSite
+        0xcc1a80 => .RefreshAirBaseAccess
+        0xcb7c00 => .PopulateAirSites
+        0xcb61a0 => .RepairAirBaseContainers
+        0xcbfb00 => .WithdrawAirSite
+        0xcc0610 => .WithdrawMissileSite
+        0xcc11a0 => .TransferAirBase
+        0xcac4c0 => .ClearAirSites
+        0xcac720 => .ClearMissileSites
+        0xca57d0 => .DestroyStrategicAir
+        0xcc0d40 => .SetCountryPoolCapacity
+        0xa1c2a0 => .AddClaim
+        0xa27fe0 => .RemoveClaim
+        0xa1c640 => .AddStateStrategicLocation
+        0xeeb010 => .AddProvinceStrategicLocation
+        0xd1c280 => .UpdateTradeRoute
+        0xd040d0 => .ConstructTradeRoute
+        0xd03a70 => .ConstructCountryResources
+        0xd17c20 => .LoadTradeRoute
+        0xd1c7c0 => .UpdateSupplyTradeRoute
+        0xd093a0 => .RefreshOriginTradeRoute
+        0xf07810 => .SetProvinceOnCooldown
+        0xf06fc0 => .UpdateCooldowns
+        0xf08540 => .SetRailway
+        0xf04f70 => .ConstructRailway
+        0xf05420 => .DestroyRailway
+        0xf07ed0 => .ReadRailway
+        0xf051e0 => .ConstructRailwayManager
+        0xf054c0 => .DestroyRailwayManager
+        0xf08180 => .ReadRailwayManager
+        0xd8f350 => .RecomputeOpinion
+        0xd7fdf0 => .ResetRelationStatus
+        0xd8cd80 => .LoadRelationStatus
+        0xd79480 => .ConstructRelationStatus
+        0xd76610 => .AirRelation
+        0xd768c0 => .AttacheRelation
+        0xd76b70 => .BoostPartyRelation
+        0xd76e20 => .SubjectRelation
+        0xd770d0 => .DockingRelation
+        0xd77380 => .EmbargoRelation
+        0xd77630 => .EquipmentPurchaseRelation
+        0xd778e0 => .GuaranteeRelation
+        0xd77b90 => .ImproveRelation
+        0xd77e40 => .LendLeaseRelation
+        0xd780f0 => .LicenceRelation
+        0xd783a0 => .MarketAccessRelation
+        0xd78650 => .MilitaryAccessRelation
+        0xd78900 => .BlockadeRelation
+        0xd78bb0 => .NonAggressionRelation
+        0x6fa550 => .RosterPush
+        0x702520 => .RosterClear
+        0x14a7530 => .ScientistBuild
+        0x1027600 => .ScientistAttach
+        0x102a640 => .ScientistClear
+        0x14a6890 => .ScientistTraitAdd
+        0x14a8c90 => .ScientistTraitRemove
+        0x14a8a20 => .ScientistTraitReset
+        0x102a700 => .CensusSetCountry
+        0x10218f0 => .CensusCreateArmyRole
+        0x1021d10 => .CensusCreateNavyRole
+        0x102a670 => .CensusClearUnitRole
+        0x3618c0 => .CensusAddCountryLeaderRole
+        0x3d2830 => .CensusEraseLeaderRoles
+        0x364610 => .CensusAddScientistRole
+        0x102a8b0 => .CensusSetOperativeReference
+        0x111fdf0 => .NuclearImpact
+        0x11219b0 => .NuclearNotify
+        0x111f4d0 => .NuclearUnitDamage
+        0xef1860 => .SetProvinceController
+        0xef27b0 => .SetVictoryPoints
+        0xef0de0 => .ReadProvince
+        0xa1c020 => .InsertBorderConflict
+        0xa27e70 => .EraseBorderConflict
+        0xd574c0 => .RebuildOwnerAreas
+        0xa29aa0 => .InitializeProvinces
+        0xa29290 => .SetStateOwner
+        0xa28770 => .SetStateController
+        0xa21920 => .ResetState
+        0xa26b30 => .ReadState
+        0x3296d0 => .StateNameEffect
+        0xa1c340 => .AddContestedOwner
+        0xa28070 => .RemoveContestedOwner
+        0xa2a440 => .RecountControllerGroups
+        0xa2a1e0 => .RefreshCachedVictoryPoint
+        0xda3eb0 => .GrantWarGoal
+        0xd9e770 => .RemoveCountryWarGoals
+        0xda8ab0 => .InvalidateWarGoals
+        0xda90b0 => .RemoveWarGoals
+        0xd7b330 => .ConsumeWarGoal
+        0x1679290 => .DestroyWarGoal
+        0x167b710 => .ReadWarGoal
+        0xbfa910 => .InsertActivity
+        0xc018f0 => .CancelActivity
+        0xb2f8c0 => .AdvanceActivity
+        0xb2ee20 => .ReadActivity
+        0xb2f3c0 => .ReadJustification
+        0xb2a380 => .DestroyJustification
+        0xb2a630 => .DeleteJustification
+        0x1679340 => .DeleteWarGoal
+        0xc01840 => .PruneActivities
+        0xfdf340 => .AddAirplanes
+        0xfdf1c0 => .AddEquipmentPool
+        0xfe8020 => .MoveAirplanes
+        0xfead80 => .SubtractEquipmentPool
+        0xfec83a => .TrimAirplanes
+        0xee1510 => .ReturnAirplanes
+        0xfdeb30 => .DestroyWing
+        0x1009c80 => .WingTrainingStop
+        0xc48760 => .WingAttachmentCoverage
+        0xfeb740 => .WingRaidReference
+        0x106fc60 => .RaidReferenceLifetime
+        0xca9030 => .AppendIncomingAirWing
+        0xcc0490 => .EraseIncomingAirWing
+        0x19d18b0 => .SetWingReplacement
+        0x377d50 => .RenameProvince
+        0x377fa0 => .ResetProvinceName
+        0xf23440 => .SetRegionAccessModes
+        0xf1ee30 => .ResetNavy
+        0xf83ad0 => .UpdateThreatTotal
+        0x59e540 => .AddDynamicModifier
+        0x6593d0 => .RenewDynamicModifier
+        0x658650 => .RemoveDynamicModifier
+        0x59f8a0 => .DynamicModifierDailyUpdate
+        0xe22680 => .MioQueueAppend
+        0xe22a60 => .MioStateCopy
+        0xe24fd0 => .MioAllowedPolicies
+        0xe28ba0 => .MioQueueMove
+        0xe28ce0 => .MioReadState
+        0xe29230 => .MioQueueRemove
+        0xe293b0 => .MioQueueReplace
+        0xe2a1f0 => .MioUnlockTrait
+        0xc29860 => .DesignMioBonuses
+        0xc37c60 => .DesignMioLink
+        0x673bc0 => .DesignMioMove
+        0xc2d4e0 => .DesignMioClone
+        0xc341e0 => .DesignMioRead
+        0xa9a610 => .MioPolicyScoreRefresh
+        0xe300e0 => .FogEnterGame
+        0xb8d1f0 => .FogEnterFrontend
+        0x13647d0 => .FogLeaveNudge
+        0x26ff10 => .FogToggle
+        _ => return .None
+    })
+}
+fn call_before(site: u64, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    match site {
+        0x1176330 => collector.observe.changes.advisor_pools.update_advisor_status_before(mut call)
+        0x1170bc0 => collector.observe.changes.advisor_pools.add_advisor_before(mut call)
+        0x1175260 => collector.observe.changes.advisor_pools.retire_character_before(mut call)
+        0x1175a10 => collector.observe.changes.advisor_pools.transfer_characters_before(mut call)
+        0x374f80 => collector.observe.changes.advisor_pools.remove_advisor_role_before(mut call)
+        0x1170440 => collector.observe.changes.advisor_pools.construct_advisor_pool_before(mut call)
+        0x1170690 => collector.observe.changes.advisor_pools.destroy_advisor_pool_before(mut call)
+        0x702600 => collector.observe.changes.advisor_pools.update_advisor_tokens_before(mut call)
+        0x7016f0 => collector.observe.changes.advisor_pools.clear_character_manager_before(mut call)
+        0x6fc660 => collector.observe.changes.advisor_pools.construct_character_manager_before(mut call)
+        0x6fc920 => collector.observe.changes.advisor_pools.destroy_character_manager_before(mut call)
+        0x1171600 => collector.observe.changes.advisor_pools.insert_appointed_advisor_before(mut call)
+        0x1171070 => collector.observe.changes.advisor_pools.register_character_before(mut call)
+        0x1172250 => collector.observe.changes.advisor_pools.copy_retired_characters_before(mut call)
+        0xca8ca0 => collector.observe.changes.air_bases.create_air_container_before(mut call)
+        0xcc00c0 => collector.observe.changes.air_bases.remove_air_access_before(mut call)
+        0xca9250 => collector.observe.changes.air_bases.register_wing_pool_before(mut call)
+        0xcc0700 => collector.observe.changes.air_bases.erase_wing_pool_before(mut call)
+        0xfdf7e0 => collector.observe.changes.air_bases.add_wing_before(mut call)
+        0xfeaf30 => collector.observe.changes.air_bases.remove_wing_before(mut call)
+        0xfe2170 => collector.observe.changes.air_bases.destroy_all_wings_before(mut call)
+        0xfeb9d0 => collector.observe.changes.air_bases.split_wing_before(mut call)
+        0xfdef50 => collector.observe.changes.air_bases.destroy_wing_pool_before(mut call)
+        0xfea690 => collector.observe.changes.air_bases.rebind_wing_pool_before(mut call)
+        0xca83c0 => collector.observe.changes.air_bases.ensure_state_air_base_before(mut call)
+        0xca9190 => collector.observe.changes.air_bases.ensure_rocket_air_base_before(mut call)
+        0xca8e90 => collector.observe.changes.air_bases.ensure_gun_air_base_before(mut call)
+        0xcc2230 => collector.observe.changes.air_bases.refresh_base_capacity_before(mut call)
+        0xcb99b9 => collector.observe.changes.air_losses.own_air_loss_before(mut call)
+        0xcb9a09 => collector.observe.changes.air_losses.credited_air_loss_before(mut call)
+        0x1163cd0 => collector.observe.changes.bombing.apply_building_damage_before(mut call)
+        0xda4e70 => collector.observe.changes.causes.join_war_before(mut call)
+        0xd7e5c0 => collector.observe.changes.causes.end_war_before(mut call)
+        0xc12630 => collector.observe.changes.causes.create_conference_before(mut call)
+        0xebe3e0 => collector.observe.changes.causes.start_conference_before(mut call)
+        0xeb0ce0 => collector.observe.changes.causes.apply_conference_before(mut call)
+        0x71ba50 => collector.observe.changes.causes.annex_country_before(mut call)
+        0x754b10 => collector.observe.changes.causes.release_country_before(mut call)
+        0x754c30 => collector.observe.changes.causes.release_command_before(mut call)
+        0xeeaeb0 => collector.observe.changes.combats.add_combat_before(mut call)
+        0xef1040 => collector.observe.changes.combats.remove_combat_before(mut call)
+        0x722930 => collector.observe.changes.countries.recalculate_modifiers_before(mut call)
+        0x719f40 => collector.observe.changes.countries.add_stability_before(mut call)
+        0x71b0b0 => collector.observe.changes.countries.add_war_support_before(mut call)
+        0x75aa30 => collector.observe.changes.countries.set_stability_before(mut call)
+        0x75aa80 => collector.observe.changes.countries.set_war_support_before(mut call)
+        0x760e30 => collector.observe.changes.countries.weekly_update_before(mut call)
+        0x7194a0 => collector.observe.changes.countries.add_air_statistic_before(mut call)
+        0xd78e60 => collector.observe.changes.countries.replace_relation_before(mut call)
+        0xd8ea80 => collector.observe.changes.countries.set_instigator_before(mut call)
+        0xd8e930 => collector.observe.changes.countries.set_defender_before(mut call)
+        0xd98790 => collector.observe.changes.countries.become_exiled_before(mut call)
+        0xda9380 => collector.observe.changes.countries.clear_exile_links_before(mut call)
+        0xda9430 => collector.observe.changes.countries.return_from_exile_before(mut call)
+        0x1172b90 => collector.observe.changes.countries.unappoint_advisor_before(mut call)
+        0xf60170 => collector.observe.changes.countries.set_technology_before(mut call)
+        0xf615c0 => collector.observe.changes.countries.sync_research_slots_before(mut call)
+        0xf5ffe0 => collector.observe.changes.countries.set_level_before(mut call)
+        0xf55f70 => collector.observe.changes.countries.claim_limited_use_bonuses_before(mut call)
+        0xf56460 => collector.observe.changes.countries.release_limited_use_bonuses_before(mut call)
+        0xf5dd50 => collector.observe.changes.countries.complete_research_slot_before(mut call)
+        0xf5f820 => collector.observe.changes.countries.reset_research_before(mut call)
+        0xf5fd00 => collector.observe.changes.countries.set_design_team_before(mut call)
+        0xf619b0 => collector.observe.changes.countries.set_boosted_by_xp_before(mut call)
+        0xf60950 => collector.observe.changes.countries.research_completed_before(mut call)
+        0xf5ca80 => collector.observe.changes.countries.rebuild_or_transfer_b_before(mut call)
+        0xf5ede0 => collector.observe.changes.countries.rebuild_or_transfer_a_before(mut call)
+        0xf51ea0 => collector.observe.changes.countries.add_limited_use_bonus_before(mut call)
+        0xf51f10 => collector.observe.changes.countries.add_cost_reduction_before(mut call)
+        0xf523d0 => collector.observe.changes.countries.sharing_roster_add_before(mut call)
+        0xf5f9d0 => collector.observe.changes.countries.sharing_roster_remove_before(mut call)
+        0xdea060 => collector.observe.changes.countries.sharing_add_member_before(mut call)
+        0xdec210 => collector.observe.changes.countries.sharing_remove_member_before(mut call)
+        0xdebd60 => collector.observe.changes.countries.sharing_bonus_before(mut call)
+        0x14d7630 => collector.observe.changes.countries.register_license_before(mut call)
+        0xee7530 => collector.observe.changes.countries.scientist_categories_before(mut call)
+        0x294310 => collector.observe.changes.countries.research_console_before(mut call)
+        0xf60650 => collector.observe.changes.countries.fresh_init_before(mut call)
+        0x2e7c70 => collector.observe.changes.countries.focus_reset_before(mut call)
+        0x2e79f0 => collector.observe.changes.countries.focus_database_clear_before(mut call)
+        0x2f3650 => collector.observe.changes.countries.continuous_focus_before(mut call)
+        0x2e7d00 => collector.observe.changes.countries.focus_completed_before(mut call)
+        0x2e8540 => collector.observe.changes.countries.focus_copy_before(mut call)
+        0x2f3380 => collector.observe.changes.countries.focus_remove_completed_before(mut call)
+        0x759be0 => collector.observe.changes.countries.set_focus_tree_before(mut call)
+        0x2e5eb0 => collector.observe.changes.countries.add_completed_focus_before(mut call)
+        0x292770 => collector.observe.changes.countries.reload_technologies_before(mut call)
+        0x278400 => collector.observe.changes.countries.grow_intel_network_before(mut call)
+        0x106b290 => collector.observe.changes.countries.start_project_before(mut call)
+        0x106b4a0 => collector.observe.changes.countries.stop_project_before(mut call)
+        0x106a410 => collector.observe.changes.countries.cancel_project_before(mut call)
+        0x1069c20 => collector.observe.changes.countries.complete_project_before(mut call)
+        0x10666c0 => collector.observe.changes.countries.add_project_progress_before(mut call)
+        0x1066a90 => collector.observe.changes.countries.project_reward_option_before(mut call)
+        0x106a5a0 => collector.observe.changes.countries.forced_project_update_before(mut call)
+        0x151d070 => collector.observe.changes.countries.project_database_resync_before(mut call)
+        0x14d6620 => collector.observe.changes.countries.license_removal_before(mut call)
+        0x14d3920 => collector.observe.changes.countries.license_extension_before(mut call)
+        0xdf92c0 => collector.observe.changes.countries.faction_set_leader_before(mut call)
+        0x7593e0 => collector.observe.changes.countries.set_cosmetic_tag_before(mut call)
+        0x7593b0 => collector.observe.changes.countries.copy_country_colors_before(mut call)
+        0x75a3e0 => collector.observe.changes.countries.resolve_graphical_culture_before(mut call)
+        0x75a380 => collector.observe.changes.countries.resolve_graphical_culture_2d_before(mut call)
+        0x75e6d0 => collector.observe.changes.countries.rebuild_localized_name_before(mut call)
+        0xdabf10 => collector.observe.changes.countries.rebuild_subjects_before(mut call)
+        0x71ab10 => collector.observe.changes.countries.add_army_before(mut call)
+        0x747880 => collector.observe.changes.countries.remove_army_before(mut call)
+        0x1176eb0 => collector.observe.changes.countries.insert_unit_leader_before(mut call)
+        0x1175010 => collector.observe.changes.countries.remove_unit_leader_before(mut call)
+        0x7530b0 => collector.observe.changes.countries.refresh_neighbors_before(mut call)
+        0x2006d0 => collector.observe.changes.countries.reload_mio_policies_before(mut call)
+        0x1c7d5e0 => collector.observe.changes.countries.faction_sharing_base_before(mut call)
+        0xfa2600 => collector.observe.changes.countries.weather_reinitialize_before(mut call)
+        0x245730 => collector.observe.changes.countries.weather_reset_before(mut call)
+        0x253e20 => collector.observe.changes.countries.weather_add_snow_before(mut call)
+        0x29c5b0 => collector.observe.changes.countries.weather_set_mud_before(mut call)
+        0x29eaa0 => collector.observe.changes.countries.weather_set_region_before(mut call)
+        0xfa2670 => collector.observe.changes.countries.weather_read_before(mut call)
+        0xf9f6d0 => collector.observe.changes.countries.weather_initial_passes_before(mut call)
+        0x292ea0 => collector.observe.changes.countries.weather_reload_before(mut call)
+        0x25b290 => collector.observe.changes.countries.weather_console_hours_before(mut call)
+        0xf988b0 => collector.observe.changes.countries.weather_add_province_modifier_before(mut call)
+        0xfa3770 => collector.observe.changes.countries.weather_remove_province_modifier_before(mut call)
+        0xf9b6c0 => collector.observe.changes.countries.weather_expiry_rebuild_before(mut call)
+        0xf52040 => collector.observe.changes.countries.research_progress_before(mut call)
+        0xd5fbe0 => collector.observe.changes.countries.set_recruitment_target_before(mut call)
+        0xd5ff90 => collector.observe.changes.countries.set_recruitment_ratio_before(mut call)
+        0xd5b8f0 => collector.observe.changes.countries.add_exile_manpower_before(mut call)
+        0xd5f970 => collector.observe.changes.countries.restore_exile_manpower_before(mut call)
+        0xd5ffa0 => collector.observe.changes.countries.use_exile_manpower_before(mut call)
+        0xd5fe90 => collector.observe.changes.countries.set_exile_manpower_cap_before(mut call)
+        0xd97e00 => collector.observe.changes.countries.add_exile_legitimacy_before(mut call)
+        0xdaab80 => collector.observe.changes.countries.set_exile_legitimacy_before(mut call)
+        0xda5810 => collector.observe.changes.countries.exile_equipment_legitimacy_before(mut call)
+        0xfec940 => collector.observe.changes.countries.refresh_wing_crews_before(mut call)
+        0xc94c40 => collector.observe.changes.countries.refresh_ship_crews_before(mut call)
+        0xc94820 => collector.observe.changes.countries.remove_ship_crews_before(mut call)
+        0x719d20 => collector.observe.changes.countries.add_sent_expeditionary_before(mut call)
+        0x7580e0 => collector.observe.changes.countries.remove_sent_expeditionary_before(mut call)
+        0xcea3c0 => collector.observe.changes.divisions.update_active_stats_before(mut call)
+        0xa0c820 => collector.observe.changes.divisions.refresh_cached_name_before(mut call)
+        0xccb810 => collector.observe.changes.divisions.award_experience_before(mut call)
+        0xccb940 => collector.observe.changes.divisions.add_manpower_experience_before(mut call)
+        0xcecd10 => collector.observe.changes.divisions.refresh_experience_before(mut call)
+        0xcd6700 => collector.observe.changes.divisions.rebind_experience_before(mut call)
+        0xcca1b0 => collector.observe.changes.divisions.construct_division_before(mut call)
+        0x14e23c0 => collector.observe.changes.divisions.construct_division_history_before(mut call)
+        0x14e2980 => collector.observe.changes.divisions.destroy_division_history_before(mut call)
+        0x14e2de0 => collector.observe.changes.divisions.append_division_history_before(mut call)
+        0x14e33b0 => collector.observe.changes.divisions.apply_division_award_before(mut call)
+        0x14e76e0 => collector.observe.changes.divisions.clear_medal_inheritance_before(mut call)
+        0x14e28d0 => collector.observe.changes.divisions.construct_medal_store_before(mut call)
+        0x14e2d40 => collector.observe.changes.divisions.destroy_medal_store_before(mut call)
+        0x14ecd00 => collector.observe.changes.divisions.promote_division_officer_before(mut call)
+        0xceb320 => collector.observe.changes.divisions.bind_division_template_before(mut call)
+        0x1484b80 => collector.observe.changes.divisions.add_officer_experience_before(mut call)
+        0x14869e0 => collector.observe.changes.divisions.set_officer_experience_before(mut call)
+        0x1092970 => collector.observe.changes.divisions.add_pool_before(mut call)
+        0x1092b70 => collector.observe.changes.divisions.add_variant_before(mut call)
+        0x10980e0 => collector.observe.changes.divisions.set_variant_before(mut call)
+        0x1096e40 => collector.observe.changes.divisions.scale_pool_before(mut call)
+        0x1093830 => collector.observe.changes.divisions.clear_pool_before(mut call)
+        0xccaca0 => collector.observe.changes.divisions.assign_pool_before(mut call)
+        0x1468db0 => collector.observe.changes.doctrines.doctrine_reset_status_before(mut call)
+        0x104b3d0 => collector.observe.changes.doctrines.doctrine_select_grand_before(mut call)
+        0x1518130 => collector.observe.changes.doctrines.doctrine_select_sub_before(mut call)
+        0x1517ee0 => collector.observe.changes.doctrines.doctrine_reset_track_before(mut call)
+        0x1517e90 => collector.observe.changes.doctrines.doctrine_clear_track_before(mut call)
+        0x15178a0 => collector.observe.changes.doctrines.doctrine_add_mastery_before(mut call)
+        0x1517870 => collector.observe.changes.doctrines.doctrine_add_bank_before(mut call)
+        0x104d770 => collector.observe.changes.doctrines.doctrine_refresh_sources_before(mut call)
+        0x104d160 => collector.observe.changes.doctrines.doctrine_complete_sub_before(mut call)
+        0x1465270 => collector.observe.changes.doctrines.doctrine_add_cost_before(mut call)
+        0x1469790 => collector.observe.changes.doctrines.doctrine_consume_cost_before(mut call)
+        0x14653c0 => collector.observe.changes.doctrines.doctrine_add_grant_before(mut call)
+        0x1467b70 => collector.observe.changes.doctrines.doctrine_daily_grants_before(mut call)
+        0x1467e20 => collector.observe.changes.doctrines.doctrine_apply_reward_before(mut call)
+        0x14699e0 => collector.observe.changes.doctrines.doctrine_remove_reward_before(mut call)
+        0x1468a30 => collector.observe.changes.doctrines.doctrine_post_read_before(mut call)
+        0x147d030 => collector.observe.changes.engagements.combatant_add_unit_before(mut call)
+        0x147f390 => collector.observe.changes.engagements.combatant_remove_unit_before(mut call)
+        0x16b4740 => collector.observe.changes.engagements.naval_add_transfer_before(mut call)
+        0x11dcfb0 => collector.observe.changes.engagements.change_country_controller_before(mut call)
+        0xc0e940 => collector.observe.changes.engagements.update_shared_vision_before(mut call)
+        0xc0c660 => collector.observe.changes.engagements.combat_manager_hour_before(mut call)
+        0xdb72b0 => collector.observe.changes.fleets.append_mission_region_before(mut call)
+        0xdbf900 => collector.observe.changes.fleets.clear_mission_regions_before(mut call)
+        0xdbfb30 => collector.observe.changes.fleets.remove_mission_region_before(mut call)
+        0xdbffc0 => collector.observe.changes.fleets.prune_mission_regions_before(mut call)
+        0xdbe690 => collector.observe.changes.fleets.load_mission_regions_before(mut call)
+        0xdb6650 => collector.observe.changes.fleets.construct_fleet_regions_before(mut call)
+        0xdb6ac0 => collector.observe.changes.fleets.destroy_fleet_regions_before(mut call)
+        0xc77590 => collector.observe.changes.leaders.recalculate_leader_modifiers_before(mut call)
+        0xc77be0 => collector.observe.changes.leaders.update_hq_scaled_modifiers_before(mut call)
+        0xc61da0 => collector.observe.changes.leaders.construct_leader_before(mut call)
+        0xc61d00 => collector.observe.changes.leaders.copy_construct_leader_before(mut call)
+        0xc62e40 => collector.observe.changes.leaders.destroy_leader_before(mut call)
+        0xc7cea0 => collector.observe.changes.leaders.leader_formation_before(mut call)
+        0xc7d870 => collector.observe.changes.leaders.leader_skill_before(mut call)
+        0xc762e0 => collector.observe.changes.leaders.leader_category_before(mut call)
+        0xc7ae90 => collector.observe.changes.leaders.leader_army_attack_before(mut call)
+        0xc7bcd0 => collector.observe.changes.leaders.leader_army_defense_before(mut call)
+        0xc7d310 => collector.observe.changes.leaders.leader_army_planning_before(mut call)
+        0xc7c7d0 => collector.observe.changes.leaders.leader_army_logistics_before(mut call)
+        0xc7afc0 => collector.observe.changes.leaders.leader_navy_attack_before(mut call)
+        0xc7be00 => collector.observe.changes.leaders.leader_navy_defense_before(mut call)
+        0xc7c900 => collector.observe.changes.leaders.leader_navy_maneuvering_before(mut call)
+        0xc7bb00 => collector.observe.changes.leaders.leader_navy_coordination_before(mut call)
+        0xc67900 => collector.observe.changes.leaders.leader_capture_before(mut call)
+        0xc78f60 => collector.observe.changes.leaders.leader_release_before(mut call)
+        0xc7bcc0 => collector.observe.changes.leaders.leader_owner_before(mut call)
+        0xc7bc30 => collector.observe.changes.leaders.leader_operative_owner_before(mut call)
+        0x72dfa0 => collector.observe.changes.leaders.leader_exile_generation_before(mut call)
+        0x3005e0 => collector.observe.changes.leaders.leader_exile_removal_before(mut call)
+        0xc7cc10 => collector.observe.changes.leaders.leader_set_name_before(mut call)
+        0xc71100 => collector.observe.changes.leaders.leader_rebuild_derived_before(mut call)
+        0xc70fe0 => collector.observe.changes.leaders.leader_operative_rebuild_before(mut call)
+        0xc7b3c0 => collector.observe.changes.leaders.leader_link_character_before(mut call)
+        0xc7b4a0 => collector.observe.changes.leaders.leader_operative_codename_before(mut call)
+        0xc69030 => collector.observe.changes.leaders.leader_operative_admission_before(mut call)
+        0xc6a580 => collector.observe.changes.leaders.leader_experience_add_before(mut call)
+        0xc64da0 => collector.observe.changes.leaders.leader_experience_add_unchecked_before(mut call)
+        0xc75a30 => collector.observe.changes.leaders.leader_daily_progress_before(mut call)
+        0xc6a800 => collector.observe.changes.leaders.leader_trait_progress_add_before(mut call)
+        0xc6aae0 => collector.observe.changes.leaders.leader_trait_progress_remove_before(mut call)
+        0xc786e0 => collector.observe.changes.leaders.leader_trait_progress_prune_before(mut call)
+        0xc743b0 => collector.observe.changes.leaders.leader_trait_progress_complete_before(mut call)
+        0xc647e0 => collector.observe.changes.leaders.leader_trait_factor_set_before(mut call)
+        0xc790e0 => collector.observe.changes.leaders.leader_trait_factor_remove_before(mut call)
+        0xc75fe0 => collector.observe.changes.leaders.leader_deployment_payment_before(mut call)
+        0xc78cc0 => collector.observe.changes.leaders.leader_deployment_payment_refresh_before(mut call)
+        0x101c5e0 => collector.observe.changes.occupation.update_resistance_levels_before(mut call)
+        0x1020520 => collector.observe.changes.occupation.update_resistance_speeds_before(mut call)
+        0x101c1f0 => collector.observe.changes.occupation.reset_resistance_before(mut call)
+        0x101be20 => collector.observe.changes.occupation.stop_resistance_before(mut call)
+        0x101f3f0 => collector.observe.changes.occupation.start_resistance_before(mut call)
+        0x101fba0 => collector.observe.changes.occupation.change_occupied_country_before(mut call)
+        0x101fc70 => collector.observe.changes.occupation.transfer_compliance_before(mut call)
+        0x10204d0 => collector.observe.changes.occupation.reset_resistance_target_before(mut call)
+        0x10167a0 => collector.observe.changes.occupation.add_resistance_spread_before(mut call)
+        0x101bbd0 => collector.observe.changes.occupation.update_resistance_effects_before(mut call)
+        0x1015e50 => collector.observe.changes.occupation.build_local_modifiers_before(mut call)
+        0x1016580 => collector.observe.changes.occupation.change_compliance_before(mut call)
+        0x1016650 => collector.observe.changes.occupation.change_resistance_before(mut call)
+        0x1020760 => collector.observe.changes.occupation.set_compliance_before(mut call)
+        0x10209e0 => collector.observe.changes.occupation.set_resistance_before(mut call)
+        0x1020700 => collector.observe.changes.occupation.remove_resistance_target_before(mut call)
+        0x10166b0 => collector.observe.changes.occupation.add_resistance_target_before(mut call)
+        0xd9f420 => collector.observe.changes.occupation.daily_diplomacy_update_before(mut call)
+        0xd8dd80 => collector.observe.changes.occupation.rebuild_relation_modifiers_before(mut call)
+        0x1020d90 => collector.observe.changes.occupation.check_resistance_activation_before(mut call)
+        0x101f5e0 => collector.observe.changes.occupation.initialize_occupation_before(mut call)
+        0x1020e70 => collector.observe.changes.occupation.rebuild_state_active_definitions_before(mut call)
+        0x101c3f0 => collector.observe.changes.occupation.clear_state_active_definitions_before(mut call)
+        0x1084a30 => collector.observe.changes.occupation.rebuild_core_active_definitions_before(mut call)
+        0x107cb70 => collector.observe.changes.occupation.clear_holder_active_definitions_before(mut call)
+        0xc4b460 => collector.observe.changes.orders.group_set_leader_before(mut call)
+        0xc4bd10 => collector.observe.changes.orders.group_set_training_before(mut call)
+        0xc403a0 => collector.observe.changes.orders.group_assign_to_army_group_before(mut call)
+        0xc41cd0 => collector.observe.changes.orders.group_daily_update_before(mut call)
+        0xc4b600 => collector.observe.changes.orders.group_set_deployed_leader_before(mut call)
+        0xc498c0 => collector.observe.changes.orders.group_clear_hq_provider_before(mut call)
+        0xc47630 => collector.observe.changes.orders.invalidate_member_orders_before(mut call)
+        0xc40500 => collector.observe.changes.orders.add_primary_order_before(mut call)
+        0xc49f20 => collector.observe.changes.orders.remove_primary_order_before(mut call)
+        0xc41f20 => collector.observe.changes.orders.remove_fallback_order_before(mut call)
+        0xc416c0 => collector.observe.changes.orders.create_fallback_order_before(mut call)
+        0xc47340 => collector.observe.changes.orders.repair_order_roots_before(mut call)
+        0xc4b310 => collector.observe.changes.orders.set_parent_group_before(mut call)
+        0xc497b0 => collector.observe.changes.orders.dissolve_army_group_before(mut call)
+        0x18d14d0 => collector.observe.changes.orders.delete_order_connections_before(mut call)
+        0x10b0c10 => collector.observe.changes.orders.add_assigned_member_before(mut call)
+        0x10cbeb0 => collector.observe.changes.orders.remove_assigned_member_before(mut call)
+        0x10cc020 => collector.observe.changes.orders.remove_member_keep_branch_before(mut call)
+        0x10c1e20 => collector.observe.changes.orders.remove_member_subtree_before(mut call)
+        0x10c3d0a => collector.observe.changes.orders.append_assigned_member_before(mut call)
+        0x10cb710 => collector.observe.changes.orders.clear_assigned_members_before(mut call)
+        0x10ae220 => collector.observe.changes.orders.destroy_order_before(mut call)
+        0x10c40a0 => collector.observe.changes.orders.load_order_members_before(mut call)
+        0xc48ae0 => collector.observe.changes.orders.load_group_orders_before(mut call)
+        0xc48410 => collector.observe.changes.orders.remove_deleted_group_member_before(mut call)
+        0x758f50 => collector.observe.changes.political_status.set_capital_before(mut call)
+        0xbfb120 => collector.observe.changes.political_status.set_politics_before(mut call)
+        0xc00af0 => collector.observe.changes.political_status.force_ruling_party_before(mut call)
+        0xc01a30 => collector.observe.changes.political_status.set_ruling_party_before(mut call)
+        0xc023f0 => collector.observe.changes.political_status.set_ideas_before(mut call)
+        0x1230770 => collector.observe.changes.political_status.add_popularity_before(mut call)
+        0x1232fe0 => collector.observe.changes.political_status.set_popularity_redistributing_before(mut call)
+        0x37c50d => collector.observe.changes.political_status.set_political_party_popularity_before(mut call)
+        0x37c847 => collector.observe.changes.political_status.set_popularities_before(mut call)
+        0xa2aff0 => collector.observe.changes.raids.refresh_resource_modifier_gates_before(mut call)
+        0xa1c5a0 => collector.observe.changes.raids.add_building_dynamic_modifier_before(mut call)
+        0xa28210 => collector.observe.changes.raids.remove_building_dynamic_modifier_before(mut call)
+        0xa1bee0 => collector.observe.changes.raids.add_resource_before(mut call)
+        0xc20fd0 => collector.observe.changes.raids.expire_timed_resource_before(mut call)
+        0xa1b040 => collector.observe.changes.raids.destroy_state_before(mut call)
+        0xa1c3f0 => collector.observe.changes.raids.add_core_before(mut call)
+        0xa28180 => collector.observe.changes.raids.remove_core_before(mut call)
+        0xd04290 => collector.observe.changes.raids.construct_resource_origin_before(mut call)
+        0xd04cf0 => collector.observe.changes.raids.destroy_resource_origin_before(mut call)
+        0xd05640 => collector.observe.changes.raids.add_building_resource_modifier_before(mut call)
+        0xd0a270 => collector.observe.changes.raids.clear_country_resources_before(mut call)
+        0xca4660 => collector.observe.changes.raids.construct_strategic_air_before(mut call)
+        0xca8330 => collector.observe.changes.raids.append_air_site_before(mut call)
+        0xca9110 => collector.observe.changes.raids.append_missile_site_before(mut call)
+        0xcc1a80 => collector.observe.changes.raids.refresh_air_base_access_before(mut call)
+        0xcb7c00 => collector.observe.changes.raids.populate_air_sites_before(mut call)
+        0xcb61a0 => collector.observe.changes.raids.repair_air_base_containers_before(mut call)
+        0xcbfb00 => collector.observe.changes.raids.withdraw_air_site_before(mut call)
+        0xcc0610 => collector.observe.changes.raids.withdraw_missile_site_before(mut call)
+        0xcc11a0 => collector.observe.changes.raids.transfer_air_base_before(mut call)
+        0xcac4c0 => collector.observe.changes.raids.clear_air_sites_before(mut call)
+        0xcac720 => collector.observe.changes.raids.clear_missile_sites_before(mut call)
+        0xca57d0 => collector.observe.changes.raids.destroy_strategic_air_before(mut call)
+        0xcc0d40 => collector.observe.changes.raids.set_country_pool_capacity_before(mut call)
+        0xa1c2a0 => collector.observe.changes.raids.add_claim_before(mut call)
+        0xa27fe0 => collector.observe.changes.raids.remove_claim_before(mut call)
+        0xa1c640 => collector.observe.changes.raids.add_state_strategic_location_before(mut call)
+        0xeeb010 => collector.observe.changes.raids.add_province_strategic_location_before(mut call)
+        0xd1c280 => collector.observe.changes.raids.update_trade_route_before(mut call)
+        0xd040d0 => collector.observe.changes.raids.construct_trade_route_before(mut call)
+        0xd03a70 => collector.observe.changes.raids.construct_country_resources_before(mut call)
+        0xd17c20 => collector.observe.changes.raids.load_trade_route_before(mut call)
+        0xd1c7c0 => collector.observe.changes.raids.update_supply_trade_route_before(mut call)
+        0xd093a0 => collector.observe.changes.raids.refresh_origin_trade_route_before(mut call)
+        0xf07810 => collector.observe.changes.railways.set_province_on_cooldown_before(mut call)
+        0xf06fc0 => collector.observe.changes.railways.update_cooldowns_before(mut call)
+        0xf08540 => collector.observe.changes.railways.set_railway_before(mut call)
+        0xf04f70 => collector.observe.changes.railways.construct_railway_before(mut call)
+        0xf05420 => collector.observe.changes.railways.destroy_railway_before(mut call)
+        0xf07ed0 => collector.observe.changes.railways.read_railway_before(mut call)
+        0xf051e0 => collector.observe.changes.railways.construct_railway_manager_before(mut call)
+        0xf054c0 => collector.observe.changes.railways.destroy_railway_manager_before(mut call)
+        0xf08180 => collector.observe.changes.railways.read_railway_manager_before(mut call)
+        0xd8f350 => collector.observe.changes.relations.recompute_opinion_before(mut call)
+        0xd7fdf0 => collector.observe.changes.relations.reset_relation_status_before(mut call)
+        0xd8cd80 => collector.observe.changes.relations.load_relation_status_before(mut call)
+        0xd79480 => collector.observe.changes.relations.construct_relation_status_before(mut call)
+        0xd76610 => collector.observe.changes.relations.air_relation_before(mut call)
+        0xd768c0 => collector.observe.changes.relations.attache_relation_before(mut call)
+        0xd76b70 => collector.observe.changes.relations.boost_party_relation_before(mut call)
+        0xd76e20 => collector.observe.changes.relations.subject_relation_before(mut call)
+        0xd770d0 => collector.observe.changes.relations.docking_relation_before(mut call)
+        0xd77380 => collector.observe.changes.relations.embargo_relation_before(mut call)
+        0xd77630 => collector.observe.changes.relations.equipment_purchase_relation_before(mut call)
+        0xd778e0 => collector.observe.changes.relations.guarantee_relation_before(mut call)
+        0xd77b90 => collector.observe.changes.relations.improve_relation_before(mut call)
+        0xd77e40 => collector.observe.changes.relations.lend_lease_relation_before(mut call)
+        0xd780f0 => collector.observe.changes.relations.licence_relation_before(mut call)
+        0xd783a0 => collector.observe.changes.relations.market_access_relation_before(mut call)
+        0xd78650 => collector.observe.changes.relations.military_access_relation_before(mut call)
+        0xd78900 => collector.observe.changes.relations.blockade_relation_before(mut call)
+        0xd78bb0 => collector.observe.changes.relations.non_aggression_relation_before(mut call)
+        0x6fa550 => collector.observe.changes.rosters.roster_push_before(mut call)
+        0x702520 => collector.observe.changes.rosters.roster_clear_before(mut call)
+        0x14a7530 => collector.observe.changes.rosters.scientist_build_before(mut call)
+        0x1027600 => collector.observe.changes.rosters.scientist_attach_before(mut call)
+        0x102a640 => collector.observe.changes.rosters.scientist_clear_before(mut call)
+        0x14a6890 => collector.observe.changes.rosters.scientist_trait_add_before(mut call)
+        0x14a8c90 => collector.observe.changes.rosters.scientist_trait_remove_before(mut call)
+        0x14a8a20 => collector.observe.changes.rosters.scientist_trait_reset_before(mut call)
+        0x102a700 => collector.observe.changes.rosters.census_set_country_before(mut call)
+        0x10218f0 => collector.observe.changes.rosters.census_create_army_role_before(mut call)
+        0x1021d10 => collector.observe.changes.rosters.census_create_navy_role_before(mut call)
+        0x102a670 => collector.observe.changes.rosters.census_clear_unit_role_before(mut call)
+        0x3618c0 => collector.observe.changes.rosters.census_add_country_leader_role_before(mut call)
+        0x3d2830 => collector.observe.changes.rosters.census_erase_leader_roles_before(mut call)
+        0x364610 => collector.observe.changes.rosters.census_add_scientist_role_before(mut call)
+        0x102a8b0 => collector.observe.changes.rosters.census_set_operative_reference_before(mut call)
+        0x111fdf0 => collector.observe.changes.strikes.nuclear_impact_before(mut call)
+        0x11219b0 => collector.observe.changes.strikes.nuclear_notify_before(mut call)
+        0x111f4d0 => collector.observe.changes.strikes.nuclear_unit_damage_before(mut call)
+        0xef1860 => collector.observe.changes.territory.set_province_controller_before(mut call)
+        0xef27b0 => collector.observe.changes.territory.set_victory_points_before(mut call)
+        0xef0de0 => collector.observe.changes.territory.read_province_before(mut call)
+        0xa1c020 => collector.observe.changes.territory.insert_border_conflict_before(mut call)
+        0xa27e70 => collector.observe.changes.territory.erase_border_conflict_before(mut call)
+        0xd574c0 => collector.observe.changes.territory.rebuild_owner_areas_before(mut call)
+        0xa29aa0 => collector.observe.changes.territory.initialize_provinces_before(mut call)
+        0xa29290 => collector.observe.changes.territory.set_state_owner_before(mut call)
+        0xa28770 => collector.observe.changes.territory.set_state_controller_before(mut call)
+        0xa21920 => collector.observe.changes.territory.reset_state_before(mut call)
+        0xa26b30 => collector.observe.changes.territory.read_state_before(mut call)
+        0x3296d0 => collector.observe.changes.territory.state_name_effect_before(mut call)
+        0xa1c340 => collector.observe.changes.territory.add_contested_owner_before(mut call)
+        0xa28070 => collector.observe.changes.territory.remove_contested_owner_before(mut call)
+        0xa2a440 => collector.observe.changes.territory.recount_controller_groups_before(mut call)
+        0xa2a1e0 => collector.observe.changes.territory.refresh_cached_victory_point_before(mut call)
+        0xda3eb0 => collector.observe.changes.war_goals.grant_war_goal_before(mut call)
+        0xd9e770 => collector.observe.changes.war_goals.remove_country_war_goals_before(mut call)
+        0xda8ab0 => collector.observe.changes.war_goals.invalidate_war_goals_before(mut call)
+        0xda90b0 => collector.observe.changes.war_goals.remove_war_goals_before(mut call)
+        0xd7b330 => collector.observe.changes.war_goals.consume_war_goal_before(mut call)
+        0x1679290 => collector.observe.changes.war_goals.destroy_war_goal_before(mut call)
+        0x167b710 => collector.observe.changes.war_goals.read_war_goal_before(mut call)
+        0xbfa910 => collector.observe.changes.war_goals.insert_activity_before(mut call)
+        0xc018f0 => collector.observe.changes.war_goals.cancel_activity_before(mut call)
+        0xb2f8c0 => collector.observe.changes.war_goals.advance_activity_before(mut call)
+        0xb2ee20 => collector.observe.changes.war_goals.read_activity_before(mut call)
+        0xb2f3c0 => collector.observe.changes.war_goals.read_justification_before(mut call)
+        0xb2a380 => collector.observe.changes.war_goals.destroy_justification_before(mut call)
+        0xb2a630 => collector.observe.changes.war_goals.delete_justification_before(mut call)
+        0x1679340 => collector.observe.changes.war_goals.delete_war_goal_before(mut call)
+        0xc01840 => collector.observe.changes.war_goals.prune_activities_before(mut call)
+        0xfdf340 => collector.observe.changes.wings.add_airplanes_before(mut call)
+        0xfdf1c0 => collector.observe.changes.wings.add_equipment_pool_before(mut call)
+        0xfe8020 => collector.observe.changes.wings.move_airplanes_before(mut call)
+        0xfead80 => collector.observe.changes.wings.subtract_equipment_pool_before(mut call)
+        0xfec83a => collector.observe.changes.wings.trim_airplanes_before(mut call)
+        0xee1510 => collector.observe.changes.wings.return_airplanes_before(mut call)
+        0xfdeb30 => collector.observe.changes.wings.destroy_wing_before(mut call)
+        0x1009c80 => collector.observe.changes.wings.wing_training_stop_before(mut call)
+        0xc48760 => collector.observe.changes.wings.wing_attachment_coverage_before(mut call)
+        0xfeb740 => collector.observe.changes.wings.wing_raid_reference_before(mut call)
+        0x106fc60 => collector.observe.changes.wings.raid_reference_lifetime_before(mut call)
+        0xca9030 => collector.observe.changes.wings.append_incoming_air_wing_before(mut call)
+        0xcc0490 => collector.observe.changes.wings.erase_incoming_air_wing_before(mut call)
+        0x19d18b0 => collector.observe.changes.wings.set_wing_replacement_before(mut call)
+        0x377d50 => collector.observe.changes.world_inputs.rename_province_before(mut call)
+        0x377fa0 => collector.observe.changes.world_inputs.reset_province_name_before(mut call)
+        0xf23440 => collector.observe.changes.world_inputs.set_region_access_modes_before(mut call)
+        0xf1ee30 => collector.observe.changes.world_inputs.reset_navy_before(mut call)
+        0xf83ad0 => collector.observe.changes.world_inputs.update_threat_total_before(mut call)
+        0x59e540 => collector.observe.changes.world_inputs.add_dynamic_modifier_before(mut call)
+        0x6593d0 => collector.observe.changes.world_inputs.renew_dynamic_modifier_before(mut call)
+        0x658650 => collector.observe.changes.world_inputs.remove_dynamic_modifier_before(mut call)
+        0x59f8a0 => collector.observe.changes.world_inputs.dynamic_modifier_daily_update_before(mut call)
+        0xe22680 => collector.observe.changes.world_inputs.mio_queue_append_before(mut call)
+        0xe22a60 => collector.observe.changes.world_inputs.mio_state_copy_before(mut call)
+        0xe24fd0 => collector.observe.changes.world_inputs.mio_allowed_policies_before(mut call)
+        0xe28ba0 => collector.observe.changes.world_inputs.mio_queue_move_before(mut call)
+        0xe28ce0 => collector.observe.changes.world_inputs.mio_read_state_before(mut call)
+        0xe29230 => collector.observe.changes.world_inputs.mio_queue_remove_before(mut call)
+        0xe293b0 => collector.observe.changes.world_inputs.mio_queue_replace_before(mut call)
+        0xe2a1f0 => collector.observe.changes.world_inputs.mio_unlock_trait_before(mut call)
+        0xc29860 => collector.observe.changes.world_inputs.design_mio_bonuses_before(mut call)
+        0xc37c60 => collector.observe.changes.world_inputs.design_mio_link_before(mut call)
+        0x673bc0 => collector.observe.changes.world_inputs.design_mio_move_before(mut call)
+        0xc2d4e0 => collector.observe.changes.world_inputs.design_mio_clone_before(mut call)
+        0xc341e0 => collector.observe.changes.world_inputs.design_mio_read_before(mut call)
+        0xa9a610 => collector.observe.changes.world_inputs.mio_policy_score_refresh_before(mut call)
+        0xe300e0 => collector.observe.changes.world_inputs.fog_enter_game_before(mut call)
+        0xb8d1f0 => collector.observe.changes.world_inputs.fog_enter_frontend_before(mut call)
+        0x13647d0 => collector.observe.changes.world_inputs.fog_leave_nudge_before(mut call)
+        0x26ff10 => collector.observe.changes.world_inputs.fog_toggle_before(mut call)
+        _ => true
+    }
+}
+fn call_after(site: u64, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    match site {
+        0xfeb9d0 => collector.observe.changes.air_bases.split_wing_after(mut call)
+        0xcb99b9 => collector.observe.changes.air_losses.own_air_loss_after(mut call)
+        0xcb9a09 => collector.observe.changes.air_losses.credited_air_loss_after(mut call)
+        0x1163cd0 => collector.observe.changes.bombing.apply_building_damage_after(mut call)
+        0xda4e70 => collector.observe.changes.causes.join_war_after(mut call)
+        0xc12630 => collector.observe.changes.causes.create_conference_after(mut call)
+        0xebe3e0 => collector.observe.changes.causes.start_conference_after(mut call)
+        0xeb0ce0 => collector.observe.changes.causes.apply_conference_after(mut call)
+        0x71ba50 => collector.observe.changes.causes.annex_country_after(mut call)
+        0x754b10 => collector.observe.changes.causes.release_country_after(mut call)
+        0x754c30 => collector.observe.changes.causes.release_command_after(mut call)
+        0x722930 => collector.observe.changes.countries.recalculate_modifiers_after(mut call)
+        0x71b0b0 => collector.observe.changes.countries.add_war_support_after(mut call)
+        0xd78e60 => collector.observe.changes.countries.replace_relation_after(mut call)
+        0xd8ea80 => collector.observe.changes.countries.set_instigator_after(mut call)
+        0xd8e930 => collector.observe.changes.countries.set_defender_after(mut call)
+        0xf60170 => collector.observe.changes.countries.set_technology_after(mut call)
+        0xf615c0 => collector.observe.changes.countries.sync_research_slots_after(mut call)
+        0xf5ffe0 => collector.observe.changes.countries.set_level_after(mut call)
+        0xf5f820 => collector.observe.changes.countries.reset_research_after(mut call)
+        0xf60950 => collector.observe.changes.countries.research_completed_after(mut call)
+        0xf5ca80 => collector.observe.changes.countries.rebuild_or_transfer_b_after(mut call)
+        0xf60650 => collector.observe.changes.countries.fresh_init_after(mut call)
+        0x292770 => collector.observe.changes.countries.reload_technologies_after(mut call)
+        0x75e6d0 => collector.observe.changes.countries.rebuild_localized_name_after(mut call)
+        0xdabf10 => collector.observe.changes.countries.rebuild_subjects_after(mut call)
+        0x1175010 => collector.observe.changes.countries.remove_unit_leader_after(mut call)
+        0x1c7d5e0 => collector.observe.changes.countries.faction_sharing_base_after(mut call)
+        0xa05020 => collector.observe.changes.divisions.refresh_country_names_after(mut call)
+        0x147d030 => collector.observe.changes.engagements.combatant_add_unit_after(mut call)
+        0x147f390 => collector.observe.changes.engagements.combatant_remove_unit_after(mut call)
+        0x16b4740 => collector.observe.changes.engagements.naval_add_transfer_after(mut call)
+        0x11dcfb0 => collector.observe.changes.engagements.change_country_controller_after(mut call)
+        0xc0e940 => collector.observe.changes.engagements.update_shared_vision_after(mut call)
+        0xc0c660 => collector.observe.changes.engagements.combat_manager_hour_after(mut call)
+        0xdb72b0 => collector.observe.changes.fleets.append_mission_region_after(mut call)
+        0xdbf900 => collector.observe.changes.fleets.clear_mission_regions_after(mut call)
+        0xdbfb30 => collector.observe.changes.fleets.remove_mission_region_after(mut call)
+        0xdbffc0 => collector.observe.changes.fleets.prune_mission_regions_after(mut call)
+        0x758f50 => collector.observe.changes.political_status.set_capital_after(mut call)
+        0xd093a0 => collector.observe.changes.raids.refresh_origin_trade_route_after(mut call)
+        0xd8f350 => collector.observe.changes.relations.recompute_opinion_after(mut call)
+        0xd7fdf0 => collector.observe.changes.relations.reset_relation_status_after(mut call)
+        0xd8cd80 => collector.observe.changes.relations.load_relation_status_after(mut call)
+        0x111fdf0 => collector.observe.changes.strikes.nuclear_impact_after(mut call)
+        0x111f4d0 => collector.observe.changes.strikes.nuclear_unit_damage_after(mut call)
+        0xa29290 => collector.observe.changes.territory.set_state_owner_after(mut call)
+        0xa28770 => collector.observe.changes.territory.set_state_controller_after(mut call)
+        0xc29860 => collector.observe.changes.world_inputs.design_mio_bonuses_after(mut call)
+        0xc37c60 => collector.observe.changes.world_inputs.design_mio_link_after(mut call)
+        0x673bc0 => collector.observe.changes.world_inputs.design_mio_move_after(mut call)
+        0xc2d4e0 => collector.observe.changes.world_inputs.design_mio_clone_after(mut call)
+        0xc341e0 => collector.observe.changes.world_inputs.design_mio_read_after(mut call)
+        _ => true
+    }
+}
+fn give_notice(site: u64, mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    match site {
+        _ => false
+    }
+}
+/// As long as finding the callbacks takes, and nothing behind it: the DLL has a door for each and searches for none (`cost.blood`).
+fn search_before(site: u64) -> u64 {
+    match site {
+        0x1176330 => 1
+        0x1170bc0 => 8
+        0x1175260 => 15
+        0x1175a10 => 22
+        0x374f80 => 29
+        0x1170440 => 36
+        0x1170690 => 43
+        0x702600 => 50
+        0x7016f0 => 57
+        0x6fc660 => 64
+        0x6fc920 => 71
+        0x1171600 => 78
+        0x1171070 => 85
+        0x1172250 => 92
+        0xca8ca0 => 99
+        0xcc00c0 => 106
+        0xca9250 => 113
+        0xcc0700 => 120
+        0xfdf7e0 => 127
+        0xfeaf30 => 134
+        0xfe2170 => 141
+        0xfeb9d0 => 148
+        0xfdef50 => 155
+        0xfea690 => 162
+        0xca83c0 => 169
+        0xca9190 => 176
+        0xca8e90 => 183
+        0xcc2230 => 190
+        0xcb99b9 => 197
+        0xcb9a09 => 204
+        0x1163cd0 => 211
+        0xda4e70 => 218
+        0xd7e5c0 => 225
+        0xc12630 => 232
+        0xebe3e0 => 239
+        0xeb0ce0 => 246
+        0x71ba50 => 253
+        0x754b10 => 260
+        0x754c30 => 267
+        0xeeaeb0 => 274
+        0xef1040 => 281
+        0x722930 => 288
+        0x719f40 => 295
+        0x71b0b0 => 302
+        0x75aa30 => 309
+        0x75aa80 => 316
+        0x760e30 => 323
+        0x7194a0 => 330
+        0xd78e60 => 337
+        0xd8ea80 => 344
+        0xd8e930 => 351
+        0xd98790 => 358
+        0xda9380 => 365
+        0xda9430 => 372
+        0x1172b90 => 379
+        0xf60170 => 386
+        0xf615c0 => 393
+        0xf5ffe0 => 400
+        0xf55f70 => 407
+        0xf56460 => 414
+        0xf5dd50 => 421
+        0xf5f820 => 428
+        0xf5fd00 => 435
+        0xf619b0 => 442
+        0xf60950 => 449
+        0xf5ca80 => 456
+        0xf5ede0 => 463
+        0xf51ea0 => 470
+        0xf51f10 => 477
+        0xf523d0 => 484
+        0xf5f9d0 => 491
+        0xdea060 => 498
+        0xdec210 => 505
+        0xdebd60 => 512
+        0x14d7630 => 519
+        0xee7530 => 526
+        0x294310 => 533
+        0xf60650 => 540
+        0x2e7c70 => 547
+        0x2e79f0 => 554
+        0x2f3650 => 561
+        0x2e7d00 => 568
+        0x2e8540 => 575
+        0x2f3380 => 582
+        0x759be0 => 589
+        0x2e5eb0 => 596
+        0x292770 => 603
+        0x278400 => 610
+        0x106b290 => 617
+        0x106b4a0 => 624
+        0x106a410 => 631
+        0x1069c20 => 638
+        0x10666c0 => 645
+        0x1066a90 => 652
+        0x106a5a0 => 659
+        0x151d070 => 666
+        0x14d6620 => 673
+        0x14d3920 => 680
+        0xdf92c0 => 687
+        0x7593e0 => 694
+        0x7593b0 => 701
+        0x75a3e0 => 708
+        0x75a380 => 715
+        0x75e6d0 => 722
+        0xdabf10 => 729
+        0x71ab10 => 736
+        0x747880 => 743
+        0x1176eb0 => 750
+        0x1175010 => 757
+        0x7530b0 => 764
+        0x2006d0 => 771
+        0x1c7d5e0 => 778
+        0xfa2600 => 785
+        0x245730 => 792
+        0x253e20 => 799
+        0x29c5b0 => 806
+        0x29eaa0 => 813
+        0xfa2670 => 820
+        0xf9f6d0 => 827
+        0x292ea0 => 834
+        0x25b290 => 841
+        0xf988b0 => 848
+        0xfa3770 => 855
+        0xf9b6c0 => 862
+        0xf52040 => 869
+        0xd5fbe0 => 876
+        0xd5ff90 => 883
+        0xd5b8f0 => 890
+        0xd5f970 => 897
+        0xd5ffa0 => 904
+        0xd5fe90 => 911
+        0xd97e00 => 918
+        0xdaab80 => 925
+        0xda5810 => 932
+        0xfec940 => 939
+        0xc94c40 => 946
+        0xc94820 => 953
+        0x719d20 => 960
+        0x7580e0 => 967
+        0xcea3c0 => 974
+        0xa0c820 => 981
+        0xccb810 => 988
+        0xccb940 => 995
+        0xcecd10 => 1002
+        0xcd6700 => 1009
+        0xcca1b0 => 1016
+        0x14e23c0 => 1023
+        0x14e2980 => 1030
+        0x14e2de0 => 1037
+        0x14e33b0 => 1044
+        0x14e76e0 => 1051
+        0x14e28d0 => 1058
+        0x14e2d40 => 1065
+        0x14ecd00 => 1072
+        0xceb320 => 1079
+        0x1484b80 => 1086
+        0x14869e0 => 1093
+        0x1092970 => 1100
+        0x1092b70 => 1107
+        0x10980e0 => 1114
+        0x1096e40 => 1121
+        0x1093830 => 1128
+        0xccaca0 => 1135
+        0x1468db0 => 1142
+        0x104b3d0 => 1149
+        0x1518130 => 1156
+        0x1517ee0 => 1163
+        0x1517e90 => 1170
+        0x15178a0 => 1177
+        0x1517870 => 1184
+        0x104d770 => 1191
+        0x104d160 => 1198
+        0x1465270 => 1205
+        0x1469790 => 1212
+        0x14653c0 => 1219
+        0x1467b70 => 1226
+        0x1467e20 => 1233
+        0x14699e0 => 1240
+        0x1468a30 => 1247
+        0x147d030 => 1254
+        0x147f390 => 1261
+        0x16b4740 => 1268
+        0x11dcfb0 => 1275
+        0xc0e940 => 1282
+        0xc0c660 => 1289
+        0xdb72b0 => 1296
+        0xdbf900 => 1303
+        0xdbfb30 => 1310
+        0xdbffc0 => 1317
+        0xdbe690 => 1324
+        0xdb6650 => 1331
+        0xdb6ac0 => 1338
+        0xc77590 => 1345
+        0xc77be0 => 1352
+        0xc61da0 => 1359
+        0xc61d00 => 1366
+        0xc62e40 => 1373
+        0xc7cea0 => 1380
+        0xc7d870 => 1387
+        0xc762e0 => 1394
+        0xc7ae90 => 1401
+        0xc7bcd0 => 1408
+        0xc7d310 => 1415
+        0xc7c7d0 => 1422
+        0xc7afc0 => 1429
+        0xc7be00 => 1436
+        0xc7c900 => 1443
+        0xc7bb00 => 1450
+        0xc67900 => 1457
+        0xc78f60 => 1464
+        0xc7bcc0 => 1471
+        0xc7bc30 => 1478
+        0x72dfa0 => 1485
+        0x3005e0 => 1492
+        0xc7cc10 => 1499
+        0xc71100 => 1506
+        0xc70fe0 => 1513
+        0xc7b3c0 => 1520
+        0xc7b4a0 => 1527
+        0xc69030 => 1534
+        0xc6a580 => 1541
+        0xc64da0 => 1548
+        0xc75a30 => 1555
+        0xc6a800 => 1562
+        0xc6aae0 => 1569
+        0xc786e0 => 1576
+        0xc743b0 => 1583
+        0xc647e0 => 1590
+        0xc790e0 => 1597
+        0xc75fe0 => 1604
+        0xc78cc0 => 1611
+        0x101c5e0 => 1618
+        0x1020520 => 1625
+        0x101c1f0 => 1632
+        0x101be20 => 1639
+        0x101f3f0 => 1646
+        0x101fba0 => 1653
+        0x101fc70 => 1660
+        0x10204d0 => 1667
+        0x10167a0 => 1674
+        0x101bbd0 => 1681
+        0x1015e50 => 1688
+        0x1016580 => 1695
+        0x1016650 => 1702
+        0x1020760 => 1709
+        0x10209e0 => 1716
+        0x1020700 => 1723
+        0x10166b0 => 1730
+        0xd9f420 => 1737
+        0xd8dd80 => 1744
+        0x1020d90 => 1751
+        0x101f5e0 => 1758
+        0x1020e70 => 1765
+        0x101c3f0 => 1772
+        0x1084a30 => 1779
+        0x107cb70 => 1786
+        0xc4b460 => 1793
+        0xc4bd10 => 1800
+        0xc403a0 => 1807
+        0xc41cd0 => 1814
+        0xc4b600 => 1821
+        0xc498c0 => 1828
+        0xc47630 => 1835
+        0xc40500 => 1842
+        0xc49f20 => 1849
+        0xc41f20 => 1856
+        0xc416c0 => 1863
+        0xc47340 => 1870
+        0xc4b310 => 1877
+        0xc497b0 => 1884
+        0x18d14d0 => 1891
+        0x10b0c10 => 1898
+        0x10cbeb0 => 1905
+        0x10cc020 => 1912
+        0x10c1e20 => 1919
+        0x10c3d0a => 1926
+        0x10cb710 => 1933
+        0x10ae220 => 1940
+        0x10c40a0 => 1947
+        0xc48ae0 => 1954
+        0xc48410 => 1961
+        0x758f50 => 1968
+        0xbfb120 => 1975
+        0xc00af0 => 1982
+        0xc01a30 => 1989
+        0xc023f0 => 1996
+        0x1230770 => 2003
+        0x1232fe0 => 2010
+        0x37c50d => 2017
+        0x37c847 => 2024
+        0xa2aff0 => 2031
+        0xa1c5a0 => 2038
+        0xa28210 => 2045
+        0xa1bee0 => 2052
+        0xc20fd0 => 2059
+        0xa1b040 => 2066
+        0xa1c3f0 => 2073
+        0xa28180 => 2080
+        0xd04290 => 2087
+        0xd04cf0 => 2094
+        0xd05640 => 2101
+        0xd0a270 => 2108
+        0xca4660 => 2115
+        0xca8330 => 2122
+        0xca9110 => 2129
+        0xcc1a80 => 2136
+        0xcb7c00 => 2143
+        0xcb61a0 => 2150
+        0xcbfb00 => 2157
+        0xcc0610 => 2164
+        0xcc11a0 => 2171
+        0xcac4c0 => 2178
+        0xcac720 => 2185
+        0xca57d0 => 2192
+        0xcc0d40 => 2199
+        0xa1c2a0 => 2206
+        0xa27fe0 => 2213
+        0xa1c640 => 2220
+        0xeeb010 => 2227
+        0xd1c280 => 2234
+        0xd040d0 => 2241
+        0xd03a70 => 2248
+        0xd17c20 => 2255
+        0xd1c7c0 => 2262
+        0xd093a0 => 2269
+        0xf07810 => 2276
+        0xf06fc0 => 2283
+        0xf08540 => 2290
+        0xf04f70 => 2297
+        0xf05420 => 2304
+        0xf07ed0 => 2311
+        0xf051e0 => 2318
+        0xf054c0 => 2325
+        0xf08180 => 2332
+        0xd8f350 => 2339
+        0xd7fdf0 => 2346
+        0xd8cd80 => 2353
+        0xd79480 => 2360
+        0xd76610 => 2367
+        0xd768c0 => 2374
+        0xd76b70 => 2381
+        0xd76e20 => 2388
+        0xd770d0 => 2395
+        0xd77380 => 2402
+        0xd77630 => 2409
+        0xd778e0 => 2416
+        0xd77b90 => 2423
+        0xd77e40 => 2430
+        0xd780f0 => 2437
+        0xd783a0 => 2444
+        0xd78650 => 2451
+        0xd78900 => 2458
+        0xd78bb0 => 2465
+        0x6fa550 => 2472
+        0x702520 => 2479
+        0x14a7530 => 2486
+        0x1027600 => 2493
+        0x102a640 => 2500
+        0x14a6890 => 2507
+        0x14a8c90 => 2514
+        0x14a8a20 => 2521
+        0x102a700 => 2528
+        0x10218f0 => 2535
+        0x1021d10 => 2542
+        0x102a670 => 2549
+        0x3618c0 => 2556
+        0x3d2830 => 2563
+        0x364610 => 2570
+        0x102a8b0 => 2577
+        0x111fdf0 => 2584
+        0x11219b0 => 2591
+        0x111f4d0 => 2598
+        0xef1860 => 2605
+        0xef27b0 => 2612
+        0xef0de0 => 2619
+        0xa1c020 => 2626
+        0xa27e70 => 2633
+        0xd574c0 => 2640
+        0xa29aa0 => 2647
+        0xa29290 => 2654
+        0xa28770 => 2661
+        0xa21920 => 2668
+        0xa26b30 => 2675
+        0x3296d0 => 2682
+        0xa1c340 => 2689
+        0xa28070 => 2696
+        0xa2a440 => 2703
+        0xa2a1e0 => 2710
+        0xda3eb0 => 2717
+        0xd9e770 => 2724
+        0xda8ab0 => 2731
+        0xda90b0 => 2738
+        0xd7b330 => 2745
+        0x1679290 => 2752
+        0x167b710 => 2759
+        0xbfa910 => 2766
+        0xc018f0 => 2773
+        0xb2f8c0 => 2780
+        0xb2ee20 => 2787
+        0xb2f3c0 => 2794
+        0xb2a380 => 2801
+        0xb2a630 => 2808
+        0x1679340 => 2815
+        0xc01840 => 2822
+        0xfdf340 => 2829
+        0xfdf1c0 => 2836
+        0xfe8020 => 2843
+        0xfead80 => 2850
+        0xfec83a => 2857
+        0xee1510 => 2864
+        0xfdeb30 => 2871
+        0x1009c80 => 2878
+        0xc48760 => 2885
+        0xfeb740 => 2892
+        0x106fc60 => 2899
+        0xca9030 => 2906
+        0xcc0490 => 2913
+        0x19d18b0 => 2920
+        0x377d50 => 2927
+        0x377fa0 => 2934
+        0xf23440 => 2941
+        0xf1ee30 => 2948
+        0xf83ad0 => 2955
+        0x59e540 => 2962
+        0x6593d0 => 2969
+        0x658650 => 2976
+        0x59f8a0 => 2983
+        0xe22680 => 2990
+        0xe22a60 => 2997
+        0xe24fd0 => 3004
+        0xe28ba0 => 3011
+        0xe28ce0 => 3018
+        0xe29230 => 3025
+        0xe293b0 => 3032
+        0xe2a1f0 => 3039
+        0xc29860 => 3046
+        0xc37c60 => 3053
+        0x673bc0 => 3060
+        0xc2d4e0 => 3067
+        0xc341e0 => 3074
+        0xa9a610 => 3081
+        0xe300e0 => 3088
+        0xb8d1f0 => 3095
+        0x13647d0 => 3102
+        0x26ff10 => 3109
+        _ => 0
+    }
+}
+fn search_after(site: u64) -> u64 {
+    match site {
+        0xfeb9d0 => 2
+        0xcb99b9 => 7
+        0xcb9a09 => 12
+        0x1163cd0 => 17
+        0xda4e70 => 22
+        0xc12630 => 27
+        0xebe3e0 => 32
+        0xeb0ce0 => 37
+        0x71ba50 => 42
+        0x754b10 => 47
+        0x754c30 => 52
+        0x722930 => 57
+        0x71b0b0 => 62
+        0xd78e60 => 67
+        0xd8ea80 => 72
+        0xd8e930 => 77
+        0xf60170 => 82
+        0xf615c0 => 87
+        0xf5ffe0 => 92
+        0xf5f820 => 97
+        0xf60950 => 102
+        0xf5ca80 => 107
+        0xf60650 => 112
+        0x292770 => 117
+        0x75e6d0 => 122
+        0xdabf10 => 127
+        0x1175010 => 132
+        0x1c7d5e0 => 137
+        0xa05020 => 142
+        0x147d030 => 147
+        0x147f390 => 152
+        0x16b4740 => 157
+        0x11dcfb0 => 162
+        0xc0e940 => 167
+        0xc0c660 => 172
+        0xdb72b0 => 177
+        0xdbf900 => 182
+        0xdbfb30 => 187
+        0xdbffc0 => 192
+        0x758f50 => 197
+        0xd093a0 => 202
+        0xd8f350 => 207
+        0xd7fdf0 => 212
+        0xd8cd80 => 217
+        0x111fdf0 => 222
+        0x111f4d0 => 227
+        0xa29290 => 232
+        0xa28770 => 237
+        0xc29860 => 242
+        0xc37c60 => 247
+        0x673bc0 => 252
+        0xc2d4e0 => 257
+        0xc341e0 => 262
+        _ => 0
+    }
+}
+/// Whether the MARKS line of a watch names this family, or one that needs it.
+fn is_named(table: collector.timing.Marks, family: collector.timing.Family) -> bool {
+    match table {
+        .AdvisorPools => family == .AdvisorPoolChanges || family == .CountryInputChanges
+        .AirBases => family == .AirBaseCarryChanges || family == .RaidChanges || family == .ShipModelChanges || family == .BuildingChanges || family == .BuildingBombing
+        .Characters => family == .AdvisorChanges
+        .CharacterIdentities => family == .AdvisorChanges
+        .LeaderIdeologies => family == .AdvisorChanges
+        .ProvinceCombats => family == .ProvinceCombatChanges
+        .CountryStability => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .PartyLeaderChanges || family == .AdvisorChanges || family == .RelationChanges
+        .CountryStabilityLines => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .PartyLeaderChanges || family == .AdvisorChanges || family == .RelationChanges
+        .CountryResearch => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .AdvisorChanges || family == .RosterChanges || family == .TerritoryChanges
+        .CountryTechnologies => family == .CountryInputChanges || family == .PoliticsChanges || family == .TerritoryChanges
+        .CountryFocuses => family == .CountryInputChanges || family == .PoliticsChanges || family == .TerritoryChanges
+        .CountryProjects => family == .CountryInputChanges || family == .PoliticsChanges || family == .TerritoryChanges
+        .CountryAppearances => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .PartyLeaderChanges || family == .AdvisorChanges || family == .RelationChanges
+        .CountryCounters => family == .CountryInputChanges || family == .PoliticsChanges || family == .RelationChanges || family == .TerritoryChanges || family == .RaidChanges || family == .OpinionChanges || family == .AdvisorPoolChanges
+        .CountryVisibility => family == .CountryInputChanges || family == .PoliticsChanges
+        .SharedResearch => family == .CountryInputChanges
+        .Accumulators => family == .CountryInputChanges || family == .PoliticsChanges
+        .CountryNames => family == .CountryInputChanges || family == .PoliticsChanges
+        .CountryResets => family == .CountryInputChanges || family == .PoliticsChanges
+        .IntelNetworks => family == .CountryInputChanges || family == .PoliticsChanges
+        .Weather => family == .CountryInputChanges
+        .Crews => family == .CountryInputChanges || family == .EquipmentDestruction
+        .ProjectParts => family == .CountryInputChanges || family == .PoliticsChanges
+        .ArmyStats => family == .ArmyStatChanges
+        .ArmyExperience => family == .ArmyStatChanges || family == .EquipmentDestruction
+        .ArmyProgression => family == .ArmyStatChanges
+        .UnitHistories => family == .ArmyStatChanges || family == .ShipModelChanges || family == .EquipmentDestruction
+        .HistoryEdits => family == .ArmyStatChanges || family == .ShipModelChanges
+        .EquipmentPools => family == .DivisionPanelChanges
+        .Doctrines => family == .DoctrineChanges
+        .FleetRegions => family == .FleetRegionChanges
+        .ModifierTrees => family == .NavalTreeChanges || family == .CountryInputChanges || family == .PoliticsChanges
+        .LeaderTraits => family == .NavalTreeChanges
+        .RetreatBans => family == .NavalTreeChanges
+        .Leaders => family == .UnitLeaderChanges || family == .NavalTreeChanges
+        .Occupation => family == .OccupationChanges || family == .CountryInputChanges || family == .PoliticsChanges || family == .RaidChanges || family == .TerritoryChanges || family == .OpinionChanges || family == .RelationChanges || family == .TemplateChanges
+        .OrderGroups => family == .OrdersGroupChanges || family == .TemplateChanges
+        .OrderMembers => family == .OrderMembershipChanges || family == .OrdersGroupChanges || family == .TemplateChanges
+        .PoliticsStructure => family == .PoliticalStatusChanges || family == .PoliticsChanges
+        .Popularities => family == .PoliticalStatusChanges || family == .PoliticsChanges
+        .RaidStates => family == .RaidChanges || family == .BuildingChanges || family == .BuildingBombing
+        .PanelStates => family == .RaidChanges || family == .BuildingChanges || family == .BuildingBombing
+        .ResourceCountries => family == .RaidChanges
+        .AirSites => family == .RaidChanges
+        .TradeRoutes => family == .RaidChanges
+        .TimedResources => family == .RaidChanges
+        .AirClears => family == .RaidChanges
+        .Railways => family == .RailChanges || family == .BuildingChanges || family == .BuildingBombing
+        .Opinions => family == .OpinionChanges || family == .CountryInputChanges
+        .Wars => family == .OpinionChanges || family == .CountryInputChanges || family == .RelationChanges
+        .WarRelations => family == .OpinionChanges || family == .CountryInputChanges || family == .RelationChanges
+        .WarHistories => family == .OpinionChanges || family == .CountryInputChanges || family == .RelationChanges
+        .CharacterRoster => family == .RosterChanges || family == .AdvisorPoolChanges || family == .AdvisorChanges
+        .Scientists => family == .RosterChanges
+        .RoleCensus => family == .CensusChanges || family == .AdvisorChanges || family == .RosterChanges
+        .States => family == .TerritoryChanges || family == .BuildingChanges || family == .ScriptedControllers || family == .ScriptedVictoryPoints || family == .BuildingBombing
+        .Provinces => family == .TerritoryChanges || family == .BuildingChanges || family == .BuildingBombing
+        .BuildingProvinces => family == .TerritoryChanges || family == .BuildingChanges || family == .BuildingBombing
+        .ProvinceStates => family == .TerritoryChanges || family == .BuildingChanges || family == .BuildingBombing
+        .ModifierStates => family == .TerritoryChanges || family == .RaidChanges || family == .BuildingChanges || family == .BuildingBombing
+        .WarGoals => family == .WargoalChanges || family == .PoliticsChanges || family == .RelationChanges || family == .OccupationChanges
+        .Justifications => family == .WargoalChanges || family == .PoliticsChanges || family == .RelationChanges || family == .OccupationChanges
+        .WingPools => family == .WingChanges || family == .EquipmentDestruction
+        .WingPlaces => family == .WingChanges || family == .EquipmentDestruction
+        .WingPreferences => family == .WingChanges || family == .AirBaseCarryChanges
+        .ProvinceNames => family == .WorldInputChanges
+        .RegionAccess => family == .WorldInputChanges
+        .WorldTension => family == .WorldInputChanges
+        .DynamicModifiers => family == .WorldInputChanges
+        .OrganisationRosters => family == .WorldInputChanges
+        .OrganisationPolicies => family == .WorldInputChanges || family == .CountryInputChanges
+        .DesignOrganisations => family == .WorldInputChanges
+        .GameFog => family == .WorldInputChanges || family == .BuildingChanges || family == .BuildingBombing
+        _ => true
+    }
+}
+/// The family of a hook that another unit has at a site of `foreign.blood`.
+fn foreign_family_at(site: u64) -> Option<collector.timing.Family> {
+    .Some(match site {
+        0x132da90 => .AdvisorChanges
+        0x132dd10 => .AdvisorChanges
+        0x1334a80 => .AdvisorChanges
+        0x13338f0 => .AdvisorChanges
+        0x342750 => .AdvisorChanges
+        0x1022db0 => .AdvisorChanges
+        0x3d2a00 => .AdvisorChanges
+        0x342af0 => .AdvisorChanges
+        0x1025580 => .AdvisorChanges
+        0x1029640 => .AdvisorChanges
+        0x1023710 => .AdvisorChanges
+        0x1050ba0 => .AdvisorChanges
+        0x104e6e0 => .AdvisorChanges
+        0x343ef0 => .AdvisorChanges
+        0x104f8d0 => .AdvisorChanges
+        0x1334c90 => .AdvisorChanges
+        0x379e30 => .AdvisorChanges
+        0x102a770 => .AdvisorChanges
+        0x1028950 => .AdvisorChanges
+        0x1163f20 => .BuildingChanges
+        0x1162a00 => .BuildingChanges
+        0x1163a90 => .BuildingChanges
+        0x11ffa90 => .BuildingChanges
+        0x1205680 => .BuildingChanges
+        0x12016b0 => .BuildingChanges
+        0x1363f00 => .BuildingChanges
+        0x1163d70 => .BuildingDamageStep
+        0x1230590 => .PartyLeaderChanges
+        0x1230620 => .PartyLeaderChanges
+        0x1232b80 => .PartyLeaderChanges
+        0x12324a0 => .PartyLeaderChanges
+        0x1232c40 => .PartyLeaderChanges
+        0x1232410 => .PartyLeaderChanges
+        0x1232230 => .PartyLeaderChanges
+        0x1233620 => .PartyLeaderChanges
+        0x1232140 => .PartyLeaderChanges
+        0x1232590 => .PartyLeaderChanges
+        0x1230450 => .PartyLeaderChanges
+        0xdac3f0 => .RelationChanges
+        0xd9dbf0 => .RelationChanges
+        0x718f60 => .RelationChanges
+        0x756a70 => .RelationChanges
+        _ => return .None
+    })
+}
+/// The watches by name, in the order of their names.
+fn watches() -> Vec<(str, collector.timing.Marks)> { [
+    ("Accumulators", .Accumulators)
+    ("AdvisorPools", .AdvisorPools)
+    ("AirBases", .AirBases)
+    ("AirClears", .AirClears)
+    ("AirSites", .AirSites)
+    ("ArmyExperience", .ArmyExperience)
+    ("ArmyProgression", .ArmyProgression)
+    ("ArmyStats", .ArmyStats)
+    ("BuildingProvinces", .BuildingProvinces)
+    ("CharacterIdentities", .CharacterIdentities)
+    ("CharacterRoster", .CharacterRoster)
+    ("Characters", .Characters)
+    ("CountryAppearances", .CountryAppearances)
+    ("CountryCounters", .CountryCounters)
+    ("CountryFocuses", .CountryFocuses)
+    ("CountryNames", .CountryNames)
+    ("CountryProjects", .CountryProjects)
+    ("CountryResearch", .CountryResearch)
+    ("CountryResets", .CountryResets)
+    ("CountryStability", .CountryStability)
+    ("CountryStabilityLines", .CountryStabilityLines)
+    ("CountryTechnologies", .CountryTechnologies)
+    ("CountryVisibility", .CountryVisibility)
+    ("Crews", .Crews)
+    ("DesignOrganisations", .DesignOrganisations)
+    ("Doctrines", .Doctrines)
+    ("DynamicModifiers", .DynamicModifiers)
+    ("EquipmentPools", .EquipmentPools)
+    ("FleetRegions", .FleetRegions)
+    ("GameFog", .GameFog)
+    ("HistoryEdits", .HistoryEdits)
+    ("IntelNetworks", .IntelNetworks)
+    ("Justifications", .Justifications)
+    ("LeaderIdeologies", .LeaderIdeologies)
+    ("LeaderTraits", .LeaderTraits)
+    ("Leaders", .Leaders)
+    ("ModifierStates", .ModifierStates)
+    ("ModifierTrees", .ModifierTrees)
+    ("Occupation", .Occupation)
+    ("Opinions", .Opinions)
+    ("OrderGroups", .OrderGroups)
+    ("OrderMembers", .OrderMembers)
+    ("OrganisationPolicies", .OrganisationPolicies)
+    ("OrganisationRosters", .OrganisationRosters)
+    ("PanelStates", .PanelStates)
+    ("PoliticsStructure", .PoliticsStructure)
+    ("Popularities", .Popularities)
+    ("ProjectParts", .ProjectParts)
+    ("ProvinceCombats", .ProvinceCombats)
+    ("ProvinceNames", .ProvinceNames)
+    ("ProvinceStates", .ProvinceStates)
+    ("Provinces", .Provinces)
+    ("RaidStates", .RaidStates)
+    ("Railways", .Railways)
+    ("RegionAccess", .RegionAccess)
+    ("ResourceCountries", .ResourceCountries)
+    ("RetreatBans", .RetreatBans)
+    ("RoleCensus", .RoleCensus)
+    ("Scientists", .Scientists)
+    ("SharedResearch", .SharedResearch)
+    ("States", .States)
+    ("TimedResources", .TimedResources)
+    ("TradeRoutes", .TradeRoutes)
+    ("UnitHistories", .UnitHistories)
+    ("WarGoals", .WarGoals)
+    ("WarHistories", .WarHistories)
+    ("WarRelations", .WarRelations)
+    ("Wars", .Wars)
+    ("Weather", .Weather)
+    ("WingPlaces", .WingPlaces)
+    ("WingPools", .WingPools)
+    ("WingPreferences", .WingPreferences)
+    ("WorldTension", .WorldTension)
+] }

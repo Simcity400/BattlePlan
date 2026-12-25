@@ -1,0 +1,84 @@
+/// The game as `navy` opens it: an installation with its mods, or the files that a recording carries, over the installation's.
+namespace parity_simulator
+
+priv const SESSION_FACTS: str = "session facts"
+
+/// `starts`, for a recording, are the installed files that countries start from, for it carries no orders of battle; none for an installation, which is
+/// its own.
+linear struct Opened { own: simulator.loadout.Content, mount: content.layers.Mount, starts: Vec<content.layers.Mount>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> }
+fn Opened.close(move opened: Opened) {
+    let Opened { mount, starts, .. } = move opened
+    let _ = mount.close()
+    for own in move starts { let _ = own.close() }
+}
+/// Reads what the simulator needs. `--game DIR --user DIR --cache DIR [--recording FILE]`.
+fn open(asked: Asked) -> Opened needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let began = std.sys.Clock.now()
+    let (mount, starts, rules) = mounts(asked)?
+    let mounted = std.sys.Clock.now()
+    let read = try simulator.loadout.Content.read(mount.layers(), rules)
+    std.sys.Stdio.eprintln("game opened in ${(std.sys.Clock.now() - began) / 1_000_000} ms, ${(std.sys.Clock.now() - mounted) / 1_000_000} of them for what the simulator reads")
+    match move read {
+        .Ok(own) => Opened { own, mount, starts, rules }
+        .Err(failure) => {
+            let _ = mount.close()
+            for own in move starts { let _ = own.close() }
+            fail failed(failure)
+        }
+    }
+}
+/// What `open` reads from, with the rules of the program whose words they have.
+fn mounts(asked: Asked) -> (content.layers.Mount, Vec<content.layers.Mount>, Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading } fails { Failed } {
+    let places = content.layers.ResolveOptions { game_dir: asked.needs("game")?, user_dir: asked.needs("user")?, cache_dir: asked.needs("cache")? }
+    if asked.get("recording") is .Some(path) { recorded(path, places)? } else { installed(places)? }
+}
+fn failed(failure: content.Failure) -> Failed { Failed { why: failure.why.clone() } }
+
+priv fn installed(places: content.layers.ResolveOptions) -> (content.layers.Mount, Vec<content.layers.Mount>, Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading } fails { Failed } {
+    let options = content.layers.GatherOptions { game_dir: places.game_dir.clone(), user_dir: places.user_dir.clone(), cache_dir: places.cache_dir.clone(), dlc_order: .None }
+    let program = exe.tables.Tables.from_game(places.game_dir) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(options) catch { failure => fail failed(failure) }
+    mount.words = content.script.Vocabulary.of(program.tables)
+    let starts: Vec<content.layers.Mount> = Vec.new_linear()
+    let rules = rules_of(program.tables)
+    (move mount, move starts, rules)
+}
+priv fn rules_of(tables: exe.tables.Tables) -> Result<Vec<exe.auxiliary.Rule>, content.Refused> {
+    match (try tables.auxiliary.get_view()) { .Ok(own) => try content.politics.power_balance.rules(own), .Err(withheld) => .Err(content.Refused { why: withheld.reason.clone() }) }
+}
+
+/// As `campaign.content.Files.open` (H2) does it.
+priv fn recorded(path: str, places: content.layers.ResolveOptions) -> (content.layers.Mount, Vec<content.layers.Mount>, Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Failed { why: refused.text() } }
+    defer recording.close()
+    let campaign = record.session.RecordedCampaign.of(recording, mut unpacker) catch { refused => fail Failed { why: refused.text() } }
+    let fact = recording.container.fact(SESSION_FACTS, mut unpacker) catch { refused => fail Failed { why: refused.text() } }
+    let .Some(held) = move fact else { fail Failed { why: "$path holds no files of the game" } }
+    let length = held.bytes.len()
+    let pack = content.layers.Pack.open(.Held(held.bytes), length) catch { failure => fail failed(failure) }
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match pack.executable {
+        .Ok(bytes) => match (try exe.tables.Tables.from_recorded(bytes)) { .Ok(tables) => rules_of(tables), .Err(invalid) => .Err(content.Refused { why: invalid.why.clone() }) }
+        .Err(why) => .Err(content.Refused { why: why.clone() })
+    }
+    let identity = identity_of(campaign.identity)
+    let mount = content.layers.mount_recorded(identity, .Some(move pack), "", places) catch { failure => fail failed(failure) }
+    // Without them there is still a battle, only no country's start.
+    let starts: Vec<content.layers.Mount> = Vec.new_linear()
+    if move (try content.layers.resolve(identity, places)) is .Ok(own) {
+        own.words = mount.words.clone()
+        starts.push_linear(move own)
+    }
+    (move mount, move starts, rules)
+}
+priv fn identity_of(identity: record.identity.Identity) -> content.layers.Identity {
+    let loaded = identity.verification.loaded() ?? record.identity.Loaded.nothing()
+    content.layers.Identity {
+        exe_hash: identity.exe_hash, vanilla_hash: identity.vanilla_hash
+        dlc: [content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: layer.declared_checksum.clone() } for layer in identity.dlc]
+        mods: [content.layers.Mod { id: layer.id.clone(), display_name: layer.display_name.clone(), declared_version: layer.declared_version.clone(), hash: layer.hash } for layer in identity.mods]
+        loaded: content.layers.Loaded { unproven: roster(loaded.unproven), absent: roster(loaded.absent), order: roster(loaded.order), shadowed: roster(loaded.shadowed) }
+    }
+}
+priv fn roster(held: record.identity.Roster) -> content.layers.Roster { content.layers.Roster { dlc: held.dlc.clone(), mods: held.mods.clone() } }

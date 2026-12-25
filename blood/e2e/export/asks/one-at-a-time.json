@@ -1,0 +1,11 @@
+{
+ "about": "Files are written one after the other, and a job that was cancelled while it waited is never begun",
+ "from": ["acceptance.rs file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_started"],
+ "steps": [
+  {"play": [1, "hold-files", {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "first", "name": "first", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/theme.json"}}}}}, 1, {"app": {"Files": "Cancel"}}, 1, {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "second", "name": "second", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/theme.json"}}}}}, 1, {"snapshot": "held"}, "release-files", 1, "settle", 2],
+   "so": [
+    "held.files.queued == 2 and held.files.started == []",
+    "len(it.files.skipped) == 1 and len(it.files.started) == 1",
+    "read_json(run + '/theme.json').name == 'second'"]}
+ ]
+}

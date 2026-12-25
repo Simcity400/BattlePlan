@@ -1,0 +1,47 @@
+/// The parts of a report that need no battle.
+namespace simulator.fights
+
+priv fn source(origin: naval.setup.Origin, key: str, gives: Vec<(simulator.battle.Factor, i64)>) -> simulator.loadout.Source { simulator.loadout.Source { origin, key: key.clone(), gives: gives.clone() } }
+
+test "bonuses stand by their names, with all that they add up from" {
+    let research: Vec<simulator.loadout.Source> = [source(.Research, "guns", [(.HitChance, 5), (.Speed, 3)]), source(.Spirit, "drill", [(.HitChance, -5)])]
+    let sea: Vec<simulator.loadout.Source> = [source(.Weather, "rain", [(.HitChance, 2)])]
+    let total = simulator.battle.Factors.default()
+    total.set(.Speed, 3)
+    total.set(.Morale, 7)
+    let told = terms(total, [research.view_of(), sea.view_of()], { name => name == "naval_morale" })
+    assert [term.key.clone() for term in told] == ["naval_hit_chance", "naval_morale", "naval_speed_factor"]
+    // One whose sources take each other away is told too, and one that the player typed has no source.
+    assert told[0].value == 0 && told[0].sources.len() == 3 && told[0].sources[1] == naval.setup.Source { origin: .Spirit, key: "drill", value: -5 } && !told[0].edited
+    assert told[1].value == 7 && told[1].sources.is_empty() && told[1].edited && told[2].value == 3
+}
+
+test "of equal numbers the last is the greatest" {
+    let numbers: Vec<f64> = [1.0, 4.0, -2.0, 4.0]
+    assert greatest(4, { at => numbers[at] }) == .Some(3) && greatest(3, { at => numbers[at] }) == .Some(1) && greatest(0, { at => numbers[at] }).is_none()
+}
+
+test "who is better placed, and by what" {
+    let (own, enemy) = (game.json.Serde.blank<naval.setup.SideReport>(), game.json.Serde.blank<naval.setup.SideReport>())
+    own.first_positioning = 0.9
+    own.positioning = [("base", 1.0), ("larger_fleet", -0.1)]
+    enemy.first_positioning = 0.88
+    assert better_placed([own.clone(), enemy.clone()]).is_none()
+    enemy.first_positioning = 0.6
+    enemy.positioning = [("base", 1.0), ("larger_fleet", -0.4)]
+    assert better_placed([own.clone(), enemy.clone()]) == .Some(.Positioning(naval.setup.Positioning { better: 0, share: [90_000, 60_000], part: "larger_fleet" }))
+    assert better_placed([enemy.clone(), own.clone()]) == .Some(.Positioning(naval.setup.Positioning { better: 1, share: [60_000, 90_000], part: "larger_fleet" }))
+}
+
+test "a ship in an hour of the window" {
+    let sight = simulator.battle.Sight {
+        phase: .Arriving(6), strength: 50, maximum_strength: 0, organisation: 30, maximum_organisation: 0, escape: 0, escapes: simulator.battle.Escape.default(), hidden: false, criticals: 2
+        dealt: [0; 6], received: [1, 2, 3, 4, 5, 6], shot_down: [(4u64, 2i32)], sunk_by: .Some((.Aircraft, .Some(3)))
+    }
+    let seen = sighting(sight)
+    // Light guns come first here; a strength of nothing counts as 100, an organisation of nothing as full.
+    assert seen.received == [2, 1, 3, 4, 5] && seen.strength == 50_000 && seen.organisation == 100_000 && seen.arrives == 6 && seen.standing == .Some(.Arriving)
+    assert seen.sunk_by == .Some(3) && seen.shot_down.len() == 1
+    sight.phase = .Away
+    assert sighting(sight).standing.is_none() && sighting(sight).arrives == 0
+}

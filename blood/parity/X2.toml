@@ -187,21 +187,24 @@ case = "popups"
 line = "a tip under a menu that has just opened"
 lines = 202
 reason = "In the turn after a menu opened the Rust app takes it for as large as its guess (menu/host.rs, `estimated`: 240 by 160 points and more). Where that lies over the pointer, what the pointer was on counts as left: its tip is gone until the pointer moves, or comes again although the button was pressed. Ours knows the size of the menu. It lasts until the pointer leaves the button; where the tip stands is compared. Part of `a tip goes a turn later` until 25 December"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 18:54: yes"
 
 [[allowed]]
 case = "popups"
 line = "the tip of a button whose panel is open"
 lines = 3039
 reason = "Ours shows no tip for the button of any open menu. The Rust app hides it only where the menu is kept in its own list (components/mod.rs:842, `managed_map`), as nearly all are; the panel of the test page is not, like the confirmation below a button (popovers.rs:340), the calendar and the list of aircraft. compare.py had left these tips out without a word until 25 December"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 18:54: yes"
 
 [[allowed]]
 case = "popups"
 line = "a list that its dialog lies over, after Tab"
 lines = 10
 reason = "A press with the second or the middle button on a dialog lays it over the list that is open in it, in egui alone: pkg/ui keeps a list above what it was opened from, but the test page takes the order from the Rust side. When Tab is pressed then, the order in which the Rust side draws decides whether the list closes (menu/host.rs:516, `tabbed`): from nowhere it stays open below the dialog, from the field above it closes. Ours closes it in the first case and not in the second. The page is not compared any further"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 18:54: yes"
 
 [[allowed]]
 case = "app NAME turns"

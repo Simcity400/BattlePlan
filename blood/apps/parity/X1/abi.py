@@ -1,9 +1,11 @@
 """Compares every C record and function of pkg/wgpu with the library's own headers (standard library only): of a record each
 number's place, size and kind, of a function what each argument and the answer are.
 
-    python abi.py blood/pkg/wgpu
+    python abi.py blood/pkg/wgpu                                      as the program calls it
+    python abi.py blood/pkg/wgpu blood/vendor/bgpu/pkg/bgpu-c         as our own library in the place of wgpu-native answers it
 
-A field that is missing, too many or of another width shifts all that follow, and C reads nonsense without a word.
+A field that is missing, too many or of another width shifts all that follow, and C reads nonsense without a word. Of our library
+the C functions are read too (native/library.c), and it must have every function that the program calls.
 """
 from pathlib import Path
 import re
@@ -25,12 +27,14 @@ FLOATS = {"f32", "f64", "float", "double"}
 package = Path(sys.argv[1])
 plain = lambda text: re.sub(r"//.*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
 header = plain("".join((package / "lib" / name).read_text(encoding="utf-8") for name in ("webgpu.h", "wgpu.h")))
-source = plain("".join(path.read_text(encoding="utf-8") for path in sorted(package.glob("*.blood"))))
+read = lambda folder: plain("".join(path.read_text(encoding="utf-8") for path in sorted(folder.rglob("*.blood"))).replace("bgpu_c.any.", ""))
+library = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+source = read(library or package)
 
 theirs = {name: [line.strip() for line in body.split(";") if line.strip()] for name, body in re.findall(r"typedef struct WGPU(\w+)\s*\{([^{}]*)\}\s*WGPU\w+", header)}
 theirs["InstanceExtras"] = [re.sub(r"WGPUNativeDisplayHandle", "DISPLAY", line) for line in theirs["InstanceExtras"]]
 ours = {}
-for name, body in re.findall(r"@repr\(C\)[^\n]*\n(?:priv |pub )?struct (\w+) \{(.*?)\n\}", source, re.S):
+for name, body in re.findall(r"@repr\(C\)[^\n]*?\s(?:priv |pub )?struct (\w+) \{([^{}]*)\}", source):
     ours[name] = [one.strip() for one in re.split(r"[\n,](?![^\[]*\])", body) if ":" in one]
 flags = set(re.findall(r"typedef WGPUFlags (\w+);", header))
 handles = set(re.findall(r"typedef struct \w+Impl\*\s*(\w+)", header)) | set(re.findall(r"@repr\(transparent\) (?:pub |priv )?struct (\w+)", source))
@@ -145,8 +149,15 @@ def same(mine, its):
 
 
 functions = 0
+called = re.findall(r"fn \w+\(([^)]*)\)(?: -> ([\w.<>]+))? = \"(wgpu\w+)\"", source)
+if library:
+    called = [(words, answer, name) for name, words, answer in re.findall(r"@export\(\"(wgpu\w+)\"\) pub fn \w+\(([^)]*)\)(?: -> ([\w.<>]+))?", source)]
+    C = {"uint64_t": "u64", "uint32_t": "u32", "int32_t": "i32", "size_t": "std.ffi.CSize", "float": "f32", "double": "f64"}
+    for name, words in re.findall(r"^NOTED\((wgpu\w+)\)\(([^)]*)\)", plain((library / "native" / "library.c").read_text(encoding="utf-8")), re.M):
+        parts = [re.fullmatch(r"(?:const )?(\w+) (\*?)(\w+)", word.strip()).groups() for word in words.split(",")]
+        called.append((", ".join(f"{'@ptr ' if star else ''}{one}: {f'[{C[kind]}]' if star else C[kind]}" for kind, star, one in parts), "", name))
 prototypes = {name: (answer, words) for answer, name, words in re.findall(r"([\w][\w \*]*?)\s*\b(wgpu\w+)\(([^()]*)\)[^;(]*;", header)}
-for words, answer, name in re.findall(r"fn \w+\(([^)]*)\)(?: -> ([\w.<>]+))? = \"(wgpu\w+)\"", source):
+for words, answer, name in called:
     mine = [one for word in words.split(", ") if word for one in our_words(word.split(":")[0], word.split(": ", 1)[1])] + (our_words("", answer) if answer else [])
     if name not in prototypes:
         bad += 1
@@ -159,9 +170,12 @@ for words, answer, name in re.findall(r"fn \w+\(([^)]*)\)(?: -> ([\w.<>]+))? = \
     if len(mine) != len(its) or not all(map(same, mine, its)):
         bad += 1
         print(f"FAIL {name}:\n  ours   {mine}\n  theirs {its}")
-named = source.count('= "wgpu')
+named = source.count('@export("wgpu') + len(re.findall(r"^NOTED\(wgpu", (library / "native" / "library.c").read_text(encoding="utf-8"), re.M)) if library else source.count('= "wgpu')
 if functions != named:
     bad += 1
     print(f"FAIL only {functions} of {named} functions were read")
+if missing := set(re.findall(r'= "(wgpu\w+)"', read(package))) - {name for _, _, name in called}:
+    bad += 1
+    print(f"FAIL the library lacks {', '.join(sorted(missing))}")
 print(f"{'FAIL' if bad or compared < 300 else 'PASS'} abi: {bad} records and functions are not as in the header, {compared} numbers and {functions} functions compared")
 sys.exit(bool(bad) or compared < 300)

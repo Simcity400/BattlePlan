@@ -1,0 +1,12 @@
+{
+ "about": "With nothing to do the app draws nothing; an event draws, and then it rests again",
+ "from": ["acceptance.rs a_settled_app_draws_nothing_and_an_event_draws_then_settles_again"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", 1, [{"app": {"Go": "Map"}}], {"until": {"label": "Map Couldn’t Open", "frames": 6000}}, 120, "settle", {"draw": true}, 5, {"snapshot": "settled"}, 30, {"snapshot": "still"}, {"click": [640, 2]}, 1, {"snapshot": "clicked"}, {"draw": false}, 120, {"draw": true}, 5, {"snapshot": "after"}, 30, {"snapshot": "again"}],
+   "so": [
+    "still.frames.drawn == settled.frames.drawn and still.frames.idle == settled.frames.idle + 30",
+    "clicked.frames.drawn > still.frames.drawn",
+    "again.app.location == 'Map' and again.frames.drawn == after.frames.drawn"]}
+ ]
+}

@@ -1,0 +1,25 @@
+{
+ "about": "A key goes to what was clicked last, and Escape in a menu goes no further than the menu; on the map a key goes to the map, and in full screen Escape first ends the choice of a place to walk from and then full screen",
+ "from": ["acceptance.rs a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there"],
+ "recordings": {"campaign": "two-days"},
+ "folders": {"world": "map-world"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "points": true,
+   "so": [
+    "spot = middle([drawn.shown for drawn in it.dashboard.widgets if drawn.hidden is False][0])"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"click": "$(spot)"}, 1, {"key": "ArrowDown"}, 1, {"click": [640, 2]}, 1, {"key": "ArrowDown"}, 1, {"click": "$(spot)"}, 1, {"key": "shift+F10"}, 2, {"snapshot": "menu"}, {"key": "Escape"}, 2, {"key": "ArrowDown"}, 1], "points": true,
+   "so": [
+    "menu.popover is not None and it.popover is None",
+    "it.keysGiven == ['widget Down', 'chrome Down', 'widget F10', 'chrome Escape', 'widget Down']"]},
+  {"fresh": "on-the-map"},
+  {"play": [{"opened": "$(world)/map.battleplan"}, {"app": {"Go": "Map"}}, {"draw": true}, 2, {"until-pictured": {"name": "map", "seconds": 120}}, 30, {"snapshot": "pictured"}, {"click": [640, 500]}, 1, {"key": "ArrowLeft"}, 1, {"snapshot": "on_map"}, {"key": "Escape"}, 2, {"full-screen": true}, 2, {"app": {"Map": ["Page", {"Camera": {"mode": "Walk", "overlays": false, "aircraft": null}}]}}, 5, {"snapshot": "choosing"}, {"key": "Escape"}, 3, {"snapshot": "cancelled"}, {"key": "Escape"}, 3, {"snapshot": "left"}], "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "on_map.map.showing is not None and not on(pictured, 'Loading Map')",
+    "on_map.keysGiven == ['map Left']",
+    "(choosing.map.fullScreen, choosing.app.map.camera) == ('Main', 'Walk')",
+    "(cancelled.map.fullScreen, cancelled.app.map.camera) == ('Main', 'Map')",
+    "left.map.fullScreen is None"]}
+ ]
+}

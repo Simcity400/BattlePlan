@@ -59,7 +59,6 @@ VALUES = [
     (30, "apps/parity/X2/popups.blood", "            p.mark(mut layers, fresh, router.has_touch)\n", "            p.mark(mut layers, fresh, router.has_touch)\n            if has_parted && ? { for l in 0..layers.len() { for i in 0..layers[l].places.len() { layers[l].places[i].clip = .None } } }\n", "popups", "places are hit where they are cut off from there on"),
     (31, "popup/popups.blood", "            own.left = 1.0 - own.opacity.value()\n            own.opacity.aim", "            if !? { own.left = 1.0 - own.opacity.value() }\n            own.opacity.aim", "popups", "a list that its own button closes jumps up before it fades"),
 ]
-# Where the test page takes the keyboard over from the Rust side: 28 to 30 begin there.
 PARTED = [
     ("apps/parity/X2/popups.blood", "    let had_key = false\n", "    let had_key = false\n    let has_parted = false\n"),
     ("apps/parity/X2/popups.blood", "            router.focused = if was_on", "            has_parted = true\n            router.focused = if was_on"),

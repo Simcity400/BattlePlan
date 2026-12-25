@@ -1,0 +1,51 @@
+{
+ "about": "A file of a mod that another program holds for a moment leaves no wrong answer behind",
+ "from": ["mod_stack.rs a_file_that_another_program_holds_for_a_moment_leaves_no_result_that_stays"],
+ "folders": {"stack": "mod-stack-bare"},
+ "only": "windows",
+ "steps": [
+  {"write": "$(stack)/game/user/mod/zz.mod", "text": "name=\"zz\"\npath=\"$(stack.replace('\\\\', '/'))/game/mods/zz\"\n"},
+  {"fresh": "always-first"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  {"check": ["wanted = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/always-first"], "wanted = [*wanted, it.readings]"]]},
+  {"fresh": "used-first"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  [["data", "read", "$(stack)/busy.battleplan", "world.countries", "--hour", "1", "--data", "$(run)/used-first"]],
+  {"hold": "$(stack)/game/mods/zz/common/defines/00_defines.lua", "share": "none"},
+  {"check": ["meanwhile = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/used-first"], "meanwhile = [*meanwhile, it.readings]"]]},
+  {"check": ["meanwhile != wanted"]},
+  {"release": "$(stack)/game/mods/zz/common/defines/00_defines.lua"},
+  {"check": ["afterwards = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/used-first"], "afterwards = [*afterwards, it.readings]"]]},
+  {"check": ["afterwards == wanted"]},
+  {"check": ["edited = text(stack + '/game/mods/zz/localisation/english/zz_mod_l_english.yml').replace('Bexmark', 'Bexland')"]},
+  {"write": "$(stack)/game/mods/zz/localisation/english/zz_mod_l_english.yml", "text": "$(edited)"},
+  {"fresh": "always-changed"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  {"check": ["wanted = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/always-changed"], "wanted = [*wanted, it.readings]"]]},
+  {"fresh": "used-changed"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  [["data", "read", "$(stack)/busy.battleplan", "world.countries", "--hour", "1", "--data", "$(run)/used-changed"]],
+  {"hold": "$(stack)/game/mods/zz/common/defines/00_defines.lua", "share": "none"},
+  {"check": ["meanwhile = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/used-changed"], "meanwhile = [*meanwhile, it.readings]"]]},
+  {"check": ["meanwhile != wanted"]},
+  {"release": "$(stack)/game/mods/zz/common/defines/00_defines.lua"},
+  {"check": ["afterwards = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/used-changed"], "afterwards = [*afterwards, it.readings]"]]},
+  {"check": ["afterwards == wanted"]}
+ ]
+}

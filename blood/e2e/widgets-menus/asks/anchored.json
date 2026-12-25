@@ -1,0 +1,17 @@
+{
+ "about": "Two campaigns that a page lays on each other at their starts move on together from there",
+ "from": ["acceptance.rs a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor"],
+ "recordings": {"first": "two-days", "second": "compared-long"},
+ "steps": [
+  {"fresh": "alone"},
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(second)"}, {"seek": 24}, {"pictured": "alone24"}, {"seek": 30}, {"pictured": "alone30"}], "so": []},
+  {"fresh": "data"},
+  {"pages": {"fixture": ["army-size/lines", "army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/lines", "factories/mix", {"view": "factories/race", "reads": {"Role": 1}}], "second": [{"view": "factories/race", "reads": {"Role": 1}}]}, "alignment": {"Anchors": {"0": 0, "1": 0}}},
+  {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(second)"}}, {"seek": 0}, {"pictured": "anchored"}, {"seek": 6}, {"pictured": "six"}],
+   "so": [
+    "span = lambda seen: (seen.app.playback.first, seen.app.playback.last)",
+    "span(anchored) == (0, 71) and widget(anchored, 8).body == 'picture'",
+    "values(anchored, 8) == values(alone24, 8) and values(six, 8) == values(alone30, 8)"]}
+ ]
+}

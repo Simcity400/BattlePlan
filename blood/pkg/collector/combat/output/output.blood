@@ -1,0 +1,77 @@
+/// What the production lines and the construction queues have made and spent since we have been watching (Rust: `collector-output`). The hooks tell each tick (`seeing.blood`); these two add them up, line
+/// by line, and once a day the queues say which lines there are.
+///
+///     let made = lines.tell(at, events, stretch, hook, queue)                    // K8 has told `ProductionLines` before
+///     clock.production_sample = .Value(lines.sample())                           // behind it
+///     let built = construction.tell(at, events, stretch, hook, queue)            // K16 has told both construction queues before
+///     clock.construction_sample = .Value(construction.sample())
+///     ..                                                                         // the frame with the tables is staged
+///     lines.settled()
+///     construction.settled()                                                     // and only then
+///
+/// **It reads nothing of the game.** The hooks copy what an event needs while the game stands at them. So `tell` may run on any thread once the gate is open.
+///
+/// **What vouches.** The events. A sum begins with the branch (`since_hour`) and goes on until a tick is missing. Then the tables are unavailable for the rest of the branch, with the reason, because no
+/// later hour can make up for it. A frame that was lost costs nothing: its events are handed out again. A line that left its queue is told once as ended and is gone after that; if the writer
+/// refuses the hour in which it ended (`Stretch.refuse`), it is told once more.
+///
+/// **What it costs.** Nothing in an hour without ticks and without a census: the tables are `NotRead`. Otherwise each tick once, and a row for each line, compared with the one before. Not timed yet.
+namespace collector.combat.output
+
+/// The families of hooks whose events `Lines` and `Construction` play.
+pub const LINE_HEARS: [collector.timing.Family; 1] = [.LineOutput]
+pub const CONSTRUCTION_HEARS: [collector.timing.Family; 1] = [.ConstructionIc]
+
+/// What whoever reads the queues has found in this hour. `queued_lines` and `queued_constructions` make it out of their tables.
+pub enum Census<L> {
+    /// It wasn't their hour. The sums are told then only if there were ticks.
+    NotRead
+    /// It was, and this table couldn't be told whole. No sums are told in this hour, and the reason names the table. Of two missing ones the buildings are named.
+    Missing(record.tables.Table)
+    /// Every line there is, in any order. Also when nothing changed: a unit that answers `Same` hands over what it holds.
+    All(Vec<L>)
+}
+
+/// A production line in its queue (K8). `mio` is the organisation it belongs to, 0 for none.
+@derive(Copy, Eq)
+pub struct QueuedLine { pub handle: u64, pub country: u32, pub variant: u64, pub mio: u64, pub is_refit: bool }
+
+/// Something in a construction queue (K16). Of a building the identity holds the target, of a railway the first and the last province of its route; the other fields stay zero.
+@derive(Copy, Eq)
+pub struct QueuedConstruction { pub id: u64, pub is_railway: bool, pub identity: engine.production.ConstructionIcSitesIdentity }
+
+/// The lines of `ProductionLines` (K8: `industry.lines_outcome()`, `industry.lines()`), handed over in the hour in which they were read. `.None`: it wasn't their hour.
+pub fn queued_lines(went: Option<engine.memory.Outcome>, rows: [record.tables.domains.economy.ProductionLineRow]) -> Census<QueuedLine> {
+    match went {
+        .None => .NotRead
+        .Some(.Rows(_)) => .All([QueuedLine { handle: row.handle, country: row.country, variant: row.variant, mio: row.mio, is_refit: row.kind == game.values.native.production_line.KIND_SHIP_REFIT } for row in rows])
+        .Some(_) => .Missing(.ProductionLines)
+    }
+}
+/// The rows of both construction queues (K16: `construction.queue_outcomes()`, `.buildings()`, `.railways()`), of the buildings first.
+pub fn queued_constructions(went: Option<[engine.memory.Outcome; 2]>, buildings: [record.tables.domains.economy.BuildingConstructionRow], railways: [record.tables.domains.economy.RailwayConstructionRow]) -> Census<QueuedConstruction> {
+    let .Some(outcomes) = went else { return .NotRead }
+    if !(outcomes[0] is .Rows(_)) { return .Missing(.BuildingConstruction) }
+    if !(outcomes[1] is .Rows(_)) { return .Missing(.RailwayConstruction) }
+    let all: Vec<QueuedConstruction> = Vec.with_capacity(buildings.len() + railways.len())
+    for row in buildings {
+        all.push(QueuedConstruction { id: row.id, is_railway: false, identity: engine.production.ConstructionIcSitesIdentity {
+            country: row.country, building_type: row.building_type, target_flags: row.target_flags, target_location: row.target_location, target_state: row.target_state, target_country: row.target_country, route_first: .None, route_last: .None
+        } })
+    }
+    for row in railways {
+        let count = row.route.len()
+        all.push(QueuedConstruction { id: row.id, is_railway: true, identity: engine.production.ConstructionIcSitesIdentity {
+            country: row.country, building_type: 0, target_flags: 0, target_location: 0, target_state: 0, target_country: 0
+            route_first: if count == 0 { .None } else { .Some(row.route[0]) }, route_last: if count == 0 { .None } else { .Some(row.route[count - 1]) }
+        } })
+    }
+    .All(move all)
+}
+
+/// For `status.json`: how many ticks were heard, how often a hook couldn't read something of one, and why the first time. A production line's tick counts all the same, and its row says what is unknown. For
+/// construction the first refusal ends the sums of the branch, as in Rust.
+@derive(Eq, std.Json)
+pub struct OutputStatus { pub entries: u64, pub refused: u64, pub first_refusal: Option<str> }
+
+priv fn missing_words(table: record.tables.Table) -> str { "${table.name()} is incomplete at this hour" }

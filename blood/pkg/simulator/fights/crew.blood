@@ -1,0 +1,130 @@
+/// Many battles side by side: how the threads are shared, and what each task keeps from battle to battle.
+namespace simulator.fights
+
+/// A battle ready to be fought, with what the counting asks of each ship. All tasks read the same one.
+struct Board {
+    trial: simulator.battle.Trial
+    ships: [Vec<Counted>; 2]
+    /// How many classes of each side are counted apart. A search counts none.
+    classes: [u64; 2]
+}
+/// What a ship counts as. `class` is `NO_CLASS` for a convoy, and for every ship of a search.
+@derive(Copy, Eq)
+struct Counted { kind: Kind, class: u64 }
+@derive(Copy, Eq)
+enum Kind { Convoy, Capital, Other }
+const NO_CLASS: u64 = 0xffff_ffff_ffff_ffff
+
+fn Board.new(battle: simulator.loadout.Assembled, by_class: bool) -> Board {
+    Board {
+        trial: simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings), ships: [counted(battle, 0, by_class), counted(battle, 1, by_class)]
+        classes: if by_class { [battle.classes[0].len(), battle.classes[1].len()] } else { [0, 0] }
+    }
+}
+priv fn counted(battle: simulator.loadout.Assembled, side: u64, by_class: bool) -> Vec<Counted> {
+    let count = battle.operation.plan.sides[side].ships.len()
+    let all: Vec<Counted> = Vec.with_capacity(count)
+    for at in 0..count {
+        let kind: Kind = match battle.operation.plan.sides[side].ships[at].role {
+            .Convoy => .Convoy
+            .Capital | .Carrier => .Capital
+            .Screen | .Support | .Submarine => .Other
+        }
+        all.push(Counted { kind, class: if by_class { class_of(battle, side, at) } else { NO_CLASS } })
+    }
+    all
+}
+/// The place of a ship's class, or `NO_CLASS`.
+fn class_of(battle: simulator.loadout.Assembled, side: u64, ship: u64) -> u64 {
+    if ship < battle.berths[side].len() && battle.berths[side][ship] is .Some(berth) { berth.class } else { NO_CLASS }
+}
+
+/// What holds from the beginning of a run to its end.
+@derive(Copy)
+struct Run {
+    workers: view Workers
+    stop: view std.sync.Atomic<bool>
+    /// The threads that all runs together may take.
+    free: u64
+}
+/// All threads but the two that the window needs.
+fn free_threads() -> u64 needs { std.tasks.Tasks } { std.num.max(std.tasks.Tasks.width().saturating_sub(2), 1) }
+/// How many tasks this run may have now, at least one.
+fn Run.share(run: Run) -> u64 { run.workers.share_of(run.free) }
+fn Run.is_stopped(run: Run) -> bool { is_set(run.stop) }
+priv fn is_set(flag: std.sync.Atomic<bool>) -> bool { flag.load(.Relaxed) }
+
+fn Workers.share_of(workers: Workers, free: u64) -> u64 { std.num.max(free / std.num.max(workers.runs.load(.Relaxed), 1), 1) }
+fn Workers.begin(workers: Workers) { let _ = workers.runs.fetch_add(1, .Relaxed) }
+fn Workers.end(workers: Workers) { let _ = workers.runs.fetch_sub(1, .Relaxed) }
+
+/// What one task keeps for all battles of a run, so that only its first ones take memory.
+struct Bench {
+    room: simulator.battle.Room
+    drafts: simulator.loadout.Drafts
+    /// What it has counted since the last `Run.fight` began, for each board.
+    tallies: Vec<Tally>
+    /// Why a battle could not be fought.
+    why: Option<str>
+    /// For a search only.
+    desk: Vec<Desk>
+    made: Made
+}
+fn Bench.new() -> Bench {
+    Bench { room: simulator.battle.Room.new(), drafts: simulator.loadout.Drafts.new(), tallies: [], why: .None, desk: [], made: Made { boards: [], cost: 0.0, failure: .None } }
+}
+fn fill_up(mut benches: Vec<Bench>, count: u64) { while benches.len() < count { benches.push(Bench.new()) } }
+
+/// The seeds from the first up to, not including, the last.
+@derive(Copy)
+struct Seeds { from: u32, to: u32 }
+fn Seeds.count(seeds: Seeds) -> u64 { (seeds.to - seeds.from).to_u64() }
+
+/// Fights each board once with each seed and adds what came of it to its tally. The tasks take battle after battle from one counter, so
+/// nobody waits for the longest. When another run begins or ends they all finish the battle they are in, and as many go on as this run may
+/// have then: a battle that takes the place of a stopped one soon has all threads. Which task fought what can't be seen in the tallies:
+/// whole numbers are added up, and the list of losses is put into the order of the seeds. After `stop` battles are missing.
+fn Run.fight(run: Run, boards: [Board], seeds: Seeds, mut benches: Vec<Bench>, mut tallies: Vec<Tally>) needs { std.tasks.Tasks } fails { simulator.battle.Unfought } {
+    let all = boards.len() * seeds.count()
+    fill_up(mut benches, std.num.min(run.free, all))
+    for bench in mut benches { bench.begin(boards) }
+    let next = std.sync.Atomic.new(0u64)
+    let failed = std.sync.Atomic.new(false)
+    let taken: u64 = 0
+    while taken < all && !run.is_stopped() && !failed.load(.Relaxed) {
+        let share = run.share()
+        let tasks = std.num.min(share, all - taken)
+        std.tasks.par_for_chunks_mut(mut benches.slice_mut(0, tasks), 1) { _, mut own => own[0].fight(share, run, boards, seeds, next, failed) }
+        taken = next.load(.Relaxed)
+    }
+    for at in 0..benches.len() { if benches[at].why is .Some(why) { fail simulator.battle.Unfought { why: why.clone() } } }
+    for board in 0..boards.len() {
+        for at in 0..benches.len() { tallies[board].add(benches[at].tallies[board]) }
+        tallies[board].fought.sort_by_key { held => held.seed }
+    }
+}
+
+/// Counts from nothing for these boards.
+fn Bench.begin(mut bench: Bench, boards: [Board]) {
+    bench.why = .None
+    while bench.tallies.len() < boards.len() { bench.tallies.push(Tally.new()) }
+    for board in 0..boards.len() { bench.tallies[board].clear(boards[board].classes) }
+}
+/// One task: battles until there are none left, somebody stops the run, or the run may have more or fewer tasks than the `share` with which
+/// this one was started. One battle it always fights, so a run comes to its end however often that changes.
+fn Bench.fight(mut bench: Bench, share: u64, run: Run, boards: [Board], seeds: Seeds, next: std.sync.Atomic<u64>, failed: std.sync.Atomic<bool>) {
+    let each = seeds.count()
+    while !run.is_stopped() && !failed.load(.Relaxed) {
+        let battle = next.fetch_add(1, .Relaxed)
+        if battle >= boards.len() * each { return }
+        let board = battle / each
+        boards[board].fight(mut bench.room, seeds.from + (battle % each).to_u32(), mut bench.tallies[board]) catch { simulator.battle.Unfought { why } => {
+            bench.why = .Some(why.clone())
+            failed.store(true, .Relaxed)
+            return
+        } }
+        if run.share() != share { return }
+    }
+}
+/// One battle, fought and counted. The ending is only lent by the room, so nobody holds it longer than this.
+priv fn Board.fight(board: Board, mut room: simulator.battle.Room, seed: u32, mut tally: Tally) fails { simulator.battle.Unfought } { tally.count(board.ships, board.trial.fight(mut room, seed)?) }

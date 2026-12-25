@@ -1,0 +1,380 @@
+{
+ "two-days": {
+  "by": "common::cached_fixture_recording(path, dashboard_base::test_fixtures::CAMPAIGN, 48)"
+ },
+ "agent-second": {
+  "by": "common::cached_fixture_recording(path, b\"agent-second\", 48)"
+ },
+ "agent-kept": {
+  "by": "common::cached_fixture_recording(path, b\"agent-kept\", 48)"
+ },
+ "agent-compared": {
+  "by": "common::cached_fixture_recording(path, b\"agent-compared\", 48)"
+ },
+ "agent-other": {
+  "by": "common::cached_fixture_recording(path, b\"agent-other\", 48)"
+ },
+ "agent-repaired": {
+  "by": "common::cached_fixture_recording(path, b\"agent-repaired\", 48)"
+ },
+ "four-days": {
+  "by": "common::cached_fixture_recording(path, b\"wait-clock\", 96)"
+ },
+ "factions": {
+  "by": "dashboard_base::test_fixtures::fixture_faction_recording(path, b\"detail-stack\", 48, 30)"
+ },
+ "far-hours": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"step-distance\", &[(0..5, 0), (1202..1205, 1)])"
+ },
+ "leaders": {
+  "by": "dashboard_base::test_fixtures::fixture_leaders_recording(path, b\"agent-dossier\", &dashboard_base::test_fixtures::LEADERS_LOADED)"
+ },
+ "leaders-gapped": {
+  "by": "dashboard_base::test_fixtures::fixture_leaders_recording(path, b\"agent-dossier-gapped\", &dashboard_base::test_fixtures::LEADERS_GAPPED)"
+ },
+ "zedland": {
+  "by": "common::player_campaign(path, b\"data-cli-names\", \"1936.1.1\", 701)"
+ },
+ "alpha": {
+  "by": "common::player_campaign(path, b\"data-cli-names\", \"1936.1.1\", 801)"
+ },
+ "campaign-alpha": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-alpha\", 48)"
+ },
+ "campaign-bravo": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-bravo\", 48)"
+ },
+ "campaign-outside": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-outside\", 48)"
+ },
+ "half-day": {
+  "by": "common::cached_fixture_recording(path, dashboard_base::test_fixtures::CAMPAIGN, 12)"
+ },
+ "score": {
+  "by": "common::rich::recording(path, b\"legend-toggle\")"
+ },
+ "crossing": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with(..), with the rows of acceptance.rs a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is"
+ },
+ "many-lines": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with(..), with the rows of acceptance.rs hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_place"
+ },
+ "compared": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(24..60, 0)])"
+ },
+ "compared-twice": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(24..60, 0), (70..96, 1)])"
+ },
+ "compared-long": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(24..96, 0)])"
+ },
+ "compared-whole": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(0..96, 0)])"
+ },
+ "player-first": {
+  "by": "common::player_campaign(path, dashboard_base::test_fixtures::CAMPAIGN, \"1936.1.1\", 701)"
+ },
+ "player-late": {
+  "by": "common::player_campaign(path, b\"compared-campaign\", \"1939.4.14\", 801)"
+ },
+ "twin-one": {
+  "by": "common::cached_fixture_recording(path, .., 48), the first of the pair of campaigns that acceptance.rs equal_size_and_mtime_keep_campaign_notes_separate finds: two of them with files of the same length"
+ },
+ "twin-other": {
+  "by": "common::cached_fixture_recording(path, .., 48), the second of that pair"
+ },
+ "projects": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with_files(..), with the frames of acceptance.rs construction_log_gaps_are_only_in_shown_and_copied_diagnostics"
+ },
+ "forked": {
+  "by": "dashboard_base::test_fixtures::fixture_forked_recording(path, b\"campaign-forked\", 48, 24, 10)"
+ },
+ "regions": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with(..), with the frames of acceptance.rs adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus"
+ },
+ "twenty-armies": {
+  "by": "acceptance.rs twenty_armies"
+ },
+ "player-alpha": {
+  "by": "common::player_campaign(path, dashboard_base::test_fixtures::CAMPAIGN, \"1936.1.1\", 801)"
+ },
+ "one-hour-owner": {
+  "by": "common::one_hour_owner_campaign(path, b\"compared-campaign\")"
+ },
+ "event-feed": {
+  "by": "acceptance.rs fed_recording"
+ },
+ "campaign-north": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-north\", 48)"
+ },
+ "campaign-older": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-older\", 48)"
+ },
+ "politics": {
+  "by": "common::rich::recording(path, b\"politics-layout\")"
+ },
+ "pages-10": {
+  "by": "a document: `previous` of acceptance.rs politics_upgrades_only_the_original_layout_and_tracks_the_selected_country, the first"
+ },
+ "pages-12": {
+  "by": "a document: the second `previous` of the same test"
+ },
+ "pages-13": {
+  "by": "a document: `previous` of acceptance.rs diplomacy_moves_trade_flows_for_both_original_event_feed_layouts"
+ },
+ "pages-13-plain": {
+  "by": "a document: the same without the filter"
+ },
+ "pages-19": {
+  "by": "a document: acceptance.rs restore_air_order(.., 19)"
+ },
+ "pages-20": {
+  "by": "a document: acceptance.rs restore_air_order(.., 20)"
+ },
+ "pages-21": {
+  "by": "a document: `previous` of acceptance.rs navy_reorders_only_the_original_layout"
+ },
+ "pages-22": {
+  "by": "a document: `previous` of acceptance.rs occupation_upgrades_untouched_layouts_and_follows_the_selected_country"
+ },
+ "pages-23": {
+  "by": "a document: `previous` of acceptance.rs intelligence_upgrades_only_untouched_layouts_with_or_without_the_state_filter"
+ },
+ "pages-23-plain": {
+  "by": "a document: the same without the filter"
+ },
+ "pages-15": {
+  "by": "a document: the first `previous` of acceptance.rs research_moves_only_on_untouched_pages"
+ },
+ "pages-16": {
+  "by": "a document: acceptance.rs previous_army_defaults(&defaults, 16)"
+ },
+ "pages-17": {
+  "by": "a document: acceptance.rs previous_army_defaults(&defaults, 17)"
+ },
+ "pages-18": {
+  "by": "a document: acceptance.rs previous_army_defaults(&defaults, 18)"
+ },
+ "pages-6": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 6)"
+ },
+ "pages-7": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 7)"
+ },
+ "pages-8": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 8)"
+ },
+ "pages-9": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 9)"
+ },
+ "pages-5": {
+  "by": "a document: `previous` of acceptance.rs rings_default_to_direct_labels_and_keep_custom_legends"
+ },
+ "pages-4": {
+  "by": "a document: `previous` of acceptance.rs only_an_untouched_country_overview_adopts_the_new_production_rows"
+ },
+ "pages-3": {
+  "by": "a document: `profile` of acceptance.rs upgrading_the_three_column_layout_replaces_only_unedited_defaults at version 3"
+ },
+ "pages-2": {
+  "by": "a document: the same at version 2"
+ },
+ "hotjoin": {
+  "by": "a recording: the recording of agent_cli.rs dev_commands_reports_hotjoin_evidence_without_changing_player_rates"
+ },
+ "rehost": {
+  "by": "a recording: `rehost` of agent_cli.rs campaign_clock_and_changes_follow_the_selected_history_across_a_reload"
+ },
+ "rewind": {
+  "by": "a recording: `rewind` of the same test"
+ },
+ "waiting-0": {
+  "by": "a recording: `waiting_0` of the same test"
+ },
+ "waiting-1": {
+  "by": "a recording: `waiting_1` of the same test"
+ },
+ "joined": {
+  "by": "a recording: `joined` of the same test"
+ },
+ "reload-totals-1": {
+  "by": "a recording: number 1 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-2": {
+  "by": "a recording: number 2 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-3": {
+  "by": "a recording: number 3 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-4": {
+  "by": "a recording: number 4 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-5": {
+  "by": "a recording: number 5 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-6": {
+  "by": "a recording: number 6 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-7": {
+  "by": "a recording: number 7 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-damaged": {
+  "by": "a recording: the first of them after `damage(path, TableId::SunkConvoys)` of agent_cli.rs"
+ },
+ "power-11-100": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 11, 100, 2, true)"
+ },
+ "power-13-100": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 100, 2, true)"
+ },
+ "power-13-80": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 80, 2, true)"
+ },
+ "power-13-later": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 100, 3, true)"
+ },
+ "power-13-cut": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 100, 2, false)"
+ },
+ "power-damaged": {
+  "by": "power-13-100 after `damage(path, TableId::PoliticsCaptureCoverage)` of agent_cli.rs"
+ },
+ "power-packed": {
+  "by": "power-13-100 after replay::campaign::tighten::tighten(path, ..)"
+ },
+ "focus-power": {
+  "by": "a recording: the recording of agent_cli.rs a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back"
+ },
+ "scaled-dashboard": {
+  "by": "dashboard_base::test_fixtures::fixture_faction_recording(path, b\"scaled-dashboard\", 48, 30)"
+ },
+ "four-hours": {
+  "by": "common::cached_fixture_recording(path, b\"refresh-folders\", 4)"
+ },
+ "session-follow": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"session-follow\", &[(0..21, 0), (5..16, 1), (40..51, 2)])"
+ },
+ "session-follow-later": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"session-follow\", &[(0..21, 0), (5..16, 1), (40..52, 2)])"
+ },
+ "unrelated": {
+  "by": "common::cached_fixture_recording(path, b\"unrelated\", 48)"
+ },
+ "agent-history": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"agent-history\", &[(0..21, 0), (5..16, 1), (40..51, 2)])"
+ },
+ "agent-switch": {
+  "by": "common::cached_fixture_recording(path, b\"agent-switch\", 48)"
+ },
+ "expand-play": {
+  "by": "common::cached_fixture_recording(path, b\"widgets-expand-play\", 96)"
+ },
+ "rich": {
+  "by": "common::rich::recording(path, b\"datasets-sweep-campaign\")"
+ },
+ "designs": {
+  "by": "a recording: the recording of datasets_sweep.rs a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed"
+ },
+ "map-world": {
+  "by": "a folder: common::map::world(DIR/map.battleplan), its installation as DIR/game and DIR/user, and DIR/second.battleplan by common::map::another_campaign"
+ },
+ "map-world-find": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with interface/zz_find.gui of agent_changes.rs), its installation as DIR/game and DIR/user"
+ },
+ "map-world-no-constants": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the first set of shaders of map_sweep.rs land_and_water_shaders_that_read_few_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-no-light-grid": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the second set of shaders of the same test), its installation as DIR/game and DIR/user"
+ },
+ "map-world-truncated": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, truncated as in truncated_hour.rs draws_the_truncated_hour), its installation as DIR/game and DIR/user"
+ },
+ "map-world-truncated-models": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, the same with common/defines/zz_unit_models.lua), its installation as DIR/game and DIR/user"
+ },
+ "map-world-unavailable": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, unavailable as in truncated_hour.rs the_map_settles_on_each_of_two_hours_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-registries": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_registries_and_cursors_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-keywords": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_keyword_table_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-auxiliary": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_auxiliary_tables_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-variables": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_variable_names_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-unrecorded": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_recording_without_executable_tables_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-names": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the files of export_map.rs a_map_film_made_twice_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-far-names": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the files of export_map.rs a_film_that_zooms_out_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-sprawl-unread": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the files of export_map.rs undrawn_city_sprawl for map/default.map), its installation as DIR/game and DIR/user"
+ },
+ "map-world-sprawl": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, the same for map/trees.bmp), its installation as DIR/game and DIR/user"
+ },
+ "map-world-town": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with export_map.rs Town::new()), its installation as DIR/game and DIR/user"
+ },
+ "map-world-slow-town": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with export_map.rs Town::there_at_once_with_a_shader_that_takes_long_to_build()), its installation as DIR/game and DIR/user"
+ },
+ "mod-stack": {
+  "by": "a folder: common::recorder::Campaign::modded(DIR) with DIR/game; DIR/modded.battleplan by uninterrupted(.., 0..2) and DIR/events.battleplan by with_events(.., 0..2)"
+ },
+ "mod-stack-bare": {
+  "by": "a folder: common::recorder::Campaign::relying_on_the_installation(DIR) with DIR/game; DIR/quiet.battleplan by without_a_fight(.., first..first + 48) from 1936.1.31 and DIR/busy.battleplan by uninterrupted(.., 0..2)"
+ },
+ "mod-stack-picture": {
+  "by": "a folder: DIR/pictures.battleplan and DIR/game of mod_stack.rs a_design_shows_a_picture_that_only_the_installed_game_holds"
+ },
+ "session-ended": {
+  "by": "a folder: common::recorder::Campaign::new(DIR): spool(DIR/recordings, 0..48, true), and DIR/whole.battleplan by uninterrupted(.., 0..48)"
+ },
+ "session-stopped": {
+  "by": "a folder: the same after recorder_replay's Live wrote 30 steps of it, as in recording_lifecycle.rs a_recorder_stopped_mid_session_.."
+ },
+ "session-torn": {
+  "by": "a folder: the same with spool(.., 0..49, false) and its journal cut by one byte, as in recording_lifecycle.rs a_collector_that_died_mid_hour_.."
+ },
+ "widgets-sweep": {
+  "by": "common::rich::recording(path, b\"widgets-sweep\")"
+ },
+ "civilian-ic": {
+  "by": "a recording: the one of widgets_sweep.rs civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts"
+ },
+ "gap-of-two-hours": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..13, 0), (15..30, 1)])"
+ },
+ "navy-of-zedland": {
+  "by": "a recording: native.battleplan of fact_windows.rs a_fleet_window_lists_each_task_force_once_.. (its hours begin at 1936.1.1)"
+ },
+ "faction-of-days": {
+  "by": "a recording: native.battleplan of fact_windows.rs a_faction_window_dates_its_members_by_the_day_.. (its hours begin at 1936.1.1)"
+ },
+ "special-projects": {
+  "by": "dashboard_base::test_fixtures::fixture_projects_recording(path, dashboard_base::test_fixtures::CAMPAIGN)"
+ },
+ "government-coverage": {
+  "by": "a recording: the one of data_cli.rs government_history_keeps_observed_changes_.. of pull request #1949"
+ },
+ "loss-coverage": {
+  "by": "a recording: the one of data_cli.rs equipment_losses_explain_missing_sources_.. of pull request #1949"
+ },
+ "inspect-coverage": {
+  "by": "a recording: the one of data_cli.rs inspect_reports_truncated_and_unavailable_hours_.. of pull request #1949"
+ },
+ "map-world-installed": {
+  "by": "a folder like map-world, with common::map::Variant { install_backed: true, .. }"
+ }
+}

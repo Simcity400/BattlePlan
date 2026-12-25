@@ -1,0 +1,13 @@
+{
+ "about": "A script that waits in a window for a name that never comes ends at its limit, and only frames that were drawn count",
+ "from": ["acceptance.rs windowed_until_reports_a_missing_label_at_its_frame_limit", "acceptance.rs windowed_until_does_not_spend_its_frame_budget_on_idle_iterations"],
+ "drawn": true,
+ "steps": [
+  {"play": [1, {"until": {"label": "Nothing is called this", "frames": 5}}], "ends": 1, "window": true, "size": "640x400",
+   "so": [
+    "'did not appear within 5 frames' in said"]},
+  {"play": [1, {"until": {"label": "Nothing is called this", "frames": 20}}], "ends": 1, "window": true, "size": "640x400",
+   "so": [
+    "int(said.split('waited through ')[1].split(' ')[0]) >= 20"]}
+ ]
+}

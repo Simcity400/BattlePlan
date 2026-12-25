@@ -1,0 +1,176 @@
+/// What the graphics library's own translator adds to every shader and a driver that is handed SPIR-V directly would go without:
+/// values where nothing was written, places inside their arrays, whole numbers that fit, no division by nothing, and loops that end.
+/// The Rust app's shaders all go through that translator, so these are part of its picture.
+namespace shade
+
+const RELAXED: u32 = 0
+const NO_CONTRACTION: u32 = 42
+
+/// The largest and the smallest float that fits a whole number of 32 bits, signed and not.
+priv const SIGNED_LEAST: f32 = -2147483648.0
+priv const SIGNED_MOST: f32 = 2147483520.0
+priv const WHOLE_MOST: f32 = 4294967040.0
+
+/// The number `place_of` gives each binding of a group: they count from 0 in the order of the bindings, as Vulkan's side of the
+/// library counts them by itself.
+pub struct Places {
+    /// For each of the three groups its bindings, in order.
+    pub groups: [Vec<u32>; 3]
+}
+
+pub fn Places.place_of(places: Places, group: u64, binding: u32) -> Option<u32> {
+    if group > 2 { return .None }
+    for i in 0..places.groups[group].len() { if places.groups[group][i] == binding { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// The final words of a stage. `places` holds every binding of the pipeline, of both its stages.
+fn Spirv.for_driver(move spirv: Spirv, places: Places) -> Spirv fails { ShaderFault } {
+    let edit = Edit.of(move spirv)
+    for i in 0..edit.from.count() {
+        match edit.from.opcode(i) {
+            // An undefined value is zero.
+            1 => edit.changed.insert(i, [3 << 16 | NULL, edit.from.at(i)[1], edit.from.at(i)[2]])
+            DECORATE => edit.place_decoration(i, edit.from.at(i).to_vec(), places)?
+            MEMBER_DECORATE => if edit.from.at(i)[3] == RELAXED || edit.from.at(i)[3] == NO_CONTRACTION { edit.changed.insert(i, []) }
+            VARIABLE => edit.fill_variable(i, edit.from.at(i).to_vec())
+            TO_WHOLE | TO_SIGNED => edit.fit_number(i, edit.from.at(i).to_vec())
+            CHAIN | CHAIN_IN_BOUNDS => edit.stay_inside(i, edit.from.at(i).to_vec())
+            EXTRACT_AT => edit.stay_in_vector(i, edit.from.at(i).to_vec())
+            DIVIDE_WHOLE | DIVIDE_SIGNED | REMAINDER | SIGNED_REMAINDER => edit.divide_safely(i, edit.from.at(i).to_vec())
+            139 => fail ShaderFault { why: "a stage takes a remainder with the sign of its divisor, which the shader language doesn't have" }
+            _ => ()
+        }
+    }
+    edit.hoist_undefined()
+    edit.turn_matrices()
+    edit.work_out_constants()
+    edit.count_rounds()?
+    edit.finish()?.hand_out()?.through_one_pointer()?.in_text_order()?
+}
+
+/// An undefined value inside a function has to become a constant, which stands before every function.
+priv fn Edit.hoist_undefined(mut edit: Edit) {
+    let in_code = false
+    for i in 0..edit.from.count() {
+        if edit.from.opcode(i) == FUNCTION { in_code = true }
+        if !in_code || edit.from.opcode(i) != 1 { continue }
+        let words = edit.from.at(i).to_vec()
+        put(mut edit.declared, NULL, [words[1], words[2]])
+        edit.changed.insert(i, [])
+    }
+}
+
+priv fn Edit.place_decoration(mut edit: Edit, i: u64, words: Vec<u32>, places: Places) fails { ShaderFault } {
+    if words[2] == RELAXED || words[2] == NO_CONTRACTION {
+        edit.changed.insert(i, [])
+        return
+    }
+    if words[2] != BINDING { return }
+    let set = edit.from.decorated(words[1], SET) ?? 0
+    let .Some(place) = places.place_of(set.to_u64(), words[3]) else { fail ShaderFault { why: "binding ${words[3]} of group $set has no place in the pipeline" } }
+    edit.changed.insert(i, [words[0], words[1], words[2], place])
+}
+
+/// Every variable of the program's own begins empty.
+priv fn Edit.fill_variable(mut edit: Edit, i: u64, words: Vec<u32>) {
+    if words.len() > 4 || words[3] != IN_FUNCTION && words[3] != IN_PRIVATE && words[3] != IN_OUTPUT { return }
+    let ty = edit.from.pointee(words[1])
+    if words[3] == IN_FUNCTION {
+        // It may stand before the variable's own place only as a constant.
+        let empty = edit.declare([NULL, ty])
+        edit.changed.insert(i, [5 << 16 | VARIABLE, words[1], words[2], words[3], empty])
+    } else {
+        // Between the types a constant must stand before what uses it.
+        let empty = edit.id()
+        edit.changed.insert(i, [3 << 16 | NULL, ty, empty, 5 << 16 | VARIABLE, words[1], words[2], words[3], empty])
+    }
+}
+
+priv fn Edit.fit_number(mut edit: Edit, i: u64, words: Vec<u32>) {
+    let from = edit.from.type_of(words[3])
+    let count = if edit.from.made_by(from) == TYPE_VECTOR { edit.from.parts(from).to_u32() } else { 1 }
+    let signed = words[0] & 0xffff == TO_SIGNED
+    let least = edit.real(count, if signed { SIGNED_LEAST } else { 0.0 })
+    let most = edit.real(count, if signed { SIGNED_MOST } else { WHOLE_MOST })
+    let fitted = edit.glsl_make(CLAMP, from, [words[3], least, most])
+    put(mut edit.code, words[0] & 0xffff, [words[1], words[2], fitted])
+    edit.keep(i)
+}
+
+/// What stands in `code` takes the place of an instruction.
+fn Edit.keep(mut edit: Edit, i: u64) {
+    let code = edit.take()
+    edit.changed.insert(i, code)
+}
+
+/// An index worked out at run time, held below `count`.
+fn Edit.index_below(mut edit: Edit, index: u32, count: u32) -> u32 {
+    let whole = edit.whole_type()
+    let bits = if edit.from.type_of(index) == whole { index } else { edit.make(BITCAST, whole, [index]) }
+    let last = edit.whole(count - 1)
+    edit.glsl_make(LEAST_WHOLE, whole, [bits, last])
+}
+
+/// A step into one of the program's own arrays stays inside it. The card itself guards the blocks we hand it.
+priv fn Edit.stay_inside(mut edit: Edit, i: u64, words: Vec<u32>) {
+    let path = edit.from.path(words[2])
+    let storage = edit.from.making(path.root)
+    if storage.is_empty() || storage[0] & 0xffff != VARIABLE || storage[3] != IN_FUNCTION && storage[3] != IN_PRIVATE { return }
+    let ty = edit.from.pointee(storage[1])
+    for step in edit.from.path(words[3]).steps { ty = edit.from.part(ty, (edit.from.whole(step) ?? 0).to_u64()) }
+    let steps: Vec<u32> = []
+    let moved = false
+    for step in words.view_of()[4..] {
+        let known = edit.from.whole(step)
+        let count = edit.from.parts(ty).to_u32()
+        if known is .None && count > 0 {
+            steps.push(edit.index_below(step, count))
+            moved = true
+        } else {
+            steps.push(step)
+        }
+        ty = edit.from.part(ty, (known ?? 0).to_u64())
+    }
+    if !moved { return }
+    let operands = [words[1], words[2], words[3]].to_vec()
+    for step in steps { operands.push(step) }
+    put(mut edit.code, words[0] & 0xffff, operands)
+    edit.keep(i)
+}
+
+priv fn Edit.stay_in_vector(mut edit: Edit, i: u64, words: Vec<u32>) {
+    let count = edit.from.parts(edit.from.type_of(words[3])).to_u32()
+    if count == 0 { return }
+    let index = edit.index_below(words[4], count)
+    put(mut edit.code, EXTRACT_AT, [words[1], words[2], words[3], index])
+    edit.keep(i)
+}
+
+/// Divides by one where the divisor is nothing, and where the smallest number would be divided by minus one.
+priv fn Edit.divide_safely(mut edit: Edit, i: u64, words: Vec<u32>) {
+    let opcode = words[0] & 0xffff
+    let ty = edit.from.type_of(words[4])
+    let vector = edit.from.made_by(ty) == TYPE_VECTOR
+    let (count, part) = (if vector { edit.from.parts(ty).to_u32() } else { 1 }, if vector { edit.from.part(ty, 0) } else { ty })
+    let truth = edit.truth_type()
+    let truths = edit.vector(truth, count)
+    let (nothing, one) = (edit.same(part, count, 0), edit.same(part, count, 1))
+    let bad = edit.make(WHOLE_EQUAL, truths, [words[4], nothing])
+    if opcode != DIVIDE_WHOLE && opcode != REMAINDER {
+        let (least, minus) = (edit.same(part, count, 0x8000_0000), edit.same(part, count, 0xffff_ffff))
+        let (smallest, by_minus) = (edit.make(WHOLE_EQUAL, truths, [words[3], least]), edit.make(WHOLE_EQUAL, truths, [words[4], minus]))
+        let over = edit.make(AND, truths, [smallest, by_minus])
+        bad = edit.make(OR, truths, [bad, over])
+    }
+    let divisor = edit.make(SELECT, ty, [bad, one, words[4]])
+    if opcode == SIGNED_REMAINDER {
+        // Vulkan leaves open what the instruction itself answers for less than nothing, and NVIDIA's cards answer wrongly.
+        let times = edit.make(DIVIDE_SIGNED, words[1], [words[3], divisor])
+        let taken = edit.make(MULTIPLY_WHOLE, words[1], [times, divisor])
+        put(mut edit.code, SUBTRACT_WHOLE, [words[1], words[2], words[3], taken])
+    } else {
+        put(mut edit.code, opcode, [words[1], words[2], words[3], divisor])
+    }
+    edit.keep(i)
+}

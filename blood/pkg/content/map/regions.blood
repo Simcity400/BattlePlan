@@ -1,7 +1,7 @@
 /// The strategic regions: their provinces and their weather through the year.
 namespace content.map.regions
 
-@derive(Eq)
+@derive(Eq, bind.Pack)
 pub struct StrategicRegion {
     pub id: u32
     pub name_key: str

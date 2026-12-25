@@ -1,0 +1,20 @@
+{
+ "about": "The widgets stand in the tree of a screen reader under the dashboard, one after the other as they are read, each with its own parts below it",
+ "from": ["acceptance.rs the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_order"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}],
+   "so": [
+    "tree = it.accessibility",
+    "region = [at for at, part in enumerate(tree) if part.label == 'Dashboard'][0]",
+    "depth = tree[region].depth",
+    "last = min([at for at in range(region + 1, len(tree)) if tree[at].depth <= depth] + [len(tree)])",
+    "held = [at for at in range(region + 1, last) if tree[at].depth == depth + 1]",
+    "read = sorted(it.dashboard.widgets, key=lambda drawn: (drawn.shown[1], drawn.shown[0]))",
+    "[tree[at].label for at in held] == [drawn.title for drawn in read] and all(tree[at].role == 'Group' for at in held)",
+    "under = [[tree[at].label for at in range(first + 1, after)] for first, after in zip(held, [*held[1:], last])]",
+    "names = [[part.name for part in drawn.semantics if part.name] for drawn in read]",
+    "all(told[0] in each for told, each in zip(names, under) if told)"]}
+ ]
+}

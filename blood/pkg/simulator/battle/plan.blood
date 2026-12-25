@@ -1,0 +1,142 @@
+/// The two sides, before the first shot.
+namespace simulator.battle
+
+/// Help that support ships give: what it does for a ship that gets all she needs, and how much stronger its amount counts.
+@derive(Eq)
+pub struct Support { pub effect: Factors, pub growth: i64 }
+
+@derive(Eq)
+pub struct Admiral {
+    pub level: i32
+    /// What he gives to the whole side when he commands it.
+    pub effect: Factors
+    /// What he has learned in the battle; empty before it.
+    pub gained: Factors
+    pub experience: i64
+    /// The experience for each further level.
+    pub costs: Vec<i64>
+    /// Attack, defence, maneuvering, coordination: his grade in each, what every grade gives (grade 0 first), and how likely
+    /// he is to improve in it.
+    pub skills: [u64; 4]
+    pub grades: [Vec<Factors>; 4]
+    pub weights: [i64; 4]
+    pub ships: i64
+    pub task_forces: i64
+    /// Hours until he gives anything, because he has just changed fleets.
+    pub rests: i32
+}
+
+/// What green and veteran crews change, all ships first, then carriers besides.
+@derive(Eq, Default)
+pub struct Crews { pub raw: [Factors; 2] = [NO_FACTORS; 2], pub veteran: [Factors; 2] = [NO_FACTORS; 2] }
+/// The bonuses of a crew of this level (`Rules.crew_level`).
+@overflow(wrap)
+pub fn Crews.bonus(crews: Crews, rules: Rules, level: i64, role: Role) -> Factors {
+    let base = rules.learning.base_level
+    let sum = NO_FACTORS
+    if level == base { return sum }
+    if level < base {
+        let share = ratio((base - level) * SCALE, base * SCALE)
+        sum.add_scaled(crews.raw[0], share)
+        if role == .Carrier { sum.add_scaled(crews.raw[1], share) }
+    } else {
+        let share = ratio((level - base) * SCALE, (rules.learning.levels.len().to_i64() - base) * SCALE)
+        sum.add_scaled(crews.veteran[0], share)
+        if role == .Carrier { sum.add_scaled(crews.veteran[1], share) }
+    }
+    sum
+}
+
+/// Bonuses that count against one country only. The lists are for submarines, capitals and screens.
+@derive(Copy, Eq, Default)
+pub struct Against { pub spotting: i64, pub hit_chance: i64, pub critical_chance: i64, pub attack: [i64; 3] = [0; 3], pub armour: [i64; 3] = [0; 3] }
+@overflow(wrap)
+pub fn Against.add(mut against: Against, more: Against) {
+    against.spotting += more.spotting
+    against.hit_chance += more.hit_chance
+    against.critical_chance += more.critical_chance
+    for i in 0u64..3 {
+        against.attack[i] += more.attack[i]
+        against.armour[i] += more.armour[i]
+    }
+}
+/// Adds to the bonus that the game's files write so; answers whether there is one.
+///
+///     against.raise("naval_hit_chance_against", 5_000)        // true
+@overflow(wrap)
+pub fn Against.raise(mut against: Against, name: str, more: i64) -> bool {
+    match name {
+        "spotting_chance_against" => { against.spotting += more }
+        "naval_hit_chance_against" => { against.hit_chance += more }
+        "naval_critical_score_chance_factor_against" => { against.critical_chance += more }
+        "navy_submarine_attack_factor_against" => { against.attack[0] += more }
+        "navy_submarine_defence_factor_against" => { against.armour[0] += more }
+        "navy_capital_ship_attack_factor_against" => { against.attack[1] += more }
+        "navy_capital_ship_defence_factor_against" => { against.armour[1] += more }
+        "navy_screen_attack_factor_against" => { against.attack[2] += more }
+        "navy_screen_defence_factor_against" => { against.armour[2] += more }
+        _ => { return false }
+    }
+    true
+}
+/// What is left of an attack or of armour with such a bonus: all of it for a ship of a kind that has none.
+@overflow(wrap)
+fn rival_share(held: [i64; 3], role: Role) -> i64 {
+    match role {
+        .Submarine => high(held[0] + SCALE, 0)
+        .Capital => high(held[1] + SCALE, 0)
+        .Screen => high(held[2] + SCALE, 0)
+        .Carrier | .Convoy | .Support => SCALE
+    }
+}
+
+/// For each country of a side (`Ship.country`) what it has against each country of the other.
+@derive(Eq, Default)
+pub struct Rivalries { priv held: Vec<Vec<Against>> }
+/// A table in which all is 0 is kept as none, so that battles without such bonuses don't look.
+pub fn Rivalries.new(move held: Vec<Vec<Against>>) -> Rivalries {
+    let nothing = Against.default()
+    let known = false
+    for rivals in held { for against in rivals { if against != nothing { known = true } } }
+    if known { Rivalries { held: move held } } else { Rivalries { held: [] } }
+}
+/// The whole table, for whoever tells it; empty when all in it is 0.
+pub fn Rivalries.rows(rivalries: Rivalries) -> [Vec<Against>] from { rivalries } { rivalries.held }
+/// What the country `own` has against the country `rival`; nothing for one that the table doesn't know.
+fn Rivalries.of(rivalries: Rivalries, own: u32, rival: u32) -> Against {
+    if own.to_u64() < rivalries.held.len() && rival.to_u64() < rivalries.held[own.to_u64()].len() { return rivalries.held[own.to_u64()][rival.to_u64()] }
+    Against.default()
+}
+
+@derive(Eq, Default)
+pub struct Force {
+    /// Convoys stand behind all warships.
+    pub ships: Vec<Ship>
+    pub builds: Vec<Build>
+    /// The bonuses of the side's first country, and those of weather and terrain.
+    pub country: Factors
+    pub setting: Factors
+    pub admirals: Vec<Admiral>
+    pub controls_region: bool
+    /// Hours in which the whole side turns away by order.
+    pub disengages: Vec<i32>
+    pub supports: Vec<Support>
+    pub rivalries: Rivalries
+}
+
+@derive(Eq)
+pub struct Plan {
+    pub sides: [Force; 2]
+    /// How dark each hour is from midnight on, 0 by day; after the last it begins again. Never empty.
+    pub darkness: Vec<i64>
+    /// The hour of the day in which it begins.
+    pub start_hour: u8
+    pub night: Factors
+    pub screening_bonus: Factors
+    pub rear_screening_bonus: Factors
+    /// From which hour of the battle on the weather differs from the first, and by how much. In the order of the hours.
+    pub weather_changes: Vec<(i32, Factors)>
+    /// The first hour in which planes strike; without one the seed decides.
+    pub first_strike: Option<i32>
+    pub crews: Crews
+}

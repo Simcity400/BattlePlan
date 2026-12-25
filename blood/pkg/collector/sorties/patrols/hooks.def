@@ -1,0 +1,4 @@
+FAMILY(history_changes, "history_changes", OPTIONAL)
+MARKS(air_histories, history_changes)
+HOOK(open_air_history, history_changes, air_histories, WRITES, BEFORE, 0xcad2d0, u64, 4, (u64, u64, u64, u64))
+HOOK(advance_air_history, history_changes, air_histories, WRITES, BEFORE, 0x15b2820, u64, 4, (u64, u64, u64, u64))

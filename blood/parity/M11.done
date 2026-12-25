@@ -1,0 +1,38 @@
+Repaired after the first review: the user's visual mods show in windows and sprites, and what the files hold and the game does not define is told.
+Every opening after the first is still far slower than the Rust app's, which keeps windows and sprites on disk; the round blood/content has that.
+
+commit     compared with the program of c3fed51ffa, built with --final. The merge of blood/map-joined 9a922d0f43 on top changed three files of
+           pkg/map/gui/sprites, which this unit does not read, and nothing else below pkg/content, pkg/map/gui, pkg/map/world, pkg/game, pkg/exe,
+           pkg/sys, pkg/shade, pkg/lua and pkg/codec. Checks and tests ran on that merge.
+reference  the example m11 of viewer-window-host beside the crates of 074dbab837. It CALLS the app: `artwork`, WindowCache, load_object_layers_kept,
+           Instance, Pool, PointerState, tooltip, pointed_button, list_box_rows, finalize_grid, edit_caret_at, assets_in, place_parts, place_regions,
+           composed_parts and the readers. It REPEATS two things: the rectangle of a part (`rect_of` in dump.rs), because the app's `part_rect` is
+           private, and the words of the line "Interface files: .." (`loaded` in main.rs), which stands inside a load that needs a card.
+           Made up alike on both sides: flags and shields of countries, pictures put in the place of a sprite's own.
+           Parts 1 to 15 of the first three stacks were compared with the answers of the reference before this repair, which changed only part 0
+           there: four parts made anew (three of the odd mod, one of the plain game) are equal byte for byte.
+compiler   v0.0.19 of toolchain/pin.toml. Our patched compiler accepts pkg/map and apps/parity/M11 and passes the same tests.
+where      both programs on Windows on this computer, one after the other; under Wine ours did not end in an hour.
+reader     one full review; a short look at the repaired lines is open.
+
+python apps/parity/M11/compare.py, 24 random steps a window, three sizes of the interface, sixteen parts each
+  the game without mods:                          0 of 386,652 lines differ (5,913 windows and sizes)
+  the mod 1521695605 (219 .gui files of its own): 0 of 423,861 lines differ (6,480)
+  odd12, a mod of ours (odd.py, seed 12) with 10,592 changes in 521 of the game's interface files:
+                                                  0 of 337,027 lines differ (5,235)
+Visual mods over the plain game (odd.py --visual, --spoilt), both programs asking as the map does
+  oddv12, the same changes as a visual mod, parts 0, 5, 9 and 14:       0 of 92,299 lines differ (1,311)
+  odds12, without the fleets' window, so all is the recording's, 0 and 7: 0 of 57,774 lines differ (747)
+  the same two against the Rust answers for odd12 as a recorded mod (4 parts) and for the plain game (2 parts):
+                                                  0 of 129,680 lines differ
+  Part 0 of each stack also compares the notes of files that fell back, the line about refusals and every declared sprite with its picture and frames.
+
+python apps/parity/M11/wrong.py: the program without a changed byte differs nowhere; 19 of 19 wrong values are found, 18 on parts 1, 3, 4 and 6 of
+  odd12, and j, an interface that leaves the visual mods out, on part 5 of oddv12: the steps no longer fit its windows, and the program ends. j stood
+  for the limits of a scrollbar's icons before, which nothing sees: notes/later/M11.md.
+
+tests      14, all pass: pinned compiler, patched compiler, BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic. One holds that laying a window out again asks
+           for no memory, one that visual mods show at every size and give way with a note.
+lint       0 findings but advice about large structs that copy.
+
+Not compared: `Interface.read_at`, which the game's own windows will use (a unit test holds it), and an interface read out of a recording's own game facts.
