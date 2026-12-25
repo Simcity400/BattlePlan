@@ -181,6 +181,9 @@ CONTROLS = {
         ("native/gate.c", "        hurry_reader();\n        has_told();\n", "        has_told();\n")]),
     "leaves-it-to-the-first": ("still-lost", "whoever comes to the gate wakes it", "only the one who shut the gate wakes the reader", [
         ("native/gate.c", "    if (atomic_load(&asked_for) == closing) wake_reader();\n", "")]),
+    "waits-by-address": ("still-steps", "the others go on when the gate opens", "the gate waits by address, as it did", [
+        ("native/gate.c", "    WaitForSingleObject(opens(closing), INFINITE);\n", "    WaitOnAddress(&core_gate, &closing, sizeof closing, INFINITE);\n"),
+        ("native/gate.c", " SetEvent(opens(number));", " (void)number, WakeByAddressAll(&core_gate);")]),
     "forgets-who-waits": ("still-hurried", "takes it again", "a reader gives its priority up although an update waits for what it tells", [
         ("native/gate.c", "    if (atomic_load(&kept_waiting)) hurry_reader();\n", "")]),
     "looks-again-and-again": ("still-batches", "gets out of its batch all the same", "a thread that may be in a batch is looked at every millisecond, whether it had a turn or not", [
