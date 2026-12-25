@@ -40,7 +40,7 @@ struct Recorder {
 
     Recorder(std::wstring dll, const std::wstring &folder, bool go_on = false);
     ~Recorder();
-    struct Lies { int64_t start = 0; uint32_t process = 0; uint8_t mode = 0; bool cancel = false, witness = false, game = false, collector = false, boundary = false, sampler = false; const char *fault = nullptr; uint64_t ordinal = 1; };
+    struct Lies { int64_t start = 0; uint32_t process = 0; uint8_t mode = 0; bool cancel = false, witness = false, game = false, collector = false, boundary = false, sampler = false, points = false; const char *fault = nullptr; uint64_t ordinal = 1; };
     void prepare(Lies lies);
     bool inject();
     bool wait_ready(DWORD patience = 60000);

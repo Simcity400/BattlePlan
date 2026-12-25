@@ -130,7 +130,11 @@ CONTROLS = {
     "wants-the-beginning": ("kinds", "each of", "a hook whose function is known only by the one call of it stays out", [
         ("hook/hook.blood", "    if code[0] != 0xe8 || kind == .PushFrame { return .None }\n", "    if code[0] != 0xe8 || kind != .PushFrame { return .None }\n")]),
     "vouches-without-the-one": ("refused-alone", "the forts are read whole at each", "a table doesn't know that a hook of another family changes it", [
-        ("testgame/hooks.def", "MARKS(fort_marks, forts, USES(widenings))", "MARKS(fort_marks, forts)")]),
+        ("testgame/hooks.def", "MARKS(fort_marks, forts, USES(widenings), USES(points))", "MARKS(fort_marks, forts, USES(points))")]),
+    "misses-what-nobody-shows": ("refused-family", "the other table is still carried", "a family that only the scripted map of a mod needs is refused where there is no such map", [
+        ("hookup.blood", "            if is_needless(family_name(family), session.config) { continue }\n", "")]),
+    "forgets-the-scripted-map": ("refused-alone", "is asked for", "a family that a scripted map needs is left out without a word", [
+        ("hookup.blood", "if is_controllers { !maps.all_controllers && maps.controller_states.is_empty() } else { !maps.victory_point }", "true")]),
     "vouches-without-hooks": ("refused-family", "its table is read whole at each", "the marks of a family that isn't there still count", [
         ("native/shells.c", "if (marked_by[table].families[i] == family) core_marks_blind(table);", "if (marked_by[table].families[i] == family + 100) core_marks_blind(table);")]),
     "leaves-the-dependent": ("refused-family", "its whole family stays out, and so do the names", "a family stays although one that it stands on is missing", [

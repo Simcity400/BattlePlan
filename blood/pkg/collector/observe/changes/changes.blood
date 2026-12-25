@@ -9,8 +9,8 @@
 ///
 /// **Who can't be named touches all.** A callback never guesses: when the memory doesn't say whose row changes, every row counts as touched.
 ///
-/// **A watch is blind as long as one of the families is missing that touch it,** also one that another unit has still to write: its MARKS line
-/// names them all, and `awaited/hooks.def` those that aren't there yet. A blind watch vouches for nobody, so its table is read whole.
+/// **A watch is blind as long as one of the families is missing that touch it,** also one that another unit's hooks belong to: its MARKS line
+/// names them all. A blind watch vouches for nobody, so its table is read whole.
 ///
 /// **What it replaces in Rust:** `quiet()` is `Watch.is_quiet(since)`, `sequence(x)` with a held certificate is `Watch.is_same(x, since)`, `take(visit)` is
 /// `Watch.touched(since, mut keys)`. Several readers may ask one watch, so Rust's second registries with the same marks are gone, and
