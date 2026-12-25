@@ -1,0 +1,48 @@
+namespace facts.sweep
+
+test "a log knows its rows, what they are chosen by, and the hours it could not be told in" {
+    let book = LogBook.new()
+    book.tell(10, .None)
+    let a = book.born(10, 700)
+    book.choose(a, 2, 5, 10)
+    book.choose(a, 1, 9, 12)
+    book.choose(a, 1, 9, 12)
+    book.tell(12, .Some("part"))
+    book.tell(13, .Some("part"))
+    book.tell(14, .Some("nothing"))
+    book.tell(16, .None)
+    let b = book.born(16, 3)
+    book.choose(b, 1, 9, 16)
+    book.amend(3, b, 17)
+    // Told later, though its row stands before the other.
+    book.amend(3, a, 18)
+    book.tell(18, .Some("part"))
+    let (rows, order) = book.finish(20)
+    assert a == 0 && b == 1 && rows.born == [facts.kit.Birth { hour: 10, id: 700 }, facts.kit.Birth { hour: 16, id: 3 }]
+    assert rows.dark == [facts.kit.DarkHours { first: 12, last: 13, why: 0 }, facts.kit.DarkHours { first: 14, last: 15, why: 1 }, facts.kit.DarkHours { first: 18, last: 20, why: 0 }]
+    assert rows.reasons.len() == 2 && rows.amended == [facts.kit.Amended { run: 3, row: 0, hour: 18 }, facts.kit.Amended { run: 3, row: 1, hour: 17 }] && order == [1, 0]
+    let chosen: Vec<(u32, u64, u32)> = [(one.column, one.value, one.row) for one in rows.chosen]
+    assert chosen == [(1, 9, 0), (1, 9, 1), (2, 5, 0)]
+    assert is_sound_log(rows, 2, 10, 20)
+}
+
+test "a log out of a file that names what is not there is no log" {
+    let book = LogBook.new()
+    book.tell(10, .Some("part"))
+    book.tell(11, .None)
+    let row = book.born(11, 1)
+    book.choose(row, 0, 1, 11)
+    book.amend(3, row, 12)
+    let (rows, _) = book.finish(20)
+    assert is_sound_log(rows, 1, 10, 20) && !is_sound_log(rows, 2, 10, 20) && !is_sound_log(rows, 1, 12, 20) && !is_sound_log(rows, 1, 10, 10)
+    let broken: Vec<facts.kit.LogRows> = [rows.clone() for _ in 0..5]
+    broken[0].chosen[0].row = 1
+    broken[1].amended[0].row = 1
+    broken[2].dark[0].why = 1
+    broken[3].dark[0].last = 9
+    broken[4].amended[0].hour = 21
+    for one in broken { assert !is_sound_log(one, 1, 10, 20) }
+    // Nobody finds the changes of a row that stand elsewhere.
+    rows.amended = [facts.kit.Amended { run: 3, row: 0, hour: 14 }, facts.kit.Amended { run: 3, row: 0, hour: 12 }]
+    assert !is_sound_log(rows, 1, 10, 20)
+}

@@ -1,5 +1,6 @@
-/// The game's texts, `std::string`: 32 bytes with the length at 0x10 and the capacity at 0x18. Up to 15 bytes lie in
-/// the object itself, a longer text lies where its first word points. A text ends with a zero that is not counted.
+/// The game's texts, `std::string`: 32 bytes with the length and the capacity. Up to 15 bytes lie in the object itself, a
+/// longer text lies where its pointer leads. A text ends with a zero that is not counted. The two games build it
+/// differently (`library.blood`), so a reader takes a `TextPlace` or one of the types here and no field of `Text`.
 ///
 /// The bytes are the game's own and need not be UTF-8, so a text is a `Vec<u8>`.
 namespace engine.memory
@@ -12,6 +13,11 @@ pub const Text.CAPACITY: Field<Text, u64> = Field { offset: 0x18 }
 pub const Text.STRIDE: u64 = 32
 /// The capacity of a text that lies in the object itself.
 pub const Text.INLINE_CAPACITY: u64 = 15
+
+/// The words of a reader that asks the game for the parts of a text one by one: for each that cannot be read, and for parts
+/// that cannot be a text.
+pub struct TextFaults { pub length: str, pub capacity: str, pub layout: str, pub pointer: str }
+priv const STRING: TextFaults = TextFaults { length: "string length unreadable", capacity: "string capacity unreadable", layout: "string layout invalid", pointer: "string pointer unreadable" }
 
 /// Where a text lies in a list of bytes that holds many.
 @derive(Copy, Eq, Default)
@@ -62,21 +68,14 @@ pub fn read_text_within(address: u64, limit: u64) -> Vec<u8> needs { Memory } fa
 }
 
 priv fn push_text(address: u64, mut to: Vec<u8>) needs { Memory } fails { Refused } {
-    let .Some(length) = engine.memory.read<u64>(address.wrapping_add(Text.LENGTH.offset)) else { return refused("string length unreadable")? }
-    let .Some(capacity) = engine.memory.read<u64>(address.wrapping_add(Text.CAPACITY.offset)) else { return refused("string capacity unreadable")? }
-    if length > capacity || capacity < Text.INLINE_CAPACITY { return refused("string layout invalid")? }
-    let source = address
-    if capacity != Text.INLINE_CAPACITY {
-        let .Some(pointer) = engine.memory.read<u64>(address) else { return refused("string pointer unreadable")? }
-        source = pointer
-    }
-    if !is_ended(source, length) { return refused("string terminator unreadable or invalid")? }
-    push_bytes(source, length, mut to, "string bytes unreadable")?
+    let place = TextPlace.read(address, STRING)?
+    if !is_ended(place.source, place.length) { return refused("string terminator unreadable or invalid")? }
+    push_bytes(place.source, place.length, mut to, "string bytes unreadable")?
 }
 
 /// A text whose header and end were checked, and whose bytes are read when they are wanted.
 @derive(Copy)
-pub struct TextAt { priv header: [u8; 32], priv source: u64, pub length: u64, priv is_inline: bool }
+pub struct TextAt { priv header: [u8; 32], priv place: TextPlace, pub length: u64 }
 
 pub fn TextAt.read(address: u64) -> TextAt needs { Memory } fails { Refused } {
     let header: [u8; 32] = [0; 32]
@@ -87,33 +86,31 @@ pub fn TextAt.read(address: u64) -> TextAt needs { Memory } fails { Refused } {
 /// `header` is a copy of the 32 bytes at `address`.
 pub fn TextAt.from_header(address: u64, header: [u8; 32]) -> TextAt needs { Memory } fails { Refused } {
     let text = TextAt.unchecked(address, header, "string header invalid", "string heap pointer invalid")?
-    let ended = if text.is_inline { header[text.length] == 0 } else { is_ended(text.source, text.length) }
+    let ended = if text.place.is_inline { text.held()[text.length] == 0 } else { is_ended(text.place.source, text.length) }
     if !ended { return refused("string terminator unreadable or invalid")? }
     text
 }
 
 priv fn TextAt.unchecked(address: u64, header: [u8; 32], invalid: str, no_pointer: str) -> TextAt fails { Refused } {
-    let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, Text.CAPACITY.offset)
-    if length > capacity || capacity < Text.INLINE_CAPACITY { return refused(invalid)? }
-    let is_inline = capacity == Text.INLINE_CAPACITY
-    let source = if is_inline { address } else { std.bytes.load_u64_le(header, 0) }
-    if !is_inline && source == 0 { return refused(no_pointer)? }
-    TextAt { header, source, length, is_inline }
+    let .Some(place) = TextPlace.of(address, header) else { return refused(invalid)? }
+    if !place.is_inline && place.source == 0 { return refused(no_pointer)? }
+    TextAt { header, place, length: place.length }
 }
+/// The bytes of a text that its header holds, with the zero behind them.
+priv fn TextAt.held(text: TextAt) -> [u8] from { text } { text.place.held(text.header) }
 
 /// Where the bytes lie outside the object, and how many.
-pub fn TextAt.heap_payload(text: TextAt) -> Option<(u64, u64)> { if text.is_inline { .None } else { .Some((text.source, text.length)) } }
+pub fn TextAt.heap_payload(text: TextAt) -> Option<(u64, u64)> { if text.place.is_inline { .None } else { .Some((text.place.source, text.length)) } }
 
 /// Fills `to` with the bytes from `start` on.
 pub fn TextAt.read_chunk(text: TextAt, start: u64, mut to: [u8]) needs { Memory } fails { Refused } {
     if start > text.length || to.len() > text.length - start { return refused("string chunk exceeds payload")? }
-    if text.is_inline { sys.bytes.copy(mut to, text.header[start..start + to.len()]) }
-    else if !Memory.copy(text.source.wrapping_add(start), mut to) { return refused("string bytes unreadable")? }
+    if text.place.is_inline { sys.bytes.copy(mut to, text.held()[start..start + to.len()]) }
+    else if !Memory.copy(text.place.source.wrapping_add(start), mut to) { return refused("string bytes unreadable")? }
 }
 pub fn TextAt.push_onto(text: TextAt, mut to: Vec<u8>) needs { Memory } fails { Refused } {
-    if text.is_inline { to.push_bytes(text.header[..text.length]) }
-    else { push_bytes(text.source, text.length, mut to, "string bytes unreadable")? }
+    if text.place.is_inline { to.push_bytes(text.held()[..text.length]) }
+    else { push_bytes(text.place.source, text.length, mut to, "string bytes unreadable")? }
 }
 pub fn TextAt.bytes(text: TextAt) -> Vec<u8> needs { Memory } fails { Refused } {
     let bytes: Vec<u8> = []
@@ -149,15 +146,6 @@ pub fn append_text_of(address: u64, header: [u8; 32], mut to: Vec<u8>) -> Span n
     Span { start, length: text.length }
 }
 
-/// Where a text of the game lies outside its object with its end, to read many of them together.
-pub fn heap_span(header: [u8; 32]) -> Option<Part> {
-    let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, Text.CAPACITY.offset)
-    let source = std.bytes.load_u64_le(header, 0)
-    if capacity <= Text.INLINE_CAPACITY || length > capacity || source == 0 || length == std.u64.MAX { return .None }
-    .Some(Part { from: source, length: length + 1 })
-}
-
 /// A text of a character. It is `TextAt` but for its reasons, and its end is checked by `Literal.check`, together
 /// with the ends of others.
 @derive(Copy)
@@ -170,14 +158,14 @@ pub fn Literal.read(address: u64) -> Literal needs { Memory } fails { Refused } 
 }
 pub fn Literal.from_header(address: u64, header: [u8; 32]) -> Literal fails { Refused } {
     let text = TextAt.unchecked(address, header, "character string header invalid", "character string pointer invalid")?
-    if text.is_inline && header[text.length] != 0 { return refused("character string terminator invalid")? }
+    if text.place.is_inline && text.held()[text.length] != 0 { return refused("character string terminator invalid")? }
     Literal { text, length: text.length }
 }
-pub fn Literal.source(literal: Literal) -> u64 { literal.text.source }
+pub fn Literal.source(literal: Literal) -> u64 { literal.text.place.source }
 pub fn Literal.check(literals: [Literal]) needs { Memory } fails { Refused } {
-    for literal in literals { let _ = if literal.text.is_inline { 0 } else { reach(literal.text.source, literal.length)? } }
+    for literal in literals { let _ = if literal.text.place.is_inline { 0 } else { reach(literal.text.place.source, literal.length)? } }
     for literal in literals {
-        if !literal.text.is_inline && engine.memory.read<u8>(literal.text.source.wrapping_add(literal.length)) != .Some(0) {
+        if !literal.text.place.is_inline && engine.memory.read<u8>(literal.text.place.source.wrapping_add(literal.length)) != .Some(0) {
             return refused("character string terminator unreadable or invalid")?
         }
     }

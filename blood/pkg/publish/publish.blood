@@ -1,0 +1,13 @@
+/// From a session's journal to the campaign's recording. `publish.live` writes one capture of a journal into one recording,
+/// `publish.session` does that for all campaigns of a session and gives the recordings their place and their name, and
+/// `publish.games` finds the game that is recorded.
+namespace publish
+
+/// What publishing takes from outside, all in one bundle: whatever a function comes to need, its callers stay as they are.
+pub bundle Outside = {
+    std.sys.SystemFs, std.tasks.PoolTasks, std.sys.Clock, std.sys.Stdio, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native
+}
+
+/// Why something was not done, in the words of the recorder's log. They begin with the file or folder that it is about.
+@derive(Eq)
+pub struct Failed { pub why: str }

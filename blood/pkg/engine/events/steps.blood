@@ -39,12 +39,6 @@ priv fn take<Of, T: engine.memory.Raw>(from: engine.memory.Object<Of>, field: en
 priv fn fill(address: u64, mut to: [u8], why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
     if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: why.clone() } }
 }
-/// A field out of a copy of its object's first bytes.
-priv fn held<Of, T: engine.memory.Raw>(bytes: [u8], field: engine.memory.Field<Of, T>) -> T {
-    let word: u64 = 0
-    for i in 0..engine.memory.Raw.width<T>() { word |= bytes[field.offset + i].to_u64() << (i * 8) }
-    engine.memory.Raw.from_word(word)
-}
 
 /// The game's list at an address.
 priv fn list_at(address: u64, more: u64, stride: u64, behind: str, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
@@ -72,12 +66,9 @@ priv fn find_text(address: u64, words: TextWords) -> engine.memory.Part needs { 
 }
 /// The same without a look at the end, from a copy of the text's 32 bytes.
 priv fn text_place(address: u64, head: [u8], words: TextWords) -> engine.memory.Part fails { engine.memory.Refused } {
-    let length = held(head, engine.memory.Text.LENGTH)
-    let capacity = held(head, engine.memory.Text.CAPACITY)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused(words.invalid)? }
-    let from = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { held(head, engine.memory.Text.DATA) }
-    if from == 0 { return refused(words.null)? }
-    engine.memory.Part { from, length }
+    let .Some(place) = engine.memory.TextPlace.of(address, head) else { return refused(words.invalid)? }
+    if place.source == 0 { return refused(words.null)? }
+    engine.memory.Part { from: place.source, length: place.length }
 }
 /// Pushes the bytes that lie there.
 priv fn push_place(place: engine.memory.Part, mut to: Vec<u8>, why: str) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {

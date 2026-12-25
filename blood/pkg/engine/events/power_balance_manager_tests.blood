@@ -41,7 +41,7 @@ priv fn balanced_world() -> engine.country.Made {
     made.put_32(0x5000, 2)
     made.put_list(BALANCE + 0x68, 0x5200, 1)
     made.put_64(0x5200, BALANCE_RANGE)
-    made.put_list(BALANCE + 0x178, 0x5300, 2)
+    made.put_list(BALANCE + PowerBalanceRecord.OVERRIDES.offset, 0x5300, 2)
     made.put_text(0x5300 + OVERRIDE_SIDE_AT, std.bytes.of_str("left"))
     made.put_text(0x5300 + OVERRIDE_GFX_AT, [])
     made.put_text(0x5300 + OVERRIDE_STRIDE + OVERRIDE_SIDE_AT, std.bytes.of_str("left"))
@@ -89,8 +89,8 @@ test "a name of any length is whole, or the tables are refused" {
     let at = BALANCE_NAMES + 0x800
     for i in 0u64..200 { made.put_8(at + i, 0x71) }
     made.put_64(BALANCE_NAMES + SIDE_NAME_AT, at)
-    made.put_64(BALANCE_NAMES + SIDE_NAME_AT + 16, 200)
-    made.put_64(BALANCE_NAMES + SIDE_NAME_AT + 24, 255)
+    made.put_64(BALANCE_NAMES + SIDE_NAME_AT + engine.memory.Text.LENGTH.offset, 200)
+    made.put_64(BALANCE_NAMES + SIDE_NAME_AT + engine.memory.Text.CAPACITY.offset, 255)
     let (why, tables) = balances_in(made)
     assert why == "" && tables.records[0].balance == engine.memory.Span { start: 0, length: 200 } && tables.text[199] == 0x71
     assert balances_in(made.without(at + 50, 1)).0 != ""

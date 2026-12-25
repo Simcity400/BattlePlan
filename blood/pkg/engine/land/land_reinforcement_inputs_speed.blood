@@ -216,6 +216,8 @@ priv fn is_at_war(country: u64) -> bool needs { engine.memory.Game } fails { eng
     }
     false
 }
+/// In an entry of the regions: how much the enemy's planes can do to troops, behind how many each side has.
+priv const REGION_PLANES_HARM: u64 = 0x18
 /// The planes of a country and of its enemies over a region, and what the enemy's can do to troops.
 priv fn region_planes(game_state: u64, owner: engine.memory.Country, area_at: u64) -> [i64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let manager = object<engine.world.GameState>(game_state).expect(engine.world.GameState.STRATEGIC_AIR_MANAGER, SPEED_LOST)?
@@ -227,7 +229,7 @@ priv fn region_planes(game_state: u64, owner: engine.memory.Country, area_at: u6
     let entry = entry_of(regions, slot.to_u32(), REGION_PLANES_STRIDE)?
     let own = need(engine.memory.read<i64>(entry), SPEED_LOST)?
     let enemies = need(engine.memory.read<i64>(entry.wrapping_add(8)), SPEED_LOST)?
-    let harm: i64 = if enemies > 0 { need(engine.memory.read<i64>(entry.wrapping_add(0x18)), SPEED_LOST)? } else { 0 }
+    let harm: i64 = if enemies > 0 { need(engine.memory.read<i64>(entry.wrapping_add(REGION_PLANES_HARM)), SPEED_LOST)? } else { 0 }
     [own, enemies, harm]
 }
 

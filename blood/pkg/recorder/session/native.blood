@@ -1,0 +1,106 @@
+/// What the recorder uses of the system. Whoever calls names one of these bundles and nothing in them, so they can grow.
+namespace recorder.session
+
+pub shareable extern service Native {
+    /// The counter that the collector stamps its hours with, and its ticks in a second.
+    @target(os = "windows") fn counter(mut ticks: i64) -> i32 = "QueryPerformanceCounter"
+    @target(os = "windows") fn counter_frequency(mut ticks: i64) -> i32 = "QueryPerformanceFrequency"
+    /// How long all processors together rested and worked since the start, in steps of 100 ns. The work of the kernel counts the rest too.
+    @target(os = "windows") fn system_times(mut idle: u64, mut kernel: u64, mut user: u64) -> i32 = "GetSystemTimes"
+    @target(os = "windows") fn process_times(process: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    /// Six counts: three of calls, then the bytes read, written and otherwise moved.
+    @target(os = "windows") fn process_traffic(process: u64, @ptr mut counts: [u64]) -> i32 = "GetProcessIoCounters"
+    /// The console's code page, 0 without a console.
+    @target(os = "windows") fn console() -> u32 = "GetConsoleCP"
+    @target(os = "windows") fn on_interrupt(handler: Option<std.ffi.CFn<fn(u32) -> i32>>, adds: i32) -> i32 = "SetConsoleCtrlHandler"
+    @target(os = "windows") @c_symbol("recorder_interrupted") fn interrupted() -> std.ffi.CFn<fn(u32) -> i32>
+
+    // Linux, in native/linux/counters.c.
+    /// The same counter as the collector's (`sync_now` in collector/native/sync.h), in `LINUX_TICKS`. 0 when there is none.
+    @target(os = "linux") fn counter_ticks() -> u64 = "recorder_counter"
+    /// How long all processors rested, and how long they rested and worked. 0 when the system doesn't say.
+    @target(os = "linux") fn processors(@ptr mut times: [u64]) -> u32 = "recorder_processors"
+    /// From now on a wish that this program end is only noted: Ctrl+C, and what a closed console or a sign-out sends. Writing to somebody who is gone
+    /// fails from then on and doesn't end the program. The number of the refusal or 0.
+    @target(os = "linux") fn listen() -> u32 = "recorder_listen"
+    @target(os = "linux") fn heard() -> u32 = "recorder_heard"
+    /// From now on such a wish is passed over. The same for writing.
+    @target(os = "linux") fn stay() -> u32 = "recorder_stays"
+}
+
+/// For the files of a session.
+pub bundle Files = { std.sys.Fs, sys.files.Native, sys.places.Native, sys.opened.Native }
+/// For looking at the running game from outside.
+pub bundle Looking = { publish.games.Native, sys.files.Native, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+/// For recording, and for everything that is handed to the helper program. All of `publish.Outside` is in it.
+pub bundle System = { Native, publish.games.Native, std.sys.SystemFs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.PoolTasks, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C }
+/// For the helper program itself, which reads the game's content and writes recordings.
+pub bundle Helping = { Native, publish.games.Native, std.sys.SystemFs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.PoolTasks, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C }
+
+const SECOND: u64 = 1_000_000_000
+const MILLISECOND: u64 = 1_000_000
+
+/// How the collector counts on Linux: in steps of 100 ns, as Windows does. Its hours and commands are stamped so, and a recording names this number beside them.
+priv const LINUX_TICKS: u64 = 10_000_000
+/// The ticks of the computer's counter in a second.
+fn counter_frequency() -> u64 needs { Native } fails { publish.Failed } {
+    if std.os.target() is .Linux { return LINUX_TICKS }
+    let ticks: i64 = 0
+    if std.os.target() is .Windows { let _ = Native.counter_frequency(mut ticks) }
+    if ticks <= 0 { fail failed("QueryPerformanceFrequency failed") }
+    ticks.to_u64()
+}
+/// The computer's counter now, if there is one.
+fn performance_counter() -> Option<u64> needs { Native } {
+    if std.os.target() is .Linux {
+        let now = Native.counter_ticks()
+        return if now == 0 { .None } else { .Some(now) }
+    }
+    if !(std.os.target() is .Windows) { return .None }
+    let ticks: i64 = 0
+    if Native.counter(mut ticks) == 0 { .None } else { .Some(ticks.to_u64()) }
+}
+/// The seconds since a reading of the counter.
+fn counter_seconds(start: Option<u64>, frequency: u64) -> Option<f64> needs { Native } {
+    let .Some(began) = start else { return .None }
+    let .Some(now) = performance_counter() else { return .None }
+    if frequency == 0 || now < began { .None } else { .Some((now - began).to_f64() / frequency.to_f64()) }
+}
+
+/// How long the processors rested, and how long they rested and worked, in the system's own steps.
+@derive(Copy)
+struct Load { idle: u64, total: u64 }
+fn system_load() -> Option<Load> needs { Native } {
+    if std.os.target() is .Linux {
+        let times: [u64; 2] = [0; 2]
+        return if Native.processors(mut times) == 0 { .None } else { .Some(Load { idle: times[0], total: times[1] }) }
+    }
+    if !(std.os.target() is .Windows) { return .None }
+    let (idle, kernel, user): (u64, u64, u64) = (0, 0, 0)
+    if Native.system_times(mut idle, mut kernel, mut user) == 0 { return .None }
+    .Some(Load { idle, total: kernel.saturating_add(user) })
+}
+/// How much of the computer was at work since then, in hundredths.
+fn busy_since(before: Option<Load>) -> Option<f64> needs { Native } {
+    let .Some(before) = before else { return .None }
+    let .Some(now) = system_load() else { return .None }
+    if now.total <= before.total || now.idle < before.idle { return .None }
+    let (total, idle) = (now.total - before.total, now.idle - before.idle)
+    .Some(100.0 * total.saturating_sub(idle).to_f64() / total.to_f64())
+}
+
+/// What a process has done so far: processor time, bytes read and bytes written. Only good for seeing that it is more than before.
+@derive(Copy, Eq)
+struct Activity { time: u64, read: u64, written: u64 }
+fn activity_of(process: publish.games.Process) -> Option<Activity> needs { Native, publish.games.Native } {
+    if std.os.target() is .Linux {
+        let .Some(work) = process.work() else { return .None }
+        return .Some(Activity { time: work[0], read: work[1], written: work[2] })
+    }
+    if !(std.os.target() is .Windows) { return .None }
+    let (created, ended, kernel, user): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    if Native.process_times(process.handle(), mut created, mut ended, mut kernel, mut user) == 0 { return .None }
+    let counts: [u64; 6] = [0; 6]
+    if Native.process_traffic(process.handle(), mut counts) == 0 { return .None }
+    .Some(Activity { time: kernel.saturating_add(user), read: counts[3], written: counts[4] })
+}

@@ -1,0 +1,192 @@
+/// Which loads of a session are recorded. The recorder decides when the game loads a campaign, and writes it down in the session's
+/// folder before an hour of it may go into a recording.
+namespace publish.session
+
+/// Why a load is not recorded.
+@derive(Copy, Eq)
+pub enum Refusal {
+    /// The user doesn't record this campaign.
+    Off
+    /// It goes into another recording.
+    Elsewhere
+    /// The settings that decide it could not be read.
+    Settings
+}
+
+/// `off`, `elsewhere` or `settings`, as the files have it.
+pub fn Refusal.name(refusal: Refusal) -> str { match refusal { .Off => "off", .Elsewhere => "elsewhere", .Settings => "settings" } }
+pub fn Refusal.parse(name: str) -> Option<Refusal> { match name { "off" => .Some(.Off), "elsewhere" => .Some(.Elsewhere), "settings" => .Some(.Settings), _ => .None } }
+
+/// Hours that went into no recording.
+@derive(Eq)
+pub struct Omission {
+    pub campaign: str
+    pub load: Option<i64>
+    pub hours: u64
+    /// Nothing when nobody had decided about the load.
+    pub refusal: Option<Refusal>
+}
+
+/// As the session's record lists it.
+pub fn Omission.json(omission: Omission) -> std.json.Value {
+    game.json.object([
+        ("campaign", game.json.of_text(omission.campaign))
+        ("hours", game.json.of_u64(omission.hours))
+        ("load", if omission.load is .Some(load) { game.json.of_i64(load) } else { .Null })
+        ("reason", game.json.of_text(if omission.refusal is .Some(refusal) { refusal.name() } else { "not_admitted" }))
+    ])
+}
+
+pub struct Admissions {
+    pub loads: std.BTreeMap<str, std.BTreeSet<i64>>
+    /// By campaign and load.
+    pub refused: std.BTreeMap<(str, i64), Refusal>
+}
+
+pub fn Admissions.nothing() -> Admissions { Admissions { loads: std.BTreeMap.new(), refused: std.BTreeMap.new() } }
+
+/// Whether a load of the campaign is recorded.
+pub fn Admissions.holds(admissions: Admissions, campaign: str) -> bool { admissions.loads.contains(campaign) }
+/// Whether a load of it was refused.
+pub fn Admissions.has_refused(admissions: Admissions, campaign: str) -> bool { !admissions.refused_loads(campaign).is_empty() }
+
+priv fn Admissions.refused_loads(admissions: Admissions, campaign: str) -> Vec<i64> {
+    let loads: Vec<i64> = []
+    admissions.refused.for_each { key, _ => if key.0 == campaign { loads.push(key.1) } }
+    loads
+}
+
+priv fn Admissions.admitted_loads(admissions: Admissions, campaign: str) -> Vec<i64> {
+    let loads: Vec<i64> = []
+    if admissions.loads.get_view(campaign) is .Some(held) { held.for_each { load => loads.push(load) } }
+    loads
+}
+
+/// What a writer of the campaign is told. `is_over`: nobody will decide any more.
+fn admits_of(admissions: Option<Admissions>, campaign: str, is_over: bool) -> publish.live.Admits {
+    let .Some(decided) = admissions else { return .Everything }
+    .Loads { admitted: decided.admitted_loads(campaign), refused: decided.refused_loads(campaign), is_over }
+}
+
+fn Admissions.omission(admissions: Admissions, campaign: str, load: Option<i64>, hours: u64) -> Omission {
+    let refusal: Option<Refusal> = .None
+    if load is .Some(own) { refusal = admissions.refused.get_cloned((campaign.clone(), own)) }
+    Omission { campaign: campaign.clone(), load, hours, refusal }
+}
+
+/// What was decided about every load: the user admitted it, or it was refused.
+const ADMISSIONS_FILE: str = "admitted.json"
+/// Says that the session decides about loads at all.
+const ADMISSION_MARKER: str = "bin/recorder.json"
+priv const FIRST_ASKED_FOR: str = "first_campaign_asked_for"
+
+priv fn Admissions.json(admissions: Admissions, target: str) -> std.json.Value {
+    let (loads, refused): (Vec<std.json.Value>, Vec<std.json.Value>) = ([], [])
+    admissions.loads.for_each { campaign, held =>
+        held.for_each { load => loads.push(game.json.object([("campaign", game.json.of_text(campaign)), ("load", game.json.of_i64(load)), ("target", game.json.of_text(target))])) }
+    }
+    admissions.refused.for_each { key, refusal => refused.push(game.json.object([("campaign", game.json.of_text(key.0)), ("load", game.json.of_i64(key.1)), ("reason", game.json.of_text(refusal.name()))])) }
+    game.json.object([("loads", game.json.list(loads)), ("refused", game.json.list(refused))])
+}
+
+priv fn Admissions.write(admissions: Admissions, places: Places) needs { publish.Outside } fails { publish.Failed } { write_json(game.text.join_path(places.session, ADMISSIONS_FILE), admissions.json(places.recordings))? }
+
+priv fn Admissions.add(mut admissions: Admissions, campaign: str, load: i64) {
+    let held = admissions.loads.remove(campaign) ?? std.BTreeSet.new()
+    held.insert(load)
+    admissions.loads.insert(campaign.clone(), held)
+}
+
+/// Decides about a load. It counts once it is in the file: when that can't be written, nothing has changed.
+pub fn Admissions.admit(mut admissions: Admissions, places: Places, campaign: str, load: i64) needs { publish.Outside } fails { publish.Failed } {
+    let next = admissions.clone()
+    next.add(campaign, load)
+    next.write(places)?
+    admissions.loads = next.loads
+}
+
+pub fn Admissions.refuse(mut admissions: Admissions, places: Places, campaign: str, load: i64, refusal: Refusal) needs { publish.Outside } fails { publish.Failed } {
+    let next = admissions.clone()
+    next.refused.insert((campaign.clone(), load), refusal)
+    next.write(places)?
+    admissions.refused = next.refused
+}
+
+/// From now on hours of this session are recorded only after `admit`. `first_asked_for`: the user asked for the campaign that is
+/// loaded first, whatever the settings say.
+pub fn begin_admissions(places: Places, first_asked_for: bool) needs { publish.Outside } fails { publish.Failed } {
+    let folder = game.text.join_path(places.session, "bin")
+    std.sys.Fs.make_dir_all(folder) catch { error => fail refused(places.session, error) }
+    Admissions.nothing().write(places)?
+    write_json(game.text.join_path(places.session, ADMISSION_MARKER), game.json.object([("admission", game.json.of_text(ADMISSIONS_FILE)), (FIRST_ASKED_FOR.clone(), game.json.of_bool(first_asked_for))]))?
+}
+
+/// What was decided so far, or nothing in a session in which everything is recorded. Refused when the file is gone or not
+/// readable: then nothing of the session is published.
+pub fn session_admissions(session: str) -> Option<Admissions> needs { publish.Outside } fails { publish.Failed } {
+    if !is_file(game.text.join_path(session, ADMISSION_MARKER)) { return .None }
+    let path = game.text.join_path(session, ADMISSIONS_FILE)
+    let decided: Option<Admissions> = if read_json_if_whole(path) is .Some(value) { admissions_in(value) } else { .None }
+    if decided.is_none() { fail failure(path, "the admission record is missing or unreadable; nothing published; spool retained") }
+    decided
+}
+
+priv fn admissions_in(value: std.json.Value) -> Option<Admissions> {
+    let admissions = Admissions.nothing()
+    let .Some(.List { items: loads }) = value.get_view("loads") else { return .None }
+    for at in 0..loads.len() {
+        let (.Some(campaign), .Some(load)) = (game.json.text_at(loads[at], "campaign"), hour_at(loads[at], "load")) else { return .None }
+        admissions.add(campaign, load)
+    }
+    // A session of an older recorder has no list of these.
+    let .Some(listed) = value.get_view("refused") else { return .Some(admissions) }
+    let .List { items: refusals } = listed else { return .None }
+    for at in 0..refusals.len() {
+        let (.Some(campaign), .Some(load), .Some(reason)) = (game.json.text_at(refusals[at], "campaign"), hour_at(refusals[at], "load"), game.json.text_at(refusals[at], "reason")) else { return .None }
+        let .Some(refusal) = Refusal.parse(reason) else { return .None }
+        admissions.refused.insert((campaign, load), refusal)
+    }
+    .Some(admissions)
+}
+
+pub fn first_asked_for(session: str) -> bool needs { publish.Outside } {
+    let .Some(marker) = read_json_if_whole(game.text.join_path(session, ADMISSION_MARKER)) else { return false }
+    game.json.bool_at(marker, FIRST_ASKED_FOR) ?? false
+}
+
+/// A load that the journal has told of. `qpc` is when it was, by the computer's clock.
+@derive(Eq)
+pub struct Load { pub qpc: u64, pub campaign: str, pub load: i64 }
+
+/// The loads that the session's file lists. None when it can't be read: then they are told of again.
+fn session_loads(session: str) -> Vec<Load> needs { std.sys.Fs } {
+    let .Some(.List { items }) = read_json_if_whole(game.text.join_path(session, LOADS_FILE)) else { return [] }
+    let loads: Vec<Load> = []
+    for at in 0..items.len() {
+        let (.Some(qpc), .Some(campaign), .Some(load)) = (game.json.u64_at(items[at], "qpc"), game.json.text_at(items[at], "campaign"), hour_at(items[at], "load")) else { continue }
+        loads.push(Load { qpc, campaign, load })
+    }
+    loads
+}
+
+/// Lists loads that a journal told of, each once. The recorder's panel reads the file.
+fn note_loads(session: str, mut loads: Vec<Load>, campaign: str, seen: [publish.live.LoadSeen]) needs { publish.Outside } {
+    let before = loads.len()
+    for one in seen { if !loads.any({ held => held.campaign == campaign && held.load == one.load }) { loads.push(Load { qpc: one.qpc, campaign: campaign.clone(), load: one.load }) } }
+    if loads.len() == before { return }
+    let listed = [game.json.object([("campaign", game.json.of_text(held.campaign)), ("load", game.json.of_i64(held.load)), ("qpc", game.json.of_u64(held.qpc))]) for held in loads]
+    let _ = try write_json(game.text.join_path(session, LOADS_FILE), game.json.list(listed))
+}
+
+/// Whether the session met another load of the campaign than this one.
+pub fn recorded_before_load(session: str, campaign: str, load: i64) -> bool needs { publish.Outside } { session_loads(session).any({ seen => seen.campaign == campaign && seen.load != load }) }
+
+/// The campaign of the first load that the session met.
+pub fn first_loaded_campaign(session: str) -> Option<str> needs { publish.Outside } {
+    let first: Option<Load> = .None
+    for seen in session_loads(session) {
+        if !record.witness.is_campaign_uuid(std.bytes.of_str(seen.campaign)) { continue }
+        if !(first is .Some(earlier) && earlier.qpc <= seen.qpc) { first = .Some(seen.clone()) }
+    }
+    if first is .Some(earliest) { .Some(earliest.campaign.clone()) } else { .None }
+}

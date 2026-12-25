@@ -1,0 +1,22 @@
+/// `battleplan-linux-recorder`, beside `apps/recorder` for Windows. Everything it does stands in `tray.program.run_unseen`; here is only what a release writes into it, and what
+/// the system gives.
+///
+///     battleplan-linux-recorder dev record --out DIR ..                 one of the developer's tools, with a line of JSON at the end
+///     battleplan-linux-recorder [--launch [--continue-last-save]]       the recorder that answers at `agent.channel.endpoint("recorder", [])`
+namespace battleplan_linux_recorder
+
+/// The release tool writes it (T3).
+pub const VERSION: str = "0.0.0"
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.os.Libc
+        sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.blocks.Native, sys.pipes.Native, sys.maths.C
+        codec.zstd.Library, lua.Native, publish.games.Native, recorder.session.Native, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, update.install.Shell, tray.program.Native
+    } {
+        let words = std.os.args()
+        // Before anything else: the recorder starts this program again to do what may trap.
+        if words.len() > 0 && words[0] == recorder.session.HELPER { return recorder.session.help(words[1..]) }
+        tray.program.run_unseen(words, VERSION)
+    }
+}

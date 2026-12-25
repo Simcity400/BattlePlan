@@ -1,0 +1,145 @@
+/// What is done to a recording after it was made: the findings of runs that ended, the pass after play, and the conversion of an old
+/// file. A recording that somebody has is never changed in place by the pass or the conversion: a new file is written, compared with the
+/// old one cell by cell, and only then gets its name. Nothing here is asked in a frame.
+namespace recorder.after
+
+/// What the pass and the conversion use of the system.
+pub bundle Working = { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks, sys.places.Native, sys.opened.Native, sys.files.Native }
+
+/// How long the file was and is.
+@derive(Copy, Eq, std.Json)
+pub struct Sizes { pub before: u64, pub after: u64 }
+
+/// Why a recording is left as it is without anything being wrong.
+@derive(Copy, Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum Reason {
+    /// Another recorder wrote the last run, and neither the pass nor the conversion was ever over it. Recordings of the Rust app stay
+    /// exactly as they are, tightened or not.
+    NotOurs
+    /// A run is not finished, there are hours behind the last save, or somebody has the file open to write it.
+    StillRecorded
+    /// The file may not be written.
+    ReadOnly
+    /// A later revision is damaged, so what is readable is not the newest state.
+    Damaged
+    /// It has no run.
+    Empty
+}
+
+/// What became of a recording in the pass. It is a value in every case, and one line of JSON (`std.json.encode`), because the pass
+/// belongs into a process of its own: a trap would end the recorder.
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum Outcome {
+    /// The new file has taken the place of the old one.
+    Treated(Sizes)
+    /// It is laid out by this version and lacks no finding that could be added.
+    Already
+    Left(Reason)
+    /// Somebody asked to stop. The next pass begins with it again.
+    Stopped
+    /// The old file is still there, untouched, for this reason.
+    Failed(str)
+}
+
+/// The line that the recorder writes about it, in the Rust app's words. Nothing for what that app says nothing about.
+///
+///     .Treated(sizes) => "C:/x.battleplan packed tighter: 282352408 to 270011223 bytes"
+///     .Failed(why)    => "C:/x.battleplan was left as it was: the recording changed while it was being tightened"
+pub fn Outcome.line(outcome: Outcome, path: str) -> Option<str> {
+    match outcome {
+        .Treated(sizes) => .Some("$path packed tighter: ${sizes.before} to ${sizes.after} bytes")
+        .Failed(why) => .Some("$path was left as it was: $why")
+        .Already | .Left(_) | .Stopped => .None
+    }
+}
+
+/// Lays the recording at `path` out for reading, packs it as small as it gets and adds the findings and looks that it lacks. `rules` are
+/// those of the recording's own game (`rules_for`); without them the looks that it has stay and none are added.
+///
+/// The new file is written beside the old one as `NAME.tighten.tmp`, which nobody else may write meanwhile; one that an earlier pass left
+/// behind is written over. It takes the place of the old one only when it tells the same at every hour, its findings came out equal when
+/// they were made a second time from it, it is no more than 15 hundredths larger than the Rust app would pack it, and the old file is
+/// still the one that was read. It keeps the old file's date. Otherwise it is deleted.
+///
+/// Every thread looks at `stop` before each section and in long ones in between, so it ends within some hundredths of a second.
+///
+/// About seven minutes of processor time for a campaign of 65,000 hours, by the design's estimate, on as many threads as
+/// `std.tasks.Tasks` has. A recording that needs nothing costs its directory and a look for each finding, somebody else's only its root.
+///
+///     let stop = record.write.Stop.new()      // another thread asks for the end with `stop.ask()`
+///     match recorder.after.treat(path, rules, stop) { .Treated(_) => recordings_changed(), .Stopped => return, _ => () }
+pub fn treat(path: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Outcome needs { Working } {
+    let done = try pass_over(path, rules, stop)
+    if done is .Err(refused) {
+        if refused is .Stopped { return .Stopped }
+        let why = refused.text()
+        return .Failed(move why)
+    }
+    (move done).ok() ?? .Stopped
+}
+
+priv fn pass_over(path: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Outcome needs { Working } fails { record.write.NotWritten } {
+    let old = std.sys.Fs.open(path, .Read) catch { error => fail .File(error) }
+    defer std.sys.Fs.close_quiet(move old)
+    let was = std.sys.Fs.stat_fd(old) catch { error => fail .File(error) }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    if left_for(path, was, mut unpacker)? is .Some(reason) { return .Left(reason) }
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail unread(why) }
+    defer on.close()
+    let worked = work_out(on, rules, stop)?
+    let is_laid_out = record.write.laid_out_by(on.container, mut unpacker) == .Some(record.layout.VERSION.to_u64())
+    if is_laid_out && !worked.has_more_than(record.write.left_out(on.container, mut unpacker)) { return .Already }
+    let into = unfinished_path(path)
+    let file = begin_file(into, old)?
+    let placed = try replace_with_new(on, worked, rules, path, old, was, into, move file, stop)
+    if placed is .Err(_) { let _ = try std.sys.Fs.remove(into) }
+    .Treated(Sizes { before: was.len, after: (move placed)? })
+}
+
+/// Why the pass leaves a recording alone, if it does. Only its root and the list of its runs are read, so that somebody else's costs
+/// next to nothing.
+priv fn left_for(path: str, was: std.sys.Stat, mut unpacker: record.file.Unpacker) -> Option<Reason> needs { Working } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    if container.runs.is_empty() { return .Some(.Empty) }
+    if container.damaged_roots > 0 { return .Some(.Damaged) }
+    if !record.session.is_ours(container, mut unpacker) { return .Some(.NotOurs) }
+    if is_read_only(was) { return .Some(.ReadOnly) }
+    let is_recorded = record.session.is_still_recorded(path, container, mut unpacker) catch { why => fail .Held(why) }
+    if is_recorded { .Some(.StillRecorded) } else { .None }
+}
+
+/// The marks that let somebody write a file, 0o222. Windows has one for all of them.
+priv const WRITABLE: u16 = 146
+
+/// Whether nobody may write the file. A file system without such marks says 0.
+priv fn is_read_only(was: std.sys.Stat) -> bool { was.mode != 0 && (was.mode & WRITABLE) == 0 }
+
+/// Writes the new file, proves it and puts it in the place of the old one. Answers how long it is. `old` is the file at `path`, open since
+/// before anything of it was read, and `was` says how it was then.
+priv fn replace_with_new(on: record.file.Recording, worked: WorkedOut, rules: Option<record.looks.Rules>, path: str, old: std.os.Fd, was: std.sys.Stat, into: str, move file: std.os.Fd, stop: record.write.Stop) -> u64 needs { Working } fails { record.write.NotWritten } {
+    let treated = record.write.treat(on.container, move file, worked.tables, worked.looks, [], record.write.SHARES, stop)?
+    // The treatment has closed the file. What is proved from here on is what gets the name, because nobody else may write it.
+    let new = write_alone(into, .Existing)?
+    defer std.sys.Fs.close_quiet(move new)
+    if is_too_large(treated) { fail .Misused { why: too_large_text(treated.plain, treated.after) } }
+    let _ = prove(on, worked, rules, treated.left_out, into, stop)?
+    std.sys.Fs.set_times_fd(new, .Omit, .At { value: was.modified }) catch { error => fail .File(error) }
+    stop.check()?
+    // Nor may anybody write the old one until it is replaced.
+    let held = write_alone(path, .Existing)?
+    defer std.sys.Fs.close_quiet(move held)
+    if !is_unchanged(on.container, old, was, held) { fail .Misused { why: "the recording changed while it was being tightened" } }
+    let _ = sys.places.replace(into, path) catch { refused => fail not_placed(refused) }
+    treated.after
+}
+
+/// Whether the file that lies there now is the one that was read, and nothing was added to it or written anew in it.
+priv fn is_unchanged(container: record.file.Container, old: std.os.Fd, was: std.sys.Stat, held: std.os.Fd) -> bool needs { std.sys.Fs } {
+    let size = try std.sys.Fs.size(held)
+    let is_as_long = if size is .Ok(length) { length == was.len } else { false }
+    is_as_long && sys.opened.are_same(old, held) && container.still_holds()
+}

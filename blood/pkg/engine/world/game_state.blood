@@ -47,8 +47,8 @@ pub const GameState.PENDING_EVENTS_COUNT: engine.memory.Field<GameState, u32> = 
 pub const GameState.SUNK_SHIP_HISTORY: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x590 }
 pub const GameState.SUNK_CONVOY_HISTORY: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x5a8 }
 pub const GameState.NAVAL_COMBAT_RESULTS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x5c0 }
-pub const GameState.NAVAL_RESULTS_MAP_LIST_HEAD: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x5e0 }
-pub const GameState.NAVAL_RESULTS_MAP_LIST_SIZE: u64 = 0x5e8
+/// The same results by their province: a hash map from its number to a list.
+pub const GameState.NAVAL_RESULTS_BY_PROVINCE: engine.memory.Field<GameState, engine.memory.HashedMap> = engine.memory.Field { offset: 0x5d8 }
 pub const GameState.VIEWER_UNITS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x640 }
 pub const GameState.WEATHER_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x688 }
 pub const GameState.STRATEGIC_AIR_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x690 }

@@ -199,15 +199,17 @@ test "equipment comes in the order of its addresses, and a map that is not sound
     made.u64(second, kinds[0])
     assert why(try order_of(made)) == "raid equipment pointer order invalid"
     made.u64(second, kinds[1])
-    made.u64(0x40_0008, 1)
+    made.u64(0x40_0000 + engine.memory.Tree.COUNT_AT, 1)
     assert why(try order_of(made)) == "raid equipment order exceeds stored count"
-    made.u64(0x40_0008, 3)
+    made.u64(0x40_0000 + engine.memory.Tree.COUNT_AT, 3)
     assert why(try order_of(made)) == "raid equipment order ended early"
-    made.u8(0x41_0000 + engine.memory.TreeNode.NIL.offset, 0)
-    assert why(try order_of(made)) == "raid equipment order sentinel invalid"
+    if engine.memory.made_unmarked(0x41_0000) is .Some((at, word)) {
+        made.u64(at, word)
+        assert why(try order_of(made)) == "raid equipment order sentinel invalid"
+    }
     let empty = Made.new()
     empty.equipment_map(0x40_0000, 0x41_0000, [])
     assert order_of(empty)? == [(0u32, 0i64)]
-    empty.forget(0x41_0000 + engine.memory.TreeNode.NIL.offset)
+    empty.forget(engine.memory.made_head(0x40_0000, 0x41_0000) + engine.memory.TreeNode.LEFT.offset)
     assert (try order_of(empty)).is_err()
 }

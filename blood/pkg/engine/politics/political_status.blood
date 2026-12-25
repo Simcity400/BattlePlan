@@ -205,7 +205,7 @@ priv fn push_parties<A: PartyCarry>(list: engine.memory.List, ruling: u64, mut o
     let text_from = tokens.len()
     let has_ruling = ruling == 0
     let lost = "political party pointer unreadable or null"
-    let names: Vec<u8> = Vec.zeroed_u8(PARTY_NAMES)
+    let names: Vec<u8> = engine.memory.room(PARTY_NAMES, "political party names unreadable")?
     list.pointers(lost) { _, pointer =>
         if pointer == 0 { return refused(lost)? }
         has_ruling = has_ruling || pointer == ruling

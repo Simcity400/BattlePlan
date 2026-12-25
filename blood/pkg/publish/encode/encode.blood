@@ -1,0 +1,139 @@
+/// Writes a journal that lies there into a recording, to measure the recorder and to compare it: what the Rust tool
+/// `journal-encode` does, without its longer journals.
+namespace publish.encode
+
+/// By what a recording names a journal that this wrote.
+pub const SOURCE: str = "journal-encode"
+
+priv fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+
+/// What a journal says about itself.
+pub struct JournalStart { pub campaign: Vec<u8>, pub session: record.records.Session }
+pub fn journal_start(folder: str, capture: u32) -> JournalStart needs { publish.Outside } fails { publish.Failed } {
+    let journal = record.journal.Journal.open(folder, capture, true)
+    defer journal.close()
+    journal.start(0) catch { why => fail failed("$folder: ${why.text()}") }
+    let first = journal.record() catch { why => fail failed("$folder: ${why.text()}") }
+    let .Some(.Begin { identity, capture: told }) = first else { fail failed("$folder's journal does not begin with its capture's start") }
+    let named = record.columnar.section.CaptureIdentity.read(identity) catch { record.Invalid { why } => fail failed("$folder: $why") }
+    let session = publish.live.session_of(told) catch { record.Invalid { why } => fail failed("$folder: $why") }
+    JournalStart { campaign: named.campaign.clone(), session }
+}
+
+/// Opens a recording to write the capture into it, or to go on with one that this or the recorder began.
+pub fn open(path: str, capture: u32, lent: publish.live.Lent) -> publish.live.LiveWriter needs { publish.Outside } fails { publish.Failed } {
+    let source = SOURCE
+    for cursor in cursors_of(path)? {
+        if cursor.capture != capture { continue }
+        // The Rust tool names longer journals and later starts behind its name.
+        if cursor.source.starts_with("$SOURCE ") {
+            fail failed("$path holds capture $capture encoded as `${cursor.source}`, whose blocks a run encoding as `$SOURCE` does not follow on from: encode into a new file")
+        }
+        if cursor.source != SOURCE { source = cursor.source.clone() }
+    }
+    publish.live.LiveWriter.open(publish.live.Opening { path: path.clone(), source, capture, kept: .Through(.None), is_over: false, rhythm: publish.live.DAILY }, lent) catch { why => fail failed("$path: ${why.text()}") }
+}
+
+priv fn cursors_of(path: str) -> Vec<record.records.JournalCursor> needs { publish.Outside } fails { publish.Failed } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Err(error) {
+        if error.kind == .NotFound { return [] }
+        fail failed(std.text.show(error))
+    }
+    let container = record.file.Container.open(path, .Today) catch { why => fail failed("$path: ${why.text()}") }
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, _) = record.session.read_records(container, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    records.cursors
+}
+
+/// The session's facts file beside a journal's folder, if it is of that campaign.
+pub fn facts_beside(folder: str, campaign: [u8]) -> Option<str> needs { publish.Outside } {
+    // A journal that somebody kept lies one folder deeper.
+    let own: str = if game.text.path_name(folder) == "kept-journal" { game.text.parent_path(folder) ?? "" } else { folder.clone() }
+    if !std.text.eq_ignore_ascii_case(game.text.path_name(own), std.text.from_utf8_lossy(campaign)) { return .None }
+    let .Some(session) = game.text.parent_path(own) else { return .None }
+    let file = game.text.join_path(session, record.session.FACTS_FILE)
+    let there = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
+    if there is .Ok(found) && found.kind == .File { .Some(file) } else { .None }
+}
+
+/// The pack in a file: a bare one, or that of a session's facts file, which must be of this content. `is_session_file` refuses bare
+/// ones.
+pub fn facts_pack(path: str, identity: record.identity.Identity, is_session_file: bool) -> Vec<u8> needs { publish.Outside } fails { publish.Failed } {
+    let bytes = std.sys.Fs.read(path) catch { error => fail failed(std.text.show(error)) }
+    if !bytes.view_of().starts_with(b"H4SF") {
+        if is_session_file { fail failed("$path is not a session's facts file") }
+        return bytes
+    }
+    let .Some(pack) = record.session.facts_for(bytes, identity) else { fail failed("$path is another content's facts") }
+    pack
+}
+
+priv const NO_TABLES: str = "The journal is not encoded without the recording's executable tables, which its recording facts hold"
+
+/// Refuses to write when neither the pack nor the recording has the tables of the game's program.
+pub fn check_tables(facts: Option<Vec<u8>>, path: str) needs { publish.Outside } fails { publish.Failed } {
+    let bytes = if facts is .Some(own) { own.clone() } else { carried(path)? }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length) catch { content.Failure { why, .. } => fail failed("$NO_TABLES: the recording's game facts cannot be read: $why") }
+    let tables = pack.executable.clone()
+    pack.close()
+    match tables {
+        .Err(why) => fail failed("$NO_TABLES: $why")
+        .Ok(held) => { let _ = exe.tables.Tables.from_recorded(held) catch { exe.Invalid { why } => fail failed("$NO_TABLES: the recorded tables cannot be read: $why") } }
+    }
+}
+
+/// The facts that the recording has already.
+priv fn carried(path: str) -> Vec<u8> needs { publish.Outside } fails { publish.Failed } {
+    let nothing = "$NO_TABLES: no facts file was given or found beside the journal, and $path holds none"
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Err(error) { fail failed(if error.kind == .NotFound { nothing } else { std.text.show(error) }) }
+    let container = record.file.Container.open(path, .Today) catch { why => fail failed("$path: ${why.text()}") }
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let found = container.fact(publish.live.FACTS_NAME, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    let .Some(fact) = found else { fail failed(nothing) }
+    if fact.format != publish.live.FACTS_FORMAT { fail failed("$NO_TABLES: $path holds its facts in format ${fact.format}, which this build does not read") }
+    fact.bytes.clone()
+}
+
+priv fn seconds(nanoseconds: u64) -> f64 { nanoseconds.to_f64() / 1_000_000_000.0 }
+
+/// A line about the memory that the writer holds after a commit. `began` is `std.sys.Clock.now()` at the start.
+pub fn held_line(writer: publish.live.LiveWriter, commits: u64, hours: u64, began: u64) -> std.json.Value needs { std.sys.Clock } {
+    let parts: Vec<(str, std.json.Value)> = [(name.clone(), game.json.of_u64(bytes)) for (name, bytes) in writer.held()]
+    game.json.object([
+        ("held", game.json.object(parts))
+        ("hours", game.json.of_u64(hours))
+        ("revision", game.json.of_u64(commits))
+        ("seconds", game.json.of_f64(seconds(std.sys.Clock.now() - began)))
+    ])
+}
+
+/// The line at the end: how large the recording is and what the time went into, by hour of the game.
+pub fn written_line(writer: publish.live.LiveWriter, path: str, commits: u64, hours: u64, began: u64) -> std.json.Value needs { publish.Outside } fails { publish.Failed } {
+    let wall = std.sys.Clock.now() - began
+    let there = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { error => fail failed(std.text.show(error)) }
+    let many = std.num.max(hours, 1).to_f64()
+    let spent = writer.spent()
+    let writers: Vec<(str, std.json.Value)> = [(name.clone(), game.json.of_u64(nanoseconds)) for (name, nanoseconds) in writer.derived_spent()]
+    game.json.object([
+        ("bytes", game.json.of_u64(there.len))
+        ("hours", game.json.of_u64(hours))
+        ("out", game.json.of_text(path))
+        ("revisions", game.json.of_u64(commits))
+        ("time_split_ms_per_game_hour", game.json.object([
+            ("applying_to_the_store", per_hour(spent.store, many))
+            ("reading_the_journal", per_hour(spent.journal, many))
+            ("transposing_and_writing", per_hour(spent.recording, many))
+            ("writers", per_hour(spent.derived, many))
+        ]))
+        ("wall_s", game.json.of_f64(seconds(wall)))
+        ("writer_ns", game.json.object(writers))
+        ("writers_us_per_hour", game.json.of_f64(spent.derived.to_f64() / 1_000.0 / many))
+    ])
+}
+
+priv fn per_hour(nanoseconds: u64, hours: f64) -> std.json.Value { game.json.of_f64(nanoseconds.to_f64() / 1_000_000.0 / hours) }

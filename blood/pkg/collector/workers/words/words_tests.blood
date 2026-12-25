@@ -6,17 +6,19 @@ priv const BASE: u64 = 0x1_4000_0000
 
 priv fn put(mut bytes: [u8], at: u64, number: u64, width: u64) { for i in 0..width { bytes[at + i] = (number >> i * 8).to_u8() } }
 
+/// Where a member lies in the made-up lexer, which has the order of the Windows game.
+priv fn offset_of(member: exe.Rva) -> u64 { member.at - engine.equipment.PdxLexer.INITIALIZED_RVA.at }
 /// A lexer with these words. A word of more than 15 letters lies apart from its head.
 priv fn lexer(words: [str]) -> engine.memory.Image { engine.memory.Image.new(stretches(words)) }
 priv fn stretches(words: [str]) -> Vec<engine.memory.Stretch> {
     let state: [u8; 64] = [0; 64]
     let count = words.len()
     state[0] = 1
-    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.MAX_TOKEN_ID_RVA), count - 1, 4)
-    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.STATIC_MAX_TOKEN_ID_RVA), count - 1, 4)
-    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.TOKEN_NAMES_RVA), TABLE, 8)
-    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.TOKEN_ALLOCATION_RVA), 4096, 4)
-    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.TOKEN_CAPACITY_RVA), 4096, 4)
+    put(mut state, offset_of(engine.equipment.PdxLexer.MAX_TOKEN_ID_RVA), count - 1, 4)
+    put(mut state, offset_of(engine.equipment.PdxLexer.STATIC_MAX_TOKEN_ID_RVA), count - 1, 4)
+    put(mut state, offset_of(engine.equipment.PdxLexer.TOKEN_NAMES_RVA), TABLE, 8)
+    put(mut state, offset_of(engine.equipment.PdxLexer.TOKEN_ALLOCATION_RVA), 4096, 4)
+    put(mut state, offset_of(engine.equipment.PdxLexer.TOKEN_CAPACITY_RVA), 4096, 4)
     let table: Vec<u8> = Vec.zeroed_u8(count * 32)
     let letters: Vec<u8> = [0]
     for i in 0..count {

@@ -1,0 +1,286 @@
+/// From a place of the native Linux game into ours. `exe/linux/entries.blood` says what a place is and which ways there are to it.
+///
+/// Hooks go in once there, before the game's `main`, and stay until the process ends: no thread runs in the code that is changed, and nothing is ever
+/// taken out. So a place needs no counter, no bridge that somebody may still stand in, and no unwind data, for whatever of the game runs in our memory
+/// is over before anybody could throw through it.
+///
+/// All crossings lie in one piece of memory that a jump of 32 bits reaches. It begins with the addresses of two functions of the library (`Frames`). Every
+/// crossing calls the first, `core_native_watch`, when the game comes to a line that is watched:
+///
+///     lea rsp, [rsp-128]; push LINE; call [the first eight bytes]; lea rsp, [rsp+8]; lea rsp, [rsp+128]
+///
+/// The 128 bytes below the stack pointer belong to the game's function, and `lea` leaves the flags alone. Whoever is called finds the number of the line
+/// 8 bytes above its stack pointer, and the game's own stack pointer 144 bytes above it, also where a call of the game led here, which has the way back
+/// on the stack already. It gives everything back as it was. Behind that run the instructions that our jump lies on, moved with what they point to.
+///
+/// **A call keeps its way back.** A hooked function asks who called it, and answers by the place behind the game's own call. So a call is never made from
+/// our memory: a direct one stays a call in the game's code and leads here, and one that has to be moved lays the game's address on the stack and jumps.
+///
+/// **A place right behind a call** may be one that other ways lead to as well, which nobody wants to hear of. Then the call itself leads to the second
+/// function, `core_native_over_call`, with the line in R11 and what was called in R10, which are nobody's at a call. It calls that, watches the line as if
+/// the game stood at the place, and goes back there. It is a function of the library with unwind data, because what it calls may throw. The function
+/// that is called sees its way back there, so it can't be one that a hook asks about, and it must have no arguments on the stack.
+namespace collector.hook
+
+/// What a function of that game has below its stack pointer.
+priv const RED_ZONE: u64 = 128
+
+/// The functions of the library that the crossings lead to, by their addresses.
+@derive(Copy)
+pub struct Frames { pub watch: u64, pub over_call: u64 }
+
+/// One place where the game comes to us, for all hooks that have it.
+pub struct Crossing {
+    place: u64
+    at_place: Vec<u8>
+    way: exe.linux.Way
+    /// Where our jump goes in, and what lies there.
+    jump: u64
+    at_jump: Vec<u8>
+    /// The function begins here, so its way back lies where the stack pointer leads.
+    is_beginning: bool
+    /// The lines of linux.def that are told when the game comes here, by their numbers for `exe.linux.line_at` and in this order.
+    pub lines: Vec<u32>
+    /// The frame that runs around the function that is entered here, or 0.
+    pub shell: u64
+}
+/// The crossing for a place, with nobody in it yet.
+pub fn Crossing.of(entry: exe.linux.Entry) -> Crossing {
+    Crossing { place: entry.code.address, at_place: bytes_of(entry.code), way: entry.way, jump: entry.jump.address, at_jump: bytes_of(entry.jump), is_beginning: entry.code.address == entry.code.function, lines: [], shell: 0 }
+}
+/// Tells a line here. What is over is told before anything that begins at the same place.
+pub fn Crossing.watch(mut crossing: Crossing, line: u32, is_end: bool) {
+    if !is_end { return crossing.lines.push(line) }
+    let others = std.mem.replace(mut crossing.lines, [line])
+    for other in others { crossing.lines.push(other) }
+}
+pub fn Crossing.address(crossing: Crossing) -> u64 { crossing.place }
+/// What a callback is told as its caller: behind the call that stands here, or else the place itself. `.None` where a function begins.
+pub fn Crossing.caller(crossing: Crossing) -> Option<u64> {
+    if crossing.is_beginning { return .None }
+    let first = decode(crossing.at_place, 0) catch { Refused { .. } => return .Some(crossing.place) }
+    .Some(if is_call(first) { crossing.place + first.len } else { crossing.place })
+}
+/// As many of the game's bytes there as are known, up to the function's end.
+priv fn bytes_of(code: exe.sites.Code) -> Vec<u8> {
+    let count = std.num.min(code.end - code.address, 32)
+    match (try code.original(count)) { .Ok(bytes) => bytes, .Err(_) => [] }
+}
+/// Whether two lines name the same place and the same way to it.
+pub fn Crossing.is_at(crossing: Crossing, entry: exe.linux.Entry) -> bool { crossing.place == entry.code.address && crossing.jump == entry.jump.address && crossing.way == entry.way }
+
+/// Bytes of the game that a crossing changes. All `span` of them are its own, though it may write fewer.
+struct Change { at: u64, span: u64, before: Vec<u8>, after: Vec<u8> }
+
+/// The memory of all crossings, as it will lie at `at`, and what they change in the game. Nothing is written anywhere before `publish`.
+pub struct Crossings { at: u64, room: u64, code: std.bytes.Bytes, changes: Vec<Change> }
+fn Crossings.new(at: u64, room: u64, frames: Frames) -> Crossings {
+    let crossings = Crossings { at, room, code: std.bytes.Bytes.new(), changes: [] }
+    crossings.code.push_u64_le(frames.watch)
+    crossings.code.push_u64_le(frames.over_call)
+    crossings
+}
+
+/// How far they have come, for a family of which one hook can't be placed: then none of it is.
+@derive(Copy, Eq)
+pub struct Mark { code: u64, changes: u64 }
+pub fn Crossings.mark(crossings: Crossings) -> Mark { Mark { code: crossings.code.len(), changes: crossings.changes.len() } }
+pub fn Crossings.back_to(mut crossings: Crossings, mark: Mark) {
+    crossings.code.resize(mark.code, 0)
+    crossings.changes.truncate(mark.changes)
+}
+/// Whether anything of the game is changed at all.
+pub fn Crossings.is_empty(crossings: Crossings) -> bool { crossings.changes.is_empty() }
+
+/// Adds a crossing. Answers what a shell calls to run the function as if nothing were hooked, or 0 for a place inside of one. After a refusal nothing of
+/// it is left.
+pub fn Crossings.add(mut crossings: Crossings, crossing: Crossing) -> u64 fails { Refused } {
+    let before = crossings.mark()
+    let laid = try crossings.lay(crossing)
+    if laid.is_err() { crossings.back_to(before) }
+    laid?
+}
+priv fn Crossings.lay(mut crossings: Crossings, crossing: Crossing) -> u64 fails { Refused } {
+    while crossings.code.len() % 16 != 0 { crossings.code.push_byte(0xcc) }
+    let stub = crossings.at + crossings.code.len()
+    if crossing.shell != 0 && crossing.way != .Here { fail Refused { why: "a function is entered at its beginning, and not by a jump in front of it" } }
+    let original = match crossing.way {
+        .Here => crossings.lay_here(crossing, stub)?
+        .After => {
+            crossings.lay_after(crossing, stub)?
+            0
+        }
+        .Padding => {
+            crossings.lay_through_gap(crossing, stub)?
+            0
+        }
+    }
+    if crossings.code.len() > crossings.room { fail Refused { why: "no room is left for its code" } }
+    original
+}
+
+/// Our jump lies on the place itself. If a direct call stands there, the call leads here instead.
+priv fn Crossings.lay_here(mut crossings: Crossings, crossing: Crossing, stub: u64) -> u64 fails { Refused } {
+    let first = decode(crossing.at_jump, 0)?
+    if first.tie is .Call(distance) && first.len == PATCH_BYTES {
+        let target = (crossing.place + PATCH_BYTES).wrapping_add(distance.to_u64())
+        crossings.watch(crossing.lines, RED_ZONE - 8)
+        push_jump(mut crossings.code, if crossing.shell != 0 { crossing.shell } else { target })
+        crossings.change(crossing.jump, PATCH_BYTES, crossing.at_jump, leap(0xe8, crossing.jump, stub)?)?
+        return target
+    }
+    let span = whole_len(crossing.at_jump, PATCH_BYTES)?
+    crossings.watch(crossing.lines, RED_ZONE)
+    if crossing.shell != 0 { push_jump(mut crossings.code, crossing.shell) }
+    let original = crossings.at + crossings.code.len()
+    if !crossings.carry(crossing.at_jump[..span], crossing.jump)? { push_jump(mut crossings.code, crossing.jump + span) }
+    crossings.change(crossing.jump, span, crossing.at_jump, leap(0xe9, crossing.jump, stub)?)?
+    original
+}
+/// It lies in front of the place, and what lies between runs first.
+priv fn Crossings.lay_after(mut crossings: Crossings, crossing: Crossing, stub: u64) fails { Refused } {
+    let span = crossing.place - crossing.jump
+    let first = decode(crossing.at_jump, 0)?
+    if first.tie is .Call(distance) && first.len == PATCH_BYTES && span == PATCH_BYTES {
+        if crossing.lines.len() != 1 { fail Refused { why: "two lines can't be told behind one call" } }
+        crossings.code.push_bytes([0x41, 0xbb])
+        crossings.code.push_u32_le(crossing.lines[0])
+        crossings.code.push_bytes([0x49, 0xba])
+        crossings.code.push_u64_le(crossing.place.wrapping_add(distance.to_u64()))
+        crossings.code.push_bytes([0xff, 0x25])
+        let next = crossings.code.len() + 4
+        crossings.code.push_u32_le((OVER_CALL_AT.to_i64() - next.to_i64()).to_u32())
+        return crossings.change(crossing.jump, span, crossing.at_jump, leap(0xe8, crossing.jump, stub)?)?
+    }
+    if span < PATCH_BYTES || whole_len(crossing.at_jump, span)? != span { fail Refused { why: "the instructions in front of the place don't end there" } }
+    let at: u64 = 0
+    while at < span {
+        let i = decode(crossing.at_jump, at)?
+        if i.leaves || is_call(i) || !(i.tie is .Nothing || i.tie is .Data(_)) { fail Refused { why: "the code in front of the place may go elsewhere" } }
+        at += i.len
+    }
+    let _ = crossings.carry(crossing.at_jump[..span], crossing.jump)?
+    crossings.watch(crossing.lines, RED_ZONE)
+    push_jump(mut crossings.code, crossing.place)
+    crossings.change(crossing.jump, span, crossing.at_jump, leap(0xe9, crossing.jump, stub)?)?
+}
+/// It lies in a gap between two pieces of code, and two bytes at the place lead there.
+priv fn Crossings.lay_through_gap(mut crossings: Crossings, crossing: Crossing, stub: u64) fails { Refused } {
+    if !is_gap(crossing.at_jump) { fail Refused { why: "the gap for its jump is no gap" } }
+    let span = whole_len(crossing.at_place, SHORT_BYTES)?
+    let distance = crossing.jump.to_i64() - (crossing.place + SHORT_BYTES).to_i64()
+    if distance != distance.to_i8().to_i64() { fail Refused { why: "the gap for its jump is too far away" } }
+    crossings.watch(crossing.lines, RED_ZONE)
+    if !crossings.carry(crossing.at_place[..span], crossing.place)? { push_jump(mut crossings.code, crossing.place + span) }
+    crossings.change(crossing.jump, PATCH_BYTES, crossing.at_jump, leap(0xe9, crossing.jump, stub)?)?
+    crossings.change(crossing.place, span, crossing.at_place, [0xeb, distance.to_u8()])?
+}
+/// Where the address of `core_native_over_call` lies in our memory.
+priv const OVER_CALL_AT: u64 = 8
+/// A jump with a distance of 8 bits.
+priv const SHORT_BYTES: u64 = 2
+/// Nothing but the fillers that a compiler lays between two functions.
+priv fn is_gap(code: [u8]) -> bool {
+    let at: u64 = 0
+    while at < PATCH_BYTES {
+        if at >= code.len() { return false }
+        let i = x86.decode(code[at..], 0)
+        if i.is_invalid() || (i.mnemonic() != .Nop && i.mnemonic() != .Int3) { return false }
+        at += i.len()
+    }
+    true
+}
+
+/// `call` or `jmp` from a place of the game to one of ours.
+priv fn leap(operation: u8, from: u64, to: u64) -> [u8; 5] fails { Refused } {
+    let patch: [u8; 5] = [operation, 0, 0, 0, 0]
+    std.bytes.store_u32_le_slice(mut patch, 1, near(from + PATCH_BYTES, to)?.to_u32())
+    patch
+}
+priv fn Crossings.change(mut crossings: Crossings, at: u64, span: u64, before: [u8], after: [u8]) fails { Refused } {
+    for other in crossings.changes { if at < other.at + other.span && other.at < at + span { fail Refused { why: "another hook changes the same bytes" } } }
+    crossings.changes.push(Change { at, span, before: before[..span].to_vec(), after: after.to_vec() })
+}
+
+/// The length of the whole instructions from the start of `original` that hold its first `least` bytes.
+priv fn whole_len(original: [u8], least: u64) -> u64 fails { Refused } {
+    let span: u64 = 0
+    while span < least {
+        let instruction = decode(original, span)?
+        span += instruction.len
+        if instruction.leaves && span < least { fail Refused { why: "the function ends inside the replaced bytes" } }
+    }
+    span
+}
+
+priv fn Crossings.watch(mut crossings: Crossings, lines: [u32], below: u64) {
+    if lines.is_empty() { return }
+    let depth = below.to_i32()
+    push_lea(mut crossings.code, 0 - depth)
+    for line in lines {
+        crossings.code.push_byte(0x68)
+        crossings.code.push_u32_le(line)
+        crossings.code.push_bytes([0xff, 0x15])
+        let next = crossings.code.len() + 4
+        crossings.code.push_u32_le((0 - next.to_i64()).to_u32())
+        push_lea(mut crossings.code, 8)
+    }
+    push_lea(mut crossings.code, depth)
+}
+/// `lea rsp, [rsp+by]`
+priv fn push_lea(mut code: std.bytes.Bytes, by: i32) {
+    code.push_bytes([0x48, 0x8d, 0xa4, 0x24])
+    code.push_u32_le(by.to_u32())
+}
+
+/// Whether it is a call, direct or through a register or memory.
+priv fn is_call(i: Instruction) -> bool { i.tie is .Call(_) || is_indirect(i) }
+priv fn is_indirect(i: Instruction) -> bool { i.opcode == 0xff && (i.modrm >> 3 & 7 == 2 || i.modrm >> 3 & 7 == 3) }
+
+/// Writes these instructions of the game so that they do here what they do at `site`. Answers whether the code goes elsewhere with the last of them, so
+/// that nothing has to lead back.
+priv fn Crossings.carry(mut crossings: Crossings, original: [u8], site: u64) -> bool fails { Refused } {
+    let m = Move { site, span: original.len(), to: crossings.at }
+    let at: u64 = 0
+    let ended = false
+    while at < m.span {
+        let i = decode(original, at)?
+        let end = at + i.len
+        if is_call(i) {
+            // It comes back to the game's own code, where our jump must not lie.
+            if end != m.span { fail Refused { why: "a call comes back into the replaced bytes" } }
+            push_way_back(mut crossings.code, site + end)
+        }
+        let bytes = original[at..end].to_vec()
+        if is_indirect(i) { make_jump(i, mut bytes)? }
+        match i.tie {
+            .Nothing => crossings.code.push_bytes(bytes)
+            .Data(field) => {
+                let target = m.target(end, std.bytes.load_i32_le(original, at + field).to_i64())?
+                let place = crossings.code.len()
+                crossings.code.push_bytes(bytes)
+                crossings.code.put_u32_le(place + field, near(m.to + crossings.code.len(), target)?.to_u32())
+            }
+            .Call(distance) | .Jump(distance) => push_jump(mut crossings.code, m.target(end, distance)?)
+            .Branch { condition, distance } => push_branch(mut crossings.code, condition, m.target(end, distance)?)
+        }
+        at = end
+        ended = i.leaves || is_call(i)
+    }
+    ended
+}
+/// Lays an address on the stack without a register: `push` gives the lower half and fills the upper one, which the `mov` behind it sets right.
+priv fn push_way_back(mut code: std.bytes.Bytes, back: u64) {
+    code.push_byte(0x68)
+    code.push_u32_le(back.to_u32())
+    code.push_bytes([0xc7, 0x44, 0x24, 0x04])
+    code.push_u32_le((back >> 32).to_u32())
+}
+/// Turns `call [..]` into `jmp [..]`, once the way back lies on the stack.
+priv fn make_jump(i: Instruction, mut bytes: [u8]) fails { Refused } {
+    if i.modrm >> 3 & 7 == 3 || i.prefixed { fail Refused { why: "a call of this form can't be moved" } }
+    let base = if i.modrm >= 0xc0 { i.modrm } else if i.modrm & 7 == 4 { i.sib } else { 0 }
+    if is_stack(base, i.rex, 1) { fail Refused { why: "a call through the stack can't be moved" } }
+    let at: u64 = if i.rex != 0 { 2 } else { 1 }
+    bytes[at] = bytes[at] & 0xc7 | 0x20
+}

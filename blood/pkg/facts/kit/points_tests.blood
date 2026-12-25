@@ -1,0 +1,75 @@
+namespace facts.kit
+
+test "whoever opens the recording anew keeps the steps before an hour, but none where something was damaged" {
+    for is_damaged in [false, true] {
+        let lines = Lines.nothing(200)
+        let points = Points.new(0, 191, .Some(0))
+        points.put(7, .Value(3))
+        points.is_damaged = is_damaged
+        lines.take_blocks(move points, 0)
+        assert lines.blocks.len() == 3 && !lines.lost && lines.is_damaged == is_damaged
+        lines.forget(130)
+        assert lines.blocks.len() == (if is_damaged { 0u64 } else { 2 }) && !lines.is_damaged
+    }
+}
+
+priv fn grown(now: Reading, earlier: Option<Reading>) -> Reading {
+    let .Some(then) = earlier else { return .Missing(1) }
+    let .Value(units) = now else { return now }
+    let .Value(before) = then else { return .Missing(1) }
+    .Value(units - before)
+}
+
+/// A running total of four lines that come and go, with hours in which nobody knows.
+priv fn made_total(mut state: u64) -> Points {
+    let total = Points.new(100, 260, .None)
+    total.blind("Nobody knows")
+    total.light(.Lit)
+    let _ = total.why("Not known then")
+    let lit = true
+    for hour in 100i32..=260 {
+        total.hour = hour
+        if below(mut state, 40) == 0 {
+            lit = !lit
+            if !lit { total.blind("Nobody knows"); continue }
+            total.light(.Lit)
+            total.start_over()
+            for key in 0..4u64 { if below(mut state, 3) > 0 { total.put(key * 7, .Value(hour.to_i64() * 3)) } }
+            total.end_hour()
+        } else if lit && below(mut state, 3) == 0 {
+            total.put(below(mut state, 4) * 7, match below(mut state, 9) { 0 => .Absent, 1 => .Missing(1), _ => .Value(hour.to_i64() * 3) })
+        }
+    }
+    total
+}
+
+test "a figure over a period is the total less what it was at the earlier hour, as if every hour were looked at" {
+    let state: u64 = 7
+    for _ in 0..60 {
+        let total = made_total(mut state)
+        // Weeks of seven hours, and none for the first hours.
+        let back: Vec<i32> = [if hour < 128 { NO_EARLIER } else { (hour - 24) / 7 * 7 } for hour in 124i32..=260]
+        let quick = Points.new(124, 260, .None)
+        quick.put_compared(mut total, 124, back, { _, now, earlier, _, mut _ => grown(now, earlier) })
+        let slow = Points.new(124, 260, .None)
+        for text in total.reasons { let _ = slow.why(text) }
+        for at in 0..back.len() {
+            slow.hour = 124 + at.to_i32()
+            slow.light(total.light_at(slow.hour))
+            if total.light_at(slow.hour) != .Lit { continue }
+            slow.start_over()
+            for line in 0..total.keys.len() {
+                let now = total.held_at(line, slow.hour)
+                if now == .Absent { continue }
+                let then: Option<Reading> = if back[at] == NO_EARLIER || total.light_at(back[at]) != .Lit { .None } else { .Some(total.held_at(line, back[at])) }
+                slow.put(total.keys[line], grown(now, then))
+            }
+            slow.end_hour()
+        }
+        assert quick.lights == slow.lights
+        for key in 0..4u64 {
+            let (a, b) = (quick.line(key * 7), slow.line(key * 7))
+            assert quick.changes[a] == slow.changes[b]
+        }
+    }
+}

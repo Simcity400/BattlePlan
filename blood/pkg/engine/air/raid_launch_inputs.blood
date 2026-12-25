@@ -400,8 +400,8 @@ priv fn push_aces(roster: engine.memory.List, slot: u32, ace_table: u64, memo: e
                 let fuel: [Option<i64>; 1] = [.None; 1]
                 let combat: [Option<i64>; 3] = [.None; 3]
                 row.range = range_and(modifiers, memo) { key, raw =>
-                    if key == 0x105 { normalization[0] = .Some(raw) }
-                    if key == 0x106 { normalization[1] = .Some(raw) }
+                    if key == game.values.modifier_keys.AIR_NIGHT_PENALTY { normalization[0] = .Some(raw) }
+                    if key == game.values.modifier_keys.AIR_WEATHER_PENALTY { normalization[1] = .Some(raw) }
                     if key == game.values.modifier_keys.AIR_FUEL_CONSUMPTION_FACTOR { fuel[0] = .Some(raw) }
                     if combat_column(key) is .Some(column) { combat[column] = .Some(raw) }
                 }?

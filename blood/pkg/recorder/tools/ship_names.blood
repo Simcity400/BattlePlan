@@ -1,0 +1,382 @@
+/// `dev ship-name-witness`: what the paused game itself calls its ships, written down with everything that proves which hour of which
+/// campaign that was, and later compared with what a recording says of the same hour.
+namespace recorder.tools
+
+const WITNESS_USAGE: str = "battleplan-cli dev ship-name-witness --paused --hour <H> --branch <B> [--user-dir <directory>] [--report <file.json>]\nbattleplan-cli dev ship-name-witness --compare <report.json> <campaign.battleplan> --hour <H> --branch <B>"
+const WITNESS_METHOD: str = "guarded_retained_ship_display_cache"
+
+struct WitnessOptions {
+    hour: i32
+    branch: u64
+    /// A report and a recording.
+    compare: Option<(str, str)>
+    user: Option<str>
+    report: Option<str>
+    paused: bool
+}
+fn WitnessOptions.parse(args: [str]) -> WitnessOptions fails { publish.Failed } {
+    let (hour, branch): (Option<i32>, Option<u64>) = (.None, .None)
+    let options = WitnessOptions { hour: 0, branch: 0, compare: .None, user: .None, report: .None, paused: false }
+    let arguments = Arguments.of(args)
+    while arguments.take() is .Some(option) {
+        if option == "--paused" && !options.paused {
+            options.paused = true
+            continue
+        }
+        let value = arguments.value(WITNESS_USAGE)?
+        match option {
+            "--hour" if hour.is_none() => hour = .Some(hour_in(value, "--hour requires an engine hour")?)
+            "--branch" if branch.is_none() => {
+                let number = number_in(value, "--branch requires a positive branch id")?
+                if number == 0 { fail failed("--branch requires a positive branch id") }
+                branch = .Some(number)
+            }
+            "--compare" if options.compare.is_none() => {
+                let recording = arguments.value(WITNESS_USAGE)?
+                options.compare = .Some((value, recording))
+            }
+            "--user-dir" if options.user.is_none() => options.user = .Some(value)
+            "--report" if options.report.is_none() => options.report = .Some(value)
+            _ => fail failed(WITNESS_USAGE)
+        }
+    }
+    if options.compare.is_some() {
+        if options.paused || options.user.is_some() || options.report.is_some() { fail failed(WITNESS_USAGE) }
+    } else if !options.paused { fail failed("pause the game yourself and confirm with --paused; the witness never controls the game") }
+    let .Some(own_hour) = hour else { fail failed(WITNESS_USAGE) }
+    let .Some(own_branch) = branch else { fail failed(WITNESS_USAGE) }
+    options.hour = own_hour
+    options.branch = own_branch
+    options
+}
+
+fn ship_name_witness(args: [str], version: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") { return say(WITNESS_USAGE) }
+    let options = WitnessOptions.parse(args)?
+    let .Some((path, recording)) = options.compare.clone() else {
+        let running = RunningGame.find("no hoi4.exe is running; load and pause a game first", "the ship-name witness")?
+        let ended = try take_witness(running, options, version, folders)
+        running.close()
+        ended?
+        return
+    }
+    let bytes = std.sys.Fs.read(path) catch { refused => fail failed(recorder.session.words_for(path, refused)) }
+    let report = WitnessReport.read(bytes)?
+    let opened = Opened.open(recording)?
+    let done = try tell_comparison(opened, report, options.hour, options.branch)
+    opened.close()
+    done?
+}
+priv fn tell_comparison(opened: Opened, report: WitnessReport, hour: i32, branch: u64) needs { recorder.session.Helping } fails { publish.Failed } {
+    let compared = compare_names(opened, report, hour, branch)?
+    say(std.json.encode_pretty(compared))
+    compared.outcome()?
+}
+
+// What a report holds, in the form that the Rust app writes and reads.
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WitnessClock { game_state: u64, campaign: Vec<u8>, hour: i32, load_signal: i64, seed: i32, speed: i32, tick_busy: u8, tick_progress: u32 }
+
+@derive(Eq, std.Json)
+@std.Json(tag: "status", rename_all: "snake_case", deny_unknown_fields: true)
+enum NameCache { Read { bytes: Vec<u8> }, Refused { reason: str } }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WitnessShip { reference: u64, task_force: u64, cache: NameCache }
+
+@derive(Eq, std.Json)
+@std.Json(tag: "status", rename_all: "snake_case", deny_unknown_fields: true)
+enum ShipCensus { Complete { rows: u64 }, Truncated { rows: u64, unread: u32 }, Refused { reason: str } }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WitnessDlc { id: str, hash: Vec<u8>, declared_checksum: Option<str> }
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WitnessMod { id: str, display_name: str, declared_version: str, hash: Vec<u8> }
+/// The game and the content, without who recorded it.
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WitnessIdentity { game_version: str, exe_hash: Vec<u8>, exe_size: u64, vanilla_hash: Vec<u8>, dlc: Vec<WitnessDlc>, mods: Vec<WitnessMod>, coverage_policy: u32, language: str }
+fn WitnessIdentity.of(identity: record.identity.Identity) -> WitnessIdentity {
+    WitnessIdentity {
+        game_version: identity.game_version.clone(), exe_hash: digest(identity.exe_hash), exe_size: identity.exe_size, vanilla_hash: digest(identity.vanilla_hash)
+        dlc: [WitnessDlc { id: own.id.clone(), hash: digest(own.hash), declared_checksum: own.declared_checksum.clone() } for own in identity.dlc]
+        mods: [WitnessMod { id: own.id.clone(), display_name: own.display_name.clone(), declared_version: own.declared_version.clone(), hash: digest(own.hash) } for own in identity.mods]
+        coverage_policy: identity.coverage_policy, language: identity.language.clone()
+    }
+}
+priv fn digest(hash: [u8; 32]) -> Vec<u8> { [byte for byte in hash] }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+struct WitnessReport {
+    method: str
+    branch: u64
+    process_id: u32
+    process_start_time: u64
+    executable: str
+    identity: WitnessIdentity
+    recorder_version: str
+    recorder_executable: str
+    recorder_hash: Vec<u8>
+    recorder_size: u64
+    expected_mounts: Vec<str>
+    observed_mounts: Vec<Vec<u8>>
+    paused_by_operator: bool
+    before: WitnessClock
+    after: Option<WitnessClock>
+    census: ShipCensus
+    ships: Vec<WitnessShip>
+    refusals: Vec<str>
+}
+fn WitnessReport.read(bytes: [u8]) -> WitnessReport fails { publish.Failed } {
+    let report: WitnessReport = std.json.decode_bytes(bytes) catch { bad => fail failed("ship-name witness report: ${bad.format_in(bytes)}") }
+    let digests: Vec<u64> = [report.identity.exe_hash.len(), report.identity.vanilla_hash.len(), report.recorder_hash.len()]
+    for own in report.identity.dlc { digests.push(own.hash.len()) }
+    for own in report.identity.mods { digests.push(own.hash.len()) }
+    if digests.any({ length => length != 32 }) { fail failed("ship-name witness report: a digest does not have 32 bytes") }
+    report
+}
+/// Why the report proves nothing. An honest one has no reason.
+fn WitnessReport.all_refusals(report: WitnessReport) -> Vec<str> needs { std.sys.Fs } {
+    let refusals = report.refusals.clone()
+    if report.method != WITNESS_METHOD { refusals.push("unrecognized witness method") }
+    if !report.paused_by_operator { refusals.push("operator pause confirmation missing") }
+    if report.before.tick_busy != 0 || report.after != .Some(report.before.clone()) { refusals.push("idle campaign/load/hour/tick state was not stable across the witness") }
+    if !record.witness.is_campaign_uuid(report.before.campaign) { refusals.push("loaded campaign identity invalid") }
+    if !engine.deploy.are_same_mounts(report.observed_mounts, report.expected_mounts) { refusals.push("content mount membership or priority unproved") }
+    let references: Set<u64> = Set.new()
+    let is_twice = false
+    for ship in report.ships { if !references.insert(ship.reference) { is_twice = true } }
+    if is_twice { refusals.push("duplicate full ship references in native census") }
+    let is_whole = if report.census is .Complete { rows } { rows == report.ships.len() && rows != 0 } else { false }
+    if !is_whole { refusals.push("complete nonempty ship census missing") }
+    refusals
+}
+
+// Taking the witness.
+
+priv fn RunningGame.clock(running: RunningGame) -> WitnessClock needs { recorder.session.Helping } fails { publish.Failed } {
+    provide { recorder.session.GameMemory(running.probe.process), exe.sites.Sites.Installed(running.probe.located, running.words), engine.memory.Known.Nothing } { read_clock()? }
+}
+fn read_clock() -> WitnessClock needs { engine.memory.Game } fails { publish.Failed } {
+    let .Some(clock) = engine.world.GameState.read_clock() else { fail failed("game clock unreadable") }
+    let .Some(tick_progress) = engine.memory.read<u32>(clock.game_state.wrapping_add(engine.world.GameState.TICK_PROGRESS.offset)) else { fail failed("tick progress unreadable") }
+    WitnessClock { game_state: clock.game_state, campaign: clock.campaign_id.clone(), hour: clock.hour, load_signal: clock.play_session_started_at, seed: clock.seed, speed: clock.speed, tick_busy: clock.tick_busy, tick_progress }
+}
+/// Every ship that floats, with the name that the game keeps ready to show for it.
+fn read_ships(game_state: u64) -> (ShipCensus, Vec<WitnessShip>) needs { engine.memory.Game } {
+    let fleets: Vec<engine.ship.FleetRow> = []
+    let tasks: Vec<engine.ship.TaskForceRow> = []
+    let rows: Vec<engine.ship.ShipRow> = []
+    let names: Vec<u8> = []
+    let ships: Vec<WitnessShip> = []
+    let walked = engine.ship.Fleet.walk_timed_with_names(game_state, mut fleets, mut tasks, mut rows, { _ => 0u64 }, { pointer, mut row => ships.push(read_ship(pointer, row.id, row.task_force)) }, mut names)
+    let census: ShipCensus = match walked.capture.ships {
+        .Rows(count) => .Complete { rows: count }
+        .Partial { rows: count, unread } => .Truncated { rows: count, unread }
+        .Unavailable(why) => .Refused { reason: why.clone() }
+    }
+    (census, ships)
+}
+priv fn read_ship(pointer: u64, reference: u64, task_force: u64) -> WitnessShip needs { engine.memory.Game } {
+    let bytes: Vec<u8> = []
+    let copied = try engine.ship.Ship.cached_name(pointer, reference, mut bytes)
+    let cache: NameCache = match copied {
+        .Ok(span) => if span.start.saturating_add(span.length) <= bytes.len() { .Read { bytes: span.of(bytes).to_vec() } } else { .Refused { reason: "ship cache span invalid" } }
+        .Err(refused) => .Refused { reason: refused.why.clone() }
+    }
+    WitnessShip { reference, task_force, cache }
+}
+/// What the game has mounted, when that is what the launcher's list says, in the same order.
+priv fn RunningGame.proven_mounts(running: RunningGame, expected: [str], note: Option<str>) -> Vec<Vec<u8>> needs { recorder.session.Helping } fails { publish.Failed } {
+    if note is .Some(why) { fail failed("content load order unverified: $why") }
+    let observed = running.mounts() catch { refused => fail failed("content load order unverified: successful mounts Unavailable { reason: ${game.text.quoted(refused.why)} } do not prove expected membership and priority") }
+    if !engine.deploy.are_same_mounts(observed, expected) { fail failed("content load order unverified: successful mounts Rows { len: ${observed.len()} } do not prove expected membership and priority") }
+    observed
+}
+
+priv fn take_witness(running: RunningGame, options: WitnessOptions, version: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    let named = running.tables.version.get_view() catch { withheld => fail failed("$withheld") }
+    let before = running.clock()?
+    if before.tick_busy != 0 || before.hour != options.hour || !record.witness.is_campaign_uuid(before.campaign) { fail failed("load and pause the intended campaign at the requested engine hour before taking the witness") }
+    let (mount, found) = running.content(user_folder_of(options.user)?, folders)?
+    let note = found.unproven_note(mount)
+    let _ = mount.close()
+    let observed_mounts = running.proven_mounts(found.expected_mounts, note)?
+    let program = std.sys.Process.self_path() catch { refused => fail failed(refused.kind.message()) }
+    let own_bytes = std.sys.Fs.read(program) catch { refused => fail failed(recorder.session.words_for(program, refused)) }
+    let own_build = exe.build.Identity.of(own_bytes)
+    let identity = WitnessIdentity {
+        game_version: named.to_owned(), exe_hash: digest(running.tables.identity.sha256), exe_size: running.tables.identity.size, vanilla_hash: digest(found.vanilla_hash)
+        dlc: [WitnessDlc { id: own.id.clone(), hash: digest(own.hash), declared_checksum: own.declared_checksum.clone() } for own in found.dlc]
+        mods: [WitnessMod { id: own.id.clone(), display_name: own.display_name.clone(), declared_version: own.declared_version.clone(), hash: digest(own.hash) } for own in found.mods]
+        coverage_policy: record.identity.COVERAGE_POLICY_VERSION, language: found.language.clone()
+    }
+    if running.clock()? != before { fail failed("campaign/load/hour/tick state changed while proving content; pause and repeat") }
+    let (census, ships) = provide { recorder.session.GameMemory(running.probe.process), exe.sites.Sites.Installed(running.probe.located, running.words), engine.memory.Known.Nothing } { read_ships(before.game_state) }
+    let report = WitnessReport {
+        method: WITNESS_METHOD.clone(), branch: options.branch, process_id: running.probe.process.pid, process_start_time: running.probe.process.start_time, executable: running.probe.process.path.clone(), identity
+        recorder_version: version.clone(), recorder_executable: program, recorder_hash: digest(own_build.sha256), recorder_size: own_build.size, expected_mounts: found.expected_mounts.clone(), observed_mounts
+        paused_by_operator: options.paused, before, after: .None, census, ships, refusals: []
+    }
+    match (try running.clock()) {
+        .Ok(after) => report.after = .Some(after.clone())
+        .Err(refused) => report.refusals.push(refused.why.clone())
+    }
+    if (try running.proven_mounts(found.expected_mounts, note)) is .Err(refused) { report.refusals.push(refused.why.clone()) }
+    match (try running.probe.process.has_exited()) {
+        .Ok(has_exited) => if has_exited { report.refusals.push("game exited during the witness") }
+        .Err(refused) => report.refusals.push(refused.why.clone())
+    }
+    let refusals = report.all_refusals()
+    let refused_ships: u64 = 0
+    for ship in report.ships { if ship.cache is .Refused { .. } { refused_ships += 1 } }
+    let path = if options.report is .Some(own) { own.clone() } else {
+        recorder.session.path_in(recorder.session.path_in(captures(folders)?, "ship_name_witness"), "ship-names-${report.process_start_time}-${report.branch}-${report.before.hour}.json")
+    }
+    write_report(path, std.json.encode_pretty(report))?
+    say("Ship-name witness: ${report.ships.len()} ships, $refused_ships refused; ${refusals.len()} report refusals. Report: $path")
+    if refused_ships != 0 || !refusals.is_empty() { fail failed("ship-name witness incomplete: $refused_ships refused ships; ${std.text.join(refusals, "; ")}") }
+}
+/// Writes a new file and never over one that is there.
+priv fn write_report(path: str, text: str) needs { recorder.session.Files } fails { publish.Failed } {
+    if game.text.parent_path(path) is .Some(folder) && !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { refused => fail failed(recorder.session.words_for(folder, refused)) } }
+    let file = std.sys.Fs.open(path, .CreateNew) catch { refused => fail recorder.session.refused_at(path, refused) }
+    let written = try std.sys.Fs.write_all(file, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move file)
+    if written is .Err(refused) { fail failed(recorder.session.words_for(path, refused)) }
+    sys.places.sync(path) catch { refused => fail failed(sys.files.system_words(refused.code)) }
+}
+
+// Comparing it with a recording.
+
+@derive(Eq, std.Json)
+struct NamesCompared {
+    witness_ships: u64 = 0
+    replay_ships: Option<u64> = .None
+    matched: u64 = 0
+    missing_from_witness: u64 = 0
+    missing_from_replay: u64 = 0
+    witness_refused: u64 = 0
+    replay_refused: u64 = 0
+    mismatched: u64 = 0
+    task_force_mismatched: u64 = 0
+    duplicate_references: u64 = 0
+    invalid_references: u64 = 0
+    refusals: Vec<str>
+    ships: sys.json.Sorted<u64, Vec<str>>
+}
+fn NamesCompared.outcome(compared: NamesCompared) fails { publish.Failed } {
+    if compared.matched != 0 && compared.refusals.is_empty() && compared.ships.map.is_empty() { return }
+    fail failed("ship-name witness comparison failed: ${compared.matched} matched, ${compared.missing_from_witness + compared.missing_from_replay} missing, ${compared.witness_refused + compared.replay_refused} refused, ${compared.mismatched + compared.task_force_mismatched} mismatched; ${compared.refusals.len()} report refusals")
+}
+priv fn NamesCompared.note(mut compared: NamesCompared, reference: u64, reason: str) {
+    let reasons = compared.ships.map.get_cloned(reference) ?? []
+    reasons.push(reason.clone())
+    compared.ships.map.insert(reference, reasons)
+}
+
+/// What is wrong with the report alone.
+fn NamesCompared.of_report(report: WitnessReport) -> NamesCompared needs { std.sys.Fs } {
+    let compared = NamesCompared { witness_ships: report.ships.len(), refusals: report.all_refusals(), ships: sys.json.sorted([]) }
+    let witnessed: Set<u64> = Set.new()
+    for ship in report.ships {
+        if !witnessed.insert(ship.reference) {
+            compared.duplicate_references += 1
+            compared.note(ship.reference, "duplicate witness reference")
+        }
+        if (ship.reference & 0xffff_ffff).to_u32() != engine.ship.Ship.HANDLE_TYPE {
+            compared.invalid_references += 1
+            compared.note(ship.reference, "invalid full ship reference")
+        }
+        if ship.cache is .Refused { reason } {
+            compared.witness_refused += 1
+            compared.note(ship.reference, "native cache refused: $reason")
+        }
+    }
+    compared
+}
+/// Each ship of the report beside the recorded one. `rows` rise by their numbers.
+fn NamesCompared.compare_ships(mut compared: NamesCompared, report: WitnessReport, rows: [record.tables.domains.naval.ShipRow]) {
+    compared.replay_ships = .Some(rows.len())
+    for row in rows {
+        if row.name is .Value(.Some(_)) { continue }
+        compared.replay_refused += 1
+        compared.note(row.id, "recorded ship name unavailable")
+    }
+    let witnessed: Set<u64> = Set.new()
+    for ship in report.ships {
+        let _ = witnessed.insert(ship.reference)
+        let at = rows.partition_point({ row => row.id < ship.reference })
+        if at == rows.len() || rows[at].id != ship.reference {
+            compared.missing_from_replay += 1
+            compared.note(ship.reference, "ship missing from replay")
+            continue
+        }
+        if ship.task_force != rows[at].task_force {
+            compared.task_force_mismatched += 1
+            compared.note(ship.reference, "containing task force differs")
+        }
+        if ship.cache is .Read { bytes } && rows[at].name is .Value(.Some(name)) {
+            if bytes == name { compared.matched += 1 } else {
+                compared.mismatched += 1
+                compared.note(ship.reference, "retained cache bytes differ")
+            }
+        }
+    }
+    for row in rows {
+        if witnessed.contains(row.id) { continue }
+        compared.missing_from_witness += 1
+        compared.note(row.id, "ship missing from witness")
+    }
+}
+
+priv const WITNESS_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .Clock, columns: "*" }, record.derive.Reads { table: .Ships, columns: "*" }]
+
+priv fn compare_names(opened: Opened, report: WitnessReport, hour: i32, branch: u64) -> NamesCompared needs { recorder.session.Helping } fails { publish.Failed } {
+    let compared = NamesCompared.of_report(report)
+    if report.before.hour != hour || report.branch != branch || report.before.campaign != opened.campaign.campaign { compared.refusals.push("witness campaign, branch or engine hour differs from request/recording") }
+    if report.identity != WitnessIdentity.of(opened.campaign.identity) { compared.refusals.push("witness build, language or ordered content identity differs from recording") }
+    if !(opened.campaign.identity.verification is .Verified { .. }) { compared.refusals.push("recording content identity is unverified") }
+    let is_same_process = false
+    if opened.campaign.records.branches.find_index({ start => start.id == branch }) is .Some(at) {
+        let own = opened.campaign.records.branches[at].session
+        if opened.campaign.records.sessions.find_index({ session => session.id == own }) is .Some(found) {
+            is_same_process = opened.campaign.records.sessions[found].process_id == report.process_id && opened.campaign.records.sessions[found].process_start_time == report.process_start_time
+        }
+    }
+    if !is_same_process { compared.refusals.push("recording process session differs from witness") }
+    let has_damage_notes = opened.campaign.records.notes.any({ note => !publish.session.is_restart(note) })
+    if opened.campaign.damaged_parts != 0 || has_damage_notes || !opened.campaign.warnings.is_empty() { compared.refusals.push("recording has recovery or damage diagnostics") }
+    let .Some(index) = opened.campaign.spans.find_index({ span => span.branch == branch && span.first_hour <= hour && hour <= span.last_hour }) else {
+        compared.refusals.push("requested supplying hour unavailable: ${why_missing(opened.campaign.records, branch, hour)}")
+        return compared
+    }
+    let frame = opened.frame_at(opened.campaign.spans[index], hour, WITNESS_READS, .Ships)
+    let clock = try frame.complete<record.tables.domains.world.ClockRow>()
+    let is_same_load = if clock is .Ok(rows) { rows.len() == 1 && rows[0].hour == hour && rows[0].play_session_started_at == report.before.load_signal } else { false }
+    if !is_same_load { compared.refusals.push("recorded load signal/hour missing or different") }
+    let sampled: Option<i32> = if frame.table(.Ships) is .Some(held) { held.sampled } else { .None }
+    if sampled != .Some(hour) { compared.refusals.push("Ships has no fresh supplying read at the requested hour") }
+    let ships = try frame.complete<record.tables.domains.naval.ShipRow>()
+    match ships {
+        .Ok(rows) => compared.compare_ships(report, rows)
+        .Err(_) => compared.refusals.push("Ships census unavailable or truncated")
+    }
+    compared
+}
+/// Why an hour of a branch isn't there.
+priv fn why_missing(records: record.records.CampaignRecords, branch: u64, hour: i32) -> str {
+    let reasons: Vec<str> = []
+    for gap in records.gaps { if gap.branch == branch && gap.first_hour <= hour && hour <= gap.last_hour && !gap.reason.is_empty() { reasons.push(gap.reason.clone()) } }
+    for stop in records.stops {
+        let is_before = if stop.last_hour is .Some(last) { last < hour } else { true }
+        if stop.branch == branch && is_before && !stop.reason.is_empty() { reasons.push(stop.reason.clone()) }
+    }
+    if reasons.is_empty() { "hour was not recorded" } else { std.text.join(reasons, "; ") }
+}

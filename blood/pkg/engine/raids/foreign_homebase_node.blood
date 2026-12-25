@@ -74,10 +74,8 @@ priv fn push_homebases(system: u64, country: u32, mut output: Vec<ForeignHomebas
 /// Where the bytes of a node's words lie and how many they are.
 priv fn homebase_source(text: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header = bytes_at(text, engine.memory.Text.STRIDE, "foreign homebase source header unreadable")?
-    let length = u64_in(header, engine.memory.Text.LENGTH.offset)
-    let capacity = u64_in(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("foreign homebase source header invalid")? }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { text } else { u64_in(header, engine.memory.Text.DATA.offset) }
+    let .Some(place) = engine.memory.TextPlace.of(text, header) else { return refused("foreign homebase source header invalid")? }
+    let (source, length) = (place.source, place.length)
     if source == 0 { return refused("foreign homebase source pointer invalid")? }
     let end = plus(source, length, "foreign homebase source address overflow")?
     if engine.memory.read<u8>(end) != .Some(0) { return refused("foreign homebase source terminator invalid")? }

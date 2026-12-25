@@ -1,0 +1,123 @@
+/// The recorder's settings, the folders it shares with BattlePlan, and what it opens elsewhere.
+namespace tray.program
+
+priv fn Held.settings_view(held: Held, settings: record.settings.RecorderSettings) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
+    let (folders, default, folders_unread) = held.places.shared(held.exit)
+    let found: Option<str> = if folders.user.is_some() { folders.user.clone() } else { try publish.games.user_folder() }
+    tray.state.SettingsView { settings: settings.clone(), recordings_folder: folders.effective_recordings(default), user_folder: found, chosen_user_folder: folders.user.clone(), folders_unread, starts_with_windows: starts_with_windows()? }
+}
+fn Held.settings(held: Held) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
+    let settings = record.settings.RecorderSettings.load(held.places.settings) catch { refused => fail tray.state.Fault.of_settings(refused, held.places.settings) }
+    held.settings_view(settings)?
+}
+/// The folders and the registry's value stand elsewhere than the settings, so one broken file hides only what is in it.
+fn Held.remains(held: Held) -> tray.state.Remains needs { Outside } {
+    let (folders, default, folders_unread) = held.places.shared(held.exit)
+    let starts: Option<bool> = try starts_with_windows()
+    let why = match (try record.settings.RecorderSettings.load(held.places.settings)) { .Err(refused) => refused.why.clone(), .Ok(_) => "Start with Windows couldn\u{2019}t be read" }
+    tray.state.Remains { why, recordings_folder: folders.effective_recordings(default), chosen_user_folder: folders.user.clone(), folders_unread, starts_with_windows: starts }
+}
+
+/// Changes all of it or nothing: when one part is refused, the parts before it are as they were.
+fn Held.apply(held: Held, patch: tray.state.SettingsPatch) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
+    patch.check()?
+    let has_folders = patch.recordings_folder.is_some() || patch.user_folder.is_some()
+    if held.places.linux.is_some() && (has_folders || patch.start_with_windows.is_some()) { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
+    let receipt = held.admit(.Change)?
+    let before = held.places.shared(held.exit).0
+    let warnings: Vec<str> = []
+    let done = try held.apply_parts(patch, mut warnings)
+    if done.is_err() && has_folders { if (try held.places.store()) is .Ok(store) { let _ = try store.change(held.exit, { mut folders => folders = before.clone(); Result<(), record.settings.Failed>.Ok(()) }) } }
+    held.gives_back(move receipt)
+    // The recorder looks at them at once, and the panel shows them, whoever changed them.
+    held.wake.release(1)
+    done?
+    held.tell(.Settings)
+    if has_folders { held.tell(.Recordings) }
+    let shown = held.settings()?
+    if !warnings.is_empty() { shown.warning = .Some(std.text.join(warnings, "\n")) }
+    shown
+}
+priv fn Held.apply_parts(held: Held, patch: tray.state.SettingsPatch, mut warnings: Vec<str>) needs { Outside } fails { tray.state.Fault } {
+    if patch.recordings_folder is .Some(folder) { if held.choose_folder(.Recordings, folder)? is .Some(warning) { warnings.push(warning) } }
+    if patch.user_folder is .Some(folder) { if held.choose_folder(.User, folder)? is .Some(warning) { warnings.push(warning) } }
+    let folders_alone = tray.state.SettingsPatch { recordings_folder: patch.recordings_folder.clone(), user_folder: patch.user_folder.clone() }
+    if patch == folders_alone { return }
+    let path = held.places.settings
+    let done = record.settings.hold_settings(held.exit, path, { own, leave =>
+        // The registry's value and the file belong together, so both are changed while nobody else can.
+        let saved = try with_start(patch.start_with_windows, { => match (try own.update(leave, { mut settings => patch.apply(mut settings) })) {
+            .Ok(applied) => Result<Option<str>, tray.state.Fault>.Ok(applied.warning.clone())
+            .Err(refused) => .Err(tray.state.Fault.of_settings(refused, path))
+        } })
+        Result<Result<Option<str>, tray.state.Fault>, record.settings.Failed>.Ok(saved)
+    }) catch { refused => fail tray.state.Fault.of_settings(refused, path) }
+    if done? is .Some(warning) { warnings.push(warning) }
+}
+/// What the system did not confirm, if anything.
+priv fn Held.choose_folder(held: Held, which: tray.state.ChosenFolder, folder: str) -> Option<str> needs { Outside } fails { tray.state.Fault } {
+    if which is .User && !(game.text.is_absolute_path(folder) && is_folder(folder)) { fail tray.state.Fault { cause: .Missing, details: .Some(folder.clone()) } }
+    let store = held.places.store()?
+    let done = match which {
+        .Recordings => try store.choose_recordings(held.exit, folder)
+        .User => try store.change(held.exit, { mut folders => folders.user = .Some(folder.clone()); Result<(), record.settings.Failed>.Ok(()) })
+    }
+    match done { .Ok(applied) => applied.warning.clone(), .Err(refused) => fail tray.state.Fault.of_settings(refused, store.path) }
+}
+/// Somebody chose a folder in the system's dialog.
+fn Held.choose(held: Held, which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
+    if held.places.linux.is_some() { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
+    let receipt = held.admit(.Change)?
+    let done = try held.choose_folder(which, folder)
+    held.gives_back(move receipt)
+    let warning = done?
+    held.wake.release(1)
+    if which is .Recordings { held.tell(.Recordings) }
+    let shown = held.settings()?
+    shown.warning = warning
+    shown
+}
+
+/// The program or folder at `path`, opened by the system. `words` go behind a program.
+priv fn open_by_system(path: str, words: str, about: str) needs { update.install.Shell, sys.errors.Native } fails { tray.state.Fault } {
+    if !(std.os.target() is .Windows) { fail tray.state.Fault { cause: .Unknown, details: .Some(about.clone()) } }
+    let code = update.install.Shell.execute(0, window.win32.wide("open"), window.win32.wide(path), window.win32.wide(words), 0, 1)
+    // More than 32 means that it was opened; less is a number like those of the system.
+    if code <= 32 { fail tray.state.Fault.by_code(code.to_u32(), "$about: ${sys.errors.text(code.to_u32())}") }
+}
+/// The full path of a recording that is there.
+priv fn recording_file(path: str) -> str needs { std.sys.Fs, sys.files.Native } fails { tray.state.Fault } {
+    let own = sys.files.canonical(path) catch { refused => fail tray.state.Fault.of(refused, "$path: ${sys.files.why_unreadable(path) ?? refused.kind.message()}") }
+    let stat = std.sys.Fs.stat(own) catch { refused => fail tray.state.Fault.of(refused, "$own: ${refused.kind.message()}") }
+    if !(stat.kind is .File) || !record.settings.is_recording(own) { fail tray.state.Fault { cause: .NotRecording, details: .Some(own) } }
+    own
+}
+priv const BATTLEPLAN: str = "battleplan.exe"
+priv fn open_battleplan(recording: Option<str>) needs { Outside } fails { tray.state.Fault } {
+    let own = std.sys.Process.self_path() catch { refused => fail tray.state.Fault.of(refused, refused.kind.message()) }
+    let program = game.text.join_path(game.text.parent_path(own) ?? "", BATTLEPLAN)
+    if !(std.sys.Fs.exists(program) ?? false) { fail tray.state.Fault { cause: .Missing, details: .Some("$program is missing") } }
+    // No path of Windows has a quote in it.
+    open_by_system(program, if recording is .Some(path) { "--recording \"$path\"" } else { "" }, program)?
+}
+fn Held.open(held: Held, what: tray.state.Opens) needs { Outside } fails { tray.state.Fault } {
+    match what {
+        .BattlePlan => open_battleplan(.None)?
+        .Recording(path) => open_battleplan(.Some(recording_file(path)?))?
+        .SessionFiles => {
+            let .Some(session) = held.snapshot().session else { fail tray.state.Fault { cause: .Gone } }
+            if !is_folder(session) { fail tray.state.Fault { cause: .Gone, details: .Some(session) } }
+            open_by_system(session, "", session)?
+        }
+        .RecordingsFolder => {
+            let (folders, default, _) = held.places.shared(held.exit)
+            let folder = folders.effective_recordings(default)
+            std.sys.Fs.make_dir_all(folder) catch { refused => fail tray.state.Fault.of(refused, "$folder: ${sys.files.why_unreadable(folder) ?? refused.kind.message()}") }
+            open_by_system(folder, "", folder)?
+        }
+        .InFolder(path) => {
+            let own = recording_file(path)?
+            open_by_system("explorer.exe", "/select,\"$own\"", own)?
+        }
+    }
+}

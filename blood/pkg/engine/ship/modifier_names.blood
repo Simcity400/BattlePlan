@@ -1,0 +1,25 @@
+/// The walk over the game's map of the names of modifiers, as the Windows game builds it. `modifier_names.linux` has the
+/// same function for the native game.
+namespace engine.ship
+
+/// A node of the map. The walk goes from the last node to the first, so the next one is the one in front of it. The head
+/// node belongs to no modifier, and the site is the map's pointer to it.
+@derive(Copy)
+struct NameNode {}
+const NameNode.BEFORE: engine.memory.Field<NameNode, u64> = engine.memory.Field { offset: 0 }
+const NameNode.NEXT: engine.memory.Field<NameNode, u64> = engine.memory.Field { offset: 0x8 }
+
+/// Calls `each` with every name. A node that does not lead back to the one it was reached from refuses the walk.
+priv fn each_modifier_name(each: (engine.memory.Object<ModifierName>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let head = naval(weapon_global(MODIFIER_NAMES)?, FIRST_WORD)?
+    let before = head
+    let node = naval(the<NameNode>(head), NameNode.NEXT)?
+    while node != head {
+        let entry = the<NameNode>(node)
+        if naval(entry, NameNode.BEFORE)? != before { fail engine.memory.Refused { why: BROKEN_NAMES } }
+        each(the<ModifierName>(node.wrapping_add(engine.memory.HashedMap.PAYLOAD)))?
+        before = node
+        node = naval(entry, NameNode.NEXT)?
+    }
+    if naval(the<NameNode>(head), NameNode.BEFORE)? != before { fail engine.memory.Refused { why: BROKEN_NAMES } }
+}
