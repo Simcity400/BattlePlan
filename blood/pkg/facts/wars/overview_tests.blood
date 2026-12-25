@@ -26,6 +26,9 @@ priv fn looks_of(found: WarOverview) -> Vec<(i32, Vec<str>)> {
 test "a group that joined a war for a relation of another group is a war of its own when somebody looks again" {
     let once = two_fronts([])
     assert facts.sweep.Lasting.is_sound(once, 100, 200)
+    // A damaged file may name a relation and hold none.
+    let named: Vec<FoundSight> = [FoundSight { group: 0, named: .Some(0), instigator: 5, defender: 6 }]
+    assert !facts.sweep.Lasting.is_sound(WarOverview { groups: [FoundGroup { first: [5], second: [6], relations: [] }], sights: named, ..WarOverview.nothing() }, 100, 200)
     assert looks_of(once) == [(100, ["100.0"]), (120, ["100.0"])]
     // Something moved at 123 and at 125. By the second time the wars are what they were.
     let again = two_fronts([(1u64 << 23) | (1u64 << 25)])

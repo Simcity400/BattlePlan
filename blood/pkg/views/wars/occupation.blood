@@ -120,14 +120,33 @@ priv fn nobodys_bar(answer: facts.kit.Answer, shown: [u32], slots: [u64]) -> Opt
     .Some(bar)
 }
 
-/// Whose states are shown; nothing for all of them.
-priv fn occupied_scope(options: views.shared.Options) -> Option<views.shared.CountryScope> fails { views.shared.Fault } {
+/// Whose states are shown.
+priv fn occupied_scope(options: views.shared.Options) -> views.shared.CountryScope fails { views.shared.Fault } {
     if options.toggle(views.shared.ONE_COUNTRY) {
         let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
-        return .Some(.One(tag.to_owned()))
+        return .One(tag.to_owned())
     }
     let chosen = options.countries(views.shared.COUNTRIES)
-    if chosen.is_empty() { .None } else { .Some(.Among(chosen.to_vec())) }
+    if chosen.is_empty() { .Every } else { .Among(chosen.to_vec()) }
+}
+/// Whether a state is one of theirs: one that they occupy or, with `is_by_occupied`, one that resists for them.
+priv fn is_state_of(on: views.shared.Ground, scope: views.shared.CountryScope, state: facts.wars.OccupiedRow, is_by_occupied: bool) -> bool {
+    if scope == .Every { return true }
+    let slot = if is_by_occupied { state.occupied } else { state.occupier }
+    if slot is .Some(own) && on.world.key(own) is .Some(key) { scope.holds(key) } else { false }
+}
+/// What the hover card says of a state besides, in the forms of the Rust app: "+0.12 PP/Day", "85.5%". `row`: its place in the answer and
+/// among the names.
+priv fn occupied_tips(answer: facts.kit.Answer, names: facts.kit.Names, row: u64) -> Vec<widget.table.TipLine> {
+    let speed: value.format.Format = .Number(value.format.NumberFormat { decimals: 5, signed: true, unit: .Some("PP/Day") })
+    let figures: Vec<(str, u64, value.format.Format)> = [
+        ("Resistance Speed", facts.wars.OCCUPIED_RESISTANCE_SPEED, speed.clone()), ("Compliance Speed", facts.wars.OCCUPIED_COMPLIANCE_SPEED, speed)
+        ("Required Manpower", facts.wars.OCCUPIED_REQUIRED_MANPOWER, .Integer), ("Assigned Manpower", facts.wars.OCCUPIED_ASSIGNED_MANPOWER, .Integer)
+        ("Garrison Strength", facts.wars.OCCUPIED_GARRISON_STRENGTH, .Percent2)
+    ]
+    let lines: Vec<widget.table.TipLine> = [widget.table.TipLine.amount(own.0, answer.figure(own.1, row), own.2) for own in figures]
+    if names.texts[facts.wars.OCCUPIED_COUNTRY][row] is .Some(country) { lines.push(widget.table.TipLine.words("Occupied Country", country)) }
+    lines
 }
 priv const NO_OCCUPIED_STATES: str = "No Occupied States"
 fn occupied_states(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
@@ -137,22 +156,23 @@ fn occupied_states(options: views.shared.Options, on: views.shared.Ground, mut w
         columns: [
             views.shared.TableColumn { shown: .Who { name: "owner", art: "owner-art" } }, views.shared.TableColumn { shown: .Who { name: "occupier", art: "occupier-art" }, is_identity: true }
             views.shared.TableColumn { shown: .Percent { key: "resistance", decimals: 0 }, tone: .Some(.Warning) }, views.shared.TableColumn { shown: .Percent { key: "compliance", decimals: 2 }, tone: .Some(.Accent) }
-            views.shared.TableColumn { shown: .Words("law") }, views.shared.TableColumn { shown: .Plain("garrison") }
+            views.shared.TableColumn { shown: .Words("law") }, views.shared.TableColumn { shown: .Plain("garrison"), format: .Some(.Amount) }
         ]
         sort: .Some(("resistance", .Descending)), absent: "The recording holds no figure for this state at this hour.", empty: NO_OCCUPIED_STATES.clone(), noun: .Some(("State", "States")), every_bar: true
-        tips: ["resistance-speed", "compliance-speed", "required-manpower", "assigned-manpower", "garrison-strength", "occupied"]
     }
     let table = views.shared.table_of(on, options, look, 0, mut work)?
-    let .Some(whose) = scope else { return table }
-    // The table has a row for each of the answer's, in their order.
-    work.has_countries(on)
+    let every = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    if scope != .Every { work.has_countries(on) }
     let answer = work.answer(0)?
     let is_by_occupied = options.choice(ROLE) == OCCUPIED
     let rows: Vec<widget.table.Row> = []
+    // The table has a row for each of the answer's, in their order.
     for row in 0..table.rows.len() {
-        let state = facts.wars.occupied_row(answer, row)
-        let slot = if is_by_occupied { state.occupied } else { state.occupier }
-        if slot is .Some(own) && on.world.key(own) is .Some(key) { if whose.holds(key) { rows.push(table.rows[row].clone()) } }
+        if !is_state_of(on, scope, facts.wars.occupied_row(answer, row), is_by_occupied) { continue }
+        let line = table.rows[row].clone()
+        line.info.tips = occupied_tips(answer, names, row)
+        rows.push(move line)
     }
     let spec = table.spec.clone()
     if rows.is_empty() { spec.empty = .Some(widget.table.NoRows { message: NO_OCCUPIED_STATES.clone() }) }

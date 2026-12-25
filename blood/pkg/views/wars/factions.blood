@@ -1,10 +1,18 @@
 /// One faction: its goals, and what its members put together. Which faction it is, is chosen or follows the country in the header.
 namespace views.wars
 
+/// Why nobody can say in which faction the country is: its tag has several members, or it may be one that could not be placed.
+const SEVERAL_MEMBERS: str = "More than one member of a faction has this tag"
+const FACTION_NOT_KNOWN: str = "Whether this country is in a faction is not known at this hour"
 /// The faction that a widget shows before somebody chooses: that of the country, or the one with the most members.
-fn leading_faction(leading: views.shared.Leading) -> views.shared.Leads {
-    let keys = leading.choices.answer.keys.view_of()
-    for row in 0..keys.len() { if leading.slots.any({ slot => slot == keys[row].high.to_u32() }) { return .Rows([row.to_u32()]) } }
+fn leading_faction(leading: views.shared.Leading) -> views.shared.Leads { lead_among(leading.choices.answer, leading.slots) }
+/// `slots`: those of the countries that have the tag.
+fn lead_among(answer: facts.kit.Answer, slots: [u32]) -> views.shared.Leads {
+    let own = member_rows(answer, slots)
+    if own.len() > 1 { return .Absent(SEVERAL_MEMBERS.clone()) }
+    if own.len() == 1 { return .Rows(own) }
+    if answer.population.refused is .Some(_) { return .Absent(FACTION_NOT_KNOWN.clone()) }
+    let keys = answer.keys.view_of()
     let sizes: Map<u64, u64> = Map.new()
     for key in keys { sizes.insert(key.low, (sizes.get_cloned(key.low) ?? 0) + 1) }
     // Of two of one size the one whose key is the first as a text.
@@ -18,11 +26,26 @@ fn leading_faction(leading: views.shared.Leading) -> views.shared.Leads {
     }
     if best is .Some(row) { .Rows([row.to_u32()]) } else { .Absent("Not in a faction at this date") }
 }
+/// The rows of the members that stand in these slots.
+priv fn member_rows(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if slots.any({ slot => slot == answer.keys[row].high.to_u32() })] }
+/// The two sides of a civil war can both be in factions: "GER is held by 2 countries at this hour (GER#1, GER#77); choose one of them".
+priv fn several_members(options: views.shared.Options, on: views.shared.Ground, answer: facts.kit.Answer) -> str {
+    let tag: str = if options.country(views.shared.COUNTRY) is .Some(own) { own.to_owned() } else { "" }
+    let keys: Vec<str> = [views.shared.country_row_key(on.world, answer.keys[row.to_u64()].high.to_u32()) for row in member_rows(answer, on.world.slots(tag))]
+    "$tag is held by ${keys.len()} countries at this hour (${std.text.join(keys, ", ")}); choose one of them"
+}
 /// The faction that is shown. `flag`: that of its leader.
 priv struct OwnFaction { number: u64, key: str, name: value.Value<value.Text>, flag: Option<value.Art> }
 /// Question 1 has the members of all factions.
 priv fn own_faction(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> OwnFaction needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    let picked = views.shared.picked_one(on, options, faction_option(), 1, mut work)?
+    let picked = match views.shared.picked_or_absent(on, options, faction_option(), 1, mut work)? {
+        .Row(own) => own
+        .Absent(why) => {
+            if why == SEVERAL_MEMBERS { fail views.shared.not_recorded(several_members(options, on, work.answer(1)?)) }
+            if why == FACTION_NOT_KNOWN { fail views.shared.not_recorded(why) }
+            fail views.shared.none_here(faction_option())
+        }
+    }
     let names = views.shared.Work.names(on, mut work, 1, [picked.row])?
     let .Some(number) = facts.shared.faction_of_key(picked.key) else { fail views.shared.none_here(faction_option()) }
     OwnFaction { number, key: picked.key.clone(), name: picked.label.clone(), flag: names.arts[facts.wars.FACTIONS_LEADER_FLAG][0].clone() }

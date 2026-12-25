@@ -79,7 +79,7 @@ impl facts.sweep.Lasting for WarOverview {
         let falls: Vec<i32> = [fall.hour for fall in found.falls]
         facts.sweep.in_hours(scenes, first, through) && facts.sweep.in_hours(notes, first, through) && facts.sweep.in_hours(falls, first, through)
             && found.groups.all({ group => group.relations.all({ at => at.to_u64() < relations }) })
-            && found.sights.all({ sight => sight.group.to_u64() < groups && (sight.named ?? 0).to_u64() < std.num.max(relations, 1) })
+            && found.sights.all({ sight => sight.group.to_u64() < groups && (sight.named is .None || (sight.named ?? 0).to_u64() < relations) })
             && found.scenes.all({ scene => scene.sights.all({ at => at.to_u64() < sights }) })
             && found.notes.all({ note => note.sight.to_u64() < sights && note.shares.to_u64() + found.members_of(note.sight) <= shares && note.operands.is_sound() })
             && found.shares.all({ share => share.tag.to_u64() < texts && (share.unknown ?? 0).to_u64() < texts })

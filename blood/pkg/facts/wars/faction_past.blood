@@ -93,7 +93,7 @@ impl facts.sweep.Lasting for FactionNames {
     fn version() -> u32 { 1 }
     fn is_sound(found: FactionNames, first: i32, through: i32) -> bool {
         let hours: Vec<i32> = [name.hour for name in found.names]
-        facts.sweep.in_hours(hours, first, through) && found.names.all({ name => name.kind <= UNREAD_WORDS && (name.text is .Some(_)) == needs_text(name.kind) && (name.text ?? 0).to_u64() < std.num.max(found.texts.len(), 1) })
+        facts.sweep.in_hours(hours, first, through) && found.names.all({ name => name.kind <= UNREAD_WORDS && (name.text is .Some(_)) == needs_text(name.kind) && (name.text is .None || (name.text ?? 0).to_u64() < found.texts.len()) })
     }
     fn memory(found: FactionNames) -> u64 { facts.sweep.list_bytes(found.names) + facts.sweep.texts_bytes(found.texts) }
 }
