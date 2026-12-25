@@ -729,7 +729,7 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 46
+[# asked by no Rust test] 48
 cameras/failure-details | cameras | script | cameras/failure-details | waits for ours
 cameras/loading | cameras | script | cameras/loading | waits for ours
 cameras/pop-out | cameras | script | cameras/pop-out | waits for ours
@@ -749,7 +749,9 @@ commands/session-refused | commands | script | commands/session-refused | passes
 commands/window-folder | commands | script | commands/window-folder | waits for ours
 data-states/every-dataset-of-old-ones | data-states | script | data-states/every-dataset-of-old-ones | waits for ours
 data-states/formats | data-states | script | data-states/formats | waits for ours
+data-states/save-upgrade | data-states | script | data-states/save-upgrade | waits for ours
 designer-behaviour/design-arrows | designer-behaviour | script | designer-behaviour/design-arrows | waits for ours
+export/finish-failed | export | script | export/finish-failed | waits for ours
 export/map-dialog-and-command | export | script | export/map-dialog-and-command | waits for ours
 export/on-screen | export | script | export/on-screen | waits for ours
 export/presets | export | script | export/presets | waits for ours

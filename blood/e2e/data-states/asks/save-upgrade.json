@@ -1,0 +1,23 @@
+{
+ "about": "Opening an older format-6 recording upgrades its analytics into viewer/form-cache so form-backed widgets render and stay upgraded across restarts; when the cache path cannot be written the widget reports not-up-to-date instead",
+ "from": [],
+ "recordings": {"six": "fixture6"},
+ "steps": [
+  {"pages": {"fixture": ["land-battles/default"]}},
+  {"write": "$(config)/viewer/form-cache", "text": "blocked"},
+  {"play": [{"opened": "$(six)"}, {"settled": "blocked"}],
+   "so": [
+    "widget(blocked, 1).body == 'not-up-to-date'",
+    "'could not be updated' in widget(blocked, 1).reason"]},
+  {"delete": "$(config)/viewer/form-cache"},
+  {"play": [{"opened": "$(six)"}, {"settled": "upgraded"}],
+   "so": [
+    "widget(upgraded, 1).body in ('picture', 'empty')",
+    "widget(upgraded, 1).reason is None",
+    "exists(config + '/viewer/form-cache') and len(listing(config + '/viewer/form-cache')) > 0"]},
+  {"play": [{"opened": "$(six)"}, {"settled": "restarted"}],
+   "so": [
+    "widget(restarted, 1).body in ('picture', 'empty')",
+    "widget(restarted, 1).reason is None"]}
+ ]
+}

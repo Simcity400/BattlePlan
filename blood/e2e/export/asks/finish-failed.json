@@ -1,0 +1,17 @@
+{
+ "about": "On Linux, when Open or Show In Folder is pressed on a finished export with an empty PATH so neither dbus-send nor xdg-open can start, no external window opens and BattlePlan posts the failure notice for each",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "only": "linux",
+ "steps": [
+  {"folder": "$(run)/empty"},
+  {"pages": {"alpha": ["factories/race"]}},
+  {"play": [{"opened": "$(campaign)"}, 2, {"app": {"ExportOf": {"Page": "alpha"}}}, 10, {"press": "Picture"}, 6, {"app": {"Export": {"Destination": "$(run)/done.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 4, {"snapshot": "done_view"}, {"press": "Open"}, 1, "settle", 4, {"snapshot": "after_open"}, {"press": "Show In Folder"}, 1, "settle", 4, {"snapshot": "after_reveal"}], "env": {"PATH": "$(run)/empty"}, "points": true,
+   "so": [
+    "done_view.app.export.state == 'done' and exists(run + '/done.png')",
+    "on(done_view, 'Open') and on(done_view, 'Copy File') and on(done_view, 'Show In Folder')",
+    "any('could not be opened' in line for line in notices(after_open))",
+    "any('could not be shown' in line for line in notices(after_reveal))"]}
+ ]
+}
