@@ -80,8 +80,9 @@ priv fn a_marker(mut g: Given) -> widget.chart.ChartMarker {
     let art = g.maybe_art()
     widget.chart.ChartMarker { key, hour, title, detail, art, paint: g.maybe_paint() }
 }
-priv fn read_chart(mut g: Given) -> widget.chart.TimeChart {
-    let history = draw.marks.Stamp { bits: g.number() }
+/// What a chart is made of, and the name of its history.
+priv fn read_draft(mut g: Given) -> (widget.chart.ChartDraft, u64) {
+    let history = g.number()
     let origin = g.int().to_i32()
     let hour = g.int().to_i32()
     let form: widget.chart.Form = match g.word() { "Lines" => .Lines, "Stacked" => .Stacked, _ => .Share }
@@ -125,9 +126,5 @@ priv fn read_chart(mut g: Given) -> widget.chart.TimeChart {
     let gaps = g.all({ mut g => a_dark_span(mut g) })
     let marker_gaps = g.all({ mut g => a_dark_span(mut g) })
     let markers = g.all({ mut g => a_marker(mut g) })
-    let draft = widget.chart.ChartDraft { origin, hour, spec: s, lines, markers, gaps, marker_gaps, facts }
-    match (try widget.chart.TimeChart.of(move draft, history)) {
-        .Ok(chart) => chart
-        .Err(refused) => { assert refused.why == ""; read_chart(mut g) }
-    }
+    (widget.chart.ChartDraft { origin, hour, spec: s, lines, markers, gaps, marker_gaps, facts }, history)
 }

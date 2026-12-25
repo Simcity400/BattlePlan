@@ -168,7 +168,7 @@ pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp {
 /// what it showed is gone. Where nothing has changed since the last time it does nothing.
 pub fn Given.tell(given: Given, mut state: State, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
     if to.data is .Some(_) && state.told.stamp == told_stamp(given, state, to, cx) { return }
-    if state.follow(given.now) { widget.family.forget_list(mut w) }
+    if state.follow(given.now) { w.forget_list() }
     to.data = .Some(given.picture(state))
     to.foot = given.now.foot(state, w.body_cx(to, cx))
     to.frame.back = given.now.drill(state)

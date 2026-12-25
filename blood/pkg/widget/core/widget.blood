@@ -585,6 +585,13 @@ priv fn note_scrolled(mut w: Widget) {
     let .Some(from) = std.mem.replace(mut w.scrolled_from, .None) else { return }
     if from.0 != w.list.scroll.at() || from.1 != w.list.scroll.target() { w.is_at_once = true }
 }
+/// Forgets what the list had: its place, what it pointed at and the row of the keyboard. No input has scrolled it then, so what the last
+/// one did is noted before.
+pub fn Widget.forget_list(mut w: Widget) {
+    note_scrolled(mut w)
+    if w.list != (ListState {}) { w.kept.is_due = true }
+    w.list = ListState {}
+}
 /// A list was scrolled: the next build shows it at once.
 priv fn show_scrolled(mut w: Widget) {
     w.kept.is_due = true

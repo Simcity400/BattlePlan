@@ -266,7 +266,7 @@ test "a wheel right after the Escape that leaves an overflowing cell lets depart
         for input in inputs { if page.laid is .Some(l) { let _ = obey_matrix(mut page.w, mut page.state, page.own, l, input) } }
         assert page.state.opened is .None && page.w.list == widget.core.ListState {} && !page.w.is_at_once
         page.own.tell(mut page.state, mut page.w, mut page.given, kit.cx())
-        build_matrix(mut page.w, page.given, page.own, mut page.state, mut page.laid, draw.marks.Fades { enter: 0.2, exit: 0.2 }, kit.cx(), kit.design)
+        build_matrix(mut page.w, page.given, page.own, mut page.state, mut page.laid, draw.marks.Fades { enter: 0.0, exit: 0.2 }, kit.cx(), kit.design)
         let _ = page.w.step(page.given, widget.core.FrameTime { dt: 0.05, fraction: 0.0, interval: std.f32.INFINITY, playing: false, reduced: false, reset: false }, kit.cx())
         assert !page.w.kept.sheet.is_settled()
     }
@@ -318,4 +318,28 @@ test "dragging a row and dragging the column with the same key give different pi
     let column = State.new()
     column.drag = .Some(Drag { key: "c0", is_column: true, from, at: to, grab: 4.0, is_moved: true })
     assert own.picture(row) != own.picture(column)
+}
+test "a cell that a page opens fades in, also where the matrix was scrolled before" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let own = countries(40)
+        own.spec.drill = .Some(CellDrill { title: "t", noun: "n", unit: "u" })
+        let page = Page.of(own)
+        page.show(kit)
+        page.rest(kit)
+        let at = draw.marks.Point { x: 100.0, y: 100.0 }
+        if page.laid is .Some(l) { let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Wheel { at, by: draw.marks.Point { x: 0.0, y: 60.0 }, step: .Free }) }
+        page.show(kit)
+        page.rest(kit)
+        page.show(kit)
+        assert page.w.list.scroll.at() > 0.0 && !page.w.is_at_once
+        // The pointer rests on it, which the family is told as an input like any other.
+        if page.laid is .Some(l) { let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Move { at, over: .None }) }
+        root_matrix(mut page.w, mut page.state, ["r:c0", "c:c1"])
+        assert page.state.opened is .Some(_) && page.w.list.scroll.at() == 0.0
+        page.own.tell(mut page.state, mut page.w, mut page.given, kit.cx())
+        build_matrix(mut page.w, page.given, page.own, mut page.state, mut page.laid, draw.marks.Fades { enter: 0.0, exit: 0.2 }, kit.cx(), kit.design)
+        let _ = page.w.step(page.given, widget.core.FrameTime { dt: 0.05, fraction: 0.0, interval: std.f32.INFINITY, playing: false, reduced: false, reset: false }, kit.cx())
+        assert !page.w.kept.sheet.is_settled()
+    }
 }

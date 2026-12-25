@@ -164,11 +164,11 @@ priv fn check_reading(spec: ChartSpec, gaps: [DarkSpan], key: value.RowKey, hour
     if pair_at(spec.partly, hour) is .Some(_) { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading", key) }
 }
 priv fn in_step_spans(existing: [DarkSpan], end_open: Option<i32>, added: [DarkSpan], hour: i32) -> bool {
-    if span_at(existing, hour) is .Some(i) {
-        if i + 1 == existing.len() { if end_open is .Some(end) { return hour <= end } }
-        return true
-    }
-    span_at(added, hour) is .Some(_)
+    if span_at(added, hour) is .Some(_) { return true }
+    let .Some(i) = span_at(existing, hour) else { return false }
+    // The last one may end with this step.
+    if i + 1 == existing.len() { if end_open is .Some(end) { return hour <= end } }
+    true
 }
 priv fn check_reading_step(spec: ChartSpec, existing: [DarkSpan], gap_end: Option<i32>, added: [DarkSpan], key: value.RowKey, hour: i32, figure: value.Value<value.number.Fixed>) fails { ChartRefused } {
     if spec.format is .Share && !is_a_share(figure) { fail refused_at("series ${quoted(key)} has a reading at hour $hour that a share cannot show: a share lies between zero and one", key) }

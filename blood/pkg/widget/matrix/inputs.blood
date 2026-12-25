@@ -48,7 +48,7 @@ pub const ORDER_OPTION: str = "countryOrder"
 pub fn leave_matrix(mut w: widget.core.Widget, mut state: State) {
     if state.is_root { return }
     leave_cell(mut state)
-    widget.family.forget_list(mut w)
+    w.forget_list()
 }
 /// Obeys an input. What it asks of the page is answered.
 pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input) -> Vec<widget.family.Intent> {
