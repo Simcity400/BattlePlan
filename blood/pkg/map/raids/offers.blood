@@ -153,22 +153,18 @@ priv fn OfferRoom.fill(mut room: OfferRoom, on: record.file.Recording, kept: rec
         if !has_ways { room.ways.forget_recorded() }
     }
     let links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([])
-    // What is lent stands in names of its own: a build refuses it where it is made and handed over in one line with `return`.
     let now = still.hour(room.frame)
     let facts = LaunchHour.read(now, out.country, mut e)
-    let unsaid = ""
-    if !is_walked {
-        let given = LaunchGiven { facts, walks: .None, no_walks: unsaid }
-        let is_done = put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
-        return is_done
-    }
-    let moves = map.reads.moves.Moves.read(room.frame, links, scripts, ways) catch { record.Invalid { why } => {
-        let given = LaunchGiven { facts, walks: .None, no_walks: why }
-        let is_done = put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
-        return is_done
-    } }
-    let given = LaunchGiven { facts, walks: .Some(moves), no_walks: unsaid }
-    put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+    if !is_walked { return put_without_ways(facts, "", mut e, mut room.ways, room.kinds, judged, stop, mut out) }
+    let moves = map.reads.moves.Moves.read(room.frame, links, scripts, ways) catch { record.Invalid { why } => return put_without_ways(facts, why, mut e, mut room.ways, room.kinds, judged, stop, mut out) }
+    put_with_ways(facts, moves, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+}
+// Two functions and no `LaunchGiven` above: a build ends a name behind its last use in a branch, also while something made there still borrows from it.
+priv fn put_without_ways(facts: LaunchHour, why: str, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
+    put_provinces(LaunchGiven { facts, walks: .None, no_walks: why }, mut e, mut ways, kinds, judged, stop, mut out)
+}
+priv fn put_with_ways(facts: LaunchHour, moves: map.reads.moves.Moves, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
+    put_provinces(LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, mut e, mut ways, kinds, judged, stop, mut out)
 }
 fn movement_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementMap> from { basis } {
     let own = basis.movement() catch { _ => return .None }
