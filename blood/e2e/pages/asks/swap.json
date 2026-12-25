@@ -1,0 +1,20 @@
+{
+ "about": "Dragged past the middle of another widget the two change places, and Undo puts the row back",
+ "from": ["acceptance.rs dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 18], "points": true,
+   "so": [
+    "probe = it",
+    "place = lambda number: box(probe, 'Move or Resize “' + widget(probe, number).name + '”')",
+    "x = place(1)[0] + 90",
+    "y = place(1)[1] + 22",
+    "pitch = place(2)[0] - place(1)[0]"]},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 18], {"down": "$([x, y])"}, 1, {"move": "$([x + pitch // 2, y])"}, 18, {"move": "$([x + pitch // 2 + 1, y])"}, 18, {"snapshot": "threshold"}, {"move": "$([x + pitch, y])"}, 18, {"up": "$([x + pitch, y])"}, 18, {"snapshot": "swapped"}, {"key": "ctrl+Z"}, 18, {"snapshot": "undone"}, {"key": "ctrl+shift+Z"}, 18], "points": true,
+   "so": [
+    "widget(threshold, 2).shown == widget(probe, 2).shown",
+    "entry(it, 1).cell == entry(probe, 2).cell and entry(it, 2).cell == entry(probe, 1).cell and entry(it, 4).cell == entry(probe, 4).cell",
+    "swapped.app.page == it.app.page and undone.app.page == probe.app.page"]}
+ ]
+}

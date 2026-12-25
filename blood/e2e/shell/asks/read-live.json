@@ -1,0 +1,13 @@
+{
+ "about": "A widget shows the hour under the pointer in the very frame in which the pointer moved",
+ "from": ["acceptance.rs a_widget_read_live_shows_the_hour_under_the_pointer_in_the_frame_the_pointer_moved"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race"]}},
+  {"play": [{"answer-wait": 60000}, {"opened": "$(campaign)"}, "settle", 1, {"drag": {"name": "drag", "sweeps": [24], "seconds": 30}}],
+   "so": [
+    "report.drag.widgetFrames == 48",
+    "all(sweep.exact == sweep.widgetFrames for sweep in report.drag.sweeps)",
+    "widget(it, 1).body == 'picture'"]}
+ ]
+}

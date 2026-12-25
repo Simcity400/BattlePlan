@@ -1,0 +1,7 @@
+{
+ "about": "A run whose last turns could not be drawn ends well, and those turns still took the press",
+ "from": ["acceptance.rs a_run_whose_last_turns_have_no_surface_ends_cleanly"],
+ "steps": [
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], 1, {"draw": false}, {"press": "Settings"}, 3], "so": ["'Settings' in str(it.app.location)"]}
+ ]
+}

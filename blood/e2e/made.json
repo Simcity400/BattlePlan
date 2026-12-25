@@ -43,5 +43,41 @@
  },
  "campaign-outside": {
   "by": "common::cached_fixture_recording(path, b\"campaign-outside\", 48)"
+ },
+ "half-day": {
+  "by": "common::cached_fixture_recording(path, dashboard_base::test_fixtures::CAMPAIGN, 12)"
+ },
+ "score": {
+  "by": "common::rich::recording(path, b\"legend-toggle\")"
+ },
+ "crossing": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with(..), with the rows of acceptance.rs a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is"
+ },
+ "many-lines": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with(..), with the rows of acceptance.rs hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_place"
+ },
+ "compared": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(24..60, 0)])"
+ },
+ "compared-twice": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(24..60, 0), (70..96, 1)])"
+ },
+ "compared-long": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(24..96, 0)])"
+ },
+ "compared-whole": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"compared-campaign\", &[(0..96, 0)])"
+ },
+ "player-first": {
+  "by": "common::player_campaign(path, dashboard_base::test_fixtures::CAMPAIGN, \"1936.1.1\", 701)"
+ },
+ "player-late": {
+  "by": "common::player_campaign(path, b\"compared-campaign\", \"1939.4.14\", 801)"
+ },
+ "twin-one": {
+  "by": "common::cached_fixture_recording(path, .., 48), the first of the pair of campaigns that acceptance.rs equal_size_and_mtime_keep_campaign_notes_separate finds: two of them with files of the same length"
+ },
+ "twin-other": {
+  "by": "common::cached_fixture_recording(path, .., 48), the second of that pair"
  }
 }

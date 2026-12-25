@@ -30,6 +30,10 @@ recordings by their names (each is a fresh copy in `run`), and
 
 A field that is named like something every Python dict or the language has, `class`, `items`, `values`, is written it["values"].
 
+What a run without a window wrote down is read with the functions of shown.py: widget(SEEN, 1), box(SEEN, "Settings"), changed(..).
+`config` is the folder of the app's own documents in `run`. `defaults` is defaults.json, what a fresh profile holds: its settings, its
+layouts, the views of each category, their titles, and for every view the placement it starts with; the Rust program wrote it once (--defaults).
+
 The other steps:
 
     {"each": [WORDS, ...], "so": [...]}               every one of these commands with the same expectations
@@ -37,6 +41,16 @@ The other steps:
     {"check": [...]}                                  expressions only
     {"write": PATH, "text" | "json" | "hex": ...}     {"copy": [FROM, TO]}  {"folder": PATH}  {"delete": PATH}
     {"patch": PATH, "at": N, "hex": ...}              bytes in a file replaced; {"cut": PATH, "to": N} makes it shorter
+    {"rename": [FROM, TO]}  {"link": [AT, TARGET]}    a link to a folder, or a second name of a file
+    {"date": PATH, "to": SECONDS}                     when it was last changed
+    {"fresh": NAME}                                   from here on `config` lies in a data folder of this name, and runs use that one
+    {"settings": {...}}                               writes the app's settings: this document, or $(changed(defaults.settings, ..))
+    {"pages": {PAGE: [WIDGETS], ...}}                 writes the app's pages, the first one shown and each called after its id. A widget
+                                                      is "KIND/VIEW" as it starts, or {"view": "KIND/VIEW", "cell": [X, Y, W, H], ..}
+                                                      with what is different; it gets the next number and the next of three columns;
+                                                      "called" gives it the name of a view that the app doesn't have.
+                                                      For [WIDGETS] stand "usual", "stacked" and "tall" too, the pages of acceptance.rs.
+                                                      "alignment": how the campaigns of the first page lie on each other
     {"hold": PATH, "share": "read" | "none"}          another program has the file open; {"release": PATH}
     {"begin": WORDS, "as": NAME}                      a command that goes on beside the next steps
     {"ended": NAME, "so": [...]}                      waits for its answer
@@ -49,9 +63,22 @@ The other steps:
     {"answer": NAME, "so": [...]}                     the next message: `it` is the whole message, `told` the envelope of a tool's answer
     {"close": NAME}                                   ends its input; the program has to end well
     {"play": [STEPS], "with": [...], "size": "1280x800", "as": NAME, "ends": 0, "so": [...]}
-                                                      a run without a window with --script. {"snapshot": NAME} and {"shot": NAME} take a bare
-                                                      name; a snapshot is NAME in later expressions, a picture NAME.png in `run`. The
-                                                      last snapshot is `it` and the value named by "as"
+                                                      a run without a window with --script. The last snapshot is `it` and the value named
+                                                      by "as", `said` what the program said beside it, `report` what its steps measured. "ends"
+                                                      is 1 for a run that has to fail and null where both will do.
+                                                      "points": true has a point for a pixel; "window": true opens a real window;
+                                                      "profile": [CONFIG, LOCAL] stands for a data folder; "env": {NAME: VALUE} for what
+                                                      the program finds in its environment, "end": PATH for the last snapshot
+    {"play": [...], "beside": NAME}                   goes on beside the next steps: {"hears": NAME, "line": TEXT} waits for what it says,
+                                                      {"nudge": NAME} answers its "wait-input", {"played": NAME, "so": [...]} waits for its end
+
+A step of "play" is one of the program's own (crates/app-runtime/src/script.rs), or shorter:
+
+    12  {"seek": HOUR}  {"key": "ctrl+shift+Z"}       twelve frames of a sixtieth of a second; the hour; a key
+    {"opened": RECORDING}                             loads it, shows Analytics and waits until everything has its picture
+    {"snapshot": NAME}  {"shot": NAME}                a bare name: NAME in later expressions, NAME.png in `run`
+    {"settled": NAME}  {"pictured": NAME}             the snapshot once nothing is left to do, or once the finished picture stands
+    {"click" | "down" | "up" | "move": [X, Y]}        {"wheel": [X, Y, DY]}  {"fill": [FIELD, TEXT]} types a text over the field's own
 
 "recordings" names either a recording of blood/parity/inputs.toml or one of blood/e2e/made.json, which the Rust side writes with the
 tests' own functions. "drawn": true draws; without it a session keeps its state and draws nothing, as in the Rust tests. "only":
@@ -75,8 +102,11 @@ import threading
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
+import shown
+
 SCRIPTS = ROOT / "blood" / "e2e"
 MADE = SCRIPTS / "made.json"
+DEFAULTS = SCRIPTS / "defaults.json"
 TRIES = 300
 ANSWERS_WITHIN = 60
 MINUTES = 15
@@ -84,10 +114,26 @@ CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcon
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
 SPREAD = re.compile(r"\$\*\((.+)\)")
 PLACE = re.compile(r"\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
+GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report"}
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
            "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so"},
+           "rename": set(), "link": set(), "fresh": set(), "date": {"to"}, "settings": set(), "pages": {"alignment"},
            "crash": set(), "serve": {"words"}, "tell": {"message", "line", "hex", "bare", "answered"}, "answer": {"so"}, "close": set(),
-           "play": {"with", "size", "as", "ends", "so"}}
+           "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
+           "hears": {"line"}, "nudge": set(), "played": {"so"}}
+PLAYED = {"app", "frames", "wait", "settle", "release-caches", "shot", "popout-shot", "snapshot", "hide", "unhide", "device-lost", "popout-lost", "click", "key", "text",
+          "press", "a11y-click", "focus", "scheme", "retry-widget", "hold-files", "hold-pool", "hold-saves", "hold-previews", "hold-map", "release-map", "until-map",
+          "slow-map-reads", "scratch", "os-click", "rename", "replace-on-open", "finish-budget", "answer-wait", "say", "wait-input", "release-pool", "release-saves",
+          "fail-writes", "unconfirm-writes", "release-files", "resize", "wheel", "until", "rest-until", "until-snapshot", "down", "up", "leave", "timeout", "fail-jobs",
+          "scramble", "move", "down-on", "move-by", "up-here", "draw", "full-screen", "measure", "lap", "until-pictured", "seeks", "drag", "play", "startup-report",
+          "export-scrub", "interactions", "map-interactions", "storm", "catalogue", "surfaced", "seek", "opened", "settled", "pictured", "fill"}
+USUAL = ("army-size/lines", "army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/lines", "factories/mix", "factories/race")
+PAGES = {"usual": USUAL, "stacked": [{"view": view, "cell": ["0", 8 * at, "1", 8]} for at, view in enumerate(USUAL)],
+         "tall": [{"view": USUAL[0], "cell": ["0", 10 * at, "1", 10]} for at in range(12)]}
+STAGES = ("battleplan: headless run started", "battleplan: device ready", "battleplan: shell ready")
+APP = "BattlePlan" if os.name == "nt" else "battleplan"
+POINTS = str(round(1 / shown.INTERFACE, 7))
+FRAME = 1 / 60
 HEAD = {"about", "from", "recordings", "session", "drawn", "only", "steps"}
 
 
@@ -99,6 +145,8 @@ class Fields(dict):
     """A JSON object whose fields are attributes; one that is missing is None."""
 
     def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
         return self.get(name)
 
 
@@ -126,7 +174,7 @@ def size_of(path):
     return list(struct.unpack(">II", head[16:24]))
 
 
-FUNCTIONS = {"one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of,
+FUNCTIONS = {**shown.FUNCTIONS, "one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of,
              "exists": lambda path: Path(path).exists(), "text": lambda path: Path(path).read_text(encoding="utf-8"),
              "raw": lambda path: Path(path).read_bytes(), "modified": lambda path: Path(path).stat().st_mtime_ns, "read_json": lambda path: fields(json.loads(Path(path).read_text(encoding="utf-8"))),
              "parsed": lambda said: fields(json.loads(said)), "printed": lambda value: json.dumps(value, indent=2, ensure_ascii=False),
@@ -134,7 +182,7 @@ FUNCTIONS = {"one": one, "has": lambda elements, **wanted: bool(chosen(elements,
              "below": lambda path: sorted(part.relative_to(path).as_posix() for part in Path(path).rglob("*") if part.is_file()), "listing": lambda path: sorted(part.name for part in Path(path).iterdir()),
              "same_path": lambda a, b: a is not None and b is not None and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)),
              "found": lambda pattern, said: re.search(pattern, said or "") is not None,
-             **{part.__name__: part for part in (abs, all, any, bool, float, int, len, list, max, min, range, round, set, sorted, str, sum, zip, enumerate)}}
+             **{part.__name__: part for part in (abs, all, any, bool, float, int, len, list, max, min, range, round, set, sorted, str, sum, tuple, zip, enumerate, isinstance)}}
 
 
 def check_reply(value, schema, defs, at="$"):
@@ -214,9 +262,64 @@ def wrong_words(words, schema):
     return None
 
 
-def expressions(lines):
-    """The expressions among a step's lines, without `fails CODE` and the names they are kept under."""
-    return [KEPT.match(line)[2] if KEPT.match(line) else line for line in lines if not line.startswith("fails ")]
+def frames(count):
+    return {"frames": {"count": count, "dt": FRAME}}
+
+
+def key(combination):
+    *held, name = combination.split("+")
+    return {"key": {"name": name, **{part: True for part in held}}}
+
+
+def played(steps, folder, taken):
+    """The program's own steps for those of a table. `taken` gets the names of the snapshots."""
+    out = []
+    for step in steps:
+        kind, value = next(iter(step.items())) if isinstance(step, dict) else (None, step)
+        more = [step]
+        if isinstance(step, list):
+            more = played(step, folder, taken)
+        elif isinstance(step, int):
+            more = [frames(step)]
+        elif kind == "opened":
+            more = [{"app": {"Load": value}}, "settle", frames(1), {"app": {"Go": "Analytics"}}, frames(1), "settle", frames(1), "settle", frames(1)]
+        elif kind == "seek":
+            more = [{"app": {"Playback": {"Seek": value}}}]
+        elif kind == "key" and isinstance(value, str):
+            more = [key(value)]
+        elif kind in ("click", "down", "up", "move") and isinstance(value, list):
+            more = [{kind: {"x": value[0], "y": value[1]}}]
+        elif kind == "wheel" and isinstance(value, list):
+            more = [{kind: {"x": value[0], "y": value[1], "dy": value[2]}}]
+        elif kind == "fill":
+            more = [{"press": value[0]}, frames(1), key("ctrl+A"), {"text": value[1]}, frames(1), key("Enter")]
+        elif kind == "settled":
+            more = [frames(1), "settle", frames(1), "settle", frames(1), *played([{"snapshot": value}], folder, taken)]
+        elif kind == "pictured":
+            more = [frames(1), "settle", {"until-pictured": {"name": value, "seconds": 10}}, *played([{"snapshot": value}], folder, taken)]
+        elif kind in ("snapshot", "shot", "popout-shot") and value.isidentifier():
+            if kind == "snapshot":
+                taken.append(value)
+            more = [{kind: str(folder / f"{value}.{'json' if kind == 'snapshot' else 'png'}")}]
+        out += more
+    return out
+
+
+def document(pages, alignment, defaults):
+    """The app's document of pages out of a table's."""
+    made = []
+    for name, widgets in pages.items():
+        placed = []
+        for at, widget in enumerate(PAGES[widgets] if isinstance(widgets, str) else widgets):
+            given = {"view": widget} if isinstance(widget, str) else dict(widget)
+            start = shown.copied(defaults["placements"][given.pop("view")])
+            if "called" in given:
+                start["view"] = dict(zip(("kind", "view"), given.pop("called").split("/")))
+            x, y, w, h = given.pop("cell", [("0", "1/3", "2/3")[at % 3], at // 3 * 8, "1/3", 8])
+            options = {**start["options"], **given.pop("options", {})}
+            placed.append({**start, "id": at + 1, "cell": {"x": str(x), "y": y, "w": str(w), "h": h}, **given, "options": {option: value for option, value in options.items() if value is not None}})
+        made.append({"id": name, "label": name.capitalize(), "layouts": [{"id": 1, "placements": placed, **({"alignment": alignment} if alignment and not made else {})}], "current": 1})
+    return {"pages": made, "shown": made[0]["id"], "defaults_version": defaults["layouts"]["defaults_version"]}
 
 
 def texts(value):
@@ -230,15 +333,34 @@ def texts(value):
             yield from texts(part)
 
 
+def free_names(expression):
+    """The names an expression reads and does not bind itself."""
+    inside = list(ast.walk(ast.parse(expression.strip(), mode="eval")))
+    bound = {part.id for part in inside if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)} | {part.arg for part in inside if isinstance(part, ast.arg)}
+    return {part.id for part in inside if isinstance(part, ast.Name)} - bound
+
+
+def snapshots_in(steps):
+    """The names under which a run writes its snapshots down."""
+    for step in steps:
+        if isinstance(step, list):
+            yield from snapshots_in(step)
+        elif isinstance(step, dict) and next(iter(step)) in ("snapshot", "settled", "pictured"):
+            yield next(iter(step.values()))
+
+
 def faults(script, schema):
-    """What is wrong with a table that can be told without running it: a step nobody knows, an expression that can't be read, a command,
-    an argument or a refusal that the schema doesn't have."""
+    """What is wrong with a table that can be told without running it: a step nobody knows, an expression that can't be read or that
+    reads a name nobody gave, a command, an argument or a refusal that the schema doesn't have."""
+    names = GIVEN | FUNCTIONS.keys() | set(script.get("recordings") or ())
     found = [f"it has {name}, which means nothing" for name in script.keys() - HEAD]
     found += [f"it lacks {name}" for name in ("about", "from", "steps") if name not in script]
 
     def look(at, lines, commands):
-        for line in expressions(lines):
-            readable(at, line)
+        for line in (line for line in lines if not line.startswith("fails ")):
+            kept = KEPT.match(line)
+            readable(at, kept[2] if kept else line)
+            names.update([kept[1]] if kept else [])
         refused = next((line[6:].strip() for line in lines if line.startswith("fails ")), None)
         for words in commands:
             trouble = wrong_words(words, schema)
@@ -250,13 +372,16 @@ def faults(script, schema):
 
     def readable(at, line):
         try:
-            ast.parse(line.strip(), mode="eval")
+            found.extend(f"{at}: `{line}` reads {name}, which nothing before it gives" for name in sorted(free_names(line) - names))
         except SyntaxError as trouble:
             found.append(f"{at}: `{line}` can't be read: {trouble.msg}")
 
     def step(at, asked):
-        for said in texts(asked):
-            for place in PLACE.finditer(said):
+        if isinstance(asked, dict):
+            names.update([asked["for"]] if "for" in asked else [])
+            names.update({*snapshots_in(asked["play"]), asked.get("as", "end")} if "play" in asked else [])
+        for said in texts({part: value for part, value in asked.items() if part not in ("so", "check", "do")} if isinstance(asked, dict) else asked[:1]):
+            for place in [whole] if (whole := SPREAD.fullmatch(said)) else PLACE.finditer(said):
                 readable(at, place[1])
         if isinstance(asked, list):
             if not asked or not isinstance(asked[0], list):
@@ -270,6 +395,15 @@ def faults(script, schema):
         if kind == "for":
             for inner, part in enumerate(asked["do"], 1):
                 step(f"{at}.{inner}", part)
+        if kind == "play":
+            steps_known(at, asked["play"])
+
+    def steps_known(at, steps):
+        for asked in steps:
+            if isinstance(asked, list):
+                steps_known(at, asked)
+            elif not isinstance(asked, int) and "$" not in str(asked)[:3] and (len(asked) != 1 or next(iter(asked)) not in PLAYED if isinstance(asked, dict) else asked not in PLAYED):
+                found.append(f"{at}: {asked} is no step of a run")
 
     for at, asked in enumerate(script.get("steps", ()), 1):
         step(f"step {at}", asked)
@@ -335,8 +469,10 @@ class Table:
     def __init__(self, script, program, folder, environment, recording, schema=None):
         self.script, self.program, self.folder = script, program, folder
         self.environment = {**environment, "BATTLEPLAN_BUNDLED_FONTS": "1", **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
-        self.names = {"run": str(folder), "repository": str(ROOT), "windows": os.name == "nt"}
-        self.servers, self.begun, self.holds = {}, {}, {}
+        self.names = {"run": str(folder), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
+        if DEFAULTS.is_file():
+            self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
+        self.servers, self.begun, self.holds, self.beside = {}, {}, {}, {}
         for name, made in (script.get("recordings") or {}).items():
             self.names[name] = str(folder / f"{name}.battleplan")
             shutil.copyfile(recording(made), self.names[name])
@@ -439,6 +575,8 @@ class Table:
                 self.step(step)
             except Wrong as trouble:
                 raise Wrong(f"{at}. {trouble}") from None
+            except (LookupError, TypeError, ValueError, AttributeError, NameError, OSError) as trouble:
+                raise Wrong(f"{at}. {type(trouble).__name__}: {trouble}") from None
 
     def step(self, step):
         if isinstance(step, list):
@@ -489,6 +627,35 @@ class Table:
     def do_cut(self, step):
         path = Path(self.filled(step["cut"]))
         path.write_bytes(path.read_bytes()[:step["to"]])
+
+    def do_rename(self, step):
+        os.rename(*self.filled(step["rename"]))
+
+    def do_link(self, step):
+        at, target = self.filled(step["link"])
+        if not Path(target).is_dir():
+            os.link(target, at)
+        elif os.name == "nt":
+            subprocess.run(["cmd", "/C", "mklink", "/J", at, target], check=True, stdout=subprocess.DEVNULL)
+        else:
+            os.symlink(target, at)
+
+    def do_date(self, step):
+        os.utime(self.filled(step["date"]), (step["to"], step["to"]))
+
+    def do_fresh(self, step):
+        self.names["config"] = str(self.folder / self.filled(step["fresh"]) / APP)
+
+    def store(self, name, version, value):
+        path = Path(self.names["config"]) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": version, "document": value}), encoding="utf-8")
+
+    def do_settings(self, step):
+        self.store("settings.json", 2, self.filled(step["settings"]))
+
+    def do_pages(self, step):
+        self.store("pages.json", 3, document(self.filled(step["pages"]), self.filled(step.get("alignment")), self.names["defaults"]))
 
     def do_hold(self, step):
         path = self.filled(step["hold"])
@@ -541,37 +708,81 @@ class Table:
         self.servers.pop(step["close"]).close()
 
     def do_play(self, step):
-        name = step.get("as", "end")
-        steps, shots = [], []
-        for part in self.filled(step["play"]):
-            taken = part.get("snapshot") if isinstance(part, dict) else None
-            if taken:
-                shots.append(taken)
-                part = {"snapshot": str(self.folder / f"{taken}.json")}
-            elif isinstance(part, dict) and "shot" in part:
-                part = {"shot": str(self.folder / f"{part['shot']}.png")}
-            steps.append(part)
-        script, last = self.folder / "script.json", self.folder / f"{name}.json"
-        script.write_text(json.dumps([{"scratch": str(self.folder)}, *steps]), encoding="utf-8")
+        name, taken = step.get("as", "end"), []
+        asked = {part: self.filled(step[part]) for part in ("profile", "with", "env", "end") if part in step}
+        steps = played(self.filled(step["play"]), self.folder, taken)
+        script, last = self.folder / (f"{step['beside']}.script.json" if "beside" in step else "script.json"), Path(asked.get("end", self.folder / f"{name}.json"))
+        script.write_text(json.dumps([{"scratch": str(self.folder)}, *steps] if "profile" not in step else steps), encoding="utf-8")
         elsewhere = self.folder / "elsewhere"
         elsewhere.mkdir(exist_ok=True)
-        apart = {part: str(elsewhere) for part in ("LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME")}
-        environment = {part: value for part, value in {**self.environment, **apart}.items() if part != "BATTLEPLAN_FORM_CACHE"}
-        words = ["--headless", "--data", str(self.folder / "data"), "--script", str(script), "--snapshot", str(last), "--size", step.get("size", "1280x800"), *map(str, self.filled(step.get("with", [])))]
-        done = subprocess.run([str(self.program), *words], env=environment, cwd=self.folder, capture_output=True, stdin=subprocess.DEVNULL, timeout=MINUTES * 60)
-        said, beside = done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
-        if (done.returncode == 0) != (step.get("ends", 0) == 0):
-            raise Wrong(f"the run without a window ended with {done.returncode}, not {step.get('ends', 0)}: {beside[-2000:]}")
-        for taken in [*shots, *([name] if last.is_file() else [])]:
-            self.names[taken] = fields(json.loads((self.folder / f"{taken}.json").read_text(encoding="utf-8")))
-        self.true(step.get("so", []), f"play {name}", it=self.names.get(name), exit=done.returncode, out=said, err=beside)
+        config, local = asked.get("profile", [str(elsewhere)] * 2)
+        apart = {"APPDATA": config, "XDG_CONFIG_HOME": config, "LOCALAPPDATA": local, "XDG_DATA_HOME": local, "XDG_CACHE_HOME": local}
+        window = step.get("window", False)
+        environment = {part: value for part, value in {**self.environment, **apart, **asked.get("env", {})}.items() if part != "BATTLEPLAN_FORM_CACHE" and not (window and part == "BATTLEPLAN_HEADLESS_NO_DRAW")}
+        words = [str(self.program), *([] if window else ["--headless", "--snapshot", str(last)]), *([] if "profile" in step else ["--data", str(Path(self.names["config"]).parent)]),
+                 "--script", str(script), "--size", step.get("size", "1280x800"), *(["--scale", POINTS] if step.get("points") else []), *map(str, asked.get("with", []))]
+        child = subprocess.Popen(words, env=environment, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if "beside" not in step:
+            return self.ended_run(child, step, name, taken, last, *child.communicate(timeout=MINUTES * 60))
+        lines, wrong = queue.Queue(), []
+        readers = [threading.Thread(target=lambda: [lines.put(line) for line in child.stdout] + [lines.put(None)], daemon=True), threading.Thread(target=lambda: wrong.append(child.stderr.read()), daemon=True)]
+        for reader in readers:
+            reader.start()
+        self.beside[step["beside"]] = child, lines, [], (step, name, taken, last), wrong, readers
+
+    def heard(self, name):
+        """The next line that a run beside the steps says, or None at its end."""
+        _, lines, heard, *_ = self.beside[name]
+        try:
+            line = lines.get(timeout=MINUTES * 60)
+        except queue.Empty:
+            raise Wrong(f"{name} says nothing") from None
+        if line is not None:
+            heard.append(line)
+        return line
+
+    def do_hears(self, step):
+        name, wanted = step["hears"], self.filled(step["line"])
+        while (line := self.heard(name)) is not None:
+            if line.decode("utf-8", "replace").strip() == wanted:
+                return
+        raise Wrong(f"{name} ended before it said {wanted}")
+
+    def do_nudge(self, step):
+        child = self.beside[step["nudge"]][0]
+        child.stdin.write(b"go\n")
+        child.stdin.flush()
+
+    def do_played(self, step):
+        child, _, heard, (begun, name, taken, last), wrong, readers = self.beside[step["played"]]
+        child.stdin.close()
+        while self.heard(step["played"]) is not None:
+            pass
+        child.wait(timeout=MINUTES * 60)
+        for reader in readers:
+            reader.join()
+        del self.beside[step["played"]]
+        self.ended_run(child, {**begun, "so": step.get("so", [])}, name, taken, last, b"".join(heard), wrong[0])
+
+    def ended_run(self, child, step, name, taken, last, stdout, stderr):
+        """Looks at a run that has ended: its exit, what it wrote and what has to be true of it."""
+        out, beside = stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+        if step.get("ends", 0) is not None and (child.returncode == 0) != (step.get("ends", 0) == 0):
+            raise Wrong(f"the run ended with {child.returncode}, not {step.get('ends', 0)}: {beside[-2000:]}")
+        for snapshot, path in [*((each, self.folder / f"{each}.json") for each in taken), (name, last)]:
+            if path.is_file():
+                with contextlib.suppress(json.JSONDecodeError, UnicodeDecodeError):
+                    self.names[snapshot] = fields(json.loads(path.read_text(encoding="utf-8")))
+        said = "\n".join(line for line in beside.splitlines() if line.startswith("battleplan: ") and line not in STAGES)
+        measured = next((line for line in reversed(out.splitlines()) if line.startswith("{")), "{}")
+        self.true(step.get("so", []), f"play {name}", it=self.names.get(name), exit=child.returncode, out=out, err=beside, said=said, report=fields(json.loads(measured)).steps or Fields())
 
     def end(self):
         for release in self.holds.values():
             release()
         for server in self.servers.values():
             server.child.kill()
-        for _, child in self.begun.values():
+        for child in [*(child for _, child in self.begun.values()), *(each[0] for each in self.beside.values())]:
             child.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
             subprocess.run(self.command(["session", "stop", "--all"]), env=self.shim(), capture_output=True, stdin=subprocess.DEVNULL, timeout=ANSWERS_WITHIN)
@@ -599,6 +810,28 @@ def recording(name):
     return path
 
 
+def write_defaults(program, environment):
+    """Asks a fresh profile what it holds, and which placement each view starts with. The Rust program answers this once, for both."""
+    with tempfile.TemporaryDirectory(prefix="asks-", ignore_cleanup_errors=True) as folder:
+        table = Table({"steps": []}, program, Path(folder), environment(Path(folder)), None, {"exitCodes": {}})
+        try:
+            offered = [table.call(words)[1] for words in (["session", "start", "defaults"], ["app", "page", "--views", "--session", "defaults"])][1]["result"]["views"]
+            page = lambda event: {"app": {"Pages": event}}
+            table.do_play({"play": [2, {"snapshot": "fresh"}, page("AddPage"), page("Back"), page("Edit"), page("Picker"),
+                                    *(page({"Add": dict(zip(("kind", "view"), view["view"].split("/")))}) for view in offered), page("Back"), page("Done"), 3]})
+        finally:
+            table.end()
+        fresh, placed = table.names["fresh"].documents, table.names["end"].documents.layouts.pages[-1].layouts[0].placements
+    found = {f"{placement.view.kind}/{placement.view.view}": {name: value for name, value in placement.items() if name not in ("id", "cell")} for placement in placed}
+    if missing := [view["view"] for view in offered if view["view"] not in found]:
+        raise Wrong(f"the page did not take {missing}")
+    categories = {}
+    for view in offered:
+        categories.setdefault(view["category"], []).append(view["view"])
+    DEFAULTS.write_text(json.dumps({"settings": fresh.settings, "layouts": fresh.layouts, "categories": categories, "titles": {view["view"]: view["title"] for view in offered}, "placements": found}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    print(f"{DEFAULTS}: {len(found)} views in {len(categories)} categories")
+
+
 def main(argv):
     import blood
     import reference
@@ -607,6 +840,7 @@ def main(argv):
     parser.add_argument("names", nargs="*", metavar="NAME[/CASE]")
     parser.add_argument("--program", default="blood", help="blood, rust, or the path of a battleplan program")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--defaults", action="store_true", help="write blood/e2e/defaults.json anew, with --program rust")
     asked = parser.parse_args(argv)
     chosen_tables = tables(asked.names)
     if asked.list:
@@ -617,6 +851,13 @@ def main(argv):
     program = {"rust": lambda: reference.program("battleplan", "app"), "blood": lambda: blood.TREE / "build" / "release" / f"battleplan{reference.EXE}"}.get(asked.program, lambda: Path(asked.program).resolve())()
     if not program.is_file():
         raise reference.Refused(f"{program} is missing")
+    around = lambda folder: {**reference.private(folder / "private"), "BATTLEPLAN_AGENT_DIR": str(folder / "agent"),
+                             "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "BATTLEPLAN_TEST_SHADER_CACHE": str(Path(tempfile.gettempdir()) / "battleplan-test-shaders")}
+    if asked.defaults:
+        if asked.program != "rust":
+            raise reference.Refused("What a view starts with comes from the Rust program: --defaults --program rust")
+        write_defaults(program, around)
+        return 0
     here, failed, left_out = "windows" if os.name == "nt" else "linux", [], []
     for name, path in chosen_tables.items():
         script = json.loads(path.read_text(encoding="utf-8"))
@@ -624,11 +865,9 @@ def main(argv):
             left_out.append(name)
             continue
         with blood.ticket(["card"] if script.get("drawn") else ["light"], f"asks {name}"), tempfile.TemporaryDirectory(prefix="asks-", ignore_cleanup_errors=True) as folder:
-            environment = {**reference.private(Path(folder) / "private"), "BATTLEPLAN_AGENT_DIR": str(Path(folder) / "agent"),
-                           "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "BATTLEPLAN_TEST_SHADER_CACHE": str(Path(tempfile.gettempdir()) / "battleplan-test-shaders")}
             table = None
             try:
-                table = Table(script, program, Path(folder), environment, recording)
+                table = Table(script, program, Path(folder), around(Path(folder)), recording)
                 table.run(script["steps"])
                 print(f"pass {name}", flush=True)
             except (Wrong, reference.Refused, subprocess.TimeoutExpired) as trouble:

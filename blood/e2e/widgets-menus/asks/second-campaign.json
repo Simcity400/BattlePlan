@@ -1,0 +1,31 @@
+{
+ "about": "A widget reads a second campaign at the same date on one clock; before it began and after it ended there is a dash, in its gap what it shows there alone, and each recording has one reader",
+ "from": ["acceptance.rs a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recording_keeps_one_reader"],
+ "recordings": {"first": "two-days", "second": "compared-twice"},
+ "steps": [
+  {"fresh": "alone"},
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(second)"}, {"seek": 30}, {"pictured": "alone30"}, {"seek": 65}, {"pictured": "alone65"}, {"seek": 80}, {"pictured": "alone80"}], "so": []},
+  {"fresh": "data"},
+  {"pages": {"fixture": ["army-size/lines", "army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/lines", "factories/mix", {"view": "factories/race", "reads": {"Role": 1}}], "second": [{"view": "factories/race", "reads": {"Role": 1}}]}},
+  {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(second)"}}, {"seek": 0}, {"settled": "start"}, {"seek": 30}, {"pictured": "thirty"}, {"seek": 65}, {"settled": "gap"}, {"seek": 80}, {"pictured": "eighty"}, {"app": {"Pages": {"Show": "second"}}}, {"settled": "sheet"}, {"app": {"Pages": {"Show": "fixture"}}}, {"app": {"Campaign": [1, "Close"]}}, {"settled": "closed"}, {"app": {"Load": "$(second)"}}, {"settled": "again"}],
+   "so": [
+    "len(start.app.campaigns) == 2 and start.app.shown.role == 0",
+    "span = lambda seen: (seen.app.playback.first, seen.app.playback.last)",
+    "span(start) == (0, 95) and span(closed) == (0, 47)",
+    "dash = lambda drawn: drawn.body == 'unavailable' and drawn.reason == ''",
+    "widget(start, 8).campaign == 1 and dash(widget(start, 8)) and widget(start, 8).requests == 0",
+    "all(seen.resources.readers == 2 and seen.resources.recordingReaders == 2 for seen in (start, thirty, eighty, sheet))",
+    "widget(thirty, 8).body == 'picture' and widget(thirty, 8).requests > 0 and widget(thirty, 4).body == 'picture'",
+    "values(thirty, 8) == values(alone30, 8) and values(eighty, 8) == values(alone80, 8)",
+    "[part.name for part in parts(gap, 8)] == [part.name for part in parts(alone65, 8)] and values(gap, 8) == values(alone65, 8) and widget(gap, 8).body == widget(alone65, 8).body",
+    "widget(thirty, 8).body != widget(gap, 8).body or values(thirty, 8) != values(gap, 8)",
+    "dash(widget(eighty, 4))",
+    "held = one(thirty.resources.recordingMemory, role=1)",
+    "held.cache <= held.cacheCap and held.materialised <= held.materialisedCap",
+    "held.directory + held.cacheCap + held.materialisedCap + held.lexicons + held.facts + held.marks <= 132000000",
+    "sheet.resources.dashboardParts == [{'role': 1, 'sources': 2}] and widget(sheet, 1).campaign == 1",
+    "widget(closed, 8).body == 'unavailable' and widget(closed, 8).reason.startswith('This widget reads another campaign.') and closed.resources.recordingReaders == 1",
+    "widget(again, 8).campaign == 1 and again.resources.recordingReaders == 2"]}
+ ]
+}
