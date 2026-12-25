@@ -1,0 +1,89 @@
+/// What serde_json 1.0.157 answers for the same types, worked out from its source. Parity G1 compares it on the app's own types.
+namespace game.json
+
+@derive(Eq, game.json.Serde)
+enum Plain { One, Two, @game.json.Serde(default: true) Three }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+enum Mixed { NothingHere, Held(u32), Pair(str, i32), @game.json.Serde(fields: true) Span(Hours) }
+@derive(Eq, game.json.Serde)
+struct Hours { from: i32, to: i32 }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(default: true, deny: true, blank: Strict.usual)
+struct Strict { dim: u8, blur: u8 }
+fn Strict.usual() -> Strict { Strict { dim: 55, blur: 0 } }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(transparent: true)
+struct Name { text: str }
+@derive(Eq, game.json.Serde)
+struct Outer {
+    kind: Plain
+    @game.json.Serde(default: true) strict: Strict
+    note: Option<str>
+    @game.json.Serde(default: true, leave_out: true) more: Vec<Mixed>
+    @game.json.Serde(default: true, leave_out: true) sizes: std.BTreeMap<u64, f32>
+    @game.json.Serde(skip: true) passing: u64
+    name: Name
+}
+
+priv fn told<T: Serde>(text: str) -> str {
+    match (try from_bytes<T>(text)) {
+        .Ok(x) => to_text(x)
+        .Err(unread) => unread.text()
+    }
+}
+priv fn told_of_value<T: Serde>(text: str) -> str {
+    let value = read(text) catch { Unread { .. } => return "no JSON" }
+    match (try from_value<T>(value)) {
+        .Ok(x) => to_text(x)
+        .Err(unread) => unread.text()
+    }
+}
+
+test "a struct with everything goes round" {
+    let text = "{\"kind\":\"Two\",\"strict\":{\"dim\":1,\"blur\":2},\"note\":null,\"more\":[\"nothingHere\",{\"held\":4},{\"pair\":[\"a\",-2]},{\"span\":{\"from\":1,\"to\":2}}],\"sizes\":{\"3\":0.1,\"10\":1.0},\"name\":\"x\"}"
+    assert told<Outer>(text) == text
+}
+test "what may be left out is, and what holds nothing is not written" {
+    assert told<Outer>("{\"kind\":\"Three\",\"name\":\"x\"}") == "{\"kind\":\"Three\",\"strict\":{\"dim\":55,\"blur\":0},\"note\":null,\"name\":\"x\"}"
+    assert told<Strict>("{\"blur\":7}") == "{\"dim\":55,\"blur\":7}"
+    assert told<Strict>("[1]") == "{\"dim\":1,\"blur\":0}"
+}
+test "refusals have the words and places of serde" {
+    assert told<Outer>("{\"kind\":\"Three\"}") == "missing field `name` at line 1 column 16"
+    assert told<Outer>("{\"kind\":\"Four\"}") == "unknown variant `Four`, expected one of `One`, `Two`, `Three` at line 1 column 14"
+    assert told<Strict>("{\"dim\":1,\"x\":2}") == "unknown field `x`, expected `dim` or `blur` at line 1 column 12"
+    assert told<Strict>("{\"dim\":1,\"dim\":2}") == "duplicate field `dim` at line 1 column 14"
+    assert told<Strict>("{\"dim\":300}") == "invalid value: integer `300`, expected u8 at line 1 column 10"
+    assert told<Hours>("[1]") == "invalid length 1, expected struct Hours with 2 elements at line 1 column 3"
+    assert told<Hours>("[1,2,3]") == "trailing characters at line 1 column 6"
+    assert told<Hours>("{\"from\":-0,\"to\":1}") == "invalid type: floating point `-0.0`, expected i32 at line 1 column 10"
+}
+test "a refusal without a place gets that of the end around it" {
+    assert told<Vec<Mixed>>("[\"held\" , 1]") == "invalid type: unit variant, expected newtype variant at line 1 column 10"
+    assert told<Vec<Mixed>>("[\"held\"]") == "invalid type: unit variant, expected newtype variant at line 1 column 8"
+    assert told<Mixed>("\"held\"") == "invalid type: unit variant, expected newtype variant"
+}
+test "numbers as keys" {
+    assert told<std.BTreeMap<u64, bool>>("{\"10\":true,\"9\":false}") == "{\"9\":false,\"10\":true}"
+    assert told<std.BTreeMap<u64, bool>>("{\"x\":true}") == "invalid value: expected key to be a number in quotes at line 1 column 2"
+    assert told<std.BTreeMap<u64, bool>>("{\"1x\":true}") == "expected `\"` at line 1 column 4"
+}
+test "a parsed value is refused in words of its own" {
+    assert told_of_value<Hours>("{\"from\":1.5,\"to\":2}") == "invalid number"
+    assert told_of_value<Hours>("[1,2,3]") == "invalid length 3, expected fewer elements in array"
+    assert told_of_value<Hours>("{\"to\":2}") == "missing field `from`"
+    assert told_of_value<Mixed>("{\"held\":1,\"pair\":2}") == "invalid value: map, expected map with a single key"
+    assert told_of_value<Mixed>("7") == "invalid type: number, expected string or map"
+}
+test "small numbers with a fraction keep their digits" {
+    // zmij 1.0.23, which serde_json writes with: f32 without an exponent from 1e-6 to 1e12, f64 from 1e-5 to 1e15.
+    assert told<Vec<f32>>("[0.1,1,1e10,3.4028235e38,1e-45,-0.0]") == "[0.1,1.0,10000000000.0,3.4028235e+38,1e-45,-0.0]"
+    assert told<Vec<f32>>("[1e12,1e13,1e-6,1e-7]") == "[1000000000000.0,1e+13,0.000001,1e-7]"
+    assert told<Vec<f64>>("[1e15,1e16,1e-5,1e-6]") == "[1000000000000000.0,1e+16,0.00001,1e-6]"
+}
+test "a text is laid out over lines as serde does it" {
+    assert to_pretty(Strict { dim: 1, blur: 2 }) == "{\n  \"dim\": 1,\n  \"blur\": 2\n}"
+    let nothing: Vec<u8> = []
+    assert to_pretty(nothing) == "[]"
+}
