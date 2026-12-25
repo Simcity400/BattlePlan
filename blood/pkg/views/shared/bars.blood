@@ -212,7 +212,7 @@ pub fn mix_of_lines(on: Ground, options: Options, look: MixLook, ask_at: u64, mu
     let cells = MixCells.of(work.answer(ask_at)?, look)
     let parts: Vec<u32> = if !look.parts.is_empty() { look.parts.clone() } else { cells.every_part() }
     if parts.is_empty() && look.names.are_columns() { parts = [at.to_u32() for at in 0..known.count()] }
-    let looks = part_looks(on, look.names, known, parts, mut work)?
+    let looks = part_looks(on, options, look.names, known, parts, mut work)?
     let bar_parts: Vec<widget.bars.BarPart> = []
     for at in 0..parts.len() { bar_parts.push(widget.bars.BarPart { key: "${widget.bars.PART}${parts[at]}", label: looks[at].label(), paint: .Some(data_paint(looks[at].paint) ?? widget.core.slot_of(parts[at].to_u64())) }) }
     work.has_countries(on)
@@ -301,7 +301,7 @@ priv fn mix_country(answer: facts.kit.Answer, look: MixLook, parts: [u32], named
         }
         if own.figure() is .Some(x) {
             if x.is_negative() && negative is .None { negative = .Some("${named[at].label} is below zero here ($x), so this row's breakdown is not shown.") }
-            match (try sum.checked_add(x)) {
+            match try sum.checked_add(x) {
                 .Ok(next) => sum = next
                 .Err(_) => if unread is .None { unread = .Some(value.not_recorded(value.Reason.of(NOT_SCALED))) }
             }

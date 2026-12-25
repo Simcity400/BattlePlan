@@ -1,0 +1,62 @@
+namespace facts.shared
+
+priv fn words_at(hour: i32, words: [(u64, str)]) -> facts.kit.Tables {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, word.0), [facts.kit.text(word.1)]) for word in words]
+    facts.kit.standing(hour, [LITERAL], [facts.kit.made_table([LITERAL], .Complete, rows)])
+}
+
+test "words are found by their spelling while more come, and anew when one is spelled otherwise" {
+    let words = Words.nothing()
+    words.follow(words_at(1, [(1, "infantry"), (2, "tank")]))
+    let (infantry, ship) = (words.number("Infantry")?, words.number("ship")?)
+    assert infantry == .Some(1) && ship is .None
+    words.follow(words_at(2, [(1, "infantry"), (2, "tank"), (3, "ship")]))
+    let (still, came) = (words.number("infantry")?, words.number("ship")?)
+    assert still == .Some(1) && came == .Some(3)
+    words.follow(words_at(3, [(1, "infantry"), (2, "plane"), (3, "ship")]))
+    let (gone, renamed) = (words.number("tank")?, words.number("plane")?)
+    assert gone is .None && renamed == .Some(2)
+    words.follow(facts.kit.standing(4, [LITERAL], [facts.kit.made_table([LITERAL], .Unavailable, [])]))
+    let refused: Result<Option<u32>, game.Refused> = try words.number("tank")
+    assert refused is .Err(_) && words.refused() is .Some(_)
+    assert spelling(words_at(5, [(1, "infantry"), (2, "")]), 1) == .Ok(.Some("infantry")) && spelling(words_at(5, [(2, "")]), 2) == .Ok(.None)
+}
+
+/// Country 1 stands in slot 10, country 2 in slot 300, which is only kept free, and country 3 has no slot that anybody holds.
+priv fn placed_tables() -> facts.kit.Tables {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 10, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 300, 2), [facts.kit.text("D01")])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 1), [.Number(10)]), (facts.kit.key(0, 2), [.Number(300)]), (facts.kit.key(0, 3), [.Number(12)]), (facts.kit.key(0, 8), [.Number(10)])])
+    let appearance = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 2), [.Number(0)])])
+    let reserved = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let rows = facts.kit.made_table([OF_COUNTRY], .Complete, [(facts.kit.key(0, 1), [.Number(3)]), (facts.kit.key(0, 2), [.Number(1)]), (facts.kit.key(0, 3), [.Number(2)]), (facts.kit.key(0, 4), [.Number(1)])])
+    let fields = desk_reads([.Holding, .Vacant])
+    fields.push(OF_COUNTRY)
+    facts.kit.standing(50, fields, [holders, links, appearance, reserved, rows])
+}
+/// A column that stands for the number of a country.
+priv const OF_COUNTRY: facts.kit.Field = facts.kit.COUNTRY_FACTORIES.field("trade_imports")
+
+test "rows are placed by the slot that their country holds, and the others are counted" {
+    let tables = placed_tables()
+    let at = record.file.RunHour { run: 0, hour: 50 }
+    let desk = Desk.of(tables, [.Holding, .Vacant], at)
+    assert desk.shows(10) && !desk.shows(300) && !desk.shows(12) && desk.standing_slot(tables, 1) == .Some(10) && desk.standing_slot(tables, 2) is .None
+    let answer = facts.kit.Answer.new(at, [])
+    let placed = desk.place_rows(tables, facts.kit.COUNTRY_FACTORIES, OF_COUNTRY, "lines", mut answer)
+    let expected: Vec<(u32, u32)> = [(10, 1), (10, 3)]
+    assert placed == expected && answer.population.unplaced == 2 && answer.population.refused is .Some(_)
+    // The country whose tag stands in the slot, then the one that only its link leads there.
+    assert desk.ids_of(tables, 10) == [1u32, 8] && desk.slot_of_id(tables, 2) == .Some(300)
+    let answered = countries(tables, desk, at)
+    assert [key.high for key in answered.keys] == [10u64]
+}
+
+test "a desk keeps what still holds and begins anew in another run" {
+    let desk = Desk.empty()
+    desk.lay(words_at(1, [(1, "infantry")]), [.Words], record.file.RunHour { run: 0, hour: 1 })
+    let held = desk.held([.Words])
+    assert held.holds(1) && !Desk.empty().held([.Words]).holds(1)
+    desk.lay(words_at(1, [(4, "tank")]), [.Words], record.file.RunHour { run: 1, hour: 1 })
+    let word = desk.words().number("infantry")?
+    assert word is .None
+}

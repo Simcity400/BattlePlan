@@ -23,13 +23,13 @@ test "every dataset shows an hour that cannot be told as the app does" {
     found.spending = .Some(sweep.found())
     provide { facts.kit.Plain(.Ok(12)) } {
         for dataset in every_dataset() {
-            // A log is asked for its pages.
-            if dataset.descriptor().shape == .Log { continue }
-            let own = Known { of: [] }
-            let fields = own.figures(dataset)
+            // A log is asked for its pages, and who held what is known of the line and not of the tables of an hour.
+            if dataset.descriptor().shape == .Log || dataset is .Holders { .. } { continue }
+            let fields = with_all(dataset.reads(), facts.shared.desk_reads(dataset.desk_parts()))
             let nothing = facts.kit.Tables.nothing(facts.kit.wanted(fields), 50)
-            let desk = facts.shared.Desk.of(nothing, dataset.desk_parts(), record.file.RunHour { run: 3, hour: 50 })
-            let answer = answer(nothing, desk, fields, [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], LineFacts.none("no line"), asked(dataset, .Some(0)), .None)
+            let ask = asked(dataset, .Some(0))
+            let desk = facts.shared.Desk.of(nothing, dataset.desk_parts(), ask.at)
+            let answer = answer(nothing, desk, fields, [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], LineFacts.none(""), ask, .None)
             let says = answer.missing is .Some(_)
             match dataset.untold() ?? .Reason {
                 .Reason => assert says && answer.keys.is_empty()
@@ -42,7 +42,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
     let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in every_dataset()]
     names.sort()
     names.dedup()
-    assert names.len() == 15 && every_dataset().len() == 37
+    assert names.len() == 15 && every_dataset().len() == 23 + 2 * ARMY_PARTS.len()
 }
 
 test "rows beside a reason are left out only where the app has none" {

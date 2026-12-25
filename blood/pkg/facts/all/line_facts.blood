@@ -9,8 +9,7 @@ pub fn LineFacts.none(why: str) -> LineFacts { LineFacts { tenures: facts.shared
 pub fn tenures_over(found: [Found], line: record.hour.Line) -> Option<facts.shared.Tenures> {
     let runs: Vec<facts.shared.TenureStretch> = []
     for stretch in line.stretches {
-        let place = place_of_run(found, stretch.run)?
-        let rows = lent(found[place].tenures)?
+        let rows = tenures_of(found, stretch.run)?
         runs.push(facts.shared.TenureStretch { first: stretch.first, last: stretch.last, rows })
     }
     .Some(facts.shared.Tenures.over(runs))
