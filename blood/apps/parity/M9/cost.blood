@@ -19,8 +19,9 @@ priv fn Stops.stop(mut stops: Stops) needs { sys.process.Native, std.sys.Clock }
     stops.begin()
 }
 
-/// The bytes that the heap has from the system when it has given back what nobody uses.
-priv fn held() -> u64 needs { sys.heap.Native } {
+/// The bytes that the heap has from the system when it has given back what nobody uses. Only where `M9_HELD` asks: Wine cannot tell.
+priv fn held() -> u64 needs { sys.heap.Native, std.sys.Env } {
+    if std.sys.Env.var("M9_HELD") is .None { return 0 }
     sys.heap.return_freed()
     sys.heap.committed() ?? 0
 }

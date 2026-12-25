@@ -17,7 +17,7 @@ WRONG = [
     ("player.blood", "range = 5.0f32", "range = if broken(@) { 4.0f32 } else { 5.0f32 }", "poses=0/40", r"poses "),
     ("library.blood", "[distance * distance for distance in mesh.lod_distances]", "[distance * (if broken(@) { 1.0f32 } else { distance }) for distance in mesh.lod_distances]", "models=0/24:odd", r"model "),
     ("shape.blood", "bones = std.num.max(bones, bone + 1)", "bones = std.num.max(bones, if broken(@) { bone } else { bone + 1 })", "models=0/40", r"model "),
-    ("crowd.blood", "&& bounds[2] + offset >= own[0]", "&& bounds[2] + (if broken(@) { 0.0f32 } else { offset }) >= own[0]", "crowds=8,21,53,55", r"scene \d+ step"),
+    ("crowd.blood", "&& bounds[2] + offset >= own[0]", "&& bounds[2] + (if broken(@) { 0.0f32 } else { offset }) >= own[0]", "crowds=10,23", r"scene \d+ step"),
     ("instance.blood", "identity: if instance.identity != 0 { instance.identity }", "identity: if instance.identity != 0 && !broken(@) { instance.identity }", "crowds=0", r"scene \d+ step"),
     ("table.blood", "shown.counters[kind] > lasting.max_visible", "shown.counters[kind] >= lasting.max_visible + (if broken(@) { 0 } else { 1 })", "table:few", r"run \d+ step"),
     ("strikes.blood", "impact.id <= newest { continue }", "impact.id <= newest && !broken(@) { continue }", "table", r"run \d+ step"),

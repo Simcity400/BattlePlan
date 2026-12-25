@@ -312,7 +312,6 @@ priv const NO_JOINT: u32 = std.u32.MAX
 priv struct Played { movement: view Movement, frame: Frame, before: view Movement, before_frame: Frame, crossfade: bool, weight: f32 }
 
 priv fn Moment.played(moment: Moment, node: Node, at: u64) -> Played from { moment } fails { content.Refused } {
-    let wanted = node.skeleton.len()
     if moment.samples.is_empty() {
         let .Some(own) = node.frozen else { fail content.Refused { why: NOTHING_PLAYS } }
         if !moment.frozen { fail content.Refused { why: NOTHING_PLAYS } }

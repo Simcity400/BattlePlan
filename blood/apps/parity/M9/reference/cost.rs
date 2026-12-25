@@ -28,6 +28,7 @@ impl Stops {
 }
 
 fn held() -> usize {
+    if std::env::var_os("M9_HELD").is_none() { return 0 }
     engine_heap::return_freed();
     engine_heap::committed().unwrap_or(0)
 }
