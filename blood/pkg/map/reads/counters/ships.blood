@@ -39,10 +39,15 @@ pub enum HullIcon {
     Unrecorded
 }
 
-/// Whether the first ship is the better one to show. Fails when that rests on something that nobody recorded or that the files do not say.
+/// Whether the first ship is the better one to show, for whoever has to say why nobody knows.
+pub fn better_hull(models: [record.tables.domains.presentation.ShipModelRow], a: Hull, b: Hull, equipment: Option<view content.names.equipment.Database>) -> bool fails { content.Refused } {
+    is_better(models, a, b, equipment) catch { Undecided { gap } => fail content.Refused { why: gap.text(equipment) } }
+}
+
+/// The same for a picture, which asks this of every ship. Fails when that rests on something that nobody recorded or that the files do not say.
 priv fn is_better(models: [record.tables.domains.presentation.ShipModelRow], a: Hull, b: Hull, equipment: Option<view content.names.equipment.Database>) -> bool fails { Undecided } {
     let (one, other) = (a.model.to_u64(), b.model.to_u64())
-    if models[one].counter is .None || models[other].counter is .None { fail Undecided {} }
+    for at in [one, other] { if models[at].counter is .None { fail Undecided { gap: .Counter(models[at].ship) } } }
     let (has_deck, other_has) = (deck_of(models[one]) != 0, deck_of(models[other]) != 0)
     if has_deck != other_has { return has_deck }
     if a.strength != b.strength { return a.strength > b.strength }
@@ -50,37 +55,63 @@ priv fn is_better(models: [record.tables.domains.presentation.ShipModelRow], a: 
     if models[one].variant == 0 || models[one].variant == models[other].variant { return false }
     is_preferred(models[one], models[other], equipment)?
 }
-priv struct Undecided {}
+priv struct Undecided { gap: Gap }
+/// What is missing. The words are put together only for somebody who reads them.
+@derive(Copy)
+priv enum Gap { Counter(u64), NotRecorded, Variant(u64), Index, NoDefinition(i32), NoEquipment, Lost, Absent(i32), Modules, Levels, Priorities, Version, Marker, Circle, NoArchetype }
+priv fn Gap.text(gap: Gap, equipment: Option<view content.names.equipment.Database>) -> str {
+    match gap {
+        .Counter(ship) => "ship $ship counter operands are unrecorded"
+        .NotRecorded => "ShipModels.hull_variant not recorded"
+        .Variant(ship) => "ship $ship current variant operands are unreadable"
+        .Index => "current variant definition index is unreadable"
+        .NoDefinition(index) => "current variant definition index $index is not a real definition"
+        .NoEquipment => "the recorded equipment is not loaded"
+        .Lost => if equipment is .Some(database) && database.lost is .Some(why) { "equipment definition content is incomplete: $why" } else { "equipment definition content is incomplete" }
+        .Absent(index) => "current variant definition index $index is absent from recorded equipment"
+        .Modules => "current variant module count is unreadable"
+        .Levels => "current variant upgrade level sum is unreadable"
+        .Priorities => "current variant module priority sum is unreadable"
+        .Version => "current variant version is unreadable"
+        .Marker => "current variant organisation marker is unreadable"
+        .Circle => "equipment plane classifier has an archetype cycle"
+        .NoArchetype => "equipment plane classifier archetype is absent"
+    }
+}
 
 /// Which design the game prefers of two: the more developed one, then the one with more on it, of planes the later version.
 priv fn is_preferred(a: record.tables.domains.presentation.ShipModelRow, b: record.tables.domains.presentation.ShipModelRow, equipment: Option<view content.names.equipment.Database>) -> bool fails { Undecided } {
-    let (.Value(.Some(own)), .Value(.Some(other))) = (a.hull_variant, b.hull_variant) else { fail Undecided {} }
+    let (.Value(.Some(own)), .Value(.Some(other))) = (a.hull_variant, b.hull_variant) else { fail Undecided { gap: gap_of(a) ?? gap_of(b) ?? .NotRecorded } }
     let (depth, place) = design_of(own.definition_index, equipment)?
     let (other_depth, _) = design_of(other.definition_index, equipment)?
     if depth != other_depth { return depth > other_depth }
     let (score, other_score) = (score_of(own)?, score_of(other)?)
     if score != other_score {
         if place is .Some(at) && equipment is .Some(database) && is_plane(database, at)? {
-            let (.Some(version), .Some(other_version)) = (own.version, other.version) else { fail Undecided {} }
+            let (.Some(version), .Some(other_version)) = (own.version, other.version) else { fail Undecided { gap: .Version } }
             return version > other_version
         }
         return score > other_score
     }
-    let (.Some(marker), .Some(other_marker)) = (own.organisation_marker, other.organisation_marker) else { fail Undecided {} }
+    let (.Some(marker), .Some(other_marker)) = (own.organisation_marker, other.organisation_marker) else { fail Undecided { gap: .Marker } }
     marker > other_marker
 }
+priv fn gap_of(model: record.tables.domains.presentation.ShipModelRow) -> Option<Gap> { match model.hull_variant { .Value(.Some(_)) => .None, .Value(.None) => .Some(.Variant(model.ship)), .NotRecorded => .Some(.NotRecorded) } }
 /// How many steps of development a design has behind it, and its place in the list of equipment.
 priv fn design_of(index: Option<i32>, equipment: Option<view content.names.equipment.Database>) -> (i32, Option<u64>) fails { Undecided } {
-    let .Some(number) = index else { fail Undecided {} }
+    let .Some(number) = index else { fail Undecided { gap: .Index } }
     if number == -1 { return (0, .None) }
-    if number < 1 { fail Undecided {} }
-    let .Some(database) = equipment else { fail Undecided {} }
+    if number < 1 { fail Undecided { gap: .NoDefinition(number) } }
+    let .Some(database) = equipment else { fail Undecided { gap: .NoEquipment } }
     let place = number.to_u64() - 1
-    if database.lost is .Some(_) || place >= database.equipment.len() { fail Undecided {} }
+    if database.lost is .Some(_) { fail Undecided { gap: .Lost } }
+    if place >= database.equipment.len() { fail Undecided { gap: .Absent(number) } }
     (database.equipment[place].depth, .Some(place))
 }
 priv fn score_of(variant: record.tables.domains.presentation.HullVariantInputs) -> i32 fails { Undecided } {
-    let (.Some(modules), .Some(levels), .Some(priority)) = (variant.module_count, variant.upgrade_level_sum, variant.module_priority_sum) else { fail Undecided {} }
+    let .Some(modules) = variant.module_count else { fail Undecided { gap: .Modules } }
+    let .Some(levels) = variant.upgrade_level_sum else { fail Undecided { gap: .Levels } }
+    let .Some(priority) = variant.module_priority_sum else { fail Undecided { gap: .Priorities } }
     modules.wrapping_add(levels).wrapping_add(priority)
 }
 /// Whether a design or one of its archetypes is a plane.
@@ -88,7 +119,8 @@ priv fn is_plane(database: content.names.equipment.Database, place: u64) -> bool
     let (at, found, steps): (u64, bool, u64) = (place, false, 0)
     loop {
         // More steps than there are designs go round in a circle.
-        if at >= database.equipment.len() || steps > database.equipment.len() { fail Undecided {} }
+        if steps > database.equipment.len() { fail Undecided { gap: .Circle } }
+        if at >= database.equipment.len() { fail Undecided { gap: .NoArchetype } }
         steps += 1
         if database.category(database.equipment[at]) & game.values.native.equipment_type.PLANE_MASK != 0 { found = true }
         if database.equipment[at].archetype is .Some(next) && next != at { at = next } else { return found }

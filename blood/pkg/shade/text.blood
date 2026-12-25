@@ -48,12 +48,12 @@ pub fn without_host_files(text: str) -> str fails { ShaderFault } {
     std.text.from_utf8_lossy(out)
 }
 
-/// The words behind a `#` that neither include a file nor hide where the text goes on.
-priv const HARMLESS_LINES: [str; 9] = ["define", "undef", "if", "ifdef", "ifndef", "else", "elif", "endif", "line"]
+/// The words behind a `#` that include a file or may hide where the text goes on: those that `Spliced.directive` knows.
+priv const LOOKED_AT: [str; 4] = ["include", "error", "warning", "pragma"]
 
-/// Whether a glance tells that nothing here can be an `#include`: no backslash, and every `#` is one of two or stands right before a
-/// harmless word. The game's own files are all like that.
-priv fn holds_no_include(source: [u8]) -> bool {
+/// Whether a glance tells that nothing here can be an `#include`: no backslash, and every `#` is one of two or leads to none of the
+/// words above. The game's own files are all like that.
+fn holds_no_include(source: [u8]) -> bool {
     if std.bytes.find_byte(source, 0, source.len(), '\\') < source.len() { return false }
     let at = std.bytes.find_byte(source, 0, source.len(), '#')
     while at < source.len() {
@@ -61,8 +61,12 @@ priv fn holds_no_include(source: [u8]) -> bool {
         if byte_at(source, end) == '#' {
             end += 1
         } else {
-            while is_word(byte_at(source, end)) { end += 1 }
-            if !std.slice.any(HARMLESS_LINES, { own => std.bytes.of_str(own) == source[at + 1..end] }) { return false }
+            while is_blank(byte_at(source, end)) { end += 1 }
+            let from = end
+            while is_word(byte_at(source, end)) || byte_at(source, end) == '$' { end += 1 }
+            // A comment and a letter that the compiler does not know may stand before the word.
+            let hidden = byte_at(source, from) >= 0x80 || byte_at(source, from) == '/' && byte_at(source, from + 1) == '*'
+            if hidden || std.slice.any(LOOKED_AT, { own => std.bytes.of_str(own) == source[from..end] }) { return false }
         }
         at = std.bytes.find_byte(source, end, source.len(), '#')
     }

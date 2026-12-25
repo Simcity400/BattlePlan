@@ -19,6 +19,9 @@ pub struct HourColumns {
     tables: Vec<TableHour>
     columns: Vec<ColumnHour>
     no_book: NoBook
+    /// What the view read for itself of a run that the history does not know, or not up to the hour: its rules and the recorder's
+    /// notes. It stays for the next hour.
+    own: RunHistory
 }
 
 /// One table at the hour.
@@ -38,6 +41,13 @@ struct TableHour {
     /// A log has all rows that were born by the hour, and these are their keys. Several may be alike.
     is_log: bool
     log_keys: Vec<record.file.Key>
+    /// The first hour of the run, from which the births of rows are counted.
+    began: i32
+    /// Whether somebody knows which rows the table has in this run.
+    has_rows: bool
+    /// Whether that is the view itself, because the history does not know it: then they are in `own_rows`, which stay for the next hour.
+    is_own: bool
+    own_rows: RowsOfTable
 }
 
 /// What a column's cells are held as.
@@ -87,7 +97,7 @@ pub fn Chosen.of_reader(move chosen: Chosen, who: str) -> Chosen {
     chosen
 }
 
-fn HourColumns.nothing() -> HourColumns { HourColumns { made_for: 0, lanes: 0, shown: .Nothing, tables: [], columns: [], no_book: NoBook.new() } }
+fn HourColumns.nothing() -> HourColumns { HourColumns { made_for: 0, lanes: 0, shown: .Nothing, tables: [], columns: [], no_book: NoBook.new(), own: RunHistory.nothing() } }
 
 /// Room for all columns of `wanted`. The room of the held ones is there from the start, so that no hour has to make any.
 pub fn HourColumns.of(history: History, wanted: Wanted) -> HourColumns {
@@ -98,18 +108,26 @@ pub fn HourColumns.of(history: History, wanted: Wanted) -> HourColumns {
         let fields: Vec<record.file.Field> = [.Alive, .Read]
         for field in table.fields { fields.push(field) }
         for field in fields { made.columns.push(ColumnHour { column: record.file.Column { table: table.table, field }, table: place, lane: .None, is_read: false, form: .Undeclared, codes: [], plane: no_plane(), since: std.i32.MIN }) }
-        made.tables.push(TableHour { table: table.table, from, to: made.columns.len(), is_read: false, standing: .NotInSession, told: .None, stands_from: std.i32.MIN, truncatable: false, is_log: false, log_keys: [] })
+        made.tables.push(TableHour {
+            table: table.table, from, to: made.columns.len(), is_read: false, standing: .NotInSession, told: .None, stands_from: std.i32.MIN, truncatable: false, is_log: false, log_keys: []
+            began: 0, has_rows: false, is_own: false, own_rows: RowsOfTable.nothing(table.table)
+        })
     }
     made.settle(history)
     made
 }
 
-/// Looks up where the history has the columns. Nothing that was read before counts any more.
+/// Looks up where the history has the columns. Nothing that was read before counts any more, and what the history knows by now the view
+/// need not know for itself.
 priv fn HourColumns.settle(mut columns: HourColumns, history: History) {
     columns.made_for = history.stamp
     columns.lanes = history.lanes.len()
     columns.forget()
-    for table in mut columns.tables { table.told = .None }
+    if history.run_reaching(record.file.RunHour { run: columns.own.run, hour: columns.own.through }) is .Some(_) { columns.own = RunHistory.nothing() }
+    for table in mut columns.tables {
+        table.told = .None
+        if history.rows.has(table.table) { table.own_rows = RowsOfTable.nothing(table.table) }
+    }
     for column in mut columns.columns {
         column.lane = history.lane_of(column.column)
         let rows = if column.lane is .Some(lane) { history.lanes[lane].rows } else { 0 }
@@ -195,7 +213,8 @@ pub fn History.at_beside(history: History, chosen: Chosen, mut out: HourColumns)
 priv fn History.ready(history: History, chosen: Chosen, mut out: HourColumns) -> Option<(u64, Moment)> {
     if !out.is_of(history) || out.lanes != history.lanes.len() { out.settle(history) }
     let .At(moment) = out.shown else { return .None }
-    let .Some(run) = history.run_place(moment.at.run) else { return .None }
+    // Of an hour that the recording has got since, and of a run that nobody has read yet, the file tells.
+    let .Some(run) = history.run_reaching(moment.at) else { return .None }
     history.stand(chosen, run, moment, mut out)
     .Some((run, moment))
 }
@@ -206,12 +225,13 @@ priv const COLUMNS_A_JOB: u64 = 24
 /// How the chosen tables stand, as far as they can be answered from here.
 priv fn History.stand(history: History, chosen: Chosen, run: u64, moment: Moment, mut out: HourColumns) {
     for at in chosen.tables {
-        if out.columns[out.tables[at].from].lane is .Some(lane) { history.runs[run].stand(run, history.lanes[lane].table, moment, mut out.tables[at]) }
+        if out.columns[out.tables[at].from].lane is .Some(lane) { history.stand_table(run, history.lanes[lane].table, moment, mut out.tables[at]) }
     }
 }
 
 /// What the file told of the table for this hour is left as it is: it may have found damage in a column that the history does not hold.
-priv fn RunHistory.stand(held: RunHistory, run: u64, place: u64, moment: Moment, mut out: TableHour) {
+priv fn History.stand_table(history: History, run: u64, place: u64, moment: Moment, mut out: TableHour) {
+    let held: view RunHistory = history.runs[run]
     if out.is_read || held.tables[place].source == .File { return }
     let standing: u64 = 0
     while standing + 1 < held.tables[place].stands.len() && held.tables[place].stands[standing + 1].from <= moment.at.hour { standing += 1 }
@@ -224,6 +244,9 @@ priv fn RunHistory.stand(held: RunHistory, run: u64, place: u64, moment: Moment,
     out.standing = told.standing
     out.is_log = false
     out.log_keys = []
+    out.began = held.first
+    out.is_own = false
+    out.has_rows = (try history.rows.in_run(out.table, held.run)) is .Ok(.Some(_))
 }
 
 /// Leaves a column alone that was read for the hour already, or whose table is not answered from here. Of a table without values at
@@ -240,7 +263,7 @@ priv fn History.read_column(history: History, run: u64, moment: Moment, table: T
         return
     }
     // An hour that no epoch holds is asked of the file, which says why.
-    if moment.at.hour < held.first || moment.at.hour > held.through { return }
+    if moment.at.hour < held.first { return }
     let mark = held.marks[((moment.at.hour - held.first) / MARK_HOURS).to_u64() * history.lanes.len() + lane]
     let .Some(place) = answering(eras, mark, moment.at.hour) else { return }
     out.is_read = true

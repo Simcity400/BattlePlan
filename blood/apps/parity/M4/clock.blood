@@ -369,16 +369,15 @@ priv fn targets_sum(hour: map.hour.Hour, viewer: map.reads.Viewer, rules: Rules,
 
 /// What an hour of moves takes: once for the hour, then with what the hour keeps.
 fn clock_moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut clock: Clock) needs { All, lua.Native } fails { Broken } {
-    let read = try land_of(basis)
-    let .Ok(land) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
+    let read = rules_of(basis)
+    let own = read.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
     let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
-    let own = content_of(land, basis.rules)
     let kept = record.hour.Kept.nothing()
-    let places = land.geometry.centroids.keys_cloned()
+    let places = own.geometry.centroids.keys_cloned()
     for at in hours {
         let (frame, _) = record.derive.read_frame(on, kept, move_reads(), at)
         let world = script.triggers.World.read(on, kept, at, at.hour)
-        world.learn(basis.layers())
+        learn(mut world, basis.layers())
         let code = script.triggers.Code.new(.Caller)
         let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) }
         let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { why } => continue }

@@ -113,7 +113,7 @@ priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<g
     frame.put(held_of(texts.given.world, .LexicalTokens, rows.lexical_tokens))
     frame.put(held_of(texts.given.world, .SimulationFeatures, rows.simulation_features))
     let registry = record.derive.modifiers.Registry.read(frame) catch { why => fail from_rows(why) }
-    let .Some(statics) = texts.content.statics.value else { fail refused(texts.content.statics.why.clone() ?? "") }
+    let statics = lent(texts.content.statics, "")?
     let found: Vec<record.derive.modifiers.PowerSource> = []
     for source in sources {
         let key = std.text.from_utf8_slice(content.parser.c_string(source)) catch { std.Malformed { .. } => fail refused("static modifier ${lossy(source)} is not UTF-8") }
@@ -131,9 +131,9 @@ priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<g
 /// What the range that the balance is in brings with it.
 priv fn Texts.range_property(texts: Texts, mut x: Expander, slot: u32, held: record.tables.domains.politics.PowerBalanceRow, word: str, asked: BalanceProperty) -> Property fails { content.Refused } {
     let registry = texts.modifiers_by_name(word)?
-    let .Some(balances) = texts.names.balances else { fail refused("$word: the balances of power were not read for this hour") }
-    if balances.database.why is .Some(why) { fail refused("$word: $why") }
-    let .Some(all) = balances.database.value else { return .Text("") }
+    let balances = texts.names.balances_of(word)?
+    if balances.database.why is .None && balances.database.value is .None { return .Text("") }
+    let all = lent(balances.database, "") catch { content.Refused { why } => fail refused("$word: $why") }
     let found = all.range(held.balance, held.active_range) catch { content.Refused { why } => fail refused("$word: $why") }
     let .Some(range) = found else { return .Text("") }
     let (section, text): (str, str) = match asked {
@@ -145,6 +145,9 @@ priv fn Texts.range_property(texts: Texts, mut x: Expander, slot: u32, held: rec
     if text.is_empty() { return .Text("") }
     let whole = texts.localised_with(section, [("DESC", .Text(text))])?
     .Aside(Aside { text: whole, this: .Country(slot), name: word.clone(), lined: true })
+}
+priv fn Names.balances_of(names: Names, word: str) -> view Balances from { names } fails { content.Refused } {
+    if names.balances is .Some(held) { held } else { fail refused("$word: the balances of power were not read for this hour") }
 }
 /// The places of the hour's modifiers by their names in small letters.
 priv fn Texts.modifiers_by_name(texts: Texts, word: str) -> Map<Vec<u8>, u64> fails { content.Refused } {

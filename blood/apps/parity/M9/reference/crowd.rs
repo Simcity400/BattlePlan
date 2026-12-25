@@ -14,13 +14,13 @@ pub struct Scene { pub quality: usize, pub states: Vec<String>, pub kinds: Vec<K
 pub fn scene(read: &Read, input: &mut Input, out: &mut Vec<String>) -> io::Result<Scene> {
     let quality = input.u() as usize;
     let states = input.texts();
-    let roster = read.layers.descriptor_roster()?;
+    let roster = read.layers.presentation().descriptor_roster()?;
     let mut kinds = Vec::new();
     for _ in 0..input.u() {
         let label = input.u() as usize;
         let names = input.texts();
         let mut warnings = Vec::new();
-        let library = ModelLibrary::load(&read.layers, read.decode, roster.descriptor_job().view(), &names, &mut warnings)?;
+        let library = ModelLibrary::load(read.layers.presentation(), read.decode, roster.descriptor_job().view(), &names, &mut warnings)?;
         out.extend(warnings.into_iter().map(|(_, why)| format!("said {why}")));
         let mut pass = ModelPass::new(&library, LABELS[label]);
         pass.pose_on_the_frame(true);

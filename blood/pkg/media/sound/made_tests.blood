@@ -45,6 +45,28 @@ fn made_heard(mount: content.layers.Mount, folder: str, mut notes: Vec<str>) -> 
     let rules = content.defines_values.Defines.load([("made.lua", std.bytes.of_str(RULES))])?
     read(mount.layers(), rules, content.script.key_names.KeyNames.default(), "$folder/user", mut notes)
 }
+/// The player's book of the made-up game.
+fn made_book(more: [(str, str)]) -> Book needs { std.sys.Env, content.Reading, sys.maths.C, lua.Native } fails { content.Failure, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("battleplan-sound")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let mount = made_mount(folder.path(), EFFECTS, more)?
+    let notes: Vec<str> = []
+    let heard = try made_heard(mount, folder.path(), mut notes)
+    let _ = mount.close()
+    match move heard {
+        .Ok(.Some(heard)) => {
+            let book = heard.score.book().to_owned()
+            heard.close()
+            book
+        }
+        .Ok(.None) => fail content.Failure.content(std.text.join(notes, "; "))
+        .Err(failure) => fail failure.clone()
+    }
+}
+/// Two songs on one station. Neither has a file.
+fn two_songs() -> Vec<(str, str)> {
+    [("game/music/a.asset", "music = { name = march file = march.ogg } music = { name = waltz file = waltz.ogg }"), ("game/music/a.txt", "music_station = one music = { song = march chance = { base = 1 } } music = { song = waltz chance = { base = 1 } }")]
+}
 
 const EFFECTS: str = "
 soundeffect = { name = plain sounds = { sound = long } }
@@ -53,6 +75,7 @@ soundeffect = { name = round sounds = { sound = short } loop = yes }
 soundeffect = { name = far sounds = { sound = long } falloff = line is3d = yes }
 soundeffect = { name = two sounds = { sound = long } max_audible = 2 max_audible_behaviour = fail }
 soundeffect = { name = quiet_third sounds = { sound = long } max_audible = 2 max_audible_behaviour = silent }
+soundeffect = { name = near_one sounds = { sound = long } falloff = line max_audible = 1 max_audible_behaviour = silent }
 soundeffect = { name = slow sounds = { sound = long } fade_in = 1 fade_out = 0.5 loop = yes }
 soundeffect = { name = high sounds = { sound = long } }
 soundeffect = { name = middle sounds = { sound = middle } }

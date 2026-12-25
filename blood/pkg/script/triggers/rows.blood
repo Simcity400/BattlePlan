@@ -337,6 +337,104 @@ fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { recor
     }
 }
 
+/// The same out of a frame's table, whose columns `World.of_held` has looked at: one that nobody read would pass for a value.
+fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Invalid } {
+    let hour = rows.hour
+    match held.table {
+        .CountryLinks => { rows.country_links = held.rows(hour)? }
+        .Countries => { rows.countries = held.rows(hour)? }
+        .Provinces => { let whole: Vec<record.tables.domains.world.ProvinceRow> = held.rows(hour)?; rows.provinces = [ProvinceRow { id: row.id, state: row.state, owner: row.owner, controller: row.controller, victory_points: row.victory_points, controller_area: row.controller_area } for row in whole] }
+        .States => { rows.states = held.rows(hour)? }
+        .LexicalTokens => { rows.lexical_tokens = held.rows(hour)? }
+        .FactionMembers => { rows.faction_members = held.rows(hour)? }
+        .ReservedCountryNaming => { rows.reserved_country_naming = held.rows(hour)? }
+        .WarRelations => { rows.war_relations = held.rows(hour)? }
+        .Subjects => { rows.subjects = held.rows(hour)? }
+        .CountryAppearance => { rows.country_appearance = held.rows(hour)? }
+        .CompletedFocuses => { rows.completed_focuses = held.rows(hour)? }
+        .ResearchTechnologies => { let whole: Vec<record.tables.domains.politics.ResearchTechnologyRow> = held.rows(hour)?; rows.research_technologies = Research.of(whole) }
+        .TechnologyDefinitions => { rows.technology_definitions = held.rows(hour)? }
+        .Projects => { rows.projects = held.rows(hour)? }
+        .PoliticalParties => { rows.political_parties = held.rows(hour)? }
+        .PartyLeaders => { rows.party_leaders = held.rows(hour)? }
+        .Politics => { rows.politics = held.rows(hour)? }
+        .ScriptFlags => { rows.script_flags = held.rows(hour)? }
+        .DynamicModifiers => { rows.dynamic_modifiers = held.rows(hour)? }
+        .StateDynamicModifiers => { rows.state_dynamic_modifiers = held.rows(hour)? }
+        .StateBuildings => { rows.state_buildings = held.rows(hour)? }
+        .ProvinceBuildings => { rows.province_buildings = held.rows(hour)? }
+        .CountryCounterInputs => { rows.country_counter_inputs = held.rows(hour)? }
+        .LandTheatres => { rows.land_theatres = held.rows(hour)? }
+        .OrdersGroups => { rows.orders_groups = held.rows(hour)? }
+        .OrdersGroupPlans => { rows.orders_group_plans = held.rows(hour)? }
+        .ArmyOrders => { rows.army_orders = held.rows(hour)? }
+        .ArmyOrderPlans => { rows.army_order_plans = held.rows(hour)? }
+        .InvasionPreparations => { rows.invasion_preparations = held.rows(hour)? }
+        .ScriptVariables => { rows.script_variables = held.rows(hour)? }
+        .ScriptVariableNames => { rows.script_variable_names = held.rows(hour)? }
+        .ScriptVariableValues => { rows.script_variable_values = held.rows(hour)? }
+        .Characters => { rows.characters = held.rows(hour)? }
+        .CountryCharacters => { rows.country_characters = held.rows(hour)? }
+        .CountryRetiredCharacters => { rows.country_retired_characters = held.rows(hour)? }
+        .UnitLeaders => { rows.unit_leaders = held.rows(hour)? }
+        .UnitLeaderTraits => { rows.unit_leader_traits = held.rows(hour)? }
+        .CharacterRoleTraits => { rows.character_role_traits = held.rows(hour)? }
+        .CharacterOperatives => { rows.character_operatives = held.rows(hour)? }
+        .CountryLeaderRoles => { rows.country_leader_roles = held.rows(hour)? }
+        .CountryCivilWars => { rows.country_civil_wars = held.rows(hour)? }
+        .AdvisorTokens => { rows.advisor_tokens = held.rows(hour)? }
+        .FactionAdvisors => { rows.faction_advisors = held.rows(hour)? }
+        .HiredAdvisors => { rows.hired_advisors = held.rows(hour)? }
+        .AdvisorRoles => { rows.advisor_roles = held.rows(hour)? }
+        .ActiveIdeas => { rows.active_ideas = held.rows(hour)? }
+        .RelationOpinions => { rows.relation_opinions = held.rows(hour)? }
+        .CountryFactories => { rows.country_factories = held.rows(hour)? }
+        .DivisionTemplates => { rows.division_templates = held.rows(hour)? }
+        .DivisionTemplateIcons => { rows.division_template_icons = held.rows(hour)? }
+        .StateCores => { rows.state_cores = held.rows(hour)? }
+        .Nukes => { rows.nukes = held.rows(hour)? }
+        .Scientists => { rows.scientists = held.rows(hour)? }
+        .ScientistSkills => { rows.scientist_skills = held.rows(hour)? }
+        .CountryWars => { rows.country_wars = held.rows(hour)? }
+        .IndustrialOrganisations => { rows.industrial_organisations = held.rows(hour)? }
+        .IndustrialOrganisationDetails => { rows.industrial_organisation_details = held.rows(hour)? }
+        .Raids => { rows.raids = held.rows(hour)? }
+        .Divisions => { rows.divisions = held.rows(hour)? }
+        .GlobalSavedEventTargets => { rows.global_saved_event_targets = held.rows(hour)? }
+        .ModifierDefinitions => { rows.modifier_definitions = held.rows(hour)? }
+        .CountryStabilityInputs => { rows.country_stability_inputs = held.rows(hour)? }
+        .StateResistance => { rows.state_resistance = held.rows(hour)? }
+        .SimulationFeatures => { rows.simulation_features = held.rows(hour)? }
+        .RaidCountryInputs => { rows.raid_country_inputs = held.rows(hour)? }
+        .HumanControllers => { rows.human_controllers = held.rows(hour)? }
+        .Players => { rows.players = held.rows(hour)? }
+        .ResearchModifiers => { rows.research_modifiers = held.rows(hour)? }
+        .Capitulation => { rows.capitulation = held.rows(hour)? }
+        .WarOverviewCountries => { rows.war_overview_countries = held.rows(hour)? }
+        .CountryGameScoreInputs => { rows.country_game_score_inputs = held.rows(hour)? }
+        .Focus => { rows.focus = held.rows(hour)? }
+        .ResourceDefinitions => { rows.resource_definitions = held.rows(hour)? }
+        .CountryResources => { rows.country_resources = held.rows(hour)? }
+        .CountryBuildingResources => { rows.country_building_resources = held.rows(hour)? }
+        .SliceReads => { rows.slice_reads = held.rows(hour)? }
+        .StateBaseResources => { rows.state_base_resources = held.rows(hour)? }
+        .StateResourceInputs => { rows.state_resource_inputs = held.rows(hour)? }
+        .StateResources => { rows.state_resources = held.rows(hour)? }
+        .TrainInventory => { rows.train_inventory = held.rows(hour)? }
+        .LocalPlayer => { rows.local_player = held.rows(hour)? }
+        .ProvinceNames => { rows.province_names = held.rows(hour)? }
+        .IntelligenceAgencies => { rows.intelligence_agencies = held.rows(hour)? }
+        .Factions => { rows.factions = held.rows(hour)? }
+        .PowerBalances => { rows.power_balances = held.rows(hour)? }
+        .PowerBalanceMembers => { rows.power_balance_members = held.rows(hour)? }
+        .PowerBalanceModifierBreakdowns => { rows.power_balance_modifier_breakdowns = held.rows(hour)? }
+        .Autonomy => { rows.autonomy = held.rows(hour)? }
+        .Clock => { rows.clock = held.rows(hour)? }
+        .RaidTooltipOperands => { rows.raid_tooltip_operands = held.rows(hour)? }
+        _ => ()
+    }
+}
+
 /// Gives the rows of a table away.
 fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) {
     match table {

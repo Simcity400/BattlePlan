@@ -1,0 +1,39 @@
+/// What a search gathers of an hour, beside the rows of that hour.
+namespace map.reads.moves
+
+priv fn unit(id: u32, province: u32, hit_points: i64) -> record.tables.domains.land.DivisionRow fails { record.Invalid } {
+    let row: record.tables.domains.land.DivisionRow = record.rows.blank_row(uint.U128.from_u32(id))?
+    row.province = province
+    row.logical_owner = 10
+    row.hit_points = hit_points
+    row
+}
+priv fn going(id: u32, retreat: u8) -> record.tables.domains.land.DivisionMovementRow fails { record.Invalid } {
+    let row: record.tables.domains.land.DivisionMovementRow = record.rows.blank_row(uint.U128.from_u32(id))?
+    row.retreat = retreat
+    row
+}
+
+test "the strength of who stands in a province is the value of the division's row" {
+    let frame = record.derive.Frame.empty(100)
+    // A recording keeps these in steps of 10,000.
+    frame.put(record.derive.Held.of_rows([unit(3, 20, 45_070_000)?, unit(5, 7, 10_000)?, unit(9, 20, 0)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([going(3, 0)?, going(5, 1)?, going(9, 0)?], .Complete, .None)?)
+    let slots: Vec<u32> = []
+    let found = armies_of(frame, record.derive.Links.of([(10, 1)]), slots)?
+    let rows: Vec<record.tables.domains.land.DivisionRow> = frame.complete()?
+    assert [own.0 for own in found] == [7, 20, 20] && [own.1.strength for own in found] == [rows[1].hit_points, rows[0].hit_points, rows[2].hit_points]
+    assert found[0].1.strength == 10_000 && found[1].1.strength == 45_070_000 && found[0].1.retreating && !found[1].1.retreating && found[1].1.owner == 1
+}
+
+priv fn land(id: u32, area: Option<u32>) -> record.tables.domains.world.ProvinceRow fails { record.Invalid } {
+    let row: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
+    row.controller_area = .Value(area)
+    row
+}
+
+test "a province whose area the game did not tell belongs to none" {
+    let frame = record.derive.Frame.empty(100)
+    frame.put(record.derive.Held.of_rows([land(1, .Some(2))?, land(2, .Some(2))?, land(3, .None)?], .Complete, .None)?)
+    assert area_sizes_of(frame)? == [0, 0, 2]
+}

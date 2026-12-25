@@ -49,5 +49,9 @@ pub fn Texts.localised_with(texts: Texts, key: [u8], arguments: [(str, content.t
 pub fn Texts.stored(texts: Texts, bytes: [u8], what: str) -> str fails { content.Refused } {
     content.tables.stored_text(texts.localisation.language, texts.content.recorded_language, bytes, what)?
 }
+/// A part of the content, lent to whoever asks: `is .Some(..)` on its field would copy the whole of it.
+fn lent<T>(part: script.triggers.Part<T>, lacking: str) -> view T from { part } fails { content.Refused } {
+    if part.value is .Some(value) { value } else { fail refused(part.why.clone() ?? lacking.clone()) }
+}
 /// The first letter in capitals, as the game does it.
 fn capital(text: str) -> str { content.texts.localisation.crt_case_text(text, true, true) }

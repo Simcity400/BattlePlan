@@ -137,7 +137,7 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
         if !done.insert(at.hour) { continue }
         let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
-        world.learn(layers)
+        learn(mut world, layers)
         let names = script.texts.Names.read(layers, read.key_names, read.content, world)
         let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
         let own_texts: Vec<OfHour> = if asked.groups.contains("y") { asked_of(std.sys.Fs.read_text("${asked.rust}/asked-${at.hour}.tsv") catch { _ => fail Failed { why: "no texts of hour ${at.hour}" } }) } else { [] }
@@ -145,6 +145,11 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
         std.sys.Stdio.eprintln("hour ${at.hour}")
     }
+}
+/// Reads the files of the commanders' roles that the world does not know yet, as in S1.
+fn learn(mut world: script.triggers.World, layers: content.layers.Layers) needs { content.Reading } {
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
 }
 /// The first hour whose values the run read, on a line that asks it for this hour.
 fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {
