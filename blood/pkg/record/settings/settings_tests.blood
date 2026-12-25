@@ -74,7 +74,10 @@ test "whoever waits for the end is told of it" {
 test "a folder's name leads nowhere else" {
     let root = if std.os.target() is .Windows { "C:\\Rec" } else { "/rec" }
     assert folder_in(root, .Some("Spain")) == game.text.join_path(root, "Spain")
-    for name in ["", "..", ".", "/etc", "a/b", "../a"] { assert folder_in(root, .Some(name.clone())) == root }
+    for name in ["", "..", ".", "/etc", "a/b", "../x", "a/../../b", "a\0b"] { assert folder_in(root, .Some(name.clone())) == root }
+    if std.os.target() is .Windows {
+        for name in ["C:x", "\\\\server\\x"] { assert folder_in(root, .Some(name.clone())) == root }
+    }
     assert folder_in(root, .None) == root
 }
 

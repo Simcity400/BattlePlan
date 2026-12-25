@@ -2,15 +2,40 @@
 #include <bcrypt.h>
 #include <psapi.h>
 
+static std::wstring long_form(const std::wstring &path) {
+    if (path.size() >= 4 && path[0] == L'\\' && path[1] == L'\\' && (path[2] == L'?' || path[2] == L'.') && path[3] == L'\\') return path;
+    DWORD room = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    while (room > 0) {
+        std::wstring full(room, L'\0');
+        DWORD got = GetFullPathNameW(path.c_str(), room, full.data(), nullptr);
+        if (got == 0) break;
+        if (got >= room) { room = got; continue; }
+        full.resize(got);
+        if (full.size() >= 2 && full[0] == L'\\' && full[1] == L'\\') return L"\\\\?\\UNC\\" + full.substr(2);
+        return L"\\\\?\\" + full;
+    }
+    return path;
+}
+static std::wstring plain_form(const std::wstring &path) {
+    if (path.size() >= 8 && !_wcsnicmp(path.c_str(), L"\\\\?\\UNC\\", 8)) return L"\\\\" + path.substr(8);
+    if (path.size() >= 4 && !wcsncmp(path.c_str(), L"\\\\?\\", 4)) return path.substr(4);
+    return path;
+}
+static void make_dirs(const std::wstring &path) {
+    std::wstring full = long_form(path);
+    size_t start = full.size() >= 7 && full[4] != L'\\' && full[5] == L':' && full[6] == L'\\' ? 7 : 0;
+    for (size_t pos = start; (pos = full.find(L'\\', pos)) != std::wstring::npos; pos++) CreateDirectoryW(full.substr(0, pos).c_str(), nullptr);
+    CreateDirectoryW(full.c_str(), nullptr);
+}
 static std::wstring self_path() { wchar_t path[MAX_PATH * 4]; GetModuleFileNameW(nullptr, path, ARRAYSIZE(path)); return path; }
 static void write_file(const std::wstring &path, const void *bytes, size_t length) {
-    FILE *f = _wfopen(path.c_str(), L"wb");
+    FILE *f = _wfopen(long_form(path).c_str(), L"wb");
     if (!f) { printf("FAIL the test can't write %ls\n", path.c_str()); ExitProcess(3); }
     fwrite(bytes, 1, length, f);
     fclose(f);
 }
 static std::string read_file(const std::wstring &path) {
-    FILE *f = _wfsopen(path.c_str(), L"rb", 0x40);
+    FILE *f = _wfsopen(long_form(path).c_str(), L"rb", 0x40);
     std::string all;
     if (!f) return all;
     char part[65536];
@@ -42,9 +67,9 @@ static Hashed hash_file(const std::wstring &path) {
 }
 
 Recorder::Recorder(std::wstring dll, const std::wstring &folder, bool go_on) : dll(std::move(dll)), replay(folder + L"\\replays") {
-    CreateDirectoryW(folder.c_str(), nullptr);
-    CreateDirectoryW(replay.c_str(), nullptr);
-    if (!go_on) DeleteFileW((replay + L"\\proof.recording").c_str());
+    make_dirs(folder);
+    make_dirs(replay);
+    if (!go_on) DeleteFileW(long_form(replay + L"\\proof.recording").c_str());
     session = folder + L"\\session";
     bin = session + L"\\bin";
 }
@@ -56,11 +81,11 @@ void Recorder::close() {
 void Recorder::prepare(Lies lies) {
     static uint32_t nonce;
     close();
-    CreateDirectoryW(session.c_str(), nullptr);
-    CreateDirectoryW(bin.c_str(), nullptr);
-    for (const wchar_t *name : {L"collector.error.txt", L"collector.resident.txt", L"collector.cancel"}) DeleteFileW((bin + L"\\" + name).c_str());
-    DeleteFileW((session + L"\\status.json").c_str());
-    if (!wait_until([&] { return CopyFileW(dll.c_str(), (bin + L"\\collector.dll").c_str(), FALSE) != 0; })) { printf("FAIL the test can't copy the DLL: %lu\n", GetLastError()); ExitProcess(3); }
+    make_dirs(session);
+    make_dirs(bin);
+    for (const wchar_t *name : {L"collector.error.txt", L"collector.resident.txt", L"collector.cancel"}) DeleteFileW(long_form(bin + L"\\" + name).c_str());
+    DeleteFileW(long_form(session + L"\\status.json").c_str());
+    if (!wait_until([&] { return CopyFileW(long_form(dll).c_str(), long_form(bin + L"\\collector.dll").c_str(), FALSE) != 0; })) { printf("FAIL the test can't copy the DLL: %lu\n", GetLastError()); ExitProcess(3); }
     uint64_t start = process_start() + lies.start, frequency;
     QueryPerformanceFrequency((LARGE_INTEGER *)&frequency);
     uint32_t process = lies.process ? lies.process : GetCurrentProcessId();
@@ -90,8 +115,11 @@ void Recorder::prepare(Lies lies) {
     std::string bytes;
     for (uint8_t b : head.all) bytes += (bytes.empty() ? "" : ",") + std::to_string(b);
     std::string fault = lies.fault ? std::string("{\"phase\":\"") + lies.fault + "\",\"ordinal\":" + std::to_string(lies.ordinal) + "}" : "null";
-    std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(session) + ",\"replay_dir\":" + quoted(replay) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
-        + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(bin + L"\\collector.cancel")
+    std::wstring out_dir = lies.verbatim ? long_form(session) : session;
+    std::wstring rep_dir = lies.verbatim ? long_form(replay) : replay;
+    std::wstring cancel_path = (lies.verbatim ? long_form(bin) : bin) + L"\\collector.cancel";
+    std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(out_dir) + ",\"replay_dir\":" + quoted(rep_dir) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
+        + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(cancel_path)
         + ",\"content_order_notes\":[],\"expected_mounts\":[\"game\"],\"mount_layers\":[null,{\"name\":\"a mod\"}],\"mod_descriptors\":[\"mod/a.mod\"],\"game_score\":true,\"operation_outcomes\":true,\"politics_capture\":false,"
           "\"scripted_maps\":{\"victory_point\":" + (lies.points ? "true" : "false") + ",\"sharing_roster\":false,\"all_controllers\":false,\"controller_states\":[1,2]},\"without_history\":[],\"alloc_fault\":" + fault + (lies.sampler ? ",\"worker_sampler\":\"x\"}" : "}");
     write_file(bin + L"\\collector.json", json.data(), json.size());
@@ -101,10 +129,11 @@ void Recorder::prepare(Lies lies) {
 static HMODULE find_module(HANDLE process, const std::wstring &path) {
     HMODULE modules[1024];
     DWORD size;
+    std::wstring wanted = plain_form(path);
     if (!K32EnumProcessModules(process, modules, sizeof modules, &size)) return nullptr;
     for (DWORD i = 0; i < size / sizeof *modules; i++) {
         wchar_t name[MAX_PATH * 4];
-        if (K32GetModuleFileNameExW(process, modules[i], name, ARRAYSIZE(name)) && !_wcsicmp(name, path.c_str())) return modules[i];
+        if (K32GetModuleFileNameExW(process, modules[i], name, ARRAYSIZE(name)) && !_wcsicmp(plain_form(name).c_str(), wanted.c_str())) return modules[i];
     }
     return nullptr;
 }
@@ -173,10 +202,12 @@ struct Helper {
 };
 bool Recorder::inject() {
     static Helper helper;
-    std::wstring path = bin + L"\\collector.dll";
+    std::wstring raw = bin + L"\\collector.dll";
+    std::wstring path = raw.size() >= 256 ? long_form(raw) : raw;
     int code = helper.inject(path);
     if (code) printf("INFO loading it from another process failed in step %d, with error %d\n", code & 0xff, code >> 8);
     module = GetModuleHandleW(path.c_str());
+    if (!module) module = GetModuleHandleW(raw.c_str());
     rehearse = module ? (decltype(rehearse))GetProcAddress(module, "core_rehearse") : nullptr;
     reached = module ? (decltype(reached))GetProcAddress(module, "core_reached") : nullptr;
     look_at = module ? (decltype(look_at))GetProcAddress(module, "core_look") : nullptr;
@@ -190,7 +221,9 @@ bool Recorder::wait_ready(DWORD patience) {
 bool Recorder::wait_gone(DWORD patience) {
     look_at = nullptr; rehearse = nullptr; reached = nullptr;
     module = nullptr;
-    return wait_until([&] { return !GetModuleHandleW((bin + L"\\collector.dll").c_str()); }, patience);
+    std::wstring raw = bin + L"\\collector.dll";
+    std::wstring extended = long_form(raw);
+    return wait_until([&] { return !GetModuleHandleW(raw.c_str()) && !GetModuleHandleW(extended.c_str()); }, patience);
 }
 bool Recorder::has_stopped() const {
     uint32_t stopped = 0;
@@ -198,7 +231,7 @@ bool Recorder::has_stopped() const {
     return !ReadProcessMemory(GetCurrentProcess(), stopped_at, &stopped, sizeof stopped, &read) || stopped != 0;
 }
 bool Recorder::is_folder_free() const {
-    HANDLE lock = CreateFileW((replay + L"\\finalize.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
+    HANDLE lock = CreateFileW(long_form(replay + L"\\finalize.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
     if (lock == INVALID_HANDLE_VALUE) return false;
     CloseHandle(lock);
     return true;

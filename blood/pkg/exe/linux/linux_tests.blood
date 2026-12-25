@@ -28,12 +28,12 @@ test "in a build that nobody knows a place moves with the piece that holds it or
 test "the program is the one for Windows if both are there" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("game")?
-        assert program_in("game") == std.path.join("game", "hoi4.exe")
-        std.sys.Fs.write(std.path.join("game", "hoi4"), b"native")?
+        assert program_in("game") == sys.files.join("game", "hoi4.exe")
+        std.sys.Fs.write(sys.files.join("game", "hoi4"), b"native")?
         let own = if std.os.target() is .Windows { "hoi4.exe" } else { "hoi4" }
-        assert program_in("game") == std.path.join("game", own)
-        std.sys.Fs.write(std.path.join("game", "hoi4.exe"), b"windows")?
-        assert program_in("game") == std.path.join("game", "hoi4.exe")
+        assert program_in("game") == sys.files.join("game", own)
+        std.sys.Fs.write(sys.files.join("game", "hoi4.exe"), b"windows")?
+        assert program_in("game") == sys.files.join("game", "hoi4.exe")
     }
 }
 

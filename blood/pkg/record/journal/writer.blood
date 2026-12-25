@@ -31,7 +31,7 @@ pub fn JournalWriter.create(folder: str, capture: u32, identity: [u8], record_: 
 }
 
 priv fn open_segment(folder: str, name: SegmentName) -> std.os.Fd needs { std.sys.Fs } fails { Failed } {
-    let file = std.sys.Fs.open(std.path.join(folder, name.text()), .CreateNew) catch { error => fail .File(error) }
+    let file = std.sys.Fs.open(sys.files.join(folder, name.text()), .CreateNew) catch { error => fail .File(error) }
     if (try std.sys.Fs.write_at(file, 0, MAGIC)) is .Err(error) {
         take_away(folder, name, move file)
         fail .File(error)
@@ -42,7 +42,7 @@ priv fn open_segment(folder: str, name: SegmentName) -> std.os.Fd needs { std.sy
 /// Takes a segment away that no other one names, so that its name is free again.
 priv fn take_away(folder: str, name: SegmentName, move file: std.os.Fd) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move file)
-    let _ = try std.sys.Fs.remove(std.path.join(folder, name.text()))
+    let _ = try std.sys.Fs.remove(sys.files.join(folder, name.text()))
 }
 
 pub fn JournalWriter.capture(writer: JournalWriter) -> u32 { writer.capture }

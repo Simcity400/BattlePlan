@@ -36,7 +36,7 @@ priv fn list_folder(folder: str, mut into: Vec<Listed>, mut seen: Set<str>) need
     for entry in entries_of(folder) {
         let kind = entry.byte(0)
         let name: str = entry[1..].clone()
-        let path = std.path.join(folder, name)
+        let path = sys.files.join(folder, name)
         if kind == 'l' {
             // A link counts once, by what it leads to.
             path = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => continue }
@@ -99,10 +99,10 @@ pub fn list_installed(places: Whereabouts) -> Vec<Listed> needs { Folders, std.s
 
 priv fn Whereabouts.folders(places: Whereabouts) -> Vec<str> needs { std.sys.Fs } {
     if std.os.target() is .Windows {
-        let found: Vec<str> = [std.path.join(places.system ?? "C:\\Windows", "Fonts")]
+        let found: Vec<str> = [sys.files.join(places.system ?? "C:\\Windows", "Fonts")]
         if places.home is .Some(home) {
-            found.push(std.path.join(home, "AppData\\Local\\Microsoft\\Windows\\Fonts"))
-            found.push(std.path.join(home, "AppData\\Roaming\\Microsoft\\Windows\\Fonts"))
+            found.push(sys.files.join(home, "AppData\\Local\\Microsoft\\Windows\\Fonts"))
+            found.push(sys.files.join(home, "AppData\\Roaming\\Microsoft\\Windows\\Fonts"))
         }
         return found
     }
@@ -125,7 +125,7 @@ pub fn Quick.more(mut quick: Quick, places: Whereabouts) -> bool needs { std.sys
     quick.next += 1
     if places.windows is .Some(windows) {
         let before = quick.faces.len()
-        let path = std.path.join(std.path.join(windows, "Fonts"), name)
+        let path = sys.files.join(sys.files.join(windows, "Fonts"), name)
         if list_file(path, mut quick.faces) { for at in stand_ins_of(quick.faces, before) { quick.stand_ins.push(at) } }
     }
     true

@@ -24,10 +24,9 @@ pub fn is_absolute(layout: Layout, path: str) -> bool {
     at > 2 && at + 1 < bytes.len() && !is_separator(layout, bytes[at + 1])
 }
 priv fn is_separator(layout: Layout, c: u8) -> bool { c == '/' || (c == '\\' && layout is .Windows) }
-/// Rust's `Path::join` for a relative `child`: everything stays as it was written.
+/// Joins `base` and `child` using `layout`'s path flavor (`sys.files.join_in`).
 pub fn joined(layout: Layout, base: str, child: str) -> str {
-    let between = if base == "" || is_separator(layout, base.byte(base.len() - 1)) { "" } else if layout is .Windows { "\\" } else { "/" }
-    "$base$between$child"
+    sys.files.join_in(if layout is .Windows { .Windows } else { .Posix }, base, child)
 }
 
 /// The folder that the system keeps for all programs, below the user's own.

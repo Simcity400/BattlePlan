@@ -112,7 +112,8 @@ priv fn place_here(value: str, root: str, parts: Vec<str>, from: u64, folder: bo
     let rest: Vec<str> = []
     for at in from..std.num.max(from, parts.len()) { rest.push(parts[at].clone()) }
     if rest.len() == 0 || rest.contains("..") { fail no_mod_here(value) }
-    located(root, std.text.join(rest, "/"), folder, mut seen) catch { content.Failure { cause, why } => fail if cause == .NotFound { no_mod_here(value) } else { not_here(value, "and $why") } }
+    let rel = normalize_text(std.text.join(rest, "/")) catch { _ => fail no_mod_here(value) }
+    located(root, rel, folder, mut seen) catch { content.Failure { cause, why } => fail if cause == .NotFound { no_mod_here(value) } else { not_here(value, "and $why") } }
 }
 priv fn claimed_here(value: str, folder: str, own: str) needs { content.Files } fails { content.Failure } {
     let installed = installed_mod_id(folder) catch { content.Failure { why, .. } => fail not_here(value, "and $why") }

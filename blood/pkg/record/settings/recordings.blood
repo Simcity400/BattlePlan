@@ -19,8 +19,8 @@ pub fn is_recording(path: str) -> bool {
     dot < name.len() && std.text.eq_ignore_ascii_case(name[dot + 1..], EXTENSION)
 }
 /// The folder of recordings whose campaign was not saved yet.
-pub fn unsaved_folder(folder: str) -> str { game.text.join_path(folder, ".unsaved") }
-pub fn unsaved_path(folder: str, campaign: str) -> str { game.text.join_path(unsaved_folder(folder), "$campaign.$EXTENSION") }
+pub fn unsaved_folder(folder: str) -> str { sys.files.join(folder, ".unsaved") }
+pub fn unsaved_path(folder: str, campaign: str) -> str { sys.files.join(unsaved_folder(folder), "$campaign.$EXTENSION") }
 pub fn create_unsaved_folder(folder: str) -> str needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
     let unsaved = unsaved_folder(folder)
     std.sys.Fs.make_dir_all(unsaved) catch { refused => fail told_by(unsaved, refused) }
@@ -68,7 +68,7 @@ priv fn files_in(folder: str) -> Vec<str> needs { std.sys.Fs, sys.files.Native }
         }
         .Ok(entries) => {
             let paths: Vec<str> = []
-            for entry in entries { if entry.kind is .File && is_recording(entry.name) { paths.push(game.text.join_path(folder, entry.name)) } }
+            for entry in entries { if entry.kind is .File && is_recording(entry.name) { paths.push(sys.files.join(folder, entry.name)) } }
             paths
         }
     }
@@ -239,7 +239,7 @@ pub fn file_stem(text: str) -> Option<str> {
 }
 priv fn is_forbidden(letter: u32) -> bool { letter == '<' || letter == '>' || letter == ':' || letter == '"' || letter == '/' || letter == '\\' || letter == '|' || letter == '?' || letter == '*' }
 
-priv fn numbered(folder: str, stem: str, number: u64) -> str { game.text.join_path(folder, if number == 1 { "$stem.$EXTENSION" } else { "$stem ($number).$EXTENSION" }) }
+priv fn numbered(folder: str, stem: str, number: u64) -> str { sys.files.join(folder, if number == 1 { "$stem.$EXTENSION" } else { "$stem ($number).$EXTENSION" }) }
 /// The first name that is free, or that `own` has already.
 pub fn unique_path(folder: str, stem: str, own: Option<str>) -> str needs { std.sys.Fs, sys.files.Native } fails { Failed } {
     let held: Option<str> = .None
@@ -319,7 +319,7 @@ pub fn discard_recording(path: str, verify: () -> Result<(), Failed>) needs { sy
 /// Writes a new recording and gives it a free name only when it is whole. `write` fills the file at the path it is given, which is
 /// there and empty.
 pub fn publish_new(folder: str, stem: str, write: str -> Result<(), Failed>) -> Renamed needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
-    let temporary = game.text.join_path(folder, "$stem.$EXTENSION.${sys.places.process()}.tmp")
+    let temporary = sys.files.join(folder, "$stem.$EXTENSION.${sys.places.process()}.tmp")
     write_new(temporary, [])?
     errdefer remove_quietly(temporary)
     let written = write(temporary)
@@ -331,10 +331,10 @@ pub fn publish_new(folder: str, stem: str, write: str -> Result<(), Failed>) -> 
 /// Keeps two programs from naming recordings of one folder at the same time.
 pub fn wait_for_names(folder: str) -> sys.places.Lock needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
     std.sys.Fs.make_dir_all(folder) catch { refused => fail told_by(folder, refused) }
-    sys.places.Lock.wait(game.text.join_path(folder, NAMES_LOCK), true) catch { refused => fail refused_by(refused) }
+    sys.places.Lock.wait(sys.files.join(folder, NAMES_LOCK), true) catch { refused => fail refused_by(refused) }
 }
 /// Nothing when somebody else names one right now.
 pub fn try_names(folder: str) -> Option<sys.places.Lock> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
     std.sys.Fs.make_dir_all(folder) catch { refused => fail told_by(folder, refused) }
-    sys.places.Lock.try_now(game.text.join_path(folder, NAMES_LOCK), true) catch { refused => fail refused_by(refused) }
+    sys.places.Lock.try_now(sys.files.join(folder, NAMES_LOCK), true) catch { refused => fail refused_by(refused) }
 }

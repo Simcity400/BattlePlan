@@ -7,7 +7,7 @@ pub enum Channel { Stable, Nightly }
 
 pub fn Channel.name(channel: Channel) -> str { if channel == .Stable { "stable" } else { "nightly" } }
 
-pub fn channel_path(data_dir: str) -> str { game.text.join_path(data_dir, "updates.json") }
+pub fn channel_path(data_dir: str) -> str { sys.files.join(data_dir, "updates.json") }
 
 /// Why the choice can't be read or kept, for a person.
 @derive(Eq)

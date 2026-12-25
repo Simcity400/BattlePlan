@@ -16,7 +16,7 @@ priv const SETTINGS_FOLDER: str = "/etc/fonts"
 priv fn font_config_folders(places: Whereabouts) -> Vec<str> needs { std.sys.Fs } {
     let settings = Settings { places: places.clone(), folders: [], read: Set.new() }
     if places.settings is .Some(file) { let _ = try settings.merge(file) } else {
-        let own = std.path.join(places.at_home(places.config ?? "~/.config"), "fontconfig/fonts.conf")
+        let own = sys.files.join_in(.Posix, places.at_home(places.config ?? "~/.config"), "fontconfig/fonts.conf")
         if (try settings.merge(own)).ok() is .None { let _ = try settings.merge("/etc/fonts/local.conf") }
         let _ = try settings.merge("/etc/fonts/fonts.conf")
     }
@@ -29,7 +29,7 @@ priv fn Whereabouts.at_home(places: Whereabouts, path: str) -> str {
     let home: str = if places.home is .Some(home) { home.clone() } else { "/" }
     if path.len() <= 2 { return home }
     let below: str = path[2..].clone()
-    std.path.join(home, below)
+    sys.files.join_in(.Posix, home, below)
 }
 
 /// Takes in a file, unless that has happened already.
@@ -59,7 +59,7 @@ priv fn Settings.include(mut settings: Settings, place: str) needs { std.sys.Fs 
     if stat.kind is .File { return settings.merge(place)? }
     if !(stat.kind is .Dir) { return }
     let entries = std.sys.Fs.list(place) catch { std.sys.IoError { .. } => fail Unclear {} }
-    let files = [std.path.join(place, entry.name) for entry in entries if entry.kind is .File || entry.kind is .Symlink]
+    let files = [sys.files.join_in(.Posix, place, entry.name) for entry in entries if entry.kind is .File || entry.kind is .Symlink]
     files.sort()
     for file in files { let _ = try settings.merge(file) }
 }
@@ -75,7 +75,7 @@ priv fn Whereabouts.place_of(places: Whereabouts, item: Item, file: str, own: st
         _ => fail Unclear {}
     }
     let path = places.at_home(item.text ?? { fail Unclear {} })
-    if path.starts_with("/") { path } else { std.path.join(start, path) }
+    if path.starts_with("/") { path } else { sys.files.join_in(.Posix, start, path) }
 }
 
 /// The elements right below the root of a settings file.

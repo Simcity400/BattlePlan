@@ -20,7 +20,7 @@ priv fn runtime() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { 
     let user = std.os.current_euid() ?? 0
     let given = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     let folder = if given.starts_with("/") { given } else {
-        let made = game.text.join_path(std.sys.Env.var("TMPDIR") ?? "/tmp", "battleplan-$user")
+        let made = sys.files.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "battleplan-$user")
         match (try std.sys.Fs.create_dir_mode(made, 0o700)) {
             .Ok(_) => {}
             .Err(std.sys.IoError { kind, .. }) => { if kind != .Exists { fail Broken { kind: .Other, why: "Couldn’t prepare $made: ${kind.message()}" } } }
@@ -36,7 +36,7 @@ priv fn runtime() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { 
 }
 
 priv fn socket_path(kind: str, parts: [Vec<u8>]) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
-    let path = game.text.join_path(runtime()?, "battleplan-${digest(parts)}.$kind")
+    let path = sys.files.join(runtime()?, "battleplan-${digest(parts)}.$kind")
     if path.len() > 107 { fail Broken { kind: .Invalid, why: "The socket path $path is longer than a socket path may be" } }
     path
 }

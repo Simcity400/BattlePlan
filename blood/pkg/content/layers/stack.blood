@@ -251,7 +251,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
             }
             // Another spelling, a file that no walk has seen, or one that came after the walk.
             let real = canonical(asked)?
-            let top = joined(root, "")
+            let top = folder_prefix(root)
             let inside = real.starts_with(top)
             if !inside && bound { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
             let own = if inside { std.bytes.of_str(cut(real, top.len(), real.len()).replace("\\", "/")) } else { path.to_vec() }
