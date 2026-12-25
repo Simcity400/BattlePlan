@@ -1,7 +1,8 @@
 """Compares `parity_ns8` output against pull request #2060's `navy` / `battleplan-cli` output (Python 3.11+).
 
-    python compare.py setups OURS.jsonl RUST.jsonl
+    python compare.py setups OURS.jsonl RUST.jsonl[,RUST2.jsonl...]
     python compare.py listed OURS.json RUST_REPLY.json
+    python compare.py side OURS.json EXPECTED.json
 """
 import json
 import sys
@@ -121,11 +122,27 @@ def cmp_listed(ours_path, rust_path):
     return 0 if not diffs else 1
 
 
+def cmp_side(ours_path, expected_path):
+    ours = json.loads(Path(ours_path).read_text(encoding="utf-8"))
+    expected = json.loads(Path(expected_path).read_text(encoding="utf-8"))
+    diffs = diff_json(ours, expected, limit=100)
+    print(
+        f"side: ours(nations={len(ours.get('nations', []))}, gaps={len(ours.get('gaps', []))}) "
+        f"expected(nations={len(expected.get('nations', []))}, gaps={len(expected.get('gaps', []))}) "
+        f"diffs={len(diffs)}"
+    )
+    for p, a, b in diffs[:30]:
+        print(f"  {p}: ours={a!r} vs expected={b!r}")
+    return 0 if not diffs else 1
+
+
 def main(argv):
-    if len(argv) != 4 or argv[1] not in ("setups", "listed"):
+    if len(argv) != 4 or argv[1] not in ("setups", "listed", "side"):
         sys.exit(__doc__)
     if argv[1] == "setups":
         return cmp_setups(argv[2], argv[3])
+    if argv[1] == "side":
+        return cmp_side(argv[2], argv[3])
     return cmp_listed(argv[2], argv[3])
 
 

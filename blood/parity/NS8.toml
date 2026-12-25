@@ -4,7 +4,7 @@ folders = ["pkg/campaign/navies", "apps/parity/NS8", "parity/NS8"]
 build = "PATCHED=1 python tools/blood.py build parity_ns8.main --final -o parity_ns8.exe"
 rust = "L:/battleplan-blood/reference/programs/5cab099c3a/navy.exe (setups recorded, replies simulator catalogue --fields recorded) and navy-shipped.exe"
 compare = "python blood/parity/NS8/run.py compare parity_ns8.exe OUT plain uk8 long8 --rust-listed RUST_DIR"
-inputs = "plain (made-up recording of NS1), uk8 (218 fleets, 1,686 battles; 844 setups from 0/16..12/16), long8 (83 fleets, 532 battles; all 1,061 setups)"
+inputs = "plain (made-up recording of NS1), uk8 (218 fleets, 1,686 battles; all 16/16 parts), long8 (83 fleets, 532 battles; all 1,061 setups)"
 
 [[case]]
 name = "listed"
@@ -14,7 +14,12 @@ compares = "campaign.navies.listed (and battles() key equality) against battlepl
 [[case]]
 name = "recorded"
 kind = "replies"
-compares = "campaign.navies.battle settled with simulator.lab.settle at first and middle hours against L:/battleplan-blood/captures/navy/setups/recorded.{plain,uk8,long8}.jsonl: 4 setups on plain, 844 on uk8, 1,061 on long8"
+compares = "campaign.navies.battle settled with simulator.lab.settle at first and middle hours against navy.exe setups recorded on plain, all 16/16 parts of uk8 (all 1,686 battles), and all 4/4 parts of long8 (all 532 battles)"
+
+[[case]]
+name = "side"
+kind = "replies"
+compares = "campaign.navies.side settled with simulator.lab.settle_side on plain (forces=[11], hour=23) against blood/parity/NS8/plain-side-expected.json derived field by field from navy.rs and Rust's naval-record source"
 
 [[case]]
 name = "rewritten"
@@ -32,16 +37,20 @@ agreed = "the lead, 2026-12-25, 12:03"
 case = "listed"
 line = "fleets at an hour without VariantDefinitions"
 reason = "Rust's naval_record::fleets (fleets.rs:51-58) reads VariantDefinitions only to build FleetChoice.ships by design name, which app-runtime/src/shell/simulator.rs:99 immediately sums to a plain count; ours counts ships directly without asking for designs, so a later hour lacking designs does not fail the fleet list"
+approved = true
+agreed = "the lead, 26 December"
 
 [[allowed]]
 case = "recorded"
 line = "past.blood over a line with an older run lacking a table"
-reason = "Rust's recording-query/src/scan.rs:576 fails the whole history() query when any run in the line lacks the table, losing designer traits or finished technologies even from runs that hold it; past.blood:17 skips runs without the table and searches the runs that have it. 0 differences on plain, uk8 and long8"
+reason = "Rust's recording-query/src/scan.rs:576 fails the whole history() query when any run in the line lacks the table, losing designer traits or finished technologies even from runs that hold it; past.blood searches the runs that hold the table and names every run that lacks it (and what is missing: research or designer traits) in gaps. 0 differences on plain, uk8 and long8"
 
 [[allowed]]
 case = "listed"
 line = "battleGaps: \"The battles of this recording are not worked out yet.\""
 reason = "Emitted only if a caller asks listed() before Campaign.prepare(campaign.navies.needed()); never emitted once prepared"
+approved = true
+agreed = "the lead, 26 December"
 
 [cost]
 measured = "run.py time (parity_ns8-final.exe built with --final vs navy-shipped.exe from 5cab099c3a) on one Boat machine under Wine 9 in 3 paired rounds (plain/long8 load 5.9 to 11.2, uk8 load 4.8 to 5.5). Rust reports wall time of naval_record::battles alone (no fleets); ours reports listed() (both fleets and battles, round 0 first and round 1 warm) as wall / main-thread / process CPU, plus one-time prepare(needed()) sweep"

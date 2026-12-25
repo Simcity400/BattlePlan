@@ -141,14 +141,31 @@ test "a recording rewritten while a list is read is opened again" {
         assert direct is .Err(why) && why.why == CHANGED
         let retried = listed(on, 0, last)
         assert retried.recorded.fleet_gaps == [NOT_REACHED]
-        // Overwrite in place with empty bytes: reopen cannot succeed, so CHANGED is reported.
+        // Overwrite in place with empty bytes: reopen cannot succeed, so CHANGED is reported and neither side mixes revisions.
+        let first = on.lines[0].stretches[0].first
+        let nothing: facts.naval.NavalBattles = record.rows.Value.zero()
+        on.found[0].naval_battles = .Some(facts.naval.NavalBattles {
+            lives: [facts.naval.LiveBattle { combat: 88, first_hour: first }]
+            live: [a_sight(0, first)]
+            sides: [facts.naval.FoundCountries { slots: [], why: .None }]
+            ..nothing
+        })
         write_over("made.battleplan", [])?
         let gone = listed(on, 0, last)
-        assert gone.recorded.fleet_gaps.contains(CHANGED)
+        assert gone.recorded.fleets.is_empty() && gone.recorded.battles.is_empty() && gone.battles.is_empty()
+        assert gone.recorded.fleet_gaps == [CHANGED] && gone.recorded.battle_gaps == [CHANGED]
+        let reopened = try reopen(on, 0, false)
+        match move reopened {
+            .Ok(Fresh { campaign, .. }) => {
+                campaign.close()
+                assert false
+            }
+            .Err(why) => assert why.why == CHANGED
+        }
     }
 }
 
-test "a battle whose last hour cannot be read is left out of the list, and the rest stay" {
+test "a battle whose last hour cannot be read is left out, and damaged Countries keeps it in both listed and battles" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         std.sys.Fs.write("made.battleplan", file)?
@@ -158,10 +175,109 @@ test "a battle whose last hour cannot be read is left out of the list, and the r
         defer on.close()
         let first = on.lines[0].stretches[0].first
         let good = SeenBattle { key: BattleKey { combat: 88, first_hour: first }, end: first, run: 0, sight: a_sight(0, first) }
-        let wanted_key = good.key
         let unreadable = SeenBattle { key: BattleKey { combat: 90, first_hour: first }, end: std.i32.MAX, run: 0, sight: a_sight(1, first) }
         let notes = Notes.none()
-        let (lines, keys) = battle_lines(on, 0, [good, unreadable], mut notes, false)?
-        assert lines.len() == 1 && keys == [wanted_key] && notes.told.contains(NOT_REACHED)
+        let (lines, keys) = battle_lines(on, 0, [good, unreadable], mut notes)?
+        assert lines.len() == 1 && keys == [BattleKey { combat: 88, first_hour: first }] && notes.told.contains(NOT_REACHED)
+
+        // Now corrupt only COUNTRIES on disk (same file size, so non-Superseded damage): battle stays in BOTH listed and battles with empty tags.
+        let key_offset: u64 = 0
+        for run in mut on.recording.runs {
+            for table in mut run.directory.tables {
+                table.table = .Recorded(facts.kit.COUNTRIES.id)
+                for column in mut table.columns {
+                    if column.field == .Value(0) { column.field = .Value(COUNTRY_SLOT.column) }
+                }
+                if !table.key_blocks.is_empty() { key_offset = table.key_blocks[0].section.extent.offset }
+            }
+        }
+        let broken = file.clone()
+        assert key_offset > 0 && key_offset + 8 <= broken.len()
+        for at in key_offset..key_offset + 8 { broken[at] = broken[at] ^ 0xff }
+        write_over("made.battleplan", broken)?
+        let last = on.lines[0].stretches[0].last
+        let nothing: facts.naval.NavalBattles = record.rows.Value.zero()
+        on.found[0].naval_battles = .Some(facts.naval.NavalBattles {
+            lives: [facts.naval.LiveBattle { combat: 88, first_hour: first }, facts.naval.LiveBattle { combat: 90, first_hour: first }]
+            live: [a_sight(0, first), a_sight(1, first)]
+            gone: [facts.naval.LiveGone { hour: first + 1, battle: 0, unharmed: false }]
+            sides: [facts.naval.FoundCountries { slots: [1], why: .None }]
+            ..nothing
+        })
+        let shown = listed(on, 0, last)
+        let expected_keys = [BattleKey { combat: 88, first_hour: first }, BattleKey { combat: 90, first_hour: first }]
+        assert shown.battles == expected_keys && battles(on, 0) == expected_keys && shown.recorded.battles.len() == 2
+        assert shown.recorded.battles[0].sides == [[], []] && shown.recorded.battles[1].sides == [[], []]
+        assert shown.recorded.battle_gaps.contains("The recording does not hold countries at some battles' last hour, so their tags are missing.")
+    }
+}
+
+test "a run lacking research or designer tables is named in gaps" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = campaign.open.Campaign.open("made.battleplan", [], mut unpacker)?
+        defer on.close()
+        let run_id = on.lines[0].stretches[0].run
+        let last = on.lines[0].stretches[0].last
+        let tech_notes = Notes.none()
+        let found = were_one(on, 0, last, RESEARCH_DONE, [keyed(0, 1)], "research", mut tech_notes)?
+        assert found == [false] && tech_notes.told == ["Run $run_id does not hold research, so research from earlier hours may be missing or stale."]
+        let trait_notes = Notes.none()
+        let traits = last_list(on, 0, last, MAKER_TRAITS, keyed(0, 1), 2, "designer traits", mut trait_notes)?
+        assert traits is .None && trait_notes.told == ["Run $run_id does not hold designer traits, so designer traits from earlier hours may be missing or stale."]
+    }
+}
+
+test "incomplete NavalResults is told even when NavalBattles is whole" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = campaign.open.Campaign.open("made.battleplan", [], mut unpacker)?
+        defer on.close()
+        for run in mut on.recording.runs {
+            for table in mut run.directory.tables { table.table = .Recorded(facts.kit.NAVAL_BATTLES.id) }
+        }
+        let first = on.lines[0].stretches[0].first
+        let nothing: facts.naval.NavalBattles = record.rows.Value.zero()
+        on.found[0].naval_battles = .Some(facts.naval.NavalBattles {
+            dark: [facts.kit.DarkHours { first, last: first + 2, why: 0 }]
+            reasons: [std.bytes.of_str("Naval results are not recorded at this hour")]
+            ..nothing
+        })
+        let notes = Notes.none()
+        note_battles(on, 0, mut notes)
+        assert notes.told.contains("Some hours do not hold naval results, so battles then may be shortened or missing.")
+    }
+}
+
+test "rewriting the recording while result details are read refuses with CHANGED instead of losing sunk ships" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = campaign.open.Campaign.open("made.battleplan", [], mut unpacker)?
+        defer on.close()
+        for run in mut on.recording.runs {
+            for table in mut run.directory.tables {
+                table.table = .Recorded(RESULT_SIDES.table)
+                for column in mut table.columns {
+                    if column.field == .Value(0) { column.field = .Value(RESULT_SIDES.column) }
+                }
+            }
+        }
+        let run_id = on.lines[0].stretches[0].run
+        let last = on.lines[0].stretches[0].last
+        let result_id = on.recording.keys_of(on.kept, on.recording.runs[0].directory.tables[0])?[0].low
+        write_over("made.battleplan", file.slice(0, 938))?
+        let sunk: Vec<[u32; 2]> = [[0, 0]]
+        let notes = Notes.none()
+        let read = try count_sunk(on, run_id, [ResultAsk { battle: 0, hour: last, result: result_id }], mut sunk, mut notes)
+        assert read is .Err(why) && why.why == CHANGED
     }
 }

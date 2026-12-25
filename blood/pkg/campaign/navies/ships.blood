@@ -166,8 +166,8 @@ priv struct Sailing { force: u64, joins: i32, lines_up: Option<u32>, ships: Vec<
 
 /// The countries of a side with all that they bring: those that the battle names first, then as their ships, convoys and planes come up.
 /// `leader`: the admiral of the side.
-fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, leader: Option<u64>, mut notes: Notes, retry: bool) -> Vec<naval.setup.Nation> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
-    let wings = flown(on, held, own, ships, battle, mut notes)
+fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, leader: Option<u64>, mut notes: Notes) -> Vec<naval.setup.Nation> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    let wings = flown(on, held, own, ships, battle, mut notes)?
     let slots: Vec<u32> = []
     for slot in battle.countries { add_slot(mut slots, slot) }
     for ship in ships { add_slot(mut slots, ship.slot) }
@@ -187,8 +187,8 @@ fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Conten
         let (doctrine, other_doctrines) = doctrines(held, own, slot, mut notes)
         let hired = advisors(held, slot)
         let spirits = ideas(held, slot, hired, mut notes)
-        let researched = technologies(on, held, slot, names, mut notes)
-        let aims = targets(on, held, own, spirits, mut variables, retry)?
+        let researched = technologies(on, held, slot, names, mut notes)?
+        let aims = targets(on, held, own, spirits, mut variables)?
         let given = bonuses(held, own, slot, hired, mut notes)
         let nation = naval.setup.Nation {
             tag, technologies: researched, doctrine, other_doctrines, ideas: spirits, bonuses: given, targets: aims, designs: [], forces: [], planes: wings.get_cloned(slot) ?? []
@@ -198,7 +198,7 @@ fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Conten
         for at in 0..ships.len() {
             if ships[at].slot != slot { continue }
             if place_of(known, ships[at]) is .None {
-                if design(on, battle.seen(held, ships[at].joins), ships[at].variant, mut notes) is .Some(drawn) {
+                if design(on, battle.seen(held, ships[at].joins), ships[at].variant, mut notes)? is .Some(drawn) {
                     known.push(Known { variant: ships[at].variant, class: ships[at].class.clone(), design: nation.designs.len() })
                     let name = nation.unused_name(drawn.name)
                     nation.designs.push(naval.setup.Design { name, built_as: ships[at].class.clone(), ..drawn })

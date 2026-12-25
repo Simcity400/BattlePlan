@@ -26,7 +26,12 @@ LABS = {
     "uk8": (f"{DRIVE}/game", f"{DRIVE}/stacks/uk", f"{DRIVE}/reference/inputs/uk8.battleplan", f"{DRIVE}/mods/bpnaval", f"{NAVY}/caches/uk8"),
     "long8": (f"{DRIVE}/game", f"{DRIVE}/stacks/campaign", f"{DRIVE}/reference/inputs/long8.battleplan", f"{DRIVE}/mods/3747646769", f"{NAVY}/caches/long8"),
 }
-PARTS = {"plain": ("0/1",), "uk8": ("0/16", "4/16", "8/16", "12/16"), "long8": ("0/4", "1/4", "2/4", "3/4")}
+PARTS = {
+    "plain": ("0/1",),
+    "uk8": tuple(f"{i}/16" for i in range(16)),
+    "long8": ("0/4", "1/4", "2/4", "3/4"),
+}
+UK8_QUARTER = ("0/16", "4/16", "8/16", "12/16")
 
 
 def boat_call(commands, fetch, into, send=(), data=(), cache=(), minutes=10, final=None):
@@ -96,6 +101,8 @@ def compare_cmd(args):
         jobs.append(f"{base} listed {flags} --cache cache-{name}-list --out ours-{name}-listed.json")
         fetch.append(f"ours-{name}-listed.json")
         parts = PARTS[name]
+        if name == "uk8" and not args.rust_uk8_extra:
+            parts = UK8_QUARTER
         for idx, part in enumerate(parts):
             tag = f"{name}.{idx}"
             jobs.append(f"{base} recorded {flags} --cache cache-{name}-{idx} --part {part} --out ours-{tag}.jsonl")
@@ -125,19 +132,32 @@ def compare_cmd(args):
             print(f"listed: missing file ({ours_list.exists()} / {rust_list.exists()})")
             bad = 1
 
-        part_files = [out / f"ours-{name}.{idx}.jsonl" for idx in range(len(PARTS[name]))]
+        parts = PARTS[name]
+        if name == "uk8" and not args.rust_uk8_extra:
+            parts = UK8_QUARTER
+        part_files = [out / f"ours-{name}.{idx}.jsonl" for idx in range(len(parts))]
         if all(f.is_file() for f in part_files):
             lines = [line for f in part_files for line in f.read_text(encoding="utf-8").splitlines(keepends=True)]
             lines.sort(key=lambda line: (int(re.match(r'\{"name":"battle-(\d+)-', line)[1]), 0 if "-first" in line[:40] else 1))
             joined = out / f"ours-{name}-recorded.jsonl"
             joined.write_text("".join(lines), encoding="utf-8", newline="\n")
-            rust_setups = Path(f"{NAVY}/setups/recorded.{name}.jsonl")
-            bad |= cmp_mod.cmp_setups(str(joined), str(rust_setups))
+            rust_files = [f"{NAVY}/setups/recorded.{name}.jsonl"]
+            if name == "uk8" and args.rust_uk8_extra:
+                extra = Path(args.rust_uk8_extra)
+                rust_files.extend(str(extra / f"rust-uk8.{k}.jsonl") for k in (1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15))
+            bad |= cmp_mod.cmp_setups(str(joined), ",".join(rust_files))
         else:
             print(f"recorded: missing part files for {name}")
             bad = 1
 
         if name == "plain":
+            ours_side = out / "ours-plain-side.json"
+            expected_side = HERE / "plain-side-expected.json"
+            if ours_side.is_file() and expected_side.is_file():
+                bad |= cmp_mod.cmp_side(str(ours_side), str(expected_side))
+            else:
+                print(f"side: missing file ({ours_side.exists()} / {expected_side.exists()})")
+                bad = 1
             rewritten = out / "ours-plain-rewritten.jsonl"
             if rewritten.is_file():
                 ours_rw = dict(cmp_mod.load_jsonl(rewritten))
@@ -200,6 +220,7 @@ def main(argv):
     p2.add_argument("out")
     p2.add_argument("names", nargs="*")
     p2.add_argument("--rust-listed")
+    p2.add_argument("--rust-uk8-extra")
     p2.add_argument("--final")
 
     p3 = sub.add_parser("time")

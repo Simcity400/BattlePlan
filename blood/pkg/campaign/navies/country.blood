@@ -63,7 +63,7 @@ fn technology_names(held: Held) -> Map<u32, str> {
     names
 }
 /// What a country has researched. Older recordings may hold a finished technology as one in research; it stays finished all the same.
-fn technologies(on: campaign.open.Campaign, held: Held, slot: u32, names: Map<u32, str>, mut notes: Notes) -> std.BTreeSet<str> needs { record.file.Reading, std.tasks.Tasks } {
+fn technologies(on: campaign.open.Campaign, held: Held, slot: u32, names: Map<u32, str>, mut notes: Notes) -> std.BTreeSet<str> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     held.doubt(facts.kit.TECHNOLOGY_DEFINITIONS, "technology names", mut notes)
     held.doubt(facts.kit.RESEARCH_TECHNOLOGIES, "research", mut notes)
     let found: std.BTreeSet<str> = std.BTreeSet.new()
@@ -77,7 +77,7 @@ fn technologies(on: campaign.open.Campaign, held: Held, slot: u32, names: Map<u3
             handles.push(handle)
         }
     }
-    let were = were_one(on, held.line, held.hour, RESEARCH_DONE, doubted)
+    let were = were_one(on, held.line, held.hour, RESEARCH_DONE, doubted, "research", mut notes)?
     for at in 0..handles.len() { if were[at] && names.get_cloned(handles[at]) is .Some(name) { let _ = found.insert(name) } }
     found
 }
@@ -150,7 +150,7 @@ fn bonuses(held: Held, own: simulator.loadout.Content, slot: u32, hired: [Hired]
 struct Variables { held: Vec<Part> }
 fn Variables.unread() -> Variables { Variables { held: [] } }
 /// The countries that a country's spirits are aimed at, by the variables that name them.
-fn targets(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, spirits: std.BTreeSet<str>, mut variables: Variables, retry: bool) -> std.BTreeMap<str, str> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+fn targets(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, spirits: std.BTreeSet<str>, mut variables: Variables) -> std.BTreeMap<str, str> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     let wanted: std.BTreeSet<str> = std.BTreeSet.new()
     spirits.for_each { spirit => if own.aimed_by_variable.get_view(std.text.ascii_lower_str(spirit)) is .Some(names) { names.for_each { name => let _ = wanted.insert(name.clone()) } } }
     let found: std.BTreeMap<str, str> = std.BTreeMap.new()
@@ -162,7 +162,7 @@ fn targets(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Conten
         }
         match move read {
             .Ok(part) => variables.held.push(move part)
-            .Err(why) => if retry && why.why == CHANGED { fail why }
+            .Err(why) => if why.why == CHANGED { fail why }
         }
     }
     for name in wanted.to_vec_cloned() {
@@ -245,7 +245,7 @@ priv fn tracks(held: Held, slot: u32, folder: u32, defined: [content.parser.Toke
 }
 
 /// The company that drew a design up, with the traits that it had then.
-priv fn maker(on: campaign.open.Campaign, held: Held, state: game.values.equipment.VariantDesignState<u64>, name: str, mut notes: Notes) -> Option<naval.setup.Maker> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn maker(on: campaign.open.Campaign, held: Held, state: game.values.equipment.VariantDesignState<u64>, name: str, mut notes: Notes) -> Option<naval.setup.Maker> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     if !state.design_team_serialized || state.design_team == 0 { return .None }
     let organisation: Option<str> = if held.row(facts.kit.INDUSTRIAL_ORGANISATIONS, 0, state.design_team) is .Some(row) { held.token(row.number(MAKER_TOKEN).to_u32()) } else { .None }
     let .Some(token) = organisation else {
@@ -256,7 +256,7 @@ priv fn maker(on: campaign.open.Campaign, held: Held, state: game.values.equipme
     let drawn: Option<Vec<u32>> = if held.row(facts.kit.INDUSTRIAL_ORGANISATION_DETAILS, 0, state.design_team) is .Some(row) { row.numbers(MAKER_TRAITS) } else { .None }
     // The company may have more of them by now than when it drew this.
     let is_right = if drawn is .Some(numbers) { numbers.len() == count } else { false }
-    if !is_right { drawn = last_list(on, held.line, held.hour, MAKER_TRAITS, keyed(0, state.design_team), count) }
+    if !is_right { drawn = last_list(on, held.line, held.hour, MAKER_TRAITS, keyed(0, state.design_team), count, "designer traits", mut notes)? }
     if drawn is .None { notes.add("The recording does not hold which designer traits $name was drawn up with, so it has none.") }
     let traits: std.BTreeSet<str> = std.BTreeSet.new()
     for number in drawn ?? [] { if held.token(number) is .Some(own) { let _ = traits.insert(own) } }
@@ -273,7 +273,7 @@ priv fn drawn_stats(held: Held, variant: u64, state: Option<game.values.equipmen
     stats
 }
 /// A design as it was drawn, by its number, or nothing for one that the recording does not hold.
-fn design(on: campaign.open.Campaign, held: Held, variant: u64, mut notes: Notes) -> Option<naval.setup.Design> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+fn design(on: campaign.open.Campaign, held: Held, variant: u64, mut notes: Notes) -> Option<naval.setup.Design> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     let row = held.row(facts.kit.VARIANT_DEFINITIONS, 0, variant)
     let hull: Option<str> = if row is .Some(own) { held.token(own.number(VARIANT_TOKEN).to_u32()) } else { .None }
     let (.Some(at), .Some(key)) = (row, hull) else {
@@ -283,7 +283,7 @@ fn design(on: campaign.open.Campaign, held: Held, variant: u64, mut notes: Notes
     let name = held.design_name(at) ?? key.clone()
     let state = design_state(at)
     let made_by: Option<naval.setup.Maker> = .None
-    if state is .Some(own) { made_by = maker(on, held, own, name, mut notes) } else { notes.add("The recording does not hold who designed these ships, so they have no designer.") }
+    if state is .Some(own) { made_by = maker(on, held, own, name, mut notes)? } else { notes.add("The recording does not hold who designed these ships, so they have no designer.") }
     let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
     for one in held.every(facts.kit.VARIANT_MODULES, below(variant, 0), below(variant, std.u32.MAX)) {
         if one.number(MODULE_ACTIVE) == 0 { continue }

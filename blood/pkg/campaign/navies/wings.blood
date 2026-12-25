@@ -72,7 +72,7 @@ fn wings_to_ask(held: Held, ships: [Afloat], battle: Battle) -> std.BTreeSet<u64
 }
 
 /// The wings of a side by the slot of their country, each hour's from the tables of that hour.
-fn flown(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, mut notes: Notes) -> std.BTreeMap<u32, Vec<naval.setup.AirGroup>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+fn flown(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, mut notes: Notes) -> std.BTreeMap<u32, Vec<naval.setup.AirGroup>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     let parties: Vec<Party> = []
     let homes: Map<u64, Option<str>> = Map.new()
     for ship in ships {
@@ -92,7 +92,7 @@ fn flown(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content,
     for at in 0u64..9 { if content.names.equipment.stat_of(own.words, PLANE_STATS[at]) is .Some(number) { numbers[at] = .Some(number.to_u32()) } }
     let hangar = Hangar { start: held.hour, homes, numbers, fighters: Fighters.of(own), planes: [], seen: [] }
     let placed: Vec<Placed> = []
-    for party in parties { hangar.fly(on, battle.seen(held, party.joins), own, party, battle, mut placed, mut notes) }
+    for party in parties { hangar.fly(on, battle.seen(held, party.joins), own, party, battle, mut placed, mut notes)? }
     placed.sort_by { a, b => a.slot.cmp(b.slot).then(flight_order(a.flight, b.flight)) }
     for one in move placed {
         let Placed { slot, flight, group } = move one
@@ -113,7 +113,7 @@ fn flight_order(a: Option<Flight>, b: Option<Flight>) -> Ordering {
     }
 }
 
-priv fn Hangar.fly(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, party: Party, battle: Battle, mut placed: Vec<Placed>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+priv fn Hangar.fly(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, party: Party, battle: Battle, mut placed: Vec<Placed>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     held.doubt(facts.kit.WING_EQUIPMENT, "the planes in each air wing", mut notes)
     let wings: view facts.kit.TableAt = held.noted(facts.kit.AIR_WINGS, "air wings", mut notes)
     let found: u64 = 0
@@ -130,8 +130,8 @@ priv fn Hangar.fly(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, o
         let crew = crew_of(held, wing, at, mut notes)
         if crew.planes.is_empty() { continue }
         // A wing may fight from its carrier and be sent out as well: then it is two groups.
-        if is_aboard { hangar.launch(on, held, own, crew, slot, party.joins, .None, battle, mut placed, mut notes) }
-        if sent is .Some(joins) { hangar.launch(on, held, own, crew, slot, party.joins, .Some(joins), battle, mut placed, mut notes) }
+        if is_aboard { hangar.launch(on, held, own, crew, slot, party.joins, .None, battle, mut placed, mut notes)? }
+        if sent is .Some(joins) { hangar.launch(on, held, own, crew, slot, party.joins, .Some(joins), battle, mut placed, mut notes)? }
     }
     if found < party.raids.len() { notes.add("Some air wings that attacked later are left out because the recording does not hold them at this hour.") }
 }
@@ -169,7 +169,7 @@ priv fn ace_of(held: Held, ace: u64) -> Option<str> {
 
 /// Puts a wing into the side: from its deck, or with `raid` as one from land that came in that hour. `arrives`: the hour of its carrier.
 @overflow(wrap)
-priv fn Hangar.launch(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, crew: Crew, slot: u32, arrives: i32, raid: Option<i32>, battle: Battle, mut placed: Vec<Placed>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+priv fn Hangar.launch(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, crew: Crew, slot: u32, arrives: i32, raid: Option<i32>, battle: Battle, mut placed: Vec<Placed>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     let is_sent = raid is .Some(_)
     let most = crew.planes[crew.most].0
     let is_fighter = !is_sent && most.number(VARIANT_FLAGS).to_u64() & record.tables.domains.air.AIR_MENU_FIGHTER_FLAGS != 0
@@ -192,7 +192,7 @@ priv fn Hangar.launch(mut hangar: Hangar, on: campaign.open.Campaign, held: Held
     let unhelped: std.BTreeMap<str, i64> = std.BTreeMap.new()
     for plane in crew.planes {
         let part = plane.1 * naval.setup.SCALE / all
-        let at = hangar.plane_of(on, held, own, plane.0, is_sent, mut notes)
+        let at = hangar.plane_of(on, held, own, plane.0, is_sent, mut notes)?
         let seen = hangar.seen_of(held, arrives, plane.0)
         let worked = hangar.planes[at].worked
         for (name, amount) in hangar.planes[at].unhelped.entries_cloned() { add_to(mut unhelped, name, amount * part / naval.setup.SCALE) }
@@ -228,11 +228,11 @@ priv fn add_to(mut sums: std.BTreeMap<str, i64>, name: str, more: i64) {
 }
 
 /// The place of a design among those that were worked out. `row`: of the designs.
-priv fn Hangar.plane_of(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, row: RowAt, sent: bool, mut notes: Notes) -> u64 needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+priv fn Hangar.plane_of(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, row: RowAt, sent: bool, mut notes: Notes) -> u64 needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     let variant = row.table.key(row.row).low
     if hangar.planes.find_index({ plane => plane.variant == variant && plane.sent == sent }) is .Some(at) { return at }
     let plane = Plane { variant, sent, worked: [.None, .None, .None, .None, .None, .None, .None, .None, .None], unhelped: std.BTreeMap.new() }
-    let made = built(on, held, own, variant, sent, mut notes)
+    let made = built(on, held, own, variant, sent, mut notes)?
     if move made is .Some(group) {
         let stats = stats_of(group)
         for at in 0u64..9 { plane.worked[at] = .Some(stats[at]) }
@@ -252,8 +252,8 @@ priv fn Hangar.seen_of(mut hangar: Hangar, held: Held, joins: i32, row: RowAt) -
     stats
 }
 /// Works a plane out of its design and of what its maker and its country added when it was drawn up.
-priv fn built(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, variant: u64, sent: bool, mut notes: Notes) -> Option<naval.setup.AirGroup> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let drawn = design(on, held, variant, mut notes)?
+priv fn built(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, variant: u64, sent: bool, mut notes: Notes) -> Option<naval.setup.AirGroup> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    let .Some(drawn) = design(on, held, variant, mut notes)? else { return .None }
     let (given, by_maker) = improvements(held, own, variant, mut notes)
     let drawing = simulator.loadout.Drawing { key: drawn.hull, modules: drawn.modules, upgrades: drawn.upgrades, bonuses: given, designer: by_maker }
     (try own.air_group(drawn.name, drawing, sent)).ok()
