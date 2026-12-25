@@ -123,7 +123,7 @@ class Runs(unittest.TestCase):
     def test_names_are_kept_filled_in_and_missing_fields_are_none(self):
         with tempfile.TemporaryDirectory() as folder:
             table = self.table(folder)
-            table.true(["rows = it.rows", "rows[0].name == 'a'", "it.gone is None"], "x", it=asks.fields({"rows": [{"name": "a"}, {"name": "b"}]}))
+            table.true(["rows = it.rows", "rows[0].name == 'a'", "it.gone is None and rows[0]['value'] is None"], "x", it=asks.fields({"rows": [{"name": "a"}, {"name": "b"}]}))
             self.assertEqual(table.filled(["$(len(rows))", "n$(len(rows))", "$*([row.name for row in rows])"]), [2, "n2", "a", "b"])
             for wrong in ("rows[0].name == 'b'", "rows[7]", "nobody"):
                 with self.assertRaises(asks.Wrong):
