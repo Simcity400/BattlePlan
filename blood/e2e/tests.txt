@@ -729,7 +729,7 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 53
+[# asked by no Rust test] 54
 cameras/failure-details | cameras | script | cameras/failure-details | waits for ours
 cameras/loading | cameras | script | cameras/loading | waits for ours
 cameras/pop-out | cameras | script | cameras/pop-out | waits for ours
@@ -767,6 +767,7 @@ library/failed-opens | library | script | library/failed-opens | waits for ours
 library/row-menu | library | script | library/row-menu | waits for ours
 map-controls/minimap-pings | map-controls | script | map-controls/minimap-pings | waits for ours
 map-controls/mode-bar | map-controls | script | map-controls/mode-bar | waits for ours
+map-modes/strikes-and-explosions | map-modes | script | map-modes/strikes-and-explosions | waits for ours
 pages/added-views | pages | script | pages/added-views | passes Rust
 pages/picker-preset | pages | script | pages/picker-preset | waits for ours
 pages/reset-all | pages | script | pages/reset-all | waits for ours
