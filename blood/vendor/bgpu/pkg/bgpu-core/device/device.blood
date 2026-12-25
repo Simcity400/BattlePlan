@@ -63,6 +63,7 @@ fn open_device(move open: bgpu_hal.OpenDevice, move facts: Facts, instance: std.
 priv fn new_state(mut g: Gear, move facts: Facts) -> State needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let fence = g.hal.create_fence()?
     let buffer_uses = DeviceBufferTracker.new(facts.ordered_buffer_uses)
+    buffer_uses.has_states = g.hal.backend() is .Dx12
     let texture_uses = DeviceTextureTracker.new(facts.ordered_texture_uses)
     State {
         facts: move facts, fence, pending: Pending { run: Run { held: [Held {}] } }, internals: Internals {}, buffer_uses: move buffer_uses, texture_uses: move texture_uses,
@@ -140,6 +141,7 @@ priv fn tear_down(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } {
     let temps = std.mem.take(mut s.pending.run.temps)
     destroy_all(mut temps, mut s, mut g)
     for b in s.pending.staging { g.hal.destroy_buffer(b) }
+    for i in 0..s.kept.size() { if s.kept.slots[i.to_u64()].users + s.kept.slots[i.to_u64()].holds > 0 { free_kept(mut s, mut g, i) } }
     free_all(mut s, mut g)
     s.internals.destroy(g)
     g.hal.destroy_fence(s.fence)

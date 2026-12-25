@@ -10,6 +10,8 @@ enum Temp {
     QuerySet(bgpu_hal.QuerySet),
     /// It goes back to the device.
     Draws(DrawBuffer),
+    /// A copy of a kept list. It goes back to the encoder that made it.
+    KeptCopy { keeper: u32, raw: bgpu_hal.CommandBuffer, extras: Vec<u64> },
 }
 
 /// Commands, and what they need until the GPU has run them. Its memory is used again: [[State.spare_runs]].
@@ -20,6 +22,8 @@ struct Run {
     temps: Vec<Temp> = []
     /// One, or none in a run that only keeps a place.
     held: Vec<Held> = []
+    /// It is a copy of a kept list, which has all that this needs. Then there is no encoder.
+    kept: Lent = Lent {}
 }
 
 /// Its memory is used again as well: [[State.spare_submissions]].
@@ -97,6 +101,15 @@ fn State.new_run(mut s: State, encoder: u32) -> Run {
 
 /// Takes the encoder back, and lets go of everything the commands needed. They have run, or never will.
 fn Run.retire(move r: Run, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
+    if r.kept.is_one() {
+        let one = r.kept
+        r.kept = Lent {}
+        r.list.clear()
+        destroy_all(mut r.temps, mut s, mut g)
+        s.spare_runs.push(move r)
+        s.end_run_of_copy(mut g, one)
+        return
+    }
     g.encoders[r.encoder.to_u64()].reset_all(r.list)
     r.list.clear()
     s.idle_encoders.push(r.encoder)
@@ -148,5 +161,6 @@ fn Temp.destroy(move t: Temp, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } 
         }
         .QuerySet(q) => g.hal.destroy_query_set(q),
         .Draws(b) => s.keep_draw_buffer(b),
+        .KeptCopy { keeper, raw, extras } => give_back_copy(mut s, mut g, keeper, raw, extras),
     }
 }

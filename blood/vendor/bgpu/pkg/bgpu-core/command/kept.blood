@@ -1,0 +1,484 @@
+/// Lists of commands that are checked once and run as often as somebody asks, until something that they use is given up.
+///
+/// Between two command buffers everything that such a list uses is at rest, which is one state for each resource: see
+/// [[rest_of_buffer]]. The list takes its resources out of it first and puts them back last. So it fits behind whatever ran before,
+/// and to run it again takes no more than to look whether somebody else has moved one of them.
+namespace bgpu_core
+
+/// Names a list that is kept.
+@derive(Copy, Eq, Hash) pub struct KeptId { priv at: Ref = Ref {} }
+
+/// What [[CommandEncoder.finish_to_keep]] gives. Some commands can run only once: those that draw on a surface, resolve queries of which
+/// it is not known whether they were written, or take buffers of the device for the check of indirect draws.
+pub enum Finished { Once(CommandBufferId), Kept(KeptId) }
+
+/// Which copy of which list a command buffer stands for.
+@derive(Copy) struct Lent { list: u32 = NO_LIST, copy: u32 = 0 }
+priv const NO_LIST: u32 = 0xFFFF_FFFF
+@inline fn Lent.is_one(l: Lent) -> bool { l.list != NO_LIST }
+
+/// The calls of a list as the driver has them. The GPU must not have the same ones twice at a time, so there are as many copies as were
+/// ever under way at once.
+struct KeptCopy {
+    /// The encoder that made it, by its place in [[Gear.encoders]].
+    keeper: u32
+    raw: bgpu_hal.CommandBuffer
+    extras: Vec<u64>
+    /// The command buffer that stands for it, by its place in [[State.command_buffers]].
+    name: u32
+    /// Somebody has it and has not submitted it yet.
+    is_lent: bool = false
+    /// The submission it is in, or 0.
+    runs_in: u64 = 0
+}
+
+/// Its memory is used again: [[State.spare_kept]].
+struct KeptList {
+    /// What another copy is made from.
+    notes: bgpu_hal.Notes
+    copies: Vec<KeptCopy> = []
+    /// All that it needs for as long as it is kept.
+    held: Held = Held {}
+    buffers: IndexSet = IndexSet {}
+    textures: IndexSet = IndexSet {}
+    /// What it does to the contents of buffers. Once it has run there is nothing left of this, because a buffer stays written.
+    buffer_inits: Vec<BufferInitAction> = []
+    /// The same for textures whose contents a pass can throw away, and what it throws away itself.
+    needs: Vec<TextureInitAction> = []
+    discards: Vec<SurfaceDiscard> = []
+    /// The queries it writes. Once it has run that is known.
+    query_writes: Vec<QueryWrites> = []
+    /// Something that it uses was released, mapped or destroyed. It is not lent any more.
+    is_dead: bool = false
+    /// And there is nothing left of it.
+    is_bare: bool = false
+}
+
+fn KeptList.new() -> KeptList { KeptList { notes: bgpu_hal.Notes.new() } }
+
+/// What kept lists use, by its place.
+struct KeptNames {
+    buffers: IndexSet = IndexSet {}
+    textures: IndexSet = IndexSet {}
+    views: IndexSet = IndexSet {}
+    groups: IndexSet = IndexSet {}
+    render_pipelines: IndexSet = IndexSet {}
+    compute_pipelines: IndexSet = IndexSet {}
+    query_sets: IndexSet = IndexSet {}
+}
+
+@inline(always)
+priv fn KeptNames.contains(n: KeptNames, kind: ResourceKind, i: u32) -> bool {
+    match kind {
+        .Buffer => n.buffers.contains(i),
+        .Texture => n.textures.contains(i),
+        .TextureView => n.views.contains(i),
+        .BindGroup => n.groups.contains(i),
+        .RenderPipeline => n.render_pipelines.contains(i),
+        .ComputePipeline => n.compute_pipelines.contains(i),
+        .QuerySet => n.query_sets.contains(i),
+        _ => false,
+    }
+}
+
+priv fn KeptNames.remove(mut n: KeptNames, kind: ResourceKind, i: u32) {
+    match kind {
+        .Buffer => n.buffers.remove(i),
+        .Texture => n.textures.remove(i),
+        .TextureView => n.views.remove(i),
+        .BindGroup => n.groups.remove(i),
+        .RenderPipeline => n.render_pipelines.remove(i),
+        .ComputePipeline => n.compute_pipelines.remove(i),
+        .QuerySet => n.query_sets.remove(i),
+        _ => (),
+    }
+}
+
+priv fn KeptList.uses(k: KeptList, kind: ResourceKind, i: u32) -> bool {
+    match kind {
+        .Buffer => k.buffers.contains(i),
+        .Texture => k.textures.contains(i),
+        .TextureView => k.held.views.contains(i),
+        .BindGroup => k.held.groups.contains(i),
+        .RenderPipeline => k.held.render_pipelines.contains(i),
+        .ComputePipeline => k.held.compute_pipelines.contains(i),
+        .QuerySet => k.held.query_sets.contains(i),
+        _ => false,
+    }
+}
+
+/// The state of a buffer between command buffers that are kept: all that it may be read as.
+fn rest_of_buffer(usage: u64, state: u16) -> u16 {
+    let reads = bgpu_types.BufferUses.COPY_SRC | bgpu_types.BufferUses.INDEX | bgpu_types.BufferUses.VERTEX | bgpu_types.BufferUses.UNIFORM | bgpu_types.BufferUses.STORAGE_READ_ONLY | bgpu_types.BufferUses.INDIRECT
+    let rest = map_buffer_usage(usage) & reads
+    if rest == 0 { state } else { rest }
+}
+
+/// The same for a texture: read by shaders if it can be, for what one pass draws is mostly what another one reads.
+fn rest_of_texture(usage: u32, is_color: bool) -> u32 {
+    if usage & bgpu_types.TextureUsages.TEXTURE_BINDING != 0 { return bgpu_types.TextureUses.RESOURCE }
+    if usage & bgpu_types.TextureUsages.RENDER_ATTACHMENT != 0 {
+        return if is_color { bgpu_types.TextureUses.COLOR_TARGET } else { bgpu_types.TextureUses.DEPTH_WRITE | bgpu_types.TextureUses.STENCIL_WRITE }
+    }
+    if usage & bgpu_types.TextureUsages.STORAGE_BINDING != 0 { return bgpu_types.TextureUses.STORAGE_READ_ONLY }
+    if usage & bgpu_types.TextureUsages.COPY_SRC != 0 { bgpu_types.TextureUses.COPY_SRC } else { bgpu_types.TextureUses.COPY_DST }
+}
+
+/// Starts to track a buffer.
+fn State.track_buffer(mut s: State, i: u32, state: u16) {
+    s.buffer_uses.insert(i, state)
+    s.buffer_uses.set_rest(i, rest_of_buffer(s.buffers.items[i.to_u64()].usage, state))
+}
+
+/// Starts to track a texture. Nobody knows yet whether it was written.
+fn State.track_texture(mut s: State, i: u32, extent: TextureExtent, state: u32) {
+    let rest = rest_of_texture(s.textures.items[i.to_u64()].desc.usage, !s.textures.items[i.to_u64()].desc.format.is_depth_stencil_format())
+    s.texture_uses.insert(i, extent, state)
+    s.texture_uses.set_rest(i, rest)
+    s.unwritten.insert(i)
+}
+
+/// Whether what was recorded can run more than once.
+fn State.can_keep(s: State, g: Gear, w: Work) -> bool {
+    if !g.hal.can_keep() || !w.resolves.is_empty() || !w.draw_buffers.is_empty() || !w.draw_metadata.is_empty() || !w.rays.is_empty() || !w.built.is_empty() || !w.run.temps.is_empty() { return false }
+    for i in w.run.held[0].textures { if s.textures.items[i.to_u64()].surface is .Some { return false } }
+    // A slice of a volume that was thrown away is cleared behind the commands.
+    for d in w.memory.discards { if s.textures.items[d.index.to_u64()].desc.dimension is .D3 { return false } }
+    true
+}
+
+/// Notes the barriers at both ends of what was recorded.
+fn Work.rest_at_both_ends(mut w: Work, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    s.buffer_uses.leave_rest(mut w.buffers)
+    s.texture_uses.leave_rest(mut w.textures)
+    if !w.buffers.barriers.is_empty() || !w.textures.barriers.is_empty() {
+        w.open_new(mut s, mut g, "(wgpu internal) From rest")?
+        w.flush_barriers(s, mut g)
+        w.close_at(mut s, mut g, 0)?
+    }
+    s.buffer_uses.go_to_rest(mut w.buffers)
+    s.texture_uses.go_to_rest(mut w.textures)
+    if !w.buffers.barriers.is_empty() || !w.textures.barriers.is_empty() {
+        w.open_new(mut s, mut g, "(wgpu internal) To rest")?
+        w.flush_barriers(s, mut g)
+        w.close(mut s, mut g)?
+    }
+}
+
+/// Makes a list of what was recorded, which is held already and has the barriers at both ends. It has no copy yet.
+fn State.keep_work(mut s: State, mut g: Gear, move w: Vec<Work>) -> u32 {
+    let k = s.spare_kept.try_pop() ?? KeptList.new()
+    let e = w[0].run.encoder.to_u64()
+    g.encoders[e].arrange(w[0].run.list, [])
+    let empty = std.mem.replace(mut k.notes, bgpu_hal.Notes.new())
+    k.notes = g.encoders[e].take_notes(move empty)
+    k.held = std.mem.replace(mut w[0].run.held[0], std.mem.replace(mut k.held, Held {}))
+    k.buffers.fill(k.held.buffers)
+    k.textures.fill(k.held.textures)
+    k.buffer_inits.append_copy(w[0].buffer_inits)
+    for a in w[0].memory.actions {
+        let t = s.textures.items[a.index.to_u64()]
+        if t.desc.usage & bgpu_types.TextureUsages.RENDER_ATTACHMENT != 0 || t.init.check_action(a) is .Some { k.needs.push(a) }
+    }
+    k.discards.append_copy(w[0].memory.discards)
+    k.query_writes = std.mem.replace(mut w[0].query_writes, std.mem.replace(mut k.query_writes, []))
+    s.in_kept.buffers.union(k.buffers)
+    s.in_kept.textures.union(k.textures)
+    for i in k.held.views { s.in_kept.views.insert(i) }
+    for i in k.held.groups { s.in_kept.groups.insert(i) }
+    for i in k.held.render_pipelines { s.in_kept.render_pipelines.insert(i) }
+    for i in k.held.compute_pipelines { s.in_kept.compute_pipelines.insert(i) }
+    for i in k.held.query_sets { s.in_kept.query_sets.insert(i) }
+    w[0].run.list.clear()
+    let run = s.run_of(move w)
+    s.spare_runs.push(move run)
+    s.kept.insert(move k, true)
+}
+
+/// An encoder that is away to make a copy of a list, with what it makes it from.
+linear struct AwayKeeper { keeper: u32, encoder: bgpu_hal.CommandEncoder, notes: bgpu_hal.Notes }
+
+/// Takes out what a copy of list `i` is made with. [[end_copy]] has to follow.
+fn begin_copy(mut s: State, mut g: Gear, i: u32) -> AwayKeeper needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    if s.idle_keepers.is_empty() {
+        let made = try { g.hal.create_keeper()? } catch { e => fail s.hal_error(e) }
+        g.encoders.push_linear(move made)
+        s.idle_keepers.push((g.encoders.len_linear() - 1).to_u32())
+    }
+    let keeper = s.idle_keepers.try_pop() ?? 0
+    s.playing += 1
+    s.kept.hold(i)
+    let empty = g.stand_ins.pop_linear() catch { std.NotFound {} => bgpu_hal.CommandEncoder.empty() }
+    let encoder = std.mem.replace(mut g.encoders[keeper.to_u64()], move empty)
+    AwayKeeper { keeper, encoder: move encoder, notes: std.mem.replace(mut s.kept.items[i.to_u64()].notes, bgpu_hal.Notes.new()) }
+}
+
+/// Has the driver make the copy. Nobody needs the lock for that.
+fn AwayKeeper.play(mut a: AwayKeeper) -> Option<bgpu_hal.DeviceError> needs { bgpu_hal.Gpu, std.Log } {
+    if try { a.encoder.play_kept(a.notes)? } is .Err(e) { .Some(e) } else { .None }
+}
+
+/// Puts everything back, and says which copy there is now. `failed` is why there is none.
+fn end_copy(mut s: State, mut g: Gear, i: u32, move a: AwayKeeper, failed: Option<bgpu_hal.DeviceError>, lends: bool) -> Option<u32> needs { bgpu_hal.Gpu, std.Log } {
+    let AwayKeeper { keeper, encoder, notes } = move a
+    let k = i.to_u64()
+    s.kept.items[k].notes = move notes
+    let copy: Option<u32> = .None
+    if failed is .Some(e) {
+        let _ = s.hal_error(e)
+        s.kept.items[k].is_dead = true
+        s.idle_keepers.push(keeper)
+    } else {
+        let number = s.kept.items[k].copies.len().to_u32()
+        let name = s.command_buffers.insert(CommandBuffer { kept: Lent { list: i, copy: number } }, true)
+        let raw = encoder.made()[0]
+        let extras = encoder.take_extras()
+        s.kept.items[k].copies.push(KeptCopy { keeper, raw, extras: move extras, name })
+        copy = .Some(number)
+        if g.hal.keeps_many() { s.idle_keepers.push(keeper) }
+    }
+    g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[keeper.to_u64()], move encoder))
+    s.stop_playing(mut g)
+    if lends && copy is .Some(c) { s.lend_copy(i, c) }
+    s.let_go_of_kept(mut g, i)
+    copy
+}
+
+/// Whoever gets a copy holds the list until it has run or is given back.
+priv fn State.lend_copy(mut s: State, i: u32, copy: u32) {
+    s.kept.hold(i)
+    s.kept.items[i.to_u64()].copies[copy.to_u64()].is_lent = true
+}
+
+/// A copy that nobody has and the GPU is through with.
+priv fn State.free_copy(s: State, i: u32) -> Option<u32> {
+    let copies = s.kept.items[i.to_u64()].copies
+    for c in 0..copies.len() { if !copies[c].is_lent && copies[c].runs_in == 0 { return .Some(c.to_u32()) } }
+    .None
+}
+
+priv fn State.name_of_copy(s: State, i: u32, copy: u32) -> CommandBufferId {
+    CommandBufferId { at: s.command_buffers.ref_to(s.kept.items[i.to_u64()].copies[copy.to_u64()].name, s.facts.tag) }
+}
+
+/// A command buffer that runs the list once more, wherever it is submitted. `None` says that the commands have to be recorded anew:
+/// something that they use was released, mapped or destroyed since, or the device is lost.
+///
+/// It is submitted like any other, or given back with [[Device.take_back]].
+pub fn Device.lend(d: Device, id: KeptId) -> Option<CommandBufferId> needs { bgpu_hal.Gpu, std.Log } {
+    let (found, i, away) = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> (Option<CommandBufferId>, u32, Option<AwayKeeper>) { lend_or_begin(mut l.state[0], mut l.gear[0], id) })
+    let .Some(a) = move away else { return found }
+    let failed = a.play()
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<CommandBufferId> {
+        if end_copy(mut l.state[0], mut l.gear[0], i, move a, failed, true) is .Some(copy) { .Some(l.state[0].name_of_copy(i, copy)) } else { .None }
+    })
+}
+
+priv fn lend_or_begin(mut s: State, mut g: Gear, id: KeptId) -> (Option<CommandBufferId>, u32, Option<AwayKeeper>) needs { bgpu_hal.Gpu, std.Log } {
+    let .Some(i) = s.kept.find(id.at, s.facts.tag, s.clock.now) else { return (.None, 0, .None) }
+    if !s.valid || s.kept.items[i.to_u64()].is_dead { return (.None, i, .None) }
+    if s.free_copy(i) is .None {
+        // The GPU may have come further since somebody last looked.
+        retire_submissions(mut s, mut g, g.hal.get_fence_value(s.fence) ?? 0)
+    }
+    if s.free_copy(i) is .Some(copy) {
+        s.lend_copy(i, copy)
+        return (.Some(s.name_of_copy(i, copy)), i, .None)
+    }
+    match move try { begin_copy(mut s, mut g, i)? } {
+        .Ok(a) => (.None, i, .Some(move a)),
+        .Err(_) => (.None, i, .None),
+    }
+}
+
+/// Takes back a command buffer of [[Device.lend]] that is not going to be submitted. For any other one it does nothing.
+pub fn Device.take_back(d: Device, id: CommandBufferId) needs { bgpu_hal.Gpu } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
+        let .Some(i) = l.state[0].command_buffers.find(id.at, l.state[0].facts.tag, l.state[0].clock.now) else { return }
+        let one = l.state[0].command_buffers.items[i.to_u64()].kept
+        if !one.is_one() || !l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].is_lent { return }
+        l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].is_lent = false
+        l.state[0].let_go_of_kept(mut l.gear[0], one.list)
+    })
+}
+
+/// Gives the list up. What was lent of it still runs.
+pub fn Device.drop_kept(d: Device, id: KeptId) needs { bgpu_hal.Gpu } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
+        let .Some(i) = l.state[0].kept.find(id.at, l.state[0].facts.tag, l.state[0].clock.now) else { return }
+        if l.state[0].kept.let_user_go(i, l.state[0].clock.now) { free_kept(mut l.state[0], mut l.gear[0], i) }
+    })
+}
+
+/// One less needs list `i`.
+fn State.let_go_of_kept(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
+    if s.kept.let_go(i) { free_kept(mut s, mut g, i) } else if s.kept.items[i.to_u64()].is_dead && !s.kept.items[i.to_u64()].is_bare && s.kept.slots[i.to_u64()].holds == 0 { strip_kept(mut s, mut g, i) }
+}
+
+fn free_kept(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
+    let k = s.kept.remove(i, KeptList.new())
+    strip(mut s, mut g, move k)
+}
+
+/// Lets go of all that a list needed that will never run again. Its name stays until whoever made it lets it go.
+priv fn strip_kept(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
+    let k = std.mem.replace(mut s.kept.items[i.to_u64()], KeptList.new())
+    s.kept.items[i.to_u64()].is_dead = true
+    s.kept.items[i.to_u64()].is_bare = true
+    strip(mut s, mut g, move k)
+}
+
+priv fn strip(mut s: State, mut g: Gear, move k: KeptList) needs { bgpu_hal.Gpu } {
+    k.copies.reverse()
+    loop {
+        let .Some(c) = k.copies.try_pop() else { break }
+        let KeptCopy { keeper, raw, extras, name, .. } = move c
+        let _ = s.command_buffers.remove(name, CommandBuffer {})
+        let gone = Temp.KeptCopy { keeper, raw, extras: move extras }
+        gone.destroy(mut s, mut g)
+    }
+    k.held.let_go(mut s, mut g)
+    k.buffers.clear()
+    k.textures.clear()
+    k.buffer_inits.clear()
+    k.needs.clear()
+    k.discards.clear()
+    k.query_writes.clear()
+    k.is_dead = false
+    s.spare_kept.push(move k)
+}
+
+/// Gives a copy back to the encoder that made it.
+fn give_back_copy(mut s: State, mut g: Gear, keeper: u32, raw: bgpu_hal.CommandBuffer, extras: [u64]) needs { bgpu_hal.Gpu } {
+    g.encoders[keeper.to_u64()].give_back(raw, extras)
+    if !g.hal.keeps_many() { s.idle_keepers.push(keeper) }
+}
+
+/// Whoever owns a resource releases, maps or destroys it: lists that use it are not lent any more. The owner has something else in its
+/// place, or will want it to be recorded anew.
+@inline(always)
+fn State.doom(mut s: State, kind: ResourceKind, i: u32) { if s.in_kept.contains(kind, i) { s.doom_users(kind, i) } }
+
+@cold
+priv fn State.doom_users(mut s: State, kind: ResourceKind, i: u32) {
+    let last: u64 = 0
+    for n in 0..s.kept.items.len() {
+        if !s.kept.items[n].uses(kind, i) { continue }
+        s.kept.items[n].is_dead = true
+        for c in s.kept.items[n].copies { last = std.num.max(last, c.runs_in) }
+    }
+    // Runs of a kept list are noted with the list alone, until somebody asks.
+    let _ = s.slot(kind, i, |mut x: Slot| -> u64 { x.last_use = std.num.max(x.last_use, last); 0 })
+    s.in_kept.remove(kind, i)
+    s.has_dead_kept = true
+}
+
+/// Lets go of what lists need that will never run again.
+fn bury_dead(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
+    if !s.has_dead_kept { return }
+    s.has_dead_kept = false
+    for n in 0..s.kept.items.len() { if s.kept.items[n].is_dead && !s.kept.items[n].is_bare && s.kept.slots[n].holds == 0 { strip_kept(mut s, mut g, n.to_u32()) } }
+}
+
+/// Takes a copy to submit it. It is not lent any more, whatever comes of it.
+fn take_lent(mut s: State, mut g: Gear, one: Lent) needs { bgpu_hal.Gpu } fails { QueueSubmitError } {
+    let k = one.list.to_u64()
+    if !s.kept.items[k].copies[one.copy.to_u64()].is_lent { fail QueueSubmitError.CommandEncoder(.State(.Submitted)) }
+    s.kept.items[k].copies[one.copy.to_u64()].is_lent = false
+    if !s.kept.items[k].is_dead { return }
+    // What was only released is still there.
+    if s.why_not_ready(s.kept.items[k].held) is .Some(e) {
+        s.let_go_of_kept(mut g, one.list)
+        fail e
+    }
+}
+
+/// What runs a copy in submission `index`.
+fn State.run_of_copy(mut s: State, one: Lent, index: u64) -> Run {
+    let r = s.new_run(0)
+    let k = one.list.to_u64()
+    r.kept = one
+    r.list.push(s.kept.items[k].copies[one.copy.to_u64()].raw)
+    s.kept.items[k].copies[one.copy.to_u64()].runs_in = index
+    if s.kept.items[k].is_dead {
+        let held = std.mem.replace(mut s.kept.items[k].held, Held {})
+        held.note_use(mut s, index)
+        s.kept.items[k].held = move held
+    }
+    r
+}
+
+/// The copy has run, or never will.
+fn State.end_run_of_copy(mut s: State, mut g: Gear, one: Lent) needs { bgpu_hal.Gpu } {
+    s.kept.items[one.list.to_u64()].copies[one.copy.to_u64()].runs_in = 0
+    s.let_go_of_kept(mut g, one.list)
+}
+
+/// An encoder that records something between two command buffers of a submission: the one that made the last, or another one. It is
+/// recording afterwards, and `opened` says which run gets what comes of it.
+priv fn between(mut s: State, mut g: Gear, mut x: Submission, mut opened: Option<u64>) -> u64 needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    if opened is .Some(at) { return x.runs[at].encoder.to_u64() }
+    if x.runs.is_empty() || x.runs[x.runs.len() - 1].kept.is_one() {
+        let made = try { acquire_encoder(mut s, mut g)? } catch { e => fail s.hal_error(e) }
+        x.runs.push(s.new_run(made))
+    }
+    let at = x.runs.len() - 1
+    let e = x.runs[at].encoder.to_u64()
+    try { g.encoders[e].begin_encoding(s.label("(wgpu internal) Rest"))? } catch { why => fail s.hal_error(why) }
+    opened = .Some(at)
+    e
+}
+
+/// Records what has to come before a kept list, which is nothing in most frames: clears of what it reads and nobody has written, and
+/// barriers for what others have moved.
+fn prepare_kept(mut s: State, mut g: Gear, mut x: Submission, list: u32) needs { bgpu_hal.Gpu, std.Log } fails { QueueSubmitError } {
+    let k = list.to_u64()
+    let opened: Option<u64> = .None
+    let done = try { clear_and_rest(mut s, mut g, mut x, k, mut opened)? }
+    if opened is .Some(at) {
+        let e = x.runs[at].encoder.to_u64()
+        if done is .Err(_) { g.encoders[e].discard_encoding() } else {
+            let made = try { g.encoders[e].end_encoding()? } catch { why => fail QueueSubmitError.Queue(s.hal_error(why)) }
+            x.runs[at].list.push(made)
+        }
+    }
+    (move done)?
+    for d in s.kept.items[k].discards {
+        s.textures.items[d.index.to_u64()].init.discard(d.mip, d.layer_or_depth_slice)
+        s.unwritten.insert(d.index)
+    }
+    for q in s.kept.items[k].query_writes { s.query_sets.items[q.set.to_u64()].written.union(q.written) }
+    s.kept.items[k].query_writes.clear()
+}
+
+priv fn clear_and_rest(mut s: State, mut g: Gear, mut x: Submission, k: u64, mut opened: Option<u64>) needs { bgpu_hal.Gpu, std.Log } fails { QueueSubmitError } {
+    if !s.kept.items[k].buffer_inits.is_empty() {
+        let inits = std.mem.take(mut s.kept.items[k].buffer_inits)
+        let e = try { between(mut s, mut g, mut x, mut opened)? } catch { why => fail QueueSubmitError.Queue(move why) }
+        clear_buffers_before(mut s, mut g, inits, e)
+    }
+    let ranges: Vec<TextureInitRange> = []
+    let was_unwritten = false
+    for n in 0..s.kept.items[k].needs.len() {
+        let a = s.kept.items[k].needs[n]
+        if !s.unwritten.contains(a.index) { continue }
+        was_unwritten = true
+        ranges.clear()
+        plan_texture_init(mut ranges, mut s.textures.items[a.index.to_u64()].init, a)
+        for r in ranges {
+            let e = try { between(mut s, mut g, mut x, mut opened)? } catch { why => fail QueueSubmitError.Queue(move why) }
+            try { clear_on_device(mut s, mut g, e, a.index, r, .None)? } catch { why => fail QueueSubmitError.CommandEncoder(.Clear(move why)) }
+        }
+    }
+    if was_unwritten { for a in s.kept.items[k].needs { if s.textures.items[a.index.to_u64()].is_written() { s.unwritten.remove(a.index) } } }
+    s.buffer_uses.settle(s.kept.items[k].buffers)
+    s.texture_uses.settle(s.kept.items[k].textures)
+    if !s.has_device_barriers() { return }
+    let e = try { between(mut s, mut g, mut x, mut opened)? } catch { why => fail QueueSubmitError.Queue(move why) }
+    flush_device_barriers(mut s, mut g, e)
+}
+
+priv fn Texture.is_written(t: Texture) -> bool {
+    let e = t.extent()
+    t.init.check(TextureInitRange { mips: bgpu_hal.IndexRange { start: 0, end: e.mips }, layers: bgpu_hal.IndexRange { start: 0, end: e.layers } }) is .None
+}

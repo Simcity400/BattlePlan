@@ -34,7 +34,15 @@ pub struct DeviceBufferTracker {
     priv state: Vec<u16> = []
     pub ordered: u16
     pub barriers: Vec<BufferBarrier> = []
+    /// The state of each between command buffers that are kept, and a bit for each that may be in another one.
+    priv rest: Vec<u16> = []
+    priv moved: Vec<u64> = []
+    /// The hardware wants to know every state, as Direct3D does. Otherwise it is all one to it how something is read.
+    pub has_states: bool = false
 }
+
+/// Uses that only read.
+priv const BUFFER_READS: u16 = bgpu_types.BufferUses.COPY_SRC | bgpu_types.BufferUses.INDEX | bgpu_types.BufferUses.VERTEX | bgpu_types.BufferUses.UNIFORM | bgpu_types.BufferUses.STORAGE_READ_ONLY | bgpu_types.BufferUses.INDIRECT
 
 /// Whether `state` mixes an exclusive use with any other.
 @inline pub fn buffer_state_is_invalid(state: u16) -> bool {
@@ -295,6 +303,54 @@ pub fn DeviceBufferTracker.insert(mut t: DeviceBufferTracker, index: u32, state:
     grow(mut t.state, words * 64, 0)
     t.owned[words - 1] |= 1u64 << (index % 64)
     t.state[index.to_u64()] = state
+    t.set_rest(index, state)
+}
+
+/// Says where a buffer rests. It is not known to be there.
+pub fn DeviceBufferTracker.set_rest(mut t: DeviceBufferTracker, index: u32, rest: u16) {
+    let words = (index / 64).to_u64() + 1
+    grow(mut t.moved, words, 0)
+    grow(mut t.rest, words * 64, 0)
+    t.moved[words - 1] |= 1u64 << (index % 64)
+    t.rest[index.to_u64()] = rest
+}
+
+/// Whether a barrier belongs between two states where a kept list meets others.
+@inline priv fn DeviceBufferTracker.is_move(t: DeviceBufferTracker, from: u16, to: u16) -> bool {
+    if from == to { from & ~t.ordered != 0 } else { t.has_states || (from | to) & ~BUFFER_READS != 0 }
+}
+
+/// Puts those of `used` that are not at rest there.
+pub fn DeviceBufferTracker.settle(mut t: DeviceBufferTracker, used: IndexSet) {
+    for w in 0..std.num.min(used.words.len(), t.moved.len()) {
+        let left = used.words[w] & t.moved[w]
+        t.moved[w] &= ~left
+        while left != 0 {
+            let i = w * 64 + left.trailing_zeros()
+            left &= left - 1
+            let from = t.state[i]
+            let to = t.rest[i]
+            if from == to { continue }
+            t.state[i] = to
+            if t.is_move(from, to) { t.barriers.push(BufferBarrier { index: i.to_u32(), from, to }) }
+        }
+    }
+}
+
+/// Adds to `commands` the barriers from rest to what they begin with.
+pub fn DeviceBufferTracker.leave_rest(t: DeviceBufferTracker, mut commands: BufferTracker) {
+    for index in commands.indices() {
+        let i = index.to_u64()
+        if t.is_move(t.rest[i], commands.start[i]) { commands.barriers.push(BufferBarrier { index, from: t.rest[i], to: commands.start[i] }) }
+    }
+}
+
+/// And from what they end with to rest.
+pub fn DeviceBufferTracker.go_to_rest(t: DeviceBufferTracker, mut commands: BufferTracker) {
+    for index in commands.indices() {
+        let i = index.to_u64()
+        if t.is_move(commands.end[i], t.rest[i]) { commands.barriers.push(BufferBarrier { index, from: commands.end[i], to: t.rest[i] }) }
+    }
 }
 
 pub fn DeviceBufferTracker.remove(mut t: DeviceBufferTracker, index: u32) {
@@ -317,6 +373,7 @@ pub fn DeviceBufferTracker.set_single(mut t: DeviceBufferTracker, index: u32, st
     let i = index.to_u64()
     let from = t.state[i]
     t.state[i] = state
+    t.moved[i / 64] |= 1u64 << (index % 64)
     if needs_barrier16(from, state, t.ordered) { .Some(BufferBarrier { index, from, to: state }) } else { .None }
 }
 
@@ -324,6 +381,8 @@ pub fn DeviceBufferTracker.set_single(mut t: DeviceBufferTracker, index: u32, st
 pub fn DeviceBufferTracker.set_from_tracker(mut t: DeviceBufferTracker, other: BufferTracker) {
     for w in 0..other.owned.len() {
         let bits = other.owned[w]
-        if bits != 0 { step_word16(mut t.state[..], mut t.barriers, t.ordered, w * 64, bits, bits, other.start, other.end) }
+        if bits == 0 { continue }
+        t.moved[w] |= bits
+        step_word16(mut t.state[..], mut t.barriers, t.ordered, w * 64, bits, bits, other.start, other.end)
     }
 }

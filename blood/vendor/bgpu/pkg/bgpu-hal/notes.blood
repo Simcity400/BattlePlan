@@ -85,6 +85,8 @@ namespace bgpu_hal
     priv cuts: Vec<u64> = []
 }
 
+pub fn Notes.new() -> Notes { Notes {} }
+
 fn Notes.clear(mut n: Notes) {
     n.calls.clear()
     n.words.clear()
