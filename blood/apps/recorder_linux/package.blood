@@ -6,12 +6,13 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
     ffi: Ffi {}
     deps: [
-        Dep { name: "game" }
         Dep { name: "sys", allow_ffi: true }
         Dep { name: "codec", allow_ffi: true }
         Dep { name: "lua", allow_ffi: true }
         Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
         Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tray", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio], allow_ffi: true }
     ]
 }

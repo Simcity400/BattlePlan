@@ -1,53 +1,22 @@
-/// `battleplan-linux-recorder`, beside `apps/recorder` for Windows and without its window: BattlePlan shows the panel (LX10).
+/// `battleplan-linux-recorder`, beside `apps/recorder` for Windows. Everything it does stands in `tray.program.run_unseen`; here is only what a release writes into it, and what
+/// the system gives.
 ///
-///     battleplan-linux-recorder dev record --out DIR ..       one of the developer's tools, with a line of JSON at the end
+///     battleplan-linux-recorder dev record --out DIR ..                 one of the developer's tools, with a line of JSON at the end
 ///     battleplan-linux-recorder [--launch [--continue-last-save]]       the recorder that answers at `agent.channel.endpoint("recorder", [])`
-///
-/// **The second form waits for A8:** a door into `tray.program` without icon, panel, window and updates (notes/units/LX9.md, section 4). Until it is there the
-/// program refuses it by name, and a recording is made with `dev record`.
 namespace battleplan_linux_recorder
 
 /// The release tool writes it (T3).
 pub const VERSION: str = "0.0.0"
 
-priv bundle System = { recorder.session.System, std.sys.Env }
-
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.tasks.PoolTasks, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.maths.C
-        codec.zstd.Library, lua.Native, publish.games.Native, recorder.session.Native
+        std.sys.Host, std.tasks.PoolTasks, std.os.Libc
+        sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.blocks.Native, sys.pipes.Native, sys.maths.C
+        codec.zstd.Library, lua.Native, publish.games.Native, recorder.session.Native, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, update.install.Shell, tray.program.Native
     } {
         let words = std.os.args()
         // Before anything else: the recorder starts this program again to do what may trap.
         if words.len() > 0 && words[0] == recorder.session.HELPER { return recorder.session.help(words[1..]) }
-        if words.len() > 0 && words[0] == "dev" { return dev(words[1..]) }
-        let read = try recorder.native.Errand.read(words)
-        answered("record", match read {
-            .Err(refused) => agent.Reply.failed(agent.Failure.usage(refused.code, refused.why))
-            .Ok(_) => agent.Reply.failed(agent.Failure.unavailable("recorder.unreachable", "This build of the native Linux recorder only knows dev .."))
-        })
+        tray.program.run_unseen(words, VERSION)
     }
-}
-
-/// The developer's tools, as `tray.program` runs them on Windows. `record` launches the game.
-priv fn dev(args: [str]) -> u8 needs { System } {
-    let folders = sys.process.Folders.from_env()
-    let is_named = !args.is_empty() && !args[0].starts_with("-")
-    let tool = if is_named { args[0].clone() } else { "record" }
-    let rest: Vec<str> = if is_named { args[1..].to_vec() } else { args.to_vec() }
-    if tool == "record" && (try recorder.tools.record_output(rest, folders)) is .Ok(.None) {
-        return answered("dev $tool", agent.Reply.failed(agent.Failure.usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").with_hint("battleplan-cli dev record --out DIR")))
-    }
-    // The checks against a save belong to a package above this one (Q3), which is not joined here yet.
-    let done: Result<(), publish.Failed> = if tool == "oracle" { .Err(publish.Failed { why: "This build of the native Linux recorder has no oracle." }) } else { try recorder.tools.command(args, "", VERSION, folders) }
-    answered("dev $tool", match done {
-        .Ok(_) => agent.Reply.ok(game.json.object([("exitCode", game.json.of_u64(0))]))
-        .Err(refused) => agent.Reply.failed(agent.Failure.failed("dev.failed", refused.why).with_details(game.json.object([("exitCode", game.json.of_u64(1))])))
-    })
-}
-/// Prints the envelope, the last line that whoever started the program reads, and gives the exit code.
-priv fn answered(command: str, move reply: agent.Reply) -> u8 needs { std.sys.Stdio } {
-    let code = reply.exit()
-    let _ = try std.sys.Stdio.write_out("${sys.json.text(reply.envelope(command))}\n")
-    code
 }
