@@ -1,0 +1,41 @@
+namespace settings.look
+
+test "the built-in themes break no rule and go round" {
+    for built in built_ins() {
+        let theme = theme_of(built)
+        check_style(theme.style)?
+        let text = game.json.to_text(theme)
+        let again: Theme = game.json.from_bytes<Theme>(text)?
+        assert again == theme && !again.is_bare()
+        for half in Half.ALL {
+            let .Some(values) = again.half(half) else { assert false; return }
+            let asked = inputs(values, half.mode())?
+            assert asked.0.canvas == built.half(half.mode()).inputs.canvas && asked.1.colours.len() == built.half(half.mode()).colours.len()
+        }
+    }
+}
+test "colours are read in both spellings and written back" {
+    assert colour_text(parse_colour(" #0Aff10 ")?) == "#0aff10"
+    assert colour_text(parse_colour("rgba(1, 2,3, 0.5)")?) == "rgba(1,2,3,0.5)"
+    assert hex_of(parse_colour("#0aff10")?) == "#0AFF10" && opacity_of(parse_colour("rgba(1,2,3,0.5)")?) == "50%"
+    for wrong in ["", "#12345", "rgba(1,2,3)", "rgba(1,2,256,1)", "rgba(1,2,3,1.1)", "rgba(1,2,3,4,5)", "rgba("] { assert (try parse_colour(wrong)) is .Err(_) }
+    assert typed_opacity("40 %", parse_colour("#000000")?) is .Some(colour) && colour.alpha == 0.4f32
+    assert typed_opacity("x", parse_colour("#000000")?).is_none()
+}
+test "names of stored pictures lead nowhere else" {
+    assert is_stored_name("a.png")
+    for wrong in ["", ".a", "a/b", "a\\b", "c:x"] { assert !is_stored_name(wrong) }
+}
+test "a style outside its ranges is refused" {
+    let style = ThemeStyle.usual()
+    assert !(try check_style(style)).is_err()
+    assert (try check_style(ThemeStyle { glass: 39, ..style.clone() })).is_err()
+    assert (try check_style(ThemeStyle { image: ImageLook { dim: 91, blur: 0 }, ..style.clone() })).is_err()
+    assert (try check_style(ThemeStyle { opacity: style.opacity.with(.Popup, 49), ..style.clone() })).is_err()
+    assert (try check_style(ThemeStyle { corners: style.corners.with(.Chip, .Points(corner_most() + 1)), ..style.clone() })).is_err()
+    assert (try check_style(ThemeStyle { main: .Some(Ground { backdrop: .Image("../x"), image: ImageLook.usual() }), ..style.clone() })).is_err()
+}
+test "a theme with one variant is shown in it" {
+    let theme = theme_of(reference()).with_half(.Light, .None)
+    assert theme.shown(.Light) is .Dark && theme.shown(.Dark) is .Dark && !theme.has(.Light)
+}

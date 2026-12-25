@@ -28,24 +28,11 @@ import made
 seen = (lambda path: f"Z:{path}") if os.name != "nt" else str
 
 
-def wine_of(folder):
-    """A Wine of the part's own. All Wine programs of one prefix wait for one server with one thread, and whoever reads the
-    game's files asks it so often that parts side by side stand almost still."""
-    own, shared = folder / "wine", Path(os.environ.get("WINEPREFIX", Path.home() / ".wine"))
-    if not own.exists() and (shared / "drive_c").is_dir():
-        own.mkdir()
-        for file in [*shared.glob("*.reg"), shared / ".update-timestamp"]:
-            shutil.copy2(file, own)
-        shutil.copytree(shared / "dosdevices", own / "dosdevices", symlinks=True)
-        (own / "drive_c").symlink_to(shared / "drive_c")
-    return {"WINEPREFIX": str(own)} if own.exists() else {}
-
-
 def run(program, args, folder, more=()):
     home = folder / "home"
     (home / "cache").mkdir(parents=True, exist_ok=True)
     wine = os.name != "nt"
-    env = dict(os.environ, LOCALAPPDATA=seen(home), APPDATA=seen(home), BATTLEPLAN_CACHE=seen(home / "cache"), WINEDLLOVERRIDES="winedbg.exe=d", **(wine_of(folder) if wine else {}), **dict(more))
+    env = dict(os.environ, LOCALAPPDATA=seen(home), APPDATA=seen(home), BATTLEPLAN_CACHE=seen(home / "cache"), WINEDLLOVERRIDES="winedbg.exe=d", **dict(more))
     with open(folder / "said.txt", "wb") as told:
         done = subprocess.run([*(["wine"] if wine else []), str(program), *map(str, args)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=told, stderr=told)
     said = (folder / "said.txt").read_text(encoding="utf-8", errors="replace")
@@ -72,7 +59,9 @@ def differences(name, theirs, ours):
 
 
 def mounted(stack, folder):
-    """The arguments that name a stack to both programs; a made one is made first."""
+    """The arguments that name a stack to both programs; a made one is made first. All parts of a command share the caches: whoever starts
+    without one reads every file of the game once, 4 GB, which takes minutes under Wine."""
+    caches = Path.cwd()
     user, names = f"{DATA}/stacks/{stack}", "campaign" if stack == "campaign" else "vanilla"
     if stack.startswith("made"):
         own = folder / "stack"
@@ -81,7 +70,7 @@ def mounted(stack, folder):
             text = (own / "mod/made.mod").read_text()
             (own / "mod/made.mod").write_text(text.replace(f'path="{(own / "files").as_posix()}"', f'path="{seen(own / "files")}"'))
         user = seen(own)
-    return ["--game", f"{DATA}/game", "--user", user, "--cache", seen(folder / "cache")], [f"{DATA}/game", user, seen(folder / "cache-ours"), f"{DATA}/work/C3/names", names]
+    return ["--game", f"{DATA}/game", "--user", user, "--cache", seen(caches / "cache")], [f"{DATA}/game", user, seen(caches / "cache-ours"), f"{DATA}/work/C3/names", names]
 
 
 def hours_of(recording):
@@ -126,7 +115,7 @@ def answers(ours, part, folder, to):
 
 def judge(ours, inputs, to):
     """The first of the kept parts in which this program differs or ends, for `wrong.py`."""
-    for folder in sorted(inputs.iterdir()):
+    for folder in sorted(path.parent for path in inputs.glob("*/part.txt")):
         to.mkdir()
         part = (folder / "part.txt").read_text()
         pairs = answers(ours, part, folder, to)

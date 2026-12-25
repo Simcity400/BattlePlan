@@ -1,0 +1,204 @@
+/// Every layout that the app built while it was pressed everywhere, laid out again.
+namespace parity.x2
+
+/// The widths that the app was told, by the number of the box and the text. A text it never asked for has none.
+priv service Told { fn put(text: str, width: f32); fn forget() }
+priv layer Taped: draw.text.Measure, Told {
+    let widths: Mutex<Map<str, f32>> = Mutex.new<Map<str, f32>>(Map.new())
+    fn put(text: str, width: f32) { widths.with { mut held => held.insert(text.clone(), width) } }
+    fn forget() { widths.with { mut held => held.clear() } }
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 {
+        let out = std.f32.NAN
+        widths.with { mut held => if held.lookup("${style.size.to_u64()} $words") is .Some(width) { out = width } }
+        out
+    }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { std.f32.NAN }
+}
+/// The number of a box stands in for its letters: whoever measures sees only the style.
+priv fn style_of(number: u64, line_height: f32) -> glyph.TypeStyle { glyph.TypeStyle { size: number.to_f32(), line_height, weight: 400, tracking: 0.0, tabular: false, family: .Interface } }
+
+priv enum Kind { Plain, Words { text: str, lines: ui.form.Lines, line_height: f32 }, Scrolls { down: f32, across: f32 }, Over }
+priv struct Told_box { parent: Option<u64>, style: ui.flex.Style, kind: Kind }
+
+priv fn length(word: str) -> ui.flex.Length {
+    if word == "a" { return .Auto }
+    let value = float_of(word[1..word.len()])
+    if word.byte(0) == 's' { .Part(value) } else { .Px(value) }
+}
+priv fn align_of(c: u8) -> ui.flex.Align {
+    match c {
+        's' => .Stretch
+        'b' => .Start
+        'e' => .End
+        'm' => .Middle
+        _ => .Baseline
+    }
+}
+priv fn overflow_of(c: u8) -> ui.flex.Overflow { match c { 'v' => .Visible, 'c' => .Clip, _ => .Scroll } }
+priv fn lengths(mut w: Words) -> ui.flex.Edges<ui.flex.Length> {
+    let left = length(w.next())
+    let right = length(w.next())
+    let top = length(w.next())
+    ui.flex.Edges { left, right, top, bottom: length(w.next()) }
+}
+priv fn read_style(mut w: Words) -> ui.flex.Style {
+    let f = w.next()
+    let inset = lengths(mut w)
+    let margin = lengths(mut w)
+    let left = w.float()
+    let right = w.float()
+    let top = w.float()
+    let padding = ui.flex.Edges { left, right, top, bottom: w.float() }
+    let width = length(w.next())
+    let height = length(w.next())
+    let min_width = length(w.next())
+    let min_height = length(w.next())
+    let max_width = length(w.next())
+    let max_height = length(w.next())
+    let gap_x = w.float()
+    let gap_y = w.float()
+    let grow = w.float()
+    let shrink = w.float()
+    ui.flex.Style {
+        axis: if f.byte(0) == 'r' { .Row } else { .Column }, wraps: f.byte(1) == 'w', align: align_of(f.byte(2)), align_self: if f.byte(3) == '-' { .None } else { .Some(align_of(f.byte(3))) }
+        justify: match f.byte(4) { 'b' => .Start, 'e' => .End, 'm' => .Middle, _ => .Between }, position: match f.byte(5) { 'f' => .Flowing, 'h' => .Holder, _ => .Loose }
+        overflow_x: overflow_of(f.byte(6)), overflow_y: overflow_of(f.byte(7)), inset, margin, padding, width, height, min_width, min_height, max_width, max_height, gap_x, gap_y, grow, shrink, basis: length(w.next())
+    }
+}
+priv fn read_boxes(mut lines: Lines) -> Vec<Told_box> {
+    let out: Vec<Told_box> = []
+    while lines.is_at('n') {
+        let .Some(line) = lines.next() else { break }
+        let w = Words.of(line)
+        let up = w.next()
+        out.push(Told_box { parent: if up == "-" { .None } else { .Some(std.text.parse_u64(up) ?? 0) }, style: read_style(mut w), kind: .Plain })
+        let last = out.len() - 1
+        while lines.is_at('t') || lines.is_at('s') || lines.is_at('c') || lines.is_at('h') {
+            let .Some(more) = lines.next() else { break }
+            let own = Words.of(more)
+            match more.byte(0) {
+                'c' => out[last].kind = .Over
+                's' => {
+                    let down = own.float()
+                    out[last].kind = .Scrolls { down, across: own.float() }
+                }
+                't' => {
+                    let kind: ui.form.Lines = match own.next() {
+                        "wrap" => .Wrapped(own.number().to_u32())
+                        "counts" => .Counted(own.number().to_u32())
+                        "path" => .Path
+                        "mono0" => .Raw { wraps: false }
+                        "mono1" => .Raw { wraps: true }
+                        _ => .One
+                    }
+                    let line_height = own.float()
+                    out[last].kind = .Words { text: own.text(), lines: kind, line_height }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+priv fn key_of(i: u64) -> draw.marks.Key { draw.marks.Key { bits: i + 1 } }
+/// Puts the boxes that lie in a box, and what lies in them.
+priv fn put_inside(mut form: ui.form.Form<()>, boxes: [Told_box], up: u64) {
+    for i in up + 1..boxes.len() {
+        if boxes[i].parent != .Some(up) { continue }
+        let node = match boxes[i].kind {
+            .Plain => form.add_as(key_of(i), boxes[i].style, ())
+            .Over => form.over(())
+            .Words { text, lines, line_height } => form.words(boxes[i].style, text, style_of(i, line_height), lines, ())
+            .Scrolls { down, across } => {
+                form.scroll_to(key_of(i), down)
+                form.scroll_aside(key_of(i), across)
+                form.scroll_box(key_of(i), boxes[i].style, ())
+            }
+        }
+        form.enter(node)
+        put_inside(mut form, boxes, i)
+        form.leave()
+    }
+}
+priv fn put_places(form: ui.form.Form<()>, dx: f32, dy: f32, mut out: str) {
+    for i in 0..form.len() {
+        let clip = form.clip(i)
+        out.push("p ${four(form.rect(i).moved(dx, dy))} ${if clip is .Some(r) { four(r) } else { "-" }}\n")
+    }
+}
+/// A menu, a bar or a dialog of the app.
+priv fn menu_again(first: str, mut lines: Lines, mut out: str) needs { draw.text.Measure, Told } {
+    let w = Words.of(first)
+    let _ = w.number()
+    let width = w.next()
+    let min_width = w.float()
+    let most_width = w.float()
+    let bounds = ui.form.Bounds { width: if width == "-" { .None } else { .Some(float_of(width)) }, min_width, most_width, most_height: w.float() }
+    let boxes = read_boxes(mut lines)
+    Told.forget()
+    let asked: u64 = 0
+    while lines.is_at('q') || lines.is_at('d') {
+        let .Some(line) = lines.next() else { break }
+        let own = Words.of(line)
+        if line.byte(0) == 'q' { asked = own.number() } else {
+            let wide = own.float()
+            Told.put("$asked ${own.text()}", wide)
+        }
+    }
+    let form = ui.form.Form.new<()>()
+    form.begin(key_of(0), boxes[0].style, ())
+    put_inside(mut form, boxes, 0)
+    form.lay_out(draw.marks.Stamp { bits: 1 }, bounds)
+    put_places(form, 0.0, 0.0, mut out)
+    for s in form.scrolled() { out.push("v ${four(s.view)} ${hex(s.height)} ${hex(s.down)} ${hex(s.width)} ${hex(s.across)}\n") }
+}
+/// A part of the frame around the page, which has a given place.
+priv fn bar_again(first: str, mut lines: Lines, mut out: str) needs { draw.text.Measure } {
+    let w = Words.of(first)
+    let _ = w.number()
+    let x = w.float()
+    let y = w.float()
+    let width = w.float()
+    let height = w.float()
+    let boxes = read_boxes(mut lines)
+    let form = ui.form.Form.new<()>()
+    form.begin(key_of(0), boxes[0].style, ())
+    put_inside(mut form, boxes, 0)
+    form.lay_out_in(draw.marks.Stamp { bits: 1 }, width, height)
+    for i in 0..form.len() { out.push("p ${four(form.rect(i).moved(x, y))} -\n") }
+}
+/// A text in lines.
+priv fn lines_again(first: str, mut lines: Lines, mut out: str) needs { draw.text.Measure, Told } {
+    let w = Words.of(first)
+    let room = w.float()
+    let most = std.num.min(w.number(), std.u32.MAX.to_u64()).to_u32()
+    let counts = w.next() == "1"
+    let text = w.text()
+    Told.forget()
+    while lines.is_at('d') {
+        let .Some(line) = lines.next() else { break }
+        let own = Words.of(line)
+        let wide = own.float()
+        Told.put("0 ${own.text()}", wide)
+    }
+    for line in ui.form.wrap(text, style_of(0, 1.0), room, most, counts) { out.push("= ${quoted(line)}\n") }
+}
+/// Reads a tape and answers every layout on it, in its order.
+pub fn boxes(tape: str) -> str needs { sys.maths.C, sys.maths.C64 } {
+    let out = ""
+    let lines = Lines { text: tape.clone(), at: 0 }
+    provide { Taped } {
+        while lines.next() is .Some(line) {
+            if line.is_empty() { continue }
+            match line.byte(0) {
+                'm' => menu_again(line, mut lines, mut out)
+                'b' => bar_again(line, mut lines, mut out)
+                'w' => lines_again(line, mut lines, mut out)
+                _ => { continue }
+            }
+            out.push(".\n")
+        }
+    }
+    out
+}

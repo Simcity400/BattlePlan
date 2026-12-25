@@ -1,0 +1,514 @@
+/// The ledger of political and command power: for every holder of a slot what it paid for, day by day, what it gained, and
+/// since when that is known without a gap. What an hour adds goes to logs; pages add it up.
+namespace derived.politics.power
+
+const NOBODY: u32 = record.tables.derived.TagHolderRow.NONE
+/// The number that costs without a name are listed under.
+const UNNAMED: u32 = record.tables.derived.PowerSpendTotalRow.GAINS
+const POLITICAL: u8 = 0
+priv const COMMAND: u8 = 1
+
+fn currency_code(currency: record.tables.base.PowerCurrency) -> u8 { if currency == .Political { POLITICAL } else { COMMAND } }
+
+fn part_key(holder: u32, currency: u8, ordinal: u32) -> uint.U128 { uint.U128.from_halves(holder.to_u64() >> 24, holder.to_u64() << 40 | currency.to_u64() << 32 | ordinal.to_u64()) }
+
+/// The parts of `part_key`.
+fn split_part(key: uint.U128) -> (u32, u8, u32) { (key.shr(40).low_u64().to_u32(), (key.low_u64() >> 32).to_u8(), key.low_u64().to_u32()) }
+
+@derive(Copy)
+struct ItemKind { kind: u8, cause: record.tables.base.PowerCause, charged: bool }
+
+/// The rows of today's changes of a holder.
+struct OpenParts { day: i32, keys: Vec<uint.U128> }
+
+/// A slot that some country holds, and all numbers that lead to it, rising. `watched` is the row of PoliticsCaptureCoverage for
+/// the highest number that has one, or `NONE`. `row` is where its row of PowerSpendCoverage stood last.
+struct LiveHolder { slot: u32, countries: Vec<u32>, watched: u64, row: u64 }
+
+pub struct PowerLedger {
+    /// What the tables hold has to be read again.
+    is_loaded: bool
+    /// Hours are missing before this one, so today's costs have to be compared with what the game shows.
+    recovers: bool
+    last: Option<i32>
+    run_first: Option<i32>
+    /// The slot that each number of a country leads to.
+    links: Map<u32, u32>
+    /// The slots of the countries that there are, rising.
+    live: Vec<LiveHolder>
+    /// The number of each item, by `Item.key`.
+    items: Map<Vec<u8>, u32>
+    /// By `holder_item`.
+    kinds: Map<u64, ItemKind>
+    /// The number that the next item of a holder gets.
+    next: Map<u32, u32>
+    change_parts: Map<u32, OpenParts>
+    batches: Batches
+    /// The days of each country whose costs are counted for good.
+    settled: std.BTreeMap<u32, DayRuns>
+    /// By `part_key`.
+    item_days: std.BTreeMap<uint.U128, ItemDays>
+    holds: std.BTreeMap<u32, std.BTreeMap<u64, record.tables.derived.PowerHoldRow>>
+    /// Countries whose costs of the day don't add up to what the game took.
+    mismatched: std.BTreeSet<u32>
+    /// The last change of each country that was counted.
+    seen: std.BTreeMap<u32, (u64, u64)>
+    /// Nothing is watched and nothing went on, so only news matters.
+    is_idle: bool
+}
+
+pub fn PowerLedger.new() -> PowerLedger {
+    PowerLedger {
+        is_loaded: false, recovers: false, last: .None, run_first: .None, links: Map.new(), live: [], items: Map.new(), kinds: Map.new(), next: Map.new(), change_parts: Map.new()
+        batches: Batches.new(), settled: std.BTreeMap.new(), item_days: std.BTreeMap.new(), holds: std.BTreeMap.new(), mismatched: std.BTreeSet.new(), seen: std.BTreeMap.new(), is_idle: false
+    }
+}
+
+/// What was wrong with the costs of a holder in an hour.
+@derive(Copy)
+struct CostFaults { is_unmatched: bool, is_negative: bool }
+
+/// A gain whose amount nobody knows.
+@derive(Copy)
+struct UnknownGain { epoch: u64, hour: i32, stream: u8 }
+
+/// What the changes of a country in an hour say of how much of it is known.
+struct ChangeFacts { daily_gains: Vec<i32>, unknown_gains: Vec<UnknownGain>, is_unmatched: bool }
+
+/// A change that sets command power aside or gives it back.
+struct HoldChange { row: record.tables.domains.politics.CountryPowerChangeRow, covered: bool }
+
+/// What an hour comes to, before any of it is written.
+struct Pending {
+    /// By `part_key` and day.
+    days: std.BTreeMap<(uint.U128, i32), DayEvent>
+    /// By `part_key`.
+    payments: std.BTreeMap<uint.U128, PaymentEvent>
+    /// By holder and currency, and by the hour of the gain. The gains of whole days have none and stand first.
+    gains: std.BTreeMap<(u64, i64), Vec<GainEvent>>
+    items: Vec<record.tables.derived.PowerItemRow>
+    change_parts: std.BTreeMap<uint.U128, record.tables.derived.PowerDayPartRow>
+    holds: Vec<HoldChange>
+    /// By the slot of the holder.
+    faults: Map<u32, CostFaults>
+    /// By the number of the country.
+    facts: Map<u32, ChangeFacts>
+    /// Countries whose costs have to be compared with their sum.
+    daily: std.BTreeSet<u32>
+    /// Batches that the recovery has dealt with.
+    recovered: Set<BatchKey>
+}
+
+fn Pending.new() -> Pending {
+    Pending {
+        days: std.BTreeMap.new(), payments: std.BTreeMap.new(), gains: std.BTreeMap.new(), items: [], change_parts: std.BTreeMap.new(), holds: [], faults: Map.new(), facts: Map.new(), daily: std.BTreeSet.new()
+        recovered: Set.new()
+    }
+}
+
+priv const WHOLE_DAYS: i64 = std.i64.MIN
+
+fn Pending.gain(mut pending: Pending, holder: u32, currency: u8, hour: Option<i32>, gain: Gain) {
+    let key = (holder.to_u64() << 8 | currency.to_u64(), if hour is .Some(at) { at.to_i64() } else { WHOLE_DAYS })
+    let events = pending.gains.remove(key) ?? []
+    push_gain(mut events, gain)
+    pending.gains.insert(key, move events)
+}
+
+fn PowerLedger.slot(ledger: PowerLedger, country: u32) -> u32 { if country == 0 { NOBODY } else { ledger.links.lookup(country) ?? NOBODY } }
+
+fn PowerLedger.is_settled(ledger: PowerLedger, country: u32, day: i32) -> bool { ledger.settled.get_view(country) is .Some(days) && days.contains(day) }
+
+fn PowerLedger.settle_day(mut ledger: PowerLedger, country: u32, day: i32) {
+    let days = ledger.settled.remove(country) ?? DayRuns.new()
+    let _ = days.insert(day)
+    ledger.settled.insert(country, move days)
+}
+
+fn PowerLedger.unsettle_day(mut ledger: PowerLedger, country: u32, day: i32) {
+    let .Some(held) = ledger.settled.remove(country) else { return }
+    let days = held
+    days.remove(day)
+    if !days.runs.is_empty() { ledger.settled.insert(country, move days) }
+}
+
+fn PowerLedger.set_mismatch(mut ledger: PowerLedger, country: u32, is_mismatched: bool) { if is_mismatched { let _ = ledger.mismatched.insert(country) } else { let _ = ledger.mismatched.remove(country) } }
+
+/// Whether a change is newer than all that were counted of its country. It is counted then.
+priv fn PowerLedger.see(mut ledger: PowerLedger, row: record.tables.domains.politics.CountryPowerChangeRow) -> bool {
+    if ledger.seen.get_cloned(row.country) is .Some((epoch, sequence)) && (epoch > row.epoch || (epoch == row.epoch && sequence >= row.sequence)) { return false }
+    ledger.seen.insert(row.country, (row.epoch, row.sequence))
+    true
+}
+
+/// Where a slot stands among those that some country holds, or `NONE`.
+fn PowerLedger.live_place(ledger: PowerLedger, slot: u32) -> u64 {
+    let at = ledger.live.view_of().partition_point({ one => one.slot < slot })
+    if at < ledger.live.len() && ledger.live[at].slot == slot { at } else { derived.kit.NONE }
+}
+
+/// Reads which country holds which slot, and gives the countries that lead elsewhere now, rising.
+priv fn PowerLedger.read_identities(mut ledger: PowerLedger, hour: derived.kit.Hour) -> Vec<u32> {
+    let before = std.mem.replace(mut ledger.links, slots_by_country(hour, .CountryLinks))
+    let slots = slots_by_country(hour, .Countries).values()
+    slots.sort_unstable()
+    slots.dedup()
+    ledger.live = [LiveHolder { slot, countries: [], watched: derived.kit.NONE, row: 0 } for slot in slots]
+    let linked: Vec<(u32, u32)> = Vec.with_capacity(ledger.links.len())
+    ledger.links.for_each { country, slot => linked.push((slot, country)) }
+    linked.sort_unstable()
+    let at: u64 = 0
+    for (slot, country) in linked {
+        while at < ledger.live.len() && ledger.live[at].slot < slot { at += 1 }
+        if at < ledger.live.len() && ledger.live[at].slot == slot { ledger.live[at].countries.push(country) }
+    }
+    let moved: std.BTreeSet<u32> = std.BTreeSet.new()
+    before.for_each { country, slot => if ledger.slot(country) != slot { let _ = moved.insert(country) } }
+    ledger.links.for_each { country, slot => if (before.lookup(country) ?? NOBODY) != slot { let _ = moved.insert(country) } }
+    moved.to_vec_cloned()
+}
+
+/// Reads what the ledger's own tables hold.
+priv fn PowerLedger.read_tables(mut ledger: PowerLedger, hour: derived.kit.Hour, out: derived.kit.Rows) fails { record.Invalid } {
+    ledger.items.clear()
+    ledger.kinds.clear()
+    ledger.next.clear()
+    ledger.change_parts.clear()
+    ledger.holds.clear()
+    let reader = derived.kit.RowReader.new()
+    let items = out.table(.PowerItems)
+    for slot in derived.kit.slots_of(items) {
+        let row = reader.row<record.tables.derived.PowerItemRow>(hour, items, slot, derived.kit.EVERY_COLUMN)?
+        let _ = ledger.items.put(Item.of_row(row).key(row.holder), row.ordinal)
+        let _ = ledger.kinds.put(holder_item(row.holder, row.ordinal), ItemKind { kind: row.kind, cause: row.cause, charged: row.charged })
+        let _ = ledger.next.put(row.holder, std.num.max(ledger.next.lookup(row.holder) ?? 0, row.ordinal.saturating_add(1)))
+    }
+    let parts = out.table(.PowerDayParts)
+    for slot in derived.kit.slots_of(parts) {
+        let row = reader.row<record.tables.derived.PowerDayPartRow>(hour, parts, slot, derived.kit.EVERY_COLUMN)?
+        if row.cost_ordinal.is_none() { ledger.open_part(parts.key(slot), row.holder, row.day) }
+    }
+    let holds = out.table(.PowerHolds)
+    for slot in derived.kit.slots_of(holds) {
+        let row = reader.row<record.tables.derived.PowerHoldRow>(hour, holds, slot, derived.kit.EVERY_COLUMN)?
+        let own = ledger.holds.remove(row.holder) ?? std.BTreeMap.new()
+        let holder = row.holder
+        own.insert(row.hold, move row)
+        ledger.holds.insert(holder, move own)
+    }
+}
+
+/// Notes a row of today's changes, so that it goes when the day is over.
+priv fn PowerLedger.open_part(mut ledger: PowerLedger, key: uint.U128, holder: u32, day: i32) {
+    let open = ledger.change_parts.take_or(holder, OpenParts { day, keys: [] })
+    open.day = std.num.min(open.day, day)
+    if !open.keys.contains(key) { open.keys.push(key) }
+    ledger.change_parts.insert(holder, move open)
+}
+
+/// The number of an item of a holder, if it has one.
+fn PowerLedger.known_item(ledger: PowerLedger, holder: u32, item: Item) -> Option<u32> { ledger.items.lookup(item.key(holder)) }
+
+/// The number of an item of a holder. A new one gets the next.
+fn PowerLedger.item(mut ledger: PowerLedger, mut pending: Pending, holder: u32, item: Item, first: FirstSight) -> u32 fails { record.Invalid } {
+    let key = item.key(holder)
+    if ledger.items.lookup(key) is .Some(ordinal) { return ordinal }
+    let ordinal = ledger.next.lookup(holder) ?? 0
+    if ordinal == UNNAMED { fail record.Invalid { why: "Holder $holder's power items pass the ordinals" } }
+    let _ = ledger.next.put(holder, ordinal + 1)
+    let _ = ledger.kinds.put(holder_item(holder, ordinal), ItemKind { kind: item.kind, cause: item.cause, charged: item.charged })
+    ledger.items.insert(move key, ordinal)
+    pending.items.push(item.row(holder, ordinal, first))
+    ordinal
+}
+
+/// Counts a payment for an item of a holder.
+priv fn PowerLedger.pay(mut ledger: PowerLedger, mut pending: Pending, own: uint.U128, recurs: bool, payment: Payment) {
+    if !recurs {
+        let event = pending.payments.get_cloned(own) ?? NO_PAYMENT_EVENT
+        event.pay(payment)
+        pending.payments.insert(own, event)
+        return
+    }
+    if payment.count <= 0 { return }
+    let day = midnight(payment.hour)
+    let days = ledger.item_days.remove(own) ?? ItemDays.new()
+    let is_new_day = days.counted.insert(day)
+    let is_newly_uncovered = !payment.covered && days.uncovered.insert(day)
+    ledger.item_days.insert(own, move days)
+    let event = pending.days.get_cloned((own, day)) ?? NO_DAY_EVENT
+    event.pay(payment, is_new_day, is_newly_uncovered)
+    pending.days.insert((own, day), event)
+}
+
+/// Counts a part of the daily costs for good.
+fn PowerLedger.settle(mut ledger: PowerLedger, mut pending: Pending, part: record.tables.derived.PowerDayPartRow) fails { record.Invalid } {
+    if part.payments <= 0 { return }
+    if part.ordinal == UNNAMED {
+        pending.gain(part.holder, POLITICAL, .None, Gain { gained: .Some(wide(0)), capped: .Some(wide(0)), days: 0, unknown_days: 0, unmatched: part.payments })
+        return
+    }
+    let .Some(sequence) = part.sequence else { return }
+    let .Some(item) = ledger.kinds.lookup(holder_item(part.holder, part.ordinal)) else { fail record.Invalid { why: "PowerItems holds no item ${part.ordinal} of holder ${part.holder} a day part names" } }
+    let own = part_key(part.holder, part.currency, part.ordinal)
+    if !item.charged {
+        if part.spent == .NotRecorded {
+            let event = pending.payments.get_cloned(own) ?? NO_PAYMENT_EVENT
+            event.unknown = event.unknown.saturating_add(part.payments)
+            pending.payments.insert(own, event)
+        } else {
+            let event = pending.days.get_cloned((own, part.day)) ?? NO_DAY_EVENT
+            event.credits = event.credits.saturating_add(part.payments)
+            pending.days.insert((own, part.day), event)
+        }
+        return
+    }
+    let charge: Option<game.number.Wide> = if part.spent is .Value(spent) { .Some(wide(spent)) } else { .None }
+    ledger.pay(mut pending, own, is_recurring(item.kind, item.cause), Payment { hour: part.day, sequence, ordinal: part.cost_ordinal ?? 0, charge, covered: part.covered, realized: .None, count: part.payments })
+}
+
+/// Closes the days that are over.
+priv fn PowerLedger.roll(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let today = midnight(hour.hour)
+    if !ledger.has_open_days(today) { return }
+    for holder in ledger.change_parts.keys() {
+        let open = ledger.change_parts.take_or(holder, OpenParts { day: today, keys: [] })
+        if open.day == today {
+            ledger.change_parts.insert(holder, move open)
+            continue
+        }
+        for key in open.keys {
+            let parts = out.table(.PowerDayParts)
+            let slot = parts.find(key)
+            if slot != derived.kit.NONE && derived.kit.number(parts, slot, PART_DAY) != .Some(today.to_i64()) { out.delete(.PowerDayParts, key) }
+        }
+    }
+    for key in ledger.batches.all.keys_cloned() {
+        if key.day == today { continue }
+        let .Some(batch) = ledger.batches.remove(key) else { continue }
+        for ordinal in batch.parts.keys_cloned() { if batch.parts.get_cloned(ordinal) is .Some(part) { ledger.settle(mut pending, batch.row(key, ordinal, part))? } }
+        if !batch.parts.is_empty() { ledger.settle_day(key.country, key.day) }
+    }
+}
+
+priv const PART_DAY: u64 = derived.kit.column(.PowerDayParts, "day")
+
+/// Whether something of a day before today is still open.
+priv fn PowerLedger.has_open_days(ledger: PowerLedger, today: i32) -> bool {
+    let is_open = false
+    ledger.batches.all.for_each { key, _ => if key.day != today { is_open = true } }
+    ledger.change_parts.for_each { _, open => if open.day != today { is_open = true } }
+    is_open
+}
+
+fn stream_of(currency: record.tables.base.PowerCurrency) -> u8 { if currency == .Political { record.tables.domains.politics.PoliticsCaptureCoverageRow.PP } else { record.tables.domains.politics.PoliticsCaptureCoverageRow.CP } }
+
+/// Notes that changes were seen, without counting them.
+priv fn PowerLedger.skip_changes(mut ledger: PowerLedger, changes: [record.tables.domains.politics.CountryPowerChangeRow]) { for row in changes { if instant_gain(row).is_some() || charge_of(row).is_some() { let _ = ledger.see(row) } } }
+
+/// Counts the changes that the hour added. Those of the first hour of a run happened before it.
+priv fn PowerLedger.count_changes(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, out: derived.kit.Rows) fails { record.Invalid } {
+    let changes = new_changes(hour)?
+    if hour.first {
+        ledger.skip_changes(changes)
+        return
+    }
+    for row in changes { ledger.count_change(hour, mut pending, out, row)? }
+}
+
+priv fn PowerLedger.count_change(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, out: derived.kit.Rows, row: record.tables.domains.politics.CountryPowerChangeRow) fails { record.Invalid } {
+    let at = hour.hour
+    let covered = hour.is_complete(.CountryPowerChanges) && is_witnessed(hour, row.country, row.epoch, row.hour, stream_of(row.currency))
+    let facts = pending.facts.take_or(row.country, ChangeFacts { daily_gains: [], unknown_gains: [], is_unmatched: false })
+    if row.cause == .DailyGain && row.currency == .Political {
+        facts.daily_gains.push(row.hour)
+        let is_matched = daily_of(hour, row.country)? is .Some(day) && day.epoch == row.epoch && day.day_hour == row.hour && day.pp_sequence == .Some(row.sequence)
+        if !is_matched { facts.is_unmatched = true }
+    } else if row.operation == .Add && row.requested_delta_raw.is_none() { facts.unknown_gains.push(UnknownGain { epoch: row.epoch, hour: row.hour, stream: stream_of(row.currency) }) }
+    pending.facts.insert(row.country, move facts)
+    if is_hold(row) { pending.holds.push(HoldChange { row: row.clone(), covered }) }
+    let (holder, currency) = (ledger.slot(row.country), currency_code(row.currency))
+    let (gain, charge) = (instant_gain(row), charge_of(row))
+    let is_new = (gain.is_some() || charge.is_some()) && ledger.see(row)
+    if is_new && gain is .Some(given) { pending.gain(holder, currency, .Some(row.hour), given) }
+    if charge.is_none() && is_no_event(row.cause) { return }
+    let item = Item.of_change(row)
+    let recurs = is_recurring(item.kind, row.cause)
+    let ordinal = ledger.item(mut pending, holder, item, FirstSight { site: row.site, hour: row.hour, read: at, country: row.country, epoch: row.epoch, sequence: row.sequence })?
+    let .Some(amount) = charge else { return }
+    if !is_new { return }
+    let own = part_key(holder, currency, ordinal)
+    ledger.pay(mut pending, own, recurs, Payment { hour: row.hour, sequence: row.sequence, ordinal: 0, charge: amount, covered, realized: .Some(row.realized_delta()), count: 1 })
+    let today = midnight(at)
+    if row.cause == .DailyGain || midnight(row.hour) != today { return }
+    let part = held_change_part(hour, pending, out, own, today)? ?? record.tables.derived.PowerDayPartRow { holder, currency, ordinal, day: today, spent: .Value(0), payments: 0, covered: true, sequence: .None, cost_ordinal: .None, read: at }
+    if amount is .Some(known_amount) { add_recorded(mut part.spent, known_amount) } else { part.spent = .NotRecorded }
+    part.payments += 1
+    part.covered = part.covered && covered && part.spent != .NotRecorded
+    ledger.open_part(own, holder, today)
+    pending.change_parts.insert(own, part)
+}
+
+/// The row of what a holder spent today on an item, as far as it is one of changes and not of daily costs.
+priv fn held_change_part(hour: derived.kit.Hour, pending: Pending, out: derived.kit.Rows, key: uint.U128, day: i32) -> Option<record.tables.derived.PowerDayPartRow> fails { record.Invalid } {
+    if pending.change_parts.get_cloned(key) is .Some(part) { return .Some(part) }
+    let held = hour.row_of<record.tables.derived.PowerDayPartRow>(out.table(.PowerDayParts), key, derived.kit.EVERY_COLUMN)?
+    if held is .Some(part) && part.day == day && part.cost_ordinal.is_none() { .Some(part) } else { .None }
+}
+
+/// Says why a table isn't complete.
+priv fn tell_status(mut out: derived.kit.Rows, tables: [record.tables.Table], status: record.columnar.section.Status, not_recorded: str) {
+    for table in tables { if status == .NotRecorded { out.set_unavailable(table, std.bytes.of_str(not_recorded)) } else { out.set_status(table, status) } }
+}
+
+/// Without all changes and costs the tables of what was spent aren't complete either.
+priv fn tell_gaps(hour: derived.kit.Hour, mut out: derived.kit.Rows, has_gains: bool) {
+    let (changes, costs) = (hour.held(.CountryPowerChanges).status, hour.held(.CountryPowerDailyCosts).status)
+    if changes != .Complete {
+        let why = "CountryPowerChanges is not recorded"
+        tell_status(mut out, [record.tables.Table.PowerDayParts, record.tables.Table.PowerSpendDays, record.tables.Table.PowerSpendPayments], changes, why)
+        if !has_gains || changes is .Truncated { missing: _ } { tell_status(mut out, [record.tables.Table.PowerSpendGains], changes, why) }
+    } else if costs != .Complete { tell_status(mut out, [record.tables.Table.PowerDayParts, record.tables.Table.PowerSpendDays], costs, "CountryPowerDailyCosts is not recorded") }
+}
+
+priv fn power_tables() -> Vec<derived.kit.Output> {
+    [
+        .State(.PowerItems), .State(.PowerDayParts), .State(.PowerHolds), .State(.PowerSpendCoverage)
+        .Log { table: .PowerSpendDays, hour_at: 40 }, .Log { table: .PowerSpendPayments, hour_at: 40 }, .Log { table: .PowerSpendGains, hour_at: 40 }
+    ]
+}
+
+priv fn forget_logs(mut out: derived.kit.Rows) { for table in [record.tables.Table.PowerSpendDays, record.tables.Table.PowerSpendPayments, record.tables.Table.PowerSpendGains] { out.forget_listed(table) } }
+
+/// Which table of countries isn't there in full, and how it is.
+priv fn lacking_identity(hour: derived.kit.Hour) -> Option<(record.tables.Table, record.columnar.section.Status)> {
+    for table in [record.tables.Table.Countries, record.tables.Table.CountryLinks] { if !hour.is_complete(table) { return .Some((table, hour.held(table).status)) } }
+    .None
+}
+
+/// Nobody can tell whose power it is, so nothing is known this hour.
+priv fn PowerLedger.pause(mut ledger: PowerLedger, hour: derived.kit.Hour, mut out: derived.kit.Rows, table: record.tables.Table, status: record.columnar.section.Status) fails { record.Invalid } {
+    forget_logs(mut out)
+    ledger.skip_changes(new_changes(hour)?)
+    let reason = match status {
+        .NotRecorded => "${table.words()}: not recorded"
+        .Truncated { missing } => "${table.words()}: read only in part ($missing rows not read)"
+        _ => ""
+    }
+    for output in power_tables() { if status is .Unavailable { reason: _ } { out.set_status(output.table(), status) } else { out.set_unavailable(output.table(), std.bytes.of_str(reason)) } }
+    ledger.is_loaded = true
+    if !hour.first { ledger.recovers = true }
+    ledger.is_idle = false
+    ledger.last = .None
+}
+
+/// Numbers the rows that an hour adds for each holder and currency, from 0.
+priv struct Entries { of: Option<u64>, next: u32 }
+
+priv fn Entries.number(mut entries: Entries, holder: u32, currency: u8) -> u32 {
+    let own = holder.to_u64() << 8 | currency.to_u64()
+    if entries.of != .Some(own) {
+        entries.of = .Some(own)
+        entries.next = 0
+    }
+    entries.next += 1
+    entries.next - 1
+}
+
+/// Writes what the hour adds to the logs. Gives whether that is anything, and whether some of it is a gain.
+priv fn Pending.write_logs(pending: Pending, at: i32, mut out: derived.kit.Rows) -> (bool, bool) {
+    let has_any = !pending.days.is_empty()
+    let has_gains = false
+    let days = Entries { of: .None, next: 0 }
+    pending.days.for_each { key, event =>
+        let (holder, currency, ordinal) = split_part(key.0)
+        out.append(.PowerSpendDays, record.tables.derived.PowerSpendDayRow {
+            holder, hour: at, currency, entry: days.number(holder, currency), ordinal, day: key.1, days: event.days, payments: event.payments, charge: event.charge, unknown: event.unknown, uncovered: event.uncovered
+            realized_gained: event.gained, realized_lost: event.lost, realized_unknown: event.realized_unknown, credits: event.credits
+        })
+    }
+    let payments = Entries { of: .None, next: 0 }
+    pending.payments.for_each { key, event =>
+        if event.payments != 0 || event.unknown != 0 {
+            has_any = true
+            let (holder, currency, ordinal) = split_part(key)
+            let row = record.tables.derived.PowerSpendPaymentRow {
+                holder, hour: at, currency, entry: payments.number(holder, currency), ordinal, known: event.amount, payments: event.payments, unknown: event.unknown, uncovered: event.uncovered
+                latest_hour: .None, latest_sequence: .None, latest_ordinal: .None
+            }
+            if event.latest is .Some((hour, sequence, place)) {
+                row.latest_hour = .Some(hour)
+                row.latest_sequence = .Some(sequence)
+                row.latest_ordinal = .Some(place)
+            }
+            out.append(.PowerSpendPayments, row)
+        }
+    }
+    let gains = Entries { of: .None, next: 0 }
+    pending.gains.for_each { key, events =>
+        let (holder, currency) = ((key.0 >> 8).to_u32(), key.0.to_u8())
+        for event in events {
+            if event.is_empty() { continue }
+            has_gains = true
+            out.append(.PowerSpendGains, record.tables.derived.PowerSpendGainRow {
+                holder, hour: at, currency, entry: gains.number(holder, currency), event_hour: if key.1 == WHOLE_DAYS { .None } else { .Some(key.1.to_i32()) }, gained: event.gained, capped: event.capped, days: event.days
+                unknown_days: event.unknown_days, unmatched: event.unmatched
+            })
+        }
+    }
+    (has_any || has_gains, has_gains)
+}
+
+impl derived.kit.Writer for PowerLedger {
+    fn plan(_writer: PowerLedger) -> derived.kit.Plan { derived.kit.Plan { name: "PowerLedger", tables: power_tables(), reads: power_reads(), is_hourly: true } }
+    fn start(mut writer: PowerLedger) { writer = PowerLedger.new() }
+    fn hour(mut writer: PowerLedger, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let at = hour.hour
+        if hour.first || writer.run_first.is_none() { writer.run_first = .Some(at) }
+        if lacking_identity(hour) is .Some((table, status)) {
+            writer.pause(hour, mut out, table, status)?
+            return
+        }
+        let whole = hour.fresh || writer.is_loaded
+        let is_next = !hour.fresh && writer.last is .Some(last) && last < std.i32.MAX && last + 1 == at
+        if !whole && writer.is_idle && !writer.has_open_days(midnight(at)) && !has_news(hour) {
+            tell_gaps(hour, mut out, false)
+            writer.last = .Some(at)
+            return
+        }
+        forget_logs(mut out)
+        if hour.first { writer.recovers = false } else if hour.fresh { writer.recovers = true }
+        let has_moved = whole || derived.kit.countries_moved(hour)
+        let moved: Vec<u32> = if has_moved { writer.read_identities(hour) } else { [] }
+        if whole { writer.read_tables(hour, out)? }
+        writer.find_witnesses(hour, has_moved)
+        let pending = Pending.new()
+        if writer.recovers {
+            if hour.is_complete(.CountryPowerDailyCosts) {
+                writer.reconcile(hour, mut pending, moved)?
+                writer.recovers = false
+            } else { for key in writer.batches.all.keys_cloned() { if key.day != midnight(at) { writer.batches.lose(key) } } }
+        }
+        writer.roll(hour, mut pending, mut out)?
+        writer.count_changes(hour, mut pending, out)?
+        writer.count_days(hour, mut pending, moved)?
+        let is_watched = writer.tell_coverage(hour, pending, is_next, has_moved, mut out)
+        writer.follow_holds(hour, pending, is_next, mut out)?
+        for item in pending.items { out.put(.PowerItems, item) }
+        pending.change_parts.for_each { _, part => out.put(.PowerDayParts, part) }
+        let (parts, gone) = writer.batches.take_changes()
+        for part in parts { out.put(.PowerDayParts, part) }
+        for key in gone { if out.table(.PowerDayParts).find(key) != derived.kit.NONE { out.delete(.PowerDayParts, key) } }
+        let (has_logged, has_gains) = pending.write_logs(at, mut out)
+        tell_gaps(hour, mut out, has_gains)
+        writer.is_idle = !is_watched && writer.holds.is_empty() && !has_logged && hour.is_complete(.CountryPowerChanges) && hour.is_complete(.CountryPowerDailyCosts)
+        writer.is_loaded = false
+        writer.last = .Some(at)
+    }
+    fn save(writer: PowerLedger, mut out: std.bytes.Bytes) { save_ledger(writer, mut out) }
+    fn load(mut writer: PowerLedger, bytes: [u8]) fails { record.Invalid } {
+        writer = load_ledger(bytes)?
+        writer.is_loaded = true
+    }
+    fn prime(mut _writer: PowerLedger, _hour: derived.kit.Hour) {}
+}

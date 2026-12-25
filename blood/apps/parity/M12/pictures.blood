@@ -1,11 +1,13 @@
-/// The pictures of reference/pictures.rs, drawn on the card. With `drag`, ours alone: what a frame of a drag over them takes of the memory.
+/// The pictures of reference/pictures.rs, drawn on the card. With `drag`, ours alone: what a frame of a drag over them takes of the memory. With
+/// `lost`, ours alone too: what is told of texts whose letters are gone. Every second group of pictures shows art that came behind the first, and
+/// while it was on its way another picture came onto the card.
 namespace parity_m12
 
 fn opened_card() -> wgpu.Card needs { All } fails { Broken } { wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
 
 fn faulted(fault: wgpu.CardFault) -> Broken { Broken { why: fault.why.clone() } }
 
-fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
+fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str>, drags: Option<map.base.Camera>, loses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
     let card = opened_card()?
     let passes = shade.Passes.open()
     let begins: Vec<u64> = []
@@ -13,7 +15,7 @@ fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str
     begins.push(lines.len())
     let failed: Option<str> = .None
     for one in 0..begins.len() - 1 {
-        let done = try group(mut card, passes, given, lines.view_of()[begins[one]..begins[one + 1]], folder, drags, mut out)
+        let done = try group(mut card, passes, given, lines.view_of()[begins[one]..begins[one + 1]], one % 2 == 1, folder, drags, loses, mut out)
         if done is .Err(broken) {
             failed = .Some(broken.why.clone())
             break
@@ -25,7 +27,7 @@ fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str
 }
 
 /// The pictures that share what was loaded.
-priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.ArtGiven, lines: [str], folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
+priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.ArtGiven, lines: [str], is_late: bool, folder: Option<str>, drags: Option<map.base.Camera>, loses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
     let wanted = map.gui.sprites.Wanted.nothing()
     for line in lines {
         let words = Words.of(line)
@@ -33,18 +35,18 @@ priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.
         let kind = words.text()
         let _ = match kind { "s" => wanted.sprites.insert(words.name()), "f" => wanted.fonts.insert(words.name()), _ => wanted.textures.insert(words.name()) }
     }
-    let art = lit(mut card, given, wanted)?
+    let art = lit(mut card, given, wanted, is_late)?
     defer art.release()
     let painter = map.gui.sprites.Painter.open(card, passes, art, .Rgba8Unorm) catch { fault => fail faulted(fault) }
-    let done = try scenes(mut card, passes, art, mut painter, lines, folder, drags, mut out)
+    let done = try scenes(mut card, passes, art, mut painter, lines, folder, drags, loses, mut out)
     painter.close()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 
-/// The art of a group, on the card.
-fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted) -> map.gui.sprites.Art needs { All } fails { Broken } {
+/// The art of a group, on the card: at once, or behind the first pictures.
+fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, is_late: bool) -> map.gui.sprites.Art needs { All } fails { Broken } {
     let uploads = map.base.Uploads.new(card)
-    let made = try lit_with(card, given, wanted, mut uploads)
+    let made = try lit_with(card, given, wanted, is_late, mut uploads)
     match move made {
         .Ok(art) => {
             uploads.send(mut card) catch { fault => fail faulted(fault) }
@@ -56,9 +58,9 @@ fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.spr
         }
     }
 }
-priv fn lit_with(card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, mut uploads: map.base.Uploads) -> map.gui.sprites.Art needs { All } fails { Broken } {
+priv fn lit_with(card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, is_late: bool, mut uploads: map.base.Uploads) -> map.gui.sprites.Art needs { All } fails { Broken } {
     let art = map.gui.sprites.Art.begin(given)
-    put_on(mut art, card, given, wanted, mut uploads) catch {
+    put_on(mut art, card, given, wanted, is_late, mut uploads) catch {
         content.Failure { why, .. } => {
             art.release()
             fail Broken { why }
@@ -70,16 +72,18 @@ priv fn lit_with(card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.g
     }
     art
 }
-priv fn put_on(mut art: map.gui.sprites.Art, card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, mut uploads: map.base.Uploads) needs { All } fails { content.Failure, wgpu.CardFault } {
+priv fn put_on(mut art: map.gui.sprites.Art, card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, is_late: bool, mut uploads: map.base.Uploads) needs { All } fails { content.Failure, wgpu.CardFault } {
     art.light(card, mut uploads)?
-    let read = art.read(given, wanted, true)?
+    let read = art.read(given, wanted, !is_late)?
     read.light(card, mut uploads)?
+    // As a portrait does between `Sprites.read_asked` and `Sprites.arrive`.
+    if is_late { let _ = art.add_picture(card, mut uploads, content.image.Texture { format: .Rgba8, width: 1, height: 1, faces: 1, mips: [[content.image.MipLevel { width: 1, height: 1, data: [255, 0, 255, 255] }]] })? }
     art.take(move read)
 }
 
 priv struct Shot { drags: Option<map.base.Camera>, name: str, size: [u32; 2], scale: f32, mode: u64, shown: [u32; 2] }
 
-priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, lines: [str], folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
+priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, lines: [str], folder: Option<str>, drags: Option<map.base.Camera>, loses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
     let names = Names.new()
     let layout = map.gui.files.Layout.new()
     let shot = Shot { drags, name: "", size: [1, 1], scale: 1.0, mode: 0, shown: [1, 1] }
@@ -111,7 +115,7 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
                     out.push("broken ${word(std.bytes.of_str(why))}")
                     continue
                 } }
-                map.gui.sprites.emit(layout, layout.parts[layout.parts.len() - 1], origin, art, mut painter.batch) catch { map.gui.sprites.Lacking { .. } => out.push("refused") }
+                map.gui.sprites.emit(layout, layout.parts()[layout.parts().len() - 1], origin, art, mut painter.batch) catch { map.gui.sprites.Lacking { .. } => out.push("refused") }
             }
             "quad" => {
                 let picture = picture_in(mut words, art)?
@@ -144,7 +148,7 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
                 painter.fill(card, passes, art, shot.size, shot.scale) catch { fault => fail faulted(fault) }
                 painter.batch.push_to(anchor, step)
             }
-            "pixels" => if drags is .Some(camera) {
+            "pixels" => if loses { lost(mut card, passes, art, painter.batch, shot, mut out)? } else if drags is .Some(camera) {
                 let took = dragged(mut card, passes, art, mut painter, shot, camera)?
                 out.push("took move ${took[0]} fill ${took[1]} write ${took[2]} send ${took[3]} quads ${painter.batch.now.quads.len()}")
             } else {
@@ -159,6 +163,43 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
             _ => ()
         }
     }
+}
+
+/// Takes the letters of every text that is drawn onto a picture of its own away. That is told of each sprite that shows one, in every picture
+/// and also where two show the same, and the rest of the picture is drawn.
+priv fn lost(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, batch: map.gui.sprites.Batch, shot: Shot, mut out: Vec<str>) needs { All } fails { Broken } {
+    let painter = map.gui.sprites.Painter.open(card, passes, art, .Rgba8Unorm) catch { fault => fail faulted(fault) }
+    painter.batch.append(batch)
+    let texts: u64 = 0
+    for at in 0..painter.batch.now.draws.len() {
+        let .Some(bake) = painter.batch.now.draws[at].bake else { continue }
+        texts += painter.batch.now.draws[at].sources.to_u64()
+        let run = painter.batch.now.bakes[bake.to_u64()].draws
+        for one in run.start()..run.end() {
+            let pictures = painter.batch.now.draws[one].pictures
+            for slot in pictures.start()..pictures.end() { painter.batch.now.pictures[slot].picture = .Some(map.gui.files.PictureId { at: 0x3fff_ffff }) }
+        }
+    }
+    if texts > 0 {
+        let done = try lost_twice(mut card, passes, art, mut painter, shot, texts)
+        out.push(match done { .Ok(line) => line.clone(), .Err(broken) => "WRONG ${broken.why}" })
+    }
+    painter.close()
+}
+priv fn lost_twice(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, shot: Shot, texts: u64) -> str needs { All } fails { Broken } {
+    let _ = drawn(mut card, passes, art, mut painter, shot)?
+    let first = not_resident(painter)
+    let twin = map.gui.sprites.Batch.new()
+    twin.append(painter.batch)
+    painter.batch.append(twin)
+    let _ = drawn(mut card, passes, art, mut painter, shot)?
+    let second = not_resident(painter)
+    "${if first == texts && second == 2 * texts { "lost" } else { "WRONG" }} ${shot.name}: $texts texts, told $first and of twice as many $second"
+}
+priv fn not_resident(painter: map.gui.sprites.Painter) -> u64 {
+    let sum: u64 = 0
+    painter.notes({ _ => "" }).for_each { line, count => if line.contains("is not resident") { sum += count } }
+    sum
 }
 
 /// Gives all sprites from one on an anchor of their own.

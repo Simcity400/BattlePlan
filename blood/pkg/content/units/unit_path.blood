@@ -96,7 +96,8 @@ pub trait MoveWorld {
     fn region_access(world: Self, country: u32, area: u32) -> u8 fails { content.Refused }
     fn evaluate(world: Self, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused }
     fn has_children(world: Self, triggers: [content.parser.Item]) -> bool fails { content.Refused }
-    /// How the rule stands for a country, if somebody has worked it out already. The inner none: it is switched off. The outer none: ask its triggers.
+    /// How the rule stands for a country, if somebody has worked it out already. The inner none: it is switched off. The outer
+    /// none: ask its triggers.
     fn known_verdict(world: Self, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> Option<Option<content.map.adjacency_rules.Verdict>> fails { content.Refused } { .None }
 }
 

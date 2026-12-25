@@ -1,38 +1,55 @@
 Unit M12: pkg/map/gui/sprites
-commit     259de7356b on blood/M12, with t3/rewrite-repo-in-blood-1, blood/M1, blood/M11 and blood/X4 as they stood on 25 December 2026, 08:35
+commit     f732492f79 on blood/M12, with blood/map-joined 595a7f3650; the commits after it change only compare.py and this record
 reference  crates/ at the commit of blood-reference, asked by blood/apps/parity/M12/reference (reference.py lays it in and builds it)
-compiler   the pin of blood/toolchain/pin.toml; the patched one accepts it and passes the same tests. Judged programs: --lto thin
-reader     none yet
+compiler   the pin of blood/toolchain/pin.toml, from an empty store, --final; the patched one accepts the whole tree and passes the same tests
+reader     two reviews on 25 December: six findings of the first, one that had to go and two small ones of the second, all repaired, see below
 
-COMPARED, on Windows, both programs here
-    made, texts and moves; quads 12 of 12 parts and info 9 of 9 of vanilla, 5 and 4 of modded, 2 and 2 of torn and look, 2 and 1 of shader
-                                              50 cases, 590,411 lines, 0 differ
-    flags and views of vanilla, modded, torn, look
-                                               8 cases, 101,984 lines, 0 differ
-    sight                                      1 case,   31,007 lines, 0 differ
-    pictures of vanilla (2 of 40 parts), modded (2), torn (2), look (1) on the RTX 5090, each drawn twice
-                                             371 pictures, 0 differ in pixels or messages
-    pictures of vanilla (1 of 40 parts) on the AMD chip
-                                              52 pictures, 0 differ
-    load of vanilla and modded, ours alone: nothing that is not as it must be
-    drag, ours alone: in the tenth frame moving and working out ask for no memory, writing in 2 of 52 pictures once
-Taken by M12.toml's exceptions, each bounded in compare.py: 3,177 clocks of shaders at rest and 1,174 rectangles nobody draws in the four
-stacks of views, ten sprites of one scene in moves that come back from far away.
-Those runs were made at 372f069593 and 5fdd5c4ef6. After the last merges a sample of every kind was equal again: 11 cases, 177,384 lines.
-With blood/map-joined (347edbd042): made, views, sight and texts of vanilla, 81,868 lines, 0 differ.
-What ran on Boat between 24 December, 21:52 and 25 December, 01:56 under Wine 12 was thrown away and compared again.
-shade.Packing, which works in words now, was compared by X4's own case: 8,000 made-up lists and streams, 1,711 refusals, byte for byte equal.
+COMPARED on that commit
+    without a card, on Boat (Wine 9), the kept answers of the Rust app beside new ones of ours: made, texts, flags, views, sight, late; quads
+    12 of 12 parts and info 9 of 9 of vanilla, 5 and 4 of modded, 2 and 2 of torn; the same kinds in part of the stacks with a visual mod: look,
+    shader, skin, arrow. shader was made anew after that run and compared once more, both programs
+                                              74 cases, 742,191 lines, 0 differ
+    moves, on Windows                          1 case,   74,861 lines, 0 differ
+    with the RTX 5090, on Windows: opened of all seven stacks; pictures of vanilla (2 of 40 parts), modded (2), torn (2), look (1), shader (2) and
+    skin (2), each drawn twice; 274 of them show art that came behind the first pictures while another picture came onto the card
+                                             573 pictures, 0 differ in pixels or messages
+    load of all seven stacks, lost over six parts of the pictures, drag, ours alone: nothing that is not as it must be
+      in the tenth frame of a drag moving and working out ask for no memory, writing in 2 of 52 pictures once
+    last lines: 741946 lines in 74 of 74 cases, 0 differ / 36860 lines in 5 of 5 cases, 0 differ (shader anew) / 2394 lines in 5 cases, 0 differ
+Taken by M12.toml's exceptions, each bounded in compare.py: 4,115 clocks of shaders at rest and 1,548 rectangles nobody draws in the views, ten
+sprites of one scene in moves that come back from far away.
+Before the first review only, at 372f069593: 52 pictures on the AMD chip, and shade.Packing in words by X4's own case (8,000 lists and streams).
+
+REPAIRED AFTER THE SECOND REVIEW, and what finds it now
+1. The numbers of a delivery's pictures were fixed while it was read. A portrait that came onto the card before it arrived gave each of its sprites
+   and font pages the picture of a neighbour. What is read has numbers of its own now, and Art.take gives the real ones: a unit test, and every second
+   group of pictures
+2. The stack shader broke files that the game never opens, and compared the same as look. It breaks four files now, each in another way, and a case
+   that does not say for which of them the recording's own stand in is red. That check then showed that the map itself never read one of them:
+   the stack's broken font gave the whole interface back to the recording. The stack has whole fonts now
+3. The painter's list of seen pictures counts for one painting and one art. It has no test of its own: a painter needs a card
+
+REPAIRED AFTER THE FIRST REVIEW, and what finds it now
+1. A visual mod whose fonts for the map's texts cannot be used gives the whole interface back to the recording, with one note: opened, load (look, arrow)
+2. look compared the plain game with itself: both programs stop when a mod they name is not shown. It brought one difference to light: a sprite of no
+   frames is endlessly wide, and its matrix has to become no number (shader:quads:10/12, skin:pictures:6/40, a unit test)
+3. A portrait that a standing window shows is not let go of: load
+4. An arrival that brings nothing is no other art, flags have a number of their own, Sprites.is_waiting: load, late, a unit test
+5. A text whose own picture cannot be drawn is told of each sprite in each picture: lost
+6. What is missing in art that arrives later is told: late
+Also: sprites of a kept window keep the distance of their layers (M16 asked for it): a unit test. Counts that others keep begin at a clock.
 
 WRONG VALUES
-27 in one build, one in each file and one in shade/vertices: 26 found. Not found: in paint.blood the scissor stays that of the first draw.
-Only a draw that cannot be joined with others needs it, and none of the pictures of six parts shows one that is cut.
-The first round missed one in sight.blood and so showed that hills hid next to nothing in `moves`: the case `sight` is new since then.
+37 in one build of this state. Run were the 16 that need a card and 4 others, those in changed files or cases: 19 found, by 1 to 3,398 lines,
+among them the old numbering (22 lines) and a mod's shader that is kept though it lacks a technique (87 lines). The other 17 were all found in the
+build before. Not found, as before: in paint.blood the scissor stays that of the first draw. Only a draw that cannot be joined with others needs it,
+and none of the pictures shows one that is cut. With the old numbering put in by hand the new unit test fails.
 
 TESTS
-python tools/blood.py test pkg/map/gui/sprites pkg/shade
-    ok picked=58 executed=58 passed=58 failed=0 skipped=0 refused=0
-The same with the patched compiler, BLOOD_RT_SCRUB=1 and --guard.
-That was before blood/map-joined was merged. With it no test of `map` links on Boat (it lacks SDL3, which `media` brings); check passes
-with both compilers.
+python tools/blood.py test pkg/map/gui/sprites pkg/map/gui/files pkg/shade
+    ok listed=0 picked=80 executed=80 passed=80 failed=0 skipped=0 refused=0      (that run with BLOOD_CPU=generic)
+The two folders of map/gui with the patched compiler and BLOOD_RT_SCRUB=1, and with --guard: 32 of 32 each.
 
-COST: M12.toml. Faster than the Rust app in every row, 2.3 to 139 times.
+COST: the table of M12.toml is from the state before the second review. Measured again, four rounds on a full computer: the middle of every row is
+faster than the Rust app's, 1.2 times (flags) to over 100. In one of the four flags took longer than the Rust app's (317 ms against 133), in the
+three after it less (80 against 93): it waits for files.

@@ -1,0 +1,190 @@
+/// What a single change of a country's balance means: a payment, a gain, command power that is set aside, or nothing.
+namespace derived.politics.power
+
+/// Something that power is spent on, as `PowerItemRow` tells it: what the game says of it, without when and how much.
+struct Item {
+    kind: u8
+    currency: record.tables.base.PowerCurrency
+    cause: record.tables.base.PowerCause
+    component: Option<u32>
+    charged: bool
+    identity: record.tables.domains.politics.PowerIdentity
+}
+
+/// How an item was first seen.
+@derive(Copy)
+struct FirstSight { site: record.tables.base.PowerSite, hour: i32, read: i32, country: u32, epoch: u64, sequence: u64 }
+
+priv fn nobody() -> record.tables.domains.politics.PowerIdentity {
+    record.tables.domains.politics.PowerIdentity {
+        action: .None, item_token: .None, item_key: [], slot_key: [], character: .None, object_kind: .None, object_reference: .None, target_country: .None, target_state: .None, target_region: .None
+        origin_kind: .None, origin_token: .None, origin_key: []
+    }
+}
+
+/// The upkeep of all abilities is one item: the game pays it in one sum.
+fn Item.of_change(row: record.tables.domains.politics.CountryPowerChangeRow) -> Item {
+    if row.currency == .Command && row.cause == .AbilityUpkeep {
+        return Item { kind: record.tables.derived.PowerItemRow.ABILITY_UPKEEP, currency: row.currency, cause: row.cause, component: .None, charged: false, identity: nobody() }
+    }
+    Item { kind: record.tables.derived.PowerItemRow.CHANGE, currency: row.currency, cause: row.cause, component: .None, charged: row.requested_delta_raw is .Some(raw) && raw < 0, identity: row.identity.clone() }
+}
+
+fn Item.of_cost(row: record.tables.domains.politics.CountryPowerDailyCostRow) -> Item {
+    Item {
+        kind: record.tables.derived.PowerItemRow.COST, currency: .Political, cause: row.cause, component: .Some(std.arena.Ordinal.index(row.component).to_u32()), charged: row.cost_raw > 0, identity: row.identity.clone()
+    }
+}
+
+fn Item.of_row(row: record.tables.derived.PowerItemRow) -> Item {
+    Item {
+        kind: row.kind, currency: row.currency, cause: row.cause, component: row.component, charged: row.charged
+        identity: record.tables.domains.politics.PowerIdentity {
+            action: row.action, item_token: row.item_token, item_key: row.item_key.clone(), slot_key: row.slot_key.clone(), character: row.character, object_kind: row.object_kind, object_reference: row.object_reference
+            target_country: row.target_country, target_state: row.target_state, target_region: row.target_region, origin_kind: row.origin_kind, origin_token: row.origin_token, origin_key: row.origin_key.clone()
+        }
+    }
+}
+
+fn Item.row(item: Item, holder: u32, ordinal: u32, first: FirstSight) -> record.tables.derived.PowerItemRow {
+    let identity = item.identity
+    record.tables.derived.PowerItemRow {
+        holder, ordinal, kind: item.kind, currency: item.currency, cause: item.cause, component: item.component, charged: item.charged, site: first.site, action: identity.action, item_token: identity.item_token
+        item_key: identity.item_key.clone(), slot_key: identity.slot_key.clone(), character: identity.character, object_kind: identity.object_kind, object_reference: identity.object_reference
+        target_country: identity.target_country, target_state: identity.target_state, target_region: identity.target_region, origin_kind: identity.origin_kind, origin_token: identity.origin_token
+        origin_key: identity.origin_key.clone(), first_hour: first.hour, first_read: first.read, first_country: first.country, first_epoch: first.epoch, first_sequence: first.sequence
+    }
+}
+
+/// Bytes that are the same for the same item of the same holder only.
+fn Item.key(item: Item, holder: u32) -> Vec<u8> {
+    let identity = item.identity
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(holder)
+    for small in [
+        item.kind.to_u64(), std.arena.Ordinal.index(item.currency), std.arena.Ordinal.index(item.cause), if item.charged { 1 } else { 0 }, std.arena.Ordinal.index(identity.action)
+        std.arena.Ordinal.index(identity.object_kind), std.arena.Ordinal.index(identity.origin_kind)
+    ] { out.push_byte(small.to_u8()) }
+    for maybe in [item.component, identity.item_token, identity.character, identity.target_country, identity.target_state, identity.target_region, identity.origin_token] {
+        out.push_byte(if maybe.is_some() { 1 } else { 0 })
+        out.push_u32_le(maybe ?? 0)
+    }
+    out.push_byte(if identity.object_reference.is_some() { 1 } else { 0 })
+    out.push_u64_le(identity.object_reference ?? 0)
+    derived.kit.put_framed(mut out, identity.item_key)
+    derived.kit.put_framed(mut out, identity.slot_key)
+    out.push_bytes(identity.origin_key)
+    out.view_of().to_vec()
+}
+
+/// A digest of words and texts. It is part of the recording: the key of a hold is made with it.
+@derive(Copy)
+priv struct Digest { state: u64 }
+
+@overflow(wrap)
+priv fn Digest.bytes(mut digest: Digest, bytes: [u8]) { for byte in bytes { digest.state = (digest.state ^ byte.to_u64()) * 0x0000_0100_0000_01B3 } }
+
+priv fn Digest.word(mut digest: Digest, word: u64) {
+    let bytes = [word.to_u8(), (word >> 8).to_u8(), (word >> 16).to_u8(), (word >> 24).to_u8(), (word >> 32).to_u8(), (word >> 40).to_u8(), (word >> 48).to_u8(), (word >> 56).to_u8()]
+    digest.bytes(bytes)
+}
+
+priv fn Digest.text(mut digest: Digest, text: [u8]) {
+    digest.word(text.len())
+    digest.bytes(text)
+}
+
+priv fn Digest.maybe(mut digest: Digest, word: Option<u32>) {
+    digest.word(if word.is_some() { 1 } else { 0 })
+    if word is .Some(known) { digest.word(known.to_u64()) }
+}
+
+@overflow(wrap)
+priv fn Digest.finish(digest: Digest) -> u64 {
+    let mixed = digest.state
+    mixed = (mixed ^ (mixed >> 30)) * 0xBF58_476D_1CE4_E5B9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94D0_49BB_1331_11EB
+    mixed ^ (mixed >> 31)
+}
+
+priv const HOLD_SEED: u64 = 0x8422_2325_CBF2_9CE4
+priv const CHECK_SEED: u64 = 0x6C62_272E_07BB_0142
+
+/// What command power is set aside for, as a number, and a second one that tells two apart whose first is the same by chance.
+fn hold_of(identity: record.tables.domains.politics.PowerIdentity) -> Option<(u64, u64)> { .Some((hold_digest(identity, HOLD_SEED)?, hold_digest(identity, CHECK_SEED)?)) }
+
+priv fn hold_digest(identity: record.tables.domains.politics.PowerIdentity, seed: u64) -> Option<u64> {
+    let digest = Digest { state: seed }
+    if identity.object_kind != .None {
+        digest.word(0)
+        digest.word(std.arena.Ordinal.index(identity.object_kind))
+        digest.word(1)
+        digest.word(identity.object_reference?)
+        digest.text(identity.item_key)
+        digest.maybe(identity.item_token)
+        digest.text(identity.slot_key)
+        for target in [identity.target_country, identity.target_state, identity.target_region] { digest.maybe(target) }
+    } else if identity.character is .Some(character) {
+        digest.word(1)
+        digest.word(character.to_u64())
+        digest.text(identity.item_key)
+        digest.maybe(identity.item_token)
+        digest.text(identity.slot_key)
+    } else if !identity.item_key.is_empty() || identity.item_token.is_some() {
+        digest.word(2)
+        digest.text(identity.item_key)
+        digest.maybe(identity.item_token)
+        for target in [identity.target_country, identity.target_state, identity.target_region] { digest.maybe(target) }
+    } else {
+        digest.word(3)
+        digest.word(identity.target_region?.to_u64())
+    }
+    .Some(digest.finish())
+}
+
+/// Whether a change only sets command power aside or gives it back. The country still has it.
+fn is_hold(row: record.tables.domains.politics.CountryPowerChangeRow) -> bool {
+    row.currency == .Command && (row.site == .AllocateCommandPower || row.site == .ReleaseCommandPower || row.site == .GroundCrew || row.cause == .AllocationRefund)
+}
+
+/// What a change charged. The outer nothing: it is no payment; the inner: nobody knows how much.
+fn charge_of(row: record.tables.domains.politics.CountryPowerChangeRow) -> Option<Option<game.number.Wide>> {
+    let is_daily = row.cause == .DailyGain && row.currency == .Political
+    if is_hold(row) || is_daily || (row.operation != .Add && row.operation != .Subtract) { return .None }
+    if row.requested_delta_raw is .Some(raw) { return if raw < 0 { .Some(.Some(wide(0).wrapping_sub(wide(raw)))) } else { .None } }
+    if row.operation == .Subtract { .Some(.None) } else { .None }
+}
+
+/// Changes that nobody spends or earns: the daily gain, which has its own table, and corrections.
+fn is_no_event(cause: record.tables.base.PowerCause) -> bool { cause == .DailyGain || cause == .CapCorrection || cause == .ResetSetup || cause == .Console }
+
+fn is_recurring(kind: u8, cause: record.tables.base.PowerCause) -> bool { kind != record.tables.derived.PowerItemRow.CHANGE || cause == .DailyGain || cause == .AbilityUpkeep }
+
+priv fn no_days(gained: Option<game.number.Wide>, capped: Option<game.number.Wide>) -> Gain { Gain { gained, capped, days: 0, unknown_days: if capped.is_none() { 1 } else { 0 }, unmatched: 0 } }
+
+/// What a change gave besides the daily gain, and how much of it the cap cut off.
+fn instant_gain(row: record.tables.domains.politics.CountryPowerChangeRow) -> Option<Gain> {
+    let before = row.balance_before_raw
+    let moved: Option<game.number.Wide> = if row.realized_delta_raw is .Value(delta) { .Some(wide(before.wrapping_add(delta)).wrapping_sub(wide(before))) } else { .None }
+    if is_hold(row) {
+        if row.operation == .AllocationClamp {
+            let .Some(delta) = moved else { return .Some(no_days(.Some(wide(0)), .None)) }
+            return if delta.is_negative() { .Some(no_days(.Some(wide(0)), .Some(wide(0).wrapping_sub(delta)))) } else { .None }
+        }
+        if row.operation == .Refund && moved is .Some(delta) && row.requested_delta_raw is .Some(raw) {
+            let cut = wide(raw).wrapping_sub(delta)
+            return if !delta.is_negative() && !cut.is_negative() && cut != wide(0) { .Some(no_days(.Some(wide(0)), .Some(cut))) } else { .None }
+        }
+        return .None
+    }
+    let gives = row.operation == .Grant || row.operation == .Refund || row.operation == .Add || row.operation == .Set
+    if is_no_event(row.cause) || !gives { return .None }
+    let .Some(raw) = row.requested_delta_raw else {
+        let fell = row.operation == .Set && moved is .Some(delta) && (delta.is_negative() || delta == wide(0))
+        return if fell { .None } else { .Some(no_days(.None, .None)) }
+    }
+    if raw <= 0 { return .None }
+    let .Some(delta) = moved else { return .Some(no_days(.Some(wide(raw)), .None)) }
+    let cut = wide(raw).wrapping_sub(delta)
+    .Some(no_days(.Some(wide(raw)), .Some(if cut.is_negative() { wide(0) } else { cut })))
+}

@@ -1,0 +1,24 @@
+100 ResearchAssignments complete
+  + 500000008000000000000 technology_handle=1007 database_index=7 token="ships" level=0 continuity_start_hour=100 first_observed_hour=100 started_after_hour=- last_observed_hour=- ended_by_hour=- outcome=0 outcome_observed_hour=- awaiting=0
+100 ResearchCoverage complete
+  + 50000000800000000 since=100
+  + 500000008ffffffff since=100
+104 ResearchAssignments complete
+  + 500000008000000000001 technology_handle=1007 database_index=7 token="ships" level=0 continuity_start_hour=100 first_observed_hour=100 started_after_hour=- last_observed_hour=100 ended_by_hour=104 outcome=2 outcome_observed_hour=- awaiting=1
+  ~ 500000008000000000000 technology_handle=1008 database_index=8 token="guns" first_observed_hour=104 started_after_hour=100
+105 ResearchAssignments complete
+  + 500000008000000000002 technology_handle=1008 database_index=8 token="guns" level=0 continuity_start_hour=100 first_observed_hour=104 started_after_hour=100 last_observed_hour=104 ended_by_hour=105 outcome=3 outcome_observed_hour=- awaiting=0
+  ~ 500000008000000000000 continuity_start_hour=105 first_observed_hour=105 started_after_hour=-
+  ~ 500000008000000000001 awaiting=0
+105 ResearchCoverage complete
+  ~ 50000000800000000 since=105
+  ~ 500000008ffffffff since=105
+106 ResearchAssignments complete
+  - 500000008000000000001
+  - 500000008000000000002
+109 saved 37 904b490699bfe8d5
+111 ResearchAssignments complete
+  + 300000009000000000000 technology_handle=1005 database_index=5 token="radio" level=0 continuity_start_hour=111 first_observed_hour=111 started_after_hour=- last_observed_hour=- ended_by_hour=- outcome=0 outcome_observed_hour=- awaiting=0
+111 ResearchCoverage complete
+  + 30000000900000000 since=111
+  + 300000009ffffffff since=111

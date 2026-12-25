@@ -191,14 +191,26 @@ fn show_event(one: content.events.Event) -> str {
     let head = "${t(one.id)} ${one.source} ${t(one.picture)} ${yes(one.hidden)} | ${show_items(one.titles)} | ${show_items(one.descriptions)} | ${lists_of(one.option_triggers)} | $recipients | ${show_items(one.immediate)} | ${lists_of(one.options)}"
     "$head | ${ts(one.option_names)} ${some_line(one.refused)} | $description $sole $settled"
 }
+fn ask_events(mut out: std.bytes.Bytes, found: content.events.LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, ids: [Vec<u8>], options: [Vec<u8>]) needs { content.Reading } {
+    for id in ids { out.push_str("hidden ${t(id)} | ${match (try found.is_hidden(layers, names, id)) { .Ok(v) => yes(v), .Err(why) => refused(why.why) }}\n") }
+    for id in ids { out.push_str("event ${t(id)} | ${match (try found.get(layers, names, id)) { .Ok(one) => show_event(one), .Err(why) => refused(why.why) }}\n") }
+    for name in options { out.push_str("option ${t(name)} | ${match (try found.options(layers, names, name)) { .Ok(own) => all(own, { one => "${t(one.0.id)} ${one.1}" }), .Err(why) => refused(why.why) }}\n") }
+}
 fn events(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames, work: str) needs { content.Reading } fails { content.Failure } {
     let ids = asked_blocks("$work/events.bin")?
     let options = asked_blocks("$work/options.bin")?
     let found = content.events.LazyEvents.new()
-    for id in ids { out.push_str("hidden ${t(id)} | ${match (try found.is_hidden(layers, names, id)) { .Ok(v) => yes(v), .Err(why) => refused(why.why) }}\n") }
-    for id in ids { out.push_str("event ${t(id)} | ${match (try found.get(layers, names, id)) { .Ok(one) => show_event(one), .Err(why) => refused(why.why) }}\n") }
-    for name in options { out.push_str("option ${t(name)} | ${match (try found.options(layers, names, name)) { .Ok(own) => all(own, { one => "${t(one.0.id)} ${one.1}" }), .Err(why) => refused(why.why) }}\n") }
+    let one_by_one = std.bytes.Bytes.new()
+    ask_events(mut one_by_one, found, layers, names, ids, options)
     found.close()
+    // Read ahead, all at once, the same questions have the same answers.
+    let ahead = content.events.LazyEvents.new()
+    ahead.prefetch(layers, names, ids)
+    let read_ahead = std.bytes.Bytes.new()
+    ask_events(mut read_ahead, ahead, layers, names, ids, options)
+    ahead.close()
+    out.push_bytes(one_by_one.view_of())
+    if one_by_one.view_of() != read_ahead.view_of() { out.push_str("events that are read ahead are other ones\n") }
     let aces = content.events.on_actions.AceEvents.load(layers, names)?
     out.push_str("aces | ${ts(aces.ids.to_vec_cloned())} | ${ss(aces.refusals)}\n")
     for id in ids { if (try std.text.from_utf8_slice(id)) is .Ok(text) && aces.holds(text) { out.push_str("ace $text\n") } }

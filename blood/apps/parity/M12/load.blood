@@ -1,5 +1,5 @@
 /// `Sprites` as the app has it: loaded with the basis of a map, asked for more, and handed over between two pictures. Every line that begins
-/// with WRONG says what is not as it must be.
+/// with WRONG says what is not as it must be; those with `opened` say which files the interface came from, as reference/opened.rs does.
 namespace parity_m12
 
 fn loaded(move mount: content.layers.Mount, args: Vec<str>, move shaders: shade.Store, mut out: Vec<str>) needs { All } fails { Broken } {
@@ -58,6 +58,7 @@ priv fn on_a_card(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
 
 priv fn used(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: map.world.Basis, shaders: shade.Store, notes: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
     for line in notes { out.push("note ${word(std.bytes.of_str(line))}") }
+    opened(sprites, basis, mut out)
     let assets = map.gui.files.Assets.new()
     for name in map.gui.files.MAP_WINDOWS { let _ = assets.add_window(basis.interface, basis.texts, name) }
     let (here, gone): (u64, Vec<str>) = (0, [])
@@ -66,6 +67,7 @@ priv fn used(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: m
     out.push("windows ${map.gui.files.MAP_WINDOWS.len()} pictures and fonts $here bytes ${sprites.art.bytes()}")
     for name in gone { out.push("WRONG $name is not loaded") }
     if sprites.art.take_asked().len() != gone.len() { out.push("WRONG something else was asked for") }
+    if sprites.is_waiting() { out.push("WRONG something is waited for") }
     // A sprite and flags that nobody has shown yet.
     let absent: Option<map.gui.files.SpriteId> = .None
     basis.interface.registry.names().for_each { name => if absent is .None && !assets.sprites.contains(name) && sprites.art.find(name) is .Some(own) && sprites.art.sheet(own) is .None { absent = .Some(own) } }
@@ -77,6 +79,86 @@ priv fn used(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: m
     sprites.large_flags.want([names[2].clone()])
     if sprites.small_flags.texture([names[0].clone()]) is .Some(_) { out.push("WRONG a flag is there before it was read") }
     let version = sprites.art.version
+    if !sprites.is_waiting() { out.push("WRONG nobody waits for what was asked for") }
+    for line in brought(mut card, mut sprites, basis, shaders)? { out.push("arrived ${word(std.bytes.of_str(line))}") }
+    if sprites.is_waiting() { out.push("WRONG what came is still waited for") }
+    if absent is .Some(own) { out.push("asked ${std.text.from_utf8_lossy(sprites.art.name(own))} ${if sprites.art.sheet(own) is .Some(_) { "came" } else { "WRONG did not come" }}") }
+    if absent is .Some(_) && sprites.art.version != version + 1 { out.push("WRONG the art has no new version") }
+    // Nothing is asked for: nothing changes, and nothing is said.
+    version = sprites.art.version
+    let quiet = brought(mut card, mut sprites, basis, shaders)?
+    if quiet.len() > 0 || sprites.art.version != version { out.push("WRONG an arrival that brings nothing is news") }
+    flagged(mut card, mut sprites, basis, shaders, mut out)?
+    out.push("flags ${sprites.small_flags.loaded()} ${sprites.medium_flags.loaded()} ${sprites.large_flags.loaded()}")
+    // One whose file is broken is not there any more.
+    for own in [(sprites.small_flags.texture([names[0].clone()]) is .Some(_), sprites.small_flags.contains(names[0])), (sprites.medium_flags.texture([names[1].clone()]) is .Some(_), sprites.medium_flags.contains(names[1])), (sprites.large_flags.texture([names[2].clone()]) is .Some(_), sprites.large_flags.contains(names[2]))] { if own.0 != own.1 { out.push("WRONG a flag did not come") } }
+    // A page of a font for a shader that knows no layers.
+    if sprites.fonts.map is .Some(font) {
+        let pages: view Vec<map.gui.files.FontPage> = sprites.art.font(font).pages
+        let made = sprites.art.plain_view(card, pages[0].picture) catch { fault => fail faulted(fault) }
+        if made is .Some(own) { own.release() } else { out.push("WRONG a font's page has no plain view") }
+    } else if !std.slice.any(sprites.fonts.warnings, { line => line.starts_with("1 map-name font refusal") }) { out.push("WRONG there is no font for names") }
+    let none = sprites.art.plain_view(card, map.gui.files.PictureId { at: 0x4fff_0000 }) catch { fault => fail faulted(fault) }
+    if none is .Some(own) {
+        own.release()
+        out.push("WRONG a picture that nobody has read has a plain view")
+    }
+    let passes = shade.Passes.open()
+    let done = try portraits(mut card, passes, mut sprites, basis, mut out)
+    passes.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// Which files the interface was read from, and what became of the fonts for the texts over the map.
+priv fn opened(sprites: map.gui.sprites.Sprites, basis: map.world.Basis, mut out: Vec<str>) {
+    let mounted = basis.layers()
+    let shows = basis.interface.stack(mounted).shows_visual_mods()
+    if sprites.stack(mounted).shows_visual_mods() != shows { out.push("WRONG windows and pictures come from other files") }
+    out.push("opened shown $shows")
+    out.push("opened declares ${basis.interface.registry.sprite(b"GFX_m12_missing") is .Some(_)} ${basis.interface.number(b"m12_window") is .Some(_)}")
+    for line in sprites.fonts.summary(sprites.art) { out.push("opened fonts ${word(std.bytes.of_str(line))}") }
+    out.push("opened arrow ${if sprites.fonts.arrow is .Some(font) { word(sprites.art.font(font).name) } else { "-" }}")
+    for line in sprites.fonts.warnings { out.push("opened warning ${word(std.bytes.of_str(line))}") }
+    mounted.notes.so_far().fallbacks.for_each { line => if line.starts_with("map icons and interface") { out.push("opened fallback ${word(std.bytes.of_str(line))}") } else { out.push("fallback ${word(std.bytes.of_str(line))}") } }
+}
+
+/// A window with a flag in its text stands from picture to picture until the flag comes, and is laid out anew then. For a flag alone the art is
+/// no other one: all windows that show none stand.
+priv fn flagged(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: map.world.Basis, shaders: shade.Store, mut out: Vec<str>) needs { All } fails { Broken } {
+    let tag = if sprites.small_flags.contains("FRA") { "FRA" } else { "ENG" }
+    // The window has a shield, whose flags are the large ones, and a text, whose flags are the small ones.
+    let keys = [tag.clone(), "${tag}_FASCISM", "${tag}_COMMUNISM", "${tag}_DEMOCRATIC", "${tag}_NEUTRALITY"].to_vec()
+    let countries = map.gui.sprites.CountryFlags { slots: [.Some(map.gui.sprites.CountryFlag { tag: tag.clone(), keys: keys.clone(), refusal: .None })] }
+    let view_: map.gui.sprites.PoolView<u32> = map.gui.sprites.PoolView.new()
+    let walk = map.gui.files.Walk.new()
+    let version = sprites.art.version
+    let seen: Vec<u64> = []
+    for turn in 0u64..4 {
+        if turn == 2 {
+            if !sprites.is_waiting() { out.push("WRONG nobody waits for a flag that a window shows") }
+            let _ = brought(mut card, mut sprites, basis, shaders)?
+        }
+        let given = map.gui.files.Given.of(basis.interface, basis.texts, sprites.window_art(.Some(countries), .Some([1280, 720])))
+        let own_walk = map.gui.files.Walk.new()
+        let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        let now = map.gui.sprites.Presenting<map.gui.sprites.WindowArt> { given, viewport: [1280, 720], time: .Some(1.0), stamp: sprites.art.version }
+        view_.present(now, map.gui.sprites.Plan { name: "resource_mapicon", kind: .Resource, alignment: 0x12 }, [map.gui.sprites.Owner { id: 1u32, screen: [300.0, 300.0], version: .Some(1) }], { _, _, mut instance, window =>
+            for own in window.children(window.root()) { if window.element(own).text_box() is .Some(_) {
+                instance.set_text(given, window, own, "\u{12}$tag", mut own_walk)
+                break
+            } }
+            .None
+        }, mut walk, mut notes)
+        if view_.drawn.is_empty() { fail Broken { why: "a window with a flag is not drawn: ${notes.len()} notes" } }
+        if !(view_.instance(view_.drawn[0].slot) is .Some(instance) && instance.layout() is .Some(layout) && layout.read_flags) { out.push("WRONG the window shows no flag") }
+        seen.push(view_.drawn[0].version)
+    }
+    if seen[1] != seen[0] || seen[2] == seen[1] || seen[3] != seen[2] { out.push("WRONG a window with a flag was laid out as ${seen[0]} ${seen[1]} ${seen[2]} ${seen[3]}") }
+    if sprites.art.version != version || sprites.small_flags.texture(keys) is .None && sprites.large_flags.texture(keys) is .None { out.push("WRONG a flag that arrives is other art") }
+}
+
+/// One arrival of what was asked for, and what is said of it.
+priv fn brought(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: map.world.Basis, shaders: shade.Store) -> Vec<str> needs { All } fails { Broken } {
     let read = sprites.read_asked(basis, shaders, card, map.gui.sprites.Wanted.nothing()) catch {
         content.Failure { why, .. } => fail Broken { why }
         fault => fail faulted(fault)
@@ -86,53 +168,73 @@ priv fn used(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: m
         content.Failure { why, .. } => fail Broken { why }
         fault => fail faulted(fault)
     }
-    for line in told { out.push("arrived ${word(std.bytes.of_str(line))}") }
-    if absent is .Some(own) { out.push("asked ${std.text.from_utf8_lossy(sprites.art.name(own))} ${if sprites.art.sheet(own) is .Some(_) { "came" } else { "WRONG did not come" }}") }
-    if sprites.art.version == version { out.push("WRONG the art has no new version") }
-    out.push("flags ${sprites.small_flags.loaded()} ${sprites.medium_flags.loaded()} ${sprites.large_flags.loaded()}")
-    for there in [sprites.small_flags.texture([names[0].clone()]) is .Some(_), sprites.medium_flags.texture([names[1].clone()]) is .Some(_), sprites.large_flags.texture([names[2].clone()]) is .Some(_)] { if !there { out.push("WRONG a flag did not come") } }
-    // A page of a font for a shader that knows no layers.
-    if sprites.fonts.map is .Some(font) {
-        let pages: view Vec<map.gui.files.FontPage> = sprites.art.font(font).pages
-        let made = sprites.art.plain_view(card, pages[0].picture) catch { fault => fail faulted(fault) }
-        if made is .Some(own) { own.release() } else { out.push("WRONG a font's page has no plain view") }
-    } else { out.push("WRONG there is no font for names") }
-    let none = sprites.art.plain_view(card, map.gui.files.PictureId { at: 0x4fff_0000 }) catch { fault => fail faulted(fault) }
-    if none is .Some(own) {
-        own.release()
-        out.push("WRONG a picture that nobody has read has a plain view")
-    }
-    portraits(mut card, mut sprites, basis, mut out)?
+    told
 }
 
-/// A shelf keeps what is looked at, lets go of what nobody looked at for eight pictures, and reads again what could not be read.
-priv fn portraits(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: map.world.Basis, mut out: Vec<str>) needs { All } fails { Broken } {
+/// A shelf keeps what is looked for and what a picture of the map shows, lets go of what nobody saw for eight pictures, and reads what is broken
+/// once.
+priv fn portraits(mut card: wgpu.Card, passes: shade.Passes, mut sprites: map.gui.sprites.Sprites, basis: map.world.Basis, mut out: Vec<str>) needs { All } fails { Broken } {
+    let painter = map.gui.sprites.Painter.open(card, passes, sprites.art, .Rgba8Unorm) catch { fault => fail faulted(fault) }
+    let done = try portraits_shown(mut card, passes, mut painter, mut sprites, basis, mut out)
+    painter.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn portraits_shown(mut card: wgpu.Card, passes: shade.Passes, mut painter: map.gui.sprites.Painter, mut sprites: map.gui.sprites.Sprites, basis: map.world.Basis, mut out: Vec<str>) needs { All } fails { Broken } {
     let mounted = basis.layers()
-    let layers = mounted.presentation()
+    let layers = sprites.stack(mounted)
     let paths: Vec<str> = []
-    for path in layers.listed("gfx/leaders/GER/", ".dds") catch { content.Failure { why, .. } => fail Broken { why } } { if paths.len() < 2 { paths.push(std.text.from_utf8_lossy(path)) } }
-    if paths.len() < 2 { fail Broken { why: "there are no portraits" } }
-    paths.push("gfx/leaders/GER/nobody.dds")
+    for path in layers.listed("gfx/leaders/GER/", ".dds") catch { content.Failure { why, .. } => fail Broken { why } } { if paths.len() < 5 { paths.push(std.text.from_utf8_lossy(path)) } }
+    if paths.len() < 5 { fail Broken { why: "there are no portraits" } }
+    let nobody = "gfx/leaders/GER/nobody.dds"
     let shelf = map.gui.sprites.Shelf.new("portrait")
     let bytes = sprites.art.bytes()
-    for path in paths {
+    for path in [paths[0].clone(), paths[1].clone(), paths[2].clone(), nobody.clone()] {
         if shelf.look(path) != .Pending { out.push("WRONG $path is there before it was asked for") }
         shelf.want(path)
     }
+    let version = sprites.art.version
     shelf_read(mut card, mut sprites, mut shelf, layers, basis.decode)?
+    if sprites.art.version != version + 1 { out.push("WRONG portraits that came are ${sprites.art.version - version} other arts") }
     let told: Vec<str> = []
-    for path in paths { told.push(match shelf.look(path) { .Loaded { size, .. } => "${size[0]}x${size[1]}", .Pending => "pending", .Failed => "failed" }) }
+    for path in [paths[0].clone(), paths[1].clone(), nobody.clone()] { told.push(match shelf.look(path) { .Loaded { size, .. } => "${size[0]}x${size[1]}", .Pending => "pending", .Failed => "failed" }) }
     out.push("shelf ${std.text.join(told, " ")} bytes ${sprites.art.bytes() - bytes} warnings ${shelf.warnings.len()}")
-    if shelf.failure(paths[2]) is .None { out.push("WRONG nobody says why a picture is not there") }
-    // Only the first one is looked at from now on.
-    for _ in 0u64..8 {
-        shelf.next_frame()
+    if shelf.failure(nobody) is .None { out.push("WRONG nobody says why a picture is not there") }
+    // The first is looked for in every picture. The second stands in a window that is taken over from picture to picture, so nobody looks for it.
+    // The third is in none.
+    for _ in 0u64..10 {
         let _ = shelf.look(paths[0])
+        shown_portrait(card, passes, mut painter, sprites.art, shelf, paths[1])?
+        shelf.next_frame()
     }
-    shelf.want(paths[2])
-    if !shelf.is_waiting() { out.push("WRONG what failed is not read again") }
+    shelf.want(nobody)
+    if shelf.is_waiting() { out.push("WRONG a broken picture is read again") }
+    shelf.want(paths[3])
     shelf_read(mut card, mut sprites, mut shelf, layers, basis.decode)?
-    out.push("later ${shelf.look(paths[0]) is .Loaded { .. }} ${shelf.look(paths[1]) == .Pending} bytes ${sprites.art.bytes() - bytes}")
+    out.push("later ${shelf.look(paths[0]) is .Loaded { .. }} ${shelf.look(paths[1]) is .Loaded { .. }} ${shelf.look(paths[2]) == .Pending} bytes ${sprites.art.bytes() - bytes}")
+    painter.follow(card, passes, sprites.art)
+    shown_portrait(card, passes, mut painter, sprites.art, shelf, paths[1])?
+    painter.notes({ _ => "" }).for_each { line, _ => out.push("WRONG a portrait that is seen: $line") }
+    // Now it leaves the picture as well.
+    for _ in 0u64..8 {
+        painter.batch.begin(sprites.art)
+        painter.batch.done()
+        painter.fill(card, passes, sprites.art, [800, 600], 1.0) catch { fault => fail faulted(fault) }
+        shelf.next_frame()
+    }
+    shelf.want(paths[4])
+    shelf_read(mut card, mut sprites, mut shelf, layers, basis.decode)?
+    out.push("at last ${shelf.look(paths[1]) == .Pending} bytes ${sprites.art.bytes() - bytes}")
+}
+/// One picture of the map, with a portrait in a window that never changes.
+priv fn shown_portrait(card: wgpu.Card, passes: shade.Passes, mut painter: map.gui.sprites.Painter, art: map.gui.sprites.Art, shelf: map.gui.sprites.Shelf, path: str) needs { All } fails { Broken } {
+    painter.batch.begin(art)
+    let kept = try painter.batch.keep(map.gui.sprites.WindowKey { view_: 1, id: 7 }, 1, [20, 30], { mut into =>
+        let .Loaded { picture, size } = shelf.look(path) else { return .Some(map.gui.sprites.Lacking { path: map.gui.files.Spot { window: 0, at: 0 }, kind: .MissingResource, detail: "$path is gone" }) }
+        if (try map.gui.sprites.draw_image(picture, [20.0, 30.0, size[0].to_f32(), size[1].to_f32()], art, mut into)) is .Err(own) { .Some(map.gui.sprites.Lacking { path: map.gui.files.Spot { window: 0, at: 0 }, kind: .CustomEffect, detail: own.why.clone() }) } else { .None }
+    })
+    painter.batch.done()
+    if kept is .Err(why) { fail Broken { why: why.detail.clone() } }
+    painter.fill(card, passes, art, [800, 600], 1.0) catch { fault => fail faulted(fault) }
 }
 priv fn shelf_read(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, mut shelf: map.gui.sprites.Shelf, layers: content.layers.Layers, decode: content.image.Decode) needs { All } fails { Broken } {
     let read = shelf.read(layers, decode)

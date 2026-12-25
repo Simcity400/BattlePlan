@@ -6,12 +6,16 @@ pub struct Leaning {
     /// Whether an answer changes only where one of the cells in `STEADY_COLUMNS` does. Otherwise every hour has to be asked: a trigger counts
     /// days, or looks at something that nobody has thought through here.
     pub is_steady: bool
-    /// The provinces whose holders the triggers name. No other row of Provinces counts for steady ones.
+    /// The provinces and the states that the triggers name. No other row of these tables counts for steady ones.
     pub provinces: Vec<u32>
+    pub states: Vec<u32>
+    /// The flags, focuses and modifiers that they name, as they are written.
+    pub names: Vec<Vec<u8>>
 }
 
 /// Of the tables that steady triggers read, the columns that count, where not all do. A tag means the country that has states now, so whoever
-/// names one asks how many states countries own, and which country was which before. Provinces are named by `Leaning.provinces`.
+/// names one asks how many states countries own, and which country was which before. Which rows count of
+/// Provinces, States, CompletedFocuses, ScriptFlags, LexicalTokens and the modifiers says `Leaning`.
 pub const STEADY_COLUMNS: [record.derive.Reads; 14] = [
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .States, columns: "owner controller" }
     record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .ReservedCountryNaming, columns: "faction owned_state_count original_tag_reference original_tag_buckets" }, record.derive.Reads { table: .WarRelations, columns: "start_hour end_hour" }
@@ -23,7 +27,7 @@ pub const STEADY_COLUMNS: [record.derive.Reads; 14] = [
 pub fn Leaning.of(given: Given, items: [content.parser.Item]) -> Leaning {
     let (code, block) = Code.of(items)
     let own = Given { code, ..given }
-    let leaning = Leaning { is_steady: true, provinces: [] }
+    let leaning = Leaning { is_steady: true, provinces: [], states: [], names: [] }
     let waiting: Vec<Block> = [block]
     let visited: Vec<u64> = []
     while waiting.try_pop() is .Some(next) { for at in 0..next.len.to_u64() { leaning.take(own, next.place(at), mut waiting, mut visited) } }
@@ -37,14 +41,21 @@ priv fn Leaning.take(mut leaning: Leaning, given: Given, place: Place, mut waiti
     let inner = given.block(place)
     match word {
         "tooltip" | "not_tooltip" | "always" | "has_dlc" | "impassable" | "is_coastal" => return
+        // The app does not reproduce these, so they refuse at every hour alike. Should it one day, a trigger that misses its table says so.
+        "has_military_access_to" | "gives_military_access_to" | "has_wargoal_against" | "is_justifying_wargoal_against" => return
         "and" | "or" | "not" | "hidden_trigger" | "custom_trigger_tooltip" | "custom_override_tooltip" | "if" | "else" | "else_if" | "limit" | "this" | "root" | "prev" | "from" | "owner" | "controller" | "overlord" => {
             if inner is .Some(block) { waiting.push(block) } else { leaning.is_steady = false }
             return
         }
-        "has_completed_focus" | "has_government" | "is_subject" | "has_war" | "exists" | "state" => return
+        "has_government" | "is_subject" | "has_war" | "exists" => return
+        "has_completed_focus" => {
+            leaning.names.push(given.bytes(place).to_vec())
+            return
+        }
         "has_global_flag" | "has_country_flag" | "has_state_flag" => {
             // A flag may be asked for its age, and its name may hold a country that changes.
             if !(given.scalar(place) is .Some(name)) || std.bytes.find_byte(name, 0, name.len(), '@') < name.len() { leaning.is_steady = false }
+            leaning.names.push(content.parser.c_string(given.bytes(place)).to_vec())
             return
         }
         "tag" | "original_tag" | "has_war_with" | "is_in_faction_with" | "is_ally_with" | "is_subject_of" | "is_owned_by" | "is_controlled_by" | "is_owned_and_controlled_by" => {
@@ -52,11 +63,26 @@ priv fn Leaning.take(mut leaning: Leaning, given: Given, place: Place, mut waiti
             return
         }
         "has_dynamic_modifier" => {
-            if inner is .Some(block) { for at in 0..block.len.to_u64() { if given.is_word(block.place(at), "scope") && !given.names_country(block.place(at)) { leaning.is_steady = false } } }
+            let .Some(block) = inner else {
+                leaning.names.push(content.parser.c_string(given.bytes(place)).to_vec())
+                return
+            }
+            for at in 0..block.len.to_u64() {
+                let field = block.place(at)
+                if given.is_word(field, "modifier") { leaning.names.push(content.parser.c_string(given.bytes(field)).to_vec()) }
+                if given.is_word(field, "scope") && !given.names_country(field) { leaning.is_steady = false }
+            }
             return
         }
         // The app does not reproduce these. Should it one day, their tables are looked at already.
-        "controls_state" | "owns_state" | "owns_any_state_of" => return
+        "controls_state" | "owns_state" | "state" => {
+            leaning.name_state(given.bytes(place))
+            return
+        }
+        "owns_any_state_of" => {
+            if inner is .Some(block) { for at in 0..block.len.to_u64() { leaning.name_state(given.bytes(block.place(at))) } }
+            return
+        }
         "controls_province" => {
             let province = content.parser.decimal_i32(given.bytes(place))
             if province > 0 { leaning.provinces.push(province.to_u32()) } else { leaning.is_steady = false }
@@ -67,6 +93,7 @@ priv fn Leaning.take(mut leaning: Leaning, given: Given, place: Place, mut waiti
     let key = given.key(place)
     let known = false
     if inner is .Some(block) && (is_number(key) || given.is_fixed_tag(key)) {
+        if is_number(key) { leaning.name_state(key) }
         waiting.push(block)
         known = true
     }
@@ -80,6 +107,10 @@ priv fn Leaning.take(mut leaning: Leaning, given: Given, place: Place, mut waiti
     if !known { leaning.is_steady = false }
 }
 
+priv fn Leaning.name_state(mut leaning: Leaning, text: [u8]) {
+    let state = content.parser.decimal_i32(text)
+    if state > 0 { leaning.states.push(state.to_u32()) } else { leaning.is_steady = false }
+}
 priv fn is_number(text: [u8]) -> bool { !text.is_empty() && std.slice.all(text, { byte => byte >= '0' && byte <= '9' }) }
 /// Whether the text is the tag of one country and no name that a script gives to another one from time to time.
 priv fn Given.is_fixed_tag(given: Given, text: [u8]) -> bool {

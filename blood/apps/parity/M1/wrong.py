@@ -61,7 +61,7 @@ WRONG = [
     ("world/load.blood", "let shown = basis.layers().presentation()", "let shown = basis.layers()", "basis:visual", "shader files", r"^gfx/FX/buttonstate"),
     ("world/told.blood", "Counter items use the first admitted division", "Counter items use the last admitted division", "basis:odd", "always told", r"^Counter items"),
     ("../record/derive/frame/frame.blood", "let .Some(step) = column.cells.step else { return stored }", "if column.cells.step is .None || stored != 0 { return stored }\n    let .Some(step) = column.cells.step else { return stored }", "hours:campaign", "columns", r"^\d+ \d+ \d+ \d+$"),
-    ("../record/derive/frame/frame.blood", ".Missing => .Value(.None)\n        .Unrecorded | .Absent => .NotRecorded", ".Missing => .Value(.Some(column.held.columns[column.at].numbers[row]))\n        .Unrecorded | .Absent => .NotRecorded", "hours:campaign", "columns", r"^\d+ -$"),
+    ("../record/derive/frame/frame.blood", "        }\n        .Missing => .Value(.None)\n        .Unrecorded | .Absent => .NotRecorded", "        }\n        .Missing => .Value(.Some(column.held.columns[column.at].numbers[row]))\n        .Unrecorded | .Absent => .NotRecorded", "hours:campaign", "columns", r"^\d+ -$"),
     ("world/load.blood", "if plan.open[step] == 0 { plan.ready.push(.Read(step)) }", "if plan.open[step] <= 1 { plan.ready.push(.Read(step)) }", "load", "load list", r"."),
 ]
 

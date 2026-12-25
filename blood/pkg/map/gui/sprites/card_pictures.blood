@@ -6,6 +6,17 @@ namespace map.gui.sprites
 /// with the lower number is painted first.
 const LATER_PICTURES: u32 = 0x4000_0000
 
+/// In what was read and has not arrived yet, pictures are numbered from here on. No picture on the card has such a number. `Art.take` gives them
+/// their own: a portrait or a page of flags may have come onto the card since they were read.
+const ARRIVING_PICTURES: u32 = 0x8000_0000
+
+/// Which picture of its delivery it is, for one that has not arrived yet.
+fn place_in_delivery(picture: map.gui.files.PictureId) -> Option<u64> {
+    if picture.at < ARRIVING_PICTURES || picture == map.gui.files.PictureId.NONE || picture == map.gui.files.PictureId.WHITE { .None } else { .Some((picture.at - ARRIVING_PICTURES).to_u64()) }
+}
+/// Its number on the card, where the first picture of its delivery gets the number `begin`.
+fn numbered(picture: map.gui.files.PictureId, begin: u32) -> map.gui.files.PictureId { if place_in_delivery(picture) is .Some(at) { map.gui.files.PictureId { at: begin + at.to_u32() } } else { picture } }
+
 @derive(Copy, Eq)
 struct Stack {
     texture: wgpu.Texture
@@ -29,7 +40,26 @@ struct CardPictures {
     later: Vec<Option<Place>> = []
     /// Two pictures of one texel: nothing, and white.
     fixed: Vec<Place> = []
+    /// How many pictures of the map were drawn, and behind that for each of `later` how many it was when one of them last showed it:
+    /// `Painter.fill` notes it, `Shelf` lets go by it.
+    drawn: Vec<std.sync.Atomic<u64>>
 }
+fn CardPictures.new() -> CardPictures { CardPictures { drawn: [std.sync.Atomic.new(0u64)] } }
+
+fn CardPictures.push_later(mut pictures: CardPictures, place: Option<Place>) {
+    pictures.later.push(place)
+    pictures.drawn.push(std.sync.Atomic.new(0u64))
+}
+/// Notes that the picture of the map which is worked out now shows one of `later`. False if that was noted already.
+fn CardPictures.note_drawn(pictures: CardPictures, later: u64) -> bool {
+    let now = read_count(pictures.drawn[0]) + 1
+    swapped(pictures.drawn[later + 1], now) != now
+}
+fn CardPictures.end_frame(pictures: CardPictures) { let _ = swapped(pictures.drawn[0], read_count(pictures.drawn[0]) + 1) }
+/// How many pictures of the map were drawn since one showed it, that one counted: 1 while it is seen.
+fn CardPictures.unseen_for(pictures: CardPictures, picture: map.gui.files.PictureId) -> u64 { read_count(pictures.drawn[0]) + 1 - read_count(pictures.drawn[(picture.at - LATER_PICTURES).to_u64() + 1]) }
+priv fn read_count(cell: std.sync.Atomic<u64>) -> u64 { cell.load(.Relaxed) }
+priv fn swapped(cell: std.sync.Atomic<u64>, value: u64) -> u64 { cell.swap(value, .Relaxed) }
 
 fn CardPictures.place(pictures: CardPictures, picture: map.gui.files.PictureId) -> Option<Place> {
     if picture == map.gui.files.PictureId.NONE { return .Some(pictures.fixed[0]) }
@@ -101,7 +131,7 @@ fn CardPictures.take(mut pictures: CardPictures, move own: NewPictures, later: b
     for stack in move stacks { pictures.stacks.push(.Some(stack)) }
     for place in places {
         let moved = Place { stack: place.stack + shift, layer: place.layer }
-        if later { pictures.later.push(.Some(moved)) } else { pictures.first.push(.Some(moved)) }
+        if later { pictures.push_later(.Some(moved)) } else { pictures.first.push(.Some(moved)) }
     }
 }
 
@@ -143,7 +173,7 @@ priv fn one_texel(value: u8) -> content.image.Texture { content.image.Texture { 
 
 /// With the two pictures that are always there.
 fn CardPictures.begin(card: wgpu.Card, mut uploads: map.base.Uploads) -> CardPictures needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
-    let out = CardPictures {}
+    let out = CardPictures.new()
     out.take(NewPictures.put(card, mut uploads, [one_texel(0), one_texel(255)])?, true)
     for place in out.later { if place is .Some(own) { out.fixed.push(own) } }
     out
@@ -191,9 +221,14 @@ pub fn Art.plain_view(art: Art, card: wgpu.Card, picture: map.gui.files.PictureI
 
 /// Puts one picture on the card that others may be written into.
 pub fn Art.add_picture(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> map.gui.files.PictureId needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let own = art.put_picture(card, mut uploads, picture)?
+    art.version += 1
+    own
+}
+/// The same without a new version: for a picture that no window waits for.
+fn Art.put_picture(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> map.gui.files.PictureId needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     let own = map.gui.files.PictureId { at: art.pictures.next(true) }
     art.pictures.take(NewPictures.put(card, mut uploads, [picture.clone()])?, true)
-    art.version += 1
     own
 }
 /// Writes texels of four bytes into a part of a picture.
@@ -203,4 +238,7 @@ pub fn Art.write_picture(art: Art, card: wgpu.Card, mut uploads: map.base.Upload
     uploads.level(card, wgpu.Texels { texture: stack.texture, x: at[0], y: at[1], z: place.layer }, texels, stack.format, size[0], size[1])?
 }
 /// Lets go of a picture that `add_picture` gave. The card frees it once the pictures that show it are drawn.
-pub fn Art.drop_picture(mut art: Art, picture: map.gui.files.PictureId) needs { wgpu.Gpu } { art.pictures.drop(picture) }
+pub fn Art.drop_picture(mut art: Art, picture: map.gui.files.PictureId) needs { wgpu.Gpu } {
+    art.pictures.drop(picture)
+    art.version += 1
+}
