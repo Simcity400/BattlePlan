@@ -342,12 +342,14 @@ priv fn Page.status(mut p: Page, at: At, mut letters: draw.shapes.Letters, name:
         p.s.shapes.swap(open.first, count)
         p.s.shapes.truncate(count)
     } else { p.close_card(at, open) }
-    p.said.push((ui.route.Place { key, rect: parts.title, sense: ui.route.Sense.HOVER }, window.access.Node { description: notice.reason.clone() ?? "", ..ui.spoken.words(status.role(), status.spoken()) }))
-    // A reason that isn't written there is its tip.
-    let is_written = notice.tone is .Error | .Warning
-    if !is_written && notice.reason is .Some(reason) {
-        p.places.push(ui.route.Place { key, rect: parts.title, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
-        p.tip(key, reason)
+    // With a reason the title is a stop of the keyboard, so that a reader says the reason and nobody needs a pointer for the tip.
+    let place = ui.route.Place { key, rect: parts.title, clip: .Some(p.s.clip), sense: if notice.reason.is_some() && p.is_on { ui.route.Sense { stops: true } } else { ui.route.Sense.HOVER } }
+    p.said.push((place, window.access.Node { description: notice.reason.clone() ?? "", ..ui.spoken.words(status.role(), status.spoken()) }))
+    if notice.reason is .Some(reason) {
+        p.places.push(place)
+        if at.router.has_ring(key) { p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect { x0: parts.title.x0, y0: parts.title.y1, x1: parts.title.x1, y1: parts.title.y1 + 1.0 }, corners: at.look.corners(0.0), fill: at.look.ink(c.overlay_ink) })) }
+        // A reason that isn't written there is its tip.
+        if !(notice.tone is .Error | .Warning) { p.tip(key, reason) }
     }
     for place in own {
         let label = if place.key == ui.controls.action_key(key) { if fix is .Some(own) { own.label() } else { "" } } else if place.key == ui.controls.toggle_key(key) { if kept.is_open { "Hide Details" } else { "Details" } } else if place.key == ui.controls.copy_key(key) { "Copy" } else { "" }

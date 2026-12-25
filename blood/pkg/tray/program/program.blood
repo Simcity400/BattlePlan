@@ -31,7 +31,7 @@ pub const RUN_VALUE: str = "BattlePlan Recorder"
 
 /// All that the program takes from outside. `main` provides it.
 pub bundle System = {
-    tray.panel.Painting, recorder.session.System, window.System, window.Downloads, agent.channel.System, Native
+    tray.panel.Painting, recorder.session.System, window.System, window.Downloads, agent.channel.System, Native,
     update.control.System, update.saving.System, update.session.Native, update.session.Callbacks, update.install.Shell, sys.blocks.Native, std.sys.Net
 }
 

@@ -330,8 +330,8 @@ priv fn PanelWindow.scroll(mut panel: PanelWindow, at: draw.marks.Point, by: dra
 /// The place whose tip shows now.
 priv fn PanelWindow.tip_now(panel: PanelWindow, now: Now) -> Option<draw.marks.Key> {
     for own in panel.page.tips {
-        // The keyboard shows a name that is cut as well as the pointer does.
-        if panel.router.has_ring(own.0) && own.0 == draw.marks.Key.of("card").child("name") { return .Some(own.0) }
+        // The keyboard shows a name that is cut, and the reason behind a title, as well as the pointer does.
+        if panel.router.has_ring(own.0) && (own.0 == draw.marks.Key.of("card").child("name") || panel.page.boxes.any({ one => one.key == own.0 })) { return .Some(own.0) }
         if panel.tips.since(own.0, panel.popups) is .Some(since) { if now.seconds - since >= TIP_AFTER { return .Some(own.0) } }
     }
     .None
