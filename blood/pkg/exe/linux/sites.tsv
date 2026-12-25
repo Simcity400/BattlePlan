@@ -49,8 +49,10 @@ KEY	KIND	NATIVE	FROM
 0x721d68	inside	0xd89876	file, one byte in front of mov esi, 0x93, as for 0x721c8d
 0x721da3	inside	0xd625d1	file, the reading of the total core weight, 0x1308 of the country
 0x72a90b	return	0xd616bb	engine-sites/linux/war.rs SURRENDER
+0x72f4f7	inside	0xd5efc7	engine-sites/linux DAILY_CP_ADD, the function 0xd618f0 is built in here
 0x7320f8	return	0xd5ba6f	file, the activation of an ability asks 0x1af0450 for the cost
 0x732467	return	0xd5bf91	engine-sites/linux ABILITY_ALLOCATION
+0x732c4f	inside	0xd58e19	engine-sites/linux/power.rs REFUND_CP, the function 0xd618f0 is built in here
 0x754e06	return	0xd70c2c	engine-sites/linux/territory.rs STATE_RELEASE
 0x76fe2e	return	0xedcf6d	engine-sites/linux DECISION
 0x771077	return	0xede502	engine-sites/linux TIMEOUT
@@ -152,6 +154,7 @@ KEY	KIND	NATIVE	FROM
 0x29ddc90	data	0x37d2d20	engine-sites/linux.rs WAR_NAME_PREFIX
 0x29ec188	data	0x3706f04	engine-sites/linux.rs PEACE_TAKE_NAVY_LABEL
 0x29f5b58	data	0x398320f	engine-sites/linux.rs OCEAN_KEY
+0x30fd240	data	0x454d3f0	file, the constructor 0x268f1a0 of 17CCharacterManager puts it at 0x58 for a table without words
 0x30feb68	data	0x453d8f0	engine-sites/linux.rs UNSET_SPYMASTER_DATE, the hour 8 behind the start of that date
 0x30ff228	data	0x453cd04	engine-sites/linux.rs NEXT_UNIT_ID
 0x30ff22c	data	0x453cd08	engine-sites/linux.rs THEATER_GROUP_INDEX
@@ -171,6 +174,8 @@ KEY	KIND	NATIVE	FROM
 0x33dda94	data	0x45a1784	recorder-linux/native/game/intel/operations.rs NETWORK_GAIN_CHEAT
 0x33dda9e	data	0x45a178e	file, 0x8e of the switches at 0x45a1700, asked at 0xe568cc before an agency takes an operative
 0x33ddaa2	data	0x45a1792	engine-sites/linux/candidates.rs ADMISSION_OVERRIDE
+0x33ddaa3	data	0x45a1793	recorder-linux/native/game/features.rs DECISION_FAST_REMOVE
+0x33ddaa9	data	0x45a1799	recorder-linux/native/game/commands.rs HUMAN_AI
 0x33ddb08	data	0x45b6988	recorder-linux/native/game.rs IDLER
 0x33de580	data	0x45b76a8	recorder-linux/native/game/modifiers.rs ELIGIBILITY_CALLBACK
 0x33de590	data	0x45b76b0	recorder-linux/native/game/politics/stability/sources.rs STATIC_DATABASE

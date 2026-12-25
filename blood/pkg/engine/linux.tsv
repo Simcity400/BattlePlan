@@ -169,6 +169,7 @@ country.CountryManpower	0x10	0x10	engine-native/src/ccountry_manpower.rs:4
 country.CountryManpower	0x18	0x18	engine-native/src/ccountry_manpower.rs:9
 country.CountryManpower	0x1c	0x1c	engine-native/src/ccountry_manpower.rs:37
 country.DATE_STRIDE	0x18	0x18	recorder-linux/src/native/game/diplomacy/factions.rs:555
+country.FIRST_SCORE	0x10	0x10	recorder-linux/src/native/game/diplomacy/overview.rs:308
 country.Faction	0x8	0x8	recorder-linux/src/native/game/diplomacy.rs:348
 country.Faction	0x18	0x18	recorder-linux/src/native/game/diplomacy.rs:366
 country.Faction	0x58	0x58	recorder-linux/src/native/game/diplomacy.rs:375
@@ -252,6 +253,7 @@ country.RelationSubject	0x10	0xc	recorder-linux/src/native/game/intel/operations
 country.RelationSubject	0x14	0x10	recorder-linux/src/native/game/intel/operations/trade.rs:52
 country.RelationSubject	0x58	0x50	recorder-linux/src/native/game/diplomacy/relations.rs:18
 country.RelationSubject	0x60	0x58	recorder-linux/src/native/game/diplomacy/relations.rs:19
+country.UI_COLOR	0x20	0x20	recorder-linux/src/native/game/appearance.rs:247
 country.WarRelation	0x50	0x50	recorder-linux/src/native/game/diplomacy.rs:545
 country.WarRelation	0x58	0x58	recorder-linux/src/native/game/diplomacy.rs:546
 country.WarRelation	0x60	0x60	recorder-linux/src/native/game/diplomacy.rs:547
@@ -279,6 +281,12 @@ country.WarRelationGoalsInventory	0x60	0x60	recorder-linux/src/native/game/diplo
 country.WarRelationGoalsInventory	0x68	0x68	recorder-linux/src/native/game/diplomacy/goals.rs:119
 country.WarRelationGoalsInventory	0x80	0x80	recorder-linux/src/native/game/diplomacy/goals.rs:110
 country.WarRelationGoalsInventory	0x88	0x88	recorder-linux/src/native/game/diplomacy/goals.rs:117
+country.WarRelationParticipation.DELIVERY_FIELDS	0x240	0x230	recorder-linux/src/native/game/diplomacy/relations.rs:21
+country.WarRelationParticipation.DELIVERY_FIELDS	0x248	0x238	recorder-linux/src/native/game/diplomacy/relations.rs:22
+country.WarRelationParticipation.DELIVERY_FIELDS	0x250	0x240	recorder-linux/src/native/game/diplomacy/relations.rs:23
+country.WarRelationParticipation.DELIVERY_FIELDS	0x258	0x248	recorder-linux/src/native/game/diplomacy/relations.rs:24
+country.WarRelationParticipation.DIRECTIONAL_LEDGERS	0x70	0x70	recorder-linux/src/native/game/diplomacy/overview.rs:20
+country.WarRelationParticipation.DIRECTIONAL_LEDGERS	0xe0	0x100	recorder-linux/src/native/game/diplomacy/overview.rs:21
 deploy.ContentMap	0x8	0x20	recorder-linux/src/native/game/ordered.rs:7
 equipment.Advisor	0x10	0x10	recorder-linux/src/native/game/politics/characters.rs:277
 equipment.Advisor	0x30	0x30	recorder-linux/src/native/game/politics/characters.rs:278
@@ -320,6 +328,7 @@ equipment.Human	0x94	0x94	recorder-linux/src/native/game.rs:636
 equipment.Human	0x98	0x98	recorder-linux/src/native/game.rs:634
 equipment.KEY_SLOT	0x28	0x28	recorder-linux/src/native/game/politics/roles.rs:30
 equipment.Operation	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:366
+equipment.OperationAssignedOperative.STRIDE	0x38	0x38	recorder-linux/src/native/game/intel/operations.rs:332
 equipment.OperationInstance	0x8	0x8	recorder-linux/src/native/game.rs:432
 equipment.OperationInstance	0x30	0x30	recorder-linux/src/native/game/intel/operations.rs:481
 equipment.OperationInstance	0x42	0x42	hoi4:0x22c2004
@@ -414,6 +423,8 @@ events.DiplomaticActionBody	0x1c	0x1c	recorder-linux/src/native/game/intel/visib
 events.DiplomaticActionBody	0x20	0x20	recorder-linux/src/native/game/intel/visibility.rs:275
 events.DiplomaticActionBody	0x30	0x30	recorder-linux/src/native/game/intel/visibility.rs:276
 events.DiplomaticActionBody	0x48	0x48	recorder-linux/src/native/game/intel/visibility.rs:277
+events.DispatchActor	0x1a0	0x208	hoi4:0x1ff560e
+events.DispatchScope	0x1b0	0x1e8	hoi4:0x1ff57c2
 events.Event	0x8	0x8	recorder-linux/src/native/game/feed.rs:329
 events.Event	0x20	0x18	recorder-linux/src/native/game/feed.rs:35
 events.Event	0x118	0x118	engine-decisions/src/border_effect_demand.rs:439
@@ -460,6 +471,8 @@ events.IncomingDiplomaticActionQueue	0x8	0x8	recorder-linux/src/native/game/inte
 events.IncomingDiplomaticActionQueue	0x20	0x20	recorder-linux/src/native/game/intel/visibility.rs:254
 events.MAIN_LOSER_AT	0x34	0x2c	recorder-linux/src/native/game/feed/war.rs:9
 events.MAIN_WINNER_AT	0x38	0x30	recorder-linux/src/native/game/feed/war.rs:10
+events.NAMESPACE_HASH_AT	0x20	0x20	engine-decisions/src/border_effect_demand.rs:607
+events.NAMESPACE_STRIDE	0x28	0x28	engine-decisions/src/border_effect_demand.rs:601
 events.NationalFocus	0x18	0x18	engine-focus/src/cnational_focus.rs:2
 events.NationalFocusTree	0x8	0x8	engine-focus/src/cnational_focus_tree.rs:2
 events.OVERRIDE_GFX_AT	0x30	0x30	recorder-linux/src/native/game/politics/balance.rs:169
@@ -515,8 +528,6 @@ events.ScriptEventRegistry.PENDING_STRIDE	0x38	0x38	engine-events/src/script_eve
 events.ScriptEventSites	0x28	0x24	recorder-linux/src/native/game/feed/choices.rs:34
 events.ScriptEventSites	0x34	0x30	recorder-linux/src/native/game/feed/choices.rs:36
 events.ScriptEventSites	0x38	0x38	recorder-linux/src/native/game/feed/choices.rs:37
-events.ScriptEventSites	0x1a0	0x208	hoi4:0x1ff560e
-events.ScriptEventSites	0x1b0	0x1e8	hoi4:0x1ff57c2
 events.TURN_ACTIONS_AT	0x10	0x10	recorder-linux/src/native/game/diplomacy/peace.rs:32
 events.TargetedDecision	0x8	0x8	engine-decisions/src/ctargeted_decision.rs:11
 events.TargetedDecision	0xc	0xc	engine-decisions/src/ctargeted_decision.rs:12
@@ -562,6 +573,7 @@ fuel.HOUR_AMOUNTS	0x38	0x38	engine-fuel/src/fuel_history_entry.rs:8
 fuel.HOUR_AMOUNTS	0x40	0x40	engine-fuel/src/ccountry_fuel_status.rs:284
 fuel.HOUR_AMOUNTS	0x48	0x48	engine-fuel/src/ccountry_fuel_status.rs:285
 fuel.HOUR_STRIDE	0x50	0x50	engine-fuel/src/fuel_history_entry.rs:2
+intel.ACQUIRED_STRIDE	0x10	0x10	recorder-linux/src/native/game/intel/agencies.rs:167
 intel.BUCKETS	0x0	0x0	engine-intelligence/src/agency_operation_buffers.rs:11
 intel.BUCKETS	0x18	0x18	engine-intelligence/src/agency_operation_buffers.rs:11
 intel.BUCKETS	0x30	0x30	engine-intelligence/src/agency_operation_buffers.rs:11
@@ -637,10 +649,12 @@ intel.NETWORK_RECORD_COUNTS	0x8	0x8	engine-intelligence/src/network_auxiliary.rs
 intel.NETWORK_RECORD_DETECTION	0x18	0x18	engine-intelligence/src/network_auxiliary.rs:29
 intel.NETWORK_RECORD_DETECTION_FACTOR	0x20	0x20	engine-intelligence/src/network_auxiliary.rs:30
 intel.NETWORK_RECORD_GAIN	0x10	0x10	engine-intelligence/src/network_auxiliary.rs:28
+intel.NETWORK_RECORD_STRIDE	0x28	0x28	engine-intelligence/src/network_auxiliary.rs:338
 intel.NetworkGraph	0x10	0x18	engine-intelligence/src/network_auxiliary.rs:150
 intel.NetworkGraph	0x18	0x20	engine-intelligence/src/network_auxiliary.rs:151
 intel.NetworkGraph	0x38	0x38	recorder-linux/src/native/game/intel/networks.rs:476
 intel.OPERATION_DAYS	0x148	0x138	recorder-linux/src/native/game/intel/operations.rs:77
+intel.OPERATION_MANAGER_OWNER	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:609
 intel.OperationTokenMap	0x8	0x0	recorder-linux/src/native/game/intel/networks.rs:332
 intel.OperationTokenMap	0x10	0x8	recorder-linux/src/native/game/intel/networks.rs:333
 intel.OperationTokenMap	0x14	0xc	recorder-linux/src/native/game/intel/networks.rs:334
@@ -674,9 +688,12 @@ intel.Subnetwork	0x48	0x48	recorder-linux/src/native/game/intel/networks.rs:533
 intel.Subnetwork	0x50	0x50	recorder-linux/src/native/game/intel/networks.rs:535
 intel.Subnetwork	0x58	0x58	recorder-linux/src/native/game/intel/networks.rs:538
 intel.Subnetwork.STRIDE	0xd8	0xd8	recorder-linux/src/native/game/intel/networks.rs:474
+intel.TARGETS_COUNT	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:630
+intel.TARGETS_COUNTRY	0x4	0x4	recorder-linux/src/native/game/intel/operations.rs:625
 intel.TARGETS_DATA	0x8	0x0	recorder-linux/src/native/game/intel/operations.rs:565
 intel.TARGETS_MASK	0x14	0xc	recorder-linux/src/native/game/intel/operations.rs:567
 intel.TARGETS_OVERFLOW	0x18	0x10	recorder-linux/src/native/game/intel/operations.rs:568
+intel.TARGETS_STRIDE	0xc	0xc	recorder-linux/src/native/game/intel/operations.rs:623
 intel.TIME_MULTIPLIER	0x500	0x4f0	recorder-linux/src/native/game/intel/operations.rs:78
 intel.TOKEN_STRIDE	0x28	0x28	recorder-linux/src/native/game/intel/operations.rs:523
 intel.TRADE_STRIDE	0x18	0x18	recorder-linux/src/native/game/intel/networks.rs:281
@@ -704,6 +721,7 @@ land.ActiveAbilityRecord	0x50	0x50	recorder-linux/src/native/game/politics/leade
 land.ActiveAbilityRecord.STRIDE	0x58	0x58	recorder-linux/src/native/game/politics/leaders.rs:62
 land.CountryTacticUnlocks	0x8	0x8	recorder-linux/src/native/game/progress/doctrines.rs:144
 land.CountryTacticUnlocks.DOCTRINE_STRIDE	0xa0	0xa0	recorder-linux/src/native/game/progress/doctrines.rs:40
+land.CountryTacticUnlocks.ROW_TAG	0x8	0x8	recorder-linux/src/native/game/progress/doctrines.rs:83
 land.CountryTacticUnlocks.TACTICS	0x28	0x28	recorder-linux/src/native/game/progress/doctrines.rs:91
 land.DoctrineState	0x8	0x8	recorder-linux/src/native/game/progress/doctrines.rs:83
 land.DoctrineState	0xc	0xc	recorder-linux/src/native/game/progress/doctrines.rs:235
@@ -869,6 +887,7 @@ parts.PoliticalStatus	0xc8	0xc8	recorder-linux/src/native/game.rs:884
 parts.PoliticalStatus	0xe0	0xe0	recorder-linux/src/native/game.rs:902
 parts.PoliticalStatus	0xe8	0xe8	recorder-linux/src/native/game/politics.rs:168
 parts.PoliticalStatus	0xec	0xec	recorder-linux/src/native/game/politics.rs:170
+parts.PoliticalStatus.TIMED_IDEA_STRIDE	0x18	0x18	recorder-linux/src/native/game/politics.rs:204
 parts.ProvinceNeighbour	0x8	0x8	recorder-linux/src/native/game/land/speed.rs:427
 parts.ProvinceNeighbour	0x10	0x10	recorder-linux/src/native/game/land/speed.rs:428
 parts.RadarsPool	0x28	0x28	recorder-linux/src/native/game/air/fog.rs:56
@@ -941,6 +960,8 @@ politics.STATIC_SLOTS	0x90	0x90	recorder-linux/src/native/game/politics/stabilit
 politics.STATIC_SLOTS	0xc0	0xc0	recorder-linux/src/native/game/politics/stability/sources.rs:29
 politics.STATIC_SLOTS	0x390	0x380	recorder-linux/src/native/game/politics/stability/sources.rs:27
 politics.STATIC_SLOTS	0x398	0x388	recorder-linux/src/native/game/politics/stability/sources.rs:28
+politics.TimedIdea.DAYS	0x10	0x10	recorder-linux/src/native/game/politics.rs:214
+politics.TimedIdea.IDEA	0x8	0x8	recorder-linux/src/native/game/politics.rs:213
 production.BesideProvince	0x8	0x8	engine-resources/src/trade_opinion.rs:34
 production.BesideProvince.STRIDE	0x30	0x30	engine-resources/src/trade_opinion.rs:33
 production.BorderCountry	0x8	0x8	engine-resources/src/trade_opinion.rs:20
@@ -988,6 +1009,7 @@ production.OpinionModifier	0x28	0x28	engine-resources/src/trade_opinion.rs:38
 production.OpinionModifier	0x30	0x30	engine-resources/src/trade_opinion.rs:39
 production.PoolGroup	0x8	0x8	hoi4:0xd061fc
 production.PoolGroup	0xc	0xc	hoi4:0xd0610c
+production.PoolGroup.STRIDE	0x18	0x18	hoi4:0xd0614b
 production.PriceNode	0x1c	0x20	recorder-linux/src/native/game/market.rs:32
 production.PriceNode	0x24	0x28	recorder-linux/src/native/game/market.rs:33
 production.PurchaseContract	0x8	0x8	recorder-linux/src/native/game/market/contracts.rs:133
@@ -1032,8 +1054,18 @@ production.TradeForce	0x278	0x278	engine-resources/src/trade_opinion.rs:25
 production.TradeForce	0x348	0x348	engine-resources/src/trade_opinion.rs:29
 production.TradeMap	0x40	0x40	engine-resources/src/trade_opinion.rs:36
 production.TradeMap	0x268	0x268	engine-resources/src/trade_opinion.rs:35
+projects.BUCKET_DISTANCE_AT	0x4	0x4	hoi4:0x268f2ad
+projects.BUCKET_STRIDE	0x30	0x30	hoi4:0x268f2a4
+projects.BUCKET_TEXT_AT	0x8	0x8	hoi4:0x268f2b3
 projects.BreakthroughProgress	0x8	0x10	recorder-linux/src/native/game/projects.rs:226
 projects.NODE_ENTRY_AT	0x1c	0x20	recorder-linux/src/native/game/projects.rs:227
+projects.ROLE_VISIBLE_AT	0x48	0x48	recorder-linux/src/native/game/politics/leaders.rs:217
+projects.TEMPLATE_ROLE_AT	0x230	0x268	recorder-linux/src/native/game/politics/leaders.rs:216
+projects.TOKEN_BUCKETS_AT	0x8	0x0	recorder-linux/src/native/game/politics/characters.rs:311
+projects.TOKEN_COUNT_AT	0x10	0x8	recorder-linux/src/native/game/politics/characters.rs:312
+projects.TOKEN_MASK_AT	0x14	0xc	recorder-linux/src/native/game/politics/characters.rs:313
+projects.TOKEN_REACH_AT	0x18	0x10	recorder-linux/src/native/game/politics/characters.rs:314
+projects.TOKEN_TABLE_AT	0x60	0x58	recorder-linux/src/native/game/politics/characters.rs:31
 raids.MENU_COVERAGE	0x10	0x10	recorder-linux/src/native/game/air/power.rs:11
 raids.MENU_MAPS	0x50	0x58	recorder-linux/src/native/game/air/power.rs:16
 raids.MENU_MAPS	0x60	0x88	recorder-linux/src/native/game/air/power.rs:17
@@ -1073,6 +1105,16 @@ world.DynamicModifierEntry	0x18	0x18	recorder-linux/src/native/game/politics/sta
 world.DynamicModifierEntry	0x20	0x20	recorder-linux/src/native/game/politics/stability/sources.rs:81
 world.DynamicModifierEntry	0x28	0x28	recorder-linux/src/native/game/politics/stability/sources.rs:92
 world.DynamicModifierEntry.STRIDE	0x40	0x40	recorder-linux/src/native/game/politics/stability/sources.rs:75
+world.FACTION_ICON	0x548	0x538	recorder-linux/src/native/game/diplomacy/factions.rs:34
+world.FACTION_THEATERS	0x10	0x10	hoi4:0xa1b264
+world.FACTION_THEATER_AREAS	0x48	0x48	hoi4:0xa1b2f5
+world.FACTION_THEATER_COMMANDER	0x24	0x24	recorder-linux/src/native/game/diplomacy/factions.rs:362
+world.FACTION_THEATER_COUNTRIES	0x30	0x30	hoi4:0xa1b2c7
+world.FACTION_THEATER_COUNTRY	0x20	0x20	recorder-linux/src/native/game/diplomacy/factions.rs:371
+world.FACTION_THEATER_HIDDEN	0x88	0x88	recorder-linux/src/native/game/diplomacy/factions.rs:369
+world.FACTION_THEATER_MANAGER	0x9f8	0x9b8	recorder-linux/src/native/game/diplomacy/factions.rs:53
+world.FACTION_THEATER_OWNER	0x8	0x8	recorder-linux/src/native/game/diplomacy/factions.rs:351
+world.FACTION_THEATER_STRIDE	0xa8	0xa8	hoi4:0xa1b28d
 world.FORT_WEIGHTS	0x304	0x2dc	engine-native-parts/src/cbuilding_template.rs:21
 world.FORT_WEIGHTS	0x308	0x2e0	recorder-linux/src/native/game/buildings.rs:16
 world.GameState	0xf8	0xf8	recorder-linux/src/native/game.rs:611
@@ -1222,6 +1264,8 @@ object	events.EventWindowSites.PICTURE_KEY_FROM_STACK	events.EventWindowStack
 object	events.PartyLeaderMutations	equipment.PoliticalParty
 object	events.PeaceAction.RATIO	events.PeaceTakeNavy
 object	events.PeaceAction.SHIP	events.PeaceTakeNavy
+object	events.ScriptEventSites.DISPATCH_ACTOR_HOME	events.DispatchActor
+object	events.ScriptEventSites.DISPATCH_SCOPE_HOME	events.DispatchScope
 object	intel.IntelSources.RADAR_REFERENCE	parts.RadarsPool
 object	intel.IntelSources.TOKEN_REFERENCE	intel.CountryOperationTokenManager
 object	intel.MAP_SELECTED	parts.OperativeSelection
