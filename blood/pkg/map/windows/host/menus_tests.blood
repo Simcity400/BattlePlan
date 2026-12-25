@@ -45,18 +45,20 @@ test "what a drop-down opens is a window by itself: its rows are named as if the
             }
             let _ = form.finish(given)?
             let names = [own.path.clone() for own in whole_of(form).regions.view_of()]
-            assert names == if is_open { ["Choice/beside", "a/one", "b/one"] } else { ["Choice/under", "Choice/beside"] }
+            assert names == if is_open { ["Choice.beside", "a/Line.one", "b/Line.one"] } else { ["Choice.under", "Choice.beside"] }
         }
-        let (.Some(first), .Some(second)) = (region_named(form, "a/one"), region_named(form, "b/one")) else { assert false }
-        assert first.path == "a/one" && first.press == .Some(Press { act: .Show("role:0") }) && !first.is_disabled && second.press == .Some(Press { act: .Show("role:1") }) && second.is_disabled
+        let (.Some(first), .Some(second)) = (region_named(form, "a/Line.one"), region_named(form, "b/Line.one")) else { assert false }
+        assert first.path == "a/Line.one" && first.press == .Some(Press { act: .Show("role:0") }) && !first.is_disabled && second.press == .Some(Press { act: .Show("role:1") }) && second.is_disabled
         assert second.rect[1] - first.rect[1] == 15.0f32 && second.rect[0] == first.rect[0]
-        // Elements that open nothing refuse the window by name.
+        // Elements that open nothing leave the window as it is, as in the Rust app, and nobody fills anything in.
         for name in ["closed", "under"] {
             let other = Form.new()
+            let filled: u64 = 0
             other.begin(given, "Choice", WindowView {})
-            other.row(given, name, RowAsk { name: "x", of: .DropDown(name.clone()), place: .At([0, 0]) }) { mut _menu => () }
-            let refused = try other.finish(given)
-            assert refused is .Err(why) && why.why().contains("'$name'")
+            other.press("beside", Press { act: .Close })
+            other.row(given, name, RowAsk { name: "x", of: .DropDown(name.clone()), place: .At([0, 0]) }) { mut _menu => filled += 1 }
+            assert other.finish(given)? == .New && filled == 0
+            assert [own.path.clone() for own in whole_of(other).regions.view_of()] == ["Choice.beside"]
         }
     }
 }
@@ -91,7 +93,7 @@ test "a row can be one place for the pointer, closed to it, and show another sta
         assert form.finish(given)? == .New
         // The row itself and the button in it.
         let regions: view Vec<Region> = whole_of(form).regions
-        assert [own.path.clone() for own in regions.view_of()] == ["a/Line", "a/one", "b/Line", "b/one"]
+        assert [own.path.clone() for own in regions.view_of()] == ["a/Line", "a/Line.one", "b/Line", "b/Line.one"]
         for place in 0u64..4 {
             let at = place / 2
             assert regions[place].press == .Some(Press { act: .Show("pick:$at") }) && regions[place].hover == .Some(Hover { title: "Row $at" }) && regions[place].label == .Some("Row $at") && regions[place].is_disabled == (at == 1)
@@ -110,7 +112,7 @@ test "a row can be one place for the pointer, closed to it, and show another sta
     }
 }
 
-test "the pointer finds backgrounds by their names, a whole window can be covered, and an element that the files hide can be shown" {
+test "the pointer finds backgrounds by their names, a whole window can be covered, and an element that was hidden can be shown again" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.of(CHOICE)?
         let art = art_of(bench.art)
@@ -119,7 +121,7 @@ test "the pointer finds backgrounds by their names, a whole window can be covere
         form.begin(given, "Choice", WindowView {})
         form.press("plate", Press { act: .Close })
         assert form.finish(given)? == .New && form.absent().is_empty()
-        assert [own.path.clone() for own in whole_of(form).regions.view_of()] == ["Choice/plate"]
+        assert [own.path.clone() for own in whole_of(form).regions.view_of()] == ["Choice.plate"]
         assert whole_of(form).regions[0].press == .Some(Press { act: .Close })
         form.begin(given, "Choice", WindowView {})
         for name in ["under", "beside", "plate"] { form.press(name, Press { act: .Show(name.clone()) }) }
@@ -127,11 +129,16 @@ test "the pointer finds backgrounds by their names, a whole window can be covere
         assert form.finish(given)? == .New && whole_of(form).regions.is_empty()
         form.begin(given, "Choice", WindowView {})
         form.lay(given)
-        assert form.rect("secret") is .None
-        form.begin(given, "Choice", WindowView {})
-        form.unhide("secret")
-        form.lay(given)
-        assert form.rect("secret") == .Some([100.0, 80.0, 20.0, 10.0])
+        assert form.rect("secret") is .None && form.rect("beside") == .Some([150.0, 0.0, 20.0, 10.0])
+        // What was hidden before is shown again. What the files hide with `hide = yes` stays hidden whatever shows it, in the game as in the Rust app.
+        for (shows, seen) in [(false, false), (true, true)] {
+            form.begin(given, "Choice", WindowView {})
+            form.hide("beside")
+            if shows { form.unhide("beside") }
+            form.unhide("secret")
+            form.lay(given)
+            assert form.rect("beside") is .Some(_) == seen && form.rect("secret") is .None
+        }
     }
 }
 

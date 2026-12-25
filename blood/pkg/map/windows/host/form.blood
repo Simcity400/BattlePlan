@@ -264,7 +264,7 @@ pub fn Form.still(mut form: Form, path: str, still: Still) {
     form.change(path, { mut own => own.texture = .Some(texture) })
 }
 pub fn Form.hide(mut form: Form, path: str) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Hide, "") } }
-/// Shows an element that the files hide.
+/// Shows an element again that was hidden, in a row that says something else now. One with `hide = yes` in the files stays hidden, as in the game.
 pub fn Form.unhide(mut form: Form, path: str) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Show, "") } }
 /// Hides every element of these names, wherever it lies.
 pub fn Form.hide_all(mut form: Form, names: [str]) {

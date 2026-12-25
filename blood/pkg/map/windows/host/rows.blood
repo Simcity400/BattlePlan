@@ -100,9 +100,8 @@ priv fn Form.number_of(mut form: Form, given: map.gui.files.Given<map.gui.sprite
         .DropDown(path) => {
             // While the window's own pictures are missing nothing in it can be found.
             if form.template == map.gui.files.NOTHING { return .None }
-            let found: Option<u32> = if form.look_up(path) is .Some(spot) { given.interface.opened_by(spot) } else { .None }
-            if found is .None { form.refuse(.Failed("The installed window has no drop-down '$path' that opens a window.")) }
-            found
+            // One that opens nothing leaves the window as it is (Rust: designer_menu.rs, dropdown).
+            if form.look_up(path) is .Some(spot) { given.interface.opened_by(spot) } else { .None }
         }
     }
 }
