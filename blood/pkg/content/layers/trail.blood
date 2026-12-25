@@ -69,20 +69,27 @@ fn Layers.saw(layers: Layers, path: [u8], bytes: [u8]) {
     let .Some(trail) = layers.trail else { return }
     let lower = content.parser.lower(path)
     for ending in [".yml", ".bmp", ".csv", ".lua", ".dds", ".tga", ".anim", ".mesh"] { if std.bytes.ends_with(lower, ending) { return } }
-    let found: Set<u32> = Set.new()
+    let found: Vec<u32> = []
+    // Most words come again soon: of those that share a place here the last one is known.
+    let recent: [u32; 1024] = [0u32; 1024]
     let (hash, length): (u32, u64) = (WORD_START, 0)
     for byte in bytes {
         if is_word_byte(byte) {
             hash = word_step(hash, byte)
             length += 1
         } else if length > 0 {
-            let _ = found.insert(hash)
+            if recent[(hash & 1023).to_u64()] != hash {
+                recent[(hash & 1023).to_u64()] = hash
+                found.push(hash)
+            }
             hash = WORD_START
             length = 0
         }
     }
-    if length > 0 { let _ = found.insert(hash) }
-    trail.held.with { mut held => found.for_each { word => let _ = held.words.insert(word) } }
+    if length > 0 { found.push(hash) }
+    // A place that nobody has taken yet looks like a word that hashes to 0.
+    found.push(0)
+    trail.held.with { mut held => for word in found { let _ = held.words.insert(word) } }
 }
 priv const WORD_START: u32 = 0x811c9dc5
 @inline
