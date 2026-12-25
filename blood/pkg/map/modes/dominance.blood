@@ -5,10 +5,57 @@ namespace map.modes
 pub struct SeaRules {
     /// The numbers of the strategic regions, rising. A place here is the place of the region everywhere in this namespace.
     pub regions: Vec<u32>
+    /// By the same place.
+    rules: Vec<SeaRule>
+    /// How much more than the other side one must have.
+    priv ratio: Result<i64, str>
+}
+
+struct SeaRule {
+    name: str
+    has_sea: bool
+    /// The least that counts as rule, or why nobody knows it.
+    minimum: Result<i64, str>
+    /// The strength of the band along the borders, where the region's sea is too small to have a course of its own.
+    gradient: Option<u8>
 }
 
 /// A rule that cannot be read costs the seas that need it, never the map: `Dominance.refused` has the reason then.
-pub fn SeaRules.of(basis: map.world.Basis) -> SeaRules { sys.missing() }
+pub fn SeaRules.of(basis: map.world.Basis) -> SeaRules {
+    let ratio = try basis.rules.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")
+    SeaRules.made(basis.provinces, basis.regions, basis.terrain, move ratio.map_err({ move failure => failure.why.clone() }))
+}
+
+fn SeaRules.made(land: content.map.MapData, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, terrain: content.script.terrain.TerrainDefinitions, move ratio: Result<i64, str>) -> SeaRules {
+    let seas = SeaRules { regions: [], rules: [], ratio: move ratio }
+    let count: u64 = 1
+    land.definitions.for_each { id, _ => count = std.num.max(count, id.to_u64() + 1) }
+    // How often a region names a province does not matter.
+    let counted = Vec.filled(count, 0u32)
+    regions.for_each { id, area =>
+        let place = seas.regions.len().to_u32() + 1
+        let (all, sea): (u64, u64) = (0, 0)
+        for province in area.provinces {
+            let .Some(own) = land.definitions.get_view(province) else { continue }
+            if counted[province.to_u64()] == place { continue }
+            counted[province.to_u64()] = place
+            all += 1
+            if own.kind == .Sea { sea += 1 }
+        }
+        let fraction = if all == 0 { 0u64 } else { sea * 100_000 / all }
+        seas.regions.push(id)
+        seas.rules.push(SeaRule { name: area.name_key.clone(), has_sea: sea != 0, minimum: least_of(terrain, area.naval_terrain), gradient: if fraction < 1_000 { .Some(255) } else { .None } })
+    }
+    seas
+}
+
+/// How much a side needs at least in a sea of this kind.
+priv fn least_of(terrain: content.script.terrain.TerrainDefinitions, naval_terrain: Option<str>) -> Result<i64, str> {
+    let own: Option<u64> = if naval_terrain is .Some(name) { terrain.category(std.bytes.of_str(name)) } else { .None }
+    let place = own ?? terrain.category(b"ocean") ?? terrain.categories.len()
+    if place < terrain.categories.len() { return .Ok(terrain.categories[place].minimum_seazone_dominance) }
+    .Err("naval terrain ${naval_terrain ?? "ocean"} and executable ocean fallback absent from recorded content")
+}
 
 /// By strategic region what is laid over its sea.
 pub struct Dominance {
@@ -16,18 +63,358 @@ pub struct Dominance {
     pub attributes: Vec<record.derive.Attributes>
     /// `region 12 (STRATEGICREGION_12): ..` for each region that is withheld, by its number.
     pub refused: Vec<str>
+    priv claims: Vec<Claim>
+    sides: Sides
+    priv blockades: Blockades
 }
 
-pub fn Dominance.nothing() -> Dominance { sys.missing() }
+/// What a country has in a region: now, and before that.
+@derive(Copy)
+struct Claim { country: u32, current: i64, previous: i64 }
+
+@derive(Copy, Eq)
+enum Side { Friendly, Enemy, Neutral }
+
+priv const CLAIM_CURRENT: map.hour.NumberColumn = map.hour.number(.NavalSupremacy, "current")
+priv const CLAIM_PREVIOUS: map.hour.NumberColumn = map.hour.number(.NavalSupremacy, "previous")
+const DIRECTED_WARS: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "directed_wars")
+priv const TUPLE_FIRST: map.hour.NumberColumn = map.hour.number(.RelationTuples, "first_country")
+priv const TUPLE_SECOND: map.hour.NumberColumn = map.hour.number(.RelationTuples, "second_country")
+priv const LITERAL: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+
+/// What the rules of `record.derive` look at when somebody asks them for the side of a country. They name the numbers of a sea and the lists
+/// of allies too, which this question never comes to: `Sides.rules` hands them in as not read, so that no hour has to hold them.
+priv const SIDE_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "forward_visibility directed_wars" }
+]
+
+pub fn Dominance.nothing() -> Dominance { Dominance { attributes: [], refused: [], claims: [], sides: Sides.nothing(), blockades: Blockades { is_read: false, refused: .None, pairs: [], text: [] } } }
 
 /// Adds the columns that `Dominance.read` reads.
-pub fn Dominance.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+pub fn Dominance.wants(mut wanted: map.hour.Wanted) {
+    wanted.add_reads(SIDE_READS)
+    for column in [CLAIM_CURRENT, CLAIM_PREVIOUS, TUPLE_FIRST, TUPLE_SECOND] { wanted.number(column) }
+    wanted.bytes(LITERAL)
+}
 
 /// Works out the hour from the start. Values that were not read on the hour's own day count for nothing, as in the game: it asks
 /// `Hour.last_read(.NavalSupremacy)` and `Hour.day`. Where a country's own list of wars has to be of this very hour it asks for the hour
 /// itself, and then the layer is built at every hour. It fails only when a column was not named; a table that is not there withholds the
 /// seas instead.
-pub fn Dominance.read(mut dominance: Dominance, hour: map.hour.Hour, viewer: map.reads.Viewer, seas: SeaRules) fails { map.hour.Withheld } { sys.missing() }
+pub fn Dominance.read(mut dominance: Dominance, hour: map.hour.Hour, viewer: map.reads.Viewer, seas: SeaRules) fails { map.hour.Withheld } {
+    dominance.refused.clear()
+    map.reads.fill(mut dominance.attributes, seas.regions.len(), record.derive.Attributes { control: 0, contested: 0, gradient: .None })
+    for place in 0..seas.regions.len() { dominance.attributes[place].gradient = seas.rules[place].gradient }
+    dominance.sides.begin(viewer)
+    dominance.blockades.is_read = false
+    let closed = closed_for(hour)?
+    if closed is .Some(why) {
+        for place in 0..seas.regions.len() { if seas.rules[place].has_sea { dominance.refused.push(told_of_region(seas, place, why)) } }
+        return
+    }
+    let table = hour.whole(.NavalSupremacy)?
+    let .Some(rows) = table.rows() else { fail map.hour.withheld("NavalSupremacy has no keys") }
+    let (now, before) = (table.numbers(CLAIM_CURRENT)?, table.numbers(CLAIM_PREVIOUS)?)
+    let next: u64 = 0
+    for place in 0..seas.regions.len() {
+        let area = seas.regions[place]
+        dominance.claims.clear()
+        let torn: Option<u32> = .None
+        while next < rows.len() {
+            let row = rows.by_key(next)
+            let key = rows.key(row).low
+            if (key >> 32).to_u32() > area { break }
+            next += 1
+            if (key >> 32).to_u32() != area || !seas.rules[place].has_sea || !table.holds(row) { continue }
+            if now.value(row) is .Some(current) && before.value(row) is .Some(previous) { dominance.claims.push(Claim { country: key.to_u32(), current, previous }) } else if torn is .None { torn = .Some(key.to_u32()) }
+        }
+        if !seas.rules[place].has_sea { continue }
+        let decided: Result<[u8; 2], map.hour.Withheld> = if torn is .Some(country) { .Err(map.hour.Withheld { why: "NavalSupremacy row of country $country in region $area is not recorded" }) } else { try decide(dominance.claims, mut dominance.sides, mut dominance.blockades, hour, viewer, seas, place) }
+        match decided {
+            .Ok(shown) => {
+                dominance.attributes[place].control = shown[0]
+                dominance.attributes[place].contested = shown[1]
+            }
+            .Err(map.hour.Withheld { why }) => dominance.refused.push(told_of_region(seas, place, why))
+        }
+    }
+}
+
+priv fn told_of_region(seas: SeaRules, place: u64, why: str) -> str { "region ${seas.regions[place]} (${seas.rules[place].name}): $why" }
+
+/// Why the whole table counts for nothing at the hour, or none when it counts.
+priv fn closed_for(hour: map.hour.Hour) -> Option<str> fails { map.hour.Withheld } {
+    let seen = hour.seen(.NavalSupremacy)?
+    let read = try hour.last_read(.NavalSupremacy)
+    let sample: Option<i32> = if read is .Ok(.Some(last)) { .Some(last) } else { .None }
+    let .Some(last) = sample else { return .Some("NavalSupremacy acquisition provenance is unrecorded") }
+    if hour.day() != .Some(last.to_i64().div_floor(24).to_i32()) { return .Some("NavalSupremacy sampled at hour $last cannot certify native midnight cache epoch at ${hour.hour() ?? 0}") }
+    if seen.refusal(.Recorded(record.tables.Table.NavalSupremacy.id())) is .Some(refused) { return .Some("hour ${hour.hour() ?? 0} ${refused.why}") }
+    .None
+}
+
+/// Control and contest of the region at `place`.
+priv fn decide(claims: [Claim], mut sides: Sides, mut blockades: Blockades, hour: map.hour.Hour, viewer: map.reads.Viewer, seas: SeaRules, place: u64) -> [u8; 2] fails { map.hour.Withheld } {
+    let minimum = match seas.rules[place].minimum {
+        .Ok(own) => own
+        .Err(why) => fail map.hour.Withheld { why: why.clone() }
+    }
+    let ratio = match seas.ratio {
+        .Ok(own) => own
+        .Err(why) => fail map.hour.Withheld { why: why.clone() }
+    }
+    classify(claims, minimum, ratio, { country => sides.side(hour, viewer, country)? }, { country => blockades.holds(hour, viewer, country)? })?
+}
+
+/// The control byte and the contest byte of a region: 255 for friends, 128 for enemies, 0 for nobody.
+fn classify(claims: [Claim], minimum: i64, ratio: i64, side: (u32) -> Side fails E, blockade: (u32) -> bool fails E) -> [u8; 2] fails { map.hour.Withheld, E } {
+    let (friendly, enemy): (i64, i64) = (0, 0)
+    let (highest, second): (Option<i64>, Option<i64>) = (.None, .None)
+    for claim in claims {
+        if highest is .None || (highest is .Some(held) && claim.current > held) {
+            second = highest
+            highest = .Some(claim.current)
+        } else if second is .None || (second is .Some(held) && claim.current > held) { second = .Some(claim.current) }
+        if claim.current == 0 { continue }
+        match side(claim.country)? {
+            .Friendly => { friendly = friendly.wrapping_add(claim.current) }
+            .Enemy => { enemy = enemy.wrapping_add(claim.current) }
+            .Neutral => {}
+        }
+    }
+    let threshold = game.values.naval_supremacy.dominance_value(minimum, ratio)
+    let close = share_of(friendly, enemy)? < ratio && share_of(enemy, friendly)? < ratio
+    let control: u8 = if close || (friendly < threshold && enemy < threshold) { 0 } else if friendly >= enemy { 255 } else { 128 }
+    let rank: u64 = if control != 0 { 1 } else { 0 }
+    let .Some(selected) = (if rank == 1 { second } else { highest }) else { return [control, 0] }
+    let contested: Option<u8> = .None
+    for claim in claims {
+        if claim.current != selected { continue }
+        let value: u8 = 0
+        if claim.current > claim.previous {
+            value = match side(claim.country)? {
+                .Friendly => 255
+                .Enemy => 128
+                .Neutral => if blockade(claim.country)? { 128 } else { 0 }
+            }
+        }
+        if contested is .Some(held) && held != value { fail map.hour.Withheld { why: "native sorted dominance rank $rank has ambiguous equal-current countries" } }
+        contested = .Some(value)
+    }
+    [control, contested ?? 0]
+}
+
+priv fn share_of(numerator: i64, denominator: i64) -> i64 fails { map.hour.Withheld } {
+    game.values.naval_supremacy.quotient(numerator, denominator) catch { game.Refused { .. } => fail map.hour.withheld("native naval dominance signed division would overflow") }
+}
 
 /// The app's one line about all that is withheld.
-pub fn Dominance.warning(dominance: Dominance) -> Option<str> { sys.missing() }
+pub fn Dominance.warning(dominance: Dominance) -> Option<str> { if dominance.refused.is_empty() { .None } else { .Some("Naval dominance FX withheld for ${dominance.refused.len()} strategic regions: ${std.text.join(dominance.refused, "; ")}") } }
+
+/// On which side each country stands, worked out once an hour for those that somebody asks about.
+struct Sides {
+    /// By the number of a country what is known: 0 nothing yet, 1 a friend, 2 an enemy, 3 neither, 4 that nobody can say.
+    priv known: Vec<u8>
+    priv wrongs: Vec<(u32, str)>
+    priv text: Vec<u8>
+    /// The rows of the hour for the rules that ask for them, one when a case was not plain.
+    priv world: Vec<SlowSides>
+}
+
+/// The rules of `record.derive` about the hour.
+priv struct SlowSides {
+    frame: record.derive.Frame
+    world: Result<record.derive.naval.NavalWorld, record.Invalid>
+    owners: Result<record.derive.wars.Owners, record.Invalid>
+}
+
+priv fn Sides.nothing() -> Sides { Sides { known: [], wrongs: [], text: [], world: [] } }
+
+fn Sides.begin(mut sides: Sides, viewer: map.reads.Viewer) {
+    map.reads.fill(mut sides.known, viewer.slot_by_number.len(), 0u8)
+    sides.wrongs.clear()
+    sides.world.clear()
+}
+
+/// The side of a country by its number.
+fn Sides.side(mut sides: Sides, hour: map.hour.Hour, viewer: map.reads.Viewer, country: u32) -> Side fails { map.hour.Withheld } {
+    let at = country.to_u64()
+    if at < sides.known.len() && sides.known[at] != 0 {
+        if sides.known[at] == 1 { return .Friendly }
+        if sides.known[at] == 2 { return .Enemy }
+        if sides.known[at] == 3 { return .Neutral }
+        let .Some(held) = sides.wrongs.find_index({ one => one.0 == country }) else { return .Neutral }
+        fail map.hour.Withheld { why: sides.wrongs[held].1.clone() }
+    }
+    let found = try sides.work_out(hour, viewer, country)
+    if at < sides.known.len() {
+        sides.known[at] = match found {
+            .Ok(.Friendly) => 1u8
+            .Ok(.Enemy) => 2u8
+            .Ok(.Neutral) => 3u8
+            .Err(map.hour.Withheld { why }) => {
+                sides.wrongs.push((country, why.clone()))
+                4u8
+            }
+        }
+    }
+    found?
+}
+
+/// The slot of a country in the words of this rule.
+priv fn sea_slot(viewer: map.reads.Viewer, country: u32) -> u32 fails { map.hour.Withheld } {
+    if country == 0 { return 0 }
+    let slot = viewer.slot_or_none(country)
+    if slot == map.reads.NO_SLOT { fail map.hour.Withheld { why: "naval dominance raw country link $country is missing" } }
+    slot
+}
+
+priv fn Sides.work_out(mut sides: Sides, hour: map.hour.Hour, viewer: map.reads.Viewer, country: u32) -> Side fails { map.hour.Withheld } {
+    let slot = sea_slot(viewer, country)?
+    if slot != 0 && slot == viewer.ours { return .Friendly }
+    let plain = slot != 0 && viewer.ours != 0
+    let friendly = if plain && viewer.ties.families_are_known { viewer.ties.family(slot, viewer.ours) } else {
+        let rules = sides.rules(hour, viewer)?
+        said(try rules.is_family(slot, viewer.ours))?
+    }
+    if friendly { return .Friendly }
+    let wars: Option<OwnWars> = if plain { own_wars(hour, viewer, slot, mut sides.text)? } else { .None }
+    let at_war = if wars is .Some(own) { own.hold(viewer, slot, viewer.ours)? } else {
+        let rules = sides.rules(hour, viewer)?
+        said(try rules.is_at_war(country, viewer.ours))?
+    }
+    if at_war { .Enemy } else { .Neutral }
+}
+
+/// An answer of the rules in the map's own failure.
+fn said<T: std.Clone>(answer: Result<T, record.Invalid>) -> T fails { map.hour.Withheld } {
+    match answer {
+        .Ok(value) => value.clone()
+        .Err(record.Invalid { why }) => fail map.hour.Withheld { why: why.clone() }
+    }
+}
+
+/// Where it stands whom a country fights: in its own list of wars or, where nobody recorded one, in the wars of the hour.
+enum OwnWars {
+    Listed(record.tables.domains.presentation.DirectedWars)
+    OfTheHour
+    /// There is a list, and it does not count: why every question about it is refused.
+    Refused(str)
+}
+
+/// Whether the country in `slot` fights the one in `target`.
+fn OwnWars.hold(wars: OwnWars, viewer: map.reads.Viewer, slot: u32, target: u32) -> bool fails { map.hour.Withheld } {
+    match wars {
+        .OfTheHour => viewer.ties.at_war(slot, target)
+        .Refused(why) => fail map.hour.Withheld { why: why.clone() }
+        .Listed(list) => list.pointer_active(target) catch { game.Refused { why } => fail map.hour.Withheld { why: why.clone() } }
+    }
+}
+
+/// The wars of the country in `slot`. None when the case is not plain, and then the rules have to be asked.
+fn own_wars(hour: map.hour.Hour, viewer: map.reads.Viewer, slot: u32, mut text: Vec<u8>) -> Option<OwnWars> fails { map.hour.Withheld } {
+    if viewer.has_twins || slot == 0 { return .None }
+    let .Some(place) = place_of_slot(viewer.slots, slot) else { return .None }
+    let number = viewer.numbers[place]
+    // A table with missing rows gives no lists at all, as in the app.
+    if hour.seen(.CountryCounterInputs)? == .Complete {
+        let inputs = hour.whole(.CountryCounterInputs)?
+        if inputs.find(record.file.Key { high: 0, low: number.to_u64() }) is .Some(row) {
+            let lists = inputs.bytes(DIRECTED_WARS)?
+            if lists.value(row, mut text) is .Some(bytes) {
+                let packet = packet_in(bytes)?
+                match move packet {
+                    .Some(wars) => {
+                        // A list that says of which hour it is counts in no other.
+                        let now = if wars.sample_hour.stamp() is .Some(_) { hour.hour() ?? 0 } else { 0 }
+                        let admitted = try wars.admit(now, number.to_i32(), slot)
+                        if admitted is .Err(game.Refused { why }) { return .Some(OwnWars.Refused(why.clone())) }
+                        return .Some(OwnWars.Listed(move wars))
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    // A war with the country without a number is an odd one.
+    if viewer.ties.wars_are_known && !viewer.ties.at_war(slot, 0) { .Some(.OfTheHour) } else { .None }
+}
+
+/// A country's own list of wars, if the recorder could read it.
+priv fn packet_in(bytes: [u8]) -> Option<record.tables.domains.presentation.DirectedWars> fails { map.hour.Withheld } {
+    let at: u64 = 0
+    let taken: Result<Option<record.tables.domains.presentation.DirectedWars>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    match move taken {
+        .Ok(packet) => packet
+        .Err(record.Invalid { why }) => fail map.hour.Withheld { why }
+    }
+}
+
+/// The rules with the rows of the hour, put together when somebody asks for the first time.
+priv fn Sides.rules(mut sides: Sides, hour: map.hour.Hour, viewer: map.reads.Viewer) -> view SlowSides from { sides } fails { map.hour.Withheld } {
+    if sides.world.is_empty() {
+        let frame = map.reads.frame_of(hour, SIDE_READS)?
+        for table in [record.tables.Table.NavalSupremacy, .AirCountryRelations, .RelationTuples] { frame.put(record.derive.Held.without(table, .Unavailable { reason: record.derive.NOT_SELECTED })) }
+        let world = try record.derive.naval.NavalWorld.read(frame, viewer.links)
+        let owners = try record.derive.wars.Owners.read(frame)
+        sides.world.push(SlowSides { frame: move frame, world: move world, owners: move owners })
+    }
+    sides.world[0]
+}
+
+priv fn SlowSides.is_family(slow: SlowSides, slot: u32, ours: u32) -> bool fails { record.Invalid } { record.derive.kept(slow.world)?.family(slow.frame, slot, ours)? }
+
+priv fn SlowSides.is_at_war(slow: SlowSides, country: u32, ours: u32) -> bool fails { record.Invalid } { record.derive.kept(slow.owners)?.owner(slow.frame, country)?.pointer_active(ours)? }
+
+/// Who blockades whom, read when somebody asks for the first time in an hour.
+struct Blockades {
+    is_read: bool
+    /// Why nobody knows.
+    refused: Option<str>
+    /// The numbers of both countries of each blockade, in the order of the table.
+    pairs: Vec<(u32, u32)>
+    text: Vec<u8>
+}
+
+fn Blockades.holds(mut blockades: Blockades, hour: map.hour.Hour, viewer: map.reads.Viewer, country: u32) -> bool fails { map.hour.Withheld } {
+    let source = sea_slot(viewer, country)?
+    if source == 0 || viewer.ours == 0 { fail map.hour.withheld("naval blockade pointer for canonical Country0 is not recorded") }
+    if !blockades.is_read {
+        blockades.is_read = true
+        blockades.pairs.clear()
+        let read = try blockades.read(hour)
+        blockades.refused = if read is .Err(map.hour.Withheld { why }) { .Some(why.clone()) } else { .None }
+    }
+    if blockades.refused is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
+    for pair in blockades.pairs { if sea_slot(viewer, pair.0)? == source && sea_slot(viewer, pair.1)? == viewer.ours { return true } }
+    false
+}
+
+/// A table with all its rows, refused with the hour in front, as the app's rules say it.
+fn whole_at(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { map.hour.Withheld } {
+    if gap_of(hour, table)? is .Some(why) { fail map.hour.Withheld { why: "hour ${hour.hour() ?? 0} $why" } }
+    hour.whole(table)?
+}
+
+priv fn Blockades.read(mut blockades: Blockades, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let token = game.values.fixed_tokens.FixedToken.NavalBlockadeRelation
+    let words = whole_at(hour, .LexicalTokens)?
+    let .Some(own) = words.find(record.file.Key { high: 0, low: token.id().to_u64() }) else { fail map.hour.Withheld { why: token.unproven() } }
+    let literals = words.bytes(LITERAL)?
+    token.verify(literals.value(own, mut blockades.text) ?? []) catch { game.Refused { why } => fail map.hour.Withheld { why: why.clone() } }
+    let tuples = whole_at(hour, .RelationTuples)?
+    let .Some(rows) = tuples.rows() else { return }
+    let (first, second) = (tuples.numbers(TUPLE_FIRST)?, tuples.numbers(TUPLE_SECOND)?)
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        // The kind of the relation is part of the key.
+        if (rows.key(row).low >> 16).to_u32() != token.id() || !tuples.holds(row) { continue }
+        blockades.pairs.push(((first.value(row) ?? 0).to_u32(), (second.value(row) ?? 0).to_u32()))
+    }
+}

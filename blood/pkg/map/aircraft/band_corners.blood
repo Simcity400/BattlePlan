@@ -51,7 +51,7 @@ struct BandShape {
 }
 
 /// Lays a ribbon of `ribbons` on the ground, behind the corners that are in `out`. None for one that has no length. 10 us for 100 points.
-pub fn CornerRoom.lay(mut room: CornerRoom, ribbons: map.view.ribbons.Ribbons, ribbon: map.view.ribbons.Ribbon, kind: map.view.ribbons.ArrowType, heights: map.base.HeightField, raids: Option<content.raids.RaidGraphicsDefines>, mut out: Vec<BandCorner>) -> Option<LaidBand> needs { sys.maths.C } {
+pub fn CornerRoom.lay(mut room: CornerRoom, ribbons: map.view.ribbons.Ribbons, ribbon: map.view.ribbons.Ribbon, kind: map.view.ribbons.ArrowType, heights: map.base.HeightField, raids: Option<view content.raids.RaidGraphicsDefines>, mut out: Vec<BandCorner>) -> Option<LaidBand> needs { sys.maths.C } {
     let (first, end) = (ribbon.first.to_u64(), ribbon.first.to_u64() + ribbon.count.to_u64())
     room.fixed.clear()
     for at in first..end { room.fixed.push(ribbons.points[at]) }
@@ -78,7 +78,7 @@ struct GroundRise {
     lift: map.view.ribbons.Lift
     count: u64
     has_head: bool
-    raids: Option<content.raids.RaidGraphicsDefines>
+    raids: Option<view content.raids.RaidGraphicsDefines>
 }
 /// `at` is the point to which the corner belongs: the root and the tip of a head are the first and the second behind the last but one more, as
 /// the game counts them.

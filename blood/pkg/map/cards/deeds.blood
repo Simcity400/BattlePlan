@@ -1,0 +1,228 @@
+/// What the units of a counter do, and what the card of a railway gun tells.
+namespace map.cards
+
+/// The names of the signs, from the first one on.
+priv const DEEDS: [str; 12] = [
+    "ACTION_UNIT_STANDING_STILL", "ACTION_UNIT_DEFENDING", "ACTION_UNIT_SUPPORT", "ACTION_UNIT_MOVE", "ACTION_UNIT_ATTACK", "ACTION_UNIT_STRATEGIC", "ACTION_UNIT_NAVAL_TRANSFER"
+    "ACTION_UNIT_INVASION", "ACTION_UNIT_NAVAL_TRANSFER_INTERCEPTED", "ACTION_UNIT_RETREAT", "ACTION_UNIT_STRATEGIC_DISABLED", "ACTION_UNIT_SUPPORT_BOMBARDMENT"
+]
+
+/// How many of the units do what.
+fn Desk.deeds(desk: Desk, ask: LandAsk) -> str fails { content.Refused } {
+    let tally: [i32; 13] = [0; 13]
+    let wars = Hostility { desk, owners: try record.derive.wars.Owners.read(desk.frame()) }
+    desk.whole(if ask.is_gun { .RailwayGunCounterInputs } else { .Divisions })?
+    let rails = map.reads.counters.is_rail_layout_known(desk.frame(), desk.cards.modifier_names)
+    for id in ask.members {
+        if !desk.is_there(ask.is_gun, id)? { continue }
+        let sign = try desk.sign_of(ask.is_gun, id, wars, rails)
+        match sign {
+            .Ok(own) => tally[own.to_u64()] = tally[own.to_u64()].wrapping_add(1)
+            .Err(refusal) => fail refused(refusal.why)
+        }
+    }
+    deeds_text(desk.texts(), tally)?
+}
+priv fn Desk.sign_of(desk: Desk, is_gun: bool, id: u64, wars: Hostility, rails: bool) -> u8 fails { content.Refused } {
+    if is_gun {
+        let gun = desk.gun(id)?
+        let enemy = wars.is_enemys(gun.ordinary_path, gun.ordinary_path.len().to_u32(), .Some(gun.logical_owner))
+        return map.reads.counters.GunInputs.of(gun).action(enemy) catch { gap => fail refused(gap.reason()) }
+    }
+    let found: Option<record.tables.domains.land.DivisionMovementRow> = told(try desk.frame().find_available(id))?
+    let .Some(movement) = found else { fail refused(if desk.frame().is_complete(.DivisionMovement) { map.reads.counters.ActionGap.NoDivision.reason() } else { map.reads.counters.ActionGap.NoMovement.reason() }) }
+    let row: Option<record.tables.domains.land.DivisionRow> = told(try desk.frame().find_available(id))?
+    let owner: Option<u32> = if row is .Some(own) { .Some(own.logical_owner) } else { .None }
+    let attacks = if movement.path_total.to_i32() <= 0 && movement.combat_count.to_i32() > 0 { desk.attacks(movement, owner) } else { .None }
+    let shipped = if movement.naval_transfer != 0 { desk.ships_fight(id)? } else { .None }
+    map.reads.counters.division_action(map.reads.counters.Moving.of(movement), attacks, shipped, rails, { => wars.is_enemys(movement.path, movement.path_total, owner) }) catch { gap => fail refused(gap.reason()) }
+}
+
+/// Whether ways end in an enemy's land.
+struct Hostility { desk: Desk, owners: Result<record.derive.wars.Owners, record.Invalid> }
+priv fn Hostility.is_enemys(wars: Hostility, path: [u32], total: u32, owner: Option<u32>) -> Result<bool, map.reads.counters.ActionGap> {
+    try map.reads.counters.is_destination_enemy(path, total, owner, { province => wars.controller(province) }, { controller, own => wars.fights(controller, own) })
+}
+priv fn Hostility.controller(wars: Hostility, province: u32) -> Option<u32> {
+    let row: Result<Option<record.tables.domains.world.ProvinceRow>, record.Invalid> = try wars.desk.frame().find_available(province.to_u64())
+    if row is .Ok(.Some(own)) { .Some(own.controller) } else { .None }
+}
+priv fn Hostility.fights(wars: Hostility, controller: u32, own: u32) -> Result<bool, map.reads.counters.ActionGap> {
+    let .Some(owners) = good_in(wars.owners) else { return .Err(.Receiver) }
+    let receiver = try owners.owner(wars.desk.frame(), controller)
+    let .Ok(known) = receiver else { return .Err(.Receiver) }
+    let answer = try owners.at_war(known, own)
+    if answer is .Ok(yes) { .Ok(yes) } else { .Err(.Wars) }
+}
+
+/// Whether a division attacks in one of its battles.
+priv fn Desk.attacks(desk: Desk, movement: record.tables.domains.land.DivisionMovementRow, owner: Option<u32>) -> Option<bool> {
+    let .Some(own) = owner else { return .None }
+    if movement.combat_references is .Value(read) {
+        let .Some(packet) = read else { return .None }
+        if !packet.valid_at(desk.frame().hour, movement.combat_count) { return .None }
+        return map.reads.counters.attacks_in_references(packet.entries, { kind, battle => desk.is_attacker(kind, battle, own, true) })
+    }
+    // Older recordings: the battles whose lists name the division.
+    let found = try desk.frame().available<record.tables.domains.land.LandCombatRow>()
+    let .Ok(battles) = found else { return .None }
+    let named = [row.id for row in battles.rows if row.attackers.contains(movement.division) || row.defenders.contains(movement.division)]
+    if named.is_empty() { return .None }
+    map.reads.counters.attacks_in_battles(named, battles.complete, movement.combat_count, { battle => desk.is_attacker(0, battle, own, false) })
+}
+priv fn Desk.is_attacker(desk: Desk, kind: u8, battle: u64, owner: u32, stops: bool) -> Option<bool> {
+    if kind <= 1 {
+        let side: Result<Option<record.tables.domains.land.LandCombatSideRow>, record.Invalid> = try desk.frame().find_available(battle)
+        let .Ok(.Some(row)) = side else { return .None }
+        return map.reads.counters.is_among(row.attacker_primary, owner, stops, { raw => desk.links().slot(raw) })
+    }
+    let details: Result<Option<record.tables.domains.land.NavalCombatDetailsRow>, record.Invalid> = try desk.frame().find_available(battle)
+    let .Ok(.Some(row)) = details else { return .None }
+    map.reads.counters.is_among(row.sides[0].summary.countries, owner, stops, { raw => desk.links().slot(raw) })
+}
+/// Whether the ships that carry a division are in a battle.
+priv fn Desk.ships_fight(desk: Desk, division: u64) -> Option<bool> fails { content.Refused } {
+    let battles = told(try desk.frame().available<record.tables.domains.weather.NavalCombatTransferRow>())?
+    let transfers = told(try desk.frame().available<record.tables.domains.weather.NavalTransferUnitRow>())?
+    for transfer in transfers.rows {
+        if transfer.transfer == 0 || !transfer.units.contains(division) { continue }
+        if battles.rows.any({ battle => battle.transfers.contains(transfer.transfer) }) { return .Some(true) }
+    }
+    if battles.complete && transfers.complete { .Some(false) } else { .None }
+}
+
+/// `tally` counts the units by the number of their sign; 0 is for those of which nobody says anything.
+fn deeds_text(texts: content.texts.localisation.Localisation, tally: [i32; 13]) -> str fails { content.Refused } {
+    let (text, groups) = ("", 0u32)
+    for at in 0..13u64 {
+        if tally[at] <= 0 { continue }
+        groups += 1
+        if at != 0 { text = "$text${say(texts, DEEDS[at - 1], [("COUNT", .Int32(tally[at]))])?}" }
+        text = "$text\n"
+    }
+    if groups > 1 { "${say(texts, "ACTIONS_MIXED_HEADER", [])?}\n$text" } else { text }
+}
+
+// Railway guns
+
+/// Warns of a gun that cannot be used where it stands.
+fn Desk.gun_warning(desk: Desk, members: [u64]) -> str fails { content.Refused } {
+    desk.whole(.RailwayGunCounterInputs)?
+    let unknown: Option<str> = .None
+    for id in members {
+        if !desk.is_there(true, id)? { continue }
+        let gun = desk.gun(id)?
+        let answer = try desk.is_misplaced(gun)
+        match answer {
+            .Ok(true) => return "\n${desk.say("ARMY_RAILWAY_GUN_INVALID_LOCATION_NO_RAILWAYS", [])?}"
+            .Ok(false) => ()
+            .Err(refusal) => unknown = .Some(refusal.why.clone())
+        }
+    }
+    if unknown is .Some(why) { fail refused(why) }
+    ""
+}
+priv fn Desk.is_misplaced(desk: Desk, gun: record.tables.domains.presentation.RailwayGunCounterInputRow) -> bool fails { content.Refused } {
+    if !gun.ordinary_path.is_empty() || gun.naval_transfer != 0 || gun.exiled != 0 { return false }
+    let .Some(ground) = desk.basis().provinces.definitions.get_view(gun.province) else { fail refused("province ${gun.province} is absent from matching content") }
+    let land = ground.kind == .Land
+    let own = map.reads.counters.GunInputs.of(gun)
+    if own.is_misplaced(land, .None) is .Some(answer) { return answer }
+    let node = desk.row<record.tables.domains.land.RailCooldownRow>(gun.province.to_u64(),"RailCooldowns province ${gun.province} is absent")?
+    let rail = told(try map.reads.counters.RailStatus.of(node, desk.frame().hour))?
+    present(own.is_misplaced(land, .Some(rail)), "railway gun location eligibility is unavailable")?
+}
+
+/// The text of a counter of guns. The answer is as for divisions.
+fn Desk.gun_text(desk: Desk, ask: LandAsk, moves: Option<view map.reads.moves.Moves>, mut out: map.base.Tooltip) -> Result<bool, str> {
+    if why_of(try desk.whole(.RailwayGunCounterInputs)) is .Some(why) {
+        miss(mut out, "railway gun inputs", why)
+        return .Err(why)
+    }
+    let members: Vec<record.tables.domains.presentation.RailwayGunCounterInputRow> = []
+    for id in ask.members { if (try desk.gun(id)) is .Ok(own) { members.push(own.clone()) } }
+    let answer = try desk.known_guns(members)
+    let handled: Result<bool, str> = .Ok(ask.coarse)
+    if !ask.coarse && !members.is_empty() && !members[0].ordinary_path.is_empty() && members[0].target == 0 {
+        handled = desk.gun_arrival(ask, members[0], moves, mut out)
+        desk.put(mut out, true, "railway gun next location", try desk.next_gun_line(members))
+    }
+    let .Ok(known) = answer else {
+        if why_of(answer) is .Some(why) { miss(mut out, "railway gun intel header/stat eligibility", why) }
+        return handled
+    }
+    let count = known.len().to_i32()
+    desk.gun_counts(count, known.len() < members.len(), ask.coarse, mut out)
+    if ask.coarse || count <= 0 { return handled }
+    out.title = map.base.with_newlines(out.title, 1)
+    desk.put(mut out, false, "railway gun name", try desk.gun_header(members[0], count))
+    let strength = map.reads.counters.Mean.default()
+    for gun in known { strength.add(map.reads.counters.gun_strength(gun.current_strength, gun.maximum_strength)) }
+    desk.put(mut out, true, "railway gun strength", try desk.say("UNIT_AVERAGE_STR", [("VALUE", .Fixed5(strength.value() ?? 0))]))
+    handled
+}
+priv fn Desk.next_gun_line(desk: Desk, guns: [record.tables.domains.presentation.RailwayGunCounterInputRow]) -> str fails { content.Refused } {
+    let timed = [desk.timed_gun(gun) for gun in guns]
+    next_location(desk.texts(), next_hours(timed)?, false)?
+}
+priv fn Desk.known_guns(desk: Desk, members: [record.tables.domains.presentation.RailwayGunCounterInputRow]) -> Vec<record.tables.domains.presentation.RailwayGunCounterInputRow> fails { content.Refused } {
+    let out: Vec<record.tables.domains.presentation.RailwayGunCounterInputRow> = []
+    for gun in members {
+        let intel = present(desk.seen().land_byte_known(gun.gun, desk.slot(gun.roster_owner)?, gun.province), "railway gun ${gun.gun} GetUnitIntelLevel is unavailable")?
+        if intel >= KNOWN_FROM { out.push(gun.clone()) }
+    }
+    out
+}
+priv fn Desk.gun_arrival(desk: Desk, ask: LandAsk, gun: record.tables.domains.presentation.RailwayGunCounterInputRow, moves: Option<view map.reads.moves.Moves>, mut out: map.base.Tooltip) -> Result<bool, str> {
+    if !ask.ours && ask.hidden { return .Ok(false) }
+    let goes = try desk.has_destination(gun.ordinary_path, gun.ordinary_path.len().to_u32())
+    if goes is .Ok(false) { return .Ok(false) }
+    let remaining: Result<i64, content.Refused> = match goes {
+        .Err(refusal) => .Err(refused(refusal.why))
+        .Ok(_) => if moves is .Some(rules) { try desk.gun_remaining(rules, gun.gun, ask.ours) } else { .Err(refused("fresh counter ETA movement content is unavailable")) }
+    }
+    match remaining {
+        .Err(refusal) => {
+            miss(mut out, "railway gun arrival", refusal.why)
+            .Err(refusal.why.clone())
+        }
+        .Ok(own) => {
+            desk.put(mut out, true, "railway gun arrival", with_line_end(try arrival_sentence(desk.texts(), own, ask.ours)))
+            .Ok(true)
+        }
+    }
+}
+priv fn Desk.timed_gun(desk: Desk, gun: record.tables.domains.presentation.RailwayGunCounterInputRow) -> Timed {
+    let timing = Timing { next: .None, kind: .None }
+    if (try timing_of(desk.given.world)) is .Ok(ways) {
+        let place = map.reads.routes.UnitRoute.railway_gun(gun).stack_kind(gun.province, ways.map, { id => desk.basis().stacks.at(id, map.base.CounterClass.RailwayGun.standstill(true)) is .Some(_) })
+        let first: Option<u32> = if gun.ordinary_path.is_empty() { .None } else { .Some(gun.ordinary_path[0]) }
+        let eta: Option<record.tables.domains.presentation.RailwayGunEtaOperands> = if gun.eta is .Value(own) { own.clone() } else { .None }
+        let next = record.derive.movement.railway_gun_first_edge(gun.gun, gun.province, first, eta, { id => flags_of(ways, id) }, { a, b => ways.map.distance(a, b) }, ways.rules)
+        timing = Timing { next, kind: place }
+    }
+    Timed { unit: gun.gun, province: gun.province, steps: gun.ordinary_path.len().to_u32(), timing }
+}
+priv fn flags_of(ways: map.base.sight.MovementContent, province: u32) -> Option<record.derive.movement.ProvinceOperands> { if ways.map.terrain(province) is .Some(ground) { .Some(record.derive.movement.ProvinceOperands { terrain_flags: ground.flags }) } else { .None } }
+
+priv fn Desk.gun_header(desk: Desk, first: record.tables.domains.presentation.RailwayGunCounterInputRow, count: i32) -> str fails { content.Refused } {
+    let country = desk.country_name(desk.slot(first.roster_owner)?)?
+    if count != 1 { return desk.say("RAILWAY_GUN_HEADER_MULTIPLE", [("COUNT", .Int32(count)), ("COUNTRY", .Text(country))])? }
+    let read = told(try first.name.require("RailwayGunCounterInputs.name"))?.to_owned()
+    let name = desk.stored(present(read, "RailwayGunCounterInputs.name was unreadable when recorded")?, "railway gun name")?
+    desk.say("RAILWAY_GUN_HEADER_SINGLE", [("NAME", .Text(name)), ("COUNTRY", .Text(country))])?
+}
+priv fn Desk.gun_counts(desk: Desk, known: i32, unknown: bool, coarse: bool, mut out: map.base.Tooltip) {
+    if unknown {
+        desk.put(mut out, false, "railway gun intel header", try desk.say(if !coarse { "UNKNOWN_RAILWAY_GUN_DESC" } else if known > 0 { "COARSE_COUNTER_KNOWN_UNITS" } else { "COARSE_COUNTER_UNKNOWN_UNITS" }, []))
+        out.title = if coarse { "${out.title}\n" } else { map.base.with_newlines(out.title, 1) }
+        if !coarse && known > 0 {
+            desk.put(mut out, false, "railway gun known count", try desk.say("KNOWN_RAILWAY_GUN_DESC", [("KNOWN", .Int32(known))]))
+            out.title = map.base.with_newlines(out.title, 1)
+        }
+    }
+    if coarse && known > 0 {
+        desk.put(mut out, false, "railway gun coarse count", try desk.say("COARSE_COUNTER_RAILWAY_GUNS_DESC", [("RAILWAY_GUNS", .Int32(known))]))
+        out.title = "${out.title}\n"
+    }
+}

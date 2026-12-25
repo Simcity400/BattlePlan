@@ -89,6 +89,31 @@ test "without the list of volunteers only friends are sure" {
     assert made.side(7, 7) is .None && made.side(0, 7) == .Some(.Friend) && made.problem() == "nobody looks" && (try made.at_war(7, 9)) is .Err(.Receiver)
 }
 
+test "layers name every column that they read" {
+    let hand = HandHour.new()
+    hand.three_countries()
+    // A faction without a number: who is with whom is then asked the long way, which needs factions and wars.
+    hand.table(.FactionMembers, [4])
+    hand.numbers(.FactionMembers, "faction", [0])
+    hand.table(.SentVolunteers, [])
+    hand.numbers(.SentVolunteers, "division", [])
+    hand.table(.Divisions, [])
+    hand.numbers(.Divisions, "logical_owner", [])
+    hand.done()?
+    let viewer = looker(hand)?
+    assert !viewer.ties.are_known
+    let whole = hand.look()
+    let (named, asked) = (hand.chosen(Countries.reads()), map.hour.Asked.nothing())
+    let countries = Countries.nothing()
+    countries.settle_sides(whole.read_by(named, asked), viewer, 4)
+    assert countries.allegiance(1) == .Some(.Ours) && countries.allegiance(2) == .Some(.Enemy) && countries.allegiance(3) == .Some(.Other)
+    let (others, questions) = (hand.chosen(Relations.reads()), map.hour.Asked.nothing())
+    let relations = Relations.nothing()
+    relations.read(whole.read_by(others, questions), viewer)
+    assert relations.countries_gap is .None && relations.wars_gap is .None && relations.families_gap is .None && relations.volunteers_gap is .None
+    assert relations.side(9, 9) == .Some(.Enemy) && relations.side(4, 4) == .Some(.Neutral)
+}
+
 test "plates and flags" {
     assert plate_of(true, .None) == .Ours && plate_of(false, .Some(.Friend)) == .Allied && plate_of(false, .Some(.Enemy)) == .Enemy && plate_of(false, .Some(.Neutral)) == .Other && plate_of(false, .None) == .Other
     // The country that a unit was sent out by, whether many units share the counter, and the flag it shows.
@@ -116,7 +141,9 @@ test "the pins of our faction's theatres" {
     hand.done()?
     let viewer = looker(hand)?
     let pins = Pins.nothing()
-    pins.read(hand.look(), viewer.ours, { number => viewer.slot_or_none(number) }, { area => if area == 6 { .Some([9.0f32, 0.0f32, 4.0f32]) } else { .Some([area.to_f32(), 0.0f32, 2.0f32]) } })?
+    let whole = hand.look()
+    let (named, asked) = (hand.chosen(Pins.reads()), map.hour.Asked.nothing())
+    pins.read(whole.read_by(named, asked), viewer.ours, { number => viewer.slot_or_none(number) }, { area => if area == 6 { .Some([9.0f32, 0.0f32, 4.0f32]) } else { .Some([area.to_f32(), 0.0f32, 2.0f32]) } })?
     assert pins.pins.len() == 2 && pins.ambiguous == 0 && pins.unplaced == 0
     let (first, second) = (pins.pins[0], pins.pins[1])
     assert first.theatre == TheatreKey { faction: 800, ordinal: 0 } && first.first_region == 5 && first.country_count == 3 && pins.regions_of(first) == [5, 6]

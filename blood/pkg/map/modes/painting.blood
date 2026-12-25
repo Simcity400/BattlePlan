@@ -20,6 +20,29 @@ pub struct Area {
     pub fill: f32
 }
 
+/// What stands in place 0 of every plane.
+const NO_AREA: Area = Area { key: 0, color: 0, attributes: 0, alpha: 0, pulses: false, fill: 1.0f32 }
+
+/// A byte of a colour as the app rounds it.
+@inline
+fn packed_channel(value: f32) -> u32 { (value * 255.0f32).to_i32().to_u8().to_u32() }
+
+/// One strength for a whole area, or none, as the shader takes it.
+fn strength(gradient: Option<u8>) -> u32 {
+    let own = record.derive.Attributes { control: 0, contested: 0, gradient }
+    own.packed()
+}
+
+/// An area of one colour that neither pulses nor thins out.
+fn Area.plain(key: u32, color: [f32; 4], gradient: Option<u8>) -> Area {
+    Area { key, color: packed_channel(color[0]) | packed_channel(color[1]) << 8 | packed_channel(color[2]) << 16, attributes: strength(gradient), alpha: packed_channel(color[3]).to_u8(), pulses: false, fill: 1.0f32 }
+}
+
+/// An area as a style of `record.derive` paints it.
+fn Area.of_style(key: u32, style: record.derive.Style, attributes: u32) -> Area {
+    Area { key, color: style.color[0].to_u32() | style.color[1].to_u32() << 8 | style.color[2].to_u32() << 16, attributes, alpha: style.color[3], pulses: style.pulse, fill: style.fill }
+}
+
 /// The areas of one kind over the whole map.
 pub struct Plane {
     /// By province the place of its area in `areas`, 0 for none.
@@ -28,6 +51,31 @@ pub struct Plane {
     pub areas: Vec<Area>
     /// How wide the band along borders is. None where the size of a country decides.
     pub thickness: Option<f32>
+}
+
+fn Plane.nothing() -> Plane { Plane { area_of: [], areas: [NO_AREA], thickness: .None } }
+
+/// No area yet, and room for as many provinces.
+fn Plane.begin(mut plane: Plane, provinces: u64, thickness: Option<f32>) {
+    map.reads.fill(mut plane.area_of, provinces, 0u32)
+    plane.areas.clear()
+    plane.areas.push(NO_AREA)
+    plane.thickness = thickness
+}
+
+/// Adds an area and answers its place.
+@inline
+fn Plane.add(mut plane: Plane, area: Area) -> u32 {
+    plane.areas.push(area)
+    plane.areas.len().to_u32() - 1
+}
+
+/// Gives every province the area that `places` has for its number in `of`. An own number behind the end of `places` is none.
+fn Plane.spread(mut plane: Plane, of: [u32], places: [u32]) {
+    for province in 0..std.num.min(of.len(), plane.area_of.len()) {
+        let at = of[province].to_u64()
+        plane.area_of[province] = if at < places.len() { places[at] } else { 0 }
+    }
 }
 
 /// What the picker says when a mode has nothing to show. The number is the slot of the country.
@@ -52,7 +100,27 @@ pub struct Painting {
     pub quiet: Option<Quiet>
     /// The app's lines, those of `Territory` and `Dominance` first.
     pub warnings: Vec<str>
+    room: PaintRoom
 }
+
+/// Lists that keep their memory from hour to hour.
+struct PaintRoom {
+    rows: Vec<u32>
+    one: Vec<i64>
+    two: Vec<i64>
+    three: Vec<i64>
+    text: Vec<u8>
+    /// By the place of a country, or by the number of a state: the place of its area.
+    places: Vec<u32>
+    /// By the place of a country: the colour that the recording has for it.
+    colors: Vec<Option<[f32; 4]>>
+    /// By the same place the key of the row that counts, and what stands in it.
+    best: Vec<i64>
+    picks: Vec<i64>
+    reasons: Vec<(str, u64)>
+}
+
+fn PaintRoom.new() -> PaintRoom { PaintRoom { rows: [], one: [], two: [], three: [], text: [], places: [], colors: [], best: [], picks: [], reasons: [] } }
 
 /// What a painting is made from. All of it is of one hour.
 @derive(Copy)
@@ -67,7 +135,11 @@ pub struct PaintGiven {
     pub selected: Option<u32> = .None
 }
 
-pub fn Painting.nothing() -> Painting { sys.missing() }
+pub fn Painting.nothing() -> Painting {
+    Painting { channels: [record.derive.Source.Empty, record.derive.Source.Empty], strategic: Plane.nothing(), country: Plane.nothing(), mode: Plane.nothing(), second: Plane.nothing(), constants: [.None, .None], quiet: .None, warnings: [], room: PaintRoom.new() }
+}
+
+priv const NO_SUPPLY: str = "Supply map mode: its province supply and supply-border layers need each province's distributed supply, which is not recorded; both channels stay empty and the supply hub icons, flow arrows and supply tooltips are not drawn"
 
 /// Paints any mode of the game's own, the plain political map among them, from the start and into the memory that is there. What cannot
 /// be painted leaves its plane empty and says so in `warnings`, as in the app. It fails for a column that was not named, for a table
@@ -81,7 +153,156 @@ pub fn Painting.nothing() -> Painting { sys.missing() }
 ///     out.dominance.read(given.hour, given.viewer()?, fills.seas)?
 ///     let made = map.modes.PaintGiven { hour: given.hour, viewer: given.viewer()?, territory: out.territory, dominance: out.dominance, modes: fills.modes, selected }
 ///     out.painting.build(given.mode(), made)?
-pub fn Painting.build(mut painting: Painting, mode: MapMode, given: PaintGiven) fails { map.hour.Withheld } { sys.missing() }
+pub fn Painting.build(mut painting: Painting, mode: MapMode, given: PaintGiven) fails { map.hour.Withheld } {
+    let .Stock(stock) = mode else { fail map.hour.withheld("a scripted map mode is painted from what its scripts say") }
+    painting.begin(given)
+    let own = given.modes.looks.country_channel
+    match stock {
+        .Default => {
+            painting.lay_seas(given, given.modes.open_sea, 0)
+            painting.lay_countries(given)
+            painting.show(0, .Strategic, .None)
+            painting.show(1, .Country, .None)
+        }
+        .StrategicNavy => {
+            let sea = Area.plain(0, given.modes.looks.navy, .None)
+            painting.lay_seas(given, sea.color, sea.alpha)
+            painting.lay_countries(given)
+            painting.show(0, .Strategic, .None)
+            painting.show(1, .Country, .Some(own))
+        }
+        .StrategicAir => {
+            painting.paint_air(given)?
+            painting.show(0, .Strategic, .None)
+        }
+        .Resources | .Raids => {
+            painting.lay_countries(given)
+            painting.show(0, .Country, .Some(own))
+        }
+        .Factions | .Players | .Ideology => {
+            let laid = painting.paint_countries(stock, given)?
+            painting.show_laid(0, .Country, laid)
+        }
+        .Diplomacy => {
+            let laid = painting.paint_diplomacy(given)?
+            painting.show_laid(0, .Mode, laid)
+        }
+        .States | .Resistance | .Compliance | .Operatives => {
+            painting.lay_countries(given)
+            painting.show(0, .Country, .Some(own))
+            let laid = painting.paint_states(stock, given)?
+            painting.show_laid(1, .Mode, laid)
+        }
+        .Manpower | .Infrastructure | .Terrain => {
+            painting.lay_countries(given)
+            painting.show(1, .Country, .Some(own))
+            let laid = if stock == .Terrain { painting.lay_terrain(given) } else { painting.paint_states(stock, given)? }
+            painting.show_laid(0, .Mode, laid)
+        }
+        .Supply => painting.warnings.push(NO_SUPPLY.clone())
+    }
+}
+
+/// Nothing shown yet, and the lines that hold for every mode.
+priv fn Painting.begin(mut painting: Painting, given: PaintGiven) {
+    painting.channels = [record.derive.Source.Empty, record.derive.Source.Empty]
+    painting.constants = [.None, .None]
+    painting.quiet = .None
+    painting.warnings.clear()
+    for line in given.territory.warnings { painting.warnings.push(line.clone()) }
+    if given.dominance.warning() is .Some(line) { painting.warnings.push(line) }
+}
+
+priv fn Painting.show(mut painting: Painting, half: u64, source: record.derive.Source, constants: Option<[f32; 2]>) {
+    painting.channels[half] = source
+    painting.constants[half] = constants
+}
+
+/// Shows a plane that was laid with its own constants. Without them it was not laid, and the half stays empty.
+priv fn Painting.show_laid(mut painting: Painting, half: u64, source: record.derive.Source, laid: Option<[f32; 2]>) { if laid is .Some(_) { painting.show(half, source, laid) } }
+
+/// Every country in its own colour.
+priv fn Painting.lay_countries(mut painting: Painting, given: PaintGiven) {
+    painting.country.areas.clear()
+    painting.country.areas.push(NO_AREA)
+    painting.country.thickness = .None
+    for place in 0..given.viewer.slots.len() {
+        painting.country.areas.push(Area { key: given.viewer.slots[place].wrapping_add(1), color: given.territory.colors[place], attributes: 0, alpha: 255, pulses: false, fill: 1.0f32 })
+    }
+    painting.country.area_of.clear()
+    painting.country.area_of.append_copy(given.territory.places)
+}
+
+/// Every sea in one colour with who rules it.
+priv fn Painting.lay_seas(mut painting: Painting, given: PaintGiven, color: u32, alpha: u8) {
+    painting.strategic.areas.clear()
+    painting.strategic.areas.push(NO_AREA)
+    painting.strategic.thickness = .None
+    let regions: view Vec<u32> = given.modes.areas.regions
+    for place in 0..regions.len() {
+        let attributes = if place < given.dominance.attributes.len() { given.dominance.attributes[place].packed() } else { 0 }
+        painting.strategic.areas.push(Area { key: regions[place].wrapping_add(1), color, attributes, alpha, pulses: false, fill: 1.0f32 })
+    }
+    painting.strategic.area_of.clear()
+    painting.strategic.area_of.append_copy(given.modes.areas.sea_of)
+}
+
+/// The terrain, which was painted when the files were read.
+priv fn Painting.lay_terrain(mut painting: Painting, given: PaintGiven) -> Option<[f32; 2]> {
+    // Through a view: taken out of the field the whole plane would be copied.
+    let read: view Result<TerrainPlane, str> = given.modes.terrain
+    match read {
+        .Ok(plane) => {
+            for line in plane.warnings { painting.warnings.push(line.clone()) }
+            painting.mode.area_of.clear()
+            painting.mode.area_of.append_copy(plane.area_of)
+            painting.mode.areas.clear()
+            painting.mode.areas.append_copy(plane.areas)
+            painting.mode.thickness = .Some(0.0f32)
+            .Some(given.modes.looks.terrain_channel)
+        }
+        .Err(why) => {
+            painting.warnings.push("Terrain map mode: its layer is not drawn and the countries show alone: $why")
+            .None
+        }
+    }
+}
 
 /// Lays what a scripted mode paints (`Modes.script`, then `ScriptedProjection.apply`) over the hour's countries and seas.
-pub fn Painting.take_script(mut painting: Painting, fill: record.derive.ModeFill, given: PaintGiven) { sys.missing() }
+pub fn Painting.take_script(mut painting: Painting, fill: record.derive.ModeFill, given: PaintGiven) {
+    painting.begin(given)
+    let draw: view record.derive.Draw = fill.draw
+    painting.channels = draw.channels
+    painting.constants = draw.channel_constants()
+    let count = given.territory.holders.len()
+    if draw.strategic is .Some(layer) {
+        painting.strategic.begin(count, .None)
+        for style in layer.styles {
+            let place = place_of_slot(given.modes.areas.regions, style.key.wrapping_sub(1))
+            let attributes = if layer.naval_fx && place is .Some(at) && at < given.dominance.attributes.len() { given.dominance.attributes[at].packed() } else { 0 }
+            let _ = painting.strategic.add(Area.of_style(style.key, style.style, attributes))
+        }
+        painting.strategic.join(layer.region_of)
+    } else if draw.channels[0] == .Strategic || draw.channels[1] == .Strategic { painting.lay_seas(given, given.modes.open_sea, 0) }
+    if draw.country is .Some(layer) { painting.country.take(layer, count) } else if draw.channels[0] == .Country || draw.channels[1] == .Country { painting.lay_countries(given) }
+    if draw.layer is .Some(layer) { painting.mode.take(layer, count) }
+    if draw.second is .Some(layer) { painting.second.take(layer, count) }
+    for line in fill.warnings { painting.warnings.push(line.clone()) }
+}
+
+/// A layer of `record.derive` as a plane.
+priv fn Plane.take(mut plane: Plane, layer: record.derive.ModeLayer, provinces: u64) {
+    plane.begin(provinces, layer.thickness)
+    for style in layer.styles { let _ = plane.add(Area.of_style(style.key, style.style, strength(layer.gradient))) }
+    plane.join(layer.region_of)
+}
+
+/// Finds the area of each province by its key. The areas rise by it.
+priv fn Plane.join(mut plane: Plane, keys: [u32]) {
+    for province in 0..std.num.min(keys.len(), plane.area_of.len()) {
+        let key = keys[province]
+        if key == 0 { continue }
+        let at = plane.areas.view_of().partition_point { area => area.key < key }
+        if at < plane.areas.len() && plane.areas[at].key == key { plane.area_of[province] = at.to_u32() }
+    }
+}

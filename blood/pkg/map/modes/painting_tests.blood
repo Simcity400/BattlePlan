@@ -1,0 +1,171 @@
+namespace map.modes
+
+/// What a mode paints on the made map, with these tables beside the countries.
+priv fn paint(stock: Stock, more: [MadeTable], selected: Option<u32>) -> Painting fails { map.hour.Withheld } {
+    let made = made_countries()
+    let has_land = more.any({ table => table.table == .Provinces })
+    if !has_land { made.push(made_provinces([(1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 1, 1), (0, 0, 0), (0, 0, 0), (0, 0, 0)])) }
+    for table in more { made.push(table.clone()) }
+    let (columns, history) = made_hour(all_wanted(.Stock(stock)), made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let (territory, dominance, painting, modes) = (Territory.nothing(), Dominance.nothing(), Painting.nothing(), made_modes())
+    territory.read(hour, viewer, made_land())?
+    let given = PaintGiven { hour, viewer, territory, dominance, modes, selected }
+    // The second time everything is worked out in the memory of the first.
+    painting.build(.Stock(stock), given)?
+    painting.build(.Stock(stock), given)?
+    assert (try painting.build(.Scripted("mine"), given)) is .Err(_)
+    painting.build(.Stock(stock), given)?
+    painting
+}
+
+/// The key, colour and alpha of the area that a province lies in.
+priv fn seen(plane: Plane, province: u64) -> (u32, u32, u8) {
+    let own = plane.areas[plane.area_of[province].to_u64()]
+    (own.key, own.color, own.alpha)
+}
+const GRADED: u32 = 0x01f1_0000
+
+test "the plain map shows seas above and countries below" {
+    let plain = paint(.Default, [], .None)?
+    assert plain.channels == [record.derive.Source.Strategic, record.derive.Source.Country] && plain.constants[0] is .None && plain.constants[1] is .None
+    assert seen(plain.country, 1) == (12, 0x00_00ff, 255) && seen(plain.country, 4) == (12, 0x00_00ff, 255) && seen(plain.country, 5) == (0, 0, 0)
+    assert seen(plain.strategic, 5) == (21, 0x30_2010, 0) && seen(plain.strategic, 6) == (31, 0x30_2010, 0) && seen(plain.strategic, 1).0 == 0
+    let navy = paint(.StrategicNavy, [], .None)?
+    assert seen(navy.strategic, 5) == (21, 0xff_0000, 127) && navy.constants[1] == .Some([1.0f32, 2.0f32])
+    for stock in [Stock.Resources, .Raids] {
+        let own = paint(stock, [], .None)?
+        assert own.channels == [record.derive.Source.Country, record.derive.Source.Empty] && own.constants[0] == .Some([1.0f32, 2.0f32])
+    }
+    let supply = paint(.Supply, [], .None)?
+    assert supply.channels == [record.derive.Source.Empty, record.derive.Source.Empty] && supply.warnings.len() == 1 && supply.warnings[0].starts_with("Supply map mode: ")
+    let terrain = paint(.Terrain, [], .None)?
+    assert terrain.channels == [record.derive.Source.Empty, record.derive.Source.Country] && terrain.warnings == ["Terrain map mode: its layer is not drawn and the countries show alone: no ways"]
+}
+
+test "factions, players and ideologies colour whole countries" {
+    let members = MadeTable { table: .FactionMembers, fields: ["faction"], rows: [row(1, [.Number(70)]), row(2, [.Number(71)])] }
+    let factions = MadeTable { table: .Factions, fields: ["color_red", "color_green", "color_blue", "color_alpha"], rows: [row(70, [bits(0.0f32), bits(1.0f32), bits(0.0f32), bits(1.0f32)])] }
+    let own = paint(.Factions, [members, factions], .None)?
+    assert own.constants[0] == .Some([3.0f32, 4.0f32]) && seen(own.country, 1) == (12, 0x00_ff00, 204) && seen(own.country, 3) == (14, 0x33_3333, 127)
+    // A faction without a row of its own counts as none.
+    assert seen(own.country, 2) == (13, 0x33_3333, 127)
+
+    let players = MadeTable { table: .Players, fields: ["country", "name", "ordinal"], rows: [row(5, [.Number(2), .Text("x"), .Number(0)])] }
+    let led = paint(.Players, [players], .None)?
+    assert seen(led.country, 2) == (13, 0x00_ff00, 255) && seen(led.country, 3).2 == 102 && seen(led.country, 1).2 == 102
+    let viewer_area = led.country.areas[led.country.area_of[1].to_u64()]
+    assert viewer_area.pulses && viewer_area.fill == 0.25f32
+
+    let politics = MadeTable { table: .Politics, fields: ["ruling_party"], rows: [row(1, [.Number(6)]), row(2, [.Number(7)]), row(3, [.Missing])] }
+    let parties = MadeTable { table: .PoliticalParties, fields: ["token"], rows: [row(1u64 << 32 | 6, [.Text("RED")]), row(2u64 << 32 | 7, [.Text("grey")])] }
+    let ruled = paint(.Ideology, [politics, parties], .None)?
+    assert seen(ruled.country, 1) == (12, 0x00_00ff, 153) && seen(ruled.country, 2).0 == 0 && seen(ruled.country, 3) == (14, 0xff_0000, 255)
+    assert ruled.warnings == ["The ideology map mode leaves countries unfilled whose ruling ideology has no readable content colour: grey"]
+
+    let cut = MadeTable { table: .Factions, standing: .Truncated { missing: 4 } }
+    let none = paint(.Factions, [cut], .None)?
+    assert none.channels[0] == .Empty && none.constants[0] is .None && none.warnings == ["the factions map mode needs Factions, truncated this hour (4 missing rows)"]
+}
+
+test "diplomacy goes by war, faction, war goal and opinion" {
+    let wars = MadeTable { table: .WarRelations, rows: [row(1u64 << 32 | 2, [])] }
+    let goals: Option<Vec<u32>> = .Some([3u32])
+    let capitulation = MadeTable { table: .Capitulation, fields: ["war_goal_recipients"], rows: [row(1, [nested(goals)])] }
+    let own = paint(.Diplomacy, [wars, capitulation], .None)?
+    assert own.channels[0] == .Mode && own.mode.thickness == .Some(12.0f32) && seen(own.mode, 1) == (12, 0x19_a819, 255) && seen(own.mode, 2) == (13, 0x00_00b2, 255) && seen(own.mode, 3) == (14, 0x00_59ff, 255)
+    // Without a recorded war goal nobody can say how a country stands that is neither enemy nor friend.
+    let opinions = MadeTable { table: .RelationOpinions, fields: ["opinion"], rows: [row(1u64 << 32 | 2, [.Number(60)]), row(3u64 << 32 | 2, [.Number(-60)])] }
+    let unknown = MadeTable { table: .Capitulation, fields: ["war_goal_recipients"], rows: [row(2, [.Unrecorded])] }
+    let other = paint(.Diplomacy, [unknown, opinions.clone()], .Some(12))?
+    assert other.warnings == ["The diplomacy map mode leaves 2 countries unfilled: $WAR_GOALS_UNRECORDED"] && seen(other.mode, 2).0 == 13 && seen(other.mode, 1).0 == 0
+    let empty: Option<Vec<u32>> = .Some([])
+    let known = MadeTable { table: .Capitulation, fields: ["war_goal_recipients"], rows: [row(2, [nested(empty)])] }
+    let liked = paint(.Diplomacy, [known, opinions], .Some(12))?
+    assert seen(liked.mode, 1) == (12, 0x00_6600, 255) && seen(liked.mode, 3) == (14, 0x00_a3ff, 255)
+    let nobody = paint(.Diplomacy, [], .Some(99))?
+    assert nobody.channels[0] == .Empty && nobody.warnings == ["The diplomacy map mode's viewing country has no Countries row"]
+}
+
+test "states are coloured by what is recorded of them" {
+    let words = MadeTable { table: .LexicalTokens, fields: ["literal"], rows: [row(8, [.Text("Town")]), row(9, [.Text("waste")]), row(10, [.Text("infrastructure")])] }
+    let kinds = MadeTable { table: .States, fields: ["category"], rows: [row(1, [.Number(8)]), row(2, [.Number(9)]), row(3, [.Number(77)]), row(4, [.Missing])] }
+    let own = paint(.States, [words.clone(), kinds], .None)?
+    assert own.constants[1] == .Some([5.0f32, 6.0f32]) && seen(own.mode, 1) == (2, 0x00_ff00, 255) && seen(own.mode, 2).0 == 0
+    assert own.warnings == [
+        "The states map mode leaves 1 states unfilled whose category read was refused", "The states map mode leaves 1 states unfilled whose category token the recorded dictionary does not name"
+        "The states map mode leaves 1 states unfilled whose category the content does not declare or colour"
+    ]
+    let people = MadeTable { table: .States, fields: ["population"], rows: [row(2, [.Number(50)]), row(1, [.Number(500)])] }
+    let full = paint(.Manpower, [people], .None)?
+    assert full.channels == [record.derive.Source.Mode, record.derive.Source.Country] && full.constants[0] == .Some([0.0f32, 6.0f32]) && seen(full.mode, 1) == (2, 0x00_00ff, 255) && seen(full.mode, 2) == (3, 0x00_007f, 255)
+    assert full.mode.areas[1].attributes == GRADED
+    let old = MadeTable { table: .States, fields: ["population"], rows: [row(1, [.Unrecorded])] }
+    assert paint(.Manpower, [old], .None)?.warnings == ["The manpower map mode needs each state's population, which this recording does not hold"]
+    let built = record.tables.domains.world.StateInfrastructure { building_type: 10, level: 1, maximum: 2 }
+    let wrong = record.tables.domains.world.StateInfrastructure { building_type: 8, level: 1, maximum: 2 }
+    let roads = MadeTable { table: .States, fields: ["infrastructure"], rows: [row(1, [nested(Option.Some(built))]), row(2, [nested(Option.Some(wrong))])] }
+    let paved = paint(.Infrastructure, [words, roads], .None)?
+    assert seen(paved.mode, 1) == (2, 0x00_007f, 255) && paved.warnings == ["The infrastructure map mode leaves 1 states unfilled: infrastructure snapshot names Town, expected infrastructure"]
+}
+
+test "occupied states and networks belong to the viewer" {
+    let states = MadeTable { table: .States, fields: ["controller"], rows: [row(1, [.Number(1)]), row(2, [.Number(2)]), row(3, [.Number(3)]), row(4, [.Number(1)])] }
+    let levels = MadeTable { table: .StateResistance, fields: ["country", "level", "compliance"], rows: [row(1, [.Number(2), .Number(100_000), .Number(0)])] }
+    let held = paint(.Resistance, [states.clone(), levels], .None)?
+    assert held.constants[1] == .Some([0.0f32, 10.0f32]) && held.mode.thickness == .Some(13.0f32) && held.quiet is .None && seen(held.mode, 1) == (2, 0x00_00ff, 255) && seen(held.mode, 2).0 == 0
+    assert held.warnings == ["The resistance map mode leaves 1 controlled states unfilled without a StateResistance row", "The resistance map mode shows the recording's sampled StateResistance values"]
+    let calm = MadeTable { table: .StateResistance, fields: ["country", "level", "compliance"], rows: [row(1, [.Number(0), .Number(0), .Number(0)]), row(4, [.Number(0), .Number(0), .Number(0)])] }
+    let quiet = paint(.Compliance, [states.clone(), calm], .None)?
+    assert quiet.quiet == .Some(Quiet.Occupies(11)) && seen(quiet.mode, 4) == (5, 0xff_0000, 255)
+
+    // The owner stands in the upper half of the key, then the country with the network, then the state.
+    let network = MadeTable { table: .IntelNetworks, fields: ["local_strength_raw", "local_quiet"], rows: [
+        (record.file.Key { high: 1, low: 2u64 << 32 | 2 }, [.Number(10_000_000), .Number(0)]), (record.file.Key { high: 1, low: 2u64 << 32 | 3 }, [.Number(10_000_000), .Number(0)])
+        (record.file.Key { high: 1, low: 2u64 << 32 | 77 }, [.Number(10_000_000), .Number(0)]), (record.file.Key { high: 3, low: 2u64 << 32 | 1 }, [.Number(10_000_000), .Number(0)])
+    ] }
+    let spied = paint(.Operatives, [states.clone(), network], .None)?
+    assert seen(spied.mode, 2) == (3, 0x00_00ff, 255) && seen(spied.mode, 3).0 == 0 && spied.quiet is .None
+    assert spied.warnings == ["The operatives map mode leaves 1 network states unfilled that are not recorded states"]
+    assert paint(.Operatives, [states], .None)?.quiet == .Some(Quiet.Networks(11))
+}
+
+test "the air over a region goes to who has more in it" {
+    for (score, color) in [
+        (AirScore { friendly: 0, enemy: 0, our_missions: 0, their_missions: 0 }, 3u64), (AirScore { friendly: 0, enemy: 0, our_missions: 2, their_missions: 1 }, 1), (AirScore { friendly: 0, enemy: 0, our_missions: 0, their_missions: 1 }, 0)
+        (AirScore { friendly: 61, enemy: 39, our_missions: 0, their_missions: 0 }, 1), (AirScore { friendly: 50, enemy: 50, our_missions: 0, their_missions: 0 }, 2), (AirScore { friendly: 39, enemy: 61, our_missions: 0, their_missions: 0 }, 0)
+        (AirScore { friendly: 5, enemy: -5, our_missions: 0, their_missions: 0 }, 1)
+    ] { assert score.color(true)? == color }
+    assert AirScore { friendly: 0, enemy: 0, our_missions: 2, their_missions: 0 }.color(false)? == 3
+    let scores = MadeTable { table: .RaidAirScores, fields: ["friendly", "enemy", "friendly_missions", "enemy_missions"], rows: [
+        row(1u64 << 32 | 10, [.Number(9), .Number(1), .Number(0), .Number(0)]), row(1u64 << 32 | 20, [.Number(0), .Number(0), .Number(3), .Number(0)])
+    ] }
+    let sky = paint(.StrategicAir, [scores.clone()], .None)?
+    // The land has air over it too. Nobody recorded how many states we own, which only the second region asks for.
+    assert sky.channels == [record.derive.Source.Strategic, record.derive.Source.Empty] && seen(sky.strategic, 1) == (11, 0x00_ff00, 255) && seen(sky.strategic, 5) == (21, 0x30_2010, 0) && seen(sky.strategic, 6) == (31, 0, 127)
+    assert sky.warnings == ["Air map mode: 1 strategic-region colours withheld: viewing country's owned-state count is absent"]
+    let owned = MadeTable { table: .CountryCounterInputs, fields: ["owned_state_count"], rows: [row(1, [.Number(4)])] }
+    let wars = MadeTable { table: .WarRelations, rows: [row(1u64 << 32 | 2, [])] }
+    let fighting = paint(.StrategicAir, [scores.clone(), owned.clone(), wars], .None)?
+    let peaceful = paint(.StrategicAir, [scores, owned], .None)?
+    assert seen(fighting.strategic, 5) == (21, 0x00_ff00, 255) && seen(peaceful.strategic, 5) == (21, 0, 127)
+    let lost = MadeTable { table: .RaidAirScores, standing: .Unavailable { reason: "torn" } }
+    assert paint(.StrategicAir, [lost], .None)?.warnings == ["Air map mode: 3 strategic-region colours withheld: hour 1200 RaidAirScores is unavailable: torn"]
+}
+
+test "what a script paints is laid by the number of its area" {
+    let made = made_countries()
+    made.push(made_provinces(PLAIN_LAND))
+    let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let (territory, dominance, painting, modes) = (Territory.nothing(), Dominance.nothing(), Painting.nothing(), made_modes())
+    territory.read(hour, viewer, made_land())?
+    let style = record.derive.Style { color: [1, 2, 3, 4], pulse: true, fill: 0.5f32 }
+    let layer = record.derive.ModeLayer { region_of: [0, 7, 7, 9, 0, 0, 0, 0], styles: [record.derive.StyleOf { key: 7, style }], thickness: .None, gradient: .Some(244), channel: [1.5f32, 2.5f32] }
+    let draw = record.derive.Draw { channels: [record.derive.Source.Mode, record.derive.Source.Country], strategic: .None, country: .None, layer: .Some(layer), second: .None, political: [1.0f32, 2.0f32] }
+    painting.take_script(record.derive.ModeFill { draw, warnings: ["said"], colour: .None }, PaintGiven { hour, viewer, territory, dominance, modes })
+    assert seen(painting.mode, 1) == (7, 0x03_0201, 4) && seen(painting.mode, 2).0 == 7 && seen(painting.mode, 3).0 == 0 && painting.mode.areas[1].pulses && painting.mode.areas[1].attributes == 0x01f4_0000
+    assert seen(painting.country, 1).0 == 12 && painting.constants == [.Some([1.5f32, 2.5f32]), .Some([1.0f32, 2.0f32])] && painting.warnings[painting.warnings.len() - 1] == "said"
+}

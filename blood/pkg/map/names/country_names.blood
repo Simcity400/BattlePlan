@@ -27,6 +27,8 @@ struct CountryNames {
     priv naming: record.derive.names.NamingOperands
     /// Whether the country without a number has the name that was recorded for it. The plain map does not read it, as in the Rust app.
     priv with_reserved: bool
+    /// What the cells were read from. While it is the same nobody's name can be another one. None before the first time.
+    priv since: Option<NamesSince>
     /// How many texts were worked out so far.
     priv settled: u64
     /// Slot, number and row of every country that is there, sorted.
@@ -37,6 +39,19 @@ struct CountryNames {
     priv values: Vec<i64>
     priv facts: Vec<u8>
     priv room: Vec<u8>
+}
+
+/// When each table that names are made of changed last, none for one that was not read, and which numbers stood for which slots.
+@derive(Copy, Eq)
+priv struct NamesSince {
+    countries: Option<map.hour.LastChange>
+    appearance: Option<map.hour.LastChange>
+    politics: Option<map.hour.LastChange>
+    parties: Option<map.hour.LastChange>
+    autonomy: Option<map.hour.LastChange>
+    reserved: Option<map.hour.LastChange>
+    are_whole: [bool; 4]
+    viewer: u64
 }
 
 struct NamedCountry {
@@ -72,7 +87,7 @@ priv const RESERVED_BUILT: map.hour.NumberColumn = map.hour.number(.ReservedCoun
 priv const UNREAD_RESERVED: str = "country slot zero's reserved naming operands are not read by the names layer"
 
 fn CountryNames.new() -> CountryNames {
-    CountryNames { countries: [], naming: record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }, with_reserved: false, settled: 0, told: [], changed: [], rows: [], values: [], facts: [], room: [] }
+    CountryNames { countries: [], naming: record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }, with_reserved: false, since: .None, settled: 0, told: [], changed: [], rows: [], values: [], facts: [], room: [] }
 }
 
 /// A table without which the map cannot be drawn at all.
@@ -113,6 +128,26 @@ priv fn bytes_in(table: Option<map.hour.TableAt>, column: map.hour.ByteColumn, r
     if inside(table) is .Some(own) { (own.bytes(column)?.value(row, mut room) ?? []).to_vec() } else { [] }
 }
 
+/// When these columns of a table changed last. None for a table that was not read.
+priv fn since_of(table: Option<map.hour.TableAt>, columns: [record.file.Column]) -> Option<map.hour.LastChange> fails { map.hour.Withheld } { if inside(table) is .Some(own) { own.last_change(columns)? } else { .None } }
+
+/// What the names of the hour are read from. None when nobody can say whether it is as before.
+priv fn NameTables.since(tables: NameTables, hour: map.hour.Hour, countries: map.hour.TableAt, viewer: map.reads.Viewer, with_reserved: bool) -> Option<NamesSince> fails { map.hour.Withheld } {
+    let own = countries.last_change([COUNTRY_SLOT.column, COUNTRY_TAG.column])?
+    if own is .None { return .None }
+    let reserved: Option<map.hour.LastChange> = .None
+    if with_reserved {
+        // Why it is missing is told in the name, so a table that is not whole is read at every hour.
+        if hour.seen(.ReservedCountryNaming)? != .Complete { return .None }
+        reserved = hour.known(.ReservedCountryNaming)?.last_change([RESERVED_TAG.column, RESERVED_NAME_TAG.column, RESERVED_COSMETIC.column, RESERVED_LEADER.column, RESERVED_GROUP.column, RESERVED_OVERLORD.column, RESERVED_AUTONOMY.column, RESERVED_BUILT.column])?
+    }
+    .Some(NamesSince {
+        countries: own, reserved, are_whole: tables.are_whole, viewer: viewer.version
+        appearance: since_of(tables.appearance, [NAME_TAG.column, COSMETIC_TAG.column, LEADER_IDEOLOGY.column, OVERLORD.column])?, politics: since_of(tables.politics, [RULING_PARTY.column])?
+        parties: since_of(tables.parties, [PARTY_TOKEN.column])?, autonomy: since_of(tables.autonomy, [AUTONOMY.column])?
+    })
+}
+
 /// Reads the hour. `is_new` when the recording or the game's texts are others than the last time.
 fn CountryNames.read(mut names: CountryNames, hour: map.hour.Hour, viewer: map.reads.Viewer, with_reserved: bool, is_new: bool) fails { map.hour.Withheld } {
     if is_new || with_reserved != names.with_reserved {
@@ -120,9 +155,14 @@ fn CountryNames.read(mut names: CountryNames, hour: map.hour.Hour, viewer: map.r
         names.naming.by_slot = std.BTreeMap.new()
         names.naming.reserved_built = .None
         names.with_reserved = with_reserved
+        names.since = .None
     }
     let countries = core_table(hour, .Countries)?
     let tables = NameTables.of(hour)?
+    let since = tables.since(hour, countries, viewer, with_reserved)?
+    // In most hours only provinces change hands.
+    if since is .Some(_) && since == names.since { return }
+    names.since = .None
     names.changed.clear()
     names.list(countries)?
     let tags = countries.bytes(COUNTRY_TAG)?
@@ -138,8 +178,8 @@ fn CountryNames.read(mut names: CountryNames, hour: map.hour.Hour, viewer: map.r
         names.changed.push(slot)
     }
     if with_reserved { names.read_reserved(hour, tags, viewer)? } else if names.naming.by_slot.get_view(0) is .None { names.naming.by_slot.insert(0, .Err(record.Invalid { why: UNREAD_RESERVED })) }
-    if names.changed.is_empty() { return }
-    for at in 0..names.countries.len() { if !names.countries[at].is_stale && names.reaches_changed(names.countries[at].slot) { names.countries[at].is_stale = true } }
+    if !names.changed.is_empty() { for at in 0..names.countries.len() { if !names.countries[at].is_stale && names.reaches_changed(names.countries[at].slot) { names.countries[at].is_stale = true } } }
+    names.since = since
 }
 
 /// Which slots have a country. Those that came or went count as changed.

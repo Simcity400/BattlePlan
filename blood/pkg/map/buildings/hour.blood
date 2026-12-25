@@ -13,34 +13,121 @@ pub struct BuildingRow {
     pub is_known: Option<bool>
 }
 
+/// What is built on a lot, and at which hour, counted by `BuildingsHour.turn`. A row of another hour is not there.
+@derive(Copy)
+priv struct BuiltLot { turn: u32, row: BuildingRow }
+
 /// The hour as `Buildings.at` reads it. It is filled from the start for each hour and keeps its room.
 pub struct BuildingsHour {
     /// Whether NavalBases is whole. Without it nobody can tell whether a supply hub is drawn as a port.
     pub ports_are_whole: bool = false
+    turn: u32 = 0
+    lots: Vec<BuiltLot> = []
+    /// Why rows are not drawn, and how many.
+    refused: Vec<(str, u64)> = []
+    /// By place in `Buildings.provinces` what is seen there: `FOG_KNOWN` and the two behind it.
+    fog: Vec<u8> = []
+    /// By province the last hour at which it had a port.
+    ports: Vec<u32> = []
+    /// By place in `Buildings.harbour_seas`: whether a harbour lies there.
+    harbours: Vec<Option<bool>> = []
+    /// By province its state, and by state and by province how its town buildings stand at the least.
+    states: Vec<u32> = []
+    state_health: Vec<i64> = []
+    province_health: Vec<i64> = []
+    /// Why nobody can tell how the towns stand.
+    no_towns: Option<str> = .None
 }
+
+/// That the byte of the fog is known, and whether buildings and floating harbours are seen under it.
+const FOG_KNOWN: u8 = 1
+const FOG_SHOWS: u8 = 2
+const FOG_SHOWS_HARBOURS: u8 = 4
+/// From which byte of the fog on a floating harbour is seen.
+priv const HARBOUR_VISIBILITY: u8 = 0x96
 
 pub fn BuildingsHour.nothing() -> BuildingsHour { BuildingsHour {} }
 
 /// Begins an hour: nothing is built, nothing is seen, no harbour lies anywhere.
-pub fn BuildingsHour.begin(mut hour: BuildingsHour, buildings: Buildings) { sys.missing() }
+pub fn BuildingsHour.begin(mut hour: BuildingsHour, buildings: Buildings) {
+    hour.turn = std.num.max(hour.turn.wrapping_add(1), 1)
+    hour.ports_are_whole = false
+    if hour.lots.len() != buildings.lot_count.to_u64() {
+        hour.lots = Vec.filled(buildings.lot_count.to_u64(), BuiltLot { turn: 0, row: BuildingRow { token: 0, level: 0, healthy_level: 0, partial_health: 0, is_known: .None } })
+    }
+    hour.refused.clear()
+    fill(mut hour.fog, buildings.watched.len(), 0u8)
+    fill(mut hour.harbours, buildings.seas.len(), Option<bool>.None)
+    hour.states.clear()
+    hour.state_health.clear()
+    hour.province_health.clear()
+    hour.no_towns = .None
+}
+
+/// Makes a list as long as asked, of one value.
+priv fn fill<T: std.Copy>(mut list: Vec<T>, count: u64, value: T) {
+    if list.len() != count {
+        list = Vec.filled(count, value.clone())
+        return
+    }
+    for at in 0..count { list[at] = value.clone() }
+}
 
 /// Gives what is built on a lot (`Buildings.lot`). Where two rows fall on one lot, that with the higher `token` counts, in whatever order
 /// they come. Give a row of which some value was not recorded with level 0: nothing stands there then, and it still hides the row with
 /// the lower token, as in the Rust app.
-pub fn BuildingsHour.build(mut hour: BuildingsHour, lot: u32, row: BuildingRow) { sys.missing() }
+pub fn BuildingsHour.build(mut hour: BuildingsHour, lot: u32, row: BuildingRow) {
+    let held = hour.lots[lot.to_u64()]
+    if held.turn == hour.turn && held.row.token >= row.token { return }
+    hour.lots[lot.to_u64()] = BuiltLot { turn: hour.turn, row }
+}
+
+/// What stands on a lot, or none where nothing does.
+fn BuildingsHour.built(hour: BuildingsHour, lot: u32) -> Option<BuildingRow> {
+    if lot.to_u64() >= hour.lots.len() { return .None }
+    let held = hour.lots[lot.to_u64()]
+    if held.turn == hour.turn && held.row.level > 0 { .Some(held.row) } else { .None }
+}
 
 /// Counts a row whose word stands for no kind. `why` comes from `Buildings.kind_of`.
-pub fn BuildingsHour.refuse(mut hour: BuildingsHour, why: str, rows: u64) { sys.missing() }
+pub fn BuildingsHour.refuse(mut hour: BuildingsHour, why: str, rows: u64) {
+    for at in 0..hour.refused.len() {
+        if hour.refused[at].0 != why { continue }
+        let before = hour.refused[at].1
+        hour.refused[at] = (why.clone(), before + rows)
+        return
+    }
+    hour.refused.push((why.clone(), rows))
+}
 
 /// Says how well the viewing country sees the province at place `at` of `Buildings.provinces`: the byte of its fog, or none when nobody
 /// can tell. Without fog of war it is 255.
-pub fn BuildingsHour.see(mut hour: BuildingsHour, at: u64, byte: Option<u8>) { sys.missing() }
+pub fn BuildingsHour.see(mut hour: BuildingsHour, at: u64, byte: Option<u8>) {
+    let .Some(own) = byte else {
+        hour.fog[at] = 0
+        return
+    }
+    hour.fog[at] = FOG_KNOWN | (if own >= map.base.sight.MAP_OBJECT_VISIBILITY { FOG_SHOWS } else { 0 }) | (if own >= HARBOUR_VISIBILITY { FOG_SHOWS_HARBOURS } else { 0 })
+}
+
+/// What is seen at a place of `Buildings.provinces`, 0 when nobody can tell.
+fn BuildingsHour.sight(hour: BuildingsHour, at: u32) -> u8 { if at.to_u64() < hour.fog.len() { hour.fog[at.to_u64()] } else { 0 } }
+
+/// Whether a harbour lies at a place of `Buildings.harbour_seas`.
+fn BuildingsHour.deployed(hour: BuildingsHour, at: u32) -> Option<bool> { if at.to_u64() < hour.harbours.len() { hour.harbours[at.to_u64()] } else { .None } }
 
 /// Names a province with a row in NavalBases.
-pub fn BuildingsHour.port(mut hour: BuildingsHour, province: u32) { sys.missing() }
+pub fn BuildingsHour.port(mut hour: BuildingsHour, province: u32) {
+    // The game's numbers of provinces end at 65,535; a larger one lies nowhere.
+    if province > 65535 { return }
+    while hour.ports.len() <= province.to_u64() { hour.ports.push(0) }
+    hour.ports[province.to_u64()] = hour.turn
+}
+
+fn BuildingsHour.has_port(hour: BuildingsHour, province: u32) -> bool { province.to_u64() < hour.ports.len() && hour.ports[province.to_u64()] == hour.turn }
 
 /// Says whether a harbour lies at the sea at place `at` of `Buildings.harbour_seas`, none when nobody can tell.
-pub fn BuildingsHour.harbour(mut hour: BuildingsHour, at: u64, lies_there: Option<bool>) { sys.missing() }
+pub fn BuildingsHour.harbour(mut hour: BuildingsHour, at: u64, lies_there: Option<bool>) { hour.harbours[at] = lies_there }
 
 /// How the houses of a province stand.
 @derive(Copy, Eq)
@@ -54,14 +141,74 @@ pub enum TownHealth {
 }
 
 pub const NO_ROW: u32 = 0xffffffff
+priv const WHOLE_TOWN: i64 = 100000
 
 /// Ends the hour: works out how the towns stand. `states` is by province its state, `NO_ROW` where Provinces has no row. `refused` says
 /// why nobody can tell, in the Rust app's words, or is none.
 ///
-/// A frame: two looks for each province, some 13,400.
-pub fn BuildingsHour.finish(mut hour: BuildingsHour, buildings: Buildings, states: [u32], refused: Option<str>) { sys.missing() }
+/// A frame: a look at each lot of the two kinds that towns go by, some thousand, and the list of states once.
+pub fn BuildingsHour.finish(mut hour: BuildingsHour, buildings: Buildings, states: [u32], refused: Option<str>) {
+    map.base.put_words(mut hour.states, states)
+    hour.no_towns = refused.clone()
+    match buildings.town_kinds {
+        .Err(why) => { if refused is .None { hour.no_towns = .Some(why.clone()) } }
+        .Ok(kinds) => { for kind in kinds { hour.take_least(buildings.lots[kind.to_u64()], buildings.kinds[kind.to_u64()].provincial()) } }
+    }
+}
 
-pub fn BuildingsHour.town(hour: BuildingsHour, province: u32) -> TownHealth { sys.missing() }
+/// Notes how the buildings of a kind stand where they stand worse than those of another.
+priv fn BuildingsHour.take_least(mut hour: BuildingsHour, lots: [u32], is_provincial: bool) {
+    for location in 0..lots.len() {
+        let .Some(row) = hour.built(lots[location]) else { continue }
+        let health = average_health(row.level, row.healthy_level, row.partial_health)
+        if is_provincial { lower(mut hour.province_health, location, health) } else { lower(mut hour.state_health, location, health) }
+    }
+}
+priv fn lower(mut list: Vec<i64>, at: u64, health: i64) {
+    while list.len() <= at { list.push(WHOLE_TOWN) }
+    list[at] = std.num.min(list[at], health)
+}
+priv fn health_in(list: Vec<i64>, at: u32) -> i64 { if at.to_u64() < list.len() { list[at.to_u64()] } else { WHOLE_TOWN } }
+
+pub fn BuildingsHour.town(hour: BuildingsHour, province: u32) -> TownHealth {
+    if hour.no_towns is .Some(_) || province.to_u64() >= hour.states.len() { return .Unknown }
+    let state = hour.states[province.to_u64()]
+    if state == NO_ROW { return .Unknown }
+    if state == 0 { return .Stateless }
+    .At(std.num.min(health_in(hour.state_health, state), health_in(hour.province_health, province)))
+}
+
+/// Whether the game takes an amount for a sign that something failed.
+priv fn is_no_amount(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd }
+
+/// How whole the levels of a building are on average, 100,000 for all of them.
+fn average_health(level: i16, healthy_level: i16, partial_health: i64) -> i64 {
+    if level == 0 { return 0 }
+    if level == healthy_level { return WHOLE_TOWN }
+    let partial: i64 = if is_no_amount(partial_health) { 0xffff_ffff } else { partial_health.wrapping_mul(100000) / 10000000 }
+    let total = partial.wrapping_add(healthy_level.to_i64() * 100000)
+    if is_no_amount(total) { 0xffff_ffff } else { total.wrapping_mul(100000) / (level.to_i64() * 100000) }
+}
 
 /// What a person should hear, in the Rust app's words and order. For the report, never for a picture.
-pub fn BuildingsHour.told(hour: BuildingsHour, buildings: Buildings) -> Vec<str> { sys.missing() }
+pub fn BuildingsHour.told(hour: BuildingsHour, buildings: Buildings) -> Vec<str> {
+    let out: Vec<str> = []
+    let refused = hour.refused.clone()
+    refused.sort_by { a, b => a.0.cmp(b.0) }
+    for (why, count) in refused { out.push("Map buildings: $count rows not drawn, refused type token: $why.") }
+    if hour.no_towns is .Some(why) {
+        let recorded: u64 = 0
+        for state in hour.states { if state != NO_ROW { recorded += 1 } }
+        out.push("City sprawl: particle states refused ($recorded recorded provinces): $why.")
+    }
+    let (unseen, unsure): (u64, u64) = (0, 0)
+    for at in buildings.ordinary..buildings.stands.len() {
+        let stand: view Stand = buildings.stands[at]
+        if stand.sea == NO_ROW { continue }
+        let fog = hour.sight(stand.watched)
+        if fog & FOG_KNOWN == 0 { unseen += 1 } else if fog & FOG_SHOWS_HARBOURS != 0 && hour.deployed(stand.sea) is .None { unsure += 1 }
+    }
+    if unsure > 0 { out.push("Map buildings: $unsure floating harbours not drawn: the controller's floating-harbour deployment is unknown.") }
+    if unseen > 0 { out.push("Map buildings: $unseen floating harbours not drawn: the fog byte of the harbour's sea province is unknown.") }
+    out
+}

@@ -8,25 +8,24 @@
 /// match view_.go(given, source, turn, mut card, mut ring)? {
 ///     .Same => {}
 ///     .Draw | .Half(_) => {
-///         // the interface is laid out here while other threads write the ground down
-///         let _ = view_.draw(given, source, card, mut ring) { shown => counters.lay(shown) }?
+///         // the interface is laid out here while another thread writes the ground down
+///         let _ = view_.draw(given, source, card, mut ring) { shown, mut glides => counters.lay(shown, mut glides) }?
 ///         view_.hand_over(mut pieces, mut work)                    // before the window's own commands
 ///     }
 /// }
 /// // in the pass of the window's picture
-/// view_.paint(mut pass, [0, 0], [0, 0, width, height], [width, height])
+/// view_.paint(given.world, mut pass, [0, 0], [0, 0, width, height], [width, height])
 /// painter.paint(mut pass, ..)
 /// // behind it
 /// view_.sent(sent)                                                 // or `view_.lost()` when nothing reached the card
 /// let _ = view_.finish_ahead(given, card)?                         // while the time stands still
 /// ```
 ///
-/// **The limit of a drag's step is 4 ms at the 95th percentile, processor and card together, whatever the hour.** Far from the ground the view
-/// shares it out so: `go` 1.05 ms (light and input 0.10, columns 0.15, layers with colours, cells and lines 0.50, writing and sending the first half
-/// 0.30), the card 0.50 for the colours and 0.70 for the rest of that half, `draw` beside it, the second half 0.20, the last signal 0.25. Near the
-/// ground there is one send, and `go` lasts up to 1.5 ms on 4 cores.
+/// **The limit of a drag's step is 4 ms at the 95th percentile, processor and card together, whatever the hour.** Far from the ground the card gets the
+/// first half of the picture, everything flat on the ground, before the layers beside it are worked out.
 ///
-/// Nothing in `go`, `draw`, `hand_over` or `paint` takes memory once the lists have grown.
+/// `go` says who stands where and what glides, `draw` only writes that down: so whoever lays the interface out meanwhile has all layers, and
+/// nobody else touches the glides. Behind the first pictures neither takes memory for its lists.
 namespace map.view
 
 /// What it takes to go to an hour and draw it.
@@ -37,32 +36,174 @@ pub linear struct View {
     pub slot: HourSlot
     pub camera: map.base.Camera
     pub shape: ViewShape
-    /// One, or none while the view is away.
+    /// One, or none while the view is away. Those that wait have another quality than the pipelines that are there.
     targets: Vec<Targets>
-    passes: Vec<PassSet>
-    constants: map.base.Constants
-    writes: map.base.Writes
+    next_targets: Vec<Targets>
+    targets_taken: u64 = 0
+    /// The pipelines, and those of another quality that wait for their targets.
+    passes: PassSet
+    next_passes: Vec<PassSet>
+    figures: FiguresShown
+    hour: HourShown
+    own: OwnHeld
+    passed: PassedHours
+    texts: map.names.FloatingTexts
+    taken: Taken = Taken {}
+    glides: map.reads.routes.Glides
+    scripts: ScriptsHeld
+    /// What the camera sees. One, once there was a picture.
+    sight: Vec<Sight> = []
+    now: Option<PictureNow> = .None
+    /// What the last picture was asked for. One, or none when the next one has to be drawn in any case.
+    asked: Vec<ViewAsked> = []
+    before: Option<(Clocks, Pace)> = .None
+    shown: Option<ShownHour> = .None
+    went: Went = .Anew
+    /// Whether the last picture was a step through the time: another hour than the one before, without anything between them.
+    is_dragged: bool = false
+    speeds: Option<GameSpeeds>
+    light: LightGlide = LightGlide {}
+    rate: f64 = 1.0
+    names_fade: Option<map.names.NamesFade> = .None
+    pointed_region: Option<u32> = .None
+    /// How the ground hides what stands on it from a free camera. Made for the first of them.
+    terrain: Vec<map.gui.sprites.TerrainSight> = []
+    /// One: the pictures of the lamps.
+    lamps: Vec<map.ground.LightTiles>
+    constants: map.base.Constants = map.base.Constants {}
+    writes: map.base.Writes = map.base.Writes {}
+    frames: FigureFrames = FigureFrames {}
+    cast_held: CastHeld = CastHeld {}
+    /// Goes up whenever the picture of what lies in shadow is another one, for the sea bed shows it.
+    shadows_drawn: u64 = 0
+    was_shadowed: bool = false
+    /// Whether the one texel of a place in full light was written.
+    is_lit: bool = false
+    key: ListKey = ListKey { half: .Whole }
+    /// The key of the first half that was sent last.
+    first_key: Option<ListKey> = .None
+    /// Commands that were finished while nobody waited (`keys_ahead`), and room for putting them into another order.
+    ahead: Vec<AheadList>
+    ahead_room: Vec<AheadList>
     /// What was written down for the picture that is not sent yet.
     pieces: Vec<wgpu.Piece>
     work: Vec<wgpu.CommandBuffer>
+    work_room: Vec<wgpu.CommandBuffer>
+    due: Option<f32> = .None
+    /// Whether `draw` has written down what `go` found out. Until then the picture on the card is an old one, or half of one.
+    is_drawn: bool = false
+    told_counts: ViewCounted = ViewCounted {}
+}
+
+/// What decides about a picture, worked out once by `go`.
+@derive(Copy)
+struct PictureNow {
+    times: Times
+    /// The same for what stands on the ground: behind a jump all of it stands where it ends up, also while the campaign plays.
+    moved: Times
+    shows: Shows
+    light: DayNight
+    /// Whether the light is still on its way to that of the hour.
+    light_moves: bool
+    interface: bool
+    /// Whether something casts shadows here, whether the ground is drawn with them or with the fog of war, and the light's matrices.
+    casts: bool
+    receives: bool
+    shadows: Option<map.ground.Shadows>
+    /// Whether the first half is with the card already.
+    is_halved: bool
+    shows_radar: bool
+    names: map.names.RegionNames
+}
+
+/// What a picture was asked for, to see whether the next one is the same.
+struct ViewAsked {
+    hour: i32
+    fraction: f32
+    line: u64
+    recording: u64
+    past: [u64; 4]
+    scripts: u64
+    world: u64
+    camera: map.base.Camera
+    size: [u32; 2]
+    options: map.layers.run.MapOptions
+    interface: bool
+    radar: bool
+    leave_out: LeaveOut
+    target: Option<map.base.Placement>
+    person: Option<PersonFigure>
 }
 
 /// Takes the pipelines for the parts of the first picture (`PassSet.open`) and makes the targets. `format` is that of the picture which `paint`
-/// draws into. A few ms: do it beside the pictures.
-pub fn View.open(card: wgpu.Card, given: MapGiven, history: map.hour.History, camera: map.base.Camera, shape: ViewShape, format: wgpu.TextureFormat, move first: PassSet) -> View needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let PassSet { .. } = move first
-    sys.missing()
+/// draws into, and `first` has to be of the shape's quality. A few ms: do it beside the pictures.
+pub fn View.open(card: wgpu.Card, given: MapGiven, history: map.hour.History, camera: map.base.Camera, shape: ViewShape, format: wgpu.TextureFormat, move first: PassSet) -> View needs { map.world.Loading } fails { wgpu.CardFault } {
+    let _ = format
+    let made = try Targets.open(card, shape)
+    match move made {
+        .Err(fault) => {
+            first.release()
+            fail fault
+        }
+        .Ok(targets) => {
+            let lamps = try map.ground.LightTiles.open(card)
+            match move lamps {
+                .Err(fault) => {
+                    targets.release()
+                    first.release()
+                    fail fault
+                }
+                .Ok(tiles) => {
+                    let speeds = try GameSpeeds.read(given.world.basis().rules)
+                    let steps = first.steps.clone()
+                    let held = Vec.new_linear<Targets>()
+                    held.push_linear(move targets)
+                    let view_ = View {
+                        slot: HourSlot.new(history), camera, shape, targets: move held, next_targets: Vec.new_linear<Targets>(), passes: move first, next_passes: Vec.new_linear<PassSet>()
+                        figures: FiguresShown.new(), hour: HourShown.new(), own: OwnHeld.nothing(), passed: PassedHours.new(), texts: map.names.FloatingTexts.new(), glides: map.reads.routes.Glides.new(), scripts: ScriptsHeld.new()
+                        speeds: if speeds is .Ok(own) { .Some(own) } else { .None }, lamps: [tiles], ahead: Vec.new_linear<AheadList>(), ahead_room: Vec.new_linear<AheadList>()
+                        pieces: Vec.new_linear<wgpu.Piece>(), work: Vec.new_linear<wgpu.CommandBuffer>(), work_room: Vec.new_linear<wgpu.CommandBuffer>()
+                    }
+                    view_.open_models(given, card, steps)
+                    view_
+                }
+            }
+        }
+    }
+}
+
+/// The ways of all models that have pipelines in `given.passes`: of the parts among `steps`, and of units and planes.
+fn View.open_models(mut view_: View, given: MapGiven, card: wgpu.Card, steps: [map.world.Step]) needs { map.world.Loading } {
+    let opening = map.ground.Opening { card, passes: given.passes, shaders: given.shaders, basis: given.world.basis(), quality: view_.passes.quality }
+    for at in 0..FIGURE_KINDS {
+        let kind = FigureKind.of(at)
+        if kind is .Units | .Aircraft || steps.contains(kind.step()) { view_.figures.open_models(given.world, opening, kind) }
+    }
 }
 
 /// Gives everything back, whatever is still under way on the card. What was written down and not sent goes back to `ring`.
 pub fn View.close(move view_: View, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
-    let View { targets, passes, pieces, work, .. } = move view_
-    for piece in move pieces { ring.give_back(move piece) }
-    for commands in move work { commands.discard() }
-    for own in move passes { own.release() }
-    for own in move targets { own.release() }
-    sys.missing()
+    let View { targets, next_targets, passes, next_passes, figures, lamps, constants, ahead, ahead_room, pieces, work, work_room, .. } = move view_
+    pieces.drain_with { move piece => ring.give_back(move piece) }
+    work.drain_with { move commands => commands.discard() }
+    work_room.drain_with { move commands => commands.discard() }
+    ahead.drain_with { move list => list.discard() }
+    ahead_room.drain_with { move list => list.discard() }
+    figures.release()
+    for own in lamps { own.release() }
+    constants.release()
+    passes.release()
+    next_passes.drain_with { move own => own.release() }
+    targets.drain_with { move own => own.release() }
+    next_targets.drain_with { move own => own.release() }
 }
+fn AheadList.discard(move list: AheadList) needs { wgpu.Gpu } {
+    let AheadList { commands, .. } = move list
+    commands.discard()
+}
+
+/// The columns that the view reads for itself. Whoever owns `Held` has them held as well: `held.ask_own(view_.own_reads())`, whenever `version` is another one.
+pub fn View.own_reads(view_: View) -> view OwnReads from { view_ } { view_.own.reads }
 
 /// What `go` found.
 @derive(Copy, Eq)
@@ -75,125 +216,231 @@ pub enum Gone {
     Half(wgpu.Sent)
 }
 
-/// Goes to the hour, the camera and the options of `turn`. Far from the ground, when the hour is another one, it sends the first half of the
-/// picture at once: colours, snow, sea bed and everything that lies flat on the ground, so that the card works while the rest is written down.
+/// Goes to the hour, the camera and the options of `turn`. Far from the ground it sends the first half of the picture at once: colours, snow, sea bed and
+/// everything that lies flat on the ground, so that the card works while the rest is worked out.
 ///
 /// Fails for an hour outside of the line and shows what it showed. When the card fails, call `lost`, and open everything anew if `CardFault.lost`.
-pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } { sys.missing() }
-
-/// What a picture shows, for whoever lays the interface over it. More may come to it: take it apart by names only.
-@derive(Copy)
-pub struct Shown {
-    pub hour: map.hour.Hour
-    pub layers: view map.layers.run.Layers
-    pub camera: map.base.Camera
-    pub size: [u32; 2]
-    /// From the world to the picture: `Camera.view_projection`, worked out once.
-    pub matrix: [[f32; 4]; 4]
-    /// Which boxes of the ground this picture shows.
-    pub admission: view map.base.Admission
-    pub went: Went
+pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } {
+    if view_.targets.is_empty() || given.world.parts.relief.is_empty() { return .Same }
+    if view_.stands(given, source, turn) { return .Same }
+    let moment = try map.hour.Moment.of(source.line, turn.hour)
+    // Whoever asks for an hour that is not there keeps what he sees.
+    if moment is .Err(refused) { if !(refused is .Gap(_)) { fail refused.clone() } }
+    view_.drop_unsent(mut ring)
+    view_.is_drawn = false
+    let size = view_.shape.size
+    if view_.sight.is_empty() || !view_.sight[0].is_of(turn.camera, size) { view_.sight = [Sight.of(turn.camera, size)] }
+    view_.camera = turn.camera
+    let (times, shows) = (Times.of(turn, view_.before), Shows.of(turn))
+    let flat = is_flat(turn.camera, given.world.basis().limits, shows) && !view_.figures.rail_fade.shows() && !view_.figures.train_fade.shows() && view_.figures.are_quiet(view_.passes.lines, shows)
+    let is_asked_anew = view_.own.follow(turn.options, turn.marked) || !view_.is_asked_alike(given, source, turn)
+    view_.turn_slot(given, source, turn, if flat { .Front } else { .Every })?
+    let step = view_.follow_hour(source, turn, times)
+    let moved = Times { jumps: times.jumps || (step.is_other && !step.goes_on), ..times }
+    let hour = view_.slot.hour(source.held.history)
+    let read = HourGiven { world: given.world, hour, viewer: viewer_of(view_.slot), mode: turn.options.mode, marked: turn.marked }
+    let has_ring = view_.hour.outline(turn.marked)
+    let news = view_.hour.marked.follow(turn.marked)
+    if step.is_other || is_asked_anew || news.air || news.fleets || news.units { view_.hour.lay_stripes(read) }
+    take_ground(given, view_.slot, view_.hour, turn.options.mode, step, times, has_ring, mut view_.passes, mut view_.taken)
+    let (light, light_moves) = view_.light_of_hour(turn, times, shows)
+    view_.now = .Some(PictureNow {
+        times, moved, shows, light, light_moves, interface: turn.interface, casts: false, receives: false, shadows: .None, is_halved: false, shows_radar: turn.radar
+        names: region_names(given.world, turn)
+    })
+    view_.figures.fade(turn.camera, times, awaits(given.world, .Trains))
+    view_.figures.begin()
+    let sent: Option<wgpu.Sent> = .None
+    if flat {
+        view_.move_table(given, turn, moved, shows)
+        view_.begin(given, card)?
+        sent = .Some(view_.send_ground(given, mut card, mut ring)?)
+        view_.turn_slot(given, source, turn, .Beside)?
+    }
+    let beside = HourGiven { world: given.world, hour: view_.slot.hour(source.held.history), viewer: viewer_of(view_.slot), mode: turn.options.mode, marked: turn.marked }
+    if step.is_other || is_asked_anew || news.units { view_.hour.find_ways(beside) }
+    if step.is_other || is_asked_anew || news.air { view_.hour.find_flights(beside) }
+    view_.take_beside(given, source, turn, step, times, step.is_other || is_asked_anew || news.any)
+    view_.move_figures(given, source, turn, step, moved, shows)
+    if !flat { view_.move_table(given, turn, moved, shows) }
+    view_.is_dragged = times.jumps && step.is_other && view_.shown is .Some(_)
+    view_.shown = view_.slot.shown
+    view_.before = .Some((turn.clocks, turn.pace))
+    view_.note_asked(given, source, turn)
+    if sent is .Some(own) { .Half(own) } else { .Draw }
 }
 
-/// Writes the rest of the picture down on other threads. `beside` runs on this one meanwhile, and its answer comes back. With lists that were
-/// finished ahead and still fit, the ground costs a copy of what is new, under 0.1 ms.
-pub fn View.draw<T>(mut view_: View, given: MapGiven, source: Source, card: wgpu.Card, mut ring: wgpu.Ring, beside: (Shown) -> T) -> T needs { ViewWork } fails { wgpu.CardFault } { sys.missing() }
-
-/// Puts what has to be sent behind these lists, for `Ring.send` or for the frame of the window. They go before the commands that paint.
-pub fn View.hand_over(mut view_: View, mut pieces: Vec<wgpu.Piece>, mut work: Vec<wgpu.CommandBuffer>) { sys.missing() }
-
-/// Draws the ground into a picture that somebody has open, `whole` large: its top left corner at `at`, and only what lies within `cut` (left, top,
-/// right, bottom). The colours are finished right here, which saves the card a whole picture. One draw. It leaves the pass with a pipeline, groups
-/// and a cut of its own: set yours anew. The viewport is that of the whole picture again.
-///
-/// `at` and the window's picture have no part in what the pixels are: the same view has the same ones everywhere.
-pub fn View.paint(view_: View, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4], whole: [u32; 2]) needs { wgpu.Gpu } { sys.missing() }
-
-/// The picture was sent. Nothing.
-pub fn View.sent(mut view_: View, sent: wgpu.Sent) { sys.missing() }
-/// It never reached the card: the next one brings everything. What was handed over is not the view's any more.
-pub fn View.lost(mut view_: View) { sys.missing() }
-
-/// Finishes the lists of the next picture while nobody waits: one for this camera with the hour standing still, and one for a step of the hour.
-/// Whether there is more to do, so call it again. Each call at most 1 ms. A list is thrown away when the camera, the size, the options, the
-/// parts of the map, a pipeline or a buffer is another one.
-pub fn View.finish_ahead(mut view_: View, given: MapGiven, card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } { sys.missing() }
-
-/// In how many seconds the picture is another one although the hour and the camera stand: 0 while something moves, none when nothing will.
-/// Nothing.
-pub fn View.next_due(view_: View) -> Option<f32> { sys.missing() }
-
-/// Everything begins at its end value with the next picture: after a pause in which nobody looked.
-pub fn View.restart(mut view_: View) { sys.missing() }
-
-// ---- Going away and coming back.
-
-/// Nobody sees the view: its targets go back to the card, 20 to 200 MB. The hour, the layers and the pipelines stay.
-pub fn View.leave(mut view_: View) needs { wgpu.Gpu } { sys.missing() }
-pub fn View.is_away(view_: View) -> bool { sys.missing() }
-/// New targets (`Targets.open`, beside the pictures): of the same shape after `leave`, or of another one when the window has another size. The next picture
-/// is drawn whole.
-pub fn View.give_targets(mut view_: View, move targets: Targets) needs { wgpu.Gpu } {
-    let Targets { .. } = move targets
-    sys.missing()
+/// Whether the picture that is there is the one that is asked for: nothing is another one, and nothing would have moved by now.
+priv fn View.stands(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
+    if !view_.is_drawn || view_.shown is .None || !view_.is_asked_alike(given, source, turn) || !view_.hour.is_for(turn.marked) { return false }
+    let asked: view ViewAsked = view_.asked[0]
+    if asked.hour != turn.hour || asked.fraction != turn.fraction || asked.camera != turn.camera || asked.person != turn.person { return false }
+    let .Some((clocks, pace)) = view_.before else { return false }
+    if pace.jumps() != turn.pace.jumps() || turn.pace is .Film { .. } { return false }
+    let (ambient, gliding) = (turn.clocks.ambient - clocks.ambient, turn.clocks.gliding - clocks.gliding)
+    if ambient < 0.0f32 || gliding < 0.0f32 { return false }
+    if ambient == 0.0f32 && gliding == 0.0f32 { return true }
+    if view_.due is .Some(seconds) { ambient.max(gliding) < seconds } else { true }
 }
 
-/// Which parts of the still map the view has no pipelines for in this shape, although they have arrived. Empty when all is there. Nothing.
-pub fn View.lacks(view_: View, world: map.world.World, shape: ViewShape) -> Vec<map.world.Step> { sys.missing() }
-/// Takes them in between two pictures. Those of another quality replace the old ones.
-pub fn View.take(mut view_: View, move made: PassSet) needs { wgpu.Gpu } {
-    let PassSet { .. } = move made
-    sys.missing()
+/// Whether everything but the hour, the camera, the clocks, the person's own figure and what is marked is as in the picture before.
+priv fn View.is_asked_alike(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
+    if view_.asked.len() != 1 { return false }
+    let asked: view ViewAsked = view_.asked[0]
+    asked.line == source.line.id && asked.recording == source.held.history.stamp && asked.past == past_versions(source) && asked.scripts == view_.scripts.version && asked.world == given.world.version() && asked.size == view_.shape.size && asked.interface == turn.interface && asked.radar == turn.radar && asked.leave_out == turn.leave_out && asked.target == turn.target && asked.options == turn.options
 }
 
-// ---- Questions.
-
-/// A place on the ground, and whose it is.
-@derive(Copy, Eq)
-pub struct GroundHit { pub point: [f32; 3], pub province: Option<u32> }
-
-/// What lies under a point of the picture as it was drawn last. None beside the map. Under 10 us.
-pub fn View.pick(view_: View, world: map.world.World, at: [f32; 2]) -> Option<GroundHit> needs { sys.maths.C } { sys.missing() }
-
-/// Who makes a sound. The number stays the same as long as it is the same sound of the same thing.
-@derive(Copy, Eq)
-pub enum SoundMaker { Model(u64), Weather(u64) }
-
-@derive(Copy, Eq)
-pub struct ViewSound {
-    pub maker: SoundMaker
-    pub position: [f32; 3]
-    /// Seconds since it began.
-    pub age: f32
-    pub in_combat: bool
+priv fn past_versions(source: Source) -> [u64; 4] {
+    let past: view HeldPast = source.held.past
+    [past.marks.version, past.rosters.version, past.straits.version, past.raids.version]
 }
 
-/// Tells every sound that the picture's figures and weather make now, with its name in the game's files, for `media.sound.Line.event`. Those of battles
-/// come from the layer of sounds. Once a picture; some ns for each.
-pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSound) -> ()) { sys.missing() }
-
-/// What the last picture took, for reports and comparisons.
-@derive(Copy, Eq)
-pub struct ViewCounted {
-    pub draws: u64
-    pub triangles: u64
-    pub bytes_written: u64
-    /// How many layers were built, and how many pipelines and lists.
-    pub layers_built: u64
-    pub pipelines_made: u64
-    /// Whether the lists that were finished ahead did fit.
-    pub was_ahead: bool
+priv fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn) {
+    if !view_.is_asked_alike(given, source, turn) {
+        view_.asked = [ViewAsked {
+            hour: turn.hour, fraction: turn.fraction, line: source.line.id, recording: source.held.history.stamp, past: past_versions(source), scripts: view_.scripts.version, world: given.world.version()
+            camera: turn.camera, size: view_.shape.size, options: turn.options.to_owned(), interface: turn.interface, radar: turn.radar, leave_out: turn.leave_out, target: turn.target, person: turn.person
+        }]
+        return
+    }
+    view_.asked[0].hour = turn.hour
+    view_.asked[0].fraction = turn.fraction
+    view_.asked[0].camera = turn.camera
+    view_.asked[0].person = turn.person
 }
-pub fn View.counted(view_: View) -> ViewCounted { sys.missing() }
 
-/// What a person should know about the picture: passes that are left out, in the app's words and order. It makes texts: not in a frame.
-pub fn View.told(view_: View, world: map.world.World) -> Vec<str> { sys.missing() }
+/// Whether a part of the still map is still being read.
+priv fn awaits(world: map.world.World, step: map.world.Step) -> bool { !world.parts.holds(step) && world.parts.faults[step.index()] is .None }
 
-/// What the view takes on the card.
-pub fn View.bytes(view_: View) -> u64 { sys.missing() }
+fn viewer_of(slot: HourSlot) -> Option<view map.reads.Viewer> from { slot } { if slot.out(.Viewer) is .Some(out) { .Some(out.viewer[0]) } else { .None } }
 
-/// The finished ground, four bytes a pixel in the order red, green, blue, alpha, the top row first. It waits for the card: for films of one picture and
-/// comparisons.
-pub fn View.read(view_: View, mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
-/// The scene before its colours are finished, eight bytes a pixel (Rgba16Float) in the size of the world.
-pub fn View.read_scene(view_: View, mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+/// Regions of the air and of the sea show their names only under the pointer, unless the player's game shows all of them (app.rs, `show_all_names`).
+priv fn region_names(world: map.world.World, turn: ViewTurn) -> map.names.RegionNames {
+    let has_regions = turn.options.mode.is(.StrategicAir) || turn.options.mode.is(.StrategicNavy)
+    if world.basis().settings.strategic_names || !has_regions { .All } else { .Around(turn.marked.pointed_province) }
+}
+
+/// Has the layers of the hour made, a part of them or all.
+priv fn View.turn_slot(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, part: map.layers.run.Part) needs { ViewWork } fails { map.hour.NoHour } {
+    let moment = try map.hour.Moment.of(source.line, turn.hour)
+    let at: Option<record.file.RunHour> = if moment is .Ok(own) { .Some(own.at) } else { .None }
+    let camera = map.layers.run.Heights { height: turn.camera.height, target: if turn.target is .Some(place) { .Some(place.height) } else { .None } }
+    let ask = HourAsk {
+        options: turn.options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), scripts: view_.scripts.given(given, at), scripts_version: view_.scripts.version, campaign: view_.scripts.campaign(given), raid_offers: .Some(view_.scripts.offers)
+    }
+    view_.slot.turn(source, turn.hour, ask, part)?
+}
+
+/// How the hour that the slot shows now follows the one that the view showed.
+priv fn View.follow_hour(mut view_: View, source: Source, turn: ViewTurn, times: Times) -> HourStep {
+    let .Some(now) = view_.slot.shown else { return HourStep { is_other: true, goes_on: false, time: times.ambient } }
+    view_.went = went(view_.shown, now, times.jumps, source.line)
+    HourStep { is_other: view_.shown != .Some(now), goes_on: view_.went != .Anew, time: times.ambient }
+}
+
+/// The light of the hour. While the campaign plays it glides from hour to hour (app.rs, `frame_light`).
+priv fn View.light_of_hour(mut view_: View, turn: ViewTurn, times: Times, shows: Shows) -> (DayNight, bool) {
+    let rate = turn.pace.rate()
+    let is_shown = if view_.speeds is .Some(speeds) { speeds.shows_cycle(rate is .Some(_), rate ?? 0.0) } else { rate is .None }
+    if rate is .Some(own) && own > 0.0 { view_.rate = own }
+    let has_cycle = shows.graphics.day_night && is_shown
+    let time = times.gliding.to_f64()
+    if turn.pace is .Film { .. } {
+        let light = DayNight.within(turn.hour, turn.fraction.to_f64()).with_cycle(has_cycle)
+        view_.light.stand(turn.hour, light, time)
+        return (light, false)
+    }
+    let goal = DayNight.at(turn.hour).with_cycle(has_cycle)
+    if times.jumps {
+        view_.light.stand(turn.hour, goal, time)
+        return (goal, false)
+    }
+    let light = view_.light.go(turn.hour, goal, time, 1.0 / view_.rate)
+    (light, light.differs(goal))
+}
+
+/// Hands on what lies flat on the ground: borders, railways, snow and the fog of war.
+priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.modes.MapMode, step: HourStep, times: Times, has_ring: bool, mut passes: PassSet, mut taken: Taken) needs { std.tasks.Tasks } {
+    let (political, fills, rails) = (taken.is_new(slot, .Political), taken.is_new(slot, .ModeFills), taken.is_new(slot, .Rails))
+    if political || fills || rails || has_ring {
+        let classes: Option<view map.lines.BorderClasses> = if slot.out(.Political) is .Some(out) && mode.is(.Default) { .Some(out.political[0].classes) } else if slot.out(.ModeFills) is .Some(other) { .Some(other.mode_fills[0].classes) } else { .None }
+        let strips: Option<view map.lines.RailStrips> = if slot.out(.Rails) is .Some(out) { .Some(out.rails[0].strips) } else { .None }
+        let _ = passes.lines.take(map.lines.LinesOf.of(given.world), map.lines.LinesHour { classes, outlines: hour.outlines, strips })
+    }
+    let snow = taken.is_new(slot, .Snow)
+    for own in mut passes.snow {
+        if snow || (step.is_other && !step.goes_on) { own.take(if slot.out(.Snow) is .Some(out) { out.snow[0].hour } else { hour.no_snow }, !step.goes_on) }
+        own.advance(times.gliding)
+    }
+}
+
+/// The colours of the ground: those of the plain map or of a mode, or none.
+fn painting_of(slot: HourSlot, hour: HourShown, mode: map.modes.MapMode, has_gradient: bool) -> view map.modes.Painting from { slot, hour } {
+    if !has_gradient { return hour.no_painting }
+    if mode.is(.Default) && slot.out(.Political) is .Some(out) { return out.political[0].painting }
+    if slot.out(.ModeFills) is .Some(out) { return out.mode_fills[0].painting }
+    hour.no_painting
+}
+
+/// Hands on what stands over the ground: ribbons, arrows, texts, and the figures' hour.
+priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, has_news: bool) needs { ViewWork } {
+    let parts: view map.world.Parts = given.world.parts
+    let basis = given.world.basis()
+    let intel = view_.taken.is_new(view_.slot, .Intel)
+    if intel { for own in mut view_.passes.fog { let _ = own.take(if view_.slot.out(.Intel) is .Some(out) { .Some(out.intel[0]) } else { .None }) } }
+    let (orders, routes, raids) = (view_.taken.is_new(view_.slot, .Orders), view_.taken.is_new(view_.slot, .Convoys), view_.taken.is_new(view_.slot, .Scripts))
+    if !parts.arrows.is_empty() && (orders || routes || raids || has_news) {
+        for own in mut view_.passes.bands { own.take(view_.hour.ribbons(view_.slot), parts.arrows[0]) }
+        if view_.slot.shown is .Some(now) { for own in mut view_.passes.moving { own.take(parts.arrows[0].moving, view_.hour.ways, now, !step.goes_on, basis.heights()) } }
+    }
+    if step.is_other {
+        if view_.slot.shown is .Some(now) && passes_over(view_.shown, now, view_.went, times.jumps) && view_.shown is .Some(last) {
+            let camera = map.layers.run.Heights { height: turn.camera.height, target: .None }
+            let ask = HourAsk { options: turn.options, camera, ground: view_.sight[0].ground, world: given.world }
+            view_.passed.go_through(source, ask, last.hour, now.hour, view_.sight[0], mut view_.texts, mut view_.figures.table, times.ambient)
+        }
+        view_.take_texts(given, source, turn, step, times)
+    }
+    view_.figures.take(given.world, view_.slot, step, raids, mut view_.taken)
+}
+
+/// Hands the texts of the hour on. What comes down with them burns on the table's figures.
+priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times) {
+    let parts: view map.world.Parts = given.world.parts
+    if parts.letters.is_empty() || parts.sprites.is_empty() { return }
+    let moment = try map.hour.Moment.of(source.line, turn.hour)
+    let at = if moment is .Ok(own) { own.at } else { record.file.RunHour { run: std.u32.MAX, hour: turn.hour } }
+    let basis = given.world.basis()
+    let sight: view Sight = view_.sight[0]
+    let impacts: Vec<map.models.Impact> = std.mem.replace(mut view_.passed.impacts, [])
+    impacts.clear()
+    if view_.slot.out(.MapText) is .Some(out) {
+        let _ = try view_.texts.receive(out.map_text[0], map.names.TextsGiven { world: given.world, at, jumped: !step.goes_on }, { province => sight.shows(basis, province) }, mut impacts)
+    } else if view_.slot.layers.slot(.MapText) is .Some(own) && own.fault is .Some(refused) { let _ = view_.texts.miss(at, !step.goes_on, refused.why) }
+    if !parts.table.is_empty() && !impacts.is_empty() { view_.figures.table.strikes.explode(parts.table[0], impacts, times.ambient) }
+    view_.passed.impacts = impacts
+}
+
+/// Moves everything that stands on the ground, and what glides.
+priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, shows: Shows) needs { ViewWork } {
+    let parts: view map.world.Parts = given.world.parts
+    let speeds: [f32; 2] = if parts.figures.is_empty() { [0.0f32, 0.0f32] } else { parts.figures[0].defines.speeds }
+    if step.is_other && !step.goes_on { view_.glides.clear() }
+    view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, head: map.reads.routes.Head { hour: turn.hour, fraction: turn.fraction }, clock_speed: clock_speed(view_.slot.hour(source.held.history)), speeds, still: times.jumps, starts: times.starts })
+    if step.is_other || times.starts { view_.figures.offer_ways(given.world, view_.slot, mut view_.glides) }
+    let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times, shows, selected: turn.marked.units }
+    view_.figures.advance(moves, mut view_.glides, mut view_.passes.lines)
+    view_.figures.place_person(turn.person, moves)
+    if !parts.letters.is_empty() {
+        let (basis, sight): (view map.world.Basis, view Sight) = (given.world.basis(), view_.sight[0])
+        view_.texts.advance(parts.letters[0], turn.camera, times.gliding, { province => sight.shows(basis, province) })
+    }
+}
+
+/// Moves the table around the map, and then smoke, rain and lamps, which hang on everything that moved before.
+priv fn View.move_table(mut view_: View, given: MapGiven, turn: ViewTurn, times: Times, shows: Shows) needs { sys.maths.C } {
+    let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times, shows, selected: turn.marked.units }
+    view_.figures.advance_table(moves)
+    let hears = turn.options.sound && turn.options.audio.master > 0.0f32
+    view_.figures.rain(moves, view_.passes.lines, hears)
+}

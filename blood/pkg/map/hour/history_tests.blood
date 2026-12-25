@@ -561,6 +561,21 @@ test "what cannot be held is read from the file, and refused there by name" {
             show(whole, second, Near.nothing(), moment(1, 1_500), both, mut seen)
             assert seen.look(second).standing_of(.Recorded(200))? == shown.look(other).standing_of(.Recorded(200))?
         }
+        // And for a column further back, when somebody asks for the first.
+        for table in mut whole.runs[0].directory.tables {
+            if table.table != .Recorded(200) { continue }
+            for column in mut table.columns {
+                if column.field == .Value(0) { column.kind = .Number }
+                if column.field == .Value(1) { column.kind = if column.kind == .Number { .Bytes } else { .Number } }
+            }
+        }
+        let first = Wanted.nothing()
+        first.add(record.file.Column { table: .Recorded(200), field: .Value(0) })
+        let third = History.fill(whole, first, first, FAR_SHARE)
+        let last = HourColumns.of(third, first)
+        let alone = last.choose(first)
+        show(whole, third, Near.nothing(), moment(1, 1_500), alone, mut last)
+        assert third.unheld.len() == 1 && last.look(third).standing_of(.Recorded(200))? is .Some(standing) && standing is .Unavailable { reason } && reason.contains(" column 1 was recorded as ")
     }
 }
 

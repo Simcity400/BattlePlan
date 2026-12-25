@@ -139,6 +139,9 @@ test "what is left out, and how one hour follows another" {
     assert went(.Some(before), ShownHour { hour: 11, viewer: .Some(2), ..before }, false, line) == .OnForAnother
     // Hours are missing between the two, but not when the way ends at the gap's first.
     assert went(.Some(before), ShownHour { hour: 31, ..before }, false, line) == .Anew && went(.Some(before), ShownHour { hour: 20, ..before }, false, line) == .On
+    // Where one session follows another no hour is missing, however fast the campaign plays.
+    let joined = record.hour.Line { id: 3, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [], joins: [], gaps: [record.hour.Gap { first: 15, last: 14, reason: "" }], live: false }
+    assert went(.Some(before), ShownHour { hour: 40, ..before }, false, joined) == .On
 }
 
 test "how large the interface may be drawn" {

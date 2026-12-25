@@ -1,0 +1,640 @@
+/// The battle plans of an hour: front lines, offensive lines, arrows, invasions and paradrops, as curves over the ground with their names beside them.
+///
+/// The curves are all that the hour decides. M2 makes strips of those in view (`map.view.ribbons`), so a camera that moves costs nothing here, and a ribbon that is as it was
+/// needs no new strip.
+namespace map.cards.plans
+
+/// A kind of arrow of `gfx/maparrows/maparrows.txt` that plans are drawn with.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum PlanArrow { DefenceLine, GroupDefenceLine, GroupDefenceLineNoChild, GroupChildDefenceLine, OffenceLine, GroupOffenceLine, BlitzLine, WithdrawLine, FallbackLine, VirtualLine, Move, GroupMove, Blitz, Withdraw, Invasion, Paradrop }
+/// Their names in that file, in the order of the cases.
+const ARROW_NAMES: [str; 16] = [
+    "defence_line", "ag_defence_line", "ag_defence_line_no_child", map.view.ribbons.SECTION, "offence_line", "ag_offence_line", "blitz_line", "withdraw_line", "fallback_line", "virtual_line", "move_thick"
+    "ag_move_thick", "blitz", "withdraw", "invasion", "paradrop"
+]
+
+/// The plans of an hour. The layer of orders (M13) holds one and builds it anew; its lists stay.
+pub struct Plans {
+    /// In the order in which the game comes to them. Whoever draws them sorts them by their arrows' places in the file, and of one kind the wider first.
+    pub ribbons: map.view.ribbons.Ribbons
+    /// For each ribbon its order, and which part of an army group's front it is, by the place of the army that holds it. None for the whole order.
+    pub orders: Vec<(map.reads.counters.OrderKey, Option<u32>)>
+    /// Their names: `Ribbon.label` is a place among them.
+    pub labels: map.names.GroundTexts
+    pub report: PlanReport
+    priv room: LabelRoom
+    priv seas: map.reads.moves.SeaRoom
+}
+pub fn Plans.nothing() -> Plans { Plans { ribbons: map.view.ribbons.Ribbons {}, orders: [], labels: map.names.GroundTexts.new(), report: PlanReport.default(), room: LabelRoom.new(), seas: map.reads.moves.SeaRoom.new() } }
+
+/// The columns that `build` reads, for the list of the layer (`layers/run/reads.blood`), which asks `map.reads.moves.SeaMoves.wants` besides. With `allied` also what tells whose plans
+/// we see. What only invasions and paradrops ask is among them, because a layer cannot name a column later.
+pub fn plan_columns(allied: bool) -> Vec<record.file.Column> {
+    let out: Vec<record.derive.Reads> = []
+    map.cards.join_reads(mut out, PLAN_READS)
+    if allied { map.cards.join_reads(mut out, ALLIED_READS) }
+    map.cards.join_reads(mut out, execution_reads())
+    map.cards.join_reads(mut out, INVASION_READS)
+    map.cards.join_reads(mut out, SAILOR_READS)
+    map.cards.columns_of(out)
+}
+
+/// How many of the hour's orders are shown, and why others are not (Rust: `OrderReport` without raids, trade routes and air orders).
+@derive(Eq, Default)
+pub struct PlanReport {
+    /// How many orders of the countries whose plans are shown there are.
+    pub reached: u64
+    pub drawn: u64
+    pub child_sections: u64
+    pub child_labels: u64
+    pub no_arrow: u64
+    pub too_short: u64
+    pub snapped: u64
+    pub offset_fronts: u64
+    pub labels: u64
+    pub labels_unfitted: u64
+    pub transports_omitted: u64
+    /// The largest and the mean distance between an order's provinces and its curve, in thousandths.
+    pub gap_max: u32
+    pub gap_mean: u32
+    /// How many are drawn by the kind of order, as `front line` or `invasion arrow`.
+    pub kinds: std.BTreeMap<str, u64>
+    pub refused: std.BTreeMap<str, u64>
+    pub invasions_refused: std.BTreeMap<str, u64>
+    pub execution_refused: std.BTreeMap<str, u64>
+    pub allied_refused: std.BTreeMap<str, u64>
+    pub labels_refused: std.BTreeMap<str, u64>
+    pub unavailable: Option<str>
+}
+priv fn count_in(mut counts: std.BTreeMap<str, u64>, key: str) {
+    let before = counts.get_cloned(key) ?? 0
+    counts.insert(key.clone(), before + 1)
+}
+
+/// An order whose curve is made.
+priv struct Drawn {
+    points: Vec<[i64; 2]>
+    /// The points of an arrow before they are smoothed: its end moves to the line it leads to.
+    raw: Vec<[i64; 2]>
+    side: i32
+    snapped: bool
+    moved: bool
+    arch: Option<map.view.ribbons.Arch>
+    is_empty: bool
+    sections: Vec<Section>
+}
+priv fn Drawn.nothing() -> Drawn { Drawn { points: [], raw: [], side: 0, snapped: false, moved: false, arch: .None, is_empty: false, sections: [] } }
+
+/// What the steps of a build share.
+priv struct Drawing {
+    given: view map.layers.run.LayerGiven
+    rows: view PlanRows
+    land: Land
+    arrows: view map.view.Arrows
+    /// The numbers of the kinds of arrows in the file.
+    kinds: [Option<u32>; 16]
+    viewer: view map.reads.Viewer
+    ours: u32
+    links: view record.derive.Links
+    font: Option<view map.gui.files.Font>
+}
+
+/// Works the plans out from the hour alone. It asks the layer's `given` for the viewer, for whether allied plans and the names of plans are shown, for the rows of `plan_columns`, and for
+/// the still map; it does not ask for the camera.
+///
+/// It is built anew only in an hour in which one of its columns changed. It makes the rows of the shown groups alone, about a hundred orders for the busiest country, and takes memory
+/// for them.
+pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.ribbons.clear()
+    out.orders.clear()
+    out.labels.clear()
+    out.report = PlanReport.default()
+    let hour = given.hour
+    let viewer = given.viewer()?
+    // A table that cannot be read refuses the whole layer.
+    for table in [record.tables.Table.ArmyOrders, record.tables.Table.OrdersGroups, record.tables.Table.ArmyOrderPlans, record.tables.Table.Fronts, record.tables.Table.OrdersGroupPlans, record.tables.Table.LandTheatres] { let _ = hour.known(table)? }
+    let with_allies = given.graphics().show_allied_plans
+    let friends = if with_allies { Friends.read(map.reads.frame_of(hour, ALLIED_READS)?, viewer.links, viewer.ours) } else { Friends.only(viewer.ours) }
+    out.report.allied_refused = friends.refused.clone()
+    let tally = Tally.new()
+    let groups = group_order(hour, viewer.links, friends.countries, with_allies, mut tally)?
+    let rows = PlanRows.read(hour, groups) catch { content.Refused { why } => fail map.hour.Withheld { why } }
+    out.report.reached = rows.orders.len()
+    if rows.orders.is_empty() {
+        out.report.refused = tally.counts
+        return
+    }
+    let basis = given.world.basis()
+    let read_ways = try basis.movement()
+    let .Ok(movement) = read_ways else {
+        out.report.unavailable = .Some("the content movement map (native neighbour order and crossings) could not be derived")
+        return
+    }
+    let holders = hour.known(.Provinces)?
+    let arrows = given.world.arrows()?
+    let kinds: [Option<u32>; 16] = [.None; 16]
+    for at in 0..ARROW_NAMES.len() { kinds[at] = arrows.types.find(ARROW_NAMES[at]) }
+    let drawing = Drawing {
+        given, rows, arrows, kinds, viewer, ours: viewer.ours, links: viewer.links, font: label_font(given, arrows)
+        land: Land { geometry: basis.geometry, provinces: basis.provinces, ways: movement.map, heights: basis.heights(), links: viewer.links, holders, controllers: holders.numbers(CONTROLLER)? }
+    }
+    let visits = rows.visits(groups, mut tally)
+    let order: Vec<OrderPlace> = []
+    let made: std.BTreeMap<OrderPlace, Drawn> = std.BTreeMap.new()
+    let shared = Shared { widths: std.BTreeMap.new(), ways: std.BTreeMap.new(), invasions: [] }
+    for place in visits {
+        let is_first = !order.contains(place)
+        if is_first { order.push(place) }
+        if drawing.curve(place, mut shared, mut out.seas, mut out.report, mut tally) is .Some(own) { let _ = made.replace(place, own) }
+    }
+    if rows.orders.len() > order.len() { tally.add("order not reached from its group's recorded roots", rows.orders.len() - order.len()) }
+    drawing.meet_lines(order, mut made)
+    let readiness = Readiness.new(hour, arrows.execution, transport_of(given))
+    let gaps = Gaps { sum: 0, count: 0 }
+    for place in order { drawing.put(place, made, mut readiness, mut gaps, mut out, mut tally) }
+    if gaps.count > 0 { out.report.gap_mean = (gaps.sum / gaps.count).to_u32() }
+    out.report.refused = tally.counts
+}
+priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+/// The font of the names, if they are shown.
+priv fn label_font(given: map.layers.run.LayerGiven, arrows: map.view.Arrows) -> Option<view map.gui.files.Font> from { given } {
+    if !given.graphics().plan_labels() { return .None }
+    let .Some(name) = arrows.types.text_font else { return .None }
+    let read = try given.world.sprites()
+    let .Ok(sprites) = read else { return .None }
+    let .Some(id) = sprites.art.find_font(std.bytes.of_str(name)) else { return .None }
+    .Some(sprites.art.font(id))
+}
+priv fn transport_of(given: map.layers.run.LayerGiven) -> Option<map.reads.air.AirTransportContent> from { given } {
+    let read = try given.world.unit_rules()
+    let .Ok(rules) = read else { return .None }
+    let found = try rules.transport()
+    if found is .Ok(own) { .Some(own) } else { .None }
+}
+
+/// What one order takes away from the next: how far fronts are already moved aside on a border, and the ways of invasions that were found.
+priv struct Shared {
+    widths: std.BTreeMap<(u32, u32), u8>
+    ways: std.BTreeMap<OrderPlace, Result<Vec<u32>, str>>
+    /// The rows of `INVASION_READS`, read when the first invasion asks: nothing or one.
+    invasions: Vec<Result<record.derive.Frame, str>>
+}
+priv const NO_MIDDLE: str = "order path province without a map centroid"
+priv const NO_ARROW: str = "no arrow"
+
+priv fn Drawing.is_army_group(own: Drawing, place: OrderPlace) -> bool { if own.rows.group(place.group) is .Some(group) { group.is_army_group != 0 } else { false } }
+priv fn PlanReport.without_arrow(mut report: PlanReport, place: OrderPlace, mut tally: Tally) {
+    if tally.seen.any({ own => own.0 == place && own.1 == NO_ARROW }) { return }
+    tally.seen.push((place, NO_ARROW.clone()))
+    report.no_arrow += 1
+}
+
+/// The curve of an order. None: it has none, and what was made of it on an earlier visit stays.
+priv fn Drawing.curve(own: Drawing, place: OrderPlace, mut shared: Shared, mut seas: map.reads.moves.SeaRoom, mut report: PlanReport, mut tally: Tally) -> Option<Drawn> needs { sys.maths.C } {
+    let (.Some(order), .Some(plan), .Some(group)) = (own.rows.order(place), own.rows.plan(place), own.rows.group(place.group)) else { return .None }
+    let kind = kind_of(order.order_type, true, plan.front_valid != 0)
+    let army_group = group.is_army_group != 0
+    let arrow = own.kinds[std.arena.Ordinal.index(kind.arrow(plan, army_group)?)]?
+    let rules = own.arrows.orders
+    let out = Drawn.nothing()
+    match kind {
+        .FrontLine => return own.front(place, order, plan, army_group, arrow, mut shared, mut tally)
+        .OffensiveLine => {
+            let before = own.rows.first_linked(place.group, plan.predecessors, TYPE_MOVE)
+            let approach: [u32] = if before is .Some(move_) { move_.path } else { [] }
+            if snapped(order.path, approach, own.land) is .Some(snap) {
+                let pairs: Vec<Pair> = [Pair { source: pair[0], target: pair[1], units: 0 } for pair in snap.pairs]
+                let chain = chain_of(pairs, own.land, ChainRules { subdivided: false, smoothing: rules.snapped_off_front, more_units: 0, offset: rules.root_front_offset, most_tests: rules.most_tests_order, asks_teeth: false })
+                return .Some(Drawn { points: chain.points, side: snap.side, snapped: true, ..Drawn.nothing() })
+            }
+            let teeth = own.arrows.types.rows[arrow.to_u64()].culling
+            if order.path.len() == 1 { return .Some(Drawn { points: single_line(order.path[0], approach, own.land), side: teeth, ..Drawn.nothing() }) }
+            let .Some(points) = path_points(order.path, own.land, false) else {
+                tally.once(place, NO_MIDDLE)
+                return .None
+            }
+            map.view.ribbons.curve(mut points, 0, rules.order_front, true)
+            if teeth != 0 { out.side = unsnapped_side(points, approach, own.land) ?? 0 }
+            out.points = move points
+        }
+        .Move => {
+            let .Some(raw) = path_points(thinned(order.path), own.land, true) else {
+                tally.once(place, NO_MIDDLE)
+                return .None
+            }
+            out.points = raw.clone()
+            out.raw = move raw
+            map.view.ribbons.curve(mut out.points, 0, rules.order_move, true)
+        }
+        .Paradrop => {
+            let (source, target) = (order.paradrop_target, if order.path.is_empty() { 0 } else { order.path[0] })
+            if source.to_i32() < 1 || target.to_i32() < 1 {
+                report.without_arrow(place, mut tally)
+                return .None
+            }
+            let (.Some(from_), .Some(to)) = (own.land.point(source), own.land.point(target)) else {
+                tally.once(place, NO_MIDDLE)
+                return .None
+            }
+            out.points = paradrop_points(from_, to, own.land.geometry.width.to_i64())
+            out.arch = map.view.ribbons.Arch.over(out.points, own.land.heights, rules)
+        }
+        .Invasion => {
+            if order.path.is_empty() {
+                report.without_arrow(place, mut tally)
+                return .None
+            }
+            let is_known = shared.ways.contains(place)
+            if !is_known {
+                let way = try own.invasion_way(order, plan, group, mut shared, mut seas)
+                shared.ways.insert(place, way.map_err({ move refusal => refusal.why }))
+            }
+            let found = shared.ways.get_cloned(place) ?? .Ok([])
+            if found is .Err(why) {
+                if !is_known { count_in(mut report.invasions_refused, why) }
+                return .None
+            }
+            let .Ok(way) = found else { return .None }
+            if way.is_empty() {
+                report.without_arrow(place, mut tally)
+                return .None
+            }
+            let path: Vec<u32> = if order.paradrop_target.to_i32() > 0 { [order.paradrop_target] } else { [] }
+            for province in way { path.push(province) }
+            path.push(order.path[0])
+            let .Some(points) = invasion_points(path, own.land.geometry.width.to_i64(), own.land) else {
+                tally.once(place, NO_MIDDLE)
+                return .None
+            }
+            map.view.ribbons.curve(mut points, 0, rules.order_move, true)
+            out.points = move points
+        }
+        .GarrisonArea | .Unknown => return .None
+    }
+    .Some(out)
+}
+
+priv fn Drawing.front(own: Drawing, place: OrderPlace, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, army_group: bool, arrow: u32, mut shared: Shared, mut tally: Tally) -> Option<Drawn> needs { sys.maths.C } {
+    let rules = own.arrows.orders
+    let named: Option<Vec<[u32; 2]>> = if own.rows.front(plan.front) is .Some(front) { front_pairs(plan, front) } else { .None }
+    let .Some(provinces) = named else {
+        tally.once(place, "front binding outside its recorded section")
+        return .None
+    }
+    let nothing = Drawn { is_empty: true, ..Drawn.nothing() }
+    if provinces.is_empty() { return .Some(nothing) }
+    // An army group takes two widths of a border, an army one, and the next front lies beside them.
+    let width: u8 = if army_group { 2 } else { 1 }
+    let pairs: Vec<Pair> = Vec.with_capacity(provinces.len())
+    for pair in provinces {
+        let units = shared.widths.get_cloned((pair[0], pair[1])) ?? 0
+        let _ = shared.widths.replace((pair[0], pair[1]), std.num.min(units.saturating_add(width), rules.most_offsets))
+        pairs.push(Pair { source: pair[0], target: pair[1], units })
+    }
+    if order.path.is_empty() { return .Some(nothing) }
+    let more = more_units(plan) catch { content.Refused { why } => {
+        tally.once(place, why)
+        return .None
+    } }
+    let out = Drawn.nothing()
+    if army_group && order.order_type == TYPE_LINE {
+        let refusals: Vec<str> = []
+        let sections = try sections_of(plan, pairs, own.land, own.arrows.types, own.kinds[std.arena.Ordinal.index(PlanArrow.GroupChildDefenceLine)], rules, mut refusals)
+        match move sections {
+            .Ok(found) => {
+                out.sections = found
+                for why in refusals { tally.once(place, why) }
+            }
+            .Err(refusal) => tally.once(place, refusal.why)
+        }
+    }
+    let chain = chain_of(pairs, own.land, ChainRules { subdivided: true, smoothing: rules.root_front, more_units: more, offset: rules.root_front_offset, most_tests: rules.most_tests_order, asks_teeth: own.arrows.types.rows[arrow.to_u64()].culling != 0 })
+    out.side = chain.side ?? 0
+    out.moved = chain.moved
+    out.points = chain.points
+    .Some(out)
+}
+
+/// The provinces of the sea that an invasion crosses. Empty when it goes nowhere.
+priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, group: record.tables.domains.land.OrdersGroupRow, mut shared: Shared, mut seas: map.reads.moves.SeaRoom) -> Vec<u32> fails { content.Refused } {
+    if order.path.is_empty() || order.paradrop_target.to_i32() < 1 { return [] }
+    let target = order.path[order.path.len() - 1]
+    let hour = own.given.hour
+    if shared.invasions.is_empty() {
+        // Of the members of a group only the first one is asked for.
+        shared.invasions.push((try map.reads.frame_of_rows(hour, INVASION_READS, { table, key => table != .OrdersGroupMembers || (key.low & 0xffff_ffff) == 0 })).map_err({ move refusal => refusal.why }))
+    }
+    let near: view record.derive.Frame = map.cards.lent(shared.invasions[0])?
+    let theatre = map.cards.present(map.cards.told(try near.find_by<record.tables.domains.land.LandTheatreRow>(group.theatre))?, "invasion theatre ${record.derive.hex(group.theatre)} is not recorded")?
+    let raw = if theatre.volunteers_theatre > 0 { theatre.volunteers_theatre.to_u32() } else { theatre.owner }
+    let country = map.cards.present(if raw == 0 { Option<u32>.Some(0) } else { own.links.slot(raw) }, "invasion request country $raw has no link")?
+    let ways = map.cards.ways_of(own.given.world)?
+    let .Some(straits) = own.given.straits() else { fail map.cards.refused("the rules of the straits are not worked out yet") }
+    let sea = withheld_as(try map.reads.moves.SeaMoves.of(hour, own.viewer, straits, ways, mut seas))?
+    let (starts, ends) = (ways.graph.invasion_sea(sea, order.paradrop_target)?, ways.graph.invasion_sea(sea, target)?)
+    let (.Some(from_), .Some(to)) = (starts, ends) else { return [] }
+    let unit: u64 = if plan.assigned_divisions.is_empty() { 0 } else { plan.assigned_divisions[0] }
+    if unit == 0 {
+        let first: Option<record.tables.domains.land.OrdersGroupMemberRow> = map.cards.told(try near.find((OrderPlace { group: group.handle, instance: 0 }).key()))?
+        if first is .Some(member) { unit = member.unit }
+    }
+    if unit == 0 {
+        let slots = map.cards.told(try near.column(.Countries, "canonical_slot"))?
+        let place: Option<u64> = .None
+        for at in 0..slots.len() { if place is .None && slots.number(at) == country.to_i64() { place = .Some(at) } }
+        let number = slots.keys()[map.cards.present(place, "invasion request country $raw has no country row")?].low
+        let first = map.cards.told(try near.column(.CountryCounterInputs, "first_division"))?
+        unit = first.number(map.cards.present(first.find(number), "invasion request country $raw has no recorded roster")?).to_u64()
+    }
+    if unit == 0 { return [] }
+    let owner: Option<u32> = .None
+    let found: Result<Option<record.tables.domains.land.InvasionPreparationRow>, record.Invalid> = try near.find(order.place().key())
+    if found is .Ok(.Some(row)) { owner = .Some(row.unit_owner) }
+    own.sea_way(sea, ways.graph, unit, owner, raw, from_, to)?
+}
+/// The way itself, for the first division (`Moves.invasion_route` asks the same of a window's rows).
+priv fn Drawing.sea_way(own: Drawing, sea: map.reads.moves.SeaMoves, graph: content.units.unit_path.MoveGraph, unit: u64, recorded_owner: Option<u32>, country: u32, from_: u32, to: u32) -> Vec<u32> fails { content.Refused } {
+    // A search and some cells, where a frame would go through all divisions for each order.
+    let key = record.file.Key { high: 0, low: unit }
+    let divisions = map.cards.whole_table(own.given.hour, .Divisions)?
+    let row = map.cards.present(divisions.find(key), "invasion unit ${record.derive.hex(unit)} is not a recorded army")?
+    if from_ == to { return [from_] }
+    let owner = map.cards.present(recorded_owner, "invasion order has no recorded path-cost operands")?
+    if owner != map.cards.cell_at(divisions, SAILOR_OWNER, row)?.to_u32() { fail map.cards.refused("invasion unit ${record.derive.hex(unit)} owner differs from its recorded path-cost owner") }
+    let states = map.cards.whole_table(own.given.hour, .DivisionStatus)?
+    let state = map.cards.present(states.find(key), "division ${record.derive.hex(unit)} has no status row")?
+    let flags = map.cards.cell_at(states, SAILOR_FLAGS, state)?.to_u8()
+    let army = content.units.unit_path.Army {
+        location: map.cards.cell_at(divisions, SAILOR_PLACE, row)?.to_u32(), owner: own.way_slot(owner)?, orders_group: map.cards.cell_at(divisions, SAILOR_GROUP, row)?.to_u64()
+        exiled: flags & record.tables.domains.land.DivisionStatusRow.MOVE_EXILED != 0, ..content.units.unit_path.Army.default()
+    }
+    let stop: Option<u32> = if country.to_i32() > 0 { .Some(own.way_slot(country)?) } else { .None }
+    graph.invasion_route(sea, army, stop, from_, to)?
+}
+priv fn Drawing.way_slot(own: Drawing, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { map.cards.present(own.links.slot(raw), "country reference $raw has no link")? } }
+/// What the way asks of the division that goes first.
+priv const SAILOR_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .Divisions, columns: "province logical_owner orders_group" }, record.derive.Reads { table: .DivisionStatus, columns: "move_flags" }]
+priv const SAILOR_PLACE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
+priv const SAILOR_OWNER: map.hour.NumberColumn = map.hour.number(.Divisions, "logical_owner")
+priv const SAILOR_GROUP: map.hour.NumberColumn = map.hour.number(.Divisions, "orders_group")
+priv const SAILOR_FLAGS: map.hour.NumberColumn = map.hour.number(.DivisionStatus, "move_flags")
+/// What the way of an invasion asks of the rows, besides `SeaMoves.wants`.
+priv const INVASION_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .LandTheatres, columns: "owner ordinal volunteers_theatre" }
+    record.derive.Reads { table: .OrdersGroupMembers, columns: "unit" }
+    record.derive.Reads { table: .InvasionPreparations, columns: "progress target country_term relation_term relation_bonus leader_term leader_applies days_term unit_owner" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "first_division" }
+]
+
+/// Moves the ends of arrows onto the lines that they lead to.
+priv fn Drawing.meet_lines(own: Drawing, order: [OrderPlace], mut made: std.BTreeMap<OrderPlace, Drawn>) {
+    let width = own.land.geometry.width.to_i64() * SCALE
+    let ends: Vec<(OrderPlace, [i64; 2])> = []
+    for place in order {
+        let .Some(drawn) = made.get_view(place) else { continue }
+        if drawn.raw.len() < 2 { continue }
+        let (.Some(row), .Some(plan)) = (own.rows.order(place), own.rows.plan(place)) else { continue }
+        let .Some(line) = own.rows.first_linked(place.group, plan.successors, TYPE_LINE) else { continue }
+        let .Some(border) = made.get_view(line.place()) else { continue }
+        if row.path.is_empty() { continue }
+        let .Some(target) = own.land.point(row.path[row.path.len() - 1]) else { continue }
+        if nearest_point(border.points, target, width) is .Some(end) { ends.push((place, end)) }
+    }
+    for (place, end) in ends {
+        let .Some(drawn) = made.remove(place) else { continue }
+        drawn.raw[drawn.raw.len() - 1] = end
+        drawn.points = drawn.raw.clone()
+        map.view.ribbons.curve(mut drawn.points, 0, own.arrows.orders.order_move, true)
+        made.insert(place, drawn)
+    }
+}
+
+/// How far the drawn curves lie from the middles of their provinces.
+priv struct Gaps { sum: u64, count: u64 }
+fn Gaps.add(mut gaps: Gaps, path: [u32], points: [[i64; 2]], land: Land, mut most: u32) {
+    for province in path {
+        let .Some(middle) = land.geometry.centroid(province) else { continue }
+        let gap = std.f32.MAX
+        for own in points { gap = gap.min(map.view.ribbons.span(map.view.ribbons.to_world(own), middle)) }
+        let thousandths = (gap * 1000.0f32).round().max(0.0f32).to_u32()
+        most = std.num.max(most, thousandths)
+        gaps.sum += thousandths.to_u64()
+        gaps.count += 1
+    }
+}
+
+/// The colour of a band: the group's own, or the one that the rules give plans of friends and those that only show what could be.
+priv fn Drawing.color(own: Drawing, is_virtual: bool, owner: record.tables.domains.land.OrdersGroupRow, shown: Option<view record.tables.domains.land.OrdersGroupPlanRow>) -> Option<[f32; 4]> {
+    let rules = own.arrows.orders
+    if is_virtual { return finite(rules.virtual_color) }
+    let slot = if owner.country == 0 { 0 } else { own.links.slot(owner.country)? }
+    if slot != own.ours { return finite(rules.allied_color) }
+    let row = shown?
+    map.reads.counters.colour_of([row.red, row.green, row.blue, row.alpha])
+}
+priv fn finite(color: [f32; 4]) -> Option<[f32; 4]> { map.reads.counters.colour_of([color[0].to_bits(), color[1].to_bits(), color[2].to_bits(), color[3].to_bits()]) }
+/// 1 for the pictures of an order that nobody follows.
+priv fn Drawing.choice(own: Drawing, arrow: u32, nobody: bool) -> u32 fails { content.Refused } {
+    let kind: view map.view.ribbons.ArrowType = own.arrows.types.rows[arrow.to_u64()]
+    let choice: u64 = if nobody { 1 } else { 0 }
+    if choice >= kind.masks.len() || choice >= kind.patterns.len() { fail map.cards.refused("order selected texture mask or pattern absent from recorded content") }
+    choice.to_u32()
+}
+priv fn cut_off(teeth: i32, side: i32) -> f32 { if teeth != 0 && side != teeth { 1.0f32 } else { 0.0f32 } }
+
+/// How many divisions follow an order, without the one that its staff stands with.
+priv fn followers(plan: record.tables.domains.land.ArmyOrderPlanRow, group: Option<view record.tables.domains.land.OrdersGroupRow>) -> u64 fails { content.Refused } {
+    if plan.virtual_order != 0 || plan.assigned_divisions.is_empty() { return 0 }
+    let .Some(own) = group else { fail map.cards.refused("order display group HQ inputs unavailable") }
+    let staff = if own.leader != 0 { own.hq_provider } else { 0 }
+    let count: u64 = 0
+    for unit in plan.assigned_divisions { if unit != staff { count += 1 } }
+    count
+}
+
+/// Puts an order and the parts of its armies among the ribbons.
+priv fn Drawing.put(own: Drawing, place: OrderPlace, made: std.BTreeMap<OrderPlace, Drawn>, mut readiness: Readiness, mut gaps: Gaps, mut out: Plans, mut tally: Tally) needs { sys.maths.C } {
+    let (.Some(order), .Some(plan)) = (own.rows.order(place), own.rows.plan(place)) else { return }
+    let kind = kind_of(order.order_type, true, plan.front_valid != 0)
+    let .Some(group) = own.rows.group(place.group) else {
+        tally.add("order whose owner group is not recorded", 1)
+        return
+    }
+    let .Some(name) = kind.arrow(plan, group.is_army_group != 0) else {
+        if kind == .Unknown { tally.add("order of a type or binding no arrow is known for", 1) } else { out.report.no_arrow += 1 }
+        return
+    }
+    let .Some(arrow) = own.kinds[std.arena.Ordinal.index(name)] else {
+        tally.add("arrow type the content's maparrows.txt does not declare", 1)
+        return
+    }
+    let .Some(drawn) = made.get_view(place) else { return }
+    if drawn.is_empty {
+        out.report.no_arrow += 1
+        return
+    }
+    let execution = readiness.of(own.rows, order) catch { content.Refused { why } => {
+        count_in(mut out.report.execution_refused, why)
+        return
+    } }
+    let ribbon = try own.put_order(order, plan, group, kind, arrow, drawn, execution, mut gaps, mut out)
+    if ribbon is .Err(refusal) { tally.add(refusal.why, 1) }
+    own.put_sections(plan, group, kind, drawn, execution, mut out, mut tally)
+    let .Ok(.Some(at)) = ribbon else { return }
+    let .Some(font) = own.font else { return }
+    if plan.virtual_order == 0 { own.put_label(at, order, plan, arrow, drawn, font, mut readiness, mut out) }
+}
+/// The ribbon of the order itself. None: it is too short.
+priv fn Drawing.put_order(own: Drawing, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, group: record.tables.domains.land.OrdersGroupRow, kind: Kind, arrow: u32, drawn: Drawn, execution: map.view.ribbons.Execution, mut gaps: Gaps, mut out: Plans) -> Option<u32> fails { content.Refused } {
+    let shown = shown_group(plan)
+    let color = map.cards.present(own.color(plan.virtual_order != 0, group, own.rows.root(shown)), "order whose callback colour is unavailable or nonfinite")?
+    let count = followers(plan, own.rows.group(shown))?
+    let choice = own.choice(arrow, count == 0 && plan.virtual_order == 0)?
+    let types: view map.view.ribbons.ArrowTypes = own.arrows.types
+    let first = out.ribbons.points.len()
+    for point in drawn.points { out.ribbons.points.push(point) }
+    let plain = map.view.ribbons.Ribbon.plain(arrow, kind.setting(), types.rows[arrow.to_u64()].size_of(drawn.points.len()), color)
+    let lift: map.view.ribbons.Lift = if drawn.arch is .Some(arch) { .Arch(arch) } else { .Ground }
+    let added = out.ribbons.add(types, first, map.view.ribbons.Ribbon { choice, lift, cut: cut_off(types.rows[arrow.to_u64()].culling, drawn.side), execution, ..plain })
+    if added is .None {
+        out.report.too_short += 1
+        return .None
+    }
+    out.orders.push((map.reads.counters.OrderKey { group: order.owner_group, instance: order.instance }, .None))
+    out.report.drawn += 1
+    if drawn.snapped { out.report.snapped += 1 }
+    if drawn.moved { out.report.offset_fronts += 1 }
+    count_in(mut out.report.kinds, kind.name())
+    if (kind == .OffensiveLine || kind == .Move) && !drawn.snapped { gaps.add(order.path, drawn.points, own.land, mut out.report.gap_max) }
+    added
+}
+/// The group whose name and colour an order shows.
+priv fn shown_group(plan: record.tables.domains.land.ArmyOrderPlanRow) -> u64 { if plan.owner_override != 0 { plan.owner_override } else { plan.owner_group } }
+
+priv fn Drawing.put_label(own: Drawing, at: u32, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, arrow: u32, drawn: Drawn, font: map.gui.files.Font, mut readiness: Readiness, mut out: Plans) needs { sys.maths.C } {
+    let shown = shown_group(plan)
+    let (group, root) = (own.rows.group(shown), own.rows.root(shown))
+    // What the text needs of the planes is asked first, because the text is only lent the answer.
+    let has_transports = drawn.points.len().to_i64() > own.arrows.orders.text_points_limit.to_i64() && (order.order_type == TYPE_INVASION || order.order_type == TYPE_PARADROP)
+    let transports: Result<i32, str> = .Ok(0)
+    if has_transports {
+        let count: Result<i32, content.Refused> = if order.order_type == TYPE_INVASION { try invasion_transports(plan) } else { try planes_of(own.rows, order, mut readiness) }
+        transports = count.map_err({ move refusal => refusal.why })
+    }
+    let count = followers(plan, group) ?? 0
+    let naming = Naming { texts: own.given.world.basis().texts, order_type: order.order_type, plan: .Some(plan), group_name: if root is .Some(row) { row.name } else { [] }, army_group: if group is .Some(row) { row.is_army_group != 0 } else { false }, count }
+    let (has_group, has_name) = (group is .Some(_), root is .Some(_))
+    let kind: view map.view.ribbons.ArrowType = own.arrows.types.rows[arrow.to_u64()]
+    let given = LabelGiven { font, size: kind.text_size, offset: kind.text_offset, heights: own.land.heights, arch: drawn.arch, alpha: out.ribbons.rows[at.to_u64()].color[3] }
+    let placed = try out.room.place(given, drawn.points, mut out.labels) { wording =>
+        if wording == .Full {
+            if count == 0 && !has_group { return .Err("order display group kind unavailable") }
+            if (count > 0 || naming.army_group) && !has_name { return .Err("order display group name unavailable") }
+        }
+        (try naming.drawn(wording, drawn.points.len(), own.arrows.orders.text_points_limit, { => transports.clone() })).map_err({ move refusal => refusal.why })
+    }
+    // The text that was to tell of the transports is refused with the reason of their count.
+    if transports is .Err(why) && placed is .Err(refusal) && refusal.why == why { out.report.transports_omitted += 1 }
+    match placed {
+        .Ok(.Some(label)) => {
+            out.ribbons.rows[at.to_u64()].label = .Some(label)
+            out.report.labels += 1
+        }
+        .Ok(.None) => { out.report.labels_unfitted += 1 }
+        .Err(refusal) => count_in(mut out.report.labels_refused, refusal.why)
+    }
+}
+priv fn planes_of(rows: PlanRows, order: record.tables.domains.land.ArmyOrderRow, mut readiness: Readiness) -> i32 fails { content.Refused } {
+    let group: Option<record.tables.domains.land.OrdersGroupRow> = if rows.group(order.owner_group) is .Some(own) { .Some(own.to_owned()) } else { .None }
+    readiness.planes(rows, order, group)?.planes
+}
+
+/// The parts of a front that belong to single armies, over the front itself.
+priv fn Drawing.put_sections(own: Drawing, plan: record.tables.domains.land.ArmyOrderPlanRow, owner: record.tables.domains.land.OrdersGroupRow, kind: Kind, drawn: Drawn, execution: map.view.ribbons.Execution, mut out: Plans, mut tally: Tally) needs { sys.maths.C } {
+    if drawn.sections.is_empty() { return }
+    let .Some(arrow) = own.kinds[std.arena.Ordinal.index(PlanArrow.GroupChildDefenceLine)] else {
+        tally.add(NO_SECTION_ARROW, drawn.sections.len())
+        return
+    }
+    for at in 0..drawn.sections.len() {
+        let refused = try own.put_section(plan, owner, kind, drawn.sections[at], arrow, execution, mut out)
+        if refused is .Err(refusal) { tally.add(refusal.why, 1) }
+    }
+}
+priv fn Drawing.put_section(own: Drawing, plan: record.tables.domains.land.ArmyOrderPlanRow, owner: record.tables.domains.land.OrdersGroupRow, kind: Kind, section: Section, arrow: u32, execution: map.view.ribbons.Execution, mut out: Plans) needs { sys.maths.C } fails { content.Refused } {
+    let (group, root) = (own.rows.group(section.group), own.rows.root(section.group))
+    let color = map.cards.present(own.color(plan.virtual_order != 0, owner, root), "army-group child callback colour unavailable or nonfinite")?
+    let count = section_count(own.rows, plan, section.group, own.given.hour)?
+    let choice = own.choice(arrow, count == 0 && plan.virtual_order == 0)?
+    let types: view map.view.ribbons.ArrowTypes = own.arrows.types
+    let first = out.ribbons.points.len()
+    for point in section.points { out.ribbons.points.push(point) }
+    let plain = map.view.ribbons.Ribbon.plain(arrow, kind.setting(), types.rows[arrow.to_u64()].size_of(section.points.len()), color)
+    let .Some(at) = out.ribbons.add(types, first, map.view.ribbons.Ribbon { choice, cut: cut_off(types.rows[arrow.to_u64()].culling, section.side), execution, ..plain }) else { return }
+    out.orders.push((map.reads.counters.OrderKey { group: plan.owner_group, instance: plan.instance }, .Some(section.place)))
+    out.report.child_sections += 1
+    let .Some(font) = own.font else { return }
+    if plan.virtual_order != 0 { return }
+    let naming = Naming { texts: own.given.world.basis().texts, order_type: TYPE_LINE, plan: .None, group_name: if root is .Some(row) { row.name } else { [] }, army_group: if group is .Some(row) { row.is_army_group != 0 } else { false }, count }
+    let (has_group, has_name) = (group is .Some(_), root is .Some(_))
+    let look: view map.view.ribbons.ArrowType = types.rows[arrow.to_u64()]
+    let placed = try out.room.place(LabelGiven { font, size: look.text_size, offset: look.text_offset, heights: own.land.heights, arch: .None, alpha: color[3] }, section.points, mut out.labels) { wording =>
+        if wording == .Full {
+            if count == 0 && !has_group { return .Err("army-group child kind row unavailable") }
+            if (count > 0 || naming.army_group) && !has_name { return .Err("army-group child name row unavailable") }
+        }
+        (try naming.drawn(wording, 0, 0, { => .Ok(0) })).map_err({ move refusal => refusal.why })
+    }
+    match placed {
+        .Ok(.Some(label)) => {
+            out.ribbons.rows[at.to_u64()].label = .Some(label)
+            out.report.child_labels += 1
+        }
+        .Ok(.None) => ()
+        .Err(refusal) => count_in(mut out.report.labels_refused, refusal.why)
+    }
+}
+
+/// The lines for the list of what the map does not show, in the app's words. What the recording cannot say of a plan at all is the line of `own_orders`.
+pub fn Plans.notes(made: Plans, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let _ = hour
+    let report: view PlanReport = made.report
+    let out = map.layers.run.Notes.nothing()
+    if report.unavailable is .Some(why) { out.last.push("Battle plans are not drawn: $why.") }
+    report.refused.for_each { what, count => out.last.push("Battle plan: $count refused, $what.") }
+    report.invasions_refused.for_each { what, count => out.last.push("Battle plan: $count invasion routes refused, $what.") }
+    report.execution_refused.for_each { what, count => out.last.push("Battle plan: $count active orders and their child ribbons are not drawn, $what.") }
+    report.allied_refused.for_each { what, count => out.last.push("Battle plan: $count allied plans refused, $what.") }
+    if report.no_arrow > 0 { out.last.push("Battle plan: ${report.no_arrow} orders the game draws no arrow for (garrison areas, invasions without a path, paradrops without a source or target, fronts with an empty or destroyed span).") }
+    if report.too_short > 0 { out.last.push("Battle plan: ${report.too_short} orders with fewer than two placeable controls are not drawn.") }
+    if report.labels_unfitted > 0 { out.last.push("Battle plan: ${report.labels_unfitted} labels fit no name variant along their arrow and are not drawn.") }
+    report.labels_refused.for_each { why, count => out.last.push("Battle plan: $count labels are not drawn: $why.") }
+    out
+}
+
+/// How many orders the viewing country itself has, for the line about what a recording cannot say of a plan (Rust: `own_order_count`).
+pub fn own_orders(hour: map.hour.Hour, viewer: map.reads.Viewer) -> u64 fails { map.hour.Withheld } {
+    let tally = Tally.new()
+    let groups = group_order(hour, viewer.links, [viewer.ours], false, mut tally)?
+    let orders = hour.known(.ArmyOrders)?
+    let rows: Vec<u32> = []
+    let count: u64 = 0
+    for row in orders.there(mut rows) { if groups.contains(map.reads.upper_unit(orders.key(row.to_u64()))) { count += 1 } }
+    count
+}
+/// How many orders of each kind the hour has, for the report.
+pub fn recorded_kinds(hour: map.hour.Hour) -> std.BTreeMap<str, u64> fails { map.hour.Withheld } {
+    let (orders, plans) = (hour.known(.ArmyOrders)?, hour.known(.ArmyOrderPlans)?)
+    let (types, valid) = (orders.numbers(ORDER_TYPE)?, plans.numbers(FRONT_VALID)?)
+    let rows: Vec<u32> = []
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for row in orders.there(mut rows) {
+        let plan: Option<u64> = if plans.find(orders.key(row.to_u64())) is .Some(at) && plans.holds(at) { .Some(at) } else { .None }
+        let front = if plan is .Some(at) { (valid.value(at) ?? 0) != 0 } else { false }
+        count_in(mut out, kind_of((types.value(row.to_u64()) ?? 0).to_i32(), plan is .Some(_), front).name())
+    }
+    out
+}
+priv const ORDER_TYPE: map.hour.NumberColumn = map.hour.number(.ArmyOrders, "order_type")
+priv const FRONT_VALID: map.hour.NumberColumn = map.hour.number(.ArmyOrderPlans, "front_valid")

@@ -52,6 +52,19 @@ test "a recording is held step by step beside the pictures, and more of it for a
         assert held.next() == .Some(.Far)
         let more = held_whole(mut held, on)
         assert more[0] == .Far && held.next() is .None
+        // What a view reads for itself is held as well: here a table that no layer asks for.
+        let own = OwnReads { version: 1, ..OwnReads.nothing() }
+        let table_count: u64 = record.tables.TABLE_COUNT
+        for id in 0..table_count.to_u16() {
+            let wanted_already = held.all.tables.any({ known => known.table == record.file.TableId.Recorded(id) })
+            if !wanted_already && own.front.tables.is_empty() && record.tables.Table.of(id) is .Some(table) { own.front.table(table) }
+        }
+        assert !held.history.lacks(own.front).is_empty()
+        held.ask_own(own)
+        assert held.next() == .Some(.Far)
+        let _ = held_whole(mut held, on)
+        held.ask_own(own)
+        assert held.next() is .None && held.history.lacks(own.front).is_empty()
         // A recording that has not grown has nothing new but a look at its battles.
         let same = held.read(on, .Runs)
         assert held.take(same) is .Some(_) && held.next() == .Some(.Past)
@@ -60,6 +73,12 @@ test "a recording is held step by step beside the pictures, and more of it for a
         slot.begin_with(first, held.history)
         assert slot.pair.shown.moment() == .Some(moment) && slot.shown is .None && slot.layers.refusals().is_empty()
     }
+}
+
+test "the memories of another recording have other numbers" {
+    let one = HeldPast.new()
+    let other = HeldPast.new()
+    assert one.marks.version > 0 && one.rosters.version == one.marks.version && one.raids.version == one.straits.version && other.raids.version >= one.raids.version
 }
 
 test "which heights choose the same layers" {

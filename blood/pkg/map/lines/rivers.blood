@@ -5,30 +5,219 @@ namespace map.lines
 pub struct Rivers {
     /// How many rivers are drawn.
     pub ribbons: u64
+    /// What the walks along the picture found, for a comparison.
+    traced: TracedRivers
+    effect: shade.Effect
+    /// The surface, its slopes and the masks.
+    pictures: Vec<map.base.CardPicture>
+    /// Vertices, then triangles: with all points, and behind them with fewer. Empty when nothing is drawn.
+    buffers: Vec<wgpu.Buffer>
+    /// By level the draws.
+    runs: [Vec<RiverRun>; 2]
 }
 
-pub fn Rivers.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Rivers needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+const RIVER_FILE: str = "gfx/FX/river.shader"
+fn river_technique(high: bool) -> str { if high { "river" } else { "river_low_gfx" } }
+
+pub fn Rivers.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Rivers needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let effect = given.effect(map.world.ProgramAsk { file: RIVER_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader rivers: 1 refused pass: $why" } }
+    let read = basis.layers().artwork("rivers") { stack => try read_river_pictures(basis, stack) }
+    let images: Vec<content.image.Texture> = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let traced = TracedRivers.of(basis.bitmaps.rivers)?
+    let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
+    let rules = basis.layers().graphics_define("rivers", shown, basis.rules, { own => try RiverRules.read(own) })
+    let strips = RiverStrips {}
+    match move rules {
+        .Ok(own) => {
+            let heights = basis.heights()
+            heights.validate()?
+            if heights.width != basis.bitmaps.rivers.width || heights.height != basis.bitmaps.rivers.height { fail content.Failure.invalid("the height field is ${heights.width} x ${heights.height} but the river bitmap is ${basis.bitmaps.rivers.width} x ${basis.bitmaps.rivers.height}") }
+            strips = RiverStrips.of(traced, heights, own)
+        }
+        .Err(failure) => notes.push("Rivers are withheld and draw nothing: ${failure.why}")
+    }
+    if traced.unreachable > 0 { notes.push("${traced.unreachable} river pixels of map/rivers.bmp are not reachable from any source or junction marker and are not drawn; the game does not draw them either.") }
+    if traced.too_small > 0 { notes.push("${traced.too_small} rivers of map/rivers.bmp are shorter than $LEAST_RIVER_POINTS pixels; the game also rejects these short rivers and draws none of them.") }
+    // Nobody walks along them any more.
+    traced.rivers = []
+    let rivers = Rivers { ribbons: strips.ribbons, traced, effect, pictures: [], buffers: [], runs: [strips.runs.clone(), strips.coarse_runs.clone()] }
+    errdefer rivers.release()
+    for at in 0..images.len() { rivers.pictures.push(uploads.picture(given.card, RIVER_LABELS[at], images[at], if at == 0 { .Srgb } else { .Linear })?) }
+    if strips.fine.is_empty() { return rivers }
+    let behind = (strips.fine.len() / 4).to_u32()
+    for run in mut rivers.runs[1] {
+        run.first += behind
+        run.end += behind
+    }
+    strips.fine.push_bytes(strips.coarse.view_of())
+    rivers.buffers.push(uploads.buffer(given.card, "river ribbons", strips.vertices.view_of(), wgpu.BufferUsage.VERTEX)?)
+    rivers.buffers.push(uploads.buffer(given.card, "river indices", strips.fine.view_of(), wgpu.BufferUsage.INDEX)?)
+    rivers
+}
+
+priv const RIVER_LABELS: [str; 3] = ["RiverSurface diffuse", "RiverSurface normal", "RiverSurface_masks"]
+
+priv fn read_river_pictures(basis: map.world.Basis, stack: content.layers.Layers) -> Vec<content.image.Texture> needs { map.world.Loading } fails { content.Failure } {
+    let paths = ["map/terrain/RiverSurface_diffuse_${basis.texture_quality}.dds", "map/terrain/RiverSurface_normal_${basis.texture_quality}.dds", "map/terrain/RiverSurface_masks.dds"]
+    let places: [u64; 3] = [0, 1, 2]
+    let read = std.tasks.par_map(places) { at => stack.artwork(paths[at]) { layers => try map.base.read_picture(layers, paths[at], basis.decode, if at == 0 { .Srgb } else { .Linear }) } }
+    let out: Vec<content.image.Texture> = []
+    for own in move read {
+        match move own {
+            .Ok(picture) => out.push(picture)
+            .Err(failure) => fail failure
+        }
+    }
+    out
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Rivers.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Rivers.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    [map.world.ProgramAsk { file: RIVER_FILE, techniques: [river_technique(given.ask.opening.options.graphics.high_gfx_shaders)] }]
+}
 
 /// Gives back what it holds on the card.
-pub fn Rivers.release(part: Rivers) needs { wgpu.Gpu } { sys.missing() }
+pub fn Rivers.release(part: Rivers) needs { wgpu.Gpu } {
+    for picture in part.pictures { picture.release() }
+    for buffer in part.buffers { buffer.release() }
+}
 
 /// The rivers as one view draws them. `LinesView` calls all of it in the right order; only `open` is for others.
 pub struct RiversView {
     /// Why the pass is left out, in the Rust app's words.
     pub refusals: Vec<map.base.Refusal> = []
     pub notes: Vec<str> = []
+    /// One, or none when the pass was refused.
+    tied: Vec<map.base.Tied> = []
+    moves: map.base.Moves = map.base.NEVER_MOVES
+    /// Whether the shader reads more of what the borders leave behind than the light grid holds.
+    reads_borders: bool = false
+    is_shown: bool = false
+    level: u64 = 0
+    /// Where the block of rivers that flow one way stands among the constants; that of the others follows.
+    blocks: u32 = 0
 }
 
+/// What the shaders of rivers and railways are given besides the pictures of their own, by register.
+priv const RIVER_SLOTS: [map.ground.Shown; 16] = [
+    .Paint(.ColormapWater), .Own(0), .Own(1), .Own(2), .Paint(.Lean1), .Paint(.Lean2), .Stripes, .Paint(.Slopes)
+    .SnowMud, .Paint(.CityLights), .LightPlaces, .LightData, .First, .Second, .Paint(.Reflection), .Shadow
+]
+const SURFACE_SHADOW: u32 = 15
+
 /// Compiles what no cache holds and makes the pipeline, so do it on the pool, beside the pictures.
-pub fn RiversView.open(rivers: Rivers, relief: map.world.Relief, opening: map.ground.Opening) -> RiversView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+pub fn RiversView.open(rivers: Rivers, relief: map.world.Relief, opening: map.ground.Opening) -> RiversView needs { map.world.Loading } fails { wgpu.CardFault } {
+    let view_ = RiversView {}
+    let made = try opening.shaders.with_fall_back(rivers.effect, opening.basis.layers()) { effect => try made_rivers(rivers, relief, opening, effect) }
+    match move made {
+        .Ok(own) => {
+            view_.moves = own.moves
+            view_.reads_borders = own.reads_borders
+            if own.by_texel is .Some(line) { view_.notes.push(line.clone()) }
+            view_.tied.push(own.tied)
+        }
+        .Err(fault) => view_.refusals.push(map.base.Refusal { pass: "rivers", why: "Map shader rivers: 1 refused pass: ${fault.why}" })
+    }
+    view_
+}
 
-pub fn RiversView.release(mut view_: RiversView) needs { wgpu.Gpu } { sys.missing() }
+/// A pass over the surface of the land that takes up what the land borders leave behind: rivers and railways.
+struct OpenedSurface { tied: map.base.Tied, moves: map.base.Moves, by_texel: Option<str>, reads_borders: bool, stencil: u32 }
 
-fn RiversView.prepare(mut view_: RiversView, rivers: Rivers, given: LinesGiven, mut constants: map.base.Constants) -> bool needs { sys.maths.C } { sys.missing() }
+priv fn made_rivers(rivers: Rivers, relief: map.world.Relief, opening: map.ground.Opening, effect: shade.Effect) -> OpenedSurface needs { map.world.Loading } fails { shade.ShaderFault } {
+    let technique = river_technique(opening.quality.high_shaders)
+    let (compiled, state) = map.ground.technique_of(opening, effect, technique)?
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for input in compiled.vertex.facts.inputs {
+        let offset: Option<u64> = if input.kind != .Real { .None } else if input.semantic is "POSITION" | "POSITION0" { .Some(0) } else if input.semantic is "TEXCOORD" | "TEXCOORD0" { .Some(16) } else { .None }
+        let .Some(at) = offset else { fail shade.ShaderFault { why: "native vertex stream cannot supply ${map.base.told_input(input)}" } }
+        attributes.push(wgpu.VertexAttribute { format: .Float32x4, offset: at, location: input.location })
+    }
+    let raster = content.gui.pdxshader.RasterizerState { front_ccw: true, ..content.gui.pdxshader.RasterizerState.new() }
+    let (front_face, cull) = shade.faces_of(raster)?
+    let tests = content.gui.pdxshader.DepthStencilState { depth_write_mask: 0, ..content.gui.pdxshader.DepthStencilState.new() }
+    let ask = shade.PassAsk {
+        streams: [wgpu.VertexStream { stride: RIVER_VERTEX_BYTES, attributes }], front_face, cull, depth: .Some(shade.depth_of(tests, raster, map.base.DEPTH_FORMAT).0), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)]
+    }
+    let formats = [picture.format for picture in rivers.pictures]
+    // The frame's constants, the way to the picture of shadows with the clock and the direction, and what the borders leave behind.
+    let known = [
+        map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 1, held: 80, ranges: [shade.ByteRange { start: 0, end: 76 }] }
+        map.base.Known { register: 2, held: 32, ranges: [shade.ByteRange { start: 0, end: 24 }] }
+    ]
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, map.base.ALL_FILLED, map.ground.cubes_in(RIVER_SLOTS, relief), known, map.ground.formats_of(RIVER_SLOTS, relief, formats))?
+    OpenedSurface { tied, moves: map.base.moves_of(compiled, .Some([1, 64]), .None), by_texel: map.ground.shadow_by_texel(compiled, SURFACE_SHADOW, technique, "rivers"), reads_borders: reads_behind_borders(compiled), stencil: 0 }
+}
 
-fn RiversView.bind(mut view_: RiversView, rivers: Rivers, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// Whether a shader reads more than the light grid's sixteen bytes of what the land borders leave behind.
+fn reads_behind_borders(compiled: shade.Compiled) -> bool {
+    for block in compiled.pixel.facts.blocks { if block.binding == map.base.pixel_slot(2) && std.slice.any(block.reads, { read => read.end > 16 }) { return true } }
+    false
+}
 
-fn RiversView.draw(view_: RiversView, rivers: Rivers, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+/// The block of such a pass: the way to the picture of shadows, the clock and a number of its own.
+fn put_surface_block(mut constants: map.base.Constants, shadows: Option<map.ground.Shadows>, time: f32, own: f32) -> u32 {
+    let block: [f32; 20] = [0.0f32; 20]
+    if shadows is .Some(seen) { for at in 0u64..16 { block[at] = seen.received[at / 4][at % 4] } }
+    block[16] = time
+    block[17] = own
+    constants.add_floats(block)
+}
+
+pub fn RiversView.release(mut view_: RiversView) needs { wgpu.Gpu } { for tied in mut view_.tied { tied.release() } }
+
+fn RiversView.prepare(mut view_: RiversView, rivers: Rivers, given: LinesGiven, mut constants: map.base.Constants) -> bool needs { sys.maths.C } {
+    let (is_shown, level) = (given.graphics.rivers && !rivers.buffers.is_empty() && !view_.tied.is_empty(), if is_coarse(given.seen.camera, given.world_size) { 1u64 } else { 0u64 })
+    let blocks = view_.blocks
+    if is_shown {
+        blocks = put_surface_block(mut constants, given.seen.shadows, given.time, 1.0f32)
+        let _ = put_surface_block(mut constants, given.seen.shadows, given.time, -1.0f32)
+        for tied in view_.tied { constants.keep_behind(tied.widest_block()) }
+    }
+    let changed = is_shown != view_.is_shown || level != view_.level || blocks != view_.blocks
+    view_.is_shown = is_shown
+    view_.level = level
+    view_.blocks = blocks
+    changed
+}
+
+fn RiversView.bind(mut view_: RiversView, rivers: Rivers, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if !view_.is_shown { return false }
+    let no_cube = passes.empty_cube(card)?
+    let none = relief.picture(.Nothing).view_
+    let own = map.ground.Own { pictures: [rivers.pictures[0].view_, rivers.pictures[1].view_, rivers.pictures[2].view_, none, none] }
+    let changed = false
+    for tied in mut view_.tied {
+        if tied.bind_constants(card, constants.at_card(), .None)? { changed = true }
+        if tied.bind_pictures(card, 0, map.ground.views_of(RIVER_SLOTS, relief, pictures, own), no_cube)? { changed = true }
+    }
+    changed
+}
+
+/// Whether the borders left behind what a shader reads. Without it the pass is left out, as in the Rust app.
+fn has_behind(constants: map.base.Constants, reads_borders: bool) -> bool { !reads_borders || constants.behind_borders_known >= 24 }
+
+fn RiversView.draw(view_: RiversView, rivers: Rivers, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if !view_.is_shown || !has_behind(constants, view_.reads_borders) { return }
+    for tied in view_.tied {
+        tied.begin(mut pass)
+        tied.set_pictures(mut pass, 0)
+        pass.set_vertex(0, rivers.buffers[0].whole())
+        pass.set_index(rivers.buffers[1].whole(), .Uint32)
+        for run in rivers.runs[view_.level] {
+            tied.set_constants(mut pass, [constants.frame(copy), view_.blocks + (if run.direction > 0.0f32 { 0 } else { map.base.CONSTANTS_STEP }), constants.behind_borders, 0], 0)
+            pass.draw_indexed(run.end - run.first, 1, run.first, 0, 0)
+        }
+    }
+}
+
+fn RiversView.motion(view_: RiversView, fog: bool) -> map.base.Motion { if view_.is_shown { view_.moves.live(fog).or(view_.moves.sampling(view_.reads_borders)) } else { .Still } }
+
+/// Why the rivers are left out of a picture although their pass is there.
+pub fn RiversView.refusal(view_: RiversView, constants: map.base.Constants) -> Option<str> {
+    if view_.is_shown && !has_behind(constants, view_.reads_borders) { .Some("Map shader rivers: 1 refused pass: native pixel constant buffer b2 reads unavailable bytes 16..24 (physical size 16)") } else { .None }
+}

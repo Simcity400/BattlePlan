@@ -86,15 +86,18 @@ struct TrainRoom {
     country: Option<u32>
     has_unknown_kind: bool
     has_unknown_country: bool
+    /// By province of the map the number of whoever holds it, 0 where nobody is recorded, or `NO_NUMBER` without a row. Empty when nobody
+    /// asks.
+    holders: Vec<i64>
     priv rows: Vec<u32>
     priv keys: Vec<u64>
     priv values: Vec<i64>
     priv kinds: Vec<i64>
 }
 
-fn TrainRoom.nothing() -> TrainRoom { TrainRoom { countries: [], ends: map.reads.Buckets.new(), far: [], own: [], country: .None, has_unknown_kind: false, has_unknown_country: false, rows: [], keys: [], values: [], kinds: [] } }
+fn TrainRoom.nothing() -> TrainRoom { TrainRoom { countries: [], ends: map.reads.Buckets.new(), far: [], own: [], country: .None, has_unknown_kind: false, has_unknown_country: false, holders: [], rows: [], keys: [], values: [], kinds: [] } }
 
-/// Reads the nodes of all countries. `provinces` is how many provinces the map has.
+/// Reads the nodes of all countries, and who holds what. `provinces` is how many provinces the map has.
 fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinces: u64) fails { map.hour.Withheld } {
     room.countries.clear()
     room.far.clear()
@@ -109,7 +112,9 @@ fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinc
         room.countries.sort_by { a, b => a.number.cmp(b.number) }
     }
     room.country = room.first_of(ours)
-    // Without one of the seven tables nobody asks for the nodes.
+    room.holders.clear()
+    // Without one of the seven tables nobody asks for the nodes, nor who holds what.
+    if tables.are_whole { room.gather_holders(tables, provinces)? }
     if tables.are_whole && lent(tables.nodes) is .Some(nodes) {
         let rows = nodes.there(mut room.rows)
         low_keys(nodes, rows, mut room.keys)
@@ -138,6 +143,19 @@ fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinc
         room.own.sort_by { a, b => a.0.cmp(b.0) }
     }
     room.ends.settle(provinces)
+}
+
+/// Notes who holds each province of the map. A plan asks for every province of every way, thousands of times, and a search each time would cost
+/// more than going through the table once.
+priv fn TrainRoom.gather_holders(mut room: TrainRoom, tables: TrainTables, provinces: u64) fails { map.hour.Withheld } {
+    let .Some(table) = lent(tables.provinces) else { return }
+    map.reads.fill(mut room.holders, provinces, NO_NUMBER)
+    let rows = table.there(mut room.rows)
+    let numbers = table.numbers(HOLDER)?.of_rows(rows, 0, mut room.values)
+    for at in 0..rows.len() {
+        let province = table.key(rows[at].to_u64()).low
+        if province < provinces { room.holders[province] = numbers[at] }
+    }
 }
 
 /// The slot that Countries gives a country, or none. They stand by their numbers.
@@ -174,21 +192,15 @@ struct HourTrains {
     tables: view TrainTables
     room: view TrainRoom
     viewer: view map.reads.Viewer
-    /// The two columns that are asked for every province of a way.
-    holders: Option<map.hour.Numbers>
-    cooldowns: Option<map.hour.Numbers>
+    /// The railways of the same hour, by province.
+    network: view map.lines.RailNetwork
 }
 
-fn HourTrains.of(tables: TrainTables, room: TrainRoom, viewer: map.reads.Viewer) -> HourTrains from { tables, room, viewer } fails { map.hour.Withheld } {
-    let rows = HourTrains { tables, room, viewer, holders: .None, cooldowns: .None }
-    if lent(tables.provinces) is .Some(own) { rows.holders = .Some(own.numbers(HOLDER)?) }
-    if lent(tables.cooldowns) is .Some(own) { rows.cooldowns = .Some(own.numbers(COOLDOWN)?) }
-    rows
-}
+fn HourTrains.of(tables: TrainTables, room: TrainRoom, viewer: map.reads.Viewer, network: map.lines.RailNetwork) -> HourTrains from { tables, room, viewer, network } { HourTrains { tables, room, viewer, network } }
 
 /// The row with this key and what a column says there. `None` without such a row.
 priv fn number_at(table: Option<map.hour.TableAt>, column: map.hour.NumberColumn, key: u64) -> Option<Option<i64>> {
-    let .Some(own) = table else { return .None }
+    let .Some(own) = lent(table) else { return .None }
     let .Some(row) = own.find(map_key(key)) else { return .None }
     let cells = try own.numbers(column)
     if cells is .Ok(numbers) { .Some(numbers.value(row)) } else { .Some(.None) }
@@ -325,12 +337,17 @@ impl map.lines.TrainRows for HourTrains {
 
     fn allows(rows: HourTrains, province: u32, access: [u8]) -> bool {
         let .Some(held) = rows.holder_of(province) else { return false }
-        if lent(rows.tables.cooldowns) is .Some(closed) && closed.find(map_key(province.to_u64())) is .Some(row) && rows.cooldowns is .Some(ticks) && (ticks.value(row) ?? 0) > 0 { return false }
         let slot: Option<u32> = if held == 0 { .Some(0) } else { rows.viewer.slot(held) }
-        if slot is .Some(own) { own.to_u64() < access.len() && access[own.to_u64()] != 0 } else { false }
+        let .Some(own) = slot else { return false }
+        if own.to_u64() >= access.len() || access[own.to_u64()] == 0 { return false }
+        // Its railway may be closed for a while.
+        let ticks = number_at(rows.tables.cooldowns, COOLDOWN, province.to_u64()) ?? .None
+        (ticks ?? 0) <= 0
     }
 
     fn has_rail(rows: HourTrains, one: u32, other: u32) -> bool {
+        // A railway that can be used is found among the few neighbours of its province. Only one without a level has to be searched for.
+        if rows.network.level(one, other) is .Some(_) || rows.network.level(other, one) is .Some(_) { return true }
         let .Some(edges) = lent(rows.tables.edges) else { return false }
         edges.find(pair_key(one, other)) is .Some(_) || edges.find(pair_key(other, one)) is .Some(_)
     }
@@ -401,10 +418,14 @@ impl map.lines.TrainRows for HourTrains {
 }
 
 /// The number of whoever holds a province, 0 where nobody is recorded. None for a province without a row.
-priv fn HourTrains.holder_of(rows: HourTrains, province: u32) -> Option<u32> {
-    let .Some(table) = lent(rows.tables.provinces) else { return .None }
-    let .Some(row) = table.find(map_key(province.to_u64())) else { return .None }
-    if rows.holders is .Some(numbers) { .Some((numbers.value(row) ?? 0).to_u32()) } else { .Some(0) }
+fn HourTrains.holder_of(rows: HourTrains, province: u32) -> Option<u32> {
+    if province.to_u64() < rows.room.holders.len() {
+        let held = rows.room.holders[province.to_u64()]
+        return if held == NO_NUMBER { .None } else { .Some(held.to_u32()) }
+    }
+    // One that the map does not know.
+    let .Some(cell) = number_at(rows.tables.provinces, HOLDER, province.to_u64()) else { return .None }
+    .Some((cell ?? 0).to_u32())
 }
 
 /// Whether the country that holds a province has a node with an end of its own there.

@@ -24,7 +24,8 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .MapText => graphics.map_text && camera.below(limits.map_text)
         .Convoys => seen.trade_routes
         .Ships => camera.below(limits.ships)
-        .Units => seen.land_models && camera.below(limits.units) || camera.below(std.num.max(limits.ships, std.num.max(limits.units, limits.unit_arrows)))
+        // The ships are a layer of their own here, so this one is not needed from higher up.
+        .Units => seen.land_models && camera.below(limits.units)
         .Orders => graphics.battle_plans
         .Buildings => (graphics.buildings && camera.below(limits.map_objects + WATER_HEIGHT)) || (graphics.city_sprawl && camera.below(limits.sprawl + WATER_HEIGHT))
         .IntelIcons => options.mode.is(.Operatives)
@@ -38,7 +39,7 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .AirMissionCounters => seen.priorities == .StrategicAir
         .Rails => (graphics.rails() || graphics.railway_bridges()) && camera.below(limits.railways)
         .Trains => graphics.supply_trains() && camera.below(limits.railways)
-        .Names => camera.reaches(limits.names)
+        .Names => camera.reaches(limits.names) || options.mode.has_near_names()
         .Labels => options.overlay.labels && camera.below(limits.labels)
         .Pins => seen.faction_pins && options.overlay.pins
         // Ships at sea stand on the map like divisions, those in port at their base.
@@ -77,35 +78,44 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
     }
     for table in layer.rows() { wanted.rows(table) }
     match layer {
-        .Orders => if options.graphics.show_allied_plans { for table in ALLIED_PLANS { wanted.rows(table) } }
-        .ModeFills => {
-            if options.mode is .Stock(stock) { for table in stock.tables() { wanted.rows(table) } }
-            if options.mode.is(.Resistance) || options.mode.is(.Compliance) || options.mode.is(.Operatives) { for table in COUNTRY_NAMES { wanted.rows(table) } }
+        .Political => map.layers.political.Political.wants(mut wanted)
+        .ModeFills => map.layers.political.ModeFills.wants(options.mode, mut wanted)
+        .Naval => map.layers.political.Naval.wants(mut wanted)
+        .Scripts => map.layers.political.Scripts.wants(mut wanted)
+        .Ships => map.layers.forces.Ships.wants(mut wanted)
+        .Aircraft => map.layers.forces.Aircraft.wants(mut wanted)
+        .Units => map.layers.forces.Units.wants(mut wanted)
+        .Orders => {
+            for column in map.cards.plans.plan_columns(options.graphics.show_allied_plans) { wanted.add(column) }
+            map.reads.moves.SeaMoves.wants(mut wanted)
         }
-        .Names => if !options.mode.is(.Default) { for table in OTHER_NAMES { wanted.rows(table) } }
+        .Names => if options.mode.has_near_names() {
+            for column in OTHER_NAMES { wanted.add(column) }
+            if options.mode.is(.Factions) || options.mode is .Scripted(_) { map.modes.NameLayer.Factions.wants(mut wanted) }
+            if options.mode.is(.Players) || options.mode is .Scripted(_) { map.modes.NameLayer.Players.wants(mut wanted) }
+        }
         _ => ()
     }
 }
 
 priv const RAW_SNOW: record.file.Column = map.hour.column(.WeatherProvinces, "snow")
 
-/// What names over other areas than the countries' may be made from (crates/viewer-layers-political/src/names.rs, `row_tables`).
-priv const OTHER_NAMES: [record.tables.Table; 7] = [.Campaign, .States, .ReservedCountryNaming, .LexicalTokens, .Players, .Factions, .FactionMembers]
+/// Whether a mode shows names near the ground as well, or other names than those of the countries (crates/viewer-map-modes/src/map_mode.rs,
+/// `name_layers`). What a mod's own mode names is not known here, so it counts as one that does.
+priv fn map.modes.MapMode.has_near_names(mode: map.modes.MapMode) -> bool { !(mode is .Stock(stock) && stock is .Default | .Supply | .Resistance | .Compliance | .Resources) }
 
-/// The tables that colour a mode (crates/viewer-map-modes/src/map_mode.rs, `Stock::tables`).
-priv fn map.modes.Stock.tables(stock: map.modes.Stock) -> Vec<record.tables.Table> {
-    match stock {
-        .Players => [record.tables.Table.Players]
-        .Ideology => [record.tables.Table.Politics, record.tables.Table.PoliticalParties]
-        .Factions => [record.tables.Table.Factions, record.tables.Table.FactionMembers]
-        .Diplomacy => [record.tables.Table.Capitulation, record.tables.Table.Subjects, record.tables.Table.FactionMembers, record.tables.Table.RelationOpinions]
-        .Resistance | .Compliance => [record.tables.Table.StateResistance]
-        .Operatives => [record.tables.Table.IntelNetworks]
-        .Infrastructure => [record.tables.Table.States, record.tables.Table.LexicalTokens]
-        .StrategicAir => [record.tables.Table.RaidAirScores, record.tables.Table.CountryCounterInputs]
-        .StrategicNavy => [record.tables.Table.RaidAirScores, record.tables.Table.CountryCounterInputs, record.tables.Table.NavalSupremacy, record.tables.Table.RelationTuples]
-        .Resources => [record.tables.Table.StateResources]
-        .Raids => [record.tables.Table.RaidTargetStatuses]
-        _ => []
-    }
-}
+/// What names over states are made from, and those of the country without a number, which only the plain map leaves out.
+priv const OTHER_NAMES: [record.file.Column; 11] = [
+    map.hour.column(.Provinces, "state")
+    map.hour.column(.States, "custom_name")
+    map.hour.column(.States, "owner_name")
+    map.hour.column(.ReservedCountryNaming, "tag")
+    map.hour.column(.ReservedCountryNaming, "name_tag")
+    map.hour.column(.ReservedCountryNaming, "cosmetic_tag")
+    map.hour.column(.ReservedCountryNaming, "leader_ideology")
+    map.hour.column(.ReservedCountryNaming, "group")
+    map.hour.column(.ReservedCountryNaming, "overlord")
+    map.hour.column(.ReservedCountryNaming, "autonomy")
+    map.hour.column(.ReservedCountryNaming, "built")
+]
+

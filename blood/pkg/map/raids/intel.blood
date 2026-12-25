@@ -1,0 +1,119 @@
+/// The icons of the map mode of operatives: over each state the shields of agencies, our operatives, operations, and operations that are offered
+/// (crates/viewer-raids/src/map/intel_icons/{mod,build,values}.rs).
+namespace map.raids
+
+/// What an entry of an icon stands for, and what its card tells.
+@derive(Copy, Eq)
+pub enum IntelSubject {
+    /// The agency of a country, by slot.
+    Shield(u32)
+    /// `country` is the number that the recording has.
+    Operative { country: u32, id: u64 }
+    Operation(u64)
+    /// By the token of the operation and the number of the country.
+    Offer { definition: u32, country: u32 }
+    /// More operations than the game shows.
+    More
+}
+
+/// A state with something to tell: a window with a list of entries.
+@derive(Copy, Eq)
+pub struct IntelState {
+    pub state: u32
+    /// The province with the most victory points, whose label's place it takes. None where the state has none: then it stands at `centre`.
+    pub province: Option<u32>
+    pub centre: [f32; 3]
+    /// Its entries in the game's order: a stretch of `IntelIcons.entries`.
+    pub entries: map.gui.files.Span
+}
+
+/// What the windows of the icons read of an hour.
+pub struct IntelIcons {
+    /// By state, rising.
+    pub states: Vec<IntelState>
+    pub entries: Vec<IntelSubject>
+    /// Always false: an icon is made of recorded rows alone. Only the card of an offer asks scripts, when the pointer rests on it. The field
+    /// stands here because settled-map.md names it for both kinds of icons.
+    pub waits: bool
+    pub reasons: std.BTreeMap<str, u64>
+}
+
+/// The numbers behind them (Rust: `IntelDefines`), in the game's fixed numbers. What only one entry needs costs that entry alone.
+pub struct IntelRules {
+    /// From which height on they are not drawn: UNITS_ICONS_DISTANCE_CUTOFF.
+    pub cutoff: i64
+    /// How far the window stands from the place of the label.
+    pub offset: [i32; 2]
+    /// So many operations and offers a state shows.
+    pub max_stack: i32
+    pub priorities: OperationPriorities
+    pub counter: Result<CounterRules, str>
+    /// How busy an agency is, and the colour of its shield for it.
+    pub thresholds: Result<Vec<i64>, str>
+    pub colors: Vec<[f32; 4]>
+    /// What an operative adds when resistance is rooted out, what each further one adds of that, and what the target's own nationality adds.
+    pub root_out: Result<[i64; 2], str>
+    pub nationality: Result<i64, str>
+    pub control_trade_most: Result<i64, str>
+    pub diplomatic_most: Result<i64, str>
+    /// The most that propaganda takes of stability and of war support.
+    pub propaganda_most: Result<[i64; 2], str>
+}
+/// In which order operations stand.
+@derive(Copy, Eq)
+pub struct OperationPriorities { pub can_start: i32, pub completed: i32, pub in_progress: i32, pub prepared: i32, pub other: i32 }
+/// How a country's operatives defend it.
+@derive(Copy, Eq)
+pub struct CounterRules { pub base: i64, pub operative_base: i64, pub stacking: i64, pub foreign_agent: i64, pub log_factor: i64, pub divisor: i64 }
+
+fn IntelRules.read(defines: content.defines_values.Defines, nationality: Result<i64, str>) -> IntelRules fails { content.Failure } {
+    let offset = defines.numbers("NMapIcons", "INTEL_MAP_MODE_MAP_ICON_OFFSET")?
+    if offset.len() != 2 { fail content.Failure.invalid("NDefines.NMapIcons.INTEL_MAP_MODE_MAP_ICON_OFFSET does not hold two numbers") }
+    let (thresholds, colors) = match (try activity_of(defines)) { .Ok(own) => (Result<Vec<i64>, str>.Ok(own.0), own.1), .Err(failure) => (.Err(failure.why.clone()), []) }
+    IntelRules {
+        cutoff: defines.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?, offset: [offset[0].to_i32(), offset[1].to_i32()], max_stack: defines.int32("NMapMode", "MAP_MODE_INTEL_MAX_HORIZONTAL_STACK")?
+        priorities: OperationPriorities {
+            can_start: defines.int32("NMapIcons", "OPERATION_PRIORITY_CAN_START")?, completed: defines.int32("NMapIcons", "OPERATION_PRIORITY_COMPLETED")?, in_progress: defines.int32("NMapIcons", "OPERATION_PRIORITY_IN_PROGRESS")?
+            prepared: defines.int32("NMapIcons", "OPERATION_PRIORITY_PREPARED")?, other: defines.int32("NMapIcons", "OPERATION_PRIORITY_DEFAULT")?
+        }
+        counter: (try counter_of(defines)).map_err({ move failure => failure.why }), thresholds, colors
+        root_out: (try pair_of(defines, "NOperatives", "OPERATIVE_BASE_ROOT_OUT_RESISTANCE_EFFICIENCY", "ROOT_OUT_RESISTANCE_STACKING_FACTOR")).map_err({ move failure => failure.why }), nationality: nationality.clone()
+        control_trade_most: (try told_fixed(defines, "NOperatives", "CONTROL_TRADE_MAX_INFLUENCE")).map_err({ move failure => failure.why })
+        diplomatic_most: (try told_fixed(defines, "NOperatives", "DIPLOMATIC_PRESSURE_MAX_AI_ACCEPTANCE_SCORE_INCREASE")).map_err({ move failure => failure.why })
+        propaganda_most: (try pair_of(defines, "NCountry", "MAX_PROPAGANDA_STABILITY_IMPACT", "MAX_PROPAGANDA_WAR_SUPPORT_IMPACT")).map_err({ move failure => failure.why })
+    }
+}
+/// A number, with its name before the reason why it cannot be read.
+priv fn told_fixed(defines: content.defines_values.Defines, section: str, name: str) -> i64 fails { content.Failure } { defines.fixed5(section, name) catch { content.Failure { why, .. } => fail content.Failure.invalid("NDefines.$section.$name: $why") } }
+priv fn pair_of(defines: content.defines_values.Defines, section: str, first: str, second: str) -> [i64; 2] fails { content.Failure } { [told_fixed(defines, section, first)?, told_fixed(defines, section, second)?] }
+priv fn counter_of(defines: content.defines_values.Defines) -> CounterRules fails { content.Failure } {
+    CounterRules {
+        base: told_fixed(defines, "NOperatives", "BASE_COUNTER_INTELLIGENCE_RATING")?, operative_base: told_fixed(defines, "NOperatives", "OPERATIVE_BASE_INTEL_AGENCY_DEFENSE")?
+        stacking: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_STACKING_FACTOR")?, foreign_agent: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_FOREIGN_AGENT_FACTOR")?
+        log_factor: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_TO_DEFENSE_LOG_FACTOR")?, divisor: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_TO_DEFENSE_DIVISOR")?
+    }
+}
+priv fn activity_of(defines: content.defines_values.Defines) -> (Vec<i64>, Vec<[f32; 4]>) fails { content.Failure } {
+    let thresholds = defines.fixed5_array("NInterface", "COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_VALUES")?
+    let colors: Vec<[f32; 4]> = []
+    for own in defines.number_lists("NInterface", "COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_COLORS")? {
+        if own.len() != 4 { fail content.Failure.invalid("NDefines.NInterface.COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_COLORS holds a colour that is not RGBA") }
+        colors.push([own[0].to_f32(), own[1].to_f32(), own[2].to_f32(), own[3].to_f32()])
+    }
+    (thresholds, colors)
+}
+
+pub fn IntelIcons.nothing() -> IntelIcons { IntelIcons { states: [], entries: [], waits: false, reasons: std.BTreeMap.new() } }
+
+/// Adds the columns that `build` reads: those of `intel_icons::TABLES` that no card alone needs.
+pub fn IntelIcons.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Works the hour out from the start. It asks who looks, and nothing of the camera. What a single entry lacks costs that part of it and is
+/// counted.
+///
+/// A frame: nothing in another map mode. In that of operatives one look at the operatives, networks and operations of the hour and one search
+/// for each entry. Limit 0.3 ms of one thread for 50 states. No memory once the lists have grown, but for a text whose number changed.
+pub fn IntelIcons.build(mut out: IntelIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What the report of the map says about them, each line with "Operatives map icons: " before it. Never in a frame.
+pub fn IntelIcons.notes(made: IntelIcons, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

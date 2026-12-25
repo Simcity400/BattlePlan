@@ -1,0 +1,255 @@
+/// How much fuel the planes of a base burn: what they get, what they need now, and what they would need at the most (Rust: `air_fuel` and the end of `carrier_summary`).
+namespace map.cards
+
+/// The columns that the fuel of a base on land looks at, besides those of `map.reads.air`.
+const FUEL_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .WeatherProvinces, columns: "daylight" }]
+
+struct FuelDefines { costs: Result<Vec<i64>, str>, thresholds: Result<Vec<i64>, str>, weight: Result<i64, str>, night_threshold: Result<i64, str> }
+fn FuelDefines.read(defines: content.defines_values.Defines) -> FuelDefines {
+    FuelDefines {
+        costs: (try defines.fixed5_array("NAir", "MISSION_FUEL_COSTS")).map_err({ move failure => failure.why }), thresholds: (try defines.fixed5_array("NAir", "AGGRESSION_THRESHOLD")).map_err({ move failure => failure.why })
+        weight: fixed_define(defines, "NAir", "FUEL_COST_MULT"), night_threshold: fixed_define(defines, "NAir", "DAY_NIGHT_COVERAGE_FACTOR")
+    }
+}
+/// How many kinds of missions the game counts.
+priv const MISSION_KINDS: u64 = 18
+priv fn FuelDefines.highest_cost(defines: FuelDefines) -> i64 fails { content.Refused } {
+    let costs = lent(defines.costs)?
+    if costs.len() < MISSION_KINDS { fail refused("Air maximum fuel needs the complete native mission-cost prefix") }
+    let most = 0i64
+    for at in 0..MISSION_KINDS { most = std.num.max(most, costs[at]) }
+    most
+}
+
+/// What the wings of one base burn. The nights of a region are worked out once.
+priv struct Burning { desk: Desk, countries: Result<map.reads.air.Countries, str>, sources: Result<map.reads.air.FrameSources, str>, nights: Vec<(u32, Result<i64, str>)> }
+priv fn Burning.of(desk: Desk) -> Burning from { desk } {
+    Burning { desk, countries: (try map.reads.air.Countries.read(desk.frame())).map_err({ move refusal => refusal.why }), sources: (try map.reads.air.FrameSources.read(desk.frame())).map_err({ move refusal => refusal.why }), nights: [] }
+}
+priv const FUEL_KEY: u32 = game.values.native.country.AIR_MODIFIER_KEYS[std.arena.Ordinal.index(map.reads.air.CountryModifier.Fuel)]
+
+/// What a wing burns before its mission counts: less with an ace, and as its country's modifiers say.
+priv fn Burning.modified(burning: Burning, wing: record.tables.domains.air.AirWingRow) -> i64 fails { content.Refused } {
+    let read = told(try wing.fuel_base_raw.require("AirWings.fuel_base_raw"))?.to_owned()
+    let base = present(read, "state Air wing cached base fuel unavailable")?
+    let country = burning.desk.slot_or_none(if wing.country_override > 0 { wing.country_override.to_u32() } else { wing.owner })?
+    let countries = lent(burning.countries)?
+    let ace_term = 0i64
+    if wing.ace != 0 {
+        let sources = lent(burning.sources)?
+        let found = told(try map.reads.air.RangeSources.ace(sources, wing.ace))?
+        if found is .Some(ace) && ace.alive != 0 {
+            let packet = told(try ace.fuel_modifier.require("living ace fuel modifier"))?.to_owned()
+            let raw = present(packet, "living ace fuel accumulator unavailable")?[0]
+            let own = told(try countries.effective(FUEL_KEY, raw))?
+            let share = told(try map.reads.air.ace_scale(ace.wing, lent(burning.desk.cards.range)?.to_owned(), sources))?
+            let factor = present(told(try map.reads.air.RangeSources.ace_effectiveness_factor(sources, ace.canonical_slot))?, "ace fuel effectiveness modifier unavailable")?
+            ace_term = (own.wrapping_mul(share) / ONE).wrapping_mul(ONE.wrapping_add(factor)) / ONE
+        }
+    }
+    let modifier = told(try countries.value(country, .Fuel))?
+    std.num.max(ONE.wrapping_add(ace_term).wrapping_add(modifier), 0).wrapping_mul(base) / ONE
+}
+/// What the mission of a wing costs with all of its planes. Nothing for a wing that does not fly.
+priv fn Burning.mission_cost(burning: Burning, wing: record.tables.domains.air.AirWingRow, base: record.tables.domains.air.AirBaseRow, pool: record.tables.domains.air.CarrierAirPool) -> Option<i64> fails { content.Refused } {
+    let limits = burning.desk.cards.fuel
+    let read = told(try wing.fuel_current_type.require("AirWings.fuel_current_type"))?.to_owned()
+    let current = present(read, "state Air current execution unavailable")?
+    let (count, index) = (wing.planes, 11u64)
+    if current != 0 {
+        if current < 0 || current & (current - 1) != 0 { fail refused("state Air current fuel mission is not one positive bit") }
+        let planes = told(try wing.fuel_effective_aircraft.require("AirWings.fuel_effective_aircraft"))?.to_owned()
+        count = present(planes, "state Air execution aircraft unavailable")?
+        index = 0
+        while current >> index.to_i32() & 1 == 0 { index += 1 }
+    } else {
+        if wing.mission_mask & TRAINING_MISSION == 0 || wing.eligibility_veto != 0 || wing.eligibility_counter > wing.eligibility_limit || wing.planes <= 0 { return .None }
+        let over = told(try wing.fuel_override_resolved.require("AirWings.fuel_override_resolved"))?.to_owned()
+        let elsewhere = present(over, "state Air training base override liveness unavailable")?
+        if elsewhere == 1 { return .None }
+        if elsewhere != 0 { fail refused("state Air training base override liveness is malformed") }
+        let class = told(try wing.fuel_capacity_class.require("AirWings.fuel_capacity_class"))?.to_owned()
+        let place = present(class, "state Air training capacity class unavailable")?
+        let thresholds = lent(limits.thresholds)?
+        if place < 0 || place.to_u64() >= thresholds.len() { fail refused("state Air training capacity class is outside recorded-content thresholds") }
+        if !may_train(wing.planes, burning.capacity(base, pool)?, thresholds[place.to_u64()]) { return .None }
+    }
+    let costs = lent(limits.costs)?
+    if index >= costs.len() { fail refused("Air fuel mission index is outside the recorded-content cost table") }
+    .Some(count.to_i64().wrapping_mul(costs[index]))
+}
+priv const TRAINING_MISSION: u32 = 0x800
+/// Whether a wing is full enough to train.
+priv fn may_train(planes: i32, capacity: i32, threshold: i64) -> bool {
+    let whole = capacity.to_i64().wrapping_mul(ONE)
+    if whole == 0 { threshold < ONE + 1 } else { threshold <= planes.to_i64().wrapping_mul(10_000_000_000) / whole }
+}
+priv const MISSILES: u64 = 1 << 33
+priv const AIRCRAFT: u64 = 0x1f_0037_fc00
+priv fn Burning.capacity(burning: Burning, base: record.tables.domains.air.AirBaseRow, pool: record.tables.domains.air.CarrierAirPool) -> i32 fails { content.Refused } {
+    let (name, flags) = burning.desk.subunit(pool.subunit_index)?
+    if flags & MISSILES != 0 { return base.capacity }
+    if flags & AIRCRAFT == 0 { fail refused("state Air training subtype is not air") }
+    content.names.unit_leader.sub_units.air_wing_sizes(lent(burning.desk.cards.units)?, name, burning.desk.basis().names.equipment)?[0]
+}
+
+/// In how many hours of the day it is night over a region.
+priv fn Burning.region_nights(mut burning: Burning, area: u32) -> i64 fails { content.Refused } {
+    for own in burning.nights { if own.0 == area { return answered(own.1)? } }
+    let read = (try burning.read_nights(area)).map_err({ move refusal => refusal.why })
+    burning.nights.push((area, read))
+    answered(burning.nights[burning.nights.len() - 1].1)?
+}
+priv fn Burning.read_nights(burning: Burning, area: u32) -> i64 fails { content.Refused } {
+    let desk = burning.desk
+    let provinces = desk.rows.area(area, "state Air forecast strategic region unavailable")?.provinces.view_of()
+    let threshold = answered(desk.cards.fuel.night_threshold)?
+    if provinces.is_empty() { return if NO_QUOTIENT > threshold { 24 } else { 0 } }
+    let defines = lent(desk.cards.day_night)?.to_owned()
+    desk.whole(.WeatherProvinces)?
+    let column = told(try desk.frame().loose_column(.WeatherProvinces, "daylight"))?
+    let first = present(column.find(0), "state Air forecast weather singleton unavailable")?
+    let cell: record.rows.Recorded<Option<record.tables.domains.weather.WeatherDaylight>> = told(try column.nested(first))?
+    let read = told(try cell.require("WeatherProvinces.daylight"))?.to_owned()
+    let daylight = present(read, "state Air forecast direction unavailable")?
+    let direction = ruled(try daylight.direction(desk.frame().hour))?
+    let feather = ruled(try daylight.feather(defines))?
+    let land: view content.map.province_geometry.ProvinceGeometry = ways_of(desk.given.world)?.geometry
+    let sums: [i64; 24] = [0; 24]
+    for province in provinces {
+        if column.find(province.to_u64()) is .None { fail refused("state Air forecast province clock is outside the recorded census") }
+        let middle = present(land.centroids.get_cloned(province), "state Air forecast province centroid unavailable")?
+        let dark = record.tables.base.day_night.ProvinceClock.new(middle, [land.width, land.height], defines).forecast(direction, feather)
+        for at in 0..24u64 { sums[at] = sums[at].wrapping_add(dark[at]) }
+    }
+    let nights = 0i64
+    for sum in sums { if (if map.reads.air.is_finite(sum) { sum.wrapping_mul(ONE) / provinces.len().to_i64().wrapping_mul(ONE) } else { NO_QUOTIENT }) > threshold { nights += 1 } }
+    nights
+}
+
+/// What the wings of a pool burn in an hour.
+priv fn Burning.pool(mut burning: Burning, base: record.tables.domains.air.AirBaseRow, row: record.tables.domains.air.AirBaseRegistrationRow, pool: record.tables.domains.air.CarrierAirPool, at_most: bool) -> i64 fails { content.Refused } {
+    let limits = burning.desk.cards.fuel
+    let sum = 0i64
+    if pool.wing_count == 0 { return 0 }
+    let highest = if at_most { limits.highest_cost()? } else { 0 }
+    for id in row.wings[pool.wing_start.to_u64()..pool.wing_start.to_u64() + pool.wing_count.to_u64()] {
+        let wing = burning.desk.wing(id)?
+        if at_most {
+            let amount = wing.planes.to_i64().wrapping_mul(burning.modified(wing)?).wrapping_mul(ONE) / ONE
+            sum = sum.wrapping_add((amount.wrapping_mul(answered(limits.weight)?) / ONE).wrapping_mul(highest) / ONE)
+            continue
+        }
+        let found = burning.mission_cost(wing, base, pool)?
+        let .Some(cost) = found else { continue }
+        let amount = (burning.modified(wing)?.wrapping_mul(answered(limits.weight)?) / ONE).wrapping_mul(cost) / ONE
+        let read = told(try wing.fuel_context_mode.require("AirWings.fuel_context_mode"))?.to_owned()
+        let mode = present(read, "state Air fuel context mode unavailable")?
+        if mode > 255 { fail refused("state Air fuel context mode unavailable") }
+        // By day only, by night only, or always.
+        if wing.mission_region is .Some(area) && mode != 2 {
+            let nights = burning.region_nights(area)?
+            amount = ((if mode == 0 { 24 - nights } else { nights }).wrapping_mul(10_000_000_000) / 2_400_000).wrapping_mul(amount) / ONE
+        }
+        sum = sum.wrapping_add(amount)
+    }
+    sum
+}
+
+/// An amount of fuel as the game writes it, in thousands or millions when it is large.
+fn fuel_amount(raw: i64) -> str {
+    let (add, divisor, precision, suffix) = if raw < 0x5f5_1db0 { return game.values.fixed5.format_fixed5(raw, false, 0) } else if raw < 0x17_4829_1620 { (100_000i64, 100_000_000i64, 1u8, "K") } else if raw < 0xe8_d15c_4da0 { (5_100_000, 100_000_000_000, 3, "M") } else { (55_100_000, 100_000_000_000, 2, "M") }
+    let rounded = raw.wrapping_add(add)
+    let value = if map.reads.air.is_finite(rounded) { rounded.wrapping_mul(ONE) / divisor } else { NO_QUOTIENT }
+    "${game.values.fixed5.format_fixed5(value, false, precision)}$suffix"
+}
+priv fn fuel_header(texts: content.texts.localisation.Localisation, allocated: i64, required: i64) -> str fails { content.Refused } {
+    let (given, needed) = (allocated.wrapping_mul(24), required.wrapping_mul(24))
+    let line = if needed < given { say(texts, "FUEL_DAILY_REQUIRED_AND_RECEIVED", [("REQUIRED", .Text(fuel_amount(needed))), ("RECEIVED", .Text(fuel_amount(given)))])? } else { say(texts, "FUEL_DAILY_REQUIRED", [("NUM", .Text(fuel_amount(needed)))])? }
+    "${say(texts, "FUEL_TITLE", [])?}\n$line\n"
+}
+
+/// The names under which a base on land and one on a carrier refuse.
+priv fn named(on_land: bool, land: str, carrier: str) -> str { if on_land { land.clone() } else { carrier.clone() } }
+
+/// The fuel of our planes in a base, by kind: now, and at the most.
+fn Desk.fuel_lines(desk: Desk, base: record.tables.domains.air.AirBaseRow, mut out: map.base.Tooltip) {
+    let on_land = base.state is .Some(_)
+    let found = try desk.registration(base.id, desk.ours())
+    if why_of(found) is .Some(why) {
+        miss(mut out, named(on_land, "state air-base fuel container", "carrier viewer fuel container"), why)
+        return
+    }
+    let .Ok(.Some(row)) = found else { return }
+    if on_land { desk.put(mut out, false, "state air-base fuel header", try desk.land_fuel_header(row)) }
+    let read = try desk.viewer_fuel(row)
+    if why_of(read) is .Some(why) {
+        miss(mut out, named(on_land, "state air-base fuel inputs", "carrier viewer fuel inputs"), why)
+        desk.fuel_description(mut out)
+        return
+    }
+    let .Ok(inputs) = read else { return }
+    if !on_land { desk.put(mut out, false, "carrier fuel header", try desk.carrier_fuel_header(inputs)) }
+    let answer = try pools_of(row)
+    if why_of(answer) is .Some(why) {
+        miss(mut out, named(on_land, "state air-base fuel pool inventory", "carrier fuel pool inventory"), why)
+        desk.fuel_description(mut out)
+        return
+    }
+    let .Ok(pools) = answer else { return }
+    let burning = Burning.of(desk)
+    let kinds: Vec<i32> = [pool.type_index for pool in pools]
+    kinds.sort()
+    kinds.dedup()
+    for at_most in [false, true] {
+        if at_most {
+            out.title = map.base.with_newlines(out.title, 2)
+            desk.put(mut out, false, named(on_land, "state air-base maximum fuel total", "carrier maximum fuel total"), try highest_line(desk, mut burning, base, row, pools))
+        }
+        for kind in kinds { desk.put(mut out, false, if at_most { named(on_land, "state air-base pool maximum fuel", "carrier pool maximum fuel") } else { named(on_land, "state air-base pool current fuel", "carrier pool current fuel") }, try kind_line(desk, mut burning, base, row, pools, kind, at_most)) }
+    }
+    desk.fuel_description(mut out)
+}
+priv fn Desk.fuel_description(desk: Desk, mut out: map.base.Tooltip) {
+    out.title = map.base.with_newlines(out.title, 2)
+    desk.put(mut out, true, "carrier maximum fuel description", try desk.say("FUEL_DAILY_REQUIRED_MAX_DESC_NAVY", []))
+}
+priv fn Desk.land_fuel_header(desk: Desk, row: record.tables.domains.air.AirBaseRegistrationRow) -> str fails { content.Refused } {
+    let given = told(try row.fuel_allocated_raw.require("AirBaseRegistrations.fuel_allocated_raw"))?.to_owned()
+    let allocated = present(given, "state air-base allocated fuel unavailable")?
+    let needed = told(try row.fuel_demand_raw.require("AirBaseRegistrations.fuel_demand_raw"))?.to_owned()
+    fuel_header(desk.texts(), allocated, present(needed, "state air-base demanded fuel unavailable")?)?
+}
+priv fn Desk.carrier_fuel_header(desk: Desk, inputs: record.tables.domains.air.AirBaseRegistrationCarrierInputs) -> str fails { content.Refused } {
+    let allocated = present(inputs.fuel_allocated_raw, "carrier allocated fuel was unreadable when recorded")?
+    fuel_header(desk.texts(), allocated, present(inputs.fuel_demand_raw, "carrier demanded fuel was unreadable when recorded")?)?
+}
+priv fn Desk.viewer_fuel(desk: Desk, row: record.tables.domains.air.AirBaseRegistrationRow) -> record.tables.domains.air.AirBaseRegistrationCarrierInputs fails { content.Refused } {
+    let read = told(try row.carrier.require("AirBaseRegistrations.carrier"))?.to_owned()
+    let inputs = present(read, "carrier viewer fuel inputs were unreadable when recorded")?
+    if desk.slot_or_none(inputs.country)? != row.slot { fail refused("carrier viewer fuel country disagrees with its indexed slot") }
+    inputs
+}
+/// On a carrier the recorder read what a pool burns, on land it is worked out.
+priv fn pool_fuel(mut burning: Burning, base: record.tables.domains.air.AirBaseRow, row: record.tables.domains.air.AirBaseRegistrationRow, pool: record.tables.domains.air.CarrierAirPool, at_most: bool) -> i64 fails { content.Refused } {
+    if base.state is .Some(_) { return burning.pool(base, row, pool, at_most)? }
+    present(if at_most { pool.maximum_fuel_raw } else { pool.current_fuel_raw }, "carrier subtype ${pool.type_index} ${if at_most { "maximum" } else { "current" }} fuel was unreadable when recorded")?
+}
+priv fn highest_line(desk: Desk, mut burning: Burning, base: record.tables.domains.air.AirBaseRow, row: record.tables.domains.air.AirBaseRegistrationRow, pools: [record.tables.domains.air.CarrierAirPool]) -> str fails { content.Refused } {
+    let sum = 0i64
+    for pool in pools { sum = sum.wrapping_add(pool_fuel(mut burning, base, row, pool, true)?) }
+    "${desk.say("FUEL_DAILY_REQUIRED_MAX", [("NUM", .Text(fuel_amount(sum.wrapping_mul(24))))])?}\n"
+}
+priv fn kind_line(desk: Desk, mut burning: Burning, base: record.tables.domains.air.AirBaseRow, row: record.tables.domains.air.AirBaseRegistrationRow, pools: [record.tables.domains.air.CarrierAirPool], kind: i32, at_most: bool) -> str fails { content.Refused } {
+    let (count, fuel) = (0i32, 0i64)
+    let first: Option<u32> = .None
+    for pool in pools {
+        if pool.type_index != kind { continue }
+        if first is .None { first = .Some(pool.subunit_index) }
+        count = count.wrapping_add(desk.planes(row.wings[pool.wing_start.to_u64()..pool.wing_start.to_u64() + pool.wing_count.to_u64()])?)
+        fuel = fuel.wrapping_add(pool_fuel(mut burning, base, row, pool, at_most)?)
+    }
+    let (name, category) = desk.subunit(first ?? 0)?
+    let amount = "\u{11}H${fuel_amount(fuel.wrapping_mul(24))}\u{11}!"
+    " $count  ${unit_picture(name, category, desk.given.style.nato)} ${desk.say("FUEL_DAILY", [("AMOUNT", .Text(amount))])?}\n"
+}

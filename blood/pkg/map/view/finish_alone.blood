@@ -18,7 +18,8 @@ pub struct FinishCase {
     pub shadow: Vec<u8> = []
 }
 
-/// What came of it, each four bytes a texel: the finished picture (red first), the same out of the pass that shows it, and the blurred shadows.
+/// What came of it, each four bytes a texel: the finished picture (red first), the same out of the pass that shows it, and the blurred shadows. The fourth
+/// number of `shown` is that of a window, always 255; that of a `ground` that is not finished is the scene's own, as in the Rust app.
 pub struct Finished { pub ground: Vec<u8>, pub shown: Vec<u8>, pub shadow: Vec<u8> }
 
 /// Finishes the scenes one behind the other, all of this size.
@@ -43,8 +44,11 @@ priv fn finish_with(part: Finish, basis: map.world.Basis, shaders: shade.Store, 
         .Ok(targets) => {
             let ring = wgpu.Ring.new()
             let (constants, writes) = (map.base.Constants {}, map.base.Writes {})
+            // Pictures of earlier cases stay until the end: a new one could get the number of one that is gone, and a pass still tied to that would
+            // take the two for one.
+            let gone: Vec<map.base.CardPicture> = []
             for at in 0..cases.len() {
-                let made = try finish_one(part, passes, cases[at], mut own, mut targets, mut constants, mut writes, mut ring, mut card)
+                let made = try finish_one(part, passes, cases[at], mut own, mut targets, mut constants, mut writes, mut ring, mut gone, mut card)
                 match move made {
                     .Ok(finished) => out.push(finished)
                     .Err(refused) => {
@@ -55,6 +59,7 @@ priv fn finish_with(part: Finish, basis: map.world.Basis, shaders: shade.Store, 
             }
             ring.close()
             constants.release()
+            for picture in gone { picture.release() }
             targets.release()
         }
     }
@@ -63,26 +68,26 @@ priv fn finish_with(part: Finish, basis: map.world.Basis, shaders: shade.Store, 
     out
 }
 
-/// Puts the case's pictures where the view has its own.
-priv fn Targets.put(mut targets: Targets, canvas: Canvas, texels: [u8], mut card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+/// Puts the case's pictures where the view has its own. What was there goes to `gone`.
+priv fn Targets.put(mut targets: Targets, canvas: Canvas, texels: [u8], mut gone: Vec<map.base.CardPicture>, mut card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let uploads = map.base.Uploads.new(card)
     let made = try uploads.texels(card, canvas.name(), targets.shape.size, canvas.format(), canvas.usage(), texels)
     uploads.send(mut card)?
     let at = std.arena.Ordinal.index(canvas)
     match move made {
         .Ok(picture) => {
-            if targets.held[at] is .Some(old) { old.release() }
+            if targets.held[at] is .Some(old) { gone.push(old) }
             targets.held[at] = .Some(picture)
         }
         .Err(fault) => fail fault
     }
 }
 
-priv fn finish_one(part: Finish, passes: shade.Passes, case_: FinishCase, mut own: FinishView, mut targets: Targets, mut constants: map.base.Constants, mut writes: map.base.Writes, mut ring: wgpu.Ring, mut card: wgpu.Card) -> Finished needs { map.world.Loading } fails { wgpu.CardFault } {
+priv fn finish_one(part: Finish, passes: shade.Passes, case_: FinishCase, mut own: FinishView, mut targets: Targets, mut constants: map.base.Constants, mut writes: map.base.Writes, mut ring: wgpu.Ring, mut gone: Vec<map.base.CardPicture>, mut card: wgpu.Card) -> Finished needs { map.world.Loading } fails { wgpu.CardFault } {
     targets.ground_up(card)?
-    targets.put(.Scene, case_.scene, mut card)?
+    targets.put(.Scene, case_.scene, mut gone, mut card)?
     let casts = !case_.shadow.is_empty()
-    if casts { targets.put(.Shadow, case_.shadow, mut card)? }
+    if casts { targets.put(.Shadow, case_.shadow, mut gone, mut card)? }
     let given = FinishGiven { camera: case_.camera, light: case_.light, snow: case_.snow, since: case_.since, shows: case_.shows, casts, shape: targets.shape }
     constants.begin()
     own.prepare(part, given, mut constants)
@@ -109,7 +114,7 @@ priv fn finish_one(part: Finish, passes: shade.Passes, case_: FinishCase, mut ow
     let shadow: Vec<u8> = if casts { card.read_texture(targets.picture(.Shadow).texture, map.base.SHADOW_FORMAT, targets.shape.size[0], targets.shape.size[1])? } else { [] }
     // The pass that somebody else has open, here over the same picture.
     let window = card.encoder()
-    let pass = window.render("shown", [wgpu.ColorAttachment { view: targets.picture(.Ground).view_, load: .Clear }], .None)
+    let pass = window.render("shown", [wgpu.ColorAttachment { view: targets.picture(.Ground).view_, load: .Clear, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }], .None)
     own.paint(part, targets, mut pass, [0, 0], [0, 0, targets.shape.size[0], targets.shape.size[1]], targets.shape.size)
     pass.end()
     let _ = card.send_one(window.finish()?)?
