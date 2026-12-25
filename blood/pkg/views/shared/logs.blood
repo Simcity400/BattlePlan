@@ -75,14 +75,20 @@ pub fn log_order(options: Options, sorts: [LogSort], mut table: widget.table.Bui
 /// that clears it. `matching`: "No Matching Raids", `every`: "No Raids", the same twice for a log that knows only one of them.
 /// `is_kept_out`: the view leaves out rows of some kinds (`Sift.keep`), so that a log without rows is not said to be empty.
 pub fn log_built(on: Ground, options: Options, move table: widget.table.Builder, page: facts.kit.Page, matching: str, every: str, is_kept_out: bool) -> widget.table.Model fails { Fault } {
-    let clears = clearing(options)
-    if clears is .Some(own) { if own != SEARCH && on.tenures.refused() is .Some(why) { fail not_recorded(why) } }
+    if on.tenures.refused() is .Some(why) { if names_a_country(options) { fail not_recorded(why) } }
     if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) }) }
     let model = built(move table)?
     if page.total > 0 || !model.rows.is_empty() || !model.spec.gaps.is_empty() { return model }
-    if clears is .Some(own) { fail asking(.NoMatch, titled(matching, .Some(.Pick(value.body.Pick.every(own, if own == SEARCH { CLEAR_SEARCH } else { CLEAR_FILTER }))))) }
+    // Rows that the view leaves out itself are not said to be the country's fault.
+    let clears = clearing(options)
+    if clears is .Some(own) { if own == SEARCH || !is_kept_out { fail asking(.NoMatch, titled(matching, .Some(.Pick(value.body.Pick.every(own, if own == SEARCH { CLEAR_SEARCH } else { CLEAR_FILTER }))))) } }
     if !is_kept_out { model.spec.empty = .Some(widget.table.NoRows { message: every.clone() }) }
     model
+}
+/// Whether some tag is chosen whose slots only the tenures know.
+priv fn names_a_country(options: Options) -> bool {
+    if options.country(COUNTRY) is .Some(tag) { if tag_part(tag).len() == tag.len() { return true } }
+    options.countries(COUNTRIES).any({ tag => tag_part(tag).len() == tag.len() })
 }
 /// The option that leaves rows out and that somebody can clear: the search before the countries. The country in the header is cleared there.
 priv fn clearing(options: Options) -> Option<str> {
