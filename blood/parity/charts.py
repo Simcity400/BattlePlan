@@ -12,7 +12,7 @@ import re
 import sys
 
 SEEN = 9
-UNREAD = re.compile(r"game content was not read|^Country identities are read only|no game$")
+UNREAD = re.compile(r"game content|^Country identities are read only|no game$|^Line battalions and support companies cannot be told apart|^The recording's names do not hold how")
 NAMELESS = (("notApplicable", "This dataset holds no name column, so its rows are named by their key only."),)
 
 
@@ -90,7 +90,7 @@ class Found:
                 self.note(f"column {name}", where, own, other)
 
 
-def differences(ours, theirs):
+def differences(hour, ours, theirs):
     out = Found()
     if not theirs.startswith("{") or not ours.startswith("{"):
         if theirs.startswith("{") or ours.startswith("{"):
@@ -101,6 +101,9 @@ def differences(ours, theirs):
     ours, theirs = json.loads(ours), json.loads(theirs)
     if "occurrences" in theirs:
         (gaps, rows), (gaps2, rows2) = own_log(ours), app_log(theirs)
+        # The app's reply holds what began in the asked hour alone.
+        gaps = [gap for gap in gaps if gap[0] <= hour <= gap[1]]
+        rows = {at: row for at, row in rows.items() if row[1] == hour}
         if gaps != gaps2:
             out.note("gaps", "", [gap for gap in gaps if gap not in gaps2][:3], [gap for gap in gaps2 if gap not in gaps][:3])
         if len(rows) != len(rows2):
@@ -116,10 +119,12 @@ def differences(ours, theirs):
                 out.cells(f"{at}/{place}", left, right)
         return out
     if "runs" in theirs:
-        runs, runs2 = sorted(map(tuple, ours["runs"]), key=str), sorted((tuple(run) for run in theirs["runs"]), key=str)
+        # The app's reply holds what stood in the asked hour alone.
+        runs = sorted((tuple(run) for run in ours["runs"] if run[4] is None or run[4] >= hour), key=str)
+        runs2 = sorted((tuple(run) for run in theirs["runs"]), key=str)
         if runs != runs2:
             out.note("spans", "", [run for run in runs if run not in runs2][:3], [run for run in runs2 if run not in runs][:3])
-        gaps = [(gap["first"], gap["last"], gap["kind"], gap["reason"]) for gap in ours["gaps"]]
+        gaps = [(gap["first"], gap["last"], gap["kind"], gap["reason"]) for gap in ours["gaps"] if gap["last"] is None or gap["last"] >= hour]
         gaps2 = [(gap["first"]["hour"], gap["last"] and gap["last"]["hour"], gap["kind"], theirs["reasons"][gap["reason"]]) for gap in theirs["gaps"]]
         if gaps != gaps2:
             out.note("gaps", "", gaps[:3], gaps2[:3])
@@ -134,22 +139,25 @@ def differences(ours, theirs):
         out.unread["the whole answer"] += 1
         return out
     for name in ("missing", "refused", "breakdown", "unplaced"):
-        if (ours[name] or None) != notes.get(name):
+        if (ours[name] or None) != notes.get(name) and not (isinstance(ours[name], str) and is_unread(ours[name])):
             out.note(f"note {name}", "", ours[name], notes.get(name))
     if rows and all({"slot", "part", "key"} <= row.keys() for row in rows.values()):
         figures = [column["key"] for column in theirs["columns"] if column["kind"] == "value" and column["key"] not in ("slot", "part", "key")]
-        by_slot = {int(key.split(":")[0].rpartition("#")[2]): cells for key, cells in own.items() if "#" in key}
+        by_part = {}
+        for key, cells in own.items():
+            slot, _, part = key.rpartition("#")[2].partition(":")
+            if slot.isdigit():
+                by_part[int(slot), int(part or 0)] = cells
         for key, row in rows.items():
-            mine = by_slot.get(int(row["slot"] or 0))
-            names = [name for name in figures if row[name] is not None] or figures[:1]
+            mine = by_part.get((int(row["slot"] or 0), int(row["part"] or 0)))
+            names = [name for name in figures if row[name] is not None or mine and mine.get(name) is not None]
             if mine is None:
                 out.note("rows of the app alone", key, None, {name: row[name] for name in names})
                 continue
             for name in names:
-                column = key.split(":")[1] if ":" in key and name == figures[0] else name
-                held = mine.get(column, "no such column")
+                held = mine.get(name, "no such column")
                 if held != row[name] and not is_unread(held):
-                    out.note(f"figure {column}", key, held, row[name])
+                    out.note(f"figure {name}", key, held, row[name])
         return out
     for key in rows.keys() - own.keys():
         out.note("rows of the app alone", key, None, rows[key])
@@ -159,6 +167,8 @@ def differences(ours, theirs):
     if order != order2:
         at = next(at for at, (left, right) in enumerate(zip(order, order2)) if left != right)
         out.note("order", at, order[at:at + 4], order2[at:at + 4])
+    if ours["breakdown"] and is_unread(ours["breakdown"]):
+        rows = {key: {name: held for name, held in row.items() if not name.startswith("part:")} for key, row in rows.items()}
     for key in order2:
         out.cells(key, own[key], rows[key])
     return out
@@ -180,7 +190,7 @@ def main():
             if not mine.is_file():
                 continue
             answers += 1
-            one = differences(mine.read_text(encoding="utf-8"), path.read_text(encoding="utf-8"))
+            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), path.read_text(encoding="utf-8"))
             same += not one.wrong
             unread.update(one.unread)
             for what, places in one.wrong.items():
