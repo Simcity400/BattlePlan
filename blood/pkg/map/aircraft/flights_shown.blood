@@ -272,8 +272,7 @@ priv fn is_in_view(bounds: [f32; 4], eyes: map.models.Eyes) -> bool {
 
 /// What moves the planes of a picture.
 @derive(Copy)
-priv struct FlyGiven {
-    aircraft: view Aircraft
+struct FlyGiven {
     rules: view FlightDefines
     stock: view map.units.Stock
     heights: map.base.HeightField
@@ -366,7 +365,7 @@ priv fn LaidScene.come_down(laid: LaidScene, sortie: Sortie, seeds: [u32; 6], ro
 }
 
 /// Moves a scene on, and answers how far into its round it is. None for one that never moves.
-priv fn LaidScene.advance(mut laid: LaidScene, mut round: Round, sortie: Sortie, seeds: [u32; 6], scene: Scene, given: FlyGiven, crowd: map.models.Crowd, mut finished: Vec<map.models.Impact>) -> Option<f32> {
+fn LaidScene.advance(mut laid: LaidScene, mut round: Round, sortie: Sortie, seeds: [u32; 6], scene: Scene, given: FlyGiven, crowd: map.models.Crowd, mut finished: Vec<map.models.Impact>) -> Option<f32> {
     let total = laid.total
     if laid.planes.is_empty() || !total.is_finite() || total <= 0.0f32 { return .None }
     let elapsed = given.time.max(0.0f32) * given.rules.clock_speed + sortie.phase * total
@@ -438,10 +437,10 @@ fn LaidScene.stands(laid: LaidScene, plane: Plane, sortie: Sortie, scene: Scene,
 }
 
 /// The planes of a picture, those of them that are not seen, and what each plays.
-priv struct PictureRoom { placed: Vec<map.models.Placed>, hidden: Vec<map.models.ActorKey>, clocks: map.models.Clocks }
+struct PictureRoom { placed: Vec<map.models.Placed> = [], hidden: Vec<map.models.ActorKey> = [], clocks: map.models.Clocks = map.models.Clocks {} }
 
 /// Places the planes of a scene. `frames` as in `FlyGiven`, but none too when the picture before did not show the scene.
-priv fn LaidScene.put(mut laid: LaidScene, round: Round, sortie: Sortie, seeds: [u32; 6], scene: Scene, given: FlyGiven, time: f32, frames: Option<f32>, is_shown: bool, mut out: PictureRoom) {
+fn LaidScene.put(mut laid: LaidScene, round: Round, sortie: Sortie, seeds: [u32; 6], scene: Scene, given: FlyGiven, time: f32, frames: Option<f32>, is_shown: bool, mut out: PictureRoom) {
     let ways: view WayRules = given.rules.ways
     let turning = ways.smooth_turn * given.rules.clock_speed.abs()
     for at in 0..laid.planes.len() {
@@ -464,7 +463,7 @@ priv fn LaidScene.put(mut laid: LaidScene, round: Round, sortie: Sortie, seeds: 
     }
 }
 /// What a plane is asked for, and its explosion where that belongs.
-priv fn put_requests(requests: [map.models.Request], entry: Option<f32>, library: map.models.Library, mut out: Vec<map.models.Request>) {
+fn put_requests(requests: [map.models.Request], entry: Option<f32>, library: map.models.Library, mut out: Vec<map.models.Request>) {
     let .Some(moment) = entry else {
         out.append_copy(requests)
         return
@@ -497,10 +496,10 @@ pub fn FlightsShown.advance(mut shown: FlightsShown, flights: Flights, aircraft:
     room.clocks.requests.clear()
     if aircraft.rules is .Ok(rules) {
         let contact: Option<GroundContact> = if aircraft.ground is .Ok(own) { .Some(own) } else { .None }
-        let given = FlyGiven { aircraft, rules, stock, heights, contact, time, frames }
+        let given = FlyGiven { rules, stock, heights, contact, time, frames }
         for at in 0..shown.scenes.len() {
             let is_shown = graphics.air_mission(shown.scenes[at].sortie.mission)
-            shown.scenes[at].fly(given, eyes, is_shown, shown.picture, shown.crowd, mut shown.finished, mut room)
+            shown.scenes[at].fly(aircraft.scenes[shown.scenes[at].sortie.scene.to_u64()], given, eyes, is_shown, shown.picture, shown.crowd, mut shown.finished, mut room)
         }
     }
     if graphics.air_mission(.Missile) { for own in shown.launches { own.put(time, mut room) } }
@@ -515,8 +514,7 @@ pub fn FlightsShown.advance(mut shown: FlightsShown, flights: Flights, aircraft:
     shown.clocks = clocks
 }
 /// One scene of the picture.
-priv fn SceneShown.fly(mut own: SceneShown, given: FlyGiven, eyes: map.models.Eyes, is_shown: bool, picture: u64, crowd: map.models.Crowd, mut finished: Vec<map.models.Impact>, mut out: PictureRoom) needs { sys.maths.C } {
-    let scene: view Scene = given.aircraft.scenes[own.sortie.scene.to_u64()]
+priv fn SceneShown.fly(mut own: SceneShown, scene: Scene, given: FlyGiven, eyes: map.models.Eyes, is_shown: bool, picture: u64, crowd: map.models.Crowd, mut finished: Vec<map.models.Impact>, mut out: PictureRoom) needs { sys.maths.C } {
     if !own.is_ready(scene, given, eyes, is_shown) { return }
     // Planes of a scene without a way home decide by their explosions when the next round begins, also while nobody wants to see them.
     let is_seen = (is_shown || own.is_doomed) && is_in_view(own.bounds, eyes)
