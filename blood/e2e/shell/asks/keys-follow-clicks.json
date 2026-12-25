@@ -14,7 +14,7 @@
     "menu.popover is not None and it.popover is None",
     "it.keysGiven == ['widget Down', 'chrome Down', 'widget F10', 'chrome Escape', 'widget Down']"]},
   {"fresh": "on-the-map"},
-  {"play": [{"opened": "$(world)/map.battleplan"}, {"app": {"Go": "Map"}}, {"draw": true}, 2, {"until-pictured": {"name": "map", "seconds": 120}}, 30, {"snapshot": "pictured"}, {"click": [640, 500]}, 1, {"key": "ArrowLeft"}, 1, {"snapshot": "on_map"}, {"key": "Escape"}, 2, {"full-screen": true}, 2, {"app": {"Map": ["Page", {"Camera": {"mode": "Walk", "overlays": false, "aircraft": null}}]}}, 5, {"snapshot": "choosing"}, {"key": "Escape"}, 3, {"snapshot": "cancelled"}, {"key": "Escape"}, 3, {"snapshot": "left"}], "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+  {"play": [{"opened": "$(world)/map.battleplan"}, {"app": {"Go": "Map"}}, {"draw": true}, 2, {"until-pictured": {"name": "map", "seconds": 120}}, 30, {"snapshot": "pictured"}, {"click": [640, 500]}, 1, {"key": "ArrowLeft"}, 1, {"snapshot": "on_map"}, {"key": "Escape"}, 2, {"full-screen": true}, 2, {"app": {"Map": ["Page", {"Camera": {"mode": "Walk", "overlays": false, "aircraft": null}}]}}, 5, {"snapshot": "choosing"}, {"key": "Escape"}, 3, {"snapshot": "cancelled"}, {"key": "Escape"}, 3, {"snapshot": "left"}], "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
    "so": [
     "on_map.map.showing is not None and not on(pictured, 'Loading Map')",
     "on_map.keysGiven == ['map Left']",

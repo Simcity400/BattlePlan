@@ -31,9 +31,9 @@
       {"check": ["same(case.editedNew, defaults.layouts.pages) and same(case.editedKept, edited['pages'])"]}]}]},
   {"fresh": "followed"},
   {"copy": ["$(pages10)", "$(config)/pages.json"]},
-  {"play": [{"opened": "$(rich)"}, {"resize": [1920, 1080]}, {"seek": 24}, 2, {"press": "Politics"}, 2, "settle", 2, {"snapshot": "zedland"}, [{"press": "Header Country: Zedland (ZZA)"}, 2, {"press": "Bexmark (ZZB)"}, 2, "settle", 2], {"snapshot": "bexmark"}, {"press": "Occupation"}, 2, "settle"],
+  {"play": [{"opened": "$(rich)"}, {"resize": [1920, 1080]}, {"seek": 24}, 2, {"press": "Politics"}, 2, "settle", 2, {"snapshot": "zedland"}, {"press": "Occupation"}, 2, "settle", {"snapshot": "zedland_held"}, {"press": "Politics"}, 2, "settle", 2, [{"press": "Header Country: Zedland (ZZA)"}, 2, {"press": "Bexmark (ZZB)"}, 2, "settle", 2], {"snapshot": "bexmark"}, {"press": "Occupation"}, 2, "settle"],
    "so": [
     "all(widget(seen, 8).resolved.country == {'Country': tag} and [part.name for part in parts(seen, 8, 'Series')] == [name] for seen, tag, name in ((zedland, 'ZZA', 'Zedland'), (bexmark, 'ZZB', 'Bexmark')))",
-    "all(widget(it, place).resolved.country == {'Country': 'ZZB'} for place in (1, 2, 3))"]}
+    "all(widget(seen, place).resolved.country == {'Country': tag} for seen, tag in ((zedland_held, 'ZZA'), (it, 'ZZB')) for place in (1, 2, 3))"]}
  ]
 }

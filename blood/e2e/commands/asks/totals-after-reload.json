@@ -4,16 +4,12 @@
  "recordings": {"totals1": "reload-totals-1", "totals2": "reload-totals-2", "totals3": "reload-totals-3", "totals4": "reload-totals-4", "totals5": "reload-totals-5", "totals6": "reload-totals-6", "totals7": "reload-totals-7", "damaged": "reload-totals-damaged"},
  "steps": [
   {"for": "case", "in": [{"at": 1, "matched": true, "carried": false, "extra": 0, "sample": null}, {"at": 2, "matched": false, "carried": false, "extra": 0, "sample": null}, {"at": 3, "matched": true, "carried": true, "extra": 0, "sample": null}, {"at": 4, "matched": true, "carried": false, "extra": 1, "sample": null}, {"at": 5, "matched": true, "carried": true, "extra": 0, "sample": 8}, {"at": 6, "matched": true, "carried": true, "extra": 0, "sample": 9}, {"at": 7, "matched": true, "carried": true, "extra": 1, "sample": 8}], "do": [
-    {"check": ["path = run + '/totals' + str(case.at) + '.battleplan'", "proved = case.matched and (not case.carried or case.sample == 8) and case.extra == 0"]},
-    [["data", "read", "$(path)", "air.losses", "--branch", "1", "--limit", "0", "--hour", "14"],
-      "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]",
-      "(row[5] == 2) if case.matched else (row[5].atLeast == 0)"],
-    [["data", "read", "$(path)", "air.bombing-totals", "--branch", "1", "--limit", "0", "--hour", "14"],
-      "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]",
-      "(row[5] == 0) if case.matched else (row[5].atLeast == 0)"],
-    [["data", "read", "$(path)", "naval.losses", "--branch", "1", "--limit", "0", "--hour", "14"],
-      "row = [row for row in it.readings[0].rows if row[0] == 'ZZB#8'][0]",
-      "(row[5] == 5) if case.matched else (row[5].atLeast == 5)"],
+    {"check": [
+      "path = run + '/totals' + str(case.at) + '.battleplan'",
+      "proved = case.matched and (not case.carried or case.sample == 8) and case.extra == 0"]},
+    [["data", "read", "$(path)", "air.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]", "(row[5] == 2) if case.matched else (row[5].atLeast == 0)"],
+    [["data", "read", "$(path)", "air.bombing-totals", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]", "(row[5] == 0) if case.matched else (row[5].atLeast == 0)"],
+    [["data", "read", "$(path)", "naval.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZB#8'][0]", "(row[5] == 5) if case.matched else (row[5].atLeast == 5)"],
     [["data", "read", "$(path)", "naval.battles-log", "--branch", "1", "--limit", "0", "--from", "0", "--to", "14"],
       "it.count == 1",
       "it.occurrences[0].born == 9 and it.occurrences[0].cells[14] == 'Ended'",
@@ -33,12 +29,12 @@
     [["data", "read", "$(path)", "production.construction", "--branch", "1", "--limit", "0", "--hour", "14"],
       "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]",
       "(row[7] == 6) if case.sample is not None else (row[7].atLeast == 6)"],
-    [["data", "read", "$(path)", "wars.scoreboard", "--branch", "1", "--limit", "0", "--hour", "14"],
-      "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]",
-      "(row[9] == 10) if proved else (row[9].atLeast == 10)"],
+    [["data", "read", "$(path)", "wars.scoreboard", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]", "(row[9] == 10) if proved else (row[9].atLeast == 10)"],
     [["data", "read", "$(path)", "production.produced-models", "--branch", "1", "--limit", "0", "--hour", "14"],
       "row = [row for row in it.readings[0].rows if row[0] == 'M/ZZA#7/d:17179869254'][0]",
       "sum([int(each.split(':')[1]) for each in row[11].split(';')]) == 10"]]},
-  [["data", "read", "$(damaged)", "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "fails *", "'SunkConvoys could not be read' in out"]
+  [["data", "read", "$(damaged)", "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "fails *", "'SunkConvoys could not be read' in out"],
+  {"copy": ["$(totals1)", "$(damaged)"]},
+  [["data", "read", "$(damaged)", "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "[row[7] for row in it.readings[0].rows if row[0] == 'ZZA#7'] == [2]"]
  ]
 }

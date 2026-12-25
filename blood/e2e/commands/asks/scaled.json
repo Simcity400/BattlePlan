@@ -11,7 +11,7 @@
     {"settings": "$(changed(defaults.settings, 'map.interface_scale', case[1]))"},
     {"check": [
       "dots = case[3]",
-      "fits = lambda shot, node: all(abs(wide - whole) <= 1 for wide, whole in zip(shot, [round(node.box[2] * dots) - round(node.box[0] * dots), round(node.box[3] * dots) - round(node.box[1] * dots)]))"]},
+      "fits = lambda shot, node: all(abs(wide - whole) <= 1 for wide, whole in zip(shot, [int(node.box[2] * dots + 0.5) - int(node.box[0] * dots + 0.5), int(node.box[3] * dots + 0.5) - int(node.box[1] * dots + 0.5)]))"]},
     [["session", "start", "scaled", "--size", "$(case[2])", "--scale", "$(case[0])", "--from-profile", "--data", "$(run)/profile"]],
     [["app", "open", "$(campaign)", "--hour", "20"]],
     [["app", "show", "page:overview"]],

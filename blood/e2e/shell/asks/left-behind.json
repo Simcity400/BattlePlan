@@ -9,6 +9,6 @@
   {"write": "$(config)/.tmp.$(ended).3.txt", "text": "not ours"},
   {"play": [1, "settle", 1], "with": ["--library", "$(run)/library"],
    "so": [
-    "exists(config + '/library-index.json') and not exists(f'{config}/.tmp.{ended}.3') and exists(f'{config}/.tmp.{ended}.3.txt')"]}
+    "it.app.library.state == 'listed' and len(it.app.library.entries) == 1 and not exists(f'{config}/.tmp.{ended}.3') and exists(f'{config}/.tmp.{ended}.3.txt')"]}
  ]
 }

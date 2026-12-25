@@ -14,7 +14,8 @@
   {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/source-game')))"},
   {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/source-user'))"}},
   [["session", "start", "guarded", "--data", "$(run)/source", "--from-profile"]],
-  {"check": ["before = raw(campaign)"]},
+  {"check": [
+    "before = raw(campaign)"]},
   {"for": "place", "in": ["caller-game", "source-user"], "do": [
     {"copy": ["$(campaign)", "$(run)/$(place)/stale.battleplan"]},
     [["data", "read", "$(run)/$(place)/stale.battleplan", "wars.casualty-totals", "--hour", "0", "--session", "guarded", "--data", "$(run)/caller"],
@@ -23,40 +24,28 @@
   [["data", "export", "$(run)/source-user/stale.battleplan", "wars.casualty-totals", "--hour", "0", "--out", "$(run)/results.csv", "--session", "guarded", "--data", "$(run)/caller", "--overwrite"],
     "not reply.warnings",
     "raw(run + '/source-user/stale.battleplan') == before"],
-  [["data", "export", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--out", "$(run)/results.csv", "--session", "guarded", "--data", "$(run)/caller", "--overwrite"],
-    "not reply.warnings",
-    "raw(campaign) == before"],
+  [["data", "export", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--out", "$(run)/results.csv", "--session", "guarded", "--data", "$(run)/caller", "--overwrite"], "not reply.warnings", "raw(campaign) == before"],
   {"each": [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--format", "csv", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--limit", "0", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--columns", "no-such-column", "--session", "guarded", "--data", "$(run)/caller"]],
    "so": [
     "fails column.unknown",
     "raw(campaign) == before",
     "not reply.warnings"]},
   [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "4", "--data", "$(run)/caller"], "fails hour.outside", "raw(campaign) == before", "not reply.warnings"],
-  [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--branch", "42", "--data", "$(run)/caller"],
-    "fails branch.unknown",
-    "raw(campaign) == before",
-    "not reply.warnings"],
-  [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--join", "42:41", "--data", "$(run)/caller"],
-    "fails join.invalid",
-    "raw(campaign) == before",
-    "not reply.warnings"],
+  [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--branch", "42", "--data", "$(run)/caller"], "fails branch.unknown", "raw(campaign) == before", "not reply.warnings"],
+  [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--join", "42:41", "--data", "$(run)/caller"], "fails join.invalid", "raw(campaign) == before", "not reply.warnings"],
   {"each": [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--limit", "0", "--data", "$(run)/caller"], ["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--session", "guarded", "--data", "$(run)/caller"]],
    "so": [
     "raw(campaign) == before",
     "not reply.warnings"]},
-  [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--format", "csv", "--data", "$(run)/caller"], "raw(campaign) == before"],
+  [["data", "read", "$(campaign)", "wars.casualty-totals", "--hour", "0", "--format", "csv", "--data", "$(run)/caller"], "raw(campaign) == before", "not reply.warnings"],
   [["data", "read", "$(run)/caller-game/stale.battleplan", "wars.casualty-totals", "--hour", "0", "--data", "$(run)/caller"], "not reply.warnings"],
   [["app", "open", "$(run)/caller-game/stale.battleplan", "--data", "$(run)/caller", "--session", "guarded"]],
   [["render", "$(run)/caller-game/stale.battleplan", "--target", "page:overview", "--hour", "0", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--overwrite"],
     "not reply.warnings",
     "raw(run + '/caller-game/stale.battleplan') == before"],
-  [["render", "$(campaign)", "--target", "page:missing", "--hour", "0", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--overwrite"],
-    "fails *",
-    "raw(campaign) == before",
-    "not reply.warnings"],
-  [["render", "$(campaign)", "--target", "page:overview", "--hour", "0", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--overwrite"],
-    "raw(campaign) == before",
-    "not reply.warnings"],
-  {"check": ["listing(run + '/caller-game') == ['stale.battleplan'] and listing(run + '/source-user') == ['stale.battleplan']"]}
+  [["render", "$(campaign)", "--target", "page:missing", "--hour", "0", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--overwrite"], "fails *", "raw(campaign) == before", "not reply.warnings"],
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "0", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--overwrite"], "raw(campaign) == before", "not reply.warnings"],
+  {"check": [
+    "listing(run + '/caller-game') == ['stale.battleplan'] and listing(run + '/source-user') == ['stale.battleplan']"]}
  ]
 }

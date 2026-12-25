@@ -15,6 +15,7 @@
    "so": [
     "listed = lambda seen: [title for title in titles if any(title in text for text in words(seen))]",
     "listed(aces) == ['Sky Hawk Honoured'] and listed(countries) == ['Grain Arrives']",
-    "not any('zz_quiet.1' in text for seen in (aces, countries) for text in words(seen))"]}
+    "not any('zz_quiet.1' in text for seen in (aces, countries) for text in words(seen))"]},
+  [["data", "read", "$(campaign)", "politics.feed", "--from", "0", "--to", "47", "--limit", "0", "--data", "$(run)/data"], "kind_of(it.occurrences) == {'Grain Arrives': 'Country event', 'Sky Hawk Honoured': 'Air ace event'}"]
  ]
 }

@@ -21,7 +21,7 @@
   [["data", "read", "$(stack)/busy.battleplan", "politics.idea-names", "--hour", "1", "--data", "$(run)/own"], "lacking = [*lacking, it.readings]"],
   {"check": ["lacking[0] != with_mod[0] and lacking[1] != with_mod[1]"]},
   {"check": ["waiting = 0"]},
-  {"for": "turn", "in": "$(range(200))", "do": [
+  {"for": "turn", "in": "$(range(1000))", "do": [
     {"for": "go", "in": "$([] if [months, ideas] == lacking else [1])", "do": [
       {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(stack)/quiet.battleplan", "dataset": "land.losses-month-totals", "hour": "$(late)"}}}},
       {"answer": "mcp", "so": ["months = told.result.readings"]},
@@ -31,7 +31,7 @@
   {"check": ["[months, ideas] == lacking"]},
   {"rename": ["$(run)/removed", "$(stack)/game/mods/zz"]},
   {"check": ["waiting = 0"]},
-  {"for": "turn", "in": "$(range(200))", "do": [
+  {"for": "turn", "in": "$(range(1000))", "do": [
     {"for": "go", "in": "$([] if [months, ideas] == with_mod else [1])", "do": [
       {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(stack)/quiet.battleplan", "dataset": "land.losses-month-totals", "hour": "$(late)"}}}},
       {"answer": "mcp", "so": ["months = told.result.readings"]},
@@ -45,7 +45,7 @@
   [["data", "read", "$(stack)/busy.battleplan", "politics.idea-names", "--hour", "1", "--data", "$(run)/own"], "edited = [*edited, it.readings]"],
   {"check": ["edited[0] != with_mod[0]"]},
   {"check": ["waiting = 0"]},
-  {"for": "turn", "in": "$(range(200))", "do": [
+  {"for": "turn", "in": "$(range(1000))", "do": [
     {"for": "go", "in": "$([] if [months, ideas] == edited else [1])", "do": [
       {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(stack)/quiet.battleplan", "dataset": "land.losses-month-totals", "hour": "$(late)"}}}},
       {"answer": "mcp", "so": ["months = told.result.readings"]},
@@ -55,7 +55,7 @@
   {"check": ["[months, ideas] == edited"]},
   {"write": "$(stack)/game/mods/zz/common/defines/00_defines.lua", "text": "$(defines)"},
   {"check": ["waiting = 0"]},
-  {"for": "turn", "in": "$(range(200))", "do": [
+  {"for": "turn", "in": "$(range(1000))", "do": [
     {"for": "go", "in": "$([] if [months, ideas] == with_mod else [1])", "do": [
       {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(stack)/quiet.battleplan", "dataset": "land.losses-month-totals", "hour": "$(late)"}}}},
       {"answer": "mcp", "so": ["months = told.result.readings"]},

@@ -2,15 +2,19 @@
  "about": "A recording is renamed and its flag is set; a name that is taken gets a number, and a file that another program holds stays as it is",
  "from": ["agent_changes.rs a_recording_is_renamed_and_its_flag_is_set"],
  "recordings": {"campaign": "two-days"},
- "only": "windows",
  "steps": [
-  [["recording", "edit", "$(campaign)", "--name", "Spain Again", "--flag", "zza", "--session", "default"], "same_path(it.path, run + '/Spain Again.battleplan') and it.flag == 'ZZA'", "exists(it.path) and not exists(campaign)", "now = it.path"],
+  [["recording", "edit", "$(campaign)", "--name", "Spain Again", "--flag", "zza", "--session", "default"],
+    "same_path(it.path, run + '/Spain Again.battleplan') and it.flag == 'ZZA'",
+    "exists(it.path) and not exists(campaign)",
+    "now = it.path"],
   {"copy": ["$(now)", "$(run)/Taken.battleplan"]},
   [["recording", "edit", "$(now)", "--name", "Taken", "--session", "default"], "same_path(it.path, run + '/Taken (2).battleplan')", "exists(it.path) and exists(run + '/Taken.battleplan') and not exists(now)", "numbered = it.path"],
-  {"hold": "$(numbered)", "share": "read"},
-  [["recording", "edit", "$(numbered)", "--name", "Held", "--flag", "zzb", "--session", "default"], "fails recording.notChanged"],
-  {"release": "$(numbered)"},
-  {"check": ["exists(numbered)"]},
+  {"for": "here", "in": "$([1] if windows else [])", "do": [
+    {"hold": "$(numbered)", "share": "read"},
+    [["recording", "edit", "$(numbered)", "--name", "Held", "--flag", "zzb", "--session", "default"], "fails recording.notChanged"],
+    {"release": "$(numbered)"},
+    {"check": [
+      "exists(numbered)"]}]},
   [["recording", "edit", "$(numbered)", "--name", "Last", "--session", "default"], "it.flag == 'ZZA'"],
   [["recording", "edit", "$(run)/Last.battleplan", "--flag", "none", "--session", "default"], "it.flag is None"],
   [["recording", "edit", "$(run)/Last.battleplan", "--session", "default"], "fails args.missing"]

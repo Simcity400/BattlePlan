@@ -10,6 +10,6 @@
   {"run": ["render", "$(world)/map.battleplan", "--target", "map", "--hour", "0", "--size", "640x360", "--out", "$(run)/map.png", "--data", "$(run)/profile"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "APPDATA": "$(run)/users", "LOCALAPPDATA": "$(run)/users", "XDG_CONFIG_HOME": "$(run)/users", "XDG_DATA_HOME": "$(run)/users", "XDG_CACHE_HOME": "$(run)/users"},
    "so": [
     "exit == 0 and exists(run + '/map.png')"]},
-  {"check": ["any('cache' in name for name in below(run + '/profile'))", "not exists(run + '/users') or not any('map-cache' in name for name in below(run + '/users'))"]}
+  {"check": ["any('cache' in name and 'form-cache' not in name for name in below(run + '/profile'))", "not exists(run + '/users') or not any('map-cache' in name for name in below(run + '/users'))"]}
  ]
 }

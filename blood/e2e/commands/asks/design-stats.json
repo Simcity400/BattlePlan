@@ -3,14 +3,15 @@
  "from": ["datasets_sweep.rs a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed"],
  "recordings": {"campaign": "designs"},
  "steps": [
+  {"check": ["spelled = lambda value, reasons, again: [again(each, reasons, again) for each in value] if isinstance(value, list) else value if value is None or isinstance(value, (str, int, float)) else {name: reasons[said] if isinstance(said, int) and not isinstance(said, bool) and 0 <= said < len(reasons) else said for name, said in value.items()}"]},
   [["data", "read", "$(campaign)", "production.designs", "--hour", "1", "--columns", "speed", "--limit", "0"], "len(it.readings[0].rows) == 200"],
   [["data", "read", "$(campaign)", "production.designs", "--hour", "1", "--keys", "ZZA#7/1", "--columns", "speed", "--limit", "0"], "it.readings[0].rows[0][2] == 20"],
   [["data", "read", "$(campaign)", "production.designs", "--hour", "4", "--keys", "ZZA#7/1", "--columns", "speed", "--limit", "0"], "it.readings[0].rows[0][2] == 25"],
   {"for": "dataset", "in": ["production.designs", "production.design-stats"], "do": [
     {"check": ["alone = []"]},
     {"for": "hour", "in": [1, 2, 3, 4], "do": [
-      [["data", "read", "$(campaign)", "$(dataset)", "--hour", "$(hour)", "--keys", "ZZA#7/1", "--limit", "0"], "alone = [*alone, it.readings[0].rows]"]]},
+      [["data", "read", "$(campaign)", "$(dataset)", "--hour", "$(hour)", "--keys", "ZZA#7/1", "--limit", "0"], "alone = [*alone, spelled(it.readings[0].rows, it.reasons or [], spelled)]"]]},
     {"check": ["alone[0] != alone[3]"]},
-    [["data", "read", "$(campaign)", "$(dataset)", "--from", "1", "--to", "4", "--keys", "ZZA#7/1", "--limit", "0"], "[reading.rows for reading in it.readings] == alone"]]}
+    [["data", "read", "$(campaign)", "$(dataset)", "--from", "1", "--to", "4", "--keys", "ZZA#7/1", "--limit", "0"], "[spelled(reading.rows, it.reasons or [], spelled) for reading in it.readings] == alone"]]}
  ]
 }

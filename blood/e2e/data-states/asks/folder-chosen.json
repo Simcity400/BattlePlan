@@ -23,14 +23,17 @@
   [["app", "page", "Mine", "--add", "subjects/default", "--add", "agency-comparison/default", "--session", "changed"]],
   [["app", "show", "page:Mine", "--session", "changed"]],
   [["app", "wait", "--pictured", "--timeout", "120", "--session", "changed"]],
-  [["app", "ui", "--session", "changed"],
-    "before = [[part.name, part['value']] for part in it.nodes if part.role in ('row', 'list-item')]",
-    "0 < len(before) == len(wanted) and before != wanted"],
+  [["app", "ui", "--session", "changed"], "before = [[part.name, part['value']] for part in it.nodes if part.role in ('row', 'list-item')]", "0 < len(before) == len(wanted) and before != wanted"],
   [["app", "settings", "--set", "folders.game=$(native(stack + '/game'))", "--session", "changed"]],
   [["app", "click", "Export Page", "--session", "changed"]],
   [["app", "key", "Escape", "--session", "changed"]],
-  {"until": ["app", "ui", "--session", "changed"], "between": ["app", "wait", "--seconds", "0.25", "--session", "changed"],
-   "so": [
-    "[[part.name, part['value']] for part in it.nodes if part.role in ('row', 'list-item')] == wanted"]}
+  {"check": [
+    "now = before"]},
+  {"for": "turn", "in": "$(range(400))", "do": [
+    {"for": "go", "in": "$([] if now == wanted else [1])", "do": [
+      [["app", "ui", "--session", "changed"], "now = [[part.name, part['value']] for part in it.nodes if part.role in ('row', 'list-item')]", "len(now) == len(before) and all(row in (was, later) for row, was, later in zip(now, before, wanted))"],
+      [["app", "wait", "--seconds", "0.25", "--session", "changed"]]]}]},
+  {"check": [
+    "now == wanted"]}
  ]
 }

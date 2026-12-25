@@ -18,7 +18,7 @@
     "places = [min(at for at, name in enumerate(said) if name.startswith(each)) for each in order]",
     "places == sorted(places)",
     "all(len([name for name in said if name.startswith(each)]) == 1 for each in ('1st Zed Flotilla', '2nd Zed Flotilla', '3rd Zed Flotilla'))",
-    "tells(rows, '5 Ships', '1 / 5 Repair Dockyards')",
+    "tells(rows, '5 Ships', '1 / 5 Repair Dockyards') and tells(rows, 'Unassigned', '2')",
     "tells(rows, '1st Zed Flotilla', '3', 'Zed Raids', 'Zed Boldly', 'Plenty')",
     "tells(rows, '2nd Zed Flotilla', '1', 'Zed Waits', 'Zed Shyly')",
     "tells(rows, '3rd Zed Flotilla', '1')",

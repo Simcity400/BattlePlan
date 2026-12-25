@@ -34,7 +34,7 @@
     "len(published) == 1",
     "recovered = here + '/recordings/' + published[0]"],
   [["recording", "info", "$(recovered)"], "it.span.first.hour == 0 and it.span.last.hour == 47"],
-  [["dev", "inspect", "$(recovered)"], "'the collector ended before finishing' in out"],
+  [["dev", "inspect", "$(recovered)"], "any(line.startswith('stop ') and 'last_hour=Some(47)' in line and 'the collector ended before finishing' in line for line in out.splitlines())", "any(line.startswith('recovery ') and 'end before its journal does' in line for line in out.splitlines())"],
   [["data", "datasets"], "datasets = it.datasets"],
   {"check": ["valued = 0"]},
   {"serve": "mcp", "words": ["--groups", "data"]},

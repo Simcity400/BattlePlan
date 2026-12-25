@@ -3,6 +3,8 @@
  "from": ["agent_contract.rs the_window_is_leased_to_one_agent_and_stop_ends_it"],
  "steps": [
   {"folder": "$(run)/data"},
-  [["app", "click", "Play", "--session", "window", "--data", "$(run)/data"], "fails window.notOpen"]
+  [["app", "click", "Play", "--session", "window", "--data", "$(run)/data"], "fails window.notOpen"],
+  [["schema", "app", "click"], "has(it.commands[0].errors, code='window.userActive')"],
+  [["schema", "app", "open"], "it.commands[0].args.properties.launch is not None"]
  ]
 }
