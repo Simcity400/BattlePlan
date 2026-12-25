@@ -66,6 +66,14 @@ The sea bed shows the shadows of its own picture. In the Rust app it is drawn be
 only while the camera, the light or a figure moves."""
 
 [[allowed]]
+part = "why a battle's mark has no colour"
+approved = false
+reason = """
+The colour of a land battle's mark comes out of `record.looks`, which says that it cannot be told and not which row is missing. When the battle has its row of
+LandCombatDetails, the report says "a row of its divisions is missing or was not read at this hour"; the Rust app names the division and the table. The mark is the
+same. Naming them takes 26 more columns near the ground, 225 MB over Spain."""
+
+[[allowed]]
 part = "offers of raids"
 approved = true
 agreed = "the lead, 2026-12-25, 12:08"
