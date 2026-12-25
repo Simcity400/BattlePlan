@@ -26,12 +26,22 @@ priv fn looks_of(found: WarOverview) -> Vec<(i32, Vec<str>)> {
 test "a group that joined a war for a relation of another group is a war of its own when somebody looks again" {
     let once = two_fronts([])
     assert facts.sweep.Lasting.is_sound(once, 100, 200)
+    // A damaged file may name a relation and hold none.
+    let named: Vec<FoundSight> = [FoundSight { group: 0, named: .Some(0), instigator: 5, defender: 6 }]
+    assert !facts.sweep.Lasting.is_sound(WarOverview { groups: [FoundGroup { first: [5], second: [6], relations: [] }], sights: named, ..WarOverview.nothing() }, 100, 200)
     assert looks_of(once) == [(100, ["100.0"]), (120, ["100.0"])]
     // Something moved at 123 and at 125. By the second time the wars are what they were.
     let again = two_fronts([(1u64 << 23) | (1u64 << 25)])
     assert facts.sweep.Lasting.is_sound(again, 100, 200) && !facts.sweep.Lasting.is_sound(two_fronts([0, 0, 0]), 100, 200)
     assert again.next_look(100, std.i32.MAX) == .Some(123) && again.next_look(123, 125) is .None && again.next_look(125, std.i32.MAX) is .None
     assert looks_of(again) == [(100, ["100.0"]), (120, ["100.0"]), (123, ["100.0", "123.0"])]
+}
+test "what rests on the wars holds until they stand another way" {
+    let found = two_fronts([])
+    let entry = WarsEntry.empty(100, Following.nothing())
+    entry.follow_scenes(found)
+    let held = entry.held_around(found, 110)
+    assert held.from == 100 && held.until == 120 && entry.held_around(found, 120).from == 120
 }
 
 test "a war may end where a group is followed by none, or several by fewer" {

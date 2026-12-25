@@ -88,6 +88,8 @@ test "a faction's names are found once each, by hour" {
     assert [(name.hour, name.faction, name.text) for name in found.names] == [(100, CLUB, .Some(0u32)), (120, CLUB, .Some(1u32))]
     assert std.text.from_utf8_lossy(found.texts[1]) == "New Order"
     assert facts.sweep.Lasting.is_sound(found, 100, 140) && !facts.sweep.Lasting.is_sound(found, 110, 140)
+    // A damaged file may name a text and hold none.
+    assert !facts.sweep.Lasting.is_sound(FactionNames { names: found.names.clone(), texts: [] }, 100, 140)
 }
 
 test "keys are spelled as the Rust app spells them" {

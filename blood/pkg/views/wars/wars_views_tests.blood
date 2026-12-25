@@ -95,6 +95,16 @@ test "pairs are found by both countries, and one that has none dealt nothing" {
     assert toll.pair(1, 3) == .Some(1) && toll.pair(3, 1) is .None && told_figure(toll.dealt(2, 1)) == "7" && told_figure(toll.dealt(3, 1)) == "0"
 }
 
+priv fn told_leads(leads: views.shared.Leads) -> str { match leads { .Rows(rows) => std.text.join(["$row" for row in rows], " "), .Absent(why) => why.clone() } }
+test "the faction of a country is only told where one member has its tag" {
+    let members = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: BEGIN }, [])
+    for seat in [(1u64, 7u64), (2, 9), (3, 9), (77, 9)] { members.keys.push(facts.kit.RowKey { high: seat.0, low: seat.1 }) }
+    assert told_leads(lead_among(members, [1])) == "0" && told_leads(lead_among(members, [5])) == "1"
+    // Both sides of a civil war, then a member that nobody could place.
+    assert told_leads(lead_among(members, [2, 77])) == SEVERAL_MEMBERS
+    members.population.refused = .Some(value.Reason.of("1 faction member is not shown"))
+    assert told_leads(lead_among(members, [5])) == FACTION_NOT_KNOWN && told_leads(lead_among(members, [1])) == "0"
+}
 test "the goals that go on come first, and one without a state counts by its list" {
     assert [state_rank(own) for own in [Option<facts.wars.GoalState>.Some(.Completing), .Some(.Cancelling), .Some(.Completed), .Some(.Cancelled), .None]] == [0i64, 1, 2, 3, 4]
     assert is_wanted_goal(GOALS_IN_PROGRESS, .Some(.Cancelling), .Held) && is_wanted_goal(GOALS_IN_PROGRESS, .None, .Held) && !is_wanted_goal(GOALS_IN_PROGRESS, .Some(.Completed), .Completed)
