@@ -444,8 +444,8 @@ fn RaidHour.equipment_category(hour: RaidHour, name: str) -> u64 fails { content
     hour.equipment.category(own)
 }
 
-/// How fast a raid's unit goes, in the game's fixed numbers. `faster` is NDefines.NRaids.RAID_UNIT_SPEED_MULTIPLIER.
-fn RaidHour.speed_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType, faster: i64) -> i64 fails { content.Refused } {
+/// How fast a raid's unit goes, in the game's fixed numbers.
+fn RaidHour.speed_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType) -> i64 fails { content.Refused } {
     let read: Result<Option<record.tables.domains.projects.RaidSpeedInputRow>, record.Invalid> = try hour.frame.find(record.derive.pair_key(raid.id, raid.reference_type))
     match read {
         .Err(invalid) => fail refused("the raid unit's speed inputs are withheld: ${invalid.why}")
@@ -454,6 +454,7 @@ fn RaidHour.speed_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRo
             let ace = AceFactors { effectiveness: hour.country_factor(row.ace_owner, false)?, bonuses: hour.country_factor(row.wing_country, true)? }
             let carriage = hour.carriage_of(kind)?
             let .Some(speeds) = hour.raids.rules.unit_speeds else { fail refused("NMilitary.LAND_SPEED_MODIFIER, NNavy.NAVAL_SPEED_MODIFIER or NNavy.NAVAL_TRANSFER_BASE_SPEED cannot be read") }
+            let .Some(faster) = hour.raids.rules.unit_speed_multiplier else { fail refused("NRaids.RAID_UNIT_SPEED_MULTIPLIER cannot be read") }
             raid_speed(carriage, row, ace, speeds, hour.raids.rules, faster, kind.speed_multiplier_raw)
         }
     }
@@ -505,8 +506,10 @@ priv fn ace_factor(row: record.tables.domains.projects.RaidSpeedInputRow, ace: A
 }
 @overflow(wrap)
 fn ace_wing_scale(planes: i64, wing_size: i64, most: i64) -> i64 {
-    if planes == 0 { return 100_000 }
+    // A damaged recording may have so many planes that the product runs over to nothing.
+    let divisor = planes * 100_000
+    if divisor == 0 { return 100_000 }
     // The game's fixed numbers have three that stand for no number.
     let is_number = wing_size != std.i64.MAX && wing_size != std.i64.MIN && wing_size != std.i64.MIN + 1
-    if is_number { std.num.min(wing_size * 100_000 / (planes * 100_000), most) } else { std.num.min(most, 0xffff_ffff) }
+    if is_number { std.num.min(wing_size * 100_000 / divisor, most) } else { std.num.min(most, 0xffff_ffff) }
 }

@@ -175,9 +175,9 @@ priv fn RaidWindows.note_hit(windows: RaidWindows, now: map.counters.naval.Pictu
 @derive(Copy)
 priv struct PanelButton { entry: u32, kind: u32, rect: [f32; 4], is_supported: bool }
 
-/// What the open list was built from. `entries` is how many targets it has, `art` the pictures.
+/// What the open list was built from: `number` is that of the `RaidDetails`, `art` the pictures.
 @derive(Copy, Eq)
-priv struct BuiltFor { province: u32, at: record.file.RunHour, entries: u64, art: u64, viewport: [i32; 2] }
+priv struct BuiltFor { number: u64, art: u64, viewport: [i32; 2] }
 /// The open list. It is built once for each list and hour, and only moves afterwards.
 priv struct RaidPanel {
     /// The list's window with everything in it.
@@ -200,7 +200,7 @@ priv fn RaidPanel.clear(mut panel: RaidPanel) {
 }
 
 priv fn RaidPanel.present(mut panel: RaidPanel, now: map.counters.naval.Picture, details: RaidDetails, raids: Raids, origin: [i32; 2], layer: u64, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C } {
-    let wanted = BuiltFor { province: details.province, at: details.at, entries: details.entries.len(), art: now.art_stamp(), viewport: now.extent() }
+    let wanted = BuiltFor { number: details.number, art: now.art_stamp(), viewport: now.extent() }
     if panel.built_for != .Some(wanted) {
         panel.clear()
         panel.version += 1
@@ -357,7 +357,8 @@ priv fn PanelGiven.entry(own: PanelGiven, kit: PanelKit, detail: RaidDetail, num
         }
         .Ok(kinds) => for kind in kinds {
             let icon = own.opened(kit.icon, mut walk)?
-            if kind.glyph != NO_GLYPH { set_known_sprite(mut icon, own.given, kit.icon, kit.spots.button, own.raids.glyphs[kind.glyph.to_u64()]) }
+            // The list may have been made with other files than those of this picture.
+            if kind.glyph.to_u64() < own.raids.glyphs.len() { set_known_sprite(mut icon, own.given, kit.icon, kit.spots.button, own.raids.glyphs[kind.glyph.to_u64()]) }
             let is_enabled = kind.is_enabled
             icon.control(kit.icon, kit.spots.button, { mut control => control.enabled = .Some(is_enabled) })
             icons.push((kind.kind, icon))

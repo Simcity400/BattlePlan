@@ -87,6 +87,8 @@ struct IntelAsk<P> {
     made: view IntelIcons
     /// Who has the faces of operatives.
     land: Option<view map.counters.land.LandCounters>
+    /// Another number whenever a face has come or its name was looked up: one whose picture was there already brings no new `stamp`.
+    faces: u64
 }
 
 /// An entry of a state, with its window.
@@ -106,7 +108,9 @@ struct IntelItem {
 
 /// Fills the window, unless it shows this already. One that runs by itself is written in every picture, as the game does it.
 fn IntelItem.write<P: map.gui.files.Pictures>(mut item: IntelItem, ask: IntelAsk<P>, kit: EntryKit, look: IntelLook, mut walk: map.gui.files.Walk) {
-    let wanted: Option<(IntelLook, u64, u64)> = .Some((look, ask.made.words_of, ask.stamp))
+    // Both numbers only rise, so their sum is another one when either is. Only an operative has a face.
+    let stamp = if look is .Operative(_) { ask.stamp.wrapping_add(ask.faces) } else { ask.stamp }
+    let wanted: Option<(IntelLook, u64, u64)> = .Some((look, ask.made.words_of, stamp))
     if item.shown == wanted && !item.instance.active(kit.window) { return }
     item.shown = wanted
     item.lacking.clear()
@@ -426,7 +430,7 @@ pub fn IntelWindows.present(mut windows: IntelWindows, now: map.counters.naval.P
     if windows.kits.is_empty() { return }
     let counters = try now.world.land_counters()
     let land: Option<view map.counters.land.LandCounters> = match counters { .Ok(own) => .Some(own), .Err(_) => .None }
-    let ask = IntelAsk { given: now.given(), viewport: windows.viewport, tick: map.counters.naval.tick_of(mut windows.last, now.time), stamp: now.art_stamp(), regions: now.wants_hits, made, land }
+    let ask = IntelAsk { given: now.given(), viewport: windows.viewport, tick: map.counters.naval.tick_of(mut windows.last, now.time), stamp: now.art_stamp(), regions: now.wants_hits, made, land, faces: if land is .Some(own) { own.portraits.version } else { 0 } }
     let number = windows.number ?? batch.new_view()
     windows.number = .Some(number)
     for own in mut windows.held { own.is_seen = false }
