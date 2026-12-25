@@ -6,9 +6,9 @@ use app_state::details::{Area, Fit};
 use app_state::export::{self, Arrange, Board, Crop, Edges, ExportConfig, Laid, Placed, Shape, Sheet as BoardSheet, Tile};
 use app_state::keys::{ACTIONS, Bound, Chord, GameDefaults, Key, Keymap, Overrides, Scope};
 use app_state::layout::{self, Cell, GridMetrics, Placement, PlacementId, Rect, Room, TimeMode};
-use app_state::library::{Enter, find};
+use app_state::library::{Enter, Entry, Shelf, find};
 use app_state::look;
-use app_state::session::{Branch, Role};
+use app_state::session::{Branch, CampaignNotes, NoteEdit, RecordingId, Role};
 use app_state::settings::{Folders, PathSyntax};
 use app_state::share::Share;
 use playback_clock::Extent;
@@ -19,6 +19,7 @@ use crate::tell::{extent, j};
 
 const LETTERS: &[u8] = b"0123456789.:dhDH e-+";
 const QUERIES: [&str; 10] = ["", "a", "CAMP", " berlin ", "x", "Übung", "\u{130}", "karte", "the campaign 1936 of", "Übung/é"];
+const ROOTS: [&str; 7] = ["C:/a", "C:/", "c:\\A\\", "\\\\srv\\share", "D:/Übung", "C:/a/..", "D:/"];
 const PATHS: [&str; 14] = ["C:/a/b.mp4", "C:\\a\\b.MP4", "c:/a//b.mp4", "C:b", "\\\\srv\\share\\x.y", "\\\\?\\C:\\a", "/a/b", "a/b.gif", "C:/", "", "C:/a/.hidden", "C:/a/..", "C:/a/b.", "D:/Übung/é.png"];
 
 fn share(rng: &Random) -> Share {
@@ -278,12 +279,24 @@ fn found(rng: &Random) -> String {
     let paths: Vec<PathBuf> = (0..6).map(|_| PathBuf::from(*rng.pick(&PATHS))).collect();
     let open: Vec<(Role, &str, Option<&Path>)> = (0..rng.below(3)).map(|at| (Role(at as u16), *rng.pick(&names), rng.chance(80).then(|| rng.pick(&paths).as_path()))).collect();
     let library: Vec<(&str, &Path)> = (0..rng.below(5)).map(|_| (*rng.pick(&names), rng.pick(&paths).as_path())).collect();
-    let answer = find(rng.pick(&QUERIES), &open, &library, rng.chance(80));
+    let (query, settled) = (*rng.pick(&QUERIES), rng.chance(80));
+    let id = |rng: &Random| RecordingId((*rng.pick(&["", "r1", "r2"])).to_owned());
+    let entries: Vec<Entry> = library.iter().map(|(name, path)| Entry { id: id(rng), path: path.to_path_buf(), name: (*name).to_owned(), unread: rng.chance(15).then(|| "cut".to_owned()) }).collect();
+    let shelf = Shelf::new(entries, Path::new(rng.pick(&ROOTS)));
+    let notes = (0..rng.below(6)).fold(CampaignNotes::default(), |notes, _| {
+        let id = id(rng);
+        notes.edited(NoteEdit::Pin(id, rng.pick(&paths).clone(), true))
+    });
+    let pinned = shelf.pinned(&notes);
+    let answer = find(query, &open, &shelf, rng.chance(30).then(|| pinned.clone()), settled);
+    let labels: Vec<&str> = (0..shelf.len()).map(|at| shelf.label(at)).collect();
+    let held: Vec<String> = paths.iter().map(|path| format!("{} {}", j(&shelf.place(path)), shelf.knows(path))).collect();
+    let made = format!("{} {} {} {} {}", j(&*shelf), j(shelf.unread()), j(&labels), held.join(","), j(&pinned));
     let sole = answer.sole.as_ref().map_or_else(|| "-".to_owned(), |sole| match &sole.enter {
         Enter::Show(role) => format!("show {} {}", role.0, sole.spoken()),
         Enter::Open(path) => format!("open {} {}", j(path), sole.spoken()),
     });
-    format!("{} {} {} {sole}", answer.searching, j(&answer.open), j(&answer.library))
+    format!("{made}\n{} {} {} {sole}", answer.searching, j(&answer.open), j(&answer.library))
 }
 
 fn compared(rng: &Random) -> String {
@@ -366,6 +379,10 @@ fn paths(rng: &Random) -> String {
     for path in [a, b] {
         out.push(format!("{} {} {} {} {}", named(path.file_name()), named(path.parent().and_then(Path::file_name)), named(path.file_stem()), named(path.extension()), j(&path.with_extension("new"))));
         out.push(format!("{} {}", PathSyntax::Windows.full(path), PathSyntax::Unix.full(path)));
+    }
+    if PathSyntax::Windows.full(b) {
+        let way = a.parent().and_then(|folder| folder.strip_prefix(b).ok()).filter(|way| !way.as_os_str().is_empty());
+        out.push(named(way.map(Path::as_os_str)));
     }
     out.join("\n")
 }

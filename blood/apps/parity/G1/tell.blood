@@ -115,6 +115,7 @@ fn effect_text(effect: settings.app.AppEffect) -> str {
         .Notes(write) => write_text("notes", write)
         .Layouts(write) => write_text("layouts", write)
         .Settings(write) => write_text("settings", write)
+        .FollowInstall => "follow install"
         .CheckFolders { token, folders } => "check folders ${j(token)} ${j(folders.game)} ${j(folders.user)} ${j(folders.recordings)}"
         .Export(own) => "export ${export_text(own)}"
         .Update(own) => match own {
@@ -123,7 +124,6 @@ fn effect_text(effect: settings.app.AppEffect) -> str {
             .Install { token } => "update install ${j(token)}"
         }
         .Input(own) => "input ${input_text(own)}"
-        .FollowInstall => "follow install"
         .RetryArt => "retry art"
         .Exit => "exit"
     }
@@ -266,7 +266,7 @@ fn view_text(app: settings.app.App, at: u64) -> str {
     out.push("details: ${details.kind()} ${j(windows)} ${details.is_holding()} ${j(details.viewport())} ${jv(details.shown())}")
     let waiting: Option<settings.details.DetailId> = if details.waiting() is .Some(window) { .Some(window.id) } else { .None }
     let withheld: Vec<bool> = [window.withheld() for window in windows]
-    let found: Option<settings.details.DetailId> = if details.find("battle", "1", at.to_i32() % 40 * 24) is .Some(window) { .Some(window.id) } else { .None }
+    let found: Option<settings.details.DetailId> = if details.find(if at % 2 == 0 { "battle" } else { "leader" }, "s${at % 3}", at.to_i32() % 4) is .Some(window) { .Some(window.id) } else { .None }
     out.push("opening: ${j(waiting)} ${j(details.visible())} ${j(withheld)} ${j(found)} ${j(details.fits(settings.details.Area { x: at.to_f32() * 9.0f32 - 200.0f32, y: 600.0f32, w: 420.0f32, h: 300.0f32 }))}")
     let top: Option<settings.details.DetailId> = if details.top() is .Some(window) { .Some(window.id) } else { .None }
     out.push("top: ${j(top)} ${extent_text(app.timeline_span())}")

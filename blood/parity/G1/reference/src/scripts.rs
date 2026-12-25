@@ -20,6 +20,7 @@ use crate::tell::j;
 
 const PATHS: [&str; 8] = ["C:/c/a.battleplan", "C:\\c\\a.battleplan", "C:/c/b.battleplan", "c:/c/b.battleplan", "D:/x/c.battleplan", "C:/c/Übungen/d.battleplan", "C:/c/e.battleplan", "relative/f.battleplan"];
 const FOLDERS: [&str; 6] = ["C:/games/Hearts", "D:\\user", "E:/recordings", "not full", "\\\\server\\share\\r", "C:/games/hearts"];
+const SHELVES: [&str; 5] = ["C:/c", "c:\\c\\", "C:/", "D:/x", "E:/recordings"];
 const TAGS: [&str; 6] = ["GER", "SOV", "ENG", "GER#5", " ", "ITA"];
 const TEXTS: [&str; 10] = ["", " ", "a", "Overview", "My Page", " über  ", "“quoted”", "Default", "line\nbreak", "\u{1f600}"];
 const WORDS: [&str; 5] = ["full", "no such file", "“x” failed", "a\nb", "\u{0}\u{7f}"];
@@ -242,6 +243,38 @@ fn listed(rng: &Random, app: &App) -> (String, String) {
     (entry.id.0.clone(), entry.path.to_string_lossy().into_owned())
 }
 
+fn entries(rng: &Random) -> Vec<Value> {
+    let name = |at: usize| if rng.chance(30) { rng.pick(&["Same", "same", "Übung"]).to_string() } else { format!("N{at}") };
+    let one = |(at, path): (usize, &&str)| {
+        let unread = if rng.chance(12) { json!("cut") } else { Value::Null };
+        json!({ "id": if rng.chance(15) { String::new() } else { format!("r{}", at % 4) }, "path": path, "name": name(at), "unread": unread })
+    };
+    PATHS.iter().chain(&["C:/c/deep/er/a.battleplan", "C:/c/deep/a.battleplan"]).filter(|_| rng.chance(60)).enumerate().map(one).collect()
+}
+
+fn some_paths(rng: &Random, app: &App) -> Vec<Value> {
+    (0..rng.below(4)).map(|_| json!(listed(rng, app).1)).collect()
+}
+
+fn late_reads(rng: &Random, app: &App) -> Value {
+    let folder = if rng.chance(85) { json!(app.library().folder()) } else { json!("C:/other") };
+    let stamp = |rng: &Random| if rng.chance(20) { Value::Null } else { json!([rng.below(3), rng.next()]) };
+    let read: Vec<Value> = entries(rng).into_iter().take(2).map(|entry| json!([entry, stamp(rng)])).collect();
+    json!([if folder.is_null() { json!("C:/c") } else { folder }, read])
+}
+
+fn library_answer(rng: &Random, app: &App, token: &Value) -> (String, Value) {
+    let reading = json!(some_paths(rng, app));
+    let looks = app.library().kind() == "listed";
+    let kind = if rng.chance(6) { rng.pick(&["Named", "Listed", "Looked"]) } else if looks { "Looked" } else if rng.chance(20) { "Named" } else { "Listed" };
+    let value = match kind {
+        "Named" => json!([token, entries(rng)]),
+        "Listed" => json!([token, [entries(rng), reading]]),
+        _ => json!([token, [if rng.chance(35) { Value::Null } else { json!(entries(rng)) }, reading]]),
+    };
+    (kind.to_owned(), value)
+}
+
 fn note(rng: &Random, app: &App) -> Value {
     let id = format!("r{}", rng.below(4));
     let colour = rng.pick(&[Value::Null, json!([1, 2, 255]), json!([0, 0, 0])]).clone();
@@ -398,15 +431,17 @@ fn reply(rng: &Random, app: &App, awaited: &Value) -> Value {
             json!({ "PopOut": event })
         }
         "Library" => {
-            if rng.chance(15) { return json!({ "Library": { "NotListed": failed } }) }
-            let entries: Vec<Value> = PATHS.iter().filter(|_| rng.chance(60)).enumerate().map(|(at, path)| json!({ "id": format!("r{}", at % 4), "path": path, "name": format!("N{at}"), "unread": if at == 2 { json!("cut") } else { Value::Null } })).collect();
-            json!({ "Library": { "Listed": { "token": token, "entries": entries } } })
+            json!({ "Library": { "NotListed": failed } })
         }
         "Edits" => {
             let result = rng.pick(&[json!({ "Err": why }), json!({ "Ok": { "warning": null, "flags": null, "renamed": "C:/c/new.battleplan" } }), json!({ "Ok": { "warning": "w", "flags": { "r1": "GER" } } })]).clone();
             json!({ "Edits": { "Done": { "token": token, "result": result } } })
         }
-        "Folders" => json!({ "FoldersChecked": { "token": token, "refused": if rng.chance(30) { json!(why) } else { Value::Null } } }),
+        "Folders" => {
+            let asked = app.asked_folders().unwrap();
+            let folder = if rng.chance(90) { json!(rng.pick(&[&asked.game, &asked.user, &asked.recordings])) } else { json!(rng.pick(&FOLDERS)) };
+            json!({ "FolderChecked": { "token": token, "folder": folder, "found": rng.pick(&[json!("Taken"), json!("Taken"), json!("Waiting"), json!({ "Refused": why })]) } })
+        }
         kind @ ("Layouts" | "Settings" | "Notes") => {
             let event = if rng.chance(65) { json!({ "Written": token }) } else { json!({ "NotWritten": [token, why] }) };
             json!({ format!("{kind}Write"): event })
@@ -533,7 +568,11 @@ fn user_event(rng: &Random, app: &App, focus: (i64, i64)) -> (String, Value) {
         }
         19 => json!({ "Notice": app.notices().shown().first().filter(|_| rng.chance(70)).map_or(json!({ "Post": { "about": { "Fact": "f" }, "text": "t", "dismissal": rng.pick(&["ByUser", "BySender", "ByUserOrNext"]) } }), |notice| if rng.chance(70) { json!({ "Dismiss": notice.about }) } else { json!({ "End": notice.about }) }) }),
         20 | 21 => json!({ "Files": rng.pick(&[json!({ "Start": { "ImportTheme": { "from": "C:/t.json" } } }), json!({ "Start": { "ExportTheme": { "theme": theme(rng), "to": "C:/u.json" } } }), json!({ "Start": { "StoreImage": { "from": "C:/p/My Pic.png", "use_for": rng.pick(&[json!("Backdrop"), json!("MainBackdrop"), json!({ "SidebarIcon": "map" }), json!({ "WidgetIcon": "wars" })]) } } }), json!("Cancel"), json!("Retry"), json!("Dismiss")]) }),
-        22 => json!({ "Library": rng.pick(&["Refresh", "Retry"]) }),
+        22 => match rng.below(6) {
+            0 | 1 => json!({ "Library": rng.pick(&["Refresh", "Retry"]) }),
+            2 => return ("Read".to_owned(), late_reads(rng, app)),
+            _ => return ("Moved".to_owned(), json!(some_paths(rng, app))),
+        },
         23 => json!({ "Edits": rng.pick(&[{ let (id, path) = listed(rng, app); json!({ "Do": { "Rename": { "recording": id, "path": path, "name": "n" } } }) }, json!({ "Do": { "Flag": { "recording": "r1", "tag": null } } }), json!("Retry"), json!("Dismiss")]) }),
         24..=27 => json!({ "Note": note(rng, app) }),
         28 => json!({ rng.pick(&["NotesWrite", "LayoutsWrite", "SettingsWrite"]).to_string(): "Retry" }),
@@ -554,6 +593,9 @@ fn user_event(rng: &Random, app: &App, focus: (i64, i64)) -> (String, Value) {
         78 | 79 => if app.update().install_refusal().is_none() && rng.chance(60) { json!({ "Leave": "Restart" }) } else if app.update().kind() == "available" { json!({ "Update": "Download" }) } else { json!({ "Update": rng.pick(&[json!("Check"), json!("Download"), json!({ "Tick": 20.0 })]) }) },
         80 => json!({ "Leave": rng.pick(&["Close", "Restart"]) }),
         81..=84 => {
+            if rng.chance(35) {
+                return ("Folders".to_owned(), json!({ "game": rng.pick(&FOLDERS), "user": rng.pick(&[json!(FOLDERS[1]), json!(FOLDERS[4]), Value::Null]), "recordings": rng.pick(&[json!(SHELVES[0]), json!(SHELVES[1]), json!(SHELVES[3]), json!(FOLDERS[0]), Value::Null]) }));
+            }
             let mut next = json!(app.settings().value());
             for _ in 0..=rng.below(2) {
                 change_settings(rng, &mut next);
@@ -561,13 +603,25 @@ fn user_event(rng: &Random, app: &App, focus: (i64, i64)) -> (String, Value) {
             json!({ "Settings": next })
         }
         85 | 86 => json!({ "MapChoice": rng.pick(&[json!({ "Switch": [switch(rng), rng.pick(&[Value::Null, json!(true), json!(false)])] }), json!({ "Samples": 4 }), json!({ "Samples": 5 }), json!({ "Texture": "Low" }), json!({ "Volume": ["music", 30] }), json!({ "VisualMods": [{ "id": "a", "name": "A" }] }), json!({ "Fog": false }), json!("Inherit")]) }),
-        87 => json!({ "FoldersShared": { "game": rng.pick(&FOLDERS) } }),
+        87 => match rng.below(4) {
+            0 => json!({ "FoldersShared": { "game": rng.pick(&FOLDERS) } }),
+            1 => return ("Shared".to_owned(), json!({ "game": null, "user": rng.pick(&FOLDERS), "recordings": rng.pick(&SHELVES) })),
+            _ => {
+                let saved = &app.settings().value().folders;
+                let known: Vec<_> = [&saved.game, &saved.user, &saved.recordings].into_iter().flatten().collect();
+                json!({ "FolderAside": if known.is_empty() || rng.chance(10) { json!(rng.pick(&FOLDERS)) } else { json!(rng.pick(&known)) } })
+            }
+        },
         88 | 89 => {
             let half = *rng.pick(&["Dark", "Light"]);
             json!({ "Theme": rng.pick(&[json!({ "Begin": { "base": rng.pick(&[Value::Null, json!(app.settings().value().themes.first())]), "draft": theme(rng), "half": half } }), json!({ "Edit": theme(rng) }), json!({ "Half": half }), json!("Save"), json!("Cancel")]) })
         }
         90..=93 => json!({ "Input": input_event(rng, app) }),
         94 => json!({ "RecordingKey": rng.chance(20) }),
+        95 | 96 if rng.chance(40) && !app.details().windows().is_empty() => {
+            let id = json!(rng.pick(app.details().windows()).id);
+            return if rng.chance(70) { ("Seen".to_owned(), json!([id, rng.chance(50)])) } else { ("Late".to_owned(), id) };
+        }
         95 | 96 => if app.location() != app_state::app::Location::Analytics && rng.chance(20) { json!({ "Go": "Analytics" }) } else { json!({ "Details": details_event(rng, app) }) },
         97 => rng.pick(&[json!({ "Visible": rng.chance(20) }), json!({ "Width": rng.within(100, 2600) }), json!({ "Room": [rng.within(600, 3000), rng.within(400, 2000)] }), json!("RetryArt")]).clone(),
         98 => return special(rng, app, role),
@@ -842,7 +896,7 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
             updates_off: rng.chance(10).then(|| "Not here".to_owned()),
             content_ready: rng.chance(50),
             launch: rng.chance(20).then(|| LaunchFile { recording: (*rng.pick(&PATHS)).into(), joins: if rng.chance(30) { [("s0".to_owned(), "p1".to_owned())].into() } else { Default::default() }, branch: rng.chance(50).then(|| rng.below(7)), hour: rng.chance(50).then(|| rng.within(0, 3000) as i32), camera: rng.chance(50).then(|| serde_json::from_value(place(&rng)).unwrap()) }),
-            session: folders(&rng),
+            session: FoldersFile { recordings: rng.chance(60).then(|| (*rng.pick(&SHELVES)).into()), ..folders(&rng) },
             set_aside: folders(&rng),
             grid: GRID,
             channel: None,
@@ -869,9 +923,16 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
             } else if leaving && rng.chance(60) {
                 ("Event".to_owned(), json!({ "Leaving": rng.pick(&["Stay", "Discard", "Discard", "Save"]) }))
             } else if !awaited.is_empty() && rng.chance(if at < 8 { 80 } else { 45 }) {
-                let mut asked = rng.pick(&awaited).clone();
+                let asked = rng.pick(&awaited).clone();
+                if asked["for"] == "Library" && rng.chance(88) {
+                    let token = if rng.chance(3) { json!(asked["token"].as_u64().unwrap() + 90) } else { asked["token"].clone() };
+                    let (kind, value) = library_answer(&rng, &app, &token);
+                    let outcome = step(&mut app, &kind, &value.to_string());
+                    assert!(outcome.is_ok());
+                    text.push_str(&format!("{kind} {value}\n"));
+                    continue;
+                }
                 let event = reply(&rng, &app, &asked);
-                asked["token"] = json!(0);
                 ("Event".to_owned(), if rng.chance(3) { serde_json::from_str(&event.to_string().replace("\"token\":", "\"token\":9")).unwrap_or(event) } else { event })
             } else {
                 user_event(&rng, &app, focus)

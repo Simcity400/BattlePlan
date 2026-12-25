@@ -83,6 +83,19 @@ priv fn frame(mut app: settings.app.App, at: u64) -> u64 {
     let shown = one(app.campaigns().shown().is_some()) + one(app.compare().is_some())
     moved + speed + shown + app.arrangement().widgets.len() + options_of(app) + countries_of(app) + titles_of(app) + states_of(app) + one(app.map_options().fog)
 }
+priv fn look(mut app: settings.app.App) -> u64 {
+    let found: u64 = 0
+    let effects = try app.step(.Library(.Moved([listed_path(7)])))
+    let .Ok(asked) = move effects else { return 0 }
+    for effect in move asked {
+        let .Library(own) = move effect else { continue }
+        let .Look(job) = move own else { continue }
+        found += job.listed.len()
+        let done = try app.listed((move job).found_nothing([]))
+        found += one(done.is_ok())
+    }
+    found
+}
 priv fn press(mut app: settings.app.App) -> u64 {
     let down = did(mut app, .Input(.KeyDown(settings.app.KeyPressed { code: 1, key: .Char('x'), mods: settings.keys.Mods {}, repeat: false })))
     down + did(mut app, .Input(.KeyUp(settings.app.KeyReleased { code: 1 })))
@@ -116,6 +129,19 @@ priv fn list(size: str) needs { std.sys.Stdio, std.sys.Clock } {
             settings.library.find(row.1, open, shelf, .None, true).library.len()
         }
     }
+    let alike: Vec<settings.library.Entry> = [settings.library.Entry { id: listed_id(at), path: settings.paths.Path.of("$RECORDINGS/Folder $at/Campaign.battleplan"), name: "Campaign", unread: .None } for at in 0..count]
+    let twins = settings.library.Shelf.of(alike.clone(), folder)
+    let held: Vec<settings.library.OpenEntry> = []
+    for at in 0..opened { held.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: at.to_u16() }, "Campaign", .Some(alike[at * 20].path))) }
+    measure_alone("list: files of one name", 10, { => settings.library.find("", held, twins, .None, true).library.len() })
+    let asked = settings.paths.Path.of("c:\\users\\x\\Documents\\BattlePlan\\Recordings\\Folder ${count - 1}\\Campaign.battleplan")
+    measure_alone("list: is it one of files of one name", 10) { =>
+        let found: u64 = 0
+        for entry in alike { found += one(entry.path == asked) }
+        found
+    }
+    measure_alone("beside the frames: the rows of a listing", 2, { => settings.library.Shelf.of(entries.clone(), folder).entries().len() })
+    measure_alone("beside the frames: the rows, files of one name", 2, { => settings.library.Shelf.of(alike.clone(), folder).entries().len() })
     let notes = settings.campaigns.CampaignNotes.new()
     for at in 0..count {
         if at % 3 != 0 { continue }
@@ -200,6 +226,15 @@ fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.
     })
     measure("ask: snapshot", 10, mut app, { mut own, _ => own.snapshot().pages.len() })
     measure("step: pin a recording", 10, mut app, { mut own, at => did(mut own, .Note(.Pin(listed_id(7), listed_path(7), at % 2 == 0))) })
+    measure("step: pin a recording, and it is written", 10, mut app, { mut own, at =>
+        let applied = did(mut own, .Note(.Pin(listed_id(7), listed_path(7), at % 2 == 0)))
+        if own.notes().awaited() is .Some(token) { applied + did(mut own, .NotesWrite(.Written(token))) } else { applied }
+    })
+    measure("step: a file is named and looked at", 10, mut app, { mut own, _ => look(mut own) })
+    measure("step: a copy for a trial", 5, mut app, { mut own, _ =>
+        let copy = own.light()
+        copy.library().entries().len()
+    })
     let page = app.pages().shown().to_owned()
     let second = app.pages().document().pages[1].id.clone()
     measure("step: show another page", 10, mut app, { mut own, at => did(mut own, .Pages(.Show(if at % 2 == 0 { second.clone() } else { page.clone() }))) })

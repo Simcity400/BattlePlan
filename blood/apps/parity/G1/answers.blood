@@ -71,6 +71,12 @@ priv fn event_of(mut app: settings.app.App, kind: str, text: str) -> Option<sett
             .Details(.Seen { id: pair.0, playing: pair.1 })
         }
         "Late" => .Details(.Late(game.json.from_bytes<settings.details.DetailId>(text)?))
+        "Folders" => {
+            let own = app.settings().value().to_owned()
+            own.folders = folders_of(game.json.from_bytes<settings.app.FoldersView>(text)?)
+            .Settings(own)
+        }
+        "Shared" => .FoldersShared(folders_of(game.json.from_bytes<settings.app.FoldersView>(text)?))
         "Moved" => .Library(.Moved(game.json.from_bytes<Vec<settings.paths.Path>>(text)?))
         "Playhead" => .Details(.Playhead(game.json.from_bytes<i32>(text)?))
         "AddDrawn" => .Pages(.AddDrawn(game.json.from_bytes<settings.pages.Placement>(text)?))
