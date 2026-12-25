@@ -485,6 +485,10 @@ priv struct ResultAsk { battle: u64, hour: i32, result: u64 }
 /// What was written down when a combat went into a result. `came`: in which hour of the recording; `said`: the hour that the game says.
 @derive(Copy, Eq)
 struct ResultSource { came: i32, key: record.file.Key, combat: u64, said: i64, result: u64 }
+/// One parallel batch of `NAVAL_COMBAT_RESULT_DETAILS` lookups within a run: a narrow hour span and only its own rows.
+priv struct SunkBucket { run: u32, first: i32, last: i32, rows: Vec<u32>, asks: Vec<(u64, i32, u64)> }
+priv const SUNK_BUCKET_ASKS: u64 = 128
+
 /// The warships that the game's own results name as sunk, for each battle and side. In the last volley more may sink than the battle ever showed.
 priv fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], mut notes: Notes) -> Vec<[u32; 2]> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     let sunk: Vec<[u32; 2]> = [[0, 0] for _ in seen]
@@ -498,14 +502,33 @@ priv fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle
         own.push((battle, hour))
         after.insert(at.run, move own)
     }
-    for (run, own) in after.entries_cloned() {
-        let hours: Vec<i32> = [one.1 for one in own]
+    let runs = after.entries_cloned()
+    let read_sources = std.tasks.par_map_dynamic(runs, 1) { pair =>
+        let hours: Vec<i32> = [one.1 for one in pair.1]
         hours.sort()
         hours.dedup()
-        let sources = sources_in_hours(on, run, hours, mut notes)?
+        let run_notes = Notes.none()
+        let found = try sources_in_hours(on, pair.0, hours, mut run_notes)
+        (found, run_notes.told)
+    }
+    let buckets: Vec<SunkBucket> = []
+    for at in 0..runs.len() {
+        let run = runs[at].0
+        let (found, told) = read_sources[at].clone()
+        for note in told { notes.add(note) }
+        let sources = found?
         let asks: Vec<ResultAsk> = []
-        for (battle, hour) in own { if result_told(sources, seen[battle].key.combat, hour) is .Some(result) { asks.push(ResultAsk { battle, hour, result }) } }
-        if !asks.is_empty() { count_sunk(on, run, asks, mut sunk, mut notes)? }
+        for (battle, hour) in runs[at].1 { if result_told(sources, seen[battle].key.combat, hour) is .Some(result) { asks.push(ResultAsk { battle, hour, result }) } }
+        if !asks.is_empty() { add_sunk_buckets(on, run, asks, mut buckets, mut notes)? }
+    }
+    if buckets.is_empty() { return sunk }
+    let read_sunk = std.tasks.par_map_dynamic(buckets, 1) { bucket =>
+        try count_sunk_bucket(on, bucket)
+    }
+    for result in move read_sunk {
+        let (counts, had_damage) = (move result)?
+        if had_damage { notes.add("The recording does not hold every ship count for some battles, so those show what was seen.") }
+        for (battle, pair) in counts { sunk[battle] = pair }
     }
     sunk
 }
@@ -549,17 +572,11 @@ fn result_told(sources: [ResultSource], combat: u64, hour: i32) -> Option<u64> {
     }
     found
 }
-/// Reads the lists of ships of some results in one run in a single forward sweep over the steps.
-priv fn count_sunk(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut sunk: Vec<[u32; 2]>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+/// Splits one run's result lookups into hour-ordered buckets so each reads only its own chunks and epochs.
+priv fn add_sunk_buckets(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut buckets: Vec<SunkBucket>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     if asks.is_empty() { return }
     let .Some(own) = on.recording.run(run) else { return }
     let .Some(table) = own.directory.table(.Recorded(RESULT_SIDES.table)) else { return }
-    let (min_hour, last): (i32, i32) = (std.i32.MAX, own.directory.first)
-    for ask in asks {
-        min_hour = std.num.min(min_hour, ask.hour)
-        last = std.num.max(last, ask.hour)
-    }
-    let .Some(first) = first_told(table, std.num.max(own.directory.first, min_hour), last) else { return }
     let read = try on.recording.keys_of(on.kept, table)
     let keys = match move read {
         .Ok(found) => move found
@@ -571,41 +588,61 @@ priv fn count_sunk(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut 
     }
     let numbers: Map<u64, u32> = Map.new()
     for row in 0..keys.len() { numbers.insert(keys[row].low, row.to_u32()) }
-    let rows: Vec<u32> = []
-    for ask in asks { if numbers.get_cloned(ask.result) is .Some(row) { rows.push(row) } }
-    if rows.is_empty() { return }
-    rows.sort()
-    rows.dedup()
-    let row_places: Map<u32, u64> = Map.new()
-    for place in 0..rows.len() { row_places.insert(rows[place], place) }
-    let ordered: Vec<ResultAsk> = asks.to_vec()
-    ordered.sort_by_key { ask => ask.hour }
-    let wish = record.hour.Wish { table: .Recorded(RESULT_SIDES.table), fields: [.Value(RESULT_SIDES.column)], rows: .Rows(rows.clone()) }
-    for steps in record.hour.steps(on.recording, on.kept, [wish], run, first, last) {
+    let matched: Vec<(u64, i32, u32)> = []
+    for ask in asks { if numbers.get_cloned(ask.result) is .Some(row) { matched.push((ask.battle, ask.hour, row)) } }
+    if matched.is_empty() { return }
+    matched.sort_by_key { one => one.1 }
+    let at: u64 = 0
+    while at < matched.len() {
+        let until = std.num.min(at + SUNK_BUCKET_ASKS, matched.len())
+        let min_hour = std.num.max(own.directory.first, matched[at].1)
+        let last = matched[until - 1].1
+        if first_told(table, min_hour, last) is .Some(first) {
+            let rows: Vec<u32> = [matched[i].2 for i in at..until]
+            rows.sort()
+            rows.dedup()
+            let row_places: Map<u32, u64> = Map.new()
+            for place in 0..rows.len() { row_places.insert(rows[place], place) }
+            let bucket_asks: Vec<(u64, i32, u64)> = []
+            for i in at..until {
+                if row_places.get_cloned(matched[i].2) is .Some(place) { bucket_asks.push((matched[i].0, matched[i].1, place)) }
+            }
+            buckets.push(SunkBucket { run, first, last, rows, asks: bucket_asks })
+        }
+        at = until
+    }
+}
+/// Reads one narrow bucket of `NAVAL_COMBAT_RESULT_DETAILS` and counts sunk warships for its battles.
+priv fn count_sunk_bucket(on: campaign.open.Campaign, bucket: SunkBucket) -> (Vec<(u64, [u32; 2])>, bool) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let counts: Vec<(u64, [u32; 2])> = []
+    let had_damage = false
+    let .Some(own) = on.recording.run(bucket.run) else { return (counts, false) }
+    let .Some(table) = own.directory.table(.Recorded(RESULT_SIDES.table)) else { return (counts, false) }
+    let wish = record.hour.Wish { table: .Recorded(RESULT_SIDES.table), fields: [.Value(RESULT_SIDES.column)], rows: .Rows(bucket.rows.clone()) }
+    for steps in record.hour.steps(on.recording, on.kept, [wish], bucket.run, bucket.first, bucket.last) {
         if steps.start.standing is .Unreadable(damage) {
             if damage.why is .Some(why) { if why is .Superseded { .. } { fail NotTaken { why: CHANGED } } }
-            notes.add("The recording does not hold every ship count for some battles, so those show what was seen.")
+            had_damage = true
             continue
         }
         if !steps.start.standing.has_values() || steps.start.columns.is_empty() || steps.columns.is_empty() { continue }
         let column: view record.hour.ColumnSteps = steps.columns[0]
-        let alive: Vec<bool> = [steps.start.alive.state(place) == .Value for place in 0..rows.len()]
-        let latest: Vec<Option<u64>> = [.None for _ in rows]
+        let alive: Vec<bool> = [steps.start.alive.state(place) == .Value for place in 0..bucket.rows.len()]
+        let latest: Vec<Option<u64>> = [.None for _ in bucket.rows]
         let (alive_at, col_at): (u64, u64) = (0, 0)
-        for ask in ordered {
-            while alive_at < steps.alive.steps.len() && steps.alive.steps[alive_at].hour <= ask.hour {
+        for (battle, hour, place) in bucket.asks {
+            if hour < bucket.first { continue }
+            while alive_at < steps.alive.steps.len() && steps.alive.steps[alive_at].hour <= hour {
                 let step = steps.alive.steps[alive_at]
                 alive[step.place.to_u64()] = step.state == .Value
                 alive_at += 1
             }
-            while col_at < column.steps.len() && column.steps[col_at].hour <= ask.hour {
+            while col_at < column.steps.len() && column.steps[col_at].hour <= hour {
                 let step = column.steps[col_at]
                 latest[step.place.to_u64()] = .Some(col_at)
                 col_at += 1
             }
-            let .Some(row) = numbers.get_cloned(ask.result) else { continue }
-            let .Some(place) = row_places.get_cloned(row) else { continue }
-            if !tells(table.standing_at(ask.hour)) || !alive[place] { continue }
+            if !tells(table.standing_at(hour)) || !alive[place] { continue }
             let cell: [u8] = if latest[place] is .Some(step_at) {
                 let step = column.steps[step_at]
                 if step.state == .Value { column.bytes(step) } else { [] }
@@ -614,8 +651,19 @@ priv fn count_sunk(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut 
             } else {
                 []
             }
-            sunk[ask.battle] = sunk_in(cell)
+            counts.push((battle, sunk_in(cell)))
         }
+    }
+    (counts, had_damage)
+}
+/// Reads the lists of ships of some results in one run.
+fn count_sunk(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut sunk: Vec<[u32; 2]>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let buckets: Vec<SunkBucket> = []
+    add_sunk_buckets(on, run, asks, mut buckets, mut notes)?
+    for bucket in buckets {
+        let (counts, had_damage) = count_sunk_bucket(on, bucket)?
+        if had_damage { notes.add("The recording does not hold every ship count for some battles, so those show what was seen.") }
+        for (battle, pair) in counts { sunk[battle] = pair }
     }
 }
 /// The warships of both sides that something sank, in the list of a result.
