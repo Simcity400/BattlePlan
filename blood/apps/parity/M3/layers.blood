@@ -43,6 +43,8 @@ priv struct Met {
     gaps: u64
     joined: u64
     grown: u64
+    /// Columns that were begun before the recording grew and joined behind it.
+    renewed: u64
     adopted: u64
     changed: u64
     wrong: Vec<str>
@@ -256,8 +258,12 @@ priv fn every_of(columns: [record.file.Column], apart: u64) -> map.hour.Wanted {
 priv fn Stage.get_more(mut stage: Stage, on: record.file.Recording, columns: [record.file.Column]) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     stage.has += 1
     if stage.has == 1 { return stage.history.take(stage.history.follow(on)) }
-    let beside = if stage.has == 2 { stage.history.beside(on, every_of(columns, 2), map.hour.FAR_SHARE) } else { stage.history.beside(on, every_of(columns, 1), map.hour.NEAR_SHARE) }
-    stage.history.join(beside)
+    stage.history.join(stage.beside(on, columns))
+}
+
+/// The columns that come next, as a history of their own.
+priv fn Stage.beside(stage: Stage, on: record.file.Recording, columns: [record.file.Column]) -> map.hour.History needs { record.file.Reading, std.tasks.Tasks } {
+    if stage.has <= 2 { stage.history.beside(on, every_of(columns, 2), map.hour.FAR_SHARE) } else { stage.history.beside(on, every_of(columns, 1), map.hour.NEAR_SHARE) }
 }
 
 /// Shows the hour, and beside it what is right.
@@ -305,7 +311,7 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
     let nothing = map.world.Parts.nothing()
     let world = nothing.bare()
     let made = Vec.filled(64, Digest.of(0))
-    let met = Met { turns: 0, built: 0, kept: 0, refused: 0, gaps: 0, joined: 0, grown: 0, adopted: 0, changed: 0, wrong: [] }
+    let met = Met { turns: 0, built: 0, kept: 0, refused: 0, gaps: 0, joined: 0, grown: 0, renewed: 0, adopted: 0, changed: 0, wrong: [] }
     let hour = one.runs[0].directory.through
     for step in 0..steps {
         let what = random.below(26)
@@ -338,10 +344,19 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
                 grow_to(path, whole, commits[at_commit])?
                 let found = one.newer(mut unpacker) catch { refused => fail Failed { message: refused.text() } }
                 if move found is .Some(newer) {
+                    // Now and then the next columns were being read when the recording grew.
+                    let is_begun = stages[0].has >= 1 && stages[0].has < 3 && random.below(2) == 0
+                    if is_begun { stages[0].has += 1 }
+                    let begun = if is_begun { stages[0].beside(one, columns) } else { map.hour.History.nothing() }
                     let old = std.mem.replace(mut one, newer)
                     old.close()
                     let (news, all) = (stages[0].history.follow(one), stages[0].whole.follow(one))
                     if !stages[0].history.take(news) || !stages[0].whole.take(all) { fail Failed { message: "step $step: the news did not fit" } }
+                    if is_begun {
+                        stages[0].history.renew(one, mut begun)
+                        if !stages[0].history.join(begun) { fail Failed { message: "step $step: the columns that were begun before the recording grew did not fit" } }
+                        met.renewed += 1
+                    }
                     stages[0].has = std.num.max(stages[0].has, 1)
                     stages[0].lines = lines_of(one, mut unpacker)?
                     met.grown += 1
@@ -404,7 +419,7 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
         }
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("${met.turns} turns, ${met.built} built, ${met.kept} kept, ${met.refused} refused; ${met.gaps} gaps, ${met.joined} joins, ${met.grown} times grown, ${met.adopted} other sets, ${met.changed} other options; ${met.wrong.len()} wrong\n")
+    out.push_str("${met.turns} turns, ${met.built} built, ${met.kept} kept, ${met.refused} refused; ${met.gaps} gaps, ${met.joined} joins, ${met.grown} times grown, ${met.renewed} renewed, ${met.adopted} other sets, ${met.changed} other options; ${met.wrong.len()} wrong\n")
     for i in 0..std.num.min(met.wrong.len(), 40) { out.push_str("${met.wrong[i]}\n") }
     if !met.wrong.is_empty() { fail Failed { message: out.to_str() ?? "wrong" } }
     out
