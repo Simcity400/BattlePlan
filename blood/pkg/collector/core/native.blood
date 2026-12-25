@@ -39,27 +39,21 @@
 /// every writer is out. An hour that waits goes before the world. Whoever asked for the capture may have seen no hour yet,
 /// because another thread's update ended after he asked.
 ///
-/// **Priorities.** The reader runs like the game's own threads, and above them once somebody waits for it. In Rust it runs below them
-/// until then. But all it does it does behind the closed gate, so whatever holds it up holds up the game's next writer, and on a full
-/// computer a thread below normal gets no turn for seconds. A thread that waits raises it. Where that does nothing (publication.blood says
-/// where) there is no reader, and the game's own thread reads, in its own time and without waiting for anybody's turn. "Nothing" is a
-/// priority that still reads as normal. Any other says that it works, also a wrong one: while somebody changes the priority class of
-/// the game, Windows gives a thread's distance to a class that it hasn't got yet or no longer.
+/// **Priorities.** No thread of the game ever changes its priority for us. The reader stands one step above the game's own threads while it
+/// sleeps and while it reads: everybody may wait for it then, and on a full computer a thread that isn't above the others gets no turn for
+/// a while. Rust keeps it below them until somebody waits. Where raising does nothing (publication.blood says where) there is no reader, and the
+/// game's own thread reads. "Nothing" is a priority that still reads as normal. Any other says that it works, also a wrong one: while
+/// somebody changes the priority class of the game, Windows gives a thread's distance to a class that it hasn't got yet or no longer.
 ///
-/// **From shutting the gate to opening it nobody runs at the game's own pace.** Whoever loses his processor in between keeps all writers
-/// waiting until he has his next turn, on a computer with three times more to do than it can for 0.2 to 0.3 s. So the game's thread
-/// raises itself before it shuts the gate, and stays so until the reader is awake, or until it has read the hour itself and the gate is open
-/// again. The reader too opens the gate first, as soon as the reading is over, and lowers itself then: the other way round Windows may take the processor from it with
-/// the gate still shut, and whoever waits has raised it already. No lock lies on that way, because a thread that waits could lose
-/// its processor while it holds it. So the reader may lower itself just when somebody has raised it for the next hour: it looks once
-/// more behind that, and whoever waits raises it again before each wait. Every closing of the gate has its own number, so that somebody who
-/// lost his processor between raising the reader and falling asleep doesn't sleep through the next closing with nobody raised for it. A
-/// reader that is raised a moment too late, when all is over, stays so for one hour. Nobody raises it while hooks change, for then it has
-/// nothing to do.
+/// **What is told keeps nobody waiting, so the reader tells at the game's own priority.** It opens the gate first and lowers itself then: the
+/// other way round Windows may take the processor from it with the gate still shut. An update that has to wait for what is told raises it,
+/// and may do so just when it lowers itself, so it looks for such a one once more behind that. It is a step above again before anybody can shut the gate for
+/// the next hour. No lock lies on that way, because a thread that waits could lose its processor while it holds it.
 ///
-/// **A stop never meets a thread that has raised itself.** It gives everybody back the priority that he had when he was held, and Windows holds a thread
-/// a moment after it says so: one that was just giving his own up would get the raised one back for good. So whoever raises himself to shut the gate
-/// counts himself first (`raised_now`) and looks at the gate then, and a stop shuts the gate first and waits then until nobody is counted.
+/// **Every closing of the gate has its own number,** and is opened only by it: a capture that comes to its end leaves a gate alone that was
+/// shut for a stop meanwhile, and a stop one that was shut for an hour. The number also tells for which closing the reader was asked. Whoever
+/// shut the gate may lose his processor before he has woken the reader, on a full computer for 0.2 to 0.3 s. So everybody who comes to such a gate
+/// wakes the reader once more, and a reader that is woken for nothing sees by the number that there is nothing to read.
 ///
 /// **The end of the process.** Windows has already ended every thread but one, so whoever still calls in must not wait for a reader
 /// that is gone: the gate opens for good. And once Blood is gone (`core_gone`) nobody waits longer than two seconds for a
@@ -271,6 +265,9 @@ pub shareable extern service Core {
     /// Copies the stack of another thread, to walk out of it frame by frame (`native/walk.c`).
     priv fn walk(thread: u64) -> u32 = "core_walk"
     priv fn walk_at() -> u64 = "core_walk_at"
+    /// How long the thread had run when `walk` let it go, for `has_run_since`: whether it has had a turn since then, or is over.
+    priv fn walk_had_run() -> u64 = "core_walk_had_run"
+    priv fn has_run_since(thread: u64, had_run: u64) -> u32 = "core_has_run_since"
     priv fn walk_out() -> u32 = "core_walk_out"
     priv fn walk_word(mut word: u64) -> u32 = "core_walk_word"
     priv fn walk_ends() = "core_walk_ends"

@@ -2,7 +2,7 @@
 
 static CONTEXT at;
 static u64 *copy, room;
-static u64 from, to, away;
+static u64 from, to, away, had_run;
 static u64 steps, next_word;
 static int own_priority = THREAD_PRIORITY_ERROR_RETURN;
 
@@ -13,12 +13,14 @@ static u64 copy_stack(HANDLE thread) {
     int own = GetThreadPriority(thread);
     int raised = own < THREAD_PRIORITY_TIME_CRITICAL && SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
     at.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    had_run = 0;
     if (GetThreadContext(thread, &at) && VirtualQuery((void *)at.Rsp, &stack, sizeof stack)) {
         from = at.Rsp;
         to = (u64)stack.BaseAddress + stack.RegionSize;
         words = (to - from) / 8;
         if (words <= room && !ReadProcessMemory(GetCurrentProcess(), (void *)from, copy, words * 8, NULL)) words = 0;
     }
+    QueryThreadCycleTime(thread, &had_run);
     if (raised) SetThreadPriority(thread, own);
     ResumeThread(thread);
     return words;
@@ -48,6 +50,11 @@ u32 core_walk(u64 thread) {
     return words != 0;
 }
 u64 core_walk_at(void) { return at.Rip; }
+u64 core_walk_had_run(void) { return had_run; }
+u32 core_has_run_since(u64 thread, u64 had) {
+    u64 has = 0;
+    return !QueryThreadCycleTime((HANDLE)thread, &has) || has != had || WaitForSingleObject((HANDLE)thread, 0) == WAIT_OBJECT_0;
+}
 u32 core_walk_out(void) {
     if (at.Rsp < from + away || at.Rsp + 8 > to + away) return 0;
     __try {

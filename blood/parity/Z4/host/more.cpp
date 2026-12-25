@@ -542,7 +542,7 @@ static void cores() {
         player.play(200);
     }
     r.settle();
-    check(r.look().reader_priority == THREAD_PRIORITY_NORMAL, "after 200 hours with threads that waited for it, the reader goes before nobody any more");
+    check(r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "after 200 hours with threads that waited for it, the reader sleeps a step above the game");
     Sleep(1100);
     std::string status = r.status();
     unsigned long long away = 0, beside = 0;
