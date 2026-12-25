@@ -258,6 +258,8 @@ CONTROLS = {
         ("native/cores.c", "    core_cores_read();\n    *processors = 0;\n", "    *processors = 0;\n")]),
     "asks-the-longest": ("still-untold", "one who doesn't answer for long is not waited for", "a stop gets twice the time that the slowest thread would need, if all were like it", [
         ("hook/publication.blood", "Stand.need(took[took.len() / 2] * took.len())", "Stand.need(took[took.len() - 1] * took.len())")]),
+    "gives-up-after-a-time": ("still-comes-and-goes", "somebody who comes and goes is not taken for one who stays", "patience counts seconds and not tries, and a stop takes long", [
+        ("hookup.blood", "    p.tries >= LEAST_TRIES && now", "    p.tries >= 1 && now")]),
     "stops-only-for-two-ticks": ("still-untold", "all hooks are placed", "where nobody tells who sleeps a stop gets no more time than elsewhere", [
         ("native/stand.c", "atomic_load(&untold) && 2 * needed > usual ? 2 * needed : usual;", "usual;")]),
     "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [

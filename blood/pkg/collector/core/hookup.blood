@@ -60,6 +60,9 @@ priv fn build_hook(index: u32, name: str, entry: Entry, game: Game, mut hook: co
 /// How long we try when a thread stands in the way. That can only be seen while everybody stands still, so the time begins with the
 /// first stop that wasn't late: what went before says nothing about whoever stands there.
 priv const PATIENCE_MS: u64 = 5000
+/// And so many tries at least, for a stop may take so long that only one or two fit into that time (under Proton, publication.blood).
+/// Whoever comes and goes all the time stands in the way at every second look, and is not one who stays.
+priv const LEAST_TRIES: u32 = 8
 /// How long we try when the game's threads don't stop in time. Then nobody is in the way; the computer has too much to do, and the next
 /// try may find them awake. It is worth waiting for: hooks that can't be taken out keep the DLL in the game until that ends, and no
 /// other may record it. The recorder gives up on us after three minutes without a new line in `progress` (READY_STALL and DONE_STALL
@@ -68,20 +71,23 @@ priv const BUSY_COMPUTER_MS: u64 = 60_000
 priv const TELL_AGAIN_MS: u64 = 10_000
 
 /// How long one change has been tried, and since when somebody is known to stand in the way.
-priv struct Patience { since: u64, seen: Option<u64> = .None }
+priv struct Patience { since: u64, seen: Option<u64> = .None, tries: u32 = 0 }
 priv fn begin_patience() -> Patience needs { Win } { Patience { since: Win.milliseconds() } }
 /// Asked after a try that failed: whether it was the last. `is_late` when it was because the threads didn't stop in time.
 priv fn is_out_of(mut p: Patience, is_late: bool) -> bool needs { Win } {
     let now = Win.milliseconds()
     if is_late { return now - p.since > BUSY_COMPUTER_MS }
     if p.seen is .None { p.seen = .Some(now) }
-    now - (p.seen ?? now) > PATIENCE_MS
+    p.tries += 1
+    p.tries >= LEAST_TRIES && now - (p.seen ?? now) > PATIENCE_MS
 }
 
 /// So many times as long as it stood the game runs before we stop it again. So however often we try, it loses no more than a
-/// hundredth of its time.
+/// hundredth of its time. Only where a stop takes more than 50 ms, which it never does on Windows, it is a little more: nobody waits longer
+/// than five seconds for the next try, or taking the hooks out would last for minutes.
 priv const RUNS_FOR_EACH_STOP: u64 = 100
-priv fn pause_ms() -> u32 needs { collector.hook.Machinery } { (collector.hook.time_stood().last * RUNS_FOR_EACH_STOP / 1000 + 1).to_u32() }
+priv const LONGEST_PAUSE_MS: u64 = 5000
+priv fn pause_ms() -> u32 needs { collector.hook.Machinery } { std.num.min(collector.hook.time_stood().last * RUNS_FOR_EACH_STOP / 1000 + 1, LONGEST_PAUSE_MS).to_u32() }
 
 /// Changes families, as many as can be in each stop, until all are done, we are out of patience, or somebody calls us off while we
 /// place them. Calls that are under way go on unseen; `prove` deals with them.

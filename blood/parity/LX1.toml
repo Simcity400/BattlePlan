@@ -6,12 +6,12 @@ folders = []
 
 [[case]]
 kind = "questions"
-what = "45 questions to Windows, each on one line (`probe.cpp`): processors and cpu sets, a flush of the write buffers with the gate's own order tried 400,000 times, waits by address, what the scheduler tells of a thread, cycles, priorities, stopping and asking a hundred threads, a copied stack walked to its end, the list of processes, xmm6 to xmm15 over seven system calls, files moved and locked, pages of code. The lines that differ from Windows are the table in the unit's notes"
+what = "39 questions to Windows, each on one line (`probe.cpp`): processors and cpu sets, a flush of the write buffers with the gate's own order tried 400,000 times, waits by address, what the scheduler tells of a thread, cycles, priorities, stopping and asking a hundred threads, a copied stack walked to its end, the list of processes, xmm6 to xmm15 over seven system calls, files moved and locked, pages of code. The lines that differ from Windows are the table in the unit's notes"
 blood = "probe.exe"
 
 [[case]]
 kind = "scenarios"
-what = "Z4's 108 scenarios by the same DLL and the same game: injection from another process, hooks of every kind, traps, throws, loads, captures beside the game and held, families that can't be hooked, all files of the handshake, the way out, 100 comings and goings, five with a full processor. Three are new: `cold` and `cold-unfelt` (writers whose stores still wait for memory when they come to the gate, with a flush as the system has it and with one that does nothing) and `still-untold` (nobody tells who sleeps, and each thread takes two milliseconds to answer)"
+what = "Z4's 109 scenarios by the same DLL and the same game: injection from another process, hooks of every kind, traps, throws, loads, captures beside the game and held, families that can't be hooked, all files of the handshake, the way out, 100 comings and goings, five with a full processor. Four are new: `cold` and `cold-unfelt` (writers whose stores still wait for memory when they come to the gate, with a flush as the system has it and with one that does nothing) and `still-untold` (nobody tells who sleeps, and each thread takes two milliseconds to answer) and `still-comes-and-goes` (somebody stands in the way at the first tries, while a stop takes so long that few fit into five seconds)"
 blood = "python3 play.py [--wine PROGRAM] HOST.exe DLL SCENARIO.."
 
 [[case]]
@@ -26,7 +26,7 @@ blood = "hooks-host.exe DLL TEST"
 
 [[case]]
 kind = "controls"
-what = "eight mechanisms of this unit, each broken in the code; a scenario named beforehand must fail for the reason named beforehand (`trusts-the-flush` to `stops-only-for-two-ticks` in parity/Z4/controls.py)"
+what = "nine mechanisms of this unit, each broken in the code; a scenario named beforehand must fail for the reason named beforehand (`trusts-the-flush` to `stops-only-for-two-ticks` in parity/Z4/controls.py)"
 blood = "python blood/parity/Z4/run.py controls NAME .."
 
 [[case]]
@@ -37,6 +37,16 @@ blood = "LD_PRELOAD=liblx.so ./game; python second.py ask DIR; ./reads"
 [[allowed]]
 where = "progress and the length of a stop, where Windows' scheduler doesn't tell who sleeps"
 why = "Under Proton and Wine each question to a thread goes through another program and back, 0.1 to 1.2 ms. A hundred threads don't fit into the two ticks (31 ms) that a stop may take on Windows, so hooks could never be placed. There the stop may take twice what asking all of them takes, by the middle one of those asked one by one before; Rust waits for as long as it takes. On Windows nothing changes, for there the scheduler tells."
+approved = false
+
+[[allowed]]
+where = "how long we try to take a hook out, or to place it, while somebody stands in its way"
+why = "Eight tries at least, and not five seconds alone: where a stop takes 30 to 125 ms, one or two tries fitted into them, and a hook that was only busy kept the DLL in the game. Between two tries the game runs a hundred times as long as it stood, and five seconds at the most. On Windows a stop is far shorter than 50 ms, so nothing changes but the least number of tries."
+approved = false
+
+[[allowed]]
+where = "status.json, `capture.beside_off_game_core`"
+why = "It counts the captures that ended on another core. Rust counts those for which a cpu set was asked for, also where nobody follows it (Proton, Wine)."
 approved = false
 
 [[allowed]]

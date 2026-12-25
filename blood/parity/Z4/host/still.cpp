@@ -255,6 +255,8 @@ static bool tells_who_sleeps() {
     ULONG64 cycles;
     return ask(GetCurrentThread(), 40, scheduled, sizeof scheduled, nullptr) >= 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles);
 }
+/* Where everybody has to be asked, a hundred threads take half a second on a busy computer, and a stop may take twice that. */
+static DWORD longer_than_a_stop(DWORD silence_ms) { return tells_who_sleeps() ? silence_ms : 4000; }
 constexpr int SLEEPERS = 40;
 static decltype(&GetThreadContext) plain_context;
 static DWORD sleeping[SLEEPERS];
@@ -322,7 +324,8 @@ static void left_asleep() {
     check_game();
 }
 constexpr LONG NOT_IMPLEMENTED = (LONG)0xc0000002;
-constexpr DWORD A_QUESTION_MS = 2, LONG_SILENCE_MS = 700;
+constexpr DWORD A_QUESTION_MS = 2;
+static const DWORD LONG_SILENCE_MS = longer_than_a_stop(700);
 static LONG NTAPI untold_question(HANDLE thread, int what, void *out, ULONG size, ULONG *written) { return what == SCHEDULED ? NOT_IMPLEMENTED : real_question(thread, what, out, size, written); }
 static BOOL WINAPI untold_cycles(HANDLE, ULONG64 *) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 static std::atomic<DWORD> slowest;
@@ -372,6 +375,34 @@ static void untold() {
     SetEvent(never);
     for (auto &sleeper : sleepers) sleeper.join();
     player.end();
+    check_game();
+}
+constexpr DWORD LONG_STOP_MS = 22;
+constexpr int IN_THE_WAY_FOR = 6;
+static std::atomic<DWORD> comes_and_goes;
+static std::atomic<int> looks_at_him;
+static BOOL WINAPI context_of_one_who_comes(HANDLE thread, CONTEXT *context) {
+    BOOL answer = plain_context(thread, context);
+    if (GetThreadId(thread) != comes_and_goes) return answer;
+    for (ULONGLONG t = microseconds(); microseconds() - t < LONG_STOP_MS * 1000;) SwitchToThread();
+    if (looks_at_him++ < IN_THE_WAY_FOR) context->Rip = (DWORD64)(void *)game_strike + 1;
+    return answer;
+}
+static void coming_and_going() {
+    std::atomic<bool> stop{false};
+    std::thread one([&] { while (!stop) YieldProcessor(); });
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
+    replace_import(r.module, "GetThreadContext", context_of_one_who_comes, plain_context);
+    comes_and_goes = GetThreadId(one.native_handle());
+    SetEvent(r.detach);
+    check(r.wait_done() && r.wait_gone(), "somebody who comes and goes is not taken for one who stays, though a stop takes %lu ms and few fit into five seconds: he was asked %d times", LONG_STOP_MS, looks_at_him.load());
+    stop = true;
+    one.join();
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
     check_game();
 }
 static std::atomic<DWORD> in_the_queue;
@@ -466,7 +497,7 @@ static void between_classes() {
     check_game();
 }
 
-constexpr DWORD SILENT_MS = 400;
+static const DWORD SILENT_MS = longer_than_a_stop(400);
 static decltype(&GetThreadContext) real_context;
 static std::atomic<DWORD> silent;
 static std::atomic<int> asked;
@@ -500,7 +531,7 @@ static void late(bool in_the_list) {
     silent = 0;
     Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
     check(told && asked > 0 && placed.stops > 1 && placed.let_go == placed.stops, "%s: each of %llu stops ends without it", in_the_list ? "the last look for new threads takes too long" : "a thread doesn't say where it stands", placed.stops);
-    ULONGLONG most = (tells_who_sleeps() ? SILENT_MS / 2 : 2 * SILENT_MS) * 1000;
+    ULONGLONG most = SILENT_MS * 1000 / 2;
     check(missed < most && placed.longest < most, "the game goes on long before that is over: it missed %.1f ms of %lu", missed / 1e3, SILENT_MS);
     check(!r.wait_ready() && r.wait_done() && r.wait_gone(), "called off, the attach gives up, and the DLL leaves");
     std::string why = r.file(L"bin\\collector.error.txt");
@@ -544,7 +575,7 @@ struct InTheWay {
     void leaves() { SetThreadContext(handle, &own); }
     ~InTheWay() { leaves(); ResumeThread(handle); stop = true; thread.join(); }
 };
-constexpr DWORD MUTE_MS = 1500;
+static const DWORD MUTE_MS = longer_than_a_stop(1500);
 static std::atomic<DWORD> mute, counted;
 static std::atomic<int> times_mute, times_counted;
 static BOOL WINAPI mute_context(HANDLE thread, CONTEXT *context) {
@@ -787,4 +818,4 @@ static void at_the_gate() {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-untold", untold}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-untold", untold}, {L"still-comes-and-goes", coming_and_going}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

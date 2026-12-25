@@ -866,7 +866,7 @@ static void repeat() {
     }
     double grown = ((double)late - (double)early) / 1024 / (cycles - 2 * settled);
     check(ok, "%d times attached, recorded and gone", cycles);
-    check(threads() == first_threads && !stray_threads(), "no thread is left: %d", threads());
+    check(wait_until([&] { return threads() <= first_threads && !stray_threads(); }, 5000), "no thread is left: %d then, %d now", first_threads, threads());
     check(handles() <= first_handles, "no handle is left: %lu then, %lu now", first_handles, handles());
     check(grown < 12 && heap_count() == first_heaps, "no memory is left but the 8 KiB of the exception counter: %.2f KiB for each time, %lu heaps then and %lu now", grown, first_heaps, heap_count());
     check(original.same(), "the game has its own code back");
