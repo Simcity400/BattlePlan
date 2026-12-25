@@ -1,9 +1,9 @@
-commit     the one that holds this file, on blood/K4 with blood/collector-joined 3bc3c22575 merged in (all units of the collector, K1 b50232ceff, K3's cleared words of a call). The judged program is that of
-           60d55e1013; after it only compare.py, wrong.py, K4.toml and this file changed. Built twice with FRESH=1, the same bytes
+commit     the one that holds this file, on blood/K4 with blood/collector-joined 5f1ba1cb1b merged in (all units of the collector). The judged program is built with PATCHED=1 FRESH=1 and --final from 38cd992576;
+           from 5f1ba1cb1b it comes out with the same code and data, and that one is equal to Rust on the day and in 600 other made games too
 reference  blood/K4-reference: blood/Z6-recorder at 92e1b11778 with the example `changes` of trace-replay, laid in by blood/apps/parity/K4/reference.py, built on Boat. The callbacks are the app's own, called
            through the arrays that install them. In 1.20.2, which our game is, bombing tells the watch of buildings too, as `building_changes` has it installed there
-compiler   the pin of blood/toolchain/pin.toml; the judged program is built with FRESH=1 and --lto thin. The patched compiler (PATCHED=1) checks the tree and passes the tests
-reader     one, on 3ad88585f7. What he found is mended, see REPAIRED below
+compiler   the patched one (PATCHED=1) for the judged program, the DLLs, the check of the tree and the tests
+reader     one on 3ad88585f7 and one look at 71ee13b7fc. What they found is mended, see REPAIRED below
 
 COMPARED WITH RUST'S CODE, both programs on Boat, python3 compare.py RUST OURS, on the commit above
   made games, 200 steps each: seeds 200000, 300000, 600000, 900000, 1,500 each
@@ -13,14 +13,25 @@ COMPARED WITH RUST'S CODE, both programs on Boat, python3 compare.py RUST OURS, 
   the walk over the provinces at the day's 26 captures, 21,380 lines: the same bytes
 What may differ stands in K4.toml, and compare.py names each case. On the day: 69 times politics by country, 2,984 gains and 440 statuses of doctrines that the daily hook tells in the same hour.
 
-WRONG VALUES (wrong.py), 33 in one build, one in each folder and six for what the reader found: 33 of 33 found in 300 made games, and again in 300 others
+WRONG VALUES (wrong.py), 35 in one build, one in each folder and eight for what the readers found: 35 of 35 found in 300 made games, and again in 300 others
+
+REPAIRED AFTER THE SECOND LOOK
+  - Z4's test game and the DLL with few hooks (`ship-few`) could no longer be built: core/session.blood named a type of collector/world, which both leave out. The type is the core's now (ed8ffb94c4). Behind it, the recorder of the
+    test game wrote two of the four words about scripted maps, so every attach would have been refused; it writes all four. `run.py stage` says at once which line names a folder that the build leaves out, and
+    tools/blood/staged_test.py stages both builds and holds the recorder's words against the core's: it fails with each of the two faults put back.
+  - The core's rule about families that only a scripted map asks for (`is_needless`) is played now: the forts' table names such a family, which has no hook. Without such a map the table is still carried (`refused-family`); with one the
+    family is named as missing and the table is blind (`refused-alone`). Two controls take the rule out and turn it round, and are found.
+  - `refused-alone` could never have passed: it ended without a last quiet hour, so that the works after the last frame counted as untold, and its list of missing families had no room for the politics that the test's recorder always turns
+    off. Both faults were the scenario's own.
+  - compare.py let politics touch all countries in every step with more than one call, and so in the daily update of a country that can be named. Not any more; the country of a capital is compared as well, and the daily update must name
+    whose shares are new. Two more mistakes hold it.
 
 REPAIRED AFTER THE READER, each with what finds it from now on
   - The occupation didn't go blind without `relation_changes`. The same gap stood in five more watches: unit histories (`equipment_destruction`, the app has it too), and provinces, a state's provinces, a state's modifiers and the
     states of a division's window (`building_changes`; without that family the app gives its whole territory up). The player says `unnamed WATCH` for each touch by a family that the watch doesn't name. Every hook of the joined
     collector was followed through the functions it can call as well (notes k4-work/uses_all.py): no other gap in these 73 watches.
   - `nuclear_unit_damage` left the word for its second half as it lay on the stack. It clears it now, beside the core. The player hands over filled words for good: 0 differences.
-  - compare.py lets politics name only the countries that the step is about, and asks for the daily hook's touch at each of its calls and in each hour with a gain.
+  - compare.py asks for the daily hook's touch at each of its calls and in each hour with a gain.
   - A refusal and a faction with more than 64 members asked for memory in a hook. Both don't any more, with tests that allow no block.
   - The hooks for the scripted maps of a mod stand only where such a map shows what they see, in two families of their own.
 
@@ -45,15 +56,18 @@ NOT MEASURED: a hooked call as a whole. Ours goes through the core's shell (29 n
   costs about as much as today's, not a tenth. notes/design-quiet-recorder.md replaces the shell by a note.
 Memory: the watches' rooms are taken once, when a recording begins; a hook takes none, but for a page of kept texts when an hour has more than 64 KiB of them.
 
-PLAYED IN Z4'S TEST GAME with K1's reader, on this computer, DLL of this branch at fe1c3f42d7 (not played again since: the test game leaves the hooks of this folder out)
+PLAYED IN Z4'S TEST GAME, on this computer, DLL of 38cd992576 as built, with all scenarios but the six that fill the processor on purpose: 113 scenarios, 1585 PASS, 0 FAIL, 3 NOT RUN (they need the game's file or today's app).
+  `repeat` passed. Controls, each with a DLL of its own: `misses-what-nobody-shows`, `forgets-the-scripted-map` and `vouches-without-the-one` (536 old values) fail as they must.
+  `ship-few` and the test game with K1's reader build again (4c85222e89)
+EARLIER, with K1's reader, DLL of this branch at fe1c3f42d7
   86 scenarios: 1156 PASS, 2 FAIL, both of them `repeat` (100 times attached and gone), which was stopped by its limit of 240 s. Played 9 times more it passed each time, after 37 to 159 s on this full
   computer. Whether it stood still that once or was only slow is not known: 1 of 10
   before this branch's repair of K1's run.py, `kinds` and `refused-family` failed: its reader didn't know the hook that K3 had added to the test game
 The DLL as it ships: Z4's checks pass but one, "nothing of ours starts Blood's own threads", which finds the word std.tasks in core/places.blood, where Tasks.Deterministic stands, which has no threads
 parity_z4 sites over the real hoi4.exe, before the two taps went: every hook of this unit can be placed
 
-tests: 147 of 147 in collector/observe/changes, collector/core, collector/economy/buildings, collector/world/states and engine/events on Boat: PATCHED=1, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic. check of the whole tree is clean with PATCHED=1; lint has only advice.
-       The DLL is built from this state, with the same 33 AVX instructions that keep the game's registers
+tests: 147 of 147 in collector/observe/changes, collector/core, collector/economy/buildings, collector/world/states and engine/events on Boat: PATCHED=1, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic. check of the whole tree is clean with PATCHED=1.
+       The DLL as it ships was built last from 60d55e1013, with the 33 AVX instructions that keep the game's registers
 catch_unwind: in the Rust crate only in tests, and once in event_feed_observer.rs, which is K3's
 flight counting (flight, settled, active, epochs, stamps) is carried over nowhere: behind the closed gate no writer is under way
 the writers of the game for each watch, and what covers each: notes/units/K4.md

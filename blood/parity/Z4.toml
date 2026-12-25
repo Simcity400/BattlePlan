@@ -24,7 +24,7 @@ what = "118 scenarios in 4 variants (those that fill the processor in one) (as b
 
 [[case]]
 kind = "controls"
-what = "126 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+what = "132 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
 
 [[case]]
 kind = "hooks"
