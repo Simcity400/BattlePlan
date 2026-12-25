@@ -116,10 +116,11 @@ priv fn Land.border_event(land: Land, mut speech: map.windows.land_combat.host.S
 }
 priv fn Land.event_lines(land: Land, mut speech: map.windows.land_combat.host.Speech, border: record.tables.domains.land.LandBorderWarInputs, side: u64, id: Vec<u8>, enemy_wins: bool, mut missing: std.BTreeMap<str, u64>) -> str fails { content.Refused } {
     let (desk, words) = (land.desk, land.words())
-    let event = desk.event(mut speech, id)?
+    speech.want_event(id)
+    let event = desk.event(id)?
     let (own, enemy): (view record.tables.domains.land.LandBorderWarSide, view record.tables.domains.land.LandBorderWarSide) = (border.sides[side], border.sides[other_side(side)])
     let graph = border_scopes(land.border_slot(own.country)?, own.state.to_u32(), land.border_slot(enemy.country)?, enemy.state.to_u32())
-    let plain = desk.telling(mut speech, event.source, desk.viewer.ours)?
+    let plain = desk.telling(event.source, desk.viewer.ours)?
     let telling = script.effects.Telling { events: true, nato_counters: desk.asked.nato, ..plain }
     if event.refused is .Some(why) { fail content.Refused { why: why.clone() } }
     if enemy_wins && event.options.len() >= 2 { return "" }

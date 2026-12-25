@@ -204,8 +204,9 @@ priv fn Land.attrition(land: Land, hour: KnownHour, unit: record.tables.domains.
     if province == 0 { return 0 }
     let cards = land.desk.world.cards() catch { map.hour.Withheld { why } => fail content.Refused { why } }
     let limits = read_of(cards.attrition)?
-    let refused_sources = told(try frame.complete<record.tables.domains.land.DivisionPanelSourceRow>())?
-    for row in refused_sources { if row.kind == 6 && row.owner == unit.id { fail content.Refused { why: std.text.from_utf8_lossy(row.reason) } } }
+    // A row of this kind says why the capture could not tell where the attrition comes from.
+    let unread: Vec<record.tables.domains.land.DivisionPanelSourceRow> = told(try frame.between(source_key(6, unit.id, 0), source_key(6, unit.id, std.u32.MAX)))?
+    if !unread.is_empty() { fail content.Refused { why: std.text.from_utf8_lossy(unread[0].reason) } }
     let registry = told(try record.derive.modifiers.Registry.read(frame))?
     let owner = if unit.expeditionary_owner.to_i32() > 0 { unit.expeditionary_owner } else { unit.roster_owner }
     let identity = told(try map.base.sight.country_identity(frame, owner))?
@@ -252,9 +253,9 @@ priv fn Land.state_attrition(land: Land, state: u32, unit: record.tables.domains
 /// What a fight about the border costs a country in a state.
 priv fn Land.border_attrition(land: Land, state: u32, country: u32, factor: i64) -> i64 fails { content.Refused } {
     let cards = land.desk.world.cards() catch { map.hour.Withheld { why } => fail content.Refused { why } }
-    let power = told(try map.base.sight.border_power(cards.border, land.frame(), country, land.desk.links, state))?
-    map.windows.land_combat.texts.times(map.base.sight.enemy_ratio(power), factor)
+    map.windows.land_combat.texts.times(map.base.sight.enemy_ratio(land.border_power(cards, state, country)?), factor)
 }
+priv fn Land.border_power(land: Land, cards: map.cards.Cards, state: u32, country: u32) -> [i64; 2] fails { content.Refused } { told(try map.base.sight.border_power(cards.border, land.frame(), country, land.desk.links, state))? }
 /// Whether two countries fight about the border in a state.
 priv fn Land.is_contested(land: Land, state: u32) -> bool fails { content.Refused } {
     let row: record.tables.domains.politics.StateFlagRow = land.whole_row(state.to_u64(), "attrition border-war state flag unavailable")?
@@ -323,9 +324,10 @@ priv fn Land.source_of(land: Land, mut out: Told, registry: record.derive.modifi
         .Err(refusal) => out.missing.push("deployed modifier source $kind/$owner: ${refusal.why}")
     }
 }
+/// The key of a node: the kind above 96 bits, then the owner, then the place of the node.
+priv fn source_key(kind: u8, owner: u64, ordinal: u32) -> record.file.Key { record.file.Key { high: kind.to_u64() << 32 | owner >> 32, low: owner << 32 | ordinal.to_u64() } }
 priv fn Land.source_lines(land: Land, mut missing: Vec<str>, registry: record.derive.modifiers.Registry, kind: u8, owner: u64) -> str fails { content.Refused } {
-    let first = record.file.Key { high: kind.to_u64() << 32 | owner >> 32, low: owner << 32 }
-    let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = told(try land.frame().between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))?
+    let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = told(try land.frame().between(source_key(kind, owner, 0), source_key(kind, owner, std.u32.MAX)))?
     if rows.is_empty() { fail content.Refused { why: "shared modifier source $kind/$owner is absent" } }
     let keys: std.BTreeSet<u32> = std.BTreeSet.new()
     // Each node says how many follow that belong to it: all have to be there.

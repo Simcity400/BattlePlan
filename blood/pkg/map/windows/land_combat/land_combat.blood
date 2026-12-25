@@ -32,6 +32,10 @@ pub fn LandCombat.load(given: map.world.LoadGiven, mut _uploads: map.base.Upload
     for own in misread { notes.push(own.text.clone()) }
     let files = map.windows.land_combat.texts.CommanderFiles { layers, names, rules: basis.rules, terrain: basis.terrain }
     let commanders = map.windows.land_combat.texts.Commanders.read(files, .None, mut notes)?
+    for reason in commanders.leaders.traits.unsupported {
+        notes.push("Combat UI: $reason; no trait sprite is loaded for those names.")
+        notes.push("Combat tactics: has_trait: $reason.")
+    }
     LandCombat {
         rules: (try LandRules.read(basis.rules)).map_err({ move failure => failure.why }), scores: (try map.reads.combat.ScoreDefines.read(basis.rules)).map_err({ move failure => failure.why })
         terrain: terrain_of(basis)?, commanders: .Ok(commanders), division_names, tactics: TacticBook.of(database, mut notes), language: basis.language.clone()

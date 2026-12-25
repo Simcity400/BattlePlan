@@ -125,7 +125,8 @@ priv fn Land.tell_grant(land: Land, mut out: Told, mut speech: map.windows.land_
     let unit: record.tables.domains.land.DivisionRow = land.whole_row(division, "medal unit owner unavailable")?
     told(try land.frame().check_complete(.CountryLinks))?
     let .Some(owner) = land.desk.links.slot(unit.roster_owner) else { fail content.Refused { why: "medal unit owner link unavailable" } }
-    let telling = land.desk.telling(mut speech, medal.source, owner)?
+    speech.want_scripts()
+    let telling = land.desk.telling(medal.source, owner)?
     let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Unit(division))])
     let described = telling.describe(mut speech.teller, mut speech.expander, medal.on_grant, mut graph)
     if lent(medal.officer_xp) is .Some(value) {

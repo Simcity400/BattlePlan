@@ -245,15 +245,9 @@ priv fn doubt_of(frame: record.derive.Frame, engagements: map.reads.Engagements,
     let reason: str = match engagements.land(battle) { .Yes | .No => return .None, .Unknown => UNKNOWN_FLAG.clone(), .Ambiguous(why) => why.reason() }
     .Some("Land combat $battle: at hour ${frame.hour} $reason.")
 }
-/// Whether what a window shows depends on nothing but its rows, the viewer and what he sees. Battles at sea tell how long they have gone on, regions of the air and the sea read the clock.
-priv fn outlives_hour(frame: record.derive.Frame, selection: map.reads.combat.Selection) -> bool {
-    match selection {
-        // Of a battle that is not there the window says at which hour.
-        .Land(battle) => is_listed(frame, .LandCombats, battle)
-        .State(_) => true
-        .Naval(_) | .NavalResult(_) | .AirRegion(_) | .NavalRegion(_) => false
-    }
-}
+/// Whether what a window shows depends on nothing but its rows, the viewer and what he sees. Battles at sea tell how long they have gone on, regions of the air and the sea read the clock. The list of tactics beside
+/// a battle on land asks the scripts' world, and nobody says how long that stays as it is.
+priv fn outlives_hour(selection: map.reads.combat.Selection, asks_scripts: bool) -> bool { selection is .State(_) && !asks_scripts }
 
 /// Reads and writes a window. It never fails: what cannot be told stands in the answer.
 ///
@@ -295,9 +289,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
                     made.air = .Some(told)
                 }
                 write_window(mut bindings, Desk { asked, ..desk }, mut speech)
-                // Nobody says how long the scripts' world stays as it is, so a window that asks it stands for its own hour.
-                let outlives = !wants_scripts && outlives_hour(room.frame, ask.selection)
-                if doubt_of(room.frame, given.engagements, ask.selection) is .Some(line) { bindings.warnings.push(line) } else if outlives { made.held = held.and(given.settled) }
+                if doubt_of(room.frame, given.engagements, ask.selection) is .Some(line) { bindings.warnings.push(line) } else if outlives_hour(ask.selection, wants_scripts) { made.held = held.and(given.settled) }
                 made.read = .Show { is_shown, bindings: Box.new(bindings) }
             }
         }

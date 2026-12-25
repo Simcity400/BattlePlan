@@ -280,7 +280,8 @@ priv fn TacticKit.main_text(kit: TacticKit, mut speech: map.windows.land_combat.
 /// What unlocks a tactic that the country lacks: the doctrines, milestones and rewards.
 priv fn TacticKit.locked_text(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, at: u64, mut unavailable: Unavailable) -> str fails { content.Refused } {
     let (desk, book): (map.windows.land_combat.host.Desk, view TacticBook) = (kit.land.desk, kit.land.part.tactics)
-    let telling = desk.telling(mut speech, "common/combat_tactics.txt", desk.viewer.ours)?
+    speech.want_scripts()
+    let telling = desk.telling("common/combat_tactics.txt", desk.viewer.ours)?
     let missing: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let sources = try script.effects.Telling { nato_counters: desk.asked.nato, ..telling }.tactic_sources(mut speech.teller, mut speech.expander, desk.viewer.ours, kit.candidates[at].id, { name => try book.named(name) }, mut missing)
     for (why, count) in missing.entries_cloned() { unavailable.note("tactic ${kit.name(at)}'s doctrine source hover ($count): $why") }
