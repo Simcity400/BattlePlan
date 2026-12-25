@@ -40,8 +40,8 @@ struct Life {
 struct RunPlan {
     /// The first hour of each.
     firsts: Vec<i32>
-    /// By table of the history's rows and then by chapter: which rows, by their number in the run.
-    rows: Vec<Vec<Vec<u32>>>
+    /// By table of the history's rows and then by chapter: which rows, by their number in the run, or none for all of them.
+    rows: Vec<Vec<Option<Vec<u32>>>>
 }
 
 /// A run that is planned: from which hour on, and up to which hour no new chapter may begin.
@@ -200,13 +200,11 @@ priv fn plan_run(run: record.file.Run, every: Wanted, asked: PlanAsked, lives: [
     let through = run.directory.through
     let weights: Vec<i64> = [weight_of(table).to_i64() for table in every.tables]
     let firsts = cuts_of(lives, weights, begin_together(run, every), asked, through)
-    let rows: Vec<Vec<Vec<u32>>> = []
+    let rows: Vec<Vec<Option<Vec<u32>>>> = []
     for table in 0..every.tables.len() {
-        let count = if run.directory.table(every.tables[table].table) is .Some(held) { held.rows() } else { 0 }
-        if whole[table] {
-            let all: Vec<u32> = Vec.from_fn(count) { row => row.to_u32() }
-            rows.push([all.clone() for _ in firsts])
-        } else { rows.push(rows_in(lives[table], firsts)) }
+        let own: Vec<Option<Vec<u32>>> = []
+        if whole[table] { for _ in firsts { own.push(.None) } } else { for listed in move rows_in(lives[table], firsts) { own.push(.Some(listed)) } }
+        rows.push(own)
     }
     RunPlan { firsts, rows }
 }

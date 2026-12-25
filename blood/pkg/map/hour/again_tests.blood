@@ -261,14 +261,11 @@ priv fn two_runs() -> (History, Wanted) {
     history.name_lanes(wanted, FAR_SHARE)
     history.rows = MapRows.named(wanted)
     // The second run has rows 3 and 1 in the other order, not the row 2, and a new one, 9.
-    let news = RowsNews { keys: [], runs: [], read: 0, chapters: [] }
+    let news = RowsNews.nothing()
     let added: Map<record.file.Key, u32> = Map.new()
     news.add(history.rows.tables[0], 1, [], .Ok([key(1), key(2), key(3), key(4), key(5)]), mut added)
     news.add(history.rows.tables[0], 2, [], .Ok([key(3), key(1), key(9), key(4), key(5)]), mut added)
-    for run in [1u32, 2] {
-        let own = news.chapter(history.rows.tables[0], run, [0, 1, 2, 3, 4])
-        news.chapters.push(own)
-    }
+    for run in [1u32, 2] { news.add_chapter(history.rows.tables[0], run, .None) }
     history.rows.take([news], [ChapterFrom.New(0), ChapterFrom.New(1)])
     // Rows 1, 4 and 5 have the same number in both, the row 3 another one. The value 70 has another code in each run.
     for (run, cells) in [(1u32, [70i64, 8, 30, 70, 70]), (2, [31, 70, 5, 70, 70])] {

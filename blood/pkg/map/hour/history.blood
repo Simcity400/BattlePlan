@@ -116,9 +116,10 @@ pub fn History.memory(history: History) -> u64 {
     bytes
 }
 
-/// What each column takes in memory, the largest first, with its changes and full states, and the rows of all tables.
+/// What each column takes in memory, the largest first, with its changes and full states, and the rows of each table.
 pub fn History.weights(history: History) -> Vec<str> {
-    let parts: Vec<(u64, str)> = [(history.rows.memory(), "rows and keys")]
+    let parts: Vec<(u64, str)> = []
+    for table in history.rows.tables { parts.push((table.memory(), "rows and keys of ${name_of(table.table)}")) }
     for lane in 0..history.lanes.len() {
         let (bytes, changes, eras) = (0u64, 0u64, 0u64)
         for chapter in history.chapters {
@@ -172,7 +173,7 @@ pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment
     history.runs.push(begun)
     for at in 0..shown.tables.len() {
         let rows = std.mem.replace(mut shown.tables[at].own_rows, RowsOfTable.nothing(shown.tables[at].table))
-        rows.chapters = [rows.whole_run()]
+        rows.chapters = [RowsInChapter.whole(!rows.runs.is_empty())]
         history.rows.tables[at] = rows
         shown.tables[at].is_own = false
     }

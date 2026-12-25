@@ -49,7 +49,7 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     let (logs, states): (Vec<u64>, Vec<u64>) = ([], [])
     for i in 0..asked.len() { if is_log(on, moment, out.tables[asked[i].table].table) { logs.push(i) } else { states.push(i) } }
     let chapter = history.chapter_at(moment.at)
-    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: out.tables[asked[i].table].table, fields: asked[i].fields.clone(), rows: rows_at(history, chapter, out.tables[asked[i].table].table) } for i in states]
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: out.tables[asked[i].table].table, fields: asked[i].fields.clone(), rows: rows_at(history, chapter, moment.at.run, out.tables[asked[i].table].table) } for i in states]
     let log_tables: Vec<record.file.TableId> = [out.tables[asked[i].table].table for i in logs]
     let pieces = lacks.to_vec()
     if !wishes.is_empty() { pieces.push(.States) }
@@ -63,7 +63,7 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
                 for table in move planes {
                     let i = states[next]
                     next += 1
-                    if chapter is .Some(at) && history.rows.listed_in(out.tables[asked[i].table].table, at) is .Some(rows) { put_in_order(mut table, rows) }
+                    if chapter is .Some(at) && history.rows.listed_in(out.tables[asked[i].table].table, at, moment.at.run) is .Some(rows) { put_in_order(mut table, rows) }
                     out.take_planes(on, asked[i].table, asked[i].places, moment, move table)
                 }
             }
@@ -130,9 +130,9 @@ fn HourColumns.learn(mut out: HourColumns, other: HourColumns, run: u32) {
 }
 
 /// Of a table whose rows the history knows only those are read that its chapter has.
-priv fn rows_at(history: History, chapter: Option<u64>, table: record.file.TableId) -> record.hour.Which {
+priv fn rows_at(history: History, chapter: Option<u64>, run: u32, table: record.file.TableId) -> record.hour.Which {
     let .Some(at) = chapter else { return .All }
-    let .Some(rows) = history.rows.listed_in(table, at) else { return .All }
+    let .Some(rows) = history.rows.listed_in(table, at, run) else { return .All }
     rows.sort()
     .Rows(rows)
 }

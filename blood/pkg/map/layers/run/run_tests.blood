@@ -817,7 +817,7 @@ priv fn made_up(table: record.tables.Table, field: str, cells: [Vec<u8>]) -> (ma
     let history = map.hour.History.nothing()
     let columns = map.hour.HourColumns.of(history, wanted)
     // The view has looked the rows up for itself.
-    let news = map.hour.RowsNews { keys: [], runs: [], read: 0, chapters: [] }
+    let news = map.hour.RowsNews.nothing()
     let added: Map<record.file.Key, u32> = Map.new()
     news.add(columns.tables[0].own_rows, 1, [], .Ok([record.file.Key { high: 0, low: row } for row in 0..cells.len()]), mut added)
     columns.tables[0].own_rows.take(news, [])
