@@ -108,7 +108,7 @@ priv fn RaidAsk.told(ask: RaidAsk, room: map.cards.CardRoom, given: map.cards.Ca
 fn raids_of(world: map.world.World) -> view Raids from { world } fails { content.Refused } { world.raids() catch { map.hour.Withheld { why } => fail refused(why) } }
 /// The card of offers, with how divisions walk at the hour, or why nobody knows.
 priv fn RaidDesk.offers_told(own: RaidDesk, mut pen: RaidPen, targets: [OfferTarget]) -> map.base.Tooltip needs { std.tasks.Tasks } {
-    let facts = LaunchHour.read(own.hour, own.ours, mut pen.e)
+    let facts = LaunchHour.read(own.hour, own.ours)
     let scripts = own.desk.triggers()
     let moves = map.reads.moves.Moves.read(own.desk.frame(), own.desk.links(), scripts, own.hour.ways) catch { record.Invalid { why } => return own.offers_card(mut pen, LaunchGiven { facts, walks: .None, no_walks: why }, targets) }
     own.offers_card(mut pen, LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, targets)
@@ -169,7 +169,7 @@ priv fn details_of(room: map.cards.CardRoom, given: map.cards.CardGiven, mut pen
     let rules = TipRules.read(basis.rules)
     let own = RaidDesk { desk, hour, rules, ours: desk.ours() }
     if hour.given.world.core_gap(mut pen.e.notes) is .Some(gap) { fail refused(gap.message) }
-    let facts = LaunchHour.read(hour, own.ours, mut pen.e)
+    let facts = LaunchHour.read(hour, own.ours)
     let scripts = desk.triggers()
     let moves = map.reads.moves.Moves.read(desk.frame(), desk.links(), scripts, ways) catch { record.Invalid { why } => return own.details(mut pen, LaunchGiven { facts, walks: .None, no_walks: why }, targets) }
     own.details(mut pen, LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, targets)

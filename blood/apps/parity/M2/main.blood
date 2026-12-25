@@ -91,7 +91,7 @@ struct Bench {
 
 priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All, std.sys.Env } fails { Broken } {
     let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
-    let build = if args[0] == "shots" { build_of(args[6])? } else { "" }
+    let game_version: str = if args[0] == "shots" || args[0] == "modes" { build_of(args[6])? } else { "" }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
     if std.sys.Env.var("M2_VISUAL") is .Some(chosen) {
@@ -102,7 +102,7 @@ priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| 
         }
     }
     let ask = map.world.LoadAsk {
-        user_dir: args[2].clone(), language: "english", game_version: build, program: "parity", texture_quality: 0, cache: .None
+        user_dir: args[2].clone(), language: "english", game_version, program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
     let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))

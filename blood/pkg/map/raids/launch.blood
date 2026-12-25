@@ -109,7 +109,10 @@ struct LaunchHour {
 /// A target that the country raided lately, and with which kind of raid.
 struct Cooldown { scope: record.tables.domains.projects.RaidScope, kind: Result<TypeToken, str> }
 
-fn LaunchHour.read(hour: RaidHour, ours: u32, mut e: script.triggers.Evaluator) -> LaunchHour from { hour } {
+/// It looks countries up with an evaluator of its own, whose notes nobody reads: a build takes one that is handed in for something that the answer borrows
+/// from, and refuses whoever goes on with it.
+fn LaunchHour.read(hour: RaidHour, ours: u32) -> LaunchHour from { hour } {
+    let e = script.triggers.Evaluator.new()
     let rows: view script.triggers.Rows = hour.given.world.rows
     let numbers: Vec<u32> = []
     for link in rows.country_links { if link.canonical_slot == ours { numbers.push(link.id) } }
@@ -120,9 +123,14 @@ fn LaunchHour.read(hour: RaidHour, ours: u32, mut e: script.triggers.Evaluator) 
     let units = worded(try own_units(hour, numbers, held))
     LaunchHour {
         hour, ours, country, held, units, sites: worded_row(try hour.frame.of_first<record.tables.domains.projects.RaidAirSiteRow>(ours)), members: worded(try members_of(hour, ours, numbers, mut e)), ports: worded(try ports_of(hour, mut e))
-        states: states_of(hour, mut e), ranges: worded_row(try map.reads.air.FrameSources.read(hour.frame)), volunteers: worded(try volunteers_of(hour, mut e)), cooldowns: worded(try cooldowns_of(hour, ours, mut e))
+        states: states_of(hour, mut e), ranges: ranges_of(hour.frame), volunteers: worded(try volunteers_of(hour, mut e)), cooldowns: worded(try cooldowns_of(hour, ours, mut e))
         has_recorded_ways: hour.frame.is_complete(.RaidPathDistances), numbers
     }
+}
+/// Not by `worded_row`: a build refuses a generic function that hands on what is lent.
+priv fn ranges_of(frame: record.derive.Frame) -> Result<map.reads.air.FrameSources, str> from { frame } {
+    let own = map.reads.air.FrameSources.read(frame) catch { record.Invalid { why } => return .Err(why.clone()) }
+    .Ok(own)
 }
 priv fn held_units(hour: RaidHour) -> HeldUnits fails { content.Refused } {
     hour.whole(.Raids)?
