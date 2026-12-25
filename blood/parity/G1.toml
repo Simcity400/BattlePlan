@@ -1,0 +1,63 @@
+unit = "G1"
+folders = ["pkg/settings"]
+places = "WORK is a new folder that `parity-g1 make WORK SEED COUNT` fills. No folder of the user is read or written: every path in the inputs is made up and never opened"
+rust = "crates/parity-g1 out of blood/parity/G1/reference (blood/parity/G1/compare.py says how)"
+build = "python tools/blood.py build parity_g1.main -o OURS"
+run = "python blood/parity/G1/compare.py RUST OURS WORK SEED COUNT"
+wrong = "blood/parity/G1/wrong.py lists them, one for each folder, each in a program of its own"
+inputs = "The Rust side writes them with the app's own code: its catalogue of widgets, documents as `Document::write` writes them, and scripts of events that an app of its own takes while they are made, so that tokens and ids fit. The scripts are made by the Rust app's rules, so what neither side does right would not show"
+
+[[case]]
+kind = "bytes"
+what = "`documents WORK`: settings, pages and campaign notes, each whole, damaged in its structure (three ways), damaged in its bytes (twice), and settings and pages with the versions 0, 1, 2 and 4 and pages with the defaults of versions 0 to 25. Compared: the bytes that are saved again, or the notice that the user reads; for pages also the document after the upgrade of the widgets, with the defaults of the settings as they are and with six of them changed, and the options of each widget then"
+
+[[case]]
+kind = "bytes"
+what = "Also in `documents WORK`: 29 documents with pages that earlier versions of the app came with, unchanged, so that both sides have to put today's in their place. Those of versions 0 and 1 are made from the rows of layout.rs, those of versions 2 to 23 by the recipes of the app's own tests (acceptance.rs, cut out by reference/build.rs) and nine more written after them (reference/src/old.rs). Each also with one widget zoomed, higher, or without an option, with a widget less, a label, a named layout, anchors, and under three other versions. `make` ends when the Rust app doesn't take one of the 29 for its own. A page with anchors, one whose second layout is the current one, and a widget with every field set are among them as well"
+
+[[case]]
+kind = "source"
+what = "`compare.py --tables`: the 54 hashes of saved pages with their versions, conditions and order, and the layouts of versions 0 and 1, against layout.rs. `make` reaches 34 of the hashes and names the others: versions 2 and 3 but for the overview. The hash itself is held by unit tests: 34 old pages and a widget with every field set, as the Rust app writes them (pkg/settings/vectors)"
+
+[[case]]
+kind = "replies"
+what = "`listed WORK`: the 215 names, values and choices of `app settings` for the default settings and for every settings document that can be read, taken from the app's own list (reference/build.rs cuts it out of app-runtime); beside them the 97 colours of the theme as it is drawn in both modes"
+
+[[case]]
+kind = "replies"
+what = "`events WORK`: one event of every kind that the scripts hold (some 400), whole and with each of its parts damaged in five ways: the JSON that is written of what was read, or the words of the refusal"
+
+[[case]]
+kind = "bytes"
+what = "`disk WORK NEW`: every fifth document loaded from the disk, saved into a new folder and over an older one, with what lies in the folder afterwards; a file that isn't there, a folder in its place, a folder below a file, a guarded folder. Also run on Windows itself"
+
+[[case]]
+kind = "scripts"
+what = "`app WORK`: up to 160 events a script. Compared after each: applied, refused with its words, stale, not now or unchanged; every effect with all it holds; the whole `Snapshot` as JSON; and what the snapshot leaves out (view in tell.rs). A third of the scripts begins with three campaigns beside each other on pages with anchors, second layouts and widgets that read a campaign of their own, a third with old pages. What is kept beside a page about its widgets is held against the catalogue's answers after every step"
+
+[[case]]
+kind = "vectors"
+what = "`pure SEED COUNT`: thirteen topics over made-up operands: grid and shares of a page, typed figures of the export, its settings, its board under seven changes, colours, key bindings, windows, search, campaigns beside each other, folders and paths, themes, the limits of the settings"
+
+[[case]]
+kind = "cost"
+what = """`compare.py --cost RUST OURS WORK`: both programs in turn on one Boat machine under Wine 9, five rounds of thirty turns, three sizes of page (three widgets; the first page as the app comes with it; four times its widgets, with three campaigns of 60 branches). Least time in ns, the smallest and largest ratio of a round, and allocations. Single rounds vary, because other work ran on the machine: one first start of five at the small size took 4.4 times as long as Rust's, the least of the five 0.59 times. 25 December, program of e3e1c28aa7:
+                                          small: ours  Rust  ratio        middle: ours  Rust  ratio       large: ours  Rust  ratio         allocations at the middle size, ours and Rust
+a drag step and all questions of a frame       840    44520  .014 .023       1975   158850  .010 .018       8835   556630  .012 .017           9    961
+the first such frame                          6400   117100  .005 .075      10300   379700  .017 .036      21600   712300  .023 .039          12    964
+drag the timeline                              473    34584  .013 .021        725    32217  .019 .023       1123    47168  .020 .025           5     18
+snapshot                                       890     4990  .167 .265       1960     9510  .137 .318      10200    33510  .204 .317          21    113
+drag a widget over its page                   1370    19070  .063 .110      26280   156900  .115 .244     121920   563470  .199 .317         261   1307
+show another page                            84970   403380  .207 .337     106550   387430  .229 .396     202520   555670  .349 .472        1436   3805
+change the title of a widget                119250   796240  .123 .215     154450   881930  .146 .201     262130  1330130  .189 .305        2619  12113
+start the app                               468650  1333050  .280 .487     427700   964000  .341 .491     815150  1751500  .395 .599        5861  12008
+start the app, the first time              1515900  2587300  .298 4.371   1582700  2129100  .276 .942    1702200  3710400  .345 .720        5861  12008
+read the pages                              237966   508766  .372 .601     272600   571166  .353 .711     488500   753466  .526 .782        1520   2200
+read pages of version 1                     757266  1532666  .462 .622     763866  1453433  .491 .736     941166  1320433  .691 .915        7044  10480
+write the pages                             149166   582566  .183 .274     167700   622700  .195 .396     314066   868833  .352 .526          49   1732
+Reuse in the Rust code and where ours has it: `Reads` keeps what windows read (details/reads.blood, lent); `Arc` around the reader and the colours of countries (lent); `Updating::Checking { kept }` (the same). Ours keeps more: what is known of each widget of the shown page (pages/known.blood) and which default an option follows (OptionEntry)"""
+
+[[allowed]]
+what = "A picture whose range ends before it begins (`to` below `from`) ends the Rust app when its hour, its output or a step back is set next (export.rs 743 and 1203, `clamp` with min > max). Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"
+why = "The app would close under the user's hands and lose what isn't saved"
+approved = true

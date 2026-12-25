@@ -1,0 +1,192 @@
+/// Themes, icons and type sizes as the user saves them. The names of types and cases are those in the files.
+namespace settings.look
+
+@derive(Eq, game.json.Serde)
+pub enum Backdrop { Ambient, Solid, Image(str), Clear }
+/// How a picture behind the pages is dimmed, in per cent, and blurred, in pixels.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(default: true, deny: true, blank: ImageLook.usual)
+pub struct ImageLook { pub dim: u8, pub blur: u8 }
+pub fn ImageLook.usual() -> ImageLook { ImageLook { dim: DIM_DEFAULT, blur: 0 } }
+@derive(Eq, game.json.Serde)
+pub struct Ground { pub backdrop: Backdrop, @game.json.Serde(default: true) pub image: ImageLook }
+/// A picture that the app keeps a copy of.
+@derive(Eq, game.json.Serde)
+pub struct StoredImage { pub name: str, pub label: str }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Pattern { None, Grid, Grain, Contours, Scanlines }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Panels { Glass, Flat, Outlined }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Corner { Points(u8), Round }
+@derive(Copy, Eq, Hash, std.arena.Ordinal, game.json.Serde)
+pub enum CornerRole { Panel, Overlay, Control, Chip, Mark, Round }
+pub const CornerRole.ALL: [CornerRole; 6] = [.Panel, .Overlay, .Control, .Chip, .Mark, .Round]
+pub fn CornerRole.label(role: CornerRole) -> str {
+    match role {
+        .Panel => "Panels"
+        .Overlay => "Menus And Tips"
+        .Control => "Fields And Rows"
+        .Chip => "Chips And Buttons"
+        .Mark => "Bars"
+        .Round => "Play And Knobs"
+    }
+}
+@derive(Copy, Eq, game.json.Serde)
+pub struct Corners { pub scale: u16, pub panel: Corner, pub overlay: Corner, pub control: Corner, pub chip: Corner, pub mark: Corner, pub round: Corner }
+pub fn Corners.get(corners: Corners, role: CornerRole) -> Corner {
+    match role {
+        .Panel => corners.panel
+        .Overlay => corners.overlay
+        .Control => corners.control
+        .Chip => corners.chip
+        .Mark => corners.mark
+        .Round => corners.round
+    }
+}
+pub fn Corners.with(corners: Corners, role: CornerRole, corner: Corner) -> Corners {
+    match role {
+        .Panel => Corners { panel: corner, ..corners }
+        .Overlay => Corners { overlay: corner, ..corners }
+        .Control => Corners { control: corner, ..corners }
+        .Chip => Corners { chip: corner, ..corners }
+        .Mark => Corners { mark: corner, ..corners }
+        .Round => Corners { round: corner, ..corners }
+    }
+}
+
+@derive(Eq, game.json.Serde)
+pub struct ThemeFonts { pub titles: str, pub text: str, pub figures: str }
+@derive(Copy, Eq, Hash, game.json.Serde)
+pub enum FontRole { Titles, Text, Figures }
+pub const FontRole.ALL: [FontRole; 3] = [.Titles, .Text, .Figures]
+pub fn FontRole.label(role: FontRole) -> str {
+    match role {
+        .Titles => "Titles"
+        .Text => "Text"
+        .Figures => "Figures"
+    }
+}
+pub fn ThemeFonts.get(fonts: ThemeFonts, role: FontRole) -> view str from { fonts } {
+    match role {
+        .Titles => fonts.titles
+        .Text => fonts.text
+        .Figures => fonts.figures
+    }
+}
+pub fn ThemeFonts.with(fonts: ThemeFonts, role: FontRole, family: str) -> ThemeFonts {
+    let next = fonts.clone()
+    let own = game.text.trim(family).to_owned()
+    match role {
+        .Titles => next.titles = own
+        .Text => next.text = own
+        .Figures => next.figures = own
+    }
+    next
+}
+
+/// How clear what floats is, in per cent.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(default: true, deny: true, blank: SurfaceOpacity.usual)
+pub struct SurfaceOpacity { pub menus: u8, pub hovers: u8, pub popups: u8, pub dialogs: u8 }
+pub fn SurfaceOpacity.usual() -> SurfaceOpacity {
+    let usual = draw.style.FLOATING_OPACITY
+    SurfaceOpacity { menus: usual[0], hovers: usual[1], popups: usual[2], dialogs: usual[3] }
+}
+pub fn SurfaceOpacity.get(opacity: SurfaceOpacity, kind: draw.style.FloatingSurface) -> u8 {
+    match kind {
+        .Menu => opacity.menus
+        .Hover => opacity.hovers
+        .Popup => opacity.popups
+        .Dialog => opacity.dialogs
+    }
+}
+pub fn SurfaceOpacity.with(opacity: SurfaceOpacity, kind: draw.style.FloatingSurface, value: u8) -> SurfaceOpacity {
+    match kind {
+        .Menu => SurfaceOpacity { menus: value, ..opacity }
+        .Hover => SurfaceOpacity { hovers: value, ..opacity }
+        .Popup => SurfaceOpacity { popups: value, ..opacity }
+        .Dialog => SurfaceOpacity { dialogs: value, ..opacity }
+    }
+}
+
+/// What a theme sets besides its colours.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(default: true, blank: ThemeStyle.usual)
+pub struct ThemeStyle {
+    pub backdrop: Backdrop
+    pub image: ImageLook
+    /// Behind the main view, where that differs.
+    @game.json.Serde(leave_out: true) pub main: Option<Ground>
+    pub pattern: Pattern
+    pub panels: Panels
+    pub glass: u8
+    pub opacity: SurfaceOpacity
+    pub corners: Corners
+    pub fonts: ThemeFonts
+}
+pub fn ThemeStyle.usual() -> ThemeStyle { style_of(draw.style.BUILT_IN_THEMES[0]) }
+
+/// The colours of one variant. What isn't set follows from the first three.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: ThemeHalf.unset)
+pub struct ThemeHalf {
+    pub canvas: str
+    pub accent: str
+    pub glow: str
+    @game.json.Serde(default: true) pub contrast: u8
+    @game.json.Serde(default: true) pub colours: std.BTreeMap<str, str>
+    @game.json.Serde(default: true) pub series: std.BTreeMap<u64, str>
+}
+fn ThemeHalf.unset() -> ThemeHalf { ThemeHalf { canvas: "", accent: "", glow: "", contrast: reference_contrast(), colours: std.BTreeMap.new(), series: std.BTreeMap.new() } }
+
+@derive(Copy, Eq, Hash, game.json.Serde)
+pub enum Half { Dark, Light }
+pub const Half.ALL: [Half; 2] = [.Dark, .Light]
+pub fn Half.other(half: Half) -> Half { if half is .Dark { .Light } else { .Dark } }
+pub fn Half.word(half: Half) -> str { if half is .Dark { "dark" } else { "light" } }
+pub fn Half.mode(half: Half) -> draw.style.Mode { if half is .Dark { .Dark } else { .Light } }
+pub fn Half.of(mode: draw.style.Mode) -> Half { if mode is .Dark { .Dark } else { .Light } }
+
+@derive(Eq, game.json.Serde)
+pub struct Theme {
+    pub id: str
+    pub name: str
+    @game.json.Serde(default: true, leave_out: true) pub dark: Option<ThemeHalf>
+    @game.json.Serde(default: true, leave_out: true) pub light: Option<ThemeHalf>
+    @game.json.Serde(default: true) pub style: ThemeStyle
+}
+pub fn Theme.half(theme: Theme, half: Half) -> view Option<ThemeHalf> from { theme } { if half is .Dark { theme.dark } else { theme.light } }
+pub fn Theme.has(theme: Theme, half: Half) -> bool { theme.half(half).is_some() }
+pub fn Theme.is_bare(theme: Theme) -> bool { theme.dark.is_none() && theme.light.is_none() }
+/// The variant that is drawn when `wanted` is asked for.
+pub fn Theme.shown(theme: Theme, wanted: Half) -> Half { if theme.has(wanted) { wanted } else { wanted.other() } }
+pub fn Theme.with_half(theme: Theme, half: Half, move values: Option<ThemeHalf>) -> Theme {
+    let next = theme.clone()
+    if half is .Dark { next.dark = move values } else { next.light = move values }
+    next
+}
+/// The stored pictures that it shows.
+pub fn Theme.images(theme: Theme) -> Vec<str> {
+    let names: Vec<str> = []
+    if theme.style.backdrop is .Image(name) { names.push(name.clone()) }
+    if theme.style.main is .Some(main) && main.backdrop is .Image(name) { names.push(name.clone()) }
+    names
+}
+pub const NO_VARIANT: str = "A theme needs a light or a dark variant."
+pub fn no_variant(half: Half) -> str { "This theme has no ${half.word()} variant. Add one first." }
+
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(blank: Typography.usual)
+pub struct Typography { pub size: u8, pub word_wrap: bool }
+pub fn Typography.usual() -> Typography { Typography { size: 16, word_wrap: true } }
+pub fn Typography.factor(typography: Typography) -> f32 { typography.size.to_f32() / Typography.usual().size.to_f32() }
+
+@derive(Eq, game.json.Serde)
+pub enum Icon { Named(str), Image(str) }
+@derive(Eq, game.json.Serde)
+pub struct IconStyle { pub colour: Option<str>, pub icon: Option<Icon> }
+pub const MAP_ICON: str = "map"
+pub const ANALYTICS_ICON: str = "analytics"
+pub const LIBRARY_ICON: str = "library"
