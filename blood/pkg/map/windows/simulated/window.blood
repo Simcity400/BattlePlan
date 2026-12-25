@@ -42,7 +42,8 @@ pub fn BattleWindow.show(mut window: BattleWindow, given: map.gui.files.Given<ma
     window.form.tell(map.windows.host.Told { title: .Some(shown.title.clone()) })
     for side in 0u64..2 {
         let own: view SideShown = shown.sides[side]
-        if portrait_of(own, pictures) is .Some(portrait) {
+        // As long as the window's own pictures are not here it has no elements, and `place` may not be asked.
+        if window.form.element("") is .Some(_) && portrait_of(own, pictures) is .Some(portrait) {
             let at = window.form.place(given, "header_container/leader_${part_of(side)}")
             window.form.picture(at, portrait)
         }

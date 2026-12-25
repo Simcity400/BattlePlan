@@ -69,6 +69,27 @@ test "entries stand below one another in their box, say what they are, and tell 
     }
 }
 
+/// The same window with a picture of its own that was not read yet.
+priv const LATE_SEA: str = "
+    containerWindowType = { name = navalcombat_ship_entry size = { width = 30 height = 12 } clipping = no iconType = { name = icon spriteType = GFX_plain } }
+    containerWindowType = { name = navalcombatview size = { width = 400 height = 300 } clipping = no iconType = { name = back spriteType = GFX_late } }"
+test "a window that waits for its own pictures asks for them, also with a portrait and flags at hand" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(LATE_SEA)?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let pictures = Pictures.new()
+        let still = map.windows.host.Still { picture: map.gui.files.PictureId { at: 7 }, size: [156, 210] }
+        pictures.held.push((PictureAsk { handle: "face", of: .Portrait }, .Some(still)))
+        for of in OF_FLAG { pictures.held.push((PictureAsk { handle: "flag/GER", of }, .Some(still))) }
+        let admiral = AdmiralShown { name: "Erich Raeder", skills: [1, 2, 3, 4], traits: [("bold", quiet("bold"))], portrait: .Some("face") }
+        let own = SideShown { admiral: [admiral], flag: .Some("flag/GER"), ..bare_side() }
+        let shown = Shown { sides: [own, bare_side()], ..far_enemies() }
+        let window = BattleWindow.new()
+        assert window.show(given, shown, pictures, map.windows.host.WindowView {})? == .Waits && window.form.composition() is .None && window.form.take_wanted().sprites.contains(b"GFX_late")
+    }
+}
+
 test "the number leaves room for the flag, on the side of the enemy" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = sea_bench()?
