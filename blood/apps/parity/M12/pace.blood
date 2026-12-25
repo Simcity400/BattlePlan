@@ -86,7 +86,7 @@ fn pace(given: map.gui.sprites.ArtGiven, texts: content.texts.localisation.Local
         let rounds: Vec<str> = []
         for _ in 0..5 {
             let begin = std.perf.now_ns()
-            map.gui.sprites.check_fonts(given.layers, interface, given.language, given.decode)?
+            if (try map.gui.sprites.check_fonts(given.layers, interface, "english", given.decode)) is .Err(failure) { fail content.Failure.invalid(failure.why.clone()) }
             rounds.push("${(std.perf.now_ns() - begin) / 1000}")
         }
         out.push("time check_fonts 1 ${std.text.join(rounds, " ")}")
