@@ -107,7 +107,7 @@ test "rows that nobody could be given to are counted with their reason" {
     assert left_out(missed, "template", "") is .None
 }
 test "a number of percent is a share of its bar" {
-    assert figure_said(fraction(whole(40))) == "0.40" && figure_said(fraction(in_part(5, "late"))) == "~0.05" && figure_said(fraction(no_figure("gone"))) == "gone"
+    assert figure_said(fraction(whole(40))) == "0.4" && figure_said(fraction(in_part(5, "late"))) == "~0.05" && figure_said(fraction(no_figure("gone"))) == "gone"
 }
 
 // Losses.
