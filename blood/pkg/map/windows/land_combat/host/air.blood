@@ -30,7 +30,9 @@ pub struct AirMenu {
     /// Whether nobody has chosen a side: then the first hour that is read does.
     pub initial_side: bool
 }
-pub fn AirMenu.new() -> AirMenu { sys.missing() }
+pub fn AirMenu.new() -> AirMenu {
+    AirMenu { details: false, enemy: false, missions: record.derive.air.DEFAULT_MISSIONS, mission_groups: .Err("air mission filters need the recorded DLC mask"), range: 0, channels: 0, shift: false, control: false, initial_side: true }
+}
 
 /// What an hour of the air window gives back to the menu.
 @derive(Eq)

@@ -29,6 +29,8 @@ pub struct WindowHour {
     pub held: record.hour.Held
     read: WindowRead
     air: Option<AirRead> = .None
+    /// The slot of the country that looked.
+    viewer: u32 = 0
 }
 /// What became of it.
 enum WindowRead {

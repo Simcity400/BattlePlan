@@ -61,31 +61,45 @@ pub struct BoundWindow {
     window: map.gui.files.Window
     instance: map.gui.files.Instance
     pointer: map.gui.files.PointerState
-    /// The rows, by the path of their grid and their key.
+    /// The rows, by the path of their grid and their key, and the windows of the files that they are made of, one for each kind of row.
     rows: Vec<BoundRow> = []
+    templates: Vec<map.gui.files.Window> = []
+    /// Scrolls that the next `present` carries out.
+    scrolls: Vec<ScrollStep> = []
     /// The version and the stamps that it was written and laid out with.
     written: Option<(u64, u64, u64)> = .None
-    /// Rises with every other layout, for `Batch.window`.
-    revision: u64 = 0
+    /// Rises with every other layout, for `Batch.window`. It begins at `first_number`, so that a window never has a number that one before it had.
+    revision: u64
     hovers: Vec<HoverArea> = []
     sounds: Vec<Played> = []
     clicks: Vec<Clicked> = []
 }
-struct BoundRow { grid: map.gui.files.Spot, template: str, key: u64, instance: map.gui.files.Instance }
+/// `template` is its place among the window's `templates`.
+struct BoundRow { grid: map.gui.files.Spot, template: u64, key: u64, instance: map.gui.files.Instance, pointer: map.gui.files.PointerState }
+/// A number above every one that was given out before, for what a view or a batch compares.
+fn first_number() -> u64 { std.perf.now_ns() }
 
 /// Makes a window of the game's files ready. Its values come with the first `present`.
-pub fn BoundWindow.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> BoundWindow fails { map.gui.files.Unmade } { sys.missing() }
+pub fn BoundWindow.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> BoundWindow fails { map.gui.files.Unmade } {
+    let window = map.gui.files.Window.new(given, name)?
+    let instance = map.gui.files.Instance.new(given, window, viewport, mut walk)?
+    instance.gui_show(window, window.root())
+    BoundWindow { name: name.clone(), window, instance, pointer: map.gui.files.PointerState.new(), revision: first_number() }
+}
 pub fn BoundWindow.name(own: BoundWindow) -> str { own.name.clone() }
 /// The window itself and its state, for what `Values` cannot say: a list that is filled by hand, a caret.
 pub fn BoundWindow.window(own: BoundWindow) -> view map.gui.files.Window from { own } { own.window }
 pub fn BoundWindow.instance(own: BoundWindow) -> view map.gui.files.Instance from { own } { own.instance }
-pub fn BoundWindow.with_instance(mut own: BoundWindow, change: (mut map.gui.files.Instance, map.gui.files.Window) -> ()) { sys.missing() }
+pub fn BoundWindow.with_instance(mut own: BoundWindow, change: (mut map.gui.files.Instance, map.gui.files.Window) -> ()) {
+    change(mut own.instance, own.window)
+    own.written = .None
+}
 
 /// Where its upper left corner stands on the screen, and where it stands when it has come to rest.
 pub fn BoundWindow.position(own: BoundWindow) -> [i32; 2] { own.instance.position() }
 pub fn BoundWindow.resting(own: BoundWindow) -> [i32; 2] { own.instance.resting() }
-pub fn BoundWindow.place_at(mut own: BoundWindow, point: [i32; 2]) { sys.missing() }
-pub fn BoundWindow.size(own: BoundWindow) -> [i32; 2] { sys.missing() }
+pub fn BoundWindow.place_at(mut own: BoundWindow, point: [i32; 2]) { own.instance.set_position(own.window, own.window.root(), point) }
+pub fn BoundWindow.size(own: BoundWindow) -> [i32; 2] { if own.instance.layout() is .Some(layout) { layout.size } else { [0, 0] } }
 
 /// Writes, lays out and points. True when it has to be painted anew. What it cannot show is counted in `refused`.
 ///
@@ -95,9 +109,33 @@ pub fn BoundWindow.present(mut own: BoundWindow, now: Presented, values: Values,
 pub fn BoundWindow.paint(own: BoundWindow, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } fails { map.gui.sprites.Lacking } { sys.missing() }
 
 /// The seen part of an element on the screen. None: it is not drawn, or cut off.
-pub fn BoundWindow.rect_of(own: BoundWindow, path: str) -> Option<[f32; 4]> { sys.missing() }
+pub fn BoundWindow.rect_of(own: BoundWindow, path: str) -> Option<[f32; 4]> { if own.region_at(path) is .Some(found) { seen_part(found, own.position()) } else { .None } }
+/// The last region of an element in the last layout. A layout names elements of one path by the first of them.
+priv fn BoundWindow.region_at(own: BoundWindow, path: str) -> Option<map.gui.files.Region> {
+    let .Some(spot) = own.window.named_path(path) else { return .None }
+    let .Some(known) = own.window.at_path(own.window.element(spot).path) else { return .None }
+    let .Some(layout) = own.instance.layout() else { return .None }
+    let found: Option<map.gui.files.Region> = .None
+    for one in layout.regions { if one.path == known { found = .Some(one) } }
+    found
+}
+/// What the clip leaves of a region, for a window that begins at `origin` (Rust: `region_rect`).
+fn seen_part(own: map.gui.files.Region, origin: [i32; 2]) -> Option<[f32; 4]> {
+    let (x, y, right, bottom) = (own.rect[0], own.rect[1], own.rect[0] + own.rect[2], own.rect[1] + own.rect[3])
+    if own.clip is .Some(clip) {
+        x = x.max(clip[0].to_f32())
+        y = y.max(clip[1].to_f32())
+        right = right.min(clip[2].to_f32())
+        bottom = bottom.min(clip[3].to_f32())
+    }
+    if right > x && bottom > y { .Some([x + origin[0].to_f32(), y + origin[1].to_f32(), right - x, bottom - y]) } else { .None }
+}
 /// The same with its form, for what is not a plain rectangle.
-pub fn BoundWindow.hit_area(own: BoundWindow, path: str) -> Option<map.gui.files.HitArea> { sys.missing() }
+pub fn BoundWindow.hit_area(own: BoundWindow, path: str) -> Option<map.gui.files.HitArea> {
+    let .Some(found) = own.region_at(path) else { return .None }
+    let .Some(layout) = own.instance.layout() else { return .None }
+    layout.hit_area(found, own.position())
+}
 /// All of the last picture, on the screen.
 pub fn BoundWindow.hovers(own: BoundWindow) -> [HoverArea] from { own } { own.hovers }
 pub fn BoundWindow.sounds(own: BoundWindow) -> [Played] from { own } { own.sounds }
@@ -106,28 +144,80 @@ pub fn BoundWindow.clicks(own: BoundWindow) -> [Clicked] from { own } { own.clic
 pub fn BoundWindow.click_sound(own: BoundWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<Vec<u8>> { sys.missing() }
 
 /// Scrolls with the next `present`.
-pub fn BoundWindow.scroll(mut own: BoundWindow, target: ScrollTarget, direction: i32, wheel: bool) { sys.missing() }
+pub fn BoundWindow.scroll(mut own: BoundWindow, target: ScrollTarget, direction: i32, wheel: bool) { own.scrolls.push(ScrollStep { target: target.clone(), direction, wheel }) }
 /// Whether something in it runs by itself, so that another picture is needed.
-pub fn BoundWindow.is_active(own: BoundWindow) -> bool { sys.missing() }
+pub fn BoundWindow.is_active(own: BoundWindow) -> bool {
+    own.instance.active(own.window) || own.pointer.is_changing() || own.rows.any({ row => row.instance.active(own.templates[row.template]) || row.pointer.is_changing() })
+}
 /// Whether the pointer holds one of its elements, and whether it changes one.
-pub fn BoundWindow.is_holding(own: BoundWindow) -> bool { sys.missing() }
-pub fn BoundWindow.is_pointing(own: BoundWindow) -> bool { sys.missing() }
+pub fn BoundWindow.is_holding(own: BoundWindow) -> bool { own.pointer.is_holding() || own.rows.any({ row => row.pointer.is_holding() }) }
+pub fn BoundWindow.is_pointing(own: BoundWindow) -> bool { own.pointer.is_changing() || own.rows.any({ row => row.pointer.is_changing() }) }
 /// The element that lights up under the pointer.
-pub fn BoundWindow.highlighted(own: BoundWindow) -> Option<str> { sys.missing() }
+pub fn BoundWindow.highlighted(own: BoundWindow) -> Option<str> {
+    for row in own.rows { if row.pointer.highlighted() is .Some(spot) { return .Some(own.templates[row.template].element(spot).path.clone()) } }
+    if own.pointer.highlighted() is .Some(spot) { .Some(own.window.element(spot).path.clone()) } else { .None }
+}
 
 /// The elements of a window with their paths, a parent before its children, in the order of the file (Rust: `gui::elements`).
-pub fn elements(window: map.gui.files.Window) -> Vec<(str, map.gui.files.Spot)> { sys.missing() }
+pub fn elements(window: map.gui.files.Window) -> Vec<(str, map.gui.files.Spot)> {
+    let out: Vec<(str, map.gui.files.Spot)> = []
+    put_elements(window, window.root(), "", mut out)
+    out
+}
+priv fn put_elements(window: map.gui.files.Window, spot: map.gui.files.Spot, path: str, mut out: Vec<(str, map.gui.files.Spot)>) {
+    out.push((path.clone(), spot))
+    for child in window.nested(spot) {
+        let name = std.text.from_utf8_lossy(window.element(child).name)
+        put_elements(window, child, if path.is_empty() { name } else { "$path/$name" }, mut out)
+    }
+}
 
 /// How the player wants texts in windows: 1 is the game's size.
 @derive(Copy, Eq)
 pub struct TextScale { pub scale: f32 = 1.0 }
 /// How large a window of a size is drawn, so that it fits. None: it would be too small to read.
-pub fn TextScale.fitted(text: TextScale, size: [i32; 2], view_: [i32; 2]) -> Option<f32> { sys.missing() }
+pub fn TextScale.fitted(text: TextScale, size: [i32; 2], view_: [i32; 2]) -> Option<f32> {
+    let least = text.scale
+    for axis in 0u64..2 {
+        let own = if size[axis].to_f32() * text.scale <= view_[axis].to_f32() { text.scale } else { (view_[axis] - 1).to_f32() / size[axis].to_f32() }
+        least = least.min(own)
+    }
+    if least + 1.0e-4f32 >= LEAST_SCALE { .Some(least.max(LEAST_SCALE)) } else { .None }
+}
+/// Smaller than this nobody can read a window.
+priv const LEAST_SCALE: f32 = 0.7f32
 /// The place of a tooltip and the size of the screen before the tooltip is drawn that much larger.
-pub fn TextScale.tooltip(text: TextScale, position: map.gui.sprites.TooltipPosition, extent: [f32; 2]) -> TooltipView { sys.missing() }
+pub fn TextScale.tooltip(text: TextScale, position: map.gui.sprites.TooltipPosition, extent: [f32; 2]) -> TooltipView {
+    let scale = text.scale
+    let anchor: Option<map.gui.sprites.Explicit> = match position.anchor {
+        .Some(.NavalWindow(rect)) => .Some(.NavalWindow([rect[0] / scale, rect[1] / scale, rect[2] / scale, rect[3] / scale]))
+        .Some(.At { at, below }) => .Some(.At { at: [at[0] / scale, at[1] / scale], below })
+        .None => .None
+    }
+    let zoom: Option<map.gui.sprites.Zoom> = if scale != 1.0f32 { .Some(map.gui.sprites.Zoom { pivot: [0.0, 0.0], scale, shift: [0.0, 0.0] }) } else { .None }
+    TooltipView { position: map.gui.sprites.TooltipPosition { point: [position.point[0] / scale, position.point[1] / scale], anchor }, extent: [extent[0] / scale, extent[1] / scale], zoom }
+}
 @derive(Copy, Eq)
 pub struct TooltipView { pub position: map.gui.sprites.TooltipPosition, pub extent: [f32; 2], pub zoom: Option<map.gui.sprites.Zoom> }
 /// How far a window has to move so that it lies on the screen.
-pub fn into_view(at: [i32; 2], size: [i32; 2], view_: [i32; 2]) -> [i32; 2] { sys.missing() }
+pub fn into_view(at: [i32; 2], size: [i32; 2], view_: [i32; 2]) -> [i32; 2] {
+    let out: [i32; 2] = [0, 0]
+    for axis in 0u64..2 { out[axis] = if size[axis] >= view_[axis] || at[axis] < 0 { 0 - at[axis] } else { std.num.min(view_[axis] - size[axis] - at[axis], 0) } }
+    out
+}
+/// How far to the side a window has to move so that it does not cover the place where the player clicked: the nearer side with room for it, else not at all.
+fn clear_of(rect: [i32; 4], view_: [i32; 2], opener: [i32; 2]) -> i32 {
+    let (left, top, width, height) = (rect[0], rect[1], rect[2], rect[3])
+    if opener[0] < left || opener[0] >= left + width || opener[1] < top || opener[1] >= top + height { return 0 }
+    let nearest: Option<i32> = .None
+    for at in [opener[0] - CLEARANCE - width, opener[0] + CLEARANCE] {
+        if at < 0 || at + width > view_[0] { continue }
+        let shift = at - left
+        let is_nearer = if nearest is .Some(other) { shift.abs() < other.abs() } else { true }
+        if is_nearer { nearest = .Some(shift) }
+    }
+    nearest ?? 0
+}
+priv const CLEARANCE: i32 = 16
 /// The layer of a sprite by its place among the sprites of all windows.
 pub fn window_layer(sprites: u64) -> u64 { map.gui.sprites.gui_layer(std.num.min(sprites, 0xffff_ffff).to_u32(), 0) }
