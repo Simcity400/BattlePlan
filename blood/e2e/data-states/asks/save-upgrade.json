@@ -1,5 +1,5 @@
 {
- "about": "Opening an older format-6 recording upgrades its analytics into viewer/form-cache .form shards so form-backed widgets render and reuse the same cached shards across restarts; when the cache path cannot be written the widget reports not-up-to-date instead",
+ "about": "Opening an older format-6 recording upgrades its analytics into viewer/form-cache .form shards so form-backed widgets render and reuse the same cached shards across restarts, while recording info still calls them stale because they were made without the definitions of an installed game; when the cache path cannot be written the widget reports not-up-to-date instead",
  "from": [],
  "recordings": {"six": "fixture6"},
  "steps": [
@@ -24,10 +24,11 @@
     "forms = {p: modified(cache + '/' + p) for p in below(cache) if p.endswith('.form')}",
     "len(forms) > 0"]},
   [["recording", "info", "$(six)", "--data", "$(run)/data"],
-    "it.analytics.state == 'current' or (it.analytics.state == 'stale' and it.analytics.staleGroups < before_info.staleGroups)"],
+    "it.analytics == before_info"],
   {"play": [{"opened": "$(six)"}, {"settled": "restarted"}],
    "so": [
     "widget(restarted, 1).body == upgraded_body",
+    "upgraded_body != 'empty' or any('No Land Battles' in ((p.name or '') + ' ' + (p.value or '')) for p in parts(restarted, 1))",
     "values(restarted, 1) == upgraded_values",
     "widget(restarted, 1).reason is None",
     "{p: modified(cache + '/' + p) for p in below(cache) if p.endswith('.form')} == forms"]}

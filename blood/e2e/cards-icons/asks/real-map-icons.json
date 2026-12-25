@@ -1,5 +1,5 @@
 {
- "about": "Icon windows already present on long8 using real places from the saved Rust pictures: resource/capital icons in resources mode, air mission buttons in strategic_air mode over Spain (1936.10.1), and active/offered raid icons and localized raidIcons=off regions in raids mode",
+ "about": "The cards of icons on the map of a real campaign: two air missions over Spain in strategic_air mode, and in raids mode a raid under way and one on offer, which have neither icon nor card once map.raidIcons is off (cards-icons/resources.json shows the icons of resources and capitals)",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -14,27 +14,6 @@
   [["app", "show", "map", "--timeout", "600"]],
   {"check": [
     "all_text = lambda card: '\\n'.join([card.title or '', *(card.lines or [])])"]},
-  [["app", "map", "--mode", "default", "--timeout", "120"]],
-  [["app", "map", "--move", "2730,1300,200", "--timeout", "120"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.modeShown == 'default'"]},
-  [["app", "hover", "at:110,700"]],
-  [["app", "wait", "--seconds", "1"]],
-  [["app", "shot"], "res_default = picture(it.path)"],
-  [["app", "map", "--mode", "resources", "--timeout", "120"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.modeShown == 'resources'"]},
-  [["app", "hover", "at:110,700"]],
-  [["app", "wait", "--seconds", "1"]],
-  [["app", "shot"], "res_on = picture(it.path)", "not (res_on == res_default)"],
-  [["app", "settings", "--set", "map.baseIcons=off"]],
-  [["app", "wait", "--pictured", "--timeout", "60"]],
-  [["app", "hover", "at:110,700"]],
-  [["app", "wait", "--seconds", "1"]],
-  [["app", "shot"], "not (picture(it.path) == res_on)"],
-  [["app", "settings", "--set", "map.baseIcons=on"]],
   [["app", "playback", "--seek", "1936.10.1", "--timeout", "600"]],
   [["app", "map", "--mode", "strategic_air", "--timeout", "120"]],
   [["app", "map", "--move", "2730,1330,400", "--timeout", "120"]],
@@ -44,7 +23,8 @@
   {"sweep": [[1123.1, 527.9], [1163.6, 532.1]], "as": "air_missions",
    "so": [
     "'1123.1,527.9' in it and '1163.6,532.1' in it",
-    "all('Click to select all' in all_text(card) for card in it.values())"]},
+    "all('Click to select all' in all_text(card) for card in it.values())",
+    "it['1123.1,527.9'].title != it['1163.6,532.1'].title"]},
   [["app", "settings", "--set", "map.volume.master=0", "--set", "map.muted=off"]],
   [["app", "playback", "--seek", "60771500", "--timeout", "600"]],
   [["app", "map", "--mode", "raids", "--timeout", "120"]],
@@ -66,15 +46,18 @@
     "'Defenses in Shanxi' in offer_text and 'Raid Border Defenses' in offer_text"]},
   [["app", "hover", "at:110,700"]],
   [["app", "wait", "--seconds", "2"]],
-  [["app", "shot", "--region", "1184,403,48,48"], "raid_active_on = picture(it.path)"],
-  [["app", "shot", "--region", "608,682,50,50"], "raid_offer_on = picture(it.path)"],
+  [["app", "shot", "--region", "1318,449,48,48"], "raid_active_on = picture(it.path)"],
+  [["app", "shot", "--region", "678,759,50,50"], "raid_offer_on = picture(it.path)"],
   [["app", "settings", "--set", "map.raidIcons=off"]],
   [["app", "wait", "--pictured", "--timeout", "60"]],
   [["app", "hover", "at:110,700"]],
   [["app", "wait", "--seconds", "2"]],
-  [["app", "shot", "--region", "1184,403,48,48"], "not (picture(it.path) == raid_active_on)"],
-  [["app", "shot", "--region", "608,682,50,50"], "not (picture(it.path) == raid_offer_on)"],
+  [["app", "shot", "--region", "1318,449,48,48"], "not (picture(it.path) == raid_active_on)"],
+  [["app", "shot", "--region", "678,759,50,50"], "not (picture(it.path) == raid_offer_on)"],
+  {"sweep": [[1342, 473], [703, 784]], "as": "no_raids",
+   "so": [
+    "not any('Raid' in all_text(card) for card in it.values())"]},
   [["session", "stop", "map"]],
-  {"kept": "real-map-icons", "is": {"air_missions": "$(air_missions)", "raid_active": "$(raids['1342,473'])", "raid_offer": "$(raids['703,784'])"}}
+  {"kept": "real-map-icons", "is": {"air_missions": "$(air_missions)", "raid_active": "$(raids['1342,473'])", "raid_offer": "$(raids['703,784'])"}, "digest": "words"}
  ]
 }

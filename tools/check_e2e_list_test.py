@@ -256,6 +256,9 @@ class Runs(unittest.TestCase):
             self.assertEqual(table.words(["app", "click", "x", "--timeout", "20"]), ["app", "click", "x", "--timeout", "60"])
             self.assertEqual(table.words(["app", "click", "x", "--timeout", "1800"]), ["app", "click", "x", "--timeout", "3600"])
             self.assertEqual(table.words(["app", "click", "x", "--timeout", "3600"]), ["app", "click", "x", "--timeout", "3600"])
+            for patience in (1, 3):
+                table.patience = patience
+                self.assertEqual(table.words(["app", "click", "x", "--timeout", "4000"])[-1], "4000", "a refusal is asked with it")
 
     def test_until_stops_at_whichever_comes_first_deadline_or_attempts(self):
         ok = (0, asks.fields({"ok": True, "command": "app click", "result": {}}), "{}", "")
@@ -275,40 +278,62 @@ class Runs(unittest.TestCase):
                     table.do_until({"until": ["app", "click", "x"], "so": ["False"]})
             self.assertEqual(len(calls), 3)
 
-    def test_table_end_stops_private_sessions_before_ending_programs(self):
+    def test_until_stops_when_what_it_does_in_between_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
-            agent = str(Path(folder) / "agent")
-            ok_done = unittest.mock.Mock(returncode=0, stdout=b'{"ok": true, "result": {}}', stderr=b"")
+            table = self.table(folder)
+            refused = (1, asks.fields({"ok": False, "error": {"code": "ui.notFound"}}), "{}", "")
+            ok = (0, asks.fields({"ok": True, "result": {}}), "{}", "")
+            calls = []
+            table.call = lambda words: (calls.append(words), refused if words[1] == "click" else ok)[1]
+            with self.assertRaisesRegex(asks.Wrong, "click y.*ui.notFound"):
+                table.do_until({"until": ["app", "ui"], "between": ["app", "click", "y"], "so": ["False"]})
+            self.assertEqual(len(calls), 2)
 
-            def run_end(table, events, before=None):
-                real_exit = table.programs.__exit__
-                with unittest.mock.patch.object(table.programs, "run", return_value=ok_done), \
-                     unittest.mock.patch.object(table.programs, "__exit__", side_effect=lambda *a: (events.append("programs_exit"), real_exit(*a))[1]), \
-                     unittest.mock.patch.object(asks.subprocess, "run", side_effect=lambda cmd, **kw: events.append(("stop", cmd, kw["env"].get("BATTLEPLAN_AGENT_DIR")))):
-                    if before:
-                        before(table)
-                    table.end()
+    def test_a_session_that_stays_fails_the_table_and_the_rest_is_let_go_all_the_same(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent, done = Path(folder) / "agent", lambda status: subprocess.CompletedProcess([], status, b'{"ok": %s}' % (b"true" if status == 0 else b"false"), b"no")
 
-            events = []
-            table = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": agent}, None, SCHEMA)
-            run_end(table, events, lambda t: (t.call(["session", "start", "demo"]), setattr(t, "over", "cut")))
-            self.assertEqual(events, [("stop", [str(table.program), "session", "stop", "--all"], agent), "programs_exit"])
+            def ended(refuses, folders=("a", "b"), at=agent):
+                """What the table asked for at its end, and what it says went wrong. `refuses` gives the outcome of a stop."""
+                for name in folders:
+                    (at / "sessions" / name).mkdir(parents=True, exist_ok=True)
+                    (at / "sessions" / f".{name}.lock").touch()
+                table, asked = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": str(at)}, None, SCHEMA), []
 
-            events = []
-            table2 = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": agent}, None, SCHEMA)
-            run_end(table2, events, lambda t: (t.call(["session", "start", "demo"]), t.call(["session", "stop", "demo"])))
-            self.assertEqual(events, ["programs_exit"])
+                def run(command, seconds, **_):
+                    asked.append(command[-1])
+                    outcome = refuses(command[-1])
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    if outcome == 0:
+                        for name in folders if command[-1] == "--all" else [command[-1]]:
+                            shutil.rmtree(at / "sessions" / name, ignore_errors=True)
+                    return done(outcome)
 
-            events = []
-            (Path(agent) / "sessions" / "stray").mkdir(parents=True)
-            table3 = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": agent}, None, SCHEMA)
-            run_end(table3, events)
-            self.assertEqual(events, [("stop", [str(table3.program), "session", "stop", "--all"], agent), "programs_exit"])
+                leave = table.programs.__exit__
+                table.holds["x"] = lambda: asked.append("released")
+                with unittest.mock.patch.object(table.programs, "run", run), unittest.mock.patch.object(asks.started.Programs, "__exit__", lambda *_: asked.append("ended")):
+                    try:
+                        table.end()
+                        said = None
+                    except asks.Wrong as wrong:
+                        said = str(wrong)
+                leave()
+                return asked, said
 
-            events = []
-            table4 = self.table(folder)
-            run_end(table4, events, lambda t: t.sessions.add("demo"))
-            self.assertEqual(events, ["programs_exit"])
+            self.assertEqual(ended(lambda which: 0), (["released", "--all", "ended"], None))
+            self.assertEqual(ended(lambda which: 1 if which == "--all" else 0), (["released", "--all", "a", "b", "ended"], None))
+            for trouble in (1, subprocess.TimeoutExpired("x", 30), OSError("gone")):
+                asked, said = ended(lambda which: trouble if which in ("--all", "b") else 0)
+                self.assertEqual(asked, ["released", "--all", "a", "b", "ended"])
+                self.assertRegex(said, "the sessions b don't stop")
+            shutil.rmtree(agent)
+            self.assertEqual(ended(lambda which: 0, folders=()), (["released", "ended"], None))
+            with tempfile.TemporaryDirectory() as elsewhere:
+                asked, said = ended(lambda which: 0, at=Path(elsewhere))
+                self.assertEqual(asked, ["released", "ended"])
+                self.assertRegex(said, "not this run's own: a, b")
+                self.assertTrue((Path(elsewhere) / "sessions" / "a").is_dir())
 
     def test_private_environment_keeps_shader_cache_and_stub_folders_inside_run(self):
         with tempfile.TemporaryDirectory() as folder:

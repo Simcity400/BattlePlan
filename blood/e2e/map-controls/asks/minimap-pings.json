@@ -24,8 +24,12 @@
     "def_box = def_node.box",
     "world_x = round(off_box[2] + 40, 1)",
     "world_y = round(middle(off_box)[1], 1)"],
-  [["app", "hover", "Send Offensive Ping", "--role", "button"], "it.tooltip is not None and it.tooltip.title == off_node.name"],
-  [["app", "hover", "Send Defensive Ping", "--role", "button"], "it.tooltip is not None and it.tooltip.title == def_node.name"],
+  {"until": ["app", "hover", "Send Offensive Ping", "--role", "button"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.tooltip is not None and it.tooltip.title == off_node.name"]},
+  {"until": ["app", "hover", "Send Defensive Ping", "--role", "button"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.tooltip is not None and it.tooltip.title == def_node.name"]},
   [["app", "hover", "at:$(world_x),$(world_y)"]],
   [["app", "shot", "--region", "$(int(off_box[0])),$(int(off_box[1])),$(int(off_box[2] - off_box[0])),$(int(off_box[3] - off_box[1]))"], "off_idle = picture(it.path)"],
   [["app", "shot", "--region", "$(int(def_box[0])),$(int(def_box[1])),$(int(def_box[2] - def_box[0])),$(int(def_box[3] - def_box[1]))"], "def_idle = picture(it.path)"],

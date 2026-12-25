@@ -8,9 +8,18 @@ what = "end-to-end tables of map unit, fleet, port and battle-marker hover cards
 
 [[allowed]]
 case = "cards-units"
-line = "cards of naval counters and land battle markers when map.navalCounters or map.landCombatMarkers is off"
+line = "cards of land battle markers when map.landCombatMarkers is off"
 lines = 0
 shown = "e2e/cards-units/asks/land.json: map.landCombatMarkers=off"
-reason = "In the Rust app, naval counters (map.navalCounters=off) and land battle markers (map.landCombatMarkers=off) still answer the pointer when their layer is switched off, although the layer itself is hidden (notes/bugs-found.md, 2026-12-25, T1-run). Ours shows no card for a layer that is switched off; the tables ask for none."
+reason = "In the Rust app the markers of land battles still answer the pointer when their layer is switched off, although the markers themselves are hidden (notes/bugs-found.md, 2026-12-25, T1-run). Ours shows no card for a layer that is switched off; the table asks for none, so it fails against the Rust app at this line."
+approved = true
+agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours shows none; the Rust app still shows those of naval counters and land battle markers"
+
+[[allowed]]
+case = "cards-units"
+line = "cards of naval counters when map.navalCounters is off"
+lines = 0
+shown = "e2e/cards-units/asks/fleets.json: map.navalCounters=off"
+reason = "In the Rust app naval counters still answer the pointer when their layer is switched off, although the counters themselves are hidden (notes/bugs-found.md, 2026-12-25, T1-run). Ours shows no card for a layer that is switched off; the table asks for none, so it fails against the Rust app at this line."
 approved = true
 agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours shows none; the Rust app still shows those of naval counters and land battle markers"

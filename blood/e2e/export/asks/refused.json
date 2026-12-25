@@ -6,7 +6,9 @@
  "drawn": true,
  "steps": [
   {"pages": {"alpha": ["factories/race"], "partial": ["production-lines/default"]}},
-  {"settings": "$(changed(changed(changed(defaults.settings, 'export_backend', {'Ffmpeg': native(run + '/no-such-ffmpeg')}), 'folders.game', native(world + '/game')), 'folders.user', native(world + '/user')))"},
+  {"settings": "$(changed(changed(defaults.settings, 'export_backend', {'Ffmpeg': native(run + '/no-such-ffmpeg')}), 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  {"write": "$(run)/private/roaming/$('BattlePlan' if windows else 'battleplan')/content.json", "json": {"game_dir": "$(native(world + '/game'))", "user_dir": "$(native(world + '/user'))"}},
   [["export", "$(campaign)", "--target", "page:alpha", "--from", "0", "--to", "10", "--fps", "24", "--speed", "24", "--linear", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/no-encoder.mp4"],
     "fails encoder.unavailable",
     "'no-such-ffmpeg' in error.message",

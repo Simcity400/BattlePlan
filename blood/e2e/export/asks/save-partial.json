@@ -49,7 +49,7 @@
     "sample_at >= 0",
     "frames = int.from_bytes(media[sample_at + 12:sample_at + 16], 'big')",
     "0 < frames < 24"],
-  [["app", "click", "Close", "--role", "button"]],
+  [["app", "key", "Escape"]],
   [["app", "playback", "--seek", "$(through)"],
     "it.playhead.hour == through",
     "it.playhead.shownDate is not None",

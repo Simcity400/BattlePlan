@@ -46,6 +46,6 @@
     "'KB Dalmacija' in ship and 'Strength:' in ship and 'Organization:' in ship",
     "it['700,450'].title == 'Light Guns'"]},
   [["session", "stop", "map"]],
-  {"kept": "window-cards", "is": {"land_commander": "$(land_cards['392,430'])", "land_division": "$(land_cards['533,681'])", "naval": "$(naval_cards)"}}
+  {"kept": "window-cards", "is": {"land_commander": "$(land_cards['392,430'])", "land_division": "$(land_cards['533,681'])", "naval": "$(naval_cards)"}, "digest": "words"}
  ]
 }

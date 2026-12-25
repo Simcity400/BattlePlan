@@ -155,6 +155,7 @@ TURN = 180
 WORK = 60
 ANSWERS_WITHIN = 60
 MINUTES = 15
+STOPS_WITHIN = 30
 CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
 NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*%?")
@@ -636,7 +637,7 @@ class Table:
         self.names = {"__builtins__": {}, **FUNCTIONS, "run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
-        self.servers, self.begun, self.holds, self.beside, self.sessions = {}, {}, {}, {}, set()
+        self.servers, self.begun, self.holds, self.beside = {}, {}, {}, {}
         for kind, ending in KINDS.items():
             for name, made in (script.get(kind) or {}).items():
                 self.names[name] = str(folder / f"{name}{ending}")
@@ -676,33 +677,32 @@ class Table:
         session = self.script.get("session")
         for at, word in enumerate(filled[:-1]):
             if word == "--timeout" and filled[at + 1].isdigit():
-                filled[at + 1] = str(min(MAX_TIMEOUT, int(filled[at + 1]) * self.patience))
+                seconds = int(filled[at + 1])
+                filled[at + 1] = str(seconds if seconds > MAX_TIMEOUT else min(MAX_TIMEOUT, seconds * self.patience))
         return [*filled, "--session", session] if session and filled[0] == "app" and "--session" not in filled else filled
 
-    def session_id(self, words):
-        return next((word for word in words[2:] if not word.startswith("-")), "default")
-
-    def note_session(self, words, status=None):
-        if len(words) < 2 or words[0] != "session":
-            return
-        if words[1] == "start" and status is None:
-            self.sessions.add(self.session_id(words))
-        elif words[1] == "stop" and status == 0:
-            if "--all" in words[2:]:
-                self.sessions.clear()
-            else:
-                self.sessions.discard(self.session_id(words))
-
     def stop_sessions(self):
-        agent_dir = self.environment.get("BATTLEPLAN_AGENT_DIR")
-        if not agent_dir:
+        """Stops the sessions that the table left behind; their folders go with them. Raises Wrong for one that stays, and for folders
+        that are not this run's own: `session stop --all` would end somebody else's sessions there."""
+        agent = Path(self.environment.get("BATTLEPLAN_AGENT_DIR", self.folder / "agent"))
+        left = lambda: sorted(path.name for path in (agent / "sessions").glob("*") if path.is_dir())
+        if not left():
             return
-        sessions_dir = Path(agent_dir) / "sessions"
-        if not self.sessions and not (sessions_dir.is_dir() and any(sessions_dir.iterdir())):
-            return
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(self.command(["session", "stop", "--all"]), env=self.shim(), cwd=self.folder if self.folder.is_dir() else None, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-        self.sessions.clear()
+        if not agent.resolve().is_relative_to(self.folder.resolve()):
+            raise Wrong(f"the sessions in {agent} are not this run's own: {', '.join(left())}")
+        said = [self.stopped("--all"), *(self.stopped(session) for session in left())]
+        if left():
+            raise Wrong(f"the sessions {', '.join(left())} don't stop: {'; '.join(filter(None, said))}")
+
+    def stopped(self, session):
+        """Why `session stop` didn't do it, or None."""
+        words = ["session", "stop", session]
+        try:
+            done = self.programs.run(self.command(words), STOPS_WITHIN * self.patience, env=self.shim(), cwd=self.folder)
+        except (OSError, subprocess.SubprocessError) as trouble:
+            return str(trouble)
+        status, reply, said, wrong = self.answer(words, done.returncode, done.stdout, done.stderr)
+        return None if status == 0 and isinstance(reply, dict) and reply.ok is True else (said + wrong)[-500:]
 
     def command(self, words):
         return [str(self.program), *words]
@@ -719,9 +719,7 @@ class Table:
     def call(self, words):
         if self.over:
             raise Cut(self.over)
-        self.note_session(words)
         done = self.programs.run(self.command(words), MINUTES * 60, env=self.shim(), cwd=self.folder)
-        self.note_session(words, done.returncode)
         return self.answer(words, done.returncode, done.stdout, done.stderr)
 
     def answer(self, words, status, stdout, stderr):
@@ -900,20 +898,19 @@ class Table:
 
     def do_begin(self, step):
         words = self.words(step["begin"])
-        self.note_session(words)
         self.begun[step["as"]] = words, self.start(self.command(words), env=self.shim(), cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def do_ended(self, step):
         words, child = self.begun.pop(step["ended"])
         stdout, stderr = child.communicate(timeout=MINUTES * 60)
-        self.note_session(words, child.returncode)
         self.expect(step.get("so", []), words, self.answer(words, child.returncode, stdout, stderr))
 
     def do_until(self, step):
         until, tried = time.monotonic() + self.within, 0
         while True:
             if tried and "between" in step:
-                self.call(self.words(step["between"]))
+                between = self.words(step["between"])
+                self.expect([], between, self.call(between))
             words, tried = self.words(step["until"]), tried + 1
             try:
                 return self.expect(step["so"], words, self.call(words))
@@ -1132,11 +1129,16 @@ class Table:
                 watcher.join()
 
     def end(self):
-        """Stops the table's private sessions, releases holds, and ends every program that the table started: all of them lie in one job."""
-        self.stop_sessions()
-        for release in [*self.holds.values(), *([self.recorder.close] if self.recorder else [])]:
-            release()
-        self.programs.__exit__()
+        """Releases what the table holds, stops its sessions and ends every program it started: all of them lie in one job. Each of
+        these is done whatever became of the others, and Wrong says what failed."""
+        wrong = []
+        for let_go in [*self.holds.values(), self.stop_sessions, *([self.recorder.close] if self.recorder else []), self.programs.__exit__]:
+            try:
+                let_go()
+            except Exception as trouble:
+                wrong.append(f"{type(trouble).__name__}: {trouble}")
+        if wrong:
+            raise Wrong(f"it doesn't end well: {'; '.join(wrong)}")
 
 
 def tables(names):
@@ -1319,7 +1321,10 @@ def main(argv):
                 trouble = f"{type(wrong).__name__}: {wrong}"
             finally:
                 if table:
-                    table.end()
+                    try:
+                        table.end()
+                    except Wrong as left:
+                        trouble = f"{trouble}\n    and {left}" if trouble else left
                     if trouble and asked.keep:
                         given = {part: held for part, held in table.names.items() if part not in FUNCTIONS and part != "__builtins__"}
                         (folder / "names.json").write_text(json.dumps(given, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
