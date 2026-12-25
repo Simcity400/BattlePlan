@@ -134,6 +134,7 @@ priv fn Art.bring_shapes(mut art: Art, mut library: Library, card: wgpu.Card, mu
     art.buffers.push(uploads.buffer(card, "$label corners", corners, wgpu.BufferUsage.INDEX)?)
     for (number, place) in places {
         art.shapes[number.to_u64()] = .Some(CardShape { corners: last, ..place })
+        if number < library.first.shapes { continue }
         let at = (number - library.first.shapes).to_u64()
         library.shapes[at].vertices = []
         library.shapes[at].skin = []

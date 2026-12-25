@@ -111,7 +111,9 @@ ours = "Workshop.keys, one for all kinds of a view, over shade.Store and shade.P
 
 [cost_measured]
 how = """
-cost.py SCENES on Boat (Wine 9, its software driver), ours of 04990f571c, before joints were asked for one by one: both programs one after the other on one machine, each scene two or three
+cost.py SCENES on Boat (Wine 9, its software driver), our program with the SHA-256 04990f571c87, which is
+no commit: it was built before 85fa7e7b5e, before joints were asked for one by one and before shards. It was not measured again on Boat with the
+state that is reported: two calls ended without an answer (Wine lacks HeapSummary, then a machine without a graphics driver). Both programs one after the other on one machine, each scene two or three
 times in each, other work beside them. A scene is loaded once, then come 61 pictures of 1920 by 1080 with one camera, behind the first 15 each
 in which the camera rests, moves, in which the hour changes in every picture (`drags`), and both. Microseconds of the thread that makes the
 picture, the middle of the 15. `blood_to_rust` is the ratio of the middles, `rounds` its smallest and largest. The Rust app leaves poses to

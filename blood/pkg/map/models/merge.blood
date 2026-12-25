@@ -31,6 +31,8 @@ pub fn Library.shard(library: Library) -> Library {
         paints: library.paints.clone(), pictures: library.pictures.clone()
     }
     for at in 0..library.models.len() { if library.models[at].is_recorded { let _ = known.recorded.insert(at.to_u32()) } }
+    // Which shaders a new model needs that shows a mesh of the library is asked before the shard is merged.
+    for own in library.shapes { known.shapes.push(Shape { key: ShapeKey { path: "", scale: 0, shape: 0, piece: 0 }, has_second: own.has_second, is_skinned: own.is_skinned, vertices: [], skin: [], corners: [], count: own.count, bones: own.bones }) }
     // Vertices that no card has yet nobody but the library has, so the shard takes its own.
     for at in 0..library.shape_places.len() {
         let place = library.shape_places.values_view()[at]
@@ -73,7 +75,11 @@ pub fn Library.own_models(library: Library) -> Vec<u32> { [library.first.models 
 
 /// One of its own models by its number.
 pub fn Library.model(library: Library, at: u32) -> view Model from { library } { library.models[(at - library.first.models).to_u64()] }
-fn Library.shape_at(library: Library, at: u32) -> view Shape from { library } { library.shapes[(at - library.first.shapes).to_u64()] }
+/// Of a shape before a shard's own only what it is like: its vertices are on the card.
+fn Library.shape_at(library: Library, at: u32) -> view Shape from { library } {
+    if at >= library.first.shapes { return library.shapes[(at - library.first.shapes).to_u64()] }
+    library.whole[0].shape_at(at)
+}
 fn Library.movement_at(library: Library, at: u32) -> view Movement from { library } {
     if at >= library.first.movements { return library.movements[(at - library.first.movements).to_u64()] }
     library.loan.at(at)
