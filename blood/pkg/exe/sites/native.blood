@@ -31,12 +31,16 @@ pub struct NativeSites {
     /// In the order of their keys; whoever asks for the address of a key gets the first.
     pub places: Vec<NativePlace>
     pub missing: Vec<(u32, Missing)>
-    /// Method tables for which every witness, slot count and target check passed, and those for which one did not.
-    /// In an unknown build a class without a proof withholds only its own key, and every reader that rests on it stays out.
-    pub proven: Set<u32>
-    pub unproven: Set<u32>
-    /// It is one of the known builds, whose layouts need no proof.
-    pub is_known: bool
+    pub objects: Objects
+}
+/// What says that the game's objects are laid out as our readers know them.
+pub enum Objects {
+    /// It is one of the known builds.
+    Known
+    /// Another build, whose functions were compared with those of a known one. `moved` counts those that differ only in where they look for
+    /// members: with one of them no site is used. `unchanged` has the beginnings of those that use members and are the same, `edited` those of
+    /// all others that do.
+    Compared { moved: u64, unchanged: Set<u32>, edited: Set<u32> }
 }
 
 /// Every site of the native game in `file`, which would lie at `base`.
@@ -46,7 +50,9 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
     // A key of which one place is missing would tell a caller from there for somebody else.
     for (key, why) in sites.missing { found.insert(key, .Err(native_reason(why))) }
     let tables = native_tables(file)
-    let layout: Option<Reason> = .None
+    let is_known = sites.objects is .Known
+    let layout: Option<Reason> = if sites.objects is .Compared { moved, .. } && moved > 0 { .Some(.NativeMoved(moved)) } else { .None }
+    let edited_whole: Set<u32> = if sites.objects is .Compared { unchanged, edited, .. } { edited_classes(file, unchanged, edited) } else { Set.new() }
     for i in 0..KEY_COUNT {
         let key = key_row(i)
         let .Vtable(v) = key.kind else {
@@ -54,16 +60,19 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
             continue
         }
         let row = vtable_row(v)
-        let has_witness = sites.proven.contains(key.rva) || sites.unproven.contains(key.rva)
-        let is_shown = sites.is_known || (sites.proven.contains(key.rva) && !sites.unproven.contains(key.rva))
         let place = found.lookup(key.rva) ?? native_table(tables, row)
-        if place.is_ok() && !is_shown { place = .Err(if has_witness { .NativeLayout(v) } else { .Unwitnessed }) }
+        if place is .Ok(at) && file.table_at(at.rva) is .Some(table) && edited_whole.contains(table.class) {
+            place = .Err(.NativeLayout(v))
+            // As on Windows: many readers go through these classes without looking at the method table, so one that may be another takes
+            // every site with it. Otherwise they would read an updated game at the old offsets without a word.
+            if row.veto && layout.is_none() { layout = .Some(.NativeLayout(v)) }
+        }
         found.insert(key.rva, place)
     }
 
     let forward: Vec<(u32, u32)> = []
     let back: Vec<(u32, u32)> = []
-    let summary = Summary { functions: 0, functions_found: 0, keys: KEY_COUNT, layout_checked: sites.is_known, layout_verified: layout.is_none() }
+    let summary = Summary { functions: 0, functions_found: 0, keys: KEY_COUNT, layout_checked: is_known, layout_verified: layout.is_none() }
     for place in sites.places {
         if place.end > 0 { summary.functions += 1 }
         let .Some(.Ok(_)) = found.lookup(place.key) else { continue }
@@ -114,15 +123,28 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
     }
 }
 
-/// Every vtable key whose method table is found in `file` by its Windows class name alone, as `key -> vtable rva`.
-pub fn native_vtable_map(file: exe.elf.File) -> Map<u32, u32> {
-    let tables = native_tables(file)
-    let found: Map<u32, u32> = Map.new()
-    for i in 0..KEY_COUNT {
-        let key = key_row(i)
-        let .Vtable(v) = key.kind else { continue }
-        if native_table(tables, vtable_row(v)) is .Ok(code) { found.insert(key.rva, code.rva) }
+/// The classes whose own methods that use members were all edited. One that a class has from its base says something of the base alone, and a
+/// class without any says nothing.
+priv fn edited_classes(file: exe.elf.File, unchanged: Set<u32>, edited: Set<u32>) -> Set<u32> {
+    let methods: Vec<(u32, u32)> = []
+    for table in file.tables() {
+        let slot: u64 = 0
+        while (try file.slot(table.vtable, slot)) is .Ok(method) {
+            if unchanged.contains(method) || edited.contains(method) { methods.push((table.class, method)) }
+            slot += 1
+        }
     }
+    let all: Set<(u32, u32)> = Set.new()
+    for one in methods { let _ = all.insert(one) }
+    let shown: Set<u32> = Set.new()
+    let suspect: Set<u32> = Set.new()
+    for (class, method) in methods {
+        let is_inherited = if file.base_of(class) is .Some(base) { all.contains((base, method)) } else { false }
+        if is_inherited { continue }
+        let _ = if unchanged.contains(method) { shown.insert(class) } else { suspect.insert(class) }
+    }
+    let found: Set<u32> = Set.new()
+    for class in suspect.items_view() { if !shown.contains(class) { let _ = found.insert(class) } }
     found
 }
 

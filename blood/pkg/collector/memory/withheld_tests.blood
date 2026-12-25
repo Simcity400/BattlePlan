@@ -35,18 +35,6 @@ test "a keyword that this build spells otherwise withholds a table as well" {
     }
 }
 
-test "a table whose declared class layout is withheld stays out while unrelated tables stand" {
-    let country = exe.Rva { at: 0x2864730 }
-    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 0x1000, withheld: .Some(country) }) } {
-        let withheld = Withheld.nothing()
-        assert !withheld.layouts_proved(.Politics)
-        assert withheld.layouts_proved(.WeatherRegions)
-        let _ = withheld.reading(.Focus, { => 42u64 })
-        let tables: Vec<record.tables.Table> = [one.0 for one in withheld.told()]
-        assert tables == [record.tables.Table.Politics, record.tables.Table.Focus]
-    }
-}
-
 test "a reader inside another's has its own table, and the outer one keeps what it asked for before and after" {
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(SITE), withheld_token: .Some(.GuaranteeRelation) }) } {
         for asks in [0u64, 1, 2, 3] {

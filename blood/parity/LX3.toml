@@ -4,8 +4,8 @@ rust = "crates of pull request #1949, not of the joined branch: blood/apps/parit
 blood = "python tools/blood.py build parity_lx3.main --final -o build/parity_lx3"
 compare = "both programs on Linux with the same FILE and the same pairs of PLACE and FLIP; the texts must be equal but for what is allowed below"
 notes = """FILE is `hoi4` of the native Linux game, beside its documentation folder. Before anything else `parity_lx3 known FILE` writes
-blood/pkg/exe/linux/known.blood; until then every site of an unknown build is withheld, and the unit test "the code at every place is
-recorded for other builds" fails on purpose. `known` also refuses a place of sites.tsv or linux.def that can't be what its line says."""
+blood/pkg/exe/linux/known.blood, and `parity_lx3 shapes FILE` shapes.blood; the unit tests "the code at every place is recorded for other
+builds" and "the shapes of a whole known game are recorded" fail without them. `known` also refuses a place of sites.tsv or linux.def that can't be what its line says."""
 
 [[case]]
 kind = "tables"
@@ -20,7 +20,16 @@ compares = "Rust refuses every table but the version, the letters and the variab
 [[case]]
 kind = "sites"
 inputs = "the same files"
-compares = "nothing in Rust answers for a single site: read by hand against sites.tsv. With a changed byte the build is unknown, and as on Windows every site is withheld until each class that readers stand on has a `layout` line that holds"
+compares = "nothing in Rust answers for a single site: read by hand against sites.tsv. With a changed byte the build is unknown: see the next case"
+
+[[case]]
+kind = "updates of the native game (unit native-witness)"
+inputs = "the native game's own file (1.20.2.1) and seven copies with changed bytes, all of them unknown builds"
+compares = """`parity_lx3 sites` of each with that of the known build, whose 426 of 2,175 places are those of the joined branch and five `class` lines. A text
+changed, the six functions edited that 1.20.2.1 itself had edited, the function of one site edited: 425 places the same, and one withheld by name
+(ELIGIBILITY_FLAGS_GETTER, whose five instructions occur twice). One member of one method of CState moved, two members of one function that changed places,
+500 functions that look elsewhere: no place at all, and the reason says how many functions (1, 1, 500). Every method of CState edited: no place at all, and
+the reason names the class. The comparison takes 0.8 s, once for each game that is started, and only in an unknown build of the native game."""
 
 [[allowed]]
 where = "a native build that nobody knows"

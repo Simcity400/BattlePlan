@@ -8,26 +8,18 @@ priv const USERS: u64 = 3
 priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
 
 /// The text of `known.blood`. Refused with its place is what no instruction begins at, a function's entry that is none, a place that is not
-/// behind a call though it should be, data that no function uses, and any layout witness that is not anchored to its class's method table.
+/// behind a call though it should be, and data that no function uses.
 pub fn known_source(file: exe.elf.File, identity: exe.build.Identity) -> str needs { std.tasks.Tasks } fails { exe.Invalid } {
     let .Some(layout) = Layout.of(identity) else { fail invalid("only the code of a known build can be recorded") }
     let natives: Vec<u32> = []
     let data: Vec<u32> = []
-    let layout_keys: Vec<u32> = []
-    let layouts_by_key: Map<u32, Vec<u32>> = Map.new()
-    for (key, kind, native) in SITES {
+    for (_, kind, native) in SITES {
         if kind == .Data {
             data.push(block_of(native))
             continue
         }
         check_place(file.program, layout, kind, native)?
         natives.push(native)
-        if kind == .Layout {
-            layout_keys.push(key)
-            let list = layouts_by_key.remove(key) ?? []
-            list.push(native)
-            layouts_by_key.insert(key, move list)
-        }
     }
     for line in LINES {
         check_place(file.program, layout, .Inside, line.place)?
@@ -49,109 +41,14 @@ pub fn known_source(file: exe.elf.File, identity: exe.build.Identity) -> str nee
         code.push("    (${shown(native)}, ${layout.address(native) - start}, ${end - start}, $hash)\n")
     }
     let users = data_users(file.program, layout, data)?
-    layout_keys.sort()
-    layout_keys.dedup()
-    let (slots, refs, slot_witnesses, calls) = layout_checks(file, layout, layout_keys, layouts_by_key)?
-
     let text = "/// What the code at the places of places.blood looks like. `parity_lx3 known` writes this file from the native game's own (`known_source`).\nnamespace exe.linux\n\n"
     text.push("/// (place in 1.20.2.0, where it lies in its stretch of code, that stretch's length and hash), by place.\n")
     text.push("priv const KNOWN_CODE: [(u32, u32, u32, u64); ${code.len()}] = [\n${std.text.join(code, "")}]\n\n")
     text.push("/// (data in 1.20.2.0, length and hash of a function that uses it, where in it the distance to the data lies, from where that counts), by data.\n")
-    text.push("priv const KNOWN_USERS: [(u32, u32, u64, u32, u32); ${users.len()}] = [\n${std.text.join(users, "")}]\n\n")
-    text.push("/// (method table key, slot count) for every witnessed class.\n")
-    text.push("priv const KNOWN_SLOTS: [(u32, u32); ${slots.len()}] = [\n${std.text.join(slots, "")}]\n\n")
-    text.push("/// (method table key, witness in 1.20.2.0, displacement offset, instruction end, target delta from vtable).\n")
-    text.push("priv const KNOWN_REFS: [(u32, u32, u32, u32, i32); ${refs.len()}] = [\n${std.text.join(refs, "")}]\n\n")
-    text.push("/// (method table key, witness in 1.20.2.0, slot index in the class's method table).\n")
-    text.push("priv const KNOWN_SLOT_WITNESSES: [(u32, u32, u32); ${slot_witnesses.len()}] = [\n${std.text.join(slot_witnesses, "")}]\n\n")
-    text.push("/// (method table key, caller witness, displacement offset, instruction end, callee witness).\n")
-    text.push("priv const KNOWN_CALLS: [(u32, u32, u32, u32, u32); ${calls.len()}] = [\n${std.text.join(calls, "")}]\n")
+    text.push("priv const KNOWN_USERS: [(u32, u32, u64, u32, u32); ${users.len()}] = [\n${std.text.join(users, "")}]\n")
     text
 }
 priv fn shown(place: u32) -> str { exe.build.hexadecimal(place.to_u64()) }
-
-/// Emits slot counts, vtable-reference checks, vtable-slot bindings and caller-callee checks for every layout witness, and refuses any
-/// witness that is not anchored to its class's method table.
-priv fn layout_checks(file: exe.elf.File, layout: Layout, keys: [u32], layouts_by_key: Map<u32, Vec<u32>>) -> (Vec<str>, Vec<str>, Vec<str>, Vec<str>) fails { exe.Invalid } {
-    let vtables = raw_vtables(file)
-    let primary_by_class: Map<u32, u32> = Map.new()
-    for table in file.tables() { if table.offset == 0 { primary_by_class.insert(table.class, table.vtable) } }
-
-    let slot_rows: Vec<str> = []
-    let ref_rows: Vec<str> = []
-    let slot_witness_rows: Vec<str> = []
-    let call_rows: Vec<str> = []
-
-    for key in keys {
-        let .Some(vt) = vtables.lookup(key) else { fail invalid("layout key ${shown(key)} has no method table in the native file") }
-        let count = slot_count(file, vt)
-        slot_rows.push("    (${shown(key)}, $count)\n")
-
-        let primary_vt: Option<u32> = if file.table_at(vt) is .Some(tab) && tab.offset > 0 { primary_by_class.lookup(tab.class) } else { .None }
-        let .Some(witnesses) = layouts_by_key.lookup(key) else { continue }
-        let witness_entries: Map<u64, u32> = Map.new()
-        for native in witnesses {
-            let (start, _) = stretch_of(file.program, layout, native)?
-            witness_entries.insert(file.program.address_of(start), native)
-        }
-
-        let anchored: Set<u32> = Set.new()
-        let key_calls: Vec<(u32, u32)> = []
-        for native in witnesses {
-            let (start, end) = stretch_of(file.program, layout, native)?
-            for s in 0..count {
-                if (try file.slot(vt, s.to_u64())) == .Ok(start) {
-                    slot_witness_rows.push("    (${shown(key)}, ${shown(native)}, $s)\n")
-                    let _ = anchored.insert(native)
-                    break
-                }
-            }
-            let code = file.program.bytes_at(start, (end - start).to_u64())?
-            let decoder = x86.Decoder.new(code, file.program.address_of(start))
-            let at: u64 = 0
-            while decoder.can_decode() {
-                let i = decoder.decode()
-                if i.is_invalid() { break }
-                let offsets = i.constant_offsets()
-                let after = (at + i.len()).to_u32()
-                if i.is_ip_rel_memory_operand() {
-                    let field = (at + offsets.displacement_offset).to_u32()
-                    let distance = file.program.u32_at(start + field)?
-                    let target = (start + after).to_i64() + distance.to_i32().to_i64()
-                    let delta = target - vt.to_i64()
-                    let matches_primary = if primary_vt is .Some(pvt) { target == pvt.to_i64() || target == pvt.to_i64() - 16 } else { false }
-                    if delta == 0 || delta == -16 || matches_primary {
-                        ref_rows.push("    (${shown(key)}, ${shown(native)}, $field, $after, $delta)\n")
-                        let _ = anchored.insert(native)
-                    }
-                }
-                if i.op0_kind() == .NearBranch64 && offsets.immediate_size == 4 {
-                    let target = i.near_branch_target()
-                    if witness_entries.lookup(target) is .Some(callee) && callee != native {
-                        let field = (at + offsets.immediate_offset).to_u32()
-                        call_rows.push("    (${shown(key)}, ${shown(native)}, $field, $after, ${shown(callee)})\n")
-                        key_calls.push((native, callee))
-                    }
-                }
-                at += i.len()
-            }
-        }
-        let grew = true
-        while grew {
-            grew = false
-            for (caller, callee) in key_calls {
-                if anchored.contains(caller) && !anchored.contains(callee) {
-                    let _ = anchored.insert(callee)
-                    grew = true
-                }
-            }
-        }
-        for native in witnesses {
-            if !anchored.contains(native) { fail invalid("layout witness ${shown(native)} for ${shown(key)} is not anchored to its method table") }
-        }
-    }
-    (slot_rows, ref_rows, slot_witness_rows, call_rows)
-}
 
 priv fn stretch_of(program: exe.program.Program, layout: Layout, native: u32) -> (u32, u32) fails { exe.Invalid } {
     program.stretch_at(layout.address(native)) ?? fail invalid("the place ${shown(native)} is not in the native game's code")

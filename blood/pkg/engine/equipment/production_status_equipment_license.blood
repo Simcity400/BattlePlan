@@ -4,8 +4,7 @@ namespace engine.equipment
 @derive(Copy)
 pub struct ProductionStatusEquipmentLicense {}
 
-pub const ProductionStatusEquipmentLicense.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3b258 }
-priv const LICENSE_VTABLE_RVA: exe.Rva = ProductionStatusEquipmentLicense.VTABLE_RVA
+priv const LICENSE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3b258 }
 pub const ProductionStatusEquipmentLicense.OWNER: engine.memory.Field<ProductionStatusEquipmentLicense, u32> = engine.memory.Field { offset: 0x10 }
 priv const LICENSE_LENDED_CIC: u64 = 0x08
 priv const LICENSE_REQUIRED_CIC: u64 = 0x0c

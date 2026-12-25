@@ -70,7 +70,7 @@ REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click
 PLACE = re.compile(r"0x[0-9a-f]{1,8}")
 IN_BLOCK = re.compile(r"(0x[0-9a-f]{1,8})\+(0x[0-9a-f]{1,8})")
 SITE_HEAD = "KEY\tKIND\tNATIVE\tFROM"
-SITE_KINDS = {"function": "Function", "inside": "Inside", "return": "Return", "data": "Data", "layout": "Layout"}
+SITE_KINDS = {"function": "Function", "inside": "Inside", "return": "Return", "data": "Data"}
 NATIVE_CLASS = re.compile(r"(\w+)(?:\+(\d+))?")
 NATIVE_LINE = re.compile(r"(AT|END|JUMP)\((\w+)\s*,\s*(0x[0-9a-f]{1,8})\s*,\s*(.+)\)")
 NATIVE_JUMP = re.compile(r"(AFTER|PADDING)\s*,\s*(0x[0-9a-f]{1,8})")
@@ -198,7 +198,7 @@ def native_sites(packages, path):
         if before is not None:
             if own <= before[0]:
                 raise Refused(f"{place}: lines stand in the order of KEY and then NATIVE, each once, a class behind its places")
-            if number >= 0 and number == before[0][0] and {kind, before[1]} not in ({"return"}, {"layout"}, {"class", "layout"}):
+            if number >= 0 and number == before[0][0] and {kind, before[1]} != {"return"}:
                 raise Refused(f"{place}: only the way back of a call may have several places")
         before = own, kind
         if number < 0:

@@ -147,19 +147,11 @@ pub fn hook(site: exe.Rva) -> Code needs { Sites } fails { exe.Withheld } {
         exe.Withheld { .. } => fail Sites.refusal(site) ?? exe.Withheld { part: "site", reason: "not a located code site" }
     }
 }
-/// All of these sites are needed, or none is used. A missing site is remembered.
+/// All of these sites are needed, or none is used.
 pub fn require(sites: [exe.Rva]) needs { Sites } fails { exe.Withheld } {
     for site in sites {
-        if (try Sites.resolve(site)).is_err() {
-            Sites.taint(site)
-            fail Sites.refusal(site) ?? exe.Withheld { part: "site", reason: "a classification site is not located" }
-        }
+        if (try Sites.resolve(site)).is_err() { fail Sites.refusal(site) ?? exe.Withheld { part: "site", reason: "a classification site is not located" } }
     }
-}
-/// Whether all of these sites are located; the first missing one is remembered.
-pub fn has_all(sites: [exe.Rva]) -> bool needs { Sites } {
-    for site in sites { if Sites.find(site).is_none() { return false } }
-    true
 }
 /// Which of the candidates lies at an address. A withheld candidate is remembered.
 pub fn which(address: u64, candidates: [exe.Rva]) -> Option<exe.Rva> needs { Sites } {

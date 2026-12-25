@@ -62,24 +62,6 @@ priv fn names(made: engine.country.Made, receiver: CountryInputMutationsReceiver
     is_whole && found == ids
 }
 
-test "a receiver whose layout is withheld stays out without reading that class" {
-    let made = input_world()
-    let without_country = exe.sites.Synthetic { base: INPUT_HERE.base, withheld: .Some(engine.country.Country.VTABLE_RVA) }
-    let without_politics = exe.sites.Synthetic { base: INPUT_HERE.base, withheld: .Some(engine.parts.PoliticalStatus.VTABLE_RVA) }
-    let reached = CountriesReached.new()
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(without_country), engine.memory.Known.Nothing } {
-        assert !CountryInputMutations.countries(.PoliticalStatus, INPUT_FROM + 0x7a00, 0, mut reached)
-        assert !CountryInputMutations.countries(.Country, SEVEN, 0, mut reached)
-        assert CountryInputMutations.of_link(7).is_none()
-    }
-    assert reached.len() == 0
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(without_politics), engine.memory.Known.Nothing } {
-        assert !CountryInputMutations.countries(.PoliticalStatus, INPUT_FROM + 0x7a00, 0, mut reached)
-        assert CountryInputMutations.countries(.Country, SEVEN, 0, mut reached)
-    }
-    assert reached.len() == 1 && reached.at(0) == 7
-}
-
 test "a reference names the country's own number" {
     provide { engine.memory.Memory.Recorded(input_world().image()), exe.sites.Sites.Synthetic(INPUT_HERE), engine.memory.Known.Nothing } {
         for (raw, id) in [(7u32, Option<u32>.Some(7)), (30, .Some(9)), (31, .None), (0, .None), (400, .None)] { assert CountryInputMutations.of_link(raw) == id }
