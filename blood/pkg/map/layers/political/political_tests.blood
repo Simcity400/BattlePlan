@@ -7,6 +7,12 @@ priv fn land_up_to(last: u32) -> content.map.MapData {
     content.map.MapData { width: 1, height: 1, province_ids: [1u32], definitions, country_colors: content.map.CountryColors.default() }
 }
 
+test "the layer of countries names every table that it asks for" {
+    let wanted = map.hour.Wanted.nothing()
+    Political.wants(mut wanted)
+    for table in CORE { assert wanted.tables.any({ own => own.table == table }) }
+}
+
 test "a refused hour has every province of the map, and nobody holds one" {
     let out = Political.nothing()
     out.territory.holders = [0u32, 5, 6]
