@@ -92,7 +92,7 @@ test "every call that shows the panel in a window compiles" {
 
 /// What a recorder's `Owner` passes on (LX9).
 priv fn told(mut course: tray.state.Course, now: recorder.session.Progress, ended: recorder.session.Ended) -> tray.state.Light {
-    course.begins(now.loaded, .None, true)
+    course.begins(if now.loaded is .Some(loaded) { .Some(loaded.at.clone()) } else { .None }, now.loaded, .None, true)
     course.connecting()
     course.recording(now, .Some(tray.state.FileNow { path: "/r/a.battleplan", bytes: .Some(4096), was_there: true }), 1766620800000)
     course.saving()

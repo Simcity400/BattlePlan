@@ -1,0 +1,216 @@
+/// What people ask of a recorder, and the questions that stand before its end: to record, to give up, to save or discard, to quit. A question
+/// belongs to one session. It goes with a yes, with a no, with the session, or when the panel closes in which somebody saw it.
+namespace tray.state
+
+const SESSION_ENDED: str = "The session you asked about has already ended, so nothing was changed."
+const SESSION_STOPPING: str = "BattlePlan Recorder is already stopping this session."
+const SESSION_SAVING: str = "BattlePlan Recorder had already begun saving this session, so nothing was changed."
+
+struct Prompts { asked: Vec<Prompt> = [], next: u64 = 0 }
+fn Prompts.ask(mut prompts: Prompts, session_key: u64, is_quitting: bool) -> Prompt {
+    let prompt = Prompt { id: prompts.next, is_quitting, is_discarding: !is_quitting, session_key }
+    prompts.next += 1
+    prompts.asked.push(prompt)
+    prompt
+}
+/// All questions about a session as one. It has the number of the latest.
+fn Prompts.pending(prompts: Prompts, session_key: Option<u64>) -> Option<Prompt> {
+    let key = session_key?
+    let joined: Option<Prompt> = .None
+    for own in prompts.asked {
+        if own.session_key != key { continue }
+        joined = if joined is .Some(before) { .Some(Prompt { id: std.num.max(before.id, own.id), is_quitting: before.is_quitting || own.is_quitting, is_discarding: before.is_discarding || own.is_discarding, session_key: key }) } else { .Some(own) }
+    }
+    joined
+}
+fn Prompts.retire(mut prompts: Prompts, through: u64) { prompts.asked.retain({ prompt => prompt.id > through }) }
+/// Another session began. Whoever wanted to quit is asked again about this one: the number of that question.
+fn Prompts.follow(mut prompts: Prompts, session_key: u64) -> Option<u64> {
+    let is_quitting = prompts.asked.any({ prompt => prompt.is_quitting })
+    prompts.asked.clear()
+    if !is_quitting { return .None }
+    let asked = prompts.ask(session_key, true)
+    .Some(asked.id)
+}
+
+/// Somebody gave up trying to connect, with this load in the game. `load` is nothing when none was known.
+@derive(Eq)
+pub struct GivenUp { pub load: Option<recorder.session.CampaignLoad> }
+
+fn Course.new_session(mut course: Course) {
+    course.sessions += 1
+    course.shown.session_key = .Some(course.sessions)
+    let quit = course.prompts.follow(course.sessions)
+    if course.quit_after.is_some() && quit.is_some() { course.quit_after = quit }
+}
+fn Course.ask(mut course: Course, session_key: u64, is_quitting: bool) {
+    let prompt = course.prompts.ask(session_key, is_quitting)
+    if is_quitting { course.quit_after = .Some(prompt.id) }
+}
+fn Course.retire(mut course: Course, through: u64, is_stopping: bool) {
+    course.prompts.retire(through)
+    if is_stopping { return }
+    if course.quit_after is .Some(id) && id <= through { course.quit_after = .None }
+}
+fn Course.exit(mut course: Course) {
+    if course.is_exiting { return }
+    course.is_requested = false
+    course.is_exiting = true
+}
+
+/// To be called after every other change, before the lock is let go: it carries out what follows from a wish to quit. When it answers true the program is to leave: its
+/// `record.settings.Exit` is sealed then, still under the lock, so that nothing begins in between.
+///
+///     course.with { mut course => change(mut course); if course.settle(control) { let _ = exit.seal([]) } }
+pub fn Course.settle(mut course: Course, control: recorder.session.Control) -> bool needs { std.sys.Clock } {
+    if !course.is_capturing && course.quit_after.is_some() { course.exit() }
+    if course.is_exiting && course.is_capturing && !course.shown.is_stopping && (control.is_stopping() || control.stop(.Save(.None))) {
+        let before = course.shown.clone()
+        course.shown.is_stopping = true
+        course.prompts.asked.clear()
+        if course.shown.phase is .Recording {
+            course.shown.phase = .Saving
+            course.shown.problem = .None
+        }
+        course.publish(before)
+    }
+    course.is_exiting
+}
+
+/// Whether a recording runs or the game still lets go of the last one.
+pub fn Course.is_busy(course: Course) -> bool { course.is_capturing || course.is_unloading }
+/// A game runs and nothing is recorded: the menu offers to begin.
+pub fn Course.can_start(course: Course) -> bool { course.is_game_running && !course.is_busy() }
+
+/// Records the campaign that is loaded, or the next one. False when it records already, or is about to leave.
+pub fn Course.request(mut course: Course) -> bool {
+    if course.is_exiting || (course.is_capturing && !course.shown.is_stopping) { return false }
+    course.is_requested = true
+    course.given_up = .None
+    true
+}
+/// Whether somebody asked for a recording since the last time.
+pub fn Course.take_request(mut course: Course) -> bool { std.mem.replace(mut course.is_requested, false) }
+/// Whether somebody gave up since the last time.
+pub fn Course.take_given_up(mut course: Course) -> Option<GivenUp> { std.mem.replace(mut course.given_up, .None) }
+/// What came of `request`: true, a campaign is being recorded; false, it failed; nothing while neither is so.
+pub fn Course.has_begun(course: Course) -> Option<bool> {
+    if course.live_session().is_some() && course.shown.session.is_some() { return .Some(true) }
+    if !course.is_requested && !course.is_capturing && course.shown.problem.is_some() { return .Some(false) }
+    .None
+}
+
+/// No more tries to connect to this game.
+pub fn Course.give_up(mut course: Course, control: recorder.session.Control) needs { std.sys.Clock } {
+    if !course.is_trying { return }
+    let before = course.shown.clone()
+    course.is_requested = false
+    course.given_up = .Some(GivenUp { load: course.loaded.clone() })
+    course.forget_trying()
+    if course.is_capturing {
+        course.is_ending = true
+        let _ = control.stop(.Save(.None))
+    }
+    course.publish(before)
+}
+/// The tries go on without a word, or end because nobody wants this campaign.
+pub fn Course.lets_go(mut course: Course) {
+    let before = course.shown.clone()
+    course.forget_trying()
+    course.publish(before)
+}
+priv fn Course.forget_trying(mut course: Course) {
+    course.is_trying = false
+    course.sticky = .None
+    course.shown.is_trying = false
+    course.shown.problem = .None
+}
+
+/// Ends the session with this key. False: the same was asked before. Refused when it is another one by now, or being saved already.
+pub fn Course.stop(mut course: Course, control: recorder.session.Control, discard: bool, session_key: u64) -> bool needs { std.sys.Clock } fails { Fault } {
+    if course.stopped == .Some((session_key, discard)) { return false }
+    if course.live_session() != .Some(session_key) {
+        fail Fault.said(if !course.is_capturing || course.shown.session_key != .Some(session_key) { SESSION_ENDED } else if course.shown.is_stopping { SESSION_STOPPING } else { SESSION_SAVING })
+    }
+    let wish: recorder.session.Stop = if discard {
+        let .Some(campaign) = course.shown.campaign.clone() else { fail Fault.said(SESSION_ENDED) }
+        .Discard(campaign)
+    } else { .Save(course.shown.campaign.clone()) }
+    if !control.stop(wish) { fail Fault.said(SESSION_SAVING) }
+    let before = course.shown.clone()
+    course.stopped = .Some((session_key, discard))
+    course.prompts.asked.clear()
+    course.shown.is_stopping = true
+    if course.quit_after.is_some() { course.exit() }
+    if !discard {
+        course.shown.phase = .Saving
+        course.shown.problem = .None
+    }
+    course.publish(before)
+    true
+}
+/// Asks whether the session is to be discarded. False when there is none.
+pub fn Course.ask_discard(mut course: Course) -> bool {
+    let .Some(session_key) = course.live_session() else { return false }
+    let before = course.shown.clone()
+    course.ask(session_key, false)
+    course.publish(before)
+    true
+}
+/// Somebody wants the program to end. True: that is asked first, because a campaign is being recorded.
+pub fn Course.quit(mut course: Course) -> bool {
+    let .Some(session_key) = course.live_session() else {
+        course.exit()
+        return false
+    }
+    let before = course.shown.clone()
+    course.ask(session_key, true)
+    course.publish(before)
+    true
+}
+/// The program leaves without a question: Windows ends the session, or its window is gone.
+pub fn Course.leaves(mut course: Course) { course.exit() }
+/// The questions up to this one are answered with no.
+pub fn Course.cancel(mut course: Course, through: u64, control: recorder.session.Control) {
+    let before = course.shown.clone()
+    course.retire(through, control.is_stopping())
+    course.publish(before)
+}
+
+/// The panel with this number opened. Numbers go up.
+pub fn Course.panel_opened(mut course: Course) {
+    let before = course.shown.clone()
+    course.is_panel_open = true
+    course.publish(before)
+}
+pub fn Course.prompt_seen(mut course: Course, panel: u64, prompt: u64) {
+    let known = course.seen_prompts.get_cloned(panel) ?? prompt
+    course.seen_prompts.insert(panel, std.num.max(known, prompt))
+}
+/// The panel has nothing more to show and wants to close. Not when a question came that it didn't know at `revision`.
+pub fn Course.panel_dismisses(mut course: Course, panel: u64, revision: u64) -> bool {
+    if course.shown.prompt.is_some() && course.prompt_revision > revision { return false }
+    course.closing.insert(panel, course.prompts.next)
+    true
+}
+/// The panel is gone. The questions that somebody saw in it are answered with no. `was_dismissed`: a person closed it. True: a question
+/// stands that nobody has seen, so the panel opens again.
+pub fn Course.panel_closed(mut course: Course, panel: u64, was_dismissed: bool, control: recorder.session.Control) -> bool {
+    let before = course.shown.clone()
+    course.is_panel_open = false
+    let issued = course.closing.remove(panel)
+    let seen = course.seen_prompts.remove(panel)
+    forget_until(mut course.closing, panel)
+    forget_until(mut course.seen_prompts, panel)
+    // One that closed by itself knew only the questions that there were then.
+    let through: Option<u64> = if issued is .Some(count) { if count == 0 { .None } else if seen is .Some(id) { .Some(std.num.min(id, count - 1)) } else { .None } } else { seen }
+    if through is .Some(id) { course.retire(id, control.is_stopping()) }
+    if course.is_seen { course.seen() }
+    course.publish(before)
+    !was_dismissed && course.shown.prompt.is_some()
+}
+priv fn forget_until(mut by_panel: std.BTreeMap<u64, u64>, panel: u64) {
+    let gone: Vec<u64> = []
+    by_panel.for_each { own, _ => if own <= panel { gone.push(own) } }
+    for own in gone { let _ = by_panel.remove(own) }
+}
