@@ -1,0 +1,60 @@
+/// What the windows of a picture leave out, for the list "Map limitations" (the lines about ships, bases and air in viewer-counter-kit's
+/// `CounterReport`).
+namespace map.counters.naval
+
+/// The lines in the order of the app's list. Those about land stand between `Windows` and `Results`: M15 puts them there.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum NoteGroup {
+    PortFlags
+    Forces
+    MapIcons
+    KeptWindows
+    BattleGrids
+    Counters
+    Windows
+    Results
+    Missions
+    /// These stand in the list of battles, not in that of counters.
+    Battles
+}
+
+/// How many icons of each kind the picture has, and how many are missing, as `app map --report` tells them.
+@derive(Copy, Eq, Default)
+pub struct SeaCounts {
+    pub plates: u64
+    pub hidden_plates: u64
+    pub moving: u64
+    pub air_bases: u64
+    pub hidden_air_bases: u64
+    pub naval_bases: u64
+    pub headquarters: u64
+    pub facilities: u64
+    pub rocket_sites: u64
+    pub gun_emplacements: u64
+    pub radars: u64
+    pub locations: u64
+    pub battles: u64
+    pub unavailable_battles: u64
+    pub results: u64
+    pub unavailable_results: u64
+    pub mission_entries: u64
+    pub unplaced: u64
+}
+
+/// Whoever shows no list pays for no line: they are only counted, and made by `put_lines`.
+pub struct SeaNotes {
+    pub counts: SeaCounts
+    /// One for each `NoteGroup`: the line without its count, and the count.
+    held: Vec<std.BTreeMap<str, u64>>
+}
+pub fn SeaNotes.nothing() -> SeaNotes { SeaNotes { counts: SeaCounts.default(), held: Vec.from_fn(NOTE_GROUPS) { _ => std.BTreeMap.new() } } }
+priv const NOTE_GROUPS: u64 = 10
+
+/// Adds the finished lines of a group, in the app's words and order.
+///
+/// ```
+/// for group in [NoteGroup.PortFlags, .Forces, .MapIcons, .KeptWindows, .BattleGrids, .Counters, .Windows] { canvas.notes.put_lines(group, mut lines) }
+/// // M15: the lines about land
+/// for group in [NoteGroup.Results, .Missions] { canvas.notes.put_lines(group, mut lines) }
+/// ```
+pub fn SeaNotes.put_lines(notes: SeaNotes, group: NoteGroup, mut lines: Vec<str>) { sys.missing() }

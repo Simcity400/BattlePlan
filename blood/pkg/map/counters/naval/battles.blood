@@ -1,0 +1,64 @@
+/// The icons of battles at sea and of their results (naval_markers.rs).
+namespace map.counters.naval
+
+/// Where the picture of a battle's icon comes from.
+@derive(Copy, Eq)
+pub enum FrameSource {
+    /// The country that looks takes part.
+    Engaged
+    /// It does not, so the icon keeps what it showed when it last did.
+    Kept(record.derive.engaged.KeptIcon)
+    /// The battle is shown away from its own place as well, for units on transports.
+    Spillover
+}
+
+/// One icon of a battle. A battle may have more than one.
+@derive(Copy, Eq)
+pub struct BattleIcon {
+    pub battle: u64
+    /// The province whose stack of icons it stands in, and the one of the battle.
+    pub province: u32
+    pub home: u32
+    /// Whether it stands at the battle's own place. Only such a one shows bars and ships.
+    pub is_home: bool
+    pub place: [f32; 3]
+    /// Its place in the stack.
+    pub ordinal: u32
+    pub frame: FrameSource
+    pub variant: u32
+    /// How far the battle is, for an icon with bars.
+    pub progress: Option<i64>
+}
+
+/// An icon that is not drawn. Its window stays as it was, as the game's would, so its place is kept where it is known.
+@derive(Eq)
+pub struct LostIcon { pub battle: u64, pub province: u32, pub is_home: bool, pub place: Option<([f32; 3], u32)>, pub why: str }
+
+/// The icon that tells of past battles in a province.
+@derive(Eq)
+pub struct ResultIcon {
+    pub province: u32
+    pub place: [f32; 3]
+    /// The results behind it in the game's order: places in `SeaBattles.numbers`.
+    pub results: map.gui.files.Span
+    pub sprite: str
+    pub frame: u32
+}
+
+pub struct SeaBattles {
+    pub icons: Vec<BattleIcon>
+    pub lost: Vec<LostIcon>
+    /// Of each battle whether a headquarters of the country that looks takes part, by number of the battle.
+    pub headquarters: Vec<(u64, Result<bool, str>)>
+    pub results: Vec<ResultIcon>
+    pub numbers: Vec<u64>
+    /// The battles that go on at this hour, in rising order. Nothing when not all are recorded: then an icon without a battle stays.
+    pub live: Option<Vec<u64>>
+    /// What the report says of icons that are left out, and of marks that the recording does not hold, with the battles that it is about.
+    pub gaps: Vec<(str, Vec<u64>)>
+    pub limits: Vec<(str, Vec<u64>)>
+}
+pub fn SeaBattles.nothing() -> SeaBattles { SeaBattles { icons: [], lost: [], headquarters: [], results: [], numbers: [], live: .None, gaps: [], limits: [] } }
+pub fn SeaBattles.reads() -> Vec<record.file.Column> { sys.missing() }
+/// Needs the layers `Engagements` and `Vision`.
+pub fn SeaBattles.build(mut out: SeaBattles, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

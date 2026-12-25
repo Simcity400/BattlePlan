@@ -1,0 +1,110 @@
+/// What the pointer finds in the windows of a picture. The rectangles are those of the picture as it was laid out: when the camera has moved
+/// since, whoever asks takes back the shift first (`Batch.push_of`, `Batch.hit`), as for all icons.
+namespace map.counters.naval
+
+/// Which part of a counter of ships it is. Each has a card of its own.
+@derive(Copy, Eq)
+pub enum ForceControl {
+    Normal
+    InvalidOrders
+    NoOrders
+    Supply
+    Carrier
+    Pride
+    Spotting
+    /// An element that the game's code does not know. It shows a card only when the file gives it words.
+    Unbound
+}
+
+/// What the card of a counter tells besides its members.
+@derive(Copy, Eq)
+pub enum ForceDetail {
+    AtSea { is_ours: bool, is_coarse: bool, is_hidden: bool }
+    /// `country` is the number of the country that leads the first of them, `visibility` how well it is seen from 0 to 255. `is_enemy` is
+    /// nothing when the recording does not tell.
+    InPort { country: u32, visibility: u16, is_enemy: Option<bool>, orders: map.gui.sprites.PortOrders }
+}
+
+/// A counter of ships.
+pub struct FlotillaHit { pub unit: map.gui.sprites.UnitHit, pub family: map.gui.sprites.IconFamily, pub detail: ForceDetail }
+
+/// A part of one of them. `flotilla` is its place in `SeaHits.flotillas`.
+@derive(Copy)
+pub struct ForceHit {
+    pub control: ForceControl
+    pub flotilla: u32
+    pub rect: [f32; 4]
+    /// Where in the rectangle it is hit, if not everywhere.
+    pub reach: Option<map.gui.files.HitArea>
+    /// Whether it is known where in it the pointer hits. If not, nothing below it answers either.
+    pub is_supported: bool
+    /// The element, for the words that the game's file gives it (`ForceHit.authored`).
+    pub spot: map.gui.files.Spot
+    pub is_disabled: bool
+}
+pub fn ForceHit.contains(hit: ForceHit, art: map.gui.sprites.Art, point: [f32; 2]) -> bool { sys.missing() }
+/// The words of the game's file for this element. None for one without any.
+pub fn ForceHit.authored(hit: ForceHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> { sys.missing() }
+
+/// What an icon on the ground is.
+@derive(Copy, Eq)
+pub enum SiteTarget {
+    /// It answers nothing and covers what lies below.
+    Plain
+    /// By province.
+    Radar(u32)
+    NavalBase(u32)
+    AirBase { province: u32, kind: map.base.SiteKind }
+    /// Some wings on a base or a carrier: `SeaHits.wings_of(hit)`.
+    Wings { members: map.gui.files.Span, base: u64 }
+}
+@derive(Copy, Eq)
+pub struct SiteHit { pub place: map.gui.sprites.Blocker, pub family: map.gui.sprites.IconFamily, pub target: SiteTarget }
+
+@derive(Copy, Eq)
+pub enum AirMissionPart { Mission(u32), GroundCrews, Supply }
+/// What a click on it does.
+@derive(Copy, Eq)
+pub enum AirMissionClick { SelectMission(u32), OpenArea, Nothing }
+pub fn AirMissionPart.click(part: AirMissionPart) -> AirMissionClick { match part { .Mission(mission) => .SelectMission(mission), .GroundCrews => .Nothing, .Supply => .OpenArea } }
+@derive(Copy, Eq)
+pub struct AirMissionHit { pub area: u32, pub part: AirMissionPart, pub rect: [f32; 4], pub layer: u64 }
+
+@derive(Copy, Eq)
+pub enum MissionPart {
+    /// The button. A click picks the task forces of the mission.
+    Button
+    Status
+    Pride
+}
+@derive(Copy, Eq)
+pub struct MissionHit { pub area: u32, pub mission: u32, pub part: MissionPart, pub rect: [f32; 4], pub layer: u64 }
+
+/// What the icon of a sea region shows besides its missions. `Raiders` names a task force.
+@derive(Copy, Eq)
+pub enum AreaControl { Battle(u32), Results(u32), Mines, Accidents, Raiders(u64) }
+@derive(Copy)
+pub struct AreaHit { pub area: u32, pub control: AreaControl, pub rect: [f32; 4], pub reach: Option<map.gui.files.HitArea>, pub is_supported: bool, pub layer: u64 }
+pub fn AreaHit.contains(hit: AreaHit, art: map.gui.sprites.Art, point: [f32; 2]) -> bool { sys.missing() }
+
+/// All of a picture, each list in the order of drawing: of two that lie equally high the later one counts. Empty without `Picture.wants_hits`.
+pub struct SeaHits {
+    pub flotillas: Vec<FlotillaHit>
+    pub parts: Vec<ForceHit>
+    pub sites: Vec<SiteHit>
+    pub air_missions: Vec<AirMissionHit>
+    pub missions: Vec<MissionHit>
+    pub areas: Vec<AreaHit>
+    /// Battles and results that a click opens, and those that only show a card because the country that looks takes no part.
+    pub battles: Vec<map.reads.combat.Hit>
+    pub observed: Vec<map.reads.combat.Hit>
+    wings: Vec<u64>
+}
+pub fn SeaHits.nothing() -> SeaHits { SeaHits { flotillas: [], parts: [], sites: [], air_missions: [], missions: [], areas: [], battles: [], observed: [], wings: [] } }
+/// The wings behind a hit, none for one that is something else.
+pub fn SeaHits.wings_of(hits: SeaHits, hit: SiteHit) -> [u64] from { hits } {
+    match hit.target {
+        .Wings { members, .. } => hits.wings[members.from.to_u64()..members.to.to_u64()]
+        _ => hits.wings[0..0]
+    }
+}

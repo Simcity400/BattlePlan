@@ -1,0 +1,332 @@
+/// What the counters of an hour show of templates, leaders and army groups (land.rs: `TemplateIcons`, `AbilityInputs`, `hq_portraits`; the colours
+/// that `OrdersIndex.marker` gives). It belongs to the layer of the counters: M15 holds it there and names its columns.
+///
+/// ```
+/// pub struct Counters { .., pub looks: map.counters.land.StackLooks }
+/// // in Counters.build
+/// out.looks.build(given)?
+/// ```
+namespace map.counters.land
+
+pub struct StackLooks {
+    /// By number, rising.
+    templates: Vec<TemplateLook>
+    /// The names of the units that templates are drawn as, each once. The first one is empty. They only grow, so a place stays what it is.
+    names: Vec<str>
+    /// By number of the headquarters, rising.
+    portraits: Vec<(u64, map.reads.counters.Portrait)>
+    /// By leader and country, rising, then in the order in which they were begun.
+    abilities: Vec<AbilityLook>
+    /// The abilities' names in the files, each once. They only grow as well.
+    tokens: Vec<Vec<u8>>
+    /// Whether all running abilities are known. Otherwise no counter shows any.
+    are_abilities_known: bool
+    /// By number of the group, rising: the colour of its orders, or none where the recording has no colour that can be shown.
+    markers: Vec<(u64, Option<[f32; 4]>)>
+    /// Another number whenever any of these is another.
+    pub version: u64
+    /// What each of the four parts was made of.
+    made_of: [Option<MadeOf>; 4]
+    room: LookRoom
+}
+
+/// Lists that stay from hour to hour, so that nothing is allocated for a part that is made again.
+struct LookRoom {
+    rows: Vec<u32>
+    bytes: Vec<u8>
+    templates: Vec<TemplateLook>
+    markers: Vec<(u64, Option<[f32; 4]>)>
+    abilities: Vec<AbilityLook>
+    holders: Vec<(u64, u64)>
+}
+
+/// How a division template is drawn: the name of a unit by its place in `names`, what the game puts units of one kind into a counter by, and the
+/// picture that the player chose, if any.
+@derive(Copy, Eq)
+struct TemplateLook { template: u64, name: u32, priority: u32, custom_icon: i32, custom_icon_nato: u8 }
+
+/// `country` is the slot, `number` and `ordinal` are the ability's in the recording, `token` is its place in `tokens`.
+@derive(Copy, Eq)
+struct AbilityLook { leader: u64, country: u32, number: u32, ordinal: u32, token: u32 }
+
+/// The colour that the marker of a counter has.
+@derive(Copy, Eq)
+enum MarkerColour {
+    Without
+    Colour([f32; 4])
+    /// The number of the group whose colour is no colour.
+    Unreadable(u64)
+}
+
+/// When the tables of a part became what they are. Equal ones make an equal part.
+@derive(Copy, Eq)
+struct MadeOf { recording: u64, changes: [Option<map.hour.LastChange>; 6] }
+
+pub fn StackLooks.nothing() -> StackLooks {
+    StackLooks {
+        templates: [], names: [""], portraits: [], abilities: [], tokens: [], are_abilities_known: false, markers: [], version: 0, made_of: [.None, .None, .None, .None]
+        room: LookRoom { rows: [], bytes: [], templates: [], markers: [], abilities: [], holders: [] }
+    }
+}
+
+priv const PRIORITY: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "priority_unit")
+priv const PRIORITY_NAME: map.hour.ByteColumn = map.hour.bytes(.DivisionTemplateIcons, "priority_unit_name")
+priv const CUSTOM_ICON: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "custom_icon")
+priv const CUSTOM_ICON_NATO: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "custom_icon_nato")
+priv const ABILITY_PHASE: map.hour.NumberColumn = map.hour.number(.ActiveAbilities, "phase")
+priv const ABILITY_CASTER: map.hour.NumberColumn = map.hour.number(.ActiveAbilities, "caster")
+priv const ABILITY_TOKEN: map.hour.ByteColumn = map.hour.bytes(.ActiveAbilities, "token")
+priv const LINK_SLOT: map.hour.NumberColumn = map.hour.number(.CountryLinks, "canonical_slot")
+priv const GROUP_LEADER: map.hour.NumberColumn = map.hour.number(.OrdersGroups, "leader")
+priv const GROUP_HQ: map.hour.NumberColumn = map.hour.number(.OrdersGroups, "hq_provider")
+priv const MARKER_COLOUR: [map.hour.NumberColumn; 4] = [map.hour.number(.OrdersGroupPlans, "red"), map.hour.number(.OrdersGroupPlans, "green"), map.hour.number(.OrdersGroupPlans, "blue"), map.hour.number(.OrdersGroupPlans, "alpha")]
+priv const LEADER_CHARACTER: map.hour.NumberColumn = map.hour.number(.LeaderPortraits, "character")
+priv const LEADER_PICTURES: [map.hour.ByteColumn; 3] = [map.hour.bytes(.LeaderPortraits, "portrait_c0"), map.hour.bytes(.LeaderPortraits, "portrait_e0"), map.hour.bytes(.LeaderPortraits, "portrait_100")]
+priv const CHARACTER_PICTURES: map.hour.ByteColumn = map.hour.bytes(.CharacterPortraits, "portraits")
+priv const LEADER_CATEGORY: map.hour.NumberColumn = map.hour.number(.UnitLeaders, "category")
+priv const LEADER_TAG: map.hour.ByteColumn = map.hour.bytes(.LeaderPortraitPaths, "tag")
+
+/// The columns that `build` reads, of DivisionTemplateIcons, ActiveAbilities, CountryLinks, OrdersGroups, OrdersGroupPlans, LeaderPortraits,
+/// CharacterPortraits, UnitLeaders and LeaderPortraitPaths. The layer that holds it names them.
+pub fn StackLooks.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = []
+    for own in [PRIORITY, CUSTOM_ICON, CUSTOM_ICON_NATO, ABILITY_PHASE, ABILITY_CASTER, LINK_SLOT, GROUP_LEADER, GROUP_HQ, MARKER_COLOUR[0], MARKER_COLOUR[1], MARKER_COLOUR[2], MARKER_COLOUR[3], LEADER_CHARACTER, LEADER_CATEGORY] { columns.push(own.column) }
+    for own in [PRIORITY_NAME, ABILITY_TOKEN, LEADER_PICTURES[0], LEADER_PICTURES[1], LEADER_PICTURES[2], CHARACTER_PICTURES, LEADER_TAG] { columns.push(own.column) }
+    columns
+}
+
+/// Needs the layer `Relations`. A part whose columns are the same as at the last hour stays as it is, and all of them do in most hours: then it asks
+/// nine tables when they changed. Otherwise it goes once over its table. Aim: 20 microseconds for all templates of a late war, no memory but for a
+/// leader or a name that is new.
+pub fn StackLooks.build(mut looks: StackLooks, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { looks.read(given.hour, given.relations()?)? }
+
+fn StackLooks.read(mut looks: StackLooks, hour: map.hour.Hour, relations: map.layers.counters.Relations) fails { map.hour.Withheld } {
+    let is_new = false
+    let templates = Stamp.begin(hour)
+    templates.add(0, hour, .DivisionTemplateIcons, TEMPLATE_COLUMNS)?
+    if !templates.is_as(looks.made_of[0]) {
+        if looks.read_templates(hour)? { is_new = true }
+        looks.made_of[0] = templates.told()
+    }
+    let markers = Stamp.begin(hour)
+    markers.add(0, hour, .OrdersGroupPlans, MARKER_COLUMNS)?
+    if !markers.is_as(looks.made_of[1]) {
+        if looks.read_markers(hour)? { is_new = true }
+        looks.made_of[1] = markers.told()
+    }
+    let abilities = Stamp.begin(hour)
+    abilities.add(0, hour, .ActiveAbilities, ABILITY_COLUMNS)?
+    abilities.add(1, hour, .CountryLinks, LINK_COLUMNS)?
+    if !abilities.is_as(looks.made_of[2]) {
+        if looks.read_abilities(hour, relations)? { is_new = true }
+        looks.made_of[2] = abilities.told()
+    }
+    let portraits = Stamp.begin(hour)
+    portraits.add(0, hour, .OrdersGroups, GROUP_COLUMNS)?
+    portraits.add(1, hour, .LeaderPortraits, LEADER_COLUMNS)?
+    portraits.add(2, hour, .CharacterPortraits, CHARACTER_COLUMNS)?
+    portraits.add(3, hour, .UnitLeaders, CATEGORY_COLUMNS)?
+    portraits.add(4, hour, .LeaderPortraitPaths, TAG_COLUMNS)?
+    if !portraits.is_as(looks.made_of[3]) {
+        if looks.read_portraits(hour)? { is_new = true }
+        looks.made_of[3] = portraits.told()
+    }
+    if is_new { looks.version += 1 }
+}
+
+priv const TEMPLATE_COLUMNS: [record.file.Column; 4] = [PRIORITY.column, PRIORITY_NAME.column, CUSTOM_ICON.column, CUSTOM_ICON_NATO.column]
+priv const MARKER_COLUMNS: [record.file.Column; 4] = [MARKER_COLOUR[0].column, MARKER_COLOUR[1].column, MARKER_COLOUR[2].column, MARKER_COLOUR[3].column]
+priv const ABILITY_COLUMNS: [record.file.Column; 3] = [ABILITY_PHASE.column, ABILITY_CASTER.column, ABILITY_TOKEN.column]
+priv const LINK_COLUMNS: [record.file.Column; 1] = [LINK_SLOT.column]
+priv const GROUP_COLUMNS: [record.file.Column; 2] = [GROUP_LEADER.column, GROUP_HQ.column]
+priv const LEADER_COLUMNS: [record.file.Column; 4] = [LEADER_CHARACTER.column, LEADER_PICTURES[0].column, LEADER_PICTURES[1].column, LEADER_PICTURES[2].column]
+priv const CHARACTER_COLUMNS: [record.file.Column; 1] = [CHARACTER_PICTURES.column]
+priv const CATEGORY_COLUMNS: [record.file.Column; 1] = [LEADER_CATEGORY.column]
+priv const TAG_COLUMNS: [record.file.Column; 1] = [LEADER_TAG.column]
+
+/// Gathers when the tables of a part changed. Nobody may be able to say it: then the part is made anew.
+priv struct Stamp { made: MadeOf, is_known: bool }
+priv fn Stamp.begin(hour: map.hour.Hour) -> Stamp { Stamp { made: MadeOf { recording: hour.recording(), changes: [.None, .None, .None, .None, .None, .None] }, is_known: true } }
+priv fn Stamp.add(mut stamp: Stamp, at: u64, hour: map.hour.Hour, named: record.tables.Table, columns: [record.file.Column]) fails { map.hour.Withheld } {
+    // A table that is not there gives nothing, in this run and in every other.
+    let .Some(table) = map.counters.naval.recorded(hour, named)? else { return }
+    let change = table.last_change(columns)?
+    if change is .None { stamp.is_known = false }
+    stamp.made.changes[at] = change
+}
+priv fn Stamp.is_as(stamp: Stamp, before: Option<MadeOf>) -> bool { stamp.is_known && before == .Some(stamp.made) }
+priv fn Stamp.told(stamp: Stamp) -> Option<MadeOf> { if stamp.is_known { .Some(stamp.made) } else { .None } }
+
+/// Each answers whether the part is another one now.
+priv fn StackLooks.read_templates(mut looks: StackLooks, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    looks.room.templates.clear()
+    if map.counters.naval.recorded(hour, .DivisionTemplateIcons)? is .Some(table) {
+        let (priorities, names, icons, icons_nato) = (table.numbers(PRIORITY)?, table.bytes(PRIORITY_NAME)?, table.numbers(CUSTOM_ICON)?, table.numbers(CUSTOM_ICON_NATO)?)
+        map.counters.naval.by_key(table, mut looks.room.rows)
+        for at in 0..looks.room.rows.len() {
+            let row = looks.room.rows[at].to_u64()
+            let name: u32 = 0
+            if names.value(row, mut looks.room.bytes) is .Some(own) && !own.is_empty() { name = place_of_name(mut looks.names, own) }
+            looks.room.templates.push(TemplateLook {
+                template: table.key(row).low, name, priority: map.counters.naval.cell(priorities, row).to_u32(), custom_icon: map.counters.naval.cell(icons, row).to_i32()
+                custom_icon_nato: map.counters.naval.cell(icons_nato, row).to_u8()
+            })
+        }
+    }
+    if looks.room.templates == looks.templates { return false }
+    std.mem.swap(mut looks.room.templates, mut looks.templates)
+    true
+}
+/// There are some fifty kinds of units.
+priv fn place_of_name(mut names: Vec<str>, name: [u8]) -> u32 {
+    for at in 1..names.len() { if std.bytes.of_str(names[at]) == name { return at.to_u32() } }
+    names.push(std.text.from_utf8_lossy(name))
+    (names.len() - 1).to_u32()
+}
+
+priv fn StackLooks.read_markers(mut looks: StackLooks, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    looks.room.markers.clear()
+    if map.counters.naval.recorded(hour, .OrdersGroupPlans)? is .Some(table) {
+        let lanes = [table.numbers(MARKER_COLOUR[0])?, table.numbers(MARKER_COLOUR[1])?, table.numbers(MARKER_COLOUR[2])?, table.numbers(MARKER_COLOUR[3])?]
+        map.counters.naval.by_key(table, mut looks.room.rows)
+        for at in 0..looks.room.rows.len() {
+            let row = looks.room.rows[at].to_u64()
+            let bits: [u32; 4] = [0; 4]
+            for lane in 0u64..4 { bits[lane] = map.counters.naval.cell(lanes[lane], row).to_u32() }
+            looks.room.markers.push((table.key(row).low, map.reads.counters.colour_of(bits)))
+        }
+    }
+    if looks.room.markers == looks.markers { return false }
+    std.mem.swap(mut looks.room.markers, mut looks.markers)
+    true
+}
+
+/// Only an ability that runs counts, not one that is prepared or cools down.
+priv const RUNNING: i64 = 0
+
+priv fn StackLooks.read_abilities(mut looks: StackLooks, hour: map.hour.Hour, relations: map.layers.counters.Relations) -> bool fails { map.hour.Withheld } {
+    looks.room.abilities.clear()
+    let is_known = false
+    if map.counters.naval.complete(hour, .ActiveAbilities)? is .Some(table) {
+        is_known = true
+        let (phases, casters, tokens) = (table.numbers(ABILITY_PHASE)?, table.numbers(ABILITY_CASTER)?, table.bytes(ABILITY_TOKEN)?)
+        map.counters.naval.by_key(table, mut looks.room.rows)
+        for at in 0..looks.room.rows.len() {
+            let row = looks.room.rows[at].to_u64()
+            if map.counters.naval.cell(phases, row) != RUNNING { continue }
+            let key = table.key(row).low
+            let number = (key >> 32).to_u32()
+            let country = relations.slot(number)
+            if country == map.reads.NO_SLOT {
+                is_known = false
+                break
+            }
+            let .Some(leader) = casters.value(row) else { continue }
+            let name: [u8] = tokens.value(row, mut looks.room.bytes) ?? []
+            let token = place_of_token(mut looks.tokens, name)
+            looks.room.abilities.push(AbilityLook { leader: leader.to_u64(), country, number, ordinal: key.to_u32(), token })
+        }
+    }
+    if !is_known { looks.room.abilities.clear() }
+    looks.room.abilities.sort_by { a, b => a.leader.cmp(b.leader).then(a.country.cmp(b.country)).then(a.number.cmp(b.number)).then(a.ordinal.cmp(b.ordinal)) }
+    if is_known == looks.are_abilities_known && looks.room.abilities == looks.abilities { return false }
+    looks.are_abilities_known = is_known
+    std.mem.swap(mut looks.room.abilities, mut looks.abilities)
+    true
+}
+priv fn place_of_token(mut tokens: Vec<Vec<u8>>, token: [u8]) -> u32 {
+    for at in 0..tokens.len() { if tokens[at].view_of() == token { return at.to_u32() } }
+    tokens.push(token.to_vec())
+    (tokens.len() - 1).to_u32()
+}
+
+priv fn StackLooks.read_portraits(mut looks: StackLooks, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    let made: Vec<(u64, map.reads.counters.Portrait)> = []
+    looks.room.holders.clear()
+    if map.counters.naval.recorded(hour, .OrdersGroups)? is .Some(groups) {
+        let (leaders, providers) = (groups.numbers(GROUP_LEADER)?, groups.numbers(GROUP_HQ)?)
+        map.counters.naval.by_key(groups, mut looks.room.rows)
+        for row in looks.room.rows {
+            let (provider, leader) = (map.counters.naval.cell(providers, row.to_u64()).to_u64(), map.counters.naval.cell(leaders, row.to_u64()).to_u64())
+            if provider != 0 && leader != 0 { looks.room.holders.push((provider, leader)) }
+        }
+        // Of two groups with one headquarters the later one counts.
+        looks.room.holders.sort_by { a, b => a.0.cmp(b.0) }
+    }
+    if map.counters.naval.complete(hour, .LeaderPortraits)? is .Some(pictures) {
+        let (characters, categories, tags) = (map.counters.naval.complete(hour, .CharacterPortraits)?, map.counters.naval.recorded(hour, .UnitLeaders)?, map.counters.naval.recorded(hour, .LeaderPortraitPaths)?)
+        for at in 0..looks.room.holders.len() {
+            let (provider, leader) = looks.room.holders[at]
+            if at + 1 < looks.room.holders.len() && looks.room.holders[at + 1].0 == provider { continue }
+            made.push((provider, portrait_of_leader(leader, pictures, characters, categories, tags, mut looks.room.bytes)?))
+        }
+    }
+    if made == looks.portraits { return false }
+    looks.portraits = move made
+    true
+}
+
+priv fn portrait_of_leader(leader: u64, pictures: map.hour.TableAt, characters: Option<map.hour.TableAt>, categories: Option<map.hour.TableAt>, tags: Option<map.hour.TableAt>, mut room: Vec<u8>) -> map.reads.counters.Portrait fails { map.hour.Withheld } {
+    let key = map.counters.naval.key_of(leader)
+    let .Some(row) = pictures.find(key) else { return .Unrecorded(.Character) }
+    let character = map.counters.naval.cell(pictures.numbers(LEADER_CHARACTER)?, row).to_u64()
+    let own = record.tables.domains.presentation.LeaderPortraitRow { leader, character, portrait_c0: [], portrait_e0: [], portrait_100: [] }
+    own.portrait_c0 = (pictures.bytes(LEADER_PICTURES[0])?.value(row, mut room) ?? []).to_vec()
+    own.portrait_e0 = (pictures.bytes(LEADER_PICTURES[1])?.value(row, mut room) ?? []).to_vec()
+    own.portrait_100 = (pictures.bytes(LEADER_PICTURES[2])?.value(row, mut room) ?? []).to_vec()
+    let category: Option<i32> = .None
+    if categories is .Some(table) && table.find(key) is .Some(at) { category = .Some(map.counters.naval.cell(table.numbers(LEADER_CATEGORY)?, at).to_i32()) }
+    let person: Option<record.tables.domains.presentation.CharacterPortraitRow> = .None
+    if character != 0 {
+        let .Some(table) = characters else { return .Unrecorded(.Character) }
+        let number = (character >> 32).to_u32()
+        if table.find(map.counters.naval.key_of(number.to_u64())) is .Some(at) {
+            let read: Result<Vec<record.tables.domains.presentation.CharacterPortrait>, record.Invalid> = .Ok([])
+            if table.bytes(CHARACTER_PICTURES)?.value(at, mut room) is .Some(bytes) {
+                let from: u64 = 0
+                read = try record.rows.Value.take(bytes, mut from)
+            }
+            if move read is .Ok(portraits) { person = .Some(record.tables.domains.presentation.CharacterPortraitRow { character: number, portraits }) }
+        }
+    }
+    let tag: Vec<u8> = []
+    if tags is .Some(table) && table.find(key) is .Some(at) { tag = (table.bytes(LEADER_TAG)?.value(at, mut room) ?? []).to_vec() }
+    map.reads.counters.hq_portrait(.Some(own), category, lent(person), .Some(tag))
+}
+priv fn lent(held: Option<record.tables.domains.presentation.CharacterPortraitRow>) -> Option<view record.tables.domains.presentation.CharacterPortraitRow> from { held } { match held { .Some(own) => .Some(own), .None => .None } }
+
+/// How a template is drawn. A search in a sorted list: once for each division at an hour.
+fn StackLooks.template_of(looks: StackLooks, template: u64) -> Option<TemplateLook> {
+    let at = std.slice.partition_point(looks.templates, { own => own.template < template })
+    if at < looks.templates.len() && looks.templates[at].template == template { .Some(looks.templates[at]) } else { .None }
+}
+fn StackLooks.name_of(looks: StackLooks, name: u32) -> view str from { looks } { looks.names[name.to_u64()] }
+
+/// The place of a headquarters' portrait.
+fn StackLooks.portrait_place(looks: StackLooks, hq: u64) -> Option<u32> {
+    let at = std.slice.partition_point(looks.portraits, { own => own.0 < hq })
+    if at < looks.portraits.len() && looks.portraits[at].0 == hq { .Some(at.to_u32()) } else { .None }
+}
+
+/// The running abilities of a leader, or none when nobody knows what runs.
+fn StackLooks.abilities_of(looks: StackLooks, country: u32, leader: u64) -> Option<[AbilityLook]> from { looks } {
+    if !looks.are_abilities_known { return .None }
+    let from_ = std.slice.partition_point(looks.abilities, { own => own.leader < leader || own.leader == leader && own.country < country })
+    let to = from_
+    while to < looks.abilities.len() && looks.abilities[to].leader == leader && looks.abilities[to].country == country { to += 1 }
+    .Some(looks.abilities[from_..to])
+}
+
+/// The colour for the divisions of a group, or for those that follow the orders of the group above it. `branch` says which, if anybody knows.
+fn StackLooks.marker(looks: StackLooks, group: u64, above: Option<u64>, branch: Option<bool>) -> MarkerColour {
+    if group == 0 { return .Without }
+    let .Some(follows) = branch else { return .Without }
+    let holder = group
+    if follows {
+        let .Some(parent) = above else { return .Without }
+        holder = parent
+    }
+    let at = std.slice.partition_point(looks.markers, { own => own.0 < holder })
+    if at == looks.markers.len() || looks.markers[at].0 != holder { return .Without }
+    if looks.markers[at].1 is .Some(colour) { .Colour(colour) } else { .Unreadable(holder) }
+}

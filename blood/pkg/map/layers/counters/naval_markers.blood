@@ -1,9 +1,10 @@
-/// The naval_markers layer. Unit M15 writes it.
+/// The naval_markers layer: the icons of battles at sea and of their results.
 namespace map.layers.counters
 
-/// What it makes of an hour.
-pub struct NavalMarkers {}
+/// What it makes of an hour. What it is and how it is asked stands with `map.counters.naval.SeaBattles`.
+pub struct NavalMarkers { pub battles: map.counters.naval.SeaBattles }
 
-pub fn NavalMarkers.nothing() -> NavalMarkers { NavalMarkers {} }
+pub fn NavalMarkers.nothing() -> NavalMarkers { NavalMarkers { battles: map.counters.naval.SeaBattles.nothing() } }
 
-pub fn NavalMarkers.build(mut out: NavalMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Built when a battle at sea, a result or a ship in one changes. Without a battle and a result it costs nothing but the question.
+pub fn NavalMarkers.build(mut out: NavalMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { map.counters.naval.SeaBattles.build(mut out.battles, given)? }

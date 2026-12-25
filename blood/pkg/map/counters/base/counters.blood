@@ -1,13 +1,107 @@
-/// What counters show besides the hour. Unit M15 writes it.
+/// What counters show besides the hour: where stacks, sites, ports and regions stand, and the numbers of the files that several units ask for.
 namespace map.counters.base
 
-/// What it holds of the game's files, and on the card.
-pub struct Counters {}
+/// How the game rates and colours a battle on land.
+@derive(Copy)
+pub struct LandBattleRules {
+    /// The colours of the side that wins, of the one that loses, and of both when they are even.
+    pub colours: [[f32; 4]; 3]
+    pub scores: map.reads.combat.ScoreDefines
+}
+/// The colour of a battle's bar, from the scores of attackers and defenders.
+pub fn LandBattleRules.tint(rules: LandBattleRules, scores: [i64; 2], defending: bool) -> [f32; 4] { sys.missing() }
 
-pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// What the button of the ground crews costs in command power, and what it gives.
+@derive(Copy, Eq)
+pub struct GroundCrewRules { pub cost: i64, pub boost: i64 }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// What it holds of the game's files. It draws nothing itself, and nothing in it changes with the hour.
+///
+/// Example, for a stack of a layer:
+///     let still = given.world.counters()?
+///     let .Some(at) = still.place(stack.province, stack.kind) else { return }     // neither a place in the files nor pixels
+///     if !still.is_in_view(stack.province, given.ground()) { return }
+pub struct Counters {
+    /// By province and kind where stacks stand and how large they are, and where each province's begin.
+    first: Vec<u32>
+    kinds: Vec<u8>
+    places: Vec<[f32; 3]>
+    scales: Vec<f32>
+    /// By province the middle, where stacks stand that have no place in the files.
+    middles: Vec<Option<[f32; 3]>>
+    bounds: Vec<Option<[f32; 4]>>
+    land: Vec<Option<content.map.ProvinceKind>>
+    ports: Vec<Option<[f32; 3]>>
+    /// By province the strategic region, 0 for none.
+    region_of: Vec<u32>
+    /// By region its provinces, and its middle where it has one.
+    region_first: Vec<u32>
+    region_list: Vec<u32>
+    region_middles: Vec<Option<[f32; 3]>>
+    /// Where the icons of air bases, launch sites, gun emplacements and radars stand.
+    pub sites: map.base.SiteSlots
+    /// The kind of land that a battle in each province is fought on.
+    pub terrain: map.base.TerrainContent
+    pub land_battle: LandBattleRules
+    pub attrition: Result<map.reads.counters.AttritionContent, str>
+    pub ground_crews: Result<GroundCrewRules, str>
+    /// How many hours the game keeps its records of battles in the air.
+    pub air_log_timeout: Result<i32, str>
+    /// The kinds of sub-units by the spelling of their tokens, and what each kind of wing is.
+    pub subunit_tokens: Result<content.tables.table_access.TokenKeys, str>
+    pub wing_types: Result<content.script.sub_units.SubUnits, str>
+    pub ideologies: content.names.ideologies.Ideologies
+    /// By rule of engagement how strong an enemy a task force takes on.
+    pub aggression: Vec<i64>
+    pub port_missions: map.reads.counters.PortMissionDefines
+    pub supply_grace: Result<i32, str>
+    pub comms_max_distance: Result<i32, str>
+    pub dig_in_factor: Result<i64, str>
+    pub ability_comms_scaling: Result<Vec<i64>, str>
+    pub ability_no_hq_scaling: Result<i64, str>
+}
+
+/// Notes the provinces that have neither a place for standing stacks nor pixels, and the regions without a middle, in the app's words.
+pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Counters.read(given.basis, mut notes)? }
+
+/// The same for whoever has no card.
+pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure } { sys.missing() }
+
+/// It draws nothing.
 pub fn Counters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-/// Gives back what it holds on the card.
-pub fn Counters.release(part: Counters) needs { wgpu.Gpu } { sys.missing() }
+/// It holds nothing on the card.
+pub fn Counters.release(part: Counters) needs { wgpu.Gpu } {}
+
+// Every question below is a look or two into a list, takes no memory, and may be asked for each unit in each frame.
+
+/// Where a stack of the kind stands in a province: its place in the files, that of the defenders for a victory point, or the middle.
+pub fn Counters.place(still: Counters, province: u32, kind: u32) -> Option<[f32; 3]> { sys.missing() }
+/// Whether that is the middle only because the files name no place (Rust: `seeded_anchor`).
+pub fn Counters.is_place_made_up(still: Counters, province: u32, kind: u32) -> bool { sys.missing() }
+/// How large a stack is drawn there: 1 where the files say nothing.
+pub fn Counters.scale(still: Counters, province: u32, kind: u32) -> f32 { sys.missing() }
+/// Where the counter of a port stands: at the port in the files, or where ships lie.
+pub fn Counters.port(still: Counters, province: u32) -> Option<[f32; 3]> { sys.missing() }
+/// Where the icon of a site stands, with the state that it is for. None when the province has none of that kind. It makes a text only where
+/// nobody can tell the place.
+pub fn Counters.site(still: Counters, kind: map.base.SiteKind, province: u32) -> Option<(u32, Result<[f32; 3], str>)> { sys.missing() }
+
+/// West, south, east and north end of a province's pixels. None without pixels.
+pub fn Counters.bounds_of(still: Counters, province: u32) -> Option<[f32; 4]> { sys.missing() }
+/// Whether some of a province lies in the ground that a camera shows, also over the seam of the map. What every layer of units asks first.
+pub fn Counters.is_in_view(still: Counters, province: u32, ground: map.layers.run.Ground) -> bool { sys.missing() }
+/// None for a province that the map does not define.
+pub fn Counters.province_kind(still: Counters, province: u32) -> Option<content.map.ProvinceKind> { sys.missing() }
+/// Whether units stand on land there, by the ways of units where those were read and else by the province's kind.
+pub fn Counters.is_land(still: Counters, basis: map.world.Basis, province: u32) -> bool { sys.missing() }
+
+/// The strategic region of a province.
+pub fn Counters.region(still: Counters, province: u32) -> Option<u32> { sys.missing() }
+/// The provinces of a region that the map has, in the order of the files.
+pub fn Counters.region_provinces(still: Counters, area: u32) -> [u32] from { still } { sys.missing() }
+/// The middle of a region, where its icons stand. None for one without provinces, or with one that has no pixels.
+pub fn Counters.region_place(still: Counters, area: u32) -> Option<[f32; 3]> { sys.missing() }
+
+/// The middle of several places, as the game takes it for the pin of a theatre.
+pub fn middle_of(places: [[f32; 3]]) -> Option<[f32; 3]> { sys.missing() }

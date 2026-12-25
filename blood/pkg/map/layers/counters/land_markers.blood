@@ -1,9 +1,58 @@
-/// The land_markers layer. Unit M15 writes it.
+/// The land_markers layer: the icon of every battle on land.
 namespace map.layers.counters
 
+@derive(Copy)
+pub struct LandMarker {
+    pub id: u64
+    pub province: u32
+    /// The province of the first attacker that is on the map, and the place for stacks that it takes: the icon points from there.
+    pub attacker: Option<(u32, u32)>
+    /// Whether the country that looks is told of the battle.
+    pub seen: bool
+    /// How it goes for our side, in hundred thousandths of a percent. None is shown as a question mark.
+    pub progress: Option<i64>
+    pub tint: Option<[f32; 4]>
+    pub frame: Option<u32>
+    /// Whether ships fire into it.
+    pub bombardment: bool
+}
+
+/// Something that an icon lacks, or why there is none. The words are made for the report.
+@derive(Copy)
+struct MarkerGap { battle: u64, cause: MarkerCause }
+@derive(Copy)
+enum MarkerCause {
+    NoSides
+    AttackerUnknown(u8)
+    Ambiguous(record.derive.engaged.Ambiguity)
+    FlagUnknown
+    Undefended(u8)
+    /// The division whose organisation nobody knows.
+    Progress(u64)
+    NoDetails
+    Score(map.reads.combat.ScoreGap)
+    /// A limit and no gap: the icon is drawn with the frame that it kept.
+    Kept(record.derive.engaged.KeptIcon)
+}
+
 /// What it makes of an hour.
-pub struct LandMarkers {}
+pub struct LandMarkers {
+    /// By battle, those whose province is in view.
+    pub markers: Vec<LandMarker>
+    gaps: Vec<MarkerGap>
+    /// The battles in view, which the line about marks that nobody followed counts.
+    battles: Vec<u64>
+    provenance: map.reads.Provenance
+    room: Vec<u8>
+}
 
-pub fn LandMarkers.nothing() -> LandMarkers { LandMarkers {} }
+pub fn LandMarkers.nothing() -> LandMarkers { LandMarkers { markers: [], gaps: [], battles: [], provenance: .Unindexed, room: [] } }
 
+/// Built at every hour in which a division in a battle in view changes. Only battles in view are gone into, with the rows of their own
+/// divisions. Aim: 2 microseconds a battle.
 pub fn LandMarkers.build(mut out: LandMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What icons lack, each cause with the battles that it is about, in the app's words and order (Rust: `LandMarkers.gaps`). For the report.
+pub fn LandMarkers.told_gaps(made: LandMarkers, hour: map.hour.Hour) -> Vec<(str, Vec<u64>)> { sys.missing() }
+/// What is shown from less than the game knew, in the same way (Rust: `LandMarkers.limits`).
+pub fn LandMarkers.told_limits(made: LandMarkers, hour: map.hour.Hour) -> Vec<(str, Vec<u64>)> { sys.missing() }
