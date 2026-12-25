@@ -38,7 +38,7 @@ fn check_looks(path: str, seed: u64, count: u64) -> std.bytes.Bytes needs { reco
         check_run(on, run, late, wanted, looks, hours, mut met, mut out)?
     }
     out.push_str("${on.runs.len()} runs, ${whole.chapter_starts().len()} chapters, ${met.cells} cells of looks, ${met.wrong} wrong, ${met.refused} refused, ${whole.unheld.len() + late.unheld.len()} unheld\n")
-    if met.wrong > 0 || met.cells == 0 { fail Failed { message: out.to_str() ?? "wrong" } }
+    if met.wrong + met.refused + whole.unheld.len() + late.unheld.len() > 0 || met.cells == 0 { fail Failed { message: out.to_str() ?? "wrong" } }
     out
 }
 
@@ -52,6 +52,15 @@ priv fn cut_often(on: record.file.Recording, held: map.hour.Wanted, every: map.h
 priv fn check_run(on: record.file.Recording, run: u64, history: map.hour.History, wanted: map.hour.Wanted, looks: record.looks.Looks, hours: [i32], mut met: LooksMet, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let shown = map.hour.HourColumns.of(history, wanted)
     let chosen = shown.choose(wanted)
+    // Below only the rows are looked at that a chapter has, so none may be lacking.
+    let cells: u64 = 0
+    for hour in hours {
+        map.hour.show(on, history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: looks.run, hour }, read_from: looks.first }, chosen, mut shown)
+        for what in shown.differences(history, on, chosen, mut cells) {
+            if met.wrong < 6 { out.push_str("run ${looks.run}: $what\n") }
+            met.wrong += 1
+        }
+    }
     for look in record.looks.LOOKS {
         let .Some(table) = on.runs[run].directory.table(.Recorded(look.table().id())) else { continue }
         let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { why => fail Failed { message: why.text() } }
