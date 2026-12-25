@@ -31,10 +31,12 @@
     {"for": "section", "in": "$(whole)", "do": [[["app", "click", "$(section[0])", "--role", "button", "--within", "$(title)", "--timeout", "120"]]]},
     [["app", "widget", "$(title)", "--values", "--timeout", "120"], "all(state == 'Folded' for _, state in sections(it['values']))"],
     [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "small = sections(it['values'])"],
+    [["app", "wait", "--seconds", "1"]],
     [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"],
       "it.expanded is True and it.pictured is True and it.body == 'picture'",
       "sections(it['values']) == whole and items(it['values']) == many"],
     [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "sections(it['values']) == small"],
+    [["app", "wait", "--seconds", "1"]],
     {"for": "section", "in": "$(small[:1])", "do": [
       [["app", "click", "$(section[0])", "--role", "button", "--within", "$(title)", "--timeout", "120"]],
       [["app", "widget", "$(title)", "--values", "--timeout", "120"], "folded = sections(it['values'])", "folded != small"],

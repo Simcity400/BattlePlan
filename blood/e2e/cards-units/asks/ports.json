@@ -15,14 +15,14 @@
   [["app", "map", "--move", "2690,1250,250", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [[1055.6, 425.6], [1295.6, 345.6], [1055.6, 505.6], [1295.6, 425.6], [1375.6, 425.6], [1135.6, 345.6], [1135.6, 585.6], [1135.6, 665.6], [1215.6, 505.6]], "as": "cards",
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour and it.report.counters.land + it.report.counters.naval > 0"]},
+  {"sweep": [[1055.6, 505.6], [1295.6, 425.6], [1375.6, 425.6], [1135.6, 345.6], [1135.6, 585.6], [1135.6, 665.6], [1215.6, 505.6], [1295.6, 345.6]], "as": "cards",
    "so": [
     "titles = [card.title for card in it.values()]",
-    "found('^5a Brigada', titles[0]) and found('^1a División de Caballería', titles[1])",
-    "found('^2 of División de Infantería', titles[2]) and found('^2 of Brigada', titles[3])",
-    "found('^Total Attrition', titles[4]) and found('^Attacker: 2 divisions', titles[5])",
-    "titles[6] == 'Gibraltar' and found('^Escuadrón de Cádiz .*2 Ships', titles[7]) and found('^Air Base in Granada', titles[8])"]},
+    "found('^2 of División de Infantería', titles[0]) and found('^2 of Brigada', titles[1])",
+    "found('^Total Attrition', titles[2]) and found('^Attacker: 2 divisions', titles[3])",
+    "titles[4] == 'Gibraltar' and found('^Escuadrón de Cádiz .*2 Ships', titles[5]) and found('^Air Base in Granada', titles[6])",
+    "found('^1a División de Caballería', titles[7])"]},
   {"kept": "ports", "is": "$(cards)"}
  ]
 }

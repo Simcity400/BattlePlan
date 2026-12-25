@@ -21,7 +21,7 @@
   [["app", "map", "--move", "2850,1560,250", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour",
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour and it.report.counters.land + it.report.counters.naval > 0",
     "it.report.modeShown == 'resistance'"]},
   {"sweep": [[1118.1, 595.8], [1118.1, 670.8], [1043.1, 745.8], [1193.1, 820.8], [1118.1, 520.8], [443.1, 445.8], [1043.1, 445.8], [593.1, 670.8], [893.1, 820.8]], "as": "cards",
    "so": [
