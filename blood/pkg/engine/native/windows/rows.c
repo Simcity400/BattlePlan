@@ -48,6 +48,8 @@ static inline void copy(uint8_t *to, const uint8_t *from, uint64_t length) {
         case 4: memcpy(to, from, 4); break;
         case 8: memcpy(to, from, 8); break;
         case 16: memcpy(to, from, 16); break;
+        case 24: memcpy(to, from, 24); break;
+        case 32: memcpy(to, from, 32); break;
         default: memcpy(to, from, length); break;
     }
 }
