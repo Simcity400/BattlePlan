@@ -1,0 +1,161 @@
+/// Times what a program does when `perf/pace.py` asks for it, on a computer that others use at the same time.
+///
+/// `pace.py` runs a program of the Rust app and ours side by side and lets one of them work at a time: it writes a line
+/// `turn OPERATION INPUT WARM COUNT EXTRA FLAGS AFTER` to one, waits for the answer, then asks the other. A program does
+///
+///     while pace.next() is .Some(turn) {
+///         for _ in 0..turn.rounds {
+///             pace.start()
+///             work()
+///             pace.stop()
+///             pace.answer(digest of what came out)
+///             pace.sent(1)
+///             pace.card(the card's clock before and after)
+///             pace.behind(hours between what is shown and what was asked)
+///         }
+///     }
+///
+/// and prints nothing itself. Of a round the harness keeps the cycles that this thread really ran, which do not grow while
+/// others have the processor, the cycles of all threads, and the time that passed. The answers of both sides must be equal, or
+/// the comparison counts for nothing.
+///
+/// `EXTRA` nanoseconds of work are added inside the clock on request, behind everything else and in a stage of their own, to
+/// see that the method finds them again. How many steps they take is worked out from the shortest of 300 tries by the
+/// computer's clock, so it does not rest on the cycles that are being tested. How many cycles a second has is the median of
+/// the quickest tenth of the tries: nobody disturbed those.
+///
+/// `FLAGS` is a sum. 1: what must run one after another is counted. The time of a frame is that of its own thread and, at each
+/// wait, of the helper that worked longest for it: so the program says `wait` where it begins to wait and `mark` where the wait
+/// is over. Helpers are counted from the end of the wait before, however much of their work was done when this one began. Work
+/// that nobody waits for is no part of a frame and is left out: outside of a wait by itself, within one if its thread says
+/// `aside`. A call that spreads its work over helpers and comes back when all is done is a wait from its beginning to its end.
+/// Threads are counted between the stages and in none of them; what is left of it in a stage is below two microseconds. A
+/// thread that ends is counted as it ends; on Linux itself such threads cannot be told apart and count as one. Whether this
+/// thread gave up the processor by itself while it told of no wait, for a lock or in a driver, says the system, which knows it
+/// from others taking the processor away. 2: before each
+/// counted round, and the last that warms up, the processor's cache is filled with something else, three times its size.
+/// 4: `settled`.
+///
+/// What the other threads do between the rounds, and for `AFTER` milliseconds behind the last, is kept as work outside the
+/// clock. Work of known size, which shows that all of this counts right, is done by the harness itself: `pace.next` sees to the
+/// lines that ask for it, so every program that holds the harness can be tried, the finished app too.
+namespace pace
+
+pub shareable extern service Harness {
+    priv fn open() = "pace_open"
+    priv fn next() -> i32 = "pace_next"
+    priv fn operation() -> u32 = "pace_operation"
+    priv fn input() -> u32 = "pace_input"
+    priv fn rounds() -> u32 = "pace_rounds"
+    priv fn settled() -> i32 = "pace_settled"
+    priv fn start() = "pace_start"
+    priv fn mark() = "pace_mark"
+    priv fn hand() = "pace_hand"
+    priv fn wait() = "pace_wait"
+    priv fn timer(ns: u64) = "pace_timer"
+    priv fn aside(begins: i32) = "pace_aside"
+    priv fn stop() = "pace_stop"
+    priv fn answer(digest: u64) = "pace_answer"
+    priv fn behind(hours: u32) = "pace_behind"
+    priv fn card(from: u64, to: u64, ns_a_tick: f64) = "pace_card"
+    priv fn card_awaited(from: u64, to: u64, ns_a_tick: f64) = "pace_card_awaited"
+    priv fn sent(count: u32) = "pace_sent"
+}
+
+/// What `pace.py` asks for.
+@derive(Copy, Eq)
+pub struct Turn {
+    pub operation: u32
+    pub input: u32
+    /// How often to do it. The first ones only warm up; the harness leaves them out by itself.
+    pub rounds: u32
+}
+
+/// Says hello, and to `pace.py` how fast the clocks go. Everything that asks Windows for a function by its name happens here or
+/// under no lock: a thread that ends holds the lock of the loader while the harness notes it. Under a Wine that lets no program
+/// ask Linux itself (12 does not, 9 did) the clock of a thread stands still: the program then answers all the same, for whoever
+/// only compares, and `pace.py` refuses to time it.
+pub fn open() needs { Harness } { Harness.open() }
+
+/// The next thing to do, or none when `pace.py` is done or gone.
+pub fn next() -> Option<Turn> needs { Harness } {
+    if Harness.next() == 0 { return .None }
+    .Some(Turn { operation: Harness.operation(), input: Harness.input(), rounds: Harness.rounds() })
+}
+
+pub fn start() needs { Harness } { Harness.start() }
+
+/// Ends a stage: a wait that is over, or a piece of the thread's own work that is to be told by itself.
+pub fn mark() needs { Harness } { Harness.mark() }
+
+/// This thread begins to wait for others, for a file or for a timer. `mark` or `stop` says that the wait is over. A wait that
+/// is not told of makes the frame look shorter than it is: `pace.py` asks the system for those and leaves the row open.
+///
+/// `wait`, `mark`, `hand` and `timer` belong to the thread that began the round. While the harness counts, the same call by any
+/// other ends the program and names itself: what a helper does is counted without it. Between the rounds they do nothing.
+pub fn wait() needs { Harness } { Harness.wait() }
+
+/// The last of what the next wait is for was handed over just now, and this thread goes on with work of its own beside it: of
+/// the two only the longer counts. Without this the thread's own work and the helpers' count as if they came one after the other,
+/// which is never too short.
+pub fn hand() needs { Harness } { Harness.hand() }
+
+/// The wait ended because a timer did that was asked for `ns`, and not because work was finished: it counts for that long,
+/// whatever others did meanwhile. A loop that sleeps until something is there is one wait and says nothing of its timers.
+pub fn timer(ns: u64) needs { Harness } { Harness.timer(ns) }
+
+/// Said by a helper, before and after work that no frame waits for, such as filling what later frames will need: a wait that
+/// goes on meanwhile doesn't count it. It costs well under a microsecond.
+pub fn aside(begins: bool) needs { Harness } { Harness.aside(if begins { 1 } else { 0 }) }
+
+pub fn stop() needs { Harness } { Harness.stop() }
+
+/// What came out of the round that ended last. Working it out is not timed. A round in which nothing came out has no answer,
+/// and a comparison in which nobody ever answers counts for nothing.
+pub fn answer(digest: u64) needs { Harness } { Harness.answer(digest) }
+
+/// How far the hour that the round shows lies from the one that was asked for, the farthest of all that is visible: 0 for the
+/// exact picture. Said after every round of an operation that could show another hour. Only exact rounds have to answer alike.
+pub fn behind(hours: u32) needs { Harness } { Harness.behind(hours) }
+
+/// Whether the rounds of this turn may take as long as they like and have to end with the exact picture. Asked for when Rust
+/// showed other hours: then this is what the frames of both sides are held against. Nothing is timed then.
+pub fn settled() -> bool needs { Harness } { Harness.settled() != 0 }
+
+/// How many times the round that ended last sent work to the card, 0 if there was nothing to draw anew. Each has to be told of
+/// with `card` or `card_awaited`: a row in which one is missing stays open.
+pub fn sent(count: u32) needs { Harness } { Harness.sent(count) }
+
+/// The card's own clock before and after one send of the round that ended last. Several add up. The card's time comes on top of
+/// all that passed until `stop`, so this is for a send that the clock ended with, and for any that nobody waited for.
+pub fn card(from: u64, to: u64, ns_a_tick: f64) needs { Harness } { Harness.card(from, to, ns_a_tick) }
+
+/// The same for a send whose end the frame itself waited for between `start` and `stop`, with `wait` before and `mark` after it.
+/// Its time has passed inside the clock already, so the waits of this round may take that much longer than what helpers did. In
+/// doubt say `card`: that can leave a row open, but a send that is wrongly said to be awaited makes the frame look shorter.
+pub fn card_awaited(from: u64, to: u64, ns_a_tick: f64) needs { Harness } { Harness.card_awaited(from, to, ns_a_tick) }
+
+@overflow(wrap)
+priv fn mix(value: u64) -> u64 {
+    let x = (value ^ (value >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    y ^ (y >> 31)
+}
+
+/// Adds a number to a digest.
+@overflow(wrap)
+pub fn folded(digest: u64, value: u64) -> u64 { mix((digest * 0x9e37_79b9_7f4a_7c15) ^ value) }
+
+/// A digest of bytes. The Rust programs have the same.
+pub fn hash(bytes: [u8]) -> u64 {
+    let digest = folded(0, bytes.len())
+    let whole = bytes.len() & ~7u64
+    let at: u64 = 0
+    while at < whole {
+        digest = folded(digest, std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    let last: u64 = 0
+    for i in 0..bytes.len() - whole { last |= bytes[whole + i].to_u64() << (8 * i) }
+    folded(digest, last)
+}

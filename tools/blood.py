@@ -265,7 +265,7 @@ def wide_instructions(program):
 
 def app_heap(program):
     """Asks Windows for its newer heap, as the Rust app's manifest does, in the manifest that Blood gives a program. It hands large
-    blocks out again with their pages: on the older one a picture of a megabyte takes twice as long. Always 0."""
+    blocks out again with their pages: on the older one an even picture of 1024 by 1024 takes two to three times as long. Always 0."""
     if os.name != "nt" or not program.is_file():
         return 0
     windows = ctypes.WinDLL("kernel32", use_last_error=True)

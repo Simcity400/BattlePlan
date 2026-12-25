@@ -1,0 +1,55 @@
+/// What is another way from one model of a table to the one that follows it, so that only that is put in order, measured and drawn again.
+namespace widget.table
+
+/// `is_in_place`: every row is where it was, in the model as well as among its groups, panes and parents. Else `was_at` says where each was,
+/// or `NOWHERE`, and `gone` which rows of the model before are not there any more. `cells`: by column, the rows that are new in it or have
+/// another cell.
+pub struct Changes { pub is_in_place: bool, pub was_at: Vec<u64>, pub gone: Vec<u64>, pub cells: Vec<Vec<u64>> }
+priv const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+
+/// Nothing when the columns or the look of the table are others: then nothing of what was measured counts.
+pub fn Changes.between(was: Model, now: Model) -> Option<Changes> {
+    if was.columns != now.columns || !is_laid_out_alike(was.spec, now.spec) { return .None }
+    let out = Changes { is_in_place: was.rows.len() == now.rows.len(), was_at: Vec.with_capacity(now.rows.len()), gone: [], cells: [[] for _ in now.columns] }
+    // Rows keep their order from hour to hour, so the next is most often behind the last.
+    let next: u64 = 0
+    let met: u64 = 0
+    for i in 0..now.rows.len() {
+        let row = now.rows[i]
+        let at = if next < was.rows.len() && was.rows[next].key == row.key { next } else { was.place(row.key) ?? NOWHERE }
+        out.was_at.push(at)
+        if at != i { out.is_in_place = false }
+        if at == NOWHERE {
+            for own in mut out.cells { own.push(i) }
+            continue
+        }
+        met += 1
+        next = at + 1
+        let before = was.rows[at]
+        if !sits_alike(before.info, row.info) { out.is_in_place = false }
+        for c in 0..now.columns.len() { if before.cells[c] != row.cells[c] { out.cells[c].push(i) } }
+    }
+    if met < was.rows.len() {
+        let is_met: Vec<bool> = Vec.filled(was.rows.len(), false)
+        for at in out.was_at { if at != NOWHERE { is_met[at] = true } }
+        out.gone = [at for at in 0..is_met.len() if !is_met[at]]
+    }
+    .Some(out)
+}
+/// Whether a cell has changed in any column of this kind.
+pub fn Changes.any_in(changes: Changes, model: Model, kind: Kind) -> bool {
+    for i in 0..changes.cells.len() { if model.columns[i].kind == kind && !changes.cells[i].is_empty() { return true } }
+    false
+}
+/// Whether a row has the same place in its table and the same room in its columns. What only its hover card says is left out, and so is how
+/// it is drawn: a line that is seen is compared as a whole.
+priv fn sits_alike(a: RowInfo, b: RowInfo) -> bool {
+    a.name == b.name && a.parent == b.parent && a.is_branch == b.is_branch && a.is_open == b.is_open && a.group == b.group && a.pane == b.pane && a.is_total == b.is_total && a.is_live == b.is_live && a.hour == b.hour && a.reveal == b.reveal && a.country == b.country
+        && a.fold == b.fold && a.collect == b.collect && a.detail == b.detail
+}
+/// Whether the view says the same of all that decides which rows there are, where they stand and how wide the columns are. What stands
+/// around them may be another: titles, words and totals below the table, the rows of each option, warnings.
+priv fn is_laid_out_alike(a: Spec, b: Spec) -> bool {
+    a.sort == b.sort && a.order == b.order && a.ranks == b.ranks && a.density == b.density && a.bars == b.bars && a.narrow == b.narrow && a.media == b.media && a.has_head == b.has_head && a.top == b.top && a.groups == b.groups && a.panes.len() == b.panes.len() && a.log == b.log
+        && a.gaps == b.gaps && a.followed == b.followed && (a.summary is .Some(_)) == (b.summary is .Some(_)) && (a.paged is .Some(_)) == (b.paged is .Some(_)) && a.drill == b.drill && a.stored == b.stored && a.picks == b.picks
+}
