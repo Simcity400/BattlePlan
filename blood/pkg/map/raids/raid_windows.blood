@@ -1,0 +1,405 @@
+/// The windows of raids in a picture: an icon over each place, and below the one that was clicked the list of what may be raided there
+/// (crates/viewer-raids/src/map/raids/windows.rs, details.rs).
+namespace map.raids
+
+/// Which point of an icon's window stands at its place: the middle of its lower side.
+priv const RAID_ALIGNMENT: u8 = 0x0a
+
+/// An icon in this picture.
+@derive(Copy)
+priv struct PlacedRaid { icon: u32, world: [f32; 3], depth: f32, screen: [f32; 2] }
+
+/// The elements of the window that are written to.
+@derive(Copy)
+priv struct RaidSpots { frame: map.gui.files.Spot, glyph: map.gui.files.Spot, plus: map.gui.files.Spot }
+priv fn RaidSpots.of(window: map.gui.files.Window) -> RaidSpots fails { content.Refused } {
+    let .Some(around) = window.find_within(window.root(), .Container, "raid_map_icon_button_container") else { fail refused("no container named raid_map_icon_button_container") }
+    let .Some(frame) = window.find_within(around, .Button, "raid_map_icon_frame") else { fail refused("no button named raid_map_icon_frame") }
+    let .Some(glyph) = window.find_within(around, .Button, "raid_map_icon_button") else { fail refused("no button named raid_map_icon_button") }
+    let .Some(plus) = window.find_within(around, .Icon, "plus_icon") else { fail refused("no icon named plus_icon") }
+    RaidSpots { frame, glyph, plus }
+}
+
+/// The icons of raids, and the open list of targets below one of them.
+pub struct RaidWindows {
+    /// By `RaidIcon.group`.
+    view_: map.gui.sprites.PoolView<u32>
+    placed: Vec<PlacedRaid>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    /// The windows of the picture with the places of their icons among `placed`, farthest first.
+    order: Vec<(u32, map.gui.sprites.Drawn<u32>)>
+    panel: RaidPanel
+    /// `PoolView.present` has the walk of the canvas while it lets us write.
+    walk: map.gui.files.Walk
+}
+pub fn RaidWindows.new() -> RaidWindows { RaidWindows { view_: map.gui.sprites.PoolView.new(), placed: [], owners: [], order: [], panel: RaidPanel.new(), walk: map.gui.files.Walk.new() } }
+
+/// Forgets all windows: for another recording, or another size of the interface.
+pub fn RaidWindows.clear(mut windows: RaidWindows) {
+    windows.view_.clear()
+    windows.placed.clear()
+    windows.owners.clear()
+    windows.order.clear()
+    windows.panel.clear()
+}
+
+/// Whether the next picture shows something else although the hour, the camera and the choices stay.
+pub fn RaidWindows.is_running(windows: RaidWindows) -> bool { windows.view_.is_running() }
+/// The kinds of windows that the game had too few of, so that icons still wait.
+pub fn RaidWindows.retries(windows: RaidWindows, mut out: Vec<map.gui.files.Retry>) { if windows.view_.retry() is .Some(own) { out.push(own) } }
+
+/// Up to which height icons show in this map mode. None where the mode shows none.
+fn raid_reach(mode: map.modes.MapMode, defines: map.base.MapDefines) -> Option<[f32; 2]> {
+    match mode.shows().raid_icons {
+        .None => .None
+        .Some(.Normal) => .Some(defines.raid_icons)
+        .Some(.RaidMode) => .Some([defines.raid_icons[0], defines.raid_icons_raid_mode])
+    }
+}
+
+/// Draws nothing in a map mode without raids, and outside the heights in which the game shows them (NDefines.NGraphics.RAID_MAP_ICON_*).
+///
+/// A frame: a projection and a comparison for each icon, 50 ns; 5 us for each window whose icon shows something else, 50 us for a list that has
+/// just been opened. Nothing at all at an hour without raids and offers. No memory while the same windows stand.
+pub fn RaidWindows.present(mut windows: RaidWindows, now: map.counters.naval.Picture, made: RaidIcons, shown: RaidShown, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C, sys.maths.C64 } {
+    let read = try now.world.raids()
+    let .Ok(raids) = read else { return }
+    let far = windows.place(now, made)
+    if windows.placed.is_empty() && windows.view_.drawn.is_empty() && !windows.view_.is_running() { return }
+    let given = now.given()
+    let presenting = map.gui.sprites.Presenting { given, viewport: now.extent(), time: .Some(now.time), stamp: now.art_stamp() }
+    let plan = map.gui.sprites.Plan { name: map.gui.files.RAID_WINDOW, kind: .Raid, alignment: RAID_ALIGNMENT }
+    windows.view_.prepare(presenting, plan, { mut instance, window =>
+        if (try RaidSpots.of(window)) is .Ok(spots) {
+            instance.hide(window, spots.plus)
+            instance.set_hide_flag(window, spots.plus, true)
+        }
+    }, mut windows.walk)
+    windows.owners.clear()
+    for own in windows.placed {
+        let icon = made.icons[own.icon.to_u64()]
+        windows.owners.push(map.gui.sprites.Owner { id: icon.group, screen: own.screen, version: .Some(version_of(icon, frame_of(icon, shown))) })
+    }
+    windows.view_.present(presenting, plan, windows.owners, { group, _, mut instance, window =>
+        let spots = RaidSpots.of(window) catch { content.Refused { why } => return .Some(why.clone()) }
+        if made.icons.view_of().find_index({ own => own.group == group }) is .Some(at) { write_icon(mut instance, given, window, spots, raids, made.icons[at], frame_of(made.icons[at], shown)) }
+        .None
+    }, mut windows.walk, mut canvas.notes)
+    windows.draw(now, made, raids, shown, far, mut batch, mut canvas)
+}
+
+/// Finds the icons that the camera sees, farthest first, and answers up to which height they show.
+priv fn RaidWindows.place(mut windows: RaidWindows, now: map.counters.naval.Picture, made: RaidIcons) -> f32 {
+    windows.placed.clear()
+    if made.icons.is_empty() || !now.options.overlay.raids { return 0.0f32 }
+    let .Some(reach) = raid_reach(now.options.mode, now.camera.defines) else { return 0.0f32 }
+    let is_free = now.camera.is_free()
+    if !is_free && !(reach[0] <= now.camera.height && now.camera.height <= reach[1]) { return reach[1] }
+    let basis = now.world.basis()
+    for at in 0..made.icons.len() {
+        let .Some(world) = basis.stacks.at(made.icons[at].province, map.base.STANDSTILL) else { continue }
+        if is_free && now.camera.icon_distance(world) < reach[0] { continue }
+        let .Some(projected) = now.project(world) else { continue }
+        windows.placed.push(PlacedRaid { icon: at.to_u32(), world, depth: projected.depth, screen: projected.position })
+    }
+    windows.placed.sort_by { a, b => game.number.total_cmp_f32(b.depth, a.depth) }
+    reach[1]
+}
+
+/// Which picture the frame of an icon shows. That of an offer says whether its list is open or the pointer is on it.
+fn frame_of(icon: RaidIcon, shown: RaidShown) -> u32 {
+    if !(icon.subject is .Offer(_)) { return icon.frame }
+    if shown.details is .Some(open) && open.province == icon.province { return 1 }
+    if shown.hovered == .Some(icon.province) { 2 } else { icon.frame }
+}
+/// A number for all that the window of an icon shows.
+fn version_of(icon: RaidIcon, frame: u32) -> u64 { icon.glyph.to_u64() << 32 | icon.frame.to_u64() << 16 | frame.to_u64() << 8 | (if icon.is_enabled { 2u64 } else { 0u64 }) | (if icon.has_plus { 1u64 } else { 0u64 }) }
+
+priv fn write_icon(mut instance: map.gui.files.Instance, given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window, spots: RaidSpots, raids: Raids, icon: RaidIcon, frame: u32) {
+    instance.set_sprite(given, window, spots.frame, std.bytes.of_str(RAID_FRAME), .ButtonStandard)
+    instance.set_frame(window, spots.frame, frame.to_i32() + 1)
+    let is_enabled = icon.is_enabled
+    if icon.frame == 0 { instance.control(window, spots.frame, { mut own => own.enabled = .Some(is_enabled) }) } else { instance.control(window, spots.glyph, { mut own => own.enabled = .Some(true) }) }
+    // A sign that no file declares leaves the window's own.
+    if icon.glyph != NO_GLYPH { set_known_sprite(mut instance, given, window, spots.glyph, raids.glyphs[icon.glyph.to_u64()]) }
+    if icon.has_plus {
+        instance.set_hide_flag(window, spots.plus, false)
+        instance.show(window, spots.plus)
+    } else {
+        instance.hide(window, spots.plus)
+        instance.set_hide_flag(window, spots.plus, true)
+    }
+}
+fn set_known_sprite(mut instance: map.gui.files.Instance, given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window, spot: map.gui.files.Spot, name: str) {
+    let bytes = std.bytes.of_str(name)
+    if map.gui.files.sprite_resolves(given, bytes) { instance.set_sprite(given, window, spot, bytes, .ButtonStandard) }
+}
+
+/// Paints the windows, farthest first, and notes where the pointer hits them.
+priv fn RaidWindows.draw(mut windows: RaidWindows, now: map.counters.naval.Picture, made: RaidIcons, raids: Raids, shown: RaidShown, far: f32, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C, sys.maths.C64 } {
+    windows.order.clear()
+    for own in windows.view_.drawn { if windows.placed.find_index({ placed => made.icons[placed.icon.to_u64()].group == own.owner }) is .Some(at) { windows.order.push((at.to_u32(), own)) } }
+    windows.order.sort_by { a, b => a.0.cmp(b.0) }
+    for at in 0..windows.order.len() {
+        let (ordinal, own) = windows.order[at]
+        let placed = windows.placed[ordinal.to_u64()]
+        let icon = made.icons[placed.icon.to_u64()]
+        let layer = map.gui.sprites.layer(raids.priority, ordinal, 0)
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: placed.world, cutoff: far, family: .Raids }))
+        batch.at_layer(layer)
+        let painted = try windows.view_.paint(own, now.art.art, mut batch)
+        if painted is .Err(lacking) {
+            map.gui.sprites.count_lacking(mut canvas.notes, map.gui.files.RAID_WINDOW, now.world.basis().interface, lacking)
+            continue
+        }
+        canvas.drawn += 1
+        if now.wants_hits { windows.note_hit(now, own, icon, layer, mut canvas) }
+        let .Some(details) = shown.details else { continue }
+        if details.province != icon.province || !(icon.subject is .Offer(_)) { continue }
+        let above = map.gui.sprites.layer(raids.priority, ordinal, 1)
+        batch.at_layer(above)
+        windows.panel.present(now, details, raids, own.origin, above, mut batch, mut canvas)
+    }
+    batch.at_anchor(.None)
+}
+/// The frame of an icon is what the pointer hits.
+priv fn RaidWindows.note_hit(windows: RaidWindows, now: map.counters.naval.Picture, own: map.gui.sprites.Drawn<u32>, icon: RaidIcon, layer: u64, mut canvas: RaidCanvas) {
+    let (.Some(window), .Some(instance)) = (windows.view_.window(), windows.view_.instance(own.slot)) else { return }
+    let .Some(layout) = instance.layout() else { return }
+    let found = try RaidSpots.of(window)
+    let .Ok(spots) = found else { return }
+    if map.gui.sprites.hit_rectangle(window, spots.frame, layout, own.origin, now.art, .Drawn, mut canvas.notes) is .Some(hit) { canvas.raids.push(RaidHit { part: .Icon(icon.subject), province: icon.province, rect: hit.rect, layer, is_supported: hit.supported }) }
+}
+
+/// A button of a kind of raid in the list: whose entry it is, which kind, and where its window lies, counted from that of the list.
+@derive(Copy)
+priv struct PanelButton { entry: u32, kind: u32, rect: [f32; 4], is_supported: bool }
+
+/// What the open list was built from: `number` is that of the `RaidDetails`, `art` the pictures.
+@derive(Copy, Eq)
+priv struct BuiltFor { number: u64, art: u64, viewport: [i32; 2] }
+/// The open list. It is built once for each list and hour, and only moves afterwards.
+priv struct RaidPanel {
+    /// The list's window with everything in it.
+    instance: Option<map.gui.files.Instance>
+    buttons: Vec<PanelButton>
+    panels: Vec<[f32; 4]>
+    built_for: Option<BuiltFor>
+    /// What was missing. It is told in every picture.
+    notes: std.BTreeMap<str, u64>
+    version: u64
+    number: Option<u32>
+}
+priv fn RaidPanel.new() -> RaidPanel { RaidPanel { instance: .None, buttons: [], panels: [], built_for: .None, notes: std.BTreeMap.new(), version: 0, number: .None } }
+priv fn RaidPanel.clear(mut panel: RaidPanel) {
+    let (version, number) = (panel.version, panel.number)
+    panel = RaidPanel.new()
+    // What was painted for an earlier list is never taken for a new one.
+    panel.version = version
+    panel.number = number
+}
+
+priv fn RaidPanel.present(mut panel: RaidPanel, now: map.counters.naval.Picture, details: RaidDetails, raids: Raids, origin: [i32; 2], layer: u64, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C } {
+    let wanted = BuiltFor { number: details.number, art: now.art_stamp(), viewport: now.extent() }
+    if panel.built_for != .Some(wanted) {
+        panel.clear()
+        panel.version += 1
+        let built = try panel.build(now, details, raids, mut canvas.walk)
+        if built is .Err(refusal) {
+            map.gui.sprites.count_note(mut panel.notes, "${map.gui.files.RAID_DETAILS_WINDOW}: ${refusal.why}", 1)
+            panel.instance = .None
+            panel.buttons.clear()
+            panel.panels.clear()
+        }
+        panel.built_for = .Some(wanted)
+    }
+    panel.notes.for_each { why, count => map.gui.sprites.count_note(mut canvas.notes, why, count) }
+    let number = panel.number ?? batch.new_view()
+    panel.number = .Some(number)
+    let .Some(instance) = lent(panel.instance) else { return }
+    if !paint_window(instance, map.gui.files.RAID_DETAILS_WINDOW, map.gui.sprites.WindowKey { view_: number, id: 0 }, panel.version, origin, now, mut batch, mut canvas.notes) { return }
+    if !now.wants_hits { return }
+    let (x, y) = (origin[0].to_f32(), origin[1].to_f32())
+    for rect in panel.panels { canvas.raids.push(RaidHit { part: .Panel, province: details.province, rect: [rect[0] + x, rect[1] + y, rect[2], rect[3]], layer, is_supported: false }) }
+    for button in panel.buttons { canvas.raids.push(RaidHit { part: .Kind { entry: button.entry, kind: button.kind }, province: details.province, rect: [button.rect[0] + x, button.rect[1] + y, button.rect[2], button.rect[3]], layer, is_supported: button.is_supported }) }
+}
+/// Paints a window that others lie in, as it was laid out last. False when it is hidden or lacks something.
+fn paint_window(instance: map.gui.files.Instance, name: str, key: map.gui.sprites.WindowKey, version: u64, origin: [i32; 2], now: map.counters.naval.Picture, mut batch: map.gui.sprites.Batch, mut notes: std.BTreeMap<str, u64>) -> bool needs { sys.maths.C } {
+    let .Some(layout) = instance.layout() else { return false }
+    let painted = try batch.window(key, version, layout, origin, now.art.art)
+    if painted is .Err(lacking) {
+        map.gui.sprites.count_lacking(mut notes, name, now.world.basis().interface, lacking)
+        return false
+    }
+    true
+}
+
+/// The windows that a list is built of.
+priv struct PanelKit { root: map.gui.files.Window, item: map.gui.files.Window, icon: map.gui.files.Window, spots: PanelSpots }
+@derive(Copy)
+priv struct PanelSpots { panel: map.gui.files.Spot, header: map.gui.files.Spot, list: map.gui.files.Spot, name: map.gui.files.Spot, grid: map.gui.files.Spot, button: map.gui.files.Spot }
+
+priv fn panel_window(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> map.gui.files.Window fails { content.Refused } { map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { .. } => fail refused("$name is absent from the recorded content stack") } }
+priv fn found_in(window: map.gui.files.Window, kind: content.gui.native.Kind, name: str) -> map.gui.files.Spot fails { content.Refused } {
+    if window.find_within(window.root(), kind, name) is .Some(spot) { spot } else { fail refused("${window.element(window.root()).path} has no $name") }
+}
+priv fn PanelKit.of(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> PanelKit from {} fails { content.Refused } {
+    let root = panel_window(given, map.gui.files.RAID_DETAILS_WINDOW)?
+    let item = panel_window(given, map.gui.files.RAID_DETAILS_ITEM_WINDOW)?
+    let icon = panel_window(given, map.gui.files.RAID_TYPE_ICON_WINDOW)?
+    let spots = PanelSpots {
+        panel: found_in(root, .Container, "raid_target_details")?, header: found_in(root, .TextBox, "raid_targets_text")?, list: found_in(root, .SmoothListBox, "raid_target_entries")?
+        name: found_in(item, .TextBox, "raid_target_text")?, grid: found_in(item, .Grid, "raid_type_icons_grid")?, button: found_in(icon, .Button, "raid_type_button")?
+    }
+    PanelKit { root, item, icon, spots }
+}
+
+/// What all steps of building a list need.
+@derive(Copy)
+priv struct PanelGiven { given: map.gui.files.Given<map.gui.sprites.WindowArt>, viewport: [i32; 2], stamp: u64, art: map.gui.sprites.WindowArt, raids: view Raids }
+
+fn told_all(refusals: [map.gui.files.Refusal]) -> content.Refused { content.Refused { why: std.text.join([own.text() for own in refusals], "; ") } }
+/// A window as the game shows it at first.
+priv fn PanelGiven.opened(own: PanelGiven, window: map.gui.files.Window, mut walk: map.gui.files.Walk) -> map.gui.files.Instance fails { content.Refused } {
+    let instance = map.gui.files.Instance.new(own.given, window, own.viewport, mut walk) catch { map.gui.files.Unmade { why } => fail refused(why) }
+    instance.gui_show(window, window.root())
+    instance
+}
+/// Lays a window out. False when it is hidden.
+priv fn PanelGiven.lay(own: PanelGiven, mut instance: map.gui.files.Instance, window: map.gui.files.Window, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C } fails { content.Refused } {
+    let _ = instance.lay(own.given, window, map.gui.files.LayFor { regions: false, stamp: own.stamp, flag_stamp: .None }, mut walk)
+    if !instance.refused().is_empty() { fail told_all(instance.refused()) }
+    instance.layout() is .Some(_)
+}
+/// Where a holder of a layout puts a window whose place in it is known.
+priv fn held_origin(holder: map.gui.files.Holder, place: [i32; 2]) -> [f32; 2] { [holder.origin[0] + holder.scale * place[0].to_f32(), holder.origin[1] + holder.scale * place[1].to_f32()] }
+
+/// An entry of the list, laid out, with the rectangles of its buttons counted from its own corner.
+priv struct PanelEntry { instance: map.gui.files.Instance, size: [i32; 2], buttons: Vec<PanelButton> }
+
+priv fn RaidPanel.build(mut panel: RaidPanel, now: map.counters.naval.Picture, details: RaidDetails, raids: Raids, mut walk: map.gui.files.Walk) needs { sys.maths.C } fails { content.Refused } {
+    let own = PanelGiven { given: now.given(), viewport: now.extent(), stamp: now.art_stamp(), art: now.art, raids }
+    let kit = PanelKit.of(own.given)?
+    let instance = own.opened(kit.root, mut walk)?
+    match details.header {
+        .Ok(text) => instance.set_text(own.given, kit.root, kit.spots.header, text, mut walk)
+        .Err(why) => {
+            instance.hide(kit.root, kit.spots.header)
+            map.gui.sprites.count_note(mut panel.notes, why, 1)
+        }
+    }
+    let entries: Vec<PanelEntry> = []
+    for at in 0..details.entries.len() { if own.entry(kit, details.entries[at], at.to_u32(), mut walk, mut panel.notes)? is .Some(entry) { entries.push(entry) } }
+    let list_at = list_corner(kit.root, kit.spots.list)?
+    let (width, height) = (if entries.is_empty() { 0 } else { entries[0].size[0] }, 0i32)
+    for entry in entries { height = height.wrapping_add(entry.size[1]) }
+    instance.set_size(own.given, kit.root, kit.spots.panel, [width.wrapping_add(list_at[0]), height.wrapping_add(list_at[1])], mut walk) catch { map.gui.files.Refusals { all } => fail told_all(all) }
+    if !own.lay(mut instance, kit.root, mut walk)? { fail refused("the shown window lays out nothing") }
+    let sizes = [entry.size for entry in entries]
+    let rows = map.gui.files.list_rows(own.given, kit.root, kit.spots.list, mut walk, sizes, .None, .Some(own.viewport), false, now.time) catch { map.gui.files.Refusals { all } => fail told_all(all) }
+    panel.fill(own, kit, mut instance, entries, rows)
+    panel.instance = .Some(instance)
+}
+/// Where the list begins in its panel.
+priv fn list_corner(window: map.gui.files.Window, spot: map.gui.files.Spot) -> [i32; 2] fails { content.Refused } {
+    if window.element(spot).list_box() is .Some(list) { list.position } else { fail refused("${window.element(spot).path} is not a list box") }
+}
+
+/// Puts the entries into the list, and notes where the panel and the buttons can be hit.
+priv fn RaidPanel.fill(mut panel: RaidPanel, own: PanelGiven, kit: PanelKit, mut instance: map.gui.files.Instance, entries: [PanelEntry], rows: map.gui.files.ListRows) {
+    let found: Option<map.gui.files.Holder> = .None
+    if instance.layout() is .Some(layout) {
+        let hits: Vec<map.gui.sprites.HitRectangle> = []
+        map.gui.sprites.hit_rectangles(kit.root, kit.spots.panel, layout, [0, 0], own.art, .Drawn, mut panel.notes, mut hits)
+        for hit in hits { panel.panels.push(hit.rect) }
+        if map.counters.naval.holder_of(layout, kit.spots.list) is .Some(at) { found = .Some(layout.holders[at]) }
+    }
+    let .Some(holder) = found else { return }
+    for at in 0..entries.len() {
+        let .Some(place) = rows.places[at] else { continue }
+        let corner = held_origin(holder, place)
+        for button in entries[at].buttons {
+            let rect = clipped([button.rect[0] * holder.scale + corner[0], button.rect[1] * holder.scale + corner[1], button.rect[2] * holder.scale, button.rect[3] * holder.scale], holder.clip)
+            if rect[2] > 0.0f32 && rect[3] > 0.0f32 { panel.buttons.push(PanelButton { rect, ..button }) }
+        }
+    }
+    instance.place_items({ mut out =>
+        if map.counters.naval.holder_of(out, kit.spots.list) is .Some(at) {
+            for row in 0..entries.len() { if rows.places[row] is .Some(place) && entries[row].instance.layout() is .Some(item) { out.place(at, place, item) } }
+            // The scrollbar is laid out from the corner of the window around the list, and nothing of it is cut.
+            out.place_by(at, map.gui.files.Holder { clip: if rows.clipped { holder.clip } else { .None }, ..holder }, [0, 0], rows.scrollbar, rows.clipped)
+        }
+    })
+}
+/// A rectangle within a clip.
+fn clipped(rect: [f32; 4], clip: Option<[i32; 4]>) -> [f32; 4] {
+    let .Some(sides) = clip else { return rect }
+    let (left, top) = (rect[0].max(sides[0].to_f32()), rect[1].max(sides[1].to_f32()))
+    let (right, bottom) = ((rect[0] + rect[2]).min(sides[2].to_f32()), (rect[1] + rect[3]).min(sides[3].to_f32()))
+    [left, top, right - left, bottom - top]
+}
+
+/// Builds the entry of one target: its name, and a button for each kind of raid. None for one that is hidden.
+priv fn PanelGiven.entry(own: PanelGiven, kit: PanelKit, detail: RaidDetail, number: u32, mut walk: map.gui.files.Walk, mut notes: std.BTreeMap<str, u64>) -> Option<PanelEntry> needs { sys.maths.C } fails { content.Refused } {
+    let instance = own.opened(kit.item, mut walk)?
+    match detail.name {
+        .Ok(name) => instance.set_text(own.given, kit.item, kit.spots.name, name, mut walk)
+        .Err(why) => {
+            instance.hide(kit.item, kit.spots.name)
+            map.gui.sprites.count_note(mut notes, why, 1)
+        }
+    }
+    let icons: Vec<(u32, map.gui.files.Instance)> = []
+    match detail.kinds {
+        .Err(why) => {
+            instance.hide(kit.item, kit.spots.grid)
+            map.gui.sprites.count_note(mut notes, why, 1)
+        }
+        .Ok(kinds) => for kind in kinds {
+            let icon = own.opened(kit.icon, mut walk)?
+            // The list may have been made with other files than those of this picture.
+            if kind.glyph.to_u64() < own.raids.glyphs.len() { set_known_sprite(mut icon, own.given, kit.icon, kit.spots.button, own.raids.glyphs[kind.glyph.to_u64()]) }
+            let is_enabled = kind.is_enabled
+            icon.control(kit.icon, kit.spots.button, { mut control => control.enabled = .Some(is_enabled) })
+            icons.push((kind.kind, icon))
+        }
+    }
+    if !own.lay(mut instance, kit.item, mut walk)? { return .None }
+    let buttons: Vec<PanelButton> = []
+    if grid_holder(instance, kit.spots.grid) is .Some(room) {
+        let item = own.grid_item(kit.icon)?
+        let placed = instance.finalize_grid(kit.item, room, Vec.filled(icons.len(), item)) catch { map.gui.files.Refusals { all } => fail told_all(all) }
+        if !own.lay(mut instance, kit.item, mut walk)? { return .None }
+        if grid_holder(instance, kit.spots.grid) is .Some(holder) {
+            for at in 0..icons.len() {
+                if !own.lay(mut icons[at].1, kit.icon, mut walk)? { continue }
+                let place = placed.place(at)
+                if button_rect(own, kit, icons[at].1, holder, place, mut notes) is .Some((rect, is_supported)) { buttons.push(PanelButton { entry: number, kind: icons[at].0, rect, is_supported }) }
+            }
+            instance.place_items({ mut out =>
+                if map.counters.naval.holder_of(out, kit.spots.grid) is .Some(held) { for at in 0..icons.len() { if icons[at].1.layout() is .Some(laid) { out.place(held, placed.place(at), laid) } } }
+            })
+        }
+    }
+    let size: [i32; 2] = if instance.layout() is .Some(layout) { layout.size } else { [0, 0] }
+    .Some(PanelEntry { instance, size, buttons })
+}
+priv fn grid_holder(instance: map.gui.files.Instance, spot: map.gui.files.Spot) -> Option<map.gui.files.Holder> {
+    let .Some(layout) = instance.layout() else { return .None }
+    if map.counters.naval.holder_of(layout, spot) is .Some(at) { .Some(layout.holders[at]) } else { .None }
+}
+/// How much room a button's window takes in the grid.
+priv fn PanelGiven.grid_item(own: PanelGiven, window: map.gui.files.Window) -> map.gui.files.GridItem fails { content.Refused } {
+    let root = window.element(window.root())
+    let .Some(container) = root.container() else { fail refused("${root.path} is not a containerWindowType") }
+    let frame = map.gui.files.container_frame(container, .Some(own.viewport), root.path) catch { map.gui.files.NoParent { why } => fail refused(why) }
+    map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .None }
+}
+/// Where the button of a window in the grid can be hit, counted from the corner of the entry.
+priv fn button_rect(own: PanelGiven, kit: PanelKit, icon: map.gui.files.Instance, holder: map.gui.files.Holder, place: [i32; 2], mut notes: std.BTreeMap<str, u64>) -> Option<([f32; 4], bool)> {
+    let .Some(layout) = icon.layout() else { return .None }
+    let .Some(hit) = map.gui.sprites.hit_rectangle(kit.icon, kit.spots.button, layout, [0, 0], own.art, .Drawn, mut notes) else { return .None }
+    let corner = held_origin(holder, place)
+    let rect = clipped([hit.rect[0] * holder.scale + corner[0], hit.rect[1] * holder.scale + corner[1], hit.rect[2] * holder.scale, hit.rect[3] * holder.scale], holder.clip)
+    if rect[2] > 0.0f32 && rect[3] > 0.0f32 { .Some((rect, hit.supported)) } else { .None }
+}

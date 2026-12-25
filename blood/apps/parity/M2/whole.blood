@@ -54,8 +54,6 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
     let world = parts.world(bench.basis)
     let graphics = asked.graphics
-    // Which raids could be started nobody works out yet (M22, `OfferRoom.work`), and it is asked for as soon as their icons show.
-    graphics.raid_icons = false
     let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..every_option() }
     let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
