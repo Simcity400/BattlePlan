@@ -114,7 +114,7 @@ fn unit_under(ask: PointerAsk, seen: JobSeen, files: MapFiles) -> Option<map.inp
     .Some(.Unit { is_ours: owner == seen.viewer.ours, at_war: (try seen.vision.seen.at_war_proven(owner)).ok(), is_fleet: false })
 }
 fn march_to(mut room: map.cards.CardRoom, given: map.cards.CardGiven, first: map.base.Unit, province: u32, shift: bool) -> content.units.unit_path.selected.cursor.OrderCursor needs { content.Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
-    let _ = room.fill(given, march_reads())
+    let _ = room.fill(given.on, given.kept, given.moment, march_reads())
     room.scripts.tune(given)
     order_of(room, given, first, province, shift)?
 }

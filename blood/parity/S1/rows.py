@@ -48,6 +48,13 @@ PARTS = """
 /// What is read of a table: only the columns that somebody asks for where the others cost much.
 fn part_of_table(table: record.tables.Table) -> record.hour.Part {
     match table {"""
+FACTORIES = """        // What the factories are used for came later than the rest, and no script asks for it: a recording without it still says how many there
+        // are. It is the last column, so those that are read are the first ones, as `typed` takes them.
+        .CountryFactories => {
+            let all = table.columns()
+            assert all[all.len() - 1].name == "sinks"
+            record.hour.Part { table, columns: [at.to_u16() for at in 0..all.len() - 1] }
+        }"""
 TAKE = """
 fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { record.Invalid } {
     match table {"""
@@ -108,6 +115,7 @@ def written():
         structs += ["", *text]
         parts.append(f"        .{name} => record.hour.Part {{ table, columns: {numbers} }}")
     parts.append("        .ResearchTechnologies => record.hour.Part { table, columns: [0] }")
+    parts += FACTORIES.splitlines()
     lent["ResearchTechnologies"] = f"let whole: Vec<{rows['ResearchTechnologies']}> = held.rows(hour)?; rows.research_technologies = Research.of(whole)"
     rows["ResearchTechnologies"] = "Research"
     made = {name: f"typed(cut)?" for name in TABLES} | {"ResearchTechnologies": "Research.of_cut(cut)"}

@@ -3,7 +3,8 @@
 OURS is what `parity_charts replies` wrote, RUST what `reference answers --full on` wrote: DATASET[NAME=CHOICE,..]@BRANCH/HOUR.json.
 Rows are found by their keys and columns by theirs, those of charts by the country's slot; reasons are compared as words. With
 `--no-game` a name, a colour or a picture that ours cannot know without the game's files is counted and not compared; else it is a difference. A line for each dataset: in how many answers
-nothing differs, and else which columns do, with the first rows that show it; the equal ones that hold nothing are named. Exit 1 when anything differs."""
+nothing differs, and else which columns do, with the first rows that show it; the equal ones that hold nothing are named. An hour that the app
+answered and ours did not write is not answered, whatever the other hours say. Exit 1 when anything differs or is not answered."""
 import argparse
 import collections
 import json
@@ -329,10 +330,11 @@ def main():
     for folder in sorted(path for path in asked.rust.iterdir() if path.is_dir() and path.name.startswith(asked.only)):
         history = folder.name.rpartition("@")[2]
         free.setdefault(history, kept_free(asked.rust, history))
-        found, unread, answers, same, full = collections.defaultdict(list), collections.Counter(), 0, 0, 0
+        found, unread, answers, same, full, lacking = collections.defaultdict(list), collections.Counter(), 0, 0, 0, []
         for path in sorted(folder.iterdir()):
             mine = place_of(asked.ours, folder.name) / path.name
             if not mine.is_file():
+                lacking.append(path.stem)
                 continue
             answers += 1
             better = asked.instead and asked.instead / folder.name / path.name
@@ -347,9 +349,11 @@ def main():
             for what, places in one.wrong.items():
                 found[what] += [(path.stem, *place) for place in places]
         waiting.update(unread)
-        if not answers:
-            absent.append(folder.name)
-        elif not found:
+        if lacking:
+            absent.append(folder.name + (f" (at {', '.join(lacking)})" if answers else ""))
+        if not answers or lacking and not found:
+            continue
+        if not found:
             equal += 1
             if not full:
                 empty.append(folder.name)

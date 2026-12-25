@@ -27,7 +27,7 @@ pub struct Windows {
     opened: Vec<Opened>
 }
 /// A drop-down by its window and its place in there, as a `Spot` counts it.
-@derive(Copy)
+@derive(Copy, content.kept.Keep)
 priv struct Opened { window: u32, at: u32 }
 
 /// The size of the interface that lies over a picture: it is drawn larger or smaller by `ui_scale`.
@@ -117,14 +117,17 @@ pub fn Interface.guis(interface: Interface) -> view content.gui.native.Guis from
 
 /// From an earlier opening if the files are the same, whatever size that one had.
 pub fn Windows.read(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } {
-    let own = layers.kept("windows", "1", { stack => try Windows.made(stack, viewport) })?
+    let own = layers.kept("windows", "2", { stack => try Windows.made(stack, viewport) })?
     own.for_viewport(viewport) ?? own
 }
 priv fn Windows.made(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } { Windows.of(content.gui.native.read_layers_at(layers, .Some(viewport))?, viewport) }
 /// The same windows for another size, unless these are right for it. No file is read for them.
 priv fn Windows.for_viewport(own: Windows, viewport: [i32; 2]) -> Option<Windows> {
     if own.guis.fits_viewport(viewport) { return .None }
-    .Some(Windows { viewport, guis: own.guis.for_viewport(viewport), names: own.names.clone(), text_boxes: own.text_boxes.clone() })
+    let guis = own.guis.for_viewport(viewport)
+    // A window can have other elements at another size, so its drop-downs are counted anew.
+    let opened = opened_of(guis, own.names)
+    .Some(Windows { viewport, guis, names: own.names.clone(), text_boxes: own.text_boxes.clone(), opened })
 }
 /// The same with the two windows without which the map shows no fleet.
 priv fn Windows.for_map(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } {
@@ -143,14 +146,18 @@ pub fn Windows.of(move guis: content.gui.native.Guis, viewport: [i32; 2]) -> Win
     }
     let sorted: Vec<Vec<u8>> = []
     names.for_each { name => sorted.push(name.clone()) }
+    let opened = opened_of(guis, sorted)
+    Windows { viewport, guis, names: sorted, text_boxes, opened }
+}
+priv fn opened_of(guis: content.gui.native.Guis, names: [Vec<u8>]) -> Vec<Opened> {
     let opened: Vec<Opened> = []
-    for at in 0..sorted.len() {
-        if guis.template(sorted[at]) is .Some(own) && has_drop_down(own) {
+    for at in 0..names.len() {
+        if guis.template(names[at]) is .Some(own) && has_drop_down(own) {
             let next: u32 = 0
             gather_opened(own, at.to_u32(), mut next, mut opened)
         }
     }
-    Windows { viewport, guis, names: sorted, text_boxes, opened }
+    opened
 }
 priv fn has_drop_down(element: content.gui.native.Element) -> bool {
     if element.drop_down() is .Some(_) { return true }

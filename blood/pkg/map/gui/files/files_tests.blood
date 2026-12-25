@@ -311,7 +311,8 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
         put("$root/user/settings.txt", "language=\"l_english\"\n")?
         put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
         // Whether the wide window has a size of its own depends on the screen.
-        let wide = "windowType = { name = above size = { x = 30 y = 40 } position = { x = 1 y = 2 } } windowType = { name = wide parent = above position = { x = 1280 y = 8 } size = { x = max_resolution y = 9 } }"
+        let wide = "windowType = { name = above size = { x = 30 y = 40 } position = { x = 1 y = 2 } } windowType = { name = wide parent = above position = { x = 1280 y = 8 } size = { x = max_resolution y = 9 } }
+            containerWindowType = { name = lists dropDownBoxType = { name = roles expandedWindow = { name = list } } }"
         for (name, gui) in [("good", "$navy $combat $wide"), ("bad", "$navy $wide"), ("unread", "$navy $combat $wide windowType = { name = unfit }")] {
             put("$root/user/mod/$name.mod", "name=\"$name\"\npath=\"$root/$name\"\n")?
             put("$root/$name/interface/icons.gui", "guiTypes = { $gui }")?
@@ -343,6 +344,8 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
             if other is .Some(windows) {
                 assert windows.guis == Windows.read(interface.stack(layers), [1280, 720])?.guis && windows.guis != interface.windows.guis
                 assert windows.guis.for_viewport([1920, 1080]) == interface.windows.guis
+                // The window that a drop-down opens has its number at every size.
+                assert windows.opened.len() == 1 && interface.windows.opened.len() == 1
             }
             if move other is .Some(windows) { interface.set_windows(windows) }
             assert (interface.number(b"wide") is .Some(_)) == shows

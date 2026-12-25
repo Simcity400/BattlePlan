@@ -88,6 +88,8 @@ test "what is only told of a finished recording" {
     assert !is_told_at_end("land.equipment-losses-months", "", false) && !is_told_at_end("production.lines", "", false)
     assert !is_told_at_end("world.tension", "", false) && is_told_at_end("world.tension", "", true)
     assert is_told_at_end("production.produced", "measure=day", false) && !is_told_at_end("production.produced", "measure=day", true) && is_told_at_end("production.produced", "measure=total", true)
+    // Both halves of a battle's window wait, on land and at sea.
+    for name in ["land.battle-details", "land.battle-links", "naval.battle-details", "naval.battle-links"] { assert is_told_at_end(name, "", false) && is_told_at_end(name, "", true) }
     // Every name is one that the app has.
     for name in FINISHED_ONLY { assert facts.all.way_of(name) is .Some(_) }
     for name in FINISHED_ONLY_OVER_TIME { assert facts.all.way_of(name) is .Some(_) && !FINISHED_ONLY.any({ held => held == name }) }

@@ -629,7 +629,7 @@ priv fn figure_why(answer: facts.kit.Answer, column: u64, row: u64) -> Option<st
     if said == 0 || said == facts.kit.NOTHING { .None } else { .Some(answer.sayings[said.to_u64() - 1].reason.text().to_owned()) }
 }
 /// `missing`: what is said of a figure of which nothing is said.
-priv fn figure_told(answer: facts.kit.Answer, column: u64, row: u64, missing: str) -> Result<i64, str> { if known_figure(answer, column, row) is .Some(own) { .Ok(own) } else { .Err(figure_why(answer, column, row) ?? missing) } }
+priv fn figure_told(answer: facts.kit.Answer, column: u64, row: u64, missing: str) -> Result<i64, str> { if known_figure(answer, column, row) is .Some(own) { .Ok(own) } else { .Err(figure_why(answer, column, row) ?? missing.clone()) } }
 /// The slots of a side, and whether some are missing.
 priv fn side_slots(answer: facts.kit.Answer, at: u64) -> (Vec<u32>, bool) { if word_at(answer, at) is .Some(text) { (slots_in(text), is_number_at(answer, at + 1)) } else { ([], true) } }
 priv fn equipment_told(names: facts.kit.Names, text: u32, row: u64) -> Result<Vec<game.model.land_battle.EquipmentEntry>, str> {

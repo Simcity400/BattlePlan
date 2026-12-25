@@ -324,7 +324,7 @@ pub fn Layers.art_below(layers: Layers, folder: str) -> Vec<Vec<u8>> {
     let own = true
     for index in stack_of(layers).at { own = own && layers.mount.layers[index].facts == .Own }
     let out: Vec<Vec<u8>> = []
-    for path in move seen_below(layers, folder) { if own || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
+    for (path, _) in move seen_below(layers, folder) { if own || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
     out
 }
 /// Nobody can list the facts of a layer that is withheld or not installed.

@@ -2,7 +2,8 @@
 /// then; those that it reads hour by hour it tells of a run that is still being written as well. We keep to that, though we could tell more:
 /// what a run has counted may still be taken back when its last save is loaded.
 ///
-/// The names come from the Rust app's own registry (the column `stored` of `ways.tsv`, made by `blood/parity/Z10/ways.rs`).
+/// The names come from the Rust app's own registry (the column `stored` of `ways.tsv`, made by `blood/parity/Z10/ways.rs`), and `land.battle-details`,
+/// which it stores in a form of its own that the registry does not name.
 namespace campaign.open
 
 /// The Rust app's words in place of the picture.
@@ -11,11 +12,11 @@ pub const UPDATES_WHEN_FINISHED: str = "This recording's analytics update once t
 pub const NOT_UPDATED: str = "This recording's analytics could not be updated, and opening it again tries once more"
 
 /// Refused in every form.
-priv const FINISHED_ONLY: [str; 58] = [
+priv const FINISHED_ONLY: [str; 59] = [
     "air.aces", "air.bombing", "air.bombing-totals", "air.losses"
     "economy.licence-totals", "economy.market-ledger", "economy.trade-totals"
     "intelligence.agency-upgrades", "intelligence.decryption", "intelligence.operations-log", "intelligence.raid-log", "intelligence.raids"
-    "land.battle-links", "land.battles-log", "land.division-choices", "land.leader-career", "land.leader-choices", "land.leader-command-names", "land.leader-commands", "land.losses-months", "land.service-record"
+    "land.battle-details", "land.battle-links", "land.battles-log", "land.division-choices", "land.leader-career", "land.leader-choices", "land.leader-command-names", "land.leader-commands", "land.losses-months", "land.service-record"
     "naval.battle-details", "naval.battle-links", "naval.battles-log", "naval.losses", "naval.refit-history", "naval.sinkings-log", "naval.sunk-classes"
     "politics.active-ideas", "politics.decisions", "politics.event-choices", "politics.feed", "politics.focus", "politics.government-changes", "politics.idea-names", "politics.power-spending"
     "production.civilian-use", "production.construction", "production.construction-log", "production.conversions", "production.produced", "production.repairs", "production.spending-months", "production.type-names"

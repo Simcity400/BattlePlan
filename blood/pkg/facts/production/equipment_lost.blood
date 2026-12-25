@@ -97,8 +97,8 @@ pub fn LostTotals.handed_on(before: LostTotals, tables: facts.kit.Tables, over: 
     }
     let costs = before.costs.clone()
     for one in found.costs { if one.hour <= hour && !costs.contains(one.design) { costs.insert(one.design, one.cost) } }
-    // What is missing is missing in the run, also in an hour of which this line shows another run.
-    let (_, uncounted) = before.counted_at(tables, found, EVER, hour)
+    // As the line counts: where the run read the hour of its save again, its second hour is the first that the line shows, and tells what is missing in it.
+    let (_, uncounted) = before.counted_at(tables, found, before.from, hour)
     let short = uncounted.taken_over(over, !losses.complete())
     LostTotals { lost: values_of(lost), sunk, made: before.made.handed_on(designs, counts, over, !production.complete()), costs, uncounted, missed: before.missed || short, seam: over.seam, from: if over.is_reread { over.from } else { EVER } }
 }

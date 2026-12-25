@@ -57,6 +57,17 @@ test "what a run says of the hour of a load is not told where the line shows tha
         assert longer.count_by(101, 101) is .Some(_) && found.count_by(101, 100) is .None
     }
 }
+test "an hour behind a load that was counted in part is missing behind the next load too" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        // The run says the same of hour 101, its second, as of the hour of the load. The next load is at 104.
+        let found = found_until(102)
+        let tables = facts.kit.Tables.nothing(facts.kit.wanted(lost_reads()), 104)
+        let next = facts.kit.Handover { at: record.file.RunHour { run: 4, hour: 104 }, from: 105, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 104, first: 104, handed: 104 }), is_reread: true }
+        assert after_load(true).handed_on(tables, next, found).uncounted.within(101, 101) is .Some(_)
+        // A line that shows the hour of the load has told it there: the pause covers it, as in the Rust app.
+        assert after_load(false).handed_on(tables, next, found).uncounted.within(100, 101) is .None
+    }
+}
 priv fn entry_of(design: u64) -> LossEntry { LossEntry { own: LostBefore { slot: 1, country: 1, source: 3, design, units: 1, lacks: false }, incomplete: false } }
 test "losses are added up as they stand in the table, and what only earlier runs had comes last" {
     let sorted = in_table_order([entry_of(5), entry_of(6), entry_of(7), entry_of(2)], [40, 12, 31])
