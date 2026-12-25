@@ -28,8 +28,8 @@
     "titles = [card.title for card in it.values()]",
     "titles[0] == 'Intel Network in Thüringen' and titles[1] == 'No Intel Network in Normandy'",
     "titles[2] == 'Getingen (Anna Lundström)' and titles[3] == 'Air Base in Sjaelland'",
-    "found('^Sweden Task force 1', titles[4]) and titles[5] == 'You have no intel on this combat.'",
+    "found('^Sweden Task force 1', titles[4]) and found('no intel', titles[5])",
     "titles[6] == 'Sussex'"]},
-  {"kept": "operatives", "is": "$(cards)"}
+  {"kept": "operatives", "is": "$(cards)", "digest": "words"}
  ]
 }

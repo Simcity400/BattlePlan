@@ -282,6 +282,22 @@ class Runs(unittest.TestCase):
             with self.assertRaisesRegex(asks.Wrong, "1 of 2 are not what they were, first a"):
                 now.do_kept({"kept": "x", "is": {"a": 2, "b": f"{folder}/c"}})
 
+    def test_the_games_words_are_kept_as_a_digest_and_its_numbers_as_they_are(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(asks, "SCRIPTS", Path(folder)):
+            (Path(folder) / "shell" / "asks").mkdir(parents=True)
+            table = lambda **more: asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA, place="shell", **more)
+            card = lambda *lines: {"kept": "x", "digest": "words", "is": {"1,2": {"title": "A fort, Level 5", "lines": list(lines)}}}
+            table(freezing=True).do_kept(card("It holds 0/1000 men", "3    4", "Growth: -0.5%"))
+            kept = (Path(folder) / "shell" / "asks" / "kept" / "x.json").read_text(encoding="utf-8")
+            self.assertEqual([part[13:] for part in json.loads(kept)["1,2"]["lines"]], ["0 1000", "", "-0.5%"])
+            self.assertIn('"3    4"', kept)
+            self.assertFalse([word for word in ("fort", "Level", "holds", "men", "Growth") if word in kept])
+            table().do_kept(card("It holds 0/1000 men", "3    4", "Growth: -0.5%"))
+            for wrong in (("It holds 0/1001 men", "3    4", "Growth: -0.5%"), ("It has 0/1000 men", "3    4", "Growth: -0.5%"), ("It holds 0/1000 men", "3    5", "Growth: -0.5%"), ("It holds 0/1000 men", "3    4", "Growth: 0.5%"), ("It holds 0/1000 men", "3    4")):
+                with self.assertRaisesRegex(asks.Wrong, "it says .*A fort, Level 5"):
+                    table().do_kept(card(*wrong))
+        self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [{"kept": "x", "is": {}, "digest": "word"}]}, SCHEMA)), 1)
+
 
 class Around(unittest.TestCase):
     """What stands around a program."""
@@ -361,11 +377,7 @@ class Shown(unittest.TestCase):
 class Written(unittest.TestCase):
 
     def test_every_recording_a_table_names_is_an_input_or_made_by_the_tests(self):
-        import tomllib
-
-        folder = Path(ROOT) / "blood"
-        made = set(json.loads(asks.MADE.read_text(encoding="utf-8")))
-        inputs = set(tomllib.loads((folder / "parity" / "inputs.toml").read_text(encoding="utf-8"))["recording"])
+        made, inputs = set(json.loads(asks.MADE.read_text(encoding="utf-8"))), set(asks.inputs.named()["recording"])
         for name, path in asks.tables([]).items():
             table = json.loads(path.read_text(encoding="utf-8"))
             for kind in asks.KINDS:

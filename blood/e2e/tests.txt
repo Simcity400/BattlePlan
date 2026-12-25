@@ -387,7 +387,7 @@ recordings_read_in_turn_from_one_data_folder_keep_their_own_names | commands | p
 
 [datasets_sweep.rs]
 pauses_and_speed_keep_earlier_changes_and_coverage_when_playback_resumes | commands | unit | F6: changes of the clock | -
-every_dataset_answers_and_answers_the_same_as_last_time | commands | path | commands/every-dataset | waits for ours
+every_dataset_answers_and_answers_the_same_as_last_time | commands | path | commands/every-dataset | passes Rust
 every_dataset_form_is_declared_as_last_time | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
 every_form_group_and_version_is_the_same_as_last_time | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
 a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed | commands | path | commands/design-stats | waits for ours
@@ -478,7 +478,7 @@ what_factories_made_in_a_day_is_not_said_from_a_running_total_that_is_itself_inc
 a_figure_shown_in_spite_of_missing_hours_is_the_true_one | widgets-charts | unit | F1: a chart over a range against every hour alone | -
 
 [map_sweep.rs]
-the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_time | map-modes | path | map-modes/made-up-world | waits for ours
+the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_time | map-modes | path | map-modes/made-up-world | passes Rust
 land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and_show_their_own_colours | map-modes | path | map-modes/own-shaders | waits for ours
 leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_as_it_stood | cameras | path | cameras/parked | waits for ours
 a_map_rendered_with_a_data_folder_keeps_its_map_data_there_and_not_in_the_users | commands | path | commands/map-data | waits for ours
@@ -666,7 +666,7 @@ war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices | widgets-b
 a_range_asked_again_shows_its_whole_total_from_before_until_both_ends_and_the_names_are_new | widgets-tables | unit | H3: a period that is asked for again shows the old whole until every one of its answers is there | -
 playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source | widgets-tables | unit | H3: a chooser stays while the same answer is waited for and goes with another one | -
 playback_ring_slices_keep_their_order_as_their_shares_cross | widgets-shares | unit | W5: made-up breakdowns against the Rust layout: marks, places, facts and inputs | -
-every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time | widgets-tables | path | widgets-tables/every-view | waits for ours
+every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time | widgets-tables | path | widgets-tables/every-view | passes Rust
 
 [#2060 naval_simulator.rs] 50
 a_stronger_fleet_wins_clearly_the_same_way_twice_and_loses_what_its_sunk_ships_cost | naval-simulator | path | naval-simulator | not written
@@ -738,7 +738,7 @@ cards-icons/operatives | cards-icons | script | cards-icons/operatives | passes 
 cards-icons/resistance | cards-icons | script | cards-icons/resistance | passes Rust
 cards-units/fleets | cards-units | script | cards-units/fleets | passes Rust
 cards-units/land | cards-units | script | cards-units/land | passes Rust
-cards-units/made-up | cards-units | script | cards-units/made-up | waits for ours
+cards-units/made-up | cards-units | script | cards-units/made-up | passes Rust
 cards-units/ports | cards-units | script | cards-units/ports | passes Rust
 commands/dev-refusals | commands | script | commands/dev-refusals | passes Rust
 commands/dev-tools | commands | script | commands/dev-tools | passes Rust

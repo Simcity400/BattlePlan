@@ -28,8 +28,8 @@
     "titles = [card.title for card in it.values()]",
     "titles[0] == 'Holland' and titles[1] == 'Antwerpen' and titles[3] == 'Ardennes'",
     "found('^Resistance Strength', titles[2]) and titles[4] == 'Organized Resistance'",
-    "found('only in fully occupied non-core states', titles[5]) and titles[6] == 'Attacker:'",
+    "found('non-core', titles[5]) and titles[6] == 'Attacker:'",
     "found('^Insufficient Intel', titles[7]) and found('Greater Italy', titles[8])"]},
-  {"kept": "resistance", "is": "$(cards)"}
+  {"kept": "resistance", "is": "$(cards)", "digest": "words"}
  ]
 }

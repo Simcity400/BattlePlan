@@ -6,7 +6,8 @@ Each recording below RUST has to be in OURS under the same path. REFERENCE and C
 app beside it. Of both files are compared, byte for byte: a digest of every column over every hour, of the facts, the words and the
 standings; the answer of every dataset with every parameter at two hours of each history, read with the installation beside the
 recording when there is one; what `recording info`, `recording branches` and `dev inspect` say. What may differ is where and how often
-the file was written. PART OF takes one part of the recordings, from 0. It needs nothing of the repository, so it runs on Boat as well,
+the file was written. A question that either program refuses is a fault, also when both files are refused alike: no damaged recording
+belongs into RUST. PART OF takes one part of the recordings, from 0. It needs nothing of the repository, so it runs on Boat as well,
 under Wine.
 """
 import json
@@ -19,6 +20,7 @@ import sys
 
 # How the file lies on the disk: its format and revision, the link of a chain that says where the one before it lies, and what a writer notes for itself.
 OF_THE_FILE = re.compile(r'^(file format .* runs|named "(recorder\.records|recorder\.resume|format\.[a-z]+)" bytes .*$)')
+ASKED = ("digests", "hours", "answers", "recording info", "recording branches", "dev inspect")
 OF_THE_REPLY = ("path", "bytes", "revision")
 
 
@@ -47,6 +49,7 @@ def main(rust, ours, reference, cli, work, part=0, of=1):
         some = folder / "hours" / "x.20.txt"
         for line in some.read_text(encoding="utf-8").splitlines() if some.is_file() else []:
             chosen.setdefault(line.split()[0], []).append(line)
+        hours.parent.mkdir(parents=True, exist_ok=True)
         hours.write_text("".join(f"{lines[at]}\n" for lines in chosen.values() for at in sorted({len(lines) // 2, len(lines) - 1})), encoding="utf-8", newline="\n")
         said["answers"] = ask(reference, "answers", file, "--hours", hours, "--game", game, "--user", user, "--cache", work / "cache", "--out", folder / "answers")[0]
         for path in sorted(folder.rglob("*")):
@@ -61,7 +64,7 @@ def main(rust, ours, reference, cli, work, part=0, of=1):
             if isinstance(reply.get("result"), dict):
                 reply["result"] = {name: value for name, value in reply["result"].items() if name not in OF_THE_REPLY}
             said[" ".join(words)] = code, json.dumps(reply, sort_keys=True).replace(json.dumps(str(file))[1:-1], "FILE")
-        code, out, beside = ask(cli, "dev", "inspect", file, "--data", work / "apart")
+        code, out, _ = ask(cli, "dev", "inspect", file)
         said["dev inspect"] = code, re.sub(r"(?m)^.*(revision|bytes)=.*$", "", out).replace(str(file), "FILE")
         return said
 
@@ -70,9 +73,9 @@ def main(rust, ours, reference, cli, work, part=0, of=1):
     for file in files:
         one, two = (told(folder / file, work / side) for side, folder in (("rust", rust), ("ours", ours)))
         apart = [question for question in {**one, **two} if one.get(question) != two.get(question)]
-        refused = [question for question in ("digests", "answers", "hours") if one.get(question)]
-        wrong += bool(apart)
-        print(f"{file}: {len(one)} answers, {'the same' if not apart else 'APART in ' + ', '.join(apart[:12])}{'; both refuse ' + ', '.join(refused) if refused and not apart else ''}", flush=True)
+        refused = [question for question in ASKED if any((code[0] if isinstance(code := side[question], tuple) else code) for side in (one, two))]
+        wrong += bool(apart or refused)
+        print(f"{file}: {len(one)} answers, {'the same' if not apart else 'APART in ' + ', '.join(apart[:12])}{'; REFUSED ' + ', '.join(refused) if refused else ''}", flush=True)
         if apart:
             for question in apart[:3]:
                 lines = [(a, b) for a, b in zip(str(one.get(question)).split("\n"), str(two.get(question)).split("\n")) if a != b][:3]

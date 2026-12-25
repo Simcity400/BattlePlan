@@ -9,11 +9,10 @@ from unittest import mock
 
 import numpy
 
-import agree
-import compare
+import alike
 import e2e
 import blood
-import reference
+import inputs
 from tickets import Refused
 
 WIDE, HIGH = 300, 190
@@ -38,10 +37,10 @@ class Shown(unittest.TestCase):
         clock = clock or at
         water = numpy.random.default_rng(clock if on_map else 0).integers(100, 110, (HIGH, WIDE, 3), numpy.uint8)
         if clock == at:
-            (self.alone / f"{at}-a{at}.png").write_bytes(agree.png_of(water))
+            (self.alone / f"{at}-a{at}.png").write_bytes(alike.png_of(water))
         for left, top, wide, high, colour in drawn:
             water[top:top + high, left:left + wide] = colour
-        (self.seen / f"{at}-a{at}.png").write_bytes(agree.png_of(water))
+        (self.seen / f"{at}-a{at}.png").write_bytes(alike.png_of(water))
         self.notes.append({"picture": f"{at}-a{at}.png", "map": on_map, "clock": clock, "camera": None, "steps": steps, "pointer": pointer, "said": said, "same": same, "against": against})
 
     def wrong(self):
@@ -100,7 +99,7 @@ class Shown(unittest.TestCase):
         self.take(["click"], (0, 0, 40, 40, 0))
         whole = self.notes[1]
         water = numpy.random.default_rng(99).integers(20, 60, (HIGH, WIDE, 3), numpy.uint8)
-        (self.seen / whole["picture"]).write_bytes(agree.png_of(water))
+        (self.seen / whole["picture"]).write_bytes(alike.png_of(water))
         self.take(["click"])
         self.assertEqual(len(self.wrong()), 1)
         self.assertIn("3-a3.png can't be measured", self.wrong()[0])
@@ -175,14 +174,14 @@ class Judged(unittest.TestCase):
         self.folder = Path(held.name) / "kept"
         self.folder.mkdir()
         self.grey = numpy.full((40, 30, 3), 100, numpy.uint8)
-        (self.folder / "01-a.png").write_bytes(agree.png_of(self.grey))
+        (self.folder / "01-a.png").write_bytes(alike.png_of(self.grey))
         (self.folder / "01-a.state.json").write_text("{}\n", encoding="utf-8")
-        named = {"stack": {"one": {"bytes": {"game": "1"}}}, "recording": {"day": {"sha256": "2"}}, "reference": {"pictures": "p" * 10}}
-        patch = mock.patch.object(reference, "named", lambda: named)
+        named = {"stack": {"one": {"bytes": {"game": "1"}}}, "recording": {"day": {"sha256": "2"}}}
+        patch = mock.patch.object(inputs, "named", lambda: named)
         patch.start()
         self.addCleanup(patch.stop)
         self.script = {"stack": "one", "recording": "day", "steps": [["app", "show", "map"], {"keep": "a"}]}
-        self.was = e2e.recorded(self.script, "dark@1", {"adapter": "card"}, e2e.digest(self.folder), {})
+        self.was = e2e.recorded(self.script, "p" * 10, "dark@1", {"adapter": "card"}, e2e.digest(self.folder), {})
 
     def test_what_is_kept_judges_only_as_it_was_kept(self):
         e2e.judge(self.script, self.was, self.folder, "dark@1")
@@ -196,20 +195,20 @@ class Judged(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "nothing is kept"):
             e2e.judge(self.script, None, self.folder, "dark@1")
         self.grey[3, 4] = 101
-        (self.folder / "01-a.png").write_bytes(agree.png_of(self.grey))
+        (self.folder / "01-a.png").write_bytes(alike.png_of(self.grey))
         with self.assertRaisesRegex(Refused, "does not hold what the record .* names: 01-a.png"):
             e2e.judge(self.script, self.was, self.folder, "dark@1")
 
     def test_a_version_that_chance_does_not_explain_judges_nobody(self):
         self.grey[3:9, 4:9] = 0
-        (self.folder / "01-a.png.or1").write_bytes(agree.png_of(self.grey))
+        (self.folder / "01-a.png.or1").write_bytes(alike.png_of(self.grey))
         was = {**self.was, "files": e2e.digest(self.folder)}
         with self.assertRaisesRegex(Refused, "chance does not explain: 01-a.png.or1"):
             e2e.judge(self.script, was, self.folder, "dark@1")
         e2e.judge({**self.script, "chance": {"why": "it is said", "dark@1": {"*": [[4, 3, 9, 9]]}}}, was, self.folder, "dark@1")
 
     def test_our_program_is_built_before_it_is_judged_and_named(self):
-        old = self.folder / "build" / "release" / f"battleplan{reference.EXE}"
+        old = self.folder / "build" / "release" / f"battleplan{inputs.EXE}"
         old.parent.mkdir(parents=True)
         old.write_bytes(b"built last week")
         built = []
@@ -219,12 +218,12 @@ class Judged(unittest.TestCase):
             old.write_bytes(b"built now")
             return 0
         judged = io.StringIO()
-        with mock.patch.object(blood, "TREE", self.folder), mock.patch.object(reference, "home", lambda: self.folder), mock.patch.object(reference, "commit", lambda part="app": "c"), \
-             mock.patch.object(e2e, "scripts", lambda names: []), mock.patch.object(blood, "ticket", lambda *_: contextlib.nullcontext()):
+        with mock.patch.object(blood, "TREE", self.folder), mock.patch.object(inputs, "home", lambda: self.folder), \
+             mock.patch.object(inputs, "named", lambda: {"pictures": {"kept": "k"}}), mock.patch.object(e2e, "scripts", lambda names: []), mock.patch.object(blood, "ticket", lambda *_: contextlib.nullcontext()):
             with mock.patch.object(blood, "build", build), contextlib.redirect_stdout(judged):
                 self.assertEqual(e2e.main(["pages"]), 0)
             self.assertEqual(built, [["battleplan"], ["cli"]])
-            self.assertIn(f"{blood.sha256(old)[:16]}, built now from {compare.git('rev-parse', '--short=10', 'HEAD')}", judged.getvalue())
+            self.assertIn(f"{blood.sha256(old)[:16]}, built now from {e2e.git('rev-parse', '--short=10', 'HEAD')}", judged.getvalue())
             with mock.patch.object(blood, "build", lambda words: 1), self.assertRaisesRegex(Refused, "does not build"):
                 e2e.main(["pages"])
 
@@ -246,6 +245,14 @@ class Judged(unittest.TestCase):
         path.write_text(json.dumps({"steps": []}), encoding="utf-8")
         with self.assertRaisesRegex(Refused, "names no stack"):
             e2e.script_of(path)
+
+    def test_a_text_of_the_game_is_filled_in_before_a_script_is_judged(self):
+        path = self.folder / "one.json"
+        path.write_text(json.dumps({"stack": "one", "steps": [["app", "click", "{text:A.t}"], {"row": "{text:A.t}", "in": "{recording}"}]}), encoding="utf-8")
+        with mock.patch.object(inputs, "game_text", lambda stack, key: f"{stack} {key}"):
+            script = e2e.script_of(path)
+        self.assertEqual(script["steps"], [["app", "click", "one A.t"], {"row": "one A.t", "in": "{recording}"}])
+        self.assertEqual(e2e.made_from(script, "dark@1"), e2e.made_from({"stack": "one", "steps": [["app", "click", "one A.t"], {"row": "one A.t", "in": "{recording}"}]}, "dark@1"))
 
 
 if __name__ == "__main__":

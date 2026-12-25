@@ -23,6 +23,6 @@
     "found('^Total Attrition', titles[2]) and found('^Attacker: 2 divisions', titles[3])",
     "titles[4] == 'Gibraltar' and found('^Escuadrón de Cádiz .*2 Ships', titles[5]) and found('^Air Base in Granada', titles[6])",
     "found('^1a División de Caballería', titles[7])"]},
-  {"kept": "ports", "is": "$(cards)"}
+  {"kept": "ports", "is": "$(cards)", "digest": "words"}
  ]
 }

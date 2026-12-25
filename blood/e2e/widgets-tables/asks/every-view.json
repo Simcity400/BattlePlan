@@ -8,7 +8,7 @@
     "views = [view for view in defaults.placements if view != 'map/default']",
     "heights = [0, 0, 0]",
     "usual = [[]]",
-    "said = lambda sources, nodes: {**{key: ([source.get(key) for source in sources if isinstance(source.get(key), str)] + [None])[0] for key in ('title', 'body', 'reason', 'says', 'control', 'faults')}, 'nodes': [[node.role, node.name, node['value'], node.hour] for node in nodes or []]}",
+    "said = lambda sources, nodes: {**{key: ([source.get(key) for source in sources if isinstance(source.get(key), str)] + [None])[0] for key in ('title', 'body', 'reason', 'says', 'control', 'faults')}, 'nodes': [f\"{node.role}: {node.name or ''}\" + ('' if node['value'] is None else f\" = {node['value']}\") + ('' if node.hour is None else f' @{node.hour}') for node in nodes or []]}",
     "seen = {}"]},
   {"for": "view", "in": "$(views)", "do": [
     {"check": [

@@ -23,6 +23,6 @@
     "found('^Attacker: 6 divisions', titles[2]) and found('^Attacker: 2 divisions', titles[3])",
     "found('^Air Base in Madrid', titles[4]) and titles[5] == 'Valencia'",
     "found(' province in Burgos', titles[6]) and found('Control ratio', titles[7])"]},
-  {"kept": "land", "is": "$(cards)"}
+  {"kept": "land", "is": "$(cards)", "digest": "words"}
  ]
 }
