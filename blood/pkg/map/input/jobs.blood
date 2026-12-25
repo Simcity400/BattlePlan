@@ -438,23 +438,25 @@ pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> {
 /// Whoever has other work that only reads the still map (`map.view.Held.read`) can do it inside `go_on` with a `map.world.beside` of its own.
 pub fn work_beside<T>(queue: MapQueue, mut benches: MapBenches, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>, go_on: () -> T) -> T needs { MapWorking } {
     queue.open.store(3, .Release)
-    let (telling, scripts, making) = (std.mem.replace(mut benches.telling, MapBench.new()), std.mem.replace(mut benches.scripts, MapBench.new()), std.mem.replace(mut benches.making, MapBench.new()))
-    scope {
-        let first = fork { lane(queue, .Telling, mut telling, given, files, done) }
-        let second = fork { lane(queue, .Scripts, mut scripts, given, files, done) }
-        let third = fork { lane(queue, .Making, mut making, given, files, done) }
-        let answer = go_on()
-        std.tasks.Task.join_ok(move first)
-        std.tasks.Task.join_ok(move second)
-        std.tasks.Task.join_ok(move third)
-        benches.telling = move telling
-        benches.scripts = move scripts
-        benches.making = move making
-        answer
+    let telling = std.sync.Mutex.new(std.mem.replace(mut benches.telling, MapBench.new()))
+    let scripts = std.sync.Mutex.new(std.mem.replace(mut benches.scripts, MapBench.new()))
+    let making = std.sync.Mutex.new(std.mem.replace(mut benches.making, MapBench.new()))
+    // Only a callback may see the still map, a forked task may not (`map.world.beside`). It changes nothing that it sees, so the benches lie in locks.
+    let (_, answer) = map.world.beside({ => run_lanes(queue, telling, scripts, making, given, files, done) }, go_on)
+    benches.telling = std.sync.Mutex.into_inner(move telling)
+    benches.scripts = std.sync.Mutex.into_inner(move scripts)
+    benches.making = std.sync.Mutex.into_inner(move making)
+    answer
+}
+/// Each lane on a thread of its own. One closure for all three: two of one call that both see the still map are refused, for the compiler does not look through all of it.
+fn run_lanes(queue: MapQueue, telling: std.sync.Mutex<MapBench>, scripts: std.sync.Mutex<MapBench>, making: std.sync.Mutex<MapBench>, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+    std.tasks.parallel_for(3) { at =>
+        if at == 0 { lane(queue, .Telling, telling, given, files, done) } else if at == 1 { lane(queue, .Scripts, scripts, given, files, done) } else { lane(queue, .Making, making, given, files, done) }
     }
 }
 /// What one lane does until the round ends.
-fn lane(queue: MapQueue, which: MapLane, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+fn lane(queue: MapQueue, which: MapLane, held: std.sync.Mutex<MapBench>, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+    let bench = held.with { mut own => std.mem.replace(mut own, MapBench.new()) }
     loop {
         let next = match which { .Telling => try queue.telling.recv(), .Scripts => try queue.scripts.recv(), .Making => try queue.making.recv() }
         match move next {
@@ -462,6 +464,7 @@ fn lane(queue: MapQueue, which: MapLane, mut bench: MapBench, given: map.view.Ma
             .Ok(job) => if queue.is_ended.load(.Acquire) { queue.keep(move job) } else { answer(done, job.run(mut bench, given, files)) }
         }
     }
+    held.with { mut own => std.mem.swap(mut own, mut bench) }
     let _ = queue.open.fetch_sub(1, .AcqRel)
 }
 fn answer(done: std.sync.Channel<MapDone>, move own: MapDone) needs { wgpu.Gpu } {
