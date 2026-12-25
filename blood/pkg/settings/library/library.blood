@@ -247,20 +247,58 @@ priv fn is_match(needle: str, name: str, path: Option<view settings.paths.Path>)
     let (file, folder) = own.names()
     (file is .Some(text) && holds(text, needle)) || (folder is .Some(place) && holds(place, needle))
 }
+priv fn has_taken(small: [u64; 8], count: u64, extra: [u64], at: u64) -> bool {
+    for i in 0..count { if small[i] == at { return true } }
+    for x in extra { if x == at { return true } }
+    false
+}
 /// Searches what is open, and of what isn't the entries at the places `offered`, or all of them. `settled`: nothing is being read any more,
 /// so one hit is the only one. Whoever shows it keeps the answer until the words, `App.changes` or what is offered are others.
 pub fn find(query: str, open: [OpenEntry], shelf: Shelf, offered: Option<view Vec<u64>>, settled: bool) -> Found {
-    let needle = game.text.lower(game.text.trim(query).to_owned())
-    let searching = !needle.is_empty()
-    let shown: Vec<u64> = [i for i in 0..open.len() if !searching || is_match(needle, open[i].name, open[i].path)]
-    let taken: Vec<u64> = []
-    for own in open { if own.path is .Some(path) && shelf.place(path) is .Some(at) { taken.push(at) } }
-    let listed: Vec<u64> = if searching { shelf.holding_text(needle) } else if offered is .Some(only) { only.to_owned() } else { Vec.from_fn(shelf.entries.len(), { at => at }) }
-    if searching && offered is .Some(only) { listed.retain({ at => only.contains(at) }) }
-    for at in taken { if listed.find_index({ held => held == at }) is .Some(place) { let _ = try listed.remove(place) } }
-    let sole: Option<Sole> = .None
-    if searching && settled && shown.len() + listed.len() == 1 {
-        sole = .Some(if shown.is_empty() { Sole { enter: .Open(shelf.entries[listed[0]].path.clone()), name: shelf.label(listed[0]).to_owned() } } else { Sole { enter: .Show(open[shown[0]].role), name: open[shown[0]].name.to_owned() } })
+    let trimmed = game.text.trim(query)
+    let searching = !trimmed.is_empty()
+    let needle: str = if searching { game.text.lower(trimmed.to_owned()) } else { "" }
+    let open_roles: Vec<settings.campaigns.Role> = Vec.with_capacity(open.len())
+    let sole_open: u64 = 0
+    let taken_small: [u64; 8] = [0u64; 8]
+    let taken_count: u64 = 0
+    let taken_extra: Vec<u64> = []
+    for i in 0..open.len() {
+        if !searching || is_match(needle, open[i].name, open[i].path) {
+            if open_roles.is_empty() { sole_open = i }
+            open_roles.push(open[i].role)
+        }
+        if open[i].path is .Some(path) && shelf.place(path) is .Some(at) {
+            if taken_count < 8 {
+                taken_small[taken_count] = at
+                taken_count += 1
+            } else {
+                taken_extra.push(at)
+            }
+        }
     }
-    Found { searching, open: [open[i].role for i in shown], library: listed, sole }
+    let has_any_taken = taken_count > 0
+    let listed: Vec<u64> = if searching {
+        let found = shelf.holding_text(needle)
+        if offered is .Some(only) { found.retain({ at => only.contains(at) }) }
+        if has_any_taken { found.retain({ at => !has_taken(taken_small, taken_count, taken_extra, at) }) }
+        found
+    } else if offered is .Some(only) {
+        let out: Vec<u64> = Vec.with_capacity(only.len())
+        for i in 0..only.len() {
+            let at = only[i]
+            if !has_any_taken || !has_taken(taken_small, taken_count, taken_extra, at) { out.push(at) }
+        }
+        out
+    } else {
+        let n = shelf.entries.len()
+        let out: Vec<u64> = Vec.with_capacity(n.saturating_sub(taken_count + taken_extra.len()))
+        for at in 0..n { if !has_any_taken || !has_taken(taken_small, taken_count, taken_extra, at) { out.push(at) } }
+        out
+    }
+    let sole: Option<Sole> = .None
+    if searching && settled && open_roles.len() + listed.len() == 1 {
+        sole = .Some(if open_roles.is_empty() { Sole { enter: .Open(shelf.entries[listed[0]].path.clone()), name: shelf.label(listed[0]).to_owned() } } else { Sole { enter: .Show(open[sole_open].role), name: open[sole_open].name.to_owned() } })
+    }
+    Found { searching, open: open_roles, library: listed, sole }
 }

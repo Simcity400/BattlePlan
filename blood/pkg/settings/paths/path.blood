@@ -201,6 +201,53 @@ priv fn are_equal(one: [u8], own: Option<Prefix>, other: [u8], against: Option<P
     against is .Some(its) && compare_prefixes(one, mine, other, its) is .Equal
 }
 
+priv fn kind_tag(kind: Kind) -> u64 {
+    match kind {
+        .Verbatim => 1
+        .VerbatimServer => 2
+        .VerbatimDrive => 3
+        .Device => 4
+        .Server => 5
+        .Drive => 6
+    }
+}
+priv fn rank_tag(rank: Rank) -> u64 {
+    match rank {
+        .Prefix => 1
+        .Root => 2
+        .Here => 3
+        .Above => 4
+        .Name => 5
+    }
+}
+/// Hash of the path's normalized parts, matching `Eq` without allocating.
+pub fn Path.parts_hash(path: Path) -> u64 {
+    let bytes: [u8] = path.text
+    let front = front_of(bytes)
+    let h: u64 = 0x9e37_79b9_7f4a_7c15
+    if front.prefix is .Some(own) {
+        h = std.hash.mix64(h ^ kind_tag(own.kind))
+        if own.kind is .Drive | .VerbatimDrive {
+            h = std.hash.mix64(h ^ std.text.ascii_upper(bytes[own.name.from]).to_u64())
+        } else {
+            h = std.hash.xxh64(bytes[own.name.from..own.name.to], h)
+            h = std.hash.xxh64(bytes[own.share.from..own.share.to], h)
+        }
+    }
+    let open_tag: u64 = if front.opens is .Some(r) { rank_tag(r) } else { 0 }
+    h = std.hash.mix64(h ^ open_tag)
+    front.prefix = .None
+    front.opens = .None
+    while front.body < bytes.len() {
+        let span = piece(bytes, front.body, front.only_back)
+        front.body = span.to + 1
+        let .Some(part) = part_at(bytes, span, front.only_back) else { continue }
+        h = std.hash.mix64(h ^ rank_tag(part.rank))
+        if part.rank is .Name { h = std.hash.xxh64(bytes[part.span.from..part.span.to], h) }
+    }
+    h
+}
+
 impl game.json.Serde for Path {
     fn read(mut r: game.json.Reader, bytes: [u8]) -> Path fails { game.json.Unread } {
         if r.begin(bytes)? != '"' { fail r.unexpected(bytes, "path string") }
