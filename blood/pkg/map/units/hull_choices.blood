@@ -64,9 +64,9 @@ priv fn Choices.name_ship(choices: Choices, figures: Figures, ship: ShipLook, lo
         let saved = content.parser.text(content.parser.c_string(choices.facts.designs.values[ship.design.to_u64()].saved)) catch { why => fail content.Refused { why: "naval_entity: explicit variant entity: ${why.why()}" } }
         if figures.entity(saved) is .Some(entity) { return .Model { entity, level: .Variant } }
     }
-    let .Some(country) = choices.facts.country(look) else { fail content.Refused { why: NO_MODEL_OWNER } }
-    if ship.design != NOBODY && !choices.sprites[ship.hull.to_u64()].is_empty() && named_ship(figures, country.tag, choices.sprites[ship.hull.to_u64()], ship.number) is .Some(entity) { return .Model { entity, level: .Bare } }
-    if named_ship(figures, country.tag, choices.sprites[ship.fallback.to_u64()], ship.number) is .Some(entity) { return .Model { entity, level: .Bare } }
+    let .Some(tag) = choices.facts.ship_tag(look) else { fail content.Refused { why: NO_MODEL_OWNER } }
+    if ship.design != NOBODY && !choices.sprites[ship.hull.to_u64()].is_empty() && named_ship(figures, tag, choices.sprites[ship.hull.to_u64()], ship.number) is .Some(entity) { return .Model { entity, level: .Bare } }
+    if named_ship(figures, tag, choices.sprites[ship.fallback.to_u64()], ship.number) is .Some(entity) { return .Model { entity, level: .Bare } }
     placeholder_of(figures)
 }
 priv fn named_ship(figures: Figures, tag: str, sprite: str, number: i32) -> Option<EntityId> {
@@ -171,22 +171,32 @@ priv fn Choices.read_ships(mut choices: Choices, tables: ChoiceTables, figures: 
             out.push(CrewShip { ordinal: counter.roster_ordinal, ship: ship.low, flags: (flags.value(row) ?? 0).to_u64(), graphics: 0, model: .Nothing, is_recorded: false })
             continue
         }
-        let hull = choices.sprite_of(hulls.value(row, mut room) ?? [])?
-        let fallback = choices.sprite_of(fallbacks.value(row, mut room) ?? [])?
-        let look = ShipLook { design, flags: (flags.value(row) ?? 0).to_u64(), is_known: counter.definition_valid != 0, hull, fallback, number: (numbers.value(row) ?? 0).to_i32(), kind: (classes.value(own.to_u64()) ?? 0).to_u32() }
-        let model = choices.ship(tables, figures, rules, look, owner, force.roster_owner, holds)
+        // A name that is no text costs this ship its model, and no other one.
+        let hull = try choices.sprite_of(hulls.value(row, mut room) ?? [], "variant hull sprite")
+        let fallback = try choices.sprite_of(fallbacks.value(row, mut room) ?? [], "fallback hull sprite")
+        let look = ShipLook { design, flags: (flags.value(row) ?? 0).to_u64(), is_known: counter.definition_valid != 0, hull: 0, fallback: 0, number: (numbers.value(row) ?? 0).to_i32(), kind: (classes.value(own.to_u64()) ?? 0).to_u32() }
+        let why = ""
+        match hull { .Ok(place) => { look.hull = place }, .Err(refused) => { why = refused.why.clone() } }
+        match fallback { .Ok(place) => { look.fallback = place }, .Err(refused) => { why = refused.why.clone() } }
+        let model: Answer = if why.is_empty() { choices.ship(tables, figures, rules, look, owner, force.roster_owner, holds) } else { .Refused(choices.reason_place(why)) }
         // What tells two looks of a ship apart is the model that its design was saved with.
         let graphics = if design == NOBODY { 0u64 } else { choices.saved_place(design) }
         out.push(CrewShip { ordinal: counter.roster_ordinal, ship: ship.low, flags: look.flags, graphics, model, is_recorded: true })
     }
 }
+/// Whether a name is written with these bytes. It takes no memory, as every ship of every force in view asks it at every hour.
+priv fn is_written(name: [u8], bytes: [u8]) -> bool { name == bytes }
 /// The place of the picture of a hull by its bytes.
-priv fn Choices.sprite_of(mut choices: Choices, bytes: [u8]) -> u32 fails { map.hour.Withheld } {
-    let name = content.parser.text(content.parser.c_string(bytes)) catch { why => fail map.hour.Withheld { why: "naval_entity: hull sprite: ${why.why()}" } }
-    choices.sprite_place(name)
+priv fn Choices.sprite_of(mut choices: Choices, bytes: [u8], field: str) -> u32 fails { map.hour.Withheld } {
+    let name = content.parser.c_string(bytes)
+    if choices.sprites.find_index({ own => is_written(own, name) }) is .Some(place) { return place.to_u32() }
+    let text = content.parser.text(name) catch { why => fail map.hour.Withheld { why: "naval_entity: $field: ${why.why()}" } }
+    choices.sprite_place(text)
 }
 priv fn Choices.saved_place(mut choices: Choices, design: u32) -> u64 {
-    if choices.facts.designs.values[design.to_u64()].saved.is_empty() { return 0 }
-    let name = std.text.from_utf8_lossy(choices.facts.designs.values[design.to_u64()].saved)
+    let saved: [u8] = choices.facts.designs.values[design.to_u64()].saved.view_of()
+    if saved.is_empty() { return 0 }
+    if choices.sprites.find_index({ own => is_written(own, saved) }) is .Some(place) { return place + 1 }
+    let name = std.text.from_utf8_lossy(saved)
     choices.sprite_place(name).to_u64() + 1
 }

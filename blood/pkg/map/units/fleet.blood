@@ -143,13 +143,16 @@ priv fn Fleet.put_path(mut fleet: Fleet, path: [u32]) -> Span {
 }
 priv fn Fleet.refuse(mut fleet: Fleet, mut choices: Choices, why: str) { fleet.report.refuse(choices.reason_place(why)) }
 
+/// Why the recording has no motion for a force (Rust: `TaskForceMotions::row`).
+priv fn motion_fault(hour: map.hour.Hour) -> str { if (try hour.seen(.TaskForceMapMotion)) is .Ok(.Complete) { "task-force motion row absent" } else { "task-force motion census incomplete" } }
+
 /// Adds a task force in view: its place, whether it may be shown, its formation (Rust: `naval_force` with `resolve_roster`). `route` is none
-/// when the recording has no motion for it. `ordinal` is its place in ProvinceUnitOrder, `is_skipped` says for a kind of stack whether its
+/// when the recording has no motion for it, and for all forces of an hour whose TaskForceMapMotion is not whole. `ordinal` is its place in ProvinceUnitOrder, `is_skipped` says for a kind of stack whether its
 /// mission hides it (`counters.is_mission_skipped`), `is_land` tells of any province. Its ships are looked up only once it is sure to be
 /// drawn. 5 us with known hulls. Limit for all in a picture: 0.5 ms.
 pub fn Fleet.add_force(mut fleet: Fleet, given: FleetGiven, force: Force, route: Option<map.reads.routes.UnitRoute>, ordinal: Option<u32>, is_skipped: u32 -> Option<bool>, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, scale: (u32, u32) -> f32, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut room: map.reads.routes.WayRoom) needs { sys.maths.C } {
     fleet.day = (given.hour - FIRST_HOUR) / 24
-    let .Some(way) = route else { return fleet.refuse(mut choices, "naval_formation_motion: task-force motion row absent") }
+    let .Some(way) = route else { return fleet.refuse(mut choices, "naval_formation_motion: ${motion_fault(given.tables.hour)}") }
     let .Some(placed) = map.reads.routes.place_task_force(force.province, way, given.world, is_land, place, scale, mut room) else { return fleet.refuse(mut choices, "naval_formation_motion: ${map.reads.routes.NO_FORCE_PLACE}") }
     let .Some(owner) = given.viewer.slot(force.logical_owner) else { return }
     if placed.kind == map.base.SHIP_IN_PORT || given.vision.navy_sight(force.row, force.id, owner) == map.base.sight.Sight.None { return }

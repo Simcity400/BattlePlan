@@ -148,6 +148,7 @@ pub struct AirOrders {
     priv missions: Vec<Mission> = []
     priv rows: Vec<u32> = []
 }
+pub fn AirOrders.new() -> AirOrders { AirOrders {} }
 /// All wings of a base that fly over one region.
 @derive(Copy)
 priv struct Mission { base: u64, area: u32, is_active: bool }

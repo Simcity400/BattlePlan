@@ -83,7 +83,8 @@ pub struct ChoiceTables {
     basis: view map.world.Basis
     /// Of which still map the files are.
     world: u64
-    /// The tables that every stack on land asks. None where the layer did not name them or the hour does not have them.
+    /// The tables that every stack on land asks. None where the layer did not name them or the hour does not have them. `inputs` stands for
+    /// `status` in recordings that never had one, and only there: where a status is missing at one hour nobody knows it.
     templates: Option<map.hour.TableAt>
     daily: Option<map.hour.TableAt>
     fresh: Option<map.hour.TableAt>
@@ -98,7 +99,8 @@ pub fn ChoiceTables.of(hour: map.hour.Hour, viewer: map.reads.Viewer, world: map
     for table in [record.tables.Table.CountryLinks, .Countries] { let _ = hour.whole(table)? }
     let (daily, fresh) = (table_or_none(hour, .DivisionEquipment), table_or_none(hour, .NewDivisionEquipment))
     ChoiceTables {
-        hour, viewer, basis: world.basis(), world: world.version(), templates: table_or_none(hour, .DivisionTemplateIcons), daily, fresh, status: table_or_none(hour, .DivisionStatus), inputs: table_or_none(hour, .DivisionModelInputs)
+        hour, viewer, basis: world.basis(), world: world.version(), templates: table_or_none(hour, .DivisionTemplateIcons), daily, fresh, status: table_or_none(hour, .DivisionStatus)
+        inputs: if (try hour.seen(.DivisionStatus)) is .Ok(.NotRecorded { .. }) { table_or_none(hour, .DivisionModelInputs) } else { .None }
         is_daily_whole: is_whole(hour, .DivisionEquipment), is_fresh_whole: is_whole(hour, .NewDivisionEquipment)
     }
 }
@@ -162,6 +164,7 @@ pub fn Choices.begin(mut choices: Choices, tables: ChoiceTables, figures: Figure
     }
     if figures.rules() is .None { return }
     choices.pools.tick += 1
+    choices.pools.log.clear()
     choices.facts.begin(tables)
 }
 
@@ -191,9 +194,13 @@ pub enum Choice {
 /// through equipment, pools and names. Limit for all stacks of a picture together: 0.3 ms.
 pub fn Choices.land(mut choices: Choices, tables: ChoiceTables, figures: Figures, province: u32, key: StackKey, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Choice {
     let .Some(rules) = figures.rules() else { return choices.withhold(figures.off ?? "") }
-    if key.transport { return choices.shipped(tables, figures, rules, key) }
-    let chosen = choices.standing(tables, figures, rules, key, holds)
+    let chosen = if key.transport { choices.shipped(tables, figures, rules, key) } else { choices.standing(tables, figures, rules, key, holds) }
+    if chosen == .UnknownIdentity && !choices.facts.broken.is_empty() {
+        let why = choices.facts.broken.clone()
+        return choices.withhold(why)
+    }
     let .Chosen { entity, level } = chosen else { return chosen }
+    if key.transport { return chosen }
     match choices.camouflage(tables, rules, province, key.oldest) {
         .Ok(suffix) => {
             if suffix.is_empty() { return chosen }
@@ -260,7 +267,11 @@ priv fn Choices.shipped(mut choices: Choices, tables: ChoiceTables, figures: Fig
 /// The model of a stack on land without its camouflage (Rust: `Selector.land`).
 priv fn Choices.standing(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, key: StackKey, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Choice {
     let at = choices.facts.shape(tables, rules, key.template)
-    if at == NOBODY { return .Untemplated }
+    if at == NOBODY {
+        // Without the table itself the hour has no template at all. A layer that forgot to name it hears so.
+        if tables.templates is .None { if (try rows_there(tables.hour, .DivisionTemplateIcons)) is .Err(refused) { return choices.withhold(refused.why) } }
+        return .Untemplated
+    }
     if choices.facts.shapes.values[at.to_u64()].is_unreadable { return choices.withhold("template model inputs were unreadable this hour") }
     if !choices.facts.shapes.values[at.to_u64()].saved.is_empty() {
         let .Some(saved) = utf8_or_none(choices.facts.shapes.values[at.to_u64()].saved) else { return choices.withhold("template model entity is not UTF-8") }
@@ -297,8 +308,8 @@ priv fn Choices.read_parts(mut choices: Choices, tables: ChoiceTables, division:
     choices.parts.clear()
     if !tables.is_daily_whole { return "division equipment is not a complete census" }
     // What was counted for a new division holds until the daily count.
-    if tables.fresh is .Some(fresh) { let _ = try put_parts(fresh, FRESH_DESIGN, FRESH_AMOUNT, division, mut choices.parts) }
-    if choices.parts.is_empty() && tables.daily is .Some(daily) { let _ = try put_parts(daily, PART_DESIGN, PART_AMOUNT, division, mut choices.parts) }
+    if tables.fresh is .Some(fresh) { if (try put_parts(fresh, FRESH_DESIGN, FRESH_AMOUNT, division, mut choices.parts)) is .Err(refused) { return refused.why.clone() } }
+    if choices.parts.is_empty() && tables.daily is .Some(daily) { if (try put_parts(daily, PART_DESIGN, PART_AMOUNT, division, mut choices.parts)) is .Err(refused) { return refused.why.clone() } }
     if choices.parts.is_empty() && !tables.is_fresh_whole { NOT_YET } else { "" }
 }
 priv const NOT_YET: str = "division equipment unknown until the next daily refresh"

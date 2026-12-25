@@ -41,6 +41,9 @@ struct StackShape {
     fault: str
 }
 
+/// A template of which the hour does not tell.
+fn unknown_shape(template: u64, why: str) -> StackShape { StackShape { template, is_unreadable: false, saved: [], category: .None, country: 0, foreign: 0, excluded: [], representative: [], groups: [], fault: why.clone() } }
+
 fn shapes_since(hour: map.hour.Hour) -> Since {
     since_of(hour, [
         (.DivisionTemplateIcons, [REPRESENTATIVE.column, REPRESENTATIVE_IS_LOCAL.column, TEMPLATE_UNITS.column, TEMPLATE_COUNTRY.column, TEMPLATE_FOREIGN.column, TEMPLATE_CATEGORY.column, TEMPLATE_MODEL.column, TEMPLATE_EXCLUDED.column, TEMPLATE_UNREADABLE.column])

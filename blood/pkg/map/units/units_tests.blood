@@ -268,3 +268,41 @@ test "ships on a mission sail to and fro in their region and go home with it" {
         assert own.ships.is_empty()
     }
 }
+
+test "the provinces of a state are found by its number, however high that is" {
+    let facts = HourFacts.new()
+    facts.state_ids = [3, 4000000000]
+    facts.states.begin()
+    facts.states.add(0, 7)
+    facts.states.add(1, 8)
+    facts.states.add(1, 9)
+    facts.states.settle(2)
+    assert facts.provinces_of(4000000000) == [8, 9] && facts.provinces_of(3) == [7] && facts.provinces_of(0).is_empty() && facts.provinces_of(5).is_empty()
+}
+
+test "ships are called by the tag of their country, also where nothing else is known of its looks" {
+    let facts = HourFacts.new()
+    let bare = record.derive.names.ModelCountry { slot: 1, tag: "", cosmetic: "", graphical_culture: .None, original_tag: .Some("ENG"), original_graphical_culture: .None, ruling_ideology: .None }
+    let nobody = record.derive.names.ModelCountry { slot: 2, original_tag: .None, ..bare.clone() }
+    assert facts.looks.keep(1, bare) == 0 && facts.looks.keep(2, nobody) == 1
+    assert facts.country(0) is .None && facts.ship_tag(0) == .Some("ENG") && facts.ship_tag(1) is .None && facts.ship_tag(NOBODY) is .None
+}
+
+test "a division whose model is another one shows the old one until its turn comes" {
+    let shown = UnitsShown.new()
+    shown.lands = [some_standing(.Division(2), 2, 0)]
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 0, 1)
+    shown.turn()
+    assert !shown.grows
+    shown.lands = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 1, 0)
+    assert shown.figures[0].standing.entity == EntityId { at: 1 } && shown.grows
+}
+
+test "a picture counts for the fall-back when all of the hour that was asked for stands" {
+    let own = record.file.RunHour { run: 2, hour: 40 }
+    let other = record.file.RunHour { run: 1, hour: 40 }
+    assert is_settled(true, own, .Some(own), .Some((own, false)), false) && recording_key("a", "1") == "a@1"
+    assert !is_settled(false, own, .Some(own), .Some((own, false)), false) && !is_settled(true, own, .Some(other), .Some((own, false)), false) && !is_settled(true, own, .Some(own), .Some((other, false)), false)
+    assert !is_settled(true, own, .Some(own), .Some((own, true)), false) && !is_settled(true, own, .Some(own), .None, false) && !is_settled(true, own, .Some(own), .Some((own, false)), true)
+}

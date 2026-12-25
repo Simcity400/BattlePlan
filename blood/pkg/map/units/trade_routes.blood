@@ -179,6 +179,8 @@ pub struct TradeRoutes {
     priv steps: Vec<u32> = []
 }
 
+pub fn TradeRoutes.new() -> TradeRoutes { TradeRoutes {} }
+
 /// Which state each province has at the hour, and which sea lies before its port.
 priv struct TradeProvinces {
     state_of: Vec<u32> = []

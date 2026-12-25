@@ -365,7 +365,11 @@ fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: u64, 
                 figure.scale = step.first_scale(0)
                 come += 1
             } else {
-                if !is_same { figure.standing.entity = entity }
+                if !is_same {
+                    // Its other model waits for its turn, so another picture is due.
+                    figure.standing.entity = entity
+                    shown.grows = true
+                }
                 figure.scale = step.grown(figure.scale)
             }
             figure.is_shrinking = false

@@ -9,7 +9,7 @@ struct PoolMemory {
     tick: u64
     priv places: Map<u64, u32>
     priv pools: Vec<AskedPool>
-    /// What was asked since `begin_log`: the place of the pool and its version.
+    /// What was asked in this hour: the place of the pool and its version. `Choices.begin` empties it.
     log: Vec<(u32, u32)>
 }
 priv struct AskedPool {
@@ -221,7 +221,10 @@ pub fn Choices.plane(mut choices: Choices, tables: ChoiceTables, figures: Figure
 priv fn Choices.designed(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, design: u32, country: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
     let arm = design_arm(choices.facts.designs.values, design)
     let (saved, _) = choices.saved_and_country(design, 0, 0)
-    let .Some(name) = utf8_or_none(saved) else { return .Refused(choices.reason_place("equipment variant saved model is not text")) }
+    let .Some(name) = utf8_or_none(saved) else {
+        let id = choices.facts.designs.values[design.to_u64()].id
+        return .Refused(choices.reason_place("equipment variant $id saved model is not text"))
+    }
     if !name.is_empty() { return if figures.entity(name) is .Some(entity) { .Model { entity, level: .Variant } } else { .Nothing } }
     if arm == NOBODY {
         let why = choices.facts.designs.values[design.to_u64()].fault.clone()
@@ -235,11 +238,13 @@ priv fn Choices.designed(mut choices: Choices, tables: ChoiceTables, figures: Fi
 }
 
 priv fn Choices.make_plane(choices: Choices, figures: Figures, rules: ModelRules, key: PlaneKey, is_designed: bool, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<str> fails { content.Refused } {
-    let own = design_or_fail(choices.facts.designs.values, key.design)?
-    if !own.saved.is_empty() {
-        let .Some(saved) = utf8_or_none(own.saved) else { fail content.Refused { why: "equipment variant ${own.id} saved model is not text" } }
+    // The model that it was saved with counts also where nobody knows what equipment it is.
+    let held: view Design = choices.facts.designs.values[key.design.to_u64()]
+    if !held.saved.is_empty() {
+        let .Some(saved) = utf8_or_none(held.saved) else { fail content.Refused { why: "equipment variant ${held.id} saved model is not text" } }
         if figures.entity(saved) is .Some(_) { return .Some(saved) }
     }
+    let own = design_or_fail(choices.facts.designs.values, key.design)?
     let arm: view Arm = rules.arms[own.arm.to_u64()]
     let country = choices.facts.country(key.look)
     if is_designed {
@@ -301,7 +306,7 @@ priv fn Choices.dressed(mut choices: Choices, tables: ChoiceTables, rules: Model
     let ground = SnowGround { terrain: rules.terrain, state_of: choices.facts.state_of, snow: .None, ceiling: ceiling_of(tables.hour)? }
     if weather is .Some(table) { ground.snow = .Some(SnowCells { table, lying: table.numbers(SNOW_DEPTH)?, ever: table.numbers(SNOW_FOR_EVER)? }) }
     for condition in kind.forbid { if ground.is_like(province, condition)? { return "" } }
-    let members: [u32] = if state == 0 { [] } else { choices.facts.states.of(state.to_u64()) }
+    let members = choices.facts.provinces_of(state)
     for condition in kind.change {
         if ground.is_like(province, condition)? { return condition.clone() }
         if members.is_empty() { continue }

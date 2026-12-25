@@ -289,6 +289,7 @@ priv fn Choices.models_of(choices: Choices, viewer: map.reads.Viewer, figures: F
     let sources: Vec<(str, NameSource)> = []
     let owner = choices.owner_of(viewer, country)?
     if choices.facts.lineup_known(viewer, country, group.first()) is .Some(held) {
+        if !held.why.is_empty() { fail content.Refused { why: held.why.clone() } }
         if !held.fault.is_empty() { fail content.Refused { why: held.fault.clone() } }
         sources = add_named(NameGiven { tag: owner.0, cosmetic: owner.1, culture: owner.2, key: unit.key.clone(), sprite: unit.sprite.clone(), category: unit.category, selected: .Some(listed) }, held, rules, 0, { name => figures.entity(name) is .Some(_) }, mut candidates)?
     }
@@ -318,6 +319,7 @@ priv fn Choices.add_units_models(choices: Choices, viewer: map.reads.Viewer, fig
     let unit: view script.texts.sub_units.SubUnit = rules.units.units()[group.unit.to_u64()]
     let owner = choices.owner_of(viewer, country)?
     let .Some(held) = choices.facts.lineup_known(viewer, country, group.first()) else { return }
+    if !held.why.is_empty() { fail content.Refused { why: held.why.clone() } }
     if !held.fault.is_empty() { fail content.Refused { why: held.fault.clone() } }
     let candidates: Vec<content.graphics.equipment_graphics.Candidate> = [content.graphics.equipment_graphics.Candidate { entity: own.entity.clone(), weight: own.score } for own in bin]
     let sources = add_named(NameGiven { tag: owner.0, cosmetic: owner.1, culture: owner.2, key: unit.key.clone(), sprite: unit.sprite.clone(), category: unit.category, selected: .None }, held, rules, priority, { name => figures.entity(name) is .Some(_) }, mut candidates)?

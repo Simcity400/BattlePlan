@@ -91,7 +91,7 @@ fn looks_since(hour: map.hour.Hour) -> Since {
 }
 /// What their places in the world are read from.
 fn places_since(hour: map.hour.Hour) -> Since {
-    since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.Politics, [CAPITAL.column, FIRST_CAPITAL.column]), (.FactionMembers, [MEMBER_FACTION.column, MEMBER_ORDINAL.column]), (.States, [CONTINENT.column]), (.LexicalTokens, [LITERAL.column])])
+    since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.Politics, [CAPITAL.column, FIRST_CAPITAL.column]), (.Factions, []), (.FactionMembers, [MEMBER_FACTION.column, MEMBER_ORDINAL.column]), (.States, [CONTINENT.column]), (.LexicalTokens, [LITERAL.column])])
 }
 
 /// The rows that are there, also when the recorder left some out. None when there are none to have.
@@ -141,6 +141,13 @@ fn read_look(hour: map.hour.Hour, viewer: map.reads.Viewer, slot: u32, mut room:
     }
     made.ruling_ideology = ideology_of(hour, viewer, slot, mut room)?
     .Some(made)
+}
+
+/// The tag of the country at a slot, also where the hour tells nothing of its looks. Ships are called by it (Rust: `tag_of`).
+fn read_bare_tag(hour: map.hour.Hour, viewer: map.reads.Viewer, slot: u32, mut room: Vec<u8>) -> Option<str> fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    let .Some(country) = country_row(countries, viewer, slot)? else { return .None }
+    utf8_or_none(countries.bytes(COUNTRY_TAG)?.value(country, mut room) ?? [])
 }
 
 /// The slot of the last country with this tag.
@@ -207,10 +214,12 @@ fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: content
 
 /// The tags of the members of its faction, in their order. Nobody's friend has none.
 priv fn faction_of(hour: map.hour.Hour, viewer: map.reads.Viewer, countries: map.hour.TableAt, slot: u32, mut room: Vec<u8>) -> Result<Vec<str>, str> fails { map.hour.Withheld } {
+    let known = hour.whole(.Factions)?
     let members = hour.whole(.FactionMembers)?
     let .Some(own) = row_of_slot(members, viewer, slot) else { return .Ok([]) }
     let (factions, ordinals) = (members.numbers(MEMBER_FACTION)?, members.numbers(MEMBER_ORDINAL)?)
     let faction = factions.value(own)
+    if known.find(number_key((faction ?? 0).to_u64())) is .None { return .Err("FactionMembers faction ${(faction ?? 0).to_u64()} is absent") }
     let friends: Vec<(i64, u32)> = []
     for row in 0..members.count { if factions.value(row) == faction && members.holds(row) { friends.push((ordinals.value(row) ?? 0, members.key(row).low.to_u32())) } }
     friends.sort()
