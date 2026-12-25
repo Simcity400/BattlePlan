@@ -1,5 +1,5 @@
 {
- "about": "A session that starts from a profile has its settings and pages, and never writes into it; one that starts without has the usual ones",
+ "about": "A session that starts from a profile has its settings and pages, and never writes into it; one that starts without has the usual ones; --scheme is the look of that session alone",
  "from": [],
  "steps": [
   [["session", "start", "first", "--keep"], "folder = it.folder"],
@@ -14,6 +14,10 @@
   [["session", "start", "third", "--from-profile", "--data", "$(folder)/data"]],
   [["app", "settings", "--match", "typography.size", "--session", "third"], "it.settings[0][\"value\"] == '18'"],
   [["session", "start", "plain"]],
-  [["app", "settings", "--match", "typography.size", "--session", "plain"], "it.settings[0][\"value\"] == '16'"]
+  [["app", "settings", "--match", "typography.size", "--session", "plain"], "it.settings[0][\"value\"] == '16'"],
+  [["session", "start", "bright", "--scheme", "light"]],
+  [["app", "state", "--debug", "--session", "bright"], "read_json(it.path).themeInUse.mode == 'Light'"],
+  [["session", "start", "dim", "--scheme", "dark"]],
+  [["app", "state", "--debug", "--session", "dim"], "read_json(it.path).themeInUse.mode == 'Dark'"]
  ]
 }

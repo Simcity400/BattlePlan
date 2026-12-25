@@ -9,11 +9,13 @@
     "spots = [(drawn.placement, middle(box(it, drawn.name))) for drawn in it.dashboard.widgets if drawn.hidden is False and drawn.shown[3] < 780]"]},
   {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"down": "$(spots[0][1])"}, 1, ["hide", 1, {"up": "$(spots[0][1])"}, 2, "unhide", 2]],
    "so": [
-    "spots[0][0] in it.releases and not it.app.input.pointers"]},
+    "spots[0][0] in it.releases and it.app.input.state == 'idle'"]},
   {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"down": "$(spots[0][1])"}, 1, ["device-lost", {"up": "$(spots[0][1])"}, 3]],
    "so": [
-    "spots[0][0] in it.releases and not it.app.input.pointers"]},
-  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"down": "$(spots[0][1])"}, 1, ["leave", 2]], "so": ["spots[0][0] in it.releases and not it.app.input.pointers"]},
+    "spots[0][0] in it.releases and it.app.input.state == 'idle'"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"down": "$(spots[0][1])"}, 1, ["leave", 2]],
+   "so": [
+    "spots[0][0] in it.releases and it.app.input.state == 'idle'"]},
   {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"down": "$(spots[0][1])"}, 1, {"move": "$(spots[1][1])"}, 1, {"down": {"x": "$(spots[1][1][0])", "y": "$(spots[1][1][1])", "button": "secondary"}}, 1, {"up": {"x": "$(spots[1][1][0])", "y": "$(spots[1][1][1])", "button": "secondary"}}, 1, {"up": "$(spots[1][1])"}, 2],
    "so": [
     "it.presses == [spots[0][0]] * 2 and it.releases == [spots[0][0]] * 2"]}

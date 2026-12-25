@@ -130,6 +130,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
+import shapes
 import shown
 
 SCRIPTS = ROOT / "blood" / "e2e"
@@ -380,15 +381,32 @@ def snapshots_in(steps):
 
 def faults(script, schema):
     """What is wrong with a table that can be told without running it: a step nobody knows, an expression that can't be read or that
-    reads a name nobody gave, a command, an argument or a refusal that the schema doesn't have."""
+    reads a name nobody gave or a field that is never there, a command, an argument or a refusal that the schema doesn't have."""
     names = GIVEN | FUNCTIONS.keys() | {name for kind in (*KINDS, "given") for name in script.get(kind) or ()} | ({"game", "user"} if script.get("stack") else set())
     found = [f"it has {name}, which means nothing" for name in script.keys() - HEAD]
     found += [f"it lacks {name}" for name in ("about", "from", "steps") if name not in script]
+    reader = shapes.Reader()
+
+    def answers(asked, kind, commands):
+        """Tells the reader what the names of the answer hold from here on."""
+        snapshot = kind == "play"
+        command = command_of(commands[0], schema) if commands and commands[0] and all(isinstance(word, str) for word in commands[0]) else None
+        alike = command and all(command_of(words, schema) is command for words in commands)
+        reader.names.update({name: None for name in ("it", "error", "reply", "told", "report")})
+        reader.names["it is the state"] = bool(alike) and command["name"] == "app state"
+        if snapshot:
+            reader.names.update(dict.fromkeys((*snapshots_in(asked["play"]), asked.get("as", "end"), "it"), shapes.SEEN))
+        elif alike and "result" in command and not command["unstable"] and not any(word in ("--help", "--json") for words in commands for word in words):
+            defs = schema["$defs"]
+            result = shapes.answered(command["result"], defs)
+            reader.names.update({"it": result, "error": shapes.answered(defs["Error"], defs) if "Error" in defs else None})
+            envelope = shapes.answered(defs["Envelope"], defs)
+            reader.names["reply"] = {**envelope, "result": result} if envelope else None
 
     def look(at, lines, commands):
         for line in (line for line in lines if not line.startswith("fails ")):
             kept = KEPT.match(line)
-            readable(at, kept[2] if kept else line)
+            readable(at, kept[2] if kept else line, kept and kept[1])
             named(at, [kept[1]] if kept else [])
         refused = next((line[6:].strip() for line in lines if line.startswith("fails ")), None)
         for words in commands:
@@ -403,9 +421,10 @@ def faults(script, schema):
         found.extend(f"{at}: {name} is a function of the tables and no name for a value" for name in given if name in FUNCTIONS)
         names.update(given)
 
-    def readable(at, line):
+    def readable(at, line, name=None):
         try:
             found.extend(f"{at}: `{line}` reads {name}, which nothing before it gives" for name in sorted(free_names(line) - names))
+            found.extend(f"{at}: {stray}" for stray in reader.line(line, name))
         except SyntaxError as trouble:
             found.append(f"{at}: `{line}` can't be read: {trouble.msg}")
 
@@ -419,11 +438,16 @@ def faults(script, schema):
         if isinstance(asked, list):
             if not asked or not isinstance(asked[0], list):
                 return found.append(f"{at}: a command is a list of words and then what has to be true of its answer")
+            answers(asked, None, [asked[0]])
             return look(at, asked[1:], [asked[0]])
         kind = next((name for name in ACTIONS if name in asked), None)
         if kind is None or asked.keys() - ACTIONS[kind] - {kind}:
             return found.append(f"{at}: {sorted(asked)} is no step")
         lines = asked["check"] if kind == "check" else asked.get("so", [])
+        if kind != "check" and "so" in asked:
+            answers(asked, kind, asked["each"] if kind == "each" else [asked[kind]] if kind == "until" else [])
+        if "for" in asked:
+            reader.names[asked["for"]] = None
         look(at, lines, asked["each"] if kind == "each" else [asked[kind]] if kind in ("begin", "until") else [])
         if kind == "for":
             for inner, part in enumerate(asked["do"], 1):
