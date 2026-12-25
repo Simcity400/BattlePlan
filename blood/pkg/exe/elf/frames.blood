@@ -1,0 +1,84 @@
+/// The bounds of the functions, from the table by which Linux finds its way back through the stack. The file has no other list of them.
+namespace exe.elf
+
+/// The form of the sorted table: distances of four bytes from its own start.
+priv const FROM_TABLE: u8 = 0x3b
+priv const COUNT_OF_FOUR: u8 = 0x03
+priv const TABLE_HEADER: u64 = 12
+
+/// Every function as (start, end), in order. A row that says nothing whole is left out: a site there is then found by its surroundings.
+priv fn functions_of(file: File) -> Vec<(u32, u32)> {
+    let functions: Vec<(u32, u32)> = []
+    let .Some(sorted) = file.section(".eh_frame_hdr") else { return functions }
+    let .Some(described) = file.section(".eh_frame") else { return functions }
+    let table = file.program.section_data(sorted)
+    let frames = file.program.section_data(described)
+    let table_at = file.program.sections()[sorted].rva.to_i64()
+    let frames_at = file.program.sections()[described].rva.to_i64()
+    if table.len() < TABLE_HEADER || table[0] != 1 || table[1] & 0x0f != 0x0b || table[2] != COUNT_OF_FOUR || table[3] != FROM_TABLE { return functions }
+    let count = std.num.min(std.bytes.load_u32_le(table, 8).to_u64(), (table.len() - TABLE_HEADER) / 8)
+    functions = Vec.with_capacity(count)
+    let forms: Map<u64, Option<u8>> = Map.new()
+    for i in 0..count {
+        let start = table_at + std.bytes.load_i32_le(table, TABLE_HEADER + i * 8).to_i64()
+        let frame = table_at + std.bytes.load_i32_le(table, TABLE_HEADER + i * 8 + 4).to_i64() - frames_at
+        if start < 0 || frame < 0 { continue }
+        let .Some(len) = length_of(frames, frames_at, frame.to_u64(), start, mut forms) else { continue }
+        if start.to_u64() + len <= std.u32.MAX.to_u64() { functions.push((start.to_u32(), start.to_u32() + len.to_u32())) }
+    }
+    functions.sort()
+    functions
+}
+
+/// How long the function is whose description lies at `at`, if it is the one that begins at `start`.
+priv fn length_of(frames: [u8], frames_at: i64, at: u64, start: i64, mut forms: Map<u64, Option<u8>>) -> Option<u64> {
+    if at + 8 > frames.len() { return .None }
+    let back = std.bytes.load_u32_le(frames, at + 4).to_u64()
+    if back == 0 || back > at + 4 { return .None }
+    // Many functions share the description that says in which form their own is written.
+    let shared = at + 4 - back
+    if !forms.contains(shared) { forms.insert(shared, form_of(frames, shared)) }
+    let form = (forms.lookup(shared) ?? .None)?
+    // Only distances from the number itself, of four or eight bytes.
+    if form & 0xf0 != 0x10 { return .None }
+    let is_short = form & 0x0f == 0x0b
+    if !is_short && form & 0x0f != 0x0c { return .None }
+    let size: u64 = if is_short { 4 } else { 8 }
+    if at + 8 + size * 2 > frames.len() { return .None }
+    let distance = if is_short { std.bytes.load_i32_le(frames, at + 8).to_i64() } else { std.bytes.load_i64_le(frames, at + 8) }
+    if distance.wrapping_add(frames_at + (at + 8).to_i64()) != start { return .None }
+    let len = if is_short { std.bytes.load_u32_le(frames, at + 12).to_u64() } else { std.bytes.load_u64_le(frames, at + 16) }
+    if len == 0 || len > std.u32.MAX.to_u64() { .None } else { .Some(len) }
+}
+
+/// The form of the addresses in the descriptions that share the one at `at`.
+priv fn form_of(frames: [u8], at: u64) -> Option<u8> {
+    if at + 9 > frames.len() || std.bytes.load_u32_le(frames, at + 4) != 0 { return .None }
+    let from = at + 9
+    let end = std.bytes.find_byte(frames, from, frames.len(), 0)
+    if end == frames.len() || end == from || frames[from] != 'z' { return .None }
+    let next = behind_number(frames, end + 1)?
+    next = behind_number(frames, next)?
+    next = if frames[at + 8] == 1 { next + 1 } else { behind_number(frames, next)? }
+    next = behind_number(frames, next)?
+    for letter in frames[from + 1..end] {
+        if next >= frames.len() { return .None }
+        let form = frames[next]
+        if letter == 'R' { return .Some(form) }
+        if letter == 'L' { next += 1 }
+        else if letter == 'P' {
+            let kind = form & 0x0f
+            next += if kind == 0x03 || kind == 0x0b { 5 } else if kind == 0x02 || kind == 0x0a { 3 } else { 9 }
+        } else if letter != 'S' && letter != 'B' { return .None }
+    }
+    .None
+}
+/// Numbers of any length end at the first byte whose highest bit is 0.
+priv fn behind_number(frames: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while at < frames.len() {
+        if frames[at] & 0x80 == 0 { return .Some(at + 1) }
+        at += 1
+    }
+    .None
+}

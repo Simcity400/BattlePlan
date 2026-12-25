@@ -1,0 +1,103 @@
+/// Writing `known.blood` from the file of a known build, after a site or a hook got a new place. That is also where every place is looked
+/// at in the program itself for the first time.
+namespace exe.linux
+
+/// How many functions show where a global lies. All that are found must agree.
+priv const USERS: u64 = 3
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+/// The text of `known.blood`. Refused with its place is what no instruction begins at, a function's entry that is none, a place that is not
+/// behind a call though it should be, and data that no function uses.
+pub fn known_source(file: exe.elf.File, identity: exe.build.Identity) -> str needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let .Some(layout) = Layout.of(identity) else { fail invalid("only the code of a known build can be recorded") }
+    let natives: Vec<u32> = []
+    let data: Vec<u32> = []
+    for (_, kind, native) in SITES {
+        if kind == .Data {
+            data.push(native)
+            continue
+        }
+        check_place(file.program, layout, kind, native)?
+        natives.push(native)
+    }
+    for line in LINES {
+        check_place(file.program, layout, .Inside, line.place)?
+        natives.push(line.place)
+        // A gap between two pieces of code holds no instructions.
+        if line.way == .After { check_place(file.program, layout, .Inside, line.jump)? }
+        natives.push(line.jump)
+    }
+    for (_, name, number) in CLASSES { if table_of_class(file, name, number).is_none() { fail invalid("no class $name has a table number $number") } }
+    natives.sort()
+    natives.dedup()
+    data.sort()
+    data.dedup()
+
+    let code: Vec<str> = []
+    for native in natives {
+        let (start, end) = stretch_of(file.program, layout, native)?
+        let hash = exe.build.hexadecimal(code_hash(file.program, start, end)?)
+        code.push("    (${shown(native)}, ${layout.address(native) - start}, ${end - start}, $hash)\n")
+    }
+    let users = data_users(file.program, layout, data)?
+    let text = "/// What the code at the places of places.blood looks like. `parity_lx3 known` writes this file from the native game's own (`known_source`).\nnamespace exe.linux\n\n"
+    text.push("/// (place in 1.20.2.0, where it lies in its stretch of code, that stretch's length and hash), by place.\n")
+    text.push("priv const KNOWN_CODE: [(u32, u32, u32, u64); ${code.len()}] = [\n${std.text.join(code, "")}]\n\n")
+    text.push("/// (data in 1.20.2.0, length and hash of a function that uses it, where in it the distance to the data lies, from where that counts), by data.\n")
+    text.push("priv const KNOWN_USERS: [(u32, u32, u64, u32, u32); ${users.len()}] = [\n${std.text.join(users, "")}]\n")
+    text
+}
+priv fn shown(place: u32) -> str { exe.build.hexadecimal(place.to_u64()) }
+
+priv fn stretch_of(program: exe.program.Program, layout: Layout, native: u32) -> (u32, u32) fails { exe.Invalid } {
+    program.stretch_at(layout.address(native)) ?? fail invalid("the place ${shown(native)} is not in the native game's code")
+}
+
+priv fn check_place(program: exe.program.Program, layout: Layout, kind: Kind, native: u32) fails { exe.Invalid } {
+    let at = layout.address(native)
+    let (start, end) = stretch_of(program, layout, native)?
+    if kind == .Function && at != start { fail invalid("no function begins at ${shown(native)}") }
+    let decoder = x86.Decoder.new(program.bytes_at(start, (end - start).to_u64())?, program.address_of(start))
+    let next = program.address_of(start)
+    let is_behind_call = false
+    while next < program.address_of(at) && decoder.can_decode() {
+        let i = decoder.decode()
+        if i.is_invalid() { fail invalid("the code in front of ${shown(native)} can't be read") }
+        next = i.next_ip()
+        is_behind_call = i.mnemonic() == .Call
+    }
+    if next != program.address_of(at) { fail invalid("no instruction begins at ${shown(native)}") }
+    if kind == .Return && !is_behind_call { fail invalid("no call lies in front of ${shown(native)}") }
+}
+
+/// The rows of `KNOWN_USERS`: for each global the shortest functions that use it and that are there only once.
+priv fn data_users(program: exe.program.Program, layout: Layout, data: [u32]) -> Vec<str> needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let targets: Vec<u32> = [layout.address(native) for native in data]
+    let references = program.references_to_each(targets)
+    let rows: Vec<str> = []
+    for n in 0..data.len() {
+        let near: Vec<(u32, u32, u32)> = []
+        for reference in references[n] {
+            if (try program.function_at(reference)) is .Ok((start, end)) { near.push((end - start, start, reference)) }
+        }
+        near.sort()
+        let count: u64 = 0
+        let last: Option<u32> = .None
+        for (len, start, reference) in near {
+            if count == USERS { break }
+            if last == .Some(start) { continue }
+            last = .Some(start)
+            let hash = code_hash(program, start, start + len)?
+            let wanted: Set<(u32, u64)> = Set.new()
+            let _ = wanted.insert((len, hash))
+            if starts_of(program, wanted).lookup((len, hash)) != .Some(.Ok(start)) { continue }
+            let i = x86.decode(program.bytes_at(reference, (start + len - reference).to_u64())?, program.address_of(reference))
+            let field = reference - start + i.constant_offsets().displacement_offset.to_u32()
+            rows.push("    (${shown(data[n])}, $len, ${exe.build.hexadecimal(hash)}, $field, ${reference - start + i.len().to_u32()})\n")
+            count += 1
+        }
+        if count == 0 { fail invalid("no function of its own form uses the data at ${shown(data[n])}") }
+    }
+    rows
+}

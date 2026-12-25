@@ -20,6 +20,9 @@ priv fn category_families(program: exe.program.Program, anchors: Anchors, keywor
     }
     let cases: Vec<(u32, u64)> = []
     for bounds in functions_of(program, anchors, .InvalidCategoryError)? { for case in family_cases(code_of(program, bounds)?) { cases.push(case) } }
+    checked_families(cases, designers, keywords)?
+}
+priv fn checked_families(cases: [(u32, u64)], designers: [u64], keywords: exe.keywords.KeywordTables) -> CategoryFamilies fails { exe.Invalid } {
     let families: Vec<u64> = []
     for word in FAMILY_WORDS {
         let masks: Set<u64> = Set.new()
@@ -76,13 +79,18 @@ priv struct Categories { rows: Vec<(u32, u64, str)>, names: Vec<(str, u64)> }
 priv fn categories(program: exe.program.Program, anchors: Anchors, keywords: exe.keywords.KeywordTables) -> Categories fails { exe.Invalid } {
     let lookup = first_call(program, function_of(program, anchors, .CategoryError)?)?
     let dispatch = dispatch_at(program, lookup)?
-    let unnamed = select(program, mut dispatch, .ECX, 0, false)?.result
+    categories_from(program, mut dispatch, .ECX, keywords, .None)?
+}
+/// `nothing` is the word for no category where the lookup's code doesn't show which one it is.
+priv fn categories_from(program: exe.program.Program, mut dispatch: Dispatch, input: x86.Register, keywords: exe.keywords.KeywordTables, nothing: Option<u32>) -> Categories fails { exe.Invalid } {
+    let unnamed = select(program, mut dispatch, input, 0, false)?.result
     if !is_one_bit(unnamed) { fail invalid("the empty token's category is not one bit") }
     let rows: Vec<(u32, u64, str)> = []
     let empty: Vec<str> = []
     for (token, name) in keywords.names {
-        let outcome = select(program, mut dispatch, .ECX, token, false)?
-        if outcome.result == 0 { if outcome.matched { empty.push(name.clone()) } }
+        let outcome = select(program, mut dispatch, input, token, false)?
+        let is_nothing = if nothing is .Some(known) { token == known } else { outcome.matched }
+        if outcome.result == 0 { if is_nothing { empty.push(name.clone()) } }
         else if outcome.result != unnamed { rows.push((token, outcome.result, name.clone())) }
     }
     let none = exe.machine.sole(empty, "keyword naming no category")?
@@ -107,15 +115,7 @@ priv fn stats(program: exe.program.Program, anchors: Anchors, keywords: exe.keyw
         if call_target(program, reader[i - 2]) is .Some(target) { selectors.push(target) }
     }
     let dispatch = dispatch_at(program, exe.machine.sole(selectors, "stat index lookup")?)?
-    let count = select(program, mut dispatch, .ECX, 0, false)?.result
-    let indexed: std.BTreeMap<u64, str> = std.BTreeMap.new()
-    for (token, name) in keywords.names {
-        let index = select(program, mut dispatch, .ECX, token, false)?.result
-        if index == count { continue }
-        if index > count || indexed.contains(index) { fail invalid("a stat index repeats or exceeds the stat count") }
-        indexed.insert(index, name.clone())
-    }
-    if indexed.len() != count { fail invalid("${indexed.len()} stats are named, but the lookup counts $count") }
+    let indexed = stat_names(program, mut dispatch, .ECX, keywords)?
     let labels = stat_labels(program, anchors)?
     let polarity = stat_polarity(program, anchors)?
     let rows: Vec<(str, str, bool)> = []
@@ -130,8 +130,23 @@ priv fn stats(program: exe.program.Program, anchors: Anchors, keywords: exe.keyw
         rows.push((name.clone(), label, positive != 0))
     }
     exe.build.verify_digest(STATS, stat_text(rows), if is_1_20_2 { STAT_METADATA_DIGEST_1_20_2 } else { STAT_METADATA_DIGEST })?
-    if !is_1_20_2 { return rows }
-    // The stat that 1.20.2 added keeps its recorded number behind all others.
+    if is_1_20_2 { recorded_stats(rows) } else { rows }
+}
+/// The name of every stat by the number that the game's lookup gives it.
+priv fn stat_names(program: exe.program.Program, mut dispatch: Dispatch, input: x86.Register, keywords: exe.keywords.KeywordTables) -> std.BTreeMap<u64, str> fails { exe.Invalid } {
+    let count = select(program, mut dispatch, input, 0, false)?.result
+    let indexed: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    for (token, name) in keywords.names {
+        let index = select(program, mut dispatch, input, token, false)?.result
+        if index == count { continue }
+        if index > count || indexed.contains(index) { fail invalid("a stat index repeats or exceeds the stat count") }
+        indexed.insert(index, name.clone())
+    }
+    if indexed.len() != count { fail invalid("${indexed.len()} stats are named, but the lookup counts $count") }
+    indexed
+}
+/// The stats of 1.20.2 by their recorded numbers: the one that version added keeps its number behind all others.
+priv fn recorded_stats(rows: [(str, str, bool)]) -> Vec<(str, str, bool)> {
     let added = game.values.native.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
     let recorded: Vec<(str, str, bool)> = []
     for i in 0..rows.len() { if i != added { recorded.push(rows[i].clone()) } }
@@ -228,7 +243,9 @@ priv fn keyword_runs(code: [x86.Instruction]) -> Vec<Vec<x86.Instruction>> {
     runs
 }
 priv fn order_types(keywords: exe.keywords.KeywordTables, front: Result<FrontControl, exe.Invalid>) -> Vec<(str, u32)> fails { exe.Invalid } {
-    let run = match front { .Ok(control) => control.run.clone(), .Err(refusal) => fail invalid(refusal.why) }
+    match front { .Ok(control) => order_projection(keywords, control.run)?, .Err(refusal) => fail invalid(refusal.why) }
+}
+priv fn order_projection(keywords: exe.keywords.KeywordTables, run: [x86.Instruction]) -> Vec<(str, u32)> fails { exe.Invalid } {
     let base: u32 = 0
     let rows: Vec<(str, u32)> = []
     for i in run {
@@ -316,10 +333,14 @@ priv fn equipment_missions(program: exe.program.Program, anchors: Anchors, keywo
     let join = exe.machine.sole(joins, "mission result join")?
     let dispatch = dispatch_at(program, program.rva_of(entry.ip())?)?
     put_instruction(mut dispatch, x86.Instruction.synthetic_return().with_ip(join))
+    missions_from(program, mut dispatch, entry.op0_register(), keywords)?
+}
+/// The bit of every mission that the lookup knows.
+priv fn missions_from(program: exe.program.Program, mut dispatch: Dispatch, input: x86.Register, keywords: exe.keywords.KeywordTables) -> Vec<(str, u32)> fails { exe.Invalid } {
     let rows: Vec<(str, u32)> = []
     let are_bits = true
     for (token, name) in keywords.names {
-        let value = select(program, mut dispatch, entry.op0_register(), token, false)?.result.to_u32()
+        let value = select(program, mut dispatch, input, token, false)?.result.to_u32()
         if value == 0 { continue }
         if !is_one_bit(value.to_u64()) { are_bits = false }
         rows.push((name.clone(), value))

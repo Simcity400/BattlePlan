@@ -1,0 +1,65 @@
+/// Divisions: their numbers, experience and history, and the equipment in every pool of the game (Rust: `army_stat_changes.rs`, `unit_history_changes.rs`,
+/// `division_panel_changes.rs`, `panel_operand_hooks.rs`). All are known by their addresses.
+namespace collector.observe.changes.divisions
+
+/// What a division fights with, and its name, by the address of the division or of its place in a group of names.
+pub const ARMY_STATS: collector.timing.Watch = collector.timing.Watch.of(.ArmyStats)
+pub const ARMY_EXPERIENCE: collector.timing.Watch = collector.timing.Watch.of(.ArmyExperience)
+/// The template that a division is being changed to.
+pub const ARMY_PROGRESSION: collector.timing.Watch = collector.timing.Watch.of(.ArmyProgression)
+/// The history of a division or a ship, and what its officer has learnt.
+pub const UNIT_HISTORIES: collector.timing.Watch = collector.timing.Watch.of(.UnitHistories)
+/// Entries of such a history that were written over, not only added.
+pub const HISTORY_EDITS: collector.timing.Watch = collector.timing.Watch.of(.HistoryEdits)
+/// Any pool of equipment. This is the busiest watch of all: divisions, stockpiles, convoys and the pools that the game makes for a moment.
+pub const EQUIPMENT_POOLS: collector.timing.Watch = collector.timing.Watch.of(.EquipmentPools)
+
+/// A division loses equipment in a fight (destruction of equipment, K10).
+pub fn experience_lost(division: u64) needs { collector.timing.Marking } {
+    ARMY_EXPERIENCE.touch_also(division)
+    UNIT_HISTORIES.touch_also(division)
+}
+
+/// All divisions of a country may have got other names. Only when the function is over does each stand in its new group.
+pub fn refresh_country_names_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    if !touch_named(call.arguments[1]) { ARMY_STATS.touch_every() }
+    true
+}
+/// Touches the place in a group of names of each division. False when one can't be read.
+priv fn touch_named(country: u64) -> bool needs { collector.observe.changes.Touching } {
+    let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country }
+    let .Some(divisions) = owner.list(engine.country.Country.DIVISIONS, 8) else { return false }
+    for i in 0..divisions.count {
+        let .Some(at) = divisions.element(i, 8) else { return false }
+        let .Some(division) = engine.memory.read<u64>(at) else { return false }
+        if division == 0 { continue }
+        let .Some(member) = engine.memory.read<u64>(division.wrapping_add(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset)) else { return false }
+        if member != 0 { ARMY_STATS.touch_also(member) }
+    }
+    true
+}
+
+pub fn update_active_stats_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_STATS.touch_also(call.arguments[0]); true }
+pub fn refresh_cached_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_STATS.touch_also(call.arguments[0]); true }
+pub fn award_experience_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_EXPERIENCE.touch_also(call.arguments[0]); true }
+pub fn add_manpower_experience_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_EXPERIENCE.touch_also(call.arguments[0]); true }
+pub fn refresh_experience_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_EXPERIENCE.touch_also(call.arguments[0]); true }
+pub fn rebind_experience_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_EXPERIENCE.touch_also(call.arguments[0]); ARMY_PROGRESSION.touch_also(call.arguments[0]); true }
+pub fn construct_division_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_EXPERIENCE.touch_also(call.arguments[0]); ARMY_PROGRESSION.touch_also(call.arguments[0]); true }
+pub fn construct_division_history_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); HISTORY_EDITS.touch_also(call.arguments[0]); true }
+pub fn destroy_division_history_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); HISTORY_EDITS.touch_also(call.arguments[0]); true }
+pub fn append_division_history_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); true }
+pub fn apply_division_award_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); HISTORY_EDITS.touch_also(call.arguments[4]); true }
+pub fn clear_medal_inheritance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); HISTORY_EDITS.touch_also(call.arguments[0]); true }
+pub fn construct_medal_store_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); HISTORY_EDITS.touch_also(call.arguments[0]); true }
+pub fn destroy_medal_store_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); HISTORY_EDITS.touch_also(call.arguments[0]); true }
+pub fn promote_division_officer_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[1]); HISTORY_EDITS.touch_also(call.arguments[1]); true }
+pub fn bind_division_template_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ARMY_EXPERIENCE.touch_also(call.arguments[0]); ARMY_PROGRESSION.touch_also(call.arguments[0]); true }
+pub fn add_officer_experience_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); true }
+pub fn set_officer_experience_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { UNIT_HISTORIES.touch_also(call.arguments[0]); true }
+pub fn add_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { EQUIPMENT_POOLS.touch_also(call.arguments[0]); true }
+pub fn add_variant_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { EQUIPMENT_POOLS.touch_also(call.arguments[0]); true }
+pub fn set_variant_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { EQUIPMENT_POOLS.touch_also(call.arguments[0]); true }
+pub fn scale_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { EQUIPMENT_POOLS.touch_also(call.arguments[0]); true }
+pub fn clear_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { EQUIPMENT_POOLS.touch_also(call.arguments[0]); true }
+pub fn assign_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { EQUIPMENT_POOLS.touch_also(call.arguments[0]); true }

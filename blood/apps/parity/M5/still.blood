@@ -1,0 +1,214 @@
+/// Where the land's squares lie and how high they are, where trees stand, and what snow lies where.
+namespace parity_m5
+
+priv const SIZE: map.ground.Quality = map.ground.Quality {}
+
+fn land(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let input = Input.open(bench.args[6])?
+    let count = input.u()
+    let from_ = input.at
+    let (copies, words, offsets): (Vec<u32>, Vec<u32>, Vec<f32>) = ([], [], [])
+    let cover = map.ground.Cover {}
+    for _ in 0..count {
+        let (camera, size) = input.camera(bench.basis)
+        map.ground.copies_in_view(camera, size, mut offsets)
+        copies.push(offsets.len().to_u32())
+        for offset in offsets { copies.push(offset.to_bits()) }
+        cover.find(map.ground.Seen { camera, size, copies: offsets, shadows: .None })
+        words.push(cover.squares.len().to_u32())
+        for own in cover.squares { for word in [own.origin[0], own.origin[1], own.step, offsets[own.copy.to_u64()].to_bits(), own.snap] { words.push(word) } }
+    }
+    out.words("copies", copies)
+    out.words("squares", words)
+    let (notes, others): (Vec<str>, Vec<str>) = ([], [])
+    let relief = relief_of(bench, mut card, mut others)?
+    defer relief.release()
+    let ground = ground_of(bench, mut card, mut notes)?
+    defer ground.release()
+    out.lines("coast refusal", notes)
+    let passes = shade.Passes.open()
+    let done = try heights(bench, card, passes, ground, relief, count, Input { bytes: input.bytes.clone(), at: from_ }, mut out)
+    passes.close()
+    done?
+}
+
+priv fn heights(bench: Bench, card: wgpu.Card, passes: shade.Passes, ground: map.ground.Ground, relief: map.world.Relief, count: u32, move input: Input, mut out: Out) needs { All } fails { Broken } {
+    let view_ = map.ground.GroundView.open(ground, relief, opening(bench, card, passes, SIZE)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let (constants, writes) = (map.base.Constants {}, map.base.Writes {})
+    let (words, held, offsets): (Vec<u32>, Vec<u32>, Vec<f32>) = ([], [], [])
+    for turn in 0..count {
+        let (camera, size) = input.camera(bench.basis)
+        if turn % 4 != 0 { continue }
+        map.ground.copies_in_view(camera, size, mut offsets)
+        constants.begin()
+        let given = map.ground.GroundGiven { ground, relief, heights: bench.basis.heights().values, seen: map.ground.Seen { camera, size, copies: offsets, shadows: .None }, water_clock: 0.0f32 }
+        let _ = view_.prepare(given, card, mut constants, mut writes) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        view_.told_land(writes, mut held, mut words)
+        writes.forget()
+    }
+    out.words("heights", words)
+    for refusal in view_.refusals { std.sys.Stdio.eprintln("${refusal.pass}: ${refusal.why}") }
+    view_.release()
+    constants.release()
+}
+
+fn trees(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let basis = bench.basis
+    let field = map.ground.plant(basis.bitmaps.trees, basis.heights()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let grown: Vec<u32> = [value.to_bits() for value in field.trees]
+    out.words("trees", grown)
+    let buckets: Vec<u32> = []
+    for own in field.buckets { for word in [own.palette.to_u32(), own.tile[0], own.tile[1], own.pitch[0], own.pitch[1], own.first, own.count] { buckets.push(word) } }
+    out.words("tree buckets", buckets)
+    out.put("tree kinds", field.palettes)
+    let mask = map.ground.river_mask(basis.bitmaps.rivers) catch { content.Failure { why, .. } => fail Broken { why } }
+    out.put("tree mask", mask.texels)
+    let (notes, others): (Vec<str>, Vec<str>) = ([], [])
+    let part = trees_of(bench, mut card, mut notes)?
+    defer part.release()
+    out.lines("tree warnings", notes)
+    let (vertices, triangles, lines): (Vec<u8>, Vec<u32>, Vec<str>) = ([], [], [])
+    map.ground.told_forms(basis, mut vertices, mut triangles, mut lines) catch { content.Failure { why, .. } => fail Broken { why } }
+    out.put("tree vertices", vertices)
+    out.words("tree triangles", triangles)
+    out.lines("tree forms", lines)
+    let relief = relief_of(bench, mut card, mut others)?
+    defer relief.release()
+    let input = Input.open(bench.args[6])?
+    let passes = shade.Passes.open()
+    let view_ = map.ground.TreesView.open(part, relief, opening(bench, card, passes, SIZE))
+    let (constants, words, offsets): (map.base.Constants, Vec<u32>, Vec<f32>) = (map.base.Constants {}, [], [])
+    let nothing: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+    for _ in 0..input.u() {
+        let (camera, size) = input.camera(basis)
+        map.ground.copies_in_view(camera, size, mut offsets)
+        words.push(map.ground.tree_fade(camera.defines, camera.height).to_bits())
+        constants.begin()
+        let _ = view_.prepare(part, map.ground.Seen { camera, size, copies: offsets, shadows: .Some(map.ground.Shadows { cast: nothing, received: nothing }) }, mut constants)
+        view_.told(mut words)
+    }
+    out.words("tree batches", words)
+    view_.release()
+    passes.close()
+}
+
+fn snow(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let part = snow_of(bench, mut card, mut notes)?
+    defer part.release()
+    out.words("snow grid", [part.grid[0], part.grid[1], part.largest])
+    let winter = map.ground.Winter.read(bench.basis) catch { content.Failure { why, .. } => fail Broken { why } }
+    let words: Vec<u32> = [value.to_bits() for value in [winter.defines.per_province[0], winter.defines.per_province[1], winter.defines.total[0], winter.defines.total[1]]]
+    for records in winter.records {
+        words.push(records.len().to_u32())
+        for own in records {
+            words.push(own.province)
+            words.push(own.weight.to_bits())
+        }
+    }
+    out.words("winter", words)
+    out.lines("volumes", told_volumes(bench)?)
+    let input = Input.open(bench.args[6])?
+    let hours = std.sys.Fs.read(bench.args[7]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let hour = map.ground.SnowHour {}
+    for line in std.text.lines(std.text.from_utf8_lossy(hours)) {
+        if std.text.trim(line).is_empty() { continue }
+        for missing in ["0", "97"] {
+            if input.u() == 0 { continue }
+            snow_at(part, winter, mut hour, "${std.text.trim(line)} $missing", mut input, mut out)
+        }
+    }
+}
+
+priv fn told_volumes(bench: Bench) -> Vec<str> needs { All } fails { Broken } {
+    let document = map.ground.read_post_effects(bench.basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let (heights, boxes) = map.ground.volumes(document, { name => !std.text.ends_with(name, "t") }) catch { content.Failure { why, .. } => fail Broken { why } }
+    let lines: Vec<str> = []
+    for own in heights { lines.push("${own.day} ${own.night} ${[own.height.to_bits(), own.fade_distance.to_bits()].to_vec()}") }
+    for own in boxes {
+        let (place, size): (Vec<u32>, Vec<u32>) = ([value.to_bits() for value in own.position], [value.to_bits() for value in own.size])
+        lines.push("${own.day} ${own.night} ${own.day_winter ?? "-"} ${own.night_winter ?? "-"} $place $size ${[own.fade_distance.to_bits()].to_vec()}")
+    }
+    lines
+}
+
+/// The picture of an hour as `Snow.cell` works it out, what is unknown, and how wintry each box is.
+priv fn snow_at(part: map.ground.Snow, winter: map.ground.Winter, mut hour: map.ground.SnowHour, at: str, mut input: Input, mut out: Out) {
+    let complete = input.u() != 0
+    let count = part.largest.to_u64() + 1
+    let provinces: Vec<u32> = Vec.filled(count, 0u32)
+    let known: Vec<bool> = Vec.filled(count, complete)
+    let amounts: Vec<Option<i64>> = Vec.filled(count, .None)
+    for _ in 0..input.u() {
+        let province = input.u().to_u64()
+        amounts[province] = .Some(input.long().to_i64())
+        provinces[province] = input.u()
+        known[province] = true
+    }
+    let (wide, tall) = (part.grid[0].to_u64(), part.grid[1].to_u64())
+    let edges: Vec<u32> = Vec.filled(part.edge_cells() * 2, 0u32)
+    if input.u() != 0 {
+        let _ = input.words(4)
+        edges = input.words(input.u().to_u64())
+    }
+    let texels: Vec<u8> = []
+    for cell in 0..wide * tall {
+        let own = part.cell(cell, provinces)
+        let edge: Option<u64> = if cell / wide == tall - 1 { .Some(tall - 1 + cell % wide) } else if cell % wide == wide - 1 { .Some(cell / wide) } else { .None }
+        if edge is .Some(place) { own = [edges[place].to_u8(), edges[part.edge_cells() + place].to_u8()] }
+        for byte in [own[1], own[0], own[0], own[1]] { texels.push(byte) }
+    }
+    out.put("$at snow", texels)
+    // As a drag does it: one hour that is filled again and again.
+    hour.mark_unknown(part, known)
+    let before = hour.unknown.clone()
+    hour.mark_unknown(part, known)
+    if before != hour.unknown { before = [2] }
+    out.put("$at unknown", if before.is_empty() { Vec.filled(wide * tall, 0u8) } else { before })
+    let factors: Vec<u32> = []
+    for box_ in 0..winter.records.len() { factors.push(if winter.factor(box_, { province => amounts[province.to_u64()] }) is .Some(share) { share.to_bits() } else { 7 }) }
+    out.words("$at factors", factors)
+}
+
+/// What the parts name for the load, asked for ahead, and what opening the views still compiles.
+fn ahead(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let texts: Vec<shade.StageText> = []
+    let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
+    let asked: Vec<map.world.ProgramAsk> = []
+    for own in map.ground.Ground.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for own in map.ground.Trees.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for own in map.ground.Snow.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for own in map.ground.Weather.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for ask in asked {
+        let effect = given.effect(ask) catch { shade.ShaderFault { why } => fail Broken { why } }
+        for text in effect.texts(ask.techniques) { texts.push(text.clone()) }
+    }
+    bench.shaders.prepare(texts)
+    let before = bench.shaders.told().compiled
+    let notes: Vec<str> = []
+    let relief = relief_of(bench, mut card, mut notes)?
+    defer relief.release()
+    let ground = ground_of(bench, mut card, mut notes)?
+    defer ground.release()
+    let grown = trees_of(bench, mut card, mut notes)?
+    defer grown.release()
+    let part = weather_of(bench, mut card, mut notes)?
+    defer part.release()
+    let graphics = bench.ask.opening.options.graphics
+    let passes = shade.Passes.open()
+    let own = opening(bench, card, passes, map.ground.Quality { samples: 1, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections })
+    let opened = try map.ground.GroundView.open(ground, relief, own)
+    let trees_view = map.ground.TreesView.open(grown, relief, own)
+    let after = bench.shaders.told().compiled
+    out.lines("ahead", ["${before > 0} shaders ahead, ${after - before} later"])
+    std.sys.Stdio.eprintln("$before shaders were compiled ahead, ${after - before} later")
+    // Those of the particles nobody names ahead. They are only compiled here, so that a mod's can be looked through before they draw.
+    let particles = map.ground.WeatherView.open(part, relief, own)
+    particles.release()
+    trees_view.release()
+    if move opened is .Ok(view_) {
+        let held = view_
+        held.release()
+    }
+    passes.close()
+}

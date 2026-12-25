@@ -1,0 +1,79 @@
+"""Visual mods over the plain game that spoil models or change them. `spoilt` breaks files, so that both sides have to fall back to the
+recording's own; `odd` is sound but unlike the game's: meshes and movements of other entities, and levels of detail, which none of the
+game's models has."""
+import os
+from pathlib import Path
+import shutil
+import struct
+
+MADE = ("spoilt", "odd")
+
+
+def nodes(data):
+    """The nodes of a mesh file: how deep, what it is called, and where its properties begin."""
+    at = 4
+    while at < len(data):
+        if data[at] == 0x21:
+            at += 2 + data[at + 1]
+            kind, count = data[at:at + 1], struct.unpack_from("<I", data, at + 1)[0]
+            at += 5
+            for _ in range(count if kind == b"s" else 0):
+                at += 4 + struct.unpack_from("<I", data, at)[0]
+            at += 0 if kind == b"s" else 4 * count
+        else:
+            depth = 0
+            while data[at] == 0x5B:
+                depth, at = depth + 1, at + 1
+            end = data.index(b"\0", at)
+            yield depth, data[at:end].decode("latin-1"), end + 1
+            at = end + 1
+
+
+def levelled(data, serial):
+    """The same mesh with its shapes on levels of detail. One of a single shape has fewer levels than distances, which both sides refuse; now
+    and then a level is negative."""
+    out, inside, count = [], False, 0
+    for depth, name, at in nodes(data):
+        if depth == 1:
+            inside = name == "object"
+            if inside:
+                out.append((at, b"!\x07loddistf" + struct.pack("<I2f", 2, 60.0, 150.0)))
+        elif depth == 2 and inside and name != "skeleton":
+            out.append((at, b"!\x03lodi" + struct.pack("<Ii", 1, -2 if serial % 17 == 5 else count % 3)))
+            count += 1
+    for at, own in reversed(out):
+        data = data[:at] + own + data[at:]
+    return data
+
+
+def make(work, stacks, game, name):
+    user, mod = work / f"stacks/{name}", work / f"mods/{name}"
+    if user.exists():
+        return user
+    read = lambda path: (game / path).read_bytes()
+
+    def put(path, data):
+        (mod / path).parent.mkdir(parents=True, exist_ok=True)
+        (mod / path).write_bytes(data)
+
+    meshes = sorted(path.relative_to(game).as_posix() for path in (game / "gfx/models").rglob("*.mesh"))
+    moves = sorted(path.relative_to(game).as_posix() for path in (game / "gfx/models").rglob("*.anim"))
+    if name == "spoilt":
+        for at, path in enumerate(meshes[::7]):
+            data = read(path)
+            put(path, [data[:300], b"", data[: len(data) // 2], data.replace(b"\x1b\x5b", b"\x1b\x5c", 1), data[:-7]][at % 5])
+        for at, path in enumerate(moves[::11]):
+            data = read(path)
+            put(path, [data[:200], b"", data[: len(data) // 2]][at % 3])
+        put("gfx/FX/pdxmesh.shader", read("gfx/FX/pdxmesh.shader").replace(b"return ", b"return nothing_there + ", 3))
+    else:
+        for path in meshes[::9]:
+            put(path, read(meshes[(meshes.index(path) + 4) % len(meshes)]))
+        for serial, path in enumerate(meshes[2::9]):
+            put(path, levelled(read(path), serial))
+        for path in moves[::9]:
+            put(path, read(moves[(moves.index(path) + 5) % len(moves)]))
+    shutil.copytree(stacks / "vanilla", user)
+    (user / "mod").mkdir(exist_ok=True)
+    (user / "mod/look.mod").write_text(f'name="a look"\npath="{"" if os.name == "nt" else "Z:"}{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
+    return user

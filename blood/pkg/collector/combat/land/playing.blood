@@ -1,0 +1,429 @@
+/// Plays the events of the land hooks in their order: which belong together, which place each has in the log that Rust writes, and what they come to for each table (Rust: the thread cells of
+/// `land_events.rs`, `extended/land_events.rs::decode`).
+namespace collector.combat.land
+
+/// What is under way on a thread of the game. Each of the three can begin again before it has ended.
+struct UnderWay { borders: Vec<BorderEnd>, dispatches: Vec<Dispatch>, destructions: Vec<Destruction> }
+fn UnderWay.new() -> UnderWay { UnderWay { borders: [], dispatches: [], destructions: [] } }
+/// 255: this side wasn't asked yet.
+@derive(Copy)
+struct BorderEnd { handle: u64, sides: [u64; 2], flags: [u8; 3], terminating: [u8; 2] }
+@derive(Copy)
+struct Dispatch { handle: u64, sides: [u64; 2], leaders: [u64; 2], is_seen: [bool; 2], winner: u8 }
+/// `row`: its place among the rows of the hour, `.None` for one of an earlier hour.
+@derive(Copy)
+struct Destruction { army: u64, from: u64, to: u64, division: u64, row: Option<u64>, hour_played: u64, is_seen: bool, has_failed: bool }
+
+/// What the hour's events come to. The five maps go by the handle of the battle; when all is played each result takes out what belongs to it, and nothing may be left.
+struct Found {
+    results: Vec<record.tables.domains.land.LandCombatResultsRow>
+    destroyed: Vec<record.tables.domains.land.DestroyedDivisionsRow>
+    edges: Vec<record.tables.domains.land.LandCombatEdgesRow>
+    facts: Map<u64, Vec<record.tables.domains.land.LandTerminalObserver>>
+    borders: Map<u64, (BorderEnd, [u64; 4])>
+    participants: Map<u64, [record.tables.domains.land.LandResultSide; 2]>
+    leaders: Map<u64, ([u64; 2], u8)>
+    histories: Map<u64, ([u32; 2], [Vec<u8>; 2])>
+    losses: Map<u64, [record.tables.domains.land.LandSideLosses; 2]>
+    /// How many destroyed divisions still wait for the one that did it.
+    waiting: u64
+    /// Why the hour can't be told, although nothing was lost.
+    fault: Option<str>
+}
+fn Found.new() -> Found {
+    Found { results: [], destroyed: [], edges: [], facts: Map.new(), borders: Map.new(), participants: Map.new(), leaders: Map.new(), histories: Map.new(), losses: Map.new(), waiting: 0, fault: .None }
+}
+priv fn Found.fails(mut found: Found, why: str) { if found.fault.is_none() { found.fault = .Some(why.clone()) } }
+
+priv fn byte_of(word: u64, at: u64) -> u8 { (word >> (at * 8)).to_u8() }
+
+/// Plays an event. `pages` gets the pages of its note, to be let go of once the frame is staged; for an event that was heard before that is all.
+fn LandEvents.play(mut land: LandEvents, event: collector.core.Event, is_new: bool, hours: (i32, i32), mut found: Found) needs { collector.memory.Keeping } {
+    let words = event.fields
+    let kind = words[0] & 0xff
+    if kind == LOST {
+        if words[2] != 0 { let _ = collector.observe.events.notes.Written.open(words[2], mut land.pages) }
+        if is_new {
+            land.cursor += words[1]
+            land.is_lost()
+        }
+        return
+    }
+    if kind <= FACTS && words[1] != 0 {
+        let note = collector.observe.events.notes.Written.open(words[1], mut land.pages)
+        if !is_new { return }
+        let id = land.cursor
+        land.cursor += if kind == FACTS { words[2] * FACT_WORDS } else { words[2] }
+        land.play_note(event, kind, id, mut note, hours, mut found)
+        return
+    }
+    if !is_new { return }
+    if kind == HIT {
+        land.cursor += engine.land.LandEdges.HIT_WORDS
+        land.damage.hit(words)
+        return
+    }
+    if kind == EXITED {
+        let id = land.cursor
+        land.cursor += engine.land.LandEdges.EXIT_WORDS
+        land.play_exit(words, id, hours, mut found)
+        return
+    }
+    land.play_step(event, kind, mut found)
+}
+/// Something couldn't be read, or came where it doesn't belong. That costs the hour, and Rust counts each of them.
+fn LandEvents.is_lost(mut land: LandEvents) {
+    land.lost += 1
+    land.epoch += 1
+    land.has_lost = true
+}
+priv fn LandEvents.under_way(mut land: LandEvents, thread: u32) -> u64 {
+    if land.threads.lookup(thread) is .Some(at) { return at }
+    let at = land.under_way.len()
+    let _ = land.threads.insert(thread, at)
+    land.under_way.push(UnderWay.new())
+    at
+}
+
+/// An event with a note, whose words are those of `engine.land`: the first one is Rust's kind.
+priv fn LandEvents.play_note(mut land: LandEvents, event: collector.core.Event, kind: u64, id: u64, mut note: collector.observe.events.notes.Written, hours: (i32, i32), mut found: Found) {
+    if kind == FACTS { return take_facts(event.fields, mut note, mut found) }
+    let at = land.under_way(event.thread)
+    let _ = note.long()
+    if kind == RESULT || kind == BORDER {
+        if kind == BORDER { land.under_way[at].borders.push(border_in(event.fields)) }
+        match (try take_result(mut note, id)) {
+            .Ok(row) => found.results.push(row)
+            .Err(refused) => found.fails(refused.why)
+        }
+    } else if kind == DISPATCH {
+        land.under_way[at].dispatches.push(dispatch_in(event.fields))
+        match (try take_result(mut note, id)) {
+            .Ok(row) => {
+                if found.participants.contains(row.combat) { return found.fails("duplicate termination participants") }
+                let combat = row.combat
+                let _ = found.participants.insert(combat, row.sides)
+            }
+            .Err(refused) => found.fails(refused.why)
+        }
+    } else if kind == LOSSES {
+        let combat = note.long()
+        let first = take_losses(mut note)
+        let sides: [record.tables.domains.land.LandSideLosses; 2] = [move first, take_losses(mut note)]
+        if found.losses.contains(combat) { return found.fails("duplicate terminal land losses") }
+        let _ = found.losses.insert(combat, move sides)
+    } else if kind == HISTORY {
+        let combat = note.long()
+        let first = note.long().to_u32()
+        let countries: [u32; 2] = [first, note.long().to_u32()]
+        let tag = take_tag(mut note)
+        let tags: [Vec<u8>; 2] = [move tag, take_tag(mut note)]
+        if found.histories.contains(combat) { return found.fails("duplicate final history projection") }
+        let _ = found.histories.insert(combat, (countries, move tags))
+    } else if kind == DESTRUCTION {
+        let row = take_destroyed(mut note, id)
+        land.under_way[at].destructions.push(Destruction { army: event.fields[3], from: event.fields[4], to: event.fields[5], division: row.division, row: .Some(found.destroyed.len()), hour_played: land.hours_played, is_seen: false, has_failed: false })
+        land.damage.is_gone(row.division)
+        found.waiting += 1
+        found.destroyed.push(row)
+    } else if kind == WIPE {
+        let row = take_wiped(mut note, id)
+        land.damage.is_gone(row.division)
+        found.destroyed.push(row)
+    } else { land.play_opening(id, mut note, hours, mut found) }
+}
+priv fn border_in(words: [u64; 6]) -> BorderEnd { BorderEnd { handle: words[5], sides: [words[3], words[4]], flags: [byte_of(words[0], 1), byte_of(words[0], 2), byte_of(words[0], 3)], terminating: [255, 255] } }
+priv fn dispatch_in(words: [u64; 6]) -> Dispatch { Dispatch { handle: words[5], sides: [words[3], words[4]], leaders: [0, 0], is_seen: [false, false], winner: byte_of(words[0], 1) } }
+
+/// An event without a note.
+priv fn LandEvents.play_step(mut land: LandEvents, event: collector.core.Event, kind: u64, mut found: Found) {
+    let words = event.fields
+    let at = land.under_way(event.thread)
+    if kind == BORDER { land.under_way[at].borders.push(border_in(words)) }
+    else if kind == BORDER_ENDS { let _ = try land.under_way[at].borders.pop() }
+    else if kind == TERMINATED { land.side_asked(at, words) }
+    else if kind == BORDER_INPUTS { land.border_decided(at, words, mut found) }
+    else if kind == DISPATCH { land.under_way[at].dispatches.push(dispatch_in(words)) }
+    else if kind == LEADER { land.leader_named(at, words) }
+    else if kind == DISPATCH_ENDS { land.dispatched(at, mut found) }
+    else if kind == DESTRUCTION_UNREAD { land.under_way[at].destructions.push(Destruction { army: words[1], from: words[2], to: words[3], division: 0, row: .None, hour_played: 0, is_seen: false, has_failed: true }) }
+    else if kind == KILLER { land.killer_named(at, words, mut found) }
+    else if kind == DESTRUCTION_ENDS {
+        if (try land.under_way[at].destructions.pop()) is .Ok(last) && !last.is_seen && !last.has_failed { land.is_lost() }
+    }
+}
+
+priv fn LandEvents.side_asked(mut land: LandEvents, at: u64, words: [u64; 6]) {
+    let depth = land.under_way[at].borders.len()
+    if depth == 0 { return }
+    let border = land.under_way[at].borders[depth - 1]
+    let n = byte_of(words[0], 1).to_u64()
+    if border.sides == [0u64, 0] { return }
+    if border.sides[n] != words[1] || border.terminating[n] != 255 { return land.is_lost() }
+    land.under_way[at].borders[depth - 1].terminating[n] = byte_of(words[0], 2)
+}
+/// Rust: a record of eight words.
+priv fn LandEvents.border_decided(mut land: LandEvents, at: u64, words: [u64; 6], mut found: Found) {
+    let depth = land.under_way[at].borders.len()
+    if depth == 0 { return land.is_lost() }
+    let border = land.under_way[at].borders[depth - 1]
+    if border.handle != words[1] || words[1] == 0 { return land.is_lost() }
+    land.cursor += 8
+    if found.borders.contains(words[1]) { return found.fails("duplicate border verdict") }
+    let _ = found.borders.insert(words[1], (border, [words[2], words[3], words[4], words[5]]))
+}
+priv fn LandEvents.leader_named(mut land: LandEvents, at: u64, words: [u64; 6]) {
+    let depth = land.under_way[at].dispatches.len()
+    if depth == 0 { return }
+    let dispatch = land.under_way[at].dispatches[depth - 1]
+    if dispatch.handle == 0 { return }
+    let winner: u64 = if dispatch.winner == 2 { 1 } else { 0 }
+    let n = if words[0] & IS_WINNER != 0 { winner } else { 1 - winner }
+    if dispatch.sides[n] != words[1] || dispatch.is_seen[n] || words[0] & IS_READ == 0 { return land.is_lost() }
+    land.under_way[at].dispatches[depth - 1].leaders[n] = words[2]
+    land.under_way[at].dispatches[depth - 1].is_seen[n] = true
+}
+/// Rust: a record of six words.
+priv fn LandEvents.dispatched(mut land: LandEvents, at: u64, mut found: Found) {
+    let .Ok(dispatch) = (try land.under_way[at].dispatches.pop()) else { return land.is_lost() }
+    if dispatch.handle == 0 || !dispatch.is_seen[0] || !dispatch.is_seen[1] { return land.is_lost() }
+    land.cursor += 6
+    if dispatch.winner != 1 && dispatch.winner != 2 { return found.fails("land on-action winner invalid") }
+    if found.leaders.contains(dispatch.handle) { return found.fails("duplicate termination commanders") }
+    let _ = found.leaders.insert(dispatch.handle, (dispatch.leaders, dispatch.winner))
+}
+/// Rust: a record of four words.
+priv fn LandEvents.killer_named(mut land: LandEvents, at: u64, words: [u64; 6], mut found: Found) {
+    let depth = land.under_way[at].destructions.len()
+    if depth == 0 { return land.is_lost() }
+    let own = land.under_way[at].destructions[depth - 1]
+    if own.army != words[1] || own.from != words[2] || own.to != words[3] { return land.is_lost() }
+    if own.has_failed { return }
+    if own.division == 0 || own.is_seen {
+        land.under_way[at].destructions[depth - 1].has_failed = true
+        return land.is_lost()
+    }
+    land.under_way[at].destructions[depth - 1].is_seen = true
+    if words[0] & IS_READ == 0 { return land.is_lost() }
+    land.cursor += 4
+    if own.row is .Some(row) && own.hour_played == land.hours_played {
+        found.destroyed[row].killer_division = .Some(words[4])
+        found.waiting -= 1
+    } else { found.fails("killer observation has no destruction entry") }
+}
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv fn take_numbers(mut note: collector.observe.events.notes.Written) -> Vec<u32> {
+    let numbers: Vec<u32> = []
+    for _ in 0..note.long() { numbers.push(note.long().to_u32()) }
+    numbers
+}
+priv fn take_handles(mut note: collector.observe.events.notes.Written) -> Vec<u64> {
+    let handles: Vec<u64> = []
+    for _ in 0..note.long() { handles.push(note.long()) }
+    handles
+}
+priv fn take_tag(mut note: collector.observe.events.notes.Written) -> Vec<u8> {
+    let length = note.long()
+    let bytes: Vec<u8> = []
+    while bytes.len() < length {
+        let word = note.long()
+        for i in 0u64..std.num.min(length - bytes.len(), 8) { bytes.push(byte_of(word, i)) }
+    }
+    bytes
+}
+priv fn take_losses(mut note: collector.observe.events.notes.Written) -> record.tables.domains.land.LandSideLosses {
+    let manpower = note.long().to_u32().to_i32()
+    let equipment: Vec<record.tables.base.LandEquipmentLoss> = []
+    for _ in 0..note.long() {
+        let variant = note.long()
+        equipment.push(record.tables.base.LandEquipmentLoss { variant, amount_raw: note.long().to_i64() })
+    }
+    record.tables.domains.land.LandSideLosses { manpower, equipment }
+}
+/// The countries of a side, and who leads it: the ablest leader of its divisions, and of two equally able ones a field marshal before a general.
+priv fn take_side(mut note: collector.observe.events.notes.Written) -> record.tables.domains.land.LandResultSide {
+    let outcome_flags = note.long().to_u8()
+    let progress = note.long().to_i64()
+    let countries = take_numbers(mut note)
+    let secondary_countries = take_numbers(mut note)
+    let commander: u64 = 0
+    let (best_skill, best_category): (i32, i32) = (0, 0)
+    for _ in 0..note.long() {
+        let handle = note.long()
+        let skill = note.long().to_u32().to_i32()
+        let category = note.long().to_u32().to_i32()
+        if handle != 0 && (commander == 0 || skill > best_skill || (skill == best_skill && best_category == 0 && category == 1)) {
+            commander = handle
+            best_skill = skill
+            best_category = category
+        }
+    }
+    record.tables.domains.land.LandResultSide { countries, secondary_countries, commander, outcome_flags, progress }
+}
+priv fn take_result(mut note: collector.observe.events.notes.Written, id: u64) -> record.tables.domains.land.LandCombatResultsRow fails { engine.memory.Refused } {
+    let combat = note.long()
+    let province = note.long().to_u32()
+    let day = note.long().to_u32().to_i32()
+    let duration = note.long().to_u32().to_i32()
+    let end_hour = note.long().to_u32().to_i32()
+    let winners = note.long().to_u8()
+    let border_war = note.long() != 0
+    let packed = note.long()
+    let first = take_side(mut note)
+    let sides: [record.tables.domains.land.LandResultSide; 2] = [move first, take_side(mut note)]
+    if !note.is_over() { return refused("land event trailing words")? }
+    if !border_war && winners != engine.land.LandEvents.winners([sides[0].outcome_flags, sides[1].outcome_flags], [sides[0].progress, sides[1].progress]) { return refused("land result verdict differs from raw inputs")? }
+    record.tables.domains.land.LandCombatResultsRow {
+        id, combat, province, day, duration, end_hour, sides, winners, border_war, border_end_flags: [byte_of(packed, 0), byte_of(packed, 1), byte_of(packed, 2)], border_terminating: [byte_of(packed, 3), byte_of(packed, 4)]
+        on_action_winners: .None, history_countries: [0, 0], history_tags: [[], []]
+        losses: [record.tables.domains.land.LandSideLosses { manpower: 0, equipment: [] }, record.tables.domains.land.LandSideLosses { manpower: 0, equipment: [] }], observers: []
+    }
+}
+priv fn take_destroyed(mut note: collector.observe.events.notes.Written, id: u64) -> record.tables.domains.land.DestroyedDivisionsRow {
+    let division = note.long()
+    let owner = note.long().to_u32()
+    let killer_country = note.long().to_u32()
+    let killer_division = note.long()
+    let province = note.long().to_u32()
+    let destination = note.long().to_u32()
+    let hour = note.long().to_u32().to_i32()
+    let combats = take_handles(mut note)
+    record.tables.domains.land.DestroyedDivisionsRow { id, division, owner, killer_country, killer_division: .Some(killer_division), province, destination: .Some(destination), combats, hour, triggering_combat: .None, combat_province: .None }
+}
+priv fn take_wiped(mut note: collector.observe.events.notes.Written, id: u64) -> record.tables.domains.land.DestroyedDivisionsRow {
+    let hour = note.long().to_u32().to_i32()
+    let division = note.long()
+    let owner = note.long().to_u32()
+    let killer_country = note.long().to_u32()
+    let province = note.long().to_u32()
+    let combat_province = note.long().to_u32()
+    let triggering_combat = note.long()
+    let combats = take_handles(mut note)
+    record.tables.domains.land.DestroyedDivisionsRow { id, division, owner, killer_country, killer_division: .None, province, destination: .None, combats, hour, triggering_combat: .Some(triggering_combat), combat_province: .Some(combat_province) }
+}
+priv fn take_facts(words: [u64; 6], mut note: collector.observe.events.notes.Written, mut found: Found) {
+    let facts: Vec<record.tables.domains.land.LandTerminalObserver> = []
+    let combat = words[3]
+    if found.facts.remove(combat) is .Some(before) { facts = before }
+    for _ in 0..words[2] {
+        let kind = note.long()
+        let item = note.long()
+        let values: [u64; 5] = [0; 5]
+        for i in 0u64..5 { values[i] = note.long() }
+        if kind > 0xff { return found.fails("terminal observer identity invalid") }
+        facts.push(record.tables.domains.land.LandTerminalObserver { attacker: words[4] == 0, kind: kind.to_u8(), item, values })
+    }
+    let _ = found.facts.insert(combat, move facts)
+}
+
+/// A battle has begun: a row for each division, or one for the battle if nobody could be read.
+priv fn LandEvents.play_opening(mut land: LandEvents, id: u64, mut note: collector.observe.events.notes.Written, hours: (i32, i32), mut found: Found) {
+    let combat = note.long()
+    let known = engine.land.LandEdges.unpack(note.long())
+    let withheld = note.long().to_u8()
+    if known.is_none() { withheld |= engine.land.LandEdges.HOUR_UNREADABLE }
+    let hour = known ?? hours.1
+    if hour < hours.0 || hour > hours.1 { land.damage.fails(EDGE_OUTSIDE) }
+    let count = note.long()
+    let blank = record.tables.domains.land.LandCombatEdgesRow {
+        combat, id, kind: record.tables.domains.land.LandCombatEdgesRow.OPENED, hour, division: .None, side: record.tables.domains.land.LandCombatEdgesRow.NO_SIDE, manpower: .None, casualties_before: .None, casualties_after: .None, withheld
+        pending_strength_raw: .None
+    }
+    if count == 0 { found.edges.push(blank) }
+    for member in 0..count {
+        let packed = note.long()
+        let division = note.long()
+        let people = engine.land.LandEdges.unpack(note.long())
+        let before = engine.land.LandEdges.unpack(note.long())
+        found.edges.push(record.tables.domains.land.LandCombatEdgesRow {
+            // Behind the length, the kind and four words more each division has four.
+            id: id + 6 + member * engine.land.LandEdges.MEMBER_WORDS, division: if division != 0 { .Some(division) } else { .None }, side: byte_of(packed, 0), manpower: people, casualties_before: before, withheld: withheld | byte_of(packed, 1), ..blank
+        })
+    }
+}
+priv fn LandEvents.play_exit(mut land: LandEvents, words: [u64; 6], id: u64, hours: (i32, i32), mut found: Found) {
+    let flags = words[0]
+    let withheld = byte_of(flags, 1)
+    let is_unread = withheld & engine.land.LandEdges.DIVISION_UNREADABLE != 0
+    let hour = if flags & HAS_HOUR != 0 { (flags >> 32).to_u32().to_i32() } else { hours.1 }
+    land.damage.left(words[2], is_unread, hour, id, hours)
+    if flags & HAS_HOUR == 0 { withheld |= engine.land.LandEdges.HOUR_UNREADABLE }
+    found.edges.push(record.tables.domains.land.LandCombatEdgesRow {
+        combat: words[1], id, kind: record.tables.domains.land.LandCombatEdgesRow.EXITED, hour, division: if words[2] != 0 { .Some(words[2]) } else { .None }, side: byte_of(flags, 2)
+        manpower: if flags & HAS_MANPOWER != 0 { .Some(words[5].to_u32().to_i32()) } else { .None }
+        casualties_before: if flags & HAS_BEFORE != 0 { .Some(words[4].to_u32().to_i32()) } else { .None }
+        casualties_after: if flags & HAS_AFTER != 0 { .Some((words[4] >> 32).to_u32().to_i32()) } else { .None }
+        withheld: withheld & ~engine.land.LandEdges.POOL_UNREADABLE, pending_strength_raw: if withheld & engine.land.LandEdges.POOL_UNREADABLE == 0 { .Some(words[3].to_i64()) } else { .None }
+    })
+}
+
+/// All is played: gives every result what belongs to it, and answers what was observed about the battles that ended.
+fn Found.join(mut found: Found, hours: (i32, i32)) -> Vec<record.tables.domains.economy.CombatLogObserverRow> fails { engine.memory.Refused } {
+    if found.fault is .Some(why) { return refused(why)? }
+    let observers: Vec<record.tables.domains.economy.CombatLogObserverRow> = []
+    for at in 0..found.results.len() { if found.results[at].border_war { found.decide_border(at)? } }
+    for at in 0..found.results.len() { found.join_result(at, mut observers)? }
+    if found.participants.len() != 0 || found.leaders.len() != 0 { return refused("termination snapshot has no final result")? }
+    if found.borders.len() != 0 { return refused("border verdict has no entry snapshot")? }
+    if found.losses.len() != 0 { return refused("terminal land losses have no final result")? }
+    if found.facts.len() != 0 { return refused("terminal observers have no final result")? }
+    if found.histories.len() != 0 { return refused("history projection has no final result")? }
+    if found.waiting != 0 { return refused("destruction killer observation missing")? }
+    if found.results.any({ row => row.end_hour < hours.0 || row.end_hour > hours.1 }) || found.destroyed.any({ row => row.hour < hours.0 || row.hour > hours.1 }) { return refused("land event timestamp outside observed interval")? }
+    observers
+}
+/// A border war is won by the flags of its end, or by who gave up.
+priv fn Found.decide_border(mut found: Found, at: u64) fails { engine.memory.Refused } {
+    let .Some((border, inputs)) = found.borders.remove(found.results[at].combat) else { return refused("border verdict missing")? }
+    if border.flags != found.results[at].border_end_flags { return refused("border flags differ")? }
+    found.results[at].border_terminating = border.terminating
+    for n in 0u64..2 {
+        found.results[at].sides[n].outcome_flags = inputs[n * 2].to_u8()
+        found.results[at].sides[n].progress = inputs[n * 2 + 1].to_i64()
+    }
+    found.results[at].winners = engine.land.LandEvents.border_winners(border.flags, border.terminating)?
+}
+priv fn Found.join_result(mut found: Found, at: u64, mut observers: Vec<record.tables.domains.economy.CombatLogObserverRow>) fails { engine.memory.Refused } {
+    let combat = found.results[at].combat
+    let .Some((countries, tags)) = found.histories.remove(combat) else { return refused("final history projection missing")? }
+    found.results[at].history_countries = countries
+    found.results[at].history_tags = tags
+    let .Some(losses) = found.losses.remove(combat) else { return refused("terminal land losses missing")? }
+    found.results[at].losses = losses
+    let .Some(facts) = found.facts.remove(combat) else { return refused("terminal observers missing")? }
+    push_observers(combat, facts, mut observers)?
+    if found.participants.remove(combat) is .Some(sides) {
+        let .Some((leaders, winner)) = found.leaders.remove(combat) else { return refused("termination commanders missing")? }
+        found.results[at].on_action_winners = .Some(winner)
+        for n in 0u64..2 {
+            found.results[at].sides[n].countries = sides[n].countries.clone()
+            found.results[at].sides[n].secondary_countries = sides[n].secondary_countries.clone()
+            found.results[at].sides[n].commander = leaders[n]
+        }
+    }
+}
+/// The attacker's facts first. Each side has just one that says how it stood.
+priv fn push_observers(combat: u64, facts: [record.tables.domains.land.LandTerminalObserver], mut observers: Vec<record.tables.domains.economy.CombatLogObserverRow>) fails { engine.memory.Refused } {
+    let ordinal: u64 = 0
+    for attacker in [true, false] {
+        let states: u64 = 0
+        for fact in facts { if fact.attacker == attacker && fact.kind.to_u64() == engine.land.CombatLogEvents.OBSERVER_STATE { states += 1 } }
+        if states != 1 { return refused("terminal observer side state missing or repeated")? }
+    }
+    for attacker in [true, false] {
+        for fact in facts {
+            if fact.attacker != attacker { continue }
+            let made = try record.tables.domains.economy.CombatLogObserverRow.from_fact(combat, attacker, fact.kind, fact.item, fact.values)
+            match made {
+                .Ok(row) => {
+                    let numbered = row
+                    numbered.ordinal = ordinal
+                    observers.push(numbered)
+                }
+                .Err(refusal) => return refused(refusal.why)?
+            }
+            ordinal += 1
+        }
+    }
+}

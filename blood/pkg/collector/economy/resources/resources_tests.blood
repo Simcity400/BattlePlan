@@ -1,0 +1,46 @@
+namespace collector.economy.resources
+
+priv const GAME: u64 = 0x10000
+priv const DATABASE: u64 = 0x20000
+priv const ITEMS: u64 = 0x21000
+priv const KEYS: u64 = 0x22000
+
+/// The database with one resource, number 1, behind the one that stands for none.
+priv fn world(token: u32) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(engine.parts.StrategicResourceDatabase.SINGLETON_RVA.at, DATABASE)
+    made.put_list(DATABASE + engine.parts.StrategicResourceDatabase.ITEMS.offset, ITEMS, [0x30000, 0x31000])
+    made.put_64(DATABASE + engine.parts.StrategicResourceDatabase.KEYS.offset, KEYS)
+    made.put_32(DATABASE + engine.parts.StrategicResourceDatabase.KEYS.offset + 8, 1)
+    made.put_32(DATABASE + engine.parts.StrategicResourceDatabase.KEYS.offset + 12, 1)
+    made.put_32(KEYS, 17)
+    made.put_64(0x31000, engine.parts.StrategicResource.VTABLE_RVA.at)
+    made.put_32(0x31000 + engine.parts.StrategicResource.INDEX.offset, 1)
+    made.put_32(0x31000 + engine.parts.StrategicResource.TOKEN_ID.offset, token)
+    made.put_8(0x31000 + engine.parts.StrategicResource.ACTIVE.offset, 1)
+    made.put_64(0x31000 + engine.parts.StrategicResource.FACTORY_COST.offset, 8000)
+    made
+}
+priv fn hour(mut resources: Resources, move image: engine.memory.Image, hour: i32, stretch: collector.projection.Stretch) -> ResourceTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        resources.read(at, mut times)
+        resources.tell(at, stretch, mut times)
+    }
+}
+
+test "without the resources themselves nobody has any, and with them each table fails for itself" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let resources = Resources.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 16)
+        let first = hour(mut resources, world(17).image(), 16, stretch)
+        assert first.definitions == .Whole([record.tables.domains.economy.ResourceDefinitionRow { id: 1, token: 17, active: 1, factory_cost: 8000 }])
+        assert first.countries == .Unavailable("country array unreadable or invalid") && first.exchanges == .Unavailable("country array unreadable or invalid") && first.purchases == .NotRead
+        let next = hour(mut resources, world(18).image(), 17, stretch)
+        assert next.definitions == .Unavailable("resource descriptor disagrees with database identity") && next.countries == .Unavailable(NO_DEFINITIONS) && next.exchanges == .Unavailable(NO_DEFINITIONS)
+        assert next.purchases is .Unavailable(_)
+        assert hour(mut resources, world(17).image(), 18, stretch).definitions is .Whole(_)
+        assert hour(mut resources, world(17).image(), 19, stretch).definitions == .Same { on: 18 }
+    }
+}

@@ -1,0 +1,7 @@
+/// Our side of the comparison of unit LX3: what `exe` reads out of the native Linux game's file, as text.
+Package {
+    name: "parity_lx3"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+}

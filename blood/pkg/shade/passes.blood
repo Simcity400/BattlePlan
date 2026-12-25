@@ -1,0 +1,169 @@
+/// The passes of one card. Equal ones are one pipeline, whoever asks for them and however many tasks do at the same time, and they
+/// stay until the map or the page they belong to goes. A picture for a slot that nothing was given for is here as well.
+namespace shade
+
+pub linear struct Passes {
+    priv made: std.sync.Mutex<Vec<(PassKey, Result<Pass, str>)>>
+    priv empty: std.sync.Mutex<Option<Result<EmptyCube, str>>>
+    priv turns: Turns
+}
+
+/// All that decides what a pipeline does: what the compiler wrote of both stages, their samplers, and what the pass asks for.
+priv struct PassKey {
+    stages: [[u8; 32]; 2]
+    samplers: Vec<SamplerFact>
+    ask: PassAsk
+}
+
+priv impl std.Eq for PassKey {
+    fn eq(a: PassKey, b: PassKey) -> bool { a.stages == b.stages && a.samplers == b.samplers && a.ask == b.ask }
+}
+
+impl std.Eq for PassAsk {
+    fn eq(a: PassAsk, b: PassAsk) -> bool {
+        if a.rows != b.rows || a.stream_by_rows != b.stream_by_rows || a.tint != b.tint || a.by_hand != b.by_hand || a.sprites != b.sprites { return false }
+        if a.topology != b.topology || a.strip_index != b.strip_index || a.front_face != b.front_face || a.cull != b.cull || a.samples != b.samples { return false }
+        if a.depth != b.depth || a.targets != b.targets || a.streams.len() != b.streams.len() { return false }
+        for at in 0..a.streams.len() { if a.streams[at].stride != b.streams[at].stride || a.streams[at].step != b.streams[at].step || a.streams[at].attributes != b.streams[at].attributes { return false } }
+        true
+    }
+}
+
+@derive(Copy)
+priv struct EmptyCube {
+    texture: wgpu.Texture
+    view: wgpu.TextureView
+}
+
+/// Only tells who has to wait for whom, so two passes may have the same: it is looked for among the passes in between.
+priv fn PassKey.turn(key: PassKey) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.new()
+    for stage in key.stages { bytes.push_bytes(stage) }
+    for number in [key.ask.rows, key.ask.by_hand, key.ask.samples, key.ask.targets.len().to_u32(), if key.ask.sprites { 1 } else { 0 }, if key.ask.stream_by_rows { 1 } else { 0 }] { bytes.push_u32_le(number) }
+    std.crypto.sha256(bytes.view_of())
+}
+
+/// The turn of making the empty cube.
+priv const CUBE: [u8; 32] = [0; 32]
+
+pub fn Passes.open() -> Passes { Passes { made: std.sync.Mutex.new([]), empty: std.sync.Mutex.new(.None), turns: Turns.new() } }
+
+/// Gives every pipeline back. Nothing may be drawn with them any more.
+pub fn Passes.close(move passes: Passes) needs { wgpu.Gpu } {
+    let Passes { made, empty, turns } = move passes
+    for one in std.sync.Mutex.into_inner(move made) { if one.1 is .Ok(own) { own.release() } }
+    if std.sync.Mutex.into_inner(move empty) is .Some(.Ok(cube)) {
+        cube.view.release()
+        cube.texture.release()
+    }
+    Turns.close(move turns)
+}
+
+priv fn Passes.known(passes: Passes, key: PassKey) -> Option<Result<Pass, str>> {
+    passes.made.with { mut made => if std.slice.find_index(made, { one => one.0 == key }) is .Some(at) { .Some(made[at].1.clone()) } else { .None } }
+}
+
+priv fn key_of_pass(compiled: Compiled, state: State, ask: PassAsk) -> PassKey {
+    let read = [fact.clone() for fact in state.samplers if compiled.half(if fact.binding % 2 == 0 { .Vertex } else { .Pixel }).facts.samplers.contains(fact.binding)]
+    PassKey { stages: [compiled.vertex.key, compiled.pixel.key], samplers: read, ask: ask.clone() }
+}
+
+/// The pass for what is asked, made now when nobody has asked for an equal one. A task that comes while another is making it waits,
+/// so a thread that must not wait asks `Passes.ready` first.
+pub fn Passes.pass(passes: Passes, card: wgpu.Card, compiled: Compiled, state: State, ask: PassAsk) -> Pass needs { wgpu.Gpu, sys.maths.C } fails { ShaderFault } {
+    let key = key_of_pass(compiled, state, ask)
+    let turn = key.turn()
+    loop {
+        if passes.known(key) is .Some(answer) {
+            match answer {
+                .Ok(pass) => return pass.clone()
+                .Err(why) => fail ShaderFault { why: why.clone() }
+            }
+        }
+        if !passes.turns.begin(turn) { continue }
+        if passes.known(key) is .None {
+            let answer = make_pass(card, compiled, state, ask)
+            passes.made.with { mut made => made.push((key.clone(), answer.clone())) }
+        }
+        passes.turns.done(turn)
+    }
+}
+
+/// What `Passes.pass` would answer, if it has it already.
+pub fn Passes.ready(passes: Passes, compiled: Compiled, state: State, ask: PassAsk) -> Option<Result<Pass, ShaderFault>> {
+    let known = passes.known(key_of_pass(compiled, state, ask))?
+    .Some(match known {
+        .Ok(pass) => .Ok(pass)
+        .Err(why) => .Err(ShaderFault { why })
+    })
+}
+
+priv fn kind_given(format: wgpu.VertexFormat) -> NumberKind {
+    match format {
+        .Uint8 | .Uint8x2 | .Uint8x4 | .Uint16 | .Uint16x2 | .Uint16x4 | .Uint32 | .Uint32x2 | .Uint32x3 | .Uint32x4 => .Unsigned
+        .Sint8 | .Sint8x2 | .Sint8x4 | .Sint16 | .Sint16x2 | .Sint16x4 | .Sint32 | .Sint32x2 | .Sint32x3 | .Sint32x4 => .Signed
+        _ => .Real
+    }
+}
+
+/// Refuses stages that take another kind of number than they are given, by the streams or by one another. The library finds that in
+/// the shaders it reads itself; a driver that is handed ours would draw anything.
+fn Compiled.check_fit(compiled: Compiled, ask: PassAsk) fails { ShaderFault } {
+    for input in compiled.vertex.facts.inputs {
+        let given: Option<NumberKind> = .None
+        for stream in ask.streams { for own in stream.attributes { if own.location == input.location { given = .Some(kind_given(own.format)) } } }
+        if given != .Some(input.kind) { fail ShaderFault { why: "vertex input ${input.semantic} at location ${input.location} is ${if given is .None { "not given" } else { "given as another kind of number" }}" } }
+    }
+    check_handed(compiled.vertex.spirv, compiled.pixel.spirv)?
+}
+
+priv fn make_pass(card: wgpu.Card, compiled: Compiled, state: State, ask: PassAsk) -> Result<Pass, str> needs { wgpu.Gpu, sys.maths.C } {
+    compiled.check_fit(ask) catch { ShaderFault { why } => return .Err("${compiled.name}: $why") }
+    let words = compiled.words(state, ask) catch { ShaderFault { why } => return .Err("${compiled.name}: $why") }
+    let pass = new_pass(card, compiled.name, words, state, ask) catch {
+        ShaderFault { why, .. } => return .Err("${compiled.name}: $why")
+        wgpu.CardFault { why, .. } => return .Err("${compiled.name}: $why")
+    }
+    .Ok(pass)
+}
+
+/// For `PassAsk.by_hand`: which of a pass's pictures are filtered and have a format that this card won't filter. `format_of` tells
+/// the format of the picture at a binding. When it isn't 0, the pass is asked for once more with it.
+pub fn Pass.by_hand(pass: Pass, card: wgpu.Card, format_of: (u32) -> Option<wgpu.TextureFormat>) -> u32 { filtered_by_hand(pass.textures, card.has(wgpu.Feature.FLOAT32_FILTERABLE), format_of) }
+
+fn filtered_by_hand(textures: Vec<PassTexture>, card_filters: bool, format_of: (u32) -> Option<wgpu.TextureFormat>) -> u32 {
+    if card_filters { return 0 }
+    let mask: u32 = 0
+    for slot in textures {
+        if !slot.filtered || slot.binding >= 32 { continue }
+        if format_of(slot.binding) is .Some(format) && (format == .R32Float || format == .Rg32Float || format == .Rgba32Float) { mask = mask | 1u32 << slot.binding }
+    }
+    mask
+}
+
+/// A cube without light, for a slot of the kind `Cube` that has no picture of six sides.
+pub fn Passes.empty_cube(passes: Passes, card: wgpu.Card) -> wgpu.TextureView needs { wgpu.Gpu } fails { ShaderFault } {
+    loop {
+        if passes.empty.with({ mut empty => empty.clone() }) is .Some(answer) {
+            match answer {
+                .Ok(cube) => return cube.view
+                .Err(why) => fail ShaderFault { why: why.clone() }
+            }
+        }
+        if !passes.turns.begin(CUBE) { continue }
+        if passes.empty.with({ mut empty => empty.is_none() }) {
+            let made = new_empty_cube(card)
+            passes.empty.with { mut empty => empty = .Some(made.clone()) }
+        }
+        passes.turns.done(CUBE)
+    }
+}
+
+priv fn new_empty_cube(card: wgpu.Card) -> Result<EmptyCube, str> needs { wgpu.Gpu } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: "no picture", size: wgpu.Extent { width: 1, height: 1, layers: 6 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING }) catch { wgpu.CardFault { why, .. } => return .Err(why) }
+    let view = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, dimension: .Cube, layers: 6 }) catch { wgpu.CardFault { why, .. } => {
+        texture.release()
+        return .Err(why)
+    } }
+    .Ok(EmptyCube { texture, view })
+}

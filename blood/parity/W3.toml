@@ -83,6 +83,14 @@ approved = true
 agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
 
 [[allowed]]
+case = "flows"
+line = "whether a widget is built once more under a pointer that rests"
+lines = 3
+reason = "When something comes under the pointer, or goes, with a build (a node that fades out, one that glides in), ours builds the widget once more in the next frame, because what is pointed at is another; the Rust side with its repair (panel.rs, F::rest) finds that its state comes to the same and does not. Both show the same picture. compare.py counts such frames for themselves: 3 in the 520 made-up flows, none in the views of a recording. They came to sight when both sides began to pose after every build (unit frame)."
+approved = true
+agreed = "the lead, 2026-12-25, 17:38: yes, the same picture made once more, three frames in 520 made-up flows"
+
+[[allowed]]
 case = "cards"
 line = "digits that roll, as in `bars`"
 lines = 1

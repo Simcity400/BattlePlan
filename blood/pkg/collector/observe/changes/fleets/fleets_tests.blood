@@ -1,0 +1,22 @@
+namespace collector.observe.changes.fleets
+
+priv const FLEET: u64 = 0x10000
+priv fn with_regions(count: u32) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(FLEET + engine.ship.Fleet.MISSION_REGION_COUNT.offset, count)
+    made.image()
+}
+
+test "a fleet is touched when its regions became more or fewer, or can't be counted" {
+    provide { collector.timing.Marking, collector.slots.Native } {
+        let cases: [(Option<u32>, Option<u32>, bool); 4] = [(.Some(2), .Some(2), false), (.Some(2), .Some(3), true), (.None, .Some(2), true), (.Some(2), .None, true)]
+        let look = collector.observe.changes.begin([FLEET_REGIONS])
+        for (before, after, is_touched) in cases {
+            let call = collector.observe.changes.call_of(.AppendMissionRegion, [FLEET])
+            provide { engine.memory.Memory.Recorded(if before is .Some(count) { with_regions(count) } else { engine.memory.Image.new([]) }) } { assert append_mission_region_before(mut call) }
+            provide { engine.memory.Memory.Recorded(if after is .Some(count) { with_regions(count) } else { engine.memory.Image.new([]) }) } { assert append_mission_region_after(mut call) }
+            assert collector.observe.changes.taken(FLEET_REGIONS, mut look) == (if is_touched { [FLEET] } else { [] })
+        }
+        collector.observe.changes.end([FLEET_REGIONS])
+    }
+}

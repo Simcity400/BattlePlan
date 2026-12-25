@@ -1,0 +1,11 @@
+/// Which provinces are fought over (Rust: `province_combat_changes.rs`). A row is the number of a province.
+namespace collector.observe.changes.combats
+
+pub const PROVINCE_COMBATS: collector.timing.Watch = collector.timing.Watch.of(.ProvinceCombats)
+
+priv fn combats_change(province: u64) needs { collector.observe.changes.Touching } {
+    collector.observe.changes.touch_row(PROVINCE_COMBATS, collector.observe.changes.number_in(province, engine.world.Province.ID.offset))
+}
+
+pub fn add_combat_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { combats_change(call.arguments[0]); true }
+pub fn remove_combat_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { combats_change(call.arguments[0]); true }

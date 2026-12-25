@@ -60,7 +60,7 @@ pub fn Digest.new() -> Digest { Digest.keyed(0x243f_6a88_85a3_08d3, 0x1319_8a2e_
 pub fn Digest.keyed(k0: u64, k1: u64) -> Digest {
     Digest { v0: 0x736f_6d65_7073_6575 ^ k0, v1: 0x646f_7261_6e64_6f6d ^ k1, v2: 0x6c79_6765_6e65_7261 ^ k0, v3: 0x7465_6462_7974_6573 ^ k1, tail: 0, held: 0, length: 0 }
 }
-/// The lowest `count` bytes of `value`.
+/// The lowest `count` bytes of `value`, fewer than eight.
 priv fn Digest.push(mut d: Digest, value: u64, count: u32) {
     d.length = d.length.wrapping_add(count.to_u64())
     d.tail |= value << (d.held * 8).to_u64()
@@ -70,33 +70,48 @@ priv fn Digest.push(mut d: Digest, value: u64, count: u32) {
     d.held = count - used
     d.tail = if d.held == 0 { 0 } else { value >> (used * 8).to_u64() }
 }
+@inline(always)
 priv fn Digest.compress(mut d: Digest, word: u64) {
     d.v3 ^= word
-    d.round()
-    d.round()
+    d.rounds(2)
     d.v0 ^= word
 }
-priv fn Digest.round(mut d: Digest) {
-    d.v0 = d.v0.wrapping_add(d.v1)
-    d.v1 = d.v1.rotate_left(13) ^ d.v0
-    d.v0 = d.v0.rotate_left(32)
-    d.v2 = d.v2.wrapping_add(d.v3)
-    d.v3 = d.v3.rotate_left(16) ^ d.v2
-    d.v0 = d.v0.wrapping_add(d.v3)
-    d.v3 = d.v3.rotate_left(21) ^ d.v0
-    d.v2 = d.v2.wrapping_add(d.v1)
-    d.v1 = d.v1.rotate_left(17) ^ d.v2
-    d.v2 = d.v2.rotate_left(32)
+@inline(always)
+priv fn Digest.rounds(mut d: Digest, count: u64) {
+    let (a, b, c, e) = (d.v0, d.v1, d.v2, d.v3)
+    for _ in 0..count {
+        a = a.wrapping_add(b)
+        b = b.rotate_left(13) ^ a
+        a = a.rotate_left(32)
+        c = c.wrapping_add(e)
+        e = e.rotate_left(16) ^ c
+        a = a.wrapping_add(e)
+        e = e.rotate_left(21) ^ a
+        c = c.wrapping_add(b)
+        b = b.rotate_left(17) ^ c
+        c = c.rotate_left(32)
+    }
+    d.v0 = a
+    d.v1 = b
+    d.v2 = c
+    d.v3 = e
 }
 pub fn Digest.u8(mut d: Digest, value: u8) { d.push(value.to_u64(), 1) }
 pub fn Digest.u16(mut d: Digest, value: u16) { d.push(value.to_u64(), 2) }
 pub fn Digest.u32(mut d: Digest, value: u32) { d.push(value.to_u64(), 4) }
-pub fn Digest.u64(mut d: Digest, value: u64) { d.push(value, 8) }
+/// Eight bytes leave as many waiting as there were.
+pub fn Digest.u64(mut d: Digest, value: u64) {
+    d.length = d.length.wrapping_add(8)
+    if d.held == 0 { d.compress(value); return }
+    let at = (d.held * 8).to_u64()
+    d.compress(d.tail | value << at)
+    d.tail = value >> (64 - at)
+}
 pub fn Digest.f32(mut d: Digest, value: f32) { d.push(value.to_bits().to_u64(), 4) }
 pub fn Digest.bytes(mut d: Digest, value: [u8]) {
     let at: u64 = 0
     while at + 8 <= value.len() {
-        d.push(std.bytes.load_u64_le(value, at), 8)
+        d.u64(std.bytes.load_u64_le(value, at))
         at += 8
     }
     for i in at..value.len() { d.push(value[i].to_u64(), 1) }
@@ -111,7 +126,7 @@ pub fn Digest.finish(d: Digest) -> u64 {
     let word = last.tail | (last.length & 0xff) << 56
     last.compress(word)
     last.v2 ^= 0xff
-    for _ in 0..4 { last.round() }
+    last.rounds(4)
     last.v0 ^ last.v1 ^ last.v2 ^ last.v3
 }
 pub fn Digest.stamp(d: Digest) -> Stamp { Stamp { bits: d.finish() } }

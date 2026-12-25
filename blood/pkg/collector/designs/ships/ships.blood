@@ -1,0 +1,494 @@
+/// What each ship looks like and can bear: the table `ShipModels`. Rust: `collector-ship-models`.
+///
+/// **Who vouches for what isn't read again.** A ship's highest organisation hangs on almost everything around it, so it stands only if nobody touched any of these:
+/// - the ship, its medals and the base on its deck, its task force and its fleet: `SHIP_PARTS`;
+/// - the designs that it is built from: K8's `production.designs.DESIGNS` and `FIGURES`; what the game's files say of them: `subunits.EQUIPMENT_CONTENT`;
+/// - the modifiers of its country and of its admiral: `observe.changes.leaders.MODIFIER_TREES`;
+/// - the weather of the region that it is in: `REGION_WEATHER`.
+/// What mines do to a task force, the night at its place, the officers with it and the flagship of its country no hook tells of. They are looked at once for each task force in every hour, not for each ship.
+///
+/// **What it costs.** It takes no part in a frame of the app. In an hour in which nobody touched a ship: a comparison for each ship, and for each task force the fields that the count has read
+/// already, the night at its place and the flagship, 8 bytes each. A ship that was touched is read; its model only if the ship or a design of its differs. A design that was touched, which is often all of them, is read once and
+/// compared, not once for each ship. What a task force adds is read by the piece that was touched, and only if it comes out differently are its ships worked out anew, from what is known of them. All of this is shared among the
+/// readers' crew when it is worth it, and no task force is split between two jobs.
+namespace collector.designs.ships
+
+// ---- For readers of other units ----
+
+/// A ship, its medals (the store of its history), its base for aircraft, its task force or its fleet, each by its address. Rust: `ship_model_changes::sequence`. A fleet is touched when it gets another admiral, or
+/// is the reserve and is set up anew, and that is what K12 asks for the counters of task forces:
+///
+///     let is_as_it_was = SHIP_PARTS.is_same(fleet, since)
+pub const SHIP_PARTS: collector.timing.Watch = collector.timing.Watch.of(.ShipParts)
+/// What the weather of a strategic region does to those in it, by the address where the game keeps that weather (`engine.ship.OrganisationWeather.area`) and not by that of the region. Rust: `weather_sequence`.
+pub const REGION_WEATHER: collector.timing.Watch = collector.timing.Watch.of(.RegionWeather)
+
+// ---- On the game's threads ----
+
+pub fn recalculate_equipment_stats_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn refit_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn rebuild_experience_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+/// The first argument is the manager of all bases, the second the ship.
+pub fn add_carrier_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[1]); true }
+pub fn destroy_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    SHIP_PARTS.touch_also(call.arguments[0])
+    collector.observe.changes.air_bases.base_destroyed(call.arguments[0])
+    true
+}
+/// The medals of a ship lie in the store of its history, which divisions have too.
+pub fn rebuild_medal_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    SHIP_PARTS.touch_also(call.arguments[0])
+    collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(call.arguments[0])
+    true
+}
+/// The doctrines that count for a task force.
+pub fn rebuild_doctrine_tree_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn rebuild_region_weather_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { REGION_WEATHER.touch_also(call.arguments[0]); true }
+pub fn bind_fleet_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+pub fn reset_reserve_fleet_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { SHIP_PARTS.touch_also(call.arguments[0]); true }
+
+// ---- For the capture (K17) ----
+
+/// How the last walk went, until it is told.
+priv enum Walked { NotYet, Read, Refused(str) }
+/// A design as it was when a ship with it was read last. For the design that a ship has most of, what makes its power at sea is held as well, so there may be two.
+@derive(Copy)
+priv struct Design { first: engine.ship.HeldVariant, other: Option<engine.ship.HeldVariant> }
+
+/// All ships as they were read last, each once.
+pub struct Ships {
+    /// The table, if this build of the game withholds something from it.
+    pub withheld: collector.memory.Withheld
+    /// In the order of the count. What is looked at in every hour lies close together here, the rest wherever there was room on the shelf.
+    priv vessels: Vec<Vessel>
+    priv shelf: Vec<Body>
+    priv free: Vec<u32>
+    priv forces: Vec<Force>
+    /// The designs that ships are built from, and where each address stands among them.
+    priv designs: Vec<Design>
+    priv design_places: Map<u64, u32>
+    priv walked: Walked
+    /// The handles of ships that aren't counted any more, and whether any row is another one, since the table was told last.
+    priv gone: Vec<u64>
+    priv has_changed: bool
+    priv keys: collector.projection.Keys
+    /// The look of the last frame that was staged, from which on touches count. 0 before the first.
+    priv since: u32
+    priv look: u32
+    priv is_read: bool
+}
+pub fn Ships.new() -> Ships {
+    Ships {
+        withheld: collector.memory.Withheld.nothing(), vessels: [], shelf: [], free: [], forces: [], designs: [], design_places: Map.new(), walked: .NotYet, gone: [], has_changed: false, keys: collector.projection.Keys.new()
+        since: 0, look: 0, is_read: false
+    }
+}
+/// Another world: nothing that is held stands, and all is read and told whole.
+pub fn Ships.forget(mut ships: Ships) {
+    let withheld = std.mem.replace(mut ships.withheld, collector.memory.Withheld.nothing())
+    ships = Ships.new()
+    ships.withheld = move withheld
+}
+/// The table can't be told for this reason, and nothing that was held counts any more.
+priv fn Ships.refuse(mut ships: Ships, why: str) {
+    ships.forget()
+    ships.walked = .Refused(why.clone())
+}
+
+/// Behind the closed gate, in the same capture as the count of everything that floats (K14) and after it. It gets what the count came across, and copies none of it: `forces.pointers()`, where each ship lies, `forces.ships()`, the row
+/// of each in the same order, `forces.tasks()`, the fields of the task forces, and how the count of the ships ended.
+///
+///     let goes_on = ships.walk(at, forces.pointers(), forces.ships(), forces.tasks(), went.ships, mut times)
+///
+/// As many pointers as rows, or the table is unavailable for this hour: then the count left a ship out. False when a thread that helped has trapped, and the capture is given up.
+pub fn Ships.walk(mut ships: Ships, at: collector.projection.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    ships.look = at.look
+    ships.is_read = false
+    ships.walked = .Read
+    let goes_on = times.timed(.ShipModels) { mut _more => ships.read(at, pointers, rows, tasks, counted) }
+    ships.is_read = goes_on && ships.walked is .Read
+    goes_on
+}
+priv fn Ships.read(mut ships: Ships, at: collector.projection.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    if counted is .Unavailable(why) {
+        ships.refuse(why)
+        return true
+    }
+    if counted.count() != rows.len() || pointers.len() != rows.len() {
+        ships.refuse("ship models visits differ from parent census")
+        return true
+    }
+    let keys: Vec<u64> = []
+    let is_vouched = !at.is_forced && ships.since != 0 && SHIP_PARTS.touched(ships.since, mut keys) && collector.designs.subunits.EQUIPMENT_CONTENT.is_quiet(ships.since)
+    let touched = Touched.of(move keys)
+    let other_designs: Vec<u64> = []
+    if is_vouched { other_designs = ships.stale_designs() } else {
+        // All ships are read, and bring their designs back.
+        ships.designs.clear()
+        ships.design_places.clear()
+    }
+    let stale = Touched.of(move other_designs)
+    ships.line_up(pointers, rows)
+    ships.line_up_forces(rows)
+    let own = collector.memory.Withheld.nothing()
+    let looked = try own.reading(.ShipModels, { => ships.look_over(rows, tasks, is_vouched, touched, stale)? })
+    ships.withheld.add(own)
+    let duties: Vec<Duty> = []
+    match move looked {
+        .Ok(found) => duties = move found
+        .Err(refused) => {
+            ships.refuse(refused.why)
+            return true
+        }
+    }
+    // The second round works out the ships of the task forces that add something else now. After it there are none.
+    while !duties.is_empty() {
+        let done = collector.designs.shared<Errand, Done>(collector.workers.Crews.ships_part(), errands_of(std.mem.replace(mut duties, []), collector.workers.Crew.Readers.report().threads + 1, at.world), { move errand => read_part(move errand) })
+        let .Some(all) = move done else { return false }
+        let refused: Option<str> = .None
+        for part in all {
+            ships.withheld.add(part.withheld)
+            if refused.is_none() && part.refused is .Some(why) { refused = .Some(why.clone()) }
+        }
+        if refused is .Some(why) {
+            ships.refuse(why)
+            return true
+        }
+        for part in move all {
+            let Done { duties: finished, .. } = move part
+            for duty in move finished {
+                let more = ships.take(move duty)
+                if move more is .Some(again) { duties.push(move again) }
+            }
+        }
+    }
+    true
+}
+
+/// Cuts the duties into jobs of about the same length, no more than there are threads. One alone if they aren't worth waking anybody.
+fn errands_of(move duties: Vec<Duty>, lanes: u64, world: u64) -> Vec<Errand> {
+    let total: u64 = 0
+    for duty in duties { total += duty.work() }
+    let count = std.num.clamp(total / PART_WORK, 1, lanes)
+    let errands: Vec<Errand> = []
+    let part: Vec<Duty> = []
+    let sum: u64 = 0
+    for duty in move duties {
+        sum += duty.work()
+        part.push(move duty)
+        if errands.len() + 1 < count && sum * count >= total * (errands.len() + 1) { errands.push(Errand { world, duties: std.mem.replace(mut part, []) }) }
+    }
+    if !part.is_empty() { errands.push(Errand { world, duties: move part }) }
+    errands
+}
+/// A tenth of a millisecond, in the units of `Duty.work`.
+priv const PART_WORK: u64 = 400
+
+/// The designs that ships have and that are other ones now. They are forgotten here; each ship with one of them is read again and brings it back. Often all designs are touched at once, and mostly none of them differs.
+priv fn Ships.stale_designs(mut ships: Ships) -> Vec<u64> needs { engine.memory.Game, collector.timing.Marking } {
+    let touched: Vec<u64> = []
+    let is_vouched = collector.production.designs.DESIGNS.touched(ships.since, mut touched) && collector.production.designs.FIGURES.touched(ships.since, mut touched)
+    let stale: Vec<u64> = []
+    let fields = engine.ship.ShipFields.new()
+    fields.enable_naval_power()
+    if is_vouched {
+        for address in touched { if ships.design_places.lookup(address) is .Some(place) { if !ships.designs[place.to_u64()].stands(mut fields) { stale.push(address) } } }
+    } else {
+        for design in ships.designs { if !design.stands(mut fields) { stale.push(design.first.pointer()) } }
+    }
+    if stale.is_empty() { return stale }
+    stale.sort()
+    let old = std.mem.replace(mut ships.designs, [])
+    ships.design_places.clear()
+    for design in old {
+        if (try stale.binary_search(design.first.pointer())).is_ok() { continue }
+        ships.design_places.insert(design.first.pointer(), ships.designs.len().to_u32())
+        ships.designs.push(design)
+    }
+    stale
+}
+priv fn Design.stands(design: Design, mut fields: engine.ship.ShipFields) -> bool needs { engine.memory.Game } {
+    if !fields.held_variant_unchanged(design.first) { return false }
+    if design.other is .Some(other) { fields.held_variant_unchanged(other) } else { true }
+}
+priv fn Ships.remember(mut ships: Ships, held: engine.ship.HeldVariant) {
+    let address = held.pointer()
+    if address == 0 { return }
+    if ships.design_places.lookup(address) is .Some(place) {
+        let known = ships.designs[place.to_u64()]
+        if known.first.same(held) { return }
+        if known.other is .Some(other) { if other.same(held) { return } }
+        ships.designs[place.to_u64()].other = .Some(held)
+        return
+    }
+    ships.design_places.insert(address, ships.designs.len().to_u32())
+    ships.designs.push(Design { first: held, other: .None })
+}
+
+/// Puts the ships into the order of this hour's count. Mostly they are the same in the same order.
+priv fn Ships.line_up(mut ships: Ships, pointers: [u64], rows: [engine.ship.ShipRow]) {
+    let is_same = ships.vessels.len() == rows.len()
+    for i in 0..rows.len() {
+        if !is_same { break }
+        is_same = ships.vessels[i].is_of(pointers[i], rows[i])
+    }
+    if is_same { return }
+    let old = std.mem.replace(mut ships.vessels, Vec.with_capacity(rows.len()))
+    let is_taken: Vec<bool> = Vec.filled(old.len(), false)
+    let places: Map<u64, u32> = Map.new()
+    let next: u64 = 0
+    for i in 0..rows.len() {
+        let at = old.len()
+        if next < old.len() && old[next].pointer == pointers[i] { at = next } else {
+            if places.is_empty() { for k in 0..old.len() { places.insert(old[k].pointer, k.to_u32()) } }
+            if places.lookup(pointers[i]) is .Some(found) { at = found.to_u64() }
+        }
+        if at < old.len() && !is_taken[at] && old[at].id == rows[i].id {
+            is_taken[at] = true
+            next = at + 1
+            let vessel = old[at]
+            // In another task force it is read again.
+            if vessel.force != rows[i].task_force {
+                vessel.force = rows[i].task_force
+                vessel.is_whole = false
+            }
+            ships.vessels.push(vessel)
+        } else { ships.vessels.push(Vessel.of(pointers[i], rows[i])) }
+    }
+    for i in 0..old.len() {
+        if is_taken[i] { continue }
+        ships.gone.push(old[i].id)
+        if old[i].place is .Some(place) {
+            ships.shelf[place.to_u64()] = Body.nothing()
+            ships.free.push(place)
+        }
+    }
+}
+
+/// The same for the task forces. Each has the ships from `first` to before `end`.
+priv fn Ships.line_up_forces(mut ships: Ships, rows: [engine.ship.ShipRow]) {
+    let runs: Vec<(u64, u64)> = Vec.with_capacity(ships.forces.len())
+    let first: u64 = 0
+    for i in 0..rows.len() {
+        if i + 1 < rows.len() && rows[i + 1].task_force == rows[i].task_force { continue }
+        runs.push((first, i + 1))
+        first = i + 1
+    }
+    let is_same = runs.len() == ships.forces.len()
+    for k in 0..runs.len() {
+        if !is_same { break }
+        is_same = ships.forces[k].fields.handle == rows[runs[k].0].task_force
+    }
+    if !is_same {
+        let old = std.mem.replace(mut ships.forces, Vec.with_capacity(runs.len()))
+        let next: u64 = 0
+        for run in runs {
+            let handle = rows[run.0].task_force
+            let at = place_of_force(old, handle, next)
+            if at < old.len() {
+                next = at + 1
+                ships.forces.push(old[at])
+            } else { ships.forces.push(Force.of(handle)) }
+        }
+    }
+    for k in 0..runs.len() {
+        ships.forces[k].first = runs[k].0
+        ships.forces[k].end = runs[k].1
+    }
+}
+
+/// The place of a task force's fields, or the number of all. The count gives them in the order of their ships, so mostly it is the next one.
+priv fn place_of_task(tasks: [engine.ship.TaskForceFields], handle: u64, next: u64) -> u64 {
+    for i in next..tasks.len() { if tasks[i].handle == handle { return i } }
+    for i in 0..std.num.min(next, tasks.len()) { if tasks[i].handle == handle { return i } }
+    tasks.len()
+}
+priv fn place_of_force(forces: [Force], handle: u64, next: u64) -> u64 {
+    for i in next..forces.len() { if forces[i].fields.handle == handle { return i } }
+    for i in 0..std.num.min(next, forces.len()) { if forces[i].fields.handle == handle { return i } }
+    forces.len()
+}
+/// A task force that the count gave no fields of. Without them its ships can't be read.
+priv fn read_task(ship: u64) -> engine.ship.TaskForceFields needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = engine.memory.read<u64>(ship.wrapping_add(engine.ship.Ship.TASK_FORCE.now().offset)) ?? 0
+    let copies = engine.ship.ShipFields.new()
+    let read = copies.task_force_at(pointer)
+    if read is .Some(fields) { fields } else { fail engine.memory.Refused { why: "ship model task force identity unreadable" } }
+}
+
+/// Goes through all task forces and their ships, and answers what has to be read of them.
+priv fn Ships.look_over(mut ships: Ships, rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], is_vouched: bool, touched: Touched, stale: Touched) -> Vec<Duty> needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let since = ships.since
+    let memo = engine.ship.OrganisationMemo.new()
+    let trees = Trees { country: 0, is_same: false }
+    let guard: Option<(u16, bool)> = .None
+    let duties: Vec<Duty> = []
+    let next_task: u64 = 0
+    for place in 0..ships.forces.len() {
+        let (first, end) = (ships.forces[place].first, ships.forces[place].end)
+        let at_task = place_of_task(tasks, rows[first].task_force, next_task)
+        let fields = if at_task < tasks.len() { tasks[at_task] } else { read_task(ships.vessels[first].pointer)? }
+        if at_task < tasks.len() { next_task = at_task + 1 }
+        let stands = Stands {}
+        if is_vouched { stands = ships.forces[place].look(fields, touched, since, mut trees, mut memo) } else { ships.forces[place].fields = fields }
+        let asks: Vec<Ask> = []
+        for i in first..end {
+            let vessel = ships.vessels[i]
+            let wanted: Option<Wanted> = .None
+            if !is_vouched || !vessel.is_whole || vessel.is_touched(touched, stale) {
+                let known: Option<Body> = if vessel.place is .Some(at) { .Some(std.mem.replace(mut ships.shelf[at.to_u64()], Body.nothing())) } else { .None }
+                wanted = .Some(.Read { known: move known, may_keep: is_vouched && !touched.has(vessel.base) })
+            } else {
+                if vessel.ordinal != rows[i].roster_ordinal { ships.renumber(i, rows[i].roster_ordinal) }
+                if !(guard is .Some(seen) && seen.0 == vessel.guard) { guard = .Some((vessel.guard, (try engine.ship.Ship.organisation_modifier_guard_matches(vessel.guard, mut memo)) == .Ok(true))) }
+                if guard is .Some(seen) && !seen.1 { wanted = ships.sum_of(i) }
+            }
+            if move wanted is .Some(what) { asks.push(Ask { vessel: i, pointer: vessel.pointer, id: vessel.id, class_id: rows[i].class_id, ordinal: rows[i].roster_ordinal, wanted: move what }) }
+        }
+        if !stands.is_whole || !asks.is_empty() { duties.push(Duty { place, force: ships.forces[place], stands, asks: move asks }) }
+    }
+    duties
+}
+/// To work out a ship's organisation from what is known of it.
+priv fn Ships.sum_of(ships: Ships, vessel: u64) -> Option<Wanted> {
+    let .Some(place) = ships.vessels[vessel].place else { return .None }
+    let .Some(own) = ships.shelf[place.to_u64()].own else { return .None }
+    .Some(.Sum(own))
+}
+/// A ship stands at another place among those of its country.
+priv fn Ships.renumber(mut ships: Ships, vessel: u64, ordinal: u32) {
+    ships.vessels[vessel].ordinal = ordinal
+    if ships.vessels[vessel].place is .Some(place) { ships.shelf[place.to_u64()].row.roster_ordinal = ordinal }
+    ships.vessels[vessel].is_changed = true
+    ships.has_changed = true
+}
+
+/// Puts back what a job has read. Answers the ships that have to be worked out anew, because their task force adds something else now.
+priv fn Ships.take(mut ships: Ships, move done: DutyDone) -> Option<Duty> {
+    let DutyDone { place, force, is_new, answers } = move done
+    if force is .Some(read) { ships.forces[place] = read }
+    for answer in move answers {
+        let Answer { vessel, found } = move answer
+        ships.vessels[vessel].look = ships.look
+        match move found {
+            .Sum(value, own) => ships.put_sum(vessel, value, own)
+            .Read(body, is_changed) => ships.put(vessel, move body, is_changed)
+        }
+    }
+    if !is_new { return .None }
+    let now = ships.forces[place]
+    let asks: Vec<Ask> = []
+    for i in now.first..now.end {
+        let vessel = ships.vessels[i]
+        if vessel.look == ships.look { continue }
+        if ships.sum_of(i) is .Some(.Sum(own)) { asks.push(Ask { vessel: i, pointer: vessel.pointer, id: vessel.id, class_id: 0, ordinal: vessel.ordinal, wanted: .Sum(own) }) }
+    }
+    if asks.is_empty() { return .None }
+    .Some(Duty { place, force: now, stands: Stands { country: true, doctrine: true, land: true, weather: true, fleet: true, support: now.fields.influences_count == .Some(0), is_whole: true }, asks: move asks })
+}
+priv fn Ships.put_sum(mut ships: Ships, vessel: u64, value: i64, own: Option<engine.ship.OrganisationOperands>) {
+    let .Some(place) = ships.vessels[vessel].place else { return }
+    if own is .Some(brought) {
+        ships.shelf[place.to_u64()].own = .Some(brought)
+        ships.vessels[vessel].guard = brought.modifier_guard()
+    }
+    if ships.shelf[place.to_u64()].row.maximum_organisation == value { return }
+    ships.shelf[place.to_u64()].row.maximum_organisation = value
+    ships.vessels[vessel].is_changed = true
+    ships.has_changed = true
+}
+priv fn Ships.put(mut ships: Ships, vessel: u64, move body: Body, is_changed: bool) {
+    for design in body.ship.variants() { ships.remember(design) }
+    ships.vessels[vessel].learn(body)
+    ships.vessels[vessel].ordinal = body.row.roster_ordinal
+    if is_changed {
+        ships.vessels[vessel].is_changed = true
+        ships.has_changed = true
+    }
+    if ships.vessels[vessel].place is .Some(place) {
+        ships.shelf[place.to_u64()] = move body
+        return
+    }
+    let room: u32 = ships.shelf.len().to_u32()
+    if ships.free.is_empty() { ships.shelf.push(move body) } else {
+        room = ships.free[ships.free.len() - 1]
+        ships.free.truncate(ships.free.len() - 1)
+        ships.shelf[room.to_u64()] = move body
+    }
+    ships.vessels[vessel].place = .Some(room)
+}
+
+// ---- When the gate is open again ----
+
+fn told_row(row: engine.ship.ModelRow) -> record.tables.domains.presentation.ShipModelRow {
+    let hull: Option<record.tables.domains.presentation.HullVariantInputs> = .None
+    if row.hull_variant is .Some(own) {
+        hull = .Some(record.tables.domains.presentation.HullVariantInputs {
+            definition_index: own.definition_index
+            module_count: own.module_count
+            upgrade_level_sum: own.upgrade_level_sum
+            module_priority_sum: own.module_priority_sum
+            version: own.version
+            organisation_marker: own.organisation_marker
+        })
+    }
+    record.tables.domains.presentation.ShipModelRow {
+        ship: row.ship
+        variant: row.variant
+        hull_sprite: row.hull_sprite.clone()
+        fallback_sprite: row.fallback_sprite.clone()
+        model_number: row.model_number
+        formation_flags: row.formation_flags
+        counter: .Some(record.tables.domains.presentation.ShipCounterInputs {
+            roster_ordinal: row.roster_ordinal
+            definition_valid: row.definition_valid
+            carrier_air_base: row.carrier_air_base
+            maximum_strength: row.maximum_strength
+            anti_air_base: row.anti_air_base
+            maximum_organisation: row.maximum_organisation
+            positive_equipment_flags: row.positive_equipment_flags
+        })
+        subunit_index: .Value(row.subunit_index)
+        strike: .Value(record.rows.Nothing {})
+        hull_variant: .Value(hull)
+        has_criticals: .Value(row.has_criticals)
+        air_capacity_kind: .Value(row.air_capacity_kind)
+        naval_power: .Value(row.naval_power)
+    }
+}
+
+/// The gate is open again. When no ship changed it answers `.Same` and looks at none.
+pub fn Ships.tell(mut ships: Ships, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> needs { std.sys.Clock } {
+    let moment = stretch.at(.ShipModels, at.hour)
+    match std.mem.replace(mut ships.walked, Walked.NotYet) {
+        .NotYet => .NotRead
+        .Refused(why) => ships.keys.missed(.ShipModels, moment, at.is_forced, why)
+        .Read => times.timed(.ShipModels) { mut _more => ships.tell_rows(moment) }
+    }
+}
+priv fn Ships.tell_rows(mut ships: Ships, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> {
+    let gone = std.mem.replace(mut ships.gone, [])
+    let stands = ships.keys.stands(moment)
+    let rows: Vec<record.tables.domains.presentation.ShipModelRow> = []
+    let covers: Vec<collector.projection.Range> = Vec.from_fn(gone.len()) { i => collector.projection.Range.one(uint.U128.from_u64(gone[i])) }
+    if !stands { rows.reserve(ships.vessels.len()) }
+    if !stands || ships.has_changed {
+        for i in 0..ships.vessels.len() {
+            if stands && !ships.vessels[i].is_changed { continue }
+            ships.vessels[i].is_changed = false
+            covers.push(collector.projection.Range.one(uint.U128.from_u64(ships.vessels[i].id)))
+            if ships.vessels[i].place is .Some(place) { rows.push(told_row(ships.shelf[place.to_u64()].row)) }
+        }
+    }
+    ships.has_changed = false
+    if stands { ships.keys.tell(moment, covers, move rows) } else { ships.keys.tell_whole(moment, .Rows(rows.len()), move rows) }
+}
+pub fn Ships.missed(mut ships: Ships, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> {
+    ships.walked = .NotYet
+    ships.is_read = false
+    ships.keys.missed(.ShipModels, stretch.at(.ShipModels, at.hour), at.is_forced, why)
+}
+pub fn Ships.settled(mut ships: Ships) {
+    if ships.is_read { ships.since = ships.look }
+    ships.is_read = false
+}

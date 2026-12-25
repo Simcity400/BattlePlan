@@ -1,0 +1,247 @@
+/// Encoders, their passes, and sending what was recorded.
+namespace bgpu_c.any
+
+/// An encoder with the passes that are open, each beside its handle. There is never more than one, unless somebody makes a mistake.
+linear struct Recorder {
+    core: bgpu_core.CommandEncoder
+    device: u64
+    render: Vec<bgpu_core.RenderPass>
+    renders: Vec<u64>
+    compute: Vec<bgpu_core.ComputePass>
+    computes: Vec<u64>
+    /// The first thing that was asked for wrongly and that bgpu would take. `finish` says it, on whichever thread that is.
+    wrong: str
+}
+priv const RECORDERS: std.hot.BoxKey<Hand<Recorder>> = std.hot.box_key()
+
+fn Recorder.refuse(mut recorder: Recorder, call: str, why: str) { if recorder.wrong.is_empty() { recorder.wrong = "In $call\n  $why" } }
+
+/// Takes out the pass with this handle.
+priv fn Recorder.render_of(mut recorder: Recorder, pass: u64) -> bgpu_core.RenderPass fails { std.NotFound } {
+    let last = recorder.renders.len()
+    for i in 0..last {
+        if recorder.renders[i] != pass { continue }
+        recorder.renders.swap(i, last - 1)
+        recorder.render.swap(i, last - 1)
+        let _ = recorder.renders.pop()?
+        return recorder.render.pop_linear()?
+    }
+    fail std.NotFound {}
+}
+priv fn Recorder.compute_of(mut recorder: Recorder, pass: u64) -> bgpu_core.ComputePass fails { std.NotFound } {
+    let last = recorder.computes.len()
+    for i in 0..last {
+        if recorder.computes[i] != pass { continue }
+        recorder.computes.swap(i, last - 1)
+        recorder.compute.swap(i, last - 1)
+        let _ = recorder.computes.pop()?
+        return recorder.compute.pop_linear()?
+    }
+    fail std.NotFound {}
+}
+
+priv fn close_recorder(move recorder: Recorder) needs { Library } {
+    let Recorder { core, render, compute, .. } = move recorder
+    render.drain_with(|move pass: bgpu_core.RenderPass| { bgpu_core.RenderPass.close(move pass) })
+    compute.drain_with(|move pass: bgpu_core.ComputePass| { bgpu_core.ComputePass.close(move pass) })
+    bgpu_core.CommandEncoder.close(move core)
+}
+
+priv fn create_encoder(device: u64, ask: CNamed) -> u64 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let recorder = move Recorder {
+        core: core.create_command_encoder(ask.label.read()), device, render: Vec.new_linear<bgpu_core.RenderPass>(), renders: []
+        compute: Vec.new_linear<bgpu_core.ComputePass>(), computes: [], wrong: ""
+    }
+    boxed<Recorder>(RECORDERS, move recorder, |move r: Recorder| { close_recorder(move r) })
+}
+
+priv fn release_encoder(encoder: u64) needs { Library } {
+    match move let_go<Recorder>(encoder, RECORDERS) {
+        .Some(last) => close_recorder(move last)
+        .None => ()
+    }
+}
+
+priv fn finish(encoder: u64, ask: CNamed) -> u64 needs { Library } {
+    let label = ask.label.read()
+    let done = with<Recorder, (bgpu_core.RawId, u64, str)>(encoder, RECORDERS, |mut r: Recorder| -> (bgpu_core.RawId, u64, str) { (r.core.finish(label).raw(), r.device, r.wrong.clone()) })
+    let .Some((id, device, wrong)) = done else { return 0 }
+    // What bgpu refused is told before this.
+    if !wrong.is_empty() { let _ = with<Made, ()>(device, DEVICES, |mut m: Made| { m.faults.push((std.perf.thread_id(), wrong.clone())) }) }
+    placed(.Commands, device, id)
+}
+
+fn buffer_named(buffer: u64) -> bgpu_core.BufferId needs { Native } { bgpu_core.BufferId.from_raw(named(buffer, .Buffer)) }
+
+priv fn CTexelTexture.raw(place: CTexelTexture) -> bgpu_types.TexelCopyTextureInfo<bgpu_core.TextureId> needs { Native } {
+    let known = true
+    bgpu_types.TexelCopyTextureInfo {
+        texture: bgpu_core.TextureId.from_raw(named(place.texture, .Texture)), mip_level: place.mip
+        origin: bgpu_types.Origin3d { x: place.x, y: place.y, z: place.z }, aspect: aspect_of(place.aspect, mut known)
+    }
+}
+priv fn CBufferLayoutOfTexels.raw(layout: CBufferLayoutOfTexels) -> bgpu_types.TexelCopyBufferLayout {
+    bgpu_types.TexelCopyBufferLayout {
+        offset: layout.offset, bytes_per_row: if layout.row_bytes == ALL_ROWS { .None } else { .Some(layout.row_bytes) }
+        rows_per_image: if layout.rows == ALL_ROWS { .None } else { .Some(layout.rows) }
+    }
+}
+/// `WGPU_COPY_STRIDE_UNDEFINED`.
+priv const ALL_ROWS: u32 = 0xffff_ffff
+priv fn CTexelBuffer.raw(place: CTexelBuffer) -> bgpu_types.TexelCopyBufferInfo<bgpu_core.BufferId> needs { Native } {
+    bgpu_types.TexelCopyBufferInfo { buffer: buffer_named(place.buffer), layout: place.layout.raw() }
+}
+
+priv fn copy_buffer(encoder: u64, source: u64, from_: u64, target: u64, to: u64, size: u64) needs { Library } {
+    let (a, b) = (buffer_named(source), buffer_named(target))
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_buffer_to_buffer(a, from_, b, to, length_of(size)) })
+}
+priv fn copy_to_texture(encoder: u64, source: CTexelBuffer, target: CTexelTexture, size: Extent) needs { Library } {
+    let (a, b, all) = (source.raw(), target.raw(), size.raw())
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_buffer_to_texture(a, b, all) })
+}
+priv fn copy_to_buffer(encoder: u64, source: CTexelTexture, target: CTexelBuffer, size: Extent) needs { Library } {
+    let (a, b, all) = (source.raw(), target.raw(), size.raw())
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_texture_to_buffer(a, b, all) })
+}
+priv fn copy_texture(encoder: u64, source: CTexelTexture, target: CTexelTexture, size: Extent) needs { Library } {
+    let (a, b, all) = (source.raw(), target.raw(), size.raw())
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.copy_texture_to_texture(a, b, all) })
+}
+priv fn write_time(encoder: u64, set: u64, at: u32) needs { Library } {
+    let id = bgpu_core.QuerySetId.from_raw(named(set, .Queries))
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.write_timestamp(id, at) })
+}
+priv fn resolve(encoder: u64, set: u64, first: u32, count: u32, target: u64, to: u64) needs { Library } {
+    let (id, buffer) = (bgpu_core.QuerySetId.from_raw(named(set, .Queries)), buffer_named(target))
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| { r.core.resolve_query_set(id, first, count, buffer, to) })
+}
+
+/// How a pass begins with one part of its depth picture and ends with it. `ask` is what C wrote: how it loads, how it stores, and
+/// whether it only reads.
+priv fn channel_of<V: std.Copy>(ask: (u32, u32, u32), clear: V, mut known: bool) -> bgpu_core.PassChannel<V> {
+    let (load, store, only_reads) = ask
+    if only_reads != 0 { return bgpu_core.PassChannel<V> { read_only: true } }
+    if load == 0 || load > 2 || store == 0 || store > 2 { known = false }
+    bgpu_core.PassChannel<V> { load_op: .Some(if load == 2 { .Clear(.Some(clear)) } else { .Load }), store_op: .Some(store_of(store)) }
+}
+
+priv fn begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 needs { Library } {
+    let (known, colors): (bool, Vec<Option<bgpu_core.RenderPassColorAttachment>>) = (true, [])
+    for color in list_at<CColorAttachment>(ask.colors, ask.color_count) {
+        if color.load == 0 || color.load > 2 || color.store == 0 || color.store > 2 { known = false }
+        let clear = bgpu_types.Color { r: color.clear.r, g: color.clear.g, b: color.clear.b, a: color.clear.a }
+        colors.push(if color.view == 0 { .None } else { .Some(bgpu_core.RenderPassColorAttachment {
+            view: bgpu_core.TextureViewId.from_raw(named(color.view, .View)), depth_slice: if color.depth_slice == NO_DEPTH_SLICE { .None } else { .Some(color.depth_slice) }
+            resolve_target: if color.resolve == 0 { .None } else { .Some(bgpu_core.TextureViewId.from_raw(named(color.resolve, .View))) }
+            load: if color.load == 2 { .Clear(clear) } else { .Load }, store: store_of(color.store)
+        }) })
+    }
+    let depth: Option<bgpu_core.RenderPassDepthStencilAttachment> = .None
+    for d in list_at<CDepthAttachment>(ask.depth, 1) {
+        let deep = channel_of<f32>((d.depth_load, d.depth_store, d.depth_read_only), d.depth_clear, mut known)
+        let stencil = channel_of<u32>((d.stencil_load, d.stencil_store, d.stencil_read_only), d.stencil_clear, mut known)
+        depth = .Some(bgpu_core.RenderPassDepthStencilAttachment { view: bgpu_core.TextureViewId.from_raw(named(d.view, .View)), depth: deep, stencil })
+    }
+    let counted: Option<bgpu_core.QuerySetId> = if ask.occlusion == 0 { .None } else { .Some(bgpu_core.QuerySetId.from_raw(named(ask.occlusion, .Queries))) }
+    let (label, pass) = (ask.label.read(), Native.pass(encoder))
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| {
+        r.render.push_linear(r.core.begin_render_pass(bgpu_core.RenderPassDescriptor { label, color_attachments: colors, depth_stencil_attachment: depth, occlusion_query_set: counted }))
+        r.renders.push(pass)
+        if !known { r.refuse("CommandEncoder::begin_render_pass", "How it begins or ends with a picture names nothing") }
+    })
+    pass
+}
+
+priv fn begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 needs { Library } {
+    let (label, pass) = (ask.label.read(), Native.pass(encoder))
+    let _ = with<Recorder, ()>(encoder, RECORDERS, |mut r: Recorder| {
+        r.compute.push_linear(r.core.begin_compute_pass(bgpu_core.ComputePassDescriptor { label }))
+        r.computes.push(pass)
+    })
+    pass
+}
+
+/// Plays what was noted, and ends the pass. An encoder that is through already took the pass with it.
+priv fn end_render(pass: u64) needs { Library } {
+    let noted = noted_in(pass)
+    let _ = with<Recorder, ()>(Native.encoder_of(pass), RECORDERS, |mut r: Recorder| {
+        match move try { r.render_of(pass)? } {
+            .Ok(core) => {
+                play_render(mut core, noted, mut r)
+                core.end(mut r.core)
+                bgpu_core.RenderPass.close(move core)
+            }
+            .Err(_) => ()
+        }
+    })
+    let_go_of_needs(pass)
+}
+priv fn end_compute(pass: u64) needs { Library } {
+    let noted = noted_in(pass)
+    let _ = with<Recorder, ()>(Native.encoder_of(pass), RECORDERS, |mut r: Recorder| {
+        match move try { r.compute_of(pass)? } {
+            .Ok(core) => {
+                play_compute(mut core, noted)
+                core.end(mut r.core)
+                bgpu_core.ComputePass.close(move core)
+            }
+            .Err(_) => ()
+        }
+    })
+    let_go_of_needs(pass)
+}
+
+priv fn let_go_of_needs(pass: u64) needs { Library } {
+    let found: [u64; 5] = [0; 5]
+    while Native.unneeded(pass, mut found) != 0 { give_back(found) }
+}
+
+/// The handle goes. A pass that nobody ended stays with its encoder, which is of no use then.
+priv fn release_pass(pass: u64) needs { Library } {
+    let_go_of_needs(pass)
+    Native.pass_ends(pass)
+}
+
+priv fn write_buffer(queue: u64, buffer: u64, offset: u64, data: [u8]) needs { Library } {
+    let .Some(core) = device_at(queue) else { return }
+    core.write_buffer(buffer_named(buffer), offset, data)
+    bgpu_core.Device.close(move core)
+}
+
+priv fn write_texture(queue: u64, target: CTexelTexture, data: [u8], layout: CBufferLayoutOfTexels, size: Extent) needs { Library } {
+    let .Some(core) = device_at(queue) else { return }
+    core.write_texture(target.raw(), data, layout.raw(), size.raw())
+    bgpu_core.Device.close(move core)
+}
+
+/// The commands' handles stay with the caller, who releases each.
+priv fn submit(queue: u64, commands: [u64]) -> u64 needs { Library } {
+    let ids: Vec<bgpu_core.CommandBufferId> = Vec.with_capacity(commands.len())
+    for one in commands { ids.push(bgpu_core.CommandBufferId.from_raw(named(one, .Commands))) }
+    let .Some(core) = device_at(queue) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    core.submit(ids) ?? 0
+}
+
+@export("wgpuQueueWriteBuffer") pub fn c_write_buffer(queue: u64, buffer: u64, offset: u64, data: [u8]) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueWriteBuffer", || write_buffer(queue, buffer, offset, data)) } } }
+@export("wgpuQueueWriteTexture") pub fn c_write_texture(queue: u64, target: CTexelTexture, data: [u8], layout: CBufferLayoutOfTexels, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueWriteTexture", || write_texture(queue, target, data, layout, size)) } } }
+@export("wgpuQueueSubmitForIndex") pub fn c_submit(queue: u64, count: std.ffi.CSize, commands: u64) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuQueueSubmitForIndex", || submit(queue, list_at<u64>(commands, count.to_u64()))) } } }
+@export("wgpuCommandBufferRelease") pub fn c_release_commands(commands: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandBufferRelease", || release(commands, .Commands)) } } }
+@export("wgpuDeviceCreateCommandEncoder") pub fn c_create_encoder(device: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateCommandEncoder", || create_encoder(device, ask)) } } }
+@export("wgpuCommandEncoderRelease") pub fn c_release_encoder(encoder: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderRelease", || release_encoder(encoder)) } } }
+@export("wgpuCommandEncoderFinish") pub fn c_finish(encoder: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderFinish", || finish(encoder, ask)) } } }
+@export("wgpuCommandEncoderCopyBufferToBuffer") pub fn c_copy_buffer(encoder: u64, source: u64, from_: u64, target: u64, to: u64, size: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderCopyBufferToBuffer", || copy_buffer(encoder, source, from_, target, to, size)) } } }
+@export("wgpuCommandEncoderCopyBufferToTexture") pub fn c_copy_to_texture(encoder: u64, source: CTexelBuffer, target: CTexelTexture, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderCopyBufferToTexture", || copy_to_texture(encoder, source, target, size)) } } }
+@export("wgpuCommandEncoderCopyTextureToBuffer") pub fn c_copy_to_buffer(encoder: u64, source: CTexelTexture, target: CTexelBuffer, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderCopyTextureToBuffer", || copy_to_buffer(encoder, source, target, size)) } } }
+@export("wgpuCommandEncoderCopyTextureToTexture") pub fn c_copy_texture(encoder: u64, source: CTexelTexture, target: CTexelTexture, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderCopyTextureToTexture", || copy_texture(encoder, source, target, size)) } } }
+@export("wgpuCommandEncoderWriteTimestamp") pub fn c_write_time(encoder: u64, set: u64, at: u32) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderWriteTimestamp", || write_time(encoder, set, at)) } } }
+@export("wgpuCommandEncoderResolveQuerySet") pub fn c_resolve(encoder: u64, set: u64, first: u32, count: u32, target: u64, to: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderResolveQuerySet", || resolve(encoder, set, first, count, target, to)) } } }
+@export("wgpuCommandEncoderBeginRenderPass") pub fn c_begin_render(encoder: u64, ask: CRenderPassDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderBeginRenderPass", || begin_render(encoder, ask)) } } }
+@export("wgpuRenderPassEncoderEnd") pub fn c_end_render(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuRenderPassEncoderEnd", || end_render(pass)) } } }
+@export("wgpuRenderPassEncoderRelease") pub fn c_release_render(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuRenderPassEncoderRelease", || release_pass(pass)) } } }
+@export("wgpuCommandEncoderBeginComputePass") pub fn c_begin_compute(encoder: u64, ask: CComputePassDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderBeginComputePass", || begin_compute(encoder, ask)) } } }
+@export("wgpuComputePassEncoderEnd") pub fn c_end_compute(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuComputePassEncoderEnd", || end_compute(pass)) } } }
+@export("wgpuComputePassEncoderRelease") pub fn c_release_compute(pass: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuComputePassEncoderRelease", || release_pass(pass)) } } }

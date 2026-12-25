@@ -1,0 +1,36 @@
+namespace collector.workers.owners
+
+/// Whose number stands first in the keys of a table that is read owner by owner.
+@derive(Copy, Eq)
+pub enum OwnerKind { Country, CanonicalSlot, State }
+
+/// Tables that one `Selection` decides about.
+pub struct Sliced { pub name: str, pub owner: OwnerKind, pub tables: Vec<record.tables.Table> }
+
+/// All of them, as in Rust (`FAMILIES`). Whoever writes the recording asks here which tables of an hour hold only some owners.
+pub fn sliced() -> Vec<Sliced> {
+    [
+        Sliced { name: "research", owner: .Country, tables: [.ResearchInputs, .ResearchAppliedBonuses, .ResearchModifiers] }
+        Sliced { name: "technologies", owner: .Country, tables: [.ResearchTechnologies, .TechnologyDefinitions] }
+        Sliced { name: "raid_launch", owner: .CanonicalSlot, tables: [.RaidAirSites] }
+        Sliced { name: "raid_state", owner: .State, tables: [.StateResourceInputs, .StateResources, .StateDynamicModifiers, .StateCores] }
+        Sliced { name: "raid_country_buildings", owner: .Country, tables: [.CountryBuildingResources] }
+        Sliced { name: "relations", owner: .Country, tables: [.RelationOpinions, .RelationTuples] }
+        Sliced { name: "stability", owner: .Country, tables: [.CountryStabilityInputs, .CountryStabilityLines] }
+        Sliced { name: "air_relations", owner: .CanonicalSlot, tables: [.AirCountryRelations] }
+        Sliced { name: "air_histories", owner: .CanonicalSlot, tables: [.AirNavalPatrolHistories] }
+        Sliced { name: "naval_missions", owner: .Country, tables: [.NavalMissionCountries, .NavalMissionCommanders] }
+        Sliced { name: "combat_log", owner: .Country, tables: [.CombatLogEquipment] }
+        Sliced { name: "supply_trains", owner: .Country, tables: [.SupplyNodes, .TrainInventory] }
+        Sliced { name: "available_advisors", owner: .Country, tables: [.AvailableAdvisors] }
+        Sliced { name: "focus", owner: .Country, tables: [.Focus, .CompletedFocuses] }
+        Sliced { name: "projects", owner: .Country, tables: [.Projects, .ProjectHistory] }
+        Sliced { name: "trade_routes", owner: .Country, tables: [.TradeRoutes] }
+    ]
+}
+/// The place in `sliced` of a table's selection, or `.None` for one that is read whole.
+pub fn sliced_of(table: record.tables.Table) -> Option<u64> {
+    let all = sliced()
+    for i in 0..all.len() { if all[i].tables.contains(table) { return .Some(i) } }
+    .None
+}

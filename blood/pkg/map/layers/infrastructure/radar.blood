@@ -1,0 +1,9 @@
+/// The radar layer. Unit M14 writes it.
+namespace map.layers.infrastructure
+
+/// What it makes of an hour.
+pub struct Radar {}
+
+pub fn Radar.nothing() -> Radar { Radar {} }
+
+pub fn Radar.build(mut out: Radar, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
