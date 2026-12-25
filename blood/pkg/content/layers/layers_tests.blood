@@ -658,6 +658,8 @@ test "external names from a recording, mod descriptor or archive cannot leave th
         }
         // Recording Builtin / AboveMods layer id must never escape game_dir or accept unsafe names.
         for bad in ["../secret.txt", "C:x", "\\\\server\\x", "a/../../secret.txt", "a\0b", "foo."] {
+            // Only Windows drops the last dot and would open another file.
+            if bad == "foo." && !(std.os.target() is .Windows) { continue }
             for role in [LayerRole.Builtin, LayerRole.AboveMods] {
                 let wanted = Wanted { role, id: bad.clone(), replace_paths: [], dlc_name: .None, withheld: .None, at: .None, recorded: RecordedLayer { hash: [0u8; 32], archive: false, pack: [0u8; 32] } }
                 let seen = Seen.new()
