@@ -97,12 +97,24 @@ priv fn icons_with(given: DivisionGiven, around: Around, sheets: script.texts.su
 /// The types of equipment that the units of a template need, each once, in the order in which they are met.
 priv fn needed_kinds(frame: record.derive.Frame, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout) -> Result<Vec<str>, str> {
     let is_recorded = frame.is_complete(.SubunitDesigns)
-    let kinds: Vec<str> = []
-    for unit in facts.land.grouped(layout) {
-        let known: Option<view KnownUnit> = if is_recorded { around.units.find(Unit { token: unit.token, local: unit.local }) } else { .None }
-        let wanted = if known is .Some(held) { spelled_kinds(frame, held.wants)? } else { authored_kinds(frame, sheets, around.template.locals_of, unit)? }
-        for kind in wanted { if !kinds.any({ one => std.text.eq_ignore_ascii_case(one, kind) }) { kinds.push(kind.clone()) } }
+    let units = facts.land.grouped(layout)
+    let wanted: Vec<Vec<str>> = []
+    // The places of those that the hour does not tell.
+    let lacking: Vec<u64> = []
+    for at in 0..units.len() {
+        let known: Option<view KnownUnit> = if is_recorded { around.units.find(Unit { token: units[at].token, local: units[at].local }) } else { .None }
+        if known is .Some(held) { wanted.push(spelled_kinds(frame, held.wants)?) } else {
+            wanted.push([])
+            lacking.push(at)
+        }
     }
+    if !lacking.is_empty() {
+        let rest: Vec<record.tables.base.TemplateSubunit> = [units[at] for at in lacking]
+        let found = authored_kinds(frame, sheets, around.template.locals_of, rest)?
+        for which in 0..lacking.len() { wanted[lacking[which]] = found[which].clone() }
+    }
+    let kinds: Vec<str> = []
+    for own in wanted { for kind in own { if !kinds.any({ one => std.text.eq_ignore_ascii_case(one, kind) }) { kinds.push(kind.clone()) } } }
     .Ok(kinds)
 }
 priv fn spelled_kinds(frame: record.derive.Frame, kinds: [u32]) -> Result<Vec<str>, str> {
@@ -113,18 +125,25 @@ priv fn spelled_kinds(frame: record.derive.Frame, kinds: [u32]) -> Result<Vec<st
     }
     .Ok(words)
 }
-/// What the files say that a unit needs, where the hour does not.
-priv fn authored_kinds(frame: record.derive.Frame, sheets: script.texts.sub_units.Content, country: u32, unit: record.tables.base.TemplateSubunit) -> Result<Vec<str>, str> {
+/// What the files say that each of some units needs, where the hour does not. All at once, because `sources` goes through what every country has changed.
+priv fn authored_kinds(frame: record.derive.Frame, sheets: script.texts.sub_units.Content, country: u32, units: [record.tables.base.TemplateSubunit]) -> Result<Vec<Vec<str>>, str> {
     let links = match (try record.derive.Links.read(frame)) { .Ok(own) => own, .Err(refused) => return .Err("$NO_RESOURCES: ${refused.why}") }
     let sources = match (try script.texts.sub_units.Sources.read(frame, links)) { .Ok(own) => own, .Err(refused) => return .Err("$NO_RESOURCES: ${refused.why}") }
-    let .Some(key) = map.windows.host.word_of(frame, unit.token) else { return .Err("Lexical tokens do not spell sub-unit token ${unit.token}") }
-    let .Some(subunit) = sheets.subunit(key) else { return .Err("$NO_RESOURCES: sub-unit $key is not defined in the recorded mod stack") }
-    let identity: script.texts.sub_units.Definition = .Global(unit.token)
-    if unit.local != 0 {
-        let .Some(slot) = links.slot(country) else { return .Err("$NO_RESOURCES: the template's country has no recorded country link") }
-        identity = .Local { country: slot, token: unit.token }
+    let all: Vec<Vec<str>> = []
+    for unit in units {
+        let .Some(key) = map.windows.host.word_of(frame, unit.token) else { return .Err("Lexical tokens do not spell sub-unit token ${unit.token}") }
+        let .Some(subunit) = sheets.subunit(key) else { return .Err("$NO_RESOURCES: sub-unit $key is not defined in the recorded mod stack") }
+        let identity: script.texts.sub_units.Definition = .Global(unit.token)
+        if unit.local != 0 {
+            let .Some(slot) = links.slot(country) else { return .Err("$NO_RESOURCES: the template's country has no recorded country link") }
+            identity = .Local { country: slot, token: unit.token }
+        }
+        match (try sheets.requirements(identity, subunit, sources)) {
+            .Ok(own) => all.push([need.0.clone() for need in own])
+            .Err(refused) => return .Err("$NO_RESOURCES: ${refused.why}")
+        }
     }
-    match (try sheets.requirements(identity, subunit, sources)) { .Ok(own) => .Ok([need.0.clone() for need in own]), .Err(refused) => .Err("$NO_RESOURCES: ${refused.why}") }
+    .Ok(all)
 }
 priv fn resource_icons(kinds: [str], equipment: content.names.equipment.Database, designs: map.windows.equipment.DesignFiles) -> Result<str, str> {
     let .Ok(resources) = designs.resources else { return .Err(NO_RESOURCES) }

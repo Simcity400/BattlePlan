@@ -250,7 +250,10 @@ fn Edit.plain_layout(edit: Edit, recorded: record.tables.base.TemplateLayout) ->
 
 /// Whether the grids hold as many squares as they say, so that whoever walks through them stays inside.
 fn is_whole(layout: record.tables.base.TemplateLayout) -> bool { holds_all(layout.regiments) && holds_all(layout.support) && holds_all(layout.regimental_support) }
-priv fn holds_all(grid: record.tables.base.TemplateGrid) -> bool { grid.columns.to_u64() * grid.rows.to_u64() == grid.cells.len() }
+/// The recorder has sixteen bits for each of the two numbers. A damaged grid of no rows could otherwise say four thousand million columns, and whoever
+/// walks through them would never come back.
+priv const MOST_ACROSS: u32 = 0xffff
+priv fn holds_all(grid: record.tables.base.TemplateGrid) -> bool { grid.columns <= MOST_ACROSS && grid.rows <= MOST_ACROSS && grid.columns.to_u64() * grid.rows.to_u64() == grid.cells.len() }
 
 fn grid_of(layout: record.tables.base.TemplateLayout, kind: u8) -> Option<view record.tables.base.TemplateGrid> from { layout } {
     if kind == LINE { .Some(layout.regiments) } else if kind == SUPPORT { .Some(layout.support) } else if kind == REGIMENTAL { .Some(layout.regimental_support) } else { .None }

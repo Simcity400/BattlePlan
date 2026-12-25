@@ -33,7 +33,7 @@ struct Editing {
     /// The designs that it forbids now.
     excluded: Vec<u64>
     limits: Limits
-    /// The units that a choice may offer, or why none can be.
+    /// The units that the open choice may offer, or why none can be. Empty while none is open: every one of them has to be spelled.
     listed: Result<Vec<Listed>, str>
     /// Whether the files' units come to what was recorded of manpower, training time and command power, so that they can be asked for a changed template.
     is_sure: [bool; 3]
@@ -42,7 +42,8 @@ struct Editing {
 /// `recorded`: the template's own layout. Only at an hour whose tables are whole.
 fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base.TemplateLayout, designer: facts.land.Designer, edit: Edit, view_: map.windows.host.WindowView) -> Editing from { given, around, recorded } needs { facts.kit.Content } {
     let editing = Editing {
-        given, around, recorded, excluded: excluded_now(edit, around.template), limits: limits_of(around, recorded, view_.is_draft), listed: offered(given, around, designer, view_.unlocked_only), is_sure: [false, false, false], rules: cost_rules()
+        given, around, recorded, excluded: excluded_now(edit, around.template), limits: limits_of(around, recorded, view_.is_draft)
+        listed: if edit.open is .Some(_) { offered(given, around, designer, view_.unlocked_only) } else { .Ok([]) }, is_sure: [false, false, false], rules: cost_rules()
     }
     if editing.content_totals(recorded) is .Some(totals) && around.template.settings is .Ok(settings) {
         editing.is_sure = [totals[MANPOWER] == settings.total_manpower.to_i64(), totals[TRAINING] == settings.training_time.to_i64(), totals[COMMAND_POWER] == settings.command_power_cost]
