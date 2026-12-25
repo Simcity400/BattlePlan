@@ -104,7 +104,7 @@ fn PortWindows.renew(mut ports: PortWindows) {
 fn PortWindows.is_running(ports: PortWindows) -> bool { ports.are_tiles_running || ports.view_.is_running() }
 
 /// Whether the picture has counters of ships at all, at sea or in port.
-fn shows_ships(made: map.layers.counters.Made, defines: map.counters.land.CounterDefines, mode: map.modes.Visibility, camera: map.base.Camera) -> bool {
+fn has_ship_counters(made: map.layers.counters.Made, defines: map.counters.land.CounterDefines, mode: map.modes.Visibility, camera: map.base.Camera) -> bool {
     map.counters.land.shows_units(defines, mode, camera, if made.countries is .Some(countries) { countries.at_peace_conference } else { false })
 }
 
@@ -113,7 +113,7 @@ priv fn PortWindows.lay_out(mut ports: PortWindows, now: Picture, made: map.laye
     let mode = now.options.mode.shows()
     let is_shown = mode.province_icons && map.counters.land.is_near(now.camera, defines.naval_base_cutoff)
     // A mode without counters of units, as that of resources, shows the bases but no ships in them.
-    let shows_ports = now.options.overlay.ports && shows_ships(made, defines, mode, now.camera)
+    let shows_ports = now.options.overlay.ports && has_ship_counters(made, defines, mode, now.camera)
     let forces: Option<view SeaForces> = if shows_ports { made.naval_forces } else { .None }
     // Without the list of bases nobody knows which provinces have one, and so none has a window, also where nobody asks for the ships in them.
     let is_cut = made.naval_forces is .Some(own) && !own.are_bases_whole
