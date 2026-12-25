@@ -189,9 +189,9 @@ fn projects_detail(listed: [ListedProject], building: str, repairs: bool) -> Opt
     let has_factories = found.any({ own => is_known_figure(listed[own.0].cells[FACTORIES_HEAD - 1]) })
     let heads: Vec<str> = [PROJECT_HEADS[at].clone() for at in 0..PROJECT_HEADS.len() if has_factories || at != FACTORIES_HEAD]
     let rows: Vec<widget.breakdown.DetailRow> = []
-    for (at, amount) in found {
-        let own: view ListedProject = listed[at]
-        let cells: Vec<widget.breakdown.DetailCell> = [own.cells[0].clone(), .Amount(amount.clone())]
+    for one in found {
+        let own: view ListedProject = listed[one.0]
+        let cells: Vec<widget.breakdown.DetailCell> = [own.cells[0].clone(), .Amount(one.1.clone())]
         for next in 1..own.cells.len() { if has_factories || next != FACTORIES_HEAD - 1 { cells.push(own.cells[next].clone()) } }
         rows.push(widget.breakdown.DetailRow { key: value.RowKey.of("${own.born}-${own.id}"), cells })
     }

@@ -123,11 +123,6 @@ fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut tar
     let lacking: Option<str> = .None
     let at = first
     while at < targets[0].designs.len() && targets[0].designs[at].archetype == token {
-        let one = targets[0].designs[at].clone()
-        at += 1
-        let .Ok(.Some(own)) = facts.shared.spelling(tables, one.equipment) else { lacking = .Some(unknown.clone()); continue }
-        let answered = facts.kit.Content.equipment_reworkable(own, .Design { parent: one.parent.told(), shared_ship_root: one.shared_hull.told(), domestic: one.domestic.told() })
-        match answered {
         let one = targets[0].designs[at]
         at += 1
         let .Ok(.Some(own)) = facts.shared.spelling(tables, one.equipment) else { lacking = .Some(unknown.clone()); continue }

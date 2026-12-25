@@ -290,7 +290,7 @@ fn factory_spending(options: views.shared.Options, on: views.shared.Ground, form
     let is_both = branch == BOTH_BRANCHES
     let look = views.shared.BreakdownLook {
         title: FACTORY_TITLE.clone(), label: "Used", unit: .Some("IC"), scope: .Country { choose: FACTORY_CHOOSE.clone(), none: "The recording holds no military factory IC for" }
-        nothing: "No Military Factory IC", form, basis: "${options.country(views.shared.COUNTRY) ?? ""}:$branch:$counts", hierarchy: branch
+        nothing: "No Military Factory IC", form, basis: "${options.country(views.shared.COUNTRY) ?? ""}:$branch:$counts", hierarchy: branch.clone()
     }
     let (start, air_start): (Option<u64>, Option<u64>) = if range_start(options) is .None { (.None, .None) } else if is_both { (.Some(4), .Some(5)) } else { (.Some(3), .None) }
     let first = tree_since(on, options, look, 0, start, facts.production.SPENT_IC, mut work)?
