@@ -1,0 +1,275 @@
+/// Types that are read from JSON and written to it as serde's derived code does it in the Rust app: the same bytes, the same texts
+/// taken, and the others refused with the same words and places. `@derive(game.json.Serde)` writes it for a struct or an enum.
+///
+/// | Rust | here |
+/// |---|---|
+/// | `#[serde(default)]` on a field | `default: true`; the field then holds what `blank` put there |
+/// | `impl Default`, `default = "f"` | `blank: Type.usual` on the type, a function that gives the whole value |
+/// | `#[serde(default)]` on a struct | `default: true` on the struct |
+/// | `skip_serializing_if` | `leave_out: true`: what `is_empty` is not written |
+/// | `#[serde(skip)]` | `skip: true`; a case with it is never read, and writing one is a mistake of the program |
+/// | a case with named fields | a case that holds a struct, with `fields: true` |
+/// | `struct Id(String)` | a struct of one field, with `transparent: true` |
+/// | `BTreeMap`, `BTreeSet`, `usize`, `PathBuf` | `std.BTreeMap`, `std.BTreeSet`, `u64`, a type of one's own |
+namespace game.json
+
+pub struct SerdeAttrs {
+    pub rename_all: str = ""
+    pub rename: str = ""
+    /// On a case: the one that `blank` gives. Without it that is the first.
+    pub default: bool = false
+    pub leave_out: bool = false
+    pub skip: bool = false
+    /// `deny_unknown_fields`.
+    pub deny: bool = false
+    pub fields: bool = false
+    pub transparent: bool = false
+}
+
+/// The fields of a struct as the reader sees them, a bit for each, the lowest for the first. `lacks`: it may be left out.
+/// `nullable`: it may be left out of an object, not of a list.
+@derive(Copy)
+pub struct Shape { pub count: u64, pub lacks: u64, pub nullable: u64, pub deny: bool }
+
+@deriver(game.json.derive_serde, attrs: game.json.SerdeAttrs, uses: [
+    game.json.Shape, game.json.slot, game.json.is_called, game.json.read_fields, game.json.put_field, game.json.push_text, game.json.Case, game.json.open_case,
+    game.json.unit_case, game.json.held_case, game.json.fields_case, game.json.open_items, game.json.read_item, game.json.close_items,
+    game.json.no_case, game.json.no_shape, game.json.no_field,
+])
+pub trait Serde {
+    fn read(mut r: Reader, bytes: [u8]) -> Self from {} fails { Unread }
+    fn write(x: Self, mut out: str)
+    /// Rust's `Default`, or any value where Rust has none.
+    fn blank() -> Self
+    fn is_nullable() -> bool { false }
+    fn is_empty(x: Self) -> bool { false }
+    /// For structs: their fields, the place of the one with a name (their count if there is none), its name, and reading it.
+    fn shape() -> Shape { no_shape() }
+    fn place_of_field(name: [u8]) -> u64 { 0 }
+    fn name_of_field(at: u64) -> str from {} { "" }
+    fn take(mut x: Self, at: u64, mut r: Reader, bytes: [u8]) fails { Unread } { no_field() }
+}
+/// What can name the members of an object.
+pub trait Key {
+    fn read_key(mut r: Reader, bytes: [u8]) -> Self from {} fails { Unread }
+    fn write_key(x: Self, mut out: str)
+}
+
+/// `serde_json::from_slice`.
+pub fn from_bytes<T: Serde>(bytes: [u8]) -> T fails { Unread } {
+    let r = Reader.new()
+    let x: T = Serde.read<T>(mut r, bytes)?
+    r.end(bytes)?
+    x
+}
+/// `serde_json::from_value`. The value comes from `read` or from `object` and its neighbours, so its keys are in order.
+pub fn from_value<T: Serde>(value: std.json.Value) -> T fails { Unread } {
+    let text = std.json.encode(value)
+    let r = Reader.of_value()
+    Serde.read<T>(mut r, text)?
+}
+/// `serde_json::to_string`.
+pub fn to_text<T: Serde>(x: T) -> str {
+    let out = ""
+    Serde.write<T>(x, mut out)
+    out
+}
+/// `serde_json::to_value`.
+pub fn to_value<T: Serde>(x: T) -> std.json.Value { read(to_text(x)) catch { Unread { .. } => std.json.Value.Null } }
+/// `serde_json::to_vec_pretty`.
+pub fn to_pretty<T: Serde>(x: T) -> str {
+    let text = to_text(x)
+    // Our own text is always JSON.
+    std.json.format_pretty(text) catch { std.json.Bad { .. } => text }
+}
+
+pub fn push_text(mut out: str, text: str) { out.push(text) }
+/// `name` is written as it is, with its quotes and the colon.
+pub fn put_field<T: Serde>(mut out: str, name: str, x: T, leave_out: bool) {
+    if leave_out && Serde.is_empty<T>(x) { return }
+    if !out.ends_with("{") { out.push(",") }
+    out.push(name)
+    Serde.write<T>(x, mut out)
+}
+pub fn no_case<T>() -> T { assert false; no_case<T>() }
+pub fn no_shape() -> Shape { Shape { count: 0, lacks: 0, nullable: 0, deny: false } }
+/// The bit of a field, if it `is` so.
+pub fn slot(at: u64, is: bool) -> u64 { if is { 1u64 << at.to_u32() } else { 0 } }
+pub fn is_called(name: [u8], wanted: str) -> bool {
+    if name.len() != wanted.len() { return false }
+    for i in 0..name.len() { if name[i] != wanted.byte(i) { return false } }
+    true
+}
+pub fn no_field() { assert false }
+
+/// serde gives a refusal without a place the one where the object around it ends, when it ends there.
+fn Reader.place_in_object(mut r: Reader, bytes: [u8], unread: Unread) -> Unread {
+    if unread.line != 0 { return unread.clone() }
+    if r.next(bytes) == .Some('}') { r.refusal_at_next(bytes, unread.why) } else { r.refusal(bytes, unread.why) }
+}
+/// The same for a list, whose next comma it passes.
+fn Reader.place_in_list(mut r: Reader, bytes: [u8], unread: Unread) -> Unread {
+    if unread.line != 0 { return unread.clone() }
+    let next = r.next(bytes)
+    if next == .Some(']') { return r.refusal_at_next(bytes, unread.why) }
+    if next == .Some(',') {
+        r.at += 1
+        let _ = r.next(bytes)
+    }
+    r.refusal(bytes, unread.why)
+}
+/// The end of a list of which nobody wants more. `passed` items have been read.
+fn Reader.end_list(mut r: Reader, bytes: [u8], passed: u64) fails { Unread } {
+    let next = r.next(bytes)
+    if next == .Some(']') {
+        r.leave()
+        return
+    }
+    if next is .None { fail r.refusal_at_next(bytes, "EOF while parsing a list") }
+    if r.is_value {
+        let (count, first) = (passed, passed == 0)
+        while r.another(bytes, mut first)? {
+            r.pass(bytes)?
+            count += 1
+        }
+        fail Unread { why: "invalid length $count, expected fewer elements in array" }
+    }
+    let why = "trailing characters"
+    if next == .Some(',') {
+        r.at += 1
+        if r.next(bytes) == .Some(']') { why = "trailing comma" }
+    }
+    fail r.refusal_at_next(bytes, why)
+}
+
+/// The fields of a struct, or of a case with fields of its own. `what` is what serde calls it.
+pub fn read_fields<T: Serde>(mut r: Reader, bytes: [u8], what: str) -> T fails { Unread } {
+    let shape = Serde.shape<T>()
+    let is_case = r.is_value && what.starts_with("struct variant ")
+    let mark = r.begin(bytes)?
+    if mark != '{' && (mark != '[' || is_case) { fail r.unexpected(bytes, if is_case { "struct variant" } else { what }) }
+    r.enter(bytes)?
+    let x: T = Serde.blank<T>()
+    let count = shape.count
+    let first = true
+    if mark == '[' {
+        let passed: u64 = 0
+        for i in 0..count {
+            if !r.another(bytes, mut first)? { break }
+            Serde.take<T>(mut x, i, mut r, bytes) catch { unread => fail r.place_in_list(bytes, unread) }
+            passed += 1
+        }
+        for i in passed..count {
+            if shape.lacks & slot(i, true) == 0 { fail r.place_in_list(bytes, Unread { why: "invalid length $i, expected $what with $count element${if count == 1 { "" } else { "s" }}" }) }
+        }
+        r.end_list(bytes, passed)?
+        return x
+    }
+    let met: u64 = 0
+    while r.before_key(bytes, mut first)? {
+        let from = r.at
+        let at = if r.plain(bytes) is .Some(name) { Serde.place_of_field<T>(name) } else {
+            let spelled = r.quoted(bytes)?
+            Serde.place_of_field<T>(spelled)
+        }
+        if at == count {
+            if shape.deny {
+                let names: Vec<str> = [Serde.name_of_field<T>(i).clone() for i in 0..count]
+                fail r.refusal(bytes, "unknown field `${r.passed(bytes, from)?}`, expected ${one_of(names)}")
+            }
+            r.colon(bytes)?
+            r.pass(bytes)?
+            continue
+        }
+        if met & slot(at, true) != 0 { fail r.place_in_object(bytes, Unread { why: "duplicate field `${Serde.name_of_field<T>(at)}`" }) }
+        met |= slot(at, true)
+        r.colon(bytes)?
+        Serde.take<T>(mut x, at, mut r, bytes) catch { unread => fail r.place_in_object(bytes, unread) }
+    }
+    r.leave()
+    let there = met | shape.lacks
+    for i in 0..count {
+        if there & slot(i, true) != 0 { continue }
+        if shape.nullable & slot(i, true) == 0 { fail r.refusal(bytes, "missing field `${Serde.name_of_field<T>(i)}`") }
+        // Nothing, whatever `blank` put there.
+        let absent = Reader.of_value()
+        Serde.take<T>(mut x, i, mut absent, "null")?
+    }
+    x
+}
+
+/// The case that a text names, by its place, and whether its value follows.
+@derive(Copy)
+pub struct Case { pub at: u64, pub holds: bool }
+
+pub fn open_case(mut r: Reader, bytes: [u8], names: [str]) -> Case fails { Unread } {
+    let mark = r.begin(bytes)?
+    if mark == '"' { return Case { at: r.one(bytes, names)?, holds: false } }
+    if mark != '{' {
+        if r.is_value { fail r.unexpected(bytes, "string or map") }
+        fail r.refusal_at_next(bytes, "expected value")
+    }
+    if r.is_value && r.members_ahead(bytes)? != 1 { fail Unread { why: "invalid value: map, expected map with a single key" } }
+    r.enter(bytes)?
+    if r.begin(bytes)? != '"' { fail r.unexpected(bytes, "variant identifier") }
+    let at = r.one(bytes, names)?
+    r.colon(bytes)?
+    Case { at, holds: true }
+}
+/// How many members the object that comes next has.
+priv fn Reader.members_ahead(r: Reader, bytes: [u8]) -> u64 fails { Unread } {
+    let ahead = r.clone()
+    ahead.enter(bytes)?
+    let (count, first): (u64, bool) = (0, true)
+    while ahead.key(bytes, mut first)? is .Some(_) {
+        ahead.colon(bytes)?
+        ahead.pass(bytes)?
+        count += 1
+    }
+    count
+}
+priv fn close_case(mut r: Reader, bytes: [u8]) fails { Unread } {
+    let .Some(end) = r.next(bytes) else { fail r.refusal(bytes, "EOF while parsing an object") }
+    if end != '}' { fail r.refusal(bytes, "expected value") }
+    r.leave()
+}
+priv fn check_held(found: Case, wanted: str) fails { Unread } { if !found.holds { fail Unread { why: "invalid type: unit variant, expected $wanted" } } }
+
+pub fn unit_case(found: Case, mut r: Reader, bytes: [u8]) fails { Unread } {
+    if !found.holds { return }
+    if r.begin(bytes)? != 'n' { fail r.unexpected(bytes, "unit") }
+    r.word(bytes, "null")?
+    close_case(mut r, bytes)?
+}
+pub fn held_case<T: Serde>(found: Case, mut r: Reader, bytes: [u8]) -> T fails { Unread } {
+    check_held(found, "newtype variant")?
+    let x: T = Serde.read<T>(mut r, bytes)?
+    close_case(mut r, bytes)?
+    x
+}
+pub fn fields_case<T: Serde>(found: Case, mut r: Reader, bytes: [u8], what: str) -> T fails { Unread } {
+    check_held(found, "struct variant")?
+    let x: T = read_fields<T>(mut r, bytes, what)?
+    close_case(mut r, bytes)?
+    x
+}
+/// A case that holds several values, a pair or an array: `open_items`, `read_item` for each, `close_items`.
+pub fn open_items(found: Case, mut r: Reader, bytes: [u8], what: str) fails { Unread } {
+    let is_case = what.starts_with("tuple variant ")
+    if is_case { check_held(found, "tuple variant")? }
+    if r.begin(bytes)? != '[' { fail r.unexpected(bytes, if r.is_value && is_case { "tuple variant" } else { what }) }
+    r.enter(bytes)?
+    // serde_json reads an empty list there as nothing at all.
+    if r.is_value && is_case && r.next(bytes) == .Some(']') { fail Unread { why: "invalid type: null, expected $what" } }
+}
+pub fn read_item<T: Serde>(mut r: Reader, bytes: [u8], at: u64, what: str) -> T fails { Unread } {
+    let first = at == 0
+    if !r.another(bytes, mut first)? { fail r.place_in_list(bytes, Unread { why: "invalid length $at, expected $what" }) }
+    Serde.read<T>(mut r, bytes) catch { unread => fail r.place_in_list(bytes, unread) }
+}
+pub fn close_items(found: Case, mut r: Reader, bytes: [u8], count: u64) fails { Unread } {
+    r.end_list(bytes, count)?
+    if found.holds { close_case(mut r, bytes)? }
+}
+/// For what is no case of an enum.
+pub const ALONE: Case = Case { at: 0, holds: false }
