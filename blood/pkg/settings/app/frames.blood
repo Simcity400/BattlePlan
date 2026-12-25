@@ -1,0 +1,86 @@
+/// The small windows on widgets, and the reset of a widget that can be taken back for a while.
+namespace settings.app
+
+pub const UNDO_SECONDS: f64 = 6.0
+@derive(Copy, Eq, game.json.Serde)
+pub enum Popover { Settings, Countries, Time, View, Measure }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Expand { Toggle(settings.pages.PlacementId), Restore }
+@derive(Eq)
+pub enum Frame {
+    Resting
+    Open { placement: settings.pages.PlacementId, popover: Popover }
+    Undoable { placement: settings.pages.PlacementId, before: settings.pages.Placement, left: f64 }
+}
+@derive(Eq)
+pub struct Frames { priv on: settings.pages.ShownPage, priv state: Frame }
+@derive(Eq, game.json.Serde)
+pub enum FramesEvent { Open(settings.pages.PlacementId, Popover), Close, Set(settings.pages.PlacementId, settings.pages.Change), Undo, Tick(f64) }
+/// What a widget is to be changed to.
+@derive(Eq)
+pub struct WidgetChange { pub placement: settings.pages.PlacementId, pub change: settings.pages.Change }
+
+pub fn Frames.new(on: settings.pages.ShownPage) -> Frames { Frames { on: on.clone(), state: .Resting } }
+pub fn Frames.state(frames: Frames) -> view Frame from { frames } { frames.state }
+pub fn Frames.kind(frames: Frames) -> str {
+    match frames.state {
+        .Resting => "resting"
+        .Open { .. } => "open"
+        .Undoable { .. } => "undoable"
+    }
+}
+/// The widget that something is open on.
+pub fn Frames.about(frames: Frames) -> Option<settings.pages.PlacementId> {
+    match frames.state {
+        .Resting => .None
+        .Open { placement, .. } => .Some(placement)
+        .Undoable { placement, .. } => .Some(placement)
+    }
+}
+/// `closes`: the change chose one thing out of a list, which then closes.
+fn Frames.set(mut frames: Frames, placement: settings.pages.PlacementId, change: settings.pages.Change, closes: bool) -> WidgetChange {
+    let popover: Option<Popover> = if frames.state is .Open { placement: held, popover: open } && held == placement { .Some(open) } else { .None }
+    let ends_time = popover == .Some(.Time) && change is .Time(time) && time is .Follow | .Campaign
+    if ends_time || (popover == .Some(.Countries) && closes) || frames.state is .Undoable { .. } { frames.state = .Resting }
+    WidgetChange { placement, change: change.clone() }
+}
+
+/// Puts the settings of a widget back.
+pub fn Frames.reset(mut frames: Frames, current: settings.pages.Placement, default: settings.pages.Placement) -> WidgetChange fails { settings.machine.Undone } {
+    if current.is_set_like(default) { fail .Unchanged }
+    frames.state = .Undoable { placement: current.id, before: current.clone(), left: UNDO_SECONDS }
+    WidgetChange { placement: current.id, change: .Settings(default.clone()) }
+}
+/// Another page is shown, or the same one with new widgets.
+pub fn Frames.follow(mut frames: Frames, on: settings.pages.ShownPage) fails { settings.machine.Undone } {
+    if frames.on == on { fail .Unchanged }
+    frames.on = on.clone()
+    frames.state = .Resting
+}
+/// A widget is gone.
+pub fn Frames.lose(mut frames: Frames, placement: settings.pages.PlacementId) { if frames.about() == .Some(placement) { frames.state = .Resting } }
+
+pub fn Frames.step(mut frames: Frames, event: FramesEvent) -> Option<WidgetChange> fails { settings.machine.Undone } {
+    match event {
+        .Open(placement, popover) => {
+            let next: Frame = .Open { placement, popover }
+            if frames.state == next { fail .Unchanged }
+            frames.state = next
+        }
+        .Close => {
+            if !(frames.state is .Open { .. }) { fail .NotNow }
+            frames.state = .Resting
+        }
+        .Set(placement, change) => return .Some(frames.set(placement, change, false))
+        .Undo => {
+            if !(frames.state is .Undoable { .. }) { fail .NotNow }
+            if std.mem.replace(mut frames.state, .Resting) is .Undoable { placement, before, .. } { return .Some(WidgetChange { placement, change: .Settings(before) }) }
+        }
+        .Tick(seconds) => {
+            if !(seconds.is_finite() && seconds > 0.0) { fail .NotNow }
+            if !(frames.state is .Undoable { .. }) { fail .NotNow }
+            if std.mem.replace(mut frames.state, .Resting) is .Undoable { placement, before, left } && left - seconds > 0.0 { frames.state = .Undoable { placement, before, left: left - seconds } }
+        }
+    }
+    .None
+}

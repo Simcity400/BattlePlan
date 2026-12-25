@@ -1,0 +1,410 @@
+/// What an export makes: a film, a loop or a picture, how large, of which hours and how fast, and how its figures are written.
+namespace settings.export
+
+pub const BUSY: str = "Another video export is already running. Wait for it to finish or cancel it first."
+pub const TOO_LARGE: str = "Sizes go up to 2160p (3840 × 2160)"
+pub const LONG_SIDE: u32 = 3840
+pub const SHORT_SIDE: u32 = 2160
+pub const DEFAULT_SIZE: [u32; 2] = [1920, 1080]
+/// So long a film gets, unless its hours run by faster than one a second.
+const DEFAULT_LENGTH: f64 = 60.0
+const DEFAULT_LOOP_SECONDS: f64 = 6.0
+pub const DEFAULT_LOOP_SIZE: [u32; 2] = [480, 480]
+priv const LOOP_BOUND: [u32; 2] = [720, 720]
+pub const SIZE_LIMIT_INVALID: str = "Choose a size above 0 MB."
+pub const MAP_INTERFACE_HELD: str = "The game's map interface goes up to 300%"
+priv const MAP_INTERFACE_LEAST: f32 = 0.5f32
+priv const MAP_INTERFACE_MOST: f32 = 3.0f32
+pub const INTERFACE_STEPS: [u16; 4] = [75, 125, 150, 200]
+pub const TALL_LAYOUT_WIDTH: f32 = 390.0f32
+pub const SQUARE_LAYOUT_WIDTH: f32 = 540.0f32
+pub const MIXED_CAMPAIGNS: str = "An export can show one campaign at a time. Export the widgets separately or choose widgets from the same campaign."
+pub const READABLE: f32 = 1.0f32
+pub const STAMP_READING: f32 = 1.5f32
+pub const HOURS_A_DAY: f64 = 24.0
+pub const FRAMING_SLACK: f32 = 0.001f32
+pub const CHOOSE_A_UNIT: str = "Choose a unit to follow"
+pub const CHOOSE_A_COUNTRY: str = "Choose a country to follow"
+pub const LOOP_FPS: [u32; 4] = [10, 15, 20, 25]
+pub const LOOP_FPS_CHOICES: str = "a loop frame rate of 10, 15, 20 or 25"
+pub const FPS_CHOICES: str = "a frame rate of 24, 30, 60 or 120"
+pub const SIZE_LIMITS: [f64; 2] = [20.0, 50.0]
+pub const WHEEL_PIXELS_PER_LINE: f32 = 50.0f32
+const THUMB_SIZE: [u32; 2] = [120, 68]
+pub const CROP_MIN: f32 = 0.05f32
+pub const CUT_SECONDS_LEAST: f64 = 0.25
+pub const CUT_SECONDS_MOST: f64 = 5.0
+pub const BAD_CROP: str = "The crop must lie inside the map's frame."
+const NO_VIEW_SIZE: str = "The shown view has no size."
+
+/// A part of the frame.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(blank: Crop.whole)
+pub struct Crop { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
+pub const Crop.FULL: Crop = Crop { x: 0.0f32, y: 0.0f32, width: 1.0f32, height: 1.0f32 }
+priv fn Crop.whole() -> Crop { Crop.FULL }
+priv fn finite(x: f32, otherwise: f32) -> f32 { if x.is_finite() { x } else { otherwise } }
+/// Inside the frame and not too small.
+pub fn Crop.normalized(crop: Crop) -> Crop {
+    let width = finite(crop.width, 1.0f32).clamp(CROP_MIN, 1.0f32)
+    let height = finite(crop.height, 1.0f32).clamp(CROP_MIN, 1.0f32)
+    Crop { x: finite(crop.x, 0.0f32).clamp(0.0f32, 1.0f32 - width), y: finite(crop.y, 0.0f32).clamp(0.0f32, 1.0f32 - height), width, height }
+}
+pub fn Crop.is_full(crop: Crop) -> bool { crop == Crop.FULL }
+priv fn aspect_of(size: [u32; 2]) -> f32 { std.num.max(size[0], 1).to_f32() / std.num.max(size[1], 1).to_f32() }
+/// The middle of `source` in the shape of `output`.
+pub fn Crop.fit(source: [u32; 2], output: [u32; 2]) -> Crop {
+    let (from_, to) = (aspect_of(source), aspect_of(output))
+    let (width, height): (f32, f32) = if to >= from_ { (1.0f32, from_ / to) } else { (to / from_, 1.0f32) }
+    Crop { x: (1.0f32 - width) / 2.0f32, y: (1.0f32 - height) / 2.0f32, width, height }.normalized()
+}
+/// The nearest even number of pixels.
+pub fn even(x: f64) -> u32 {
+    let rounded = (x / 2.0).round() * 2.0
+    if rounded.is_finite() && rounded >= 2.0 { rounded.min((std.u32.MAX - 1).to_f64()).to_u32() } else { 2 }
+}
+/// A size made small enough for a bound, in its own shape.
+pub fn within(size: [u32; 2], bound: [u32; 2]) -> [u32; 2] {
+    let factor = (bound[0].to_f64() / std.num.max(size[0], 1).to_f64()).min(bound[1].to_f64() / std.num.max(size[1], 1).to_f64()).min(1.0)
+    [even(size[0].to_f64() * factor), even(size[1].to_f64() * factor)]
+}
+
+@derive(Copy, Eq, Ord, game.json.Serde)
+pub enum Shape { View, @game.json.Serde(default: true) Wide, Tall, Square }
+pub const Shape.ALL: [Shape; 4] = [.View, .Wide, .Tall, .Square]
+impl game.json.Key for Shape {
+    fn read_key(mut r: game.json.Reader, bytes: [u8]) -> Shape fails { game.json.Unread } { game.json.Serde.read<Shape>(mut r, bytes)? }
+    fn write_key(x: Shape, mut out: str) { game.json.Serde.write<Shape>(x, mut out) }
+}
+pub fn Shape.label(shape: Shape) -> str {
+    match shape {
+        .View => "Custom"
+        .Wide => "16:9"
+        .Tall => "9:16"
+        .Square => "1:1"
+    }
+}
+pub fn Shape.sizes(shape: Shape) -> Vec<(str, [u32; 2])> {
+    match shape {
+        .View => []
+        .Wide => [("720p", [1280, 720]), ("1080p", [1920, 1080]), ("1440p", [2560, 1440]), ("2160p", [3840, 2160])]
+        .Tall => [("1080 × 1920", [1080, 1920]), ("2160 × 3840", [2160, 3840])]
+        .Square => [("1080 × 1080", [1080, 1080]), ("2160 × 2160", [2160, 2160])]
+    }
+}
+pub fn Shape.loop_sizes(shape: Shape) -> Vec<[u32; 2]> {
+    match shape {
+        .View => []
+        .Wide => [[480, 270], [640, 360], [960, 540]]
+        .Tall => [[270, 480], [360, 640], [540, 960]]
+        .Square => [[480, 480], [720, 720], [1080, 1080]]
+    }
+}
+/// The size that a shape gets when nobody chose one.
+pub fn Shape.usual_size(shape: Shape, is_loop: bool, size: [u32; 2]) -> [u32; 2] {
+    if is_loop {
+        let sizes = shape.loop_sizes()
+        return if sizes.is_empty() { within(size, LOOP_BOUND) } else { sizes[sizes.len() / 2] }
+    }
+    for item in shape.sizes() { if std.num.min(item.1[0], item.1[1]) == DEFAULT_SIZE[1] { return item.1 } }
+    let grown = (DEFAULT_SIZE[1].to_f64() / std.num.max(std.num.min(size[0], size[1]), 1).to_f64()).max(1.0)
+    within([even(size[0].to_f64() * grown), even(size[1].to_f64() * grown)], [LONG_SIDE, SHORT_SIDE])
+}
+pub fn Shape.aspect(shape: Shape, viewport: Option<[u32; 2]>) -> Option<f32> {
+    match shape {
+        .View => {
+            let seen = viewport?
+            if seen[0] == 0 || seen[1] == 0 { .None } else { .Some(seen[0].to_f32() / seen[1].to_f32()) }
+        }
+        .Wide => .Some(16.0f32 / 9.0f32)
+        .Tall => .Some(9.0f32 / 16.0f32)
+        .Square => .Some(1.0f32)
+    }
+}
+/// How much larger things are drawn where a page is laid out for a narrow frame.
+fn Shape.reflow_base(shape: Shape) -> f32 {
+    match shape {
+        .Tall => 1080.0f32 / TALL_LAYOUT_WIDTH
+        .Square => 1080.0f32 / SQUARE_LAYOUT_WIDTH
+        _ => 1.0f32
+    }
+}
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum InterfaceScale { Auto, Percent(u16) }
+pub fn InterfaceScale.factor(scale: InterfaceScale) -> f32 { if scale is .Percent(percent) { percent.to_f32() / 100.0f32 } else { 1.0f32 } }
+pub fn InterfaceScale.label(scale: InterfaceScale) -> str { if scale is .Percent(percent) { "$percent%" } else { "Auto" } }
+pub fn auto_scale(size: [u32; 2]) -> f32 { std.num.min(size[0], size[1]).to_f32() / 1080.0f32 }
+pub fn stamp_scale(size: [u32; 2], interface: InterfaceScale) -> f32 { auto_scale(size) * STAMP_READING * interface.factor() }
+pub fn map_interface_scale(size: [u32; 2], interface: InterfaceScale) -> f32 { (auto_scale(size) * interface.factor()).clamp(MAP_INTERFACE_LEAST, MAP_INTERFACE_MOST) }
+/// Said when the map can't follow the scale.
+pub fn interface_held(size: [u32; 2], interface: InterfaceScale, shows_map: bool) -> Option<str> { if shows_map && auto_scale(size) * interface.factor() > MAP_INTERFACE_MOST + 1e-4f32 { .Some(MAP_INTERFACE_HELD) } else { .None } }
+
+priv fn shown(x: f64) -> str {
+    let out = ""
+    game.text.push_display(mut out, x)
+    out
+}
+/// Megabytes as they are typed.
+pub fn parse_size_limit(text: str) -> f64 fails { settings.machine.Undone } {
+    let own = game.text.trim(text)
+    let (dots, is_plain): (u64, bool) = (0, !own.is_empty())
+    for letter in own.chars() { if letter == '.' { dots += 1 } else if letter < '0' || letter > '9' { is_plain = false } }
+    let number: Option<f64> = try std.num.parse_f64(own)
+    if is_plain && dots <= 1 && number is .Some(megabytes) && megabytes.is_finite() && megabytes > 0.0 { return megabytes }
+    fail settings.machine.refused(SIZE_LIMIT_INVALID)
+}
+pub fn megabytes_label(megabytes: f64) -> str {
+    let text = game.text.fixed(megabytes, 1)
+    "${if text.ends_with(".0") { "${text[..text.len() - 2]}" } else { text }} MB"
+}
+pub fn megabytes_estimate(megabytes: f64) -> str { if megabytes >= 10.0 { "${value.format.grouped(megabytes.round().to_u64())} MB" } else { "${game.text.fixed(megabytes, 1)} MB" } }
+priv fn counted(count: i64, one: str) -> str { if count == 1 { "1 $one" } else { "${value.format.grouped(count.unsigned_abs())} ${one}s" } }
+/// `2 years 3 months`, `5 days`.
+pub fn span_text(hours: i64) -> str {
+    let days = hours / 24
+    let (years, months) = (days / 365, (days % 365) / 30)
+    if years == 0 && months == 0 { return if days == 0 { counted(hours, "hour") } else { counted(days, "day") } }
+    if years == 0 { return counted(months, "month") }
+    if months == 0 { counted(years, "year") } else { "${counted(years, "year")} ${counted(months, "month")}" }
+}
+/// A speed in game hours a second: `24`, `2d`, `6h`. A bare number counts days when `days` says so.
+pub fn read_speed(text: str, days: bool) -> Option<f64> {
+    let own = std.text.ascii_lower_str(game.text.trim(text).to_owned())
+    let hours = if days { HOURS_A_DAY } else { 1.0 }
+    if own.ends_with("d") { hours = HOURS_A_DAY } else if own.ends_with("h") { hours = 1.0 }
+    if own.ends_with("d") || own.ends_with("h") { own = "${own[..own.len() - 1]}" }
+    let number: Option<f64> = try std.num.parse_f64(game.text.trim(own))
+    let speed = number? * hours
+    if speed.is_finite() && speed > 0.0 { .Some(speed) } else { .None }
+}
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn clock(seconds: f64) -> str {
+    let whole = seconds.max(0.0).round().to_u64()
+    "${whole / 60}:${two_digits(whole % 60)}"
+}
+/// Seconds, or minutes and seconds.
+pub fn read_clock(text: str) -> Option<f64> {
+    let own = game.text.trim(text)
+    let colon: Option<u64> = (try own.find(":")).ok()
+    let seconds = 0.0
+    if colon is .Some(at) {
+        let minutes: Option<f64> = try std.num.parse_f64(game.text.trim(own[..at]))
+        let rest: Option<f64> = try std.num.parse_f64(game.text.trim(own[at + 1..]))
+        seconds = minutes? * 60.0 + rest?
+    } else {
+        let number: Option<f64> = try std.num.parse_f64(own)
+        seconds = number?
+    }
+    if seconds.is_finite() && seconds > 0.0 { .Some(seconds) } else { .None }
+}
+pub fn time_left(seconds: f64) -> str { if seconds >= 60.0 { "about ${shown((seconds / 60.0).ceil())} min left" } else { "about ${shown(seconds.ceil())} s left" } }
+pub fn scale_percent(scale: f32) -> str {
+    let out = ""
+    game.text.push_display_f32(mut out, (scale * 100.0f32).round())
+    "$out%"
+}
+pub fn done_percent(done: u32, of: u32) -> f64 { (done.to_f64() * 100.0 / of.to_f64()).floor() }
+/// The hours between two, as a release build of the Rust app counts them.
+priv fn between(from: i32, to: i32) -> f64 { to.wrapping_sub(from).to_f64() }
+pub fn default_speed(from: i32, to: i32) -> f64 { (between(from, to) / DEFAULT_LENGTH).ceil().max(1.0) }
+pub fn default_loop_speed(from: i32, to: i32) -> f64 { (between(from, to) / DEFAULT_LOOP_SECONDS).max(1.0) }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum CameraMode { Fixed, Scripted, Follow }
+@derive(Copy, Eq, game.json.Serde)
+pub enum FollowTarget { Front, Territory, Unit }
+@derive(Copy, Eq, game.json.Serde)
+pub enum UnitRef { Division(u64), Army(u64) }
+/// Where the camera is at an hour.
+@derive(Copy, Eq, game.json.Serde)
+pub struct KeyFraming { pub hour: i32, pub place: settings.map.Place }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: CameraSpec.new)
+pub struct CameraSpec {
+    pub mode: CameraMode
+    /// By the hour, each hour once.
+    pub framings: Vec<KeyFraming>
+    pub follow: FollowTarget
+    pub country: Option<str>
+    pub country_slot: Option<u32>
+    pub unit: Option<UnitRef>
+    pub zoom: f32
+}
+pub fn CameraSpec.new() -> CameraSpec { CameraSpec { mode: .Fixed, framings: [], follow: .Front, country: .None, country_slot: .None, unit: .None, zoom: 1.0f32 } }
+/// Whether there was none for its hour.
+pub fn CameraSpec.add_framing(mut camera: CameraSpec, framing: KeyFraming) -> bool {
+    let at = camera.framings.len()
+    for i in 0..camera.framings.len() {
+        if camera.framings[i].hour == framing.hour { return false }
+        if at == camera.framings.len() && camera.framings[i].hour > framing.hour { at = i }
+    }
+    let _ = try camera.framings.insert(at, framing)
+    true
+}
+fn CameraSpec.reframe(mut camera: CameraSpec, hour: i32, place: settings.map.Place) -> bool {
+    let known = camera.framings.find_index({ held => held.hour == hour })
+    let .Some(at) = known else { return false }
+    camera.framings[at].place = place
+    true
+}
+/// A unit belongs to a country, so it goes with it.
+pub fn CameraSpec.choose_country(mut camera: CameraSpec, country: Option<str>, slot: Option<u32>) {
+    if camera.country != country || camera.country_slot != slot { camera.unit = .None }
+    camera.country = country.clone()
+    camera.country_slot = slot
+}
+/// What is missing before the camera can follow.
+pub fn CameraSpec.refusal(camera: CameraSpec) -> Option<str> {
+    if !(camera.mode is .Follow) { return .None }
+    if camera.follow is .Unit { return if camera.unit.is_none() { .Some(CHOOSE_A_UNIT) } else { .None } }
+    if camera.country.is_none() && camera.country_slot.is_none() { .Some(CHOOSE_A_COUNTRY) } else { .None }
+}
+/// A drag or a turn of the wheel over the preview.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Gesture { pub from: settings.map.Place, pub drag: Option<([f32; 2], [f32; 2])>, pub notches: i32, pub at: [f32; 2], pub frame: [u32; 2] }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Fps { TwentyFour, Thirty, Sixty, OneTwenty }
+pub const Fps.ALL: [Fps; 4] = [.TwentyFour, .Thirty, .Sixty, .OneTwenty]
+pub fn Fps.per_second(fps: Fps) -> u32 {
+    match fps {
+        .TwentyFour => 24
+        .Thirty => 30
+        .Sixty => 60
+        .OneTwenty => 120
+    }
+}
+pub fn Fps.of(per_second: u32) -> Option<Fps> {
+    for fps in Fps.ALL { if fps.per_second() == per_second { return .Some(fps) } }
+    .None
+}
+@derive(Copy, Eq, game.json.Serde)
+pub enum Quality { Standard, High, Max }
+@derive(Copy, Eq, game.json.Serde)
+pub enum LoopFormat { Gif, Webp }
+pub fn LoopFormat.label(format: LoopFormat) -> str { if format is .Gif { "GIF" } else { "WebP" } }
+/// How a loop gets back to its beginning.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Seam { StartEqualsEnd, PingPong }
+pub fn Seam.label(seam: Seam) -> str { if seam is .StartEqualsEnd { "Jump To Start" } else { "Back And Forth" } }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Output { Video, Loop(LoopFormat), Picture }
+pub fn Output.extension(output: Output) -> str {
+    match output {
+        .Video => "mp4"
+        .Loop(format) => if format is .Gif { "gif" } else { "webp" }
+        .Picture => "png"
+    }
+}
+pub fn Output.is_moving(output: Output) -> bool { !(output is .Picture) }
+pub fn size_refusal(width: u32, height: u32) -> Option<str> {
+    if width < 2 || height < 2 || width % 2 == 1 || height % 2 == 1 { return .Some("Width and height must be even numbers of pixels.") }
+    if std.num.max(width, height) > LONG_SIDE || std.num.min(width, height) > SHORT_SIDE { .Some(TOO_LARGE) } else { .None }
+}
+/// The file with the ending that the output has. Another ending is refused.
+pub fn destination_for(path: settings.paths.Path, output: Output) -> settings.paths.Path fails { settings.machine.Undone } {
+    let wanted = output.extension()
+    let .Some(ending) = path.ending() else { return path.with_ending(wanted) }
+    if std.text.eq_ignore_ascii_case(ending, wanted) { path.clone() } else { fail settings.machine.refused("The file name must end in .$wanted.") }
+}
+
+/// Which parts of a widget's header a film shows.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(blank: Header.usual)
+pub struct Header { pub title: bool, pub country: bool, pub path: bool, pub total: bool }
+pub fn Header.usual() -> Header { Header { title: true, country: true, path: false, total: true } }
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(blank: ExportConfig.unset)
+pub struct ExportConfig {
+    pub from: i32
+    pub to: i32
+    pub hours_per_second: f64
+    pub skip_gaps: bool
+    pub cut_card_seconds: f64
+    pub width: u32
+    pub height: u32
+    pub fps: Fps
+    pub quality: Quality
+    pub date_stamp: bool
+    pub audio: bool
+    @game.json.Serde(default: true) pub output: Output
+    /// The hour of a picture.
+    @game.json.Serde(default: true) pub at: f64
+    @game.json.Serde(default: true) pub crop: Crop
+    @game.json.Serde(default: true) pub follow_pinned: bool
+    @game.json.Serde(default: true) pub header: Header
+    @game.json.Serde(default: true) pub shape: Shape
+    @game.json.Serde(default: true) pub interface: InterfaceScale
+    /// Megabytes.
+    @game.json.Serde(default: true) pub size_limit: Option<f64>
+    @game.json.Serde(default: true) pub auto_size: bool
+    @game.json.Serde(default: true) pub auto_fps: bool
+    /// The user chose the speed, so it stays when the hours change.
+    @game.json.Serde(default: true) pub speed_kept: bool
+    @game.json.Serde(default: true) pub seam: Seam
+    @game.json.Serde(default: true) pub loop_fps: u32
+}
+priv const USUAL_LOOP_FPS: u32 = 15
+pub fn ExportConfig.new(extent: game.time.Extent) -> ExportConfig {
+    ExportConfig {
+        from: extent.first, to: extent.last, hours_per_second: default_speed(extent.first, extent.last), skip_gaps: true, cut_card_seconds: 1.0, width: 1920, height: 1080,
+        fps: .Sixty, quality: .High, date_stamp: true, audio: false, output: .Video, at: extent.first.to_f64(), crop: Crop.FULL, follow_pinned: false, header: Header.usual(),
+        shape: .Wide, interface: .Auto, size_limit: .None, auto_size: false, auto_fps: false, speed_kept: false, seam: .StartEqualsEnd, loop_fps: USUAL_LOOP_FPS,
+    }
+}
+priv fn ExportConfig.unset() -> ExportConfig { ExportConfig.new(game.time.Extent { first: 0, last: 0 }) }
+/// What the dialog opens with: the hours that the timeline shows, if there are any.
+pub fn ExportConfig.opening(extent: game.time.Extent, playhead: i32, span: Option<game.time.Extent>) -> ExportConfig {
+    let (from, to) = (extent.first, extent.last)
+    if span is .Some(own) {
+        let (first, last) = (std.num.clamp(own.first, extent.first, extent.last), std.num.clamp(own.last, extent.first, extent.last))
+        if first < last {
+            from = first
+            to = last
+        }
+    }
+    ExportConfig { from, to, hours_per_second: default_speed(from, to), at: std.num.clamp(playhead, extent.first, extent.last).to_f64(), ..ExportConfig.new(extent) }
+}
+pub fn ExportConfig.seconds(config: ExportConfig) -> f64 { between(config.from, config.to) / config.hours_per_second.max(std.f64.MIN_POSITIVE) }
+/// `next` with what follows from the change: the size and the seam of a loop, and the speed while nobody chose one.
+pub fn ExportConfig.edited(config: ExportConfig, next: ExportConfig) -> ExportConfig {
+    let own = next
+    let (was_loop, is_loop) = (config.output is .Loop(_), next.output is .Loop(_))
+    if was_loop != is_loop {
+        let size = own.shape.usual_size(is_loop, [own.width, own.height])
+        own.width = size[0]
+        own.height = size[1]
+        if is_loop {
+            own.loop_fps = USUAL_LOOP_FPS
+            own.seam = .StartEqualsEnd
+        }
+    }
+    own.speed_kept = own.speed_kept || config.speed_kept || own.hours_per_second != config.hours_per_second
+    let is_moved = own.from != config.from || own.to != config.to
+    if (is_moved || was_loop != is_loop) && !own.speed_kept { own.hours_per_second = if is_loop { default_loop_speed(own.from, own.to) } else { default_speed(own.from, own.to) } }
+    own
+}
+/// The hour of the export that lies nearest. A picture may have been given a range that ends before it begins.
+fn ExportConfig.nearest(config: ExportConfig, hour: i32) -> i32 { std.num.max(config.from, std.num.min(hour, config.to)) }
+pub fn ExportConfig.first_hour(config: ExportConfig) -> i32 { if config.output is .Picture { config.at.floor().to_i32() } else { config.from } }
+pub fn ExportConfig.check(config: ExportConfig, extent: game.time.Extent) fails { settings.machine.Undone } {
+    let (first, last) = (extent.first, extent.last)
+    if config.output.is_moving() && (config.from >= config.to || config.from < first || config.to > last) {
+        fail settings.machine.refused("Choose a time range inside the recording, from hour $first to hour $last, that ends after it starts.")
+    }
+    if !(config.hours_per_second.is_finite() && config.hours_per_second > 0.0) { fail settings.machine.refused("Choose a speed above zero hours a second.") }
+    if !(config.cut_card_seconds.is_finite() && config.cut_card_seconds >= 0.0) { fail settings.machine.refused("Choose a cut card duration of zero seconds or more.") }
+    if !(config.at.is_finite() && config.at >= first.to_f64() && config.at <= last.to_f64()) { fail settings.machine.refused("Choose a picture hour inside the recording, from hour $first to hour $last.") }
+    if config.crop.normalized() != config.crop { fail settings.machine.refused(BAD_CROP) }
+    if config.size_limit is .Some(megabytes) && !(megabytes.is_finite() && megabytes > 0.0) { fail settings.machine.refused(SIZE_LIMIT_INVALID) }
+    if config.output is .Loop(_) && !LOOP_FPS.any({ fps => fps == config.loop_fps }) { fail settings.machine.refused("Choose $LOOP_FPS_CHOICES.") }
+    if size_refusal(config.width, config.height) is .Some(why) { fail settings.machine.refused(why) }
+}
+/// What stands behind the advanced settings while they are folded away.
+pub fn advanced_summary(config: ExportConfig) -> Option<str> {
+    let parts: Vec<str> = []
+    if config.size_limit is .Some(megabytes) { parts.push(megabytes_label(megabytes)) }
+    if !(config.interface is .Auto) { parts.push(config.interface.label()) }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, " · ")) }
+}

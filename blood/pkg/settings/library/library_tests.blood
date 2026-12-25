@@ -1,0 +1,49 @@
+namespace settings.library
+
+test "a folder that changes while it is read is read once more" {
+    let library = Library.new()
+    let .Some(first) = library.set_folder(settings.paths.Path.of("C:/r"))? else { assert false; return }
+    assert library.step(.Refresh)?.is_none() && (try library.step(.Refresh)) is .Err(.Unchanged)
+    let entry = Entry { id: settings.campaigns.RecordingId { text: "a" }, path: settings.paths.Path.of("C:/r/a.battleplan"), name: "a", unread: .None }
+    let bad = Entry { unread: .Some("cut"), ..entry.clone() }
+    let again = library.step(.Listed(ListedFolder { token: first.token, entries: [entry, bad] }))?
+    assert again.is_some() && library.kind() == "reading" && library.entries().len() == 1 && library.unread().len() == 1
+    // Nothing of another folder is left.
+    let _ = library.set_folder(settings.paths.Path.of("C:/other"))?
+    assert library.entries().is_empty() && library.unread().is_empty() && !library.has_been_read()
+}
+test "a search that finds one thing names it" {
+    let path = settings.paths.Path.of("C:/Berlin/x.battleplan")
+    let open = [OpenEntry { role: settings.campaigns.Role { number: 0 }, name: "Other", path: .None }]
+    let listed = [Candidate.of("Campaign", path)]
+    let found = find(" berlin ", open, listed, true)
+    assert found.library == [0] && found.open.is_empty() && found.sole is .Some(sole) && sole.spoken() == "Press Enter to open Campaign."
+    assert find("berlin", open, listed, false).sole.is_none() && find("X.BATTLE", open, listed, true).library == [0] && find("C:", open, listed, true).library.is_empty()
+}
+test "a search is looked up again when the words or the app are others" {
+    let path = settings.paths.Path.of("C:/r/a.battleplan")
+    let listed = [Candidate.of("Berlin", path)]
+    let search = Search.new()
+    assert !search.holds("", 1)
+    search.look("ber", 1, [], listed, true)
+    assert search.found().library == [0] && search.holds("ber", 1) && !search.holds("be", 1) && !search.holds("ber", 2)
+    search.look("x", 1, [], listed, true)
+    assert search.found().library.is_empty() && search.holds("x", 1) && !search.holds("ber", 1)
+}
+test "a recording that is open isn't listed again" {
+    let (one, other) = (settings.paths.Path.of("C:/r/a.battleplan"), settings.paths.Path.of("c:\\r\\b.battleplan"))
+    let written_otherwise = settings.paths.Path.of("C:/r//b.battleplan")
+    let open = [OpenEntry { role: settings.campaigns.Role { number: 2 }, name: "B", path: .Some(if std.os.target() is .Windows { other } else { written_otherwise }) }]
+    let listed = [Candidate.of("A", one), Candidate.of("B", written_otherwise)]
+    let found = find("", open, listed, true)
+    assert found.open == [settings.campaigns.Role { number: 2 }] && found.library == [0] && found.sole.is_none()
+}
+test "flags that the app changed itself aren't read over" {
+    let edits = Edits.new()
+    let job: Job = .Flag(Flag { recording: settings.campaigns.RecordingId { text: "a" }, tag: .Some("GER") })
+    let .Some(run) = edits.step(.Do(job))? else { assert false; return }
+    let flags = std.BTreeMap.new<settings.campaigns.RecordingId, str>()
+    flags.insert(settings.campaigns.RecordingId { text: "a" }, "GER")
+    let _ = edits.step(.Done(DoneJob { token: run.token, result: .Ok(Finished { warning: .None, flags: .Some(flags), renamed: .None }) }))?
+    assert (try edits.step(.Loaded(std.BTreeMap.new()))) is .Err(.Unchanged) && edits.flag(settings.campaigns.RecordingId { text: "a" }) is .Some(tag) && tag == "GER"
+}
