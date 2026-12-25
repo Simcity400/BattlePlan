@@ -82,21 +82,21 @@ priv fn rules_of(text: str) -> content.defines_values.Defines needs { lua.Native
 
 test "a cutoff that nobody can read bounds nothing, and of two rules the higher one counts" {
     provide { lua.Native } {
-        let recorded = rules_of("NDefines = { NGraphics = { WEATHER_DISTANCE_CUTOFF = 1500, WEATHER_ZOOM_IN_CUTOFF = 358, UNITS_DISTANCE_CUTOFF = \"none\", UNITS_ICONS_DISTANCE_CUTOFF = 900 } }")?
-        let shown = rules_of("NDefines = { NGraphics = { WEATHER_DISTANCE_CUTOFF = \"none\", WEATHER_ZOOM_IN_CUTOFF = 358, UNITS_ICONS_DISTANCE_CUTOFF = 1000 } }")?
+        let recorded = rules_of("NDefines = { NGraphics = { WEATHER_DISTANCE_CUTOFF = 1420, WEATHER_ZOOM_IN_CUTOFF = 310, UNITS_DISTANCE_CUTOFF = \"none\", UNITS_ICONS_DISTANCE_CUTOFF = 840 } }")?
+        let shown = rules_of("NDefines = { NGraphics = { WEATHER_DISTANCE_CUTOFF = \"none\", WEATHER_ZOOM_IN_CUTOFF = 310, UNITS_ICONS_DISTANCE_CUTOFF = 1020 } }")?
         let alone = GraphicsRules { shown: .None, recorded }
-        assert alone.top(["WEATHER_DISTANCE_CUTOFF", "WEATHER_ZOOM_IN_CUTOFF"]) == 1500.0f32 && alone.top(["UNITS_DISTANCE_CUTOFF"]) == std.f32.MAX && alone.top(["UNITS_ICONS_DISTANCE_CUTOFF"]) == 900.0f32
+        assert alone.top(["WEATHER_DISTANCE_CUTOFF", "WEATHER_ZOOM_IN_CUTOFF"]) == 1420.0f32 && alone.top(["UNITS_DISTANCE_CUTOFF"]) == std.f32.MAX && alone.top(["UNITS_ICONS_DISTANCE_CUTOFF"]) == 840.0f32
         let both = GraphicsRules { shown: .Some(shown), recorded }
-        assert both.top(["WEATHER_DISTANCE_CUTOFF"]) == 1500.0f32 && both.top(["UNITS_ICONS_DISTANCE_CUTOFF"]) == 1000.0f32 && both.top(["SHIPS_DISTANCE_CUTOFF"]) == std.f32.MAX
+        assert both.top(["WEATHER_DISTANCE_CUTOFF"]) == 1420.0f32 && both.top(["UNITS_ICONS_DISTANCE_CUTOFF"]) == 1020.0f32 && both.top(["SHIPS_DISTANCE_CUTOFF"]) == std.f32.MAX
     }
 }
 
 test "the looks take the signs of supply from the visual mods, all or none, and the rules of a battle from the recording" {
     provide { lua.Native } {
-        let battle = "NMilitary = { BASE_CHANCE_TO_AVOID_HIT = 90, CHANCE_TO_AVOID_HIT_AT_NO_DEF = 60.5, LAND_COMBAT_ORG_DICE_SIZE = 4 }"
-        let signs = "SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD = 0.25, SUPPLY_UNIT_COUNTER_LOW_THRESHOLD = 0.5, SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD = 0.75"
+        let battle = "NMilitary = { BASE_CHANCE_TO_AVOID_HIT = 83, CHANCE_TO_AVOID_HIT_AT_NO_DEF = 60.5, LAND_COMBAT_ORG_DICE_SIZE = 5 }"
+        let signs = "SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD = 0.15, SUPPLY_UNIT_COUNTER_LOW_THRESHOLD = 0.45, SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD = 0.65"
         let recorded = rules_of("NDefines = { NGraphics = { $signs }, $battle }")?
-        let own = record.looks.Rules { supply_very_low: 25_000, supply_low: 50_000, supply_show: 75_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_050_000, organisation_die: 4 }
+        let own = record.looks.Rules { supply_very_low: 15_000, supply_low: 45_000, supply_show: 65_000, avoid_with_defence: 8_300_000, avoid_without_defence: 6_050_000, organisation_die: 5 }
         assert GraphicsRules { shown: .None, recorded }.look_rules() == .Ok(own)
         // The visual mod's battles do not count, nor do its signs when one of them is no number.
         let shown = rules_of("NDefines = { NGraphics = { SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD = 0.1, SUPPLY_UNIT_COUNTER_LOW_THRESHOLD = 0.2, SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD = 0.3 }, NMilitary = { LAND_COMBAT_ORG_DICE_SIZE = 9 } }")?

@@ -1,6 +1,6 @@
 namespace engine.equipment
 
-/// The hash table of `count` variables: its head at `address`, its 13 nodes and the end mark at `address + 0x100`.
+/// The hash table of `count` variables: its head at `address`, its 13 nodes and the end mark 256 bytes past it.
 priv fn Made.store(mut made: Made, address: u64, count: u32) {
     made.word(address, Variables.VTABLE_RVA.at)
     made.word(address + Variables.STORAGE.offset, address + 0x100)
@@ -9,7 +9,7 @@ priv fn Made.store(mut made: Made, address: u64, count: u32) {
     made.byte(address + 0x28, 5)
     made.byte(address + 0x100 + 13 * NODE_STRIDE + NODE_DISTANCE, 0xff)
 }
-/// A variable in the node `index` of that table. A long name lies at `address + 0x800`.
+/// A variable in the node `index` of that table. A long name lies 2,048 bytes past `address`.
 priv fn Made.variable(mut made: Made, address: u64, index: u64, hash: u32, name: [u8], value: i64) {
     let node = address + 0x100 + index * NODE_STRIDE
     made.half(node, hash)

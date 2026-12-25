@@ -3,7 +3,7 @@ namespace exe.auxiliary
 priv fn two_words() -> exe.keywords.KeywordTables { exe.keywords.KeywordTables.recorded([(1, "first"), (2, "second")], [], .None) }
 
 test "a native lookup answers through RDI and keeps its caller's frame" {
-    // push rbp; mov rbp, rsp; mov rax, rdi; mov [rax], esi; mov cl, 1; mov [rax+4], cl; pop rbp; ret
+    // Saves frame, copies rdi to rax, writes esi to the first word and 1 to the byte after it, restores frame and returns.
     let code: Vec<u8> = [0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf8, 0x89, 0x30, 0xb1, 1, 0x88, 0x48, 4, 0x5d, 0xc3]
     let program = exe.synthetic_elf.flat(code)?
     let dispatch = native_dispatch(program, (0, 16))?
