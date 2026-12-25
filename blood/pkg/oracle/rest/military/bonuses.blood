@@ -1,0 +1,133 @@
+/// What projects, doctrines and effects have given a country's units.
+namespace oracle.rest.military
+
+/// Where a bonus comes from, by the game's number for it.
+priv const SOURCES: [str; 7] = ["none", "project", "effect", "grand_doctrine", "sub_doctrine", "rewards", "milestones"]
+
+fn compare_bonuses(captured: oracle.Captured, save: content.save.Save, stats: Result<Vec<str>, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical tokens")?
+    let rows: Vec<record.tables.domains.economy.CountryUnitBonusRow> = captured.frame.complete()?
+    if !report.refresh_is_current(.CountryUnitBonuses, captured.frame.hour) {
+        report.limitation(record.tables.STAGGER_LIMITATION, "CountryUnitBonuses")
+        return
+    }
+    let places = oracle.places_by_tag(rows.len(), { at => rows[at].country }, countries)?
+    places.for_each { _, own => for ordinal in 0..own.len() { if rows[own[ordinal]].ordinal.to_u64() != ordinal { fail oracle.invalid("unit bonus ordinals are not contiguous from zero") } } }
+    places.for_each { tag, own =>
+        let label = "country ${oracle.text_of(tag)}.unit_modifiers"
+        let recorded = "${own.len()} recorded entries"
+        if save.production.unit_bonuses.get_view(tag) is .Some(answer) {
+            match answer {
+                .Ok(saved) => compare_list_of(label, rows, own, saved, tokens, stats, mut report)
+                .Err(why) => report.difference(label, recorded, "unreadable in save: $why")
+            }
+        } else { report.difference(label, recorded, "country absent in save") }
+    }
+    let nothing: Vec<u64> = []
+    save.production.unit_bonuses.for_each { tag, answer =>
+        if report.is_canonical(tag) && !places.contains(tag) {
+            let label = "country ${oracle.text_of(tag)}.unit_modifiers"
+            match answer {
+                .Ok(saved) => if !saved.is_empty() { compare_list_of(label, rows, nothing, saved, tokens, stats, mut report) }
+                .Err(why) => report.difference(label, "no recorded entries", "unreadable in save: $why")
+            }
+        }
+    }
+    report.compared("CountryUnitBonuses", rows.len())
+    report.limitation("each target's requirements, terrain and special adjusters, priorities and sprite are saved but not recorded; the save does not mark a target as exact or category, so targets compare by position and name", "CountryUnitBonuses")
+}
+/// The bonuses of one country in their order. `own` are the places of its rows.
+priv fn compare_list_of(label: str, rows: [record.tables.domains.economy.CountryUnitBonusRow], own: [u64], saved: [content.save.production.unit_bonuses.UnitBonus], tokens: oracle.Tokens, stats: Result<Vec<str>, str>, mut report: oracle.Report) {
+    report.check({ => "$label.entries" }, own.len(), saved.len())
+    for at in 0..std.num.min(own.len(), saved.len()) { compare_bonus("$label[$at]", rows[own[at]], saved[at], tokens, stats, mut report) }
+}
+/// Whether the recording has the word behind a number. A difference if not.
+priv fn is_known(token: u32, tokens: oracle.Tokens, label: () -> str, mut report: oracle.Report) -> bool {
+    if tokens.word(token).is_some() { return true }
+    report.difference(label(), token, "unresolved in the recorded lexical dictionary")
+    false
+}
+priv fn compare_bonus(label: str, row: record.tables.domains.economy.CountryUnitBonusRow, saved: content.save.production.unit_bonuses.UnitBonus, tokens: oracle.Tokens, stats: Result<Vec<str>, str>, mut report: oracle.Report) {
+    let kind: Option<Vec<u8>> = .None
+    if row.source_kind.to_u64() < SOURCES.len() { kind = .Some(std.bytes.of_str(SOURCES[row.source_kind.to_u64()])) }
+    report.check({ => "$label.type" }, kind, saved.kind)
+    report.check({ => "$label.number" }, Option.Some(row.source_number), saved.number)
+    if is_known(row.source_id, tokens, { => "$label.id" }, mut report) {
+        let id = tokens.word(row.source_id)
+        if id is .Some(name) && name.view_of() == b"none" { id = .None }
+        report.check({ => "$label.id" }, id, oracle.there(saved.id))
+    }
+    let text = report.saved_text({ => "$label.localization_key" }, row.label).to_vec()
+    let key: Option<Vec<u8>> = if row.label.is_empty() { .None } else { .Some(text) }
+    report.check({ => "$label.localization_key" }, key, saved.label)
+    report.check({ => "$label.targets" }, row.targets.len(), saved.targets.len())
+    for at in 0..std.num.min(row.targets.len(), saved.targets.len()) { compare_target("$label.target[$at]", row.targets[at], saved.targets[at], tokens, stats, mut report) }
+}
+priv fn compare_target(label: str, target: record.tables.domains.economy.UnitBonusTarget, saved: content.save.production.unit_bonuses.UnitBonusTarget, tokens: oracle.Tokens, stats: Result<Vec<str>, str>, mut report: oracle.Report) {
+    if is_known(target.token, tokens, { => label.clone() }, mut report) && tokens.word(target.token) is .Some(name) { report.check({ => label.clone() }, name.view_of(), saved.token.view_of()) }
+    let width: Option<i64> = if target.combat_width_raw != 0 { .Some(target.combat_width_raw) } else { .None }
+    report.check({ => "$label.combat_width" }, width, oracle.raw(saved.combat_width))
+    if named_stats(target.stats, stats, { => "$label.stats" }, mut report) is .Some(actual) {
+        let expected = saved_stats(saved.stats)
+        // Here the save has them in an order of its own.
+        sort_stats(mut actual)
+        sort_stats(mut expected)
+        report.check({ => "$label.stats" }, actual, expected)
+    }
+    report.check({ => "$label.battalion_mult" }, target.grants.len(), saved.grants.len())
+    for at in 0..std.num.min(target.grants.len(), saved.grants.len()) { compare_grant("$label.battalion_mult[$at]", target.grants[at], saved.grants[at], tokens, stats, mut report) }
+}
+priv fn compare_grant(label: str, grant: record.tables.domains.economy.UnitBonusGrant, saved: content.save.production.unit_bonuses.UnitBonusGrant, tokens: oracle.Tokens, stats: Result<Vec<str>, str>, mut report: oracle.Report) {
+    if is_known(grant.category_token, tokens, { => "$label.category" }, mut report) { report.check({ => "$label.category" }, tokens.word(grant.category_token), oracle.there(saved.category)) }
+    report.check({ => "$label.add" }, Option.Some(grant.add != 0), saved.add)
+    report.check({ => "$label.display_as_percentage" }, Option.Some(grant.display_as_percentage != 0), saved.display_as_percentage)
+    if named_stats(grant.stats, stats, { => "$label.stats" }, mut report) is .Some(actual) { report.check({ => "$label.stats" }, actual, saved_stats(saved.stats)) }
+}
+
+/// The stats with their names, without those that are 0. Nothing, and a note, when the program of the game doesn't tell its names.
+priv fn named_stats(own: [record.tables.domains.economy.UnitBonusStat], names: Result<Vec<str>, str>, label: () -> str, mut report: oracle.Report) -> Option<Vec<(Vec<u8>, i64)>> {
+    let known = oracle.lent_or_refused(names) catch { record.Invalid { why } => {
+        report.limitation(why, label())
+        return .None
+    } }
+    let told: Vec<(Vec<u8>, i64)> = []
+    for stat in own {
+        if stat.value_raw == 0 { continue }
+        if stat.selector.to_u64() < known.len() { told.push((std.bytes.of_str(known[stat.selector.to_u64()]), stat.value_raw)) } else { report.difference(label(), stat.selector, "outside the executable stat metadata") }
+    }
+    .Some(told)
+}
+priv fn saved_stats(stats: [(Vec<u8>, content.parser.Decimal)]) -> Vec<(Vec<u8>, i64)> { [(stat.0.clone(), stat.1.raw) for stat in stats] }
+priv fn sort_stats(mut stats: Vec<(Vec<u8>, i64)>) { stats.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) } }
+
+test "a bonus is held against the save" {
+    let tokens = oracle.Tokens { rows: [] }
+    for (number, word) in [(5u32, "none"), (6u32, "infantry")] {
+        let row: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.ZERO)
+        row.token = number
+        row.literal = std.bytes.of_str(word)
+        tokens.rows.push(row)
+    }
+    let names: Result<Vec<str>, str> = .Ok(["soft_attack", "hard_attack"])
+    let stat = record.tables.domains.economy.UnitBonusStat { selector: 1, value_raw: 7 }
+    let other = record.tables.domains.economy.UnitBonusStat { selector: 0, value_raw: 9 }
+    let target = record.tables.domains.economy.UnitBonusTarget { category: false, token: 6, combat_width_raw: 0, stats: [stat, other], grants: [] }
+    let row: record.tables.domains.economy.CountryUnitBonusRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.source_kind = 2
+    row.source_id = 5
+    row.targets = [target]
+    let (seven, nine) = (content.save.zero(), content.save.zero())
+    seven.raw = 7
+    nine.raw = 9
+    let wanted = content.save.production.unit_bonuses.UnitBonusTarget { token: b"infantry".to_vec(), combat_width: .None, stats: [(b"soft_attack".to_vec(), nine), (b"hard_attack".to_vec(), seven)], grants: [] }
+    let saved = content.save.production.unit_bonuses.UnitBonus { targets: [wanted], kind: .Some(b"effect".to_vec()), number: .Some(0), id: .None, label: .None }
+    let report = oracle.Report.new(.None)
+    compare_bonus("x", row, saved, tokens, names, mut report)
+    // Type, number, id, key, how many targets, and of the target its name, width, stats and how many grants.
+    assert report.differences.is_empty() && report.scalar_checks == 9
+    row.source_kind = 9
+    row.source_id = 6
+    compare_bonus("x", row, saved, tokens, .Err("withheld"), mut report)
+    assert report.differences.len() == 2 && report.differences[1].starts_with("x.id: replay Some([105, ") && report.limitations.contains("withheld")
+}

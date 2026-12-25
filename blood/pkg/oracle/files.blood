@@ -17,8 +17,12 @@ struct GameFiles {
     agency_upgrades: Result<content.military.intelligence.AgencyUpgrades, str>
     temperature: Result<game.weather.temperature.Content, str>
     province_modifiers: Result<oracle.state.weather.ProvinceModifierContent, str>
-    /// Of the installed program.
+    /// The next three are of the installed program.
     families: Result<content.script.CategoryFamilies, str>
+    /// The names of the stats of equipment, by their numbers.
+    stats: Result<Vec<str>, str>
+    /// The bits of the equipment that flies troops, if the game has such a category.
+    air_transport: Result<Option<u64>, str>
 }
 
 /// The names that keys can have are read once for all parts; the Rust app reads them again for each.
@@ -65,6 +69,8 @@ fn GameFiles.read(layers: content.layers.Layers, save: content.save.Save) -> Gam
         }
         province_modifiers: with_names(products, { own => try oracle.state.weather.ProvinceModifierContent.read(layers, own.names, save) })
         families: families_of(layers.words())
+        stats: stats_of(layers.words())
+        air_transport: transport_of(layers.words())
         defines: content_read(move numbers)
         graph
         equipment
@@ -102,6 +108,18 @@ fn families_of(words: content.script.Vocabulary) -> Result<content.script.Catego
     match words.auxiliary.category_families {
         .Ok(own) => .Ok(own)
         .Err(withheld) => .Err("$withheld")
+    }
+}
+priv fn stats_of(words: content.script.Vocabulary) -> Result<Vec<str>, str> {
+    match (try content.script.equipment_stats.stat_metadata(words)) {
+        .Ok(stats) => .Ok([stat.0.clone() for stat in stats])
+        .Err(content.Refused { why }) => .Err(why)
+    }
+}
+priv fn transport_of(words: content.script.Vocabulary) -> Result<Option<u64>, str> {
+    match (try content.script.equipment_stats.category_mask(words, b"air_transport")) {
+        .Ok(mask) => .Ok(mask)
+        .Err(content.Refused { why }) => .Err(why)
     }
 }
 

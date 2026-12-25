@@ -186,7 +186,6 @@ priv fn compare_hour(past: Past, captured: Captured, document: content.save.coun
     compare_core(captured, session.sample_boundary, save, files, mut report)
     report.set_load_hour(start)
     if roster is .Some(fitted) { oracle.state.characters.note_saved_roster(mut report, fitted) }
-    note_unwritten(mut report)
     oracle.rest.naval_missions.bind_save_fields(captured, document, mut save, mut report)
     oracle.state.intel.compare_surrender_inputs(captured, save, recount, mut report)
     compare_extended(captured, save, files, mut report)
@@ -223,6 +222,7 @@ priv fn compare_core(captured: Captured, boundary: record.identity.SampleBoundar
     report.limitation("saves retain country tags but erase raw country-link and canonical-slot identities", "countries / country links / province, state, division, war relation and faction member country references")
     report.limitation("save serializer omits owner-equivalent and nonpositive controller references; these compare by resolved control", "provinces with no explicit saved controller")
     let _ = report.attempt("map country context", { mut report => try compare_countries(captured, save, files, mut report) })
+    oracle.rest.military.compare_battles(captured, save, files.membership, mut report)
     oracle.state.core.compare_province_names(captured, save, mut report)
 }
 priv fn note_membership(files: GameFiles, mut report: Report) fails { record.Invalid } {
@@ -234,9 +234,11 @@ priv fn needed<T>(name: str, given: Result<T, str>) fails { record.Invalid } { l
 priv fn compare_countries(captured: Captured, save: content.save.Save, files: GameFiles, mut report: Report) fails { record.Invalid } {
     let _ = captured.countries()?
     oracle.state.core.compare_map(captured, save, files.membership, files.equipment, mut report)
+    oracle.rest.military.compare_divisions(captured, save, files.membership, mut report)
     oracle.state.relations.compare(captured, save, mut report)
     oracle.rest.faction_theatres.compare(captured, save, mut report)
     oracle.state.core.compare_players(captured, save, mut report)
+    oracle.rest.military.compare_units(captured, save, files.membership, mut report)
 }
 
 /// The other groups that need nothing but the hour, in the order of the Rust app.
@@ -255,14 +257,19 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.rest.combat_details.compare(captured, save, mut report)
     oracle.rest.modifier_breakdowns.compare(captured, save, mut report)
     oracle.state.core.compare_state_flags(captured, save, mut report)
+    let divisions = oracle.rest.military.Kept.of(captured)
+    oracle.rest.military.compare_movement(save, divisions, mut report)
     // Here, and only here, the report says that the recording has no words.
     let _ = try captured.tokens(mut report)
+    oracle.rest.military.compare_transports(captured, save, files.sub_units, files.air_transport, mut report)
     oracle.rest.game_score.compare(captured, save, files.membership, files.defines, mut report)
     oracle.state.wars.compare(captured, save, mut report)
     oracle.rest.politics.compare(captured, save, mut report)
+    oracle.rest.military.compare_status(captured, save, divisions, files.defines, mut report)
     oracle.state.core.compare_railway_infrastructure(captured, save, files.buildings, files.defines, mut report)
     oracle.rest.naval_history.compare_railway_buildings(captured, save, mut report)
     oracle.rest.air_missions.compare(captured, save, files.defines, mut report)
+    oracle.rest.military.compare_templates(captured, save, files.stats, mut report)
     let _ = report.attempt("content base resources", { _ => try needed("verified base resources", files.base_resources) })
     let _ = report.attempt("content railway adjacency", { _ => try needed("verified railway adjacency", files.railways) })
     oracle.state.governance.compare(captured, save, mut report)
