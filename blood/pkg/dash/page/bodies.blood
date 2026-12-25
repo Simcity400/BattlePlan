@@ -419,7 +419,7 @@ fn Bodies.build(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.
     }
     // Nothing of any family yet: a state, or the frame of the map.
     let nothing: Option<u8> = .None
-    bodies.widget.build(given, mut nothing, fades, cx, design, { _, move _, _ => (widget.core.BodyLaid {}, 0u8) }, { _, _, _, _, _, _ => widget.core.Due {} })
+    bodies.widget.build(given, mut nothing, fades, cx, design, { _, move _, _ => (widget.core.BodyLaid { natural: .None }, 0u8) }, { _, _, _, _, _, _ => widget.core.Due {} })
 }
 priv fn build_chart(mut w: widget.core.Widget, given: widget.core.WidgetGiven, chart: widget.chart.ChartGiven, mut state: widget.chart.ChartState, mut laid: Option<widget.chart.ChartLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
@@ -469,9 +469,9 @@ fn Bodies.obey(mut bodies: Bodies, given: widget.core.WidgetGiven, input: widget
         if bodies.is_expanded { asked = widget.card.obey_card(mut bodies.widget, mut bodies.opened, own.given, laid, input, f) } else { asked = widget.card.obey_card(mut bodies.widget, mut bodies.folds, own.given, laid, input, f) }
     } }
     for own in bodies.upgrades { if lent(own.laid) is .Some(laid) { asked = widget.upgrades.obey_upgrades(mut bodies.widget, laid, input, f) } }
-    for own in bodies.breakdowns { if lent(own.laid) is .Some(laid) { asked = widget.breakdown.obey_breakdown(mut bodies.widget, mut bodies.parts, own.given, laid, input, f) } }
-    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { asked = widget.matrix.obey_matrix(mut bodies.widget, mut bodies.matrix, own.given, laid, input, f) } }
-    for own in bodies.lanes { if lent(own.laid) is .Some(laid) { asked = widget.lanes.obey_lanes(mut bodies.widget, mut bodies.lane_state, own.given, laid, input, cx) } }
+    for own in bodies.breakdowns { if lent(own.laid) is .Some(laid) { asked = widget.breakdown.obey_breakdown(mut bodies.widget, mut bodies.parts, own.given, laid, input) } }
+    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { asked = widget.matrix.obey_matrix(mut bodies.widget, mut bodies.matrix, own.given, laid, input) } }
+    for own in bodies.lanes { if lent(own.laid) is .Some(laid) { asked = widget.lanes.obey_lanes(mut bodies.widget, mut bodies.lane_state, own.given, laid, input) } }
     for own in bodies.charts { if lent(own.laid) is .Some(laid) {
         let done = widget.chart.obey_chart(mut bodies.chart, own.given, laid, input, bodies.widget.body_cx(given, cx))
         asked = done.asks
@@ -590,11 +590,11 @@ fn Bodies.saved_place(bodies: Bodies) -> Option<Vec<str>> needs { value.missing.
 fn Bodies.set_root(mut bodies: Bodies, saved: [str]) {
     bodies.parts.set_root(saved)
     bodies.chart.root_in(saved)
-    if bodies.matrix.set_root(saved) { bodies.widget.list = widget.core.ListState {} }
+    widget.matrix.root_matrix(mut bodies.widget, mut bodies.matrix, saved)
 }
 /// Opens a saved place and stays there, for a picture of a widget that was drilled into.
 fn Bodies.hold(mut bodies: Bodies, saved: [str]) {
-    if bodies.parts.hold(saved) { widget.family.start_list(mut bodies.widget) }
+    widget.breakdown.hold_breakdown(mut bodies.widget, mut bodies.parts, saved)
     bodies.chart.hold(saved)
 }
 

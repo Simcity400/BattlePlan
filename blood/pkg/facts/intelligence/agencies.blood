@@ -367,7 +367,7 @@ priv fn name_work(tables: facts.kit.Tables, answer: facts.kit.Answer, at: u64, m
         names.texts[AGENCY_WORK_KEY].push(.Some(text_said(answer, place)))
     } else {
         let key = spelled_upgrade(tables, answer.ids[at])
-        let name: value.Value<value.Text> = if key is .Known(word) { facts.kit.text_of(word.text()) } else { key }
+        let name: value.Value<value.Text> = if key is .Known(word) { facts.kit.text_of(word.text()) } else { key.clone() }
         names.texts[AGENCY_WORK_NAME].push(.Some(name))
         names.texts[AGENCY_WORK_KEY].push(.Some(key))
     }

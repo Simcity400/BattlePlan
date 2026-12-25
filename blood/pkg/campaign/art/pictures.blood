@@ -502,7 +502,7 @@ priv fn texture_at(stack: content.layers.Layers, named: [u8], declared_in: Optio
             .Mounted { layer, path: held, bytes } => {
                 let file = std.text.from_utf8_lossy(held)
                 let origin = Origin.of(stack, layer)
-                let texture = unpacked(name, path, bytes, decode) catch { Unread { why, construct } => fail Unfound { lack: .Refused, reason: why.clone(), construct: construct.clone(), origin: .Some(origin), file: .Some(path) } }
+                let texture = unpacked(name, path, bytes.clone(), decode) catch { Unread { why, construct } => fail Unfound { lack: .Refused, reason: why.clone(), construct: construct.clone(), origin: .Some(origin), file: .Some(path) } }
                 if texture.faces != 1 { fail Unfound { lack: .Refused, reason: "texture $file is a cube map, not a 2D UI texture", construct: "cube-map-ui-texture", origin: .Some(origin), file: .Some(file) } }
                 return Texture { origin, file, texture }
             }
@@ -513,9 +513,9 @@ priv fn texture_at(stack: content.layers.Layers, named: [u8], declared_in: Optio
 const LARGEST_FILE: u64 = 16_777_216
 priv struct Unread { why: str, construct: str }
 priv fn unread(why: str, construct: str) -> Unread { Unread { why: why.clone(), construct: construct.clone() } }
-priv fn unpacked(name: [u8], path: str, bytes: [u8], decode: content.image.Decode) -> content.image.Texture fails { Unread } {
+priv fn unpacked(name: [u8], path: str, move bytes: Vec<u8>, decode: content.image.Decode) -> content.image.Texture fails { Unread } {
     if bytes.len() > LARGEST_FILE { fail unread("texture $path is ${bytes.len()} bytes, past the 16 MiB texture limit", "oversized-texture-file") }
-    match (try content.image.decode_texture(name, bytes, decode, .None)) {
+    match (try content.image.decode_texture(name, move bytes, decode, .None)) {
         .Ok(texture) => texture
         .Err(.Undecodable(why)) => fail unread("texture $path cannot be decoded: $why", "undecodable-texture")
         .Err(.Unsupported(why)) => fail unread("texture $path is in an unsupported form: $why", "unsupported-texture-format")
