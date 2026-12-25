@@ -1,0 +1,183 @@
+/// Bars and signs on the counters of divisions.
+namespace map.reads.counters
+
+priv const WHOLE: i64 = 100_000
+/// No division has less than this at the most.
+priv const LEAST_MAXIMUM: i64 = 100
+
+/// Whether the game can calculate with the number.
+fn is_number(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd }
+/// What the game has for a share that it cannot calculate.
+pub const UNDEFINED: i64 = 0xffff_ffff
+
+@derive(Copy, Eq)
+pub struct SupplyThresholds { pub very_low: i64, pub low: i64, pub show: i64 }
+pub fn SupplyThresholds.read(defines: content.defines_values.Defines) -> SupplyThresholds fails { content.Failure } {
+    SupplyThresholds {
+        very_low: defines.fixed5("NGraphics", "SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD")?
+        low: defines.fixed5("NGraphics", "SUPPLY_UNIT_COUNTER_LOW_THRESHOLD")?
+        show: defines.fixed5("NGraphics", "SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD")?
+    }
+}
+
+pub fn effective_maximum(recorded: i64) -> i64 { std.num.max(recorded, LEAST_MAXIMUM) }
+/// The share that is left, in hundred thousandths.
+pub fn share_left(current: i64, maximum: i64) -> i64 { if is_number(current) { std.num.clamp(current.wrapping_mul(WHOLE) / effective_maximum(maximum), 0, WHOLE) } else { WHOLE } }
+pub fn modified_strength(current: i64, maximum: i64, factor: i64) -> i64 { std.num.clamp(share_left(current, maximum).wrapping_mul(factor) / WHOLE, 0, WHOLE) }
+
+/// The supply of a unit with what its days of grace give.
+pub fn effective_supply(received: i64, maximum: i64, remaining: i64, grace: i32) -> i64 {
+    if maximum < 1 { return 0 }
+    let whole = grace.to_i64() * WHOLE
+    let share = if whole == 0 || !is_number(remaining) { UNDEFINED } else { remaining.wrapping_mul(WHOLE) / whole }
+    std.num.clamp(std.num.max(received, share), 0, WHOLE)
+}
+
+/// Adds up shares of members, for the middle of them.
+@derive(Copy, Default)
+pub struct Mean { priv sum: i64, priv count: i64 }
+pub fn Mean.add(mut mean: Mean, value: i64) {
+    mean.sum = mean.sum.wrapping_add(value)
+    mean.count += 1
+}
+pub fn Mean.value(mean: Mean) -> Option<i64> { if mean.count == 0 { .None } else { .Some(if is_number(mean.sum) { mean.sum.wrapping_mul(WHOLE) / (mean.count * WHOLE) } else { UNDEFINED }) } }
+/// How far the bar of a stack is filled.
+pub fn Mean.fill(mean: Mean) -> f32 { if mean.value() is .Some(own) { bar_fill(own) } else { 0.0 } }
+
+pub fn bar_fill(mean: i64) -> f32 { mean.to_f32() / 100_000.0f32 }
+/// Up to which pair of pixels a bar is filled, for a bar that is drawn pair by pair: below 0 for none.
+pub fn bar_step(fill: f32, length: f32) -> i64 {
+    let t = length * fill * 0.5f32
+    let up: f32 = if 0.0f32 <= t { 1.0 } else { 0.0 }
+    ((up + t * 100_000.0f32) - 0.5f32).to_i64() / WHOLE
+}
+/// How many pixels of a bar are filled: always an even number.
+pub fn bar_pixels(fill: f32, length: f32) -> f32 { std.num.clamp(2 * bar_step(fill, length) + 2, 0, length.to_i64() + 1).to_f32() }
+
+/// The supply that a counter shows. Another's is known only within bounds.
+@derive(Copy, Eq)
+pub enum SupplyRatio { Exact(i64), Interval([i64; 2]), Missing }
+pub fn SupplyRatio.of_bounds(bounds: [i64; 2]) -> SupplyRatio { if bounds[0] == bounds[1] { .Exact(bounds[0]) } else { .Interval(bounds) } }
+
+@derive(Copy, Eq)
+pub enum SupplyFrame { Hidden, Frame(u32), Uncertain }
+
+/// The frame of the supply sign, unless there is enough.
+pub fn supply_frame(ratio: i64, limits: SupplyThresholds) -> Option<u32> { if ratio < limits.very_low { .Some(2) } else if ratio < limits.low { .Some(1) } else if ratio < limits.show { .Some(0) } else { .None } }
+pub fn supply_frame_for(ratio: SupplyRatio, limits: SupplyThresholds) -> SupplyFrame {
+    let (low, high): (i64, i64) = match ratio {
+        .Exact(own) => (own, own)
+        .Interval(bounds) => (bounds[0], bounds[1])
+        .Missing => return .Uncertain
+    }
+    let first = supply_frame(low, limits)
+    for limit in [limits.very_low, limits.low, limits.show] { if low < limit && limit <= high && supply_frame(limit, limits) != first { return .Uncertain } }
+    if first is .Some(frame) { .Frame(frame) } else { .Hidden }
+}
+
+/// What the signs of a counter ask of a member of its stack.
+@derive(Copy, Eq)
+pub struct Member {
+    pub supply_ratio: SupplyRatio
+    pub naval_transfer: Option<bool>
+    pub entrenchment: i64
+    pub entrenchment_cap: i64
+    pub attrition: bool
+    pub exercising: Option<bool>
+    pub grouped: bool
+    pub own: bool
+    pub has_order: Option<bool>
+    pub invalid_orders: u8
+}
+pub fn Member.plain() -> Member { Member { supply_ratio: .Exact(0), naval_transfer: .Some(false), entrenchment: 0, entrenchment_cap: 0, attrition: false, exercising: .None, grouped: false, own: false, has_order: .None, invalid_orders: 0 } }
+
+@derive(Copy, Eq)
+pub struct Glyphs {
+    pub supply: SupplyFrame
+    pub digin: Option<u32>
+    pub attrition: bool
+    pub training: Option<bool>
+    pub no_orders: Option<bool>
+    pub invalid_orders: Option<bool>
+}
+
+/// Takes a further answer beside the ones before. No when they cannot be brought together.
+priv fn agree(mut decided: Option<SupplyFrame>, next: SupplyFrame) -> bool {
+    if next == .Uncertain { return false }
+    let before = decided
+    decided = if before is .Some(own) { .Some(own) } else { .Some(next) }
+    if before is .Some(own) { own == next } else { true }
+}
+
+/// The game shows the supply of the last member that no ship carries.
+pub fn stack_supply_frame(members: [Member], limits: SupplyThresholds) -> SupplyFrame {
+    let decided: Option<SupplyFrame> = .None
+    let certain = false
+    for at in 0..members.len() {
+        let member = members[members.len() - 1 - at]
+        if member.naval_transfer == .Some(true) { continue }
+        if !agree(mut decided, supply_frame_for(member.supply_ratio, limits)) { return .Uncertain }
+        if member.naval_transfer == .Some(false) {
+            certain = true
+            break
+        }
+    }
+    if !certain && !agree(mut decided, supply_frame_for(.Exact(WHOLE), limits)) { return .Uncertain }
+    decided ?? .Hidden
+}
+
+/// Whether somebody is dug in, and whether all who are cannot dig deeper.
+priv fn digin_frame(members: [Member]) -> Option<u32> {
+    let (any, deepest) = (false, true)
+    for member in members {
+        if member.entrenchment <= 0 { continue }
+        any = true
+        if member.entrenchment < member.entrenchment_cap { deepest = false }
+    }
+    if any { .Some(if deepest { 1 } else { 0 }) } else { .None }
+}
+
+/// Whether the signs for a missing and for an impossible order are lit. The game goes through the members and lights them for good; with
+/// unknown members both ways are followed. A state is the sign for a missing order (1) and the one for an impossible one (2).
+priv fn order_glyphs(members: [Member]) -> (Option<bool>, Option<bool>) {
+    let possible: u32 = 1
+    for member in members {
+        if !member.grouped { continue }
+        let next: u32 = 0
+        for state in 0..4u32 {
+            if possible & (1u32 << state) == 0 { continue }
+            let kept = if member.invalid_orders != 0 { state | 2 } else { state }
+            let may_keep = !member.own || state & 1 != 0 || member.has_order != .Some(false)
+            let may_light = member.own && state & 1 == 0 && member.has_order != .Some(true)
+            if may_keep { next = next | 1u32 << kept }
+            if may_light { next = next | 1u32 << (state | 1) }
+        }
+        possible = next
+    }
+    (is_lit(possible, 1), is_lit(possible, 2))
+}
+priv fn is_lit(possible: u32, sign: u32) -> Option<bool> {
+    let (on, off) = (false, false)
+    for state in 0..4u32 { if possible & (1u32 << state) != 0 { if state & sign != 0 { on = true } else { off = true } } }
+    if on == off { .None } else { .Some(on) }
+}
+
+pub fn stack_training(members: [Member]) -> Option<bool> {
+    let known = true
+    for member in members {
+        if member.exercising == .Some(true) { return .Some(true) }
+        if member.exercising is .None { known = false }
+    }
+    if known { .Some(false) } else { .None }
+}
+
+/// `limits` is nothing where a counter has no supply sign.
+pub fn glyphs(members: [Member], limits: Option<SupplyThresholds>) -> Glyphs {
+    let training = stack_training(members)
+    let (no_orders, invalid_orders) = order_glyphs(members)
+    Glyphs {
+        supply: if limits is .Some(own) { stack_supply_frame(members, own) } else { .Hidden }
+        digin: if training == .Some(false) { digin_frame(members) } else { .None }
+        attrition: members.any({ member => member.attrition }), training, no_orders, invalid_orders
+    }
+}

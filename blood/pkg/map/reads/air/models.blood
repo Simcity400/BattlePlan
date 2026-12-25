@@ -1,0 +1,56 @@
+/// Which model a plane is drawn with.
+namespace map.reads.air
+
+/// The design that most planes of a wing have; of two with as many the first. `equipment` are the rows of WingEquipment.
+pub fn primary_variant(equipment: [record.tables.domains.air.WingEquipmentRow], wing: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for at in 0..equipment.len() {
+        if equipment[at].wing != wing { continue }
+        if best is .Some(before) && !(equipment[at].amount_raw > equipment[before].amount_raw || (equipment[at].amount_raw == equipment[before].amount_raw && equipment[at].ordinal < equipment[before].ordinal)) { continue }
+        best = .Some(at)
+    }
+    if best is .Some(at) { .Some(equipment[at].variant) } else { .None }
+}
+
+/// The DLC with the designer of planes.
+priv const PLANE_DESIGNER: u32 = 0x100
+
+/// The entity of a design: what the designer gives, what the design was saved with, what its modules give, or one by the names of the
+/// equipment (`prefixed_entity`). `is_declared` tells whether the files have an entity.
+pub fn variant_entity(variant: record.tables.domains.economy.VariantDefinitionRow, dlc_mask: u32, designer: () -> Result<Option<str>, str>, graphical: () -> Result<Option<str>, str>, prefixed: () -> Result<Option<str>, str>, is_declared: str -> bool) -> Result<Option<str>, str> {
+    let designed = dlc_mask & PLANE_DESIGNER != 0
+    if designed {
+        let told = designer()
+        if told is .Err(_) { return told }
+        if told is .Ok(.Some(name)) && is_declared(name) { return told }
+    }
+    let read = try std.text.from_utf8_slice(variant.explicit_entity)
+    let .Ok(saved) = read else { return .Err("equipment variant ${variant.id} saved model is not text") }
+    if !saved.is_empty() && is_declared(saved) { return .Ok(.Some(saved)) }
+    if designed {
+        let told = graphical()
+        if told is .Err(_) { return told }
+        if told is .Ok(.Some(name)) { return if is_declared(name) { told } else { .Ok(.None) } }
+    }
+    prefixed()
+}
+
+/// The first entity that is there for a country's own look, for the country, or for anybody. `key` gives the three names of the equipment.
+pub fn prefixed_entity(cosmetic: () -> Result<str, str>, tag: () -> Result<str, str>, key: u64 -> Result<str, str>, is_declared: str -> bool) -> Result<Option<str>, str> {
+    for level in 0..3u64 {
+        let prefix = ""
+        if level < 2 {
+            let told = if level == 0 { cosmetic() } else { tag() }
+            let .Ok(own) = told else { let .Err(why) = told else { return .Ok(.None) }; return .Err(why.clone()) }
+            if own.is_empty() && level == 0 { continue }
+            prefix = "${own}_"
+        }
+        for at in 0..3u64 {
+            let told = key(at)
+            let .Ok(own) = told else { let .Err(why) = told else { return .Ok(.None) }; return .Err(why.clone()) }
+            let name = "$prefix${own}_entity"
+            if is_declared(name) { return .Ok(.Some(name)) }
+        }
+    }
+    .Ok(.None)
+}

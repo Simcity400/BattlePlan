@@ -1,0 +1,59 @@
+/// The window of a military industrial organisation: the tree of its traits, what it designed and built, and its policies. Unit N1 writes it.
+namespace map.windows.organisation
+
+/// How a row names its organisation: `mio:17`.
+pub const SUBJECT: str = "mio:"
+
+@derive(Copy, Eq)
+pub enum Tab { Traits, History, Policy }
+/// The tab that `WindowView.sub_view` asks for, the traits where it asks for none.
+pub fn Tab.of(sub_view: Option<str>) -> Tab fails { map.windows.host.Unshown } { sys.missing() }
+pub fn Tab.text(tab: Tab) -> str { sys.missing() }
+/// The tables and columns it reads, for `record.derive.read_frame`. That tells how long the hours hold, and so when to show it again.
+pub fn Tab.reads(tab: Tab) -> Vec<record.derive.Reads> { sys.missing() }
+
+/// What the game's files say of organisations. Read once for a campaign, beside the pictures: tens of milliseconds. A part that can't be read costs
+/// what needs it. N2 reads the traits and policies of a design's company from it.
+pub struct Organisations {
+    pub traits: Result<content.military.mio_traits.Catalog, str>
+    pub database: Result<content.military.industrial_organisations.Database, str>
+    funds: Result<FundsRule, str>
+}
+/// What an organisation needs for its next size.
+@derive(Copy, Eq)
+priv struct FundsRule { base: f64, level_factor: f64, level_power: f64 }
+pub fn Organisations.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, defines: content.defines_values.Defines) -> Organisations needs { content.Reading } { sys.missing() }
+
+/// A word that the game knows by a number.
+@derive(Eq)
+pub enum Spelled {
+    Text(str)
+    Unspelled { token: u32, why: str }
+}
+/// The policy that an organisation follows, or none. N2 asks for it too.
+pub fn policy_of(frame: record.derive.Frame, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> Option<Spelled> { sys.missing() }
+
+/// All views: copy it freely.
+@derive(Copy)
+pub struct OrganisationGiven {
+    pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
+    pub files: view Organisations
+    /// The hour's tables that `Tab.reads` names, and its scripts, which decide what a trait asks for and how texts read.
+    pub frame: view record.derive.Frame
+    pub facts: view script.triggers.Facts
+    pub scripts: view script.texts.Content
+    pub hour: i32
+}
+
+pub struct OrganisationWindow { pub form: map.windows.host.Form }
+pub fn OrganisationWindow.new() -> OrganisationWindow { sys.missing() }
+/// Writes a tab. `icon_of` gives the picture of a design in the history by its row and the name of its equipment; it is asked only for rows that can
+/// be seen, and reads nothing.
+///
+///     let tab = Tab.of(view_.sub_view)?
+///     let (frame, held) = record.derive.read_frame(on, kept, tab.reads(), at)
+///     window.show(OrganisationGiven { given, files, frame, facts, scripts, hour }, 17, view_) { design, equipment => pictures.of(design, equipment) }?
+///
+/// Only when the hour leaves `held`, or the tab, a list or the scale is another. Budget: under 1 ms for the largest tree, 0.1 ms when a few rows are
+/// others. None of it measured.
+pub fn OrganisationWindow.show(mut window: OrganisationWindow, given: OrganisationGiven, organisation: u64, view_: map.windows.host.WindowView, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, str>) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } { sys.missing() }

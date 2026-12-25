@@ -1,0 +1,107 @@
+/// Vertices of the game's layouts, made up by compare.py, packed for a stage. One case a line, its parts with `|` between.
+namespace parity_x4
+
+priv fn nibble(byte: u8) -> u8 { if byte >= 'a' { byte - 'a' + 10 } else { byte - '0' } }
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 2)
+    for at in 0..text.len() / 2 { out.push(nibble(text.byte(at * 2)) << 4 | nibble(text.byte(at * 2 + 1))) }
+    out
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = ""
+    for byte in bytes { content.push_hex_byte(mut out, byte) }
+    out
+}
+
+priv fn format_of(word: str) -> wgpu.VertexFormat {
+    match word {
+        "Float32" => .Float32
+        "Float32x2" => .Float32x2
+        "Float32x3" => .Float32x3
+        "Float32x4" => .Float32x4
+        "Uint8x4" => .Uint8x4
+        "Unorm8x4" => .Unorm8x4
+        "Sint16x2" => .Sint16x2
+        "Sint16x4" => .Sint16x4
+        "Uint32" => .Uint32
+        "Uint8x2" => .Uint8x2
+        "Uint16x2" => .Uint16x2
+        _ => .Undefined
+    }
+}
+
+/// `windows|DECLARATION|STRIDE|COUNT|BYTES|SEMANTIC:COMPONENTS:KIND,..`
+priv fn windows(words: Vec<str>) -> str fails { shade.ShaderFault } {
+    let declaration = [shade.Declaration.Sprite, .Text, .Circular, .LineChart][number(words[1])]
+    let inputs: Vec<shade.VertexInput> = []
+    for one in words[5].split(",") {
+        if one.is_empty() { continue }
+        let parts = one.split(":")
+        inputs.push(shade.VertexInput { location: inputs.len().to_u32(), semantic: parts[0].clone(), components: number(parts[1]).to_u32(), kind: if parts[2] == "f" { .Real } else if parts[2] == "i" { .Signed } else { .Unsigned } })
+    }
+    let out: Vec<u32> = []
+    let bytes = bytes_of(words[4])
+    let given = [std.bytes.load_u32_le(bytes, at * 4) for at in 0..bytes.len() / 4]
+    shade.Packing.of(declaration, inputs)?.put(given, number(words[2]) / 4, number(words[3]), .None, mut out)?
+    let packed: Vec<u8> = []
+    for word in out { packed.push_u32_le(word) }
+    hex_of(packed)
+}
+
+/// `streams|VERTICES|INSTANCES|(v or i)STRIDE:FORMAT@OFFSET@LOCATION,..;..|SLOT[:SIZE:OFFSET:BYTES:FROM-TO,..];..`
+priv fn streams(words: Vec<str>) -> str fails { shade.ShaderFault } {
+    let layouts: Vec<wgpu.VertexStream> = []
+    for one in words[3].split(";") {
+        if one.is_empty() { continue }
+        let sides = one.split(":")
+        let attributes: Vec<wgpu.VertexAttribute> = []
+        for own in sides[1].split(",") {
+            if own.is_empty() { continue }
+            let parts = own.split("@")
+            attributes.push(wgpu.VertexAttribute { format: format_of(parts[0]), offset: number(parts[1]), location: number(parts[2]).to_u32() })
+        }
+        layouts.push(wgpu.VertexStream { stride: number(sides[0][1..]), step: if sides[0].starts_with("i") { .Instance } else { .Vertex }, attributes })
+    }
+    let given: Vec<shade.Given> = [shade.Given.Missing for _ in layouts]
+    for one in words[4].split(";") {
+        if one.is_empty() { continue }
+        let parts = one.split(":")
+        let slot = number(parts[0])
+        if slot >= given.len() { continue }
+        if parts.len() == 1 {
+            given[slot] = .Empty
+            continue
+        }
+        let known: Vec<shade.Stretch> = []
+        for span in parts[4].split(",") {
+            if span.is_empty() { continue }
+            let ends = span.split("-")
+            known.push(shade.Stretch { start: number(ends[0]), end: number(ends[1]) })
+        }
+        given[slot] = .Stream(Box.new(shade.GivenStream { bytes: bytes_of(parts[3]), size: number(parts[1]), offset: number(parts[2]), known }))
+    }
+    let made = shade.pack_streams(layouts, given, number(words[1]).to_u32(), number(words[2]).to_u32())?
+    let out = ""
+    for at in 0..made.streams.len() {
+        let places = ["${a.offset}@${a.location}" for a in made.streams[at].attributes]
+        out.push("${made.streams[at].stride}[${std.text.join(places, ",")}]${hex_of(made.bytes[at])} ")
+    }
+    out
+}
+
+fn vertices(cases: str, to: str) needs { std.sys.Fs } fails { Broken } {
+    let out = std.bytes.Bytes.new()
+    let lines = read_text(cases)?.split("\n")
+    for at in 0..lines.len() {
+        if lines[at].is_empty() { continue }
+        let words = lines[at].split("|")
+        let told = if words[0] == "windows" { try windows(words) } else { try streams(words) }
+        match told {
+            .Ok(text) => out.push_str("vertices $at $text\n")
+            .Err(fault) => out.push_str("vertices $at !${fault.why}\n")
+        }
+    }
+    write(to, std.bytes.Bytes.into_vec(move out))?
+}

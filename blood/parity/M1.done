@@ -1,0 +1,62 @@
+Unit M1: pkg/map/base (with pkg/map/base/sight) and pkg/map/world
+commit     e386a5453a on blood/M1, with t3/rewrite-repo-in-blood-1 at 5775ea907d, blood/M3 a29678fa06, blood/X1 9262de713e, blood/X4 aaf6fbcb53 and
+           blood/R7 ab242ccfea, of which the last four were not joined yet. Behind it: this file and M1.toml
+reference  crates/ at f9f36cf7ca, asked by blood/apps/parity/M1/reference (reference.py lays it in and builds it)
+compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and passes the same tests
+           The judged programs were built with `python tools/blood.py build .. --final`
+reader     one on 25 December: eight must-fix points and three smaller ones, all repaired. The repair, and what the cost changed, have none yet
+
+COMPARED (M1.toml says what each kind asks)
+On Windows, Vulkan, the card that both programs choose by themselves
+    basis of eight stacks, relief of seven, the ground loaded beside a task that draws, uploads
+                                             M1: 472 pieces, 1,704,951,653 bytes compared, 0 differ
+    basis of four stacks, empty cache folder M1: 128 pieces, 448,701,594 bytes compared, 0 differ
+    the same from the filled one             M1: 128 pieces, 448,701,594 bytes compared, 0 differ
+    facts of vanilla and odd                 M1: 22 pieces, 18,879,434 bytes compared, 0 differ
+    twenty hours of long8 (stack campaign)   M1: 140 pieces, 28,502,720 bytes compared, 0 differ
+    twenty hours of uk8 (stack uk)           M1: 140 pieces, 17,566,660 bytes compared, 0 differ
+Ours alone, on Windows
+    changed:moving: ours alone, 8 lines, 0 wrong
+    load:vanilla:0: ours alone, 3 lines, 0 wrong
+On Boat with Wine 9, both sides on the same machine
+    three hours of uk8 (stack typo)          M1: 21 pieces, 2,501,123 bytes compared, 0 differ
+    facts of modded                          M1: 11 pieces, 10,762,845 bytes compared, 0 differ
+    facts of campaign                        M1: 11 pieces, 9,388,233 bytes compared, 0 differ
+The hours were meant for Boat as well: eight commands at once on one machine ran out of their 30 minutes and gave no answer, so they were
+compared on Windows. A build of 3990ad3c6f, before the last merges, had been equal at the same hours under Wine 9.
+The judged programs were built at a8de7f1bf9; up to the commit above nothing changed that they are made of.
+In uk8 with its own mod all 60 looks with fog and fog content are worked out and 46 see provinces. The earlier record compared it with another
+mod, where 45 of the 60 ended in a gap.
+
+R7'S RULES, which this unit changed (columns in place of rows), against the answers R7 kept of the Rust side
+    rows:long8 8700 answers of Rust, 8700 of ours, 0 differ        rows:uk8  8700, 8700, 0 differ
+    folds:long8 4412, 4412, 0 differ                               folds:uk8 4489, 4489, 0 differ
+R7's comparisons `pure`, `files` and spain1 were not repeated.
+
+WHERE THE RUST SIDE REPEATS INSTEAD OF CALLING
+It calls the app's own readers and rules. Three things it puts together itself, because the app does so in the middle of its load: which of
+several cutoffs is the highest (limits), the two sentences about the ways of units (document.rs 3367 to 3380), and the warnings as one sorted
+list. The sentences that hold for every map are cut out of the app's source.
+
+WRONG VALUES
+48 of 48 of apps/parity/M1/wrong.py were found, five of them new or changed for the columns. Of R7's, 51 of the 51 that rows, folds and pure can show,
+and 20 of 20 by the unit tests; the five that only `files` shows were not run. All of it with programs built before the last merges.
+
+TESTS
+python tools/blood.py test pkg/map/base pkg/map/base/sight pkg/map/world pkg/map/layers/run pkg/record/derive pkg/record/rows
+    ok picked=196 executed=196 passed=196 failed=0 skipped=0 refused=0
+The same with the patched compiler, with BLOOD_CPU=generic and BLOOD_RT_SCRUB=1, and with --guard. check of pkg and apps: ok.
+
+COST: the tables stand in M1.toml
+Faster than Rust: sight 1.7 to 18.8 times, resources over 120, border conflicts over 100, the opening's readers together 6.8 with full caches and
+1.2 with empty ones. Level: arrival times. Slower, below 20 microseconds: overlords, the lines of a division. TEN TIMES is reached by few rows.
+
+CAUGHT PANICS of the Rust code, and what stands in their place
+viewer-playback/document.rs 205 (a reader of the load that ends in a fault gives its part up): every reader answers with content.Failure,
+    and Parts.arrive says which part is not shown and why; a trap would end the program, so counts and places out of files are checked
+viewer-runtime errors.rs 32, parallel.rs 246, 255, 382, builder_pool.rs 42: std.tasks takes the place of these pools
+
+LEFT OUT, with the reasons in the unit's notes
+    map-products (its answers belong to the layers M5, M6, M8, M13, M14 and to G4), gpu_contract's Targets (M2), map-content's combat inputs
+    and triggers (S1, M19), viewer-runtime's pools, memos, priorities, profile and frame budget, perspective/incremental, province_schedule
+FOR LATER: notes/later/M1.md

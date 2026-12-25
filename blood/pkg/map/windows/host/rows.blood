@@ -1,0 +1,74 @@
+/// Windows in a window: the rows of grids and lists, menus that lie over it, and whatever else its code puts somewhere. Each is a `Form` of its
+/// own, kept by its name, and can have rows itself. All of it comes behind `Form.lay`.
+namespace map.windows.host
+
+@derive(Copy, Eq)
+pub enum RowPlace {
+    /// The grid's next free slot, or the list's next place. Rows that the grid has no slot for are left out.
+    Next
+    /// Column and row of the grid.
+    Slot([i32; 2])
+    /// Pixels in the holder: what `Form.list` answers, or a place of the code's own in any container.
+    At([i32; 2])
+    /// `Form.place_rows` says it, once all are filled in and their sizes are known.
+    Later
+}
+
+/// Which window of the files a row is.
+@derive(Eq)
+pub enum RowOf {
+    Window(str)
+    /// The one that a drop-down of this window opens, by the drop-down's path.
+    DropDown(str)
+}
+
+@derive(Eq)
+pub struct RowAsk {
+    /// By this it is known the next time, so take one that stays with what it shows. Its regions are called `name/..`.
+    pub name: str
+    pub of: RowOf
+    pub place: RowPlace = .Next
+    /// Laid out in the room of its holder, and not of the whole interface.
+    pub fits_holder: bool = false
+    /// Painted above the whole window, and the pointer reaches nothing below it: an open menu.
+    pub is_over: bool = false
+}
+
+/// Fills in rows, at the place `path`: a grid, a list, a named position, or any container, whose rows then lie above all that is in it.
+/// `fill` gets the number of the row and its form. Rows that are not asked for again go.
+///
+///     let asks: Vec<RowAsk> = [RowAsk { name: "option:$at", of: .Window("event_option_entry") } for at in 0..options.len()]
+///     form.rows(given, "bottom_Window/options_grid", asks) { at, mut row =>
+///         row.text(given, "Name", options[at])
+///     }
+///
+/// An unchanged row costs its name, its writes and 70 cycles; another one 5 to 27 thousand cycles (1 to 6 us), a new one 11 to 56 thousand.
+pub fn Form.rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, asks: [RowAsk], fill: (u64, mut Form) -> ()) needs { sys.maths.C } { sys.missing() }
+/// One of them.
+pub fn Form.row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, ask: RowAsk, fill: (mut Form) -> ()) needs { sys.maths.C } { sys.missing() }
+/// Puts the rows that were asked for with `.Later` into the grid: for each its place and its size, in their order. M20's sea window works them out
+/// from the sizes that its rows got.
+pub fn Form.place_rows(mut form: Form, path: str, rectangles: [([i32; 2], [i32; 2])]) { sys.missing() }
+/// Moves the rows of a grid over one another, so that they are as wide as `shown` of them: the traits of a commander. In place of the slots.
+pub fn Form.overlap(mut form: Form, path: str, shown: i32) { sys.missing() }
+
+@derive(Copy)
+pub enum RowSizes {
+    Uniform { size: [i32; 2], count: u64 }
+    Each([[i32; 2]])
+}
+/// The rows of a scrolled list that can be seen, each with its place, and beside them the scrollbar with its regions. The list stands where
+/// `WindowView.scroll` has it, or at its end. Only what it answers has to be filled in, however long the list is:
+///
+///     let seen = form.list(given, "policy_list_window/policy_list", .Uniform { size, count: policies.len() })
+///     let asks: Vec<RowAsk> = [RowAsk { name: "policy:${one.0}", of: .Window("policy_item"), place: .At(one.1) } for one in seen]
+///
+/// As long as what is seen, a few microseconds; with `.Each` one addition for every row.
+pub fn Form.list(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, sizes: RowSizes) -> Vec<(u64, [i32; 2])> { sys.missing() }
+/// The same for rows that the code pages through itself, because the window has no list for them: which step is the first. `area` takes the wheel,
+/// `range` is the last step, `page` how many are seen at once.
+pub fn Form.steps(mut form: Form, path: str, area: [f32; 4], range: u64, page: u64) -> u64 { sys.missing() }
+/// How far a list is scrolled, 0 for one that nobody has touched.
+pub fn Form.scrolled(form: Form, list: str) -> f32 { sys.missing() }
+/// How large a window of the files is with nothing written into it, to work out how many fit. None if there is none of that name.
+pub fn Form.size_of(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<[i32; 2]> needs { sys.maths.C } { sys.missing() }

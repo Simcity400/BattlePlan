@@ -1,0 +1,341 @@
+/// The commands `pictures` and `wall`: the models on the card as a picture draws them, first the solid things and then those that shine
+/// through, for each camera, and before them what the light sees. After each the picture is read back and summed up.
+namespace parity_m9
+
+/// A picture that is drawn into.
+@derive(Copy)
+struct Canvas { texture: wgpu.Texture, view_: wgpu.TextureView }
+
+priv fn canvas(card: wgpu.Card, size: [u32; 2], format: wgpu.TextureFormat, samples: u32, usage: u64) -> Canvas needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: "canvas", size: wgpu.Extent { width: size[0], height: size[1] }, format, samples, usage: usage | wgpu.TextureUsage.RENDER_ATTACHMENT })?
+    errdefer texture.release()
+    Canvas { texture, view_: card.new_view(texture, wgpu.ViewAsk { format })? }
+}
+fn Canvas.release(own: Canvas) needs { wgpu.Gpu } {
+    own.view_.release()
+    own.texture.release()
+}
+
+/// All that a picture of one size is drawn into.
+struct Canvases {
+    size: [u32; 2]
+    samples: u32
+    scene: Canvas
+    /// The scene with its samples, or the scene itself.
+    drawn: Canvas
+    depth: Canvas
+    cast: Canvas
+    cast_depth: Canvas
+}
+priv const READ: u64 = wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.TEXTURE_BINDING
+priv const CAST: [u32; 2] = [2048, 2048]
+
+fn canvases(card: wgpu.Card, size: [u32; 2], samples: u32) -> Canvases needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let scene = canvas(card, size, map.base.SCENE_FORMAT, 1, READ)?
+    Canvases {
+        size, samples, scene, drawn: if samples > 1 { canvas(card, size, map.base.SCENE_FORMAT, samples, 0)? } else { scene }, depth: canvas(card, size, map.base.DEPTH_FORMAT, samples, 0)?
+        cast: canvas(card, CAST, map.base.LIGHT_DEPTH_FORMAT, 1, READ)?, cast_depth: canvas(card, CAST, map.base.DEPTH_FORMAT, 1, 0)?
+    }
+}
+fn Canvases.release(own: Canvases) needs { wgpu.Gpu } {
+    if own.samples > 1 { own.drawn.release() }
+    for one in [own.scene, own.depth, own.cast, own.cast_depth] { one.release() }
+}
+
+fn Canvases.pass(own: Canvases, mut encoder: wgpu.Encoder, load: wgpu.LoadOp) -> wgpu.RenderPass needs { wgpu.Gpu } {
+    encoder.render("native models", [wgpu.ColorAttachment { view: own.drawn.view_, load, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }], .Some(wgpu.DepthAttachment { view: own.depth.view_, depth: .Some(wgpu.DepthOps { load }), stencil: .Some(wgpu.StencilOps { load }) }))
+}
+
+/// Sends what was recorded, reads a picture, tells its sum and how many texels differ from its first one, and goes on with a new encoder.
+priv fn shot(bench: Bench, mut card: wgpu.Card, move encoder: wgpu.Encoder, texture: wgpu.Texture, format: wgpu.TextureFormat, size: [u32; 2], name: str, what: str, mut out: Vec<str>) -> wgpu.Encoder needs { All } fails { wgpu.CardFault } {
+    let _ = card.send_one(encoder.finish()?)?
+    let bytes = card.read_texture(texture, format, size[0], size[1])?
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    let texel = bytes.len() / (size[0].to_u64() * size[1].to_u64())
+    let at: u64 = 0
+    while at < bytes.len() {
+        sum = (sum ^ (if at + 8 <= bytes.len() { std.bytes.load_u64_le(bytes, at) } else { std.bytes.load_u32_le(bytes, at).to_u64() })).wrapping_mul(0x100_0000_01b3)
+        sum = sum ^ sum >> 32
+        at += 8
+    }
+    let changed: u64 = 0
+    at = 0
+    while at < bytes.len() {
+        if bytes[at..at + texel] != bytes[0..texel] { changed += 1 }
+        at += texel
+    }
+    out.push("shot $what ${hex_of(sum, 16)} $changed")
+    if bench.args.len() > 7 { let _ = try std.sys.Fs.write("${bench.args[7]}/$name-$what.raw", bytes) }
+    card.encoder()
+}
+
+/// A kind of figures with all that draws it.
+struct Drawn {
+    kind: map.models.Kind
+    art: map.models.Art = map.models.Art {}
+    ways: map.models.Ways
+}
+
+/// The pictures of the hour out of the cases, and what lies still.
+struct Around {
+    relief: map.world.Relief
+    hour: Vec<map.base.CardPicture>
+}
+fn Around.release(around: Around) needs { wgpu.Gpu } {
+    around.relief.release()
+    for own in around.hour { own.release() }
+}
+
+priv fn load_relief(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.world.Relief needs { map.world.Loading } fails { Broken } {
+    map.world.Relief.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+
+priv fn around_of(bench: Bench, mut card: wgpu.Card, mut input: Input) -> Around needs { All } fails { Broken } {
+    let (uploads, notes): (map.base.Uploads, Vec<str>) = (map.base.Uploads.new(card), [])
+    let read = try load_relief(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, mut uploads, mut notes)
+    let hour: Vec<map.base.CardPicture> = []
+    let faults: Vec<str> = []
+    for _ in 0..6 {
+        let head = input.words(3)
+        let format: wgpu.TextureFormat = match head[2] { 0 => .Rgba8Unorm, 1 => .Rgba8UnormSrgb, _ => .R8Unorm }
+        let count = head[0].to_u64() * head[1].to_u64() * (if head[2] == 2 { 1 } else { 4 })
+        let texels = input.bytes[input.at..input.at + count].to_vec()
+        input.at += count
+        match move (try uploads.texels(card, "of the hour", [head[0], head[1]], format, 0, texels)) {
+            .Ok(own) => hour.push(own)
+            .Err(fault) => faults.push(fault.why.clone())
+        }
+    }
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    if !faults.is_empty() { fail Broken { why: faults[0].clone() } }
+    Around { relief: read?, hour }
+}
+
+/// What a view of one quality keeps from picture to picture.
+struct View {
+    samples: u32
+    models: map.models.ModelsView = map.models.ModelsView {}
+    lights: map.ground.LightTiles
+    constants: map.base.Constants = map.base.Constants {}
+}
+fn View.release(mut own: View) needs { wgpu.Gpu } {
+    own.models.release()
+    own.lights.release()
+    own.constants.release()
+}
+
+fn on_the_card(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let passes = shade.Passes.open()
+    let done = try scenes(bench, mut card, passes, mut out)
+    passes.close()
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn scenes(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, mut out: Vec<str>) needs { All } fails { Broken } {
+    let input = Input.open(bench.args[5])?
+    let given = Input.open(bench.args[if bench.args[0] == "cost" { 5 } else { 6 }])?
+    let around = around_of(bench, mut card, mut input)?
+    let ring = wgpu.Ring.new()
+    let done = if bench.args[0] == "cost" { try costs(bench, mut card, passes, around, mut ring, mut input, mut out) } else { try each_scene(bench, mut card, passes, around, mut ring, mut input, mut given, mut out) }
+    ring.close()
+    around.release()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn each_scene(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, mut ring: wgpu.Ring, mut input: Input, mut given: Input, mut out: Vec<str>) needs { All } fails { Broken } {
+    let samples = input.words(input.u().to_u64())
+    for turn in 0..input.u() {
+        out.push("scene $turn")
+        let scene = Scene.read(bench, mut input, false, mut out)?
+        let table: Vec<map.models.Table> = []
+        if bench.args[0] == "wall" {
+            let unsaid: Vec<str> = []
+            table.push(table_of(bench, mut unsaid)?)
+        }
+        let done = try one_scene(bench, mut card, passes, around, samples[scene.quality], mut scene, mut table, mut ring, mut input, mut given, turn, mut out)
+        if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+    }
+}
+
+fn kind_of(label: u64) -> map.models.Kind { match label { 1 | 4 => .Unchanged, 3 => .Units, 6 => .Trains, _ => .Plain } }
+
+fn bring(bench: Bench, mut card: wgpu.Card, mut library: map.models.Library, mut art: map.models.Art, label: str) needs { All } fails { wgpu.CardFault } {
+    let uploads = map.base.Uploads.new(card)
+    let every = library.own_models()
+    let done = try art.bring(mut library, bench.basis.layers().presentation(), bench.basis.decode, card, mut uploads, label, every)
+    uploads.send(mut card)?
+    done?
+}
+
+fn opening_of(bench: Bench, card: view wgpu.Card, passes: view shade.Passes, samples: u32) -> map.ground.Opening from { bench, card, passes } { map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality: map.ground.Quality { samples } } }
+
+/// Reads and brings the entities of a kind anew, the last ones as a shard. The answer is what joining took: ticks for cutting the shards, for
+/// merging the libraries and for merging the arts.
+fn join(bench: Bench, mut card: wgpu.Card, mut scene: Scene, at: u64, late: Option<u64>, mut art: map.models.Art) -> [u64; 3] needs { All } fails { wgpu.CardFault } {
+    let two = in_two(bench, scene.kinds[at].names, late) catch { Broken { why } => fail wgpu.CardFault { why } }
+    let .Some(own) = two else { return [0, 0, 0] }
+    let (whole, rest) = own
+    bring(bench, mut card, mut whole, mut art, scene.kinds[at].name())?
+    let begun = ticks()
+    let (cut, other) = (whole.shard(), art.shard())
+    let cutting = ticks() - begun
+    assert cut.own_models().is_empty()
+    let shard = shard_of(bench, whole, rest) catch { Broken { why } => fail wgpu.CardFault { why } }
+    bring(bench, mut card, mut shard, mut other, scene.kinds[at].name())?
+    let middle = ticks()
+    whole.merge(move shard)
+    let last = ticks()
+    art.merge(move other)
+    let out = [cutting, last - middle, ticks() - last]
+    scene.libraries[at] = move whole
+    out
+}
+
+priv fn one_scene(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, samples: u32, mut scene: Scene, mut table: Vec<map.models.Table>, mut ring: wgpu.Ring, mut input: Input, mut given: Input, turn: u32, mut out: Vec<str>) needs { All } fails { wgpu.CardFault } {
+    let view_ = View { samples, lights: map.ground.LightTiles.open(card)? }
+    let kinds: Vec<Drawn> = []
+    let table_ways = map.models.Ways.new(.Plain)
+    for own in mut table {
+        let art = map.models.Art {}
+        bring(bench, mut card, mut own.library, mut art, LABELS[0])?
+        own.art = move art
+        let every = [model.to_u32() for model in 0..own.library.models.len()]
+        let opening = opening_of(bench, card, passes, samples)
+        view_.models.open(opening, around.relief, own.library, own.art, mut table_ways, every)
+    }
+    for at in 0..scene.kinds.len() {
+        let drawn = Drawn { kind: kind_of(scene.kinds[at].label), ways: map.models.Ways.new(kind_of(scene.kinds[at].label)) }
+        if at % 2 == 1 { join(bench, mut card, mut scene, at, .None, mut drawn.art)? }
+        bring(bench, mut card, mut scene.libraries[at], mut drawn.art, scene.kinds[at].name())?
+        let every = [model.to_u32() for model in 0..scene.libraries[at].models.len()]
+        let opening = opening_of(bench, card, passes, samples)
+        view_.models.open(opening, around.relief, scene.libraries[at], drawn.art, mut drawn.ways, every)
+        kinds.push(move drawn)
+    }
+    let shown = map.models.TableShown {}
+    for at in 0..scene.steps {
+        let step = input.step(bench, mut scene)
+        let own = canvases(card, step.size, samples)?
+        one_step(bench, mut card, passes, around, mut view_, mut scene, kinds, table, table_ways, mut shown, own, step, mut ring, mut given, "$turn-$at", mut out)?
+        own.release()
+    }
+    for own in kinds { own.art.release() }
+    for own in table { own.art.release() }
+    view_.release()
+}
+
+priv fn one_step(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, mut view_: View, mut scene: Scene, kinds: Vec<Drawn>, table: Vec<map.models.Table>, table_ways: map.models.Ways, mut shown: map.models.TableShown, own: Canvases, step: Step, mut ring: wgpu.Ring, mut given: Input, name: str, mut out: Vec<str>) needs { All } fails { wgpu.CardFault } {
+    let writes = map.base.Writes {}
+    let count = given.words(2)
+    let (camera, size, now) = (step.camera, step.size, step.clocks[1])
+    let ground = camera.visible_ground(size, 16.0f32)
+    let copies: Vec<f32> = []
+    map.ground.copies_in_view(camera, size, mut copies)
+    if count[0].to_u64() != copies.len() { std.sys.Stdio.eprintln("${copies.len()} copies, not ${count[0]}") }
+    let cameras = map.base.views(camera, size)
+    if count[1].to_u64() != cameras.len() { std.sys.Stdio.eprintln("${cameras.len()} cameras, not ${count[1]}") }
+    let places = [cameras[0].center[0] - one.center[0] for one in cameras]
+    // Moves everybody on.
+    let layers = bench.basis.layers()
+    for whole in table {
+        let _ = shown.crowd.recover(whole.library, layers)
+        shown.advance(whole, camera, size, now, map.models.TableOptions {})
+    }
+    for at in 0..scene.kinds.len() {
+        recover(bench, mut scene, at)
+        play(mut scene, at, step, ground, copies_of(ground, camera.map.x()))
+    }
+    // The frame's blocks: for each copy, for each camera of the things on the ground, and for the light.
+    view_.constants.begin()
+    let (frames, actors, casting): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    for _ in 0..count[0] { frames.push(view_.constants.add(given.words(104))) }
+    for _ in 0..count[1] { actors.push(view_.constants.add(given.words(104))) }
+    let casts = given.u() != 0
+    if casts { for _ in 0..count[0] { casting.push(view_.constants.add(given.words(104))) } }
+    view_.lights.lay(camera, step.lights, mut writes)
+    view_.constants.light_grid = view_.constants.add_floats(view_.lights.cells.grid)
+    view_.models.begin()
+    let lists: Vec<u32> = []
+    if casts {
+        lists.push(view_.models.list())
+        view_.add_all(mut scene, kinds, table, table_ways, mut shown, camera, size, copies, .Casting, .None, casting)
+    }
+    for queue in [map.models.Queue.Solid, map.models.Queue.Clear] { for at in 0..cameras.len() {
+        lists.push(view_.models.list())
+        view_.add_all(mut scene, kinds, table, table_ways, mut shown, cameras[0], size, places, queue, .Some(at.to_u32()), actors)
+    } }
+    view_.constants.settle(card, mut writes)?
+    let _ = view_.models.settle(card, mut writes)?
+    view_.tie(around, passes, own, card)?
+    let piece = ring.take(card, writes.size())?
+    let head = card.encoder()
+    writes.record(mut piece, mut head)
+    match move (try head.finish()) {
+        .Ok(commands) => { let _ = ring.send_one(mut card, move piece, move commands)? }
+        .Err(fault) => {
+            ring.give_back(move piece)
+            fail fault
+        }
+    }
+    let arts: Vec<view map.models.Art> = Vec.with_capacity(8)
+    for at in 0..table.len() {
+        let art: view map.models.Art = table[at].art
+        arts.push(art)
+    }
+    for at in 0..kinds.len() {
+        let art: view map.models.Art = kinds[at].art
+        arts.push(art)
+    }
+    let encoder = card.encoder()
+    let number: u64 = 0
+    if casts {
+        let pass = encoder.render("cast", [wgpu.ColorAttachment { view: own.cast.view_, load: .Clear, clear: wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }], .Some(wgpu.DepthAttachment { view: own.cast_depth.view_, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: .Some(wgpu.StencilOps { load: .Clear }) }))
+        view_.models.draw(lists[0], arts, view_.constants, mut pass)
+        pass.end()
+        number = 1
+        encoder = shot(bench, mut card, move encoder, own.cast.texture, map.base.LIGHT_DEPTH_FORMAT, CAST, name, "cast", mut out)?
+    }
+    let cleared = own.pass(mut encoder, .Clear)
+    cleared.end()
+    for what in ["solid", "clear"] {
+        let pass = own.pass(mut encoder, .Load)
+        for _ in cameras {
+            view_.models.draw(lists[number], arts, view_.constants, mut pass)
+            number += 1
+        }
+        pass.end()
+        if own.samples > 1 {
+            let joined = encoder.render("resolve", [wgpu.ColorAttachment { view: own.drawn.view_, resolve: .Some(own.scene.view_) }], .None)
+            joined.end()
+        }
+        encoder = shot(bench, mut card, move encoder, own.scene.texture, map.base.SCENE_FORMAT, size, name, what, mut out)?
+    }
+    let rest = encoder.finish()?
+    rest.discard()
+    for whole in table { for line in shown.crowd.told(whole.library, LABELS[0]) { out.push(line.clone()) } }
+    for at in 0..scene.kinds.len() { for line in scene.kinds[at].crowd.told(scene.libraries[at], scene.kinds[at].name()) { out.push(line.clone()) } }
+}
+
+/// Adds what a camera or the light sees to the list that was begun last.
+priv fn View.add_all(mut own: View, mut scene: Scene, kinds: Vec<Drawn>, table: Vec<map.models.Table>, table_ways: map.models.Ways, mut shown: map.models.TableShown, camera: map.base.Camera, size: [u32; 2], copies: Vec<f32>, queue: map.models.Queue, copy: Option<u32>, frames: Vec<u32>) needs { sys.maths.C } {
+    let looks = map.models.Looks {}
+    let first: u32 = 0
+    for whole in table {
+        first = 1
+        shown.crowd.look(whole.library, map.models.Eyes.of(camera, size, copies, true), mut looks)
+        own.models.add(map.models.Cast { library: whole.library, art: whole.art, ways: table_ways }, 0, mut shown.crowd, looks, queue, copy, frames, mut own.constants)
+    }
+    for at in 0..kinds.len() {
+        let kind = take(mut scene, at)
+        kind.crowd.look(scene.libraries[at], map.models.Eyes.of(camera, size, copies, kind.label == 0), mut looks)
+        let cast = map.models.Cast { library: scene.libraries[at], art: kinds[at].art, ways: kinds[at].ways, alpha: if kind.label == 6 && queue != .Casting { 0.625f32 } else { 1.0f32 } }
+        own.models.add(cast, first + at.to_u32(), mut kind.crowd, looks, queue, copy, frames, mut own.constants)
+        scene.kinds[at] = move kind
+    }
+}
