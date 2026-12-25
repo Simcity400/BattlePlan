@@ -9,7 +9,8 @@
 ///     library to recorder    stands            before the game's `main`: all places are found and the hooks lie in them
 ///                            refused WHY       the same moment: nothing is hooked, and the game plays without us
 ///                            over              the session's files are closed and `done` is set: another session may begin
-///     recorder to library    begin SESSION     the full path of a session's folder, with `bin/collector.json` in it
+///     recorder to library    begin SESSION     the full path of a session's folder, with `bin/collector.json` in it. Before the `over` of the
+///                                              session at hand it waits for that; of several that wait the last one counts
 ///                            look              something in that folder is new, such as `detach`
 ///
 /// A closed end is a word too. The library's end closes with the game. When ours closes without a `detach`, the library goes on recording until the
@@ -45,7 +46,14 @@ pub struct Start {
 ///     let start = Start.of("/games/Hearts of Iron IV", "/home/a/.local/share/Paradox Interactive/Hearts of Iron IV", true, "")
 ///     // /games/Hearts of Iron IV/hoi4 "-userdir=/home/a/.local/share/Paradox Interactive/Hearts of Iron IV" -continuelastsave
 ///     // SteamAppId=394360 SteamGameId=394360 LD_LIBRARY_PATH=/games/Hearts of Iron IV
-pub fn Start.of(game: str, user: str, resumes: bool, libraries: str) -> Start { sys.missing() }
+pub fn Start.of(game: str, user: str, resumes: bool, libraries: str) -> Start {
+    let args: Vec<str> = ["-userdir=$user"]
+    if resumes { args.push("-continuelastsave") }
+    let places: Vec<str> = [game.clone()]
+    for place in libraries.split(":") { if !place.is_empty() { places.push(place.clone()) } }
+    let set: Vec<(str, str)> = [("SteamAppId", STEAM_NUMBER.clone()), ("SteamGameId", STEAM_NUMBER.clone()), ("LD_LIBRARY_PATH", std.text.join(places, ":"))]
+    Start { folder: game.clone(), program: "$game/$NATIVE_PROGRAM", args, set }
+}
 
 /// The next thing that the library in a started game says.
 @derive(Eq)
@@ -66,8 +74,11 @@ pub linear struct Started {
     pub game: GameProcess
     /// The SHA-256 of the library in it, which a recording names. An update may have put another one beside the program since.
     pub library: [u8; 32]
+    /// The open file that says when the game ends.
     priv process: i32
+    /// Our end of the pair, below 0 once the other one is closed.
     priv link: i32
+    priv has_ended: bool
 }
 
 /// Starts the game with the library at `library` (a full path) in it, as a program of its own group without a console, and comes back as soon as it
@@ -76,18 +87,150 @@ pub linear struct Started {
 ///
 ///     let started = Start.of(game, user, false, libraries).run(library)?
 ///     match started.word(.None) { .Some(.Stands) => .., .Some(.Refused { why }) => .., _ => .. }
-pub fn Start.run(start: Start, library: str) -> Started needs { Starting } fails { publish.Failed } { sys.missing() }
+pub fn Start.run(start: Start, library: str) -> Started needs { Starting } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    // The list that the game's folder stands in has no way to write one.
+    if start.folder.contains(":") { fail publish.Failed { why: "Cannot launch ${start.program}: a folder with a `:` in its path can't be started from" } }
+    let file = std.sys.Fs.open(library, .Read) catch { refused => fail publish.Failed { why: "Cannot load $library: ${sys.files.why_unreadable(library) ?? refused.kind.message()}. Reinstall BattlePlan." } }
+    let started = try start.run_with(library, file.borrow().raw_fd())
+    std.sys.Fs.close_quiet(move file)
+    (move started)?
+}
+/// `file` is the library, open.
+priv fn Start.run_with(start: Start, library: str, file: i32) -> Started needs { Starting } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    // By the open file and not by its name: this is the one that the game gets.
+    let hashed = exe.build.Identity.from_file("/proc/self/fd/$file") catch { refused => fail publish.Failed { why: "Cannot load $library: ${refused.kind.message()}. Reinstall BattlePlan." } }
+    let inherited = Native.lift(file)
+    if inherited < 0 { fail refused_by((0 - inherited).to_u32()) }
+    // Ours, and the game's.
+    let ends: [i32; 2] = [-1, -1]
+    let code = Native.make_link(mut ends)
+    if code != 0 {
+        Native.close_file(inherited)
+        fail refused_by(code)
+    }
+    let begun = try start.begin_game(ends[1], inherited)
+    Native.close_file(inherited)
+    Native.close_file(ends[1])
+    match begun {
+        .Ok((game, process)) => Started { game, library: hashed.sha256, process, link: ends[0], has_ended: false }
+        .Err(refused) => {
+            Native.close_file(ends[0])
+            fail publish.Failed { why: refused.why.clone() }
+        }
+    }
+}
+
+/// What C answers when another file runs than the one that was opened.
+priv const OTHER_FILE: u32 = 0x1_0000
+/// The game, and the open file that says when it ends. `link` and `library` are the numbers that it inherits.
+priv fn Start.begin_game(start: Start, link: i32, library: i32) -> (GameProcess, i32) needs { Starting } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    let variables = start.variables(link, library)?
+    let (pid, start_time, process): (u32, u64, i32) = (0, 0, -1)
+    let code = Native.start(start.program, start.folder, start.words(), block_of(variables), link, library, mut pid, mut start_time, mut process)
+    if code == OTHER_FILE { fail publish.Failed { why: "The native game was updated during setup. Start recording again." } }
+    if code != 0 { fail publish.Failed { why: "Cannot launch ${start.program}: ${sys.files.system_words(code)}" } }
+    (GameProcess { pid, start_time, state: .Running }, process)
+}
+/// The program and what it is told, each with a zero behind it.
+priv fn Start.words(start: Start) -> Vec<u8> {
+    let words: Vec<u8> = []
+    push_ended(mut words, start.program)
+    for arg in start.args { push_ended(mut words, arg) }
+    words
+}
+priv fn push_ended(mut to: Vec<u8>, text: [u8]) {
+    to.push_bytes(text)
+    to.push(0)
+}
+
+/// All variables of this process, those that are no text as well, with the game's over them.
+fn Start.variables(start: Start, link: i32, library: i32) -> std.sys.EnvMap needs { std.sys.Env } fails { publish.Failed } {
+    let variables = std.sys.Env.snapshot()
+    for (name, value) in start.set { variables = variables.set(name, value) catch { std.Malformed { .. } => fail publish.Failed { why: "Cannot launch ${start.program}: a zero byte in $name" } } }
+    let preload = std.bytes.of_str("/proc/self/fd/$library")
+    // What somebody else wants to have loaded comes behind ours.
+    if variables.get_bytes("LD_PRELOAD") is .Some(before) && before.len() > 0 {
+        preload.push(':')
+        preload.push_bytes(before.view_of())
+    }
+    variables = variables.set_bytes(b"LD_PRELOAD", preload) catch { std.Malformed { .. } => fail publish.Failed { why: "Cannot launch ${start.program}: a zero byte in LD_PRELOAD" } }
+    variables.set("BATTLEPLAN_COLLECTOR", "$link:$library") catch { std.Malformed { .. } => fail publish.Failed { why: "Cannot launch ${start.program}: a zero byte in BATTLEPLAN_COLLECTOR" } }
+}
+priv fn block_of(variables: std.sys.EnvMap) -> Vec<u8> {
+    let block: Vec<u8> = []
+    for entry in variables.entries_bytes() {
+        block.push_bytes(entry.key.view_of())
+        block.push('=')
+        push_ended(mut block, entry.value.view_of())
+    }
+    block
+}
+
+priv const REFUSED: str = "refused"
+/// What a packet of the library says. Nothing for one that a later library may know and we don't.
+fn word_in(packet: str) -> Option<Word> {
+    if packet == "stands" { return .Some(.Stands) }
+    if packet == "over" { return .Some(.Over) }
+    if !packet.starts_with(REFUSED) { return .None }
+    let why = game.text.trim(packet[REFUSED.len()..]).to_owned()
+    .Some(.Refused { why: if why.is_empty() { "it gave no reason" } else { why } })
+}
+
+/// What C answers in the place of a length.
+priv const LINK_CLOSED: i64 = -1
+priv const GAME_LEFT: i64 = -2
+/// Longer than any word: a path has 4,096 bytes at the most.
+priv const LONGEST_WORD: u64 = 8_192
 
 /// Waits for the next word, at most so many nanoseconds; with `.None` until there is one. `.None` when the time was over. After `.Ended` it says
 /// `.Ended` again. One call of the system and no spinning; the first word takes as long as the library needs to find its places in the game.
-pub fn Started.word(mut started: Started, within: Option<u64>) -> Option<Word> needs { Starting } { sys.missing() }
+pub fn Started.word(mut started: Started, within: Option<u64>) -> Option<Word> needs { Native, std.sys.Clock } {
+    if !(std.os.target() is .Linux) { return .Some(.Ended) }
+    if started.has_ended { return .Some(.Ended) }
+    let until = if within is .Some(limit) { std.sys.Clock.now().saturating_add(limit) } else { 0 }
+    let packet: Vec<u8> = Vec.filled(LONGEST_WORD, 0u8)
+    loop {
+        // Rounded up, or the last part of a millisecond would be spent asking again and again.
+        let wait: i32 = if within.is_none() { -1 } else { std.num.min(until.saturating_sub(std.sys.Clock.now()).saturating_add(999_999) / 1_000_000, 1_000_000).to_i32() }
+        let heard = Native.hear(started.process, started.link, wait, mut packet)
+        if heard > 0 {
+            let word = word_in(std.text.from_utf8_lossy(packet[..std.num.min(heard.to_u64(), LONGEST_WORD)]))
+            if word.is_some() { return word }
+        } else if heard == LINK_CLOSED {
+            // The library is through with everything, and the game may play on.
+            Native.close_file(started.link)
+            started.link = -1
+        } else if heard == GAME_LEFT {
+            started.has_ended = true
+            Native.reap(started.game.pid)
+            return .Some(.Ended)
+        }
+        if within.is_some() && std.sys.Clock.now() >= until { return .None }
+    }
+}
 /// Has the library record a session whose folder is ready. Its `ready` says when hours are read. Fails when the game has ended. Microseconds.
-pub fn Started.begin(started: Started, session: str) needs { Starting } fails { publish.Failed } { sys.missing() }
+pub fn Started.begin(started: Started, session: str) needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    if started.has_ended { fail publish.Failed { why: "the game has ended" } }
+    if started.link < 0 { fail publish.Failed { why: "the collector in the game doesn't listen any more; quit the game and launch it again" } }
+    let code = Native.say(started.link, "begin $session")
+    if code != 0 { fail publish.Failed { why: "the collector in the game can't be reached: ${sys.files.system_words(code)}" } }
+}
 /// Tells the library that something in the session's folder is new, so that it doesn't wait for its next look, a tenth of a second at most.
 /// Microseconds; nothing when the game has ended.
-pub fn Started.look(started: Started) needs { Starting } { sys.missing() }
+pub fn Started.look(started: Started) needs { Native } {
+    if !(std.os.target() is .Linux) { return }
+    if !started.has_ended && started.link >= 0 { let _ = Native.say(started.link, "look") }
+}
 /// Lets go of the game, which plays on. A session that is being recorded goes on too, until the game ends.
-pub fn Started.close(move started: Started) needs { Starting } {
-    let Started { .. } = move started
-    sys.missing()
+pub fn Started.close(move started: Started) needs { Native } {
+    let Started { game, process, link, has_ended, .. } = move started
+    if !(std.os.target() is .Linux) { return }
+    Native.close_file(link)
+    Native.close_file(process)
+    // Only does something when the game has ended just now.
+    if !has_ended { Native.reap(game.pid) }
 }

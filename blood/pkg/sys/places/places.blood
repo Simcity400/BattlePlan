@@ -55,7 +55,8 @@ pub fn process() -> u32 needs { Native } { Native.process() }
 pub linear struct HeldFile { priv handle: u64 }
 /// Others may go on reading and writing it.
 pub fn HeldFile.open(path: str) -> HeldFile needs { Native } fails { Refused } { opened(path, 0)? }
-/// Nobody else may write it or delete it meanwhile, and nobody does so now.
+/// Nobody else may write it or delete it meanwhile, and nobody does so now. On Linux that holds for whoever asks in this way or by
+/// `sys.opened.write_alone`, as all of ours do, and what is a link or no plain file is refused there.
 pub fn HeldFile.open_alone(path: str) -> HeldFile needs { Native } fails { Refused } { opened(path, 1)? }
 priv fn opened(path: str, alone: u32) -> HeldFile needs { Native } fails { Refused } {
     let handle: u64 = 0
@@ -68,6 +69,7 @@ pub fn HeldFile.close(move held: HeldFile) needs { Native } {
 }
 /// Gives it a free name. `from_` is the name it had when it was opened.
 pub fn HeldFile.rename(held: HeldFile, from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.rename_held(held.handle, from_, to))? }
+/// Removes it. `path` is the name it had when it was opened; when another file has that name by now, that one stays and this is refused.
 pub fn HeldFile.delete(move held: HeldFile, path: str) needs { Native } fails { Refused } {
     let HeldFile { handle } = move held
     let _ = answered(Native.delete_held(handle, path))?

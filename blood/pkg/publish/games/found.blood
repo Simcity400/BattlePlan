@@ -58,6 +58,8 @@ priv fn named_in(bytes: [u8]) -> Found fails { game.json.Unread } {
 
 /// Whether a full path names a folder with the game in it: `hoi4.exe`, or on Linux `hoi4`.
 pub fn is_game_installed(folder: str) -> bool needs { std.sys.Fs } { game.text.is_absolute_path(folder) && content.layers.GameExecutable.find(folder).is_some() }
+/// Whether that is the native game for Linux.
+pub fn is_native_game(folder: str) -> bool needs { std.sys.Fs } { content.layers.GameExecutable.find(folder) is .Some(.Native(_)) }
 priv fn if_there(folder: str) -> Option<str> needs { std.sys.Fs } { if game.text.is_absolute_path(folder) && is_folder(folder) { .Some(folder.clone()) } else { .None } }
 
 /// A folder and names in it, each joined as this system does it.
@@ -158,6 +160,10 @@ priv fn find_user() -> Option<str> needs { Searching } {
         let named = try user_folder()
         return if named is .Ok(folder) && game.text.is_absolute_path(folder) { .Some(folder.clone()) } else { .None }
     }
+    user_folder_on_linux()
+}
+/// Where the native game keeps the player's files. That of the game for Windows lies in its prefix.
+priv fn user_folder_on_linux() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(data) {
         let own = if_there(below_documents(data))
         if own is .Some(_) { return own }
