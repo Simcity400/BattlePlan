@@ -119,7 +119,7 @@ priv const OWNER_NAME: map.hour.ByteColumn = map.hour.bytes(.States, "owner_name
 priv const FACTIONS_OF: [record.file.Column; 2] = [map.hour.column(.Factions, "name"), map.hour.column(.Factions, "template_token")]
 priv const MEMBERS_OF: [record.file.Column; 1] = [map.hour.column(.FactionMembers, "faction")]
 priv const WORDS_OF: [record.file.Column; 1] = [map.hour.column(.LexicalTokens, "literal")]
-priv const PLAYERS_OF: [record.file.Column; 3] = [map.hour.column(.Players, "country"), map.hour.column(.Players, "name"), map.hour.column(.Players, "ordinal")]
+priv const PLAYERS_OF: [record.file.Column; 4] = [map.hour.column(.Players, "country"), map.hour.column(.Players, "name"), map.hour.column(.Players, "user"), map.hour.column(.Players, "ordinal")]
 
 fn NamedLand.nothing() -> NamedLand {
     NamedLand {
