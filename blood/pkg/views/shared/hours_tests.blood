@@ -1,0 +1,87 @@
+/// Stretches of hours in charts and lanes.
+namespace views.shared
+
+priv fn dark(first: i32, last: Option<i32>, kind: widget.chart.Darkness, why: str) -> widget.chart.DarkSpan { widget.chart.DarkSpan { first, last, kind, reason: value.Reason.of(why) } }
+priv fn marker(key: str, hour: i32) -> widget.chart.ChartMarker { widget.chart.ChartMarker { key: value.RowKey.of(key), hour, title: value.not_recorded(value.Reason.of("")) } }
+
+test "each marker is drawn once, and the hours in which others may be missing are one stretch" {
+    let first = Markers { markers: [marker("b", 30), marker("a", 20), marker("late", 99)], gaps: [dark(5, .Some(12), .Gap, "Off"), dark(50, .None, .Varies, "Off")] }
+    let second = Markers { markers: [marker("a", 20), marker("a", 25)], gaps: [dark(12, .Some(18), .Gap, "Broken"), dark(20, .Some(22), .Blind, "Off")] }
+    let (marks, gaps) = placed_markers([first, second], 10, 60)
+    assert [(own.key.text.clone(), own.hour) for own in marks] == [("a", 20), ("b", 30)]
+    // Hours that were read and not told hide no marker.
+    assert gaps == [dark(10, .Some(18), .Varies, VARIES), dark(50, .None, .Varies, "Off")]
+}
+
+test "of two readings in one hour the later counts" {
+    let readings: Vec<(i32, value.Value<value.number.Fixed>)> = [(5, figure_like("1")), (9, figure_like("2")), (7, figure_like("3")), (9, figure_like("4"))]
+    let own = settled(readings)
+    assert own == [(5, figure_like("1")), (7, figure_like("3")), (9, figure_like("4"))] && settled([]).is_empty()
+}
+
+test "a stretch of a line begins with what the line held then" {
+    let changes: [(i32, facts.kit.Reading); 3] = [(0, .Value(1)), (10, .Value(2)), (20, .Absent)]
+    let pen = Pen { scale: .Decimal(0), absent: "Gone" }
+    let out: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    put_stretch(changes, 5, 12, false, pen, [], mut out)
+    assert out == [(5, figure_like("1")), (10, figure_like("2"))]
+    let carried: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    put_stretch(changes, 10, 30, true, pen, [], mut carried)
+    assert [own.0 for own in carried] == [10i32, 20] && carried[1].1.is_absent()
+}
+
+test "hours that go on go on, and those that are over do not" {
+    let segments: Vec<Segment> = [Segment { key: 1, first: 0, last: 9 }, Segment { key: 1, first: 0, last: 4 }]
+    go_on(mut segments, 9, 12)
+    assert segments[0].last == 12 && segments[1].last == 4
+    assert ends_after(segments, 4, 12) && !ends_after([Segment { key: 1, first: 0, last: 4 }, Segment { key: 2, first: 5, last: 12 }], 4, 12)
+}
+
+test "a run of a lane goes on while it shows the same" {
+    let book = LaneBook { runs: [], open: [] }
+    let one: widget.lanes.Tile = .Level(figure_like("1"))
+    let two: widget.lanes.Tile = .Category("two")
+    book.at(0, .Some(one.clone()))
+    book.at(4, .Some(one.clone()))
+    book.at(6, .Some(two.clone()))
+    book.at(8, .None)
+    book.at(10, .Some(one.clone()))
+    book.end(12)
+    assert book.runs == [widget.lanes.Run { start: 0, end: .Some(5), tile: one.clone() }, widget.lanes.Run { start: 6, end: .Some(7), tile: two }, widget.lanes.Run { start: 10, end: .None, tile: one }]
+}
+
+test "lanes stand by hand, then by choice, else the active ones first" {
+    let seen: Vec<SeenLane> = [SeenLane { key: "12", is_active: false, latest: 90 }, SeenLane { key: "3", is_active: true, latest: 100 }, SeenLane { key: "20", is_active: true, latest: 100 }, SeenLane { key: "4", is_active: false, latest: 95 }]
+    assert arranged_lanes([], [], seen) == ["3", "20", "4", "12"] && arranged_lanes(["12", "77"], [], seen) == ["12", "3", "20", "4"] && arranged_lanes([], ["4", "3", "4"], seen) == ["4", "3"]
+    assert lanes_by_hand(holding_options([(LANE_ORDER, .Rows(["#12", "7"]))])) == ["12", "7"]
+}
+
+test "new lanes come first and the others stay where they were" {
+    let options = holding_options([])
+    let work = Work.nothing()
+    let lane_of = [widget.lanes.Lane { key: value.RowKey.of(key), name: value.not_recorded(value.Reason.of("")) } for key in ["a", "b", "c"]]
+    let made = widget.lanes.Lanes { hour: 10, spec: widget.lanes.Spec { scale: widget.heat.Scale { format: .Integer }, start: 0, end: 10 }, lanes: [lane_of[1].clone(), lane_of[0].clone()] }
+    keep_lanes(options, false, mut made, mut work)
+    let next = widget.lanes.Lanes { hour: 11, spec: made.spec.clone(), lanes: lane_of.clone() }
+    keep_lanes(options, false, mut next, mut work)
+    assert [lane.key.text.clone() for lane in next.lanes] == ["c", "b", "a"]
+}
+
+test "a tile says what its hours come to" {
+    let look = LanesLook { tiles: .Codes([TileCode { units: 2, category: widget.heat.Category { key: "calm", label: "Calm" } }]), scale: .Decimal(0), names: .Countries }
+    let known = Stretch { units: .Some(2), why: .None, is_bound: false, mixed: .None }
+    assert tile_of(look, known) == .Some(.Category("calm")) && tile_of(look, Stretch { units: .Some(3), ..known.clone() }) is .Some(.Level(_)) && tile_of(look, Stretch { units: .None, ..known.clone() }) is .None
+    let level = LanesLook { tiles: .Level(widget.heat.Scale { format: .Integer }), scale: .Decimal(1), names: .Countries }
+    assert tile_of(level, known) == .Some(.Level(figure_like("0.2")))
+    assert tile_of(level, Stretch { mixed: .Some("In part"), ..known.clone() }) is .Some(.Level(.Part { bound: .Partial, .. }))
+    assert stretch_of(.Absent, []) is .None && stretch_of(.AtLeast { units: 4, why: 0 }, ["Lost"]) == .Some(Stretch { units: .Some(4), why: .Some("Lost"), is_bound: true, mixed: .None })
+}
+
+test "the window and the axis of a chart follow the options" {
+    let options = holding_options([(WINDOW, .Choice(LAST_MONTH)), (SPLIT, .Toggle(true)), (END_LABELS, .Toggle(true)), (LOG_SCALE, .Toggle(true)), (AXIS_FROM, .Number(.Some(5))), (LEGEND, .Choice(WHEN_NEEDED)), (HIDDEN, .Rows(["part:a"]))])
+    let spec = widget.chart.ChartSpec { form: .Lines, measure: "Fuel", format: .Integer }
+    chart_by_options(options, mut spec)
+    assert trailing_hours(options) == .Some(744) && spec.reach is .Trailing(744) && spec.split && !spec.end_labels && !spec.log && !spec.legend
+    assert spec.axis.min == .Some(value.number.Fixed.integer(5)) && spec.axis.max is .None && spec.hidden == ["part:a"]
+    assert chart_reach(options, Room { across: 300 }) == facts.kit.Reach { trailing: .Some(744), zoom: .None, across: 300 }
+}

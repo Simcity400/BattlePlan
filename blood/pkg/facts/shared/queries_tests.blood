@@ -17,13 +17,13 @@ test "a design is read back from the text that a row keeps" {
         let bytes = query.spelled()
         let longer = bytes.clone()
         longer.push(' ')
-        assert DesignQuery.read(bytes) == .Some(query) && DesignQuery.read(longer) is .None && DesignQuery.read(bytes.view_of()[..bytes.len() - 1]) is .None
+        assert DesignQuery.read(bytes) == .Some(query.clone()) && DesignQuery.read(longer) is .None && DesignQuery.read(bytes.view_of()[..bytes.len() - 1]) is .None
     }
 }
 
 test "a place is read back from the text that a row keeps" {
     let whole = PlaceQuery { province: 6521, rename: .Some([66, 0, 255]), tag: .Some("GER"), state: .Some(64), state_custom: .None, state_owner: .Some([]), refusal: .Some("no provinces") }
     let queries: [PlaceQuery; 2] = [whole, PlaceQuery { province: 0 }]
-    for query in queries { assert PlaceQuery.read(query.spelled()) == .Some(query) }
+    for query in queries { assert PlaceQuery.read(query.spelled()) == .Some(query.clone()) }
     assert PlaceQuery.read("") is .None
 }

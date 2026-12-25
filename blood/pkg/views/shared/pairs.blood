@@ -67,7 +67,7 @@ pub fn flows_of(on: Ground, look: FlowLook, ask_at: u64, pairs: Pairs, figure: u
     let label = work.label(ask_at, known.of_figure(figure))
     let split: Vec<FamilyPart> = if parts is .Some(prefix) { family_parts(on, prefix, ask_at, mut work)? } else { [] }
     let answer = work.answer(ask_at)?
-    let flows = Flows { parts: [widget.flow.Part { key: part.key.clone(), name: value.text_or(.Some(part.label), value.Reason.of(look.unread)), paint: part.paint } for part in split], pairs: [] }
+    let flows = Flows { parts: [widget.flow.Part { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(look.unread)), paint: part.paint } for part in split], pairs: [] }
     for pair in pairs.pairs {
         let row = pair.row.to_u64()
         let own = FlowPair { from: pair.from, to: pair.to, amount: flowing(figure_at(answer, figure, row, look.unread), label) }
@@ -85,7 +85,7 @@ priv const FLOWS_TOO_LARGE: str = "The total is too large to show"
 /// Takes hidden parts out of the amounts.
 pub fn Flows.hide(mut flows: Flows, hidden: [str]) {
     if hidden.is_empty() || flows.parts.is_empty() { return }
-    let is_shown: Vec<bool> = [!hidden.contains(part.key) for part in flows.parts]
+    let is_shown: Vec<bool> = [!hidden.any({ key => key == part.key }) for part in flows.parts]
     if !is_shown.contains(false) { return }
     for pair in mut flows.pairs {
         let left: Vec<value.Value<value.number.Fixed>> = []
@@ -254,7 +254,7 @@ pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pa
     }
     let names = if named.is_empty() { facts.kit.Names.of(0, 0) } else { Work.names(on, mut work, ask_at, named)? }
     work.has_countries(on)
-    let source = MatrixSource { answer: work.answer(ask_at)?, look, split, told, named, names, format }
+    let source = MatrixSource { answer: work.answer(ask_at)?, look, split: split.view_of(), told: told.view_of(), named: named.view_of(), names, format }
 
     let is_by_hand = !options.rows(MATRIX_ORDER).is_empty()
     let rows: Vec<widget.matrix.Row> = []
@@ -290,7 +290,7 @@ pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pa
 priv struct MatrixEnd { key: str, slot: Option<u32>, name: value.Value<value.Text>, art: Option<value.Art>, short: Option<str>, sorted_by: str }
 /// Something more that the hover card says of a cell. `place`: among the figures or the texts.
 priv struct CellColumn { label: str, format: value.format.Format, is_text: bool, place: u64 }
-priv struct MatrixSource { answer: view facts.kit.Answer, look: view MatrixLook, split: view Vec<FamilyPart>, told: view Vec<CellColumn>, named: view [u32], names: view facts.kit.Names, format: value.format.Format }
+priv struct MatrixSource { answer: view facts.kit.Answer, look: view MatrixLook, split: view [FamilyPart], told: view [CellColumn], named: view [u32], names: view facts.kit.Names, format: value.format.Format }
 priv const NOT_RANKED: str = "Top countries cannot be ranked at this hour"
 /// By slot, by what the countries are ranked.
 priv fn matrix_scores(look: MatrixLook, answer: facts.kit.Answer, pairs: Pairs, is_topped: bool, work: Work) -> std.BTreeMap<u32, value.Value<value.number.Fixed>> fails { Fault } {
@@ -352,7 +352,8 @@ priv fn matrix_ends(on: Ground, options: Options, look: MatrixLook, pairs: Pairs
         order.then(std.Ord.cmp(a.sorted_by, b.sorted_by)).then(std.Ord.cmp(a.key, b.key))
     })
     for tag in tags { ends.push(MatrixEnd { key: "unheld:$tag", slot: .None, name: value.text_or(.Some(tag.clone()), value.Reason.of(look.unheld)), art: .None, short: .Some(tag.clone()), sorted_by: tag.clone() }) }
-    let order = arranged([end.key.clone() for end in ends], options.rows(MATRIX_ORDER))
+    let keys: Vec<str> = [end.key.clone() for end in ends]
+    let order = arranged(keys, options.rows(MATRIX_ORDER))
     ([ends[at].clone() for at in order], nothing)
 }
 priv fn held_end(world: World, slot: u32) -> MatrixEnd {
@@ -367,33 +368,40 @@ priv fn followed_end(world: World, options: Options, ends: [MatrixEnd]) -> Optio
     let .Some(tag) = options.country(FOLLOW) else { return .None }
     let slots = world.slots(tag)
     let found: Vec<str> = []
-    for end in ends { if if end.slot is .Some(slot) { slots.contains(slot) } else { end.sorted_by == tag } { found.push(end.key.clone()) } }
+    for end in ends {
+        let is_it = if end.slot is .Some(slot) { slots.contains(slot) } else { end.sorted_by == tag }
+        if is_it { found.push(end.key.clone()) }
+    }
     if found.len() == 1 { .Some(found[0].clone()) } else { .None }
 }
-priv fn MatrixSource.rounded(source: MatrixSource, move figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+priv fn MatrixSource.rounded(source: MatrixSource, move figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> from {} {
     if source.look.round is .Some(own) {
         let round = own.of
-        return round(figure)
+        return round(figure).clone()
     }
     figure
 }
 /// What a pair is made of. Parts without anything are left out.
-priv fn MatrixSource.parts(source: MatrixSource, row: u64) -> Vec<widget.matrix.CellPart> {
+priv fn MatrixSource.parts(source: MatrixSource, row: u64) -> Vec<widget.matrix.CellPart> from {} {
     let parts: Vec<widget.matrix.CellPart> = []
-    for part in source.split {
+    for at in 0..source.split.len() {
+        let part: view FamilyPart = source.split[at]
         let figure = source.rounded(figure_at(source.answer, part.figure, row, source.look.unread))
         if figure is .Known(_) && figure.is_zero() { continue }
-        parts.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label), value.Reason.of(source.look.unread)), figure })
+        parts.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure })
     }
     parts
 }
 /// A pair's own figure. Where figures are rounded it is the sum of its rounded parts, so that both say the same.
-priv fn MatrixSource.figure(source: MatrixSource, row: u64, parts: [widget.matrix.CellPart]) -> value.Value<value.number.Fixed> {
+priv fn MatrixSource.figure(source: MatrixSource, row: u64, parts: [widget.matrix.CellPart]) -> value.Value<value.number.Fixed> from {} {
     let own = figure_at(source.answer, source.look.figure, row, source.look.unread)
-    if source.look.round is .Some(_) && !parts.is_empty() && !own.is_absent() { return sum_or([part.figure.clone() for part in parts], source.look.unread) }
+    if source.look.round is .Some(_) && !parts.is_empty() && !own.is_absent() {
+        let figures: Vec<value.Value<value.number.Fixed>> = [part.figure.clone() for part in parts]
+        return sum_or(figures, source.look.unread)
+    }
     source.rounded(own)
 }
-priv fn MatrixSource.total(source: MatrixSource, pairs: Pairs, slot: u32) -> value.Value<value.number.Fixed> {
+priv fn MatrixSource.total(source: MatrixSource, pairs: Pairs, slot: u32) -> value.Value<value.number.Fixed> from {} {
     let amounts: Vec<value.Value<value.number.Fixed>> = []
     for at in pairs.pairs.view_of().partition_point({ pair => pair.from < slot })..pairs.pairs.view_of().partition_point({ pair => pair.from <= slot }) {
         let row = pairs.pairs[at].row.to_u64()
@@ -403,7 +411,7 @@ priv fn MatrixSource.total(source: MatrixSource, pairs: Pairs, slot: u32) -> val
 }
 priv fn end_name(end: MatrixEnd) -> str { if end.name.measured() is .Some(text) { text.text().to_owned() } else { end.sorted_by.clone() } }
 /// The cell of a row's country in the column `at`, or nothing where it is like the rest of its row.
-priv fn MatrixSource.cell(source: MatrixSource, pairs: Pairs, from: MatrixEnd, slot: u32, to: MatrixEnd, at: u64) -> Option<widget.matrix.Cell> {
+priv fn MatrixSource.cell(source: MatrixSource, pairs: Pairs, from: MatrixEnd, slot: u32, to: MatrixEnd, at: u64) -> Option<widget.matrix.Cell> from {} {
     let look = source.look
     let .Some(other) = to.slot else { return .Some(widget.matrix.Cell { at, entry: .Some(.Figure(value.not_recorded(value.Reason.of(look.unheld)))) }) }
     let cell = widget.matrix.Cell { at }
@@ -425,7 +433,8 @@ priv fn MatrixSource.cell(source: MatrixSource, pairs: Pairs, from: MatrixEnd, s
         }
     }
     let place = source.named.partition_point({ own => own < pair })
-    for column in source.told {
+    for own in 0..source.told.len() {
+        let column: view CellColumn = source.told[own]
         if column.is_text {
             if source.names.texts[column.place][place] is .Some(words) { cell.facts.push(.Text { label: column.label.clone(), text: words.clone() }) }
         } else if !source.answer.is_nothing(column.place, row) { cell.facts.push(.Figure { label: column.label.clone(), figure: source.answer.figure(column.place, row), format: column.format.clone() }) }
@@ -442,7 +451,8 @@ pub fn topped(candidates: [u32], figures: std.BTreeMap<u32, value.Value<value.nu
     let .Some(top) = options.count(TOP) else { return (own, .None) }
     let limit = std.num.max(top, options.look.room ?? 0)
     let nothing: Option<value.body.Empty> = .None
-    if !value.ranks_zero(.Descending, [score_of(figures, slot) for slot in own]) {
+    let scores: Vec<value.Value<value.number.Fixed>> = [score_of(figures, slot) for slot in own]
+    if !value.ranks_zero(.Descending, scores) {
         if value.keep_places(mut own, { _ => false }, { slot => value.holds_place([score_of(figures, slot)]) }) { nothing = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone() }) }
     }
     own.sort_by({ a, b => score_of(figures, a).compare(score_of(figures, b), .Descending).then(a.cmp(b)) })
