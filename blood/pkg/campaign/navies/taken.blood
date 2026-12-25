@@ -1,7 +1,7 @@
 /// Recorded task forces as a side, and a recorded battle as a setup.
 ///
-/// Both still have to be settled by the lab: `Design.drawn` and `AirGroup.flown` hold recorded stats, and only the lab works out how far they
-/// are from those of its files. Without that a design fights as the files have it.
+/// Both still have to be settled by the lab (`simulator.lab.settle`, `settle_side`): `Design.drawn`, `Group.harm` and `AirGroup.flown` hold
+/// recorded numbers, and only the lab works out how far they are from those of its files. Without that a design fights as the files have it.
 namespace campaign.navies
 
 /// Why nothing could be taken, as a sentence for the user.
@@ -31,6 +31,9 @@ pub struct Fought {
 /// A battle as it stood at `hour`, with all that came later: ships and wings that joined, orders to leave, the weather, and what enemy
 /// fighters stopped. `hour` may be any in which it was fought; what sank or escaped before is left out. Fails when the hour could not be read,
 /// and with "This battle was not being fought at this hour." for any other hour.
+///
+///     let fought = campaign.navies.battle(on, line, key, hour, lab.own) catch { campaign.navies.NotTaken { why } => return refused(why) }
+///     simulator.lab.settle(lab.own, mut fought.setup, fought.bonuses)
 ///
 /// Reads every hour from `hour` to the last once, for all that asks (nine tables), then what `side` reads, at `hour` and at each hour in which
 /// something joined. So it grows with the length of the battle and with the hours in which something came: tens of milliseconds for a short
