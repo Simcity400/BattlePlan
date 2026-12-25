@@ -330,7 +330,11 @@ test "a table whose keys are damaged counts as damaged in every hour, and one th
         defer unpacker.close()
         let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
         defer on.close()
-        for table in mut on.runs[0].directory.tables { if table.table == .Recorded(STOCK.table) { table.key_blocks.clear() } }
+        let .Some(table) = on.runs[0].directory.table(.Recorded(STOCK.table)) else { assert false; return }
+        let place = table.key_blocks[0].section.extent.offset
+        let bytes = file.clone()
+        bytes[place] = bytes[place] ^ 1
+        write_over(bytes)?
         let (hurt, was_read) = once(on, .Nothing, mut unpacker)?
         assert !was_read && hurt.len() > 3 && hurt.all({ one => !one.1 && one.2 })
         let others: Vec<record.file.TableDirectory> = [table.clone() for table in on.runs[0].directory.tables if table.table != .Recorded(STOCK.table)]
