@@ -74,6 +74,7 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
         .History => facts.all.Questions { spans: [facts.all.SpansQuestion { dataset }] }
         _ => facts.all.Questions.of([dataset])
     }
+    if own.readiness(dataset) is .StillRecording { return std.bytes.of_str(campaign.open.UPDATES_WHEN_FINISHED) }
     let given = facts.all.Answers.nothing()
     own.answers(line, hour, questions, mut given) catch { why => return std.bytes.of_str(why.text()) }
     let out = std.bytes.Bytes.new()
@@ -130,11 +131,11 @@ priv fn push_cells(mut out: std.bytes.Bytes, columns: [facts.all.Column], answer
         let loose = answer.loose.find_index({ own => own.row.to_u64() == row && own.column.to_u64() == at })
         match columns[at].kind {
             .Figure => {
-                if loose is .Some(place) { push_loose(mut out, answer, answer.loose[place]) } else if figure < answer.figures.len() { push_figure(mut out, answer, figure, row) } else { out.push_str("\"no such figure\"") }
+                if loose is .Some(place) { push_loose(mut out, answer.loose[place], names, named) } else if figure < answer.figures.len() { push_figure(mut out, answer, figure, row) } else { out.push_str("\"no such figure\"") }
                 figure += 1
             }
             .Text => {
-                if loose is .Some(place) { push_loose(mut out, answer, answer.loose[place]) } else if text < names.texts.len() { push_name(mut out, names.texts[text][named]) } else { out.push_str("\"no such text\"") }
+                if loose is .Some(place) { push_loose(mut out, answer.loose[place], names, named) } else if text < names.texts.len() { push_name(mut out, names.texts[text][named]) } else { out.push_str("\"no such text\"") }
                 text += 1
             }
             .Art => {
@@ -177,10 +178,10 @@ priv fn push_paint(mut out: std.bytes.Bytes, paint: facts.kit.PartPaint) {
         }
     }
 }
-priv fn push_loose(mut out: std.bytes.Bytes, answer: facts.kit.Answer, cell: facts.kit.LooseCell) {
+priv fn push_loose(mut out: std.bytes.Bytes, cell: facts.kit.LooseCell, names: facts.kit.Names, named: u64) {
     match cell.holds {
         .Figure(units) => out.push_str("$units")
-        .Text(word) => std.json.push_str(mut out, answer.words[word.to_u64()])
+        .Text(text) => push_name(mut out, names.texts[text.to_u64()][named])
     }
 }
 priv fn push_figure(mut out: std.bytes.Bytes, answer: facts.kit.Answer, column: u64, row: u64) {

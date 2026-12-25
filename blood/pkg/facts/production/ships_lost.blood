@@ -4,10 +4,11 @@
 /// Designs are named here by the number that the tables of losses give them, the upper half of their number elsewhere.
 namespace facts.production
 
-/// So many ships of a design more were sunk from this hour on, or fewer when the game's list was corrected. `design`: one more than its
-/// number, or 0 when the list names none. A count of 0 only says that the country is in the list.
+/// An entry of the game's list of sunk ships counts so many ships of a design from this hour on; of several for one entry the highest holds.
+/// `signature`, `check`: which entry it is. They stay the same over a load, after which the game lists all that ever sank once more.
+/// `design`: one more than its number, or 0 when the list names none. A count of 0 only says that the country is in the list.
 @derive(Copy, Eq, record.rows.Value)
-pub struct FoundSunk { pub hour: i32, pub slot: u32, pub country: u32, pub design: u64, pub count: i64 }
+pub struct FoundSunk { pub hour: i32, pub slot: u32, pub country: u32, pub signature: u64, pub check: u64, pub design: u64, pub count: i64 }
 /// What a design cost to build when that was recorded first, in hundred-thousandths of an IC.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundCost { pub design: u32, pub hour: i32, pub cost: i64 }
@@ -46,7 +47,7 @@ pub struct ShipsLost {
 pub fn ShipsLost.nothing() -> ShipsLost { ShipsLost { sunk: [], costs: [], makers: [], convoys: [], counts: [], parts: [], countries: [], texts: [] } }
 impl facts.sweep.Lasting for ShipsLost {
     fn name() -> str { "ships-lost" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: ShipsLost, first: i32, through: i32) -> bool {
         let (sunk, convoys, counts, parts): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([one.hour for one in found.sunk], [one.hour for one in found.convoys], [one.hour for one in found.counts], [one.hour for one in found.parts])
         for at in 1..std.num.max(found.costs.len(), 1) { if found.costs[at].design <= found.costs[at - 1].design { return false } }
@@ -79,7 +80,7 @@ priv const FIRST_HOUR_PARTIAL: str = record.tables.domains.economy.EQUIPMENT_DES
 
 /// A ship as the game's list had it last.
 @derive(Copy)
-priv struct ListedShip { visible: i32, design: u64, count: i64 }
+priv struct ListedShip { count: i64 }
 pub struct ShipSweep {
     found: ShipsLost
     /// By slot, country, signature and check.
@@ -153,10 +154,10 @@ priv fn ShipSweep.list_ship(mut sweep: ShipSweep, ships: facts.kit.TableAt, hour
     // The game may tell of a ship before the hour in which it goes down.
     let visible = std.num.max(hour, ships.small_number(SUNK_HOUR, row) ?? hour)
     let design: u64 = if record.tables.derived.EquipmentLossTotalRow.variant_id(id_number(ships.number(SUNK_DESIGN, row))) is .Some(own) { own.to_u64() + 1 } else { 0 }
-    if before is .Some(held) { if held.count > 0 { sweep.found.sunk.push(FoundSunk { hour: std.num.max(hour, held.visible), slot, country, design: held.design, count: -held.count }) } }
-    if visible > hour { sweep.found.sunk.push(FoundSunk { hour, slot, country, design, count: 0 }) }
-    sweep.found.sunk.push(FoundSunk { hour: visible, slot, country, design, count })
-    sweep.ships.insert(listing, ListedShip { visible, design, count })
+    let own = FoundSunk { hour: visible, slot, country, signature: listing.2, check: listing.3, design, count }
+    if visible > hour && before is .None { sweep.found.sunk.push(FoundSunk { hour, count: 0, ..own }) }
+    sweep.found.sunk.push(own)
+    sweep.ships.insert(listing, ListedShip { count })
 }
 /// The earlier of an hour that was told before and one that is told now.
 priv fn earliest(held: Option<i32>, now: Option<i32>) -> Option<i32> { if held is .Some(a) { if now is .Some(b) { .Some(std.num.min(a, b)) } else { .Some(a) } } else { now } }

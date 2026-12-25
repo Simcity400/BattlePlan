@@ -122,9 +122,10 @@ pub fn Campaign.told_rows(campaign: Campaign, line: u64, mut out: facts.all.Answ
         tables.bring(campaign.recording, campaign.kept, facts.kit.wanted(facts.shared.desk_reads([.Holding, .Vacant])), at)?
         // Where nobody can say who holds what, nobody can say who holds nothing.
         if !tables.at(facts.kit.TAG_HOLDERS).complete() { return rows }
-        let standing = facts.kit.standing_slots(tables)
+        let (held, standing) = (facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS)), facts.kit.standing_slots(tables))
         let given: view facts.kit.Answer = out.of[place].answer
-        return [row for row in rows if (if dataset.country_of(given, row.to_u64()) is .Some(slot) { standing.view_of().partition_point({ own => own < slot }) < standing.view_of().partition_point({ own => own <= slot }) } else { true })]
+        // A line that is no country's, such as the world's tension, has a slot that nobody holds.
+        return [row for row in rows if (if dataset.country_of(given, row.to_u64()) is .Some(slot) { !is_in(held, slot) || is_in(standing, slot) } else { true })]
     }
     let is_joined = campaign.lines[line].joins.any({ join => join.child == at.run })
     if !is_joined || !is_united(dataset) { return rows }
@@ -132,6 +133,7 @@ pub fn Campaign.told_rows(campaign: Campaign, line: u64, mut out: facts.all.Answ
     rows.sort_by_key { row => keys.spelled[row.to_u64()].clone() }
     rows
 }
+priv fn is_in(slots: [u32], slot: u32) -> bool { slots.partition_point({ own => own < slot }) < slots.partition_point({ own => own <= slot }) }
 /// Whether a table gathers names over all runs of a line (`Union` among the ways of `facts/all/ways.tsv`).
 fn is_united(dataset: facts.all.Dataset) -> bool {
     match dataset {

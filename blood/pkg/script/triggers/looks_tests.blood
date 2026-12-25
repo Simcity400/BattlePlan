@@ -118,3 +118,9 @@ test "a function of scripts and texts that reads rows says at its head of which 
     }
     assert read > 30 && std.text.join(faults, "\n") == ""
 }
+
+test "how many factories a country has is told of recordings that do not say what they are used for" {
+    let columns = part_of_table(.CountryFactories).columns
+    assert columns.len() == record.tables.Table.CountryFactories.columns().len() - 1
+    assert columns.all({ at => record.tables.Table.CountryFactories.columns()[at.to_u64()].name != "sinks" })
+}

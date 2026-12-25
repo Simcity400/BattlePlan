@@ -237,6 +237,13 @@ fn part_of_table(table: record.tables.Table) -> record.hour.Part {
     match table {
         .Provinces => record.hour.Part { table, columns: [0, 1, 2, 3, 10] }
         .ResearchTechnologies => record.hour.Part { table, columns: [0] }
+        // What the factories are used for came later than the rest, and no script asks for it: a recording without it still says how many there
+        // are. It is the last column, so those that are read are the first ones, as `typed` takes them.
+        .CountryFactories => {
+            let all = table.columns()
+            assert all[all.len() - 1].name == "sinks"
+            record.hour.Part { table, columns: [at.to_u16() for at in 0..all.len() - 1] }
+        }
         _ => record.hour.Part.whole(table)
     }
 }

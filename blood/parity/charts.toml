@@ -20,3 +20,10 @@ ours = "a row of its own for the country"
 rust = "none, so the country's idea is called as the first holder calls it: Paraguay's spirit is `The Uruguayan Economic Miracle`"
 why = "The app's own politics.active-ideas calls it `The Paraguayan Economic Miracle` at the same hour. The recorder decides which rows there are without any names (recorder-forms/src/lib.rs:284). charts.py passes over a row only where it says what active-ideas of the app says, or word for word what the row for all countries says."
 approved = false
+
+[[allowed]]
+where = "production.losses, both sources, sunk ships of a country, their types, designs and IC, and the sums above them, behind a load (long8, history 7: Italy, Norway)"
+ours = "each entry of the game's list once: Italy 29"
+rust = "each entry again for every load: Italy 63"
+why = "After a load the game lists every ship that ever sank once more. The app's own naval.losses says 29 at the same hour (notes/bugs-found.md, 26 December). charts.py passes over a difference only where ours is what naval.losses of the app says."
+approved = false

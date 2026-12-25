@@ -53,8 +53,8 @@ struct SunkBefore { slot: u32, country: u32, design: u64, count: i64 }
 pub struct LostTotals {
     /// By slot, country, source and design.
     lost: Vec<LostBefore>
-    /// By slot, country and design.
-    sunk: Vec<SunkBefore>
+    /// By entry of the game's list (slot, country, signature, check): the next run lists all of them again, and none counts twice.
+    sunk: Vec<((u32, u32, u64, u64), SunkBefore)>
     /// By design: units whose IC is known and that IC, units without, and how many runs could not count exactly.
     made: facts.kit.Banked<u32>
     /// What a design cost when it was seen first.
@@ -79,9 +79,9 @@ pub fn LostTotals.handed_on(before: LostTotals, tables: facts.kit.Tables, over: 
             lost.insert(key, LostBefore { units: held.units.saturating_add(now.units), lacks: held.lacks || now.lacks, ..now })
         }
     }
-    let sunk: Vec<SunkBefore> = []
+    let sunk: Vec<((u32, u32, u64, u64), SunkBefore)> = []
     // That a country was in the list of a run says nothing in the next.
-    before.sunk_by(found, hour, .All).for_each { key, count => if count > 0 { sunk.push(SunkBefore { slot: key.0, country: key.1, design: key.2, count }) } }
+    before.listed_by(found, hour, .All).for_each { entry, one => if one.count > 0 { sunk.push((entry, one)) } }
     let production: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
     let (designs, counts): (Vec<u32>, Vec<i64>) = ([], [])
     let at: u64 = 0
@@ -110,17 +110,26 @@ priv fn lost_row(losses: facts.kit.TableAt, row: u32) -> LostBefore {
     LostBefore { slot: (key.high >> 9).to_u32(), country: (((key.high & 0x1ff) << 23) | (key.low >> 41)).to_u32(), source: (key.low >> 33).to_u8(), design, units: total ?? 0, lacks: total is .None }
 }
 /// Ships that went down by an hour, over all runs, by slot, country and design. One of 0 says that the country is in the game's list.
-priv fn LostTotals.sunk_by(before: LostTotals, found: ShipsLost, hour: i32, which: facts.kit.Which) -> std.BTreeMap<(u32, u32, u64), i64> {
+fn LostTotals.sunk_by(before: LostTotals, found: ShipsLost, hour: i32, which: facts.kit.Which) -> std.BTreeMap<(u32, u32, u64), i64> {
     let sums: std.BTreeMap<(u32, u32, u64), i64> = std.BTreeMap.new()
-    for one in before.sunk { if which.takes_country(one.slot) { sums.insert((one.slot, one.country, one.design), one.count) } }
+    before.listed_by(found, hour, which).for_each { _, one =>
+        let key = (one.slot, one.country, one.design)
+        sums.insert(key, (sums.get_cloned(key) ?? 0).saturating_add(one.count))
+    }
+    sums
+}
+/// The same by entry of the game's list, each with the highest count that any run gave it. The Rust app counts an entry again after every load.
+fn LostTotals.listed_by(before: LostTotals, found: ShipsLost, hour: i32, which: facts.kit.Which) -> std.BTreeMap<(u32, u32, u64, u64), SunkBefore> {
+    let entries: std.BTreeMap<(u32, u32, u64, u64), SunkBefore> = std.BTreeMap.new()
+    for (entry, one) in before.sunk { if which.takes_country(one.slot) { entries.insert(entry, one) } }
     for one in found.sunk {
         if one.hour > hour { break }
         if !which.takes_country(one.slot) { continue }
-        let key = (one.slot, one.country, one.design)
-        let held = sums.get_cloned(key) ?? 0
-        sums.insert(key, held.saturating_add(one.count))
+        let entry = (one.slot, one.country, one.signature, one.check)
+        if entries.get_cloned(entry) is .Some(held) && one.count <= held.count { continue }
+        entries.insert(entry, SunkBefore { slot: one.slot, country: one.country, design: one.design, count: one.count })
     }
-    sums
+    entries
 }
 /// What this run built anew of a design, all countries together: units whose IC is known, that IC, units without, and inexact rows.
 priv fn made_in_run(production: facts.kit.TableAt, found: ShipsLost, design: u32) -> [i64; 4] {
@@ -363,7 +372,7 @@ priv fn LossAsk.countries_with_losses(ask: LossAsk, tables: facts.kit.Tables, fo
     let countries: std.BTreeMap<u32, bool> = std.BTreeMap.new()
     for one in sunk { if one.slot == slot { countries.insert(one.country, false) } }
     for one in found.countries { if one.slot == slot && one.hour <= ask.hour && !countries.contains(one.country) { countries.insert(one.country, false) } }
-    for one in before.sunk { if one.slot == slot { countries.insert(one.country, true) } }
+    for (_, one) in before.sunk { if one.slot == slot { countries.insert(one.country, true) } }
     let losses: view facts.kit.TableAt = tables.at(facts.kit.EQUIPMENT_LOSS_TOTALS)
     for row in losses_of(losses, slot) { let own = lost_row(losses, row); if ask.source.part_of(own.source) is .Some(_) { countries.insert(own.country, true) } }
     let (first, last) = before.lost_range(slot)

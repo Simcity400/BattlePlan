@@ -133,6 +133,19 @@ test "a line that converts nothing yet is handed on with the hour since which it
     assert before.starts_at([FoundLineStart { hour: 200, line: 8, since: 40, observed: false }], 250, .Some(40))[1] == LineStart { line: 8, since: 40, is_whole: true }
 }
 
+test "a sunk ship that the game lists again after a load counts once" {
+    let ship = FoundSunk { hour: 10, slot: 3, country: 3, signature: 70, check: 1, design: 5, count: 1 }
+    let first = ShipsLost.nothing()
+    first.sunk = [ship]
+    let before = LostTotals.nothing()
+    before.listed_by(first, 20, .All).for_each { entry, one => before.sunk.push((entry, one)) }
+    let next = ShipsLost.nothing()
+    // The old one once more, then another of the same design, and at last the first entry with one ship more.
+    next.sunk = [FoundSunk { hour: 21, ..ship }, FoundSunk { hour: 25, signature: 71, ..ship }, FoundSunk { hour: 30, count: 2, ..ship }]
+    let count = { hour => before.sunk_by(next, hour, .All).get_cloned((3u32, 3u32, 5u64)) }
+    assert count(20) == .Some(1) && count(21) == .Some(1) && count(25) == .Some(2) && count(30) == .Some(3)
+}
+
 test "an answer holds on its own side of every change" {
     let held = record.hour.Held.EVER
     for change in [4i32, 10, 25, 17] { turns(mut held, 10, change) }

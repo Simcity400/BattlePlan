@@ -127,20 +127,61 @@ def is_faulty_row(dataset, key, side, other, named):
     return False
 
 
+def amount(cell):
+    """The figure in a cell, whatever is said beside it, and what is said."""
+    if isinstance(cell, tuple):
+        return next((held for kind, held in (one for one in cell if isinstance(one, tuple)) if isinstance(held, float)), None), cell[-1]
+    return cell, None
+
+
+def ships_counted_again(ours, theirs, naval):
+    """The countries whose sunk ships the app counts again after a load (charts.toml): ours is what the app's own naval.losses says. By country
+    how much more the app has, of ships and of IC. Every row above and below has to differ by just that."""
+    again = {}
+    for key, row in theirs.items():
+        owner, _, part = key.partition("/")
+        if part != "sunk-ships" or key not in ours:
+            continue
+        (own, _), (other, _) = amount(ours[key]["value"]), amount(row["value"])
+        if own != other and own == naval.get(owner):
+            again[owner] = {name: amount(row[name])[0] - amount(ours[key][name])[0] for name in ("value", "ic") if amount(row[name])[0] is not None and amount(ours[key][name])[0] is not None}
+    return again
+
+
+def is_counted_again(again, key, name, own, other):
+    owner, _, part = key.partition("/")
+    if name not in again.get(owner, {}) or part and not part.startswith("sunk-ships"):
+        return False
+    (mine, why), (theirs, why2) = amount(own), amount(other)
+    return why == why2 and None not in (mine, theirs) and (theirs > mine if part.count("/") else abs(theirs - mine - again[owner][name]) < 0.001)
+
+
+def ships_lost(path):
+    """How many ships each country lost by the app's own naval.losses at an hour."""
+    if not path.is_file() or not (text := path.read_text(encoding="utf-8")).startswith("{"):
+        return {}
+    reply = json.loads(text)
+    at = 1 + [column["key"] for column in reply["columns"]].index("lost:ships")
+    return {row[0]: float(row[1 + at]) for row in reply["readings"][0].get("rows", []) if isinstance(row[1 + at], (int, float))}
+
+
 def active_names(path):
     """What `politics.active-ideas` of the app calls the ideas of each country at an hour, by tag and idea."""
     if not path.is_file():
         return {}
-    reply = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith("{"):
+        return {}
+    reply = json.loads(text)
     return {(row[0][:3], "#" + row[0].partition("/")[2].partition("@")[0]): row[1] for row in reply["readings"][0].get("rows", [])}
 
 
-def differences(hour, ours, theirs, free, named):
+def differences(hour, ours, theirs, free, named, naval):
     out = Found(json.loads(theirs)["dataset"] if theirs.startswith("{") else "")
     if not theirs.startswith("{") or not ours.startswith("{"):
         if theirs.startswith("{") or ours.startswith("{"):
             out.note("refused by one side", "", ours[:200], theirs[:200])
-        elif theirs.split(": ", 1)[-1] != ours:
+        elif not theirs.endswith(f": {ours}"):
             out.note("refused in other words", "", ours[:200], theirs[:200])
         return out
     ours, theirs = json.loads(ours), json.loads(theirs)
@@ -227,8 +268,10 @@ def differences(hour, ours, theirs, free, named):
         out.note("order", at, order[at:at + 4], order2[at:at + 4])
     if ours["breakdown"] and is_unread(ours["breakdown"]):
         rows = {key: {name: held for name, held in row.items() if not name.startswith("part:")} for key, row in rows.items()}
+    again = ships_counted_again(own, rows, naval) if out.dataset == "production.losses" else {}
     for key in order2:
-        out.cells(key, sums_at(hour, own[key]), sums_at(hour, rows[key]))
+        mine, other = sums_at(hour, own[key]), sums_at(hour, rows[key])
+        out.cells(key, mine, {name: held for name, held in other.items() if not is_counted_again(again, key, name, mine.get(name), held)})
     return out
 
 
@@ -288,8 +331,9 @@ def main():
             answers += 1
             better = asked.instead and asked.instead / folder.name / path.name
             theirs = (better if better and better.is_file() else path).read_text(encoding="utf-8")
+            naval = ships_lost(asked.rust / f"naval.losses[period=running]@{history}" / path.name) if folder.name.startswith("production.losses") else {}
             named = active_names(asked.rust / f"politics.active-ideas@{history}" / path.name) if folder.name.startswith("politics.idea-names") else {}
-            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), theirs, free[history].get(path.name, set()), named)
+            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), theirs, free[history].get(path.name, set()), named, naval)
             full += holds_something(theirs)
             same += not one.wrong
             unread.update(one.unread)
