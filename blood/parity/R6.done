@@ -38,11 +38,14 @@ a table that is not there whole once more in an hour in which nobody reads it, a
 Every question was answered in one run. The only one that nobody could ask is loads8, which the Rust app refuses.
 
 WRONG VALUES
-Of the last round, 23: 12 in one program for the comparison, 11 for the unit tests. The comparison found 10, the tests the other two (records
-after the detach; a recording that nobody saved). Of the 11 the tests found 10. Not found: a reader that takes the beginning of a long hour from
-what it read earlier. That line is not needed for a right answer, because the sum goes over the very bytes that are handed out.
-Of the round before, 39 of 44. Of the five that were not found the comparison finds two now, with open8 among the damaged recordings. Three
-are left (notes/later/R6.md); the code is right in them.
+After the third review, 15, each for a unit test of its own: 15 found. Three stand in what was repaired (a clock of another hour, the segment's
+end an hour late, the sum of a long hour that is gone: there the program ends, as the reviewer had read). Three are those that no comparison had
+found (a change without a column, fuel demands without their parts, the second half of a saved revision's sum). Nine are rules that only a
+test can ask.
+The round before, 23: 12 in one program for the comparison, 11 for the unit tests. The comparison found 10, the tests the other two (records after
+the detach; a recording that nobody saved). Of the 11 the tests found 10. The one that was not found was a line that nothing needed, a reader
+that forgets the beginning of a long hour before it sums it; that line is gone.
+The first round, 39 of 44. Of the five others the comparison finds two now, with open8 among the damaged recordings, and tests the other three.
 
 TESTS      47 of 47 of the unit's own folders at 244c13fb92: plain, --guard, PATCHED=1, BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic. PATCHED=1 accepts the
            whole tree. record.rows and record.columnar passed at 29ac14e483 and have not changed since. Two tests only Windows can answer in full
