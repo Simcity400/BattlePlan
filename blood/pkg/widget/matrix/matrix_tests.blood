@@ -101,12 +101,12 @@ test "an hour that comes draws only the rows that changed" {
         let kit = Kit.new()
         let page = Page.of(countries(12))
         page.show(kit)
-        let before: Vec<u64> = if page.laid is .Some(l) { [p.number for p in l.visible] } else { [] }
+        let before: Vec<u64> = if page.laid is .Some(l) { [p.stamp.bits for p in l.visible] } else { [] }
         page.own.now.rows[4].name = words("d4")
         page.own.now.hour += 1
         page.own.stamp = draw.marks.Stamp { bits: 2 }
         page.show(kit)
-        let after: Vec<u64> = if page.laid is .Some(l) { [p.number for p in l.visible] } else { [] }
+        let after: Vec<u64> = if page.laid is .Some(l) { [p.stamp.bits for p in l.visible] } else { [] }
         assert before.len() == 12 && [i for i in 0..before.len() if before[i] != after[i]] == [4]
     }
 }
@@ -155,7 +155,7 @@ test "the keyboard brings a column back that was scrolled away" {
         page.w.list.focus = .Some(Target.Cell("c0", "c2").key())
         let across = page.w.across
         if page.laid is .Some(l) {
-            assert obey_matrix(mut page.w, mut page.state, page.own, l, .Key { nav: .Left, mods: widget.core.Mods {}, time_ms: 0 }, kit.styles.frame).is_empty()
+            assert obey_matrix(mut page.w, mut page.state, page.own, l, .Key { nav: .Left, mods: widget.core.Mods {}, time_ms: 0 }).is_empty()
             assert across > 100.0 && page.w.across == l.geo.cell.0 && page.w.list.focus == .Some(Target.Cell("c0", "c1").key())
         } else { assert false }
     }
@@ -170,10 +170,81 @@ test "an order and an opened cell end with what they are made of" {
         assert !state.follow(own) && state.order is .None
         state.order = .Some(["c2", "c0", "gone"])
         assert !state.follow(own) && state.order is .None
-        // A cell without parts is left, the widget's own subject is not.
+        // Where nothing can be opened a cell is left, the widget's own subject is not.
         state.opened = .Some(("c0", "c1"))
         assert state.follow(own) && state.opened is .None
-        assert state.set_root(["r:c0", "c:c1"]) && !state.set_root(["r:c0", "c:c1"]) && !state.follow(own) && state.opened == .Some(("c0", "c1")) && state.is_root
-        assert !state.set_root(["r:c0"]) && state.opened == .Some(("c0", "c1"))
+        assert take_root(mut state, ["r:c0", "c:c1"]) && !take_root(mut state, ["r:c0", "c:c1"]) && !state.follow(own) && state.opened == .Some(("c0", "c1")) && state.is_root
+        assert !take_root(mut state, ["r:c0"]) && state.opened == .Some(("c0", "c1"))
+    }
+}
+/// Three countries, of which one cell has parts or none.
+priv fn opened_ones(has_parts: bool) -> Matrix {
+    let own = countries(3)
+    own.spec.drill = .Some(CellDrill { title: "t", noun: "n", unit: "u" })
+    if has_parts { own.rows[0].cells[0].parts = [CellPart { key: "p", name: words("p"), figure: amount(1) }] }
+    own
+}
+test "an opened cell stays opened through hours in which it has no parts" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(opened_ones(true))
+        page.state.opened = .Some(("c0", "c1"))
+        for n in 0..3u64 {
+            page.own.now = opened_ones(n != 1)
+            page.own.now.hour = HOUR + n.to_i32()
+            page.own.stamp = draw.marks.Stamp { bits: n + 1 }
+            page.show(kit)
+            assert page.state.opened == .Some(("c0", "c1")) && (if page.laid is .Some(l) { l.cell is .Some(_) } else { false })
+        }
+        leave_matrix(mut page.w, mut page.state)
+        assert page.state.opened is .None
+    }
+}
+test "a key right behind the click that opens a cell does not scroll its parts" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(opened_ones(true))
+        page.show(kit)
+        page.rest(kit)
+        let at = draw.marks.Point { x: 0.0, y: 0.0 }
+        let over = widget.core.Over { key: Target.Cell("c0", "c1").key(), rect: draw.marks.Rect {}, local: at }
+        let inputs: [widget.core.Input; 3] = [.Press { at, over: .Some(over), button: .Primary }, .Release { at, over: .Some(over), button: .Primary }, .Key { nav: .End, mods: widget.core.Mods {}, time_ms: 0 }]
+        for input in inputs { if page.laid is .Some(l) { let _ = obey_matrix(mut page.w, mut page.state, page.own, l, input) } }
+        assert page.state.opened == .Some(("c0", "c1")) && page.w.list == widget.core.ListState {}
+    }
+}
+test "a row is held after as many pixels at every zoom" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for zoom in [1.0f32, 1.5, 0.6] { for (far, is_far) in [(3.5f32, false), (4.5f32, true)] {
+            let page = Page.of(countries(4))
+            page.given.zoom = zoom
+            page.show(kit)
+            if page.laid is .Some(l) { if row_box(l, "c0") is .Some(rect) {
+                let at = draw.marks.Point { x: rect.x0 + 5.0, y: rect.y0 + 5.0 }
+                let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Press { at, over: .Some(widget.core.Over { key: named_place(0, "c0"), rect, local: at }), button: .Primary })
+                let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Move { at: draw.marks.Point { x: at.x, y: at.y + far * zoom }, over: .None })
+            } }
+            assert page.state.drag is .Some(_) && is_held(page.state) == is_far
+        } }
+    }
+}
+test "a row that is gone while it is held leaves the others where they are shown" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(countries(4))
+        page.show(kit)
+        let at = draw.marks.Point { x: 0.0, y: 0.0 }
+        if page.laid is .Some(l) { if row_box(l, "c3") is .Some(rect) {
+            at = draw.marks.Point { x: rect.x0 + 5.0, y: rect.y0 + 5.0 }
+            let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Press { at, over: .Some(widget.core.Over { key: named_place(0, "c3"), rect, local: at }), button: .Primary })
+            let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Move { at: draw.marks.Point { x: at.x, y: at.y + 60.0 }, over: .None })
+        } }
+        page.own.now = countries(3)
+        page.own.stamp = draw.marks.Stamp { bits: 2 }
+        page.show(kit)
+        let asked: Vec<widget.family.Intent> = []
+        if page.laid is .Some(l) { asked = obey_matrix(mut page.w, mut page.state, page.own, l, .Release { at, over: .None, button: .Primary }) }
+        assert asked.len() == 1 && page.state.order == .Some(["c0", "c1", "c2"]) && page.state.drag is .None
     }
 }

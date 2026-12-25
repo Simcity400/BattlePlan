@@ -235,3 +235,8 @@ pub fn lanes(d: &mut Draws, given: &mut Given, out: &mut String) {
         });
     });
 }
+pub fn held(d: &mut Draws, given: &mut Given, out: &mut String) {
+    crate::drive::DRAGS.store(true, std::sync::atomic::Ordering::Relaxed);
+    lanes(d, given, out);
+    crate::drive::DRAGS.store(false, std::sync::atomic::Ordering::Relaxed);
+}

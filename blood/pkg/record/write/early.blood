@@ -32,7 +32,15 @@ fn Laying.name_the_rest(mut laying: Laying, container: record.file.Container, mu
             laid.tables.push(move declared)
         }
     }
-    laid.tables.push(reads.clone())
+    // Many recorders of format 1 kept the log already.
+    if !laid.tables.any({ table => table.table == reads.table }) { laid.tables.push(reads.clone()) }
+}
+
+/// The words of a run after `name_the_rest`.
+fn words_with_reason(words: [str]) -> Vec<str> {
+    let all = words.to_vec()
+    if !words.any({ word => word == NOT_READ }) { all.push(NOT_READ.clone()) }
+    all
 }
 
 priv fn capture_of(directory: record.file.RunDirectory) -> record.file.CaptureMode { if directory.tables.any({ table => table.capture == .Map }) { .Map } else { .Full } }

@@ -303,7 +303,7 @@ fn told_textures(layers: content.layers.Layers, all: content.gui.native.resource
                         for level in face {
                             d.u32(level.width)
                             d.u32(level.height)
-                            d.held(level.data)
+                            d.held(x.image.texels(level))
                         }
                     }
                     "${x.path} ${x.width}x${x.height} ${d.shown()}"

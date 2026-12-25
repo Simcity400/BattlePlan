@@ -2,7 +2,8 @@
 namespace widget.lanes
 
 /// Where everything is. `start` and `end`: the hours at both ends of the plot. `values`: the column of readings, and
-/// `now_band` the place of the word above it, if that is not on the axis. `is_stacked`: names stand above their tracks.
+/// `now_band` the place of the word above it, if that is not on the axis. `is_stacked`: names stand above their tracks. `gap`:
+/// between two lanes.
 @derive(Eq)
 priv struct Geo {
     body: draw.marks.Rect
@@ -15,6 +16,7 @@ priv struct Geo {
     values: Option<(f32, f32)>
     label_height: f32
     row_height: f32
+    gap: f32
     section_height: f32
     extent: f32
     start: i32
@@ -67,10 +69,8 @@ priv struct PlacedLane {
     readout: Option<ReadoutPlaced> = .None
     spoken: (str, str, str)
     is_lifted: bool = false
-    /// The numbers of its two parts, and stamps of what they are drawn from. `made_of`: the lane and all of it that is over, and
-    /// `reach` how far that would go if the playhead did not cut it off.
-    done_number: u64 = 0u64
-    live_number: u64 = 0u64
+    /// Stamps of what its two parts are drawn from. `made_of`: the lane and all of it that is over, and `reach` how far that would
+    /// go if the playhead did not cut it off.
     done_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
     live_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
     made_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
@@ -82,19 +82,19 @@ priv struct AxisWord { x: f32, line: draw.text.Line }
 /// opened lane, out of which what is below it grows.
 priv struct LevelMotion { entering: Vec<str>, arrived: Vec<str>, grow: Option<draw.marks.Rect>, shift: f32, clip: draw.marks.Rect }
 
-/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `base`: the lanes without the one that is
-/// held in another place. `rooms`: what the dates on chips need. `frame`: a stamp of all but the list and the pointer, and
-/// `whole_legend` the legend before what is seen came first in it.
+/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `rooms`: what the dates on chips need.
+/// `frame`: a stamp of all but the list and the pointer, and `whole_legend` the legend before what is seen came first in it.
+/// `rules`: how far a click may go, in the look of this layout.
 pub struct Layout {
     priv work: Work
     priv frame: draw.marks.Stamp
+    priv rules: draw.style.FrameStyle
     priv whole_legend: widget.heat.Legend
     priv geo: Geo
     priv scroll: f32
     priv window: f32
     priv tops: Vec<(f32, f32)>
     priv starts: Vec<f32>
-    priv base: Vec<u64>
     priv order: Vec<u64>
     priv legend: widget.heat.Legend
     priv keys: widget.heat.LegendPlaced
@@ -111,8 +111,6 @@ pub struct Layout {
     priv playhead: draw.marks.Tween<f32>
     priv rooms: value.date.SlotWidths
     priv is_opened: bool
-    /// How many parts have been numbered.
-    priv numbered: u64
     priv is_empty: bool
     /// What is pointed at and walked to.
     priv list: widget.core.ListState
@@ -229,7 +227,7 @@ priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, 
     let rooms: Vec<f32> = Vec.filled(flagged.len(), size_of(name_end - body.x0 - st.flag_w - st.flag_gap - st.remove_size))
     Geo {
         body, legend: placed, rows_top, viewport, axis: draw.marks.Rect.of(plot_x0, axis_top, plot_x1, (axis_top + st.axis_height).min(plot_area.y1)), name_x1, plot: draw.marks.Rect.of(plot_x0, rows_top, plot_x1, axis_top), values
-        label_height, row_height, section_height, extent, start: own.spec.start, end: own.spec.end, has_flags, names: cx.flag_set(flagged, rooms, .Body), is_stacked, now_band, natural
+        label_height, row_height, gap, section_height, extent, start: own.spec.start, end: own.spec.end, has_flags, names: cx.flag_set(flagged, rooms, .Body), is_stacked, now_band, natural
     }
 }
 /// The first hour of the day of an hour.
@@ -244,28 +242,34 @@ priv fn shown_order(own: Lanes, state: State) -> Vec<u64> {
     if placed.len() == order.len() { placed } else { order }
 }
 /// Puts the lane that is held where it is over the others. Answers which one that is.
-priv fn put_held(mut order: Vec<u64>, own: Lanes, state: State, pitch: f32, rows_top: f32, scroll: f32) -> Option<u64> {
+priv fn put_held(mut order: Vec<u64>, own: Lanes, state: State, g: Geo, scroll: f32) -> Option<u64> {
     let .Some(drag) = state.drag else { return .None }
     if !drag.is_moved { return .None }
     let .Some(held) = own.position(drag.lane) else { return .None }
     let left = [i for i in order if i != held]
-    let to = std.num.min(((drag.at.y - drag.grab - rows_top + scroll) / pitch.max(1.0)).round().max(0.0).to_u64(), left.len())
+    let to = std.num.min(((drag.at.y - drag.grab - g.rows_top + scroll) / (g.row_height + g.gap).max(1.0)).round().max(0.0).to_u64(), left.len())
     let out: Vec<u64> = []
     for n in 0..left.len() { if n == to { out.push(held) }; out.push(left[n]) }
     if to == left.len() { out.push(held) }
     order = out
     .Some(held)
 }
-priv fn tops_of(own: Lanes, order: [u64], g: Geo, cx: widget.core.Cx) -> Vec<(f32, f32)> {
+priv fn tops_of(own: Lanes, order: [u64], g: Geo) -> Vec<(f32, f32)> {
     let tops: Vec<(f32, f32)> = Vec.filled(own.lanes.len(), (0.0, 0.0))
     let y: f32 = 0.0
     for i in order {
         let is_section = own.lanes[i].is_section
         let height = if is_section { g.section_height } else { g.row_height }
         tops[i] = (y, height)
-        y += height + (if is_section { 0.0 } else { cx.styles.heat_lanes.row_gap.round() })
+        y += height + (if is_section { 0.0 } else { g.gap })
     }
     tops
+}
+/// Where lanes in this order are scrolled to. A lane that is held is put among them by the place they have without it.
+priv fn scrolled_to(own: Lanes, base: [u64], g: Geo, at: f32) -> f32 {
+    let tops = tops_of(own, base, g)
+    let starts = [tops[i].0 for i in base]
+    (widget.core.Track.of(starts, g.extent, g.viewport)).held(at)
 }
 /// The hour under the pointer, if it is over the plot and has passed, and where it is.
 priv fn hour_under(own: Lanes, g: Geo, state: State) -> Option<(i32, f32)> {
@@ -507,15 +511,14 @@ priv struct Old {
     entering: Vec<str> = []
     arrived: Vec<str> = []
     playhead: f32 = 0.0f32
-    numbered: u64 = 0
     visible: Vec<PlacedLane> = []
 }
 priv fn Old.of(move last: Layout) -> Old {
     let (names, spec, census) = (last.work.names.clone(), last.work.spec.clone(), last.work.census.clone())
     let (entering, arrived) = (last.level.entering.clone(), last.level.arrived.clone())
     let playhead = last.playhead.from
-    let Layout { work, geo, rooms, numbered, visible, is_opened, .. } = move last
-    Old { is_there: true, is_opened, work: .Some(work), names, spec: .Some(spec), census: .Some(census), geo: .Some(geo), rooms: .Some(rooms), entering, arrived, playhead, numbered, visible }
+    let Layout { work, geo, rooms, visible, is_opened, .. } = move last
+    Old { is_there: true, is_opened, work: .Some(work), names, spec: .Some(spec), census: .Some(census), geo: .Some(geo), rooms: .Some(rooms), entering, arrived, playhead, visible }
 }
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
@@ -533,19 +536,19 @@ pub fn lay_lanes(given: Given, state: State, room: widget.core.BodyGiven, move e
 }
 /// What the core is told of a layout.
 priv fn body_of(given: Given, l: Layout, room: widget.core.BodyGiven) -> widget.core.BodyLaid {
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })), stops: l.keys.stops() }
+    let laid = widget.core.BodyLaid { natural: .None, list: .Some(room.list.settled(Rows { given, laid: l })), stops: l.keys.stops() }
     if !l.is_empty { laid.natural = .Some(l.geo.natural) } else if given.now.spec.empty is .Some(empty) { if empty.pick is .Some(pick) { laid.actions = [value.body.Action.Pick(pick.clone())] } }
     laid
 }
+/// A lane that is held has its place in none of it, but that one is held: what follows is laid out without it again.
 priv fn frame_stamp(given: Given, state: State, rect: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((given.stamp.bits, look_stamp(cx).bits, given.now.lanes.len(), given.next.len()), mut d)
-    draw.marks.Keyed.feed((rect, state.is_legend_open), mut d)
+    draw.marks.Keyed.feed((rect, state.is_legend_open, is_held(state)), mut d)
     if state.order is .Some(keys) { d.u64(keys.len()); for key in keys { d.text(key) } }
     d.stamp()
 }
 priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move earlier: Option<Layout>, frame: draw.marks.Stamp, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let st = cx.styles.heat_lanes
     let own = given.now
     let old = Old {}
     let last = earlier
@@ -562,13 +565,13 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     if is_opened { g.viewport = g.viewport.min(g.extent) }
 
     let base = shown_order(own, state)
-    let tops = tops_of(own, base, g, cx)
+    let tops = tops_of(own, base, g)
     let starts = [tops[i].0 for i in base]
     let scroll = (widget.core.Track.of(starts, g.extent, g.viewport)).held(room.list.scroll.at())
     let window = (widget.core.Track.of(starts, g.extent, g.viewport)).window(scroll)
     let order = base.clone()
-    let held = put_held(mut order, own, state, g.row_height + st.row_gap.round(), g.rows_top, scroll)
-    if held is .Some(_) { tops = tops_of(own, order, g, cx); starts = [tops[i].0 for i in order] }
+    let held = put_held(mut order, own, state, g, scroll)
+    if held is .Some(_) { tops = tops_of(own, order, g); starts = [tops[i].0 for i in order] }
 
     let rooms = std.mem.replace(mut old.rooms, .None) ?? cx.date_rooms(cx.styles.date_chip.font)
     let playhead = geo_x(g, own.hour + 1)
@@ -579,7 +582,7 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     let bridges = bridges_of(own, g, cx)
     old.is_known = old.is_there && old.geo == .Some(g.clone()) && old.census == .Some(work.census.clone()) && is_same_said(old.spec, own.spec)
     let l = Layout {
-        work, frame, whole_legend: legend.clone(), scroll, window, tops, starts, base, order, numbered: old.numbered, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
+        work, frame, rules: cx.styles.frame.clone(), whole_legend: legend.clone(), scroll, window, tops, starts, order, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
         playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, is_opened, geo: g, list: room.list.clone()
     }
     lay_hour(own, state, mut l, cx)
@@ -587,7 +590,7 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     lay_seen(given, mut l, held, old.is_known, old.playhead, true, cx)
     l.is_empty = l.visible.is_empty() && own.spec.gaps.is_empty() && own.lanes.is_empty()
     l.level = motion_of(old, l.visible, l.work.names, is_opened, draw.marks.Rect.of(l.geo.body.x0, l.geo.rows_top, l.geo.body.x1, l.geo.axis.y0))
-    if is_opened { l.detail = place_scores(given, l.geo, draw.marks.Rect.of(l.geo.body.x0, l.geo.rows_top + l.geo.extent + st.row_gap.round(), l.geo.body.x1, l.geo.axis.y0), cx) }
+    if is_opened { l.detail = place_scores(given, l.geo, draw.marks.Rect.of(l.geo.body.x0, l.geo.rows_top + l.geo.extent + l.geo.gap, l.geo.body.x1, l.geo.axis.y0), cx) }
     grow_opened(mut l)
     l
 }
@@ -638,11 +641,7 @@ priv fn lay_seen(given: Given, mut l: Layout, held: Option<u64>, is_known: bool,
     let st = cx.styles.heat_lanes
     let g = l.geo.clone()
     let now = l.playhead.from
-    if !is_moved {
-        // What eases is only put in its place when it is drawn, and a part that is kept is not.
-        for p in mut l.visible { if p.reach > now { p.done_number = l.numbered + 1; p.live_number = l.numbered + 2 }; l.numbered += 2 }
-        return
-    }
+    if !is_moved { return }
     let shown = [i for i in l.order if l.tops[i].0 + l.tops[i].1 > l.scroll && l.tops[i].0 < l.scroll + l.window]
     if g.legend is .Some(place) {
         let lines = widget.core.legend_lines(.Top, g.body.height(), cx)
@@ -660,22 +659,15 @@ priv fn lay_seen(given: Given, mut l: Layout, held: Option<u64>, is_known: bool,
     for i in shown {
         let at = kept.find_index({ p => p.keys.place == l.work.keys[i].place })
         let is_same = if at is .Some(n) { kept[n].made_of == l.work.made_of[i] && kept[n].height == l.tops[i].1 && !(kept[n].reach > playhead) && !(kept[n].reach > now) } else { false }
-        let numbers = (l.numbered + 1, l.numbered + 2)
-        l.numbered += 2
         let before: Option<PlacedLane> = if at is .Some(n) && is_same { (try kept.swap_remove(n)).ok() } else { .None }
-        let old_live: Option<(draw.marks.Stamp, u64)> = .None
-        let p = if std.mem.replace(mut before, .None) is .Some(own_lane) {
-            old_live = .Some((own_lane.live_of, own_lane.live_number))
-            numbers.0 = own_lane.done_number
-            renew_lane(given, i, l.tops[i].0, own_lane, l.work.readings[i], g, l.work.census, l.work.dealt, cx)
-        } else { place_lane(given, i, l.work.keys[i], l.tops[i], l.work.readings[i], g, l.work.census, l.work.dealt, cx) }
+        let p = if std.mem.replace(mut before, .None) is .Some(own_lane) { renew_lane(given, i, l.tops[i].0, own_lane, l.work.readings[i], g, l.work.census, l.work.dealt, cx) } else {
+            let made = place_lane(given, i, l.work.keys[i], l.tops[i], l.work.readings[i], g, l.work.census, l.work.dealt, cx)
+            made.done_of = done_stamp(made)
+            made
+        }
         p.is_lifted = held == .Some(i)
         p.made_of = l.work.made_of[i]
-        if old_live is .None { p.done_of = done_stamp(p) }
         p.live_of = live_stamp(p)
-        if old_live is .Some(own_live) { if own_live.0 == p.live_of { numbers.1 = own_live.1 } }
-        p.done_number = numbers.0
-        p.live_number = numbers.1
         visible.push(p)
     }
     l.visible = visible

@@ -67,19 +67,62 @@ part = "views"
 what = "all 60 views that these families draw (45 bars, 3 flows, 8 cards, 3 meters, 1 upgrades), read through the page of the Rust app at six hours, each hour with the next one; three sizes and both colour schemes, driven like the made-up ones; from long8 as Germany and from uk8, another campaign with mods, as the United Kingdom; 720 widgets"
 
 [[allowed]]
-where = "widget.bars, widget.card, widget.upgrades: digits that roll, in the one frame in which the widget was built"
-why = "When something is pointed at or chosen the Rust app draws parts again of which nothing has changed, and a figure that is rolling jumps to its end for that one frame and then goes on rolling. Ours draws only parts that changed, so the figure rolls on. compare.py counts such a frame only if the sheet was built in it and all but the digits is equal; the frames after it are equal. 25 of the made-up frames, none in the views of the recording."
+case = "bars"
+line = "digits that roll, in the one frame in which the widget was built"
+lines = 9
+reason = "When something is pointed at or chosen the Rust app draws parts again of which nothing has changed, and a figure that is rolling jumps to its end for that one frame and then goes on rolling. Ours draws only parts that changed, so the figure rolls on. compare.py counts such a frame only if the sheet was built in it and all but the digits is equal; the frames after it are equal. None in the views of the recordings."
 approved = true
+agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
 
 [[allowed]]
-where = "widget.bars: the widths of columns after an hour in which only figures changed"
-why = "The Rust app keeps the widths of the last hour until a name, a rank or a picture changes (widget-bars/src/layout.rs, same_geometry_inputs), so that a longer figure can run over the edge of its column. Ours measures at every hour. Read in the Rust source; no case of this comparison shows it."
+case = "bars-calm"
+line = "digits that roll, as in `bars`"
+lines = 1
+reason = "As in `bars`"
 approved = true
+agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
 
 [[allowed]]
-where = "faults of the Rust app that reference.py repairs before it is compared (REPAIRED)"
-why = "Bars with two sides keep the old bar behind the new one, or the app ends in a panic (widget-bars/src/layout.rs, the head of a row counts lines that were taken out). The line between ranked rows and a followed one stays where it was. A widget is built after every step while something that fades out lies under the pointer, and all that glides stands at its goal for a frame (widget-core/src/panel.rs). A click on a row or a node that fades out opens it. Meters, and rows of a card that are taken over, are written with as many places as suited an earlier hour, so that one row says 100.0% beside others that say 100%. An empty body keeps the size of its letters when the zoom changes. Headings between shares with a second line are drawn into the row above. When a part of a bar is opened or closed again, what comes from where hangs on the order in which a table of hashes is walked, another one from run to run (widget-bars/src/layout.rs, drills): the repair walks the parts by their keys, ours goes by the order in which they are drawn. Each of these draws or does what is not so; ours does none of it."
+case = "flows"
+line = "whether a widget is built once more under a pointer that rests"
+lines = 3
+reason = "When something comes under the pointer, or goes, with a build (a node that fades out, one that glides in), ours builds the widget once more in the next frame, because what is pointed at is another; the Rust side with its repair (panel.rs, F::rest) finds that its state comes to the same and does not. Both show the same picture. compare.py counts such frames for themselves: 3 in the 520 made-up flows, none in the views of a recording. They came to sight when both sides began to pose after every build (unit frame)."
 approved = true
+agreed = "the lead, 2026-12-25, 17:38: yes, the same picture made once more, three frames in 520 made-up flows"
+
+[[allowed]]
+case = "cards"
+line = "digits that roll, as in `bars`"
+lines = 1
+reason = "As in `bars`"
+approved = true
+agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
+
+[[allowed]]
+case = "upgrades"
+line = "digits that roll, as in `bars`"
+lines = 14
+reason = "As in `bars`"
+approved = true
+agreed = "the lead, 2026-12-25, 04:03: yes, digits go on rolling where the Rust app jumps for one frame"
+
+[[allowed]]
+case = "bars"
+line = "the widths of columns after an hour in which only figures changed"
+lines = 0
+shown = "pkg/widget/bars/kept_tests.blood: a race that keeps rows looks like one laid out from nothing"
+reason = "The Rust app keeps the widths of the last hour until a name, a rank or a picture changes (widget-bars/src/layout.rs, same_geometry_inputs), so that a longer figure can run over the edge of its column. Ours measures at every hour. Read in the Rust source; no case of this comparison shows it."
+approved = true
+agreed = "the lead, 2026-12-25, 04:03: yes, widths of columns are measured at every hour"
+
+[[allowed]]
+case = "bars-made, bars, flows, meters, cards, upgrades, views"
+line = "faults of the Rust app that reference.py repairs before it is compared"
+lines = 0
+shown = "apps/parity/W3/reference.py: REPAIRED = ["
+reason = "Bars with two sides keep the old bar behind the new one, or the app ends in a panic (widget-bars/src/layout.rs, the head of a row counts lines that were taken out). The line between ranked rows and a followed one stays where it was. A widget is built after every step while something that fades out lies under the pointer, and all that glides stands at its goal for a frame (widget-core/src/panel.rs). A click on a row or a node that fades out opens it. Meters, and rows of a card that are taken over, are written with as many places as suited an earlier hour, so that one row says 100.0% beside others that say 100%. An empty body keeps the size of its letters when the zoom changes. Headings between shares with a second line are drawn into the row above. When a part of a bar is opened or closed again, what comes from where hangs on the order in which a table of hashes is walked, another one from run to run (widget-bars/src/layout.rs, drills): the repair walks the parts by their keys, ours goes by the order in which they are drawn. Each of these draws or does what is not so; ours does none of it."
+approved = true
+agreed = "the lead, 2026-12-25, 04:03: yes, and at 04:38: the repair that sorts by part key is agreed too"
 
 [[cost]]
 how = "blood/apps/parity/W3/cost.rs and cost.blood: both programs do the same frames, one after the other, on one Boat machine (Wine 9), five rounds in turn. A frame is what an app does between two pictures: an input if there is one, a build where something changed, a step, and the hover card. Making the rows is not in it. The middle frame of each phase, by the wall clock and not in thread time: each program has one thread, and other work ran on the machine, which is why the rounds differ. The ratio is Rust : ours, the middle of the rounds with the least and the most. `taken`: how often ours took memory. The letters are measured by the made-up rule of the comparison, not by a font. hour-none, -few, -all: the next hour while time is dragged, in which nothing, a tenth or every figure changed; far: a jump of 5,000 hours; pointer: it comes to another place"

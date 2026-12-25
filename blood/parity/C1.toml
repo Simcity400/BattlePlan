@@ -50,80 +50,119 @@ kind = "hashes"
 what = "the file of content hashes, each side going on from the other's; against main from #2137 on"
 
 [[allowed]]
-where = "the words of the system in a failure"
-why = "Blood has its own words for a file that is missing or refused; the comparison puts <system> in their place on both sides, also in the reasons that go into a pack."
+case = "mounts, packs, recorded, visual, extra, changes"
+line = "the words of the system in a failure"
+lines = 0
+shown = "apps/parity/C1/main.blood: fn unsystem(text: str) -> str"
+reason = "Blood has its own words for a file that is missing or refused; the comparison puts <system> in their place on both sides, also in the reasons that go into a pack."
 approved = true
-agreed = "2026-12-24"
+agreed = "the lead, 2026-12-24, 16:05: agrees to the differences in C1.toml"
 
 [[allowed]]
-where = "changes: `settle`"
-why = "Rust believes the stamps of a folder's listing, which Windows brings up to date only when a writer closes the file. Blood asks each file and notices it one mount earlier. The step compares what both say once it is settled."
+case = "changes"
+line = "`settle`: how many mounts it takes until a rewritten file is noticed"
+lines = 0
+shown = "apps/parity/C1/more.blood: \"settle\" =>"
+reason = "Rust believes the stamps of a folder's listing, which Windows brings up to date only when a writer closes the file. Blood asks each file and notices it one mount earlier. The step compares what both say once it is settled."
 approved = true
-agreed = "2026-12-24"
+agreed = "the lead, 2026-12-24, 16:05: agrees to the differences in C1.toml"
 
 [[allowed]]
-where = "Mount.validate"
-why = "It says which file or folder changed, in its own words, which nobody is shown; compared is whether the mount stands. A folder counts by the names in it, not by its date, so a file that came and went again does not end a mount. After an archive was replaced under an own mount, Rust refuses every lookup that passes it; ours answers from the layers below where the new archive does not have the file, and validate then says on both sides that the mount is over."
+case = "changes"
+line = "which file or folder Mount.validate says has changed"
+lines = 0
+shown = "apps/parity/C1/more.blood: \"validate\" =>"
+reason = "It says which file or folder changed, in its own words, which nobody is shown; compared is whether the mount stands. A folder counts by the names in it, not by its date, so a file that came and went again does not end a mount. After an archive was replaced under an own mount, Rust refuses every lookup that passes it; ours answers from the layers below where the new archive does not have the file, and validate then says on both sides that the mount is over."
 approved = true
-agreed = "2026-12-24, on the condition that validate and admit notice what Rust notices, which the kind changes shows since then"
+agreed = "the lead, 2026-12-24, 16:05: on the condition that validate and admit notice what Rust notices, which the kind changes shows since then"
 
 [[allowed]]
-where = "visual: the warning that the defines of visual mods are not shown"
-why = "Rust's text holds a run of blanks from a broken line of its source; ours has one."
+case = "visual"
+line = "the warning that the defines of visual mods are not shown"
+lines = 0
+shown = "apps/parity/C1/more.rs: warning.starts_with(\"The defines of visual mods\")"
+reason = "Rust's text holds a run of blanks from a broken line of its source; ours has one."
 approved = true
-agreed = "2026-12-24"
+agreed = "the lead, 2026-12-24, 16:05: agrees to the differences in C1.toml"
 
 [[allowed]]
-where = "extra: the key of the base game alone"
-why = "Rust works it out after it has let go of the list of installed files, so the same layer has one key in a stack and another alone. Ours is the same. Both sides count these keys apart."
+case = "extra"
+line = "the key of the base game alone"
+lines = 0
+shown = "apps/parity/C1/more.blood: class_among(mut classes.base, layers.base_only()"
+reason = "Rust works it out after it has let go of the list of installed files, so the same layer has one key in a stack and another alone. Ours is the same. Both sides count these keys apart."
 approved = true
-agreed = "2026-12-24"
+agreed = "the lead, 2026-12-24, 16:05: agrees to the differences in C1.toml"
 
 [[allowed]]
-where = "Layers.context_digest and art_stack_key with visual mods over a recording that carries its files; no case shows it"
-why = "For the same reason Rust's key leaves the installed artwork out: after a picture of a recorded mod was replaced, the stack with the visual mods had the key of before, though it showed the new picture. Whatever is saved under that key is out of date. Ours changes. Tried by hand with the steps of `changes`: pack, mount, looks, again, mount, looks."
+case = "extra"
+line = "Layers.context_digest and art_stack_key with visual mods over a recording that carries its files"
+lines = 0
+reason = "For the same reason Rust's key leaves the installed artwork out: after a picture of a recorded mod was replaced, the stack with the visual mods had the key of before, though it showed the new picture. Whatever is saved under that key is out of date. Ours changes. Tried by hand with the steps of `changes`: pack, mount, looks, again, mount, looks."
 approved = true
-agreed = "2026-12-24"
+agreed = "the lead, 2026-12-24, 16:05: agrees to the differences in C1.toml"
 
 [[allowed]]
-where = "changes: the reason of a second read that found other bytes"
-why = "Rust says `content product changed within its generation: ..`, ours `content file changed since it was read: ..` with the path. The comparison puts the same words in the place of both."
+case = "changes"
+line = "the reason of a second read that found other bytes"
+lines = 0
+shown = "apps/parity/C1/more.blood: failure.why.starts_with(\"content file changed since it was read\")"
+reason = "Rust says `content product changed within its generation: ..`, ours `content file changed since it was read: ..` with the path. The comparison puts the same words in the place of both."
 approved = true
-agreed = "2026-12-24"
+agreed = "the lead, 2026-12-24, 16:05: the clearer text, as an entry of its own"
 
 [[allowed]]
-where = "changes: `linked-listing` and `linked-missing`, one line each"
-why = "A folder outside the recording's content identity is a link, a reader has listed it or asked it for a file that it does not have, and that file comes where the link leads. Rust's `admit` does not hear of it and says that the mount stands, though its `validate` says that it is over. Ours hears it. compare.py knows the lines of this and the following entries, case by case, and complains if one is not met."
+case = "changes"
+line = "`linked-listing` and `linked-missing`, one line each"
+lines = 2
+reason = "A folder outside the recording's content identity is a link, a reader has listed it or asked it for a file that it does not have, and that file comes where the link leads. Rust's `admit` does not hear of it and says that the mount stands, though its `validate` says that it is over. Ours hears it. compare.py knows the lines of this and the following entries, case by case, and complains if one is not met."
 approved = true
-agreed = "2026-12-24, decisions.md 20:15"
+agreed = "the lead, 2026-12-24, 20:15: ours notices a new file behind a link outside the content identity in admit as well as in validate"
 
 [[allowed]]
-where = "changes: `mod-returns`, `mod-folder-returns`, `mods-return`, `workshop-item-returns`, `workshop-returns`, looked at (one line) and heard of (two)"
-why = "A recorded mod that is missing gets installed while the recording is open: its descriptor comes, or the folder that the descriptor names, or the Workshop's folder with the mod in it. Rust notices a missing DLC that comes, but not a mod, and goes on showing placeholders until the recording is opened again (a fault). Ours says that the mount is over, so that the next one has the mod."
+case = "changes"
+line = "`mod-returns`, `mod-folder-returns`, `mods-return`, `workshop-item-returns`, `workshop-returns`, looked at (one line) and heard of (two)"
+lines = 15
+reason = "A recorded mod that is missing gets installed while the recording is open: its descriptor comes, or the folder that the descriptor names, or the Workshop's folder with the mod in it. Rust notices a missing DLC that comes, but not a mod, and goes on showing placeholders until the recording is opened again (a fault). Ours says that the mount is over, so that the next one has the mod."
 approved = true
-agreed = "2026-12-24, decisions.md 20:15"
+agreed = "the lead, 2026-12-24, 20:15: a recorded mod that is missing and gets installed is noticed, the Rust app's fault is not copied"
 
 [[allowed]]
-where = "changes: `integrated-returns`, looked at (one line) and heard of (two)"
-why = "The same with a DLC that comes with the game: while its folder is missing Rust refuses its files, and does not notice that it is there again, as after Steam has repaired the game. Ours does."
+case = "changes"
+line = "`integrated-returns`, looked at (one line) and heard of (two)"
+lines = 3
+reason = "The same with a DLC that comes with the game: while its folder is missing Rust refuses its files, and does not notice that it is there again, as after Steam has repaired the game. Ours does."
 approved = true
+agreed = "the lead, 2026-12-24, 23:41: a missing DLC of the game that comes back is noticed, better than Rust"
 
 [[allowed]]
-where = "changes: `relinked-mod-*`, `relinked-look`, `unlinked-mod-*`, `relinked-player-mods-*`, `relinked-game-installed`, two lines each"
-why = "The own folder of a mod or of a visual mod, the player's folder `mod`, or under a mount of the installation the game's folder is a link, and somebody leads it to another folder or takes it away while the mount is open. Rust, which looks at the folder that the link led to at first, says that the mount stands. Ours says that it is over, as both do when the folder of the DLC or the one that holds the mods is led elsewhere. A user meets it only when he moves his mods to another drive while the app is open; then he sees the new files sooner."
+case = "changes"
+line = "`relinked-mod-*`, `relinked-look`, `unlinked-mod-*`, `relinked-player-mods-*`, `relinked-game-installed`, two lines each"
+lines = 22
+reason = "The own folder of a mod or of a visual mod, the player's folder `mod`, or under a mount of the installation the game's folder is a link, and somebody leads it to another folder or takes it away while the mount is open. Rust, which looks at the folder that the link led to at first, says that the mount stands. Ours says that it is over, as both do when the folder of the DLC or the one that holds the mods is led elsewhere. A user meets it only when he moves his mods to another drive while the app is open; then he sees the new files sooner."
 approved = true
+agreed = "the lead, 2026-12-24, 23:41: a link that is led elsewhere ends the mount, better than Rust"
 
 [[allowed]]
-where = "changes: `relinked-unread`, `relinked-one-dlc`, two lines each"
-why = "A link is led elsewhere, and nothing that was read lies behind it: a folder of a mod outside the content identity that nobody asked for, or the folder of one DLC, which neither side shows as long as it is a link. Rust says that the mount is over, because the folder that holds the link has another date. Ours goes by the names in it and stands: a new mount would hold the same."
+case = "changes"
+line = "`relinked-unread`, `relinked-one-dlc`, two lines each"
+lines = 4
+reason = "A link is led elsewhere, and nothing that was read lies behind it: a folder of a mod outside the content identity that nobody asked for, or the folder of one DLC, which neither side shows as long as it is a link. Rust says that the mount is over, because the folder that holds the link has another date. Ours goes by the names in it and stands: a new mount would hold the same."
 approved = true
+agreed = "the lead, 2026-12-24, 23:41: a link that nothing was read behind does not end the mount, which saves a needless one"
 
 [[allowed]]
-where = "changes: `listed-overwritten-*`, two lines each"
-why = "A reader has listed a folder outside the content identity, and a file in it that nobody has read is written anew. Rust says that the mount is over, ours that it stands, because the names are what the reader got. Whoever reads the file gets it as it is then, and from then on every change of it counts (`uncovered`, `read-later`). Nothing old is shown, and a needless mount is saved."
+case = "changes"
+line = "`listed-overwritten-*`, two lines each"
+lines = 8
+reason = "A reader has listed a folder outside the content identity, and a file in it that nobody has read is written anew. Rust says that the mount is over, ours that it stands, because the names are what the reader got. Whoever reads the file gets it as it is then, and from then on every change of it counts (`uncovered`, `read-later`). Nothing old is shown, and a needless mount is saved."
 approved = true
+agreed = "the lead, 2026-12-24, 23:41: a file that was only listed and then overwritten does not end the mount, nothing old is shown"
 
 [[allowed]]
-where = "changes: `exe-mounted-twice`, two lines"
-why = "The program mounts a second time, so that it knows the digest of hoi4.exe and does not read it again; then the game is updated. Rust notes the executable only when it reads it, so the second mount stands. Ours notes it always and is over, as the first mount is on both sides."
+case = "changes"
+line = "`exe-mounted-twice`, two lines"
+lines = 2
+reason = "The program mounts a second time, so that it knows the digest of hoi4.exe and does not read it again; then the game is updated. Rust notes the executable only when it reads it, so the second mount stands. Ours notes it always and is over, as the first mount is on both sides."
 approved = true
+agreed = "the lead, 2026-12-24, 23:41: another hoi4.exe is noticed after a second mount too, better than Rust"

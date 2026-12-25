@@ -271,3 +271,8 @@ fn all(d: &mut Draws, given: &mut Given, out: &mut String, count: usize, opens: 
         });
     });
 }
+pub fn held(d: &mut Draws, given: &mut Given, out: &mut String) {
+    crate::drive::DRAGS.store(true, std::sync::atomic::Ordering::Relaxed);
+    matrices(d, given, out);
+    crate::drive::DRAGS.store(false, std::sync::atomic::Ordering::Relaxed);
+}

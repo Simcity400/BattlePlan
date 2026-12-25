@@ -73,6 +73,10 @@ Reuse in the Rust code and where ours has it: `Reads` keeps what windows read (d
 Above Rust's time in no row but one: with 1,000 recordings a pin costs the same (121 : 119 us, .63 to 1.52 in a round), because every change of the notes copies them once; `Persisted.change_with` (NS9) will change them where they lie. Where ours isn't ten times faster: opening and saving, whose time goes into the texts and maps that a document is made of, and the list, whose time goes into comparing letters. `compare.py --cost` ends with 1 for the rows `pin a recording` and `read the campaign notes`, which take more allocations than Rust: std.BTreeSet and std.BTreeMap keep a set of one path in five lists"""
 
 [[allowed]]
-what = "A picture whose range ends before it begins (`to` below `from`) ends the Rust app when its hour, its output or a step back is set next (export.rs 743 and 1203, `clamp` with min > max). Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"
-why = "The app would close under the user's hands and lose what isn't saved"
+case = "scripts"
+line = "a picture whose range ends before it begins (`to` below `from`)"
+lines = 1
+shown = "pkg/settings/export/export_tests.blood: a picture whose range ends before it begins ends nothing"
+reason = "The Rust app ends when the hour, the output or a step back of such a picture is set next (export.rs 743 and 1203, `clamp` with min > max): it would close under the user's hands and lose what isn't saved. Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"
 approved = true
+agreed = "the lead, 2026-12-25, 02:50: agreed, the range is put in order by the next change, as the dialog would do it"

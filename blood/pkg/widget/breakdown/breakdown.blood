@@ -177,8 +177,6 @@ pub struct Opened {
     /// The colours that parts without one of their own have, and the parts that are split in place.
     priv colours: Vec<(str, u8)> = []
     priv split: Vec<str> = []
-    /// How many parts of the body were drawn anew.
-    priv drawn: u64 = 0
     priv seen: Option<SeenLevel> = .None
     priv memo: Memo = Memo {}
 }
@@ -235,8 +233,8 @@ pub fn Opened.set_root(mut opened: Opened, saved: [str]) {
     opened.label = label
     if !is_below { opened.path = steps }
 }
-/// Opens a saved place and holds it, if it is below the widget's own subject. Answers whether it is another one now.
-pub fn Opened.hold(mut opened: Opened, saved: [str]) -> bool {
+/// Opens a saved place and holds it, if it is below the widget's own subject. Answers whether it is.
+priv fn hold_steps(mut opened: Opened, saved: [str]) -> bool {
     let steps = read_steps(saved)
     let own = opened.path.view_of()[..std.num.min(opened.root, opened.path.len())].to_vec()
     if !begins_with(steps, own) { return false }

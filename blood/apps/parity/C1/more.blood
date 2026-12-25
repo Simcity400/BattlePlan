@@ -84,7 +84,7 @@ fn also(layers: content.layers.Layers, requests: Vec<str>, some: Vec<Vec<u8>>, m
     for name in names {
         let found = try content.layers.textures.texture(layers, name, content.image.Decode { force_pow2_textures: false }, .None)
         let text: str = match found {
-            .Ok(found) => match found { .Ok(own) => "${own.path} ${own.width}x${own.height} ${own.image.format.name()} ${sha16(own.image.mips[0][0].data)}", .Err(refused) => "!${refused.native_failure()} ${unsystem(refused.why())}" }
+            .Ok(found) => match found { .Ok(own) => "${own.path} ${own.width}x${own.height} ${own.image.format.name()} ${sha16(own.image.texels(own.image.mips[0][0]))}", .Err(refused) => "!${refused.native_failure()} ${unsystem(refused.why())}" }
             .Err(failure) => refusal(failure)
         }
         out.push_str("decoded ${quoted(std.text.from_utf8_lossy(name))} | $text\n")

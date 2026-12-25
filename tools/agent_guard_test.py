@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_guard
@@ -73,6 +74,20 @@ class Refusals(unittest.TestCase):
             self.assertEqual([rule for rule, _ in agent_guard.on_boat(command)], ["runs-on-boat"], command)
         for command in ("HERE=card ./m5.exe pictures", "cd x && HERE=short timeout 20 ./ours.exe 1", "python scripts/boat-run.py --send a/ours.exe -- \"ours.exe 1\"",
                         "ls -la out/ours.exe", "sha256sum ours.exe", "python.exe -c 1", "nvidia-smi.exe", "cp a.exe b.exe"):
+            self.assertEqual(agent_guard.on_boat(command), [], command)
+
+    def test_our_programs_run_here_while_there_is_room(self):
+        for idle, rules in ((9.0, []), (5.0, []), (4.9, ["runs-on-boat"]), (0.0, ["runs-on-boat"])):
+            with mock.patch.object(agent_guard, "idle_threads", return_value=idle):
+                self.assertEqual([rule for rule, _ in agent_guard.on_boat("cd x && HERE=room timeout 600 ./ours.exe 1")], rules, idle)
+                self.assertEqual([rule for rule, _ in agent_guard.on_boat("./ours.exe 1")], ["runs-on-boat"], idle)
+
+    def test_waiting_is_one_program(self):
+        for command in ("for i in $(seq 57); do grep -q '^exit' a.txt && break; sleep 10; done; tail a.txt", "until grep -q done a.log; do sleep 3; done",
+                        "while ! grep -q x a; do sleep 0.5; done", "cd a; for i in 1 2; do sleep 5; if grep -q x a; then break; fi; done"):
+            self.assertEqual([rule for rule, _ in agent_guard.on_boat(command)], ["wait-loop"], command)
+        for command in ("python scripts/until.py a.txt '^exit'", "for f in *.txt; do grep x $f; done", "sleep 30; grep x a", "for i in 1 2 3; do ./on.sh vm 'grep x log'; sleep 5; done",
+                        "while ! grep -q x a; do sleep 60; done"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
 
     def test_the_leads_message_reaches_those_it_names_once(self):

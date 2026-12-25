@@ -263,15 +263,25 @@ priv fn is_same_line(m: Mark, mut last: Option<LineOf>) -> bool {
 priv fn Sheet.list_regions(mut sheet: Sheet) {
     if sheet.regions.is_built { return }
     sheet.regions.list.clear()
-    for s in sheet.seq {
-        let i = s.to_u64()
-        if sheet.states[i].owner is .Some(owner) {
-            let count = sheet.states[i].pool.len() - sheet.numbers.leaving(sheet.states[i].key)
-            sheet.regions.list.push(Region { key: owner.key, reach: owner.reach, laid: sheet.states[i].laid, state: s, count, bounds: .None })
+    if sheet.exits.is_empty() {
+        for p in 0..sheet.parts.len() { if sheet.parts[p].is_owned { for j in 0..sheet.parts[p].marks.len() { sheet.list_region(sheet.parts[p].marks[j]) } } }
+    } else {
+        // What leaves lies among the others.
+        let next = sheet.bottom
+        while next != NOBODY {
+            sheet.list_region(next)
+            next = sheet.states[next.to_u64()].above
         }
     }
     sheet.regions.is_built = true
     sheet.regions.has_bounds = false
+}
+priv fn Sheet.list_region(mut sheet: Sheet, s: u32) {
+    let i = s.to_u64()
+    if sheet.states[i].owner is .Some(owner) {
+        let count = sheet.states[i].pool.len() - sheet.numbers.leaving(sheet.states[i].key)
+        sheet.regions.list.push(Region { key: owner.key, reach: owner.reach, laid: sheet.states[i].laid, state: s, count, bounds: .None })
+    }
 }
 /// Works the bounds out again when slots, clips or, outside the way from 0 to 1, the fraction moved.
 priv fn Sheet.bound_regions(mut sheet: Sheet) needs { sys.maths.C } {
@@ -532,8 +542,10 @@ pub struct Painted { pub key: Key, pub at: u32, pub inks: [u32; 2] }
 /// Every ink on the sheet but those of ramps.
 pub fn Sheet.painted(sheet: Sheet) -> Vec<Painted> {
     let out: Vec<Painted> = []
-    for s in sheet.seq {
-        let i = s.to_u64()
+    let next = sheet.bottom
+    while next != NOBODY {
+        let i = next.to_u64()
+        next = sheet.states[i].above
         if sheet.states[i].exiting { continue }
         for at in 0..sheet.states[i].pool.len() {
             let m = sheet.marks[sheet.states[i].pool[at].to_u64()]

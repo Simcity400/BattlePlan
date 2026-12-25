@@ -64,8 +64,10 @@ pub fn State.saved(state: State, own: Matrix) -> Vec<str> needs { value.missing.
     let .Some(cell) = state.opened else { return [] }
     ["$ROW_MARK${cell.0}", "$COLUMN_MARK${cell.1}", "${widget.core.NAME_MARK}${pair_name(own, cell)}"]
 }
-/// Takes a saved cell as the widget's own subject. If it answers yes, the list of the widget begins anew.
-pub fn State.set_root(mut state: State, saved: [str]) -> bool {
+/// Takes a saved cell as the widget's own subject.
+pub fn root_matrix(mut w: widget.core.Widget, mut state: State, saved: [str]) { if take_root(mut state, saved) { widget.family.forget_list(mut w) } }
+/// Answers whether it is another one now.
+priv fn take_root(mut state: State, saved: [str]) -> bool {
     let (row, column): (Option<str>, Option<str>) = (.None, .None)
     for own in saved {
         if row is .None && own.starts_with(ROW_MARK) { row = .Some("${own[ROW_MARK.len()..]}") }
