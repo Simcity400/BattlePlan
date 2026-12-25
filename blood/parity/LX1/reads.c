@@ -1,7 +1,3 @@
-/* LXc: what one value of the game costs to read on Linux, by a plain load with a fault handler of ours and by `process_vm_readv`, and
-   whether a fault of the program's own still reaches the program's own handler while ours is in.
-
-       cc -O2 -std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror reads.c -o reads -lpthread && ./reads */
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -17,7 +13,6 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-/* The load and the two places the handler knows: where it may fault, and where a refused one goes on. */
 int read_guarded(const uint64_t *from, uint64_t *to);
 extern const char read_begins[], read_ends[], read_refused[];
 __asm__(".text\n.p2align 4\n.globl read_guarded\nread_guarded:\nread_begins:\n  movq (%rdi), %rax\nread_ends:\n  movq %rax, (%rsi)\n  movl $1, %eax\n  ret\nread_refused:\n  xorl %eax, %eax\n  ret\n");

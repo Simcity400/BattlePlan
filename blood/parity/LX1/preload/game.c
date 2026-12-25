@@ -1,4 +1,3 @@
-/* A C program that knows nothing of the library: threads of its own, handlers of its own, faults of its own, children. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>

@@ -255,7 +255,6 @@ static bool tells_who_sleeps() {
     ULONG64 cycles;
     return ask(GetCurrentThread(), 40, scheduled, sizeof scheduled, nullptr) >= 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles);
 }
-/* Where everybody has to be asked, a hundred threads take half a second on a busy computer, and a stop may take twice that. */
 static DWORD longer_than_a_stop(DWORD silence_ms) { return tells_who_sleeps() ? silence_ms : 4000; }
 constexpr int SLEEPERS = 40;
 static decltype(&GetThreadContext) plain_context;

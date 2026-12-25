@@ -59,7 +59,6 @@ where = "status.json, `collector_thread_cpu.process`"
 why = "null where Windows answers yes and tells no cycles (Proton, Wine). Rust writes 0 cycles."
 approved = false
 
-# Every reuse in the Rust code that this unit touches, and where ours has it.
 [[reuse]]
 rust = "cpu_sets.rs: the topology is read once and kept"
 ours = "cores.c, core_cores_read: once, now also before the crew is started, which had counted no cores"

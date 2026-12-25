@@ -1,5 +1,3 @@
-/* What Windows answers to each question of the collector, one line for each: `ASK name: answer`. Played on Windows, Wine and Proton,
-   the lines that differ are the ones that need another way (`run.py probe`). It asks nothing about who answers. */
 #include <windows.h>
 #include <intrin.h>
 #include <tlhelp32.h>
@@ -96,7 +94,6 @@ static void processors() {
     printf("ASK a thread kept on one processor: %s by a cpu set, %s by an affinity mask\n", with_sets == 1 ? "stays" : "wanders", with_mask == 1 ? "stays" : "wanders");
 }
 
-/* Whether a flush reaches a processor that is running one of our threads: that thread sees a gap in its clock. */
 static std::atomic<uint64_t> gap_from[4096], gap_to[4096], gaps;
 static void flush_buffers() {
     std::atomic<bool> stop{false}, up{false};
@@ -125,7 +122,6 @@ static void flush_buffers() {
     other.join();
     printf("ASK FlushProcessWriteBuffers: a running thread noticed %d of %d, %llu ticks each\n", met, times, (unsigned long long)(spent / (uint64_t)times));
 
-    /* The gate's own order: he writes that he is inside and reads the gate, we shut the gate, flush, and look whether he is inside. */
     static std::vector<uint64_t> far_away(1 << 25);
     alignas(64) static volatile uint32_t inside, gate;
     alignas(64) static std::atomic<uint32_t> round, answered;
@@ -135,7 +131,6 @@ static void flush_buffers() {
         uint64_t seed = 1;
         for (uint32_t r = 1; r <= ROUNDS; r++) {
             while (round.load(std::memory_order_acquire) != r) {}
-            /* What a game does before: it writes to memory that no cache holds, and what comes after waits behind that. */
             for (uint32_t i = 0; i < 24; i++) { seed = seed * 6364136223846793005u + 1442695040888963407u; ((volatile uint64_t *)far_away.data())[seed >> 39] = r; }
             inside = 1;
             _ReadWriteBarrier();
@@ -226,7 +221,6 @@ static void threads() {
     int read = GetThreadPriority(own);
     SetThreadPriority(own, THREAD_PRIORITY_NORMAL);
     printf("ASK SetThreadPriority: %d, reads back %d\n", set, read);
-    /* Two threads, one processor: who gets it? */
     std::atomic<bool> stop{false}, go{false};
     std::atomic<uint64_t> high{0}, low{0};
     auto run = [&](int priority, std::atomic<uint64_t> &turns) {
@@ -480,7 +474,6 @@ static void pages() {
     printf("ASK FlushInstructionCache: %d\n", FlushInstructionCache(GetCurrentProcess(), nullptr, 0));
 }
 
-/* Calling a function that Wine only names ends the program, so this question has a process of its own. */
 static int read_sets_back() {
     ULONG held[64] = {0}, count = 0;
     BOOL get = GetThreadSelectedCpuSets(GetCurrentThread(), held, 64, &count);

@@ -1,5 +1,3 @@
-/* Whether a library may leave a program whose threads throw exceptions: four threads throw all the time, and one library that has nothing to
-   do with them comes and goes. No collector is in it.   unload.exe LIBRARY TIMES PAUSE_US  (the pause between two exceptions of a thread) */
 #include <windows.h>
 #include <atomic>
 #include <cstdio>
