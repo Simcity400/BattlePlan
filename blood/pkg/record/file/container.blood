@@ -257,7 +257,13 @@ fn read_at(fd: std.os.Fd, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } f
     bytes.into_vec()
 }
 
+/// Fills `bytes`, which is empty, with `count` bytes that the file is known to hold. Room that is too short makes way before the new one is made: left to
+/// itself the reading begins with 64 KiB and doubles, which copies a long section several times and holds up to three times its length.
 fn read_onto(fd: std.os.Fd, at: u64, count: u64, mut bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
+    if bytes.cap() < count {
+        bytes = std.bytes.Bytes.new()
+        bytes = std.bytes.Bytes.with_capacity(count)
+    }
     while bytes.len() < count {
         let (from, left) = (at + bytes.len(), count - bytes.len())
         let got = std.sys.Fs.read_at(fd, from, left, mut bytes) catch { e => fail unreadable(e.kind) }
