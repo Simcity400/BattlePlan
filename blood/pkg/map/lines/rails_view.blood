@@ -116,6 +116,8 @@ priv fn made_rails(rails: Rails, relief: map.world.Relief, opening: map.ground.O
     OpenedSurface { tied, moves, by_texel, reads_borders, stencil }
 }
 
+fn RailsView.untie(mut view_: RailsView) needs { wgpu.Gpu } { for tied in mut view_.tied { tied.untie() } }
+
 pub fn RailsView.release(mut view_: RailsView) needs { wgpu.Gpu } {
     for tied in mut view_.tied { tied.release() }
     view_.vertices.release()

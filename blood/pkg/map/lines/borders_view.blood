@@ -129,6 +129,11 @@ pub fn BordersView.open(borders: Borders, relief: map.world.Relief, opening: map
     view_
 }
 
+fn BordersView.untie(mut view_: BordersView) needs { wgpu.Gpu } {
+    for tied in mut view_.strips { tied.untie() }
+    for tied in mut view_.straits { tied.untie() }
+}
+
 pub fn BordersView.release(mut view_: BordersView) needs { wgpu.Gpu } {
     for tied in mut view_.strips { tied.release() }
     for tied in mut view_.straits { tied.release() }

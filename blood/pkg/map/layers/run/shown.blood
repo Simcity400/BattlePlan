@@ -16,7 +16,7 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         // every height what is hidden, and from whom.
         .Vision => options.report || (seen.fog_of_war && options.fog && camera.below(limits.fog))
         .Intel => seen.fog_of_war && options.fog && camera.below(limits.fog)
-        .Scripts => graphics.counter(graphics.raid_icons) || options.sound
+        .Scripts => options.shows_raids() || options.sound
         .Radar | .Snow => true
         .Weather => camera.below(limits.weather)
         .Sounds => options.sound && options.audio.master > 0.0f32 && options.audio.ambient > 0.0f32 && options.audio.combat > 0.0f32
@@ -81,7 +81,7 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .Political => map.layers.political.Political.wants(mut wanted)
         .ModeFills => map.layers.political.ModeFills.wants(options.mode, mut wanted)
         .Naval => map.layers.political.Naval.wants(mut wanted)
-        .Scripts => map.layers.political.Scripts.wants(mut wanted)
+        .Scripts => if options.shows_raids() { map.raids.RaidIcons.wants(mut wanted) }
         .Ships => map.layers.forces.Ships.wants(mut wanted)
         .Aircraft => map.layers.forces.Aircraft.wants(mut wanted)
         .Units => map.layers.forces.Units.wants(mut wanted)

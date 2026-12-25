@@ -168,6 +168,8 @@ fn put_surface_block(mut constants: map.base.Constants, shadows: Option<map.grou
     constants.add_floats(block)
 }
 
+fn RiversView.untie(mut view_: RiversView) needs { wgpu.Gpu } { for tied in mut view_.tied { tied.untie() } }
+
 pub fn RiversView.release(mut view_: RiversView) needs { wgpu.Gpu } { for tied in mut view_.tied { tied.release() } }
 
 fn RiversView.prepare(mut view_: RiversView, rivers: Rivers, given: LinesGiven, mut constants: map.base.Constants) -> bool needs { sys.maths.C } {

@@ -141,6 +141,13 @@ pub fn LinesView.lost(mut lines: LinesView) {
     for own in mut lines.rails { own.lost() }
 }
 
+/// Lets go of the pictures that a view is drawn into, before they are released. The next `bind` ties the new ones.
+pub fn LinesView.untie(mut lines: LinesView) needs { wgpu.Gpu } {
+    for own in mut lines.borders { own.untie() }
+    for own in mut lines.rivers { own.untie() }
+    for own in mut lines.rails { own.untie() }
+}
+
 pub fn LinesView.release(mut lines: LinesView) needs { wgpu.Gpu } {
     for own in mut lines.borders { own.release() }
     for own in mut lines.rivers { own.release() }

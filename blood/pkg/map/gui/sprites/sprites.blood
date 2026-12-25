@@ -32,6 +32,7 @@ priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, d
     map.names.want_sprites(basis, layers, mut out)?
     map.counters.land.want_sprites(basis.interface, mut out)
     map.counters.naval.want_sprites(basis.interface, mut out)
+    map.raids.want_sprites(basis, layers, mut out)?
     out
 }
 

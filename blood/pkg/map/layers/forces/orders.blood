@@ -3,14 +3,14 @@
 namespace map.layers.forces
 
 /// The plans of an hour.
-pub struct Orders {}
+pub struct Orders { pub plans: map.cards.plans.Plans }
 
-pub fn Orders.nothing() -> Orders { Orders {} }
+pub fn Orders.nothing() -> Orders { Orders { plans: map.cards.plans.Plans.nothing() } }
 
 /// Works the hour out from the start. It asks whether plans of allies are shown, and does not ask for the camera.
 ///
 /// A frame: the orders of the countries whose plans are shown. Limit 0.4 ms of one thread for the busiest country.
-pub fn Orders.build(mut out: Orders, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn Orders.build(mut out: Orders, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.plans.build(given)? }
 
 /// What the report of the map says about it.
-pub fn Orders.notes(made: Orders, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+pub fn Orders.notes(made: Orders, hour: map.hour.Hour) -> map.layers.run.Notes { made.plans.notes(hour) }

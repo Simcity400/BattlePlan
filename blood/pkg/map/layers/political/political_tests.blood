@@ -63,7 +63,7 @@ test "a mode with nothing to show names the country, or gives no hint when nobod
     assert country_of(.Networks(9)) == 9 && country_of(.Occupies(3)) == 3
 }
 
-test "songs have no chances until a world of scripts was read, and raids are told while some are under way" {
+test "songs have no chances until a world of scripts was read" {
     let made = Scripts.nothing()
     assert made.songs() is .None && !made.is_current
     made.chances.weights = [.Some(0.5), .None]
@@ -71,13 +71,6 @@ test "songs have no chances until a world of scripts was read, and raids are tol
     assert made.songs() is .Some(chances) && chances.weights.len() == 2
     // Without a world the last chances go on, and the layer says that they are old.
     assert !made.is_current
-    made.raids = 2
-    let told = map.base.Limitations.told([])
-    told.note_raid_arrows(made.raids, made.launched)
-    assert told.lines.len() == 1
-    made.launched = 1
-    told.note_raid_arrows(made.raids, made.launched)
-    assert told.lines.len() == 3
 }
 
 test "the columns of a mode's name are only read where it can be needed" {
@@ -88,9 +81,6 @@ test "the columns of a mode's name are only read where it can be needed" {
     let wanted = map.hour.Wanted.nothing()
     ModeFills.wants(map.modes.MapMode.parse("resistance") ?? .Stock(.Default), mut wanted)
     assert wanted.holds(names) && wanted.holds(map.hour.column(.ReservedCountryNaming, "overlord"))
-    let raids = map.hour.Wanted.nothing()
-    Scripts.wants(mut raids)
-    assert raids.holds(map.hour.column(.Raids, "phase")) && !raids.holds(names)
     let zoned = map.hour.Wanted.nothing()
     want_zoned(mut zoned)
     assert zoned.holds(map.hour.column(.StateFlags, "demilitarized")) && zoned.holds(record.file.Column { table: .Recorded(record.tables.Table.States.id()), field: .Alive })

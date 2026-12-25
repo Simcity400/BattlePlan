@@ -147,5 +147,7 @@ pub fn SymbolsView.told(view_: SymbolsView, symbols: Symbols) -> Vec<str> {
     if symbols.rows.any({ symbol => symbol.angle is .None }) { out.push("$label rotation starts a fresh presentation: the game's unsaved initial angles are not recorded.") }
     out
 }
+/// Lets go of the pictures that a view is drawn into, before they are released.
+pub fn SymbolsView.untie(mut view_: SymbolsView) needs { wgpu.Gpu } { sys.missing() }
 pub fn SymbolsView.lost(mut view_: SymbolsView) { sys.missing() }
 pub fn SymbolsView.release(mut view_: SymbolsView) needs { wgpu.Gpu } { sys.missing() }

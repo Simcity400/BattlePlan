@@ -51,5 +51,9 @@ pub fn BandsView.draw(view_: BandsView, mode: BandMode, copy: u32, constants: ma
 pub fn BandsView.casts(view_: BandsView) -> bool { sys.missing() }
 /// Whether some of them move while the hour stands.
 pub fn BandsView.motion(view_: BandsView) -> map.base.Motion { sys.missing() }
+/// Which words beside plans are seen, among which figures.
+pub fn BandsView.labels(view_: BandsView) -> map.names.SeenLabels from { view_ } { sys.missing() }
+/// Lets go of the pictures that a view is drawn into, before they are released.
+pub fn BandsView.untie(mut view_: BandsView) needs { wgpu.Gpu } { sys.missing() }
 pub fn BandsView.lost(mut view_: BandsView) { sys.missing() }
 pub fn BandsView.release(mut view_: BandsView) needs { wgpu.Gpu } { sys.missing() }

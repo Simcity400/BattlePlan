@@ -137,7 +137,7 @@ pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) nee
         // Nobody can tell whose target it is: then it is counted, like one that is aimed at the viewing country.
         if is_ours || look.aimed == ours || look.aimed_why != 0 { out.seen.push(SeenRaid { place: place.to_u32(), key: run.raids[place].key, is_ours, look }) }
     }
-    let offers = given.raid_offers()
+    let offers = given.raid_offers()?
     if offers is .None { out.waits = true }
     if fault.icons != 0 { note(mut out.reasons, memory.words[fault.icons.to_u64()]) } else {
         out.put_raids(raids, memory, ours)

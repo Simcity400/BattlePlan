@@ -43,6 +43,12 @@ test "a camera reads for the layers that it can see" {
     assert names("default", 250.0f32) == "viewer, political, vision, scripts at the head, intel, radar, weather, snow, strikes, map_text, aircraft, orders, buildings, naval, engagements, relations, counters, land_markers, naval_markers, base_counters, gun_counters, rails, trains, labels, countries, pins, geography, naval_forces, installations, naval_missions"
     assert names("resistance", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, occupation_marks, names"
     assert names("operatives", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, intel icons, names"
+    // Raids are worked out for their icons and for their arrows alike.
+    let looks = options("default")
+    looks.graphics.raid_icons = false
+    assert looks.shows_raids() && Layer.Scripts.shows(looks, Heights { height: 1800.0f32, target: .None }, LIMITS)
+    looks.graphics.raid_paths = false
+    assert !looks.shows_raids() && !Layer.Scripts.shows(looks, Heights { height: 1800.0f32, target: .None }, LIMITS)
     // A camera that glides down shows what it will need there.
     let gliding = LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .Some(200.0f32) }, LIMITS)
     assert gliding.layers.contains(.Trains) && gliding.layers.contains(.Names)
@@ -152,9 +158,11 @@ priv struct Pretended {
     /// Layers that ask for a part of the options, and those that ask when a table was read.
     choices: Vec<(Layer, Choice)>
     readings: Vec<(Layer, record.tables.Table)>
+    /// Layers that ask for the raids that could be started, and whether they got some.
+    offers: Vec<(Layer, bool)>
 }
 
-priv fn Pretended.new() -> Pretended { Pretended { fails: [], sums: [], hour: [], reached: [], day: [], camera: [], ground: [], choices: [], readings: [] } }
+priv fn Pretended.new() -> Pretended { Pretended { fails: [], sums: [], hour: [], reached: [], day: [], camera: [], ground: [], choices: [], readings: [], offers: [] } }
 
 priv fn Pretended.adds(mut made: Pretended, layer: Layer, column: record.file.Column) { made.sums.push((layer, column, 0)) }
 
@@ -187,6 +195,7 @@ priv fn Pretended.build(mut made: Pretended, given: LayerGiven) fails { map.hour
     if made.camera.contains(layer) { let _ = given.camera() }
     if made.ground.contains(layer) { let _ = given.ground() }
     for one in made.readings { if one.0 == layer { let _ = given.hour.last_read(one.1)? } }
+    for one in mut made.offers { if one.0 == layer { one.1 = given.raid_offers()? is .Some(_) } }
     for one in mut made.sums {
         if one.0 != layer { continue }
         one.2 = -1
@@ -244,6 +253,7 @@ priv struct Bench {
     options: MapOptions
     camera: Heights
     ground: Ground
+    offers: map.raids.RaidOffers
 }
 
 priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { record.file.Reading, std.tasks.Tasks } {
@@ -255,7 +265,7 @@ priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { rec
     layers.adopt(set, shown)
     Bench {
         history: move history, shown: move shown, chosen: move chosen, layers: move layers, options: options("default"), camera: Heights { height: 1800.0f32, target: .None }
-        ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, offers: map.raids.RaidOffers.nothing()
     }
 }
 
@@ -269,7 +279,7 @@ priv fn Bench.part(mut bench: Bench, on: record.file.Recording, hour: i32, part:
     map.hour.show(on, bench.history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour }, read_from: 1_000 }, bench.chosen, mut bench.shown)
     let nothing = map.world.Parts.nothing()
     let world = nothing.bare()
-    let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
+    let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground, raid_offers: .Some(bench.offers) }
     // The real layers are not here yet, so none of these builds anything.
     bench.layers.build_with(scene, part) { given => try made.build(given) }
 }
@@ -412,6 +422,37 @@ test "a layer that asks for the hour, the camera or the ground is built anew whe
         bench.ground = Ground { west: 0.5f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
         assert bench.turn(on, 1_198, mut made) == "viewer 1, political 2, radar 9, weather 3, snow 6, strikes 3, naval 2, rails 2"
         assert bench.turn(on, 1_198, mut made) == "viewer 1, political 2, radar 9, weather 3, snow 6, strikes 3, naval 2, rails 2"
+    }
+}
+
+test "raids that could be started are given at their own hour and to their own country alone" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Scripts, named([]))]))
+        let made = Pretended.new()
+        made.offers.push((.Scripts, false))
+        // As long as there are none, the hour changes nothing.
+        for hour in [1_200i32, 1_201] { assert bench.turn(on, hour, mut made) == "viewer 1, scripts at the head 1" && !made.offers[0].1 }
+        // Those of a later hour come: nothing until that hour, and nothing behind it.
+        bench.offers.version = 5
+        bench.offers.at = .Some(record.file.RunHour { run: 1, hour: 1_500 })
+        for (hour, version, gets) in [(1_201i32, 2u32, false), (1_499, 2, false), (1_500, 3, true), (1_500, 3, true), (1_501, 4, false), (1_800, 4, false), (1_499, 5, false), (1_500, 6, true)] {
+            assert bench.turn(on, hour, mut made) == "viewer 1, scripts at the head $version" && made.offers[0].1 == gets
+        }
+        // Another country's are none, and neither are those of another run.
+        bench.offers.version = 6
+        bench.offers.country = 7
+        assert bench.turn(on, 1_500, mut made) == "viewer 1, scripts at the head 7" && !made.offers[0].1
+        bench.offers = map.raids.RaidOffers.nothing()
+        bench.offers.version = 7
+        bench.offers.at = .Some(record.file.RunHour { run: 2, hour: 1_500 })
+        assert bench.turn(on, 1_500, mut made) == "viewer 1, scripts at the head 8" && !made.offers[0].1
     }
 }
 
