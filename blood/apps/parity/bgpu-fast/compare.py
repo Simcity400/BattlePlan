@@ -49,7 +49,7 @@ def main():
                 env = {**os.environ, **homes, "WGPU_ADAPTER_NAME": name, "WGPU_BACKEND": backend, **({memory: "1"} if memory else {})}
                 where = f"{card}{f' with {memory}' if memory else ''}"
                 run(ask.program, ["cases"], env, f"{where}: cases")
-                run(ask.program, ["stale", 60, 2], env, f"{where}: stale")
+                run(ask.program, ["stale", 60, 2, 0, 1, 15], env, f"{where}: stale")
                 for seed in range(1, (2 if memory else ask.seeds) + 1):
                     run(ask.program, ["storm", ask.pictures, seed], env, f"{where}: storm {seed}")
                 for frame in ask.frames if ask.z5 and not memory else []:

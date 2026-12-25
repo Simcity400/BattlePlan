@@ -120,7 +120,7 @@ priv fn storm(mut card: wgpu.Card, pictures: u64, seed: u64, is_stale: bool, mov
         if chance(seed, n, 7) % 4 == 0 || n + 1 == pictures { look(mut card, one, two, n, mut tally)? }
     }
     let good = tally.wrong == 0 && tally.sums.len() * 2 > tally.looked
-    say("${if good { "PASS" } else { "FAIL" }} storm $seed: ${tally.wrong} things differ in ${tally.looked} looks at $pictures pictures of ${tally.sent} lists, ${tally.sums.len()} of the looks are different from each other; $lasting of $LISTS lists are kept, ${tally.anew} were recorded anew, ${tally.plain} were not kept, ${tally.given_back} were given back")?
+    say("${if is_stale { "NOTE" } else if good { "PASS" } else { "FAIL" }} storm $seed: ${tally.wrong} things differ in ${tally.looked} looks at $pictures pictures of ${tally.sent} lists, ${tally.sums.len()} of the looks are different from each other; $lasting of $LISTS lists are kept, ${tally.anew} were recorded anew, ${tally.plain} were not kept, ${tally.given_back} were given back")?
     good
 }
 
@@ -131,10 +131,10 @@ priv fn opened() -> wgpu.Card needs { wgpu.Gpu, std.sys.Env } fails { wgpu.CardF
 }
 
 priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    say("wgpu ${wgpu.version()}")?
     if args[0] == "cases" { return cases(opened()?)? }
     let card = opened()?
     defer wgpu.Card.close(move card)
-    say("wgpu ${wgpu.version()} on ${card.about.name}")?
     let own = wgpu.held_objects()
     let is_stale = args[0] == "stale"
     let passed = storm(mut card, number(args[1]), number(args[2]), is_stale, if args.len() > 3 { [number(args[i]) for i in 3..args.len()] } else { all_kinds() })? != is_stale

@@ -184,3 +184,86 @@ test "whoever releases, maps or destroys what a kept list uses ends it, and what
         assert errors == 1
     } }
 }
+
+/// Goes through the textures' barriers in the order in which the command buffers were submitted, and says where one does not begin with
+/// the state that the texture is in.
+priv fn broken_chains(calls: Vec<str>) -> Vec<str> {
+    let (names, lists, open): (Vec<str>, Vec<Vec<str>>, Vec<str>) = ([], [], [])
+    let (textures, states, out): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for call in calls {
+        let words = [w.clone() for w in call.split(" ")]
+        if words.len() < 2 { continue }
+        if words[1] == "begin" { open = [] }
+        if words[1] == "textures" { for i in 2..words.len() { open.push(words[i].clone()) } }
+        if words[1] == "end" {
+            names.push(words[2].clone())
+            lists.push(std.mem.take(mut open))
+        }
+        if words[0] != "submit" { continue }
+        for name in words[1].split(",") {
+            for k in 0..names.len() {
+                if names[k] != name { continue }
+                for barrier in lists[k] {
+                    let parts = [x.clone() for x in barrier.split(":")]
+                    let ways = [x.clone() for x in parts[parts.len() - 1].split(">")]
+                    if ways.len() != 2 {
+                        out.push("not read: $barrier")
+                        continue
+                    }
+                    let at = textures.len()
+                    for i in 0..textures.len() { if textures[i] == parts[0] { at = i } }
+                    if at == textures.len() {
+                        textures.push(parts[0].clone())
+                        states.push(ways[0].clone())
+                    }
+                    if states[at] != ways[0] { out.push("$name: $barrier, but it is in ${states[at]}") }
+                    states[at] = ways[1].clone()
+                }
+            }
+        }
+    }
+    out
+}
+
+test "each barrier begins where the one before it ended, whatever stands between two kept lists" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let size = bgpu_types.Extent3d { width: 64, height: 64 }
+        let usage = bgpu_types.TextureUsages.RENDER_ATTACHMENT | bgpu_types.TextureUsages.TEXTURE_BINDING | bgpu_types.TextureUsages.COPY_SRC
+        let picture = d.create_texture(bgpu_types.TextureDescriptor { size, mip_level_count: 1, sample_count: 1, dimension: .D2, format: .Rgba8Unorm, usage })
+        let shown = d.create_view(picture, bgpu_types.TextureViewDescriptor {})
+        let bytes = d.create_buffer(bgpu_types.BufferDescriptor { label: "", size: 64 * 256, usage: bgpu_types.BufferUsages.COPY_DST, mapped_at_creation: false })
+        let ids: Vec<CommandBufferId> = []
+        let lists: Vec<KeptId> = []
+        // Twice the same: drawn on, and copied from. The first two are kept.
+        for n in 0u64..4 {
+            let e = d.create_command_encoder("")
+            if n % 2 == 0 {
+                let pass = e.begin_render_pass(RenderPassDescriptor { label: "", color_attachments: attachment(shown) })
+                pass.end(mut e)
+                RenderPass.close(move pass)
+            } else {
+                e.copy_texture_to_buffer(bgpu_types.TexelCopyTextureInfo { texture: picture }, bgpu_types.TexelCopyBufferInfo { buffer: bytes, layout: bgpu_types.TexelCopyBufferLayout { bytes_per_row: .Some(256) } }, size)
+            }
+            if n < 2 { lists.push(kept_of(e.finish_to_keep(""))) } else { ids.push(e.finish("")) }
+            CommandEncoder.close(move e)
+        }
+        let orders: Vec<Vec<u64>> = [[0, 1], [0, 3, 1, 0], [1, 2, 0], [0, 1, 1]]
+        let went = true
+        for order in orders {
+            let work: Vec<CommandBufferId> = []
+            for n in order {
+                if n < 2 { work.push(d.lend(lists[n]) ?? CommandBufferId {}) } else { work.push(ids[n - 2]) }
+            }
+            went = went && d.submit(work) is .Some
+        }
+        let broken = broken_chains(d.take_hal_calls())
+        for id in ids { d.drop_command_buffer(id) }
+        for id in lists { d.drop_kept(id) }
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went_well && went
+        assert broken.is_empty()
+    } }
+}
