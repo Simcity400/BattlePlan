@@ -3,7 +3,7 @@ folders = ["pkg/media/sound"]
 places = "L:/battleplan-blood holds `game`, `stacks/NAME`, `reference/inputs` and `work/C3/names` (tables.txt and names-STACK.txt of unit C2's comparison); BATTLEPLAN_PARITY_DATA names another place"
 rust = "crates/reference of branch blood/G4-reference (sound.rs calls the app's own functions; viewer-audio/src/tape.rs takes down every call to the app's engine and a hash of every mixed block)"
 build_rust = "python tools/boat.py build --release -p reference --bin reference --out DIR; for the app's own tapes `-p viewer-app --bin viewer`"
-build = "python tools/blood.py build parity_g4.main --final -o OURS.exe, with SDL3.dll beside it"
+build = "FRESH=1 python tools/blood.py build parity_g4.main --lto thin -o OURS.exe, with SDL3.dll beside it; where tools/blood.py knows `--final` that word stands for both"
 run = "python blood/apps/parity/G4/compare.py RUST OURS PART .. (its head lists the parts)"
 wrong = "python blood/apps/parity/G4/wrong.py apply TREE, build there, then `wrong.py run PROGRAM all INPUTS WORK` over the folders that compare.py leaves with KEEP=1"
 not_heard = "No sound was played aloud. The app's own playback ran with its sound system silenced, our player with SDL's drivers `dummy` and one that does not exist"
@@ -22,7 +22,7 @@ what = "`app:STACK:FOLDER`: 87 seconds of the app's own playback of uk8 (a fligh
 
 [[case]]
 kind = "scripts"
-what = "`play:STACK:SEED:PICTURES`: made-up playback over a stack's own sounds and songs, call by call as above: emitters that come, move, change, age backwards and go, jumps, late and damaged files, silence, other volumes, a book that is read again. Stacks: vanilla, uk, and made ones with odd rates, polyphony, offsets, fades, limits, compressors and songs cut at any byte"
+what = "`play:STACK:SEED:PICTURES`: made-up playback over a stack's own sounds and songs, call by call as above: emitters that come, move, change, age backwards and go, jumps, late and damaged files, silence, other volumes, a book that is read again; lasting emitters change how they repeat and whose volume they follow, and effects with a limit come more often than others. Stacks: vanilla, uk, and made ones with odd rates, polyphony, offsets, fades, limits, compressors and songs cut at any byte"
 
 [[case]]
 kind = "answers"
@@ -184,24 +184,29 @@ blood_allocations = 2
 [[allowed]]
 where = "live playing only; the comparison gives both sides the same calls"
 why = "When a song ends, the Rust app stops mixing until the next one's file is there, up to two seconds, and every other sound breaks off meanwhile. Ours waits only while the device still has sound to play, then goes on without the song until its file comes."
-approved = false
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
 
 [[allowed]]
 where = "live playing only"
 why = "Fades and sounds that begin again: the Rust app draws the map anew just to let time pass for them. Ours lets time pass by itself before each block, so a still map draws nothing. With the map held (`moves: false`) both let nothing pass."
-approved = false
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
 
 [[allowed]]
 where = "live playing only"
 why = "The Rust app mixes silence for ever once a map was heard. Ours sleeps while nothing sounds, after the end of the last sound has left the converter. The last compressor hears that rest in one step (its envelope times release to the number of frames) and not frame by frame, which can differ in the last digits. The device is given back when no map is heard."
-approved = false
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
 
 [[allowed]]
 where = "live playing only: a song that cannot be opened"
 why = "The Rust app draws another song with the next picture, so a map that draws nothing stays without music. Ours tries another one after a second by itself."
-approved = false
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
 
 [[allowed]]
 where = "a sound file that says it has a few samples a second; no case, because Rust would ask for gigabytes"
 why = "What would need more than half of the free memory is refused by name in the status; the Rust app ends."
-approved = false
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
