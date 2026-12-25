@@ -191,7 +191,7 @@ fn projects_detail(listed: [ListedProject], building: str, repairs: bool) -> Opt
     let rows: Vec<widget.breakdown.DetailRow> = []
     for (at, amount) in found {
         let own: view ListedProject = listed[at]
-        let cells: Vec<widget.breakdown.DetailCell> = [own.cells[0].clone(), .Amount(amount)]
+        let cells: Vec<widget.breakdown.DetailCell> = [own.cells[0].clone(), .Amount(amount.clone())]
         for next in 1..own.cells.len() { if has_factories || next != FACTORIES_HEAD - 1 { cells.push(own.cells[next].clone()) } }
         rows.push(widget.breakdown.DetailRow { key: value.RowKey.of("${own.born}-${own.id}"), cells })
     }

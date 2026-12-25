@@ -82,7 +82,7 @@ priv fn read_produced(options: views.shared.Options, on: views.shared.Ground, sa
     let path = options.drilled()
     let root = options.drill.root.len()
     let way = produced.way(path, types)
-    if way.failed is .Some(at) { if at < root { fail views.shared.drill_gone(options.drill.label.clone() ?? path[path.len() - 1]) } }
+    if way.failed is .Some(at) { if at < root { fail views.shared.drill_gone(options.drill.label.clone() ?? path[path.len() - 1].clone()) } }
     let nodes: Vec<Node> = [step.node for step in way.steps]
     let node = nodes[nodes.len() - 1]
     // Units of different types are not added up.
@@ -474,8 +474,8 @@ priv fn designs_of_line(on: views.shared.Ground, types: TypeRows, part: u32, mut
     for at in order {
         let name: str = text_of_name(called[at].0) ?? UNNAMED_DESIGN.clone()
         let count = (seen.get_cloned(name) ?? 0) + 1
-        seen.insert(name, count)
-        named.insert(parts[at], if count == 1 { name } else { "$name ($count)" })
+        seen.insert(name.clone(), count)
+        named.insert(parts[at], if count == 1 { name.clone() } else { "$name ($count)" })
     }
     named
 }

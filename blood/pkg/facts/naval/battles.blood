@@ -179,14 +179,6 @@ fn result_sides(tables: facts.kit.Tables, result: u64) -> [SideNow; 2] {
 /// 1 when the attacker won, 2 when the defender did, 3 when nobody says.
 fn winner_of(results: facts.kit.TableAt, row: u32) -> u8 { match results.number(RESULT_WINNER, row) { .Some(1) => 1, .Some(2) => 2, _ => ENDED } }
 fn is_port_strike(results: facts.kit.TableAt, row: u32) -> bool { if results.number(RESULT_PORT_STRIKE, row) is .Some(flag) { flag != 0 } else { false } }
-/// A value of several parts out of its cell.
-fn decoded<T: record.rows.Value>(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<T> from {} {
-    let bytes = table.bytes(field, row)?
-    let at: u64 = 0
-    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-    match move read { .Ok(own) => .Some(move own), .Err(_) => .None }
-}
-
 /// A battle that the run saw going on.
 @derive(Copy, Eq, record.rows.Value)
 pub struct LiveBattle { pub combat: u64, pub first_hour: i32 }
@@ -559,8 +551,8 @@ priv fn SightWatch.is_clean(mut watch: SightWatch, tables: facts.kit.Tables, key
     clean
 }
 priv fn hits_are_clean(ships: facts.kit.TableAt, row: u32) -> bool {
-    let air: Option<[Vec<record.tables.domains.land.NavalCombatAirHit>; 2]> = decoded(ships, MEMBER_AIR_HITS, row)
-    let hits: Option<Vec<record.tables.domains.land.NavalCombatHit>> = decoded(ships, MEMBER_HITS, row)
+    let air: Option<[Vec<record.tables.domains.land.NavalCombatAirHit>; 2]> = facts.kit.decoded(ships, MEMBER_AIR_HITS, row)
+    let hits: Option<Vec<record.tables.domains.land.NavalCombatHit>> = facts.kit.decoded(ships, MEMBER_HITS, row)
     let is_air_clear = if air is .Some(lists) { lists[0].is_empty() && lists[1].is_empty() } else { false }
     is_air_clear && (if hits is .Some(list) { list.all({ hit => is_harmless(hit) }) } else { false })
 }
@@ -570,7 +562,7 @@ priv fn SightWatch.is_air_clear(mut watch: SightWatch, tables: facts.kit.Tables,
     let details: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_DETAILS)
     let is_clear = false
     if details.complete() && details.find(0, combat) is .Some(row) {
-        let sides: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = decoded(details, COMBAT_SIDES, row)
+        let sides: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = facts.kit.decoded(details, COMBAT_SIDES, row)
         is_clear = if sides is .Some(both) { both.all({ side => side.planes.all({ plane => plane.naval_hits.all({ hit => is_harmless(hit) }) }) }) } else { false }
     }
     watch.clear_air.insert(combat, is_clear)

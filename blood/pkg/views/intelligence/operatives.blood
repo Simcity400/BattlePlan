@@ -160,7 +160,7 @@ priv fn spy_ends(options: views.shared.Options, on: views.shared.Ground, traffic
         slots = kept
         nothing = none
     } else { for tag in chosen { add_end(on.world, tag, mut slots, mut tags) } }
-    if nothing is .None { if options.country(views.shared.FOLLOW) is .Some(tag) { add_end(on.world, tag, mut slots, mut tags) } }
+    if nothing is .None { if options.country(views.shared.FOLLOW) is .Some(tag) { let own_tag: str = tag.to_owned(); add_end(on.world, own_tag, mut slots, mut tags) } }
     slots.sort()
     slots.dedup()
     tags.sort()

@@ -85,7 +85,8 @@ priv fn kept_words(options: views.shared.Options, column: u8, switches: [WordSwi
 fn decisions_page(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
     let ask = views.shared.log_ask(options, on, DECISION_SORTS, .Some(views.shared.LogCountries { column: DECISION_COUNTRY_COLUMN, option: views.shared.COUNTRY.clone() }))
     if kept_words(options, DECISION_STATUS_COLUMN, STATUS_SWITCHES, "active") is .Some(kept) { ask.sift.keep.push(kept) }
-    if ask.sift.order is .Some(order) && order.column == DECISION_SPENT_COLUMN { ask.sift.order = .Some(facts.kit.LogOrder { vacant: .Some(.Column(DECISION_PRICE_COLUMN)), ..order }) }
+    let sorted = ask.sift.order.clone()
+    if sorted is .Some(order) && order.column == DECISION_SPENT_COLUMN { ask.sift.order = .Some(facts.kit.LogOrder { vacant: .Some(.Column(DECISION_PRICE_COLUMN)), ..order.clone() }) }
     ask
 }
 fn choices_page(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
@@ -130,7 +131,6 @@ priv const DECISION_SPENT: u64 = 6
 priv const DECISION_COMMAND: u64 = 7
 priv const DECISION_PRICE: u64 = 8
 /// The columns of the table of decisions.
-@derive(Copy)
 priv struct DecisionColumns {
     date: widget.table.Col<widget.table.Moment>, name: widget.table.Col<widget.table.Who>, state: widget.table.Col<widget.table.Status>, category: widget.table.Col<widget.table.Words>
     countries: widget.table.Col<widget.table.Listed<widget.table.Who>>, place: widget.table.Col<widget.table.Words>, left: widget.table.Col<widget.table.Figure>, cost: widget.table.Col<widget.table.Words>
@@ -235,7 +235,7 @@ priv fn spent_words(answer: facts.kit.Answer, row: u64) -> value.Value<value.Tex
     for (column, unit) in [(DECISION_SPENT, "PP"), (DECISION_COMMAND, "CP")] {
         let told = log_figure(answer, column, row)
         if told is .Absent { gap: .NotApplicable, reason } {
-            if none is .None { none = .Some(reason) }
+            if none is .None { none = .Some(reason.clone()) }
             continue
         }
         if told.figure() is .Some(own) { if amount_words(own) is .Some(amount) { shown.push("$amount $unit") } }
@@ -270,8 +270,8 @@ priv fn DecisionSteps.of(answer: facts.kit.Answer, names: facts.kit.Names, own: 
     for step in 1..own.count.to_u64() {
         let row = own.first.to_u64() + step
         let (word, hour) = (words_of(text_or(names, facts.politics.DECISION_NAME_TEXT, row, NOT_A_READING)), hour_at(answer, 0, row) ?? own.born)
-        if steps.start is .None && (word == "Selected" || word == "Activated") { steps.start = .Some((word, hour)) }
-        if word == "Completed" || word == "Cancelled" || word == "Timed out" || word == "Removed" { steps.end = .Some((word, hour)) }
+        if steps.start is .None && (word == "Selected" || word == "Activated") { steps.start = .Some((word.clone(), hour)) }
+        if word == "Completed" || word == "Cancelled" || word == "Timed out" || word == "Removed" { steps.end = .Some((word.clone(), hour)) }
         if steps.failed is .None && status_word(names, row) == "Failed" { steps.failed = .Some(hour) }
     }
     steps
@@ -385,7 +385,7 @@ fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut wor
         line.put(name, widget.table.Who { name: text_or(names, facts.politics.CHOICE_EVENT, row, NOT_A_READING), art: picture })
         line.put(kind, widget.table.Words { text: text_or(names, facts.politics.CHOICE_KIND, row, NOT_A_READING) })
         let sides = receivers
-        for sender in sides_of(on, answer, row, [CHOICE_SENDER], hour) { sides.push(sender) }
+        for sender in move sides_of(on, answer, row, [CHOICE_SENDER], hour) { sides.push(move sender) }
         line.put(country, widget.table.Listed { items: sides })
         line.put(option, widget.table.Words { text: lettered(text_or(names, facts.politics.CHOICE_LETTER, row, NOT_A_READING), stand_words(stand, told)) })
         line.info.tips = choice_tips(stand, hour, on.hour())
@@ -472,8 +472,8 @@ fn shown_picture(art: Option<value.Art>) -> Result<str, str> {
     if own.why_missing() is .Some(why) { return .Err(why.to_owned()) }
     let read = try facts.shared.picture_of(own.handle)
     match read {
-        .Ok(.Sprite { name, .. }) => .Ok(name)
+        .Ok(.Sprite { name, .. }) => .Ok(name.clone())
         .Ok(_) => .Err("The event's picture ${own.short} is no sprite")
-        .Err(why) => .Err("$why")
+        .Err(refused) => .Err(refused.why.clone())
     }
 }

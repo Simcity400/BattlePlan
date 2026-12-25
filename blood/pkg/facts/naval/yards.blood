@@ -42,7 +42,7 @@ fn DockedShip.at(tables: facts.kit.Tables, ship: u64) -> DockedShip {
 fn missing_ship(ships: facts.kit.TableAt) -> str { if ships.complete() { NOT_A_SHIP } else { ships.refusal().why } }
 /// The strength that a ship is measured against, if its model is known.
 fn maximum_of(models: facts.kit.TableAt, ship: u64) -> Option<i64> {
-    let read: Option<Option<record.tables.domains.presentation.ShipCounterInputs>> = decoded(models, SHIP_COUNTER, read_row(models, ship)?)
+    let read: Option<Option<record.tables.domains.presentation.ShipCounterInputs>> = facts.kit.decoded(models, SHIP_COUNTER, read_row(models, ship)?)
     if read is .Some(.Some(counter)) { .Some(game.model.naval_yards.ship_maximum(counter.maximum_strength)) } else { .None }
 }
 
@@ -71,7 +71,7 @@ fn DockedNames.at(tables: facts.kit.Tables, desk: facts.shared.Desk, ship: u64) 
 }
 /// The name that the recording has for a ship.
 priv fn own_name(ships: facts.kit.TableAt, row: u32) -> Option<value.Value<value.Text>> {
-    let read: Option<Option<Vec<u8>>> = decoded(ships, SHIP_NAME, row)
+    let read: Option<Option<Vec<u8>>> = facts.kit.decoded(ships, SHIP_NAME, row)
     if read is .Some(.Some(bytes)) && !bytes.is_empty() { .Some(plain_name(bytes, NAME_NOT_TEXT)) } else { .None }
 }
 /// The design's name in the place of the ship's own.
@@ -102,7 +102,7 @@ priv fn force_name(tables: facts.kit.Tables, force: Option<u64>) -> value.Value<
     let .Some(number) = force else { return not_known(NO_TASK_FORCE) }
     let forces: view facts.kit.TableAt = tables.at(facts.kit.TASK_FORCE_COUNTER_INPUTS)
     let .Some(row) = read_row(forces, number) else { return not_known(NO_TASK_FORCE) }
-    let read: Option<Option<Vec<u8>>> = decoded(forces, FORCE_NAME, row)
+    let read: Option<Option<Vec<u8>>> = facts.kit.decoded(forces, FORCE_NAME, row)
     if read is .Some(.Some(bytes)) && !bytes.is_empty() { plain_name(bytes, NO_TASK_FORCE) } else { not_known(NO_TASK_FORCE) }
 }
 priv fn force_policy(tables: facts.kit.Tables, force: Option<u64>) -> value.Value<value.Text> needs { facts.kit.Content } {

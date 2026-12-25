@@ -110,8 +110,8 @@ pub fn table_of(on: Ground, options: Options, look: TableLook, ask_at: u64, mut 
     if look.every_bar { table.spec.bars = .All }
     table.spec.foot_unit = look.basis.clone()
     if look.total is .Some(total) {
-        let format = columns.format(total.0)
-        for own in look.columns { if own.format is .Some(chosen) && own.shown is .Figure(key) && key == total.0 { format = chosen } }
+        let format = columns.format(total.0).clone()
+        for own in look.columns { if own.format is .Some(chosen) && own.shown is .Figure(key) && key == total.0 { format = chosen.clone() } }
         table.spec.total = .Some(column_total(work.answer(ask_at)?, columns.figure(total.0), format, total.1))
     }
     built(move table)?

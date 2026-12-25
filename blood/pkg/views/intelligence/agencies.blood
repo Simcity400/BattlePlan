@@ -98,7 +98,7 @@ fn agency_comparison(options: views.shared.Options, on: views.shared.Ground, mut
     for tag in shown.missing {
         let why = value.Reason.of("More than one country is listed for $tag at this hour.")
         let line = widget.table.Line.new(tag)
-        line.put(columns.country, views.shared.unheld_cell(on, tag, why.text()))
+        line.put(columns.country, views.shared.unheld_cell(on, tag, why.text().to_owned()))
         fill_line(mut line, columns, value.not_recorded(why), value.not_recorded(why))
         line.info.country = .Some(tag.clone())
         table.push(move line)

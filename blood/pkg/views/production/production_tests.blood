@@ -148,7 +148,7 @@ test "a part that has nearly all of the whole is shown by its own parts" {
     assert produced.countries.len() == 2 && produced.kinds.len() == 3 && produced.designs.len() == 4 && produced.leaves.len() == 5
     let level = scope_of(produced).level([.Top], widget.core.Kept { opened: [], colours: [] })
     let land_id = "c:interface_category_land"
-    assert level.opened == .Some(land_id) && [part.id.clone() for part in level.parts] == ["$land_id/t:infantry", "$land_id/t:support", "c:interface_category_armor"]
+    assert level.opened == .Some(land_id.clone()) && [part.id.clone() for part in level.parts] == ["$land_id/t:infantry", "$land_id/t:support", "c:interface_category_armor"]
     assert level.parts[0].group == .Some("Infantry") && level.parts[0].steps == [land_id, "t:infantry"] && level.parts[0].title == .Some("infantry Produced")
     assert level.rows.len() == 2 && level.rows[0].total == amount(900) && level.rows[0].units == amount(111) && level.rows[0].reworked == amount(20) && level.rows[0].parts == [amount(720), amount(80), amount(100)]
     assert level.rows[0].main_design == .Some(0) && level.rows[1].parts == [amount(300), amount(0), amount(0)]

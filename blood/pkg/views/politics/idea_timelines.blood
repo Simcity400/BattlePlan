@@ -95,14 +95,14 @@ fn clipped(spans: [facts.kit.Span], stays: [views.shared.CountryStay], first: i3
 }
 /// Hours without a recording from the first shown one on. Those that touch are one, with the kind and the reason of the first.
 fn merged(gaps: [widget.chart.DarkSpan], first: i32) -> Vec<widget.chart.DarkSpan> {
-    let shown: Vec<widget.chart.DarkSpan> = [widget.chart.DarkSpan { first: std.num.max(gap.first, first), ..gap } for gap in gaps if (gap.last ?? std.i32.MAX) >= first]
+    let shown: Vec<widget.chart.DarkSpan> = [widget.chart.DarkSpan { first: std.num.max(gap.first, first), ..gap.clone() } for gap in gaps if (gap.last ?? std.i32.MAX) >= first]
     shown.sort_by_key { gap => gap.first }
     let out: Vec<widget.chart.DarkSpan> = []
     for gap in shown {
         let count = out.len()
         if count > 0 && (out[count - 1].last ?? std.i32.MAX).saturating_add(1) >= gap.first {
             out[count - 1].last = if out[count - 1].last is .Some(a) && gap.last is .Some(b) { .Some(std.num.max(a, b)) } else { .None }
-        } else { out.push(gap) }
+        } else { out.push(gap.clone()) }
     }
     out
 }
@@ -124,7 +124,7 @@ fn spirit_history(options: views.shared.Options, on: views.shared.Ground, mut wo
     }
     let looks = spirit_looks(on, ideas, spirits, mut work)?
     let order: Vec<u64> = [at for at in 0..spirits.len()]
-    order.sort_by_key { at => if is_active(ideas, spirits[at].1) { 0 } else { 1 } }
+    order.sort_by_key { at => if is_active(ideas, spirits[at].1) { 0u8 } else { 1 } }
     let shows_ended = options.choice(ENDED_OPTION) != ENDED_HIDDEN
     let has_icons = options.toggle(views.shared.ICONS_ON_BARS)
     let (lanes, runs): (Vec<widget.timeline.Lane>, Vec<widget.timeline.Run>) = ([], [])
@@ -209,7 +209,7 @@ priv fn seat_categories(options: views.shared.Options, on: views.shared.Ground, 
         }
         slots.sort_by_key { slot => slot.order }
         let once: Vec<CategorySlot> = []
-        for slot in slots { if once.find_index({ held => held.word == slot.word }) is .Some(at) { once[at].seats += slot.seats } else { once.push(slot) } }
+        for slot in slots { if once.find_index({ held => held.word == slot.word }) is .Some(at) { once[at].seats += slot.seats } else { once.push(slot.clone()) } }
         if !once.is_empty() { categories.push(SeatCategory { key, name: text_or(names, facts.politics.CATEGORY_TITLE, own.to_u64(), UNNAMED_IDEA), slots: once }) }
     }
     categories

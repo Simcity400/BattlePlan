@@ -257,7 +257,7 @@ priv fn fleets_of(tables: facts.kit.Tables, combat: u64) -> ([FoundFleets; 2], D
     let (details, forces, fleets): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_COMBAT_DETAILS), tables.at(facts.kit.TASK_FORCES), tables.at(facts.kit.FLEETS))
     if !details.complete() || !forces.complete() || !fleets.complete() { return ([nobody.clone(), nobody.clone()], crew) }
     let .Some(row) = details.find(0, combat) else { return ([nobody.clone(), nobody.clone()], crew) }
-    let read: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = decoded(details, COMBAT_SIDES, row)
+    let read: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = facts.kit.decoded(details, COMBAT_SIDES, row)
     let .Some(sides) = read else { return ([nobody.clone(), nobody.clone()], crew) }
     let attacker = fleets_of_side(forces, fleets, sides[0].units, mut crew)
     let defender = fleets_of_side(forces, fleets, sides[1].units, mut crew)
@@ -281,7 +281,7 @@ priv fn fleets_of_side(forces: facts.kit.TableAt, fleets: facts.kit.TableAt, uni
 }
 /// The name that a fleet has in the recording.
 fn fleet_name(fleets: facts.kit.TableAt, row: u32) -> Option<str> {
-    let read: Option<Option<Vec<u8>>> = decoded(fleets, FLEET_NAME, row)
+    let read: Option<Option<Vec<u8>>> = facts.kit.decoded(fleets, FLEET_NAME, row)
     if read is .Some(.Some(bytes)) { clean_text(bytes) } else { .None }
 }
 priv fn DetailWatch.end_battles(mut watch: DetailWatch, at: BattleHour, mut details: BattleDetails, mut touched: Vec<u32>) {

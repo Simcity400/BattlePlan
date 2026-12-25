@@ -11,8 +11,10 @@ fn command_power_sheet() -> views.shared.Sheet {
         views.shared.countries_option(), views.shared.country_option(), views.shared.window_option(views.shared.WHOLE_TIME), toggle_option(CEILING_OPTION, "Maximum", true)
         toggle_option(AREA_OPTION, "Area Fill", true), views.shared.end_labels_option(), views.shared.decimals_option()
     ]
-    for end in views.shared.plain_axis_options() { offers.push(end) }
-    for own in [views.shared.log_scale_option(), views.shared.legend_option(), views.shared.hidden_option()] { offers.push(own) }
+    for end in move views.shared.plain_axis_options() { offers.push(move end) }
+    offers.push(views.shared.log_scale_option())
+    offers.push(views.shared.legend_option())
+    offers.push(views.shared.hidden_option())
     views.shared.Sheet { kind: "command-power", view: "default", title: "Command Power", label: "Lines", family: .Chart, offers, prompt: country_prompt("Choose a country to see its command power.") }
 }
 /// A line for each country with its ceiling beside it. The ground is filled while there is one country.
@@ -82,7 +84,7 @@ priv fn factors_of_one(options: views.shared.Options) -> Option<widget.core.Sibl
 
 fn ruling_party_sheet() -> views.shared.Sheet {
     let offers: Vec<views.shared.Offer> = [views.shared.country_option()]
-    for own in views.shared.area_options() { offers.push(own) }
+    for own in move views.shared.area_options() { offers.push(move own) }
     offers.push(views.shared.legend_option())
     offers.push(views.shared.hidden_option())
     views.shared.Sheet { kind: "ruling-party", view: "default", title: "Ruling Party", label: "Lines", family: .Chart, offers, prompt: country_prompt("Choose a country to see its ruling party and popularity.") }
@@ -155,26 +157,26 @@ fn balance_of_power(options: views.shared.Options, on: views.shared.Ground, mut 
     chart
 }
 /// What the game's files say of the balance that is shown. `line`: its place among the chart's. `lack`: why its ranges are not known.
-priv struct BalanceTold { line: Option<u64> = .None, lack: Option<str> = .None, bounds: (i64, i64) = (LEAST_BALANCE, MOST_BALANCE), sides: [Option<str>; 2] = [.None, .None], ranges: Vec<facts.politics.BalanceRange> = [] }
+priv struct BalanceTold { line: Option<u64> = .None, lack: Option<str> = .None, least: i64 = LEAST_BALANCE, most: i64 = MOST_BALANCE, sides: [Option<str>; 2] = [.None, .None], ranges: Vec<facts.politics.BalanceRange> = [] }
 priv fn balance_told(chart: widget.chart.TimeChart, on: views.shared.Ground, mut work: views.shared.Work) -> BalanceTold needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let row: u64 = 0
     let line: u64 = 0
-    let bounds: (i64, i64) = (LEAST_BALANCE, MOST_BALANCE)
+    let (lowest, highest): (i64, i64) = (LEAST_BALANCE, MOST_BALANCE)
     match work.answer_or_why(0) {
-        .Err(why) => return BalanceTold { lack: .Some(why.why) }
+        .Err(why) => return BalanceTold { lack: .Some(why.why.clone()) }
         .Ok(answer) => {
             let .Some(shown) = chart.lines.find_index({ own => part_of_line(own.key.text) is .Some(_) }) else { return BalanceTold {} }
             let .Some(at) = facts.politics.balance_row(answer, (part_of_line(chart.lines[shown].key.text) ?? 0).to_u64()) else { return BalanceTold {} }
             row = at
             line = shown
-            if raw_at(answer, facts.politics.BALANCE_MIN, at) is .Some(least) { bounds.0 = least }
-            if raw_at(answer, facts.politics.BALANCE_MAX, at) is .Some(most) { bounds.1 = most }
+            if raw_at(answer, facts.politics.BALANCE_MIN, at) is .Some(least) { lowest = least }
+            if raw_at(answer, facts.politics.BALANCE_MAX, at) is .Some(most) { highest = most }
         }
     }
     let names = views.shared.Work.names(on, mut work, 0, [row.to_u32()])?
     let lack: Option<str> = .None
     if names.texts[facts.politics.BALANCE_RANGES][0] is .Some(.Absent { gap: .NotRecorded, reason }) { lack = .Some(reason.text().to_owned()) }
-    BalanceTold { line: .Some(line), lack, bounds, sides: [side_name(names, facts.politics.BALANCE_LEFT), side_name(names, facts.politics.BALANCE_RIGHT)], ranges: facts.politics.balance_ranges(side_name(names, facts.politics.BALANCE_RANGES) ?? "") }
+    BalanceTold { line: .Some(line), lack, least: lowest, most: highest, sides: [side_name(names, facts.politics.BALANCE_LEFT), side_name(names, facts.politics.BALANCE_RIGHT)], ranges: facts.politics.balance_ranges(side_name(names, facts.politics.BALANCE_RANGES) ?? "") }
 }
 priv fn raw_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> { if answer.is_nothing(column, row) { .None } else if answer.figure(column, row).figure() is .Some(own) { raw_of(own) } else { .None } }
 priv fn side_name(names: facts.kit.Names, text: u64) -> Option<str> { if names.texts[text][0] is .Some(told) && told.measured() is .Some(own) { .Some(own.text().to_owned()) } else { .None } }
@@ -191,8 +193,8 @@ priv fn dress_balance(mut chart: widget.chart.TimeChart, line: u64, told: Balanc
         .Some(.Listed { figure, .. }) => if figure.figure() is .Some(own) { raw_of(own) } else { .None }
         _ => .None
     }
-    chart.spec.axis.min = axis_figure(told.bounds.0)
-    chart.spec.axis.max = axis_figure(told.bounds.1)
+    chart.spec.axis.min = axis_figure(told.least)
+    chart.spec.axis.max = axis_figure(told.most)
     chart.spec.measure = balance_words(told, now)
     chart.spec.bands = balance_bands(told.ranges)
     chart.spec.thresholds = balance_thresholds(told)
@@ -221,10 +223,11 @@ priv fn balance_bands(ranges: [facts.politics.BalanceRange]) -> Vec<widget.chart
 /// A line where a range ends within the axis, and the names of the sides at its ends.
 priv fn balance_thresholds(told: BalanceTold) -> Vec<widget.chart.Threshold> {
     let lines: Vec<widget.chart.Threshold> = []
-    for units in game.model.chart_markers.bop_interior_thresholds([(range.first, range.last) for range in told.ranges], told.bounds.0, told.bounds.1) {
+    let ranges: Vec<(i64, i64)> = [(range.first, range.last) for range in told.ranges]
+    for units in game.model.chart_markers.bop_interior_thresholds(ranges, told.least, told.most) {
         if axis_figure(units) is .Some(at) { lines.push(widget.chart.Threshold { at, paint: if units == 0 { .Some(.Role(.Axis)) } else { .None } }) }
     }
-    if told.sides[0] is .Some(left) && axis_figure(told.bounds.0) is .Some(at) { lines.push(widget.chart.Threshold { at, label: .Some(left.clone()), paint: .Some(.Role(.AccentInk)) }) }
-    if told.sides[1] is .Some(right) && axis_figure(told.bounds.1) is .Some(at) { lines.push(widget.chart.Threshold { at, label: .Some(right.clone()), paint: .Some(.Role(.Warning)) }) }
+    if told.sides[0] is .Some(left) && axis_figure(told.least) is .Some(at) { lines.push(widget.chart.Threshold { at, label: .Some(left.clone()), paint: .Some(.Role(.AccentInk)) }) }
+    if told.sides[1] is .Some(right) && axis_figure(told.most) is .Some(at) { lines.push(widget.chart.Threshold { at, label: .Some(right.clone()), paint: .Some(.Role(.Warning)) }) }
     lines
 }

@@ -20,7 +20,7 @@ enum PlotKind { Countries, Part, Pair, Parts, Each, Ranked, Rows }
 /// What a view asked for, with the countries found that it names.
 struct Plot {
     kind: PlotKind
-    look: view LinesLook
+    look: LinesLook
     /// The part that is drawn, the first of a pair, or the one by which lines are ranked.
     part: u32 = 0
     second: u32 = 0
@@ -42,6 +42,8 @@ struct Plot {
     top: Option<u32> = .None
     follow: Option<str> = .None
     chosen: Vec<str> = []
+    /// Parts that are called by another number in keys (`facts.all.printed_line`), and that number.
+    printed: Vec<(u32, u32)> = []
     /// The key of the line that a view added. It stands here because each of the dataset's lines is held against it.
     overlay_key: Option<u64> = .None
 }
@@ -53,7 +55,7 @@ fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault 
     let follow: Option<str> = if options.country(FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
     let chosen: Vec<str> = if look.chosen is .Some(own) { own.clone() } else { options.countries(COUNTRIES).to_vec() }
     let is_split = options.toggle(SPLIT)
-    let plot = Plot { kind: .Countries, look, top: options.count(TOP), follow, chosen, has_tenures: tenancy.refused is .None, overlay_key: if lent(look.overlay) is .Some(own) { .Some(own.key) } else { .None } }
+    let plot = Plot { kind: .Countries, look: look.clone(), top: options.count(TOP), follow, chosen, has_tenures: tenancy.refused is .None, overlay_key: if lent(look.overlay) is .Some(own) { .Some(own.key) } else { .None } }
     match look.of {
         .Countries => {}
         .Part(part) => { plot.kind = .Part; plot.part = part }
@@ -233,12 +235,13 @@ fn row_looks(on: Ground, options: Options, numbers: [u64], ask: u64, otherwise: 
         if otherwise is .Some(other) { return row_looks(on, options, numbers, other, .None, mut work)? }
         return [unnamed(why, number) for number in numbers]
     }
+    let printed: Vec<u64> = [facts.all.printed_line(dataset, number, work.answer(ask)?) for number in numbers]
     let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask)?.keys.len()]
     let keys = Work.keys(on, mut work, ask, every)?
     let places: Map<u64, u32> = Map.new()
     for row in every { if number_behind(keys[row.to_u64()]) is .Some(number) { places.insert(number, row) } }
     let wanted: Vec<u32> = []
-    for number in numbers { if places.get_cloned(number) is .Some(row) { wanted.push(row) } }
+    for number in printed { if places.get_cloned(number) is .Some(row) { wanted.push(row) } }
     let columns = work.columns(ask)
     let name = columns.text("name")
     let paint: Option<u64> = if columns.has("paint") { .Some(columns.paint("paint")) } else { .None }
@@ -246,8 +249,9 @@ fn row_looks(on: Ground, options: Options, numbers: [u64], ask: u64, otherwise: 
     let names = Work.names(on, mut work, ask, wanted)?
     let looks: Vec<PartLook> = []
     let next: u64 = 0
-    for number in numbers {
-        if places.contains(number) {
+    for at in 0..numbers.len() {
+        let number = numbers[at]
+        if places.contains(printed[at]) {
             let cell = who_cell(names, next, name, paint, art)
             looks.push(look_of(cell.name, cell.paint, cell.art, number))
             next += 1
@@ -419,14 +423,25 @@ fn Plot.plan(plot: Plot, work: Work, looks: PartLooks, keys: [u64], top: [u64], 
     plan
 }
 priv fn sort_segments(mut segments: Vec<Segment>) { segments.sort_by_key { own => (own.first, own.key) } }
+/// Finds out by which numbers these parts are called. `ask`: the question whose rows name them.
+fn Plot.print_parts(mut plot: Plot, parts: [u32], ask: u64, work: Work) {
+    if work.answer_or_why(ask) is .Ok(answer) {
+        let dataset = work.given(ask).dataset
+        for part in parts {
+            let printed = facts.all.printed_line(dataset, part.to_u64(), answer).to_u32()
+            if printed != part { plot.printed.push((part, printed)) }
+        }
+    }
+}
+priv fn Plot.part_id(plot: Plot, part: u32) -> u32 { if plot.printed.find_index({ own => own.0 == part }) is .Some(at) { plot.printed[at].1 } else { part } }
 fn Plot.spelled(plot: Plot, tenancy: Tenancy, id: PlotId) -> str {
     match id {
         .Overlay => if plot.look.overlay is .Some(own) { own.id.clone() } else { "" }
         .Number(key) => "$key"
         .Country(country) => tenancy.countries[country.to_u64()].id.clone()
-        .Each { country, part } => "${tenancy.countries[country.to_u64()].id}~part$part"
-        .Part(part) => "part$part"
-        .PartOf { part, country } => "part$part@${tenancy.countries[country.to_u64()].id}"
+        .Each { country, part } => "${tenancy.countries[country.to_u64()].id}~part${plot.part_id(part)}"
+        .Part(part) => "part${plot.part_id(part)}"
+        .PartOf { part, country } => "part${plot.part_id(part)}@${tenancy.countries[country.to_u64()].id}"
     }
 }
 priv fn Plot.rank(plot: Plot, tenancy: Tenancy, looks: PartLooks, id: PlotId) -> (u64, (u8, u64)) {
@@ -448,24 +463,27 @@ priv fn part_order(looks: PartLooks, part: u32) -> u64 { if looks.find(part) is 
 priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lines: Vec<PlannedLine>) {
     let sums: Map<u32, game.number.Wide> = Map.new()
     for line in lines {
-        let .Some(part) = part_of_line(line.id) else { continue }
-        if !plot.is_family_part(part) { continue }
-        let key = line.segments[line.segments.len() - 1].key
-        let at = keys.partition_point({ own => own < key })
-        let size: i64 = if at < keys.len() && keys[at] == key { sizes[at] ?? 0 } else { 0 }
-        let before = sums.get_cloned(part) ?? game.number.Wide.ZERO
-        sums.insert(part, before.wrapping_add(game.number.Wide.from_i64(size)))
+        if plot.counted_part(line.id) is .Some(part) {
+            let key = line.segments[line.segments.len() - 1].key
+            let at = keys.partition_point({ own => own < key })
+            let size: i64 = if at < keys.len() && keys[at] == key { sizes[at] ?? 0 } else { 0 }
+            let before = sums.get_cloned(part) ?? game.number.Wide.ZERO
+            sums.insert(part, before.wrapping_add(game.number.Wide.from_i64(size)))
+        }
     }
     let order: Vec<(u32, game.number.Wide)> = []
     sums.for_each({ part, size => order.push((part, size)) })
     order.sort_by({ a, b => larger_part(a, b) })
     for line in mut lines {
-        let .Some(part) = part_of_line(line.id) else { continue }
-        if order.find_index({ own => own.0 == part }) is .Some(at) { line.rank = (line.rank.0, (line.rank.1.0, (1u64 << 32) | at)) }
+        if plot.counted_part(line.id) is .Some(part) { if order.find_index({ own => own.0 == part }) is .Some(at) { line.rank = (line.rank.0, (line.rank.1.0, (1u64 << 32) | at)) } }
     }
 }
 /// Which part of a country a line is.
-priv fn part_of_line(id: PlotId) -> Option<u32> { if id is .Each { part, .. } { .Some(part) } else { .None } }
+/// The part of a country's line that counts in the order of a split.
+priv fn Plot.counted_part(plot: Plot, id: PlotId) -> Option<u32> {
+    if id is .Each { part, .. } { if plot.is_family_part(part) { return .Some(part) } }
+    .None
+}
 priv fn larger_part(a: (u32, game.number.Wide), b: (u32, game.number.Wide)) -> Ordering {
     let (is_rest, is_other_rest) = (a.0 == facts.shared.UNSPLIT, b.0 == facts.shared.UNSPLIT)
     if is_rest != is_other_rest { return if is_rest { .Greater } else { .Less } }

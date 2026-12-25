@@ -172,7 +172,10 @@ priv fn overlords(options: views.shared.Options, on: views.shared.Ground, tenanc
     let shown: Vec<Overlord> = []
     for lord in mut all {
         if chosen is .Some(countries) && !is_among(countries, lord) { continue }
-        for held in lord.subjects { if held.is_ongoing { lord.count += 1 } else if has_former { lord.former += 1 } }
+        let (ongoing_now, over): (u64, u64) = (0, 0)
+        for held in lord.subjects { if held.is_ongoing { ongoing_now += 1 } else { over += 1 } }
+        lord.count += ongoing_now
+        if has_former { lord.former += over }
         if !has_former {
             let ongoing: Vec<HeldSubject> = [held.clone() for held in lord.subjects if held.is_ongoing]
             lord.subjects = ongoing

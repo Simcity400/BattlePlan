@@ -144,6 +144,7 @@ pub fn chart_of(on: Ground, options: Options, look: ChartLook, lines: LinesLook,
     memory.go_to(work.lines(ask_at)?, plot, chart_basis(on, options, plot, ask_at), (work.tenancy[0].mark, work.tenancy[0].hour))
     let looks = PartLooks { parts: memory.parts.clone(), looks: [] }
     if !looks.parts.is_empty() { let columns = work.line_columns(ask_at); looks.looks = part_looks(on, options, plot.parts[0].names, columns, looks.parts, mut work)? }
+    if !plot.parts.is_empty() { if plot.parts[0].names is .Rows { ask, .. } { plot.print_parts(looks.parts, ask, work) } }
     memory.plan_lines(plot, work, looks, work.lines(ask_at)?)
     let rows: Vec<(u64, PartLook)> = []
     if lines.of is .Rows { ask } {

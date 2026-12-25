@@ -124,7 +124,7 @@ priv fn news_side(moment: Moment, chosen: Option<[views.shared.CountryStay]>, te
 /// The name of a country then, and why it has none.
 priv fn name_then(on: views.shared.Ground, slot: u32, hour: i32) -> (str, Option<value.Reason>) needs { facts.kit.Content } {
     let name = views.shared.who_then(on.tenures, slot, hour).name
-    (words_of(name), if name.reason() is .Some(why) { .Some(why.clone()) } else { .None })
+    (words_of(name), if name.reason() is .Some(why) { .Some(why.to_owned()) } else { .None })
 }
 /// "Germany Declares War On Poland". What happened to several countries counts them.
 priv fn moment_title(moment: Moment, told: MomentTold, on: views.shared.Ground) -> value.Value<value.Text> needs { facts.kit.Content } {
@@ -179,7 +179,6 @@ priv fn MomentTold.options(told: MomentTold, is_news: bool) -> Vec<facts.politic
 }
 
 /// The columns of a feed, which nobody sees as columns: the widget draws a day's list or cards from them.
-@derive(Copy)
 priv struct FeedColumns {
     date: widget.table.Col<widget.table.Moment>, title: widget.table.Col<widget.table.Who>, actor: widget.table.Col<widget.table.Who>, chosen: widget.table.Col<widget.table.Words>
     targets: widget.table.Col<widget.table.Listed<widget.table.Who>>, seen: widget.table.Col<widget.table.Listed<widget.table.Who>>, kind: widget.table.Col<widget.table.Words>
@@ -227,7 +226,7 @@ fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.
         table.push(moment_line(moment, told, columns, on))
     }
     let (newer, older) = around_page(page)
-    if newer > 0 || older > 0 { table.spec.paged = .Some(widget.table.Paged { newer, older }) }
+    table.spec.paged = widget.table.Paged.of(newer, older)
     views.shared.log_built(on, options, move table, page, "No Matching Events", "No Events", false)?
 }
 /// How many moments are newer than those of the page, and how many older. A moment has several rows, so its place counts and not theirs.
@@ -265,9 +264,10 @@ priv fn moment_line(moment: Moment, told: MomentTold, columns: FeedColumns, on: 
         return line
     }
     if is_news { line.put(columns.seen, widget.table.Listed { items: [flag_then(on, slot, moment.hour) for slot in moment.seen] }) }
+    let heard: Vec<value.Value<value.Text>> = [name_then(on, slot, moment.hour).0.clone() for slot in moment.seen]
     let shown = facts.politics.EventShown {
         is_news, is_offered: !told.offered.is_empty(), title: shown_text(told.item), description: if told.description is .Some(text) { shown_text(text) } else { .Err("The recording holds no description for this event") }
-        picture: shown_picture(told.art), options: told.options(is_news), note, seen: [name_then(on, slot, moment.hour).0 for slot in moment.seen]
+        picture: shown_picture(told.art), options: told.options(is_news), note, seen: heard
     }
     line.info.detail = .Some(widget.table.Detail { window: facts.politics.EVENT_DETAIL.clone(), name: "Event", subject: shown.subject() })
     line

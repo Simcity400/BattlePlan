@@ -73,7 +73,7 @@ pub fn AirView.sheet(view: AirView) -> views.shared.Sheet {
             offers.push(views.shared.log_scale_option())
             offers.push(views.shared.legend_option())
             offers.push(views.shared.hidden_option())
-            sheet_of("air-kills-losses", "lines", "Air Kills & Losses", "Lines", .Chart, offers, "")
+            sheet_of("air-kills-losses", "lines", "Air Kills & Losses", "Lines", .Chart, move offers, "")
         }
         .AirLossesButterfly => sheet_of("air-kills-losses", "butterfly", "Air Kills & Losses", "Butterfly", .Bars, [
             views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), measure_offer(views.shared.MEASURE, ("taken", LOST_LABEL.clone()), ("dealt", SHOT_DOWN_LABEL.clone()), "taken")
@@ -103,14 +103,14 @@ pub fn AirView.sheet(view: AirView) -> views.shared.Sheet {
     }
 }
 /// `prompt`: what is said while no country is chosen, or "" for a view that needs none.
-priv fn sheet_of(kind: str, view: str, title: str, label: str, family: views.shared.Family, move offers: Vec<views.shared.Offer>, prompt: str) -> views.shared.Sheet {
-    let asked: Option<views.shared.Prompt> = if prompt.is_empty() { .None } else { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: prompt.clone() }) }
+priv fn sheet_of(kind: str, view: str, title: str, label: str, family: views.shared.Family, move offers: Vec<views.shared.Offer>, move prompt: str) -> views.shared.Sheet {
+    let asked: Option<views.shared.Prompt> = if prompt.is_empty() { .None } else { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: prompt }) }
     views.shared.Sheet { kind: kind.clone(), view: view.clone(), title: title.clone(), label: label.clone(), family, offers, prompt: asked }
 }
-priv fn bombing_sheet(view: str, label: str, more: [views.shared.Offer]) -> views.shared.Sheet {
+priv fn bombing_sheet(view: str, label: str, move more: Vec<views.shared.Offer>) -> views.shared.Sheet {
     let offers: Vec<views.shared.Offer> = [views.shared.country_option(), measure_offer(DIRECTION, ("taken", SUFFERED_LABEL.clone()), ("dealt", INFLICTED_LABEL.clone()), "taken")]
-    for own in more { offers.push(own.clone()) }
-    sheet_of("bombing-damage-breakdown", view, "Bombing Damage Breakdown", label, .Breakdown, offers, CHOOSE_BOMBED)
+    for own in move more { offers.push(move own) }
+    sheet_of("bombing-damage-breakdown", view, "Bombing Damage Breakdown", label, .Breakdown, move offers, CHOOSE_BOMBED.clone())
 }
 
 /// Puts the view's questions among those of the page. Asked again when an option, a country or the room of the widget changes, not in a frame.

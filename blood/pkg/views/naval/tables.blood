@@ -228,7 +228,7 @@ fn sinkings_table(options: views.shared.Options, on: views.shared.Ground, mut wo
         table.push(move line)
     }
     table.spec.end_note = .Some(value.format.counted(page.total.to_i64(), "Sinking", "Sinkings"))
-    views.shared.log_built(on, options, move table, page, "No Sinkings", "No Sinkings For ")?
+    views.shared.log_built(on, options, move table, page, "No Sinkings", "No Sinkings", false)?
 }
 /// The same words with a large first letter, or why there are none.
 fn capitalised(text: value.Value<value.Text>) -> value.Value<value.Text> { if text is .Known(own) { known_words(facts.naval.capitalised(own.text())) } else { text.clone() } }
@@ -330,7 +330,7 @@ fn battles_table(options: views.shared.Options, on: views.shared.Ground, mut wor
         table.push(move line)
     }
     table.spec.end_note = .Some(value.format.counted(page.total.to_i64(), "Battle", "Battles"))
-    views.shared.log_built(on, options, move table, page, "No Naval Battles", "No Naval Battles For ")?
+    views.shared.log_built(on, options, move table, page, "No Naval Battles", "No Naval Battles", false)?
 }
 /// The attacker's figure and the defender's, which stands behind it.
 priv fn sides_at(answer: facts.kit.Answer, figure: u64, row: u64) -> widget.table.Pair { widget.table.Pair { a: views.shared.figure_at(answer, figure, row, NO_READING), b: views.shared.figure_at(answer, figure + 1, row, NO_READING) } }

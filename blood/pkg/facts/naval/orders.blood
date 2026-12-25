@@ -89,7 +89,7 @@ priv fn absent_from(table: facts.kit.TableAt, why: str) -> str { if table.comple
 priv fn why_partial(table: facts.kit.TableAt) -> Option<value.missing.Missing> { if table.complete() { .None } else { .Some(table.refusal()) } }
 /// A name as the game stored it.
 priv fn stored_as_is(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> value.Value<value.Text> {
-    let read: Option<Option<Vec<u8>>> = decoded(table, field, row)
+    let read: Option<Option<Vec<u8>>> = facts.kit.decoded(table, field, row)
     let .Some(.Some(bytes)) = read else { return not_known(NO_NAME) }
     let text = try std.text.from_utf8_slice(bytes)
     if text is .Ok(own) { known_or(own, NAME_IS_NO_TEXT) } else { not_known(NAME_IS_NO_TEXT) }

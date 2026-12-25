@@ -88,7 +88,7 @@ fn trade_flow(options: views.shared.Options, on: views.shared.Ground, mut work: 
     let prefix: str = if is_paid { PAID_PARTS.clone() } else { UNIT_PARTS.clone() }
     let flows: views.shared.Flows = if period is .Some(own) { paid_between(on, own, mut work)? } else {
         let pairs = views.shared.pairs_of(work.answer(0)?, facts.economy.TRADE_FROM, facts.economy.TRADE_TO)
-        views.shared.flows_of(on, look, 0, pairs, if is_paid { facts.economy.TRADE_PAID } else { facts.economy.TRADE_DELIVERED }, .Some(prefix), mut work)?
+        views.shared.flows_of(on, look, 0, pairs, if is_paid { facts.economy.TRADE_PAID } else { facts.economy.TRADE_DELIVERED }, .Some(prefix.clone()), mut work)?
     }
     if !is_paid { round_units(mut flows) }
     for part in mut flows.parts { part.art = facts.shared.resource_column_art(part.key, prefix) }

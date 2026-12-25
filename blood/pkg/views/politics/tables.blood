@@ -18,7 +18,8 @@ fn stability_factors(options: views.shared.Options, on: views.shared.Ground, mut
     for measure in [facts.politics.StabilityMeasure.Stability, .WarSupport] {
         let (label, icon): (str, str) = if measure == .Stability { ("Stability", STABILITY_ICON) } else { ("War Support", WAR_SUPPORT_ICON) }
         let (from, to) = facts.politics.factors_of(work.answer(0)?, slot, measure)
-        let names = views.shared.Work.names(on, mut work, 0, [row.to_u32() for row in from..to])?
+        let own_rows: Vec<u32> = [row.to_u32() for row in from..to]
+        let names = views.shared.Work.names(on, mut work, 0, own_rows)?
         let answer = work.answer(0)?
         let whole: Option<value.Value<value.number.Fixed>> = .None
         let bars: Vec<FactorBar> = []
@@ -118,7 +119,7 @@ priv fn whole_hour(own: value.Value<value.number.Fixed>) -> Option<i64> { if own
 priv fn as_missing(own: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { value.not_recorded(if own is .Absent { reason, .. } { reason.clone() } else { value.Reason.of(NO_SCHEDULE) }) }
 priv fn every_months(interval: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     if interval is .Known(amount) && whole_of(amount) is .Some(months) { return own_words(if months == 1 { "Every 1 month" } else { "Every $months months" }) }
-    value.not_recorded(if interval.reason() is .Some(why) { why.clone() } else { value.Reason.of(NO_SCHEDULE) })
+    value.not_recorded(if interval.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_SCHEDULE) })
 }
 
 priv const NO_EXILE_READING: str = "The recording holds no exile reading for this country at this hour."
@@ -150,7 +151,7 @@ fn governments_in_exile(options: views.shared.Options, on: views.shared.Ground, 
     for row in 0..answer.keys.len() {
         // The country's own tag and its host's, as people read them.
         let tags = [text_or(names, 1, row, NO_EXILE_READING), text_or(names, facts.politics.EXILE_HOST_TAG_TEXT, row, NO_EXILE_READING)]
-        if !chosen.is_empty() && !tags.any({ tag => tag.measured() is .Some(own) && chosen.contains(own.text()) }) { continue }
+        if !chosen.is_empty() && !tags.any({ tag => tag.measured() is .Some(own) && chosen.any({ one => one == own.text() }) }) { continue }
         let slot = answer.keys[row].high.to_u32()
         let key: str = if on.world.key(slot) is .Some(told) { told.to_owned() } else { "#$slot" }
         let rightful = views.shared.figure_at(answer, facts.politics.EXILE_LEGITIMACY, row, NO_EXILE_READING)

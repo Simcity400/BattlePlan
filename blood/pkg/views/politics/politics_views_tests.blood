@@ -52,17 +52,17 @@ priv fn seat_of(character: Option<u32>, start: i32, end: Option<i32>) -> HeldSpa
 test "an advisor comes back to his seat, others take the first free one, and too many get seats of their own" {
     let held = [seat_of(.Some(4), 0, .Some(10)), seat_of(.Some(5), 0, .Some(8)), seat_of(.Some(5), 20, .None), seat_of(.Some(6), 21, .None), seat_of(.Some(7), 22, .None)]
     let seats = seated(held, [0, 1, 2, 3, 4], 2)
-    assert [seat.held for seat in seats] == [[0u64, 3], [1, 2], [4]]
+    assert seats.len() == 3 && seats[0].held == [0u64, 3] && seats[1].held == [1u64, 2] && seats[2].held == [4u64]
 }
 test "the second line of a spirit says when it began or ended" {
     let own = seat_of(.None, BEGIN, .None)
     let kind = own_words("National spirit")
     let day = value.date.format_day(BEGIN)
     assert spirit_line(kind, own) is .Some((active, hour)) && text_words(active) == "Active since $day" && hour == .Some(BEGIN)
-    assert spirit_line(kind, HeldSpan { since: .HeldBefore, ..own }) is .None
-    assert spirit_line(kind, HeldSpan { since: .By, ..own }) is .Some((seen, _)) && text_words(seen) == "First seen $day, after a gap"
-    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), ..own }) is .Some((ended, over)) && text_words(ended) == "Ended ${value.date.format_day(BEGIN + 24)}" && over == .Some(BEGIN + 24)
-    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), until: .Unseen, ..own }) is .Some((lost, _)) && text_words(lost) == "Last recorded $day"
+    assert spirit_line(kind, HeldSpan { since: .HeldBefore, ..own.clone() }) is .None
+    assert spirit_line(kind, HeldSpan { since: .By, ..own.clone() }) is .Some((seen, _)) && text_words(seen) == "First seen $day, after a gap"
+    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), ..own.clone() }) is .Some((ended, over)) && text_words(ended) == "Ended ${value.date.format_day(BEGIN + 24)}" && over == .Some(BEGIN + 24)
+    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), until: .Unseen, ..own.clone() }) is .Some((lost, _)) && text_words(lost) == "Last recorded $day"
     assert spirit_line(value.not_recorded(value.Reason.of("no content")), own) is .Some((why, none)) && text_words(why) == "no content" && none is .None
 }
 

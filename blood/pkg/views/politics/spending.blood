@@ -75,7 +75,8 @@ fn spending_table(currency: facts.politics.Currency, options: views.shared.Optio
     let rows: Vec<u64> = [row for row in 0..own.keys.len() if slots.contains((own.keys[row].high >> 32).to_u32())]
     if rows.is_empty() { fail views.shared.not_recorded("${look.none} $tag at this hour") }
     if rows.any({ row => own.keys[row].high >> 32 != own.keys[rows[0]].high >> 32 }) { fail views.shared.shared_tag() }
-    let names = views.shared.Work.names(on, mut work, 0, [row.to_u32() for row in rows])?
+    let own_rows: Vec<u32> = [row.to_u32() for row in rows]
+    let names = views.shared.Work.names(on, mut work, 0, own_rows)?
     let answer = work.answer(0)?
     let spent = SpentRows.of(answer, move rows, move names)
     let head = spent.parts.find_index({ part => part.is_empty() })
@@ -121,7 +122,6 @@ priv fn of_the_whole(answer: facts.kit.Answer, head: Option<u64>, spent: SpentRo
     let at = head?
     if answer.is_nothing(column, spent.rows[at]) { .None } else { .Some(answer.figure(column, spent.rows[at])) }
 }
-@derive(Copy)
 priv struct SpentColumns { item: widget.table.Col<widget.table.Who>, spent: widget.table.Col<widget.table.Figure>, share: widget.table.Col<widget.table.Figure>, last: widget.table.Col<widget.table.Moment> }
 priv fn SpentColumns.of(mut table: widget.table.Builder, look: PowerLook) -> SpentColumns {
     let item = table.names("item", "Spent On")

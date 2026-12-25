@@ -20,6 +20,7 @@ const EQUIPMENT_PATH: str = "equipment/1/path/"
 const EQUIPMENT_UNRESOLVED: str = "equipment/1/unresolved/"
 const UNIT: str = "unit/1/"
 const SPRITE: str = "sprite/1/"
+pub const FIRST_SPRITE: str = "first-sprite/1/"
 const PORTRAIT: str = "portrait/1/"
 const RESOURCE: str = "resource/1/"
 const TEXT_ICON: str = "text-icon/1/"
@@ -81,6 +82,8 @@ pub fn picture_missing(stand_in: str, short: str, why: str) -> value.Art { stand
 pub enum PictureOf {
     Flag(Vec<str>)
     Sprite { name: str, frame: u32 }
+    /// The first of these that the game has.
+    FirstSprite(Vec<str>)
     EquipmentSprite(str)
     EquipmentPath(str)
     EquipmentUnresolved(str)
@@ -105,6 +108,11 @@ pub fn picture_of(handle: str) -> PictureOf fails { game.Refused } {
     if after(own, EQUIPMENT_PATH) is .Some(rest) { return .EquipmentPath(filled(rest, quoted, "equipment")?) }
     if after(own, EQUIPMENT_UNRESOLVED) is .Some(rest) { return .EquipmentUnresolved(filled(rest, quoted, "equipment")?) }
     if after(own, UNIT) is .Some(rest) { return .Unit(filled(rest, quoted, "unit")?) }
+    if after(own, FIRST_SPRITE) is .Some(rest) {
+        let names: Vec<str> = split_at_semicolons(rest)
+        if names.any({ name => name.is_empty() || name.contains("\0") }) { fail game.Refused { why: "$quoted names no valid sprite art handle" } }
+        return .FirstSprite(names)
+    }
     if after(own, SPRITE) is .Some(rest) {
         let (number, name) = numbered(rest, "$quoted names no valid sprite art handle", "$quoted names no valid sprite frame")?
         return .Sprite { name: filled(name, quoted, "sprite")?, frame: number }

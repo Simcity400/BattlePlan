@@ -274,6 +274,7 @@ fn Tile.compose(mut tile: Tile, of: HeadOf) {
         head.country = .None
         head.views = .None
     }
+    if tile.given.body.shows_picture() { for own in tile.bodies.charts { if own.given.now.spec.summary is .Some(words) { head.summary = .Some(words.clone()) } } }
     if tile.measure is .Some(measure) { if held.any({ own => own.option == measure }) { head.measure = .None } }
     let busy = tile.given.body is .UpdatingAnalytics { .. }
     if tile.time is .Some(own) {

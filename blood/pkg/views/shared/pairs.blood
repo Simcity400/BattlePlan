@@ -385,9 +385,10 @@ priv fn MatrixSource.rounded(source: MatrixSource, move figure: value.Value<valu
 priv fn MatrixSource.put_parts(source: MatrixSource, row: u64, mut into: Vec<widget.matrix.CellPart>) {
     for at in 0..source.split.len() {
         let part: view FamilyPart = source.split[at]
-        let figure = source.rounded(figure_at(source.answer, part.figure, row, source.look.unread))
-        if figure is .Known(_) && figure.is_zero() { continue }
-        into.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure })
+        let told = figure_at(source.answer, part.figure, row, source.look.unread)
+        let figure = source.rounded(told)
+        let is_nothing = figure is .Known(_) && figure.is_zero()
+        if !is_nothing { into.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure }) }
     }
 }
 /// A pair's own figure. Where figures are rounded it is the sum of its rounded parts, so that both say the same.

@@ -83,7 +83,7 @@ priv fn raw_at_row(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i6
 /// Why a figure is not known, or what is said where the row has none.
 priv fn reason_at(answer: facts.kit.Answer, column: u64, row: u64, otherwise: str) -> value.Reason {
     let own = views.shared.figure_at(answer, column, row, NOT_AT_THIS_HOUR)
-    if own.reason() is .Some(why) { why.clone() } else { value.Reason.of(otherwise) }
+    if own.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(otherwise) }
 }
 priv fn due_hour(hour: i32, days: u32) -> Option<i32> {
     let due = hour.to_i64() + days.to_i64() * HOURS_A_DAY

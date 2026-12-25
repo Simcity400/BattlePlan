@@ -98,7 +98,8 @@ priv fn owner_slot(answer: facts.kit.Answer, row: u64) -> u32 { (answer.keys[row
 priv struct PartRows { answer: view facts.kit.Answer, names: view facts.kit.Names, rows: view [u32], words: view [str], figure: u64, fallback: view str }
 /// A row with all rows below it. `path`: its own word behind those of the parts above it, so every step down is longer and none leads back.
 priv fn PartRows.part(source: PartRows, below: Map<str, Vec<u64>>, place: u64, path: str) -> TreePart from {} {
-    let own = widget.breakdown.Part { key: value.RowKey.of(source.words[place]), name: text_at(source.names, facts.shared.PART_NAME, place, source.fallback), figure: figure_at(source.answer, source.figure, source.rows[place].to_u64(), source.fallback) }
+    let why: str = source.fallback.to_owned()
+    let own = widget.breakdown.Part { key: value.RowKey.of(source.words[place]), name: text_at(source.names, facts.shared.PART_NAME, place, why), figure: figure_at(source.answer, source.figure, source.rows[place].to_u64(), why) }
     if facts.shared.PART_PAINT < source.names.paints.len() { if source.names.paints[facts.shared.PART_PAINT][place] is .Some(paint) { own.paint = .Some(paint_of(paint)) } }
     if facts.shared.PART_ART < source.names.arts.len() { own.art = source.names.arts[facts.shared.PART_ART][place].clone() }
     let out = TreePart { part: own }

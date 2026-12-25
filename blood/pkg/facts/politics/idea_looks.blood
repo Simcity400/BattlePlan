@@ -159,8 +159,8 @@ priv fn idea_name_of(token: str, idea: facts.rules.Idea, country: Option<Country
 /// An advisor goes by his own name where one is known, by his character's, and at last by that of the idea.
 priv fn advisor_look(token: str, seat: str, seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> IdeaLook needs { facts.kit.Content } {
     let category = category_of_seat(seat)
-    let script = seen.literal
-    if script is .None && facts.kit.Content.advisor_character(token) is .Ok(.Some(role)) { script = .Some(role.character) }
+    let script = seen.literal.clone()
+    if script is .None && facts.kit.Content.advisor_character(token) is .Ok(.Some(role)) { script = .Some(role.character.clone()) }
     let (name, scripted) = own_name(seen, country, hour) ?? script_name(token, script, seen, country, hour)
     IdeaLook {
         name, kind: plain(IdeaKind.Advisor.text()), category: category.name, slot: facts.kit.text_of(seat), art: .Some(idea_art(token, script, country, words_or(name, token)))

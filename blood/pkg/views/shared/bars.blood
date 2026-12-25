@@ -38,8 +38,9 @@ pub fn by_countries(options: Options, world: World, mut spec: widget.bars.Spec, 
     let chosen = options.countries(COUNTRIES)
     if chosen.is_empty() { ask.top = options.count(TOP) } else { ask.only = .Some([value.RowKey.of(tag) for tag in chosen]) }
     if options.country(FOLLOW) is .Some(tag) {
-        ask.follows = .Some(value.RowKey.of(tag))
-        let slots = world.slots(tag)
+        let own_tag: str = tag.to_owned()
+        ask.follows = .Some(value.RowKey.of(own_tag))
+        let slots = world.slots(own_tag)
         if slots.len() == 1 {
             let who = world.who(slots[0]).painted(options, country_row_key(world, slots[0]))
             if who.name is .Known(_) {
