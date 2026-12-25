@@ -52,7 +52,7 @@ pub fn Setup.new(folders: sys.process.Folders) -> Setup { Setup { game: .None, u
 /// Gives the envelope that came back, with every path in it as Linux writes it. Waits until the command is done: tenths of a second at the
 /// least, for a start or a stop up to its `--timeout`.
 pub fn record(command: str, flags: [str], setup: Setup) -> std.json.Value needs { System } fails { Refused } {
-    let launch = prepared(setup, .Commands, [word.to_owned() for word in command.split(" ")])?
+    let launch = prepared(setup, .Commands, command.split(" "))?
     launch.hand_over(setup)?
     let names_session = false
     for flag in flags {

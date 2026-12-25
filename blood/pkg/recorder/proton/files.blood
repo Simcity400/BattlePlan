@@ -43,7 +43,7 @@ priv fn not_prepared(cache: str, why: str) -> Refused { unavailable("Cannot prep
 priv fn kept_folder(root: str, sources: str) -> Option<str> needs { std.sys.Fs } {
     let note = std.sys.Fs.read_text(game.text.join_path(root, NOTE)) ?? ""
     let end = std.text.find_byte_in(note, 0, note.len(), '\n')
-    let name: view str = note[..end]
+    let name = "${note[..end]}"
     if name.len() != 64 || !std.bytes.of_str(name).all({ byte => (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') }) { return .None }
     let folder = game.text.join_path(root, name)
     let copies = stamps_of(folder, false)?

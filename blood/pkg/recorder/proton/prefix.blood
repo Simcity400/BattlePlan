@@ -52,7 +52,7 @@ priv fn places_in(text: str) -> Option<(str, str)> {
 }
 /// Whether two full paths are written with the same names. A `/` too many or a `.` between them says nothing.
 priv fn is_same(a: str, b: str) -> bool { game.text.is_absolute_path(a) && game.text.is_absolute_path(b) && names_in(a) == names_in(b) }
-priv fn names_in(path: str) -> Vec<str> { [name.to_owned() for name in path.split("/") if name != "" && name != "."] }
+priv fn names_in(path: str) -> Vec<str> { [name.clone() for name in path.split("/") if name != "" && name != "."] }
 
 /// The prefix of the game that the user plays: the one that the environment names, then the one of the chosen game, then of the one found.
 pub fn Prefix.find(setup: Setup) -> Prefix needs { System } fails { Refused } {
@@ -84,12 +84,13 @@ pub struct Launch {
 ///     prefix.launch(files, .Commands, ["record", "status"])
 ///     // PREFIX.program runinprefix FILES/battleplan.exe record status
 pub fn Prefix.launch(prefix: Prefix, files: str, program: Program, args: [str]) -> Launch {
-    let told: Vec<str> = ["runinprefix", game.text.join_path(files, WINDOWS_FILES[if program == .Commands { 0 } else { 1 }])]
+    let at: u64 = if program == .Commands { 0 } else { 1 }
+    let told: Vec<str> = ["runinprefix", game.text.join_path(files, WINDOWS_FILES[at])]
     for arg in args { told.push(arg.clone()) }
     let set: Vec<(str, str)> = [("STEAM_COMPAT_DATA_PATH", prefix.data.clone()), ("STEAM_COMPAT_CLIENT_INSTALL_PATH", prefix.steam.clone()), ("SteamAppId", publish.games.STEAM_NUMBER.clone()), ("SteamGameId", publish.games.STEAM_NUMBER.clone())]
     // By this `battleplan.exe` knows that it is asked as `battleplan-cli`.
     if program == .Commands { set.push(("BATTLEPLAN_CLI_SHIM", "1")) }
-    // A folder with another recorder, which only a program on Linux could mean, and a log that Proton would write into the user's home.
+    // The first names a folder on Linux with another recorder, and by the second Proton writes a log into the user's home.
     Launch { program: prefix.program.clone(), args: told, set, unset: ["BATTLEPLAN_RECORDER_DIR", "PROTON_LOG"] }
 }
 
@@ -144,6 +145,6 @@ pub fn linux_path(path: str) -> Option<str> {
     let from_: u64 = if path.starts_with("\\\\?\\") { 4 } else { 0 }
     let plain: view str = path[from_..]
     if !plain.starts_with("Z:\\") { return .None }
-    let rest: view str = plain[3..]
-    .Some("/${rest.replace("\\", "/")}")
+    let turned = "/${plain[3..]}".replace("\\", "/")
+    .Some(turned)
 }

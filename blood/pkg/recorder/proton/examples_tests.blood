@@ -32,7 +32,7 @@ priv fn folders_in_use(store: record.settings.FolderStore, exit: record.settings
 test "every call of the recorder under Proton compiles" {
     let is_run = false
     if is_run {
-        provide { std.sys.Host, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
+        provide { std.sys.Host, Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
             let own = sys.process.Folders.from_env()
             let setup = Setup { recordings: .Some("/home/a/recordings"), ..Setup.new(own) }
             assert state_of(setup) == "notRunning"

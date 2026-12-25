@@ -6,7 +6,7 @@ namespace publish.games
 priv fn filled_in(chosen: Found, config: str, has_own_data: bool) -> Found needs { Searching } {
     let game: Option<str> = if chosen.game is .Some(folder) && is_game_installed(folder) { chosen.game.clone() } else { .None }
     if game is .Some(_) && chosen.user is .Some(_) { return chosen.clone() }
-    let found = if has_own_data { folders_in_content_json(config) } else { find_folders(.Some(config)) }
+    let found = if has_own_data { folders_in_content_json(config) } else { find_folders(.Some(config.clone())) }
     Found { game: if game is .Some(_) { game.clone() } else { found.game.clone() }, user: if chosen.user is .Some(_) { chosen.user.clone() } else { found.user.clone() } }
 }
 

@@ -1,0 +1,239 @@
+/// Starting the Windows recorder, held against a prefix, files and a Proton of our own making. No real Proton is asked here.
+namespace recorder.proton
+
+priv fn whole(path: str, here: str) -> str { match (try windows_path(path, here)) { .Ok(turned) => turned.clone(), .Err(refused) => "${refused.code}: ${refused.why}" } }
+
+test "a Linux path is written as Windows writes it, and comes back" {
+    for (path, here, wanted) in [
+        ("run1", "/home/a", "Z:\\home\\a\\run1"), ("./b//c/./d/", "/", "Z:\\b\\c\\d\\"), (".", "/home/a", "Z:\\home\\a"), ("../b", "/home/a", "Z:\\home\\a\\..\\b"),
+        ("/", "", "Z:\\"), ("//server/x", "", "Z:\\\\server\\x"), ("///x", "", "Z:\\x"), ("/über uns/é", "", "Z:\\über uns\\é"),
+        ("/a:b", "", "args.invalid: Proton cannot represent the Linux path /a:b."), ("c", "/a\\b", "args.invalid: Proton cannot represent the Linux path c."),
+        ("", "/home/a", "recorder.unreachable: cannot make an empty path absolute"), ("run1", "", "recorder.unreachable: run1 does not say where it begins"),
+    ] { assert whole(path, here) == wanted }
+    assert linux_path("Z:\\home\\a") == .Some("/home/a") && linux_path("\\\\?\\Z:\\home\\a b") == .Some("/home/a b") && linux_path("Z:\\") == .Some("/")
+    for other in ["C:\\users", "/home/a", "Z:", "z:\\a", ""] { assert linux_path(other) is .None }
+}
+
+test "the folders of a tool are turned, and one that is missing is refused" {
+    assert tool_args("record", ["--out", "run1", "--once", "--user-dir", "/u", "--cache-dir", "c/"], "/h")? == ["dev", "record", "--out", "Z:\\h\\run1", "--once", "--user-dir", "Z:\\u", "--cache-dir", "Z:\\h\\c\\"]
+    assert tool_args("finalize", ["sessions/42", "--out", "/o"], "/h")? == ["dev", "finalize", "Z:\\h\\sessions\\42", "--out", "Z:\\o"]
+    // What is none of these flags goes on as it is, and the recorder says what it thinks of it.
+    assert tool_args("detach", ["--out", "/o", "/p"], "/h")? == ["dev", "detach", "--out", "Z:\\o", "/p"]
+    let refused: Vec<Vec<str>> = [[], ["--once"], ["--out"], ["--out", "--once"], ["--out", ""], ["--out", "/o", "--cache-dir"]]
+    for args in refused {
+        let told = try tool_args("record", args, "/h")
+        assert told is .Err(refused) && refused.code == "dev.outRequired" && refused.kind == .Usage && refused.why == "Use dev record with --out DIR and a path for each folder."
+    }
+    assert (try tool_args("finalize", ["--out", "/o"], "/h")).is_err()
+}
+
+test "an answer is the last line that is one, with its paths as Linux writes them" {
+    let state = "{\"recorder\":\"running\",\"recording\":{\"session\":\"\\\\\\\\?\\\\Z:\\\\s\\\\1\"},\"settings\":{\"gameUserFolder\":\"C:\\\\u\",\"saveFolder\":\"Z:\\\\r\"},\"waiting\":[{\"folder\":\"Z:\\\\r\",\"session\":\"Z:\\\\s\\\\2\"},{\"folder\":null}]}"
+    let turned = "{\"recorder\":\"running\",\"recording\":{\"session\":\"/s/1\"},\"settings\":{\"gameUserFolder\":\"C:\\\\u\",\"saveFolder\":\"/r\"},\"waiting\":[{\"folder\":\"/r\",\"session\":\"/s/2\"},{\"folder\":null}]}"
+    let printed = "{\"command\":\"record stop\",\"ok\":true,\"schemaVersion\":3}\nnoise\n{\"command\":\"record status\",\"ok\":true,\"result\":$state,\"schemaVersion\":3}\r\n{\"command\":\"record status\",\"ok\":true}\n{\"command\":\"record status\",\"ok\":1,\"schemaVersion\":3}\n"
+    let .Some(answer) = last_answer(std.bytes.of_str(printed), "record status") else { assert false; return }
+    assert sys.json.text(answer) == "{\"command\":\"record status\",\"ok\":true,\"result\":$turned,\"schemaVersion\":3}"
+    // A failure shows the state among its details.
+    let failed = "{\"command\":\"record stop\",\"error\":{\"class\":\"failed\",\"code\":\"recorder.refused\",\"details\":$state,\"message\":\"m\"},\"ok\":false,\"schemaVersion\":3}"
+    let .Some(refusal) = last_answer(std.bytes.of_str(failed), "record stop") else { assert false; return }
+    assert sys.json.text(refusal) == "{\"command\":\"record stop\",\"error\":{\"class\":\"failed\",\"code\":\"recorder.refused\",\"details\":$turned,\"message\":\"m\"},\"ok\":false,\"schemaVersion\":3}"
+    for line in ["", "{", "[]", "{\"command\":\"record stop\",\"ok\":false,\"schemaVersion\":3}", "{\"command\":\"record stop\",\"error\":{\"code\":\"c\"},\"ok\":false,\"schemaVersion\":3}"] { assert last_answer(std.bytes.of_str(line), "record stop") is .None }
+}
+
+test "the recorder in the prefix takes only full paths" {
+    let (folder, user) = if std.os.target() is .Windows { ("Z:\\r", "Z:\\u") } else { ("/r", "/u") }
+    for (recordings, player, wanted) in [(folder.clone(), user.clone(), Option<Option<str>>.Some(.Some(user.clone()))), (folder.clone(), "u", .Some(.None)), ("r", user.clone(), .None)] {
+        let variables = std.sys.EnvMap.from([(RECORDINGS_VARIABLE.clone(), "$recordings"), (USER_VARIABLE.clone(), "$player")])?
+        let given = provide { std.sys.Env.Fixed(move variables) } { from_linux() }
+        match given {
+            .Some(linux) => assert linux.recordings == folder && wanted == .Some(linux.user.clone())
+            .None => assert wanted is .None
+        }
+    }
+    assert provide { std.sys.Env.Empty } { from_linux() } is .None
+    let folders = record.settings.SharedFolders { recordings: .Some("own"), user: .Some("own user"), ..record.settings.SharedFolders.new() }
+    let default = "usual"
+    (FromLinux { recordings: "given", user: .None }).lay_over(mut folders, mut default)
+    assert folders.recordings is .None && folders.user == .Some("own user") && default == "given"
+    (FromLinux { recordings: "given", user: .Some("player") }).lay_over(mut folders, mut default)
+    assert folders.user == .Some("player")
+}
+
+test "a command line names the tool, the file and the folders" {
+    let prefix = Prefix { data: "/s/compatdata/394360", steam: "/s", program: "/s/common/P/proton" }
+    let folders = sys.process.Folders.locate(.Xdg, { name => if name == "HOME" { .Some("/home/a") } else { .None } })
+    let launch = prefix.launch("/c/proton/f", .Commands, ["record", "status"])
+    launch.hand_over(Setup { user: .Some("/home/a/user"), ..Setup.new(folders) })?
+    assert launch.program == "/s/common/P/proton" && launch.args.len() == 4 && launch.args[0] == "runinprefix" && launch.args[3] == "status"
+    assert launch.args[1] == game.text.join_path("/c/proton/f", "battleplan.exe")
+    assert launch.set == [
+        ("STEAM_COMPAT_DATA_PATH", "/s/compatdata/394360"), ("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/s"), ("SteamAppId", "394360"), ("SteamGameId", "394360"), ("BATTLEPLAN_CLI_SHIM", "1"),
+        ("BATTLEPLAN_PROTON_RECORDINGS", windows_path(folders.captures()?, "")?), ("BATTLEPLAN_PROTON_USER", "Z:\\home\\a\\user"),
+    ]
+    let panel = prefix.launch("/c/proton/f", .Panel, [])
+    assert panel.args.len() == 2 && panel.args[1] == game.text.join_path("/c/proton/f", "battleplan-recorder.exe") && panel.set.len() == 4
+    assert panel.unset == ["BATTLEPLAN_RECORDER_DIR", "PROTON_LOG"]
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(game.text.parent_path(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+priv fn said_of(read: Result<Prefix, Refused>) -> str { match read { .Ok(prefix) => "${prefix.steam} ${prefix.program}", .Err(refused) => "${refused.code}: ${refused.why}" } }
+
+/// The two layouts of crates/app-shell/tests/integration/agent_cli.rs, and what else can be wrong with a prefix.
+test "a prefix is read in both layouts, and refused for what it lacks" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, sys.files.Native } {
+        let home = std.r#test.TempDir.with_prefix("prefix")?.keep()
+        let steam = "$home/snap/steam/common/.local/share/Steam"
+        let (tool, prefix) = ("$steam/steamapps/common/Proton test", "$steam/steamapps/compatdata/394360")
+        put("$tool/proton", "")?
+        put("$steam/steamapps/common/Hearts of Iron IV/hoi4.exe", "windows")?
+        std.sys.Fs.make_dir_all("$prefix/pfx/dosdevices")?
+        let variables = std.sys.EnvMap.from([("HOME", home.clone())])?
+        let said: Vec<str> = []
+        provide { std.sys.Env.Fixed(move variables) } {
+            said.push(said_of(try Prefix.read(prefix)))
+            let layouts = ["version\nfonts\n$tool/files/lib/\n$steam\n", "version\nfonts\n$tool/files/lib/\n$tool/files/lib64/\n$steam\n"]
+            for config in layouts {
+                put("$prefix/config_info", config)?
+                said.push(said_of(try Prefix.read(prefix)))
+            }
+            std.sys.Fs.symlink("/", "$prefix/pfx/dosdevices/z:")?
+            for config in layouts {
+                put("$prefix/config_info", config)?
+                said.push(said_of(try Prefix.read(prefix)))
+            }
+            // A folder that is no tool, another tool's libraries, a file that ends early, and other libraries than Proton's.
+            for config in ["v\nf\n$steam/steamapps/common/Hearts of Iron IV/files/lib/\n$steam\n", "v\nf\n$tool/files/lib/\n/other/files/lib64/\n$steam\n", "v\nf\n$tool/files/lib/\n", "v\nf\n$tool/dist/lib/\n$steam\n", ""] {
+                put("$prefix/config_info", config)?
+                said.push(said_of(try Prefix.read(prefix)))
+            }
+        }
+        std.sys.Fs.remove_tree(home)?
+        let mapping = "recorder.unreachable: This Proton prefix needs its standard Z: mapping to the Linux filesystem."
+        let unknown = "recorder.unreachable: Unrecognised Proton installation in $prefix/config_info. Start the game through Steam again."
+        let installed = " in the installed Steam tools. Start Hearts of Iron IV through Steam with Proton first."
+        let wanted: Vec<str> = [
+            "recorder.unconfigured: Start Hearts of Iron IV through Steam with Proton once to create its prefix."
+            mapping.clone(), mapping.clone(), "$steam $tool/proton", "$steam $tool/proton"
+            "recorder.unreachable: Cannot find $steam/steamapps/common/Hearts of Iron IV$installed", "recorder.unreachable: Cannot find $tool$installed"
+            unknown.clone(), unknown.clone(), unknown.clone()
+        ]
+        assert said.len() == wanted.len()
+        for i in 0..wanted.len() { assert said[i] == wanted[i] }
+    }
+}
+
+test "the three files are copied once, and again when one of them has changed" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
+        let home = std.r#test.TempDir.with_prefix("files")?.keep()
+        let (source, cache) = ("$home/app/proton", "$home/cache/battleplan")
+        let absent = try lay_out_files(source, cache)
+        for name in WINDOWS_FILES { put("$source/$name", "one $name")? }
+        let first = lay_out_files(source, cache)?
+        let again = lay_out_files(source, cache)?
+        let copied = std.sys.Fs.read_text("$first/collector.dll")?
+        let rights = std.sys.Fs.stat("$home/cache")?.mode & 0o777
+        // Somebody spoils a copy, replaces one by a link, and the note.
+        put("$first/collector.dll", "spoiled")?
+        std.sys.Fs.remove("$first/battleplan.exe")?
+        std.sys.Fs.symlink("$source/battleplan.exe", "$first/battleplan.exe")?
+        let mended = lay_out_files(source, cache)?
+        let (whole_again, own) = (std.sys.Fs.read_text("$first/collector.dll")?, std.sys.Fs.stat("$first/battleplan.exe")?.kind)
+        put("$cache/proton/last.txt", "../../app\n")?
+        let unnoted = lay_out_files(source, cache)?
+        // A new version. The old one stays, for a recorder that still runs.
+        put("$source/battleplan.exe", "two battleplan.exe")?
+        let second = lay_out_files(source, cache)?
+        let newer = std.sys.Fs.read_text("$second/battleplan.exe")?
+        let left = std.sys.Fs.list("$cache/proton")?.len()
+        let in_it = std.sys.Fs.list(first)?.len()
+        std.sys.Fs.remove_tree(home)?
+        assert absent is .Err(refused) && refused.why == "Cannot prepare the Proton recorder in $cache: $source/battleplan.exe: No such file or directory (os error 2)"
+        assert first.starts_with("$cache/proton/") && first.len() == cache.len() + 72 && again == first && mended == first && unnoted == first
+        assert copied == "one collector.dll" && whole_again == copied && own is .File && rights == 0o700
+        assert second != first && newer == "two battleplan.exe" && left == 3 && in_it == 3
+    }
+}
+
+/// A program in Proton's place that does what `body` says.
+priv fn made_up(folder: str, name: str, body: str) -> Launch needs { std.sys.Fs } fails { std.sys.IoError } {
+    let program = "$folder/$name"
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(program), .CreateNew, 0o755)?
+    let written = try std.sys.Fs.write_all(file, "#!/bin/sh\n$body\n")
+    std.sys.Fs.close_quiet(move file)
+    written?
+    Launch { program, args: ["runinprefix", "/f/battleplan.exe", "a b"], set: [("TOLD", "$folder/told"), ("KEPT", "new")], unset: ["PROTON_LOG"] }
+}
+priv fn said_by(answer: Result<std.json.Value, Refused>) -> str { match answer { .Ok(envelope) => sys.json.text(envelope), .Err(refused) => refused.why.clone() } }
+priv const GOOD: str = "{\"command\":\"record status\",\"ok\":true,\"result\":{\"recorder\":\"running\"},\"schemaVersion\":3}"
+
+test "a command runs to its end, and what went wrong is told" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("proton")?.keep()
+        let variables = std.sys.EnvMap.from([("PROTON_LOG", "1"), ("KEPT", "old"), ("OTHER", "stays")])?
+        let said: Vec<str> = []
+        provide { std.sys.Env.Fixed(move variables) } {
+            let good = made_up(folder, "good", "printf '%s\\n' \"$$@\" \"$$KEPT $$OTHER [$$PROTON_LOG]\" > \"$$TOLD\"\necho noise\nprintf '%s\\n' '$GOOD'\necho more")?
+            said.push(said_by(try answered(good, "record status")))
+            for (name, body) in [("silent", "echo ' why ' >&2\nexit 3"), ("late", "printf '%s\\n' '$GOOD'\nexit 1"), ("killed", "kill -9 $$$$")] {
+                let launch = made_up(folder, name, body)?
+                said.push(said_by(try answered(launch, "record status")))
+            }
+            said.push(said_by(try answered(Launch { program: "$folder/none", args: [], set: [], unset: [] }, "record status")))
+        }
+        let told = std.sys.Fs.read_text("$folder/told")?
+        std.sys.Fs.remove_tree(folder)?
+        assert told == "runinprefix\n/f/battleplan.exe\na b\nnew stays []\n"
+        let wanted: [str; 5] = [
+            GOOD
+            "Proton returned no recorder reply (exit status: 3). why"
+            "The Proton recorder exited unexpectedly (exit status: 1)."
+            "Proton returned no recorder reply (signal: 9 (SIGKILL)). "
+            "Cannot run Proton: No such file or directory (os error 2)"
+        ]
+        for i in 0..wanted.len() { assert said[i] == wanted[i] }
+    }
+}
+
+test "a tool's lines go on as they come, all but its answer" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("tool")?.keep()
+        let good = made_up(folder, "good", "echo one\nprintf '%s\\n' '$GOOD'\nprintf 'two'")?
+        let silent = made_up(folder, "silent", "echo one")?
+        let (first, second, printed) = provide { std.sys.Stdio.Capture } {
+            let first = said_by(try followed(good, "record status"))
+            let second = said_by(try followed(silent, "record status"))
+            (first, second, std.sys.Stdio.Capture.stdout_text()?)
+        }
+        std.sys.Fs.remove_tree(folder)?
+        assert first == GOOD && second == "Proton exited without a recorder reply (exit status: 0)." && printed == "one\ntwoone\n"
+    }
+}
+
+test "the window is opened by a program of its own" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("panel")?.keep()
+        let program = made_up(folder, "battleplan", "printf '%s' \"$$1 $$2\" > \"$$0.told\"\nmv \"$$0.told\" \"$$0.done\"")?.program.clone()
+        let relaunch = std.sys.command(program)
+        relaunch.args.push("--data")
+        open_panel(move relaunch)?
+        // It runs on its own, so its word may come later.
+        let told = ""
+        for _ in 0..500u32 {
+            told = std.sys.Fs.read_text("$program.done") ?? ""
+            if told != "" { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        }
+        let missing = try open_panel(std.sys.command("$folder/none"))
+        std.sys.Fs.remove_tree(folder)?
+        assert told == "--data --recorder"
+        assert missing is .Err(refused) && refused.why == "Cannot open BattlePlan Recorder: No such file or directory (os error 2)"
+    }
+}
