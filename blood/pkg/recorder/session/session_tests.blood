@@ -334,7 +334,7 @@ test "what map modes ask of the collector is found out once, and anew when a fil
         let folder = std.r#test.TempDir.with_prefix("battleplan-demand")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
-        for (path, text) in [("game/hoi4.exe", "no program"), ("game/common/ideas/a.txt", "ideas = { a = 1 }"), ("player/settings.txt", "language=\"l_english\"\n"), ("player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")] {
+        for (path, text) in [("game/hoi4.exe", "no program"), ("game/dlc/none.txt", ""), ("player/settings.txt", "language=\"l_english\"\n"), ("player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")] {
             std.sys.Fs.make_dir_all("$root/${game.text.parent_path(path) ?? ""}")?
             std.sys.Fs.write("$root/$path", std.bytes.of_str(text))?
         }
