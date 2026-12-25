@@ -38,7 +38,7 @@ pub struct Setup {
     /// Whose settings these are: the program's own folders, or those below `--data`. The old `content.json` and the usual folder of the
     /// recordings are looked for there.
     pub folders: sys.process.Folders
-    /// The program's own folders, whoever asks: the three Windows files are kept in its cache.
+    /// The program's own folders, whoever asks: the Windows files are kept in its cache.
     pub own: sys.process.Folders
 }
 /// Nothing chosen, for a program that `main` gave these folders.

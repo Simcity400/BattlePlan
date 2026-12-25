@@ -47,7 +47,7 @@ test "every call of the recorder under Proton compiles" {
             let exit = record.settings.Exit.new()
             let used = try folders_in_use(store, exit)
             exit.close()
-            assert used is .Ok(_) && WINDOWS_FILES.len() == 3
+            assert used is .Ok(_) && WINDOWS_FILES.len() == 5
         }
     }
 }

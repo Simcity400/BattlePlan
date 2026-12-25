@@ -1,10 +1,10 @@
-/// The three Windows files, copied to where they can be started.
+/// The Windows files, copied to where they can be started.
 namespace recorder.proton
 
 /// Beside the folders of the copies: which of them holds the files of last time, and by what both sides are known again.
 priv const NOTE: str = "last.txt"
 
-/// Copies the three files from `source` into a folder of `cache` that is named after what is in them, and gives that folder. They can't be
+/// Copies the Windows files from `source` into a folder of `cache` that is named after what is in them, and gives that folder. They can't be
 /// started where they lie: an AppImage takes its files away when it ends, and the recorder goes on. Files that are there already and whole
 /// are left alone, so only a new version is copied.
 ///
@@ -51,7 +51,7 @@ priv fn kept_folder(root: str, sources: str) -> Option<str> needs { std.sys.Fs }
 }
 priv fn note_text(name: str, sources: str, copies: str) -> str { "$name\n$sources$copies" }
 
-/// A line for each of the three files in a folder: its size, when it was written and when anything about it changed. Nothing when one is
+/// A line for each of the Windows files in a folder: its size, when it was written and when anything about it changed. Nothing when one is
 /// missing or no file. Behind a link the file counts only where links are `followed`.
 priv fn stamps_of(folder: str, followed: bool) -> Option<str> needs { std.sys.Fs } {
     let stamps = ""

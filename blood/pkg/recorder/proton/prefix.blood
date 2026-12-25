@@ -1,9 +1,10 @@
 /// The prefix, the files that are started in it, and the command line that starts them.
 namespace recorder.proton
 
-/// The three Windows files, in the folder `proton` beside BattlePlan's program. The packages lay them there.
+/// The Windows files, in the folder `proton` beside BattlePlan's program: the three of our own, and the two libraries that the programs are linked against and don't start without. The packages lay
+/// them there, and `tools/blood/packages.py check` holds this list against theirs. The first two are started.
 pub const FILES_FOLDER: str = "proton"
-pub const WINDOWS_FILES: [str; 3] = ["battleplan.exe", "battleplan-recorder.exe", "collector.dll"]
+pub const WINDOWS_FILES: [str; 5] = ["battleplan.exe", "battleplan-recorder.exe", "collector.dll", "SDL3.dll", "wgpu_native.dll"]
 
 /// Which of them is started.
 @derive(Copy, Eq)
