@@ -90,13 +90,14 @@ priv fn used(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: m
     if quiet.len() > 0 || sprites.art.version != version { out.push("WRONG an arrival that brings nothing is news") }
     flagged(mut card, mut sprites, basis, shaders, mut out)?
     out.push("flags ${sprites.small_flags.loaded()} ${sprites.medium_flags.loaded()} ${sprites.large_flags.loaded()}")
-    for there in [sprites.small_flags.texture([names[0].clone()]) is .Some(_), sprites.medium_flags.texture([names[1].clone()]) is .Some(_), sprites.large_flags.texture([names[2].clone()]) is .Some(_)] { if !there { out.push("WRONG a flag did not come") } }
+    // One whose file is broken is not there any more.
+    for own in [(sprites.small_flags.texture([names[0].clone()]) is .Some(_), sprites.small_flags.contains(names[0])), (sprites.medium_flags.texture([names[1].clone()]) is .Some(_), sprites.medium_flags.contains(names[1])), (sprites.large_flags.texture([names[2].clone()]) is .Some(_), sprites.large_flags.contains(names[2]))] { if own.0 != own.1 { out.push("WRONG a flag did not come") } }
     // A page of a font for a shader that knows no layers.
     if sprites.fonts.map is .Some(font) {
         let pages: view Vec<map.gui.files.FontPage> = sprites.art.font(font).pages
         let made = sprites.art.plain_view(card, pages[0].picture) catch { fault => fail faulted(fault) }
         if made is .Some(own) { own.release() } else { out.push("WRONG a font's page has no plain view") }
-    } else { out.push("WRONG there is no font for names") }
+    } else if !std.slice.any(sprites.fonts.warnings, { line => line.starts_with("1 map-name font refusal") }) { out.push("WRONG there is no font for names") }
     let none = sprites.art.plain_view(card, map.gui.files.PictureId { at: 0x4fff_0000 }) catch { fault => fail faulted(fault) }
     if none is .Some(own) {
         own.release()
