@@ -146,6 +146,28 @@ equipment.Human	0x40	0x40	recorder-linux/src/native/game.rs:628
 equipment.Human	0x70	0x70	recorder-linux/src/native/game.rs:635
 equipment.Human	0x94	0x94	recorder-linux/src/native/game.rs:636
 equipment.Human	0x98	0x98	recorder-linux/src/native/game.rs:634
+equipment.Operation	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:366
+equipment.OperationInstance	0x8	0x8	recorder-linux/src/native/game.rs:432
+equipment.OperationInstance	0x30	0x30	recorder-linux/src/native/game/intel/operations.rs:481
+equipment.OperationInstance	0x42	0x42	hoi4:0x22c2004
+equipment.OperationInstance	0x48	0x48	recorder-linux/src/native/game/intel/completions.rs:95
+equipment.OperationInstance	0x50	0x50	recorder-linux/src/native/game/intel/completions.rs:76
+equipment.OperationInstance	0x58	0x58	recorder-linux/src/native/game/intel/completions.rs:94
+equipment.OperationInstance	0x60	0x60	recorder-linux/src/native/game/intel/operations.rs:426
+equipment.OperationInstance	0x70	0x70	hoi4:0x22c2168
+equipment.OperationInstance	0x80	0x80	hoi4:0x22c2154
+equipment.OperationInstance	0xa0	0xa0	recorder-linux/src/native/game/intel/completions.rs:88
+equipment.OperationInstance	0xc0	0xc0	recorder-linux/src/native/game/intel/completions.rs:83
+equipment.OperationInstance	0xc1	0xc1	recorder-linux/src/native/game/intel/completions.rs:84
+equipment.OperationInstance	0xe0	0xe0	recorder-linux/src/native/game/intel/operations.rs:331
+equipment.OperationInstance	0xf8	0xf8	recorder-linux/src/native/game/intel/operations.rs:431
+equipment.OperationInstance	0x110	0x110	recorder-linux/src/native/game/intel/operations.rs:442
+equipment.OperationInstance	0x158	0x158	recorder-linux/src/native/game/intel/operations.rs:392
+equipment.OperationPhase	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:439
+equipment.OperationRequirement	0x8	0x8	recorder-linux/src/native/game/intel/operations.rs:399
+equipment.OperationRequirement	0x10	0x10	recorder-linux/src/native/game/intel/operations.rs:396
+equipment.OperationRequirement	0x18	0x18	recorder-linux/src/native/game/intel/operations.rs:406
+equipment.OperationRequirement.STRIDE	0x20	0x20	recorder-linux/src/native/game/intel/operations.rs:393
 equipment.ReferenceRegistry	0x10	0x8	engine-native/src/creference_registry.rs:356
 equipment.ReferenceRegistry	0x14	0xc	engine-native/src/creference_registry.rs:357
 equipment.ReferenceRegistry	0x18	0x10	engine-native/src/creference_registry.rs:358
@@ -154,6 +176,25 @@ events.Event	0x118	0x118	engine-decisions/src/border_effect_demand.rs:439
 events.Event	0x368	0x360	engine-decisions/src/border_effect_demand/linux.rs:43
 events.Event	0x41d	0x40d	engine-decisions/src/border_effect_demand/linux.rs:42
 events.EventOption	0x120	0x118	engine-decisions/src/border_effect_demand/linux.rs:45
+events.PeaceAction	0x8	0x8	recorder-linux/src/native/game/diplomacy/peace.rs:33
+events.PeaceAction	0x10	0x10	recorder-linux/src/native/game/diplomacy/peace.rs:34
+events.PeaceAction	0x30	0x30	recorder-linux/src/native/game/diplomacy/peace.rs:35
+events.PeaceAction	0x34	0x34	recorder-linux/src/native/game/diplomacy/peace.rs:36
+events.PeaceAction	0x38	0x38	recorder-linux/src/native/game/diplomacy/peace.rs:37
+events.PeaceAction	0x3c	0x3c	recorder-linux/src/native/game/diplomacy/peace.rs:38
+events.PeaceAction	0x40	0x40	recorder-linux/src/native/game/diplomacy/peace.rs:39
+events.PeaceAction	0x48	0x44	recorder-linux/src/native/game/diplomacy/peace.rs:40
+events.PeaceAction	0x4c	0x48	recorder-linux/src/native/game/diplomacy/peace.rs:41
+events.PeaceAction	0x50	0x4c	recorder-linux/src/native/game/diplomacy/peace.rs:42
+events.PeaceAction	0x58	0x50	recorder-linux/src/native/game/diplomacy/peace.rs:43
+events.PeaceParticipant	0x8	0x8	recorder-linux/src/native/game/diplomacy/peace.rs:53
+events.PeaceParticipant	0x18	0x18	recorder-linux/src/native/game/diplomacy/peace.rs:54
+events.PeaceParticipant	0x58	0x98	recorder-linux/src/native/game/diplomacy/peace.rs:56
+events.PeaceParticipant	0x60	0xa0	recorder-linux/src/native/game/diplomacy/peace.rs:57
+events.PeaceParticipant	0x148	0x188	recorder-linux/src/native/game/diplomacy/peace.rs:58
+events.PeaceTakeNavy	0x48	0x48	recorder-linux/src/native/game/diplomacy/peace.rs:44
+events.PeaceTakeNavy	0x50	0x50	recorder-linux/src/native/game/diplomacy/peace.rs:45
+events.TURN_ACTIONS_AT	0x10	0x10	recorder-linux/src/native/game/diplomacy/peace.rs:32
 intel.NetworkGraph	0x10	0x18	engine-intelligence/src/network_auxiliary.rs:150
 intel.NetworkGraph	0x18	0x20	engine-intelligence/src/network_auxiliary.rs:151
 land.ROUTE_MAP	0xf0	0xe8	engine-native-land/src/supply_route.rs:89
@@ -211,6 +252,15 @@ parts.GameDate	0x10	0x10	recorder-linux/src/native/game.rs:482
 parts.LandBorderWarCombatant	0x4c0	0x4b8	recorder-linux/src/native/game/cores/conflicts.rs:8
 parts.LandBorderWarCombatant	0x500	0x4f8	engine-decisions/src/border_effect_demand/linux.rs:5
 parts.LandBorderWarCombatant	0x520	0x518	engine-decisions/src/border_effect_demand/linux.rs:6
+parts.PeaceConference	0x8	0x8	recorder-linux/src/native/game/diplomacy/peace.rs:73
+parts.PeaceConference	0x60	0x58	recorder-linux/src/native/game/diplomacy/peace.rs:24
+parts.PeaceConference	0x78	0x70	recorder-linux/src/native/game/diplomacy/peace.rs:25
+parts.PeaceConference	0xd8	0xd0	recorder-linux/src/native/game/diplomacy/peace.rs:26
+parts.PeaceConference	0xdd	0xd5	hoi4:0xe88208
+parts.PeaceConference	0xf8	0xf0	recorder-linux/src/native/game/diplomacy/peace.rs:48
+parts.PeaceConference	0x128	0x120	recorder-linux/src/native/game/diplomacy/peace.rs:49
+parts.PeaceConference	0x140	0x138	recorder-linux/src/native/game/diplomacy/peace.rs:50
+parts.PeaceConference	0x158	0x150	recorder-linux/src/native/game/diplomacy/peace.rs:51
 parts.PeaceConference	0x1f8	0x298	recorder-linux/src/native/game/diplomacy/peace.rs:28
 parts.PoliticalStatus	0x20	0x20	recorder-linux/src/native/game/politics/power/government.rs:100
 parts.PoliticalStatus	0xa0	0xa0	recorder-linux/src/native/game/politics.rs:167
@@ -400,9 +450,12 @@ world.StrategicRegion	0x58	0x48	recorder-linux/src/native/game/feed.rs:39
 world.Theatre	0x48	0x48	engine-native-air/src/command_inputs/owners.rs:308
 object	parts.Country	country.Country
 object	country.DiplomacyStatus	parts.DiplomacyStatus
+object	events.PeaceAction.RATIO	events.PeaceTakeNavy
+object	events.PeaceAction.SHIP	events.PeaceTakeNavy
 object	world.StrategicRegion.TEMPLATE_	world.StrategicRegionTemplate
 ordered	country.Country
 ordered	country.RelationStatus
+ordered	equipment.OperationInstance
 ordered	parts.Convoys
 ordered	parts.DiplomacyStatus
 ordered	parts.LandBorderWarCombatant
