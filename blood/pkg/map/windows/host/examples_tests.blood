@@ -2,38 +2,46 @@
 /// the compiler looks into a signature only once somebody calls it. Read them as the way each kind of window is written.
 namespace map.windows.host
 
-/// Uses a value up that nobody made.
-priv fn swallow<T: ?Discard>(move own: T) {
-    assert false
-    swallow<T>(move own)
-}
+/// Uses a value up that nobody made. It never comes back, as nobody ever comes here.
+priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
 
 test "every signature of the host can be called as its example says" {
     if std.u64.black_box(0) == 1 {
-        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, shade.Com, wgpu.Calls, wgpu.Memory, sys.process.Native } {
-            let done = try every_example()
-            assert done is .Ok(_)
-        }
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+            every_example()
+        } }
     }
 }
 
 struct Bad { why: str }
-priv fn every_example() needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
+/// An answer that an example would look at. No `assert`: that is a way out on which hosts and panels would have to be closed.
+priv fn look_at(_answer: bool) {}
+priv fn every_example() needs { map.world.Loading, sys.maths.C64 } {
     let card: wgpu.Card = sys.missing()
     let passes: shade.Passes = sys.missing()
+    let made = try opened(mut card, sys.missing())
+    match move made {
+        .Ok(host) => {
+            let done = try with_host(host, mut card, passes)
+            look_at(done is .Ok(_))
+            host.close()
+        }
+        .Err(_) => ()
+    }
+    swallow(move card)
+    swallow(move passes)
+}
+priv fn with_host(host: Host, mut card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
     let texts: content.texts.localisation.Localisation = sys.missing()
-    let host = opened(mut card, sys.missing())?
     let given = host.given(texts, .None, 1.0)
     let refusal = RefusalWindow.new()
     let _ = refusal.show(given, "Event", no_window("EventWindow").why(), WindowView {}) catch { why => fail Bad { why: why.why() } }
     let form = Form.new(.Ended)
     designer(mut form, given)
     sea_window(mut form, given, sys.missing(), sys.missing(), sys.missing())
-    on_the_card(host, given, form, mut card, passes)?
-    of_the_map(form, given, sys.missing(), sys.missing())
-    host.close()
-    swallow(move card)
-    swallow(move passes)
+    on_the_card(host, given, mut form, mut card, passes)?
+    let batch: map.gui.sprites.Batch = sys.missing()
+    of_the_map(mut form, given, mut batch, sys.missing())
 }
 
 /// A7 or A5: the host of a campaign, and what windows ask for later.
@@ -44,27 +52,25 @@ priv fn opened(mut card: wgpu.Card, given: HostGiven) -> Host needs { map.world.
         fail Bad { why: "no interface" }
     } }
     let portrait: content.image.Texture = sys.missing()
-    let still = try host.hold(card, mut uploads, portrait)
+    let still: Option<Still> = try host.hold(card, mut uploads, portrait)
     let named: Vec<(str, content.image.Rgba)> = []
-    let flags = try host.name_flags(card, mut uploads, named)
+    let flags: Option<NamedFlags> = try host.name_flags(card, mut uploads, named)
     let sent = try uploads.send(mut card)
-    assert sent is .Ok(_)
-    if still is .Ok(own) { host.keep_only([own]) }
-    if move flags is .Ok(own) {
+    look_at(sent is .Ok(_))
+    if still is .Some(own) { host.keep_only([own]) }
+    if move flags is .Some(own) {
         let words = host.given(given.texts, .Some(own), 1.0)
-        assert words.pictures.flags is .Some(_)
+        look_at(words.pictures.flags is .Some(_))
         own.release(mut host)
     }
     let form = Form.new(.Ended)
-    let read = try host.read(given, card, form.take_wanted())
-    match move read {
-        .Ok(arrival) => {
-            let came = try host.arrive(move arrival, mut card)
-            assert came is .Ok(_)
-        }
-        .Err(_) => ()
-    }
-    assert host.bytes() > 0 && host.rules is .Ok(_) && host.warnings.is_empty()
+    let arrival = host.read(given, card, form.take_wanted()) catch { _ => {
+        host.close()
+        fail Bad { why: "not read" }
+    } }
+    let came: Option<()> = try host.arrive(move arrival, mut card)
+    look_at(came is .Some(_))
+    look_at(host.bytes() > 0 && host.rules is .Ok(_) && host.warnings.is_empty())
     host
 }
 
@@ -78,6 +84,8 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     form.sprite(given, "role", form.first_sprite(given, ["GFX_role_7", "GFX_role_unknown"]) ?? "GFX_role_unknown")
     form.sprite_or_hide(given, "flag", .Err("no country"))
     form.frame("role", 3)
+    form.flag(given, "flag", 7)
+    form.share(given, "bar", 0.4)
     form.hide("old_button")
     form.hide_all(["unused", "more"])
     form.change("ok_button") { mut own => own.enabled = .Some(false) }
@@ -96,9 +104,7 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     let count: u64 = 500
     let size = form.size_of(given, "stat_item") ?? [100, 20]
     let seen = form.list(given, "stats/list", .Uniform { size, count })
-    let names: Vec<str> = ["stat:${one.0}" for one in seen]
-    let asks: Vec<RowAsk> = []
-    for at in 0..seen.len() { asks.push(RowAsk { name: names[at], of: .Window("stat_item"), place: .At(seen[at].1) }) }
+    let asks: Vec<RowAsk> = [RowAsk { name: "stat:${one.0}", of: .Window("stat_item"), place: .At(one.1) } for one in seen]
     form.rows(given, "stats/list", asks) { at, mut row =>
         row.text(given, "name", "stat ${seen[at].0}")
         row.placeholder("icon", .None, "Armour", "GFX_armour", "not installed")
@@ -113,6 +119,7 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     form.tell(Told { title: .Some("Destroyer"), back: .Some(.Show("design")), is_edited: true })
     form.warn("a line")
     form.refuse("a reason")
+    form.wait()
     if form.element("title") is .None || form.scrolled("stats/list") < 0.0 { form.fail_with(.Failed("no title")) }
 }
 
@@ -152,7 +159,7 @@ priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.Windo
     let finished = try form.finish(given)
     if finished is .Ok(.New) {
         let shown = try panel.show(form, art)
-        assert shown is .Ok(_)
+        look_at(shown is .Ok(_))
     }
     let pointing = Pointing.new()
     let now: u64 = 5
@@ -163,28 +170,28 @@ priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.Windo
         let hit: Option<u64> = if over is .Some(_) { over } else { shown.region_at(art, [10.0, 12.0], true) }
         if hit is .Some(at) {
             let own: view Region = shown.regions[at]
-            if own.press is .Some(press) { assert Act.of(press.with(Modifiers {}).text()) != .Close }
-            if own.hover is .Some(hover) { assert hover.line() is .Some(_) }
+            if own.press is .Some(press) { look_at(Act.of(press.with(Modifiers {}).text()) != .Close) }
+            if own.hover is .Some(hover) { look_at(hover.line() is .Some(_)) }
         }
     }
     if pointing.tip() is .Some(tip) {
         let laid = try tips.show_tip(tip, art)
-        assert laid is .Ok(_) && pointing.tip_at()[0] >= 0.0
+        look_at(laid is .Ok(_) && pointing.tip_at()[0] >= 0.0)
     }
     let walk = map.gui.files.Walk.new()
     let alone = try host.tip(given, "words", mut walk)
-    if alone is .Ok(tip) { assert tip.place(map.gui.sprites.TooltipPosition { point: [5.0, 5.0] }, [1920.0, 1080.0], host.rules)[0] >= 0.0 }
-    assert pointing.tip_refusal() is .None && pointing.next_change(now) is .None && !pointing.waits()
+    if alone is .Ok(tip) { look_at(tip.place(map.gui.sprites.TooltipPosition { point: [5.0, 5.0] }, [1920.0, 1080.0], host.rules)[0] >= 0.0) }
+    look_at(pointing.tip_refusal() is .None && pointing.next_change(now) is .None && !pointing.waits())
 
     let ring = wgpu.Ring.new()
     let pieces: Vec<wgpu.Piece> = Vec.new_linear<wgpu.Piece>()
     let encoder = card.encoder()
     panel.follow(card, passes, art)
-    let filled = try panel.fill(card, passes, art, 1.5)
-    assert filled is .Ok(_)
+    let filled: Option<()> = try panel.fill(card, passes, art, 1.5)
+    look_at(filled is .Some(_))
     if !panel.is_sent() {
         let written = try panel.write(card, mut ring, mut pieces, mut encoder)
-        assert written is .Ok(_)
+        look_at(written is .Ok(_))
     }
     panel.draw_ahead(mut encoder)
     let target: wgpu.TextureView = sys.missing()
@@ -212,5 +219,5 @@ priv fn of_the_map(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     let painted = try form.paint(given, mut batch, PaintAt { view_: 1, id: 0, layer: map.gui.sprites.gui_layer(0, 0), origin: own.origin, zoom: own.zoom })
     assert painted is .Ok(_)
     form.settle()
-    assert form.is_active() || form.is_holding() || form.highlighted() is .Some(_) || form.absent().is_empty()
+    assert form.is_at([5.0, 5.0]) || form.is_active() || form.is_holding() || form.highlighted() is .Some(_) || form.absent().is_empty()
 }

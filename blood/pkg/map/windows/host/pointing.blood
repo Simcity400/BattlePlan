@@ -29,7 +29,7 @@ pub struct Tip {
     wrap: f32
     layout: map.gui.files.Layout
 }
-/// Lays a text out in it. 5 to 27 thousand cycles (1 to 6 us).
+/// Lays a text out in it: as a small window, 5 to 27 thousand cycles (1 to 6 us).
 pub fn Host.tip(host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, text: str, mut walk: map.gui.files.Walk) -> Tip fails { content.Refused } { sys.missing() }
 /// The left and upper edge of a tooltip. `at` says to what it belongs:
 ///
@@ -48,7 +48,7 @@ pub struct Pointing {
 }
 pub fn Pointing.new() -> Pointing { sys.missing() }
 /// Takes what the pointer does now. True: the picture is another one. The tooltip's text stays laid out while it is the same, also in another hour.
-/// The search for the region, and no memory, when nothing changes: under 1 us.
+/// When nothing changes it is the search for the region. Budget: 1 us, and no memory.
 pub fn Pointing.step(mut pointing: Pointing, host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Composition, pointer: PointerNow) -> bool { sys.missing() }
 pub fn Pointing.over(pointing: Pointing) -> Option<u64> { sys.missing() }
 pub fn Pointing.tip(pointing: Pointing) -> Option<view Tip> from { pointing } { sys.missing() }

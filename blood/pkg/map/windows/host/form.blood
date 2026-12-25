@@ -3,8 +3,9 @@
 /// The code writes the whole window each time, as if it were new. What it writes again costs a comparison; what it wrote the last time and does
 /// not write now goes back to what the files say. So nobody keeps track of what has changed, and nobody clears anything.
 ///
-/// Elements are named by the names in the files with `/` between them, `top_Window/Title`, in any case. An installed interface may lack one: then
-/// the call does nothing (`Form.absent`).
+/// Elements are named by the names in the files with `/` between them, `top_Window/Title`, in any case. The empty name is the window or the row
+/// itself, which can have a tooltip and a `press` also where nothing in it can be hit. An installed interface may lack an element: then the call
+/// does nothing (`Form.absent`).
 ///
 /// No call fails. The first reason why the window can't be shown is kept, the calls behind it do nothing, and `finish` tells it.
 namespace map.windows.host
@@ -44,10 +45,10 @@ pub struct Form {
 pub fn Form.new(motion: Motion) -> Form { sys.missing() }
 
 /// Begins to fill it in. Another `name` makes another window of it, as from events to news.
-/// The first time 56 to 464 thousand cycles (M11: 12 to 100 us), later none.
+/// The first time 11 to 464 thousand cycles (2 to 100 us), as large as the window is; later nearly none.
 pub fn Form.begin(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, view_: WindowView) needs { sys.maths.C } { sys.missing() }
 
-// The elements. Written before `lay`; in a row at any time. Each a search for the name and a comparison, some 0.1 us, no memory when equal.
+// The elements. Written before `lay`; in a row at any time. Each is a search for the name and a comparison. Budget: 0.1 us, and no memory when equal.
 
 pub fn Form.text(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: str) { sys.missing() }
 /// The words, or nothing at all where nobody knows them; then the reason is counted (`Form.refuse`).
@@ -68,6 +69,11 @@ pub fn Form.first_sprite(form: Form, given: map.gui.files.Given<map.gui.sprites.
 pub fn Form.frame(mut form: Form, path: str, frame: i32) { sys.missing() }
 /// One of the app's own pictures in the place of a sprite's. To lay one over the window: `Form.picture`.
 pub fn Form.still(mut form: Form, path: str, still: Still) { sys.missing() }
+/// The flag of a country of the hour, by its slot in `WindowFlags.countries`: in a shield, or in the place of a sprite. One that nobody knows hides the
+/// element, and the reason is counted.
+pub fn Form.flag(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, slot: u32) { sys.missing() }
+/// Fills a bar to a share from 0 to 1, in the steps of its sprite. In whole steps: `Control.progress`.
+pub fn Form.share(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, share: f32) { sys.missing() }
 pub fn Form.hide(mut form: Form, path: str) { sys.missing() }
 /// Hides every element of these names, wherever it lies.
 pub fn Form.hide_all(mut form: Form, names: [str]) { sys.missing() }
@@ -132,6 +138,8 @@ pub fn Form.warn(mut form: Form, line: str) { sys.missing() }
 pub fn Form.refuse(mut form: Form, why: str) { sys.missing() }
 /// The window can't be shown. The first reason counts.
 pub fn Form.fail_with(mut form: Form, why: Unshown) { sys.missing() }
+/// Something that its code makes itself is not there yet, such as the picture of a model: `finish` answers `.Waits`, so that the window appears whole.
+pub fn Form.wait(mut form: Form) { sys.missing() }
 
 // The end
 
@@ -143,7 +151,7 @@ pub enum Finish {
     /// Pictures or letters are not there yet: `take_wanted` has them all. `composition` is still the last whole one, or none.
     Waits
 }
-/// Ends the filling in. Compares a number for each row when nothing changed (under 1 us for 100 rows); else it makes the list of regions anew.
+/// Ends the filling in. When nothing changed it compares a number for each row, 70 cycles (100 rows: 2 us); else it makes the list of regions anew.
 pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Finish needs { sys.maths.C } fails { Unshown } { sys.missing() }
 /// What was asked for in vain since `begin`, all at once, for `Host.read`, or on the map for `Sprites.read_asked`.
 pub fn Form.take_wanted(mut form: Form) -> map.gui.sprites.Wanted { sys.missing() }

@@ -15,6 +15,9 @@
 ///
 /// Only `Host.open` and `Host.read` read files. All else works with what is in memory and borrows the host to read, so several windows can be
 /// filled side by side.
+///
+/// Costs in these files: cycles are what M11 and M12 measured for windows and sprites (parity/M11.toml, M12.toml; 4,500 are a microsecond), carried
+/// over to what the host asks of them. A budget is what a body has to keep to. Nothing of the host itself is measured yet.
 namespace map.windows.host
 
 /// The interface for which windows that stand by themselves are laid out, however large the app's window is.
@@ -31,6 +34,10 @@ pub enum Unshown {
 pub fn Unshown.why(own: Unshown) -> str { sys.missing() }
 /// The refusal of a window that the interface files don't declare.
 pub fn no_window(name: str) -> Unshown { sys.missing() }
+/// What a row names behind its prefix, `17` of `mio:17`. `what` is for the refusal: That row names no `what`.
+pub fn subject_of(subject: str, prefix: str, what: str) -> str fails { Unshown } { sys.missing() }
+/// How the game spells a token at the hour, out of `LexicalTokens` of the frame. None for 0 and for one that no row spells. A search.
+pub fn word_of(frame: record.derive.Frame, token: u32) -> Option<str> { sys.missing() }
 
 /// What the windows of one campaign are made of: the interface files at the size `VIEWPORT`, their pictures, letters and shaders on the card,
 /// and the game's tooltip. One for all windows of a campaign that stand by themselves. The map has its own, with other files (`Basis.interface`).

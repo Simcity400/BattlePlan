@@ -31,5 +31,5 @@ pub fn EventWindow.new() -> EventWindow { sys.missing() }
 ///     let window = EventWindow.new()                                  // when it is opened
 ///     match window.show(given, shown, view_)? { .New => panel.show(window.form, art)?, .Same => (), .Waits => ask(window.form.take_wanted()) }
 ///
-/// An event never changes, so this is called again only for another scale or when pictures came. Then under 10 us, the first time under 0.2 ms.
+/// An event never changes, so this is called again only for another scale or when pictures came. Budget: 0.2 ms the first time, 10 us later.
 pub fn EventWindow.show(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C } fails { map.windows.host.Unshown } { sys.missing() }

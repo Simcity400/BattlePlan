@@ -15,17 +15,17 @@ pub enum RowPlace {
 }
 
 /// Which window of the files a row is.
-@derive(Copy)
+@derive(Eq)
 pub enum RowOf {
-    Window(view str)
+    Window(str)
     /// The one that a drop-down of this window opens, by the drop-down's path.
-    DropDown(view str)
+    DropDown(str)
 }
 
-@derive(Copy)
+@derive(Eq)
 pub struct RowAsk {
     /// By this it is known the next time, so take one that stays with what it shows. Its regions are called `name/..`.
-    pub name: view str
+    pub name: str
     pub of: RowOf
     pub place: RowPlace = .Next
     /// Laid out in the room of its holder, and not of the whole interface.
@@ -37,12 +37,12 @@ pub struct RowAsk {
 /// Fills in rows, at the place `path`: a grid, a list, a named position, or any container, whose rows then lie above all that is in it.
 /// `fill` gets the number of the row and its form. Rows that are not asked for again go.
 ///
-///     let asks: Vec<RowAsk> = [RowAsk { name: names[at], of: .Window("event_option_entry") } for at in 0..names.len()]
+///     let asks: Vec<RowAsk> = [RowAsk { name: "option:$at", of: .Window("event_option_entry") } for at in 0..options.len()]
 ///     form.rows(given, "bottom_Window/options_grid", asks) { at, mut row =>
 ///         row.text(given, "Name", options[at])
 ///     }
 ///
-/// An unchanged row costs its writes and 70 cycles; another one 5 to 27 thousand cycles (1 to 6 us), a new one 11 to 56 thousand.
+/// An unchanged row costs its name, its writes and 70 cycles; another one 5 to 27 thousand cycles (1 to 6 us), a new one 11 to 56 thousand.
 pub fn Form.rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, asks: [RowAsk], fill: (u64, mut Form) -> ()) needs { sys.maths.C } { sys.missing() }
 /// One of them.
 pub fn Form.row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, ask: RowAsk, fill: (mut Form) -> ()) needs { sys.maths.C } { sys.missing() }
@@ -61,7 +61,7 @@ pub enum RowSizes {
 /// `WindowView.scroll` has it, or at its end. Only what it answers has to be filled in, however long the list is:
 ///
 ///     let seen = form.list(given, "policy_list_window/policy_list", .Uniform { size, count: policies.len() })
-///     let asks: Vec<RowAsk> = [RowAsk { name: names[one.0], of: .Window("policy_item"), place: .At(one.1) } for one in seen]
+///     let asks: Vec<RowAsk> = [RowAsk { name: "policy:${one.0}", of: .Window("policy_item"), place: .At(one.1) } for one in seen]
 ///
 /// As long as what is seen, a few microseconds; with `.Each` one addition for every row.
 pub fn Form.list(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, sizes: RowSizes) -> Vec<(u64, [i32; 2])> { sys.missing() }

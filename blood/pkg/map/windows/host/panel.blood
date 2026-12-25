@@ -12,14 +12,14 @@ namespace map.windows.host
 
 pub linear struct Panel { painter: map.gui.sprites.Painter, shown: u64, lit: Option<Light> }
 
-/// Makes the pipelines of the pictures that are there, some milliseconds the first time: not in the frame in which a window opens, but with the
-/// host. `format` is that of the picture it is drawn into.
+/// Makes pipelines for the shaders that are there. So not in the frame in which a window opens, but beside the pictures, with the host.
+/// `format` is that of the picture it is drawn into.
 pub fn Panel.open(card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, format: wgpu.TextureFormat) -> Panel needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
 pub fn Panel.close(move panel: Panel) needs { wgpu.Gpu } {
     let Panel { painter, .. } = move panel
     painter.close()
 }
-/// After `Host.arrive`: pipelines for what came. Milliseconds, only then.
+/// After `Host.arrive`: pipelines for what came. Otherwise nothing.
 pub fn Panel.follow(mut panel: Panel, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art) needs { wgpu.Gpu, sys.maths.C } { sys.missing() }
 
 /// Takes the form's last whole window over, only the rows that are others: 640 cycles for each of their sprites. The same one again costs nothing.

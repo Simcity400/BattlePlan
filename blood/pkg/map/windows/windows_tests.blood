@@ -18,7 +18,9 @@ priv fn every_window(given: map.windows.organisation.OrganisationGiven, details:
     let tables: u64 = if tab is .Ok(own) { own.reads().len() + own.text().len() } else { 0 }
     let second = try organisation.show(given, 17, view_) { design, equipment => if design.id == 0 { .Err("no design of $equipment") } else { .Ok(.Some(.Sprite("GFX_x"))) } }
     let policy = map.windows.organisation.policy_of(given.frame, details)
-    if policy is .Some(.Unspelled { token, .. }) { assert token > 0 }
+    if policy is .Some(.Unspelled { token, .. }) { assert map.windows.host.word_of(given.frame, token) is .None }
+    let named = try map.windows.host.subject_of("mio:17", map.windows.organisation.SUBJECT, "military industrial organisation")
+    assert named is .Ok(_)
     let files = map.windows.organisation.Organisations.read(sys.missing(), sys.missing(), sys.missing())
     assert files.traits is .Ok(_) && files.database is .Ok(_)
     assert first is .Ok(_) && second is .Ok(_)

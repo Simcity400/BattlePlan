@@ -27,6 +27,8 @@ pub struct Played { pub path: str, pub file: Vec<u8>, pub order: u64 }
 pub struct Clicked { pub path: str, pub rect: [f32; 4], pub order: u64 }
 pub fn Form.sounds(form: Form) -> [Played] from { form } { sys.missing() }
 pub fn Form.clicks(form: Form) -> [Clicked] from { form } { sys.missing() }
+/// Whether a point lies on the window or on anything that hangs out of it, so that the map below doesn't get it.
+pub fn Form.is_at(form: Form, at: [f32; 2]) -> bool { sys.missing() }
 /// Whether a button of it is held down, and which one the pointer is on.
 pub fn Form.is_holding(form: Form) -> bool { sys.missing() }
 pub fn Form.highlighted(form: Form) -> Option<str> { sys.missing() }
@@ -41,7 +43,7 @@ pub fn Form.scroll(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
 @derive(Copy)
 pub struct PaintAt { pub view_: u32, pub id: u64, pub layer: u64, pub origin: [i32; 2], pub zoom: Option<map.gui.sprites.Zoom> = .None }
 /// Paints the last whole window, between `batch.begin` and `batch.done`. One that stands or only moves is taken over from the last picture
-/// (140 cycles a sprite's window, M12); another one costs 640 cycles a sprite, and the batch then 1,800 a sprite on its way to the card.
+/// (140 cycles a window); another one costs 640 cycles a sprite, and the whole batch then 1,800 a sprite on its way to the card.
 pub fn Form.paint(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut batch: map.gui.sprites.Batch, at: PaintAt) needs { sys.maths.C } fails { map.gui.sprites.Lacking } { sys.missing() }
 
 /// Where a window goes. Pixels of the interface over the map.
