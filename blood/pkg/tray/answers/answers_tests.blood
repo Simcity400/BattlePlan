@@ -38,13 +38,13 @@ priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.sta
     fn launch(_resumes: bool) fails { tray.state.Fault } {}
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }
 }
-priv fn asks(line: str) -> str needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs } {
+priv fn asks(line: str) -> str needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let request = game.json.read(std.bytes.of_str(line)) ?? .Null
     sys.json.text(answer(request).envelope(game.json.text_at(request, "command") ?? ""))
 }
 
 test "a request that nobody knows, and one while nothing is recorded" {
-    provide { std.sys.Host } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
         assert asks("{\"command\":\"record fly\"}").contains("\"code\":\"command.unknown\"")
         assert asks("{\"command\":\"record stop\"}").contains("\"code\":\"recorder.notRecording\"")
         let late = asks("{\"command\":\"record start\",\"args\":{\"timeout\":1}}")
@@ -53,7 +53,7 @@ test "a request that nobody knows, and one while nothing is recorded" {
 }
 
 test "status names what can't be read" {
-    provide { std.sys.Host } { provide { Told(tray.state.Snapshot { phase: .Recording, hour: .Some(24), campaign: .Some(CAMPAIGN) }, 1, .None) } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot { phase: .Recording, hour: .Some(24), campaign: .Some(CAMPAIGN) }, 1, .None) } {
         let said = asks("{\"command\":\"record status\"}")
         assert said.contains("\"saveFolder\":null") && said.contains("\"unread\":[\"no\"]") && said.contains("\"state\":\"waiting\"") && said.contains("\"recorder\":\"running\"")
         assert said.contains("\"campaign\":\"$CAMPAIGN\"") && said.contains("\"hour\":24")
@@ -62,7 +62,7 @@ test "status names what can't be read" {
 
 test "a stop that ended otherwise is refused, and one of an old session too" {
     let live = tray.state.Snapshot { phase: .Recording, session_key: .Some(1) }
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { Told(live, 0, .Some(tray.state.Snapshot { phase: .Discarded })) } {
             assert asks("{\"command\":\"record stop\"}").contains("didn't save the recording")
             assert asks("{\"command\":\"record stop\",\"args\":{\"discard\":true}}").contains("\"discarded\":true")
@@ -72,7 +72,7 @@ test "a stop that ended otherwise is refused, and one of an old session too" {
 }
 
 test "hours that wait are finished by campaign, and a session with several of them is asked back" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { Told(tray.state.Snapshot {}, 2, .None) } {
             assert asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"/r/sessions/1\"}}").contains("2 recordings set aside are")
             assert asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"nobody\"}}").contains("Nothing set aside is")
@@ -83,7 +83,7 @@ test "hours that wait are finished by campaign, and a session with several of th
 }
 
 test "settings are changed all at once, and a wrong word changes none" {
-    provide { std.sys.Host } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
         let done = asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"autoSave\":\"on\"},\"campaign\":{\"$CAMPAIGN\":\"off, new-file\"}}}")
         assert done.contains("\"autoSave\":true") && done.contains("\"nextLoad\":\"newFile\"") && done.contains("\"record\":false") && done.contains("setting.unconfirmed")
         assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"autoSave\":\"maybe\"}}}").contains("autoSave is on or off")

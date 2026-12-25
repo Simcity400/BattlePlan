@@ -37,6 +37,8 @@ priv fn KnownName.is_current(known: KnownName, key: NameKey, now: u64) -> bool {
 struct Asked { folder: str, campaign: str, session: str, key: NameKey }
 /// The names of the list that somebody looks at. They go when nobody does any more, and with them the helper that knows the game's texts.
 struct Names {
+    /// A panel is there. A list that somebody asked for before it closed opens nothing any more.
+    priv has_panel: bool = false
     /// How often the list was opened, and whether it is open.
     priv visit: u64 = 0
     priv is_open: bool = false
@@ -59,15 +61,19 @@ priv fn Names.forget(mut names: Names) {
 }
 /// Somebody asks for the list. False: it is one from before, or the list is not open.
 fn Names.sees(mut names: Names, visit: u64, is_open: bool) -> bool {
-    if visit < names.visit || (visit == names.visit && !names.is_open && names.visit > 0) { return false }
+    if !names.has_panel || visit < names.visit || (visit == names.visit && !names.is_open && names.visit > 0) { return false }
     if visit > names.visit || !is_open { names.forget() }
     names.visit = visit
     names.is_open = is_open
     is_open
 }
+fn Names.is_looked_at(names: Names) -> bool { names.is_open }
+/// A panel has opened.
+fn Names.open(mut names: Names) { names.has_panel = true }
 /// The panel is gone, and the next one counts its visits anew.
 fn Names.close(mut names: Names) {
     names.forget()
+    names.has_panel = false
     names.visit = 0
     names.is_open = false
 }

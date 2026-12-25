@@ -129,8 +129,8 @@ priv fn new_panel(move looks: Looks, move stage: Stage, native: Option<window.Na
 }
 /// How wide the texture of the letters is, as in the app's windows.
 priv const LETTERS_SIDE: u32 = 2048
-/// Behind `Told.Opened`, before the window is shown. The card is the one with the lowest power, as in the Rust app. 60 to 300 ms, most of it the driver's; the panel at the icon is made
-/// when the program starts, so nobody waits for that.
+/// Behind `Told.Opened`, before the window is shown. On Windows the processor draws it, as in the Rust app, elsewhere the card with the lowest power. 60 to 300 ms, most of it the
+/// system's; the panel at the icon is made when the program starts, so nobody waits for that.
 pub fn PanelWindow.open(native: window.Native, shape: window.Shape, move looks: Looks) -> PanelWindow needs { Painting } fails { wgpu.CardFault } {
     let stage = Stage.open(native)?
     new_panel(move looks, move stage, .Some(native), shape.size, shape.scale, 0)
@@ -159,14 +159,16 @@ pub fn PanelWindow.take_fonts(mut panel: PanelWindow, fonts: glyph.InstalledFont
 
 /// The next turn gets another model than the ones before. What it shows is known by the model's own count of changes, and that begins anew with each.
 pub fn PanelWindow.gets_another(mut panel: PanelWindow) {
+    // The second of two quick clicks on Close may have come when the panel was gone already: it isn't meant for this one.
+    panel.events = []
     panel.is_stale = true
     panel.told_edition = std.u64.MAX
     panel.list = widget.core.PageScroll {}
     panel.whole = widget.core.PageScroll {}
 }
 
-/// A flag that snapshots and lists name by its number. One that nobody has added is drawn as missing. Fitting it to its place, once for each size: 50 us. One that neither the
-/// snapshot nor the list names any more goes by itself. Add it before the model names it.
+/// A flag that snapshots and lists name by its number. One that nobody has added is drawn as missing. Fitting it to its place, once for each size: 50 us. Add it before the model names
+/// it, once: it stays for as long as the panel does.
 pub fn PanelWindow.add_flag(mut panel: PanelWindow, move flag: tray.state.Flag) {
     if panel.known.contains(flag.id) { return }
     panel.known.push(flag.id)
@@ -356,10 +358,9 @@ priv fn PanelWindow.tell_apart(mut panel: PanelWindow, model: Model) {
     panel.told_edition = model.edition
     panel.telling = []
     if !(model.view is .Recordings) { return }
-    let paths: Vec<str> = []
-    if model.recordings is .Some(list) { for row in list.saved { paths.push(row.path.clone()) } }
-    panel.telling = telling_folders(paths)
+    if model.list() is .Some(list) { panel.telling = telling_folders(paths_of(list.saved)) }
 }
+priv fn paths_of(rows: [tray.state.Saved]) -> Vec<str> { [row.path.clone() for row in rows] }
 /// Lays the panel out if it would look different, or if something is to have the keyboard. `turns`: also when only a sign in it turns.
 priv fn PanelWindow.lay_out(mut panel: PanelWindow, mut model: Model, now: Now, turns: bool) needs { Painting } {
     // A place gets the keyboard once it is there, and its ring is seen in the page after that.
@@ -434,32 +435,37 @@ priv fn Page.draw_tip(mut p: Page, at: At, mut letters: draw.shapes.Letters, key
 }
 priv const TIP_EDGE: f32 = 4.0f32
 
-/// The flags that nothing names any more go, with their pictures.
+/// The pictures of flags that nothing names any more go from the card. Their pixels stay, as in the Rust app: a campaign that is loaded again names its flag again, and nobody brings that a
+/// second time.
 priv fn PanelWindow.forget_flags(mut panel: PanelWindow, model: Model) needs { wgpu.Gpu } {
     if panel.told_edition == model.edition || panel.flags.is_empty() { return }
-    let named: Vec<tray.state.FlagId> = []
+    let .Some(list) = model.list() else { return }
+    let named = flags_in(list)
     if model.snapshot.flag is .Some(own) { named.push(own) }
-    if model.recordings is .Some(list) {
-        for row in list.saved { if row.flag is .Some(own) { named.push(own) } }
-        for row in list.unsaved { if row.flag is .Some(own) { named.push(own) } }
-    } else { return }
-    if panel.known.all({ own => named.contains(own) }) { return }
-    panel.flags.retain({ flag => named.contains(flag.id) })
-    panel.known.retain({ own => named.contains(own) })
     for i in 0..panel.stages.len() { panel.stages[i].keep_flags(named) }
+}
+priv fn flags_in(list: tray.state.Recordings) -> Vec<tray.state.FlagId> {
+    let named: Vec<tray.state.FlagId> = []
+    for row in list.saved { if row.flag is .Some(own) { named.push(own) } }
+    for row in list.unsaved { if row.flag is .Some(own) { named.push(own) } }
+    named
 }
 
 /// Shows what was laid out, if the window doesn't yet, and what turns.
 priv fn PanelWindow.show(mut panel: PanelWindow, now: Now) needs { Painting } fails { wgpu.CardFault } {
-    if !panel.is_unseen && panel.page.spinners.is_empty() { return }
+    if !panel.is_unseen && !panel.has_spinners() { return }
     let done = try panel.draw(now)
     if done is .Err(fault) {
         if !fault.lost { fail fault.clone() }
         panel.open_again()?
-        panel.draw(now)?
+        let is_shown = panel.draw(now)?
+        panel.is_unseen = !is_shown
+        return
     }
-    panel.is_unseen = false
+    if done is .Ok(is_shown) { panel.is_unseen = !is_shown }
 }
+/// Whether something turns by itself. For whoever wants less motion it stands still, and then nothing is drawn again for it.
+priv fn PanelWindow.has_spinners(panel: PanelWindow) -> bool { !panel.looks.is_reduced && !panel.page.spinners.is_empty() }
 /// Another card after one was lost. Everything on it begins anew.
 priv fn PanelWindow.open_again(mut panel: PanelWindow) needs { Painting } fails { wgpu.CardFault } {
     let .Some(native) = panel.native else { fail wgpu.CardFault { why: "The graphics card was lost" } }
@@ -468,7 +474,8 @@ priv fn PanelWindow.open_again(mut panel: PanelWindow) needs { Painting } fails 
     let stage = Stage.open(native)?
     panel.stages.push_linear(move stage)
 }
-priv fn PanelWindow.draw(mut panel: PanelWindow, now: Now) needs { Painting } fails { wgpu.CardFault } {
+/// False: it has to be drawn once more.
+priv fn PanelWindow.draw(mut panel: PanelWindow, now: Now) -> bool needs { Painting } fails { wgpu.CardFault } {
     if panel.stages.is_empty() { panel.open_again()? }
     let light = panel.page.light
     let look = ui.controls.Look { c: panel.looks.chrome, frame: panel.looks.frame, tokens: panel.looks.tokens, drawings: panel.drawings, scale: panel.scale, reduced: panel.looks.is_reduced }
@@ -482,15 +489,16 @@ priv fn PanelWindow.draw(mut panel: PanelWindow, now: Now) needs { Painting } fa
     panel.stages[stage].fit(panel.size)?
     panel.stages[stage].take_sign(light, panel.scale, !(panel.looks.mode is .Dark))?
     for own in panel.page.pictures { panel.stages[stage].take_flag(panel.flags, own)? }
-    let is_drawn = panel.stages[stage].draw(mut panel.letters, panel.painted, above, look.ink(look.c.overlay_ground))?
+    let drawn = panel.stages[stage].draw(mut panel.letters, panel.painted, above, look.ink(look.c.overlay_ground))?
     // The letters' texture began anew in between: the next turn brings everything again.
-    if !is_drawn { panel.is_stale = true }
+    if drawn == .Outdated { panel.is_stale = true }
+    drawn == .Shown
 }
 
 /// When something looks different by itself.
 priv fn PanelWindow.due(panel: PanelWindow, model: Model, now: Now) -> Option<f64> {
     let soon: Option<f64> = panel.router.due(now.seconds)
-    let moves = panel.is_stale || panel.page.is_turning || !panel.page.spinners.is_empty() || panel.list.is_moving() || panel.whole.is_moving() || panel.bar.is_moving()
+    let moves = panel.is_stale || panel.is_unseen || panel.page.is_turning || panel.has_spinners() || panel.list.is_moving() || panel.whole.is_moving() || panel.bar.is_moving()
     if moves { return .Some(LEAST_PICTURE_TIME) }
     for own in panel.page.tips {
         if panel.tips.since(own.0, panel.popups) is .Some(since) { if now.seconds - since < TIP_AFTER { soon = sooner(soon, since + TIP_AFTER - now.seconds) } }

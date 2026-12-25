@@ -223,15 +223,17 @@ fn Front.open(mut front: Front, icon: Option<window.Area>, is_compact: bool, act
             if activates { out.asks.push(.ToFront(PANEL)) }
             return
         }
-        // It waited for an answer, out of sight.
+        // It waited for an answer, out of sight, or it comes up at this moment: whoever asked first for the keyboard still gets it.
         front.showing.is_closing = false
-        front.reveal = .Some(Reveal { activates, until: now + LONGEST_REVEAL })
+        let was_asked = if front.reveal is .Some(own) { own.activates } else { false }
+        front.reveal = .Some(Reveal { activates: activates || was_asked, until: now + LONGEST_REVEAL })
         return
     }
     let at = if icon.is_some() { icon } else { window.tray.icon_area() }
     if front.panels.is_empty() {
         front.showing.icon = at
-        front.wants = .Some((is_compact, activates))
+        let (was_compact, was_asked) = front.wants ?? (is_compact, false)
+        front.wants = .Some((is_compact && was_compact, activates || was_asked))
         front.ask_window(mut out)
         return
     }
@@ -250,7 +252,8 @@ fn Front.open(mut front: Front, icon: Option<window.Area>, is_compact: bool, act
 }
 /// It opens by itself, without taking the keyboard from the game.
 priv fn Front.open_for_alert(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
-    if front.is_visible && !front.shown.is_empty() { return }
+    // It is there, or on its way: somebody may have opened it himself, and then it doesn't close by itself either.
+    if front.wants.is_some() || (!front.shown.is_empty() && (front.is_visible || front.reveal.is_some())) { return }
     if front.latest.phase is .Saved && !front.kept.is_empty() { front.kept[0].model.view = .Main }
     front.open(.None, false, false, now, mut out)
     front.alerts.opened()
@@ -277,6 +280,8 @@ priv fn Front.hide_window(mut front: Front, mut out: Out) {
     if front.is_visible { out.asks.push(.Hide(PANEL)) }
     front.is_visible = false
     front.reveal = .None
+    // Nothing moves out of sight. A time that is over would keep this task awake for as long as it waits for an answer.
+    front.again_at = .None
 }
 
 /// Closes it, or takes it out of sight until its last change is answered.
@@ -290,7 +295,6 @@ priv fn Front.retire(mut front: Front, keeps: bool, now: u64, mut out: Out) need
     let gone = std.mem.replace(mut front.shown, [])
     let was_dismissed = front.showing.retire(now)
     front.hide_window(mut out)
-    front.again_at = .None
     if keeps { front.kept = move gone }
     Hub.panel_closed(front.showing.panel, was_dismissed)
 }

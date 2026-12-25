@@ -89,14 +89,18 @@ pub fn Course.request(mut course: Course) -> bool {
     course.given_up = .None
     true
 }
-/// Whether somebody asked for a recording since the last time.
-pub fn Course.take_request(mut course: Course) -> bool { std.mem.replace(mut course.is_requested, false) }
+/// Whether somebody asked for a recording since the last time. What comes of it is told by `may_begin`, `fails` or `idle`, whichever is called next.
+pub fn Course.take_request(mut course: Course) -> bool {
+    let is_asked = std.mem.replace(mut course.is_requested, false)
+    course.is_heard = course.is_heard || is_asked
+    is_asked
+}
 /// Whether somebody gave up since the last time.
 pub fn Course.take_given_up(mut course: Course) -> Option<GivenUp> { std.mem.replace(mut course.given_up, .None) }
 /// What came of `request`: true, a campaign is being recorded; false, it failed; nothing while neither is so.
 pub fn Course.has_begun(course: Course) -> Option<bool> {
     if course.live_session().is_some() && course.shown.session.is_some() { return .Some(true) }
-    if !course.is_requested && !course.is_capturing && course.shown.problem.is_some() { return .Some(false) }
+    if !course.is_requested && !course.is_heard && !course.is_capturing && course.shown.problem.is_some() { return .Some(false) }
     .None
 }
 

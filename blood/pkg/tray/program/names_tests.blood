@@ -5,6 +5,7 @@ priv fn a_row(campaign: str, user: str) -> Asked { Asked { folder: "/r", campaig
 
 test "a name is worked out once, and one that lacks something is asked for after a while" {
     let names = Names {}
+    names.open()
     assert names.sees(1, true)
     let (first, begins) = names.take([a_row("a", "u")], .Some("u"), .None, 0)
     assert first == [Option<str>.None] && begins
@@ -22,11 +23,15 @@ test "a name is worked out once, and one that lacks something is asked for after
 
 test "names of a list that was closed don't count" {
     let names = Names {}
+    names.open()
     assert names.sees(1, true)
     let _ = names.take([a_row("a", "u")], .Some("u"), .None, 0)
     let .Some((generation, asked)) = names.next() else { assert false; return }
     names.close()
     assert !names.settle(generation, asked, [recorder.session.Named { name: .Some("GER"), retry: false }], 0)
+    // Asked before the panel closed, heard after it.
+    assert !names.sees(1, true)
+    names.open()
     assert names.sees(1, true) && !names.sees(0, true) && !names.sees(2, false) && !names.sees(2, true) && names.sees(3, true)
 }
 

@@ -15,14 +15,14 @@ priv struct SessionOf { stamp: Option<Stamp>, waiting: Vec<recorder.session.Wait
 struct Library { priv spans: std.BTreeMap<str, SpanOf>, priv sessions: std.BTreeMap<str, SessionOf>, priv folders: std.BTreeMap<str, FolderOf> }
 fn Library.new() -> Library { Library { spans: std.BTreeMap.new(), sessions: std.BTreeMap.new(), folders: std.BTreeMap.new() } }
 
-/// The first and the last hour that were saved. Opens the file's index and no hour of it.
+/// The first and the last hour that were saved; nothing for a file in which the game was never saved, as in the Rust app. Opens the file's index and no hour of it.
 fn span_of(path: str) -> Option<(i32, i32)> needs { record.file.Reading } {
     let read: Option<Option<(i32, i32)>> = try saved_span(path)
     read ?? .None
 }
 priv fn saved_span(path: str) -> Option<(i32, i32)> needs { record.file.Reading } fails { record.file.Refused } {
     let newest = record.session.Newest.of(path)?
-    let place = newest.saved ?? newest.revision
+    let .Some(place) = newest.saved else { return .None }
     let container = record.file.Container.open_until(path, place.length)?
     defer container.close()
     let span: Option<(i32, i32)> = .None

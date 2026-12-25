@@ -283,6 +283,8 @@ pub fn Model.new(move snapshot: tray.state.Snapshot, can: Can, is_compact: bool,
     if updates is .Some(.Err(why)) { model.updates_unread = .Some(why.clone()) }
     model
 }
+/// The list to look at, without a copy of all its rows: `model.recordings is .Some(list)` makes one.
+fn Model.list(model: Model) -> Option<view tray.state.Recordings> from { model } { if model.recordings is .Some(list) { Option<view tray.state.Recordings>.Some(list) } else { Option<view tray.state.Recordings>.None } }
 /// What a panel asks for when it opens.
 pub fn Model.first(model: Model) -> Vec<Effect> { [.Run(model.read_settings())] }
 priv fn Model.read_settings(model: Model) -> Work { .ReadSettings { asked: model.queue.started } }

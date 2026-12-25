@@ -14,6 +14,8 @@ priv fn Held.running(held: Held) -> (Running, std.BTreeMap<str, tray.state.FlagI
 /// `visit` and `is_open` as in `tray.state.Recorder.recordings`. The first time each recording is opened, afterwards only those that have changed.
 fn Held.recordings(held: Held, visit: u64, is_open: bool) -> tray.state.Recordings needs { Outside } {
     let is_seen = held.names.with { mut names => names.sees(visit, is_open) }
+    // Nobody looks at the list any more: the task that knows the game's texts lets go of them.
+    if !is_seen { held.names_wanted.release(1) }
     let shelves = held.places.shelves(held.exit)
     let (running, flags) = held.running()
     let list = tray.state.Recordings {}
@@ -64,8 +66,9 @@ fn Held.name_recordings(held: Held) needs { Outside } {
         if held.is_over.load(.Acquire) { break }
         let next = held.names.with { mut names => names.next() }
         let .Some((own, asked)) = next else {
-            // The list was closed.
-            helpers = closed_names(move helpers)
+            // The list was closed, or it was asked for twice before this task came to look.
+            let is_looked_at = held.names.with { mut names => names.is_looked_at() }
+            if !is_looked_at { helpers = closed_names(move helpers) }
             continue
         }
         if own != generation { helpers = closed_names(move helpers) }

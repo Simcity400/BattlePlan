@@ -38,6 +38,8 @@ struct After {
     is_rerouted: bool = false
     /// Somebody asked for this campaign, and it goes on in another folder.
     handover: Option<str> = .None
+    /// Nothing may begin, because an update is being installed or the program ends: it is looked again after a while, not at once and over and over.
+    is_put_off: bool = false
 }
 fn After.failed(failed: recorder.session.Failed) -> After { After { tries_again: failed.tries_again(), is_held: true } }
 /// `was_stopped`: somebody asked for the end.
@@ -237,7 +239,7 @@ priv fn Held.look_at(held: Held, mut watch: Watch, own: publish.games.GameProces
     if watch.hold.is_none() && !watch.is_rerouted && (is_wanted_now || is_automatic) {
         let after = held.capture(own, shelves, is_wanted_now, loaded, if watch.probes.is_empty() { Option<view recorder.session.Probe>.None } else { .Some(watch.probes[0]) })
         held.weigh(mut watch, after, start, is_wanted_now, loaded, shelves)
-        return true
+        return !after.is_put_off
     }
     held.idle(mut watch, shelves, true, loaded, .None)
     false

@@ -42,6 +42,8 @@ pub struct Course {
     flags: std.BTreeMap<str, FlagId>
     // Of asked.blood.
     is_requested: bool = false
+    /// The wish was heard, and nobody knows yet what comes of it: a failure from before that still stands is not the answer.
+    is_heard: bool = false
     /// Somebody gave up trying, and what was loaded then.
     given_up: Option<GivenUp> = .None
     /// The question whose yes ends the program too.
@@ -105,6 +107,7 @@ pub fn Course.shown_result(course: Course) -> Option<(str, str)> {
 /// A result (saved, discarded) stays until somebody has seen it (`seen`).
 pub fn Course.idle(mut course: Course, now: Idle) {
     let before = course.shown.clone()
+    course.is_heard = false
     course.is_game_running = now.is_game_running
     course.loaded = if now.loaded is .Some(loaded) { .Some(loaded.at.clone()) } else { .None }
     if course.is_result { course.follow_result(now) } else { course.show_idle(now) }
@@ -162,17 +165,20 @@ pub fn Course.may_begin(mut course: Course) -> bool {
     let before = course.shown.clone()
     course.is_capturing = course.given_up.is_none()
     course.is_requested = false
+    course.is_heard = false
+    // Whoever gives up from here on is heard, also before `begins`.
+    course.is_ending = false
     course.publish(before)
     course.is_capturing
 }
 /// The last thing before `record`. `loaded`: what the game has loaded. `opening`: the same, unless the game is at its main menu.
 pub fn Course.begins(mut course: Course, loaded: Option<recorder.session.CampaignLoad>, opening: Option<recorder.session.LoadedCampaign>, file: Option<FileNow>, is_automatic: bool) {
     let before = course.shown.clone()
+    if !course.is_capturing { course.is_ending = false }
     course.is_capturing = true
     course.is_game_running = true
     course.is_result = false
     course.is_started = false
-    course.is_ending = false
     if !course.is_trying { course.sticky = .None }
     course.loaded = loaded.clone()
     course.is_seen = false
@@ -342,6 +348,7 @@ pub fn Course.goes_on_anew(mut course: Course, refused: recorder.session.NotCont
 pub fn Course.fails(mut course: Course, failed: recorder.session.Failed, has_started: bool) {
     let before = course.shown.clone()
     let was_shown = course.shown.phase
+    course.is_heard = false
     course.is_capturing = false
     course.places = .None
     course.set_aside = []

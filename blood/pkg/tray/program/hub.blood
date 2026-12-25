@@ -160,11 +160,20 @@ fn Held.blocked(held: Held) -> Option<str> {
 /// Setup asks the program to end.
 priv fn Held.close_for_update(held: Held) needs { std.sys.Clock } fails { update.Refused } {
     if held.exit.is_sealed() { return }
-    if held.blocked() is .Some(why) { fail update.Refused { why } }
-    held.known.with { mut known => known.course.leaves(); held.settle(mut known) }
+    if held.exit.count(.Install) > 0 { fail update.Refused { why: CLOSING_FOR_UPDATE } }
+    // Looked at and ended in one breath, so that no recording begins in between only to be cut short.
+    let why = held.known.with { mut known =>
+        let own = held.in_the_way(known)
+        if own.is_none() { known.course.leaves(); held.settle(mut known) }
+        own
+    }
+    if why is .Some(own) { fail update.Refused { why: own } }
     held.wake.release(1)
 }
 priv fn Held.install(held: Held, launch: update.install.Launch) needs { std.sys.Clock, update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
+    if held.exit.is_sealed() { fail update.Refused { why: QUITTING } }
+    // A recording that runs is told as such, and not as one that is being saved.
+    if held.blocked() is .Some(own) { fail update.Refused { why: own } }
     // From here on no recording begins, so what is asked next stays so.
     let receipt = held.exit.admit(.Install) catch { refused => fail update.Refused { why: if refused.kind is .Closed { QUITTING } else { SAVING_FOR_UPDATE } } }
     let why = held.known.with { mut known => held.in_the_way(known) }
@@ -335,7 +344,10 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     }
     fn ask_discard() { if held.known.with({ mut known => let answer = known.course.ask_discard(); held.settle(mut known); answer }) { held.tell(.Open { is_compact: true }) } }
     fn quit() { if held.known.with({ mut known => let answer = known.course.quit(); held.settle(mut known); answer }) { held.tell(.Open { is_compact: true }) } else { held.wake.release(1) } }
-    fn panel_opened() { held.known.with { mut known => known.course.panel_opened(); held.settle(mut known) } }
+    fn panel_opened() {
+        held.names.with { mut names => names.open() }
+        held.known.with { mut known => known.course.panel_opened(); held.settle(mut known) }
+    }
     fn prompt_seen(panel: u64, prompt: u64) { held.known.with { mut known => known.course.prompt_seen(panel, prompt) } }
     fn panel_dismisses(panel: u64, revision: u64) -> bool { held.known.with { mut known => known.course.panel_dismisses(panel, revision) } }
     fn panel_closed(panel: u64, was_dismissed: bool) {

@@ -359,7 +359,7 @@ priv fn Page.status(mut p: Page, at: At, mut letters: draw.shapes.Letters, name:
     }
     if p.is_on && fix is .Some(own) { if fixed(own, again) is .Some(act) { p.does.push((ui.controls.action_key(key), act)) } }
     p.boxes.push(KeptBox { key, details: kept, parts, words: notice.details.clone() ?? "" })
-    p.is_turning = p.is_turning || notice.tone is .Busy
+    p.is_turning = p.is_turning || (notice.tone is .Busy && !at.look.reduced)
 }
 /// More than any box can need. The page scrolls.
 priv const MOST_HEIGHT: f32 = 100000.0f32
@@ -551,10 +551,12 @@ priv fn Page.without_campaign(mut p: Page, at: At, mut letters: draw.shapes.Lett
         p.close_card(at, open)
         return
     }
-    let line = at.line(mut letters, if model.snapshot.is_automatic { "Auto Record On" } else { "Auto Record Off" }, QUIET)
+    let words = if model.snapshot.is_automatic { "Auto Record On" } else { "Auto Record Off" }
+    let line = at.line(mut letters, words, QUIET)
     let chip = draw.marks.Rect.from_size(p.left, p.y, line.width + 12.0, line.height + 4.0)
     p.s.add(.Box(draw.shapes.Box { rect: chip, corners: at.look.corners(at.look.c.chip_radius), fill: at.look.ink(.FillControl) }))
     p.words(at, line, chip.x0 + 6.0, chip.y0 + 2.0)
+    p.say_words(draw.marks.Key.of("auto record"), chip, words)
     p.y = chip.y1
 }
 /// The native game is started from here.
@@ -577,8 +579,11 @@ priv fn Page.question(mut p: Page, at: At, mut letters: draw.shapes.Letters) nee
     p.words(at, title, p.left, p.y)
     p.say_words(draw.marks.Key.of("question"), draw.marks.Rect.from_size(p.left, p.y, title.width, title.height), words)
     if !is_quitting {
-        let length = at.line(mut letters, session_length(model.snapshot.started_at, at.now.clock), QUIET)
-        p.words(at, length, p.left + title.width + at.gap(), p.y + to_32nd((title.height - length.height) / 2.0))
+        let told = session_length(model.snapshot.started_at, at.now.clock)
+        let length = at.line(mut letters, told, QUIET)
+        let place = draw.marks.Rect.from_size(p.left + title.width + at.gap(), p.y + to_32nd((title.height - length.height) / 2.0), length.width, length.height)
+        p.words(at, length, place.x0, place.y0)
+        p.say_words(draw.marks.Key.of("question").child("length"), place, told)
     }
     p.y += title.height
     if is_discarding {
@@ -720,7 +725,9 @@ priv fn Page.campaign(mut p: Page, at: At, mut letters: draw.shapes.Letters, mut
         let own = key.child(labels[i])
         let rect = faces.rect(i, .Regular, at.look, track)
         ui.controls.face(mut p.s, at.look, mut letters, rect, labels[i], value == next, p.live(at, own, true))
-        p.list(own, rect, true, .Some(.Change(tray.state.SettingsPatch { campaigns: [tray.state.CampaignPatch { campaign: campaign.clone(), next: .Some(value) }] })), ui.spoken.choice(labels[i], value == next, .Open))
+        // A press on the one that is chosen already changes nothing.
+        let change: Option<Act> = if value == next { .None } else { .Some(.Change(tray.state.SettingsPatch { campaigns: [tray.state.CampaignPatch { campaign: campaign.clone(), next: .Some(value) }] })) }
+        p.list(own, rect, true, change, ui.spoken.choice(labels[i], value == next, .Open))
         keys.push(own)
     }
     let chosen: u64 = if next is .Continue { 0 } else { 1 }
@@ -729,12 +736,14 @@ priv fn Page.campaign(mut p: Page, at: At, mut letters: draw.shapes.Letters, mut
 }
 /// The recordings that wait to be saved.
 priv fn Page.waiting(mut p: Page, at: At, mut letters: draw.shapes.Letters, mut is_first: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
-    let .Some(recordings) = at.model.recordings else { return }
-    if waiting_count(recordings.unsaved) == 0 { return }
+    if at.model.list() is .Some(held) { p.waiting_rows(at, mut letters, held.unsaved, mut is_first) }
+}
+priv fn Page.waiting_rows(mut p: Page, at: At, mut letters: draw.shapes.Letters, rows: [tray.state.Unsaved], mut is_first: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    if waiting_count(rows) == 0 { return }
     p.next(mut is_first)
     let open = p.group(at, mut letters, "Waiting To Save")
     let is_top = true
-    for row in recordings.unsaved {
+    for row in rows {
         if row.status is .Recording { continue }
         if !is_top { p.rule(at) }
         is_top = false
@@ -805,18 +814,20 @@ priv fn Page.footer(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs
     if model.can.updates && pill is .Some(own) {
         let update = key.child("update")
         let rect = draw.marks.Rect.from_size(to_32nd(right - size.hit), to_32nd(middle - size.hit / 2.0), size.hit, size.hit)
-        ui.controls.update_button(mut p.s, at.look, rect, own.sign, own.has_failed, at.now.seconds, p.live(at, update, own.is_on))
+        // An icon like the others with the marks of an update on it, not the round button of the first page.
+        ui.controls.icon_button(mut p.s, at.look, rect, size.glyph, own.sign.icon(), p.live(at, update, own.is_on))
+        ui.controls.update_marks(mut p.s, at.look, rect, own.sign, own.has_failed, at.now.seconds)
         let tip = own.tip.clone() ?? own.name.clone()
         p.list(update, rect, own.is_on, .Some(.UpdatePress), ui.spoken.button(own.name, if own.is_on { .Open } else { .Held(tip.clone()) }))
         p.tip(update, tip)
         p.takes(at, update, .Update)
-        p.is_turning = p.is_turning || own.sign is .Checking
+        p.is_turning = p.is_turning || (own.sign is .Checking && !at.look.reduced)
         right = rect.x0 - at.gap()
     }
     let settings = key.child("settings")
     right = p.icon(at, .Settings, "Settings", right, middle, settings, model.settings.is_some(), .View(.Settings)).x0 - at.gap()
     p.takes(at, settings, .Opens(.Settings))
-    let count: u64 = if model.recordings is .Some(list) { waiting_count(list.unsaved) } else { 0 }
+    let count: u64 = if model.list() is .Some(held) { waiting_count(held.unsaved) } else { 0 }
     let list = key.child("recordings")
     let rect = p.icon(at, .List, if count > 0 { "Recordings, $count Waiting To Save" } else { "Recordings" }, right, middle, list, true, .View(.Recordings))
     if count > 0 { ui.controls.badge(mut p.s, at.look, mut letters, rect, count) }
@@ -938,10 +949,12 @@ priv fn Page.recordings(mut p: Page, at: At, mut letters: draw.shapes.Letters) n
     let is_first = false
     p.failure(at, mut letters, mut is_first)
     p.y += BODY_GAP
-    let .Some(list) = model.recordings else {
-        if model.failure.is_none() { p.status(at, mut letters, "reading", tray.state.Notice.new(.Busy, "Reading Recordings"), .None, true) } else { p.y -= BODY_GAP }
-        return
-    }
+    if model.list() is .Some(held) { p.whole_list(at, mut letters, held) } else if model.failure.is_none() {
+        p.status(at, mut letters, "reading", tray.state.Notice.new(.Busy, "Reading Recordings"), .None, true)
+    } else { p.y -= BODY_GAP }
+}
+/// What waits, what could not be read and what is saved, in a part of the page that scrolls.
+priv fn Page.whole_list(mut p: Page, at: At, mut letters: draw.shapes.Letters, list: tray.state.Recordings) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
     let (top, around, most) = (p.y, p.s.clip, LIST_HEIGHT * at.grown)
     p.s.clip = draw.marks.Rect { x0: around.x0, y0: top.max(around.y0), x1: around.x1, y1: (top + most).min(around.y1) }
     p.y = top - at.scrolled
@@ -950,7 +963,7 @@ priv fn Page.recordings(mut p: Page, at: At, mut letters: draw.shapes.Letters) n
     p.waiting(at, mut letters, mut is_top)
     if list.unreadable is .Some(why) {
         p.next(mut is_top)
-        p.status(at, mut letters, "unreadable", list_unreadable(why), .Some(.Relist), !model.is_relisting)
+        p.status(at, mut letters, "unreadable", list_unreadable(why), .Some(.Relist), !at.model.is_relisting)
     }
     if !list.saved.is_empty() {
         p.next(mut is_top)
@@ -972,8 +985,12 @@ priv fn Page.no_recordings(mut p: Page, at: At, mut letters: draw.shapes.Letters
     let middle = (p.left + p.right) / 2.0
     let title = at.line(mut letters, "No Recordings Yet", at.name_face())
     p.words(at, title, to_32nd(middle - title.width / 2.0), p.y)
+    let heading = draw.marks.Rect.from_size(to_32nd(middle - title.width / 2.0), p.y, title.width, title.height)
     p.y += title.height
-    let .Some(shown) = at.model.settings else { return }
+    let .Some(shown) = at.model.settings else {
+        p.say_words(draw.marks.Key.of("no recordings"), heading, "No Recordings Yet")
+        return
+    }
     p.y += BODY_GAP
     let line = at.wrapped(mut letters, "Saved recordings appear here.", QUIET, p.right - p.left)
     let rect = draw.marks.Rect.from_size(to_32nd(middle - line.width / 2.0), p.y, line.width, line.height)

@@ -14,14 +14,19 @@ pub struct Around {
     pub coverage: Option<str> = .None
     pub missed_hours: Option<u64> = .None
 }
-/// What the recorder behind this says of itself now.
-priv fn around() -> Around needs { tray.state.Recorder } {
-    let out = Around { waiting: tray.state.Recorder.waiting() }
+/// The recorder's settings as they are now, or why they can't be read.
+priv fn with_settings(waiting: [tray.state.Waited]) -> Around needs { tray.state.Recorder } {
+    let out = Around { waiting: waiting.to_vec() }
     match (try tray.state.Recorder.settings()) {
         .Ok(shown) => out.settings = .Some(shown)
         .Err(fault) => out.unread.push("The recorder's settings could not be read: ${words_of(fault)}")
     }
     out
+}
+/// What the recorder behind this says of itself now.
+priv fn around() -> Around needs { tray.state.Recorder } {
+    let waiting = tray.state.Recorder.waiting()
+    with_settings(waiting)
 }
 
 priv fn of_text(text: Option<str>) -> std.json.Value { if text is .Some(own) { game.json.of_text(own) } else { .Null } }
@@ -102,7 +107,7 @@ priv fn refused(action: str, snapshot: tray.state.Snapshot) -> agent.Reply needs
 priv fn limit_of(args: std.json.Value, usual: f64) -> u64 { ((game.json.f64_at(args, "timeout") ?? usual).clamp(1.0, 3600.0) * SECOND.to_f64()).to_u64() }
 
 /// The answer to one request, `{ "command": "record stop", "args": { .. } }`. As long as the recorder takes: `timeout` of the request, at most an hour.
-pub fn answer(request: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs } {
+pub fn answer(request: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let args = game.json.copy_at(request, "args")
     let command = game.json.text_at(request, "command") ?? ""
     match command {
@@ -145,7 +150,7 @@ priv fn stop(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder } 
 }
 
 /// Saves or discards hours that wait, and waits until they are gone from the list.
-priv fn finish(args: std.json.Value) -> std.json.Value needs { tray.state.Recorder, std.sys.Clock } fails { agent.Failure } {
+priv fn finish(args: std.json.Value) -> std.json.Value needs { tray.state.Recorder, std.sys.Clock, std.tasks.Tasks } fails { agent.Failure } {
     let wanted = game.json.text_at(args, "waiting") ?? ""
     let discard = game.json.bool_at(args, "discard") ?? false
     let within = limit_of(args, 60.0)
@@ -168,7 +173,8 @@ priv fn finish(args: std.json.Value) -> std.json.Value needs { tray.state.Record
         if problem != before && problem is .Some(own) { if own.is_failure() { fail agent.Failure.failed(REFUSED, "BattlePlan Recorder didn't $what. ${sentence(own)}") } }
         if !is_held { break }
         if std.sys.Clock.now() >= until { fail agent.Failure.timeout("BattlePlan Recorder is still working on it after ${within / SECOND} seconds.").with_hint("`record status` says when it has gone.") }
-        std.sys.Clock.sleep(std.time.millis(LOOK_AGAIN))
+        // Without keeping a place of the pool: on a small computer the panel would stand still meanwhile.
+        let _ = try std.tasks.sleep(std.time.millis(LOOK_AGAIN))
     }
     game.json.object([("recorder", game.json.of_text("running")), ("discarded", game.json.of_bool(discard)), ("waiting", waited_rows(tray.state.Recorder.waiting()))])
 }
@@ -232,20 +238,23 @@ priv fn patch_of(args: std.json.Value) -> tray.state.SettingsPatch needs { std.s
 priv fn change(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Fs } fails { agent.Failure } {
     let patch = patch_of(args)?
     let nothing = tray.state.SettingsPatch {}
-    let has_changes = patch != nothing
-    // Without anything to change it only tells.
-    let done = if has_changes { try tray.state.Recorder.change(patch) } else { try tray.state.Recorder.settings() }
-    let shown = match move done {
-        .Ok(own) => own
-        .Err(fault) => fail faulted(if has_changes { "change its settings" } else { "read its settings" }, fault)
+    let now = Around {}
+    if patch == nothing {
+        // It only tells, also of settings that can't be read.
+        now = with_settings([])
+    } else {
+        let shown = tray.state.Recorder.change(patch) catch { fault => fail faulted("change its settings", fault) }
+        now.settings = .Some(shown)
     }
-    let campaigns: Vec<std.json.Value> = []
-    shown.settings.campaigns.map.for_each { campaign, choice =>
-        campaigns.push(game.json.object([("campaign", game.json.of_text(campaign)), ("nextLoad", game.json.of_text(if choice.next is .Continue { "continue" } else { "newFile" })), ("record", of_flag(choice.record))]))
+    let (campaigns, warning): (Vec<std.json.Value>, Option<str>) = ([], .None)
+    if now.settings is .Some(shown) {
+        warning = shown.warning.clone()
+        shown.settings.campaigns.map.for_each { campaign, choice =>
+            campaigns.push(game.json.object([("campaign", game.json.of_text(campaign)), ("nextLoad", game.json.of_text(if choice.next is .Continue { "continue" } else { "newFile" })), ("record", of_flag(choice.record))]))
+        }
     }
-    let warning = shown.warning.clone()
     let reply = agent.Reply.ok(game.json.object([
-        ("recorder", game.json.of_text("running")), ("campaign", of_text(tray.state.Recorder.snapshot().campaign)), ("settings", settings_of(Around { settings: .Some(shown) })), ("campaigns", game.json.list(move campaigns))
+        ("recorder", game.json.of_text("running")), ("campaign", of_text(tray.state.Recorder.snapshot().campaign)), ("settings", settings_of(now)), ("campaigns", game.json.list(move campaigns))
     ]))
     if warning is .Some(why) { reply.warn("setting.unconfirmed", why) } else { reply }
 }
@@ -297,7 +306,7 @@ priv fn still_talking(move talks: Vec<Talk>) -> Vec<Talk> needs { std.tasks.Task
     staying
 }
 /// Answers one caller until he hangs up.
-priv fn talk(callers: std.sync.Channel<Caller>) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+priv fn talk(callers: std.sync.Channel<Caller>) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let .Some(caller) = (try callers.recv()).ok() else { return }
     loop {
         let came = try agent.channel.read_frame(mut caller.stream)

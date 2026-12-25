@@ -115,7 +115,7 @@ fn Held.capture(held: Held, found: publish.games.GameProcess, shelves: Shelves, 
             held.control.reset()
             let admitted = try held.admit(.Recording)
             match move admitted {
-                .Err(_) => { process.close(); After {} }
+                .Err(_) => { process.close(); After { is_put_off: true } }
                 .Ok(receipt) => {
                     let after = if held.known.with({ mut known => let answer = known.course.may_begin(); held.settle(mut known); answer }) { held.capture_admitted(move process, shelves, is_wanted, loaded, probe) } else { process.close(); After {} }
                     held.gives_back(move receipt)

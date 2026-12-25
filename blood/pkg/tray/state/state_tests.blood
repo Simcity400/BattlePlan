@@ -130,6 +130,20 @@ test "a failed connection is told until the game ends, and then as something tha
     let shown = course.snapshot().to_owned()
     assert !shown.is_trying && shown.light() == .Error && problem_of(shown.problem).is_none()
 }
+test "a failure from before is no answer to a new wish" {
+    let course = Course.new()
+    let own = loaded(GERMANY, START)
+    assert course.may_begin()
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.ended(failed(.NotStarted, "no answer", false), .None)
+    assert course.has_begun() == .Some(false) && course.request() && course.has_begun().is_none()
+    // It was heard; the game is looked at, and nothing has come of it yet.
+    assert course.take_request() && course.has_begun().is_none()
+    assert course.may_begin() && course.has_begun().is_none()
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.recording(progress(r#"{"hours":1}"#, .Some(own.clone())), .None, 1000)
+    assert course.has_begun() == .Some(true)
+}
 test "whoever quits the game in its menu is told nothing" {
     let course = Course.new()
     assert course.may_begin()
