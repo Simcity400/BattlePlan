@@ -120,7 +120,8 @@ test "raw lines keep the space at their start, and the empty ones" {
 test "while a form is built anew nothing of the last layout is there" {
     provide { Ruled, sys.maths.C, sys.maths.C64 } {
         let design = draw.style.Design.built_in()
-        let f = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).styles(design).frame.clone()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let f = tokens.styles(design).frame.clone()
         let form = Form.new<u64>()
         nested(mut form)
         form.begin(key("page"), ui.flex.column(0.0), 0)
@@ -129,6 +130,7 @@ test "while a form is built anew nothing of the last layout is there" {
         form.put_places(at(0.0, 0.0), mut places)
         form.put_rails(at(0.0, 0.0), f, mut places)
         form.scroll_to(key("outer"), 5.0)
+        assert !form.step(0.016, false, 0.25, tokens) && form.scroll_state(key("outer")) == (5.0, 5.0)
         assert form.find(key("low")) is .None && form.find(key("deep")) is .None && places.is_empty() && form.size() == (0.0, 0.0)
         assert form.rail(0, false, f) is .None && !form.wheel(at(10.0, 10.0), at(0.0, 0.0), at(0.0, -20.0))
         form.lay_out_in(stamp(2), 100.0, 300.0)

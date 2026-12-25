@@ -338,6 +338,7 @@ pub fn Form.wheel<M>(mut form: Form<M>, at: draw.marks.Point, smooth: draw.marks
 priv fn Form.is_over<M>(form: Form<M>, s: Scrolled, at: draw.marks.Point) -> bool { form.shown(s.node.to_u64()).contains(at) }
 /// What scrolls goes on by one frame. Answers whether something moved or still does.
 pub fn Form.step<M>(mut form: Form<M>, dt: f32, reduced: bool, eps: f32, tokens: draw.style.Tokens) -> bool needs { sys.maths.C } {
+    if form.lies.is_empty() { return false }
     let is_moving = false
     for k in 0..form.scrolls.len() {
         let s = form.scrolls[k]

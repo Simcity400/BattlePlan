@@ -309,3 +309,13 @@ test "a menu press or Menu key right after Escape leaving a cell still asks for 
         assert page.w.list == widget.core.ListState {} && !page.w.is_at_once
     }
 }
+test "dragging a row and dragging the column with the same key give different pictures" {
+    let own = Given { now: countries(3), stamp: draw.marks.Stamp { bits: 1 } }
+    let from = draw.marks.Point { x: 20.0, y: 20.0 }
+    let to = draw.marks.Point { x: 60.0, y: 60.0 }
+    let row = State.new()
+    row.drag = .Some(Drag { key: "c0", is_column: false, from, at: to, grab: 4.0, is_moved: true })
+    let column = State.new()
+    column.drag = .Some(Drag { key: "c0", is_column: true, from, at: to, grab: 4.0, is_moved: true })
+    assert own.picture(row) != own.picture(column)
+}
