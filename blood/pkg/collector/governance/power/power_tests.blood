@@ -291,7 +291,7 @@ priv layer Unheard(): collector.observe.events.notes.Telling {
 }
 test "where nobody plays the notes of power its hooks tell nothing, not even that they can't read" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, Unheard() } {
-        let outer = collector.observe.events.feed.Inside { route: .CivilWar, within: .None, conference: .Some(7), ally: .None, reason: .Some(3), flags: 0 }
+        let outer = collector.observe.events.feed.Inside { route: .DeclareWarEffect, within: .None, conference: .Some(7), ally: .None, reason: .Some(3), flags: 0 }
         outer.go()
         for spot in [Spot.Pays(.AddPoliticalPower), .Pays(.SpendCommandPower), .Resets, .Daily, .Costs(.Relation), .Runs(.AddIdea), .Runs(.Decision), .Runs(.TargetedDecision), .Runs(.Focus), .AbilityCost, .OnAction, .SetEffect] {
             let call = collector.observe.changes.call_of(TELLER, [0x9000; 8])

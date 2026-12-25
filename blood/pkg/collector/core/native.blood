@@ -47,7 +47,7 @@
 ///
 /// **What is told keeps nobody waiting, so the reader tells at the game's own priority.** It opens the gate first and lowers itself then: the
 /// other way round Windows may take the processor from it with the gate still shut. An update that has to wait for what is told raises it,
-/// and may do so just when it lowers itself, so it looks for such a one once more behind that. The crew that reads with it (`native/crews.c`) runs at the game's priority until somebody waits at the gate, who raises it. It is a step above again before anybody can shut the gate for
+/// and may do so just when it lowers itself, so it looks for such a one once more behind that. The crew that reads with it (`native/crews.c`) runs at the game's priority until somebody waits at the gate, who raises it. Once the hour is read it rests, for nothing that is told is worth a thread beside the game. It is a step above again before anybody can shut the gate for
 /// the next hour. No lock lies on that way, because a thread that waits could lose its processor while it holds it.
 ///
 /// **Every closing of the gate has its own number,** and is opened only by it: a capture that comes to its end leaves a gate alone that was

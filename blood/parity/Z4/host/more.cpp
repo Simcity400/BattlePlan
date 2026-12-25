@@ -588,6 +588,10 @@ static void cores() {
     const char *at = strstr(status.c_str(), "\"beside\":");
     bool read = at && sscanf(at, "\"beside\":%llu,\"beside_off_game_core\":%llu", &beside, &away) == 2;
     check(read && away == beside && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts it: %llu of %llu captures", away, beside);
+    unsigned long long threads = 0, width = 1;
+    at = strstr(status.c_str(), "\"crews\":{\"readers\":{");
+    read = at && sscanf(at, "\"crews\":{\"readers\":{\"threads\":%llu,\"width\":%llu", &threads, &width) == 2;
+    check(read && threads > 0 && width == 0, "once an hour is read, the crew that helped to read it rests: %llu of its %llu threads take part", width, threads);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     check_game();

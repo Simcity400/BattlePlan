@@ -105,7 +105,7 @@ static int writers_are_out(u32 placement) {
 }
 
 static void slow_down(void) {
-    core_readers_beside(atomic_load(&game_runs_on));
+    core_readers_rest();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     if (atomic_load(&kept_waiting)) hurry_reader();
     core_reach(AT_LOWERED);

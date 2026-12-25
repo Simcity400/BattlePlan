@@ -95,8 +95,8 @@ priv fn validate_documentation(scopes: [Scope], leaders: str) fails { exe.Invali
                 rows.push_str(name)
                 rows.push_byte('\n')
             }
-            let expected = if scope == "unit_leader" { leaders.clone() } else { digest }
-            exe.build.verify_digest("dynamic variables for scope $scope (${given.names.len()} names)", rows, expected)?
+            let what = "dynamic variables for scope $scope (${given.names.len()} names)"
+            if scope == "unit_leader" { exe.build.verify_digest(what, rows, leaders)? } else { exe.build.verify_digest(what, rows, digest)? }
         }
         if !found { fail invalid("missing variable scope $scope") }
     }
