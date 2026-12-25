@@ -54,8 +54,10 @@ fn place_of(mut texts: Vec<Vec<u8>>, text: str) -> u32 {
 /// Whether the rows of a log out of a file make sense. `count`: how many rows the finding has.
 pub fn is_sound_log(rows: facts.kit.LogRows, count: u64, first: i32, through: i32) -> bool {
     let born: Vec<i32> = [birth.hour for birth in rows.born]
-    let amended: Vec<i32> = [change.hour for change in rows.amended]
-    born.len() == count && in_hours(born, first, through) && in_hours(amended, first, through)
+    // Rows and changes are looked for by halving. The changes stand by row, so their hours go up and down.
+    for at in 1..std.num.max(rows.amended.len(), 1) { if order_of_change(rows.amended[at]) < order_of_change(rows.amended[at - 1]) { return false } }
+    for at in 1..std.num.max(rows.chosen.len(), 1) { if order_of(rows.chosen[at]) < order_of(rows.chosen[at - 1]) { return false } }
+    born.len() == count && in_hours(born, first, through) && rows.amended.all({ change => change.hour >= first && change.hour <= through })
         && rows.amended.all({ change => change.row.to_u64() < count }) && rows.chosen.all({ chosen => chosen.row.to_u64() < count }) && is_sound_dark(rows.dark, rows.reasons.len(), first, through)
 }
 fn is_sound_dark(dark: [facts.kit.DarkHours], reasons: u64, first: i32, through: i32) -> bool {
