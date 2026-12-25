@@ -18,7 +18,7 @@ test "Windows has drives, servers and two kinds of slash" {
     assert same("c:", "C:") && same("c:b", "C:b") && !same("c:b", "C:c") && !same("\\\\s\\x", "\\\\s\\y") && same("\\\\s\\x", "\\\\s\\x\\")
     // Behind `\\?\` only `\` separates, a `.` says something, and the root has to be written.
     assert !same("\\\\?\\C:\\a/b", "\\\\?\\C:\\a\\b") && !same("\\\\?\\C:\\a\\.", "\\\\?\\C:\\a") && !same("\\\\?\\C:", "\\\\?\\C:\\")
-    assert same("\\\\?\\c:/a", "\\\\?\\C:\\a") && same("\\\\?\\UNC/s\\x\\a", "\\\\?\\UNC\\s\\x\\a")
+    assert !same("\\\\?\\c:/a", "\\\\?\\C:/a") && same("\\\\?\\c:\\a", "\\\\?\\C:\\a") && same("\\\\?\\UNC/s\\x\\a", "\\\\?\\UNC\\s\\x\\a")
     assert before("\\\\?\\C:\\a", "\\\\s\\x\\a") && before("\\\\s\\x\\a", "C:\\a") && before("C:\\a", "a")
 }
 priv fn said(name: Option<view str>) -> str { if name is .Some(own) { own.to_owned() } else { "-" } }
@@ -34,6 +34,7 @@ test "names, stems and endings" {
     assert names("/r/a b/x.y/.") == "x.y in a b" && names("a") == "a in -" && names("../a") == "a in -" && names("a/..") == "- in a" && names("/") == "- in -"
     assert Path.of("a/film").with_ending("mp4").text == "a/film.mp4" && Path.of("a/film/").with_ending("mp4").text == "a/film.mp4"
     assert Path.of("C:/a.b/settings.json").with_ending("lock").text == "C:/a.b/settings.lock" && Path.of("x").with_ending("lock").text == "x.lock"
+    assert Path.of("a.Übung/").with_ending("mp4").text == "a.mp4" && Path.of("..").with_ending("mp4").text == ".." && Path.of(".x").with_ending("mp4").text == ".x.mp4"
 }
 test "full paths" {
     assert PathSyntax.Windows.is_full(Path.of("C:/x")) && !PathSyntax.Windows.is_full(Path.of("C:x")) && PathSyntax.Windows.is_full(Path.of("\\\\s\\x"))

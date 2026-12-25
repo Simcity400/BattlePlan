@@ -103,9 +103,9 @@ priv fn list(size: str) needs { std.sys.Stdio, std.sys.Clock } {
     let (count, opened): (u64, u64) = if size == "small" { (30, 1) } else if size == "large" { (400, 3) } else { (100, 3) }
     let paths: Vec<settings.paths.Path> = [settings.paths.Path.of("C:/Users/x/Documents/BattlePlan/Recordings/Folder ${at % 9}/Campaign $at.battleplan") for at in 0..count]
     let names: Vec<str> = ["Campaign Of The Year $at" for at in 0..count]
-    let ids: Vec<settings.campaigns.RecordingId> = [settings.campaigns.RecordingId { text: "a65471ca-a1de-4239-976c-b1ea62fd${at / 1000}${at / 100 % 10}${at / 10 % 10}${at % 10}" } for at in 0..count]
+    let ids: Vec<settings.campaigns.RecordingId> = [settings.campaigns.RecordingId { text: "${std.text.fmt_hex_u64((at * 2654435761) & 0xffffffff, 8)}-a1de-4239-976c-b1ea62fd4460" } for at in 0..count]
     let open: Vec<settings.library.OpenEntry> = []
-    for at in 0..opened { open.push(settings.library.OpenEntry { role: settings.campaigns.Role { number: at.to_u16() }, name: names[at * 20], path: .Some(paths[at * 20]) }) }
+    for at in 0..opened { open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: at.to_u16() }, names[at * 20], .Some(paths[at * 20]))) }
     for row in [("list: nothing typed", ""), ("list: a word typed", "year 39"), ("list: a word that nothing holds", "barbarossa")] {
         measure_alone(row.0, 10) { =>
             let listed: Vec<settings.library.Candidate> = Vec.with_capacity(count)

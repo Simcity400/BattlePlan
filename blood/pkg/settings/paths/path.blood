@@ -37,7 +37,7 @@ priv fn verbatim_prefix(bytes: [u8]) -> Prefix {
         let share = piece_after(bytes, server, true)
         return Prefix { kind: .VerbatimServer, name: server, share, len: if share.is_empty() { server.to } else { share.to } }
     }
-    if names_drive(bytes, 4) && (bytes.len() == 6 || separates(bytes[6], false)) { return Prefix { kind: .VerbatimDrive, name: Span { from: 4, to: 5 }, share: NOTHING, len: 6 } }
+    if names_drive(bytes, 4) && (bytes.len() == 6 || separates(bytes[6], true)) { return Prefix { kind: .VerbatimDrive, name: Span { from: 4, to: 5 }, share: NOTHING, len: 6 } }
     let name = piece(bytes, 4, true)
     Prefix { kind: .Verbatim, name, share: NOTHING, len: name.to }
 }
@@ -184,40 +184,44 @@ pub fn Path.names(path: Path) -> (Option<view str>, Option<view str>) from { pat
     let folder: Option<Part> = if last.is_some() { last_part(bytes, front, mut end) } else { .None }
     (name_in(path.text, last), name_in(path.text, folder))
 }
-pub fn Path.name(path: Path) -> Option<view str> from { path } {
-    let bytes: [u8] = path.text
+priv fn name_at(bytes: [u8]) -> Option<Span> {
     let end = bytes.len()
-    name_in(path.text, last_part(bytes, front_of(bytes), mut end))
+    let last = last_part(bytes, front_of(bytes), mut end)?
+    if last.rank is .Name { .Some(last.span) } else { .None }
 }
 /// Where the ending of a name begins, its dot. A name that begins with its only dot has none.
-priv fn dot_of(name: str) -> Option<u64> {
-    let at = name.len()
-    while at > 1 {
+priv fn dot_in(bytes: [u8], name: Span) -> Option<u64> {
+    let at = name.to
+    while at > name.from + 1 {
         at -= 1
-        if name.byte(at) == '.' { return .Some(at) }
+        if bytes[at] == '.' { return .Some(at) }
     }
     .None
 }
+pub fn Path.name(path: Path) -> Option<view str> from { path } {
+    let span = name_at(path.text)?
+    .Some(path.text[span.from..span.to])
+}
 /// `Path::file_stem`.
 pub fn Path.stem(path: Path) -> Option<view str> from { path } {
-    let name = path.name()?
-    let end = dot_of(name) ?? name.len()
-    .Some(name[..end])
+    let span = name_at(path.text)?
+    let end = dot_in(path.text, span) ?? span.to
+    .Some(path.text[span.from..end])
 }
 /// `Path::extension`.
 pub fn Path.ending(path: Path) -> Option<view str> from { path } {
-    let name = path.name()?
-    let dot = dot_of(name)?
-    .Some(name[dot + 1..])
+    let span = name_at(path.text)?
+    let dot = dot_in(path.text, span)?
+    .Some(path.text[dot + 1..span.to])
 }
-/// `Path::with_extension`.
+/// `Path::with_extension`. Rust takes as many bytes off the end as the old ending has and then looks for the name once more.
 pub fn Path.with_ending(path: Path, ending: str) -> Path {
     let bytes: [u8] = path.text
-    let end = bytes.len()
-    let .Some(last) = last_part(bytes, front_of(bytes), mut end) else { return path.clone() }
-    let .Some(stem) = path.stem() else { return path.clone() }
-    let to = last.span.from + stem.len()
-    Path { text: "${path.text[..to]}.$ending" }
+    let len = bytes.len()
+    if name_at(bytes) is .Some(span) && dot_in(bytes, span) is .Some(dot) { len -= span.to - dot - 1 }
+    let .Some(name) = name_at(bytes[..len]) else { return Path { text: "${path.text[..len]}" } }
+    let end = dot_in(bytes, name) ?? name.to
+    Path { text: "${path.text[..end]}.$ending" }
 }
 
 /// How full paths begin on the computer that the app runs on.

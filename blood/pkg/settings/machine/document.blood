@@ -22,16 +22,16 @@ pub fn written<T: Document + game.json.Serde>(document: T) -> str {
     std.json.format_pretty(text) catch { std.json.Bad { .. } => text }
 }
 
+priv fn laid_out<T: Document>() -> str { "a ${Document.name<T>()} file: its version, then its document" }
 /// What a file holds, before its document is checked.
 pub fn read_document<T: Document + game.json.Serde>(bytes: [u8]) -> T fails { game.json.Unread } {
     let r = game.json.Reader.new()
-    let what = "a ${Document.name<T>()} file: its version, then its document"
     let mark = r.begin(bytes)?
     if mark == '[' {
         r.enter(bytes)?
-        fail r.place_in_list(bytes, game.json.Unread { why: "invalid type: sequence, expected $what" })
+        fail r.place_in_list(bytes, game.json.Unread { why: "invalid type: sequence, expected ${laid_out<T>()}" })
     }
-    if mark != '{' { fail r.unexpected(bytes, what) }
+    if mark != '{' { fail r.unexpected(bytes, laid_out<T>()) }
     r.enter(bytes)?
     let document: T = read_inside<T>(mut r, bytes) catch { unread => fail r.place_in_object(bytes, unread) }
     r.leave()

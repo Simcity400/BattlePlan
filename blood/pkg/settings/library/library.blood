@@ -121,11 +121,12 @@ pub fn Sole.spoken(sole: Sole) -> str { if sole.enter is .Show(_) { "Press Enter
 /// `library` holds places in the list that was searched.
 @derive(Eq)
 pub struct Found { pub searching: bool, pub open: Vec<settings.campaigns.Role>, pub library: Vec<u64>, pub sole: Option<Sole> }
-/// A campaign that is open, as the list shows it. Names and paths are lent: this is asked in every frame.
+/// A campaign that is open, as the list shows it. Names and paths are lent, because this is asked in every frame. Both are made with
+/// `of`: the compiler refuses the bare struct when its views are elements of lists.
 pub struct OpenEntry { pub role: settings.campaigns.Role, pub name: view str, pub path: Option<view settings.paths.Path> }
+pub fn OpenEntry.of(role: settings.campaigns.Role, name: str, move path: Option<view settings.paths.Path>) -> OpenEntry from { name, path } { OpenEntry { role, name, path: move path } }
 /// A recording in the folder, under the name that the list gives it.
 pub struct Candidate { pub name: view str, pub path: view settings.paths.Path }
-/// The compiler refuses the bare struct when both are elements of lists.
 pub fn Candidate.of(name: str, path: settings.paths.Path) -> Candidate from { name, path } { Candidate { name, path } }
 /// Whether a text holds the needle, whatever large letters it has. The needle has none.
 priv fn holds(text: str, needle: str) -> bool {

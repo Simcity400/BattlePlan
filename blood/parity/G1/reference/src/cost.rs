@@ -153,7 +153,7 @@ fn list(size: &str) {
     let (count, opened) = match size { "small" => (30, 1), "large" => (400, 3), _ => (100, 3) };
     let paths: Vec<PathBuf> = (0..count).map(|at| format!("C:/Users/x/Documents/BattlePlan/Recordings/Folder {}/Campaign {at}.battleplan", at % 9).into()).collect();
     let names: Vec<String> = (0..count).map(|at| format!("Campaign Of The Year {at}")).collect();
-    let ids: Vec<RecordingId> = (0..count).map(|at| RecordingId(format!("a65471ca-a1de-4239-976c-b1ea62fd{at:04}"))).collect();
+    let ids: Vec<RecordingId> = (0..count).map(|at| RecordingId(format!("{:08x}-a1de-4239-976c-b1ea62fd4460", (at as u32).wrapping_mul(2_654_435_761)))).collect();
     let open: Vec<(Role, &str, Option<&Path>)> = (0..opened).map(|at| (Role(at as u16), names[at * 20].as_str(), Some(paths[at * 20].as_path()))).collect();
     for (name, query) in [("list: nothing typed", ""), ("list: a word typed", "year 39"), ("list: a word that nothing holds", "barbarossa")] {
         measure(name, 10, |_| {

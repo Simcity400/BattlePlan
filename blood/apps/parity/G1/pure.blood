@@ -323,7 +323,10 @@ priv fn found(mut rng: Random) -> str {
 }
 priv fn searched(query: str, names: Vec<str>, paths: Vec<settings.paths.Path>, held: [(u64, Option<u64>)], listed: [(u64, u64)], settled: bool) -> str {
     let open: Vec<settings.library.OpenEntry> = []
-    for i in 0..held.len() { open.push(settings.library.OpenEntry { role: settings.campaigns.Role { number: i.to_u16() }, name: names[held[i].0], path: if held[i].1 is .Some(at) { .Some(paths[at]) } else { .None } }) }
+    for i in 0..held.len() {
+        let path: Option<view settings.paths.Path> = if held[i].1 is .Some(at) { .Some(paths[at]) } else { .None }
+        open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: i.to_u16() }, names[held[i].0], move path))
+    }
     let library: Vec<settings.library.Candidate> = []
     for item in listed { library.push(settings.library.Candidate.of(names[item.0], paths[item.1])) }
     let answer = settings.library.find(query, open, library, settled)

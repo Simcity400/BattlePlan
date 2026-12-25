@@ -48,10 +48,15 @@ priv fn placed(bytes: [u8], at: u64, why: str) -> Unread {
     Unread { why: why.clone(), line, column: at - start }
 }
 
+const EIGHT_BLANKS: u64 = 0x2020202020202020
 /// The next byte that is no blank, which is not passed.
 fn Reader.next(mut r: Reader, bytes: [u8]) -> Option<u8> {
     let at = r.at
-    while at < bytes.len() && (bytes[at] == ' ' || bytes[at] == '\n' || bytes[at] == '\t' || bytes[at] == '\r') { at += 1 }
+    while at < bytes.len() && (bytes[at] == ' ' || bytes[at] == '\n' || bytes[at] == '\t' || bytes[at] == '\r') {
+        at += 1
+        // A document that is laid out for people is half blanks.
+        while at + 8 <= bytes.len() && std.bytes.load_u64_le(bytes, at) == EIGHT_BLANKS { at += 8 }
+    }
     r.at = at
     if at < bytes.len() { .Some(bytes[at]) } else { .None }
 }
@@ -184,9 +189,10 @@ priv fn ascii(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 /// The letters of a text whose quote comes next, where they stand in the file. Not passed if one is escaped or beyond ASCII.
 fn Reader.plain(mut r: Reader, bytes: [u8]) -> Option<[u8]> from { bytes } {
     let from = r.at + 1
-    let to = from
-    while to < bytes.len() && bytes[to] != '"' && bytes[to] != '\\' && bytes[to] >= 0x20 && bytes[to] < 0x80 { to += 1 }
+    if from > bytes.len() { return .None }
+    let to = std.bytes.find_byte2(bytes, from, bytes.len(), '"', '\\')
     if to == bytes.len() || bytes[to] != '"' { return .None }
+    for at in from..to { if bytes[at] < 0x20 || bytes[at] >= 0x80 { return .None } }
     r.at = to + 1
     .Some(bytes[from..to])
 }
