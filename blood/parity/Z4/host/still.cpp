@@ -355,7 +355,6 @@ static void untold() {
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
     check(v.torn + v.stale + v.broken_hours + v.numbers == 0 && v.frames > 10, "%zu frames are right", v.frames);
-    truth.hours.clear();
     slowest = GetThreadId(sleepers[0].native_handle());
     Recorder again(dll, folder + L"\\again");
     hold_the_attach(again, [&] {

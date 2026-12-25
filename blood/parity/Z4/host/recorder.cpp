@@ -141,7 +141,8 @@ int serve_injections(DWORD id) {
     return 0;
 }
 struct Helper {
-    HANDLE orders = nullptr, answers = nullptr;
+    HANDLE orders = nullptr, answers = nullptr, process = nullptr;
+    DWORD error = 0;
     Helper() {
         SECURITY_ATTRIBUTES inherited{sizeof inherited, nullptr, TRUE};
         STARTUPINFOW start{};
@@ -152,13 +153,18 @@ struct Helper {
         SetHandleInformation(answers, HANDLE_FLAG_INHERIT, 0);
         std::wstring line = L"\"" + self_path() + L"\" inject " + std::to_wstring(GetCurrentProcessId());
         PROCESS_INFORMATION child;
-        if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child)) { CloseHandle(child.hThread); CloseHandle(child.hProcess); }
+        if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child)) { CloseHandle(child.hThread); process = child.hProcess; } else error = GetLastError();
         CloseHandle(start.hStdInput);
         CloseHandle(start.hStdOutput);
     }
     int inject(const std::wstring &path) {
         DWORD done, code = 9;
-        if (!WriteFile(orders, path.c_str(), (DWORD)(path.size() + 1) * sizeof *path.c_str(), &done, nullptr) || !ReadFile(answers, &code, sizeof code, &done, nullptr)) return 9;
+        if (!WriteFile(orders, path.c_str(), (DWORD)(path.size() + 1) * sizeof *path.c_str(), &done, nullptr) || !ReadFile(answers, &code, sizeof code, &done, nullptr) || done != sizeof code) {
+            DWORD ended = 0;
+            if (process) WaitForSingleObject(process, 5000), GetExitCodeProcess(process, &ended);
+            printf("INFO the program that loads it is gone: started %d, error %lu, ended with %lx, the pipe says %lu\n", process != nullptr, error, ended, GetLastError());
+            return 9;
+        }
         return (int)code;
     }
 };

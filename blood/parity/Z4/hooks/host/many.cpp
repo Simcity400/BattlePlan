@@ -51,6 +51,12 @@ struct Todays {
     }
 };
 
+static bool tells_who_sleeps() {
+    static const auto ask = (LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *))GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+    uint8_t scheduled[80];
+    ULONG64 cycles;
+    return ask(GetCurrentThread(), 40, scheduled, sizeof scheduled, nullptr) >= 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles);
+}
 static double middle(std::vector<double> &times) { std::sort(times.begin(), times.end()); return times[times.size() / 2]; }
 
 void place_many(Dll &dll) {
@@ -69,7 +75,7 @@ void place_many(Dll &dll) {
     Import suspend(dll, "SuspendThread", timed_stop);
     Import resume(dll, "ResumeThread", timed_start);
     printf("TIME the processor is %.0f%% busy\n", busy_with_others());
-    double most = 0;
+    double most = 0, most_today = 0;
     for (size_t count : {(size_t)1, (size_t)8, MANY}) {
         Family family(dll);
         bool ok = true;
@@ -93,10 +99,12 @@ void place_many(Dll &dll) {
         ok &= family.close() == 0;
         double ours_middle = middle(ours), todays_middle = middle(todays);
         most = max(most, ours_middle);
+        most_today = max(most_today, todays_middle);
         check(ok, "%zu hooks are placed and taken out again, %d times, each time in one stop", count, ROUNDS);
         printf("TIME %3zu hooks, %zu threads: the game stands %.3f ms (longest %.3f), today's way %.3f ms (longest %.3f)\n", count, threads.size(), ours_middle, ours.back(), todays_middle, todays.back());
     }
-    check(most < 31, "that takes less than two ticks of the clock, however many hooks there are: %.3f ms", most);
+    if (tells_who_sleeps()) check(most < 31, "that takes less than two ticks of the clock, however many hooks there are: %.3f ms", most);
+    else check(most < 1.2 * most_today, "where nobody tells who sleeps everybody is asked, and the game stands no longer than for today's way: %.3f and %.3f ms", most, most_today);
     stop = true;
     SetEvent(never);
     for (auto &thread : threads) thread.join();
