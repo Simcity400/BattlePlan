@@ -4,7 +4,8 @@
     python blood/apps/parity/M4/wrong.py run COMMAND RUST.txt PROGRAM ARGUMENTS..   on the machine that has both programs' folder
 
 All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says which one counts, @ means none. `run` writes each letter of
-COMMAND into a copy (`plain` and `straits` need no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
+COMMAND into a copy (`plain` and `straits` need no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's. The
+answer of the copy before is deleted first: a copy that ends without one is told as NO ANSWER, which proves nothing.
 
 WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows. ONLY in the environment names the letters of a run, for one with more hours.
 """
@@ -75,8 +76,15 @@ def run(command, rust, program, *arguments):
         sign = letter(place) if wanted else "@"
         copy = Path(f"wrong-{ord(sign)}.exe")
         copy.write_bytes(bytes_of.replace(MARK, MARK[:-1] + sign.encode()))
-        subprocess.run(["wine", str(copy), command, *arguments[:3], "wrong.txt", *arguments[3:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        answer = Path("wrong.txt")
+        answer.unlink(missing_ok=True)
+        ended = subprocess.run(["wine", str(copy), command, *arguments[:3], str(answer), *arguments[3:]], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         copy.unlink()
+        if not answer.exists():
+            missed += 1
+            why = ended.stderr.decode("utf-8", "replace").strip()[-600:]
+            print(f"{sign} {wanted[0] if wanted else 'nothing wrong'}: NO ANSWER, exit {ended.returncode}: {why}", flush=True)
+            continue
         if command in ALONE:
             last = Path("wrong.txt").read_text(encoding="utf-8").splitlines()[-1]
             good = last.endswith(", 0 differ") != bool(wanted)
