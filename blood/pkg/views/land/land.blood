@@ -208,11 +208,6 @@ fn flag_then(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who 
 /// The same for the rows of a log, which call a country by the name that it had last. The view also calls `Work.has_countries`.
 fn flag_held(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } { flag_of(views.shared.who_held(on, slot, hour)) }
 priv fn flag_of(who: views.shared.Who) -> widget.table.Who { widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() } }
-/// The first hour of the line. The countries of its first hour have held their slots since then, so the first of them tells it.
-fn line_began(on: views.shared.Ground) -> i32 {
-    let held = on.tenures.list()
-    if held.is_empty() { on.hour() } else { std.num.min(held[0].first, on.hour()) }
-}
 /// One that is not known is less than any other.
 fn compare_known(a: Option<value.number.Fixed>, b: Option<value.number.Fixed>) -> Ordering {
     let .Some(x) = a else { return if b is .Some(_) { .Less } else { .Equal } }

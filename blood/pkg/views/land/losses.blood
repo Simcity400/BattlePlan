@@ -211,7 +211,7 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     let first = game.time.month_first_hour(months[0])
     let has_battles = (try work.page(0)) is .Ok(_)
     if has_battles {
-        first = std.num.max(first, line_began(on))
+        first = std.num.max(first, on.began)
         record_opponents(mut periods, work.page(0)?, slot, is_monthly, on.hour())
     }
     let totals: Vec<value.Value<value.number.Fixed>> = []

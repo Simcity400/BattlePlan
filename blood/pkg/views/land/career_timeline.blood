@@ -16,7 +16,7 @@ fn career_timeline(options: views.shared.Options, on: views.shared.Ground, mut w
     let picked = chosen_commander(options, on, 0, mut work)?
     let .Some(leader) = number_of(picked.key) else { fail views.shared.not_recorded("Leader key \"${picked.key}\" is not a valid 64-bit reference") }
     work.has_countries(on)
-    let first = line_began(on)
+    let first = on.began
     let wanted = facts.land.command_name_keys(work.spans(0)?, leader)
     let called = command_words(on, wanted, mut work)?
     let runs = career_runs(work.spans(0)?.spans, leader, first, on.hour(), called)
