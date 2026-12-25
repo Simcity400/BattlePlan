@@ -179,9 +179,9 @@ test "a batch behind another brings its draws, texts, anchors and tracks along" 
 
 test "the pixels between a matrix that moves and the general product are none" {
     let parent = Matrix.moving(12.5, -7.25, 0.0).times(Matrix.scaling(1.5, 1.5, 1.0))
-    for own in [[3.0f32, -0.0, -1.0], [0.0, 0.0, 0.0], [-0.0, 1.0e-3, 2.0], [-812.75, 33.1, -1.0]] {
+    for own in [[3.0f32, -0.0, -1.0], [0.0, 0.0, 0.0], [-0.0, 1.0e-3, 2.0], [-812.75, 33.1, -1.0], [std.f32.INFINITY, 2.0, -1.0], [1.0, std.f32.NAN, -1.0], [std.f32.INFINITY, std.f32.NEG_INFINITY, 0.0]] {
         let (quick, whole) = (parent.then_moving(own[0], own[1], own[2]), parent.times(Matrix.moving(own[0], own[1], own[2])))
-        for at in 0u64..16 { assert quick.of[at].to_bits() == whole.of[at].to_bits() }
+        for at in 0u64..16 { assert quick.of[at].to_bits() == whole.of[at].to_bits() || quick.of[at].is_nan() && whole.of[at].is_nan() }
     }
 }
 
