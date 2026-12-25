@@ -144,10 +144,9 @@ fn push_place(mut places: Vec<(i32, Result<u32, str>)>, hour: i32, place: Result
 }
 /// The places in one run, for each of the countries.
 priv fn placed_in(on: record.file.Recording, kept: record.hour.Kept, stretch: record.hour.Stretch, countries: [u32]) -> Vec<Vec<(i32, Result<u32, str>)>> needs { record.file.Reading, std.tasks.Tasks } {
-    let nobody = [[(stretch.first, Result<u32, str>.Err(NO_COUNTRIES.clone()))].to_vec() for _ in countries]
-    let .Some(run) = on.run(stretch.run) else { return nobody }
-    let .Some(directory) = run.directory.table(.Recorded(facts.kit.COUNTRY_LINKS.id)) else { return nobody }
     let unread = [[(stretch.first, Result<u32, str>.Err(COUNTRIES_UNREAD.clone()))].to_vec() for _ in countries]
+    let .Some(run) = on.run(stretch.run) else { return unread }
+    let .Some(directory) = run.directory.table(.Recorded(facts.kit.COUNTRY_LINKS.id)) else { return unread }
     let keys = on.keys_of(kept, directory) catch { _ => return unread }
     // The row of each country, one behind the last for a country that never had one.
     let rows: Vec<u64> = [keys.find_index({ key => key.high == 0 && key.low == country.to_u64() }) ?? keys.len() for country in countries]

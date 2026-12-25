@@ -62,7 +62,8 @@ pub fn Files.open(recording: record.file.Recording, records: record.session.Reco
     let sessions: Vec<record.identity.Identity> = [session.identity.clone() for session in records.records.sessions]
     let identity = records.identity
     let withheld = unverified(identity, sessions)
-    match (try session_pack(recording, mut unpacker)) {
+    let opened = try session_pack(recording, mut unpacker)
+    match move opened {
         .Ok(pack) => Files.mounted(move pack, identity, withheld, places, stop, mut memory)
         .Err(refused) => Files.without(identity, withheld.clone() ?? refused.why.clone(), dlc_names_of(.None, identity), Vec.new_linear(), places)
     }
@@ -219,6 +220,12 @@ pub linear struct Content {
 }
 /// Nothing is read yet. A question for a part that isn't there answers with a reason and is told by `surprises`.
 pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()) } }
+/// The same for the list of aircraft, which the Rust app offers also where names and definitions are withheld. Never for names of a page.
+fn Content.despite(files: Files) -> Content needs { Reading } fails { content.Refused } {
+    let layers = files.art_layers()?
+    let withheld = refusal(files.refused.clone() ?? NO_FACTS.clone())
+    Content { language: files.language.clone(), grounds: std.sync.Shared.new(grounds_of(layers, .Err(withheld.clone()), .Err(withheld))), parts: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()) }
+}
 pub fn Content.close(move own: Content) {
     let Content { grounds, parts, roles, asked, .. } = move own
     grounds.release()
@@ -290,7 +297,8 @@ priv fn read_lane(files: Files, own: Content, lane: Vec<facts.kit.ContentPart>, 
 }
 priv fn read_step(files: Files, own: Content, mine: Parts, ready: Vec<facts.kit.ContentPart>, before: Before, stop: content.layers.Stop) -> Vec<Piece> needs { Reading } {
     own.grounds.with { grounds =>
-        match (try files.layers()) {
+        // Whether names are withheld is for `read_part` to say, by the grounds.
+        match (try files.art_layers()) {
             .Ok(layers) => {
                 let given = Given { files, layers: layers.stopped_by(stop), grounds, own: mine, before }
                 std.tasks.par_map_dynamic(ready, 1) { part => read_part(given, part) }
@@ -334,7 +342,10 @@ pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop:
         before.pictures = own.parts.look(.Pictures) { piece => if piece is .Pictures(held) { .Some(held.view().clone()) } else { .None } }
         if !wanted.contains(.Pictures) { wanted.push(.Pictures) }
     }
-    if !lacked.modifiers.is_empty() && !wanted.contains(.StaticModifiers) { wanted.push(.StaticModifiers) }
+    if !lacked.modifiers.is_empty() {
+        before.modifiers = own.parts.look(.StaticModifiers) { piece => if piece is .StaticModifiers(held) { held.view().clone() } else { std.BTreeMap.new<(str, str), Result<i64, str>>() } }
+        if !wanted.contains(.StaticModifiers) { wanted.push(.StaticModifiers) }
+    }
     if !lacked.scripts.is_empty() { own.read_roles(files, lacked.scripts) }
     for part in wanted.clone() { for below in own.lacking(with_below([part])) { if !wanted.contains(below) { wanted.push(below) } } }
     if wanted.is_empty() { return }

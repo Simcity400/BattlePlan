@@ -12,7 +12,8 @@ priv fn Content.with_units<R>(own: Content, f: (Units) -> Result<R, content.Refu
 /// The group of a battalion with its title. Without content every one is unknown, as in the Rust app.
 fn Content.unit_group(own: Content, sub_unit: str) -> facts.rules.UnitGroup {
     let found: Result<Option<facts.rules.UnitGroup>, content.Refused> = try own.with_units({ units =>
-        let is_listed = units.all.registered().any({ name => name.view_of() == std.bytes.of_str(sub_unit).view_of() })
+        // Written exactly like this: other letters are another name here.
+        let is_listed = match units.all.get(sub_unit) { .Index(at) => units.all.name(at) == .Some(.Ok(sub_unit.clone())), _ => false }
         if !is_listed { .Ok(.None) } else { .Ok(.Some(own.titled_group(units, sub_unit))) }
     })
     match move found { .Ok(.Some(group)) => group, _ => facts.rules.UnitGroup.unknown(sub_unit) }

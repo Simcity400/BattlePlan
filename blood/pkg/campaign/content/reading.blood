@@ -6,8 +6,8 @@ namespace campaign.content
 struct Given { files: view Files, layers: content.layers.Layers, grounds: view Grounds, own: view Parts, before: view Before }
 
 /// What the parts that grow with the questions had, and what is to come into them (`Lacked`).
-struct Before { events: std.BTreeMap<str, HeldEvent>, windows: std.BTreeMap<str, Result<content.gui.native.Guis, str>>, pictures: Option<DesignPictures>, asked: Lacked }
-fn Before.nothing() -> Before { Before { events: std.BTreeMap.new(), windows: std.BTreeMap.new(), pictures: .None, asked: Lacked.nothing() } }
+struct Before { events: std.BTreeMap<str, HeldEvent>, windows: std.BTreeMap<str, Result<content.gui.native.Guis, str>>, modifiers: std.BTreeMap<(str, str), Result<i64, str>>, pictures: Option<DesignPictures>, asked: Lacked }
+fn Before.nothing() -> Before { Before { events: std.BTreeMap.new(), windows: std.BTreeMap.new(), modifiers: std.BTreeMap.new(), pictures: .None, asked: Lacked.nothing() } }
 
 /// The windows of the game that datasets name pictures from. Another one is read when somebody asks for it.
 const WINDOWS: [str; 5] = ["military_deployment_conveyor_view", "production_building_line_entry", "countrylogisticsview", "unitleader_trait_tree_window", "armyleaderentry"]
@@ -385,18 +385,21 @@ priv fn Given.read_lands(given: Given) -> Piece needs { Reading } {
 }
 priv fn Given.read_province_terrain(given: Given) -> Piece needs { Reading } {
     if given.no_words() is .Some(why) { return .Refused(why) }
-    match (try province_terrain(given.layers)) { .Ok(own) => .ProvinceTerrain(Box.new(own.clone())), .Err(failure) => .Refused("Land terrain unavailable: ${failure.why}") }
+    let read = try province_terrain(given.layers)
+    match move read { .Ok(own) => .ProvinceTerrain(Box.new(own)), .Err(failure) => .Refused("Land terrain unavailable: ${failure.why}") }
 }
 priv fn province_terrain(layers: content.layers.Layers) -> std.BTreeMap<u32, Result<str, str>> needs { Reading } fails { content.Failure } {
     let (definitions, map) = content.map.terrain.read(layers)?
     let path = map.file("definitions")?
     let bytes = layers.read(path)?
     let raw = content.map.province_terrains(bytes)?
+    // Once for all provinces, of which there are more than ten thousand.
+    let categories: Vec<str> = [std.text.from_utf8_lossy(category.name) for category in definitions.categories]
     let found: std.BTreeMap<u32, Result<str, str>> = std.BTreeMap.new()
     raw.for_each { province, name =>
         let shown = std.text.from_utf8_lossy(name)
-        let at = definitions.categories.find_index({ category => std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(category.name), shown) })
-        if at is .Some(own) { found.insert(province, .Ok(std.text.from_utf8_lossy(definitions.categories[own].name))) } else { found.insert(province, .Err("province $province: content terrain category $shown is absent")) }
+        let at = categories.find_index({ category => std.text.eq_ignore_ascii_case(category, shown) })
+        if at is .Some(own) { found.insert(province, .Ok(categories[own].clone())) } else { found.insert(province, .Err("province $province: content terrain category $shown is absent")) }
     }
     found
 }
@@ -433,11 +436,11 @@ priv fn Given.read_windows(given: Given) -> Piece needs { Reading } {
 /// The effects of the game's own modifiers that datasets ask for. Another one is read when somebody asks for it.
 const MODIFIERS: [(str, str); 1] = [("gain_focus", "political_power_cost")]
 priv fn Given.read_static_modifiers(given: Given) -> Piece needs { Reading } {
-    let wanted: Vec<(str, str)> = MODIFIERS.to_vec()
-    for pair in given.before.asked.modifiers { if !wanted.contains(pair) { wanted.push(pair.clone()) } }
+    let all = given.before.modifiers.clone()
+    let wanted: Vec<(str, str)> = [pair.clone() for pair in MODIFIERS if !all.contains(pair)]
+    for pair in given.before.asked.modifiers { if !all.contains(pair) && !wanted.contains(pair) { wanted.push(pair.clone()) } }
     let requests: Vec<content.politics.static_modifiers.Request> = [content.politics.static_modifiers.Request { modifier: pair.0.clone(), key: pair.1.clone() } for pair in wanted]
     let read = match given.listed("modifiers", { names => try content.politics.static_modifiers.read(given.layers, names, requests) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
-    let all: std.BTreeMap<(str, str), Result<i64, str>> = std.BTreeMap.new()
     for at in 0..wanted.len() {
         let told: Result<i64, str> = match read.values[at] { .Ok(value) => .Ok(value), .Err(why) => .Err("${why.file}: modifier ${wanted[at].0}: ${why.reason}") }
         all.insert(wanted[at].clone(), told)

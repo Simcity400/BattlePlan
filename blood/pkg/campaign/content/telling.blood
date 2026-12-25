@@ -1,7 +1,6 @@
 /// Texts and pictures that the game works out from the state of the world at an hour.
 namespace campaign.content
 
-const NO_SEED: str = "random seed is not recorded for this text"
 const NO_DRAWS: str = "the random values an event's text draws are not recorded"
 pub const NO_HOUR: str = "hour was not recorded"
 
@@ -106,31 +105,28 @@ fn Content.tell(own: Content, telling: Telling, place: Place, hour: i32, asked: 
 fn Content.tell_for(own: Content, telling: Telling, place: Place, hour: i32, asked: Asked, key: str, text: str) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
     let is_icon = asked is .FocusIcon { .. }
     if !is_icon && unscripted(key, text) is .Some(plain) { return Stood { answer: plain, held: .EVER } }
-    let (at, floor) = place.at(hour) catch { refused => return Stood { answer: .Err(if is_icon { refused.why.clone() } else { "localisation $key: ${refused.why}" }), held: .NEVER } }
+    // Whatever keeps it from being asked at all is told with the key, that of a picture too, as in the Rust app.
+    let (at, floor) = place.at(hour) catch { refused => return Stood { answer: .Err("localisation $key: ${refused.why}"), held: .NEVER } }
     let revision = place.on.container.revision().number
     let name = asked.key(at, floor, key, text)
     if telling.kept.with({ mut kept => kept.told.find(revision, name, hour) }) is .Some(stood) { return stood }
-    let choices = content.script.scripted_keys.ScriptedKey { cases: [] }
-    if asked is .FocusIcon { is_continuous, .. } {
-        choices = match (try own.focus_choices(key, is_continuous)) { .Ok(icons) => icons.clone(), .Err(refused) => return Stood { answer: .Err(refused.why.clone()), held: .NEVER } }
-    }
-    // Outer: whether it could be asked at all. Inner: what the game would show, and for how long.
-    let answer: Result<(Result<str, content.Refused>, record.hour.Held), content.Refused> = try own.with_means({ means => .Ok(telling.answer(own, means, place, at, floor, asked, text, choices)) })
-    match move answer {
-        .Err(refused) => Stood { answer: if is_icon { .Err(refused.why) } else { .Err("localisation $key: ${refused.why}") }, held: .NEVER }
-        .Ok((shown, held)) => {
-            let told: Result<str, str> = match shown {
-                .Ok(expanded) => if is_icon { .Ok(expanded.clone()) } else { match (try content.texts.localisation.plain_text(expanded)) { .Ok(plain) => .Ok(plain.clone()), .Err(refused) => .Err("localisation $key: its name holds ${refused.why}") } }
-                .Err(refused) => if is_icon { .Err(refused.why.clone()) } else { .Err("localisation $key holds ${refused.why}") }
-            }
-            if held.holds(hour) { telling.kept.with { mut kept => kept.told.keep(name, held, told) } }
-            Stood { answer: told, held }
+    let choices: Result<content.script.scripted_keys.ScriptedKey, content.Refused> = if asked is .FocusIcon { is_continuous, .. } { try own.focus_choices(key, is_continuous) } else { .Ok(content.script.scripted_keys.ScriptedKey { cases: [] }) }
+    let told: Result<Stood, content.Refused> = try own.with_means({ means => match choices {
+        .Ok(icons) => .Ok(telling.answer(own, means, place, at, floor, asked, key, text, icons))
+        .Err(refused) => .Ok(Stood { answer: .Err(refused.why.clone()), held: .NEVER })
+    } })
+    match move told {
+        .Ok(stood) => {
+            if stood.held.holds(hour) { telling.kept.with { mut kept => kept.told.keep(name, stood.held, stood.answer) } }
+            stood
         }
+        // Content that can't be had can't be had at any other hour either, unless it is still being read.
+        .Err(refused) => Stood { held: if refused.why == NOT_YET { .NEVER } else { .EVER }, answer: .Err("localisation $key: ${refused.why}") }
     }
 }
 
 /// What the game would show at the hour, and how long nothing changes that it looked at.
-priv fn Telling.answer(telling: Telling, own: Content, means: Means, place: Place, at: record.file.RunHour, floor: i32, asked: Asked, text: str, choices: content.script.scripted_keys.ScriptedKey) -> (Result<str, content.Refused>, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Telling.answer(telling: Telling, own: Content, means: Means, place: Place, at: record.file.RunHour, floor: i32, asked: Asked, key: str, text: str, choices: content.script.scripted_keys.ScriptedKey) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
     let code = script.triggers.Code.new(.Caller)
     telling.kept.with { mut kept =>
         let missing: Vec<Vec<u8>> = []
@@ -139,9 +135,8 @@ priv fn Telling.answer(telling: Telling, own: Content, means: Means, place: Plac
         let given = script.triggers.Given { world: kept.worlds[standing].world, facts: means.scripts.facts, words: means.words, battle: .None, code, texts: .Some(means.texts), no_texts: .None }
         let told = script.texts.Texts { given, content: means.scripts.texts, names: kept.worlds[standing].names, key_names: means.key_names, localisation: means.texts, country: 0, viewer: .None }
         kept.expander.notes.begin_looks()
-        let shown = try shown_as(told, mut kept.expander, asked, text, choices)
-        let held = if missing.is_empty() { kept.worlds[standing].world.holds_for(kept.expander.notes) } else { record.hour.Held.NEVER }
-        (shown, held)
+        let answer: Result<str, str> = match (try shown_as(told, mut kept.expander, asked, key, text, choices)) { .Ok(shown) => .Ok(shown.clone()), .Err(refused) => .Err(refused.why.clone()) }
+        Stood { answer, held: if missing.is_empty() { kept.worlds[standing].world.holds_for(kept.expander.notes) } else { record.hour.Held.NEVER } }
     }
 }
 
@@ -180,38 +175,19 @@ priv fn KeptTelling.bring(mut kept: KeptTelling, worlds: u64, place: Place, at: 
 /// How far two hours are apart; another run is farther than any hour.
 priv fn apart(one: record.file.RunHour, other: record.file.RunHour) -> u64 { (one.hour.to_i64() - other.hour.to_i64()).unsigned_abs() + if one.run == other.run { 0 } else { 1u64 << 40 } }
 
-priv fn shown_as(texts: script.texts.Texts, mut x: script.texts.Expander, asked: Asked, text: str, choices: content.script.scripted_keys.ScriptedKey) -> str fails { content.Refused } {
+priv fn shown_as(texts: script.texts.Texts, mut x: script.texts.Expander, asked: Asked, key: str, text: str, choices: content.script.scripted_keys.ScriptedKey) -> str fails { content.Refused } {
     match asked {
-        .FocusIcon { tag, .. } => {
-            let slot = holder_of(texts, mut x, tag)?
-            let e = script.triggers.Evaluator.new()
-            let scopes = script.triggers.Scopes.of(.Country(slot))
-            let chosen = choices.select({ trigger => e.evaluate(texts.given, trigger, scopes).decided()? }) catch { failure => fail refusal(failure.message.clone()) }
-            if chosen is .Some(icon) { icon.to_owned() } else { fail refusal("no focus icon applies at this hour") }
-        }
+        .FocusIcon { tag, .. } => texts.focus_icon(mut x, tag, choices)?
         .About(about) => match about {
-            .Faction(faction) => texts.expand_faction(mut x, text, faction)?
-            .Country(slot) => of_country(texts, mut x, slot, text)?
-            .Tag(tag) => {
-                let slot = holder_of(texts, mut x, tag)?
-                of_country(texts, mut x, slot, text)?
-            }
+            .Country(slot) => texts.plain(mut x, key, text, .Country(slot))?
+            .Tag(tag) => texts.plain(mut x, key, text, .Tag(tag.clone()))?
+            .Faction(faction) => texts.plain(mut x, key, text, .Faction(faction))?
             .Occurrence(event) => {
                 let graph = graph_of(event)
-                texts.about(root_of(graph)).expand_in(mut x, text, graph)?
+                texts.plain(mut x, key, text, .Occurrence(graph))?
             }
         }
     }
-}
-priv fn holder_of(texts: script.texts.Texts, mut x: script.texts.Expander, tag: str) -> u32 fails { content.Refused } {
-    if texts.given.world.country(mut x.notes, tag) is .Some(slot) { slot } else { fail refusal("no country holds the tag $tag at this hour") }
-}
-priv fn of_country(texts: script.texts.Texts, mut x: script.texts.Expander, slot: u32, text: str) -> str fails { content.Refused } {
-    let scope = script.triggers.EventScope.of(.Country(slot))
-    scope.r#from = .Unknown
-    scope.prev = .Unknown
-    scope.random_seed_refusal = .Some(NO_SEED.clone())
-    texts.about(slot).expand_in(mut x, text, script.triggers.EventScopes.new([scope]))?
 }
 /// The scopes of an event as it took place, with the names that its countries had then.
 fn graph_of(event: facts.rules.Occurrence) -> script.triggers.EventScopes {
@@ -240,12 +216,3 @@ fn graph_of(event: facts.rules.Occurrence) -> script.triggers.EventScopes {
     graph
 }
 priv fn link_to(at: u32, count: u64) -> script.triggers.Link { if at.to_u64() < count { .Scope(at.to_u64()) } else { .Unknown } }
-/// The country that the first scope counts as its root, or 0.
-fn root_of(graph: script.triggers.EventScopes) -> u32 {
-    if graph.scopes.is_empty() { return 0 }
-    let at: u64 = match graph.scopes[0].root { .Itself => 0, .Scope(own) => own, .Unknown => return 0 }
-    if at >= graph.scopes.len() { return 0 }
-    // One whose country nobody proved stands for none.
-    if graph.occurrence is .Some(names) && at < names.len() && names[at] is .Unproven(_) { return 0 }
-    match graph.scopes[at].this { .Country(slot) => slot, .CountryState { country, .. } => country, _ => 0 }
-}

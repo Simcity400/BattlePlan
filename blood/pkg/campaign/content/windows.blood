@@ -41,13 +41,23 @@ pub struct Aircraft { pub recording: content.aircraft.RecordingIndex, pub shown:
 /// the same files. `with_installed`: also those of mods that the recording was not made with, marked as such. Each of these mods is laid
 /// over `files` in turn, so give files of their own then. Not in a frame: it reads the game's models.
 pub fn Aircraft.read(mut own: Content, mut files: Files, on: record.file.Recording, kept: record.hour.Kept, revision: str, move before: Option<Aircraft>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Aircraft needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    if files.refusal() is .None || files.mounts.is_empty() { return Aircraft.read_with(mut own, mut files, on, kept, revision, move before, with_installed, places, stop)? }
+    // Names and definitions are withheld, but the aircraft can be chosen, as in the Rust app.
+    let despite = Content.despite(files) catch { content.Refused { why } => fail refusal("$NOT_INSTALLED$why") }
+    let read = try Aircraft.read_with(mut despite, mut files, on, kept, revision, move before, with_installed, places, stop)
+    despite.close()
+    (move read)?
+}
+priv fn Aircraft.read_with(mut own: Content, mut files: Files, on: record.file.Recording, kept: record.hour.Kept, revision: str, move before: Option<Aircraft>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Aircraft needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
     check_cancelled(stop)?
     own.read(files, [.Texts, .Sprites, .Keys], stop) catch { failure => fail refusal("$NOT_INSTALLED${failure.why}") }
     let warnings = own.catalogue_warnings()
     let key = {
-        let layers = files.layers() catch { refused => fail refusal("$NOT_INSTALLED${refused.why}") }
+        let layers = files.art_layers() catch { refused => fail refusal("$NOT_INSTALLED${refused.why}") }
         (layers.without_overlays() ?? layers).art_stack_key()
     }
+    // An empty language does no harm, but texts that can't be read end it here.
+    let _ = own.with_any_texts({ _ => Result<(), content.Refused>.Ok(()) }) catch { content.Refused { why } => fail refusal("$NOT_INSTALLED$why") }
     let held: Option<content.aircraft.RecordingIndex> = .None
     match move before {
         .Some(old) => {
@@ -64,7 +74,7 @@ pub fn Aircraft.read(mut own: Content, mut files: Files, on: record.file.Recordi
         }
     }
     check_cancelled(stop)?
-    let shown = own.with_texts({ texts => presented(recording, files, texts, own.language, warnings) })?
+    let shown = own.with_any_texts({ texts => .Ok(presented(recording, files, texts, own.language, warnings)) })?
     if !with_installed { return Aircraft { recording, shown } }
     let expanded = own.with_mods(mut files, recording, shown, places, stop)?
     Aircraft { recording, shown: expanded }
@@ -84,16 +94,16 @@ fn Content.catalogue_warnings(own: Content) -> Vec<str> {
     warnings
 }
 priv fn Content.recording_index(own: Content, files: Files, designs: content.aircraft.RecordedDesigns) -> content.aircraft.RecordingIndex needs { Reading } fails { content.Refused } {
-    let layers = files.layers()?
+    let layers = files.art_layers()?
     let products: Result<content.names.key_name_products.KeyNameProducts, content.Failure> = own.parts.look(.Keys) { piece => match piece {
         .Keys(held) => match held.view().products { .Ok(read) => .Ok(read.clone()), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
         _ => .Err(content.Failure.invalid(piece.refusal().why))
     } }
-    own.with_texts({ texts => content.aircraft.RecordingIndex.build(designs, layers, products, .Some(texts)) })?
+    own.with_any_texts({ texts => .Ok(content.aircraft.RecordingIndex.build(designs, layers, products, .Some(texts))) })?
 }
 priv fn presented(recording: content.aircraft.RecordingIndex, files: Files, texts: content.texts.localisation.Localisation, language: str, warnings: Vec<str>) -> content.aircraft.model.CatalogueIndex needs { Reading } {
     // Whoever calls has read from these files before.
-    let layers = files.layers() catch { content.Refused { why } => return content.aircraft.model.CatalogueIndex.new(content.aircraft.model.PresentationVersion { recording_revision: recording.recording_revision.clone(), content_stack_key: recording.recorded_stack_key, visual_mods: [], visual_revision: "", language: language.clone() }, [], [], [why]) }
+    let layers = files.art_layers() catch { content.Refused { why } => return content.aircraft.model.CatalogueIndex.new(content.aircraft.model.PresentationVersion { recording_revision: recording.recording_revision.clone(), content_stack_key: recording.recorded_stack_key, visual_mods: [], visual_revision: "", language: language.clone() }, [], [], [why]) }
     recording.presented(content.aircraft.PresentationInput { layers, localisation: .Some(texts), language: language.clone(), visual_mods: [], visual_revision: "", visual_warnings: warnings.clone() })
 }
 
@@ -133,9 +143,9 @@ priv fn Content.entries_of(own: Content, mut files: Files, recording: content.ai
         return []
     }
     let layers = files.mounts[0].layers().stopped_by(stop)
-    let read: Result<Result<Vec<content.aircraft.model.AircraftEntry>, content.Failure>, content.Refused> = try own.with_texts({ texts =>
+    let read: Result<Result<Vec<content.aircraft.model.AircraftEntry>, content.Failure>, content.Refused> = try own.with_any_texts({ texts =>
         let input = content.aircraft.PresentationInput { layers, localisation: .Some(texts), language: own.language.clone(), visual_mods: [], visual_revision: plan.revision.clone(), visual_warnings: plan.warnings.clone() }
-        try content.aircraft.installed_entries(recording, input, "visual:${choice.id}")
+        .Ok(try content.aircraft.installed_entries(recording, input, "visual:${choice.id}"))
     })
     match move read {
         .Ok(.Ok(found)) => found
