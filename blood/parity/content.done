@@ -10,6 +10,15 @@ compiler   C1, C3 and what was timed before the merge: the pinned one, --final. 
            --final, FRESH=1.
 reader     none yet
 
+AFTER THE FIRST LOOK (25 December, on the merge with the joined branch efe765fe80, patched compiler)
+    changed    a recording that carries its files keeps its pieces; the states of files that are no facts lie in the piece
+    recorded   on Boat (--final) and on Windows: 17 parts, 0 differ, made anew : first start : from the shelf twice; pieces made 0 / 30 / 0 / 0
+    again      vanilla on Boat, 28 of 28 pieces decoded and written once more are the same bytes, in the new form
+    tests      content/layers, content/map, content/kept, map/gui/files: 71 of 71. check of the whole tree: ok
+    wrong.py   j (nothing is kept of such a recording) and o (a piece forgets files that are no facts), both in one build: of 55 tests 2 fail, each
+               the one that has to. c was written anew for the changed line and not run again
+    not run    M1, M11 and C1 to C5 against Rust: no reader changed. That a recording's own mount made anew equals Rust is C3's kind `recorded`, of before
+
 COMPARED, ours twice where it says so: made anew, then from what the first run had kept
 C1, on Windows (its links and its listings of folders)
     changes   0 of 8449 lines differ, besides 57 on purpose. One of these is new and not judged yet: `replaced-carried-in-place` (C1.toml)
