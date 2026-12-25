@@ -218,7 +218,7 @@ pub fn LandForces.tactic_shares(forces: LandForces, hour: i32, side: u64) -> Vec
     let shares: Vec<TacticShare> = []
     for held in forces.upto(hour) {
         let .Some(both) = sides_lent(held.sides) else { continue }
-        let .Some(tactic) = both[side].tactic else { continue }
+        let .Some(tactic) = both[side].tactic.clone() else { continue }
         if shares.find_index({ share => share.tactic == tactic }) is .Some(at) { shares[at].hours += 1 } else { shares.push(TacticShare { tactic, hours: 1 }) }
     }
     shares.sort_by { a, b => b.hours.cmp(a.hours).then(a.tactic.cmp(b.tactic)) }

@@ -25,9 +25,26 @@ priv fn after(dataset: Dataset) -> Option<Dataset> {
         .PoliticalPower => .Some(.Score)
         .Score => .Some(.Fuel)
         .Fuel => .Some(.OccupationReserve)
-        .OccupationReserve => .None
-        // Logs are asked for their pages.
-        .EventChoices | .Decisions | .Feed => .None
+        .OccupationReserve => .Some(.Leaders { force: facts.land.Force.Army })
+        .Leaders { .. } => .Some(.DecoratedDivisions)
+        .DecoratedDivisions => .Some(.Templates { count: facts.shared.ArmyCount.Owner })
+        .Templates { .. } => .Some(.DivisionEquipment)
+        .DivisionEquipment => .Some(.TemplateEquipment)
+        .TemplateEquipment => .Some(.TrainingQueue)
+        .TrainingQueue => .Some(.ArmyExperience)
+        .ArmyExperience => .Some(.Supply)
+        .Supply => .Some(.MenLostMonths)
+        .MenLostMonths => .Some(.MenLostMonthTotals { split: facts.land.LossSplit.Source })
+        .MenLostMonthTotals { .. } => .Some(.LeaderChoices)
+        .LeaderChoices => .Some(.LeaderCareer)
+        .LeaderCareer => .Some(.LeaderTraitValues)
+        .LeaderTraitValues => .Some(.LeaderSkillValues)
+        .LeaderSkillValues => .Some(.LeaderCommandNames)
+        .LeaderCommandNames => .Some(.DivisionChoices)
+        .DivisionChoices => .None
+        // Logs are asked for their pages, histories for their spans.
+        .EventChoices | .Decisions | .Feed | .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => .None
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
 
@@ -38,6 +55,10 @@ test "every dataset shows an hour that cannot be told as the app does" {
     found.equipment_losses = .Some(facts.land.LossSweep.found(facts.land.LossSweep.new()))
     let sweep = facts.politics.SpendingSweep.new()
     found.spending = .Some(sweep.found())
+    found.commanders = .Some(facts.land.CommanderSweep.found(facts.land.CommanderSweep.new()))
+    found.leader_commands = .Some(facts.land.CommandSweep.found(facts.land.CommandSweep.new()))
+    found.divisions_seen = .Some(facts.land.DivisionSweep.found(facts.land.DivisionSweep.new()))
+    found.men_lost = .Some(facts.land.MenLost.of(facts.land.LossSweep.of_men()))
     provide { facts.kit.Plain(.Ok(12)) } {
         while next is .Some(dataset) {
             let nothing = facts.kit.Tables.nothing(facts.kit.wanted(dataset.reads()), 50)
@@ -52,7 +73,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
             next = after(dataset)
         }
     }
-    assert count == 7
+    assert count == 24
 }
 
 test "rows beside a reason are left out only where the app has none" {

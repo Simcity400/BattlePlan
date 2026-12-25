@@ -32,7 +32,7 @@ priv fn template_decimals() -> Vec<u8> {
 }
 
 priv fn templates_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
-    if desk.holding().refused is .Some(why) { return .Some(why) }
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
     for table in [facts.kit.COUNTRY_LINKS, facts.kit.DIVISION_TEMPLATES] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("Division templates are")) } }
     .None
 }

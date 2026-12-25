@@ -162,5 +162,5 @@ fn pieces_short(raw: Option<i64>, missing: facts.kit.Figure) -> facts.kit.Figure
 }
 /// A known figure as part of the truth, when there is a reason for that.
 fn partly(figure: facts.kit.Figure, why: Option<str>) -> facts.kit.Figure {
-    if why is .Some(reason) && figure is .Known(units) { .Incomplete { units, remark: .Partial, why: reason } } else { figure.clone() }
+    if why is .Some(reason) && figure is .Known(units) { .Incomplete { units, remark: .Partial, why: reason.clone() } } else { figure.clone() }
 }

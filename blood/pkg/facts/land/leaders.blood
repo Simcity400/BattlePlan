@@ -130,7 +130,7 @@ const SKILL_PARENT: str = "__skill"
 
 /// Why commanders cannot be told at the hour of the tables. `subject`: what the sentence speaks of.
 fn leaders_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
-    if desk.holding().refused is .Some(why) { return .Some(why) }
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
     let table: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
     if table.complete() { .None } else { .Some(table.stand.refused("Commanders are")) }
 }
@@ -206,7 +206,7 @@ fn word_id(text: Option<str>, mut words: Map<str, facts.kit.NameId>, mut answer:
     let .Some(word) = text else { return .Nothing }
     if words.get_cloned(word) is .Some(known) { return known }
     let id = answer.word(word)
-    words.insert(word, id)
+    words.insert(word.clone(), id)
     id
 }
 /// The rows whose pictures head the columns of the skills. The files of the game may lack one.

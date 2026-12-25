@@ -61,7 +61,9 @@ impl facts.sweep.Lasting for DivisionsSeen {
     fn version() -> u32 { 1 }
     fn is_sound(found: DivisionsSeen, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
-        in_leader_order([(own.division, own.hour) for own in found.last], first, through) && in_leader_order([(own.division, own.hour) for own in found.causes], first, through)
+        let left: Vec<(u64, i32)> = [(own.division, own.hour) for own in found.last]
+        let caused: Vec<(u64, i32)> = [(own.division, own.hour) for own in found.causes]
+        in_leader_order(left, first, through) && in_leader_order(caused, first, through)
             && found.last.all({ own => own.hour > first && own.country > 0 && [own.country, own.flag, own.name, own.naming, own.unread, own.tag, own.literal, own.key, own.template_unread, own.unit_name, own.awards].all({ number => is_kept(number, texts) }) })
             && found.last.all({ own => [own.medals_unread, own.experience_unread, own.casualties_unread, own.kills_unread, own.entries_unread].all({ number => is_kept(number, texts) }) })
             && found.causes.all({ own => own.word.to_u64() < EVENT_WORDS.len() })
@@ -469,7 +471,7 @@ priv fn is_taken(which: facts.kit.Which, slot: Option<u32>) -> bool { if which i
 priv fn slot_on_map(tables: facts.kit.Tables, desk: facts.shared.Desk, seats: Seats, owner: u32) -> Option<u32> {
     if seats.of(owner) is .Some(slot) { return .Some(slot) }
     let .Some(slot) = linked_slot(tables, owner) else { return .None }
-    if stands(desk, slot) { .Some(slot) } else { .None }
+    if desk.shows(slot) { .Some(slot) } else { .None }
 }
 priv fn told_figure(told: Result<i64, str>) -> facts.kit.Figure { match told { .Ok(count) => .Known(count), .Err(why) => unknown(why) } }
 priv fn push_level(mut answer: facts.kit.Answer, level: Result<i32, str>) -> facts.kit.NameId {

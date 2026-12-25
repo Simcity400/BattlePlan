@@ -182,7 +182,7 @@ priv fn men_of(tables: facts.kit.Tables, line: u64) -> Option<(i32, i32)> {
 priv struct Trainee { order: u64, line: u64, row: u32 }
 
 priv fn training_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
-    if desk.holding().refused is .Some(why) { return .Some(why) }
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
     for table in [facts.kit.COUNTRY_LINKS, facts.kit.DEPLOYMENT_CONVEYORS, facts.kit.DEPLOYMENT_LINES] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("The training queue is")) } }
     .None
 }

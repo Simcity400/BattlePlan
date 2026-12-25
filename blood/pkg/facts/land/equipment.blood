@@ -59,8 +59,8 @@ const PLACED_DESK: [facts.shared.DeskPart; 2] = [.Holding, .Vacant]
 const DESIGNS_DESK: [facts.shared.DeskPart; 3] = [.Holding, .Vacant, .Designs]
 
 priv fn equipment_refused(tables: facts.kit.Tables, desk: facts.shared.Desk, second: facts.kit.Table) -> Option<value.missing.Missing> {
-    if desk.holding().refused is .Some(why) { return .Some(why) }
-    for table in [facts.kit.DIVISION_EQUIPMENT_COUNTS, second] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("Division equipment was")) } }
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
+    for table in [facts.kit.DIVISION_EQUIPMENT_COUNTS, second.clone()] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("Division equipment was")) } }
     .None
 }
 
@@ -233,7 +233,7 @@ pub fn template_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
         let why = why_partly(unread, unresolved)
         let told = table.bytes(OF_NEED_MISSING, row) ?? []
         let lacking: Option<str> = if told.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(told)) }
-        let no_short = lacking ?? "Types short not recorded"
+        let no_short = lacking.clone() ?? "Types short not recorded"
         answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: key.low })
         answer.push(0, partly(figure_or(table.number(OF_DIVISIONS, row), unknown_label("Divisions not recorded")), if unresolved { .Some(UNRESOLVED_DIVISION) } else { .None }))
         answer.push(1, share(table.number(OF_MANPOWER, row), table.number(OF_REQUIRED, row), unknown_label("Manpower not recorded")))

@@ -68,7 +68,7 @@ fn said_name(bytes: [u8], what: str) -> Result<str, str> {
 /// A name, or what stands in for it with the reason.
 fn name_or(name: Result<str, str>, instead: Option<str>) -> value.Value<value.Text> {
     match name {
-        .Ok(own) => value.text_or(.Some(own), value.Reason.of("Division name is blank"))
+        .Ok(own) => value.text_or(.Some(own.clone()), value.Reason.of("Division name is blank"))
         .Err(why) => {
             if instead is .Some(other) && (try value.Text.of(other)) is .Ok(text) { return .Part { value: text, reason: value.Reason.of(why), bound: .Partial } }
             absent(why)
@@ -78,7 +78,7 @@ fn name_or(name: Result<str, str>, instead: Option<str>) -> value.Value<value.Te
 /// The same for a division that stands on the map at the hour of the tables. `unread`: why its status cannot be used.
 fn standing_name(tables: facts.kit.Tables, division: u64, unread: Option<str>, template: value.Value<value.Text>) -> value.Value<value.Text> needs { facts.kit.Content } {
     let instead: Option<str> = if template.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
-    if unread is .Some(why) { return name_or(.Err(why), instead) }
+    if unread is .Some(why) { return name_or(.Err(why.clone()), instead) }
     let status: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_STATUS)
     let .Some(row) = status.find(0, division) else { return name_or(.Err(NO_STATUS), instead) }
     name_or(division_called(division, status.bytes(STATUS_NAME, row), status.bytes(STATUS_NAMING, row)), instead)
@@ -104,7 +104,8 @@ fn graded(tables: facts.kit.Tables, division: u64, thresholds: Result<Vec<i64>, 
         .None => .Err(NO_DIVISION_MEN)
         .Some(.Err(_)) => .Err("Division manpower could not be read from the recording")
         .Some(.Ok(men)) => {
-            let each = game.model.division_career.normalized_experience(experience, game.model.division_career.manpower_sum([part.amount for part in men]))
+            let amounts: Vec<i32> = [part.amount for part in men]
+            let each = game.model.division_career.normalized_experience(experience, game.model.division_career.manpower_sum(amounts))
             .Ok(Graded { experience: each, level: level_of(each, thresholds) })
         }
     }
@@ -143,7 +144,7 @@ priv const DECORATED_DECIMALS: [u8; 3] = [0, 5, 0]
 priv const DECORATED_IDS: u64 = 6
 
 fn decorated_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
-    if desk.holding().refused is .Some(why) { return .Some(why) }
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
     for table in [facts.kit.DIVISIONS, facts.kit.DIVISION_HISTORY] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("Decorated divisions are")) } }
     .None
 }

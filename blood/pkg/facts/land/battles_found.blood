@@ -164,7 +164,7 @@ fn Rosters.follow(mut rosters: Rosters, past: facts.sweep.Past) {
 priv fn put_sorted<T: std.Copy + std.Ord>(mut list: Vec<T>, item: T) {
     let at = list.view_of().partition_point({ held => held < item })
     if at < list.len() && !(item < list[at]) { return }
-    list.insert(at, item) catch { _ => assert false }
+    list.insert(at, item.clone()) catch { _ => assert false }
 }
 /// The slot that the link of a division's country names.
 priv fn division_link(tables: facts.kit.Tables, division: u64) -> Option<u32> {
@@ -208,7 +208,7 @@ fn sides_ended(ends: facts.kit.TableAt, end: BattleEnd) -> [SideSlots; 2] {
     let unknown = ends.number(END_UNKNOWN, end.row) ?? 0
     let result_unknown = ends.number(END_RESULT_UNKNOWN, end.row) ?? 0
     for side in 0..2u64 {
-        let bit = 1i64 << side
+        let bit: i64 = if side == 0 { 1 } else { 2 }
         if unknown & bit != 0 { out[side].partly = true }
         if !is_resulted(ends, end) { continue }
         let told = listed_slots(ends, END_RESULT_SIDES[side], end.row)
@@ -351,14 +351,15 @@ pub struct BattleSweep {
     link_watch: BattleWatch
     links: Map<(u64, i32), OpenLink>
     next_link: u64
-    last_lit: Option<i32>
+    /// Whether battles could be told in the hour before.
+    was_lit: bool
 }
 /// `run`: its number in the recording.
 pub fn BattleSweep.new(run: u32) -> BattleSweep {
     let nothing = LandBattles { log: facts.kit.LogRows.nothing(), battles: [], changes: [], link_log: facts.kit.LogRows.nothing(), links: [], link_changes: [], spans: [], texts: [] }
     BattleSweep {
         run, seating: Seating.nothing(), texts: TextBook.nothing(), book: facts.sweep.LogBook.new(), link_book: facts.sweep.LogBook.new(), found: nothing, watch: BattleWatch.nothing(), rosters: Rosters.nothing(), open: Map.new()
-        results: Map.new(), link_watch: BattleWatch.nothing(), links: Map.new(), next_link: 0, last_lit: .None
+        results: Map.new(), link_watch: BattleWatch.nothing(), links: Map.new(), next_link: 0, was_lit: false
     }
 }
 pub fn BattleSweep.found(move sweep: BattleSweep) -> LandBattles {
@@ -373,7 +374,7 @@ impl facts.sweep.Sweep for BattleSweep {
         let dark: Option<str> = .None
         for table in [facts.kit.LAND_BATTLES, facts.kit.LAND_BATTLE_ENDS] { if dark is .None && !past.at(table).complete() { dark = .Some(past.at(table).refusal().why) } }
         sweep.link_book.tell(past.hour, dark)
-        if dark is .Some(_) { sweep.darken_links() } else { sweep.follow_links(past) }
+        if dark is .Some(_) { sweep.darken_links(past.hour) } else { sweep.follow_links(past) }
         if sweep.seating.refused() is .Some(why) { dark = .Some(why) }
         sweep.book.tell(past.hour, dark)
         if dark is .Some(_) {
@@ -453,7 +454,10 @@ priv fn BattleSweep.begin(mut sweep: BattleSweep, battle: FoundBattle, hour: i32
 fn slots_in(text: str) -> Vec<u32> {
     let slots: Vec<u32> = []
     if text.is_empty() { return slots }
-    for part in text.split(",") { if (try std.num.parse_u32(part)) is .Ok(slot) { slots.push(slot) } }
+    for part in text.split(",") {
+        let slot: Option<u32> = try std.num.parse_u32(part)
+        if slot is .Some(own) { slots.push(own) }
+    }
     slots
 }
 priv fn BattleSweep.change(mut sweep: BattleSweep, before: OpenBattle, said: BattleSaid, key: (u64, i32), hour: i32) {
@@ -526,9 +530,9 @@ priv fn BattleSweep.said_ended(mut sweep: BattleSweep, tables: facts.kit.Tables,
 
 // The links.
 
-priv fn BattleSweep.darken_links(mut sweep: BattleSweep) {
-    let last = sweep.last_lit
-    sweep.last_lit = .None
+priv fn BattleSweep.darken_links(mut sweep: BattleSweep, hour: i32) {
+    let last: Option<i32> = if sweep.was_lit { .Some(hour - 1) } else { .None }
+    sweep.was_lit = false
     sweep.link_watch.is_stale = true
     let open: Vec<(u64, i32)> = []
     sweep.links.for_each { key, link => if link.open_from is .Some(_) { open.push(key) } }
@@ -537,7 +541,8 @@ priv fn BattleSweep.darken_links(mut sweep: BattleSweep) {
 priv const SEVERAL_LEADERS: str = "More than one country held the attacker's place at this hour, so which one attacked is not known"
 priv fn BattleSweep.follow_links(mut sweep: BattleSweep, past: facts.sweep.Past) {
     let now = sweep.link_watch.go_on(past)
-    let before = sweep.last_lit
+    // The sweep is not called for hours in which nothing moved.
+    let before: Option<i32> = if sweep.was_lit { .Some(past.hour - 1) } else { .None }
     let combats: view facts.kit.TableAt = past.at(facts.kit.LAND_COMBATS)
     let moved = past.whole || past.moves(facts.kit.LAND_COMBATS).stood || before is .None
     let touched: Set<u64> = Set.new()
@@ -576,7 +581,7 @@ priv fn BattleSweep.follow_links(mut sweep: BattleSweep, past: facts.sweep.Past)
             told.push((key.0, key.1, .None, own))
         }
     }
-    sweep.last_lit = .Some(past.hour)
+    sweep.was_lit = true
     told.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
     let ended: Set<(u64, i32)> = Set.new()
     for end in now.ends { if !end.is_result { let _ = ended.insert((end.combat, end.start)) } }
@@ -614,7 +619,7 @@ priv fn BattleSweep.look_for_leader(mut sweep: BattleSweep, tables: facts.kit.Ta
 }
 /// Writes down what is another than before. `closes`: nothing more is told of the battle in this run.
 priv fn BattleSweep.publish(mut sweep: BattleSweep, combat: u64, start: i32, result_hour: Option<i32>, link: OpenLink, closes: bool, hour: i32) {
-    let own = link
+    let own = link.clone()
     let same_spans = if own.said is .Some(before) { before.last_span - before.first_span == own.spans.len().to_u32() && (own.spans.is_empty() || sweep.found.spans[before.last_span.to_u64() - 1].last == own.spans[own.spans.len() - 1].last) } else { false }
     let (first_span, last_span): (u32, u32) = (0, 0)
     if same_spans { if own.said is .Some(before) { first_span = before.first_span; last_span = before.last_span } } else {

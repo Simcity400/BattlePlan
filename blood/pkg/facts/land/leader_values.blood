@@ -69,7 +69,7 @@ priv fn trait_lines(desk: facts.shared.Desk, values: facts.rules.LeaderTraitValu
     for adjuster in values.adjusters { put_lines_of("terrain", .Some(facts.kit.text_of(adjuster.key)), adjuster_lines(adjuster), mut lines) }
     let seen: Vec<str> = []
     for entry in values.sub_units {
-        let key: view str = entry.adjuster.key
+        let key: str = entry.adjuster.key.clone()
         let known = facts.kit.Content.sub_unit(key)
         if known is .Ok(.None) { continue }
         let lower = std.text.ascii_lower_str(key)
@@ -133,7 +133,7 @@ pub fn trait_values(_tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
         .Err(why) => return facts.kit.Answer.refused(at, TRAIT_DECIMALS, value.missing.Missing.whole(why))
         .Ok(own) => own
     }
-    if desk.modifiers().refused() is .Some(why) { return facts.kit.Answer.refused(at, TRAIT_DECIMALS, why.clone()) }
+    if desk.modifiers().refused() is .Some(why) { return facts.kit.Answer.refused(at, TRAIT_DECIMALS, why.to_owned()) }
     let answer = facts.kit.Answer.new(at, TRAIT_DECIMALS)
     for place in 0..traits.len() {
         answer.keys.push(facts.kit.RowKey { high: place, low: 0 })
@@ -208,7 +208,7 @@ pub fn skill_values(_tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
         .Err(why) => return facts.kit.Answer.refused(at, SKILL_DECIMALS, value.missing.Missing.whole(why))
         .Ok(own) => own
     }
-    if desk.modifiers().refused() is .Some(why) { return facts.kit.Answer.refused(at, SKILL_DECIMALS, why.clone()) }
+    if desk.modifiers().refused() is .Some(why) { return facts.kit.Answer.refused(at, SKILL_DECIMALS, why.to_owned()) }
     let answer = facts.kit.Answer.new(at, SKILL_DECIMALS)
     for place in 0..levels.len() {
         let level: view facts.rules.LeaderSkillValues = levels[place]

@@ -201,7 +201,7 @@ pub fn Designer.figures(mut designer: Designer, tables: facts.kit.Tables, templa
 }
 /// The same with the reason as a value.
 fn Designer.reckoned(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> Result<DesignerFigures, str> needs { facts.kit.Content } {
-    if designer.refused is .Some(why) { return .Err(why) }
+    if designer.refused is .Some(why) { return .Err(why.clone()) }
     let units = designer.placed_units(tables, template)?
     let kinds = archetypes_of(units, designer.subunits)
     let picked: Map<u32, u32> = Map.new()
@@ -210,10 +210,11 @@ fn Designer.reckoned(mut designer: Designer, tables: facts.kit.Tables, template:
     for archetype in kinds {
         let pick = designer.pick(tables, template.owner, archetype, template.excluded)?
         if pick is .Some(place) { picked.insert(archetype, place) }
-        match designer.best_pick(tables, template.owner, archetype) {
+        let picked: Result<Option<u32>, str> = designer.best_pick(tables, template.owner, archetype)
+        match picked {
             .Ok(.Some(place)) => picked_into(mut best, archetype, place)
             .Ok(.None) => {}
-            .Err(why) => priced = .Some(why)
+            .Err(why) => priced = .Some(why.clone())
         }
     }
     if stats_missing(kinds, picked, designer.designs) is .Some(why) { return .Err(why) }
@@ -246,16 +247,17 @@ pub fn Designer.cost_range(mut designer: Designer, tables: facts.kit.Tables, tem
     }
 }
 priv fn Designer.least_cost(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> Result<i64, str> needs { facts.kit.Content } {
-    if designer.refused is .Some(why) { return .Err(why) }
+    if designer.refused is .Some(why) { return .Err(why.clone()) }
     let units = designer.placed_units(tables, template)?
     let kinds = archetypes_of(units, designer.subunits)
     let preferred: Map<u32, u32> = Map.new()
     let failed: Option<str> = .None
     for archetype in kinds {
-        match designer.preferred_pick(tables, template.owner, archetype) {
+        let picked: Result<Option<u32>, str> = designer.preferred_pick(tables, template.owner, archetype)
+        match picked {
             .Ok(.Some(place)) => picked_into(mut preferred, archetype, place)
             .Ok(.None) => {}
-            .Err(why) => failed = .Some(why)
+            .Err(why) => failed = .Some(why.clone())
         }
     }
     if failed is .Some(why) { return .Err(why) }
@@ -287,7 +289,7 @@ pub fn Designer.subunit(_designer: Designer, tables: facts.kit.Tables, locals_of
     if read is .Some(.Ok(block)) { .Some(block) } else { .None }
 }
 /// The number that the game gives the category `support`, or why the recording does not tell.
-pub fn Designer.support_category(designer: Designer) -> Result<u64, str> { if designer.refused is .Some(why) { .Err(why) } else { .Ok(designer.support_category) } }
+pub fn Designer.support_category(designer: Designer) -> Result<u64, str> { if designer.refused is .Some(why) { .Err(why.clone()) } else { .Ok(designer.support_category) } }
 /// The word behind one of the game's numbers: `infantry`. A lookup.
 pub fn Designer.word(_designer: Designer, tables: facts.kit.Tables, token: u32) -> Result<str, str> { template_word(tables, token) }
 
@@ -365,7 +367,7 @@ priv fn Designer.candidates(mut designer: Designer, tables: facts.kit.Tables, ow
     // Up to the first design that the recording does not have: a fault in one of those before it is told first.
     let (handles, lacking): (Vec<u64>, bool) = ([], false)
     if designer.rosters.get_view(key) is .Some(listed) {
-        for own in listed {
+        for own in listed.view_of() {
             let .Some(kind) = own.archetype else { lacking = true; break }
             if kind == archetype { handles.push(own.handle) }
         }
@@ -416,7 +418,7 @@ priv fn Designer.pick(mut designer: Designer, tables: facts.kit.Tables, owner: u
     ranked.sort_by { a, b => slots.compare(a, b) }
     let chosen: Option<u32> = .None
     for own in ranked {
-        if !own.valid || excluded.contains(own.handle) { continue }
+        if !own.valid || excluded.any({ held => held == own.handle }) { continue }
         chosen = .Some(designer.known_design(tables, own.handle))
         break
     }
@@ -588,13 +590,13 @@ pub fn TemplateShown.of(subject: str) -> Option<TemplateShown> {
     let stats: Vec<(str, Result<str, str>)> = []
     for at in 2..fields.len() {
         let place = (try fields[at].find("=")).ok()?
-        let told: str = fields[at][place + 1..].to_owned()
+        let told: str = fields[at][place + 1..].clone()
         if told.is_empty() { return .None }
-        let key: str = fields[at][..place].to_owned()
+        let key: str = fields[at][..place].clone()
         // Cut only behind a sign: another first character may be longer than a byte.
         match told.byte(0) {
-            '+' => stats.push((key, .Ok(told[1..].to_owned())))
-            '-' => stats.push((key, .Err(told[1..].to_owned())))
+            '+' => stats.push((key, .Ok(told[1..].clone())))
+            '-' => stats.push((key, .Err(told[1..].clone())))
             _ => return .None
         }
     }
@@ -604,8 +606,8 @@ priv fn split_at_marks(text: str) -> Vec<str> {
     let parts: Vec<str> = []
     let from: u64 = 0
     for at in 0..text.len() {
-        if text.byte(at).to_u32() == SUBJECT_MARK { parts.push(text[from..at].to_owned()); from = at + 1 }
+        if text.byte(at).to_u32() == SUBJECT_MARK { parts.push(text[from..at].clone()); from = at + 1 }
     }
-    parts.push(text[from..].to_owned())
+    parts.push(text[from..].clone())
     parts
 }

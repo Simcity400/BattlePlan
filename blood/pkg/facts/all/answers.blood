@@ -159,8 +159,17 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .LeaderTraitValues => facts.land.trait_values(tables, desk, ask.at)
         .LeaderSkillValues => facts.land.skill_values(tables, desk, ask.at)
         .ArmyExperience | .Supply => column_rows(tables, ask)
-        // STUB: they rest on findings and on what the runs before gave.
-        .MenLostMonths | .MenLostMonthTotals { .. } | .DivisionChoices => sys.missing()
+        .MenLostMonths => drawn_rows(tables, found, entries[place], ask)
+        .MenLostMonthTotals { split } => {
+            let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = men_lost_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.men_lost_totals(tables, ask.at, own, entry.view(), split)
+        }
+        .DivisionChoices => {
+            let .Divisions(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = divisions_seen_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.division_choices(tables, desk, ask.at, found, own, entry.view(), ask.which)
+        }
         .LeaderChoices | .LeaderCareer => {
             let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
@@ -283,12 +292,12 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             .LeaderTraitValues => facts.land.trait_values_names(tables, desk, answer, unnamed)
             .LeaderSkillValues => facts.land.skill_values_names(tables, desk, answer, unnamed)
             .LeaderCommandNames => facts.land.command_names_names(answer, unnamed)
-            .DivisionChoices => facts.land.division_choices_names(tables, answer, unnamed)
-            .DivisionLog => facts.land.division_log_names(tables, answer, unnamed)
-            .LandBattlesLog => facts.land.battles_log_names(tables, answer, unnamed)
+            .DivisionChoices => facts.land.division_choices_names(tables, desk, found, answer, unnamed)
+            .DivisionLog => facts.land.division_log_names(found, answer, unnamed)
+            .LandBattlesLog => facts.land.battles_log_names(found, answer, unnamed)
             .LandBattleLinks => facts.land.battle_links_names(answer, unnamed)
-            .LandBattleDetails => facts.land.battle_details_names(tables, answer, unnamed)
-            .ServiceRecord => facts.land.service_record_names(tables, answer, unnamed)
+            .LandBattleDetails => facts.land.battle_details_names(found, answer, unnamed)
+            .ServiceRecord => facts.land.service_record_names(found, answer, unnamed)
             .ArmyExperience | .Supply | .MenLostMonths | .LeaderCommands => facts.kit.Names.of(0, 0)
             // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
             .PowerSpending { .. } => sys.missing()

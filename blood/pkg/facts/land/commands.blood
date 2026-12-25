@@ -34,6 +34,9 @@ impl facts.sweep.Lasting for LeaderCommands {
         facts.sweep.is_sound_history(found.spans, first, through) && facts.sweep.in_hours(hours, first, through) && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
             && found.names.all({ name => name.source <= TRAIT_SOURCE && (name.name == UNREADABLE || name.name.to_u64() <= found.texts.len()) })
     }
+    fn memory(found: LeaderCommands) -> u64 {
+        facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) + facts.sweep.list_bytes(found.names) + facts.sweep.texts_bytes(found.texts) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.reasons)
+    }
 }
 
 /// What a span says, packed into its key as the Rust app does: agents and saved pages know these keys.
@@ -172,7 +175,7 @@ priv fn CommandSweep.text_place(mut sweep: CommandSweep, text: Vec<u8>) -> u32 {
     if sweep.text_places.get_cloned(text) is .Some(place) { return place }
     let place = sweep.texts.len().to_u32()
     sweep.texts.push(text.clone())
-    sweep.text_places.insert(text, place)
+    sweep.text_places.insert(text.clone(), place)
     place
 }
 priv fn CommandSweep.name(mut sweep: CommandSweep, source: u32, id: u64, kind: u32, name: u32, since: i32) {

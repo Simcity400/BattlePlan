@@ -55,7 +55,7 @@ priv fn scaled(own: i64, factor: i64) -> i64 { own * factor / ONE }
 priv fn ratio(own: i64, by: i64) -> i64 {
     // The game's own test for a number that its division can take.
     let fits = (own + 0x7fff_ffff_ffff_fffe).to_u64() < 0xffff_ffff_ffff_fffd
-    if by == 0 || !fits { TOO_MUCH } else { (own * ONE).wrapping_div(by) }
+    if by == 0 || !fits { TOO_MUCH } else { own * ONE / by }
 }
 
 /// How much of each type the whole division needs, and how much each counts when it is asked how well something is filled.

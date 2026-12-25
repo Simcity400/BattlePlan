@@ -71,13 +71,16 @@ impl facts.sweep.Lasting for Commanders {
     fn name() -> str { "commanders" }
     fn version() -> u32 { 1 }
     fn is_sound(found: Commanders, first: i32, through: i32) -> bool {
+        let arrived: Vec<(u64, i32)> = [(arrival.leader, arrival.hour) for arrival in found.arrivals]
+        let left: Vec<(u64, i32)> = [(own.leader, own.hour) for own in found.last]
         let hours: Vec<i32> = [service.hour for service in found.services]
         let texts = found.texts.len()
         facts.sweep.in_hours(hours, first, through) && found.services.all({ service => service.prior.to_u64() < PRIORS.len() })
-            && in_leader_order([(arrival.leader, arrival.hour) for arrival in found.arrivals], first, through) && in_leader_order([(own.leader, own.hour) for own in found.last], first, through)
+            && in_leader_order(arrived, first, through) && in_leader_order(left, first, through)
             && found.last.all({ own => own.how <= LEFT_ALL && (own.how == LEFT_ALL || is_commander(own.kind)) && [own.uncounted, own.name, own.portrait, own.tag].all({ place => place.to_u64() <= texts }) })
             && found.last.all({ own => own.how == NAME_NOBODY || own.how == LEFT_ALL || own.name > 0 }) && found.last.all({ own => own.how == LEFT_ALL || own.tag > 0 })
     }
+    fn memory(found: Commanders) -> u64 { facts.sweep.list_bytes(found.services) + facts.sweep.list_bytes(found.arrivals) + facts.sweep.list_bytes(found.led) + facts.sweep.list_bytes(found.last) + facts.sweep.texts_bytes(found.texts) }
 }
 priv fn in_leader_order(rows: [(u64, i32)], first: i32, through: i32) -> bool {
     for at in 0..rows.len() {
@@ -286,7 +289,7 @@ priv fn CommanderSweep.text_place(mut sweep: CommanderSweep, text: Vec<u8>) -> u
     if sweep.text_places.get_cloned(text) is .Some(place) { return place }
     let place = sweep.texts.len().to_u32()
     sweep.texts.push(text.clone())
-    sweep.text_places.insert(text, place)
+    sweep.text_places.insert(text.clone(), place)
     place
 }
 
@@ -334,7 +337,7 @@ fn CommanderEntry.start_of(entry: CommanderEntry, found: Commanders, leader: u64
 /// The date of a trait: `now` is what the hour says. A gain counts over what was only noticed, and of that the first stays.
 fn CommanderEntry.date_of(entry: CommanderEntry, leader: u64, token: [u8], now: Option<(i32, u8)>) -> Option<(i32, u8)> {
     if now is .Some(own) && own.1 == game.model.leader_career.GAIN_GAINED { return now }
-    if entry.dates.get_view(leader) is .Some(gains) { for gain in gains { if gain.token.view_of() == token { return .Some((gain.hour, gain.class)) } } }
+    if entry.dates.get_view(leader) is .Some(gains) { for gain in gains.view_of() { if gain.token.view_of() == token { return .Some((gain.hour, gain.class)) } } }
     now
 }
 
@@ -740,13 +743,13 @@ priv fn push_alone(mut answer: facts.kit.Answer, first: u64, own: facts.kit.Figu
 /// A trait in training: its word, or why there is none, and what it takes.
 priv fn trained_trait(tables: facts.kit.Tables, token: i64, mut words: Map<str, facts.kit.NameId>, mut needed: Map<str, facts.kit.Figure>, mut answer: facts.kit.Answer) -> (facts.kit.NameId, facts.kit.Figure) needs { facts.kit.Content } {
     let spelled: Result<Option<str>, str> = if token < 0 || token > std.i32.MAX.to_i64() { .Ok(.None) } else { facts.shared.spelling(tables, token.to_u32()) }
-    let why: str = if spelled is .Err(reason) { reason } else { UNSPELLED_TRAIT.clone() }
+    let why: str = if spelled is .Err(reason) { reason.clone() } else { UNSPELLED_TRAIT.clone() }
     let .Ok(.Some(word)) = spelled else {
         let said = answer.say(.NotRecorded, value.Reason.of(why))
         return (.Said(said), unknown(why))
     }
     if !needed.contains(word) {
-        needed.insert(word, match facts.kit.Content.leader_trait_required(word) {
+        needed.insert(word.clone(), match facts.kit.Content.leader_trait_required(word) {
             .Ok(.Some(points)) => .Known(game.model.leader_career.required_experience_raw(points))
             .Ok(.None) => unknown(NO_TRAIT_NEED)
             .Err(reason) => unknown(reason)

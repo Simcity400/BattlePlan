@@ -142,7 +142,6 @@ pub fn men_lost_names(answer: facts.kit.Answer, rows: [u32], split: LossSplit) -
 
 /// Since when a line has read the log in a month, and for which slots the game had not logged every battle in it by then: `true` where
 /// nobody knows whether it had.
-@derive(Eq)
 priv struct MonthRead { month: i32, from: i32, unlogged: Map<u32, bool> }
 /// What a line brings into a run for the lines: its first hour there, and the month that was running, if no hour lies between.
 pub struct MenMonth { from: i32, running: Vec<MonthRead> }
@@ -223,9 +222,8 @@ priv fn MenLostDrawing.draw(mut drawing: MenLostDrawing, found: MenLost, entry: 
     }
     let anew = out.lit() || past.whole || !drawing.is_open || started || drawing.month.month != month || past.moves(facts.kit.COMBAT_LOG_MANPOWER).stood
     for table in [facts.kit.TAG_HOLDERS, facts.kit.COUNTRY_LINKS, facts.kit.ORDERS_GROUPS, facts.kit.COMBAT_LOG_GROUPS] { if past.moved(table) { anew = true } }
-    let marks: view [FoundMark] = found.log.own.marks.view_of()
-    let next = marks.partition_point({ mark => mark.hour < hour })
-    if next < marks.len() && marks[next].hour == hour { anew = true }
+    let next = found.log.own.marks.view_of().partition_point({ mark => mark.hour < hour })
+    if next < found.log.own.marks.len() && found.log.own.marks[next].hour == hour { anew = true }
     if anew {
         drawing.is_open = true
         drawing.month = found.month_at(entry, hour)

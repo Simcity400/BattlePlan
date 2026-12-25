@@ -330,7 +330,7 @@ pub fn battles_log_names(found: [facts.all.Found], answer: facts.kit.Answer, row
 priv fn state_of_battle(query: Option<facts.shared.PlaceQuery>) -> value.Value<value.Text> needs { facts.kit.Content } {
     let .Some(own) = query else { return absent("Battle province not recorded") }
     let state = own.state ?? 0
-    if own.state is .None { state = (facts.kit.Content.province_state(own.province) ?? .None) ?? 0 }
+    if own.state is .None && facts.kit.Content.province_state(own.province) is .Ok(.Some(held)) { state = held }
     if state == 0 { return absent("Province state not recorded") }
     let custom: Vec<u8> = own.state_custom.clone() ?? []
     let owner: Vec<u8> = own.state_owner.clone() ?? []
@@ -414,7 +414,8 @@ pub fn battle_link(links: facts.kit.Page, whole: game.model.battle_link.Scope, o
         next -= 1
         let row = links.rows[next].first.to_u64()
         let ids = row * LINK_IDS
-        if word_at(answer, ids) != .Some(wanted) { continue }
+        let is_wanted = if word_at(answer, ids) is .Some(text) { text == wanted } else { false }
+        if !is_wanted { continue }
         matched = true
         if word_at(answer, ids + 2) is .Some(text) { if game.model.battle_link.parse_spans(text) is .Some(own) { for span in own { spans.push(span) } } }
         if known_hour(answer, LINK_OPEN, row) is .Some(first) { if game.model.battle_link.clamp_open_span(first, hour, dark) is .Some(span) { spans.push(span) } }
