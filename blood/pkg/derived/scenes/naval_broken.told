@@ -1,0 +1,4 @@
+60759371 NavalRegionControl complete
+  + 10000000a friendly=500 enemy=0 ratio_friendly=500 ratio_enemy=0 own=500 control_refusal="" share_refusal=""
+  + 20000000a friendly=0 enemy=500 ratio_friendly=0 ratio_enemy=0 own=0 control_refusal="" share_refusal=""
+60759372 NavalRegionControl unavailable:the recorder stopped working this out: truncated field
