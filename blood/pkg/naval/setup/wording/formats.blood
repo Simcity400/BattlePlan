@@ -3,8 +3,15 @@ namespace naval.setup.wording
 
 @derive(Eq)
 pub struct Format { pub name: str, pub key: str, pub flags: u32, pub precision: i32 }
-/// None for a modifier that is not in the table.
-pub fn format_of(name: str) -> Option<view Format> from {} { sys.missing() }
+/// None for a modifier that is not in the table. Its texts are fixed ones, so it costs no memory.
+pub fn format_of(name: str) -> Option<Format> {
+    let (low, high) = (0u64, MODIFIERS.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if MODIFIERS[middle].name < name { low = middle + 1 } else { high = middle }
+    }
+    if low < MODIFIERS.len() && MODIFIERS[low].name == name { .Some(MODIFIERS[low].clone()) } else { .None }
+}
 
 /// In the order of their names.
 pub const MODIFIERS: [Format; 100] = [

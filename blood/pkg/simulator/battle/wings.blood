@@ -20,7 +20,33 @@ pub struct Interception { pub hour: i32, pub disruption: i64, pub own: Endurance
 /// speed of the planes, `bonus` is for attack and defence.
 ///
 ///     Interception { disruption: 0, ..met }.getting_through(resisting, [0; 3], [0; 2], 10) == 100_000
-pub fn Interception.getting_through(interception: Interception, resisting: Resisting, stats: [i64; 3], bonus: [i64; 2], planes: i64) -> i64 { sys.missing() }
+@overflow(wrap)
+pub fn Interception.getting_through(interception: Interception, resisting: Resisting, stats: [i64; 3], bonus: [i64; 2], planes: i64) -> i64 {
+    if interception.disruption <= 0 || planes < 1 || stats[1] < 1 { return SCALE }
+    let attack = SCALE + scaled(ratio(scaled(SCALE + bonus[0], stats[0]), resisting.most[0]), resisting.worth[0])
+    let defence = SCALE + scaled(ratio(scaled(SCALE + bonus[1], stats[1]), resisting.most[1]), resisting.worth[1])
+    let speed = SCALE + scaled(ratio(stats[2], resisting.most[2]), resisting.worth[2])
+    let sturdy = scaled(scaled(defence, attack), speed)
+    let stopped = game.number.square_root(ratio(interception.disruption, sturdy * planes))
+    within(SCALE - stopped * SCALE / STOPS_ALL, LEAST_THROUGH, SCALE)
+}
+/// The root of the disruption at which nothing would get past, and what always does.
+priv const STOPS_ALL: i64 = 316_200
+priv const LEAST_THROUGH: i64 = 100
+
+/// The bonuses for attack and defence in an hour that is `dark`; `change` is what the weather has changed since the beginning.
+@overflow(wrap)
+fn Resilience.at(held: Resilience, own: Endurance, dark: i64, change: [i64; 2], half_dark: i64) -> [i64; 2] {
+    let weather = within(SCALE + held.hardened[0] + own.weather, 0, 2 * SCALE)
+    let night = within(SCALE + held.hardened[1] + own.night, 0, 2 * SCALE)
+    let trained = [own.attack, own.defence]
+    let sum: [i64; 2] = [0; 2]
+    for i in 0u64..2 {
+        let lost = if dark > half_dark { scaled(scaled(held.night[i], dark), night) } else { 0 }
+        sum[i] = held.bonus[i] + trained[i] + scaled(held.weather[i] + change[i], weather) + lost
+    }
+    sum
+}
 
 /// What an ace adds to his wing.
 @derive(Copy, Eq, Default)
@@ -71,4 +97,15 @@ pub struct Wings { pub sides: [Vec<Wing>; 2] }
 /// Which wings of a side strike together: places in its list, each wing once. A wing from land flies alone.
 ///
 ///     [[0, 2], [1]]        // the first and the third share a carrier, a country, a kind and a flight
-pub fn Wings.flights(wings: Wings, side: u64) -> Vec<Vec<u64>> { sys.missing() }
+pub fn Wings.flights(wings: Wings, side: u64) -> Vec<Vec<u64>> {
+    let flights: Vec<Vec<u64>> = []
+    for at in 0..wings.sides[side].len() {
+        let found = flights.len()
+        for flight in 0..flights.len() { if found == flights.len() && together(wings.sides[side][flights[flight][0]], wings.sides[side][at]) { found = flight } }
+        if found < flights.len() { flights[found].push(at) } else { flights.push([at]) }
+    }
+    flights
+}
+priv fn together(first: Wing, wing: Wing) -> bool {
+    wing.carrier is .Some(_) && first.carrier == wing.carrier && first.country == wing.country && first.kind == wing.kind && first.flight == wing.flight
+}

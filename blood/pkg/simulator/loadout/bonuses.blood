@@ -26,15 +26,176 @@ pub struct Bonuses {
     /// Against one country only; what stands there is a tag, or a variable that `Nation.targets` resolves.
     priv rivals: Vec<(str, simulator.battle.Against)>
 }
+fn Bonuses.nothing() -> Bonuses {
+    Bonuses { sources: [], total: simulator.battle.Factors.default(), unknown: std.BTreeSet.new(), equipment: [], units: [], others: std.BTreeMap.new(), rivals: [] }
+}
 
 /// The bonuses of a country before a battle: technologies, doctrines, ideas, then the bonuses it brings along itself.
 ///
 /// Tens of microseconds for a country of 1939 (estimated), because it goes through all it has researched. `assemble` and
 /// `Drafts.stats` keep it by themselves; this is for whoever settles a recorded side, once for each country.
-pub fn nation_bonuses(own: Content, nation: naval.setup.Nation) -> Bonuses { sys.missing() }
+pub fn nation_bonuses(own: Content, nation: naval.setup.Nation) -> Bonuses {
+    let bonuses = Bonuses.nothing()
+    if technologies_of(own.doctrines) is .Some(catalog) { for technology in nation.technologies.to_vec_cloned() { bonuses.add_technology(own, catalog, technology) } }
+    bonuses.add_doctrine(own, nation.doctrine)
+    for doctrine in nation.other_doctrines { bonuses.add_doctrine(own, doctrine) }
+    for token in nation.ideas.to_vec_cloned() { if !nation.bonuses.contains(token) { bonuses.add_idea(own, token) } }
+    for (token, values) in nation.bonuses.entries_cloned() {
+        if own.spirit(token) is .Some(spirit) { bonuses.aim_at(spirit) }
+        let sum = simulator.battle.Factors.default()
+        for (name, value) in values.entries_cloned() { if simulator.battle.Factor.named(name) is .Some(factor) { sum.raise(factor, value) } else { bonuses.add_other(name, value) } }
+        bonuses.add_factors(.Spirit, token, sum)
+    }
+    bonuses
+}
+/// Lent, for `is` on the field itself copies all technologies.
+priv fn technologies_of(doctrines: content.military.doctrines.Database) -> Option<view content.military.technology.descriptions.Catalog> from { doctrines } { if doctrines.technologies is .Some(catalog) { .Some(catalog) } else { .None } }
 
 /// The bonuses in a block of modifiers that a naval battle knows, with those of the blocks inside. The same name twice adds up.
 ///
 ///     let is_naval = !gathered(medal.ship).is_empty()
 ///     let is_fighter = gathered(ace.effect).of(.AceSpeed) != 0
-pub fn gathered(modifiers: content.script.modifiers.Modifiers) -> simulator.battle.Factors { sys.missing() }
+pub fn gathered(modifiers: content.script.modifiers.Modifiers) -> simulator.battle.Factors {
+    let sum = simulator.battle.Factors.default()
+    gather(modifiers, mut sum)
+    sum
+}
+priv fn gather(modifiers: content.script.modifiers.Modifiers, mut sum: simulator.battle.Factors) {
+    for held in modifiers.values { if simulator.battle.Factor.named(held.name) is .Some(factor) { sum.raise(factor, held.value) } }
+    for child in modifiers.children { gather(child, mut sum) }
+}
+
+fn Bonuses.add(mut bonuses: Bonuses, origin: naval.setup.Origin, key: str, modifiers: content.script.modifiers.Modifiers) {
+    bonuses.add_others(modifiers)
+    bonuses.add_factors(origin, key, gathered(modifiers))
+}
+priv fn Bonuses.add_others(mut bonuses: Bonuses, modifiers: content.script.modifiers.Modifiers) {
+    for held in modifiers.values { if simulator.battle.Factor.named(held.name).is_none() { bonuses.add_other(held.name, held.value) } }
+    for child in modifiers.children { bonuses.add_others(child) }
+}
+@overflow(wrap)
+priv fn Bonuses.add_other(mut bonuses: Bonuses, name: str, value: i64) {
+    let key = std.text.ascii_lower_str(name)
+    let before = bonuses.others.get_cloned(key) ?? 0
+    bonuses.others.insert(key, before + value)
+}
+/// A thing that gives nothing is no source.
+priv fn Bonuses.add_factors(mut bonuses: Bonuses, origin: naval.setup.Origin, key: str, factors: simulator.battle.Factors) {
+    if factors.is_empty() { return }
+    bonuses.sources.push(Source { origin, key: key.clone(), gives: factors.listed() })
+    bonuses.total.add(factors)
+}
+/// Bonuses for types of units. Where a thing names a type twice, the last counts.
+priv fn Bonuses.add_units(mut bonuses: Bonuses, own: Content, blocks: [content.parser.Item]) {
+    let first = bonuses.units.len()
+    for block in blocks {
+        let name = content.politics.word(block)
+        if name.is_empty() { continue }
+        if block.value.items() is .Some(items) {
+            let stats = stats_of(own.words, items) ?? []
+            if stats.is_empty() { continue }
+            let place = first
+            while place < bonuses.units.len() && bonuses.units[place].0 != name { place += 1 }
+            if place < bonuses.units.len() { bonuses.units[place] = (name, stats) } else { bonuses.units.push((name, stats)) }
+        }
+    }
+}
+priv fn Bonuses.add_equipment(mut bonuses: Bonuses, given: [content.script.modifiers.EquipmentBonus]) { for bonus in given { bonuses.equipment.push(bonus.clone()) } }
+
+priv fn Bonuses.add_technology(mut bonuses: Bonuses, own: Content, catalog: content.military.technology.descriptions.Catalog, technology: str) {
+    let known: Option<view content.military.technology.descriptions.Definition> = catalog.get(technology) ?? .None
+    if known is .Some(definition) {
+        bonuses.add(.Research, technology, definition.modifiers)
+        bonuses.add_units(own, definition.unit_bonus)
+    } else if !own.projects.contains(std.text.ascii_lower_str(technology)) {
+        let _ = bonuses.unknown.insert(technology.clone())
+    }
+}
+
+priv fn Bonuses.add_benefits(mut bonuses: Bonuses, own: Content, origin: naval.setup.Origin, key: str, benefits: content.military.doctrines.sources.Benefits) {
+    bonuses.add(origin, key, benefits.modifiers)
+    bonuses.add_units(own, benefits.units)
+    bonuses.add_equipment(benefits.equipment)
+}
+priv fn Bonuses.add_doctrine(mut bonuses: Bonuses, own: Content, doctrine: naval.setup.Doctrine) {
+    let known: view content.military.doctrines.sources.TacticSources = own.doctrines.tactic_sources
+    let name = doctrine.grand.clone() ?? ""
+    let grand: Option<view content.military.doctrines.sources.DefinitionSources> = if doctrine.grand.is_some() { known.grand.get_view(content.parser.Token.c_str(name)) } else { .None }
+    if grand is .Some(definition) { bonuses.add_benefits(own, .GrandDoctrine, name, definition.benefits) } else if doctrine.grand.is_some() { let _ = bonuses.unknown.insert(name.clone()) }
+    for (track, chosen) in doctrine.tracks.entries_cloned() {
+        let .Some(sub) = known.sub.get_view(content.parser.Token.c_str(chosen.subdoctrine)) else {
+            let _ = bonuses.unknown.insert(chosen.subdoctrine.clone())
+            continue
+        }
+        bonuses.add_benefits(own, .Subdoctrine, chosen.subdoctrine, sub.benefits)
+        for at in 0..std.num.min(chosen.rewards.to_u64(), sub.rewards.len()) { bonuses.add_benefits(own, .Subdoctrine, content.script.native.lossy(sub.rewards[at].token), sub.rewards[at].benefits) }
+        // A track that is mastered to its end reaches the milestone of the grand doctrine.
+        if chosen.rewards.to_u64() < sub.rewards.len() { continue }
+        if grand is .Some(definition) {
+            let place = definition.tracks.find_index({ held => held == content.parser.Token.c_str(track) }) ?? definition.milestone_benefits.len()
+            if place < definition.milestone_benefits.len() { bonuses.add_benefits(own, .GrandDoctrine, name, definition.milestone_benefits[place].1) }
+        }
+    }
+}
+priv fn Bonuses.add_idea(mut bonuses: Bonuses, own: Content, token: str) {
+    let .Some(spirit) = own.spirit(token) else {
+        let _ = bonuses.unknown.insert(token.clone())
+        return
+    }
+    let sum = simulator.battle.Factors.default()
+    for block in spirit.modifiers {
+        gather(block, mut sum)
+        bonuses.add_others(block)
+    }
+    bonuses.aim_at(spirit)
+    bonuses.add_factors(.Spirit, token, sum)
+}
+/// What a spirit gives to equipment and against single countries.
+priv fn Bonuses.aim_at(mut bonuses: Bonuses, spirit: Spirit) {
+    for bonus in spirit.equipment { bonuses.equipment.push(bonus.to_owned()) }
+    for targeted in spirit.targeted { bonuses.rivals.push((target_of(targeted), aimed(targeted.modifiers))) }
+}
+
+/// What a modifier with this name makes of one whole.
+@overflow(wrap)
+fn Bonuses.strength(bonuses: Bonuses, name: str) -> i64 { bonuses.other(name) + SCALE }
+fn Bonuses.other(bonuses: Bonuses, name: str) -> i64 { bonuses.others.get_cloned(name) ?? 0 }
+
+/// For each country of the other side what stands against it. What a variable names that nobody has resolved counts against the first.
+fn Bonuses.against(bonuses: Bonuses, nation: naval.setup.Nation, rivals: [naval.setup.Nation]) -> Vec<simulator.battle.Against> {
+    let against: Vec<simulator.battle.Against> = Vec.filled(rivals.len(), simulator.battle.Against.default())
+    for (held, more) in bonuses.rivals {
+        let meant = nation.targets.get_cloned(held) ?? held.clone()
+        let place = if meant.contains(".") { 0 } else { std.slice.find_index(rivals, { rival => std.text.eq_ignore_ascii_case(rival.tag, meant) }) ?? rivals.len() }
+        if place < against.len() { against[place].add(more) }
+    }
+    against
+}
+
+/// The stats that the country's things add to a type of ship.
+fn Bonuses.of_unit(bonuses: Bonuses, unit: UnitType) -> Vec<(u64, i64)> { bonuses.of_units({ name => name == unit.kind.key || unit.categories.contains(name) }) }
+fn Bonuses.of_units(bonuses: Bonuses, is_meant: (str) -> bool) -> Vec<(u64, i64)> {
+    let sum: Vec<(u64, i64)> = []
+    for (name, stats) in bonuses.units { if is_meant(name) { for (stat, value) in stats { add_stat(mut sum, stat, value) } } }
+    sum
+}
+/// The country's bonuses for a design: a list for each bonus that reaches its hull, then what a recording says that the files don't.
+fn Bonuses.of_design(bonuses: Bonuses, own: Content, design: naval.setup.Design) -> Vec<Vec<(u64, i64)>> fails { content.Refused } {
+    let lists = own.reached_by(design.hull, bonuses.equipment)?
+    let apart: Vec<(u64, i64)> = []
+    design.apart.for_each { name, value => if content.names.equipment.stat_of(own.words, name) is .Some(stat) { apart.push((stat, value)) } }
+    lists.push(apart)
+    lists
+}
+/// What of the bonuses reaches this equipment, a list for each.
+fn Content.reached_by(own: Content, equipment: str, bonuses: [content.script.modifiers.EquipmentBonus]) -> Vec<Vec<(u64, i64)>> fails { content.Refused } {
+    let at = own.placed(equipment)?
+    let lists: Vec<Vec<(u64, i64)>> = []
+    for bonus in bonuses {
+        if !own.library.equipment.selected(own.words, own.groups, bonus.equipment, at)? { continue }
+        let list: Vec<(u64, i64)> = []
+        for value in bonus.values { if content.names.equipment.stat_of(own.words, value.name) is .Some(stat) { list.push((stat, value.value)) } }
+        lists.push(list)
+    }
+    lists
+}

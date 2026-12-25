@@ -40,16 +40,86 @@ priv const Stat.NAMES: [str; 27] = [
     "naval_torpedo_enemy_critical_chance_factor", "carrier_size", "carrier_surface_detection", "carrier_sub_detection", "mines_sweeping", "build_cost_ic",
 ]
 /// As the game's files write it: `lg_attack`.
-pub fn Stat.name(stat: Stat) -> str { sys.missing() }
+pub fn Stat.name(stat: Stat) -> str { Stat.NAMES[std.arena.Ordinal.index(stat)].clone() }
 /// The value with this name, to the letter.
-pub fn Stat.named(name: str) -> Option<Stat> { sys.missing() }
+pub fn Stat.named(name: str) -> Option<Stat> {
+    for i in 0u64..27 { if Stat.NAMES[i] == name { return .Some(Stat.ALL[i]) } }
+    .None
+}
 
-pub fn Stats.of(stats: Stats, stat: Stat) -> i64 { sys.missing() }
-pub fn Stats.set(mut stats: Stats, stat: Stat, value: i64) { sys.missing() }
+pub fn Stats.of(stats: Stats, stat: Stat) -> i64 {
+    match stat {
+        .Strength => stats.strength
+        .Organisation => stats.organisation
+        .Morale => stats.morale
+        .Reliability => stats.reliability
+        .LightAttack => stats.light_attack
+        .HeavyAttack => stats.heavy_attack
+        .TorpedoAttack => stats.torpedo_attack
+        .DepthCharges => stats.depth_charges
+        .AntiAir => stats.anti_air
+        .LightPiercing => stats.light_piercing
+        .HeavyPiercing => stats.heavy_piercing
+        .Armour => stats.armour
+        .Speed => stats.speed
+        .SurfaceDetection => stats.surface_detection
+        .SubmarineDetection => stats.submarine_detection
+        .SurfaceVisibility => stats.surface_visibility
+        .SubmarineVisibility => stats.submarine_visibility
+        .LightHitChance => stats.light_hit_chance
+        .HeavyHitChance => stats.heavy_hit_chance
+        .TorpedoHitChance => stats.torpedo_hit_chance
+        .TorpedoReduction => stats.torpedo_reduction
+        .TorpedoCritical => stats.torpedo_critical
+        .CarrierSize => stats.carrier_size
+        .CarrierSurfaceDetection => stats.carrier_surface_detection
+        .CarrierSubmarineDetection => stats.carrier_submarine_detection
+        .MineSweeping => stats.mine_sweeping
+        .Cost => stats.cost
+    }
+}
+pub fn Stats.set(mut stats: Stats, stat: Stat, value: i64) {
+    match stat {
+        .Strength => { stats.strength = value }
+        .Organisation => { stats.organisation = value }
+        .Morale => { stats.morale = value }
+        .Reliability => { stats.reliability = value }
+        .LightAttack => { stats.light_attack = value }
+        .HeavyAttack => { stats.heavy_attack = value }
+        .TorpedoAttack => { stats.torpedo_attack = value }
+        .DepthCharges => { stats.depth_charges = value }
+        .AntiAir => { stats.anti_air = value }
+        .LightPiercing => { stats.light_piercing = value }
+        .HeavyPiercing => { stats.heavy_piercing = value }
+        .Armour => { stats.armour = value }
+        .Speed => { stats.speed = value }
+        .SurfaceDetection => { stats.surface_detection = value }
+        .SubmarineDetection => { stats.submarine_detection = value }
+        .SurfaceVisibility => { stats.surface_visibility = value }
+        .SubmarineVisibility => { stats.submarine_visibility = value }
+        .LightHitChance => { stats.light_hit_chance = value }
+        .HeavyHitChance => { stats.heavy_hit_chance = value }
+        .TorpedoHitChance => { stats.torpedo_hit_chance = value }
+        .TorpedoReduction => { stats.torpedo_reduction = value }
+        .TorpedoCritical => { stats.torpedo_critical = value }
+        .CarrierSize => { stats.carrier_size = value }
+        .CarrierSurfaceDetection => { stats.carrier_surface_detection = value }
+        .CarrierSubmarineDetection => { stats.carrier_submarine_detection = value }
+        .MineSweeping => { stats.mine_sweeping = value }
+        .Cost => { stats.cost = value }
+    }
+}
 /// What is left when a part is broken `hits` times. Each penalty is for one hit, and none takes a value below 0.
 ///
 ///     stats.harm(2, [(.Speed, -20_000)])        // 60% of the speed
-pub fn Stats.harm(mut stats: Stats, hits: u32, penalties: [(Stat, i64)]) { sys.missing() }
+@overflow(wrap)
+pub fn Stats.harm(mut stats: Stats, hits: u32, penalties: [(Stat, i64)]) {
+    for (stat, penalty) in penalties {
+        let kept = high(hits.to_i64() * penalty + SCALE, 0)
+        let left = scaled(kept, stats.of(stat))
+        stats.set(stat, left)
+    }
+}
 
 /// A part of a ship that a critical hit can break.
 @derive(Eq)
@@ -80,7 +150,14 @@ pub struct Build { pub parts: Vec<Part>, pub leads: Vec<Lead> }
 @derive(Copy, Eq, Default)
 pub struct Course { pub hunting: i64, pub coming: i64, pub fighting: i64, pub ordered_out: i64 }
 /// `leaving`: the task force was on its way out of the region. `country` are the bonuses of the ship's own country.
-pub fn Course.of(rules: Sailing, mission: Mission, leaving: bool, country: Factors) -> Course { sys.missing() }
+@overflow(wrap)
+pub fn Course.of(rules: Sailing, mission: Mission, leaving: bool, country: Factors) -> Course {
+    let strikes = mission == .StrikeForce
+    let share = if strikes { SCALE + country.of(.StrikeForceMovement) } else { SCALE }
+    let near = scaled(share, rules.near[std.arena.Ordinal.index(mission)])
+    let away = scaled(share, rules.away[std.arena.Ordinal.index(mission)])
+    Course { hunting: if strikes { 0 } else { near }, coming: away, fighting: if leaving { away } else { near }, ordered_out: rules.away[0] }
+}
 
 /// A row of places in a list: from `start` up to, not including, `end`.
 @derive(Copy, Eq, Default)
@@ -128,4 +205,95 @@ pub struct Ship {
     pub rescue_chance: i64, pub rescue_factor: i64
 }
 /// What the ships cost, without convoys.
-pub fn cost(ships: [Ship]) -> i64 { sys.missing() }
+@overflow(wrap)
+pub fn cost(ships: [Ship]) -> i64 {
+    let sum: i64 = 0
+    for ship in ships { if ship.role != .Convoy { sum += ship.stats.cost } }
+    sum
+}
+
+/// The stats of a ship as she enters the battle, with what is broken by then.
+fn condition(ship: Ship, builds: [Build]) -> Stats {
+    let stats = ship.stats
+    for part in builds[ship.build].parts { stats.harm(part.hits, part.penalties) }
+    stats
+}
+
+/// The most organisation a ship can have, at least 100.
+@overflow(wrap)
+fn most_organisation(role: Role, stats: Stats, sum: Bonuses) -> i64 {
+    if role == .Convoy { return high(stats.organisation, 100) }
+    let share = sum.of(.OrganisationFactor) + sum.of(.MaximumOrganisation) + SCALE
+    high(scaled(share, stats.organisation + sum.of(.Organisation)), 100)
+}
+
+/// Heavy guns, torpedoes and light guns, in the order in which a ship fires them and in which the settings list them.
+const HEAVY: u64 = 0
+const TORPEDOES: u64 = 1
+const LIGHT: u64 = 2
+
+/// The hours between two shots, as an amount.
+@overflow(wrap)
+fn cooldown(rules: Rules, weapon: u64, torpedo_bonus: i64) -> i64 {
+    let hours = rules.gun_cooldowns[weapon]
+    high(if weapon == TORPEDOES { scaled(hours, torpedo_bonus + SCALE) } else { hours }, rules.minimum_cooldown)
+}
+
+/// What a ship is worth in an hour, for the odds of a battle.
+@derive(Copy, Eq, Default)
+struct Might {
+    ships: i64, screens: i64, submarines: i64, light: i64, heavy: i64, depth_charges: i64, torpedoes: i64
+    strength: i64, full_strength: i64, organisation: i64, full_organisation: i64
+}
+@overflow(wrap)
+fn Might.add(mut might: Might, more: Might) {
+    might.ships += more.ships
+    might.screens += more.screens
+    might.submarines += more.submarines
+    might.light += more.light
+    might.heavy += more.heavy
+    might.depth_charges += more.depth_charges
+    might.torpedoes += more.torpedoes
+    might.strength += more.strength
+    might.full_strength += more.full_strength
+    might.organisation += more.organisation
+    might.full_organisation += more.full_organisation
+}
+/// The part of `Might` that stays the same while neither stats nor bonuses change; `torpedo_bonus` is what shortens the wait for torpedoes.
+@overflow(wrap)
+fn Might.of_ship(rules: Rules, role: Role, stats: Stats, torpedo_bonus: i64) -> Might {
+    let light = ratio(SCALE, cooldown(rules, LIGHT, torpedo_bonus))
+    let blank = Might.default()
+    Might {
+        ships: 1, screens: if role == .Screen { 1 } else { 0 }, submarines: if role == .Submarine { 1 } else { 0 }
+        light: scaled(light, stats.light_attack), heavy: scaled(ratio(SCALE, cooldown(rules, HEAVY, torpedo_bonus)), stats.heavy_attack)
+        depth_charges: scaled(light, stats.depth_charges)
+        torpedoes: scaled(ratio(SCALE, cooldown(rules, TORPEDOES, torpedo_bonus)), stats.torpedo_attack), ..blank
+    }
+}
+
+/// How strong one side is against the other.
+@overflow(wrap)
+priv fn Might.against(own: Might, enemy: Might, rules: Rules) -> i64 {
+    if own.ships == own.submarines && enemy.depth_charges == 0 { return 1_000 * SCALE }
+    if enemy.ships == enemy.submarines && own.depth_charges == 0 { return 0 }
+    let heavy = own.ships - own.screens - own.submarines
+    let screened = if heavy > 0 && rules.screens_per_capital != 0 { within(ratio(ratio(own.screens * SCALE, heavy * SCALE), rules.screens_per_capital), 0, SCALE) } else { SCALE }
+    let light_guns = scaled(own.light, rules.odds_light_on_heavy) + scaled(own.light, rules.odds_light_on_light)
+    let heavy_guns = scaled(own.heavy, rules.odds_heavy_on_heavy) + scaled(own.heavy, rules.odds_heavy_on_light)
+    let torpedoes = scaled(own.torpedoes, rules.odds_torpedo_on_heavy) + scaled(own.torpedoes, rules.odds_torpedo_on_light)
+    let strength = if own.full_strength == 0 { 0 } else { ratio(own.strength, own.full_strength) }
+    let organisation = if own.full_organisation == 0 { 0 } else { ratio(own.organisation, own.full_organisation) }
+    let health = scaled(strength, 40_000) + scaled(organisation, 60_000)
+    scaled(scaled(light_guns + heavy_guns + torpedoes, scaled(screened, 25_000) + 75_000), scaled(health, 75_000) + 25_000)
+}
+/// The odds of a side, at most 10.
+@overflow(wrap)
+fn Might.odds(own: Might, enemy: Might, rules: Rules) -> i64 { low(ratio(own.against(enemy, rules), high(enemy.against(own, rules), 10_000)), 10 * SCALE) }
+/// A side's share of both sides' might.
+@overflow(wrap)
+fn Might.balance(own: Might, enemy: Might, rules: Rules) -> i64 {
+    let ours = own.against(enemy, rules)
+    let theirs = enemy.against(own, rules)
+    if ours + theirs == 0 { SCALE / 2 } else { within(ratio(ours, ours + theirs), 0, SCALE) }
+}

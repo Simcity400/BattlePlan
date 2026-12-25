@@ -38,36 +38,92 @@ pub const USUAL_BONUS: f64 = 5.0
 pub const AXIS_STEPS: u8 = 4
 
 /// The value that nineteen out of twenty stay below, 1 without any.
-pub fn usual(move values: Vec<f64>) -> f64 { sys.missing() }
+pub fn usual(move values: Vec<f64>) -> f64 {
+    if values.is_empty() { return 1.0 }
+    values.sort_unstable_by { a, b => game.number.total_cmp(a, b) }
+    values[values.len() * 19 / 20]
+}
 
+/// `naval.setup.SCALE`.
+priv const ONE: f64 = 100000.0
 /// From five digits after the point to per cent and back, and to whole ones and back.
-pub fn shares(value: i64) -> f64 { sys.missing() }
-pub fn of_shares(value: f64) -> i64 { sys.missing() }
-pub fn whole(value: i64) -> f64 { sys.missing() }
-pub fn of_whole(value: f64) -> i64 { sys.missing() }
+pub fn shares(value: i64) -> f64 { value.to_f64() * 100.0 / ONE }
+pub fn of_shares(value: f64) -> i64 { (value * ONE / 100.0).round().to_i64() }
+pub fn whole(value: i64) -> f64 { value.to_f64() / ONE }
+pub fn of_whole(value: f64) -> i64 { (value * ONE).round().to_i64() }
+
+/// With a comma before every three digits from the right.
+priv fn push_grouped(mut out: str, digits: str) {
+    let end = digits.len() % 3
+    out.push(digits[..end])
+    while end < digits.len() {
+        if end > 0 { out.push(",") }
+        out.push(digits[end..end + 3])
+        end += 3
+    }
+}
 
 /// `1,234.5`: at most `decimals` digits after the point and no zeros at the end; a real minus, never before a zero.
-pub fn number(value: f64, decimals: u64) -> str { sys.missing() }
+pub fn number(value: f64, decimals: u64) -> str requires decimals <= 18 {
+    let text = game.text.fixed(value.abs(), decimals)
+    let point = text.find(".") ?? text.len()
+    let end = text.len()
+    while end > point && (text.byte(end - 1) == '0' || end == point + 1) { end -= 1 }
+    let out: str = ""
+    if value < 0.0 && text[..end] != "0" { out.push("−") }
+    push_grouped(mut out, text[..point])
+    out.push(text[point..end])
+    out
+}
 /// With one digit below 10, else whole.
-pub fn amount(value: f64) -> str { sys.missing() }
-pub fn count(value: u32) -> str { sys.missing() }
+pub fn amount(value: f64) -> str { number(value, if value.abs() < 10.0 { 1 } else { 0 }) }
+pub fn count(value: u32) -> str {
+    let out: str = ""
+    push_grouped(mut out, "$value")
+    out
+}
 /// A number with five digits after the point.
-pub fn fixed(value: i64) -> str { sys.missing() }
+pub fn fixed(value: i64) -> str { number(whole(value), 5) }
 /// The same with a plus.
-pub fn signed(value: i64) -> str { sys.missing() }
+pub fn signed(value: i64) -> str { if value > 0 { "+${fixed(value)}" } else { fixed(value) } }
 /// What the user typed, as `fixed` writes it or as any number of Rust. None for what is no number.
-pub fn parsed(text: str) -> Option<i64> { sys.missing() }
+pub fn parsed(text: str) -> Option<i64> {
+    let shown = game.text.trim(text).to_owned()
+    let plain = shown.replace(",", "").replace("−", "-")
+    let value = std.num.parse_f64(plain) ?? std.f64.NAN
+    if value.is_finite() { .Some(of_whole(value)) } else { .None }
+}
 /// `0.123` is `12%`; a digit more close to nothing and close to everything.
-pub fn percent(share: f64) -> str { sys.missing() }
-pub fn signed_percent(share: f64) -> str { sys.missing() }
+pub fn percent(share: f64) -> str {
+    let shown = share * 100.0
+    let is_close = (shown > 0.0 && shown < 10.0) || (shown > 90.0 && shown < 100.0)
+    "${number(shown, if is_close { 1 } else { 0 })}%"
+}
+pub fn signed_percent(share: f64) -> str { if share > 0.0 { "+${percent(share)}" } else { percent(share) } }
+/// A share with five digits after the point, as a field for per cent shows it.
+fn typed_share(value: i64) -> str { "${typed(shares(value))}%" }
 /// What a field shows while it is typed in.
-pub fn typed(value: f64) -> str { sys.missing() }
+pub fn typed(value: f64) -> str { number(value, 1) }
 /// `05:00`, for any hour.
-pub fn clock(hour: f64) -> str { sys.missing() }
+pub fn clock(hour: f64) -> str {
+    let shown = hour.rem_euclid(24.0).to_u32()
+    if shown < 10 { "0${shown}:00" } else { "${shown}:00" }
+}
 /// `7 h`, `2 d`, `2 d 7 h`.
-pub fn lasting(hours: f64) -> str { sys.missing() }
+pub fn lasting(hours: f64) -> str {
+    let all = hours.round().to_i64()
+    let (days, rest) = (all / 24, all % 24)
+    if days == 0 { "$rest h" } else if rest == 0 { "$days d" } else { "$days d $rest h" }
+}
 
 /// The end of an axis that holds `value`.
-pub fn rounded_up(value: f64) -> f64 needs { sys.maths.C64 } { sys.missing() }
+pub fn rounded_up(value: f64) -> f64 needs { sys.maths.C64 } {
+    let size = sys.maths.C64.pow(10.0, sys.maths.C64.log10(value.max(1.0)).floor())
+    for step in [1.0f64, 2.0, 4.0, 5.0, 8.0, 10.0] { if step * size >= value { return step * size } }
+    value
+}
 /// The hours between two marks of a time axis that ends at `last`: the marks are 0, one step, two steps, .. up to `last`.
-pub fn tick_step(last: u64) -> u64 { sys.missing() }
+pub fn tick_step(last: u64) -> u64 {
+    for step in [6u64, 12, 24, 48, 96, 240] { if last / step <= 7 { return step } }
+    480
+}

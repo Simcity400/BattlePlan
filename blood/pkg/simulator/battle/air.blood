@@ -1,0 +1,643 @@
+/// Planes over the battle: how much of a carrier's flight takes off, who may join from land, fighters, guns and bombs.
+/// Wings are places in the list of their side; a flight is a place in `Flank.crews`.
+namespace simulator.battle
+
+/// Whoever leads a wing.
+@derive(Copy)
+enum Pilot { Unproven, Ace(Ace), Fallen }
+/// A flight in the battle. `joined`: the hour in which it came from land; `entered`: that in which its carrier came.
+@derive(Copy)
+struct Flight { joined: Option<i32>, entered: Option<i32>, places: i32, readiness: i64, let_in: i64 }
+/// How the sky is in an hour. Before the first hour it is still blank.
+@derive(Copy, Default)
+struct Sky { phase: i32, hours: i32, darkness: i64, traffic_change: i64, strike_change: i64, fight_change: [i64; 2] = [0; 2] }
+fn Sky.look(mut sky: Sky, trial: Trial, hours: i32, darkness: i64) {
+    sky.hours = hours
+    sky.darkness = darkness
+    let weather = trial.weather_at(hours)
+    let changed = weather != NOBODY
+    sky.traffic_change = if changed { trial.weather[weather].change.of(.CarrierTraffic) } else { 0 }
+    sky.strike_change = if changed { trial.weather[weather].change.of(.NavalStrike) } else { 0 }
+    sky.fight_change = if changed { [trial.weather[weather].change.of(.AirAttack), trial.weather[weather].change.of(.AirDefence)] } else { [0; 2] }
+}
+/// Where a flight stands in the order of a raid: by the hour of its entry, those that nobody told of behind others, then by country and design.
+@derive(Copy)
+struct Entry { hour: i32, untold: bool, country: u32, design: u32, flight: u64 }
+
+/// Planes, pilots and flights as they are before the battle.
+fn takes_wing(trial: Trial, mut own: Side, side: u64, watched: bool) {
+    own.planes.clear()
+    own.pilots.clear()
+    own.flights.clear()
+    own.logs.clear()
+    for wing in trial.sides[side].wings {
+        own.planes.push(wing.planes)
+        own.pilots.push(if wing.ace is .Some(ace) { .Ace(ace) } else { .Unproven })
+        if watched { own.logs.push(Log.default()) }
+    }
+    for crew in trial.sides[side].crews {
+        own.flights.push(Flight { joined: .None, entered: .None, places: std.i32.MAX, readiness: 0, let_in: trial.sides[side].wings[crew.wings[0]].let_in })
+    }
+    own.searched = 0
+    own.lost = 0
+}
+
+/// The planes on a ship.
+@overflow(wrap)
+priv fn embarked(trial: Trial, battle: Battle, who: u64) -> i64 {
+    let ship = trial.ships[who]
+    let at = who - trial.first[ship.side]
+    let sum: i64 = 0
+    for wing in 0..trial.sides[ship.side].wings.len() { if trial.sides[ship.side].wings[wing].carrier == .Some(at) { sum += battle.sides[ship.side].planes[wing].to_i64() } }
+    sum
+}
+/// How full a carrier's deck is.
+@overflow(wrap)
+fn aboard(trial: Trial, battle: Battle, who: u64) -> i64 {
+    let ship = trial.ships[who]
+    if ship.role != .Carrier { return 0 }
+    let deck = ship.full.carrier_size / SCALE * trial.rules.deck_planes
+    if deck <= 0 { 0 } else { within(embarked(trial, battle, who) * SCALE / deck, 0, SCALE) }
+}
+@overflow(wrap)
+priv fn flying(trial: Trial, battle: Battle, side: u64, flight: u64) -> i32 {
+    let sum: i32 = 0
+    for wing in trial.sides[side].crews[flight].wings { sum += battle.sides[side].planes[wing] }
+    sum
+}
+/// Whether a recorded battle says that the wing was there in this hour; nothing for one it doesn't tell of.
+priv fn told(wing: Wing, hours: i32) -> Option<bool> {
+    let .Some(joins) = wing.joins else { return .None }
+    .Some(hours >= joins && (if wing.leaves is .Some(leaves) { hours < leaves } else { true }))
+}
+priv fn is_here(trial: Trial, battle: Battle, side: u64, flight: u64) -> bool {
+    let known = told(lead(trial, side, flight), battle.sky.hours)
+    known ?? battle.sides[side].flights[flight].joined is .Some(_)
+}
+/// The first wing of a flight, which speaks for it.
+priv fn lead(trial: Trial, side: u64, flight: u64) -> view Wing from { trial } { trial.sides[side].wings[trial.sides[side].crews[flight].wings[0]] }
+
+/// What is asked of planes: what they have, and what an ace adds to it.
+@derive(Copy)
+enum Craft { StrikeAttack, StrikeTargeting, StrikeAgility, StrikeWeather, StrikeNight, AirAttack, AirDefence, Agility, Speed, Search(u64) }
+@overflow(wrap)
+priv fn craft(wing: Wing, ace: Ace, what: Craft) -> (i64, i64) {
+    match what {
+        .StrikeAttack => (wing.strike_attack, ace.attack)
+        .StrikeTargeting => (wing.strike_targeting, ace.targeting)
+        .StrikeAgility => (wing.strike_agility, ace.agility)
+        .StrikeWeather => (wing.strike_weather, 0)
+        .StrikeNight => (wing.strike_night, 0)
+        .AirAttack => (wing.air_attack, 0)
+        .AirDefence => (wing.air_defence, 0)
+        .Agility => (wing.agility, 0)
+        .Speed => (wing.speed + ace.wing_speed, ace.speed)
+        .Search(index) => (wing.search[index], 0)
+    }
+}
+/// The same with the ace who leads the wing; the smaller the wing, the more he counts.
+@overflow(wrap)
+priv fn led_craft(trial: Trial, battle: Battle, side: u64, wing: u64, what: Craft) -> i64 {
+    let ace = if battle.sides[side].pilots[wing] is .Ace(known) { known } else { Ace.default() }
+    let (own, more) = craft(trial.sides[side].wings[wing], ace, what)
+    if more == 0 { return own }
+    let planes = battle.sides[side].planes[wing].to_i64()
+    let most = trial.rules.most_ace_effect
+    own + scaled(more, if planes > 0 { low(trial.rules.ace_wing / planes, most) } else { most })
+}
+/// The mean over wings, each counting once.
+@overflow(wrap)
+priv fn mean_of_wings(trial: Trial, battle: Battle, side: u64, wings: [u64], what: Craft) -> i64 {
+    let sum: i64 = 0
+    for wing in wings { sum += led_craft(trial, battle, side, wing, what) }
+    ratio(sum, wings.len().to_i64() * SCALE)
+}
+/// The mean over planes: `crew` are wings with their planes.
+@overflow(wrap)
+priv fn mean_of_planes(trial: Trial, battle: Battle, side: u64, crew: [(u64, i64)], what: Craft) -> i64 {
+    let (count, sum): (i64, i64) = (0, 0)
+    for (wing, planes) in crew {
+        count += planes
+        sum += planes * led_craft(trial, battle, side, wing, what)
+    }
+    if count <= 0 { 0 } else { sum / count }
+}
+priv fn musters_crew(trial: Trial, battle: Battle, side: u64, flight: u64, mut crew: Vec<(u64, i64)>) {
+    crew.clear()
+    for wing in trial.sides[side].crews[flight].wings { crew.push((wing, battle.sides[side].planes[wing].to_i64())) }
+}
+
+/// How a carrier's captain divides fighters and bombers, as the share that attacks.
+priv fn stance(trial: Trial, stance: u64) -> i64 { if stance < trial.rules.stance_ratios.len() { trial.rules.stance_ratios[stance] } else { SCALE / 2 } }
+
+/// How much of a carrier's flight takes off, and why.
+@overflow(wrap)
+fn sortie(trial: Trial, battle: Battle, side: u64, flight: u64) -> Sortie {
+    let rules = trial.rules
+    let wing = lead(trial, side, flight)
+    let carrier = trial.sides[side].crews[flight].carrier
+    let base = rules.base_sortie
+    if battle.sky.hours < rules.stance_from {
+        base = stance(trial, wing.stance)
+        if side != battle.attacker { base = SCALE - base }
+    }
+    let bonus = valued(trial, battle, carrier, .SortieEfficiency)
+    let fighter_bonus = if wing.fighter { valued(trial, battle, carrier, .FighterSortieEfficiency) } else { 0 }
+    let weather = within(SCALE + wing.weather + battle.sky.traffic_change, 0, SCALE)
+    let night = within(SCALE + scaled(wing.night, battle.sky.darkness), 0, SCALE)
+    let flown = high(scaled(night, scaled(weather, scaled(base + bonus + fighter_bonus, wing.crowding))), 0)
+    let organisation = ratio(battle.members[carrier].organisation, battle.members[carrier].maximum_organisation)
+    Sortie { base, bonus, fighter_bonus, crowding: wing.crowding, weather, night, organisation, flown }
+}
+priv fn readiness(trial: Trial, battle: Battle, side: u64, flight: u64) -> i64 {
+    let made = sortie(trial, battle, side, flight)
+    high(scaled(made.organisation, made.flown), 0)
+}
+
+/// How many planes a side's carriers can send, and how full its decks are, weighed by who is ready.
+@overflow(wrap)
+fn presence(trial: Trial, mut battle: Battle, side: u64) -> (i64, i64) {
+    let (planes, fill, flights): (i64, i64, i64) = (0, 0, 0)
+    for flight in 0..trial.sides[side].crews.len() {
+        let carrier = trial.sides[side].crews[flight].carrier
+        if carrier == NOBODY { continue }
+        let phase = battle.members[carrier].phase
+        if !(phase is .Away) && battle.sides[side].flights[flight].entered is .None { battle.sides[side].flights[flight].entered = .Some(battle.sky.hours) }
+        if !phase.fighting() {
+            battle.sides[side].flights[flight].readiness = 0
+            continue
+        }
+        let ready = readiness(trial, battle, side, flight)
+        battle.sides[side].flights[flight].readiness = ready
+        planes += flying(trial, battle, side, flight).to_i64() * ready
+        let decks = low(ratio(embarked(trial, battle, carrier) * SCALE, trial.rules.full_carrier_planes), SCALE)
+        fill += scaled(decks, ready)
+        flights += 1
+    }
+    (planes, if flights > 0 { ratio(fill, flights * SCALE) } else { 0 })
+}
+/// How ready the flights of a ship were when the hour began.
+@overflow(wrap)
+fn sorties(trial: Trial, battle: Battle, who: u64) -> i64 {
+    let side = trial.ships[who].side
+    let (sum, count): (i64, i64) = (0, 0)
+    for flight in 0..trial.sides[side].crews.len() {
+        if trial.sides[side].crews[flight].carrier != who { continue }
+        sum += battle.sides[side].flights[flight].readiness
+        count += 1
+    }
+    if count > 0 { sum / count } else { 0 }
+}
+
+/// What planes add to the search for submarines. They remember part of what they found the hour before.
+@overflow(wrap)
+fn submarine_search(trial: Trial, mut battle: Battle, side: u64) -> i64 {
+    let search = trial.rules.air_search
+    if search.factor <= 0 { return 0 }
+    let stats: [i64; 4] = [0; 4]
+    let planes: i64 = 0
+    let crew = std.mem.take(mut battle.crew)
+    for flight in 0..trial.sides[side].crews.len() {
+        let carrier = trial.sides[side].crews[flight].carrier
+        let share: i64 = 0
+        if carrier == NOBODY { if is_here(trial, battle, side, flight) { share = search.external } }
+        else if battle.members[carrier].phase.fighting() { share = high(scaled(within(readiness(trial, battle, side, flight), 0, SCALE), search.sortie), 0) }
+        share = low(share, SCALE)
+        if !lead(trial, side, flight).fighter {
+            musters_crew(trial, battle, side, flight, mut crew)
+            for index in 0u64..4 { stats[index] += scaled(mean_of_planes(trial, battle, side, crew, .Search(index)), share) }
+        }
+        planes += scaled(flying(trial, battle, side, flight).to_i64() * SCALE, share)
+    }
+    battle.crew = move crew
+    let found = scaled(planes, search.planes)
+    for index in 0u64..4 { found += scaled(stats[index], search.weights[index]) }
+    found = if search.slope + found > 0 { scaled(ratio(found, search.slope + found), search.most) } else { 0 }
+    let kept = scaled(SCALE - search.decay, battle.sides[side].searched)
+    let searched = scaled(search.factor, high(found, kept))
+    battle.sides[side].searched = searched
+    searched
+}
+
+/// Takes planes from the wings of a flight one after the other and answers how many fell. Entries of one wing lose them together.
+@overflow(wrap)
+priv fn loses(trial: Trial, mut battle: Battle, side: u64, flight: u64, planes: i32) -> i32 {
+    let falling = std.num.max(planes, 0)
+    let left = falling
+    let wings = trial.sides[side].wings
+    for wing in trial.sides[side].crews[flight].wings {
+        let gone = std.num.min(std.num.min(left, battle.sides[side].planes[wing]), battle.sides[side].flights[flight].places)
+        if battle.watched { battle.sides[side].logs[wing].lost += gone }
+        left -= gone
+        for at in 0..wings.len() {
+            let same = at == wing || (wings[wing].identity is .Some(_) && wings[at].identity == wings[wing].identity && (wings[at].carrier is .None || wings[wing].carrier is .None))
+            if same { battle.sides[side].planes[at] = std.num.max(battle.sides[side].planes[at] - gone, 0) }
+        }
+    }
+    battle.sides[side].lost += falling - left
+    falling - left
+}
+@overflow(wrap)
+priv fn tally(mut held: Vec<(u64, i32)>, key: u64, more: i32) {
+    for at in 0..held.len() {
+        if held[at].0 == key {
+            let count = held[at].1 + more
+            held[at] = (key, count)
+            return
+        }
+    }
+    held.push((key, more))
+}
+
+/// What gets past the fighters that a recorded battle tells of in this hour.
+priv fn past_fighters(trial: Trial, battle: Battle, side: u64, wing: u64, planes: i64) -> Option<i64> {
+    let own = trial.sides[side].wings[wing]
+    for met in own.intercepted {
+        if met.hour != battle.sky.hours { continue }
+        let bonus = own.resilience.at(met.own, battle.sky.darkness, battle.sky.fight_change, trial.rules.half_dark)
+        return .Some(met.getting_through(trial.rules.resisting, own.resilience.stats, bonus, planes))
+    }
+    .None
+}
+
+/// Fighters from the enemy's carriers meet a flight on its way to `target`. Answers how many of its planes they shot down.
+@overflow(wrap)
+priv fn intercepts(trial: Trial, mut battle: Battle, side: u64, flight: u64, target: u64) -> i32 {
+    let foe = 1 - side
+    let rules = trial.rules
+    let wings = trial.sides[foe].wings
+    let defenders = std.mem.take(mut battle.defenders)
+    defenders.clear()
+    for at in 0..wings.len() {
+        if !wings[at].fighter || battle.sides[foe].planes[at] <= 0 { continue }
+        if wings[at].carrier is .Some(ship) && battle.members[trial.first[foe] + ship].phase.fighting() { defenders.push(at) }
+    }
+    if defenders.is_empty() {
+        battle.defenders = move defenders
+        return 0
+    }
+    // Convoys are guarded by the carrier with the most fighters, the first of several.
+    let guarded = target
+    if trial.ships[target].role == .Convoy {
+        let most: i64 = -1
+        for at in defenders {
+            let host = wings[at].carrier ?? 0
+            let planes: i64 = 0
+            for other in defenders { if wings[other].carrier == .Some(host) { planes += battle.sides[foe].planes[other].to_i64() } }
+            if planes > most || (planes == most && trial.first[foe] + host < guarded) {
+                most = planes
+                guarded = trial.first[foe] + host
+            }
+        }
+    }
+    let planes: i64 = 0
+    for at in defenders { planes += battle.sides[foe].planes[at].to_i64() }
+    let kept = SCALE - stance(trial, trial.ships[guarded].stance)
+    let up = scaled(planes * kept, rules.carrier_defenders)
+    let raid = trial.sides[side].crews[flight].wings
+    let raiders = flying(trial, battle, side, flight).to_i64() * SCALE
+    let paired = low(up, scaled(raiders, rules.planes_on_one))
+    let damage = scaled(scaled(paired, rules.carrier_air_damage), mean_of_wings(trial, battle, foe, defenders, .AirAttack))
+    let slower = better_agility(rules, mean_of_wings(trial, battle, side, raid, .Agility), mean_of_wings(trial, battle, foe, defenders, .Agility), damage)
+    let faster = better_speed(rules, mean_of_wings(trial, battle, side, raid, .Speed), mean_of_wings(trial, battle, foe, defenders, .Speed), damage)
+    let sturdy = mean_of_wings(trial, battle, side, raid, .AirDefence)
+    let rolled = battle.dice.roll()
+    let shot_down = if sturdy > 0 { high(ratio(scaled(faster + damage - slower, 1_000), sturdy), 100) } else { low(raiders, up) }
+    let falling = fit(shot_down / SCALE, std.i32.MAX).saturating_add(if rolled < shot_down % SCALE { 1 } else { 0 })
+    let gone = loses(trial, mut battle, side, flight, falling)
+    if gone > 0 && battle.watched { tally(mut battle.sides[foe].logs[defenders[0]].kills, raid[0], gone) }
+    battle.defenders = move defenders
+    gone
+}
+@overflow(wrap)
+priv fn better_agility(rules: Rules, attacker: i64, defender: i64, damage: i64) -> i64 {
+    if defender >= attacker { return 0 }
+    let gap = low(ratio(attacker, defender), rules.most_agility_gap)
+    scaled(gap - SCALE, scaled(damage, rules.agility_reduction))
+}
+@overflow(wrap)
+priv fn better_speed(rules: Rules, target: i64, attacker: i64, damage: i64) -> i64 {
+    if target >= attacker || target <= 0 { return 0 }
+    let gap = low(ratio(ratio(attacker, rules.top_speed), ratio(target, rules.top_speed)), rules.most_speed_gap)
+    scaled(scaled(attacker / 100, rules.top_speed_bonus), damage) + scaled(gap - SCALE, scaled(damage, rules.speed_increase))
+}
+
+/// The ship that planes dive on. It rolls also when nobody can be seen.
+@overflow(wrap)
+priv fn picks_from_the_air(trial: Trial, mut battle: Battle, foe: u64) -> u64 {
+    let rules = trial.rules
+    let cover = battle.sides[foe].cover.capitals
+    battle.weights.clear()
+    for who in trial.first[foe]..trial.first[foe + 1] {
+        let role = trial.ships[who].role
+        if !battle.members[who].phase.fighting() || (role == .Submarine && battle.members[who].revealed == 0) {
+            battle.weights.push(0)
+            continue
+        }
+        let weight = battle.members[who].maximum_strength
+        if role != .Support {
+            let (base, scale) = match role {
+                .Submarine => (rules.air_targets[0][0], rules.air_targets[0][1])
+                .Screen => (rules.air_targets[1][0], rules.air_targets[1][1])
+                .Capital => (rules.air_targets[2][0], rules.air_targets[2][1])
+                .Carrier => (rules.air_targets[3][0], rules.air_targets[3][1])
+                .Convoy | .Support => (rules.air_targets[4][0], rules.air_targets[4][1])
+            }
+            weight = scaled(scaled(cover, base) + scaled(SCALE - cover, scale), weight)
+        }
+        weight = scaled(scaled(SCALE - strength_ratio(battle.members[who]), rules.air_strength_score) + SCALE, weight)
+        let unguarded = within(5 * SCALE - battle.worths[who].commanded_anti_air, 0, 5 * SCALE)
+        battle.weights.push(weight + scaled(unguarded, rules.air_low_anti_air_score))
+    }
+    let picked = battle.dice.choose(battle.weights)
+    if picked is .Some(at) { trial.first[foe] + at } else { NOBODY }
+}
+
+/// The guns of the target alone. Answers how many planes they shot down.
+@overflow(wrap)
+priv fn flak(trial: Trial, mut battle: Battle, side: u64, flight: u64, strikers: [(u64, i64)], target: u64, exposed: i32) -> i32 {
+    let rules = trial.rules
+    let guns = battle.worths[target].commanded_anti_air
+    let aim = rules.anti_air_targeting
+    if guns <= 0 || aim <= 0 { return 0 }
+    let nimble = mean_of_planes(trial, battle, side, strikers, .StrikeAgility)
+    let chance = scaled(high(aim + (aim - nimble) / 2, 1_000), rules.anti_air_chance)
+    let rolled = battle.dice.roll()
+    if rolled > chance { return 0 }
+    let hit = exposed.to_i64() * within(scaled(guns, rules.anti_air_amount), 0, SCALE)
+    let luck = battle.dice.roll()
+    let falling = fit(hit / SCALE, std.i32.MAX).saturating_add(if luck < hit % SCALE { 1 } else { 0 })
+    let gone = loses(trial, mut battle, side, flight, falling)
+    if gone > 0 && battle.watched { tally(mut battle.shot_down[target], trial.sides[side].crews[flight].wings[0], gone) }
+    gone
+}
+
+/// Bombs and torpedoes of the planes that are left. Answers how much strength the target lost.
+@overflow(wrap)
+priv fn bombs(trial: Trial, mut battle: Battle, side: u64, flight: u64, strikers: [(u64, i64)], crew: [(u64, i64)], target: u64, planes: i32) -> i64 fails { Unfought } {
+    let foe = 1 - side
+    let rules = trial.rules
+    let night = scaled(mean_of_planes(trial, battle, side, crew, .StrikeNight), battle.sky.darkness)
+    let clear = SCALE + mean_of_planes(trial, battle, side, crew, .StrikeWeather) + battle.sky.strike_change + night
+    let (attack, flown): (i64, i64) = (0, 0)
+    for (wing, own_planes) in strikers {
+        let own = led_craft(trial, battle, side, wing, .StrikeAttack)
+        let through = past_fighters(trial, battle, side, wing, own_planes) ?? trial.sides[side].wings[wing].through
+        attack += scaled(own * own_planes, through)
+        flown += own_planes
+    }
+    let first = lead(trial, side, flight)
+    attack = scaled(attack / high(flown, 1), first.aboard_attack + SCALE)
+    if first.carrier is .None { attack = scaled(attack, battle.sides[side].flights[flight].let_in) }
+    let targeting = scaled(mean_of_planes(trial, battle, side, strikers, .StrikeTargeting), clear)
+    let carrier = home(trial, battle, side, flight)
+    if carrier != NOBODY { attack = scaled(attack, rules.carrier_strike) }
+    let aimed = within(scaled(targeting, rules.strike_amount), 0, SCALE)
+    let luck = battle.dice.roll()
+    let hits = rounded(scaled(planes.to_i64() * aimed, luck))
+    if hits < 1 { return 0 }
+
+    let guns = battle.sides[foe].anti_air + battle.worths[target].anti_air
+    let stopped: i64 = 0
+    if guns > 0 {
+        if rules.most_anti_air_reduction < 0 { fail Unfought { why: "NNavy.MAX_ANTI_AIR_REDUCTION_EFFECT_ON_INCOMING_AIR_DAMAGE is below 0" } }
+        stopped = within(scaled(game.number.power(guns, rules.anti_air_power), rules.anti_air_multiplier), 0, rules.most_anti_air_reduction)
+    }
+    let weight = scaled(hits * SCALE, scaled(SCALE - stopped, attack))
+    let blow = Blow { strength: scaled(weight, rules.strike_strength), organisation: scaled(weight, rules.strike_organisation) }
+    let frailty = SCALE - low(battle.members[target].reliability, SCALE)
+    let base = scaled(frailty, scaled(rules.piercing_critical_bonus + SCALE, rules.base_critical_chance))
+    let chance = scaled(high(SCALE - valued(trial, battle, target, .CriticalReceived), 0), base)
+    if base > 0 { chance = high(chance, 100) }
+    let multiplier = ratio(scaled(frailty, rules.critical_damage), hits * SCALE) + SCALE
+    let rolled = battle.dice.roll()
+    let critical = rolled < chance && multiplier > SCALE
+    // Whose hit it was costs a roll, also when nobody writes it down.
+    battle.weights.clear()
+    for (_, own_planes) in crew { battle.weights.push(own_planes) }
+    let scorer = battle.dice.choose(battle.weights) ?? 0
+    let part = NOBODY
+    if critical {
+        part = strike_part(trial, mut battle, target, rules.air_part_chance, mut blow)
+        if part == NOBODY { blow = Blow { strength: scaled(multiplier, blow.strength), organisation: scaled(multiplier, blow.organisation) } }
+    }
+    let lost = take(trial, mut battle.members[target], target, blow)
+    wounds(trial, mut battle, target, .Aircraft, carrier, Hurt { critical, part, lost })
+    if battle.watched {
+        let sunk = battle.members[target].phase is .Sunk
+        notes(mut battle.sides[side].logs[crew[scorer].0].hits, target - trial.first[foe], lost, sunk)
+    }
+    lost
+}
+@overflow(wrap)
+priv fn notes(mut hits: Vec<(u64, i64, bool)>, ship: u64, lost: i64, sunk: bool) {
+    for at in 0..hits.len() {
+        if hits[at].0 == ship {
+            let sum = hits[at].1 + lost
+            hits[at] = (ship, sum, sunk)
+            return
+        }
+    }
+    hits.push((ship, lost, sunk))
+}
+
+/// Pilots become aces, and aces fall.
+@overflow(wrap)
+priv fn proves(trial: Trial, mut battle: Battle, side: u64, flight: u64, gone: i32, dealt: i64) {
+    let rules = trial.rules
+    for wing in trial.sides[side].crews[flight].wings {
+        if battle.sides[side].planes[wing] < 1 { continue }
+        if battle.sides[side].pilots[wing] is .Ace(_) {
+            if gone > 0 {
+                let rolled = battle.dice.roll()
+                if rolled <= scaled(gone.to_i64() * rules.ace_dies[1], SCALE / 10) + rules.ace_dies[0] { battle.sides[side].pilots[wing] = .Fallen }
+            }
+            continue
+        }
+        let made = trial.sides[side].wings[wing]
+        if dealt / SCALE <= gone.to_i64() { continue }
+        let rolled = battle.dice.roll()
+        if rolled > scaled(made.ace_chance, scaled(dealt / SCALE * rules.ace_earned[1], SCALE / 10) + rules.ace_earned[0]) { continue }
+        battle.weights.clear()
+        for (weight, _) in made.ace_kinds { battle.weights.push(weight) }
+        let kind = battle.dice.choose(battle.weights)
+        if battle.sides[side].pilots[wing] is .Unproven && kind is .Some(at) { battle.sides[side].pilots[wing] = .Ace(made.ace_kinds[at].1) }
+    }
+}
+
+/// The ship a flight belongs to, also one that flies as if from land once the ship is there; or `NOBODY`.
+priv fn home(trial: Trial, battle: Battle, side: u64, flight: u64) -> u64 {
+    let carrier = trial.sides[side].crews[flight].carrier
+    if carrier != NOBODY { return carrier }
+    let .Some(base) = lead(trial, side, flight).base else { return NOBODY }
+    let who = trial.first[side] + base
+    if battle.members[who].phase is .Away | .Arriving(_) { NOBODY } else { who }
+}
+
+/// Whether planes from land take part, now or since an earlier hour. `places`: how many planes the battle still has room for.
+@overflow(wrap)
+priv fn joins_from_land(trial: Trial, mut battle: Battle, side: u64, flight: u64, mut places: i32) -> bool {
+    let wing = lead(trial, side, flight)
+    let known = told(wing, battle.hours)
+    if known == .Some(false) { return false }
+    let found = within(SCALE + scaled(wing.night_flying, battle.sky.darkness), 1_000, SCALE)
+    let room = places
+    let free = flying(trial, battle, side, flight)
+    for met in wing.intercepted {
+        if met.hour != battle.sky.hours { continue }
+        free = if room > met.places { met.places } else { met.free }
+        break
+    }
+    let first = battle.sides[side].flights[flight].joined is .None
+    let rolled = battle.dice.roll()
+    if (rolled <= found && room > 0) || (first && known is .Some(_)) {
+        let taken = std.num.min(room, free)
+        let let_in = past_fighters(trial, battle, side, trial.sides[side].crews[flight].wings[0], free.to_i64()) ?? wing.let_in
+        places -= taken
+        if first { battle.sides[side].flights[flight].joined = .Some(battle.hours) }
+        battle.sides[side].flights[flight].places = if taken > 0 { taken } else { std.i32.MAX }
+        battle.sides[side].flights[flight].let_in = let_in
+    }
+    battle.sides[side].flights[flight].joined is .Some(_)
+}
+
+/// How much of its planes a side can send at once, and the size of what they fly at.
+@overflow(wrap)
+fn room(trial: Trial, battle: Battle, side: u64) -> (i64, i64) {
+    let rules = trial.rules
+    let aloft: i32 = 0
+    for flight in 0..trial.sides[side].crews.len() {
+        let carrier = trial.sides[side].crews[flight].carrier
+        if carrier != NOBODY && battle.members[carrier].phase.fighting() { aloft += flying(trial, battle, side, flight) }
+    }
+    let size = silhouette(trial, battle, 1 - side)
+    let most = std.num.max(fit(size, std.i32.MAX), rules.uncrowded_planes)
+    let share = if most < aloft { ratio(SCALE, (aloft - most).to_i64() * rules.crowded_sky_penalty + SCALE) } else { SCALE }
+    (share, size)
+}
+@overflow(wrap)
+priv fn silhouette(trial: Trial, battle: Battle, side: u64) -> i64 {
+    let sizes = trial.rules.silhouettes
+    let (capitals, screens, others): (i64, i64, i64) = (0, 0, 0)
+    for who in trial.first[side]..trial.first[side + 1] {
+        let role = trial.ships[who].role
+        if !battle.members[who].phase.fighting() || (role == .Submarine && battle.members[who].revealed == 0) { continue }
+        match role {
+            .Capital => { capitals += sizes[0] }
+            .Screen => { screens += sizes[1] }
+            .Carrier => { others += sizes[2] }
+            .Support => { others += sizes[3] }
+            .Convoy => { others += sizes[4] }
+            .Submarine => { others += sizes[5] }
+        }
+    }
+    let screened = screens * ratio(SCALE, capitals * trial.rules.screen_silhouette_reduction + SCALE)
+    let whole = if screened % SCALE > 0 { screened / SCALE + 1 } else { screened / SCALE }
+    whole + capitals + others
+}
+
+/// The wings that strike, with the planes that count for each: only so many as the sky has room for, without those that have other orders.
+@overflow(wrap)
+priv fn chooses_strikers(trial: Trial, battle: Battle, side: u64, flight: u64, room: i64, mut strikers: Vec<(u64, i64)>) {
+    musters_crew(trial, battle, side, flight, mut strikers)
+    let wings = high(rounded(strikers.len().to_i64() * room), 1)
+    strikers.truncate(wings.to_u64())
+    let kept: u64 = 0
+    let chosen: i64 = 0
+    for at in 0..strikers.len() {
+        let (wing, planes) = strikers[at]
+        let idle = false
+        for hours in trial.sides[side].wings[wing].idle { if battle.sky.hours >= hours[0] && battle.sky.hours < hours[1] { idle = true } }
+        if idle { continue }
+        strikers[kept] = (wing, planes)
+        kept += 1
+        chosen += planes * SCALE
+    }
+    strikers.truncate(kept)
+    let aloft = flying(trial, battle, side, flight).to_i64()
+    for at in 0..strikers.len() {
+        let (wing, planes) = strikers[at]
+        strikers[at] = (wing, if chosen > 0 { rounded(ratio(planes * aloft * SCALE, chosen)) } else { 0 })
+    }
+}
+
+/// The flights of a side in the order in which they strike.
+priv fn in_order(trial: Trial, battle: Battle, side: u64, mut order: Vec<Entry>) {
+    order.clear()
+    for flight in 0..trial.sides[side].crews.len() {
+        let wing = lead(trial, side, flight)
+        let from_land = trial.sides[side].crews[flight].carrier == NOBODY
+        let own = battle.sides[side].flights[flight]
+        let hour = if !from_land { own.entered } else if wing.joins is .Some(_) { wing.joins } else { own.joined }
+        order.push(Entry { hour: std.num.max(hour ?? std.i32.MAX, 0), untold: from_land && wing.joins is .None, country: wing.country, design: wing.design, flight })
+    }
+    order.sort_by { a, b => comes_before(a, b) }
+}
+priv fn comes_before(a: Entry, b: Entry) -> Ordering {
+    if a.hour != b.hour { return a.hour.cmp(b.hour) }
+    if a.untold != b.untold { return if b.untold { .Less } else { .Greater } }
+    if a.country != b.country { return a.country.cmp(b.country) }
+    if a.design != b.design { return a.design.cmp(b.design) }
+    a.flight.cmp(b.flight)
+}
+
+/// The planes of a side strike, if this is an hour in which they do. Answers whether any found a target.
+@overflow(wrap)
+fn strikes(trial: Trial, mut battle: Battle, side: u64) -> bool fails { Unfought } {
+    if game.number.rem_euclid_i32(battle.hours + battle.sky.phase, trial.rules.strike_period()) != 0 || trial.sides[side].crews.is_empty() { return false }
+    let foe = 1 - side
+    let (share, _) = room(trial, battle, side)
+    let strength: i64 = 0
+    for who in trial.first[foe]..trial.first[foe + 1] {
+        if trial.ships[who].role != .Convoy && !(battle.members[who].phase is .Away | .Escaped | .Sunk) { strength += battle.members[who].strength }
+    }
+    let daily = (battle.hours / 24).to_i64() * trial.rules.joining_planes_daily + SCALE
+    let grown = scaled(daily, scaled(strength, trial.rules.joining_planes)) / SCALE
+    let places = std.num.max(fit(grown, std.i32.MAX), trial.rules.least_joining_planes)
+    // Taken out of the battle while its planes fly, so that both can be used, and put back for the next strike.
+    let order = std.mem.take(mut battle.order)
+    let strikers = std.mem.take(mut battle.strikers)
+    let crew = std.mem.take(mut battle.crew)
+    in_order(trial, battle, side, mut order)
+    let struck = false
+    for at in 0..order.len() {
+        if raids_with(trial, mut battle, side, order[at].flight, share, mut places, mut strikers, mut crew)? { struck = true }
+    }
+    battle.order = move order
+    battle.strikers = move strikers
+    battle.crew = move crew
+    struck
+}
+/// One flight's strike, from taking off to its pilots' fame. Answers whether it had a target.
+@overflow(wrap)
+priv fn raids_with(trial: Trial, mut battle: Battle, side: u64, flight: u64, share: i64, mut places: i32, mut strikers: Vec<(u64, i64)>, mut crew: Vec<(u64, i64)>) -> bool fails { Unfought } {
+    let aloft = flying(trial, battle, side, flight)
+    if aloft < 1 || lead(trial, side, flight).fighter { return false }
+    chooses_strikers(trial, battle, side, flight, share, mut strikers)
+    if mean_of_planes(trial, battle, side, strikers, .StrikeAttack) <= 0 || mean_of_planes(trial, battle, side, strikers, .StrikeTargeting) <= 0 { return false }
+    let base = home(trial, battle, side, flight)
+    if base != NOBODY && !battle.members[base].phase.fighting() { return false }
+    let planes = aloft
+    if trial.sides[side].crews[flight].carrier != NOBODY {
+        let ready = within(readiness(trial, battle, side, flight), 0, SCALE)
+        planes = fit(rounded(aloft.to_i64() * ready), 0)
+    } else {
+        let joined = joins_from_land(trial, mut battle, side, flight, mut places)
+        if !joined { return false }
+    }
+    if planes < 1 { return false }
+    let target = picks_from_the_air(trial, mut battle, 1 - side)
+    if target == NOBODY { return false }
+    let intercepted = intercepts(trial, mut battle, side, flight, target)
+    let seen = (planes - intercepted).to_i64() * share
+    let exposed = fit(seen / SCALE, 0) + (if seen % SCALE > 0 { 1 } else { 0 })
+    let shot = flak(trial, mut battle, side, flight, strikers, target, exposed)
+    let left = planes - intercepted - shot
+    let dealt: i64 = 0
+    if left > 0 {
+        musters_crew(trial, battle, side, flight, mut crew)
+        dealt = bombs(trial, mut battle, side, flight, strikers, crew, target, left)?
+    }
+    proves(trial, mut battle, side, flight, intercepted + shot, dealt)
+    true
+}

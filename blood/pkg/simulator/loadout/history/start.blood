@@ -65,7 +65,7 @@ pub struct StartShip {
 }
 
 /// The country on each of these days, in their order. A day on which it has no history fails with the cause `.NotFound`. The country's
-/// own files are read once for all days, its orders of battle for each. `layers` are those the library was read from, or others with
+/// own files and its orders of battle are read once for all days. `layers` are those the library was read from, or others with
 /// the same `context_digest`.
 ///
 /// Some files to read and run: in a job, many countries side by side.
@@ -73,7 +73,568 @@ pub struct StartShip {
 ///     for start in own.library.starts(layers, "GER", [Date { year: 1936, month: 1, day: 1 }]) {
 ///         match start { .Ok(start) => .., .Err(failure) if failure.cause == .NotFound => .., .Err(failure) => fail failure.clone() }
 ///     }
-pub fn Library.starts(library: Library, layers: content.layers.Layers, tag: str, dates: [Date]) -> Vec<Result<Start, content.Failure>> needs { content.Reading } { sys.missing() }
+pub fn Library.starts(library: Library, layers: content.layers.Layers, tag: str, dates: [Date]) -> Vec<Result<Start, content.Failure>> needs { content.Reading } {
+    let files: Vec<Chronicle> = []
+    let unread: Option<content.Failure> = .None
+    for one in library.files {
+        if one.0 != tag || unread is .Some(_) { continue }
+        let read = try document(layers, one.1)
+        match move read { .Ok(items) => files.push(Chronicle { shown: content.politics.shown(one.1), items }), .Err(failure) => { unread = .Some(failure) } }
+    }
+    let orders = Orders { files: Map.new(), missing: Set.new() }
+    let starts: Vec<Result<Start, content.Failure>> = []
+    for date in dates {
+        if unread is .Some(failure) {
+            starts.push(.Err(failure.clone()))
+            continue
+        }
+        let start = try start_of(library, layers, files, tag, date, mut orders)
+        starts.push(start)
+    }
+    starts
+}
+/// A history file of the country.
+priv struct Chronicle { shown: str, items: Vec<content.parser.Item> }
+/// The orders of battle that were asked for, by their paths.
+priv struct Orders { files: Map<str, Vec<content.parser.Item>>, missing: Set<str> }
+
+priv fn start_of(library: Library, layers: content.layers.Layers, files: [Chronicle], tag: str, date: Date, mut orders: Orders) -> Start needs { content.Reading } fails { content.Failure } {
+    let reader = Reader.new(tag, date)
+    reader.run_history(library, files)?
+    reader.run_orders(library, layers, mut orders)?
+    reader.finish(library)
+}
 
 /// The design with this name for this hull; of several the one that was made last. Letters of the hull may differ in case.
-pub fn Start.design(start: Start, hull: str, name: str) -> Option<view StartDesign> from { start } { sys.missing() }
+pub fn Start.design(start: Start, hull: str, name: str) -> Option<view StartDesign> from { start } {
+    let at = start.designs.len()
+    while at > 0 {
+        at -= 1
+        if start.designs[at].name == name && std.text.eq_ignore_ascii_case(start.designs[at].hull, hull) { return .Some(start.designs[at]) }
+    }
+    .None
+}
+
+/// Days in their order, as numbers above 0.
+priv fn Date.order(date: Date) -> u64 { date.year.to_u64() * 65536 + date.month.to_u64() * 256 + date.day.to_u64() + 1 }
+/// `1936.1.1`, or with an hour behind it. None for anything else.
+fn dated(text: [u8]) -> Option<Date> {
+    let .Ok(whole) = (try std.text.from_utf8_slice(text)) else { return .None }
+    let parts = whole.split(".")
+    if parts.len() < 3 || parts.len() > 4 { return .None }
+    let year: Option<u16> = try std.num.parse_u16(parts[0])
+    let month: Option<u8> = try std.num.parse_u8(parts[1])
+    let day: Option<u8> = try std.num.parse_u8(parts[2])
+    if parts.len() == 4 {
+        let hour: Option<u8> = try std.num.parse_u8(parts[3])
+        if hour is .None { return .None }
+    }
+    .Some(Date { year: year ?? return .None, month: month ?? return .None, day: day ?? return .None })
+}
+priv fn number(value: content.parser.Value) -> Option<u32> {
+    let .Some(text) = value.scalar() else { return .None }
+    let whole = content.parser.decimal_i32(text)
+    if whole < 0 { .None } else { .Some(whole.to_u32()) }
+}
+priv fn number_at(items: [content.parser.Item], name: str) -> Option<u32> { if field(items, name) is .Some(value) { number(value) } else { .None } }
+priv fn fixed_at(items: [content.parser.Item], name: str) -> Option<i64> { if field(items, name) is .Some(value) && value.scalar() is .Some(text) { content.parser.script_fixed5(text) } else { .None } }
+/// The entries of a block, lent.
+priv fn children(item: content.parser.Item) -> Vec<view content.parser.Item> from { item } { if item.value.items() is .Some(items) { lent(items) } else { [] } }
+priv fn lent(items: [content.parser.Item]) -> Vec<view content.parser.Item> from { items } {
+    let out: Vec<view content.parser.Item> = []
+    for at in 0..items.len() {
+        let item: view content.parser.Item = items[at]
+        out.push(item)
+    }
+    out
+}
+
+/// The effects that change what a `Start` says. Where one of them stands behind a condition that nobody can decide, the start says so.
+priv const FOLLOWED: [str; 25] = [
+    "capital", "set_capital", "set_cosmetic_tag", "set_politics", "set_technology", "add_ideas", "remove_ideas", "add_timed_idea", "swap_ideas", "add_dynamic_modifier"
+    "remove_dynamic_modifier", "create_equipment_variant", "recruit_character", "retire_character", "generate_character", "create_navy_leader", "add_naval_commander_role", "oob", "set_oob"
+    "set_naval_oob", "load_oob", "set_grand_doctrine", "set_sub_doctrine", "add_mastery", "complete_national_focus"
+]
+/// Those of them that stand anywhere in the items.
+priv fn followed_in(items: Vec<view content.parser.Item>, mut found: std.BTreeSet<str>) {
+    for item in items {
+        let name: Option<str> = .None
+        for known in FOLLOWED { if name is .None && item.keyword_is(known) { name = .Some(known.clone()) } }
+        if name is .Some(own) { let _ = found.insert(own) } else { followed_in(children(item), mut found) }
+    }
+}
+priv fn is_branch(item: content.parser.Item) -> bool { item.keyword_is("else") || item.keyword_is("else_if") }
+
+/// Runs a country's history as the game does.
+priv struct Reader {
+    /// What is being read, for the notes.
+    source: str
+    start: Start
+    recruits: Vec<str>
+    /// By the names of the folders.
+    schools: std.BTreeMap<str, School>
+    variables: std.BTreeMap<str, i64>
+    /// The modifiers with values from a script.
+    spirits: std.BTreeSet<str>
+    land_orders: Option<str>
+    naval_orders: Option<str>
+    loaded: Vec<str>
+    /// The scripted effects that are being run.
+    running: Vec<Vec<u8>>
+}
+priv fn Reader.new(tag: str, date: Date) -> Reader {
+    Reader {
+        source: ""
+        start: Start {
+            tag: tag.clone(), date, capital: .None, cosmetic_tag: .None, ruling_party: .None, technologies: std.BTreeSet.new(), ideas: [], bonuses: std.BTreeMap.new(), focuses: [], doctrines: [], designs: []
+            fleets: [], admirals: [], created_admirals: [], skipped: []
+        }
+        recruits: [], schools: std.BTreeMap.new(), variables: std.BTreeMap.new(), spirits: std.BTreeSet.new(), land_orders: .None, naval_orders: .None, loaded: [], running: []
+    }
+}
+priv fn Reader.skip(mut reader: Reader, what: str) {
+    let note = "${reader.source}: $what"
+    if !reader.start.skipped.contains(note) { reader.start.skipped.push(note) }
+}
+
+/// An entry of a history file: 0 without a date, else `Date.order`.
+@derive(Copy)
+priv struct Entry { order: u64, file: u64, item: u64 }
+/// What has no date runs first, file by file, then the blocks with dates up to the day of the start, in the order of the days.
+priv fn Reader.run_history(mut reader: Reader, library: Library, files: [Chronicle]) fails { content.Failure } {
+    let today = reader.start.date.order()
+    let entries: Vec<Entry> = []
+    for file in 0..files.len() {
+        for item in 0..files[file].items.len() {
+            let date: Option<Date> = if files[file].items[item].key is .Some(key) { dated(key) } else { .None }
+            let order = if date is .Some(day) { day.order() } else { 0 }
+            if order <= today { entries.push(Entry { order, file, item }) }
+        }
+    }
+    if entries.is_empty() { fail content.Failure.not_found("${reader.start.tag} has no history file in history/countries") }
+    entries.sort_by_key { entry => entry.order }
+    let at: u64 = 0
+    while at < entries.len() {
+        let first = entries[at]
+        reader.source = files[first.file].shown.clone()
+        if first.order > 0 {
+            reader.apply(library, children(files[first.file].items[first.item]))
+            at += 1
+            continue
+        }
+        // One list, for an `else` belongs to the `if` before it.
+        let items: Vec<view content.parser.Item> = []
+        while at < entries.len() && entries[at].order == 0 && entries[at].file == first.file {
+            let item: view content.parser.Item = files[first.file].items[entries[at].item]
+            items.push(item)
+            at += 1
+        }
+        reader.apply(library, items)
+    }
+}
+
+/// Runs effects one after the other.
+priv fn Reader.apply(mut reader: Reader, library: Library, items: Vec<view content.parser.Item>) {
+    let at: u64 = 0
+    while at < items.len() {
+        let item: view content.parser.Item = items[at]
+        at += 1
+        if item.keyword_is("if") {
+            let branches: Vec<view content.parser.Item> = []
+            while at < items.len() && is_branch(items[at]) {
+                let branch: view content.parser.Item = items[at]
+                branches.push(branch)
+                at += 1
+            }
+            reader.choose(library, item, branches)
+        } else if is_branch(item) {
+            reader.skip("a branch follows no if: ${written_one(item)}")
+        } else {
+            reader.effect(library, item)
+        }
+    }
+}
+
+/// Runs an `if`, or the first of its branches that holds. They stand behind it (`after`) or inside.
+priv fn Reader.choose(mut reader: Reader, library: Library, item: content.parser.Item, after: Vec<view content.parser.Item>) {
+    let nothing: Vec<content.parser.Item> = []
+    let limit: [content.parser.Item] = nothing.view_of()
+    let effects: Vec<view content.parser.Item> = []
+    let branches: Vec<view content.parser.Item> = []
+    // Whether the last effect that is no branch is an `if` of its own: then a branch behind it is that one's.
+    let is_inner = false
+    let inside = children(item)
+    for at in 0..inside.len() {
+        let child: view content.parser.Item = inside[at]
+        if child.keyword_is("limit") {
+            if limit.is_empty() && child.value.items() is .Some(conditions) { limit = conditions }
+        } else if is_branch(child) && !is_inner {
+            branches.push(child)
+        } else {
+            if !is_branch(child) { is_inner = child.keyword_is("if") }
+            effects.push(child)
+        }
+    }
+    for at in 0..after.len() {
+        let branch: view content.parser.Item = after[at]
+        branches.push(branch)
+    }
+    let held: Option<bool> = if item.keyword_is("else") { .Some(true) } else { library.holds(limit, { asked => reader.trigger(asked) }) }
+    if held is .Some(known) {
+        if known {
+            reader.apply(library, effects)
+        } else if !branches.is_empty() {
+            let rest: Vec<view content.parser.Item> = []
+            for at in 1..branches.len() {
+                let branch: view content.parser.Item = branches[at]
+                rest.push(branch)
+            }
+            reader.choose(library, branches[0], rest)
+        }
+        return
+    }
+    let lost: std.BTreeSet<str> = std.BTreeSet.new()
+    followed_in(children(item), mut lost)
+    for branch in branches { followed_in(children(branch), mut lost) }
+    // An order of battle or a scripted effect is full of things that say nothing about a navy.
+    if lost.is_empty() && !reader.source.starts_with(COUNTRIES) { return }
+    let names = if lost.is_empty() { "nothing this reads" } else { std.text.join(lost.to_vec_cloned(), ", ") }
+    reader.skip("a block under { ${written(limit)} }, which holds $names")
+}
+
+/// What the start itself can say of a condition.
+priv fn Reader.trigger(reader: Reader, item: content.parser.Item) -> Option<bool> {
+    let .Some(value) = word(item.value) else { return .None }
+    let .Some(keyword) = item.keyword() else { return .None }
+    match content.script.native.fold_word(keyword) {
+        "tag" | "original_tag" => .Some(value == reader.start.tag)
+        "has_idea" => reader.unless_focus(reader.start.ideas.contains(value))
+        "has_tech" => reader.unless_focus(reader.start.technologies.contains(std.text.ascii_lower_str(value)))
+        "has_start_date" | "date" => {
+            let .Some(date) = dated(value) else { return .None }
+            let (asked, today) = (date.order(), reader.start.date.order())
+            if asked == today { return .None }
+            .Some(match item.operator { .Less => today < asked, .Greater => today > asked, .Equals => false })
+        }
+        _ => .None
+    }
+}
+/// A focus may have given what isn't there, and nobody runs what focuses do.
+priv fn Reader.unless_focus(reader: Reader, held: bool) -> Option<bool> { if held || reader.start.focuses.is_empty() { .Some(held) } else { .None } }
+
+priv fn Reader.effect(mut reader: Reader, library: Library, item: content.parser.Item) {
+    let .Some(keyword) = item.keyword() else { return }
+    let nothing: Vec<content.parser.Item> = []
+    let items: [content.parser.Item] = item.value.items() ?? nothing.view_of()
+    match content.script.native.fold_word(keyword) {
+        "capital" => { reader.start.capital = number(item.value) }
+        "set_capital" => {
+            let state = number_at(items, "state")
+            reader.start.capital = if state is .Some(_) { state } else { number(item.value) }
+        }
+        "set_cosmetic_tag" => { reader.start.cosmetic_tag = word(item.value) }
+        "drop_cosmetic_tag" => { reader.start.cosmetic_tag = .None }
+        "set_politics" => { if word_at(items, "ruling_party") is .Some(party) { reader.start.ruling_party = .Some(party) } }
+        "set_technology" => reader.set_technologies(items)
+        "add_ideas" => { for idea in words(item.value) { reader.add_idea(library, idea) } }
+        "add_timed_idea" => { if word_at(items, "idea") is .Some(idea) { reader.add_idea(library, idea) } }
+        "remove_ideas" => {
+            let gone = words(item.value)
+            reader.start.ideas.retain { idea => !gone.contains(idea) }
+        }
+        "swap_ideas" => {
+            if word_at(items, "remove_idea") is .Some(gone) { reader.start.ideas.retain { idea => idea != gone } }
+            if word_at(items, "add_idea") is .Some(idea) { reader.add_idea(library, idea) }
+        }
+        "set_variable" => reader.set_variable(items)
+        "add_dynamic_modifier" => { if word_at(items, "modifier") is .Some(name) { let _ = reader.spirits.insert(name) } }
+        "remove_dynamic_modifier" => { if word_at(items, "modifier") is .Some(name) { let _ = reader.spirits.remove(name) } }
+        "create_equipment_variant" => reader.add_design(library, items)
+        "recruit_character" => { if word(item.value) is .Some(token) && !reader.recruits.contains(token) { reader.recruits.push(token) } }
+        "retire_character" => { if word(item.value) is .Some(gone) { reader.recruits.retain { token => token != gone } } }
+        "create_navy_leader" | "add_naval_commander_role" => {
+            let named = word_at(items, "character")
+            if named is .None { named = word_at(items, "name") }
+            if named is .Some(token) { reader.start.created_admirals.push(commander(token, items)) } else { reader.skip("an unnamed admiral: ${written(items)}") }
+        }
+        "generate_character" => { if library.character(word_at(items, "token_base") ?? "", items) is .Some(admiral) { reader.start.created_admirals.push(admiral) } }
+        "oob" | "set_oob" => { reader.land_orders = word(item.value) }
+        "set_naval_oob" => { reader.naval_orders = word(item.value) }
+        "load_oob" => { if word(item.value) is .Some(name) { reader.loaded.push(name) } }
+        "set_grand_doctrine" => reader.set_grand_doctrine(library, item.value)
+        "set_sub_doctrine" => reader.set_subdoctrine(library, item.value, items)
+        "add_mastery" => reader.add_mastery(library, items)
+        "complete_national_focus" => { for focus in words(item.value) { reader.start.focuses.push(focus.clone()) } }
+        "hidden_effect" | "root" | "this" => reader.apply(library, children(item))
+        "effect_tooltip" | "custom_effect_tooltip" => ()
+        _ => if content.parser.same_word(keyword, reader.start.tag) { reader.apply(library, children(item)) } else { reader.run_scripted(library, keyword, item) }
+    }
+}
+
+priv fn Reader.set_technologies(mut reader: Reader, items: [content.parser.Item]) {
+    for level in items {
+        let .Some(keyword) = level.keyword() else { continue }
+        if !level.number() { continue }
+        let token = content.script.native.fold_word(keyword)
+        let known = level.value.scalar() is .Some(text) && content.parser.decimal_i32(text) > 0
+        if known { let _ = reader.start.technologies.insert(token) } else { let _ = reader.start.technologies.remove(token) }
+    }
+}
+/// `{ var = x value = 1 }`, or `{ x = 1 }`. The value can be the name of another variable.
+priv fn Reader.set_variable(mut reader: Reader, items: [content.parser.Item]) {
+    let name = word_at(items, "var")
+    let text: Vec<u8> = []
+    if name is .Some(_) && field(items, "value") is .Some(value) {
+        text = content.politics.scalar_or_empty(value)
+    } else {
+        name = .None
+        for item in items {
+            if name is .Some(_) { break }
+            let .Ok(key) = (try item.key_str()) else { continue }
+            name = .Some(key)
+            text = content.politics.scalar_or_empty(item.value)
+        }
+    }
+    let .Some(own) = name else { return }
+    let copied = reader.variables.get_cloned(std.text.ascii_lower_str(content.script.native.lossy(text)))
+    let value = copied ?? content.parser.script_fixed5(text) ?? 0
+    reader.variables.insert(std.text.ascii_lower_str(own), value)
+}
+
+/// A law takes the place of the one before it.
+priv fn Reader.add_idea(mut reader: Reader, library: Library, token: str) {
+    if law_of(library, token) is .Some(group) { reader.start.ideas.retain { held => law_of(library, held) != .Some(group.clone()) } }
+    if !reader.start.ideas.contains(token) { reader.start.ideas.push(token.clone()) }
+}
+/// The group of an idea that is a law.
+priv fn law_of(library: Library, token: str) -> Option<str> {
+    if (library.ideas.idea(token) ?? .None) is .Some(idea) && idea.law { .Some(idea.group.clone()) } else { .None }
+}
+
+/// Runs an effect that the files write themselves. Any other changes nothing that a start says, but for what stands inside it.
+priv fn Reader.run_scripted(mut reader: Reader, library: Library, keyword: [u8], item: content.parser.Item) {
+    let key = content.parser.lower(keyword)
+    let name = content.script.native.lossy(key)
+    let .Some(effect) = library.effects.bodies.get_view(key) else {
+        let lost: std.BTreeSet<str> = std.BTreeSet.new()
+        followed_in(children(item), mut lost)
+        if !lost.is_empty() { reader.skip("${std.text.join(lost.to_vec_cloned(), ", ")} inside ${content.politics.shown(content.politics.key_of(item))}") }
+        return
+    }
+    let .Some(body) = effects_of(effect) else {
+        reader.skip("the scripted effect $name: ${why_unread(effect)}")
+        return
+    }
+    if reader.running.contains(key) {
+        reader.skip("the scripted effect $name runs itself")
+        return
+    }
+    reader.running.push(key.clone())
+    let source = std.mem.replace(mut reader.source, "scripted effect $name")
+    reader.apply(library, lent(body))
+    reader.source = source
+    let _ = reader.running.try_pop()
+}
+/// Lent, for a `match` on the effect itself copies it.
+priv fn effects_of(effect: Result<Vec<content.parser.Item>, str>) -> Option<[content.parser.Item]> from { effect } { match effect { .Ok(items) => .Some(items), .Err(_) => .None } }
+priv fn why_unread(effect: Result<Vec<content.parser.Item>, str>) -> str { match effect { .Ok(_) => "", .Err(why) => why.clone() } }
+
+priv fn Reader.add_design(mut reader: Reader, library: Library, items: [content.parser.Item]) {
+    let .Some(hull) = word_at(items, "type") else {
+        reader.skip("a design without a type: ${written(items)}")
+        return
+    }
+    let name = word_at(items, "name") ?? hull.clone()
+    let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let upgrades: std.BTreeMap<str, u8> = std.BTreeMap.new()
+    if reader.parent_of(items, hull) is .Some(parent) {
+        modules = reader.start.designs[parent].modules.clone()
+        upgrades = reader.start.designs[parent].upgrades.clone()
+    } else {
+        let stock = try library.stock(hull)
+        match move stock {
+            .Ok(own) => { modules = own }
+            .Err(refused) => {
+                reader.skip("the design $name: ${refused.why}")
+                return
+            }
+        }
+    }
+    if block_at(items, "modules") is .Some(fitted) {
+        for one in fitted {
+            let slot: Option<str> = try one.key_str()
+            let module = word(one.value)
+            if slot is .Some(place) && module is .Some(own) {
+                if std.text.eq_ignore_ascii_case(own, "empty") { let _ = modules.remove(place) } else { modules.insert(place, own) }
+            } else {
+                reader.skip("the design $name: ${written_one(one)}")
+            }
+        }
+    }
+    if block_at(items, "upgrades") is .Some(raised) {
+        for one in raised {
+            let upgrade: Option<str> = try one.key_str()
+            let level: i32 = if one.value.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { -1 }
+            if upgrade is .Some(own) && level >= 0 && level <= 255 { upgrades.insert(own, level.to_u8()) } else { reader.skip("the design $name: ${written_one(one)}") }
+        }
+    }
+    let is_modular = library.equipment.named(hull) is .Some(equipment) && !equipment.module_slots.is_empty()
+    if is_modular && content.parser.read_bool_field(items, "mark_older_equipment_obsolete", false) { reader.skip("the design $name marks older designs of its kind obsolete") }
+    let team = word_at(items, "design_team")
+    let maker: Option<str> = if team is .Some(own) { .Some(if own.starts_with("mio:") { "${own["mio:".len()..]}" } else { own.clone() }) } else { .None }
+    let role_icon: Option<i32> = if field(items, "role_icon_index") is .Some(value) && value.scalar() is .Some(text) { .Some(content.parser.decimal_i32(text)) } else { .None }
+    reader.start.designs.push(StartDesign { name, hull, modules, upgrades, maker, role_icon, obsolete: content.parser.read_bool_field(items, "obsolete", false) })
+}
+/// The place of the design that this one is made from: `parent_version` counts those of the hull from 1.
+priv fn Reader.parent_of(reader: Reader, items: [content.parser.Item], hull: str) -> Option<u64> {
+    let .Some(version) = number_at(items, "parent_version") else { return .None }
+    let count: u64 = 0
+    for at in 0..reader.start.designs.len() {
+        if reader.start.designs[at].hull != hull { continue }
+        count += 1
+        if count == version.to_u64() { return .Some(at) }
+    }
+    .None
+}
+
+/// A new grand doctrine keeps the subdoctrines whose tracks stand in the same places in it.
+priv fn Reader.set_grand_doctrine(mut reader: Reader, library: Library, value: content.parser.Value) {
+    let .Some(name) = word(value) else { return }
+    let .Some(grand) = library.doctrines.named(name) else {
+        reader.skip("the grand doctrine $name is not in these files")
+        return
+    }
+    let school = reader.schools.remove(grand.folder) ?? School { naval: false, grand: "", subdoctrines: std.BTreeMap.new(), mastery: std.BTreeMap.new() }
+    let kept: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    for (index, held) in school.subdoctrines.entries_cloned() {
+        let track = library.doctrines.track_of(held)
+        let fits = if index < grand.tracks.len() { track is .Some(own) && own == grand.tracks[index] } else { track is .None }
+        if fits { kept.insert(index, held.clone()) }
+    }
+    school.subdoctrines = kept
+    school.naval = grand.naval
+    school.grand = name
+    reader.schools.insert(grand.folder.clone(), school)
+}
+priv fn Reader.set_subdoctrine(mut reader: Reader, library: Library, value: content.parser.Value, items: [content.parser.Item]) {
+    let named = if field(items, "sub_doctrine") is .Some(own) { word(own) } else { word(value) }
+    let .Some(name) = named else { return }
+    let .Some(track) = library.doctrines.track_of(name) else {
+        reader.skip("the subdoctrine $name is not in these files")
+        return
+    }
+    let place = number_at(items, "track")
+    for folder in reader.schools.keys_cloned() {
+        if !is_meant(items, "folder", folder) { continue }
+        let .Some(held) = reader.schools.get_cloned(folder) else { continue }
+        let school = move held
+        let .Some(grand) = library.doctrines.named(school.grand) else { continue }
+        let index: Option<u64> = grand.tracks.find_index({ known => known == track })
+        if place is .Some(asked) { index = if asked.to_u64() < grand.tracks.len() && grand.tracks[asked.to_u64()] == track { .Some(asked.to_u64()) } else { .None } }
+        let .Some(at) = index else { continue }
+        school.subdoctrines.insert(at, name)
+        reader.schools.insert(folder, school)
+        return
+    }
+    reader.skip("the subdoctrine $name has no track in the active doctrines")
+}
+/// Whether the field, if it is there, names this.
+priv fn is_meant(items: [content.parser.Item], name: str, held: str) -> bool { if word_at(items, name) is .Some(own) { std.text.eq_ignore_ascii_case(own, held) } else { true } }
+priv fn Reader.add_mastery(mut reader: Reader, library: Library, items: [content.parser.Item]) {
+    let .Some(amount) = fixed_at(items, "amount") else {
+        reader.skip("mastery without an amount: ${written(items)}")
+        return
+    }
+    let index = number_at(items, "index")
+    for folder in reader.schools.keys_cloned() {
+        let .Some(held) = reader.schools.get_cloned(folder) else { continue }
+        let school = move held
+        let .Some(grand) = library.doctrines.named(school.grand) else { continue }
+        if !is_meant(items, "folder", folder) || !is_meant(items, "grand_doctrine", school.grand) { continue }
+        for (at, name) in school.subdoctrines.entries_cloned() {
+            let track = if at < grand.tracks.len() { grand.tracks[at].clone() } else { "" }
+            let is_counted = if index is .Some(asked) { asked.to_u64() == at } else { true }
+            if is_counted && is_meant(items, "sub_doctrine", name) && is_meant(items, "track", track) {
+                let before = school.mastery.get_cloned(name) ?? 0
+                school.mastery.insert(name.clone(), before.wrapping_add(amount))
+            }
+        }
+        reader.schools.insert(folder, school)
+    }
+}
+
+/// Runs the orders of battle that the history asked for: those loaded by name, then those of the land and of the navy.
+priv fn Reader.run_orders(mut reader: Reader, library: Library, layers: content.layers.Layers, mut orders: Orders) needs { content.Reading } fails { content.Failure } {
+    let names = std.mem.take(mut reader.loaded)
+    if reader.land_orders is .Some(name) { names.push(name.clone()) }
+    if reader.naval_orders is .Some(name) { names.push(name.clone()) }
+    for name in names {
+        let path = "history/units/$name.txt"
+        reader.source = path.clone()
+        if !orders.files.contains(path) && !orders.missing.contains(path) {
+            if layers.has(path)? { orders.files.insert(path.clone(), document(layers, path)?) } else { let _ = orders.missing.insert(path.clone()) }
+        }
+        let .Some(items) = orders.files.get_view(path) else {
+            reader.skip("the file is not installed")
+            continue
+        }
+        for item in items {
+            if item.keyword_is("units") {
+                for fleet in children(item) { if fleet.keyword_is("fleet") { reader.add_fleet(fleet) } }
+            } else if item.keyword_is("instant_effect") {
+                reader.apply(library, children(item))
+            }
+        }
+    }
+}
+priv fn Reader.add_fleet(mut reader: Reader, item: content.parser.Item) {
+    let nothing: Vec<content.parser.Item> = []
+    let items: [content.parser.Item] = item.value.items() ?? nothing.view_of()
+    let fleet = Fleet { name: word_at(items, "name") ?? "", naval_base: number_at(items, "naval_base"), forces: [] }
+    for own in items {
+        if !own.keyword_is("task_force") { continue }
+        let fields: [content.parser.Item] = own.value.items() ?? nothing.view_of()
+        let force = Force { name: word_at(fields, "name") ?? "", location: number_at(fields, "location"), ships: [] }
+        for ship in fields { if ship.keyword_is("ship") && reader.ship_of(ship) is .Some(one) { force.ships.push(one) } }
+        fleet.forces.push(force)
+    }
+    reader.start.fleets.push(fleet)
+}
+priv fn Reader.ship_of(mut reader: Reader, item: content.parser.Item) -> Option<StartShip> {
+    let nothing: Vec<content.parser.Item> = []
+    let items: [content.parser.Item] = item.value.items() ?? nothing.view_of()
+    let equipment: [content.parser.Item] = block_at(items, "equipment") ?? nothing.view_of()
+    let class = word_at(items, "definition")
+    let hull: Option<str> = if equipment.is_empty() { .None } else { (try equipment[0].key_str()).ok() }
+    if class is .Some(kind) && hull is .Some(own) {
+        let built: [content.parser.Item] = equipment[0].value.items() ?? nothing.view_of()
+        let designer = word_at(built, "creator")
+        if designer is .None { designer = word_at(built, "owner") }
+        return .Some(StartShip {
+            name: word_at(items, "name") ?? "", class: kind, hull: own, design: word_at(built, "version_name"), designer: designer ?? reader.start.tag.clone()
+            experience: fixed_at(items, "start_experience_factor"), pride: content.parser.read_bool_field(items, "pride_of_the_fleet", false)
+        })
+    }
+    reader.skip("a ship without a type or hull: ${written(items)}")
+    .None
+}
+
+/// What only counts at the end: spirits with their variables, who of the recruited leads a navy, and what of the characters could not be read.
+priv fn Reader.finish(move reader: Reader, library: Library) -> Start {
+    let Reader { start, recruits, schools, variables, spirits, .. } = move reader
+    for token in spirits.to_vec_cloned() {
+        match (try library.dynamics.find(token)) {
+            .Ok(found) => {
+                if found is .Some(dynamic) && simulator.loadout.is_naval(dynamic) {
+                    let values = simulator.loadout.valued(dynamic, { _, name => variables.get_cloned(std.text.ascii_lower_str(content.script.native.lossy(name))) ?? 0 })
+                    if !values.is_empty() { start.bonuses.insert(token.clone(), values) }
+                }
+            }
+            .Err(refused) => start.skipped.push(refused.why.clone())
+        }
+    }
+    while schools.pop_first() is .Some(one) { start.doctrines.push(one.1) }
+    for token in move recruits { if library.admirals.contains(token) { start.admirals.push(token) } }
+    for why in library.unread { start.skipped.push(why.clone()) }
+    start
+}

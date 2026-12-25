@@ -32,18 +32,60 @@ pub struct Side {
 pub fn Side.usual() -> Side { game.json.Serde.blank<Side>() }
 
 /// All convoys of the side.
-pub fn Side.convoys(side: Side) -> u32 { sys.missing() }
+@overflow(wrap)
+pub fn Side.convoys(side: Side) -> u32 {
+    let count: u32 = 0
+    for nation in side.nations { for group in nation.convoys { count += group.count } }
+    count
+}
 /// Who commands a task force: its own admiral, or else the side's. None when that one has neither a name nor anything else.
-pub fn Side.commands(side: Side, force: TaskForce) -> Option<view Commander> from { side, force } { sys.missing() }
+pub fn Side.commands(side: Side, force: TaskForce) -> Option<view Commander> from { side, force } {
+    if force.own_admiral() is .Some(admiral) { somebody(admiral) } else { somebody(side.commander) }
+}
+priv fn somebody(commander: Commander) -> Option<view Commander> from { commander } { if commander.title().is_some() { .Some(commander) } else { .None } }
 /// Everybody who commands something, each once: the side's admiral first. A report names admirals by their place in this list.
-pub fn Side.commanders(side: Side) -> Vec<view Commander> from { side } { sys.missing() }
+pub fn Side.commanders(side: Side) -> Vec<view Commander> from { side } {
+    let found: Vec<view Commander> = []
+    if somebody(side.commander) is .Some(commander) {
+        let one: view Commander = commander
+        found.push(one)
+    }
+    for i in 0..side.nations.len() {
+        for j in 0..side.nations[i].forces.len() {
+            // Without an admiral of its own the side's commands it, who is there already.
+            let .Some(own) = side.nations[i].forces[j].own_admiral() else { continue }
+            let admiral: view Commander = own
+            if admiral.title().is_none() || found.any({ held => held == admiral }) { continue }
+            found.push(admiral)
+        }
+    }
+    found
+}
 
 @derive(Copy, Eq, game.json.Serde)
 pub enum Weather { Clear, LightRain, HeavyRain, Snow, Blizzard, Sandstorm }
 pub const Weather.ALL: [Weather; 6] = [.Clear, .LightRain, .HeavyRain, .Snow, .Blizzard, .Sandstorm]
 /// The game's modifier for it. Clear weather has none.
-pub fn Weather.modifier(weather: Weather) -> Option<str> { sys.missing() }
-pub fn Weather.name(weather: Weather) -> str { sys.missing() }
+pub fn Weather.modifier(weather: Weather) -> Option<str> {
+    match weather {
+        .Clear => .None
+        .LightRain => .Some("weather_rain_light")
+        .HeavyRain => .Some("weather_rain_heavy")
+        .Snow => .Some("weather_snow")
+        .Blizzard => .Some("weather_blizzard")
+        .Sandstorm => .Some("weather_sandstorm")
+    }
+}
+pub fn Weather.name(weather: Weather) -> str {
+    match weather {
+        .Clear => "Clear"
+        .LightRain => "Light Rain"
+        .HeavyRain => "Heavy Rain"
+        .Snow => "Snow"
+        .Blizzard => "Blizzard"
+        .Sandstorm => "Sandstorm"
+    }
+}
 
 /// Whether the battle has begun, or the fleets first look for each other.
 @derive(Copy, Eq, game.json.Serde)
@@ -84,7 +126,16 @@ pub fn Conditions.usual() -> Conditions {
     }
 }
 /// The weather after so many hours: the latest change up to then, and of changes in the same hour the last in the list.
-pub fn Conditions.weather_at(conditions: Conditions, hours: i32) -> Weather { sys.missing() }
+pub fn Conditions.weather_at(conditions: Conditions, hours: i32) -> Weather {
+    let (weather, since) = (conditions.weather, std.i32.MIN)
+    for change in conditions.weather_changes {
+        if change.0 <= hours && change.0 >= since {
+            since = change.0
+            weather = change.1
+        }
+    }
+    weather
+}
 
 /// Which ships a changed rule reaches.
 @derive(Eq, Ord, Hash, game.json.Serde)
@@ -106,18 +157,74 @@ pub enum Edit {
     @game.json.Serde(fields: true) Factor(Changed)
     @game.json.Serde(fields: true) Stat(Changed)
 }
+/// The bonus or the stat that it changes.
+fn Edit.changed(edit: Edit) -> Option<view Changed> from { edit } {
+    match edit {
+        .Setting(_) => .None
+        .Factor(changed) => .Some(changed)
+        .Stat(changed) => .Some(changed)
+    }
+}
 /// Nothing for a setting of the game, which reaches everyone.
-pub fn Edit.reach(edit: Edit) -> Option<view Reach> from { edit } { sys.missing() }
+pub fn Edit.reach(edit: Edit) -> Option<view Reach> from { edit } { if edit.changed() is .Some(changed) { .Some(changed.reach) } else { .None } }
 /// Whether both change the same thing, whatever they make of it.
-pub fn Edit.same_place(edit: Edit, other: Edit) -> bool { sys.missing() }
+pub fn Edit.same_place(edit: Edit, other: Edit) -> bool {
+    match edit {
+        .Setting(own) => if other is .Setting(held) { own.section == held.section && own.key == held.key } else { false }
+        .Factor(own) => if other is .Factor(held) { own.is_at(held) } else { false }
+        .Stat(own) => if other is .Stat(held) { own.is_at(held) } else { false }
+    }
+}
+priv fn Changed.is_at(changed: Changed, other: Changed) -> bool { changed.reach == other.reach && changed.name == other.name }
 
 /// Puts a change last, in place of any other at the same place.
-pub fn Setup.edit(mut setup: Setup, move edit: Edit) { sys.missing() }
+pub fn Setup.edit(mut setup: Setup, move edit: Edit) {
+    setup.unedit(edit)
+    setup.edits.push(move edit)
+}
 /// Takes back what was changed at the place of `edit`.
-pub fn Setup.unedit(mut setup: Setup, edit: Edit) { sys.missing() }
+pub fn Setup.unedit(mut setup: Setup, edit: Edit) { setup.edits.retain { held => !held.same_place(edit) } }
 /// Removes a design with its ships and the changes to it; the groups of later designs follow. Without such a design nothing happens.
-pub fn Setup.remove_design(mut setup: Setup, side: u64, nation: u64, at: u64) { sys.missing() }
+pub fn Setup.remove_design(mut setup: Setup, side: u64, nation: u64, at: u64) {
+    let .Some(gone) = setup.reach_of(side, nation, at) else { return }
+    setup.sides[side].nations[nation].remove_design(at)
+    setup.edits.retain { edit => !edit.reaches(gone) }
+}
+/// How changes name a design. None for one that is not there.
+priv fn Setup.reach_of(setup: Setup, side: u64, nation: u64, at: u64) -> Option<Reach> {
+    if side >= 2 || nation >= setup.sides[side].nations.len() || at >= setup.sides[side].nations[nation].designs.len() { return .None }
+    let held: view Nation = setup.sides[side].nations[nation]
+    .Some(.Design(side.to_u8(), held.tag.clone(), held.designs[at].name.clone()))
+}
+fn Edit.reaches(edit: Edit, wanted: Reach) -> bool { if edit.reach() is .Some(reach) { reach == wanted } else { false } }
 /// Gives a design another name, also in the changes to it. `name` comes from `Nation.unused_name`.
-pub fn Setup.rename_design(mut setup: Setup, side: u64, nation: u64, at: u64, name: str) { sys.missing() }
+pub fn Setup.rename_design(mut setup: Setup, side: u64, nation: u64, at: u64, name: str) {
+    let .Some(old) = setup.reach_of(side, nation, at) else { return }
+    setup.sides[side].nations[nation].designs[at].name = name.clone()
+    let .Some(new) = setup.reach_of(side, nation, at) else { return }
+    for i in 0..setup.edits.len() {
+        if setup.edits[i].reaches(old) {
+            let moved = setup.edits[i].reaching(new)
+            setup.edits[i] = moved
+        }
+    }
+}
+/// The same change for others.
+priv fn Edit.reaching(edit: Edit, reach: Reach) -> Edit {
+    match edit {
+        .Setting(setting) => .Setting(setting.clone())
+        .Factor(changed) => .Factor(Changed { reach: reach.clone(), name: changed.name.clone(), value: changed.value })
+        .Stat(changed) => .Stat(Changed { reach: reach.clone(), name: changed.name.clone(), value: changed.value })
+    }
+}
 /// All ships and convoys of both sides. A code can ask for billions: ask this before making room for them.
-pub fn Setup.ships(setup: Setup) -> u64 { sys.missing() }
+pub fn Setup.ships(setup: Setup) -> u64 {
+    let count: u64 = 0
+    for side in setup.sides {
+        for nation in side.nations {
+            for force in nation.forces { for group in force.ships { count += group.count.to_u64() } }
+            for group in nation.convoys { count += group.count.to_u64() }
+        }
+    }
+    count
+}
