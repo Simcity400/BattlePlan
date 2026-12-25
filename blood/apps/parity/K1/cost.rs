@@ -59,6 +59,15 @@ fn hooks(report: &mut Report) {
     set.boundary(false);
     set.set_enabled(true);
     let mut draws = Draws(5);
+    let few = (0..ROUNDS).map(|_| {
+        for _ in 0..300 { drop(set.notify(draws.below(20_000) as usize)) }
+        set.boundary(false);
+        let mut names = Vec::new();
+        let ns = took(|| { black_box(set.take(|one| names.push(one))); });
+        black_box(names);
+        ns
+    }).collect();
+    report.say("list after 300 touches, 20000 rows", 1, few);
     let (mut touch, mut list) = (Vec::new(), Vec::new());
     for _ in 0..ROUNDS {
         let order: Vec<usize> = (0..TOUCHES).map(|_| draws.below(20_000) as usize).collect();

@@ -70,7 +70,7 @@ fn short_reads<M: Memory>(memory: &M, pointers: &[usize], turn: u64, log: &mut R
         let other = if draw % 2 == 0 { pointers[(draw >> 8) as usize % pointers.len()] } else { same };
         if turn > 1 { assert!(log.take(memory, other + 0x7000_0000, 72, SHORT).is_none()); }
         for (address, len) in [
-            (other + ccountry::CAPITAL, 4), (other + ccountry::CONTROLLED_STATES + 8, 3), (same + ccountry::ID, 1),
+            (other + ccountry::CAPITAL, 4), (other + ccountry::CONTROLLED_STATES + 8, 1 + (draw >> 4) as usize % 4), (same + ccountry::ID, 1),
             (other + ccountry::ID, 2), (same + ccountry::CONTROLLED_STATES, 8), (same + ccountry::CONTROLLED_STATES, 16),
         ] {
             if let Some(at) = log.take(memory, address, len, SHORT) { let bytes = log.bytes[at..at + len].to_vec(); said.note(address, &bytes); }
@@ -164,8 +164,9 @@ fn walk<M: Memory>(memory: &M, base: usize, state: usize, turn: u64, log: &mut R
     }
     let read = |address: usize| kept.copy(address, &mut [0; 8]);
     let strange = said.asked.iter().filter(|(address, _)| read(address + 0x7000_0000) || read(address ^ 0x4000_0000)).count();
+    let beyond = said.asked.iter().filter(|(address, len)| kept.copy(address + 1, &mut vec![0; *len])).count();
     let again = ccountry::Reader::new(&kept, base, state).ok().map(|reader| (1..reader.count()).map_while(|slot| reader.at(slot).ok()).flatten().map(|country| country.pointer).collect::<Vec<_>>());
-    writeln!(said.out, "kept {:08x} strange {strange} census {}", sum.finalize(), again.is_some_and(|again| again == pointers)).unwrap();
+    writeln!(said.out, "kept {:08x} strange {strange} beyond {beyond} census {}", sum.finalize(), again.is_some_and(|again| again == pointers)).unwrap();
 }
 
 pub fn run(game: &str, trace: &str, captures: u32, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
