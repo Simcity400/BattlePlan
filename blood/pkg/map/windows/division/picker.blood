@@ -133,6 +133,8 @@ fn write_choice(mut form: map.windows.host.Form, edit: Edit, editing: Editing, m
     let page: u64 = 1
     if form.element(PICKER_GRID) is .Some(element) && element.grid() is .Some(grid) { page = std.num.max(grid.size.size[1].value / height, 1).to_u64() }
     let count = picker.entries.len()
+    // As long as the window's own pictures are missing, every entry tells what it needs, so that all of it comes at once.
+    if form.element("") is .None { page = std.num.max(count, 1) }
     let first: u64 = 0
     if form.rect(PICKER) is .Some(rect) {
         let rows = (count + columns - 1) / columns

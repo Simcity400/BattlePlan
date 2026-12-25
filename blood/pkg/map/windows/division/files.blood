@@ -1,11 +1,10 @@
 /// What only the division designer needs of the game's files.
 namespace map.windows.division
 
-/// The lists that divisions take their names from, and the terrains. A part that can't be read costs what needs it. The rest stands in
+/// The lists that divisions take their names from. A file that can't be read costs its lists. The rest stands in
 /// `map.windows.equipment.DesignFiles`.
 pub struct DivisionFiles {
     groups: Vec<NameGroup>
-    terrains: Result<Vec<str>, str>
     /// Files that can't be read as lists, each with how many lists stand before it.
     broken: Vec<(u64, str)>
     /// Why the lists end before the last file.
@@ -24,12 +23,7 @@ priv const NAMES: str = "common/units/names_divisions"
 
 /// Once a campaign, beside the pictures: some dozen small files, milliseconds (my guess). Never in a frame.
 pub fn DivisionFiles.read(layers: content.layers.Layers) -> DivisionFiles needs { content.Reading } {
-    let read = try content.map.terrain.read_definitions(layers)
-    let terrains: Result<Vec<str>, str> = match read {
-        .Ok(own) => .Ok([std.text.from_utf8_lossy(category.name) for category in own.categories])
-        .Err(failure) => .Err(failure.why.clone())
-    }
-    let files = DivisionFiles { groups: [], terrains, broken: [], groups_gap: .None }
+    let files = DivisionFiles { groups: [], broken: [], groups_gap: .None }
     if (try files.add_groups(layers)) is .Err(failure) { files.groups_gap = .Some(failure.why.clone()) }
     files
 }

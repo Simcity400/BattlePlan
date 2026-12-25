@@ -38,7 +38,7 @@ pub fn shown_of(subject: str) -> facts.land.TemplateShown fails { map.windows.ho
 pub struct DivisionGiven {
     pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
     pub files: view DivisionFiles
-    /// The icons of the resources, and what the lists of names are called.
+    /// The icons of the resources, the terrains, and what the lists of names are called.
     pub designs: view map.windows.equipment.DesignFiles
     /// Of this the window takes `words`, `equipment`, `sheets` and `roster`. Without `sheets` nothing can be changed, and the window says why.
     pub content: map.windows.equipment.DesignContent

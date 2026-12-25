@@ -52,8 +52,11 @@ fn named_units(frame: record.derive.Frame, layout: record.tables.base.TemplateLa
 fn adjusters_of(given: DivisionGiven, around: Around, layout: Option<view record.tables.base.TemplateLayout>) -> Adjusters {
     let adjusters = Adjusters { all: .Ok([]), unread: .None, inexact: .None }
     let names: Vec<str> = []
-    if given.files.terrains is .Ok(kinds) { names = kinds.clone() }
-    if given.files.terrains is .Err(why) { adjusters.unread = .Some("$NO_TERRAIN: $why") }
+    let kinds: view Result<content.script.terrain.TerrainDefinitions, str> = given.designs.terrain
+    match kinds {
+        .Ok(own) => for category in own.categories { names.push(std.text.from_utf8_lossy(category.name)) }
+        .Err(why) => { adjusters.unread = .Some("$NO_TERRAIN: $why") }
+    }
     let terrains: Option<u64> = if adjusters.unread is .None { .Some(names.len()) } else { .None }
     for own in FIXED_ADJUSTERS { names.push(own.clone()) }
     let .Some(own) = layout else {
@@ -177,7 +180,8 @@ fn write_adjusters(mut form: map.windows.host.Form, given: DivisionGiven, adjust
         return
     }
     let (columns, height) = slots_of(form, ADJUSTER_GRID)
-    let (first, page): (u64, u64) = (0, 1)
+    // As long as the window's own pictures are missing, every one tells what it needs, so that all of it comes at once.
+    let (first, page): (u64, u64) = (0, if form.element("") is .None { shown.len() } else { 1 })
     if form.rect(ADJUSTER_PANEL) is .Some(rect) {
         page = std.num.max((rect[3] / height.to_f32()).to_u64(), 1)
         let rows = (shown.len() + columns - 1) / columns
