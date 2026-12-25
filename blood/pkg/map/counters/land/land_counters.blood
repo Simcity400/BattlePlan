@@ -40,7 +40,7 @@ pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploa
 /// The same for whoever has no card.
 fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure } {
     let mounted = basis.layers()
-    let layers = mounted.presentation()
+    let layers = basis.interface.stack(mounted)
     let defines = CounterDefines.read(basis.rules_for(layers))?
     let layouts = Layouts.read(basis.interface.guis())
     for child in layouts.missing { notes.push("$MAPICONS_GUI declares no $child; it is not drawn.") }
@@ -122,10 +122,10 @@ pub fn LandCounters.take_asked(mut part: LandCounters) -> PortraitsAsked {
     out
 }
 /// Reads them. On any thread, one at a time, beside `Sprites.read_asked`. Milliseconds for each portrait.
-pub fn PortraitsAsked.read(move asked: PortraitsAsked, basis: map.world.Basis) -> map.gui.sprites.ShelfDelivery needs { map.world.Loading } {
+pub fn PortraitsAsked.read(move asked: PortraitsAsked, basis: map.world.Basis, sprites: map.gui.sprites.Sprites) -> map.gui.sprites.ShelfDelivery needs { map.world.Loading } {
     let mounted = basis.layers()
     let PortraitsAsked { shelf } = move asked
-    shelf.read(mounted.presentation(), basis.decode)
+    shelf.read(sprites.stack(mounted), basis.decode)
 }
 
 /// Puts that among the interface's pictures, and the first time the small pictures of divisions as well: before that no counter shows its kind, so

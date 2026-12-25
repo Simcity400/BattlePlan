@@ -5,7 +5,7 @@ pub struct Art {
     /// The sprites that the files declare, in the order of their names, and behind `declared` of them others that windows name with other bytes.
     names: Vec<Vec<u8>>
     declared: u64
-    /// The place of each in `here`, or `ABSENT`.
+    /// The place of each in `here`, `ABSENT` or `UNGIVEN`.
     places: Vec<u32>
     here: Vec<Shown>
     /// One bit for each sprite that was looked for while it was not here.
@@ -28,7 +28,7 @@ pub struct Art {
     pictures: CardPictures
     no_animations: Vec<map.gui.files.AnimationRecord> = []
     no_name: Vec<u8> = []
-    /// Rises whenever something arrives, so that windows that lacked it are laid out anew.
+    /// Rises whenever something arrives or goes, so that windows are laid out anew. Flags have a number of their own, `Flags.version`.
     pub version: u64
     /// What a person should hear.
     pub warnings: Vec<str>
@@ -59,7 +59,7 @@ struct Loaded {
 }
 
 fn Art.empty() -> Art {
-    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], retried: std.BTreeSet.new(), read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures {}, version: 0, warnings: [] }
+    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], retried: std.BTreeSet.new(), read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures.new(), version: 0, warnings: [] }
 }
 
 pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
@@ -90,19 +90,26 @@ priv fn before(a: [u8], b: [u8]) -> Option<bool> {
 }
 
 const ABSENT: u32 = 0xffff_ffff
+/// For one that no file gives, though somebody looked for it. Like `ABSENT` it is no place in `here`.
+const UNGIVEN: u32 = 0xffff_fffe
 
 /// None for a sprite that is not here. Then it is noted that somebody wants it.
 fn Art.shown(art: Art, sprite: map.gui.files.SpriteId) -> Option<view Shown> from { art } {
     let at = sprite.at.to_u64()
     if at >= art.places.len() { return .None }
     let place = art.places[at]
-    if place != ABSENT { return .Some(art.here[place.to_u64()]) }
-    note_bit(art.asked[at / 32], 1u32 << (sprite.at % 32))
+    if place < UNGIVEN { return .Some(art.here[place.to_u64()]) }
+    if place == ABSENT { note_bit(art.asked[at / 32], 1u32 << (sprite.at % 32)) }
     .None
 }
 
 priv fn note_bit(cell: std.sync.Atomic<u32>, bit: u32) { let _ = cell.fetch_or(bit, .Relaxed) }
 priv fn take_bits(cell: std.sync.Atomic<u32>) -> u32 { cell.swap(0u32, .Relaxed) }
+priv fn bits_of(cell: std.sync.Atomic<u32>) -> u32 { cell.load(.Relaxed) }
+fn has_bits(cells: Vec<std.sync.Atomic<u32>>) -> bool {
+    for at in 0..cells.len() { if bits_of(cells[at]) != 0 { return true } }
+    false
+}
 
 /// The sprites that were looked for in vain since the last time.
 pub fn Art.take_asked(art: Art) -> Vec<map.gui.files.SpriteId> {
@@ -195,6 +202,20 @@ pub fn Art.missing(art: Art) -> std.BTreeMap<(str, u8), str> {
     out
 }
 
+/// Lines for a person about what is brought behind the first pictures: which files are not there, what is wrong with fonts, and what the
+/// recording does not vouch for. Each is told once.
+pub fn Art.told_by(art: Art, own: Delivery) -> Vec<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for key in own.read.keys_view() { if own.read.get_view(key) is .Some(loaded) && loaded.missing is .Some(why) && !loaded.again && !(art.read.get_view(key) is .Some(known) && !known.again) { let _ = out.insert("Map window art: ${std.text.from_utf8_lossy(key.1)}: $why") } }
+    for line in own.missing_fonts { let _ = out.insert("Map window art: ${line.0}: ${line.1}") }
+    own.uncovered.for_each { path => if !art.uncovered.contains(path) { let _ = out.insert("Map window art: ${std.text.from_utf8_lossy(path)} is outside the content coverage policy and is not hash-verified.") } }
+    for font in own.fonts { for line in warnings_of(font.0, font.1, font.2) { let _ = out.insert(line.clone()) } }
+    for line in own.warnings { let _ = out.insert(line.clone()) }
+    let lines: Vec<str> = []
+    out.for_each { line => lines.push(line.clone()) }
+    lines
+}
+
 /// Bytes that the interface's pictures take on the card.
 pub fn Art.bytes(art: Art) -> u64 { art.pictures.bytes() }
 
@@ -216,13 +237,15 @@ pub fn Art.uncovered_note(art: Art, owner: str) -> Option<str> {
 /// What is wrong with fonts that a window's art names.
 pub fn Art.font_warnings(art: Art, names: std.BTreeSet<Vec<u8>>) -> Vec<str> {
     let out: Vec<str> = []
-    names.for_each { asked => if art.find_font(asked) is .Some(id) {
-        let (font, files, name) = (art.font(id), art.font_files(id), std.text.from_utf8_lossy(asked))
-        for file in files.missing { out.push("Map window art: font $name: missing font file $file (1 missing_font_file).") }
-        for page in font.pages { if page.missing is .Some(file) { out.push("Map window art: font $name: page ${std.text.from_utf8_lossy(file)} did not load (1 missing_font_page).") } }
-        if files.glyphs == 0 { out.push("Map window art: font $name loads no characters (1 empty_font).") }
-        if files.is_unmeasured { out.push("Map window art: font $name has no first-file lineHeight or base (1 missing_font_metrics).") }
-        for refused in font.refusals { out.push("Map window art: font $name: ${refused.1} (1 ${refused.0.name()}).") }
-    } }
+    names.for_each { asked => if art.find_font(asked) is .Some(id) { for line in warnings_of(asked, art.font(id), art.font_files(id)) { out.push(line.clone()) } } }
+    out
+}
+priv fn warnings_of(asked: [u8], font: map.gui.files.Font, files: FontFiles) -> Vec<str> {
+    let (out, name): (Vec<str>, str) = ([], std.text.from_utf8_lossy(asked))
+    for file in files.missing { out.push("Map window art: font $name: missing font file $file (1 missing_font_file).") }
+    for page in font.pages { if page.missing is .Some(file) { out.push("Map window art: font $name: page ${std.text.from_utf8_lossy(file)} did not load (1 missing_font_page).") } }
+    if files.glyphs == 0 { out.push("Map window art: font $name loads no characters (1 empty_font).") }
+    if files.is_unmeasured { out.push("Map window art: font $name has no first-file lineHeight or base (1 missing_font_metrics).") }
+    for refused in font.refusals { out.push("Map window art: font $name: ${refused.1} (1 ${refused.0.name()}).") }
     out
 }
