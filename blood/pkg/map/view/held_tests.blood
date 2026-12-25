@@ -92,7 +92,7 @@ test "battles are followed to the last hour of a recording that grows, and once 
         let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
         write_quiet_hours(mut writer, run, (1_000, 1_040))?
         let holds: Vec<Held> = []
-        for (save, through) in [(0, 1_039i32), (1, 1_063), (2, 1_064)] {
+        for (save, through) in [(0u32, 1_039i32), (1, 1_063), (2, 1_064)] {
             if save > 0 { write_quiet_hours(mut writer, run, if save == 1 { (1_040, 1_064) } else { (1_064, 1_065) })? }
             let unpacker = record.file.Unpacker.open()
             defer unpacker.close()
