@@ -1,0 +1,89 @@
+/// The figure and the bar above the rows of a table.
+namespace widget.table
+
+/// The paint of each part, with the slots its series were given.
+priv fn summary_paints(summary: Summary, cx: widget.core.Cx) -> Vec<widget.core.Paint> needs { sys.maths.C64 } {
+    let book = widget.core.SeriesColours.new()
+    let dealt = book.deal([(part.label.clone(), part.paint) for part in summary.parts], cx.tokens)
+    [dealt.paint(part.label, part.paint) ?? part.paint for part in summary.parts]
+}
+/// The bar of a row in the same paints, without the parts that are 0.
+priv fn summary_parts(summary: Summary, split: [Segment], cx: widget.core.Cx) -> Vec<Segment> needs { sys.maths.C64 } {
+    let paints = summary_paints(summary, cx)
+    let out: Vec<Segment> = []
+    for i in 0..split.len() { if !split[i].share.is_zero() { out.push(Segment { paint: if i < paints.len() { paints[i] } else { split[i].paint }, ..split[i] }) } }
+    out
+}
+/// Without room for the bar and its words only the figure is there, and without room for that nothing.
+priv fn summary_height(model: Model, body: draw.marks.Rect, cx: widget.core.Cx) -> f32 {
+    if model.spec.summary is .None || model.rows.is_empty() { return 0.0 }
+    let st = cx.styles.table
+    let total = cx.letters(.FigureHero).line_height
+    let full = total + cx.space(.Sm) + st.track_open_height + (cx.letters(.Label).line_height + cx.space(.Xxl))
+    let room = body.height() - st.column_head_height - st.child_row_height
+    if room >= full { full.ceil() } else if room >= total { total.ceil() } else { 0.0 }
+}
+/// A part of the summary with its short and its long words.
+priv struct SummaryLabel { colour: draw.marks.Rgba, short: draw.text.Line, long: draw.text.Line }
+priv fn draw_summary(mut out: draw.marks.Out, model: Model, body: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let .Some(summary) = model.spec.summary else { return }
+    let height = summary_height(model, body, cx)
+    if height <= 0.0 { return }
+    let st = cx.styles.table
+    let gap = cx.space(.Sm)
+    let left = body.x0 + st.row_margin_x + st.cell_pad_x
+    let right = body.x1 - st.row_margin_x - st.cell_pad_x
+    let width = (right - left).max(0.0)
+    let key = draw.marks.Key.of(("table", "summary"))
+    let number = value.format.printed(summary.total, .Integer).drawn
+    let dates = value.date.format_date_range(summary.first, summary.last)
+    let total = cx.fit_whole(number, .FigureHero, width)
+    let line = cx.letters(.FigureHero).line_height.ceil()
+    let y = widget.core.baseline(body.y0, line, total)
+    out.text(key.child("value"), draw.marks.Point { x: left, y }, total, cx.ink(st.primary_ink))
+    let unit = cx.shape(summary.unit, .Body, .None)
+    let start = left + total.width + gap
+    if start + unit.width <= right { out.text(key.child("unit"), draw.marks.Point { x: start, y }, unit, cx.ink(st.secondary_ink)) }
+    let range = cx.shape(dates, .Label, .None)
+    if right - range.width > start + unit.width + gap { out.text(key.child("range"), draw.marks.Point { x: right - range.width, y: widget.core.baseline(body.y0, line, range) }, range, cx.ink(st.secondary_ink)) }
+    let said = "$number ${summary.unit} · $dates"
+    let labels: Vec<SummaryLabel> = []
+    let paints = summary_paints(summary, cx)
+    let x = left
+    let bar_y = body.y0 + line + gap
+    let is_full = height > line
+    for i in 0..summary.parts.len() {
+        let part = summary.parts[i]
+        let colour = paints[i].colour(cx.tokens)
+        let share: Option<f64> = .None
+        if (try value.share(part.amount, summary.total)) is .Ok(own) { if own.figure() is .Some(ratio) { share = .Some(ratio.to_f64()) } }
+        let label = "${part.label} ${value.format.printed(part.amount, .Integer).drawn}"
+        let detailed = label.clone()
+        if share is .Some(own) { if own > 0.0 { detailed = "$label  ${value.format.format_tenth_percent(own)}" } }
+        said.push(" · $detailed")
+        if !is_full { continue }
+        let end = (x + width * (share ?? 0.0).to_f32()).min(right)
+        if end > x { out.rect(key.child(("bar", i)), draw.marks.Rect.of(x, bar_y, end, bar_y + st.track_open_height), draw.marks.RectStyle.filled(colour)) }
+        x = end
+        labels.push(SummaryLabel { colour, short: cx.shape(label, .Label, .None), long: cx.shape(detailed, .Label, .None) })
+    }
+    let _ = out.say_in(draw.acts.Said { key, role: .Label, bounds: draw.marks.Rect.from_size(left, body.y0, width, height), name: said, hour: .Clock }, widget.core.region_key())
+    if labels.is_empty() { return }
+    let dot = st.track_open_height
+    let prefix = dot + cx.space(.Xs)
+    let spaces = (labels.len() - 1).to_f32()
+    let (long, short): (f32, f32) = (0.0, 0.0)
+    for own in labels { long += prefix + own.long.width; short += prefix + own.short.width }
+    let is_long = long + spaces * gap <= width
+    let used = if is_long { long } else { short }
+    if used + spaces * gap > width { return }
+    let top = bar_y + st.track_open_height
+    let row = body.y0 + height - top
+    x = left
+    for i in 0..labels.len() {
+        let own = if is_long { labels[i].long.clone() } else { labels[i].short.clone() }
+        out.rect(key.child(("dot", i)), draw.marks.Rect.from_size(x, (top + (row - dot) * 0.5).round(), dot, dot), draw.marks.RectStyle.filled(labels[i].colour).with_radius(cx.space(.Hair)))
+        out.text(key.child(("label", i)), draw.marks.Point { x: x + prefix, y: widget.core.baseline(top, row, own) }, own, cx.ink(st.secondary_ink))
+        x += prefix + own.width + (width - used) / spaces.max(1.0)
+    }
+}
