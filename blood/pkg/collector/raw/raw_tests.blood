@@ -257,18 +257,95 @@ test "a walk that finds the path of the hour before holds the same as one that g
     }
 }
 
-test "a read that fails halfway spoils nothing of what the hour before has laid ready" {
+test "a read that fails halfway spoils nothing of what the hour before has laid ready, also behind a short one that succeeds" {
     let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
     let log = Log.new()
     provide { Counting(0, 0, singles) } {
         log.start()
-        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x1100, 24, 1) == .Some(24)
+        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x1100, 8, 1) == .Some(24) && log.take(0x1200, 64, 1) == .Some(32)
     }
-    // The second read goes elsewhere now and leaves its bytes behind where those of 0x1100 were laid; at 0x2003 they are other ones.
-    provide { Counting(1, 0x2005, singles) } {
+    // The second read goes elsewhere now, and leaves its bytes behind where those of 0x1100 and of 0x1200 were laid.
+    provide { Counting(1, 0x2030, singles) } {
         log.start()
-        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x2003, 24, 2) is .None && log.take(0x1100, 24, 1) == .Some(24)
+        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x2003, 72, 2) is .None && log.take(0x1100, 8, 1) == .Some(24) && log.take(0x1200, 64, 1) == .Some(32)
     }
-    let wanted: Vec<u8> = [((0x1100 + i) * 7 + 1).to_u8() for i in 0u64..24]
-    assert log.has_failed(2) && !log.has_failed(1) && log.bytes()[24..] == wanted
+    let wanted: Vec<u8> = [((0x1200 + i) * 7 + 1).to_u8() for i in 0u64..64]
+    assert log.has_failed(2) && !log.has_failed(1) && log.bytes()[32..] == wanted
+}
+
+test "a short read that goes elsewhere leaves what lies behind it as it is, and nothing else is read again" {
+    let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let log = Log.new()
+    // In the second hour another object stands at the head of the list.
+    for (hour, object, own) in [(0u64, 0x1000u64, 6u64), (1, 0x1300, 4), (2, 0x1300, 0)] {
+        let alone = Log.new()
+        for turn in 0u64..2 {
+            singles.set(0)
+            provide { Counting(hour, 0, singles) } {
+                if turn == 0 { short_reads(mut log, object) } else { short_reads(mut alone, object) }
+            }
+            if turn == 0 { assert singles.get() == own }
+        }
+        assert log.bytes() == alone.bytes() && log.spans() == alone.spans() && !log.has_failed(1)
+    }
+}
+priv fn short_reads(mut log: Log, object: u64) needs { engine.memory.Memory } {
+    log.start()
+    let _ = log.read<u8>(object, 1)
+    let _ = log.read<u16>(object + 2, 1)
+    let _ = log.read<u32>(object + 4, 1)
+    let _ = log.take(object + 8, 2, 1)
+    let _ = log.read<u64>(0x1800, 1)
+    let _ = log.take(0x1900, 100, 1)
+}
+
+/// A step of a made-up walk.
+@derive(Copy)
+struct Step { way: u64, address: u64, size: u64 }
+priv fn draw(mut state: u64, most: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state % most
+}
+priv fn go(mut log: Log, steps: [Step]) needs { engine.memory.Memory } {
+    log.start()
+    for one in steps {
+        match one.way {
+            0 => { let _ = log.read<u8>(one.address, 1) }
+            1 => { let _ = log.read<u16>(one.address, 2) }
+            2 => { let _ = log.read<u32>(one.address, 4) }
+            3 => { let _ = log.read<u64>(one.address, 8) }
+            4 => { let _ = log.take_elements(one.address, 6, one.size, 16) }
+            5 => { let _ = log.take_rows([one.address, one.address + 0x40], [engine.memory.Part { from: 4, length: 2 }, engine.memory.Part { from: 0x20, length: 1 }], 3, 32) }
+            _ => { let _ = log.take(one.address, one.size, 64) }
+        }
+    }
+}
+
+test "whatever way a walk goes and whatever fails, it holds the same as one that has no hour before" {
+    let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let state = 88_172_645_463_325_252u64
+    let (asked, asked_alone): (u64, u64) = (0, 0)
+    for walk in 0u64..400 {
+        let log = Log.new()
+        let steps: Vec<Step> = [Step { way: draw(mut state, 9), address: 0x1000 + draw(mut state, 0x2000), size: 1 + draw(mut state, 24) } for _ in 0u64..40]
+        for hour in 0u64..20 {
+            // Up to two of its objects are other ones now, read in the same way.
+            for _ in 0..draw(mut state, 3) { steps[draw(mut state, 40)].address = 0x1000 + draw(mut state, 0x2000) }
+            // In half of the walks one byte is gone in every second hour.
+            let gone = if walk % 2 == 1 && hour % 2 == 1 { 0x1000 + draw(mut state, 0x2000) } else { 0u64 }
+            let alone = Log.new()
+            singles.set(0)
+            provide { Counting(hour, gone, singles) } { go(mut log, steps) }
+            asked += singles.get()
+            singles.set(0)
+            provide { Counting(hour, gone, singles) } { go(mut alone, steps) }
+            asked_alone += singles.get()
+            assert log.bytes() == alone.bytes() && log.spans() == alone.spans()
+            for table in 0u32..7 { assert log.has_failed(1 << table) == alone.has_failed(1 << table) }
+        }
+    }
+    // The pass over the hour before spares most of the reads, or this would say nothing.
+    assert asked * 2 < asked_alone
 }
