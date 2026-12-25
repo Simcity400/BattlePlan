@@ -1,0 +1,91 @@
+/// The final words of single passes, asked for line by line:
+/// `NAME|EFFECT|TECHNIQUE|DEFINES|ROWS|STREAMS|STREAM BY ROWS|TINT`, where a stream is `STRIDE:FORMAT@OFFSET@LOCATION,..` and streams are parted by `;`.
+/// With `sprites` for ROWS it is the form that draws many sprites at once.
+namespace parity_x4
+
+fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+priv fn vertex_format(word: str) -> wgpu.VertexFormat fails { Broken } {
+    match word {
+        "float32" => .Float32
+        "float32x2" => .Float32x2
+        "float32x3" => .Float32x3
+        "float32x4" => .Float32x4
+        "uint8x4" => .Uint8x4
+        "sint16x2" => .Sint16x2
+        "sint16x4" => .Sint16x4
+        "sint32" => .Sint32
+        "sint32x2" => .Sint32x2
+        "sint32x4" => .Sint32x4
+        "uint32" => .Uint32
+        "uint32x4" => .Uint32x4
+        _ => fail Broken { why: "no vertex format $word" }
+    }
+}
+
+priv fn streams_of(text: str) -> Vec<wgpu.VertexStream> fails { Broken } {
+    let out: Vec<wgpu.VertexStream> = []
+    if text.is_empty() { return out }
+    for one in text.split(";") {
+        let sides = one.split(":")
+        let attributes: Vec<wgpu.VertexAttribute> = []
+        if sides.len() > 1 { for own in sides[1].split(",") {
+            if own.is_empty() { continue }
+            let parts = own.split("@")
+            attributes.push(wgpu.VertexAttribute { format: vertex_format(parts[0])?, offset: number(parts[1]), location: number(parts[2]).to_u32() })
+        } }
+        out.push(wgpu.VertexStream { stride: number(sides[0]), attributes })
+    }
+    out
+}
+
+/// Writes NAME.vs.spv, NAME.ps.spv and what the pass binds.
+fn passes(layers: content.layers.Layers, library: str, asks: str, folder: str) -> bool needs { All } fails { Broken } {
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let store = shade.Store.open(library, .None)
+    let done = try each_pass(layers, store, asks, folder)
+    shade.Store.close(move store)
+    match done {
+        .Ok(good) => good
+        .Err(why) => fail Broken { why: why.why }
+    }
+}
+
+priv fn each_pass(layers: content.layers.Layers, store: shade.Store, asks: str, folder: str) -> bool needs { All } fails { Broken } {
+    let good = true
+    for line in read_text(asks)?.split("\n") {
+        if line.is_empty() { continue }
+        let words = line.split("|")
+        let read = try content.gui.pdxshader.program.read(layers, words[1])
+        let .Ok(own) = read else { fail Broken { why: "${words[1]} can't be read" } }
+        let program = if shade.without_zero_work(own, words[2]) is .Edited(edited) { edited.view().to_owned() } else { own.clone() }
+        let .Some(technique) = program.technique(words[2]) else { fail Broken { why: "${words[1]} has no ${words[2]}" } }
+        let defines = shade.map_defines([5632, 2048], false)
+        for word in words[3].split(" ") { if !word.is_empty() { defines.push(word.clone()) } }
+        let compiled = store.technique(program, technique, defines) catch { shade.ShaderFault { why } => fail Broken { why } }
+        let state = shade.State.of(program, technique) catch { shade.ShaderFault { why } => fail Broken { why } }
+        let inputs = ["${input.location}" for input in compiled.vertex.facts.inputs]
+        let sprites = words[4] == "sprites"
+        let ask = if sprites { shade.PassAsk { targets: [], sprites, streams: [compiled.vertex.facts.packed_stream()] } } else { shade.PassAsk { targets: [], rows: number(words[4]).to_u32(), streams: streams_of(words[5])?, stream_by_rows: words[6] == "1", tint: if words[7].is_empty() { .None } else { .Some(number(words[7]).to_u32()) } } }
+        let made = try compiled.words(state, ask)
+        match made {
+            .Err(fault) => {
+                std.sys.Stdio.eprintln("${words[0]}: ${fault.why}")
+                good = false
+            }
+            .Ok(final) => {
+                if final.sprites is .Some(location) { inputs.push("$location") }
+                let blocks = ["${block.binding}:${if block.stride is .Some(stride) { "rows $stride" } else { "${block.size}" }}" for block in final.blocks]
+                keep_pass(folder, words[0], final.vertex, final.pixel, blocks, final.textures, final.samplers, inputs)?
+            }
+        }
+    }
+    good
+}
+
+priv fn keep_pass(folder: str, name: str, vertex: Vec<u8>, pixel: Vec<u8>, blocks: Vec<str>, textures: Vec<shade.PassTexture>, samplers: Vec<u32>, inputs: Vec<str>) needs { std.sys.Fs } fails { Broken } {
+    write("$folder/$name.vs.spv", vertex)?
+    write("$folder/$name.ps.spv", pixel)?
+    let binds = "${std.text.join(blocks, " ")}|${std.text.join(["${slot.binding}" for slot in textures], " ")}|${std.text.join(["$own" for own in samplers], " ")}|${std.text.join(inputs, " ")}"
+    write("$folder/$name.txt", std.bytes.of_str(binds))?
+}
