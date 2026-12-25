@@ -50,6 +50,7 @@ priv fn decided(session: str, campaign: str, discard: bool, folders: sys.process
 
 priv fn known_names(session: str, folders: sys.process.Folders) -> u64 needs { System } {
     let names = WaitingNames.new(folders)
+    let _ = try names.flag(.Session { session: "session", game: "/g", user: "/u" }, ["GER"])
     let asked: Vec<(str, str)> = []
     for row in waiting_campaigns(session) { asked.push((session.clone(), row.campaign.clone())) }
     let known: u64 = 0

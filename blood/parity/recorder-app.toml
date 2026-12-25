@@ -9,7 +9,10 @@ The recorder's program as a whole, without a game. blood/parity/recorder-app hol
   flag.py PROGRAM GAME USER                        on Windows: a flag through the recorder's helper against the game's file
   pass.py PROGRAM RECORDING r3.exe                 on Windows: the pass after play by the recorder's helper over a copy of one recording
 
-The programs themselves run under Wine only. On a person's computer they would meet his recorder (one mutex, one class of the icon's window) and his game, which they would record.
+  windows.py SCENE ours|rust PROGRAM OUT [CLI]     on Windows, behind `tools/blood.py ticket game`: look, settings, rest, commands, names; broken needs neither a recorder nor the ticket
+
+A recorder records whatever game runs, so none starts beside a game. Ours gets names of its own by BATTLEPLAN_RECORDER_PIPE: the pipe, the mutex, the class of the icon's window, setup's pipe and
+the autostart entry (tray.program.Identity). The Rust program has only the usual ones, so it runs only while no other recorder does, and its autostart entry is never asked for.
 """
 
 folders = ["pkg/tray", "pkg/tray/answers", "pkg/tray/icon", "pkg/tray/panel", "pkg/tray/picture", "pkg/tray/program", "pkg/tray/state"]
@@ -52,7 +55,18 @@ what = "the pass after play over a recording of ours: every cell as before, its 
 [[case]]
 name = "flag"
 kind = "bytes"
-what = "a flag out of a copy of the game: the first name that has one, none for a name that nobody has, none for a name that leads elsewhere"
+what = "a flag out of a copy of the game: the first name that has one, none for a name that nobody has, none for a name that leads elsewhere; the second question takes a tenth of the first at most, and another start of the game mounts anew"
+
+[[case]]
+name = "windows"
+kind = "vectors"
+what = "on Windows itself: the icon's place and the panel at it, the menu, a click, a second start, a drag, the end of the session, the settings and the list, the pass in the running program, memory and time at rest, the Rust app's command line, two recorders beside each other"
+
+[[allowed]]
+case = "commands"
+line = "a request whose `data` names another folder than the recorder's is refused (`recorder.refused`), also `record status`"
+reason = "the Rust recorder passes over `--data`, so `record stop --discard --data B` discards what is being recorded into A (LX10-review-1, point 7)"
+approved = true
 
 [[allowed]]
 case = "first"

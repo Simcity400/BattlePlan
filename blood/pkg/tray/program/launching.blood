@@ -11,32 +11,46 @@ fn Held.takes_launch(held: Held) needs { std.sys.Clock } fails { tray.state.Faul
 }
 /// Launches the game that the user plays, and wakes the task that records. Tenths of a second and more: `recorder.session.Control.launch`. While it lasts nobody looks for games, or the task that
 /// records would wait at `Control`'s lock with a place of the pool.
-priv fn Held.launch_now(held: Held, wanted: tray.state.Wanted) needs { Outside } fails { tray.state.Fault } {
-    let done = try held.launch_chosen(wanted)
-    let fault: Option<tray.state.Fault> = if done is .Err(own) { .Some(own.clone()) } else { .None }
+priv fn Held.launch_now(held: Held, wish: tray.state.Launch) needs { Outside } fails { tray.state.Fault } {
+    let done = try held.launch_chosen(wish)
+    held.has_launched(if done is .Err(own) { .Some(own.clone()) } else { .None })
+    done?
+}
+/// Gives the turn back.
+fn Held.has_launched(held: Held, fault: Option<tray.state.Fault>) needs { std.sys.Clock } {
+    if fault.is_none() { held.is_in_vain.store(false, .Release) }
     held.known.with { mut known => known.course.launched(fault); held.settle(mut known) }
     held.is_launching.store(false, .Release)
     held.wake.release(1)
-    done?
 }
-priv fn Held.launch_chosen(held: Held, wanted: tray.state.Wanted) needs { Outside } fails { tray.state.Fault } {
+priv fn Held.launch_chosen(held: Held, wish: tray.state.Launch) needs { Outside } fails { tray.state.Fault } {
     let folders = held.places.shared(held.exit).0
+    let player = if wish.user.is_some() { wish.user.clone() } else { folders.user.clone() }
     let chosen: Option<recorder.native.Chosen> = .None
-    if wanted.game is .Some(game_) && wanted.user is .Some(user) { chosen = .Some(recorder.native.Chosen { game: game_.clone(), user: user.clone() }) } else {
-        let player = if wanted.user.is_some() { wanted.user.clone() } else { folders.user.clone() }
-        chosen = recorder.native.Chosen.told(player, held.places.folders) catch { refused => fail tray.state.Fault.said(refused.why).with_code(refused.code) }
-        if wanted.game is .Some(game_) && chosen is .Some(own) { chosen = .Some(recorder.native.Chosen { game: game_.clone(), user: own.user.clone() }) }
+    if wish.game is .Some(game_) && player is .Some(user) { chosen = .Some(recorder.native.Chosen { game: game_.clone(), user: user.clone() }) } else {
+        let setup = recorder.proton.Setup.new(held.places.folders)
+        setup.game = if wish.game.is_some() { wish.game.clone() } else { recorder.session.chosen_game() }
+        setup.user = player
+        chosen = recorder.native.Chosen.find(setup) catch { refused => fail tray.state.Fault.said(refused.why).with_code(refused.code) }
     }
     let .Some(own) = chosen else { fail tray.state.Fault.said("No native Hearts of Iron IV was found.").with_code("recorder.unconfigured") }
-    let _ = held.control.launch(own.game, own.user, wanted.resumes) catch { why => fail tray.state.Fault.said(why.text()).with_code(why.code()) }
+    let _ = held.control.launch(own.game, own.user, wish.resumes) catch { why => fail tray.state.Fault.said(why.text()).with_code(why.code()) }
 }
-fn Held.launch(held: Held, wanted: tray.state.Wanted) needs { Outside } fails { tray.state.Fault } {
+fn Held.launch(held: Held, wish: tray.state.Launch) needs { Outside } fails { tray.state.Fault } {
     held.takes_launch()?
-    held.launch_now(wanted)?
+    held.launch_now(wish)?
 }
-fn Held.launch_soon(held: Held, wanted: tray.state.Wanted) needs { std.sys.Clock } fails { tray.state.Fault } {
+/// The launch that the program was started for. When it comes to nothing the program ends, unless another one goes well before.
+fn Held.launch_first(held: Held, wish: tray.state.Launch) needs { Outside } fails { tray.state.Fault } {
     held.takes_launch()?
-    held.launches.with { mut launches => launches.push(wanted.clone()) }
+    held.is_in_vain.store(true, .Release)
+    held.launch_now(wish)?
+}
+/// Not while a launch is on its way: that one may go well.
+fn Held.comes_to_nothing(held: Held) -> bool { !held.is_launching.load(.Acquire) && held.is_in_vain.load(.Acquire) }
+fn Held.launch_soon(held: Held, wish: tray.state.Launch) needs { std.sys.Clock } fails { tray.state.Fault } {
+    held.takes_launch()?
+    held.launches.with { mut launches => launches.push(wish.clone()) }
     held.launches_wanted.release(1)
 }
 /// The task that launches for those who don't wait for it.
@@ -54,11 +68,11 @@ fn Held.is_needed(held: Held) -> bool needs { publish.games.Native, std.sys.Cloc
 }
 
 /// Records the campaign that is loaded or the next one, in the game that runs or in one that is launched for it.
-fn Held.start(held: Held, wanted: tray.state.Wanted) needs { std.sys.Clock, publish.games.Native } fails { tray.state.Fault } {
+fn Held.start(held: Held, wish: tray.state.Launch) needs { std.sys.Clock, publish.games.Native } fails { tray.state.Fault } {
     if held.exit.is_sealed() { fail quitting() }
     if !held.is_launching.load(.Acquire) && !held.control.has_game() {
         // Somebody else may have begun to launch it in this moment: that one is waited for as well.
-        if (try held.launch_soon(wanted)) is .Err(fault) { if fault.code.is_some() { fail fault.clone() } }
+        if (try held.launch_soon(wish)) is .Err(fault) { if fault.code.is_some() { fail fault.clone() } }
     }
     held.begin()
 }
@@ -143,8 +157,8 @@ fn Held.panel_went(held: Held, panel: u64) needs { std.sys.Clock } {
 /// The hub as `tray.answers` knows it.
 layer OfStanding: tray.answers.Standing needs { Hub } {
     fn place() -> Option<tray.answers.Place> { .Some(Hub.place()) }
-    fn launch(wanted: tray.state.Wanted, waits: bool) fails { tray.state.Fault } { if waits { Hub.launch(wanted)? } else { Hub.launch_soon(wanted)? } }
-    fn start(wanted: tray.state.Wanted) fails { tray.state.Fault } { Hub.start(wanted)? }
+    fn launch(wish: tray.state.Launch, waits: bool) fails { tray.state.Fault } { if waits { Hub.launch(wish)? } else { Hub.launch_soon(wish)? } }
+    fn start(wish: tray.state.Launch) fails { tray.state.Fault } { Hub.start(wish)? }
     fn begun() -> tray.answers.Begun { Hub.begun() }
     fn stop(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { Hub.stop_any(discard, limit)? }
     fn look(told: tray.answers.Seen) -> tray.answers.Look { Hub.look(told) }

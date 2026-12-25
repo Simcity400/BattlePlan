@@ -169,7 +169,7 @@ pub fn run(work: Work) -> Reply needs { tray.state.Recorder } {
         .Open(what) => .Opened { result: try tray.state.Recorder.open(what), what: what.clone() }
         .Waiting { session, campaign, discard } => .Waiting { result: try tray.state.Recorder.finish_waiting(session, campaign, discard), session: session.clone(), campaign: campaign.clone(), discard }
         .Update { action, from } => .Updated { result: try tray.state.Recorder.renew(action), action, from }
-        .Launch { resumes } => .Launched(try tray.state.Recorder.launch(resumes))
+        .Launch { resumes } => .Launched(try tray.state.Recorder.launch(tray.state.Launch { resumes }))
     }
 }
 /// Nothing when somebody closed the dialog without choosing.

@@ -8,6 +8,7 @@ the look at the game's file, which is a made-up one.
 
 Beside run.sh and scenes.py lie `rec/` (the recorder, any file called libbattleplan_collector.so, libwgpu_native.so), `lx10`, one recording and `session-1`, a session whose recorder stopped.
 What needs a recording that runs stands in the unit tests: pkg/tray/program/launching_tests.blood, pkg/tray/answers/native_tests.blood, pkg/tray/linux/linux_tests.blood.
+There a stand-in for the game is launched with one player's folder while another is chosen: its recording takes the first.
 """
 
 folders = ["pkg/tray/linux", "pkg/tray/answers", "pkg/tray/program", "pkg/tray/state", "pkg/recorder/native", "pkg/agent/channel", "pkg/agent/registry"]
@@ -51,16 +52,16 @@ what = "the window drawn, a failed launch told in it, a killed recorder started 
 case = "tools"
 line = "`dev record` answers dev.failed for a build that isn't known, where #1949 has recorder.nativeLayout"
 reason = "LX9's decision: as on Windows; `record start` has the code"
-approved = false
+approved = true
 
 [[allowed]]
 case = "starts"
 line = "`record status` of a recorder that has nothing on its way has `waiting` and `problem` beside `recorder`, when there are some"
 reason = "A8's hours that wait can only be saved by somebody who hears of them, and a failed launch has to stand somewhere (LX9)"
-approved = false
+approved = true
 
 [[allowed]]
 case = "profiles"
 line = "a second profile is refused while a recorder works for the first one, where #1949 has a recorder for each folder of recordings"
 reason = "one recorder a person: it launches the game, and only one can run"
-approved = false
+approved = true

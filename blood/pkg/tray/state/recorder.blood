@@ -1,9 +1,15 @@
 namespace tray.state
 
-/// Which game is to be launched. `game` and `user`: its folder and the player's, as they are chosen now; without them the recorder takes what it was told at its start, or finds.
-/// `resumes`: it goes on with the last save.
+/// Which game is to be started. The recorder may have stood for long, so whoever asks says which one is meant now; what is left out is what the recorder was told at its own start, or what it finds.
 @derive(Eq)
-pub struct Wanted { pub game: Option<str> = .None, pub user: Option<str> = .None, pub resumes: bool = false }
+pub struct Launch {
+    /// The game's folder, a full path.
+    pub game: Option<str> = .None
+    /// The player's folder of that game, a full path.
+    pub user: Option<str> = .None
+    /// It goes on with the last save.
+    pub resumes: bool = false
+}
 
 /// The recorder behind a panel and a pipe. Two programs give a layer of it:
 ///
@@ -43,8 +49,8 @@ pub shareable service Recorder {
     /// Saves or discards hours that wait. Answers why its country is called by its tag, if it is.
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { Fault }
     fn open(what: Opens) fails { Fault }
-    /// Starts the game with the recorder in it, the one that the user has chosen now. Only asked where `Can.launches` says so.
-    fn launch(resumes: bool) fails { Fault }
+    /// Starts the game with the recorder in it, the one that the user has chosen now unless `wish` names another. Only asked where `Can.launches` says so.
+    fn launch(wish: Launch) fails { Fault }
     /// Looks for a newer version, fetches it or installs it. Nothing after `Install`: the program leaves. Only asked where `Can.updates` says so.
     fn renew(action: update.Action) -> Option<update.State> fails { Fault }
 }

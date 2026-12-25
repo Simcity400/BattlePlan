@@ -2,7 +2,7 @@
 /// new. **None of these words exists on Windows** (`NotStanding`), where the panel is in the recorder's own program.
 ///
 /// Each request names the profile that it is for, by the folder of its settings (`"profile"`): one recorder serves a person, and works for one profile (`--data`). One for another profile is
-/// refused with `recorder.busy` before anything is looked at. A panel also names the run of the recorder that it was told of (`"generation"`), because sessions are counted anew in each.
+/// refused with `recorder.busy` before anything is looked at. (`"data"`, a command line's `--data`, is the word of the recorder at the Windows clock.) A panel also names the run of the recorder that it was told of (`"generation"`), because sessions are counted anew in each.
 ///
 ///     {"command":"record launch","profile":"/home/a/.config/battleplan","args":{"game":"/games/hoi4","user":"/home/a/..","resumes":true,"waits":false}}
 ///
@@ -47,9 +47,9 @@ pub shareable service Standing {
     /// Nothing: this recorder is none of that kind, and nothing else here is asked.
     fn place() -> Option<Place>
     /// `waits`: until the game's collector stands or it failed, minutes at the worst. Otherwise that stands in the snapshot.
-    fn launch(wanted: tray.state.Wanted, waits: bool) fails { tray.state.Fault }
+    fn launch(wish: tray.state.Launch, waits: bool) fails { tray.state.Fault }
     /// Records, and launches the game first when it doesn't run.
-    fn start(wanted: tray.state.Wanted) fails { tray.state.Fault }
+    fn start(wish: tray.state.Launch) fails { tray.state.Fault }
     fn begun() -> Begun
     /// Ends what is on its way or runs, and waits for how it ended. Nothing: the time was over.
     fn stop(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault }
@@ -66,8 +66,8 @@ priv fn not_here() -> tray.state.Fault { tray.state.Fault { cause: .Unknown, det
 /// The recorder at the Windows clock.
 pub layer NotStanding: Standing {
     fn place() -> Option<Place> { .None }
-    fn launch(_wanted: tray.state.Wanted, _waits: bool) fails { tray.state.Fault } { fail not_here() }
-    fn start(_wanted: tray.state.Wanted) fails { tray.state.Fault } { fail not_here() }
+    fn launch(_wish: tray.state.Launch, _waits: bool) fails { tray.state.Fault } { fail not_here() }
+    fn start(_wish: tray.state.Launch) fails { tray.state.Fault } { fail not_here() }
     fn begun() -> Begun { .Not }
     fn stop(_discard: bool, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { fail not_here() }
     fn look(told: Seen) -> Look { Look { told } }
@@ -107,8 +107,8 @@ fn answer_native(request: std.json.Value) -> agent.Reply needs { Answering } {
         "record status" => agent.Reply.ok(native_now())
         "record start" => start_native(args)
         "record stop" => stop_native(args)
-        "record settings" => match refused_setting(args) { .Some(refused) => agent.Reply.failed(refused.clone()), .None => answer(request) }
-        "record launch" => match (try Standing.launch(wanted_in(args), game.json.bool_at(args, "waits") ?? true)) { .Ok(_) => agent.Reply.ok(native_now()), .Err(fault) => agent.Reply.failed(failure_of(fault)) }
+        "record settings" => match refused_setting(args) { .Some(refused) => agent.Reply.failed(refused.clone()), .None => answer(request, .None) }
+        "record launch" => launch_native(args)
         "panel begin" => done(try tray.state.Recorder.begin())
         "panel stopTrying" => done(try tray.state.Recorder.stop_trying())
         "panel stop" => done(try tray.state.Recorder.stop(game.json.bool_at(args, "discard") ?? false, game.json.u64_at(args, "sessionKey") ?? 0))
@@ -126,13 +126,24 @@ fn answer_native(request: std.json.Value) -> agent.Reply needs { Answering } {
             .Ok(by_tag) => agent.Reply.ok(game.json.object([("byTag", of_text(by_tag))]))
             .Err(fault) => faulted_panel(fault)
         }
-        _ => answer(request)
+        _ => answer(request, .None)
     }
 }
 priv fn faulted_panel(fault: tray.state.Fault) -> agent.Reply { agent.Reply.failed(failure_of(fault).with_details(fault.to_json())) }
 priv fn done(result: Result<(), tray.state.Fault>) -> agent.Reply { match result { .Ok(_) => agent.Reply.ok(game.json.object([])), .Err(fault) => faulted_panel(fault) } }
 priv fn shown(result: Result<tray.state.SettingsView, tray.state.Fault>) -> agent.Reply { match result { .Ok(own) => agent.Reply.ok(own.to_json()), .Err(fault) => faulted_panel(fault) } }
-priv fn wanted_in(args: std.json.Value) -> tray.state.Wanted { tray.state.Wanted { game: game.json.text_at(args, "game"), user: game.json.text_at(args, "user"), resumes: game.json.bool_at(args, "resumes") ?? false } }
+/// Which game is meant.
+priv fn launch_of(args: std.json.Value) -> tray.state.Launch fails { agent.Failure } {
+    let wish = tray.state.Launch { game: game.json.text_at(args, "game"), user: game.json.text_at(args, "user"), resumes: game.json.bool_at(args, "resumes") ?? false }
+    for (name, folder) in [("game", wish.game.clone()), ("user", wish.user.clone())] {
+        if folder is .Some(own) { if !game.text.is_absolute_path(own) { fail agent.Failure.usage("args.invalid", "$name is a full folder path, not ${game.text.quoted(own)}.") } }
+    }
+    wish
+}
+priv fn launch_native(args: std.json.Value) -> agent.Reply needs { Answering } {
+    let wish = launch_of(args) catch { failure => return agent.Reply.failed(failure.clone()) }
+    match (try Standing.launch(wish, game.json.bool_at(args, "waits") ?? true)) { .Ok(_) => agent.Reply.ok(native_now()), .Err(fault) => agent.Reply.failed(failure_of(fault)) }
+}
 
 /// What this recorder has no use for, by its name, before anything is changed.
 priv fn refused_setting(args: std.json.Value) -> Option<agent.Failure> {
@@ -196,7 +207,8 @@ priv const LOOK_FOR_HOUR: i64 = 50
 /// One time for the launch and for the first hour together.
 priv fn start_native(args: std.json.Value) -> agent.Reply needs { Answering } {
     let until = std.sys.Clock.now().saturating_add(limit_of(args, 120.0))
-    if (try Standing.start(wanted_in(args))) is .Err(fault) { return agent.Reply.failed(failure_of(fault)) }
+    let wish = launch_of(args) catch { failure => return agent.Reply.failed(failure.clone()) }
+    if (try Standing.start(wish)) is .Err(fault) { return agent.Reply.failed(failure_of(fault)) }
     loop {
         match Standing.begun() {
             .Recording(snapshot) => {

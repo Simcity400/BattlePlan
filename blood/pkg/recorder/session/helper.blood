@@ -117,6 +117,7 @@ priv fn serve(inbox: Inbox) needs { Helping } {
         }
     }
     if move held is .Some(content) { content.close() }
+    stacks.close()
     exit.close()
 }
 

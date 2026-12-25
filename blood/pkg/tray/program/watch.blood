@@ -165,6 +165,7 @@ priv fn Held.follow_games(held: Held, mut watch: Watch, found: [publish.games.Ga
     watch.attach.rest()
     watch.given_up = .None
     held.known.with { mut known => known.course.game_left(); held.settle(mut known) }
+    if held.flags.with({ mut flags => flags.end() }) { held.flags_wanted.release(1) }
 }
 /// Whether some could not be ended yet. Nothing: the program is about to end or to install an update.
 priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs { Outside } {
@@ -308,7 +309,8 @@ priv fn Held.idle(held: Held, mut watch: Watch, shelves: Shelves, is_game_runnin
 priv fn Held.flag_of_country(held: Held, watch: Watch, shelves: Shelves, campaign: str, played: engine.country.LocalCountry) -> Option<tray.state.FlagId> needs { Outside } {
     if watch.probes.is_empty() { return .None }
     let game_dir = watch.probes[0].game_dir()?
-    let user: Option<str> = if shelves.folders.user.is_some() { shelves.folders.user.clone() } else { try publish.games.user_folder() }
+    let .Some(running) = watch.game else { return .None }
+    let user: Option<str> = try held.player_of(shelves, running.pid, running.start)
     let ask = FlagAsk { source: .Installed { start: watch.probes[0].start_time(), game: game_dir, user: user? }, campaign: campaign.clone(), keys: record.derive.names.flag_keys(.Some(played.original_or_own.clone()), played.cosmetic, played.group) }
     held.ask_flag(ask)
     held.flags.with { mut flags => flags.known(ask) }

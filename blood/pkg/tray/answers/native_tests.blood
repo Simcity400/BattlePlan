@@ -1,7 +1,7 @@
 /// The words of the native game's recorder over one that only remembers what it was asked.
 namespace tray.answers
 
-priv const OWN: str = "/home/a/.config/battleplan"
+priv const PROFILE: str = "/home/a/.config/battleplan"
 
 @derive(Copy)
 priv enum Way { Not, Over, Records, Fails }
@@ -9,14 +9,14 @@ priv enum Way { Not, Over, Records, Fails }
 priv layer Stands(begins: Way, ends: Option<tray.state.Snapshot>, fault: Option<tray.state.Fault>, is_last: bool): Standing {
     let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
 
-    fn place() -> Option<Place> { .Some(Place { profile: OWN, generation: "7" }) }
-    fn launch(wanted: tray.state.Wanted, waits: bool) fails { tray.state.Fault } {
-        asked.with { mut asked => asked.push("launch ${wanted.game.clone() ?? "?"} ${wanted.resumes} $waits") }
+    fn place() -> Option<Place> { .Some(Place { profile: PROFILE, generation: "7" }) }
+    fn launch(wish: tray.state.Launch, waits: bool) fails { tray.state.Fault } {
+        asked.with { mut asked => asked.push("launch ${wish.game.clone() ?? "?"} ${wish.resumes} $waits") }
         if fault is .Some(own) { fail own.clone() }
         // A launch that nobody told the game of would go unseen otherwise.
-        if wanted.game != .Some("/games/b") || !wanted.resumes || waits { fail tray.state.Fault.said("Another game.") }
+        if wish.game != .Some("/games/b") || !wish.resumes || waits { fail tray.state.Fault.said("Another game.") }
     }
-    fn start(_wanted: tray.state.Wanted) fails { tray.state.Fault } { if fault is .Some(own) { fail own.clone() } }
+    fn start(_wish: tray.state.Launch) fails { tray.state.Fault } { if fault is .Some(own) { fail own.clone() } }
     fn begun() -> Begun { match begins { .Not => .Not, .Over => .Over, .Records => .Recording(live()), .Fails => .Failed(tray.state.Snapshot { problem: .Some(tray.state.Notice.of(tray.state.NOT_LAUNCHED, tray.state.Fault.said("hoi4: this is no ELF file").with_code("recorder.nativeLayout"))) }) } }
     fn stop(_discard: bool, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } {
         if fault is .Some(own) { fail own.clone() }
@@ -36,14 +36,14 @@ priv fn told(line: str) -> str needs { tray.state.Recorder, Standing, std.sys.Cl
     let reply = if refusal is .Some(refused) { agent.Reply.failed(refused.clone()) } else { answer_native(request) }
     sys.json.text(reply.envelope(game.json.text_at(request, "command") ?? ""))
 }
-priv fn asked(command: str, args: str) -> str { "{\"command\":\"$command\",\"profile\":\"$OWN\",\"args\":$args}" }
+priv fn asked(command: str, args: str) -> str { "{\"command\":\"$command\",\"profile\":\"$PROFILE\",\"args\":$args}" }
 priv fn live() -> tray.state.Snapshot { tray.state.Snapshot { phase: .Recording, campaign: .Some("c"), session: .Some("/r/sessions/1"), hour: .Some(30), recorded_hour: .Some(24), coverage: .Some("Most of it."), missed_hours: .Some(2), session_key: .Some(1) } }
 
 test "none of the native game's words exists at the Windows clock" {
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None), NotStanding } {
         assert Standing.place().is_none()
         for word in ["record launch", FOLLOW, "panel begin", "panel stopTrying", "panel stop", "panel cancel", "panel settings", "panel change", "panel list", "panel finish"] {
-            let reply = answer(game.json.object([("args", game.json.object([])), ("command", game.json.of_text(word))]))
+            let reply = answer(game.json.object([("args", game.json.object([])), ("command", game.json.of_text(word))]), .None)
             assert reply.result is .Err(failure) && failure.code == "command.unknown"
         }
         let said = sys.json.text(status(live(), Around {}))
@@ -55,10 +55,10 @@ test "another profile, another run and a recorder that ends are refused before a
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(live(), 0, .None) } {
         provide { Stands(Way.Not, .Some(tray.state.Snapshot { phase: .Discarded }), .None, false) } {
             let other = told("{\"command\":\"record stop\",\"profile\":\"/other\",\"args\":{\"discard\":true}}")
-            assert other.contains("\"code\":\"recorder.busy\"") && other.contains("\"class\":\"busy\"") && other.contains(OWN)
+            assert other.contains("\"code\":\"recorder.busy\"") && other.contains("\"class\":\"busy\"") && other.contains(PROFILE)
             assert told("{\"command\":\"record stop\",\"args\":{\"discard\":true}}").contains("\"code\":\"args.missing\"")
-            assert told("{\"command\":\"panel stop\",\"profile\":\"$OWN\",\"generation\":\"6\",\"args\":{}}").contains("was started again")
-            assert told("{\"command\":\"panel stop\",\"profile\":\"$OWN\",\"generation\":\"7\",\"args\":{}}").contains("\"ok\":true")
+            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"generation\":\"6\",\"args\":{}}").contains("was started again")
+            assert told("{\"command\":\"panel stop\",\"profile\":\"$PROFILE\",\"generation\":\"7\",\"args\":{}}").contains("\"ok\":true")
         }
         provide { Stands(Way.Not, .None, .None, true) } {
             for word in ["record start", "record launch", "record settings", "panel list", FOLLOW] { assert told(asked(word, "{}")).contains("\"code\":\"$LEAVING\"") }
@@ -117,6 +117,7 @@ test "a launch names its game, and a setting without use on Linux is refused by 
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } { provide { Stands(Way.Not, .None, .None, false) } {
         assert told(asked("record launch", "{\"game\":\"/games/b\",\"resumes\":true,\"waits\":false}")).contains("\"ok\":true")
         assert told(asked("record launch", "{\"game\":\"/games/a\",\"resumes\":true,\"waits\":false}")).contains("Another game.")
+        for word in ["record launch", "record start"] { assert told(asked(word, "{\"game\":\"games\"}")).contains("game is a full folder path") && told(asked(word, "{\"user\":\"a\"}")).contains("user is a full folder path") }
         for name in ["saveFolder", "gameUserFolder", "startWithWindows", "startWithBattlePlan", "showAfterSave"] { let said = told(asked("record settings", "{\"set\":{\"autoSave\":\"off\",\"$name\":\"on\"}}")); assert said.contains("\"code\":\"setting.value\"") && said.contains(name) }
         assert told(asked("record settings", "{\"set\":{\"autoSave\":\"off\"}}")).contains("\"autoSave\":false")
     } } }

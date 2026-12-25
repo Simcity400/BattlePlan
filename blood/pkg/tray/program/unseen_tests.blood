@@ -8,6 +8,11 @@ test "it ends when it is not needed and nobody has asked for a minute" {
     assert !is_quiet(now, now + 1, QUIET)
 }
 
+test "a game that was launched with another player's folder is recorded with that one" {
+    let shelves = Shelves { settings: record.settings.RecorderSettings.new(), folders: record.settings.SharedFolders { user: .Some("/a"), ..record.settings.SharedFolders.new() }, default: "/r" }
+    provide { std.sys.Host, publish.games.Native } { assert shelves.player(.Some("/b"))? == "/b" && shelves.player(.None)? == "/a" }
+}
+
 test "a second recorder tells the first its errand" {
     assert sys.json.text(request_of(.Stand, "/p", .None)) == "{\"args\":{},\"command\":\"record status\",\"profile\":\"/p\"}"
     for resumes in [true, false] { assert sys.json.text(request_of(.Launch { resumes }, "/p", .None)) == "{\"args\":{\"resumes\":$resumes},\"command\":\"record launch\",\"profile\":\"/p\"}" }

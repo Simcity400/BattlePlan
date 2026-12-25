@@ -101,9 +101,9 @@ layer Remote(data: Option<str>, variables: std.sys.EnvMap): tray.state.Recorder 
         game.json.text_at(answer, "byTag")
     }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(variables.clone()) } { open_here(what, data)? } }
-    fn launch(resumes: bool) fails { tray.state.Fault } {
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } {
         let chosen = provide { std.sys.Env.Fixed(variables.clone()) } { chosen_now(data)? }
-        let _ = ask_there("record launch", [("game", game.json.of_text(chosen.game)), ("resumes", game.json.of_bool(resumes)), ("user", game.json.of_text(chosen.user)), ("waits", game.json.of_bool(false))], false)?
+        let _ = ask_there("record launch", [("game", game.json.of_text(chosen.game)), ("resumes", game.json.of_bool(wish.resumes)), ("user", game.json.of_text(chosen.user)), ("waits", game.json.of_bool(false))], false)?
     }
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { fail tray.state.Fault.said("BattlePlan updates its recorder on Linux.") }
 }

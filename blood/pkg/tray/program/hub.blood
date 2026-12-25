@@ -54,8 +54,10 @@ struct Held {
     leaving: std.sync.Semaphore
     /// The game is being launched, so nobody looks for games meanwhile. The games that are to be launched, one at most, and what wakes the task that does it.
     is_launching: std.sync.Atomic<bool>
-    launches: Mutex<Vec<tray.state.Wanted>>
+    launches: Mutex<Vec<tray.state.Launch>>
     launches_wanted: std.sync.Semaphore
+    /// The launch that the program was started for came to nothing, and none has gone well since.
+    is_in_vain: std.sync.Atomic<bool>
     /// For the panels in other programs: what is another, how many there are, and which run of the program this is.
     board: Mutex<Board>
     panels: std.sync.Atomic<u64>
@@ -73,7 +75,7 @@ fn Held.new(places: Places) -> Held needs { std.sys.Clock, std.sys.Process } {
     Held {
         places: places.clone(), known: Mutex.new<Known>(Known { course, icon }), control: recorder.session.Control.new(), exit: record.settings.Exit.new(), library: Mutex.new<Library>(Library.new())
         names: Mutex.new<Names>(Names {}), flags: Mutex.new<FlagAsks>(FlagAsks {}), treats: Mutex.new<Vec<str>>([]), stops_treating: std.sync.Atomic.new(false), wake: std.sync.Semaphore.new(0), rung: std.sync.Semaphore.new(0)
-        names_wanted: std.sync.Semaphore.new(0), flags_wanted: std.sync.Semaphore.new(0), treats_wanted: std.sync.Semaphore.new(0), leaving: std.sync.Semaphore.new(0), is_launching: std.sync.Atomic.new(false), launches: Mutex.new<Vec<tray.state.Wanted>>([]), launches_wanted: std.sync.Semaphore.new(0), board: Mutex.new<Board>(Board {}), panels: std.sync.Atomic.new(0u64)
+        names_wanted: std.sync.Semaphore.new(0), flags_wanted: std.sync.Semaphore.new(0), treats_wanted: std.sync.Semaphore.new(0), leaving: std.sync.Semaphore.new(0), is_launching: std.sync.Atomic.new(false), launches: Mutex.new<Vec<tray.state.Launch>>([]), launches_wanted: std.sync.Semaphore.new(0), is_in_vain: std.sync.Atomic.new(false), board: Mutex.new<Board>(Board {}), panels: std.sync.Atomic.new(0u64)
         generation: "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}", has_packed: std.sync.Atomic.new(false), is_hurried: std.sync.Atomic.new(false)
         is_over: std.sync.Atomic.new(false), has_closed: std.sync.Atomic.new(false)
     }
@@ -277,10 +279,14 @@ shareable service Hub {
     // What only the recorder of the native Linux game does (unseen.blood).
     fn place() -> tray.answers.Place
     /// Launches the game and comes back when its collector stands. `launch_soon` doesn't wait: what comes of it stands in the snapshot.
-    fn launch(wanted: tray.state.Wanted) fails { tray.state.Fault }
-    fn launch_soon(wanted: tray.state.Wanted) fails { tray.state.Fault }
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault }
+    fn launch_soon(wish: tray.state.Launch) fails { tray.state.Fault }
+    /// The launch that the program was started for.
+    fn launch_first(wish: tray.state.Launch) fails { tray.state.Fault }
+    /// That one came to nothing, and none has gone well since: the program is of no more use.
+    fn is_in_vain() -> bool
     /// Records, and launches the game first when it doesn't run. `begun` says what came of it.
-    fn start(wanted: tray.state.Wanted) fails { tray.state.Fault }
+    fn start(wish: tray.state.Launch) fails { tray.state.Fault }
     fn begun() -> tray.answers.Begun
     fn stop_any(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault }
     fn carry_out_launches()
@@ -375,9 +381,11 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.finish_waiting(session, campaign, discard)? } }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.open(what)? } }
     fn place() -> tray.answers.Place { tray.answers.Place { profile: held.places.folders.config() ?? "", generation: held.generation.clone() } }
-    fn launch(wanted: tray.state.Wanted) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch(wanted)? } }
-    fn launch_soon(wanted: tray.state.Wanted) fails { tray.state.Fault } { held.launch_soon(wanted)? }
-    fn start(wanted: tray.state.Wanted) fails { tray.state.Fault } { held.start(wanted)? }
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch(wish)? } }
+    fn launch_soon(wish: tray.state.Launch) fails { tray.state.Fault } { held.launch_soon(wish)? }
+    fn launch_first(wish: tray.state.Launch) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch_first(wish)? } }
+    fn is_in_vain() -> bool { held.comes_to_nothing() }
+    fn start(wish: tray.state.Launch) fails { tray.state.Fault } { held.start(wish)? }
     fn begun() -> tray.answers.Begun { held.begun() }
     fn stop_any(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { held.stop_any(discard, limit)? }
     fn carry_out_launches() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.carry_out_launches() } }
@@ -475,7 +483,7 @@ layer OfProgram: tray.state.Recorder needs { Hub, update.Updates } {
     fn waiting() -> Vec<tray.state.Waited> { Hub.waiting() }
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { Hub.finish_waiting(session, campaign, discard)? }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { Hub.open(what)? }
-    fn launch(resumes: bool) fails { tray.state.Fault } { Hub.launch(tray.state.Wanted { resumes })? }
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { Hub.launch(wish)? }
     fn renew(action: update.Action) -> Option<update.State> fails { tray.state.Fault } {
         let done: Result<Option<update.State>, update.Refused> = match action {
             .Check => if (try update.Updates.check()) is .Err(refused) { .Err(refused) } else { .Ok(.Some(update.Updates.state())) }

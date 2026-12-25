@@ -3,8 +3,13 @@ namespace recorder.session
 
 /// The texts of one content in one installation, or why there are none, and when it is worth looking again.
 priv struct TextsOf { identity: record.identity.Identity, installation: Installation, texts: Result<content.texts.localisation.Localisation, str>, looked: u64, delay: u64 }
-struct Stacks { priv held: Vec<TextsOf>, memory: content.layers.Memory }
-fn Stacks.none() -> Stacks { Stacks { held: [], memory: content.layers.Memory.new() } }
+/// `flags`: one or none (flags.blood).
+struct Stacks { priv held: Vec<TextsOf>, flags: Vec<FlagStack>, memory: content.layers.Memory }
+fn Stacks.none() -> Stacks { Stacks { held: [], flags: Vec.new_linear<FlagStack>(), memory: content.layers.Memory.new() } }
+fn Stacks.close(move stacks: Stacks) {
+    let Stacks { flags, .. } = move stacks
+    flags.drain_with({ move own => own.close() })
+}
 
 priv const NAMING_RETRY: u64 = 30 * SECOND
 priv const NAMING_RETRY_MAX: u64 = 600 * SECOND
@@ -16,14 +21,19 @@ fn Stacks.keep(mut stacks: Stacks, waiting: [CampaignOf], installation: Installa
     stacks.held.retain { own => own.installation == installation && identities.any({ identity => own.identity.same_content(identity) }) }
 }
 
-/// The place of the texts for a session, read now if they aren't there yet. Fails with the reason when there are none.
-fn Stacks.find(mut stacks: Stacks, session: str, installation: Installation) -> u64 needs { Helping } fails { publish.Failed } {
+/// The content that a session was recorded with, once the collector has said what the game had really loaded.
+fn expected_identity(session: str) -> record.identity.Identity needs { Helping } fails { publish.Failed } {
     let identity = session_identity(session) catch { refused => fail failed("$session: its content stack could not be read: ${refused.why}") }
     match content_verdict(session) {
         .Awaited => fail failed("$session: $NO_CONTENT_VERDICT")
-        .AsExpected => ()
-        .Otherwise(loaded) => identity = as_seen(identity, loaded)
+        .AsExpected => identity
+        .Otherwise(loaded) => as_seen(identity, loaded)
     }
+}
+
+/// The place of the texts for a session, read now if they aren't there yet. Fails with the reason when there are none.
+fn Stacks.find(mut stacks: Stacks, session: str, installation: Installation) -> u64 needs { Helping } fails { publish.Failed } {
+    let identity = expected_identity(session)?
     let place: Option<u64> = .None
     for at in 0..stacks.held.len() {
         let same = stacks.held[at].identity.same_content(identity) && stacks.held[at].identity.verification.loaded() == identity.verification.loaded() && stacks.held[at].installation == installation

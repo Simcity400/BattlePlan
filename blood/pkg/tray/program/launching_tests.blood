@@ -4,7 +4,7 @@ namespace tray.program
 bundle Trying = { std.sys.Host, std.tasks.PoolTasks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native }
 priv fn places_in(home: str) -> Places needs { std.sys.Env } {
     let folders = sys.process.Folders.under(home, home)
-    Places { settings: "$home/recorder.json", folders, is_unseen: true, variables: std.sys.Env.snapshot(), name: "BattlePlan Recorder", version: "0" }
+    Places { settings: "$home/recorder.json", folders, is_unseen: true, variables: std.sys.Env.snapshot(), identity: Identity.of(""), name: "BattlePlan Recorder", version: "0" }
 }
 priv fn a_load() -> recorder.session.LoadedCampaign { recorder.session.LoadedCampaign { at: recorder.session.CampaignLoad { campaign: "0f8fad5b-d9cb-469f-a165-70867728950e", load: 1 }, hour: 60_759_371 } }
 priv fn progress(status: str) -> recorder.session.Progress {
@@ -43,8 +43,8 @@ test "a recorder that is told to end saves first, and takes nothing new on" {
         held.records()
         held.known.with { mut known => known.course.leaves(); held.settle(mut known) }
         let (stops, phase, is_done) = (held.control.is_stopping(), held.snapshot().phase, held.is_done_within(50_000_000))
-        let refused = try held.start(tray.state.Wanted {})
-        let launch = try held.launch_soon(tray.state.Wanted {})
+        let refused = try held.start(tray.state.Launch {})
+        let launch = try held.launch_soon(tray.state.Launch {})
         held.gives_back(move receipt)
         let is_done_then = held.is_done_within(SECOND)
         held.close()
@@ -100,4 +100,59 @@ test "a panel elsewhere hears of settings and lists, and of each flag once" {
     if move tray.state.Flag.of(1, 1, [5, 6, 7, 8]) is .Some(flag) { board.put(.Flag(flag)) }
     let third = board.since(second.told)
     assert third.has_recordings && !third.has_settings && third.flags.len() == 1 && third.flags[0].pixels == [5, 6, 7, 8]
+}
+
+/// All that a launch and a recording take from outside.
+bundle Whole = {
+    Trying, recorder.session.Native, Native, sys.process.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C, update.install.Shell, std.os.Libc, sys.errors.Native, sys.blocks.Native
+}
+/// The collector's half: it stands, and the game ends when nobody holds the other end any more.
+priv const STANDS: str = r#"
+link=${BATTLEPLAN_COLLECTOR%%:*}
+printf stands >&$link
+while word=$(dd bs=4096 count=1 <&$link 2>/dev/null) && [ -n "$word" ]; do :; done
+"#
+/// The folder of the game and the player's folder that a recording of a launched game is made with, and the player's folder of any other game.
+priv fn recorded_with(held: Held, shelves: Shelves, game_dir: str, given: str) -> (str, str, str) needs { Outside } fails { publish.Failed, std.sys.IoError, recorder.session.Unlaunched } {
+    std.sys.Fs.copy_file("/bin/bash", "$game_dir/hoi4")?
+    std.sys.Fs.write("$game_dir/library", std.bytes.of_str("none"))?
+    let started = publish.games.Start { folder: game_dir.clone(), program: "$game_dir/hoi4", args: ["-c", STANDS.clone()], set: [] }.run("$game_dir/library")?
+    let own = held.control.launching().with { mut launching => try launching.keep(move started, given) }
+    let game_ = own?
+    let process = publish.games.Process.open(game_.pid, .Look)?
+    defer process.close()
+    let around = held.folders_of(process, shelves, .None, true)?
+    (around.game.clone(), around.user.clone(), held.player_of(shelves, game_.pid, game_.start_time + 1)?)
+}
+test "a launched game is recorded with the player's folder that it was launched with, whatever was chosen since" {
+    if !(std.os.target() is .Linux) { return }
+    provide { Whole } {
+        let folder = std.r#test.TempDir.with_prefix("player")?.keep()
+        for name in ["game", "given", "chosen", "recordings"] { std.sys.Fs.make_dir_all("$folder/$name")? }
+        let held = Held.new(places_in(folder))
+        // As the recorder reads its settings while the game runs.
+        let shelves = Shelves { settings: record.settings.RecorderSettings.new(), folders: record.settings.SharedFolders { user: .Some("$folder/chosen"), ..record.settings.SharedFolders.new() }, default: "$folder/recordings" }
+        let seen: Option<(str, str, str)> = try recorded_with(held, shelves, "$folder/game", "$folder/given")
+        held.close()
+        std.sys.Fs.remove_tree(folder)?
+        assert seen == .Some(("$folder/game", "$folder/given", "$folder/chosen"))
+    }
+}
+
+test "a recorder whose first launch came to nothing stays when a later one goes well" {
+    provide { Whole } {
+        let held = Held.new(places_in("/none"))
+        let before = held.comes_to_nothing()
+        let first = try held.launch_first(tray.state.Launch { game: .Some("/none/game"), user: .Some("/none/player") })
+        let after = held.comes_to_nothing()
+        let second = try held.launch(tray.state.Launch { game: .Some("/none/game"), user: .Some("/none/player") })
+        let still = held.comes_to_nothing()
+        // Nobody ends the program while a game is on its way.
+        let turn = try held.takes_launch()
+        let meanwhile = held.comes_to_nothing()
+        held.has_launched(.None)
+        let then = held.comes_to_nothing()
+        held.close()
+        assert !before && first.is_err() && after && second.is_err() && still && turn.is_ok() && !meanwhile && !then
+    }
 }

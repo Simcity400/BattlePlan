@@ -2,7 +2,7 @@
 namespace tray.program
 
 /// What stays the same during a recording.
-struct Capturing { root: str, target: str, user: str, is_wanted: bool, settings: str }
+struct Capturing { root: str, target: str, game: str, user: str, is_wanted: bool, settings: str }
 /// What is learned during it.
 struct During {
     /// The session's folder, as soon as it is known.
@@ -31,10 +31,7 @@ layer OfRecorder(held: view Held, around: view Capturing, during: view Mutex<Dur
     fn connecting() { held.tells(.Connecting) }
     fn recording(now: recorder.session.Progress) { told(held, around, during, now) }
     fn set_aside(waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) { held.sets_aside(waiting, done) }
-    fn saving() {
-        held.covers_the_end(during)
-        held.tells(.Saving)
-    }
+    fn saving() { held.tells(.Saving) }
 }
 priv enum Step { Connecting, Saving }
 priv fn Held.tells(held: Held, step: Step) needs { std.sys.Clock } {
@@ -85,7 +82,7 @@ priv fn told(held: Held, around: Capturing, during: Mutex<During>, now: recorder
     let file = during.with { mut own => own.earlier.now(now) }
     let campaign = tray.state.campaign_of(now)
     let keys = tray.state.flag_keys_of(now)
-    if campaign is .Some(own) { if keys is .Some(names) { held.ask_flag(FlagAsk { source: .Session(now.places.session.clone()), campaign: own.clone(), keys: names.clone() }) } }
+    if campaign is .Some(own) { if keys is .Some(names) { held.ask_flag(FlagAsk { source: .Session { session: now.places.session.clone(), game: around.game.clone(), user: around.user.clone() }, campaign: own.clone(), keys: names.clone() }) } }
     let at = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
     // A status that can't be read for once takes nothing back.
     let coverage: Option<recorder.session.Coverage> = if held.places.is_unseen && (now.status.is_some() || is_first) { .Some(recorder.session.Coverage.of(now.status)) } else { .None }
@@ -94,12 +91,6 @@ priv fn told(held: Held, around: Capturing, during: Mutex<During>, now: recorder
         if coverage is .Some(own) { known.course.covers(own, tray.state.recorded_hour_of(now)) }
         held.settle(mut known)
     }
-}
-/// The hours that were lost between the last look and the collector's end.
-priv fn Held.covers_the_end(held: Held, during: Mutex<During>) needs { std.sys.Fs, std.sys.Clock } {
-    if !held.places.is_unseen { return }
-    let .Some(session) = during.with({ mut own => own.session.clone() }) else { return }
-    if recorder.session.Coverage.at_the_end(session) is .Some(own) { held.known.with { mut known => known.course.covers(own, .None); held.settle(mut known) } }
 }
 /// A folder with a session is remembered, so that its hours are found also when recordings go elsewhere later.
 priv fn Held.keep_session_root(held: Held, root: str) needs { Outside } {
@@ -140,8 +131,8 @@ fn Held.capture(held: Held, found: publish.games.GameProcess, shelves: Shelves, 
         }
     }
 }
-/// Root, target and the player's folder of the game, all there.
-priv fn Held.folders_of(held: Held, shelves: Shelves, loaded: Option<recorder.session.LoadedCampaign>, is_wanted: bool) -> Capturing needs { Outside } fails { publish.Failed } {
+/// Root, target and the folders of the game that runs, all there.
+fn Held.folders_of(held: Held, process: publish.games.Process, shelves: Shelves, loaded: Option<recorder.session.LoadedCampaign>, is_wanted: bool) -> Capturing needs { Outside } fails { publish.Failed } {
     let root = shelves.made_root()?
     let target = root.clone()
     if loaded is .Some(now) {
@@ -149,12 +140,12 @@ priv fn Held.folders_of(held: Held, shelves: Shelves, loaded: Option<recorder.se
         if own.is_used_up { held.tell(.Settings) }
         target = own.folder.clone()
     }
-    let named = if shelves.folders.user is .Some(folder) { folder.clone() } else { publish.games.user_folder()? }
+    let named = held.player_of(shelves, process.pid, process.start_time)?
     let user = sys.files.canonical(named) catch { refused => fail publish.Failed { why: "Paradox user folder $named: ${sys.files.why_unreadable(named) ?? refused.kind.message()}" } }
-    Capturing { root, target, user, is_wanted, settings: held.places.settings.clone() }
+    Capturing { root, target, game: game.text.parent_path(process.path) ?? "", user, is_wanted, settings: held.places.settings.clone() }
 }
 priv fn Held.capture_admitted(held: Held, move process: publish.games.Process, shelves: Shelves, is_wanted: bool, loaded: Option<recorder.session.LoadedCampaign>, probe: Option<view recorder.session.Probe>) -> After needs { Outside } {
-    let around = held.folders_of(shelves, loaded, is_wanted) catch { refused => {
+    let around = held.folders_of(process, shelves, loaded, is_wanted) catch { refused => {
         process.close()
         return held.fails(failure(refused.why), false)
     } }
@@ -175,7 +166,6 @@ priv fn Held.capture_admitted(held: Held, move process: publish.games.Process, s
     let made = recorder.session.Recording { root: around.root.clone(), target: around.target.clone(), user: around.user.clone(), loads: .Asked { opening: load, first_asked_for: is_wanted && loaded.is_none() }, version: held.places.version.clone() }
     let ended = provide { OfRecorder(held, around, during) } { recorder.session.record(move process, probe, made, held.places.folders, held.control) }
     let was_stopped = held.control.is_stopping()
-    held.covers_the_end(during)
     let after = held.told_end(ended, was_stopped)
     if after.is_rerouted { after.handover = during.with { mut own => own.handover.clone() } }
     if ended.result is .Ok(captured) && !was_stopped { if captured.not_continued is .Some(refused) {

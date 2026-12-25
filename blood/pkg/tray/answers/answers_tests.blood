@@ -1,11 +1,14 @@
 /// The pipe's answers over a recorder that only remembers what it was asked.
 namespace tray.answers
 
+/// The folder of the recorder that answers here. A request that names it writes the one above it.
+priv const OWN: str = if std.os.target() is .Windows { "C:\\one\\BattlePlan" } else { "/one/battleplan" }
 priv const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
 
 /// `waits`: how many campaigns wait to be saved, all of one session.
 priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.state.Snapshot>): tray.state.Recorder {
     let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let launched: Mutex<str> = Mutex.new<str>("")
 
     fn snapshot() -> tray.state.Snapshot { snapshot.clone() }
     fn begin() fails { tray.state.Fault } {}
@@ -36,12 +39,12 @@ priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.sta
         .None
     }
     fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
-    fn launch(_resumes: bool) fails { tray.state.Fault } {}
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { fail tray.state.Fault.said("asked for ${wish.game ?? "none"}, ${wish.user ?? "none"}, ${wish.resumes}") }
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }
 }
 priv fn asks(line: str) -> str needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let request = game.json.read(std.bytes.of_str(line)) ?? .Null
-    sys.json.text(answer(request).envelope(game.json.text_at(request, "command") ?? ""))
+    sys.json.text(answer(request, .Some(OWN)).envelope(game.json.text_at(request, "command") ?? ""))
 }
 
 test "a request that nobody knows, and one while nothing is recorded" {
@@ -98,6 +101,59 @@ test "settings are changed all at once, and a wrong word changes none" {
         assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"saveFolder\":\"here\"}}}").contains("full folder path")
         assert asks("{\"command\":\"record settings\",\"args\":{\"campaign\":{\"x\":\"on\"}}}").contains("isn't a campaign id")
     } }
+}
+
+test "a request that means another recorder's folder changes nothing here" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(tray.state.Snapshot { phase: .Recording, session_key: .Some(1) }, 0, .Some(tray.state.Snapshot { phase: .Discarded })) } {
+            let (own, other) = if std.os.target() is .Windows { ("C:/one", "C:/two") } else { ("/one", "/two") }
+            for command in ["record stop", "record status", "record settings", "record launch"] {
+                let refused = asks("{\"args\":{\"discard\":true},\"command\":\"$command\",\"data\":\"$other\"}")
+                assert refused.contains("\"code\":\"recorder.refused\"") && refused.contains("has its recordings in") && !refused.contains("asked for")
+            }
+            assert asks("{\"args\":{\"discard\":true},\"command\":\"record stop\",\"data\":\"$own\"}").contains("\"discarded\":true")
+            assert asks("{\"args\":{\"discard\":true},\"command\":\"record stop\",\"data\":null}").contains("\"discarded\":true")
+        }
+    }
+}
+
+/// A task gets the listener by a channel, for it can't be lent one to change.
+priv fn serve_first(callers: std.sync.Channel<agent.channel.Listener>, attendance: Attendance) needs { tray.state.Recorder, Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let .Ok(listener) = move callers.try_recv() else { return }
+    serve(mut listener, .None, attendance)
+    listener.close()
+}
+/// Asks, and takes the answer late. Whether he counts as there until then, whether an answer came, and whether he counts as gone afterwards.
+priv fn asks_and_waits(name: str, attendance: Attendance) -> (bool, bool, bool) needs { agent.channel.System, std.sys.Net, std.sys.Clock } fails { agent.channel.Broken } {
+    let stream = agent.channel.connect(name, 1_000_000_000, .None)?
+    defer stream.close()
+    agent.channel.write_frame(stream, game.json.object([("command", game.json.of_text("record status"))]))?
+    std.sys.Clock.sleep(std.time.millis(1_500))
+    let is_there = attendance.quiet_for(std.sys.Clock.now()) == 0
+    let answer = agent.channel.read_frame(mut stream)?
+    std.sys.Clock.sleep(std.time.millis(200))
+    (is_there, answer.is_some(), attendance.quiet_for(std.sys.Clock.now()) > 0)
+}
+test "somebody is there until his answer is written" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, sys.errors.Native, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks } {
+        // Far more than a pipe holds, so that it can't be written before somebody reads it.
+        provide { Told(tray.state.Snapshot {}, 40_000, .None), NotStanding } {
+            let name = agent.channel.endpoint("proof", [agent.channel.part("attendance ${std.sys.Clock.now()}")])?
+            let listener = agent.channel.Listener.bind(name)?
+            let stopper = listener.stopper()
+            let attendance = Attendance.new(0)
+            let callers: std.sync.Channel<agent.channel.Listener> = std.sync.Channel.unbounded()
+            match move callers.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+            scope {
+                let work = fork { serve_first(callers, attendance) }
+                let seen = try asks_and_waits(name, attendance)
+                stopper.stop()
+                work.join_ok()
+                assert seen == .Ok((true, true, true))
+            }
+            callers.close_drain { move listener => listener.close() }
+        }
+    }
 }
 
 test "it is quiet since the last answer, and not while somebody waits for one" {
