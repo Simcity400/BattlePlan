@@ -241,6 +241,36 @@ test "an hour that does not follow, or has no clock of its own, is refused" {
     }
 }
 
+test "an hour whose clock is told as of another hour is refused, and the run goes on" {
+    provide { codec.zstd.Library } {
+        let (run, frames) = (RunWriter.new(), a_spool())
+        let _ = write_hour(mut run, mut frames, an_hour(FIRST_HOUR)?)?
+        let clock = std.arena.Ordinal.index(record.tables.Table.Clock)
+        let ways: Vec<record.frame.TableGiven> = [.Same { since: FIRST_HOUR }, .NotRead, .Changed { since: FIRST_HOUR, rows: .Clock([]), gone: [], kept: [] }]
+        for told in ways {
+            let given = an_hour(FIRST_HOUR + 1)?
+            given.tables[clock] = told.clone()
+            assert (try run.admit(mut given)) is .Err(record.Invalid { why }) && why == "Clock: told as of another hour"
+        }
+        let (_, ready, not_taken) = write_hour(mut run, mut frames, an_hour(FIRST_HOUR + 1)?)?
+        assert not_taken.is_empty() && ready.tables[clock].status == .Complete
+    }
+}
+
+test "the journal's segment ends behind every 720th hour of a run" {
+    provide { codec.zstd.Library } {
+        let (run, frames) = (RunWriter.new(), record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false)))
+        let ends: Vec<i32> = []
+        for step in 0..1_445i32 {
+            // The fourth hour begins a run of its own.
+            if step == 3 { run = RunWriter.new() }
+            let (_, ready, _) = write_hour(mut run, mut frames, an_hour(FIRST_HOUR + step)?)?
+            if ready.ends_segment { ends.push(step) }
+        }
+        assert ends == [3 + 719, 3 + 1_439]
+    }
+}
+
 /// Three days of a table that its unit reads once a day, and what else it may say on the first of them. The day's rows are those of the
 /// hour `FIRST_HOUR` and as many hours as days later.
 priv fn read_daily(first: record.frame.TableGiven, says: str) needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {

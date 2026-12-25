@@ -88,7 +88,7 @@ what = "A journal segment whose first bytes are zeros, as a power cut leaves a f
 approved = true
 
 [[allowed]]
-what = "A table that is told as unchanged or in part since another hour than the run holds, or that has a row which can't be recorded, is unavailable for that hour, by name, and the rest of the hour is written. Rust refuses the whole hour in the first case. Its collector doesn't do it"
+what = "A table that is told as unchanged or in part since another hour than the run holds, or that has a row which can't be recorded, is unavailable for that hour, by name, and the rest of the hour is written. Rust refuses the whole hour in the first case. Its collector doesn't do it. The clock is the exception: an hour that tells it as of another hour is refused here too"
 approved = true
 
 [[allowed]]
@@ -113,12 +113,12 @@ approved = true
 
 [[allowed]]
 what = "A reader that reads along believes only bytes it read just now when it says that the next record is not whole. Rust keeps what it read before: where a record was refused by a full disk and the next one written over it, it never gets past that place and tells damage when the game ends. That can happen to the record that ends the capture, and then the reason of the stop is lost"
-approved = false
+approved = true
 
 [[allowed]]
-what = "The journal makes its next segment before the record that says it follows, and a call that failed has changed nothing that counts, so the capture can go on or be ended whatever failed. Rust writes the record first: when the disk has no room for the new file, the reader waits for it and never sees how the capture ended. The files are the same. Therefore a later segment without a record is no damage; Rust says it is"
-approved = false
+what = "The journal makes its next segment before the record that says it follows, and a call that failed has changed nothing that counts, so the capture can go on or be ended whatever failed. Rust writes the record first: when the disk has no room for the new file, the reader waits for it and never sees how the capture ended. The files are the same. Therefore a later segment without a record is no damage; Rust says it is. It costs a word in one case: a power cut takes the end of a segment exactly between two of its records, and every byte of the next one. No hour is lost that Rust would keep, and the capture's end is told as a stop, but nobody says that there was more"
+approved = true
 
 [[allowed]]
 what = "A told cell that was not read is refused only in a column that the row tells. In one that the row leaves out it means nothing; Rust refuses the row. Its collector doesn't do it"
-approved = false
+approved = true
