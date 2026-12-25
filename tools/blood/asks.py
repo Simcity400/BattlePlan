@@ -1128,6 +1128,12 @@ def recording(name, ending=".battleplan"):
     return path
 
 
+def rusts():
+    if (rust := inputs.rust()) is None:
+        raise inputs.Refused("the Rust programs are gone with tools/blood/reference.py")
+    return rust.program("battleplan", "app")
+
+
 def noted(text, name, program):
     """The list of tests after the table `name` has passed against `program`: the state of its lines says so."""
     mine, other = (RUST, OURS) if program == "rust" else (OURS, RUST)
@@ -1210,12 +1216,6 @@ def write_defaults(program, environment):
         categories.setdefault(view["category"], []).append(view["view"])
     DEFAULTS.write_text(json.dumps({"settings": fresh.settings, "layouts": fresh.layouts, "notes": fresh.notes, "categories": categories, "titles": {view["view"]: view["title"] for view in offered}, "placements": found, "sizes": sizes}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(f"{DEFAULTS}: {len(found)} views in {len(categories)} categories")
-
-
-def rusts():
-    if (rust := inputs.rust()) is None:
-        raise inputs.Refused("the Rust programs are gone with tools/blood/reference.py")
-    return rust.program("battleplan", "app")
 
 
 def main(argv):
