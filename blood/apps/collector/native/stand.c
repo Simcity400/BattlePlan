@@ -17,16 +17,18 @@ static uint64_t usual, needed;
 static _Atomic(uint32_t) untold;
 
 enum { OURS = 256 };
-static _Atomic(uint32_t) ours[OURS];
+static _Atomic(uint32_t) ours[OURS], ours_used;
 void hooks_ours_begins(void) {
     for (uint32_t i = 0; i < OURS; i++) {
-        uint32_t nobody = 0;
-        if (atomic_compare_exchange_strong(&ours[i], &nobody, GetCurrentThreadId())) return;
+        uint32_t nobody = 0, used = atomic_load(&ours_used);
+        if (!atomic_compare_exchange_strong(&ours[i], &nobody, GetCurrentThreadId())) continue;
+        while (used <= i && !atomic_compare_exchange_weak(&ours_used, &used, i + 1)) {}
+        return;
     }
 }
 void hooks_ours_ends(void) { for (uint32_t i = 0; i < OURS; i++) if (atomic_load(&ours[i]) == GetCurrentThreadId()) atomic_store(&ours[i], 0); }
 uint32_t hooks_is_ours(uint32_t thread) {
-    for (uint32_t i = 0; i < OURS; i++) if (atomic_load(&ours[i]) == thread) return 1;
+    for (uint32_t i = 0; i < atomic_load(&ours_used); i++) if (atomic_load(&ours[i]) == thread) return 1;
     return 0;
 }
 

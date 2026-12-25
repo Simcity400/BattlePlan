@@ -515,6 +515,9 @@ static void cores() {
         moved &= asked_for.size() == others;
         if (!kept || asked_for.size() != others) printf("INFO pinned to %d, now on %lu of core %u; the reader asked for %zu sets, %zu are of other cores\n", processor, GetCurrentProcessorNumber(), core, asked_for.size(), others);
     }
+    std::vector<uint8_t> cores_seen;
+    for (auto &s : sets) if (std::find(cores_seen.begin(), cores_seen.end(), s.core) == cores_seen.end()) cores_seen.push_back(s.core);
+    check(has(r.file(L"progress"), (" cores=" + std::to_string(cores_seen.size()) + "\n").c_str()), "the crew knows how many cores there are: %zu", cores_seen.size());
     check(kept && moved, "the reader is kept off both halves of the core that the game's thread runs on, wherever that goes");
     check(on_the_core == 0, "and it did run elsewhere: %d of 15 hours were read on that core", on_the_core);
     wait_until([&] { GetProcessAffinityMask(GetCurrentProcess(), &ours, &all); return SetThreadAffinityMask(GetCurrentThread(), ours) != 0; });
@@ -933,8 +936,13 @@ static void trap_standing(bool looking) {
     check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 20; i++) play_hour();
     r.settle();
-    r.rehearse(AT_HELD, TRAP, looking ? TURNS + 1 : 1);
+    if (looking) r.rehearse(AT_RUNTIME, WAIT, TURNS + 2); else r.rehearse(AT_HELD, TRAP, 1);
     SetEvent(r.detach);
+    if (looking) {
+        wait_until([&] { return r.reached(AT_RUNTIME) != 0; });
+        r.rehearse(AT_HELD, TRAP, 1);
+        r.rehearse(AT_RUNTIME, NOTHING, 0);
+    }
     check(r.wait_done(), "we trap while the whole game stands still, and `done` comes");
     for (int i = 0; i < 20; i++) play_hour();
     uint64_t before[] = {crowd ? crowd->calls[0].load() : 0, crowd ? crowd->calls[1].load() : 0};

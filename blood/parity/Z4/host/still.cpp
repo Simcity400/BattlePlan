@@ -322,10 +322,12 @@ static void left_asleep() {
     check_game();
 }
 constexpr LONG NOT_IMPLEMENTED = (LONG)0xc0000002;
-constexpr DWORD A_QUESTION_MS = 2;
+constexpr DWORD A_QUESTION_MS = 2, LONG_SILENCE_MS = 700;
 static LONG NTAPI untold_question(HANDLE thread, int what, void *out, ULONG size, ULONG *written) { return what == SCHEDULED ? NOT_IMPLEMENTED : real_question(thread, what, out, size, written); }
 static BOOL WINAPI untold_cycles(HANDLE, ULONG64 *) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+static std::atomic<DWORD> slowest;
 static BOOL WINAPI slow_answer(HANDLE thread, CONTEXT *context) {
+    if (GetThreadId(thread) == slowest) Sleep(LONG_SILENCE_MS);
     for (ULONGLONG t = microseconds(); microseconds() - t < A_QUESTION_MS * 1000;) SwitchToThread();
     return plain_context(thread, context);
 }
@@ -353,6 +355,21 @@ static void untold() {
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
     check(v.torn + v.stale + v.broken_hours + v.numbers == 0 && v.frames > 10, "%zu frames are right", v.frames);
+    truth.hours.clear();
+    slowest = GetThreadId(sleepers[0].native_handle());
+    Recorder again(dll, folder + L"\\again");
+    hold_the_attach(again, [&] {
+        replace_import(again.module, "NtQueryInformationThread", untold_question, real_question);
+        replace_import(again.module, "QueryThreadCycleTime", untold_cycles, real_cycles);
+        replace_import(again.module, "GetThreadContext", slow_answer, plain_context);
+    });
+    bool told = wait_until([&] { return has(again.file(L"progress"), "game_let_go"); });
+    SetEvent(again.detach);
+    told &= wait_until([&] { return has(again.file(L"progress"), "hooks_placed"); });
+    slowest = 0;
+    placed = stops_of(again.file(L"progress"), "hooks_placed");
+    check(told && placed.let_go > 0 && placed.longest < LONG_SILENCE_MS * 1000, "one who doesn't answer for long is not waited for: the game stood %.1f ms at the longest, he was silent for %lu", placed.longest / 1e3, LONG_SILENCE_MS);
+    check(again.wait_done() && again.wait_gone(), "done and gone");
     SetEvent(never);
     for (auto &sleeper : sleepers) sleeper.join();
     player.end();

@@ -78,6 +78,19 @@ static void processors() {
     printf("ASK SetThreadSelectedCpuSets: %d, error %lu\n", set, why);
     BOOL none = SetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0);
     printf("ASK SetThreadSelectedCpuSets, back to all: %d\n", none);
+    int broke_out = 0;
+    std::thread([&] {
+        for (size_t left_out = 0; left_out < sets.size(); left_out++) {
+            std::vector<ULONG> others;
+            for (size_t i = 0; i < sets.size(); i++) if (i != left_out) others.push_back(sets[i].CpuSet.Id);
+            SetThreadSelectedCpuSets(GetCurrentThread(), others.data(), (ULONG)others.size());
+            bool there = false;
+            for (uint64_t until = now_ns() + 30000000; now_ns() < until; Sleep(0)) there |= GetCurrentProcessorNumber() == sets[left_out].CpuSet.LogicalProcessorIndex;
+            broke_out += there;
+        }
+    }).join();
+    printf("ASK a thread kept off one processor by cpu sets: %s\n", broke_out ? "goes there all the same" : "stays away");
+    printf("INFO in %d of %zu cases it did\n", broke_out, sets.size());
     size_t with_sets = processors_used([&] { SetThreadSelectedCpuSets(GetCurrentThread(), &one, 1); });
     size_t with_mask = processors_used([&] { SetThreadAffinityMask(GetCurrentThread(), 2); });
     printf("ASK a thread kept on one processor: %s by a cpu set, %s by an affinity mask\n", with_sets == 1 ? "stays" : "wanders", with_mask == 1 ? "stays" : "wanders");

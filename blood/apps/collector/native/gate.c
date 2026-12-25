@@ -46,7 +46,7 @@ static void open_gate(void) {
     WakeByAddressAll(&core_gate);
 }
 
-enum { FLUSHES = 16, ROUNDS = 3, GAP = 700, CLOSE_BY = 5000, NOTICES_WITHIN = 200000, UP_WITHIN_MS = 20 };
+enum { FLUSHES = 16, ROUNDS = 8, GAP = 700, CLOSE_BY = 5000, NOTICES_WITHIN = 200000, UP_WITHIN_MS = 20 };
 typedef struct Felt { __declspec(align(64)) _Atomic(u64) began; _Atomic(u32) gaps, is_up; __declspec(align(64)) _Atomic(u32) is_over; } Felt;
 static DWORD WINAPI feel(void *of) {
     Felt *felt = of;
@@ -63,6 +63,9 @@ static DWORD WINAPI feel(void *of) {
 static int feels_one(Felt *felt) {
     u32 before = atomic_load(&felt->gaps);
     u64 from = __rdtsc();
+    while (__rdtsc() - from < 2 * CLOSE_BY) YieldProcessor();
+    if (atomic_load(&felt->gaps) != before) return 0;
+    from = __rdtsc();
     FlushProcessWriteBuffers();
     u64 to = __rdtsc();
     while (atomic_load(&felt->gaps) == before && __rdtsc() - to < NOTICES_WITHIN) YieldProcessor();

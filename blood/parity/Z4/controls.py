@@ -246,6 +246,18 @@ CONTROLS = {
         ("native/gate.c", "        core_attempted_hour = NO_HOUR;\n", "")]),
     "trusts-the-flush": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a flush that does nothing is taken for one that works", [
         ("native/gate.c", "        is_felt = times == FLUSHES;\n", "        is_felt = 1 + 0 * times;\n")]),
+    "writers-dont-fence": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a writer finishes his stores only when he comes back from the gate", [
+        ("native/shells.c", "    if (depth == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic", "    if (inside == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic")]),
+    "fences-too-late": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a writer looks at the gate first and finishes his stores then", [
+        ("native/shells.c", "    tell_inside(t, depth, deeper);\n    while (depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire)) {", "    u32 shut = depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire);\n    atomic_signal_fence(memory_order_seq_cst);\n    tell_inside(t, depth, deeper);\n    for (; shut; shut = atomic_load_explicit(&core_gate, memory_order_acquire)) {")]),
+    "takes-the-answer-the-wrong-way": ("cold-unfelt", "the collector has found that out", "a flush that is felt is taken for one that isn't, and the other way round", [
+        ("native/gate.c", "    if (flush_is_felt()) atomic_store(&core_fences, 0);\n", "    if (!flush_is_felt()) atomic_store(&core_fences, 0);\n")]),
+    "says-nothing-of-the-fence": ("cold-unfelt", "the collector has found that out", "the status says always that no writer finishes his own stores", [
+        ("status.blood", "writers_fence: gate.fences != 0\n", "writers_fence: gate.fences > 1\n")]),
+    "counts-no-cores": ("cores", "the crew knows how many cores there are", "the crew is started before anybody has read the cores", [
+        ("native/cores.c", "    core_cores_read();\n    *processors = 0;\n", "    *processors = 0;\n")]),
+    "asks-the-longest": ("still-untold", "one who doesn't answer for long is not waited for", "a stop gets twice the time that the slowest thread would need, if all were like it", [
+        ("hook/publication.blood", "Stand.need(took[took.len() / 2] * took.len())", "Stand.need(took[took.len() - 1] * took.len())")]),
     "stops-only-for-two-ticks": ("still-untold", "all hooks are placed", "where nobody tells who sleeps a stop gets no more time than elsewhere", [
         ("native/stand.c", "atomic_load(&untold) && 2 * needed > usual ? 2 * needed : usual;", "usual;")]),
     "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [

@@ -635,7 +635,7 @@ static void inside_update() {
     });
     while (!inside) Sleep(1);
     SetEvent(r.detach);
-    Sleep(1500);
+    wait_until([&] { return has(r.file(L"progress"), " final_hour_read "); });
     go = true;
     thread.join();
     check(r.wait_done() && r.wait_gone(), "called off in the middle of an update, done and gone");
