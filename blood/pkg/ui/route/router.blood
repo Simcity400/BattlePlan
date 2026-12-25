@@ -303,10 +303,12 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
     if r.is_pressed {
         if r.clicking is .None && hits.click is .Some(p) {
             r.clicking = .Some(p.key)
-            // Where there are fingers a field gets it from the click: a press may be meant to move the page.
-            if p.sense.types && p.sense.drags && !r.has_touch { r.focus(layers, .Some(p.key), mut told) }
+            r.press_field(layers, p, mut told)
         }
-        if r.dragging is .None && hits.drag is .Some(p) { r.dragging = .Some(p.key) }
+        if r.dragging is .None && hits.drag is .Some(p) {
+            r.dragging = .Some(p.key)
+            r.press_field(layers, p, mut told)
+        }
         for event in events { if event is .Button { button, pressed, mods, .. } { if pressed { told.push(.Pressed { key: if r.clicking is .Some(_) { r.clicking } else { r.dragging }, button, at, mods }) } } }
     }
     for i in 0..r.ended.len() {
@@ -348,6 +350,9 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
     let (clicking, dragging) = (r.clicking, r.dragging)
     r.hovered.retain { key => clicking == .Some(key) || dragging == .Some(key) }
 }
+/// A field has the keyboard from the press on, also when the click will go to something else that lies as near. Where there are fingers it
+/// gets it from the click: a press may be meant to move the page.
+fn Router.press_field(mut r: Router, layers: [Layer], p: Place, mut told: Vec<Told>) { if p.sense.types && p.sense.drags && !r.has_touch { r.focus(layers, .Some(p.key), mut told) } }
 fn has_moved(events: [window.input.Event]) -> bool {
     for event in events { if event is .Moved(_) { return true } }
     false
