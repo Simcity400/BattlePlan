@@ -470,8 +470,8 @@ naval.DominanceValues	0x28	0x28	recorder-linux/src/native/game/naval/supremacy.r
 naval.DominanceValues	0x30	0x30	recorder-linux/src/native/game/naval/supremacy.rs:70
 naval.DominanceValues	0x38	0x38	recorder-linux/src/native/game/naval/supremacy.rs:71
 naval.DominanceValues	0x40	0x40	recorder-linux/src/native/game/naval/supremacy.rs:11
-naval.DominanceValues.IN_ENTRY	0x8	0x8	recorder-linux/src/native/game/naval/supremacy.rs:11
-naval.DominanceValues.STRIDE	0x50	0x50	recorder-linux/src/native/game/naval/supremacy.rs:11
+naval.DominanceValues.IN_ENTRY	0x8	0x10	recorder-linux/src/native/game/naval/supremacy.rs:57
+naval.DominanceValues.STRIDE	0x50	0x58	recorder-linux/src/native/game/naval/supremacy.rs:11
 naval.NAVAL_HIT_BYTES	0x48	0x48	recorder-linux/src/native/game/naval/results.rs:290
 naval.NODE_CHILDREN	0x18	0x18	recorder-linux/src/native/game/modifiers.rs:15
 naval.NODE_NAME	0x48	0x48	recorder-linux/src/native/game/modifiers.rs:17
@@ -1457,6 +1457,7 @@ ship.TaskForce	0x5a0	0x5a0	recorder-linux/src/native/game/naval/management.rs:34
 ship.TaskForce	0x608	0x608	recorder-linux/src/native/game/naval/management.rs:31
 ship.TaskForce	0x610	0x610	recorder-linux/src/native/game/naval/movement.rs:24
 ship.TaskForce	0x640	0x648	recorder-linux/src/native/game/naval/details/weapons/doctrine.rs:4
+ship.TaskForce	0x650	0x670	recorder-linux/src/native/game/naval/details/weapons/location.rs:13
 ship.TaskForce	0x658	0x678	recorder-linux/src/native/game/naval/details/weapons/location.rs:13
 ship.TaskForce	0x668	0x688	recorder-linux/src/native/game/naval/movement/eta.rs:114
 ship.TaskForce	0x728	0x738	recorder-linux/src/native/game/naval/movement.rs:25
@@ -1626,6 +1627,7 @@ world.StrategicAir	0x170	0x170	recorder-linux/src/native/game/air/history.rs:207
 world.StrategicAir.FIRST_AIR_SITES	0x10	0x10	recorder-linux/src/native/game/air/raids.rs:232
 world.StrategicAir.SECOND_AIR_SITES	0x28	0x28	recorder-linux/src/native/game/air/raids.rs:233
 world.StrategicRegion	0x58	0x48	recorder-linux/src/native/game/feed.rs:39
+world.StrategicRegionTemplate	0x130	0x128	recorder-linux/src/native/game/naval/details.rs:50
 world.StrategicResourcePool.VALUES	0x8	0x8	recorder-linux/src/native/game/resources.rs:103
 world.StrategicResourcePool.VALUE_STRIDE	0x10	0x10	recorder-linux/src/native/game/resources.rs:103
 world.Theatre	0x48	0x48	engine-native-air/src/command_inputs/owners.rs:308
@@ -1673,6 +1675,7 @@ object	ship.TaskForceMission.FUEL	ship.TaskForce
 object	ship.TaskForceMission.UNDERWAY	ship.TaskForce
 object	ship.TaskForceMission.REPLENISHMENT	ship.TaskForce
 object	ship.TaskForceMission.LOCAL_MODIFIERS	ship.TaskForce
+object	ship.TASK_MINE_EXPOSURE	ship.TaskForce
 object	ship.TaskForceMission.CHARACTER_	ship.CommanderCharacter
 object	parts.NavalMissionInputs.MISSION_	parts.NavalMission
 object	parts.NavalMissionInputs.PRESENCE_WINDOW	parts.NavalMissionInputs
