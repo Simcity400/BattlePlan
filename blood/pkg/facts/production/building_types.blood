@@ -46,9 +46,9 @@ pub fn building_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.
 
 /// The picture of a building: its own special icon, or its place in the strip of icons that the game's production screen shows. Both logs
 /// and lists use it.
-fn building_art(word: str) -> Option<facts.kit.Art> needs { facts.kit.Content } {
+fn building_art(word: str) -> Option<value.Art> needs { facts.kit.Content } {
     let .Ok(.Some(building)) = facts.kit.Content.building(word) else { return .None }
-    if building.special_icon is .Some(sprite) { return .Some(facts.kit.Art.sprite(sprite, word)) }
+    if building.special_icon is .Some(sprite) { return .Some(facts.shared.sprite(sprite, word)) }
     let .Some(frame) = building.icon_frame else { return .None }
     let .Ok(.Some(strip)) = facts.kit.Content.window_icon("production_building_line_entry", "picture") else { return .None }
     if strip.is_empty() { .None } else { .Some(facts.shared.sprite_frame(strip, frame, word)) }

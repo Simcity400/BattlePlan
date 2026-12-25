@@ -445,16 +445,16 @@ pub fn stockpile_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer
     }
     names
 }
-priv fn stock_type_name(tables: facts.kit.Tables, token: u32, tag: Option<str>) -> (value.Value<value.Text>, facts.kit.Art) needs { facts.kit.Content } {
-    if token == 0 { return (known(UNTYPED), facts.kit.Art.equipment_unresolved(UNTYPED, UNTYPED)) }
+priv fn stock_type_name(tables: facts.kit.Tables, token: u32, tag: Option<str>) -> (value.Value<value.Text>, value.Art) needs { facts.kit.Content } {
+    if token == 0 { return (known(UNTYPED), facts.shared.equipment_unresolved(UNTYPED, UNTYPED)) }
     match word_or_why(tables, token) {
         .Ok(.Some(word)) => {
             let name = facts.kit.text_of(word)
             let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { "Equipment" }
             (name, facts.shared.equipment_type(word, tag, short))
         }
-        .Ok(.None) => (unrecorded("This equipment type's name was not recorded"), facts.kit.Art.equipment_unresolved(UNTYPED, "Equipment"))
-        .Err(why) => (unrecorded(why), facts.kit.Art.equipment_unresolved(why, "Equipment"))
+        .Ok(.None) => (unrecorded("This equipment type's name was not recorded"), facts.shared.equipment_unresolved(UNTYPED, "Equipment"))
+        .Err(why) => (unrecorded(why), facts.shared.equipment_unresolved(why, "Equipment"))
     }
 }
 /// Whether the row is that of a type, and the number of its word.

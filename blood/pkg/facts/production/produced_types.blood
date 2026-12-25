@@ -127,7 +127,7 @@ pub fn produced_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.
         let at = row.to_u64() * TYPE_IDS
         let token = number_in(answer.ids[at])
         names.texts[TYPE_TOKEN].push(.Some(known("$token")))
-        let (name, art, category, word): (value.Value<value.Text>, facts.kit.Art, Result<Option<facts.shared.Category>, str>, value.Value<value.Text>) = match answer.ids[at + 1] {
+        let (name, art, category, word): (value.Value<value.Text>, value.Art, Result<Option<facts.shared.Category>, str>, value.Value<value.Text>) = match answer.ids[at + 1] {
             .Word(place) => {
                 let kind: str = answer.words[place.to_u64()].clone()
                 let shown = facts.kit.text_of(kind)
@@ -136,9 +136,9 @@ pub fn produced_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.
             }
             .Said(place) => {
                 let why = answer.sayings[place.to_u64() - 1].reason.text().to_owned()
-                (unrecorded(why), facts.kit.Art.equipment_unresolved(why, "Equipment"), .Err(why.clone()), unrecorded(why))
+                (unrecorded(why), facts.shared.equipment_unresolved(why, "Equipment"), .Err(why.clone()), unrecorded(why))
             }
-            _ => if token == 0 { (known(UNTYPED), facts.kit.Art.equipment_unresolved(UNTYPED, UNTYPED), .Err(UNTYPED), unrecorded(UNTYPED)) } else { (unrecorded(NO_TYPE_WORD), facts.kit.Art.equipment_unresolved(UNTYPED, "Equipment"), .Err(NO_TYPE_WORD), unrecorded(UNTYPED)) }
+            _ => if token == 0 { (known(UNTYPED), facts.shared.equipment_unresolved(UNTYPED, UNTYPED), .Err(UNTYPED), unrecorded(UNTYPED)) } else { (unrecorded(NO_TYPE_WORD), facts.shared.equipment_unresolved(UNTYPED, "Equipment"), .Err(NO_TYPE_WORD), unrecorded(UNTYPED)) }
         }
         names.texts[TYPE_NAME].push(.Some(name))
         names.texts[TYPE_KEY].push(.Some(word))

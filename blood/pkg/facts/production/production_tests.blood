@@ -114,7 +114,7 @@ test "what a country has repaired holds from one change of a rate to the next, a
 
 test "an answer holds on its own side of every change" {
     let held = record.hour.Held.EVER
-    for change in [4, 10, 25, 17] { turns(mut held, 10, change) }
+    for change in [4i32, 10, 25, 17] { turns(mut held, 10, change) }
     assert held == record.hour.Held { from: 10, until: 17 }
 }
 

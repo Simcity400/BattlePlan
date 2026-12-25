@@ -478,7 +478,7 @@ fn part_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.k
 /// Puts in the name, the colour and the picture of a part, and gives its category. A part that belongs to none by its nature has nothing.
 priv fn name_part(tables: facts.kit.Tables, desk: facts.shared.Desk, name: u64, mut names: facts.kit.Names) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
     let number = name & ~MARKS
-    let (text, paint, art, category): (value.Value<value.Text>, u8, Option<facts.kit.Art>, Option<Result<Option<facts.shared.Category>, str>>) = if name & FIXED_MARK != 0 {
+    let (text, paint, art, category): (value.Value<value.Text>, u8, Option<value.Art>, Option<Result<Option<facts.shared.Category>, str>>) = if name & FIXED_MARK != 0 {
         let own: str = FIXED_PARTS[number].name
         (if number == RAILWAY_PART { railway_name() } else if own.starts_with(GAME_HEADING) { facts.kit.text_of(own) } else { known(own) }, FIXED_PARTS[number].paint, .None, if number == SUNK_CONVOYS_PART { convoy_category(tables) } else { .None })
     } else if name & TYPE_MARK != 0 {
