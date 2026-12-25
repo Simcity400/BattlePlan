@@ -70,6 +70,8 @@ struct State {
     /// Encoders for the copies of kept lists, which are in [[Gear.encoders]] as well.
     idle_keepers: Vec<u32> = []
     kept: Table<KeptList> = Table {}
+    /// See [[bgpu_hal.Device.runs_at_once]].
+    copies_run_at_once: bool = false
     in_kept: KeptNames = KeptNames {}
     /// Some of them will never run again, and still have what they needed.
     has_dead_kept: bool = false

@@ -3,6 +3,8 @@
 /// the card in front of it, as in every picture of the app. Every word is looked up beforehand, so that only calls of the library are
 /// inside the clock. Z5_ONLY=NAME leaves out all rows but one, and Z5_COLD=1 empties the processor's caches before each picture.
 ///
+/// `card` tells the card's own time for the same frames, by its own clock, in microseconds.
+///
 /// `z5 again PICTURES LISTS FOLDER ..` draws each frame so many times on two sets of objects while its numbers change: anew, and with
 /// lists that are kept, of which others are recorded anew from picture to picture. All that both draw must be equal, byte by byte. `sums` tells
 /// what each held, so that two libraries can be compared as well. With 0 LISTS nothing is kept, and both are recorded anew in one list.
@@ -186,6 +188,35 @@ priv fn timed(mut card: wgpu.Card, made: Made, passes: Vec<ReadyPass>, rounds: u
     spent
 }
 
+/// Microseconds from before the frame until behind it, the middle of `rounds` pictures. The frame lies in `lists` lists, or in one that is
+/// recorded anew each time.
+priv fn on_card(mut card: wgpu.Card, made: Made, passes: Vec<ReadyPass>, rounds: u64, lists: u64) -> str needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let set = card.new_queries(.Timestamp, 2)?
+    defer set.release()
+    let answers = card.new_buffer(wgpu.BufferAsk { size: 256, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC })?
+    defer answers.release()
+    let all = Stretches.new(made, card, if lists == 0 { [] } else { passes.clone() }, std.num.max(lists, 1))?
+    defer Stretches.release(move all)
+    let (work, times): (Vec<wgpu.CommandBuffer>, Vec<u64>) = (Vec.new_linear(), [])
+    defer work.drain_with(|move commands: wgpu.CommandBuffer| { commands.discard() })
+    for _ in 0..rounds {
+        let first = card.encoder()
+        first.time(set, 0)
+        work.push_linear(first.finish()?)
+        if lists == 0 { work.push_linear(made.recorded(card, passes, 0, passes.len()).finish()?) } else { for at in 0..all.kept.len_linear() { all.add(made, card, passes, at, mut work)? } }
+        let last = card.encoder()
+        last.time(set, 1)
+        last.resolve(set, 0, 2, answers, 0)
+        work.push_linear(last.finish()?)
+        let _ = card.send(mut work)?
+        let clock = card.read_buffer(answers, 16)?
+        times.push(std.bytes.load_u64_le(clock, 8).saturating_sub(std.bytes.load_u64_le(clock, 0)))
+    }
+    times.sort()
+    let tenths = (times[times.len() / 2].to_f64() * card.tick().to_f64() / 100.0).to_u64()
+    "${tenths / 10}.${tenths % 10}"
+}
+
 priv fn told(mut spent: Spent, rounds: u64) -> str { "record ${middle_k(mut spent.record)} finish ${middle_k(mut spent.finish)} send ${middle_k(mut spent.send)} heap ${spent.heap / rounds}" }
 
 priv fn number(word: str) -> u64 fails { UnknownWord } { std.num.parse_u64(word) catch { _ => fail UnknownWord { word: word.clone() } } }
@@ -214,6 +245,12 @@ fn times(mut card: wgpu.Card, args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.
             let none: Vec<Mover> = []
             let spent = timed(mut card, made, passes, rounds, count, if moved { movers.clone() } else { none }, mut ballast)?
             std.sys.Stdio.write_out("$name ${args[at]} $shape ${told(mut spent, rounds)}\n")?
+        }
+        if card.has(wgpu.Feature.TIMES) && (only.is_empty() || only == "card") {
+            let turns: Vec<str> = []
+            // In turn, because the card's clock follows its load.
+            for _ in 0..3u64 { for count in [0u64, 1, lists] { turns.push("$count: ${on_card(mut card, made, passes, rounds, count)?}") } }
+            std.sys.Stdio.write_out("card ${args[at]} ${std.text.join(turns, ", ")}\n")?
         }
     }
     true

@@ -17,8 +17,8 @@ pub enum Finished { Once(CommandBufferId), Kept(KeptId) }
 priv const NO_LIST: u32 = 0xFFFF_FFFF
 @inline fn Lent.is_one(l: Lent) -> bool { l.list != NO_LIST }
 
-/// The calls of a list as the driver has them. The GPU must not have the same ones twice at a time, so there are as many copies as were
-/// ever under way at once.
+/// The calls of a list as the driver has them. Where the GPU must not have the same ones twice at a time there are as many copies as were
+/// ever under way at once, and otherwise there is one.
 struct KeptCopy {
     /// The encoder that made it, by its place in [[Gear.encoders]].
     keeper: u32
@@ -26,9 +26,10 @@ struct KeptCopy {
     extras: Vec<u64>
     /// The command buffer that stands for it, by its place in [[State.command_buffers]].
     name: u32
-    /// Somebody has it and has not submitted it yet.
-    is_lent: bool = false
-    /// The submission it is in, or 0.
+    /// How many have it and have not submitted it yet.
+    lent: u32 = 0
+    /// How many submissions that may not have finished it is in, and which is the last that it was in.
+    runs: u32 = 0
     runs_in: u64 = 0
 }
 
@@ -260,13 +261,13 @@ fn end_copy(mut s: State, mut g: Gear, i: u32, move a: AwayKeeper, failed: Optio
 /// Whoever gets a copy holds the list until it has run or is given back.
 priv fn State.lend_copy(mut s: State, i: u32, copy: u32) {
     s.kept.hold(i)
-    s.kept.items[i.to_u64()].copies[copy.to_u64()].is_lent = true
+    s.kept.items[i.to_u64()].copies[copy.to_u64()].lent += 1
 }
 
-/// A copy that nobody has and the GPU is through with.
-priv fn State.free_copy(s: State, i: u32) -> Option<u32> {
-    let copies = s.kept.items[i.to_u64()].copies
-    for c in 0..copies.len() { if !copies[c].is_lent && copies[c].runs_in == 0 { return .Some(c.to_u32()) } }
+/// A copy that can be lent now.
+@inline priv fn State.free_copy(s: State, i: u32) -> Option<u32> {
+    let k = i.to_u64()
+    for c in 0..s.kept.items[k].copies.len() { if s.copies_run_at_once || s.kept.items[k].copies[c].lent + s.kept.items[k].copies[c].runs == 0 { return .Some(c.to_u32()) } }
     .None
 }
 
@@ -326,8 +327,8 @@ pub fn Device.take_back(d: Device, id: CommandBufferId) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
         let .Some(i) = l.state[0].command_buffers.find(id.at, l.state[0].facts.tag, l.state[0].clock.now) else { return }
         let one = l.state[0].command_buffers.items[i.to_u64()].kept
-        if !one.is_one() || !l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].is_lent { return }
-        l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].is_lent = false
+        if !one.is_one() || l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].lent == 0 { return }
+        l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].lent -= 1
         l.state[0].let_go_of_kept(mut l.gear[0], one.list)
     })
 }
@@ -413,8 +414,8 @@ fn bury_dead(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
 /// Takes a copy to submit it. It is not lent any more, whatever comes of it.
 fn take_lent(mut s: State, mut g: Gear, one: Lent) needs { bgpu_hal.Gpu } fails { QueueSubmitError } {
     let k = one.list.to_u64()
-    if !s.kept.items[k].copies[one.copy.to_u64()].is_lent { fail QueueSubmitError.CommandEncoder(.State(.Submitted)) }
-    s.kept.items[k].copies[one.copy.to_u64()].is_lent = false
+    if s.kept.items[k].copies[one.copy.to_u64()].lent == 0 { fail QueueSubmitError.CommandEncoder(.State(.Submitted)) }
+    s.kept.items[k].copies[one.copy.to_u64()].lent -= 1
     if !s.kept.items[k].is_dead { return }
     // What was only released is still there.
     if s.why_not_ready(s.kept.items[k].held) is .Some(e) {
@@ -429,6 +430,7 @@ fn State.run_of_copy(mut s: State, one: Lent, index: u64) -> Run {
     let k = one.list.to_u64()
     r.kept = one
     r.list.push(s.kept.items[k].copies[one.copy.to_u64()].raw)
+    s.kept.items[k].copies[one.copy.to_u64()].runs += 1
     s.kept.items[k].copies[one.copy.to_u64()].runs_in = index
     if s.kept.items[k].is_dead {
         let held = std.mem.replace(mut s.kept.items[k].held, Held {})
@@ -440,7 +442,7 @@ fn State.run_of_copy(mut s: State, one: Lent, index: u64) -> Run {
 
 /// The copy has run, or never will.
 fn State.end_run_of_copy(mut s: State, mut g: Gear, one: Lent) needs { bgpu_hal.Gpu } {
-    s.kept.items[one.list.to_u64()].copies[one.copy.to_u64()].runs_in = 0
+    s.kept.items[one.list.to_u64()].copies[one.copy.to_u64()].runs -= 1
     s.let_go_of_kept(mut g, one.list)
 }
 

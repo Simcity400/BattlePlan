@@ -49,7 +49,8 @@ priv fn draws_of(calls: Vec<str>) -> Vec<str> {
             for i in 0..keys.len() { if key == "begin" || keys[i] == "viewport" || keys[i] == "scissor" { values[i] = "" } }
         }
         if key == "draw" {
-            out.push("${std.text.join(values, "; ")}; $call")
+            // Without the name of the encoder, which is another one for a kept list.
+            out.push("${std.text.join(values, "; ")}; ${std.text.join([words[i].clone() for i in 1..words.len()], " ")}")
             continue
         }
         if key == "group" || key == "vertex" { key = "$key ${words[2]}" }
@@ -81,7 +82,8 @@ test "every copy of a kept list sets all that a draw needs, as the same commands
         let second = draws_of(d.take_hal_calls())
         let one = d.lend(list)
         let nothing = d.take_hal_calls()
-        // The first copy is still out, so this one is made.
+        // One copy is as good for several runs at once, unless the back end cannot do that: then there is another one.
+        std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].copies_run_at_once = false })
         let other = d.lend(list)
         let third = draws_of(d.take_hal_calls())
         let sent = d.submit([one ?? CommandBufferId {}, other ?? CommandBufferId {}, anew])

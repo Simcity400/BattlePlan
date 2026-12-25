@@ -187,8 +187,10 @@ fn spots_of(seed: u64, n: u64) -> Vec<u8> {
 struct Act { kind: u64, to: u64, from: u64, spot: u64, loads: bool, drops: bool }
 const KINDS: u64 = 16
 
-/// List number `list`: one to five things. Only with an odd seed do some of them throw their picture away.
-fn acts_of(seed: u64, list: u64) -> Vec<Act> {
+fn all_kinds() -> Vec<u64> { [kind for kind in 0..KINDS] }
+
+/// List number `list`: one to five things of these kinds. Only with an odd seed do some of them throw their picture away.
+fn acts_of(seed: u64, list: u64, kinds: Vec<u64>) -> Vec<Act> {
     let acts: Vec<Act> = []
     for i in 0..1 + chance(seed, list, 1000) % 5 {
         let place = list << 8 | i
@@ -196,7 +198,7 @@ fn acts_of(seed: u64, list: u64) -> Vec<Act> {
         let from = chance(seed, place, 2) % (STORED + 1)
         // A pass may read one part of a picture and draw on another, but not the same.
         if from == to { from = SMALL }
-        acts.push(Act { kind: chance(seed, place, 0) % KINDS, to, from, spot: chance(seed, place, 3) % SPOTS, loads: chance(seed, place, 4) % 3 != 0, drops: seed % 2 == 1 && chance(seed, place, 5) % 6 == 0 })
+        acts.push(Act { kind: kinds[chance(seed, place, 0) % kinds.len()], to, from, spot: chance(seed, place, 3) % SPOTS, loads: chance(seed, place, 4) % 3 != 0, drops: seed % 2 == 1 && chance(seed, place, 5) % 6 == 0 })
     }
     acts
 }

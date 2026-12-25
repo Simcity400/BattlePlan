@@ -68,7 +68,7 @@ priv fn list_undrawn(folder: str, scene: Scene) needs { std.sys.Stdio, std.sys.F
 
 priv fn run(args: Vec<str>) -> bool needs { sys.process.Native, shade.Compiling, CMath, Windows, wgpu.Gpu, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { UnknownWord, wgpu.CardFault, shade.ShaderFault, std.sys.IoError, std.Malformed, std.json.Bad, NoDefine, BadFile, NotFound, CopiesUnported } {
     if args[0] == "shaders" { return shaders(args[1], args[2], args[3])? }
-    let card = wgpu.Card.open(ask())?
+    let card = wgpu.Card.open(wgpu.CardAsk { timed: args[0] == "times", ..ask() })?
     defer wgpu.Card.close(move card)
     std.sys.Stdio.write_out("wgpu ${wgpu.version()} on ${card.about.name}\n")?
     match args[0] {

@@ -64,9 +64,10 @@ priv fn new_state(mut g: Gear, move facts: Facts) -> State needs { bgpu_hal.Gpu,
     let fence = g.hal.create_fence()?
     let buffer_uses = DeviceBufferTracker.new(facts.ordered_buffer_uses)
     buffer_uses.has_states = g.hal.backend() is .Dx12
+    let at_once = g.hal.runs_at_once()
     let texture_uses = DeviceTextureTracker.new(facts.ordered_texture_uses)
     State {
-        facts: move facts, fence, pending: Pending { run: Run { held: [Held {}] } }, internals: Internals {}, buffer_uses: move buffer_uses, texture_uses: move texture_uses,
+        facts: move facts, fence, pending: Pending { run: Run { held: [Held {}] } }, internals: Internals {}, buffer_uses: move buffer_uses, texture_uses: move texture_uses, copies_run_at_once: at_once,
     }
 }
 
