@@ -78,7 +78,7 @@ fn ArtBench.why_idle(bench: ArtBench) -> Option<str> needs { wgpu.Gpu } {
 fn texture_bytes(texture: content.image.Texture) -> u64 {
     let sum: u64 = 0
     if texture.mips.is_empty() { return 0 }
-    for level in texture.mips[0] { sum += level.data.len() }
+    for level in texture.mips[0] { sum += level.bytes }
     if texture.format is .B5G6R5 | .B5G5R5A1 { sum * 8 } else { sum }
 }
 
@@ -101,9 +101,9 @@ fn name_of_texture(texture: content.image.Texture) -> Name {
         let own: Vec<u8> = []
         own.push_u32_le(level.width)
         own.push_u32_le(level.height)
-        own.push_u64_le(level.data.len())
+        own.push_u64_le(level.bytes)
         hash.update(own)
-        hash.update(level.data)
+        hash.update(texture.texels(level))
     } }
     Name.of(hash.finish())
 }
@@ -146,7 +146,7 @@ priv fn new_upload(card: wgpu.Card, name: Name, texture: content.image.Texture, 
         let (across, down) = (blocks_along(level.width, side), blocks_along(level.height, side))
         if across == 0 || down == 0 { continue }
         let (to, size) = (wgpu.Texels { texture: own, mip }, wgpu.Extent { width: across * side, height: down * side })
-        if is_spread { card.write_texture(to, spread(texture.format, level.data), across * 16, down, size)? } else { card.write_texture(to, level.data, across * unit.to_u32(), down, size)? }
+        if is_spread { card.write_texture(to, spread(texture.format, texture.texels(level)), across * 16, down, size)? } else { card.write_texture(to, texture.texels(level), across * unit.to_u32(), down, size)? }
     }
     let view = card.new_view(own, wgpu.ViewAsk { format, mips })?
     ArtUpload { name, texture: own, view, format, bytes: texture_bytes(texture), used }
@@ -274,12 +274,13 @@ fn put_blocks(draw: ArtDraw, blocks: Vec<PassBlock>, mut bytes: Vec<u8>) -> Vec<
 
 /// Puts the corners behind `bytes` as the vertex stage takes them, and answers where they begin and how long they are.
 fn put_corners(inputs: Vec<VertexInput>, corners: [[f32; 5]; 4], mut bytes: Vec<u8>) -> (u64, u64) fails { ShaderFault } {
-    let written: Vec<u8> = []
-    for corner in corners { for value in corner { written.push_u32_le(value.to_bits()) } }
+    let (written, packed): (Vec<u32>, Vec<u32>) = ([], [])
+    for corner in corners { for value in corner { written.push(value.to_bits()) } }
     start_anew(mut bytes)
     let at = bytes.len()
     let packing = Packing.of(.Sprite, inputs)?
-    packing.put(written, 20, 4, mut bytes)?
+    packing.put(written, 5, 4, .None, mut packed)?
+    for word in packed { bytes.push_u32_le(word) }
     // A stage that takes nothing has a stream all the same.
     if bytes.len() == at { for _ in 0u64..16 { bytes.push(0) } }
     (at, bytes.len() - at)

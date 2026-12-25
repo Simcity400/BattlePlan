@@ -39,7 +39,7 @@ priv fn drawn_beside_the_frames(artwork: Artwork, card: wgpu.Card, store: Store,
 }
 
 priv fn painted(format: content.image.TextureFormat, move data: Vec<u8>) -> content.image.Texture {
-    content.image.Texture { format, width: 4, height: 4, faces: 1, mips: [[content.image.MipLevel { width: 4, height: 4, data }]] }
+    content.image.Texture { format, width: 4, height: 4, faces: 1, mips: [[content.image.MipLevel { width: 4, height: 4, at: 0, bytes: data.len() }]], data }
 }
 
 test "shaders are kept by what the files make of them" {
@@ -141,9 +141,9 @@ test "a picture is known by its texels, its form and its size" {
     let name = name_of_texture(own)
     assert name == name_of_texture(own.clone())
     let other = own.clone()
-    other.mips[0][0].data[63] = 8
+    other.data[63] = 8
     let longer = own.clone()
-    longer.mips[0].push(content.image.MipLevel { width: 2, height: 2, data: Vec.filled(16, 7u8) })
+    longer.mips[0].push(content.image.MipLevel { width: 2, height: 2, at: 48, bytes: 16 })
     for changed in [other, longer, content.image.Texture { format: .Bc3, ..own.clone() }, content.image.Texture { width: 8, height: 2, ..own }] { assert name_of_texture(changed) != name }
     assert name_of_texture(painted(.Bc7 { srgb: true }, [])) != name_of_texture(painted(.Bc7 { srgb: false }, []))
 }
