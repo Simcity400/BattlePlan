@@ -378,15 +378,15 @@
   "by": "a folder like map-world, with common::map::Variant { install_backed: true, .. }"
  },
  "map-world-guns-theatres": {
-  "by": "a folder like map-world: common::map::world_with(DIR/map.battleplan, adding TableId::RailwayGunCounterInputs on province 1 with RAILWAY_GUN_HEADER_SINGLE localisation and TableId::FactionTheatres with one theatre on strategic region 1 and FACTION_PING_WINDOW sprite), its installation as DIR/game and DIR/user"
+  "by": "a folder like map-world (see blood/e2e/README.md): RailwayGunCounterInputs ('Zed Cannon', owner 701, province 1, appended to ProvinceUnitOrder.mixed) + FactionMembers (701) + FactionTheatres ('Zed Theatre', region [1], absent commander) + faction_ping_map_icon GUI/emblem and localisations, with DIR/game and DIR/user"
  },
  "map-world-icons": {
-  "by": "a folder like map-world: common::map::world_with(DIR/map.battleplan, adding BuildingRow entries and building definitions for naval headquarter, special project facility, rocket site, gun emplacement, radar station and strategic location on land provinces 1..=3 plus a TableId::NavalResults row on sea province 4), its installation as DIR/game and DIR/user"
+  "by": "a folder like map-world (see blood/e2e/README.md): defines cutoffs at 1000 plus naval headquarter (dlc_mask 0x8000), facility (FacilityMapFlags), rocket site & gun emplacement (AirBases kinds 1 & 2), radar (RadarCoverage), strategic location (StateCores), and naval result (NavalResults + NavalResultCountries on sea province 4), with GUI/sprites in DIR/game and DIR/user"
  },
  "map-world-strikes": {
-  "by": "a folder like map-world: common::map::world_with(DIR/map.battleplan, adding TableId::NuclearStrikes (nuke_type 0 on province 1 at hour 1), TableId::MapEvents (MapEventFamily::CriticalShoreBombardment on province 2 at hour 1), and a missile flight impact (Effect::MissileExplosion on province 3 at hour 1) with visible entity models for nuke_entity, missile_explosion_entity_small and missile_explosion_entity in DIR/game), its installation as DIR/game and DIR/user"
+  "by": "a folder like map-world (see blood/e2e/README.md): DRAW_MAP_OBJECTS_CUTOFF = 1000, animated nuke_entity / missile_explosion_entity_small / missile_explosion_entity models, NuclearStrikes (province 1, hour 1), MapEvents CriticalShoreBombardment (province 2, hour 1, sequence 1 -> next_sequence 2), and simulated missile launch impacting province 3 at hour 1, with DIR/game and DIR/user"
  },
  "clean-metrics": {
-  "by": "25 made-up hours (0..=24) on branch 1 using test_fixtures::records with every unpopulated table set to TableView::NotRecorded { reason: None } instead of TableView::Unavailable so dev metrics exits 0 with failures == {}"
+  "by": "a recording (see blood/e2e/README.md): 25 made-up hours (0..=24) on branch 1 via test_fixtures::records with every unpopulated table set to TableView::NotRecorded { reason: None } so dev metrics exits 0 with failures == {}"
  }
 }
