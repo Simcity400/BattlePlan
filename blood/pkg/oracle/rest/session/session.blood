@@ -76,3 +76,14 @@ priv fn note_aggregates(captured: oracle.Captured, mut report: oracle.Report) fa
     for at in 0..rows.len() { if rows[at].country_slot.to_u64() != at { fail oracle.invalid("captured threat aggregates are not a dense slot sequence") } }
     report.limitation("the per-country threat cache is rebuilt by the game and is never serialized; its slots are compared against no save value", "ThreatCountryAggregates: ${rows.len()} decoded rows, zero save comparisons")
 }
+
+test "a country that is not above zero is nobody" {
+    let countries = oracle.Countries.of([(3, "GER")])
+    let report = oracle.Report.new(.None)
+    compare_tag(3, .Some(b"GER".to_vec()), countries, "x", mut report)?
+    compare_tag(0xffff_ffff, .None, countries, "x", mut report)?
+    assert report.differences.is_empty()
+    compare_tag(3, .None, countries, "x", mut report)?
+    assert report.differences == ["x: replay \"GER\", save \"<none>\""]
+    assert (try compare_tag(4, .None, countries, "x", mut report)) is .Err(refused) && refused.why == "unresolved country reference 4"
+}

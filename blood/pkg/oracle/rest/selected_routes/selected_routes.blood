@@ -110,3 +110,20 @@ priv fn compare_enemies(captured: oracle.Captured, mut report: oracle.Report) fa
         )
     }
 }
+
+test "only the lowest province of an area has its node" {
+    let labels: std.BTreeMap<u32, (u32, u32)> = std.BTreeMap.new()
+    labels.insert(5, (5, 5))
+    labels.insert(6, (5, 5))
+    labels.insert(8, (8, 8))
+    let row: record.tables.domains.world.ProvinceRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.id = 5
+    row.area_node = .Value(.Some(record.tables.base.ControllerAreaNode { first_land: .Some(6), neighbours: .Some([8]) }))
+    let report = oracle.Report.new(.None)
+    assert has_node(row, 5, labels, .Err("x"), mut report) && report.differences.is_empty()
+    row.area_node = .Value(.Some(record.tables.base.ControllerAreaNode { first_land: .Some(8), neighbours: .Some([6]) }))
+    assert has_node(row, 5, labels, .Err("x"), mut report)
+    assert report.differences == ["Provinces 5.area_node.first_land: replay 8, save \"a member province of the area\"", "Provinces 5.area_node.neighbours[0]: replay 6, save \"another controller area's label\""]
+    row.id = 6
+    assert !has_node(row, 5, labels, .Err("x"), mut report) && report.differences.len() == 3
+}

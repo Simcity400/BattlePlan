@@ -36,3 +36,19 @@ priv fn compare_target(row: record.tables.domains.politics.GlobalSavedEventTarge
     let nothing: Vec<str> = []
     report.check({ => "$label.unknown_fields" }, nothing, [content.escape_ascii(key) for key in saved.extra_keys])
 }
+
+test "a target is held against the save field by field" {
+    let countries = oracle.Countries.of([(3, "GER")])
+    let row: record.tables.domains.politics.GlobalSavedEventTargetRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.name = b"front".to_vec()
+    row.country = 3
+    let saved = content.save.saved_event_targets.Target { name: b"front".to_vec(), state: 0, country: .Some(b"GER".to_vec()), character: 0, present: 0, extra_keys: [] }
+    let report = oracle.Report.new(.None)
+    compare_target(row, saved, countries, mut report)?
+    // Name, state, country, character, the region, and the fields that nobody knows.
+    assert report.differences.is_empty() && report.scalar_checks == 6
+    row.live = record.tables.domains.politics.GlobalSavedEventTargetRow.UNSAVED_NAME
+    row.country = -1
+    compare_target(row, saved, countries, mut report)?
+    assert report.differences == ["saved_event_target[0].name: replay \"\", save \"front\"", "saved_event_target[0].country: replay None, save Some(\"GER\")"]
+}

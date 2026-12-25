@@ -150,3 +150,28 @@ priv fn compare_speeds(captured: oracle.Captured, read: Result<Vec<record.tables
         "OwnerTransportSpeeds runtime speeds"
     )
 }
+
+test "an empty name is left out of the save" {
+    let row: record.tables.domains.presentation.RailwayGunCounterInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    let report = oracle.Report.new(.None)
+    row.name = .Value(.Some([]))
+    compare_name(row, .None, "x", mut report)
+    row.name = .NotRecorded
+    compare_name(row, .Some(b"Gustav".to_vec()), "x", mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    row.name = .Value(.None)
+    compare_name(row, .None, "x", mut report)
+    row.name = .Value(.Some(b"Dora".to_vec()))
+    compare_name(row, .None, "x", mut report)
+    assert report.differences == ["x: guarded read or name arena refusal: replay \"unavailable\", save None", "x: replay Some([68, 111, 114, 97]), save None"]
+}
+test "a packet of another hour is not looked into" {
+    let row: record.tables.domains.presentation.RailwayGunCounterInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.gun = 7
+    row.fresh = .Value(.Some(record.tables.domains.presentation.FreshRailwayCounterEta { sample_hour: .Stamped(4), maximum_speed: .None, land_supply_factor: .Some(1), orders_group: .Some(2) }))
+    let report = oracle.Report.new(.None)
+    compare_fresh(5, .Ok([row.clone()]), mut report)?
+    assert report.differences == ["RailwayGunCounterInputs 7.fresh.sample_hour: replay Stamped(4), save 5"]
+    compare_fresh(4, .Ok([row]), mut report)?
+    assert report.differences.len() == 2 && report.differences[1] == "RailwayGunCounterInputs 7.fresh.maximum_speed: replay \"unavailable\", save \"required land getter operand\""
+}
