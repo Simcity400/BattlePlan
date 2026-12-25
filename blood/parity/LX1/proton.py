@@ -18,10 +18,13 @@ KEPT = PREFIX / "lx1-environment.json"
 
 
 def learn():
-    """Lets the script make the prefix, and keeps the environment it would start a program with."""
+    """Lets the script make the prefix, which only its word `run` does (it answers with an error, for there is no Steam here), and keeps the environment it would start a program with."""
     (PREFIX / "steam").mkdir(parents=True, exist_ok=True)
     os.environ.update(STEAM_COMPAT_DATA_PATH=str(PREFIX), STEAM_COMPAT_CLIENT_INSTALL_PATH=str(PREFIX / "steam"), SteamAppId="0", SteamGameId="0", WINEDEBUG="-all")
     os.environ.pop("DISPLAY", None)
+    subprocess.run([sys.executable, str(PROTON / "proton"), "run", "cmd", "/c", "exit"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not (PREFIX / "pfx" / "drive_c" / "windows" / "system32" / "kernel32.dll").exists():
+        sys.exit("Proton made no prefix")
     before, real = dict(os.environ), subprocess.call
 
     def call(command, **more):

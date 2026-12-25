@@ -1,0 +1,46 @@
+commit     be4614f3c1 on blood/LX1 for all that ships; after it only the test game, the controls, the experiments and texts changed. blood/Z4 and blood/K2 merged in at 295656d523
+reference  none in Rust: Z4's made-up game knows every value and call. Beside it today's way of stopping the game's threads, rebuilt from hook.rs
+compiler   PATCHED=1; the DLLs that are judged come from an empty store (FRESH=1) and are, byte for byte, those that were played under Proton and Wine 9
+reader     nobody has read it yet
+
+PLAYED, the same DLL and the same game
+  Proton 10.0-4b (WSL)   104 scenarios: 1385 PASS, 0 FAIL, 8 not run there by name.  With a full processor 5: 91 PASS, 9 FAIL (below)
+    with K2's crew       104 scenarios: 1379 PASS, 3 FAIL, all of one that couldn't start its helper program (Proton's CreateProcess, error 731, once in some 2,000 starts)
+    the DLL that ships   refuses a program that isn't the game, and leaves: 5 PASS, 0 FAIL
+    every kind of hook   194 PASS, 0 FAIL, 1 not run (the Rust taps, for want of rustc there), and the throw without unwind data ends the program as it must
+  Wine 9 (Boat)          109 scenarios, 105 of them without a failure: `still-late` once and three of those with a full processor (below)
+    with K2's crew       104 scenarios, 100 without a failure: still-late, times (below); witness-reading, 3 of 7, the race of the test that K2.done describes (the thread that writes the status is
+                         refused memory before the reader is); repeat, not at the end of its 100 comings and goings after 270 and after 520 s. It doesn't hang: the one that was cut off had
+                         come to `done` after 14 s, with three stops let go and four to five seconds between two tries. Without the crew it passed three times of three, in 130 to 216 s
+  Windows                109 scenarios: 1514 PASS, 1 FAIL; 23 of them with an old processor's DLL, with freed memory overwritten and with guard pages: 1027 PASS, 2 FAIL
+    Two of the three are `still-untold`: it pretends that nobody tells who sleeps, and its silence was shorter than the stop it then allows. Repaired, 3 of 3 pass. The third is `crowded`,
+    once: "ready, with batches proven, done and gone". It doesn't come back in 24 runs, 8 with the collector before this unit and 16 with this one, and says from now on which of the four it was.
+    A round before, with DLLs from a kept store: 109 scenarios in all four variants, 6060 PASS, 0 FAIL
+    every kind of hook     400 PASS, 0 FAIL, and its 5 controls
+
+STILL FAILS, AND WHAT THE USER LOSES
+  A full computer, Proton and Wine: still-full, still-limited, still-gate. Nobody can be raised there. When a recording begins the game may stand for up to 1.4 s at a time and 4.3 s in
+    all, when it ends for 0.1 to 0.3 s; beginning takes 6 to 80 s. While it runs a thread of the game may wait 0.2 to 0.35 s at the gate. On a computer that isn't full: 0.12 s, once.
+  still-reading-limited: its job doesn't limit priorities there, so there is nothing to show.
+  Wine 9 on a busy machine: still-late (the hooks need more than a minute to go), times (the recorder's idle event goes through the wineserver, 0.4 to 0.8 ms an hour of the game).
+  Not run there by name: still-asleep, still-queued, the second half of cores, the lock in blocked, the last call in quit-reading, the comparison with today's app (no program there).
+
+WRONG VALUES: 15 mechanisms broken, each found by the scenario named beforehand
+  of this unit   trusts-the-flush, writers-dont-fence, fences-too-late (1 to 39 torn values in 1,500 captures; none in 12 runs of the right DLL), takes-the-answer-the-wrong-way,
+                 says-nothing-of-the-fence, counts-no-cores, asks-the-longest, stops-only-for-two-ticks, gives-up-after-a-time
+  of Z4, again   no-look-at-writers, no-look-at-code, keeps-the-gate-shut, leaves-them-standing, takes-everyone-for-asleep, never-lets-go: all six
+  The first form of `cold-unfelt` did not see the first three: a reader that has to wake up comes after the stores are through. Now the game's own thread reads at once.
+  All 124 controls find their place in the sources; `stops-again-at-once` had lost it through this unit, was mended, and is found again.
+
+tests: 146 of 146 in pkg/collector and pkg/engine/memory on Boat: with an empty store, PATCHED=1, --guard, BLOOD_RT_SCRUB=1. check clean, lint gives advice only, no new comment.
+
+COST
+  A stop with 95 threads, ours : today's way, middle of 30:  Proton 1 hook 123.5 : 130.7 ms, 8 hooks 122.6 : 130.6, 170 hooks 123.7 : 124.9 (0.94 to 0.99).
+    Windows on a full computer 0.77 : 1.25 ms, 0.86 : 1.72, 0.79 : 1.56 (0.31 to 0.67 in two variants). Why not ten times under Proton: nobody tells who sleeps, so each thread is stopped, asked and
+    started, and each of these goes to the wineserver and back. Today's way does the same.
+  A hooked call, now : before this unit, ns, middle of five rounds in turn. There is no Rust answer: today's collector runs in nothing but the game.
+    Wine 9 on Boat, one thread   an event 98 : 98, a marked row 40 : 31, a change with an event 112 : 106, a batch 10.6 : 7.0      (with the fence)
+    Proton, one thread           an event 87 : 84, a marked row 30 : 27, a change with an event 86 : 86, a batch 7.4 : 5.4         (with the fence)
+    Windows, one thread          an event 56 : 59, a marked row 29 : 29, a change with an event 87 : 85, a batch 7.1 : 6.5       (without)
+  At the gate of a full Windows computer, three rounds of 30 s in turn: more than 20 ms 12 times in 1,567 hours now, 2 times in 326 hours before; 48 and 21 ms at the longest. More hours
+    fit in because the crew has 7 threads to raise and not 14.

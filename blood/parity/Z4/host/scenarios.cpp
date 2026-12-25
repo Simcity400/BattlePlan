@@ -570,7 +570,7 @@ static void crowded() {
         std::vector<std::thread> batchers;
         Crowd crowd(2);
         Player player;
-        left &= r.attach();
+        bool ready = r.attach();
         for (uint32_t t = 0; t < 3; t++) batchers.emplace_back([&, t] {
             std::minstd_rand dice(t + 1);
             auto pause = [&](uint32_t most) { for (uint32_t i = dice() % most; i; i--) YieldProcessor(); };
@@ -582,7 +582,9 @@ static void crowded() {
             }
         });
         Sleep(20 + (DWORD)(random() % 100));
-        left &= r.leave() && has(r.status(), "\"batch_publication\":\"proven\"");
+        bool gone = r.leave(), proven = has(r.status(), "\"batch_publication\":\"proven\"");
+        if (!ready || !gone || !proven) printf("INFO round %d: ready %d, gone %d, batches proven %d\n%s\n", round, ready, gone, proven, r.file(L"progress").c_str());
+        left &= ready && gone && proven;
         stop = true;
         for (auto &t : batchers) t.join();
         crowd.end();

@@ -225,7 +225,7 @@ CONTROLS = {
     "keeps-them-raised": ("still-full", "each thread has its own priority again", "whoever was raised to answer stays raised", [
         ("native/stand.c", "        if (atomic_load(&held[i].raised)) SetThreadPriority(thread, held[i].own);\n", "")]),
     "stops-again-at-once": ("busy-family", "the game loses no more than a hundredth of its time", "a try that failed is made again after a millisecond", [
-        ("hookup.blood", "RUNS_FOR_EACH_STOP / 1000 + 1)", "RUNS_FOR_EACH_STOP / 1_000_000_000 + 1)")]),
+        ("hookup.blood", "RUNS_FOR_EACH_STOP / 1000 + 1,", "RUNS_FOR_EACH_STOP / 1_000_000_000 + 1,")]),
     "looks-at-every-stack": ("still-asleep", "who sleeps needn't say where he stands", "who sleeps has to say where he stands before the hooks count", [
         ("unseen.blood", "    if sleeps_elsewhere(thread, w, crowd) { return", "    if sleeps_elsewhere(thread, w, crowd) && w.ours.begin == 0 { return")]),
     "forgets-who-sleeps-inside": ("straggler", "its half-done change was never read", "a sleeping thread is in no hooked function, whatever its stack says", [

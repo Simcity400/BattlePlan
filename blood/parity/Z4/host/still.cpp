@@ -323,8 +323,7 @@ static void left_asleep() {
     check_game();
 }
 constexpr LONG NOT_IMPLEMENTED = (LONG)0xc0000002;
-constexpr DWORD A_QUESTION_MS = 2;
-static const DWORD LONG_SILENCE_MS = longer_than_a_stop(700);
+constexpr DWORD A_QUESTION_MS = 2, LONG_SILENCE_MS = 4000;
 static LONG NTAPI untold_question(HANDLE thread, int what, void *out, ULONG size, ULONG *written) { return what == SCHEDULED ? NOT_IMPLEMENTED : real_question(thread, what, out, size, written); }
 static BOOL WINAPI untold_cycles(HANDLE, ULONG64 *) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 static std::atomic<DWORD> slowest;
