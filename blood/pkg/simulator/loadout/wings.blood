@@ -1,0 +1,155 @@
+/// From the planes of a setup to wings that the engine can send out.
+namespace simulator.loadout
+
+/// A carrier that planes fly from.
+struct Deck { ship: u64, name: str, size: i64, stance: u64 }
+
+/// What of a country counts for its planes.
+@derive(Copy)
+struct Squadrons { scenery: view Scenery, nation: u32, country: simulator.battle.Factors }
+
+/// The wings of a country, those from land first, and how many planes each carrier holds. `stats` are those of `planes`, as `raised` gives them.
+@overflow(wrap)
+fn launch(squadrons: Squadrons, planes: [naval.setup.AirGroup], stats: [[i64; 9]], decks: [Deck], mut wings: Vec<simulator.battle.Wing>) -> std.BTreeMap<u64, i64> {
+    let room: i64 = 0
+    for deck in decks { room += deck.size }
+    // The group, the deck, and how many of its planes stand there.
+    let flying: Vec<(u64, u64, i64)> = []
+    // Whether the setup says of any group which ship it is on.
+    let is_chosen = false
+    for at in 0..planes.len() {
+        let group: view naval.setup.AirGroup = planes[at]
+        if group.patrol { continue }
+        let home: Option<u64> = if group.aboard is .Some(ship) { std.slice.find_index(decks, { deck => deck.name == ship }) } else { .None }
+        if !group.carrier {
+            let base: Option<u64> = if home is .Some(place) { .Some(decks[place].ship) } else { .None }
+            wings.push(squadrons.wing(group, stats[at], at, group.planes, .None, base, 0))
+            continue
+        }
+        if home is .Some(place) {
+            is_chosen = true
+            if group.planes > 0 { flying.push((at, place, group.planes.to_i64())) }
+            continue
+        }
+        // Spread over all decks by their size.
+        let left = group.planes.to_i64()
+        let space = room
+        for place in 0..decks.len() {
+            let share = if space > 0 { left * decks[place].size / space } else { 0 }
+            left -= share
+            space -= decks[place].size
+            if share > 0 { flying.push((at, place, share)) }
+        }
+    }
+    let aboard: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    let planes_aboard: i64 = 0
+    for (_, place, count) in flying {
+        let before = aboard.get_cloned(decks[place].ship) ?? 0
+        aboard.insert(decks[place].ship, before + count)
+        planes_aboard += count
+    }
+    for (at, place, count) in flying {
+        let deck: view Deck = decks[place]
+        let wing = squadrons.wing(planes[at], stats[at], at, if count.to_i32().to_i64() == count { count.to_i32() } else { 0 }, .Some(deck.ship), .Some(deck.ship), deck.stance)
+        // Without such a word the decks count together.
+        let held = if is_chosen { aboard.get_cloned(deck.ship) ?? 0 } else { planes_aboard }
+        let most = if is_chosen { deck.size } else { room }
+        if held > most { wing.crowding = squadrons.crowding(held, most) }
+        wings.push(wing)
+    }
+    aboard
+}
+/// What is left of a flight when more planes are aboard than there is room for.
+@overflow(wrap)
+priv fn Squadrons.crowding(squadrons: Squadrons, held: i64, most: i64) -> i64 {
+    let over = (held - most) * SCALE / std.num.max(most, 1)
+    let harsh = (squadrons.country.of(.CarrierCapacityPenalty) + SCALE) * squadrons.scenery.crowding / SCALE
+    if over > 90_000 { 0 } else { std.num.clamp(SCALE - harsh * over / SCALE, 0, SCALE) }
+}
+
+/// `value` with a bonus on it.
+@inline @overflow(wrap)
+priv fn percent(value: i64, bonus: i64) -> i64 { (bonus + SCALE) * value / SCALE }
+
+/// A wing of so many planes. `at` is the place of the group in its country, `carrier` the ship it flies from, `base` the one it belongs to.
+@overflow(wrap)
+priv fn Squadrons.wing(squadrons: Squadrons, group: naval.setup.AirGroup, stats: [i64; 9], at: u64, planes: i32, carrier: Option<u64>, base: Option<u64>, stance: u64) -> simulator.battle.Wing {
+    let scenery: view Scenery = squadrons.scenery
+    let country = squadrons.country
+    let (strike_attack, strike_targeting, turning, speed, night_penalty) = (stats[2], stats[3], stats[6], stats[7], stats[8])
+    let mission = if carrier.is_some() { 0 } else { country.of(.NavalStrikeEfficiency) }
+    // Planes that belong to a ship have two bonuses of their own on top.
+    let targeting_aboard = if base.is_some() { country.of(.CarrierAirTargeting) } else { 0 }
+    let agility_aboard = if base.is_some() { country.of(.CarrierAirAgility) } else { 0 }
+    let agility = turning * scenery.rules.strike_agility / SCALE
+    let (kind, category) = scenery.own.kind_of(group, at)
+    let gains: [AceGain] = scenery.own.ready.aces
+    let known: Option<u64> = if group.ace is .Some(name) { std.slice.find_index(gains, { gain => gain.name == name }) } else { .None }
+    let ace: Option<simulator.battle.Ace> = .None
+    let ace_kinds: Vec<(i64, simulator.battle.Ace)> = []
+    for place in 0..gains.len() {
+        let gain: view AceGain = gains[place]
+        let can_be = gain.planes & category != 0
+        if !can_be && known != .Some(place) { continue }
+        let effect = country.of(.AceEffect)
+        let given = simulator.battle.Ace {
+            attack: percent(strike_attack / 10, percent(gain.attack, effect) - SCALE)
+            targeting: percent(percent(strike_targeting / 10, percent(gain.targeting, effect) - SCALE), targeting_aboard)
+            agility: percent(percent(agility, percent(gain.agility, effect) - SCALE), agility_aboard)
+            speed: percent(speed, percent(gain.speed, effect) - SCALE)
+            wing_speed: if gain.speed == 0 { 0 } else { percent(speed, country.of(.AceBonuses)) - speed }
+        }
+        if known == .Some(place) { ace = .Some(given) }
+        if can_be { ace_kinds.push((gain.weight, given)) }
+    }
+    simulator.battle.Wing {
+        name: group.name.clone(), identity: group.identity, design: at.to_u32(), country: squadrons.nation, kind, flight: group.flight, planes, carrier, fighter: group.fighter, crowding: SCALE
+        weather: scenery.weather.of(.CarrierTraffic), night: scenery.night.of(.CarrierTraffic) + country.of(.CarrierNightTraffic), strike_weather: scenery.weather.of(.NavalStrike)
+        strike_night: percent(scenery.night.of(.NavalStrike), night_penalty), strike_attack: percent(strike_attack / 10, country.of(.NavalStrikeAttack) + mission)
+        strike_targeting: percent(percent(strike_targeting / 10, country.of(.NavalStrikeTargeting)), targeting_aboard)
+        strike_agility: percent(percent(agility, country.of(.NavalStrikeAgility) + mission), agility_aboard)
+        let_in: if carrier.is_some() { SCALE } else { group.let_in ?? group.getting_through }, through: group.getting_through, aboard_attack: if base.is_some() { country.of(.CarrierAirAttack) } else { 0 }
+        resilience: squadrons.resilience(group, stats, carrier.is_none()), intercepted: [interception_of(met) for met in group.intercepted], air_attack: stats[4], air_defence: stats[5], agility: turning, speed
+        search: [turning, strike_attack, strike_targeting, speed], stance, night_flying: percent(scenery.night.of(.BombingTargeting), night_penalty), joins: group.joins, leaves: group.leaves
+        idle: group.idle.clone(), base, ace, ace_chance: country.of(.AceChance) + SCALE, ace_kinds
+    }
+}
+priv fn interception_of(met: naval.setup.Interception) -> simulator.battle.Interception {
+    simulator.battle.Interception {
+        hour: met.hour, disruption: met.disruption, own: simulator.battle.Endurance { attack: met.attack, defence: met.defence, night: met.night, weather: met.weather }, places: met.places, free: met.free
+    }
+}
+/// How a wing withstands fighters. `sent`: it comes from land.
+@overflow(wrap)
+priv fn Squadrons.resilience(squadrons: Squadrons, group: naval.setup.AirGroup, stats: [i64; 9], sent: bool) -> simulator.battle.Resilience {
+    let country = squadrons.country
+    let bonus: [i64; 2] = [country.of(.AirAttack), country.of(.AirDefence)]
+    let planes: [i64; 3] = [stats[4], stats[5], stats[7]]
+    if !sent { return simulator.battle.Resilience { stats: planes, bonus, ..simulator.battle.Resilience.default() } }
+    let more = (if group.away { country.of(.AirDefenceAway) } else { country.of(.AirDefenceAtHome) }) + country.of(.NavalStrikeEfficiency)
+    let (weather, night): (simulator.battle.Factors, simulator.battle.Factors) = (squadrons.scenery.weather, squadrons.scenery.night)
+    simulator.battle.Resilience {
+        stats: planes, bonus: [bonus[0] + more, bonus[1] + more], weather: [weather.of(.AirAttack), weather.of(.AirDefence)], night: [night.of(.AirAttack), night.of(.AirDefence)]
+        hardened: [country.of(.AirWeather), country.of(.AirNight) + stats[8]]
+    }
+}
+/// What tells the planes of a group from others, the place of their archetype or a number that nobody else has, and their categories. A
+/// group without a known plane counts as what it is flown for.
+priv fn Content.kind_of(own: Content, group: naval.setup.AirGroup, at: u64) -> (u32, u64) {
+    if group.equipment is .Some(name) && own.library.equipment.get(name) is .Some(place) {
+        let plane: view content.names.equipment.Equipment = own.library.equipment.equipment[place]
+        return ((plane.archetype ?? place).to_u32(), own.library.equipment.category(plane))
+    }
+    (std.u32.MAX - at.to_u32(), mask_of(own.words, if group.fighter { "fighter" } else { "naval_bomber" }) ?? 0)
+}
+
+/// What the planes over the region see for a side; those of carriers count with their ships.
+fn spotters(planes: [naval.setup.AirGroup], stats: [[i64; 9]]) -> Vec<simulator.battle.SpottingPlanes> {
+    let found: Vec<simulator.battle.SpottingPlanes> = []
+    for at in 0..planes.len() {
+        if planes[at].carrier { continue }
+        let mission: simulator.battle.AirMission = if planes[at].patrol { .NavalPatrol } else if planes[at].fighter { .AirSuperiority } else { .NavalStrike }
+        found.push(simulator.battle.SpottingPlanes { planes: planes[at].planes, mission, efficiency: SCALE, surface_detection: stats[at][0], submarine_detection: stats[at][1] })
+    }
+    found
+}

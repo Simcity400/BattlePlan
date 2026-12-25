@@ -76,7 +76,7 @@ pub struct Waters {
     pub air_superiority: i64
 }
 /// Whether a side with this share controls the region: with more than half.
-pub fn Waters.controls(dominance: i64) -> bool { sys.missing() }
+pub fn Waters.controls(dominance: i64) -> bool { dominance > SCALE / 2 }
 
 @derive(Copy, Eq)
 pub enum Opening {
@@ -97,7 +97,14 @@ pub struct Operation {
 }
 
 /// The share of the enemy's mines that a task force does not sweep. `ships` are its own, `builds` those of its side.
-pub fn mine_share(rules: Rules, laid: i64, ships: [Ship], builds: [Build], country: Factors) -> i64 { sys.missing() }
+@overflow(wrap)
+pub fn mine_share(rules: Rules, laid: i64, ships: [Ship], builds: [Build], country: Factors) -> i64 {
+    if laid <= 0 || ships.is_empty() { return 0 }
+    let sweeping: i64 = 0
+    for ship in ships { sweeping += condition(ship, builds).mine_sweeping }
+    let cleared = scaled(sweeping, rules.mines.sweeping) / ships.len().to_i64()
+    within(scaled(SCALE - country.of(.MineReduction) - cleared, low(laid, SCALE)), 0, SCALE)
+}
 
 /// How well a side sees before it follows anybody: the parts and their sum, 10,000,000 for all. 0 where a part gives nothing.
 @derive(Copy, Eq, Default)
@@ -111,4 +118,32 @@ pub struct Outlook { pub base: BaseSpotting, pub hourly: i64 }
 ///     if operation.outlook(rules, 0) is .Some(best) { say("ships", best.base.ships) }
 ///
 /// It takes the place of the pull request's `Operation::hunt(0)`, `Prey` and `spotting`, which only the report asks for.
-pub fn Operation.outlook(operation: Operation, rules: Rules, side: u64) -> Option<Outlook> { sys.missing() }
+pub fn Operation.outlook(operation: Operation, rules: Rules, side: u64) -> Option<Outlook> {
+    let foe = 1 - side
+    let own = operation.waters[side].stations
+    let theirs = operation.waters[foe].stations
+    let bands = [Band.new(rules, operation.plan.sides[side], station) for station in own]
+    let preys = [Band.new(rules, operation.plan.sides[foe], station) for station in theirs]
+    let watch = watched(bands, own, 0)
+    let best: Option<Outlook> = .None
+    for at in 0..bands.len() {
+        if bands[at].count() == 0 { continue }
+        let orders = own[at].guidance(0).command
+        if bands[at].mission == .Patrol {
+            for prey in 0..preys.len() {
+                if !preys[prey].at_sea { continue }
+                let seen = spot_force(rules, operation, side, watch, bands[at], orders, preys[prey], theirs[prey].guidance(0).command, 0)
+                best = better(best, seen)
+            }
+        } else if bands[at].mission == .ConvoyRaiding {
+            for merchants in operation.waters[foe].convoys {
+                let seen = spot_convoys(rules, operation, side, watch, bands[at], orders, merchants.hunted, 0)
+                best = better(best, seen)
+            }
+        }
+    }
+    best
+}
+priv fn better(best: Option<Outlook>, seen: Spotting) -> Option<Outlook> {
+    if best is .Some(held) && held.hourly > seen.hourly.total { best } else { .Some(Outlook { base: seen.base, hourly: seen.hourly.total }) }
+}

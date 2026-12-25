@@ -8,5 +8,6 @@ folders = [
 [[allowed]]
 where = "Dynamic.scripted of a dynamic modifier that one file defines twice"
 why = """dynamic_modifiers.rs `read` takes the keys out of its list at the first definition, so the second one, which is the one that counts, has none.
-Ours has the keys of the definition that counts. No case shows it yet; a test of content.politics does. bugs-found.md, 2026-12-25, NS2."""
-approved = false
+Ours has the keys of the definition that counts: the game uses the later one whole. No case shows it yet; a test of content.politics does. bugs-found.md, 2026-12-25, NS2."""
+approved = true
+agreed = "2026-12-25, 10:46"

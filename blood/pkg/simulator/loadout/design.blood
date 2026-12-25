@@ -4,29 +4,181 @@
 /// whatever the letters of its key; what a module does to the type and the parts of a ship is found by its key in small letters alone.
 namespace simulator.loadout
 
+const CONVOY: str = "convoy"
+
+/// The number of an equipment.
+fn Content.placed(own: Content, equipment: str) -> u64 fails { content.Refused } { own.library.equipment.get(equipment) ?? fail content.Refused { why: missing(equipment) } }
+fn missing(key: str) -> str { "$key is not in these files" }
+priv fn Content.hull_of(own: Content, design: naval.setup.Design) -> view content.names.equipment.Equipment from { own } fails { content.Refused } {
+    let at = own.placed(design.hull)?
+    own.library.equipment.equipment[at]
+}
+/// The equipment itself when it has none.
+priv fn Content.archetype_of(own: Content, hull: content.names.equipment.Equipment) -> view content.names.equipment.Equipment from { own, hull } {
+    if hull.archetype is .Some(at) && at < own.library.equipment.equipment.len() { own.library.equipment.equipment[at] } else { hull }
+}
+
 /// The types that a hull can sail as, in the order of their keys. For a catalogue:
 ///
 ///     let kinds: Vec<naval.setup.Kind> = [unit.kind.clone() for unit in own.classes(hull)]
-pub fn Content.classes(own: Content, hull: content.names.equipment.Equipment) -> Vec<view UnitType> from { own } { sys.missing() }
+pub fn Content.classes(own: Content, hull: content.names.equipment.Equipment) -> Vec<view UnitType> from { own } {
+    let name = std.text.ascii_lower_str(content.script.native.lossy(hull.name))
+    let family = std.text.ascii_lower_str(content.script.native.lossy(own.archetype_of(hull).name))
+    let found: Vec<view UnitType> = []
+    for key in own.units.types.keys_cloned() {
+        let .Some(known) = own.units.types.get_view(key) else { continue }
+        let unit: view UnitType = known
+        if unit.hulls.any({ held => held == name || held == family }) { found.push(unit) }
+    }
+    found
+}
 /// The type that a design sails as.
-pub fn Content.sails(own: Content, design: naval.setup.Design) -> view UnitType from { own } fails { content.Refused } { sys.missing() }
+pub fn Content.sails(own: Content, design: naval.setup.Design) -> view UnitType from { own } fails { content.Refused } {
+    let classes = own.classes(own.hull_of(design)?)
+    let kinds: Vec<naval.setup.Kind> = [unit.kind.clone() for unit in classes]
+    let at = naval.setup.sails_as(design, kinds, { module => own.makes_capital(module) }) ?? fail content.Refused { why: "no ship type sails ${design.hull}" }
+    let unit: view UnitType = classes[at]
+    unit
+}
 /// Whether a module makes a capital ship of its hull. In small letters.
-pub fn Content.makes_capital(own: Content, module: str) -> bool { sys.missing() }
+pub fn Content.makes_capital(own: Content, module: str) -> bool { own.units.module_types.get_view(module) is .Some(kind) && kind == "capital_ship" }
 
 /// Whether the hull is a convoy that sails, not the archetype of one.
-pub fn Content.is_convoy(own: Content, hull: content.names.equipment.Equipment) -> bool fails { content.Refused } { sys.missing() }
+pub fn Content.is_convoy(own: Content, hull: content.names.equipment.Equipment) -> bool fails { content.Refused } {
+    let mask = mask_of(own.words, CONVOY)?
+    !hull.is_archetype && own.library.equipment.category(hull) & mask != 0
+}
 /// The first such hull. None when these files define no convoys.
-pub fn Content.convoy(own: Content) -> Option<view content.names.equipment.Equipment> from { own } fails { content.Refused } { sys.missing() }
+pub fn Content.convoy(own: Content) -> Option<view content.names.equipment.Equipment> from { own } fails { content.Refused } {
+    let _ = mask_of(own.words, CONVOY)?
+    if own.ready.convoy is .Some(at) { .Some(own.library.equipment.equipment[at]) } else { .None }
+}
 
+priv fn Content.module_group(own: Content, module: str) -> view content.names.equipment.design.StatGroup from { own } fails { content.Refused } { own.library.equipment.module_stats(module) ?? fail content.Refused { why: missing(module) } }
+priv fn Content.upgrade_group(own: Content, upgrade: str) -> view content.names.equipment.design.StatGroup from { own } fails { content.Refused } { own.library.equipment.upgrade_stats(upgrade) ?? fail content.Refused { why: missing(upgrade) } }
+/// The upgrades of a design that count, with their levels.
+fn Content.raised_by(own: Content, upgrades: std.BTreeMap<str, u8>) -> Vec<(view content.names.equipment.design.StatGroup, u8)> from { own } fails { content.Refused } {
+    let groups: Vec<(view content.names.equipment.design.StatGroup, u8)> = []
+    for (upgrade, level) in upgrades.entries_cloned() {
+        if level == 0 { continue }
+        let group: view content.names.equipment.design.StatGroup = own.upgrade_group(upgrade)?
+        groups.push((group, level))
+    }
+    groups
+}
+/// Everything that a ship's stats are worked out of. `bonuses` are lists of stats by their numbers.
+priv fn Content.parts_of(own: Content, design: naval.setup.Design, move bonuses: Vec<Vec<(u64, i64)>>) -> content.names.equipment.design.LentParts from { own } fails { content.Refused } {
+    let hull = own.hull_of(design)?
+    let modules: Vec<view content.names.equipment.design.StatGroup> = []
+    for (_, module) in design.modules.entries_cloned() {
+        let group: view content.names.equipment.design.StatGroup = own.module_group(module)?
+        modules.push(group)
+    }
+    let upgrades = own.raised_by(design.upgrades)?
+    let organisation = own.maker_bonuses(design)?
+    content.names.equipment.design.LentParts { equipment: hull, bonuses, organisation, upgrades, modules }
+}
+/// The stats of a design with these bonuses.
+fn Content.composed(own: Content, design: naval.setup.Design, move bonuses: Vec<Vec<(u64, i64)>>) -> Vec<i64> fails { content.Refused } {
+    let parts = own.parts_of(design, bonuses)?
+    parts.compose(own.words)?.to_vec()
+}
 /// All stats of a design by their numbers, with its modules, upgrades and maker but without anything its country adds; for that ask
 /// `Drafts.stats`. Some ten microseconds each time (estimated): nothing is kept.
 ///
 ///     let room = own.stats(design)?[content.script.equipment_stats.CARRIER_SIZE_STAT] / naval.setup.SCALE
-pub fn Content.stats(own: Content, design: naval.setup.Design) -> Vec<i64> fails { content.Refused } { sys.missing() }
+pub fn Content.stats(own: Content, design: naval.setup.Design) -> Vec<i64> fails { content.Refused } { own.composed(design, [])? }
 /// What the maker of a design adds to its stats, by their numbers; nothing without one. For planes too: it is `Drawing.designer`.
-pub fn Content.maker_bonuses(own: Content, design: naval.setup.Design) -> Vec<(u64, i64)> fails { content.Refused } { sys.missing() }
+pub fn Content.maker_bonuses(own: Content, design: naval.setup.Design) -> Vec<(u64, i64)> fails { content.Refused } {
+    let bonuses: Vec<(u64, i64)> = []
+    let .Some(maker) = design.made_by() else { return bonuses }
+    let .Some(tree) = own.organisations.tree(maker.organisation)? else { return bonuses }
+    let at = own.placed(design.hull)?
+    if tree.initial is .Some(first) { own.take_trait(first, at, mut bonuses)? }
+    for held in tree.traits { if maker.traits.contains(held.token) { own.take_trait(held, at, mut bonuses)? } }
+    bonuses
+}
+/// What a trait of an organisation gives to this equipment.
+priv fn Content.take_trait(own: Content, held: content.military.mio_traits.TraitName, equipment: u64, mut bonuses: Vec<(u64, i64)>) fails { content.Refused } {
+    if !own.library.equipment.limited_to(own.words, own.groups, held.equipment_types, equipment)? { return }
+    for bonus in held.bonuses { if content.names.equipment.stat_of(own.words, bonus.name) is .Some(stat) { bonuses.push((stat, bonus.value)) } }
+}
 /// The men aboard, 0 when the files don't say.
-pub fn Content.crew(own: Content, design: naval.setup.Design) -> i32 { sys.missing() }
+pub fn Content.crew(own: Content, design: naval.setup.Design) -> i32 {
+    let .Ok(hull) = (try own.hull_of(design)) else { return 0 }
+    let amount = hull.manpower.clone()
+    if amount is .None { amount = own.archetype_of(hull).manpower.clone() }
+    if amount is .Some(.Ok(men)) && men.to_i32().to_i64() == men { men.to_i32() } else { 0 }
+}
+/// Whether the ship fires at all; ships do unless the files say no.
+fn Content.offensive(own: Content, design: naval.setup.Design) -> bool {
+    let .Ok(hull) = (try own.hull_of(design)) else { return true }
+    hull.offensive_weapons ?? own.archetype_of(hull).offensive_weapons ?? true
+}
+/// How much help from support ships a ship of this design needs. `plain` are its stats without anything its country adds. 0 when the files
+/// don't say what it counts for.
+@overflow(wrap)
+fn Content.support_need(own: Content, rules: simulator.battle.Rules, design: naval.setup.Design, unit: UnitType, plain: [i64]) -> i64 {
+    let .Ok(hull) = (try own.hull_of(design)) else { return 0 }
+    let weight = hull.naval_dominance_factor.clone()
+    if weight is .None { weight = own.archetype_of(hull).naval_dominance_factor.clone() }
+    if weight is .Some(.Err(_)) { return 0 }
+    let counted: i64 = if weight is .Some(.Ok(own_weight)) { own_weight } else { 0 }
+    // The planes of a submarine stand behind those of a carrier.
+    let hangar: u64 = if unit.role == .Submarine { 1 } else { 0 }
+    let power = rules.support.power.of([counted, at_place(plain, own.ready.power[0], 0), at_place(plain, own.ready.power[1], 0), at_place(plain, own.ready.power[2], hangar), at_place(plain, own.ready.power[3], 0)])
+    game.number.div_euclid(rules.support.share * power / SCALE, SCALE)
+}
+/// A stat, or the one so many places behind it; 0 for one that the game doesn't have.
+fn at_place(stats: [i64], place: Option<u64>, behind: u64) -> i64 {
+    let .Some(at) = place else { return 0 }
+    if at + behind < stats.len() { stats[at + behind] } else { 0 }
+}
+
+/// The stats that the engine takes, by their places in `composed` or `combined`. Without the least speed that the rules give.
+fn Content.engine_stats(own: Content, held: [i64]) -> simulator.battle.Stats fails { content.Refused } {
+    if !own.ready.lacking.is_empty() { fail content.Refused { why: own.ready.lacking.clone() } }
+    let stats = simulator.battle.Stats.default()
+    for at in 0..own.ready.stats.len() { stats.set(simulator.battle.Stat.ALL[at], at_place(held, own.ready.stats[at], 0)) }
+    stats
+}
+/// The same for a ship of this type, with what the type and its country's things for it add.
+fn Content.ship_stats(own: Content, held: [i64], unit: UnitType, bonuses: [(u64, i64)]) -> simulator.battle.Stats fails { content.Refused } {
+    let more = unit.stats.clone()
+    for (stat, value) in bonuses { add_stat(mut more, stat, value) }
+    let stats = own.engine_stats(combined(held, more, own.ready.strength, own.ready.strength_factor))?
+    stats.profile_factor = unit.profile_factor
+    stats
+}
+
+/// The parts of a ship that can break, none of them broken: those of her type, then those that her modules bring, each once.
+fn Content.breakable(own: Content, unit: UnitType, modules: std.BTreeMap<str, str>) -> Vec<simulator.battle.Part> {
+    let counts: Vec<(str, i64)> = []
+    for key in unit.parts { own.count_part(key, mut counts) }
+    modules.for_each { _, module => if own.units.module_parts.get_view(module) is .Some(keys) { for key in keys.view_of() { own.count_part(key, mut counts) } } }
+    let parts: Vec<simulator.battle.Part> = []
+    for (key, count) in counts {
+        let .Some(part) = own.units.parts.get_view(key) else { continue }
+        let most = if part.most_instances >= 0 && count >= 0 { std.num.min(count, part.most_instances) } else { count }
+        let penalties: Vec<(simulator.battle.Stat, i64)> = []
+        for at in 0..own.ready.stats.len() {
+            if own.ready.stats[at] is .Some(place) && part.penalties.any({ one => one.0 == place }) { penalties.push((simulator.battle.Stat.ALL[at], stat_in(part.penalties, place))) }
+        }
+        parts.push(simulator.battle.Part {
+            key: key.clone(), weight: part.weight, limit: if most >= 0 && most <= std.u32.MAX.to_i64() { .Some(most.to_u32()) } else { .None }, hits: 0, strength_factor: part.strength_factor
+            strength_loss: part.strength_loss, organisation_factor: part.organisation_factor, organisation_loss: part.organisation_loss, factors: gathered(part.modifiers), penalties
+        })
+    }
+    parts
+}
+/// One place more where a part can break. Below 0 there is no limit already.
+@overflow(wrap)
+priv fn Content.count_part(own: Content, key: str, mut counts: Vec<(str, i64)>) {
+    let .Some(part) = own.units.parts.get_view(key) else { return }
+    let at: u64 = 0
+    while at < counts.len() && counts[at].0 != key { at += 1 }
+    if at == counts.len() { counts.push((key.clone(), part.base_instances)) } else if counts[at].1 >= 0 { counts[at].1 = counts[at].1 + part.instances_per_module }
+}
 
 // A recorded side, once for each country: first `apart` for every design, then `damaged` for its groups, which stands on it.
 
@@ -35,7 +187,106 @@ pub fn Content.crew(own: Content, design: naval.setup.Design) -> i32 { sys.missi
 ///
 ///     let drawn = std.mem.take(mut design.drawn)
 ///     design.apart = apart(own, bonuses, design, drawn) ?? std.BTreeMap.new()
-pub fn apart(own: Content, bonuses: Bonuses, design: naval.setup.Design, drawn: [(u32, i64)]) -> std.BTreeMap<str, i64> fails { content.Refused } { sys.missing() }
+@overflow(wrap)
+pub fn apart(own: Content, bonuses: Bonuses, design: naval.setup.Design, drawn: [(u32, i64)]) -> std.BTreeMap<str, i64> fails { content.Refused } {
+    let lists = bonuses.of_design(own, design)?
+    lists.push([])
+    let parts = own.parts_of(design, lists)?
+    let now = with_more(own, mut parts, [])?
+    let whole: Vec<(u64, i64)> = [(stat, SCALE) for stat in 0..game.values.native.equipment_variant.STAT_COUNT]
+    let doubled = with_more(own, mut parts, whole)?
+    // The stat, what was recorded, and the share that would make it so.
+    let left: Vec<(u64, i64, i64)> = []
+    for (at, value) in drawn {
+        let stat = at.to_u64()
+        if stat >= now.len() || now[stat] == value || now[stat] == doubled[stat] { continue }
+        left.push((stat, value, share_of(value - now[stat], doubled[stat] - now[stat])))
+    }
+    let found: Vec<(u64, i64)> = []
+    for tidy in [SCALE / 100, SCALE / 1_000, 1i64] {
+        let stats = with_more(own, mut parts, [(one.0, nearest(one.2, tidy)) for one in left])?
+        let further: Vec<(u64, i64, i64)> = []
+        for one in left { if tidy == 1 || stats[one.0] == one.1 { found.push((one.0, nearest(one.2, tidy))) } else { further.push(one) } }
+        left = further
+    }
+    let names = content.script.equipment_stats.stat_metadata(own.words)?
+    let shares: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for (stat, share) in found { if stat < names.len() { shares.insert(names[stat].0.clone(), share) } }
+    shares
+}
+/// The stats with these bonuses in the last list.
+priv fn with_more(own: Content, mut parts: content.names.equipment.design.LentParts, move more: Vec<(u64, i64)>) -> [i64; 78] fails { content.Refused } {
+    let last = parts.bonuses.len() - 1
+    parts.bonuses[last] = more
+    parts.compose(own.words)?
+}
+/// `a / b` in the game's numbers, worked out in 128 bits; 0 for one that is too large. `b` is not 0.
+priv fn share_of(a: i64, b: i64) -> i64 {
+    let product = game.number.Wide.from_i64(a).wrapping_mul(game.number.Wide.from_i64(SCALE))
+    let share = product.checked_div(game.number.Wide.from_i64(b)) catch { std.Overflow {} => return 0 }
+    share.to_i64() ?? 0
+}
+/// To the nearest multiple of `tidy`, halves away from 0.
+@overflow(wrap)
+priv fn nearest(share: i64, tidy: i64) -> i64 {
+    let half = tidy / 2
+    (if share > 0 { share + half } else if share < 0 { share - half } else { 0 }) / tidy * tidy
+}
+
 /// Which parts of a recorded ship are broken and how often: of all ways that fit what each broken part takes, the one that comes nearest
 /// to the attacks and the armour she has left. It goes into `Group.damage`. The ways multiply with every part that is broken.
-pub fn damaged(own: Content, bonuses: Bonuses, design: naval.setup.Design, harm: naval.setup.Harm) -> std.BTreeMap<str, u32> fails { content.Refused } { sys.missing() }
+@overflow(wrap)
+pub fn damaged(own: Content, bonuses: Bonuses, design: naval.setup.Design, harm: naval.setup.Harm) -> std.BTreeMap<str, u32> fails { content.Refused } {
+    let unit = own.sails(design)?
+    let held = own.composed(design, bonuses.of_design(own, design)?)?
+    let stats = own.ship_stats(held, unit, bonuses.of_unit(unit))?
+    stats.speed = std.num.max(stats.speed, 0)
+    let parts = own.breakable(unit, design.modules)
+    // For each way how often each part is broken.
+    let ways: Vec<Vec<u32>> = [Vec.filled(parts.len(), 0u32)]
+    for (hits, terms) in harm.parts {
+        let taken = named_factors(terms)
+        let more: Vec<Vec<u32>> = []
+        for way in ways {
+            for at in 0..parts.len() {
+                let limit = parts[at].limit ?? std.u32.MAX
+                if way[at] != 0 || hits > limit || parts[at].factors != taken { continue }
+                let next = way.clone()
+                next[at] = hits
+                more.push(next)
+            }
+        }
+        // A part that fits nowhere is passed over.
+        if !more.is_empty() { ways = more }
+    }
+    let best: u64 = 0
+    let least = std.u64.MAX
+    for at in 0..ways.len() {
+        let off = distance(stats, parts, ways[at], harm.attack)
+        // The first of equally near ones.
+        if at == 0 || off < least {
+            best = at
+            least = off
+        }
+    }
+    let damage: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    for at in 0..parts.len() { if ways[best][at] > 0 { damage.insert(parts[at].key.clone(), ways[best][at]) } }
+    damage
+}
+/// How far a ship whose parts are broken so often is from what was recorded: light and heavy attack, depth charges, torpedoes, armour.
+priv fn distance(whole: simulator.battle.Stats, parts: [simulator.battle.Part], hits: [u32], told: [i64; 5]) -> u64 {
+    let stats = whole
+    for at in 0..parts.len() { stats.harm(hits[at], parts[at].penalties) }
+    let left: [i64; 5] = [stats.light_attack, stats.heavy_attack, stats.depth_charges, stats.torpedo_attack, stats.armour]
+    let sum: u64 = 0
+    for at in 0u64..5 { sum = sum.saturating_add(gap(left[at], told[at])) }
+    sum
+}
+@overflow(wrap)
+priv fn gap(a: i64, b: i64) -> u64 { if a > b { a.to_u64() - b.to_u64() } else { b.to_u64() - a.to_u64() } }
+/// Bonuses by the names that the game's files have for them; others are passed over.
+fn named_factors(terms: std.BTreeMap<str, i64>) -> simulator.battle.Factors {
+    let sum = simulator.battle.Factors.default()
+    terms.for_each { name, value => if simulator.battle.Factor.named(name) is .Some(factor) { sum.raise(factor, value) } }
+    sum
+}

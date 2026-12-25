@@ -24,8 +24,8 @@ pub struct Library {
     /// Of each grand doctrine its folder and tracks, and of each subdoctrine its track.
     priv doctrines: Doctrines
 }
-priv struct Doctrines { grand: std.BTreeMap<str, Grand>, tracks: std.BTreeMap<str, str> }
-priv struct Grand { folder: str, naval: bool, tracks: Vec<str> }
+struct Doctrines { grand: std.BTreeMap<str, Grand>, tracks: std.BTreeMap<str, str> }
+struct Grand { folder: str, naval: bool, tracks: Vec<str> }
 
 /// An admiral as the files have him. Name and portrait are keys, or already texts where a file writes them out.
 @derive(Eq)
@@ -54,12 +54,338 @@ pub struct Official {
 
 /// Reads all of it. `Content.read` does; ask for another one only when starts come from files that differ from the content's. That is so when
 /// `starts.context_digest() != layers.context_digest()`: a recording carries its own files, and starts are read from the installed ones.
+/// Visual mods never count.
 ///
 /// Most of the time that `Content.read` takes. `rules` as there.
-pub fn Library.read(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Library needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Library.read(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Library needs { content.Reading } fails { content.Failure } {
+    let recorded = layers.without_overlays() ?? layers
+    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = content.names.key_name_products.KeyNameProducts.read(recorded, defines)?
+    let rest = Rest.read(recorded, names, equipment, rules)?
+    Library.of(names, equipment, rest)
+}
+/// Everything but the names and the equipment, which other readers of the same files need besides.
+struct Rest {
+    ideas: content.politics.ideas.IdeaContent
+    dynamics: content.politics.dynamic_modifiers.Database
+    triggers: content.script.scripted_trigger_grammar.ScriptedTriggers
+    dlc: std.BTreeSet<str>
+    files: Vec<(str, Vec<u8>)>
+    people: People
+    effects: content.names.scripted_effects.ScriptedEffects
+    priv doctrines: Doctrines
+}
+fn Library.of(move names: content.script.key_names.KeyNames, move equipment: content.names.equipment.Database, move rest: Rest) -> Library {
+    let Rest { ideas, dynamics, triggers, dlc, files, people, effects, doctrines } = move rest
+    let People { admirals, officials, unread } = move people
+    // In the order of the tokens.
+    let sorted: Vec<Official> = Vec.with_capacity(officials.len())
+    while officials.pop_first() is .Some(one) { sorted.push(one.1) }
+    Library { names, equipment, ideas, dynamics, triggers, dlc, files, admirals, officials: sorted, unread, effects, doctrines }
+}
+fn Rest.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Rest needs { content.Reading } fails { content.Failure } {
+    let files = country_files(layers)?
+    let dlc = layers.dlc_names()?
+    let triggers = content.names.scripted_triggers.read(layers, names)?
+    let effects = content.names.scripted_effects.read(layers, names)?
+    equipment.complete()?
+    let (ideas, _, _) = content.politics.ideas.read(layers, names, rules, [])?
+    let doctrines = Doctrines.read(layers)?
+    let people = People.read(layers, names, dlc, triggers)?
+    let dynamics = content.politics.dynamic_modifiers.read(layers, names)?
+    Rest { ideas, dynamics, triggers, dlc, files, people, effects, doctrines }
+}
+
+const COUNTRIES: str = "history/countries/"
+/// The files whose names begin with the tag of a country, by that tag.
+priv fn country_files(layers: content.layers.Layers) -> Vec<(str, Vec<u8>)> needs { content.Reading } fails { content.Failure } {
+    let known = content.names.country_tags.read_definitions(layers)?
+    let files: Vec<(str, Vec<u8>)> = []
+    for path in move content.layers.database_paths(layers, COUNTRIES)? {
+        let from = COUNTRIES.len()
+        if path.len() < from + 3 { continue }
+        let .Ok(name) = (try std.text.from_utf8_slice(path[from..from + 3])) else { continue }
+        let tag = std.text.ascii_upper_str(name)
+        if known.contains(tag) { files.push((tag, path)) }
+    }
+    files
+}
+
+/// The files of history and characters are read as far as they go: what is open at the end of one is closed there.
+fn document(layers: content.layers.Layers, path: [u8]) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "${content.politics.shown(path)}: $why" } }
+    let (document, _) = content.parser.parse_unclosed(bytes) catch { content.Failure { why, .. } => fail content.Failure.invalid("${content.politics.shown(path)}: $why") }
+    let content.parser.Document { items } = move document
+    items
+}
+
+/// The value of the last field with this name.
+fn field(items: [content.parser.Item], name: str) -> Option<view content.parser.Value> from { items } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].keyword_is(name) { return .Some(items[at].value) }
+    }
+    .None
+}
+/// The fields of the last block with this name.
+fn block_at(items: [content.parser.Item], name: str) -> Option<[content.parser.Item]> from { items } { if field(items, name) is .Some(value) { value.items() } else { .None } }
+fn word(value: content.parser.Value) -> Option<str> { if value.read_string() is .Some(text) { .Some(content.script.native.lossy(text)) } else { .None } }
+fn word_at(items: [content.parser.Item], name: str) -> Option<str> { if field(items, name) is .Some(value) { word(value) } else { .None } }
+/// The words of a list, or the one that stands in its place.
+fn words(value: content.parser.Value) -> Vec<str> {
+    let found: Vec<str> = []
+    if value.items() is .Some(items) {
+        for item in items { if item.key is .None && word(item.value) is .Some(own) { found.push(own) } }
+    } else if word(value) is .Some(own) {
+        found.push(own)
+    }
+    found
+}
+/// The fields as script on one line.
+fn written(items: [content.parser.Item]) -> str { std.text.join([written_one(item) for item in items], " ") }
+fn written_one(item: content.parser.Item) -> str {
+    let value = match item.value {
+        .Scalar(text) => if item.kind == .Quoted { "\"${content.script.native.lossy(text)}\"" } else { content.script.native.lossy(text) }
+        .Block(inner) => "{ ${written(inner)} }"
+        .Tagged { tag, items } => "${content.script.native.lossy(tag)} { ${written(items)} }"
+    }
+    if item.key is .Some(key) { "${content.script.native.lossy(key)} ${item.operator.text()} $value" } else { value }
+}
+
+/// The names of all doctrines are in small letters here.
+priv fn Doctrines.read(layers: content.layers.Layers) -> Doctrines needs { content.Reading } fails { content.Failure } {
+    let naval: std.BTreeSet<str> = std.BTreeSet.new()
+    for (token, items) in definitions(layers, "common/doctrines/folders/")? {
+        if word_at(items, "ledger") is .Some(ledger) && std.text.eq_ignore_ascii_case(ledger, "navy") { let _ = naval.insert(token.clone()) }
+    }
+    let doctrines = Doctrines { grand: std.BTreeMap.new(), tracks: std.BTreeMap.new() }
+    for (token, items) in definitions(layers, "common/doctrines/grand_doctrines/")? {
+        let folder = std.text.ascii_lower_str(word_at(items, "folder") ?? "")
+        let tracks: Vec<str> = []
+        if field(items, "tracks") is .Some(value) { for track in words(value) { tracks.push(std.text.ascii_lower_str(track)) } }
+        doctrines.grand.insert(token.clone(), Grand { naval: naval.contains(folder), folder, tracks })
+    }
+    for (token, items) in definitions(layers, "common/doctrines/subdoctrines/")? {
+        if word_at(items, "track") is .Some(track) { doctrines.tracks.insert(token.clone(), std.text.ascii_lower_str(track)) }
+    }
+    doctrines
+}
+priv fn definitions(layers: content.layers.Layers, folder: str) -> Vec<(str, Vec<content.parser.Item>)> needs { content.Reading } fails { content.Failure } {
+    let paths = content.layers.load_order(folder, b".txt", layers.listed(folder, "")?)
+    let files = std.tasks.par_map(paths) { path => try document(layers, path) }
+    let found: Vec<(str, Vec<content.parser.Item>)> = []
+    for file in move files {
+        match move file {
+            .Ok(items) => {
+                for item in move items {
+                    let content.parser.Item { key, value, .. } = move item
+                    let .Some(name) = key else { continue }
+                    match move value {
+                        .Block(fields) => found.push((std.text.ascii_lower_str(content.script.native.lossy(name)), fields))
+                        .Scalar(_) => ()
+                        .Tagged { .. } => ()
+                    }
+                }
+            }
+            .Err(failure) => fail failure
+        }
+    }
+    found
+}
+fn Doctrines.named(doctrines: Doctrines, name: str) -> Option<view Grand> from { doctrines } { doctrines.grand.get_view(std.text.ascii_lower_str(name)) }
+fn Doctrines.track_of(doctrines: Doctrines, name: str) -> Option<str> { doctrines.tracks.get_cloned(std.text.ascii_lower_str(name)) }
+
+/// What can be said of a condition from the files alone.
+@derive(Copy)
+priv struct Known { dlc: view std.BTreeSet<str>, triggers: view content.script.scripted_trigger_grammar.ScriptedTriggers }
+/// Triggers of the files that stand deeper in each other than this say nothing: they may name themselves.
+const NESTING: u64 = 64
 
 /// Whether the conditions in a block of script hold, all of them; none when nobody can say. It knows `and`, `or`, `not`, `always`, the DLC and
 /// the triggers that the files write themselves, and asks `leaf` about any other.
 ///
 ///     let is_for = library.holds(allowed, { item => if item.keyword_is("tag") && item.value.scalar_str() is .Some(own) { .Some(own == "ENG") } else { .None } })
-pub fn Library.holds(library: Library, items: [content.parser.Item], leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> { sys.missing() }
+pub fn Library.holds(library: Library, items: [content.parser.Item], leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> { library.known().every(items, NESTING, leaf) }
+priv fn Library.known(library: Library) -> Known from { library } { Known { dlc: library.dlc, triggers: library.triggers } }
+priv fn Known.every(known: Known, items: [content.parser.Item], depth: u64, leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> {
+    let held: Option<bool> = .Some(true)
+    for item in items {
+        let one = known.one(item, depth, leaf)
+        if one == .Some(false) { return .Some(false) }
+        if one is .None { held = .None }
+    }
+    held
+}
+priv fn Known.any_of(known: Known, items: [content.parser.Item], depth: u64, leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> {
+    let held: Option<bool> = .Some(false)
+    for item in items {
+        let one = known.one(item, depth, leaf)
+        if one == .Some(true) { return .Some(true) }
+        if one is .None { held = .None }
+    }
+    held
+}
+priv fn Known.one(known: Known, item: content.parser.Item, depth: u64, leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> {
+    if depth == 0 { return .None }
+    let .Some(keyword) = item.keyword() else { return .None }
+    match content.script.native.fold_word(keyword) {
+        "and" | "hidden_trigger" => if item.value.items() is .Some(items) { known.every(items, depth - 1, leaf) } else { .None }
+        "or" => if item.value.items() is .Some(items) { known.any_of(items, depth - 1, leaf) } else { .None }
+        "not" => {
+            let .Some(items) = item.value.items() else { return .None }
+            if known.any_of(items, depth - 1, leaf) is .Some(held) { .Some(!held) } else { .None }
+        }
+        "always" => said(item)
+        "has_dlc" => if word(item.value) is .Some(name) { .Some(known.dlc.contains(name)) } else { .None }
+        _ => {
+            let .Some(template) = known.triggers.lookup(keyword) else { return leaf(item) }
+            let .Some(body) = body_of(template) else { return .None }
+            let .Some(held) = known.every(body, depth - 1, leaf) else { return .None }
+            if said(item) is .Some(wanted) { .Some(held == wanted) } else { .None }
+        }
+    }
+}
+/// Lent, for a `match` on the body itself copies it.
+priv fn body_of(template: content.script.scripted_trigger_grammar.Template) -> Option<[content.parser.Item]> from { template } { match template.body { .Ok(items) => .Some(items), .Err(_) => .None } }
+/// The yes or no behind a field.
+fn said(item: content.parser.Item) -> Option<bool> { if item.value.scalar() is .Some(text) { content.parser.read_bool(text) } else { .None } }
+
+/// The modules that a hull has from the start, or why nobody knows.
+fn Library.stock(library: Library, hull: str) -> std.BTreeMap<str, str> fails { content.Refused } {
+    let .Some(equipment) = library.equipment.named(hull) else { fail content.Refused { why: "$hull is not equipment in these files" } }
+    let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (slot, module) in library.equipment.default_modules(equipment)? { modules.insert(content.script.native.lossy(slot), content.script.native.lossy(module)) }
+    modules
+}
+
+/// Admirals and advisors, sorted by their tokens. Of several with one name the first counts.
+struct People { admirals: std.BTreeMap<str, Admiral>, officials: std.BTreeMap<str, Official>, unread: Vec<str> }
+fn People.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, dlc: std.BTreeSet<str>, triggers: content.script.scripted_trigger_grammar.ScriptedTriggers) -> People needs { content.Reading } fails { content.Failure } {
+    let known = Known { dlc, triggers }
+    let files = std.tasks.par_map(content.names.characters.paths(layers)?) { path => try people_in(layers, path, names, known) }
+    let people = People { admirals: std.BTreeMap.new(), officials: std.BTreeMap.new(), unread: [] }
+    for file in move files {
+        match move file {
+            .Ok(found) => {
+                let Found { admirals, officials, unread } = move found
+                for admiral in move admirals { if !people.admirals.contains(admiral.token) { people.admirals.insert(admiral.token.clone(), admiral) } }
+                for official in move officials { if !people.officials.contains(official.token) { people.officials.insert(official.token.clone(), official) } }
+                for why in move unread { people.unread.push(why) }
+            }
+            .Err(failure) => fail failure
+        }
+    }
+    people
+}
+/// What one file defines.
+priv struct Found { admirals: Vec<Admiral>, officials: Vec<Official>, unread: Vec<str> }
+priv fn people_in(layers: content.layers.Layers, path: Vec<u8>, names: content.script.key_names.KeyNames, known: Known) -> Found needs { content.Reading } fails { content.Failure } {
+    let shown = content.politics.shown(path)
+    let bytes = layers.read(path) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$shown: $why" } }
+    let (read, stop) = content.names.characters.read_file(layers.words(), bytes, names)
+    let found = Found { admirals: [], officials: [], unread: [] }
+    // Behind the place where the reading stopped nobody knows what the game has.
+    let trusted: u64 = std.u64.MAX
+    if stop is .Some(end) {
+        trusted = end.0
+        found.unread.push("$shown: ${end.1}")
+    }
+    let count: u64 = 0
+    for root in read.items {
+        if !root.keyword_is("characters") { continue }
+        if root.value.items() is .Some(items) {
+            for item in items {
+                if count >= trusted { return found }
+                count += 1
+                let .Some(key) = item.key else { continue }
+                let .Some(fields) = item.value.items() else { continue }
+                let .Some(body) = allowed(known, fields) else { continue }
+                let token = content.script.native.lossy(key)
+                found.take_officials(token, body.items)
+                if admiral_of(token, body) is .Some(admiral) { found.admirals.push(admiral) }
+            }
+        }
+    }
+    found
+}
+priv fn Found.take_officials(mut found: Found, token: str, body: [content.parser.Item]) {
+    for item in body {
+        if !item.keyword_is("advisor") { continue }
+        let .Some(fields) = item.value.items() else { continue }
+        let .Ok(role) = (try content.names.characters.advisor_role(token, fields)) else { continue }
+        if !role.idea_token.is_empty() { found.officials.push(Official { token: std.text.ascii_lower_str(role.idea_token), role, portrait: portrait(body, ["small", "large"]) }) }
+    }
+}
+
+/// The body of a character that counts, and what must hold for that and nobody can say.
+priv struct Body { items: [content.parser.Item], conditions: Vec<str> }
+/// The first of its instances that is not ruled out, or the body itself if it has none.
+priv fn allowed(known: Known, body: [content.parser.Item]) -> Option<Body> from { body } {
+    let has_instances = false
+    for at in 0..body.len() {
+        if !body[at].keyword_is("instance") { continue }
+        let .Some(own) = body[at].value.items() else { continue }
+        has_instances = true
+        let conditions: Vec<str> = []
+        if block_at(own, "allowed") is .Some(limit) {
+            let held = known.every(limit, NESTING, { _ => .None })
+            if held == .Some(false) { continue }
+            if held is .None { conditions.push(written(limit)) }
+        }
+        return .Some(Body { items: own, conditions })
+    }
+    if has_instances { .None } else { .Some(Body { items: body, conditions: [] }) }
+}
+/// None for a character who leads no navy.
+priv fn admiral_of(token: str, body: Body) -> Option<Admiral> {
+    let .Some(role) = block_at(body.items, "navy_leader") else { return .None }
+    let admiral = commander(token, role)
+    if word_at(body.items, "name") is .Some(name) { admiral.name = name }
+    admiral.portrait = portrait(body.items, ["large", "small"])
+    let conditions = body.conditions.clone()
+    if block_at(body.items, "available") is .Some(limit) { conditions.push(written(limit)) }
+    for own in admiral.conditions { conditions.push(own.clone()) }
+    admiral.conditions = conditions
+    .Some(admiral)
+}
+/// One whom a history file makes on the spot, with the fields of a character.
+fn Library.character(library: Library, token: str, body: [content.parser.Item]) -> Option<Admiral> {
+    let .Some(own) = allowed(library.known(), body) else { return .None }
+    admiral_of(token, own)
+}
+fn commander(token: str, role: [content.parser.Item]) -> Admiral {
+    let picture: Option<str> = .None
+    for key in ["portrait_path", "picture", "gfx"] { if picture is .None { picture = word_at(role, key) } }
+    let conditions: Vec<str> = []
+    if block_at(role, "visible") is .Some(limit) { conditions.push(written(limit)) }
+    Admiral {
+        token: token.clone(), name: word_at(role, "name") ?? token.clone(), portrait: picture, skill: skill_at(role, "skill"), attack: skill_at(role, "attack_skill"), defence: skill_at(role, "defense_skill")
+        maneuvering: skill_at(role, "maneuvering_skill"), coordination: skill_at(role, "coordination_skill"), traits: if field(role, "traits") is .Some(value) { words(value) } else { [] }, conditions
+    }
+}
+priv fn skill_at(role: [content.parser.Item], name: str) -> i32 { if field(role, name) is .Some(value) && value.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { 0 } }
+
+/// The picture of a character: the better size first, in it that of an admiral, then that of a general, then any.
+priv fn portrait(body: [content.parser.Item], sizes: [str; 2]) -> Option<str> {
+    for size in sizes {
+        for role in ["navy", "army", ""] {
+            for item in body {
+                if !item.keyword_is("portraits") { continue }
+                if item.value.items() is .Some(kinds) {
+                    for kind in kinds {
+                        if !role.is_empty() && !kind.keyword_is(role) { continue }
+                        if kind.value.items() is .Some(own) && word_at(own, size) is .Some(name) { return .Some(name) }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// The advisor whose spirit has this name, in any letters.
+fn Library.official(library: Library, token: str) -> Option<view Official> from { library } {
+    let name = std.text.ascii_lower_str(token)
+    let at = std.slice.partition_point(library.officials, { official => official.token < name })
+    if at < library.officials.len() && library.officials[at].token == name { .Some(library.officials[at]) } else { .None }
+}

@@ -1,0 +1,73 @@
+/// The engine's arithmetic: fixed numbers of 1/100,000 that wrap as the game's do, and sums of the bonuses that count for one ship.
+namespace simulator.battle
+
+const SCALE: i64 = 100_000
+/// What the game answers where it can't divide.
+const NO_QUOTIENT: i64 = 0xffff_ffff
+/// No place in a list.
+const NOBODY: u64 = 0xffff_ffff_ffff_ffff
+
+@inline @overflow(wrap)
+fn scaled(value: i64, factor: i64) -> i64 { value * factor / SCALE }
+
+/// `game.number.fraction` for the engine, which goes on with `NO_QUOTIENT` where that one fails.
+@inline @overflow(wrap)
+fn ratio(numerator: i64, denominator: i64) -> i64 {
+    if denominator == 0 || numerator == std.i64.MAX || numerator <= 0 - std.i64.MAX { return NO_QUOTIENT }
+    let whole = numerator * SCALE
+    if denominator == -1 && whole == std.i64.MIN { NO_QUOTIENT } else { whole / denominator }
+}
+
+/// To the nearest whole number, halves away from 0.
+@overflow(wrap)
+fn rounded(value: i64) -> i64 {
+    let whole = value / SCALE
+    let rest = value % SCALE
+    if rest >= 50_000 { whole + 1 } else if rest <= -50_000 { whole - 1 } else { whole }
+}
+
+@inline
+fn low(a: i64, b: i64) -> i64 { if b < a { b } else { a } }
+@inline
+fn high(a: i64, b: i64) -> i64 { if b > a { b } else { a } }
+/// `least` must not be above `most`.
+@inline
+fn within(value: i64, least: i64, most: i64) -> i64 { if value < least { least } else if value > most { most } else { value } }
+
+/// Rust's `i32::try_from(value).unwrap_or(other)`.
+@inline
+fn fit(value: i64, other: i32) -> i32 { if value.to_i32().to_i64() == value { value.to_i32() } else { other } }
+
+/// The first 58 bonuses of `Factor`, up to `FighterSortieEfficiency`. Only they count for a single ship, so only they are added up
+/// for each one; what stands behind them is for planes, admirals and the hunt.
+@derive(Copy, Eq)
+struct Bonuses { values: [i64; 58] }
+const NO_BONUSES: Bonuses = Bonuses { values: [0; 58] }
+
+fn Bonuses.from(factors: Factors) -> Bonuses {
+    let sum = NO_BONUSES
+    for i in 0u64..58 { sum.values[i] = factors.values[i] }
+    sum
+}
+@inline
+fn Bonuses.of(sum: Bonuses, factor: Factor) -> i64 { sum.values[std.arena.Ordinal.index(factor)] }
+@overflow(wrap)
+fn Bonuses.add(mut sum: Bonuses, more: Bonuses) { for i in 0u64..58 { sum.values[i] += more.values[i] } }
+/// The same out of a whole set of bonuses.
+@overflow(wrap)
+fn Bonuses.add_first(mut sum: Bonuses, more: Factors) { for i in 0u64..58 { sum.values[i] += more.values[i] } }
+/// Each value cut toward 0 by itself, as `Factors.add_scaled`.
+@overflow(wrap)
+fn Bonuses.add_scaled(mut sum: Bonuses, more: Bonuses, share: i64) {
+    for i in 0u64..58 { if more.values[i] != 0 { sum.values[i] += scaled(more.values[i], share) } }
+}
+/// Those of the first 58 that are not 0, with their places: most sets hold a handful.
+fn few(factors: Factors) -> Vec<(u64, i64)> {
+    let listed: Vec<(u64, i64)> = []
+    for i in 0u64..58 { if factors.values[i] != 0 { listed.push((i, factors.values[i])) } }
+    listed
+}
+@overflow(wrap)
+fn Bonuses.add_few(mut sum: Bonuses, more: [(u64, i64)], share: i64) {
+    for (place, value) in more { sum.values[place] += scaled(value, share) }
+}
