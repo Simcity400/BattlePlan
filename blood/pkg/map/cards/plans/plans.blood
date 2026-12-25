@@ -138,9 +138,9 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     let arrows = given.world.arrows()?
     let kinds: [Option<u32>; 16] = [.None; 16]
     for at in 0..ARROW_NAMES.len() { kinds[at] = arrows.types.find(ARROW_NAMES[at]) }
-    let straits = if rows.orders.any({ own => own.order_type == TYPE_INVASION }) { given.straits() } else { .None }
+    let straits: Option<view map.reads.moves.StraitVerdicts> = if rows.orders.any({ own => own.order_type == TYPE_INVASION }) { given.straits() } else { .None }
     let drawing = Drawing {
-        hour, world: given.world, straits, rows, arrows, kinds, viewer, ours: viewer.ours, links: viewer.links, font: label_font(given, arrows)
+        hour, world: given.world.to_owned(), straits, rows, arrows, kinds, viewer, ours: viewer.ours, links: viewer.links, font: label_font(given, arrows)
         land: Land { geometry: basis.geometry, provinces: basis.provinces, ways: movement.map, heights: basis.heights(), links: viewer.links, holders, controllers: holders.numbers(CONTROLLER)? }
     }
     let visits = rows.visits(groups, mut tally)
@@ -197,6 +197,9 @@ priv fn PlanReport.without_arrow(mut report: PlanReport, place: OrderPlace, mut 
 /// The curve of an order. None: it has none, and what was made of it on an earlier visit stays.
 priv fn Drawing.curve(own: Drawing, place: OrderPlace, mut shared: Shared, mut seas: map.reads.moves.SeaRoom, mut report: PlanReport, mut tally: Tally) -> Option<Drawn> needs { sys.maths.C } {
     let (.Some(order), .Some(plan), .Some(group)) = (own.rows.order(place), own.rows.plan(place), own.rows.group(place.group)) else { return .None }
+    own.curve_of(place, order, plan, group, mut shared, mut seas, mut report, mut tally)
+}
+priv fn Drawing.curve_of(own: Drawing, place: OrderPlace, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, group: record.tables.domains.land.OrdersGroupRow, mut shared: Shared, mut seas: map.reads.moves.SeaRoom, mut report: PlanReport, mut tally: Tally) -> Option<Drawn> needs { sys.maths.C } {
     let kind = kind_of(order.order_type, true, plan.front_valid != 0)
     let army_group = group.is_army_group != 0
     let arrow = own.kinds[std.arena.Ordinal.index(kind.arrow(plan, army_group)?)]?

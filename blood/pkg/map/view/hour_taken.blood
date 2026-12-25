@@ -91,7 +91,7 @@ fn MarkedHeld.follow(mut held: MarkedHeld, marked: Marked) -> MarkedNews {
 }
 priv fn copy_into<T: std.Copy>(mut to: Vec<T>, from_: [T]) {
     to.clear()
-    for at in 0..from_.len() { to.push(from_[at]) }
+    for one in from_ { to.push(one.clone()) }
 }
 
 @derive(Copy, Eq)

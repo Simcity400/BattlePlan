@@ -30,9 +30,6 @@ fn Desk.division_remaining(desk: Desk, division: u64, ours: bool) -> i64 fails {
     let terms = desk.terms()?
     told(try map.base.sight.arrival(terms, timing_of(desk.given.world)?, lent(desk.cards.units)?, division, ours))?
 }
-/// The terms of the hour, or why there are none.
-@derive(Copy)
-struct KnownTerms { own: Option<view record.derive.movement.HourTerms>, why: view str }
 /// The timing of each of some divisions. A division without a way costs nothing.
 fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
     let terms = desk.terms() catch { _ => return desk.timings_with(divisions, .None) }
@@ -267,10 +264,10 @@ priv fn Desk.route_duration(desk: Desk, ways: map.base.sight.MovementContent, te
     told(try record.derive.movement.estimate_route(movement, division.province, route, { id => ways.province(id) }, { a, b => ways.map.distance(a, b) }, { a, b => try own.edge(terms, ground, ways.rules, a, b) }, own.speed, ways.rules))?
 }
 /// The same for any unit that a counter stands for.
-fn Desk.preview(desk: Desk, moves: map.reads.moves.Moves, terms: KnownTerms, unit: map.base.Unit, goal: u32, local_option: bool) -> Preview fails { content.Refused } {
+fn Desk.preview(desk: Desk, moves: map.reads.moves.Moves, terms: Option<view record.derive.movement.HourTerms>, no_terms: str, unit: map.base.Unit, goal: u32, local_option: bool) -> Preview fails { content.Refused } {
     match unit {
         .Division(handle) => {
-            let .Some(hour) = terms.own else { fail refused(terms.why) }
+            let .Some(hour) = terms else { fail refused(no_terms) }
             desk.division_preview(moves, hour, handle, goal, local_option)?
         }
         .RailwayGun(handle) => desk.gun_preview(moves, handle, goal, local_option)?

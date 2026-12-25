@@ -2,7 +2,7 @@ use crate::{Read, input::Input};
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc};
 use content_reader_mesh::mesh::MeshProducts as _;
 use viewer_gpu::camera::Camera;
-use viewer_models::{GameCull, ModelInstance, ModelLibrary, ModelPass, entity_animation::{self as play, Clock, Phase, Request}, m9};
+use viewer_models::{GameCull, ModelInstance, ModelLibrary, ModelPass, entity_animation::{self as play, Clock, Request}, m9};
 
 pub const LABELS: [&str; 7] = ["map frame", "city sprawl", "map buildings", "unit models", "railway bridges", "flying aircraft", "supply trains"];
 const PLAYS: [u32; 13] = [play::IDLE, play::MOVE, play::ATTACK, play::DEFEND, play::RETREAT, play::SUPPORT, play::TRAINING, play::TRAIN, play::BUILDING_IDLE, play::BUILDING_DAMAGED, play::AMBIENT_IDLE, play::STOPPED, play::DEFAULT_STATE];
@@ -73,18 +73,15 @@ pub fn step(read: &Read, scene: &mut Scene, input: &mut Input) -> Step {
             for _ in 0..input.u() { placed.extend(figure(kind, states, input)) }
         }
         let hidden: BTreeSet<_> = (0..input.u()).map(|_| [input.u(), input.u(), input.u()]).filter_map(|[at, seed, identity]| kind.slot(at).map(|slot| (slot, seed, identity))).collect();
-        let requests: Vec<Request> = (0..input.u()).map(|_| { let time = input.f(); let has = input.u() != 0; let phase = input.f(); Request { time, phase_time: has.then_some(phase), state: states[input.u() as usize].clone() } }).collect();
+        let requests: Vec<Request> = (0..input.u()).map(|_| { let time = input.f(); Request { time, phase_time: None, state: states[input.u() as usize].clone() } }).collect();
         let mut clocks_of = BTreeMap::new();
         for _ in 0..input.u() {
             let [at, seed, identity, since] = std::array::from_fn(|_| input.u());
             let time = input.f();
-            let phased = input.u() != 0;
-            let phase = input.f();
-            let [advances, first, count] = std::array::from_fn(|_| input.u());
-            let instance = figure(kind, states, input);
-            let Some((_, instance)) = instance else { continue };
+            let [first, count] = std::array::from_fn(|_| input.u());
+            if figure(kind, states, input).is_none() { continue }
             let slot = kind.slot(at).unwrap();
-            clocks_of.insert((slot, seed, identity), Clock { time: if since != 0 { clocks[1] - time } else { time }, phase: phased.then_some(Phase { time: phase, root_advances_hidden: advances != 0, instance }), requests: Arc::new(requests[first as usize..(first + count) as usize].to_vec()) });
+            clocks_of.insert((slot, seed, identity), Clock { time: if since != 0 { clocks[1] - time } else { time }, phase: None, requests: Arc::new(requests[first as usize..(first + count) as usize].to_vec()) });
         }
         kind.pass.set_hidden(hidden);
         if placing { kind.placed = placed.len(); kind.next = Some((placed, tile)) }

@@ -543,7 +543,7 @@ priv fn Telling.tactic_unlocks(telling: Telling, mut w: Work, mut text: str, own
     if own.tactics.is_empty() { return }
     let catalog = telling.technologies(mut w)?
     let .Some(read) = lent(catalog.tactics) else { fail refused("technology combat-tactic catalogue unavailable") }
-    if read is .Err(why) { fail refused(why.to_owned()) }
+    if read is .Err(why) { fail refused(why.clone()) }
     let .Some(database) = lent_ok(read) else { fail refused(NOT_YET) }
     let places: Vec<u64> = []
     for entry in own.tactics {

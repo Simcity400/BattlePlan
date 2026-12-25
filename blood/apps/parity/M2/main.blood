@@ -227,12 +227,14 @@ priv fn told_sign(sign: Result<map.view.SignLook, str>) -> str {
     }
 }
 
+/// Parts without bodies yet: M19, M20, M21 and M23 write them.
+priv const UNWRITTEN: [map.world.Step; 4] = [.LandCombat, .NavalCombat, .Regions, .Controls]
 /// Reads the whole still map.
 priv fn whole_map(bench: Bench, mut card: wgpu.Card, mut out: Out) -> (map.world.Parts, Option<str>) needs { All } {
     let parts = map.world.Parts.nothing()
     let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
     let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
-    let steps = map.world.later([])
+    let steps = map.world.later(UNWRITTEN.to_vec())
     let read = try map.world.read_parts(given, steps, arrivals)
     let fault: Option<str> = if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
     std.sync.Channel.close_drain(move arrivals) { move arrival =>

@@ -129,6 +129,7 @@ pub struct ViewSound {
     pub in_combat: bool
 }
 
+priv fn sound_of(own: map.ground.WeatherSoundNow) -> ViewSound { ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false } }
 /// Tells every sound that the picture's figures and weather make now, with its name in the game's files, for `media.sound.Line.event`. Those of battles
 /// come from the layer of sounds. Once a picture; some ns for each.
 pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSound) -> ()) {
@@ -138,7 +139,7 @@ pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSoun
         if view_.figures.library(world, kind) is .Some(library) { view_.figures.tell_sounds(world, view_.figures.crowd(view_.passes.lines, kind), library, at, tell) }
     }
     if view_.figures.person.is_there() && view_.figures.library(world, view_.figures.person.kind()) is .Some(library) { view_.figures.tell_sounds(world, view_.figures.person.crowd, library, FIGURE_KINDS, tell) }
-    for own in view_.figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
+    for own in view_.figures.sounds { tell(own.effect, sound_of(own)) }
 }
 
 /// Tells the sounds of one crowd, whose kind is `number`. By itself, for the compiler refuses a callback that is called once more behind a closure that calls it.

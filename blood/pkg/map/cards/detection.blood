@@ -267,13 +267,8 @@ const ASSIGNMENT_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(ASSIG
 
 /// Whether each of the selected wings may be sent to a region, in their order, for the answer to a right click. Milliseconds.
 pub fn assignment_checks(given: RowsGiven, area: u32, wings: [u64]) -> Vec<Result<bool, str>> {
-    let begun = try Assigning.read(given)
-    let out: Vec<Result<bool, str>> = Vec.with_capacity(wings.len())
-    match begun {
-        .Err(refusal) => for _ in wings { out.push(.Err(refusal.why.clone())) }
-        .Ok(own) => for wing in wings { out.push(why_not(try own.accepts(wing, area))) }
-    }
-    out
+    let own = Assigning.read(given) catch { content.Refused { why } => return [Result<bool, str>.Err(why.clone()) for _ in wings] }
+    [why_not(try own.accepts(wing, area)) for wing in wings]
 }
 
 /// The kinds of missions that a wing of rockets and one of guns have, and one that is never sent.

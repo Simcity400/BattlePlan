@@ -50,6 +50,8 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
     let world = parts.world(bench.basis)
     let graphics = asked.graphics
+    // Which raids could be started nobody works out yet (M22, `OfferRoom.work`), and it is asked for as soon as their icons show.
+    graphics.raid_icons = false
     let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..every_option() }
     let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
@@ -63,7 +65,7 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     // Who looks decides what is remembered of the line, so the hour is read once before it.
     let slot = map.view.HourSlot.new(memory.history)
     slot.begin_with(start, memory.history)
-    let everywhere = map.layers.run.Ground { west: 0.0f32, east: bench.basis.size()[0], south: 0.0f32, north: bench.basis.size()[1] }
+    let everywhere = map.layers.run.Ground { west: 0.0f32, east: bench.basis.size().x(), south: 0.0f32, north: bench.basis.size().y() }
     turned(on, memory, line, hour, map.view.HourAsk { options, camera: heights, ground: everywhere, world }, mut slot)?
     let countries: Vec<u32> = if slot.shown is .Some(shown) && shown.viewer is .Some(ours) { [ours] } else { [] }
     let rules = world.unit_rules() catch { map.hour.Withheld { why } => fail Broken { why } }
@@ -105,7 +107,7 @@ priv fn shots(bench: Bench, asked: Scripted, on: record.file.Recording, memory: 
     let seconds = if bench.args.len() > 9 { content.parser.scan_f32(std.bytes.of_str(bench.args[9])) ?? 0.0f32 } else { 0.0f32 }
     let left_out = map.view.LeaveOut {}
     if bench.args.len() > 10 { left_out = map.view.LeaveOut.parse(bench.args[10]) catch { content.Refused { why } => fail Broken { why } } }
-    let places = [own.to_owned() for own in bench.args[8].split(";")]
+    let places = [own.clone() for own in bench.args[8].split(";")]
     let shape = map.view.ViewShape.of(PICTURE, options.graphics, [1u32])
     let passes = shade.Passes.open()
     let ring = wgpu.Ring.new()
@@ -118,7 +120,8 @@ priv fn shots(bench: Bench, asked: Scripted, on: record.file.Recording, memory: 
 priv fn shots_with(bench: Bench, given: map.view.MapGiven, source: map.view.Source, hour: i32, places: [str], shape: map.view.ViewShape, options: map.layers.run.MapOptions, marked: map.view.Marked, left_out: map.view.LeaveOut, seconds: f32, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
     let opening = map.ground.Opening { card, passes: given.passes, shaders: bench.shaders, basis: bench.basis, quality: shape.quality }
     let set = map.view.PassSet.open(given.world, opening, .Bgra8Unorm, map.world.later([])) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let view_ = map.view.View.open(card, given, source.held.history, camera_of(places[0], bench.basis)?, shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let first = camera_of(places[0], bench.basis)?
+    let view_ = map.view.View.open(card, given, source.held.history, first, shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     let done: Result<(), Broken> = .Ok(())
     for place in places {
         if done is .Err(_) { break }
@@ -165,7 +168,7 @@ priv fn every_card(bench: Bench, asked: Scripted, on: record.file.Recording, mem
     let room = map.cards.CardRoom.new()
     for ask in asks_of(on, moment, bench.basis, most.to_u64()) {
         let made = room.make(given, ask.1)
-        let lines = ["title: ${made.tip.title}", made.tip.body.clone()]
+        let lines: Vec<str> = ["title: ${made.tip.title}", made.tip.body.clone()]
         made.tip.refused.for_each { why, count => lines.push("refused $count: $why") }
         out.lines(ask.0, lines)
     }
@@ -189,11 +192,11 @@ priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.w
     let picked_wings: Vec<u64> = if wings.is_empty() { [] } else { [wings[0].id] }
     for at in 0..std.num.min(most, divisions.len()) {
         let row: view record.tables.domains.land.DivisionRow = divisions[at * divisions.len() / most]
-        let units = [map.base.Unit.Division(row.id)]
+        let units: Vec<map.base.Unit> = [map.base.Unit.Division(row.id)]
         for which in 0..land.len() { asks.push(("land ${row.id} $which", .Land(map.cards.LandAsk { control: land[which], is_gun: false, ours: at % 2 == 0, coarse: at % 7 == 6, hidden: false, members: [row.id], authored: .None }))) }
         asks.push(("location ${row.province}", .Location(row.province)))
-        for mode in modes { asks.push(("province ${row.province} ${asks.len()}", .Province { province: row.province, card: mode.clone(), routes: [], units, wings: picked_wings })) }
-        for kind in 0..3i32 { asks.push(("base ${row.province} $kind", .AirBase { province: row.province, kind, wings: picked_wings })) }
+        for mode in modes { asks.push(("province ${row.province} ${asks.len()}", .Province { province: row.province, card: mode.clone(), routes: [], units: units.clone(), wings: picked_wings.clone() })) }
+        for kind in 0..3i32 { asks.push(("base ${row.province} $kind", .AirBase { province: row.province, kind, wings: picked_wings.clone() })) }
     }
     for at in 0..std.num.min(most, forces.len()) {
         let row: view record.tables.domains.naval.TaskForceRow = forces[at * forces.len() / most]

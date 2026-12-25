@@ -7,7 +7,8 @@ wrong = "python blood/apps/parity/M9/wrong.py"
 inputs = """
 GAME is our copy of the game, STACKS the folders with the plain game (vanilla), the campaign's mods (campaign), a total conversion
 (modded) and uk8's (uk). The stacks spoilt and odd are made by compare.py: a visual mod whose meshes, movements and shader are broken in
-several ways, and one that gives meshes and movements of other entities. All cases are drawn by cases.py from fixed seeds, the entities of
+several ways, and one that gives meshes and movements of other entities. The stack few, made there too, is a mod like any other, with which
+things around the map go after a time. All cases are drawn by cases.py from fixed seeds, the entities of
 crowds and pictures out of what the Rust side said of a share of the stack's models. Frame constants and the light's matrices come from
 the Rust side; everything else each side works out itself. Of the unit also: pkg/map/base/tied_blocks.blood."""
 
@@ -19,7 +20,7 @@ what = "every entity and mesh that the files declare: sizes, picking shapes, bod
 [[case]]
 name = "poses"
 kind = "lines"
-what = "every one of them at six times of the clock in some dozen ways of playing (what units, trains and buildings do, states by name, stages, what an entity begins with, clocks with and without a second one, unseen for a while): where each part stands, joints and bones, events with place, age and seed, how far it is; when each state reaches a mark; and what a made-up air scenario asks planes of both sides for"
+what = "every one of them at six times of the clock in some dozen ways of playing (what units, trains and buildings do, states by name, stages, what an entity begins with, a clock with requests): where each part stands, joints and bones, events with place, age and seed, how far it is; when each state reaches a mark; and what a made-up air scenario asks planes of both sides for"
 
 [[case]]
 name = "crowds"
@@ -110,7 +111,9 @@ ours = "Workshop.keys, one for all kinds of a view, over shade.Store and shade.P
 
 [cost_measured]
 how = """
-cost.py SCENES on Boat (Wine 9, its software driver), ours of 04990f571c, before joints were asked for one by one: both programs one after the other on one machine, each scene two or three
+cost.py SCENES on Boat (Wine 9, its software driver), our program with the SHA-256 04990f571c87, which is
+no commit: it was built before 85fa7e7b5e, before joints were asked for one by one and before shards. It was not measured again on Boat with the
+state that is reported: two calls ended without an answer (Wine lacks HeapSummary, then a machine without a graphics driver). Both programs one after the other on one machine, each scene two or three
 times in each, other work beside them. A scene is loaded once, then come 61 pictures of 1920 by 1080 with one camera, behind the first 15 each
 in which the camera rests, moves, in which the hour changes in every picture (`drags`), and both. Microseconds of the thread that makes the
 picture, the middle of the 15. `blood_to_rust` is the ratio of the middles, `rounds` its smallest and largest. The Rust app leaves poses to
@@ -118,6 +121,14 @@ its worker there, as it is shipped, and spreads playing over all processors; our
 The first picture is left out: the Rust app makes its pipelines in it, ours in `ModelsView.open` before, so the two say nothing about each
 other. Under ten times faster stay `record`, which is one set of calls into wgpu for each draw, and `animate` of very many units: a step for
 each of some ten parts of every figure, and the joints that lead to each sound and puff of smoke."""
+joining = """
+Models that join while the film runs, here on Windows with the last program, one round, 157 models and 8 new ones: cutting the shards 0.9 to 1.3
+milliseconds, merging the library 0.12, merging the art 0.01, all between two pictures and once for each unit type seen for the first time. The
+copies of names and numbers are what cutting costs. That is more than the 20 microseconds of settled-map.md. The Rust side was not timed for it."""
+memory = """
+What the heap has from the system when it has given back what nobody uses, on Windows, 600 unlike figures of 400 entities: the Rust app 230 MB
+before they are read, 357 with them, 395 behind the last picture; ours 459, 464 and 516. So the models add 165 MB there and 56 here. That ours
+begins higher is the basis (M1), of which this comparison loads more than the Rust side does."""
 
 [[cost]]
 step = "load"

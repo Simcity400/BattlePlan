@@ -187,20 +187,17 @@ fn Input.step(mut input: Input, bench: Bench, mut scene: Scene) -> Step {
         }
         kind.clocks = map.models.Clocks {}
         for _ in 0..input.u() {
-            let (time, has, phase) = (input.f(), input.is_set(), input.f())
-            kind.clocks.requests.push(map.models.Request { time, phase_time: if has { .Some(phase) } else { .None }, state: library.state(scene.states[input.u().to_u64()]) })
+            let time = input.f()
+            kind.clocks.requests.push(map.models.Request { time, state: library.state(scene.states[input.u().to_u64()]) })
         }
         for _ in 0..input.u() {
             let w = input.words(4)
-            let (time, phased, phase) = (input.f(), input.is_set(), input.f())
-            let n = input.words(3)
-            let .Some(own) = input.figure(kind, library, scene.states) else { continue }
+            let time = input.f()
+            let n = input.words(2)
+            if input.figure(kind, library, scene.states) is .None { continue }
             let key = map.models.ActorKey { model: kind.model(library, w[0]) ?? 0, seed: w[1], identity: w[2] }
             let _ = kind.known.insert(key)
-            kind.clocks.rows.push(map.models.Timed {
-                key, time: if w[3] != 0 { .Since(time) } else { .At(time) }, phase: if phased { .Some(map.models.Phase { time: phase, root_advances_hidden: n[0] != 0, instance: own.instance }) } else { .None }
-                first: n[1], count: n[2]
-            })
+            kind.clocks.rows.push(map.models.Timed { key, time: if w[3] != 0 { .Since(time) } else { .At(time) }, first: n[0], count: n[1] })
         }
         kind.crowd.hide(hidden)
         if places {

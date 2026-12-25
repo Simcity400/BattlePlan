@@ -106,19 +106,19 @@ priv fn Desk.place_of(desk: Desk, unit: map.base.Unit) -> Option<u32> fails { co
     }
     if province == 0 { .None } else { .Some(province) }
 }
-priv fn preview_of(place: Place, moves: Option<view map.reads.moves.Moves>, terms: KnownTerms, unit: map.base.Unit) -> Preview fails { content.Refused } {
+priv fn preview_of(place: Place, moves: Option<view map.reads.moves.Moves>, terms: Option<view record.derive.movement.HourTerms>, no_terms: str, unit: map.base.Unit) -> Preview fails { content.Refused } {
     let .Some(rules) = moves else { fail refused("fresh counter ETA movement content is unavailable") }
-    place.desk.preview(rules, terms, unit, place.id, false)?
+    place.desk.preview(rules, terms, no_terms, unit, place.id, false)?
 }
 priv fn hours_of(duration: i64) -> i32 { game.values.movement.eta_hours(duration).to_i32() }
 /// How many places the game looks at.
 priv const PLACES_TRIED: u64 = 12
 
 priv fn Place.travel(place: Place, chosen: Chosen, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>) -> Travel {
-    let terms = place.desk.terms() catch { content.Refused { why } => return travel_of(place, chosen, units, moves, KnownTerms { own: .None, why }) }
-    travel_of(place, chosen, units, moves, KnownTerms { own: .Some(terms), why: "" })
+    let terms = place.desk.terms() catch { content.Refused { why } => return travel_of(place, chosen, units, moves, .None, why) }
+    travel_of(place, chosen, units, moves, .Some(terms), "")
 }
-priv fn travel_of(place: Place, chosen: Chosen, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>, terms: KnownTerms) -> Travel {
+priv fn travel_of(place: Place, chosen: Chosen, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>, terms: Option<view record.derive.movement.HourTerms>, no_terms: str) -> Travel {
     let travel = Travel { hours: .Ok(-1), route: .Ok([]) }
     if chosen.members.is_empty() { return travel }
     let first = chosen.unit(chosen.members[0])
@@ -127,7 +127,7 @@ priv fn travel_of(place: Place, chosen: Chosen, units: [map.base.Unit], moves: O
         .Err(refusal) => travel = Travel { hours: .Err(refusal.why.clone()), route: .Err(refusal.why.clone()) }
         .Ok(false) => ()
         .Ok(true) => {
-            let preview = try preview_of(place, moves, terms, first)
+            let preview = try preview_of(place, moves, terms, no_terms, first)
             match preview {
                 .Err(refusal) => travel = Travel { hours: .Err(refusal.why.clone()), route: .Err(refusal.why.clone()) }
                 .Ok(own) => {
@@ -137,7 +137,7 @@ priv fn travel_of(place: Place, chosen: Chosen, units: [map.base.Unit], moves: O
             }
         }
     }
-    if chosen.members.len() > 1 { travel.hours = (try fastest(place, units, moves, terms)).map_err({ move refusal => refusal.why }) }
+    if chosen.members.len() > 1 { travel.hours = (try fastest(place, units, moves, terms, no_terms)).map_err({ move refusal => refusal.why }) }
     travel
 }
 priv fn stands_on_land(desk: Desk, unit: map.base.Unit) -> bool fails { content.Refused } {
@@ -148,7 +148,7 @@ priv fn stands_on_land(desk: Desk, unit: map.base.Unit) -> bool fails { content.
     present(own.map.terrain(province), "prospective source terrain $province is unavailable")?.flags & 1 != 0
 }
 /// The least time of all selected units, one of each place.
-priv fn fastest(place: Place, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>, terms: KnownTerms) -> i32 fails { content.Refused } {
+priv fn fastest(place: Place, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>, terms: Option<view record.derive.movement.HourTerms>, no_terms: str) -> i32 fails { content.Refused } {
     let tried: Vec<u32> = []
     let best: Option<i32> = .None
     let unknown: Option<str> = .None
@@ -157,7 +157,7 @@ priv fn fastest(place: Place, units: [map.base.Unit], moves: Option<view map.rea
         let .Some(province) = found else { continue }
         if tried.contains(province) { continue }
         tried.push(province)
-        let answer = try preview_hours(place, moves, terms, unit)
+        let answer = try preview_hours(place, moves, terms, no_terms, unit)
         match answer {
             .Ok(hours) => {
                 if hours == 1 { return 1 }
@@ -170,8 +170,8 @@ priv fn fastest(place: Place, units: [map.base.Unit], moves: Option<view map.rea
     if unknown is .Some(why) { fail refused(why) }
     best ?? -1
 }
-priv fn preview_hours(place: Place, moves: Option<view map.reads.moves.Moves>, terms: KnownTerms, unit: map.base.Unit) -> i32 fails { content.Refused } {
-    let preview = preview_of(place, moves, terms, unit)?
+priv fn preview_hours(place: Place, moves: Option<view map.reads.moves.Moves>, terms: Option<view record.derive.movement.HourTerms>, no_terms: str, unit: map.base.Unit) -> i32 fails { content.Refused } {
+    let preview = preview_of(place, moves, terms, no_terms, unit)?
     hours_of(lent(preview.duration)?.to_owned())
 }
 priv fn Desk.travel_line(desk: Desk, guns: bool, hours: i32) -> str fails { content.Refused } {
