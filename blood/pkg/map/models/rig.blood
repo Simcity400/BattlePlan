@@ -228,7 +228,7 @@ fn mesh_places(root: content.map.mesh.Node, skeleton: [content.map.mesh.NativeJo
         let q = some_floats(node, "q", 4)?
         let parent: Option<u32> = .None
         if node.property("pa") is .Some(value) {
-            let .Strings(names) = value else { fail no_locator(node.name, "pa", "present but nonstring or empty payload would cause a native overread") }
+            let names: view Vec<str> = match value { .Strings(own) => own, _ => fail no_locator(node.name, "pa", "present but nonstring or empty payload would cause a native overread") }
             if names.is_empty() { fail no_locator(node.name, "pa", "present but nonstring or empty payload would cause a native overread") }
             for joint in 0..skeleton.len() { if parent is .None && skeleton[joint].name == names[0] { parent = .Some(joint.to_u32()) } }
         }

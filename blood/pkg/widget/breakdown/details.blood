@@ -8,7 +8,8 @@ priv const TOTAL: str = "Total"
 /// The numbers of the details that belong to what is opened.
 priv fn level_details(c: Scene) -> Vec<u64> {
     if c.level.other is .Some(_) { return [] }
-    details_at(c.own, if c.level.parent is .Some(p) { c.own.parts[p].key.text } else { "" })
+    let of: view str = if c.level.parent is .Some(p) { c.own.parts[p].key.text } else { "" }
+    details_at(c.own, of)
 }
 priv fn detail_height(c: Scene, i: u64, cx: widget.core.Cx) -> f32 {
     let st = cx.styles.breakdown

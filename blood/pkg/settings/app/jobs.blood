@@ -85,7 +85,8 @@ priv fn FileJobs.is_importing(files: FileJobs) -> bool { files.job() is .Some(jo
 priv fn FileJobs.held(files: FileJobs) -> Option<view Box<Job>> from { files } { if files.job is .Some(held) { .Some(held) } else { .None } }
 pub fn FileJobs.job(files: FileJobs) -> Option<view Job> from { files } { if files.held() is .Some(held) { .Some(held.view()) } else { .None } }
 /// The picture that is being kept.
-fn FileJobs.storing(files: FileJobs) -> Option<StoreImage> { if files.state is .Busy { .. } && files.job() is .Some(job) && job is .StoreImage(own) { .Some(own.clone()) } else { .None } }
+fn FileJobs.storing(files: FileJobs) -> Option<StoreImage> { if files.state is .Busy { .. } && files.job() is .Some(job) { image_of(job) } else { .None } }
+priv fn image_of(job: Job) -> Option<StoreImage> { if job is .StoreImage(own) { .Some(own.clone()) } else { .None } }
 pub fn FileJobs.under(files: FileJobs) -> Option<view settings.choices.Before> from { files } { if files.under is .Some(under) { .Some(under) } else { .None } }
 pub fn FileJobs.kind(files: FileJobs) -> str {
     match files.state {

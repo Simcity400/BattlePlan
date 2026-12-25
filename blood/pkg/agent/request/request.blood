@@ -25,9 +25,9 @@ pub fn Request.flag(request: Request, key: str) -> bool { if request.get(key) is
 /// A list as texts; one value alone is a list of one.
 pub fn Request.list(request: Request, key: str) -> Vec<str> {
     let .Some(held) = request.get(key) else { return [] }
-    if held is .List { items } { return [plain(items[i]) for i in 0..items.len()] }
-    [plain(held)]
+    texts_of(held)
 }
+priv fn texts_of(held: std.json.Value) -> Vec<str> { if held is .List { items } { [plain(items[i]) for i in 0..items.len()] } else { [plain(held)] } }
 pub fn Request.pairs(request: Request, key: str) -> Vec<(str, str)> {
     if request.get(key) is .Some(.Object { keys, values }) { return [(keys[i].clone(), plain(values[i])) for i in 0..keys.len()] }
     []

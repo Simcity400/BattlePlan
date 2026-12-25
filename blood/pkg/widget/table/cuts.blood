@@ -101,8 +101,9 @@ pub fn RowCuts.look(mut own: RowCuts, basis: Basis, column: u64) needs { value.m
 pub fn RowCuts.is_of_cell(own: RowCuts, cell: Cell) -> bool {
     if own.set is .Cells { return true }
     let .Who(who) = cell else { return true }
-    let .Some(art) = who.view().art else { return true }
-    art.is_flag() && who.view().name is .Known(_)
+    let person = who.view()
+    let .Some(art) = person.art else { return true }
+    art.is_flag() && person.name is .Known(_)
 }
 pub fn RowCuts.name(own: RowCuts, basis: Basis, row: u64, column: u64) -> Option<str> needs { value.missing.Met } {
     let model = basis.model

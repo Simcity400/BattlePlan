@@ -42,12 +42,14 @@ pub fn GunInputs.action(gun: GunInputs, enemy: Result<bool, ActionGap>) -> u8 fa
 /// How the railway of a province stands: how many neighbours it leads to and how long it is blocked.
 @derive(Copy, Eq)
 pub struct RailStatus { pub neighbours: i32, pub cooldown_ticks: i32 }
+priv fn pairs_in(read: Option<record.tables.base.RailwaySelectionInputs>) -> Option<Option<i32>> { if read is .Some(own) { .Some(own.pair_count) } else { .None } }
 /// From a row of RailCooldowns, which has to be of this hour.
 pub fn RailStatus.of(row: record.tables.domains.land.RailCooldownRow, hour: i32) -> RailStatus fails { record.Invalid } {
     let .Some(read) = row.selection_hour.require("RailCooldowns.selection_hour")? else { fail record.Invalid { why: "railway raw pair-count sample hour capture refused" } }
     if read != hour { fail record.Invalid { why: "railway raw pair-count sample is stale" } }
-    let .Some(inputs) = row.selection.require("RailCooldowns.selection")? else { fail record.Invalid { why: "railway raw pair-count input capture refused" } }
-    let .Some(pairs) = inputs.pair_count else { fail record.Invalid { why: "railway raw pair count capture refused" } }
+    let selection = row.selection.require("RailCooldowns.selection")?
+    let .Some(counted) = pairs_in(selection) else { fail record.Invalid { why: "railway raw pair-count input capture refused" } }
+    let .Some(pairs) = counted else { fail record.Invalid { why: "railway raw pair count capture refused" } }
     RailStatus { neighbours: pairs, cooldown_ticks: row.cooldown_ticks }
 }
 

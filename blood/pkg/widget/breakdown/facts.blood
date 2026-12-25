@@ -76,7 +76,7 @@ priv fn shares_of(own: Breakdown, level: Level, s: Shown, is_ring: bool, has_dia
     if above is .Some(p) && s.within is .Some(within) { rows.push(ShareRow { of: fact_of(FACT_SHARE, .Some(level.parts[p].piece.id())), name: .Some(level.parts[p].name.clone()), figure: part_share_text(within) }) }
     rows
 }
-priv fn share_caption(row: ShareRow) -> str { "${row.figure} of ${row.name ?? TOTAL.clone()}" }
+priv fn share_caption(row: ShareRow) -> str { if row.name is .Some(name) { "${row.figure} of $name" } else { "${row.figure} of $TOTAL" } }
 
 /// Whether there is nothing to break down: the whole is nothing, or there is no part and a reason why.
 priv fn says_nothing(own: Breakdown) -> bool {

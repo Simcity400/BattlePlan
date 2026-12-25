@@ -25,9 +25,10 @@ pub struct Entry {
 }
 
 pub fn Database.new() -> Database { Database { entries: std.BTreeMap.new(), notes: [], unread: [] } }
+priv fn entries_of(found: Result<Vec<Entry>, str>) -> Vec<Entry> fails { content.Refused } { match found { .Ok(entries) => entries.clone(), .Err(why) => fail content.Refused { why: why.clone() } } }
 pub fn Database.get(database: Database, name: [u8]) -> Option<Vec<Entry>> fails { content.Refused } {
     if database.entries.get_view(content.parser.lower(content.parser.c_string(name))) is .Some(found) {
-        match found { .Ok(entries) => return .Some(entries.clone()), .Err(why) => fail content.Refused { why: why.clone() } }
+        return .Some(entries_of(found)?)
     }
     if database.unread.len() > 0 { fail content.Refused { why: "country scorer ${std.text.from_utf8_lossy(name)} is unknown after ${std.text.join(database.unread, "; ")}" } }
     .None

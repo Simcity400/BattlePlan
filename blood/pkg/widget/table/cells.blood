@@ -144,7 +144,7 @@ pub enum Cell {
 pub fn Cell.figure(cell: Cell) -> Option<value.Value<value.number.Fixed>> {
     match cell {
         .Amount(amount) => .Some(amount.clone())
-        .Figure(own) => .Some(own.view().amount.clone())
+        .Figure(own) => { let figure = own.view(); .Some(figure.amount.clone()) }
         _ => .None
     }
 }

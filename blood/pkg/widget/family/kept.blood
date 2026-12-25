@@ -23,7 +23,7 @@ priv fn places_before<T: Keyed>(held: [T], rows: [T]) -> Vec<u64> {
         if found == NOWHERE {
             missed += 1
             // Beyond a few rows it is cheaper to look them all up.
-            if missed == 8 { for i in 0..held.len() { let _ = all.insert(Keyed.row_key(held[i]).text.clone(), i) } }
+            if missed == 8 { for i in 0..held.len() { let key = Keyed.row_key(held[i]); let _ = all.insert(key.text.clone(), i) } }
             if missed >= 8 { found = all.lookup(Keyed.row_key(row).text) ?? NOWHERE } else { for i in 0..held.len() { if Keyed.row_key(held[i]) == Keyed.row_key(row) { found = i; break } } }
         }
         if found != NOWHERE { next = found + 1 }
