@@ -108,6 +108,22 @@ test "what glides lies behind the clock only while the campaign plays" {
         assert at <= clock - 0.99 && at > clock - 4.0 && at >= last
         last = at
     }
+    // The 24 hours a second of the dashboard's map with 60 pictures: every picture goes on by the same 0.4 hours, over the full hours too.
+    held.forget()
+    for step in 0u64..40 {
+        let tenths = step * 4
+        let head = glide_head(mut held, ViewTurn { pace: .Runs(24.0), hour: 100 + (tenths / 10).to_i32(), fraction: (tenths % 10).to_f32() * 0.1f32, ..turn })
+        assert (head.hour.to_f64() + head.fraction.to_f64() - (99.0 + tenths.to_f64() * 0.1)).abs() < 0.0001
+    }
+    // Ten hours a second, a speed of the game: nobody knows the next hour. It is never past its hour and never more than a third of an hour behind the clock.
+    held.forget()
+    for step in 0u64..40 {
+        let sixths = step % 6
+        let hour = 100 + (step / 6).to_i32()
+        let head = glide_head(mut held, ViewTurn { pace: .Runs(10.0), hour, fraction: sixths.to_f32() / 6.0f32, ..turn })
+        let (at, clock) = (head.hour.to_f64() + head.fraction.to_f64(), 100.0 + step.to_f64() / 6.0)
+        assert at <= hour.to_f64() && (at == hour.to_f64() || at >= clock - 0.34)
+    }
 }
 
 test "passes that are left out are told in the app's order and words" {
