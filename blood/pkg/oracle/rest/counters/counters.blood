@@ -170,8 +170,8 @@ test "a portrait is written as the save has it" {
     let portrait = record.tables.domains.presentation.CharacterPortrait { category: 1, size: 0, is_set: 1, kind: 1, identity: b"GFX_a\x00b".to_vec() }
     let saved = written(portrait)?
     assert oracle.debugged(saved) == "Portrait { category: [97, 114, 109, 121], size: [115, 109, 97, 108, 108], identity: [71, 70, 88, 95, 97] }"
-    assert (try written(record.tables.domains.presentation.CharacterPortrait { category: 6, ..portrait })) is .Err(role) && role.why == "portrait category outside serializer mapping"
-    assert (try written(record.tables.domains.presentation.CharacterPortrait { size: 2, ..portrait })) is .Err(size) && size.why == "portrait size outside serializer mapping"
+    assert (try written(record.tables.domains.presentation.CharacterPortrait { category: 6, ..portrait.clone() })) is .Err(role) && role.why == "portrait category outside serializer mapping"
+    assert (try written(record.tables.domains.presentation.CharacterPortrait { size: 2, ..portrait.clone() })) is .Err(size) && size.why == "portrait size outside serializer mapping"
     assert (try written(record.tables.domains.presentation.CharacterPortrait { kind: 2, ..portrait })) is .Err(kind) && kind.why == "portrait kind has no serialized scalar"
 }
 test "volunteers are held against each other for every country of either side" {

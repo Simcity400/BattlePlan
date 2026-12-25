@@ -80,14 +80,14 @@ priv fn LogAt.without_rows(move standing: Standing) -> LogAt { LogAt { standing,
 
 /// A block that is to be read, by its place in the directory, and which hours of it.
 @derive(Copy)
-priv struct Part { block: u64, since: i32, until: i32 }
+priv struct BlockStretch { block: u64, since: i32, until: i32 }
 
 priv fn read_log(on: record.file.Recording, table: record.file.TableDirectory, wanted: Wanted, standing: Standing) -> LogAt needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let parts: Vec<Part> = []
+    let parts: Vec<BlockStretch> = []
     for at in 0..table.log_blocks.len() {
         let block: view record.file.LogBlock = table.log_blocks[at]
         if wanted is .Numbers { from, to, .. } && (block.first_row >= to || block.first_row.saturating_add(block.rows.to_u64()) <= from) { continue }
-        if wanted.within(block.first, block.last) is .Some((since, until)) { parts.push(Part { block: at, since, until }) }
+        if wanted.within(block.first, block.last) is .Some((since, until)) { parts.push(BlockStretch { block: at, since, until }) }
     }
     let read = std.tasks.par_map_dynamic(parts, 1) { part =>
         let unpacker = on.container.unpacker()

@@ -327,6 +327,6 @@ test "a saved place in the list of resources is turned into its word" {
     let amount = content.parser.Decimal { raw: 10, fractional_digits: 0, lexeme: [] }
     let own = Override { building: 7, elements: [(70, 10), (71, 10), (0, 9)] }
     let report = oracle.Report.new(.None)
-    compare_override(own, (b"dockyard".to_vec(), [(1, amount), (4, amount), (0, amount)]), "GER[0]", resources, words, mut report)
+    compare_override(own, (b"dockyard".to_vec(), [(1, amount.clone()), (4, amount.clone()), (0, amount)]), "GER[0]", resources, words, mut report)
     assert report.differences == ["GER[0].1.resource: replay 71, save \"saved index 4 is not in the recorded resource database\"", "GER[0].2.amount: replay 9, save 10"]
 }

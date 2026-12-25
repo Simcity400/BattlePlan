@@ -209,7 +209,7 @@ priv fn level_row(ordinal: u32) -> record.tables.domains.intelligence.AgencyUpgr
 priv fn agency_with(upgrades: Vec<content.save.intel.AgencyUpgradeLevel>) -> content.save.intel.Agency {
     let nothing = content.parser.Decimal { raw: 0, fractional_digits: 0, lexeme: [] }
     content.save.intel.Agency {
-        name: .None, created: true, upgrade_progress: nothing, upgrade: .Some(b"UPGRADE_a".to_vec()), upgrades: upgrades.clone(), defense: nothing, active_count: 0, unknown_f0: 0, admission_ceiling: 0
+        name: .None, created: true, upgrade_progress: nothing.clone(), upgrade: .Some(b"UPGRADE_a".to_vec()), upgrades: upgrades.clone(), defense: nothing, active_count: 0, unknown_f0: 0, admission_ceiling: 0
         operatives: [], captured: [], recruitment: .None, cryptology: .None
     }
 }

@@ -101,7 +101,7 @@ test "the list of decisions is held against the save, place by place" {
     let row = record.tables.domains.events.state.RetainedDecision { instance: 1, token: b"help\x00x".to_vec(), days: 5, lifecycle: 0, flags: 2, country_target: .None, numeric_target: .Some(7) }
     let own = content.save.governance.Decision { token: b"help".to_vec(), days: 5, lifecycle: .Some(0), target: .Some(.Numeric(8)), ignore: .Some(true) }
     let report = oracle.Report.new(.None)
-    compare_list([row, row], [own], countries, "GER.4", mut report)?
+    compare_list([row.clone(), row.clone()], [own.clone()], countries, "GER.4", mut report)?
     assert report.scalar_checks == 6
     assert report.differences == ["GER.4.count: replay 2, save 1", "GER.4.0.target: replay Numeric(7), save Numeric(8)"]
     let abroad = record.tables.domains.events.state.RetainedDecision { country_target: .Some(3), ..row }

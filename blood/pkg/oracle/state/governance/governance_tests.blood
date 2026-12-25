@@ -106,7 +106,7 @@ test "grants are read out of their rows" {
     let uses = record.tables.domains.politics.ResearchModifierRow { ordinal: 2, kind: record.tables.domains.politics.ResearchModifierRow.GRANT_USES, raw: 2, auxiliary: 1, count: 1, source_id: 6, name: [], ..counter }
     let word = record.tables.domains.politics.ResearchModifierRow { ordinal: 3, kind: record.tables.domains.politics.ResearchModifierRow.GRANT_TECHNOLOGY, raw: 40, count: 1, source_id: 6, name: [], ..counter }
     let report = oracle.Report.new(.None)
-    let inventory = inventory_of([counter, grant, uses, word], tokens, mut report)?
+    let inventory = inventory_of([counter.clone(), grant, uses.clone(), word], tokens, mut report)?
     assert inventory.next == .Some(7) && inventory.grants.len() == 1
     assert oracle.debugged(inventory.grants[0]) == "ResearchGrant { cost: true, id: 6, name: [120], uses: 2, claims: 1, speed_raw: 0, ahead_raw: 3, cost_raw: 50, technologies: [[116, 97, 110, 107, 115]], categories: [] }"
     assert (try inventory_of([counter, uses], tokens, mut report)) is .Err(refused) && refused.why == "grant child lacks its ordered parent"

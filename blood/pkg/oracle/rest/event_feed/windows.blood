@@ -87,14 +87,14 @@ test "each event that waits is held against its last firing" {
     let waiting = content.save.script_events.Pending { identity: .None, instance: .Some(5), due: .None, r#scope: .Some(content.save.script_events.ScopeGraph { nodes: [node] }), extra_keys: [] }
     let windows = Windows.new()
     let report = oracle.Report.new(.None)
-    compare_windows(windows, [waiting], .Some(b"GER".to_vec()), mut report)
+    compare_windows(windows, [waiting.clone()], .Some(b"GER".to_vec()), mut report)
     assert report.limitations.len() == 1 && report.differences.is_empty()
     windows.decisions.insert(5, .Known(.AiControlled))
-    compare_windows(windows, [waiting], .Some(b"GER".to_vec()), mut report)
+    compare_windows(windows, [waiting.clone()], .Some(b"GER".to_vec()), mut report)
     assert report.differences == ["pending_events[0].window: replay \"AiControlled\", save \"a decision that keeps the player's window possible\""]
-    compare_windows(windows, [waiting], .Some(b"ITA".to_vec()), mut report)
+    compare_windows(windows, [waiting.clone()], .Some(b"ITA".to_vec()), mut report)
     assert report.differences.len() == 1
     windows.unrecorded = .Some("hour 3 predates event window capture")
-    compare_windows(windows, [waiting], .None, mut report)
+    compare_windows(windows, [waiting.clone()], .None, mut report)
     assert report.failed_comparisons.get_cloned("EventFeedHistory window decisions") == .Some("hour 3 predates event window capture")
 }
