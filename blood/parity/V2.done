@@ -1,5 +1,6 @@
 Unit V2: pkg/derived/world, land, equipment, air and naval, the forty writers of derived tables that belong there
-commit     COMMIT on blood/V2, with blood/V1 a91e0edca2 (its repair) and through it t3/rewrite-repo-in-blood-1 merged in
+commit     ffdb777834 on blood/V2 (what follows it changes this file alone), with blood/V1 a91e0edca2 (its repair), through it
+           t3/rewrite-repo-in-blood-1, and blood/for-merged 4563080d76 merged in
 reference  crates/ at 19f46a0997, asked by blood/parity/V1/reference, a crate of its own. Not one line of the Rust app was changed for it
 compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the folders and passes the same tests
            The judged program and the one with the wrong values were built from an empty store and with ThinLTO
@@ -11,33 +12,38 @@ recording holds are not looked at. An answer is one table at one hour, one saved
         of these as recorded              97,691 hours: long8 whole (8 runs), loads8 whole (3 runs), uk8 whole (modded), fixture8 whole
         noise, wild, extreme              46,100 hours of long8, uk8 and loads8, with loads, resumes and definitions that come and go
         damaged saved states              400 at each resume: taken, or refused in the same words
-    the writers of V2 alone, the same 47 cases, two states earlier    2,088,129 answers, 0 differ
-    each writer by itself, 78 cases       117,000 hours of long8, wild and extreme: 365,216 answers, 0 differ
+    the same on 74835449e3 (39) and 1fc82b203e (8)     2,879,184 answers, 0 differ; the writers of V2 alone: 2,088,129, 0 differ
+    each writer by itself (earlier state), 78 cases       117,000 hours of long8, wild and extreme: 365,216 answers, 0 differ
         (TemperatureContent has no input table, so no case of its own; it is in every other run)
-    after the last changes                SAMPLE
-Last line of the comparison: TOTAL all: 8 cases, 54550 hours, 727383 answers of Rust, 0 differ
-                             (after TOTAL all: 39 cases, 89241 hours, 2151801 answers of Rust, 0 differ)
+    30 scenes made by hand, told by Rust               0 differ; they are among the tests below
+Last line of the comparison: TOTAL all: 39 cases, 113743 hours, 2166639 answers of Rust, 0 differ
+    The eight cases of uk8 as recorded ran out of their 30 minutes in that run, before the first hour (one Wine server read the mods' files for
+    every program of the machine). Run again by themselves: 8 cases, 30048 hours, 712545 answers of Rust, 0 differ
 
 WRONG VALUES
-12 in one build, chosen by a letter that stands in the finished program: all 12 found, each in the table that it breaks (V2/wrong.py names
+12 in one build of an earlier state, chosen by a letter that stands in the finished program: all 12 found, each in the table that it breaks (V2/wrong.py names
 them). 2 in world, 2 in land, 2 in equipment, 2 in air, 4 in naval. C (whose a lent division is) needs hours with lent divisions: long8, run 3
 
 COST, both programs in turn on one Boat machine, five rounds, the time of the writers' hours alone. Microseconds an hour, Rust | ours
     long8, run 5, 1000 hours from 60813365 (1944, large)          mean              middle            95th               worst
-        all forty                    1091.4 |  312.0    0.29 (0.16 to 0.33)      335.6 | 148.9     4046 | 1094      17162 | 9581
-        DivisionEquipment             339.2 |  130.6    0.39 (0.21 to 0.43)       20.7 |  11.8      668 |  364      14441 | 9464
-        Army                          386.1 |   19.9    0.05 (0.04 to 0.06)       30.2 |  16.8     2487 |   43       3640 |  120
-        Feed                           29.8 |   23.0    0.77 (0.34 to 0.88)       24.0 |  18.4       79 |   63        312 |  273
-        EquipmentLosses                44.7 |   18.0    0.40 (0.24 to 0.47)       38.9 |  14.0       80 |   42        225 |  176
-        LeaderBattles                  40.4 |   17.4    0.43 (0.29 to 0.52)       37.6 |  16.1       72 |   31        123 |   45
-        NavalControl                   44.6 |   16.5    0.37 (0.21 to 0.41)        4.2 |   3.1       11 |    6       1130 |  690
-        AirRegionDays                  58.5 |    4.8    0.08 (0.07 to 0.11)        0.2 |   0.1      227 |   16       1352 |  416
-        the other 33 together         148.1 |   81.8    0.55, each 0.42 to 0.82, none of ours above 8 us an hour
+        all forty                    1003.0 |  325.5    0.32 (0.29 to 0.41)      309.9 | 159.5     3770 | 1293      16340 | 9856
+        DivisionEquipment             309.5 |  135.0    0.44 (0.39 to 0.52)       18.6 |  12.6      641 |  404      14350 | 9690
+        Army                          360.4 |   21.2    0.06 (0.05 to 0.08)       27.0 |  18.3     2296 |   45       2988 |  126
+        Feed                           27.7 |   21.8    0.79 (0.68 to 1.03)       22.8 |  17.4       75 |   67        297 |  192
+        EquipmentLosses                41.2 |   19.1    0.46 (0.38 to 0.61)       35.7 |  14.9       74 |   42        234 |  170
+        LeaderBattles                  37.9 |   19.0    0.50 (0.44 to 0.64)       35.1 |  17.0       69 |   39        138 |   62
+        NavalControl                   42.2 |   17.4    0.41 (0.40 to 0.55)        4.1 |   3.3        9 |    6       1085 |  697
+        AirRegionDays                  52.7 |    5.0    0.09 (0.09 to 0.15)        0.2 |   0.1      189 |   17       1230 |  470
+        the other 33                  none of ours above 8 us an hour; each 0.48 to 0.93 of Rust's, but for the two named below
     long8, run 0, 800 hours from 60766571 (1937, middle)
-        all forty                     549.5 |  186.1    0.34 (0.25 to 0.40)      223.9 | 121.6     2225 |  502       7838 | 3556
-        Feed                           48.3 |   49.9    1.03 (0.80 to 1.13), before its rows were read with one set of cells
-    the first hour of a run, which builds everything: 42.1 | 31.7 ms and 38.4 | 27.9 ms. Slower than Rust there: TemperatureContent, 1.9 | 3.2 ms
-    asked for memory 1590 times an hour (middle 881), 408 KiB an hour. Largest memory of both programs over a case of 17 writers: 38 | 35 MiB
+        all forty                     479.4 |  186.1    0.39 (0.36 to 0.53)      191.8 | 127.5     1961 |  467       4819 | 3159
+    SLOWER THAN RUST
+        Feed in run 0                  44.7 |   46.7    1.05 (1.01 to 1.28)       29.1 |  23.4      174 |  238        548 |  469
+            its hours with a thousand entries, one in ten to twenty; its ordinary hours are faster
+        DivisionLog, TagHolders       2.0 | 2.0 and 0.2 | 0.3 us in run 5, 1.5 | 1.6 and 0.2 | 0.2 in run 0; rounds from 0.73 to 2.16
+        the first hour of a run       TemperatureContent 1.9 | 2.3 ms, Stockpile 0.4 | 0.7 ms
+    the first hour of a run, all forty: 40.9 | 34.0 ms and 29.2 | 22.1 ms
+    asked for memory 1589 times an hour (middle 881), 408 KiB an hour. Largest memory of both programs over a case of 17 writers: 38 | 35 MiB
     Not ten times: in an ordinary hour what is left is reading the changed rows, which both programs do. The nested columns of battles and the
     entries of the feed are decoded whole, because a row that is wrong in a part nobody uses is refused as in Rust
 
@@ -57,8 +63,8 @@ REUSE that the Rust writers have, and where ours is
 
 TESTS
 python tools/blood.py test pkg/derived
-    TESTS
-The same with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler.
+    ok listed=0 picked=52 executed=52 passed=52 failed=0 skipped=0 refused=0
+The same with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler: 52 passed each time.
 python tools/blood.py test pkg/record/tables/domains/events
     ok listed=0 picked=17 executed=17 passed=17 failed=0 skipped=0 refused=0
 The Rust crates of this unit have no unit tests to port.
