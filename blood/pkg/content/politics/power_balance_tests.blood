@@ -1,0 +1,47 @@
+/// The files of common/bop kept in memory: what they come to, and in which order their faults are told.
+namespace content.politics.power_balance
+
+priv fn one_rule() -> Vec<exe.auxiliary.Rule> { [exe.auxiliary.Rule { name: "made_right", label: "", is_default: true, fulfilled: true }] }
+priv fn file(name: str, text: str) -> SourceFile { SourceFile { shown: "common/bop/$name.txt", bytes: std.bytes.of_str(text), unread: .None } }
+priv fn unread(name: str) -> SourceFile { SourceFile { shown: "common/bop/$name.txt", bytes: [], unread: .Some(content.Failure { cause: .Denied, why: "common/bop/$name.txt: made up" }) } }
+/// How many balances there are and what was noted, or the failure with its cause.
+priv fn told(files: Vec<SourceFile>, known: Option<bool>) -> str fails { content.Refused } {
+    let sources = Sources { files: files.clone() }
+    match (try sources.database(content.politics.made_words()?, content.politics.made_names(), one_rule(), { _ => known })) {
+        .Ok(database) => "${database.balances.len()} ${std.text.join(database.notes, "; ")}"
+        .Err(failure) => "${failure.cause is .Denied} ${failure.why}"
+    }
+}
+const GOOD: str = "made = { range = { id = one modifier = { fixed_bonus = 0.1 } } }"
+const MISTAKEN: str = "odd = { range = { id = one modifier = { made_unknown = { a = 1 } } } }"
+
+test "of several files with a fault the first one is told, be it unreadable or mistaken" {
+    assert told([file("a", GOOD), file("b", "other = { }")], .Some(true))? == "2 "
+    let mistake = told([file("a", MISTAKEN), unread("b")], .None)?
+    assert mistake.starts_with("false common/bop/a.txt: 1 unread balance file: ")
+    assert told([unread("a"), file("b", MISTAKEN)], .None)? == "true common/bop/a.txt: made up"
+    assert told([file("a", GOOD), unread("b"), unread("c")], .Some(true))? == "true common/bop/b.txt: made up"
+}
+
+test "files that were read once give each hour's balances by what the hour knows" {
+    let sources = Sources { files: [file("a", GOOD), file("b", "MADE = { range = { id = two modifier = { fixed_bonus = 0.2 } } }")] }
+    for (known, left) in [(true, 1u64), (false, 0)] {
+        let database = sources.database(content.politics.made_words()?, content.politics.made_names(), one_rule(), { _ => .Some(known) })?
+        let .Some(ranges) = database.ranges("made") else { assert false; return }
+        assert ranges.len() == 1 && ranges[0].id == std.bytes.of_str("two") && ranges[0].modifiers.values.len() == left
+        assert database.notes.contains("common/bop/b.txt: duplicate template MADE replaced") && database.notes.len() == (if known { 1u64 } else { 3 })
+    }
+}
+
+test "a mount's files are read in their order, and one that is gone keeps its reason" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.path(), [("common/bop/b.txt", "second = { }"), ("common/bop/a.txt", GOOD), ("common/bop/note.md", "none")])?
+        defer content.script.close_sample(move mount)
+        let sources = Sources.read(mount.layers())?
+        assert [one.shown.clone() for one in sources.files] == ["common/bop/a.txt", "common/bop/b.txt"] && sources.files[1].bytes == std.bytes.of_str("second = { }") && sources.files[0].unread is .None
+        let database = sources.database(mount.layers().words(), content.script.sample_names(), one_rule(), { _ => .Some(true) })?
+        assert database.ranges("second") is .Some(_) && database.definition("made") is .Some(_)
+    }
+}

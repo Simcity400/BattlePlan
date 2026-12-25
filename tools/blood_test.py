@@ -347,6 +347,14 @@ class Tool(Shared):
             with self.assertRaisesRegex(blood.Refused, f"collector/air/linux.def:{at}: "):
                 blood.join.join(packages)
 
+    def test_a_final_build_starts_from_an_empty_store_of_its_own(self):
+        installed = blood.install(self.pin())
+        self.write(self.tree / ".blood-fresh" / "journal")
+        with mock.patch.object(tickets, "run", return_value=0) as run:
+            self.assertEqual(blood.main(["build", "k7.main", "--final", "-o", "k7"]), 0)
+        self.assertEqual(run.call_args.args[0], [str(installed / f"blood{blood.EXE}"), "--db", ".blood-fresh", "build", "k7.main", "-o", "k7", "--lto", "thin"])
+        self.assertFalse((self.tree / ".blood-fresh").exists())
+
     def test_what_fills_the_computer_needs_a_heavy_ticket(self):
         self.assertEqual(blood.kind("check", ["pkg/game"]), "heavy", "the first command of a checkout reads everything")
         (self.tree / ".blood").mkdir()
@@ -431,6 +439,14 @@ class Tool(Shared):
             self.assertEqual(blood.main(["build", "collector", "--dev"]), 1)
         out = str(self.tree / "build" / "dev" / f"collector{blood.LIBRARY}")
         compiler.assert_called_once_with("build", ["collector_app", "--emit", "cdylib", "--dev", "-o", out], BLOOD_CPU="generic")
+        compiler.reset_mock()
+        with mock.patch.object(blood, "compiler", compiler), mock.patch.object(blood, "wide_instructions", return_value=0):
+            self.assertEqual([blood.main(command) for command in (["build", "collector"], ["build", "k7.main", "--final", "-o", "k7"], ["build", "k7.main", "-o", "k7"])], [0, 0, 0])
+        out = str(self.tree / "build" / "release" / f"collector{blood.LIBRARY}")
+        self.assertEqual(compiler.call_args_list, [mock.call("build", ["collector_app", "--emit", "cdylib", "--lto", "thin", "-o", out], BLOOD_CPU="generic", FRESH="1"),
+                                                   mock.call("build", ["k7.main", "-o", "k7", "--lto", "thin"], BLOOD_CPU="generic", FRESH="1"),
+                                                   mock.call("build", ["k7.main", "-o", "k7"], BLOOD_CPU="generic")])
+        self.assertIn("--dev or --final", self.refusal("build", "k7.main", "--dev", "--final"))
         wide = [line for line in (b"0:      \tvaddps\t%ymm1, %ymm2, %ymm3", b"4:      \tvmovd\t%eax, %xmm0", b"8:      \tvzeroupper",
                                   b"b:      \taddps\t%xmm1, %xmm2", b"e:      \tverr\t%ax") if blood.WIDE.search(line)]
         self.assertEqual(len(wide), 3)
