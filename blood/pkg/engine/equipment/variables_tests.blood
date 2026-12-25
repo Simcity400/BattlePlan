@@ -1,6 +1,6 @@
 namespace engine.equipment
 
-/// The hash table of `count` variables: its head at `address`, its 13 nodes and the end mark 256 bytes past it.
+/// The hash table of `count` variables: its head at `address`, its 13 nodes from 256 bytes past it on, and the end mark behind them.
 priv fn Made.store(mut made: Made, address: u64, count: u32) {
     made.word(address, Variables.VTABLE_RVA.at)
     made.word(address + Variables.STORAGE.offset, address + 0x100)

@@ -50,7 +50,7 @@ fn plain_look(on: record.file.Recording, run: u64, first: i32, look: Look, rules
     told(rows, if look == .Countries { .Bytes } else { .Number }, first, directory.through, inputs.unread.clone())
 }
 
-/// Supply icon frame for a ratio, where frame 2 is the lowest supply.
+/// The recorded crate for a ratio: 0 is the lowest supply, 3 means no crate.
 fn crate_at(ratio: i64, rules: Rules) -> i64 { if ratio < rules.supply_very_low { 0 } else if ratio < rules.supply_low { 1 } else if ratio < rules.supply_show { 2 } else { 3 } }
 
 /// The same for a ratio that lies between two amounts.
