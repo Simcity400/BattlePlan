@@ -2061,7 +2061,7 @@ class ElfImage:
         """Code pointers in the vtable beginning at vt."""
         text_addr, _, text_size, _, _ = self.sections[".text"]
         out = []
-        while len(out) < 256:
+        while len(out) < 4096:
             ptr = self.u64(vt + 8 * len(out))
             if ptr is None or not (text_addr <= ptr < text_addr + text_size):
                 break
@@ -2138,17 +2138,21 @@ class ElfImage:
 
 
 def analyze_native_witness(elf, start, end, vt):
-    """Verify with register tracking whether [start, end) stores vt and which object field offsets it touches."""
+    """Verify with register and stack-spill tracking whether [start, end) stores vt and which object field offsets and callees it touches."""
     off = elf.vaddr_to_offset(start)
     insns = list(elf.md.disasm(elf.raw[off:off + (end - start)], start))
     reg_const = {}
     reg_this = {x86.X86_REG_RDI: 0}
+    stack_this = {}
     stores = []
     obj_bases = set()
     stack_bases = set()
     mem_by_reg = collections.defaultdict(set)
+    mem_ranges_by_reg = collections.defaultdict(set)
     stack_disps = set()
     fields_on_this = set()
+    ranges_on_this = set()
+    this_calls = []
     calls = 0
     for insn in insns:
         ops = insn.operands
@@ -2156,30 +2160,47 @@ def analyze_native_witness(elf, start, end, vt):
             calls += 1
         if insn.id == x86.X86_INS_MOV and len(ops) == 2 and ops[0].type == x86.X86_OP_MEM and ops[1].type == x86.X86_OP_REG:
             src_reg = NATIVE_REG64.get(ops[1].reg)
-            if src_reg is not None and reg_const.get(src_reg) == vt:
-                base = NATIVE_REG64.get(ops[0].mem.base)
-                is_this = base in reg_this
-                obj_off = (reg_this[base] + ops[0].mem.disp) if is_this else ops[0].mem.disp
-                stores.append((insn.address, base, ops[0].mem.disp, is_this, obj_off))
-                if base in (x86.X86_REG_RBP, x86.X86_REG_RSP):
-                    stack_bases.add((base, ops[0].mem.disp))
-                elif base and base != x86.X86_REG_RIP:
-                    obj_bases.add(base)
+            base_reg = NATIVE_REG64.get(ops[0].mem.base)
+            if base_reg == x86.X86_REG_RBP and ops[0].mem.index == 0 and src_reg is not None:
+                if src_reg in reg_this:
+                    stack_this[ops[0].mem.disp] = reg_this[src_reg]
+                else:
+                    stack_this.pop(ops[0].mem.disp, None)
+            if vt is not None and src_reg is not None and reg_const.get(src_reg) == vt:
+                is_this = base_reg in reg_this
+                obj_off = (reg_this[base_reg] + ops[0].mem.disp) if is_this else ops[0].mem.disp
+                stores.append((insn.address, base_reg, ops[0].mem.disp, is_this, obj_off))
+                if base_reg in (x86.X86_REG_RBP, x86.X86_REG_RSP):
+                    stack_bases.add((base_reg, ops[0].mem.disp))
+                elif base_reg and base_reg != x86.X86_REG_RIP:
+                    obj_bases.add(base_reg)
         for op in ops:
             if op.type == x86.X86_OP_MEM:
                 base = NATIVE_REG64.get(op.mem.base)
+                sz = max(1, op.size or 8)
                 if base in reg_this:
                     disp = reg_this[base] + op.mem.disp
+                    if 0 <= disp < 0x10000:
+                        ranges_on_this.add((disp, sz))
                     if 0 < disp < 0x10000:
                         fields_on_this.add(disp)
                 if base in (x86.X86_REG_RBP, x86.X86_REG_RSP):
                     stack_disps.add((base, op.mem.disp))
-                elif base and base != x86.X86_REG_RIP and 0 < op.mem.disp < 0x10000:
-                    mem_by_reg[base].add(op.mem.disp)
-        if x86.X86_GRP_CALL in insn.groups:
-            for reg in NATIVE_CALLER_SAVED:
-                reg_const.pop(reg, None)
-                reg_this.pop(reg, None)
+                elif base and base != x86.X86_REG_RIP and 0 <= op.mem.disp < 0x10000:
+                    mem_ranges_by_reg[base].add((op.mem.disp, sz))
+                    if op.mem.disp > 0:
+                        mem_by_reg[base].add(op.mem.disp)
+        if x86.X86_GRP_CALL in insn.groups or (insn.id == x86.X86_INS_JMP and ops and ops[0].type == x86.X86_OP_IMM):
+            if ops and ops[0].type == x86.X86_OP_IMM and insn.imm_size == 4:
+                target = ops[0].imm
+                if target in elf.func_ends and target != start and x86.X86_REG_RDI in reg_this:
+                    delta = reg_this[x86.X86_REG_RDI]
+                    if 0 <= delta < 0x4000:
+                        this_calls.append((target, delta))
+            if x86.X86_GRP_CALL in insn.groups:
+                for reg in NATIVE_CALLER_SAVED:
+                    reg_const.pop(reg, None)
+                    reg_this.pop(reg, None)
             continue
         if insn.id == x86.X86_INS_LEA and len(ops) == 2 and ops[0].type == x86.X86_OP_REG and ops[1].type == x86.X86_OP_MEM:
             dst = NATIVE_REG64.get(ops[0].reg)
@@ -2222,27 +2243,41 @@ def analyze_native_witness(elf, start, end, vt):
                 else:
                     reg_this.pop(dst, None)
             continue
+        if insn.id == x86.X86_INS_MOV and len(ops) == 2 and ops[0].type == x86.X86_OP_REG and ops[1].type == x86.X86_OP_MEM:
+            dst = NATIVE_REG64.get(ops[0].reg)
+            if dst:
+                reg_const.pop(dst, None)
+                base = NATIVE_REG64.get(ops[1].mem.base)
+                if base == x86.X86_REG_RBP and ops[1].mem.index == 0 and ops[1].mem.disp in stack_this:
+                    reg_this[dst] = stack_this[ops[1].mem.disp]
+                else:
+                    reg_this.pop(dst, None)
+            continue
         if ops and ops[0].type == x86.X86_OP_REG and insn.id not in (x86.X86_INS_CMP, x86.X86_INS_TEST, x86.X86_INS_PUSH):
             dst = NATIVE_REG64.get(ops[0].reg)
             if dst:
                 reg_const.pop(dst, None)
                 reg_this.pop(dst, None)
     fields = set(fields_on_this) if any(s[3] for s in stores) else set()
+    ranges = set(ranges_on_this) if any(s[3] for s in stores) else set()
     if not fields and obj_bases:
         for base in obj_bases:
             fields |= mem_by_reg[base]
+            ranges |= mem_ranges_by_reg[base]
     if not fields and stack_bases:
         for base, origin in stack_bases:
             for sbase, sdisp in stack_disps:
                 if sbase == base and 0 < sdisp - origin < 0x200:
                     fields.add(sdisp - origin)
+                    ranges.add((sdisp - origin, 8))
     if not stores:
         fields = set(fields_on_this)
-    return {"stores": stores, "fields": sorted(fields), "calls": calls}
+        ranges = set(ranges_on_this)
+    return {"stores": stores, "fields": sorted(fields), "ranges": ranges, "this_calls": this_calls, "calls": calls}
 
 
-def veto_vtables_from_generated(rust_path=OUTPUT):
-    """Parse veto vtable keys from crates/engine-sites/src/generated.rs."""
+def witnessed_vtables_from_generated(rust_path=OUTPUT, veto_only=False):
+    """Parse witnessed vtable keys (with Windows witness counts) from crates/engine-sites/src/generated.rs."""
     text = open(rust_path, encoding="utf-8").read()
     vtables = []
     for match in re.finditer(
@@ -2253,6 +2288,7 @@ def veto_vtables_from_generated(rust_path=OUTPUT):
             "name_hash": int(match[1], 16),
             "offset": int(match[2]),
             "slots": int(match[3]),
+            "witnesses": int(match[5]),
             "veto": match[6] == "true",
         })
     keys = {}
@@ -2260,10 +2296,28 @@ def veto_vtables_from_generated(rust_path=OUTPUT):
         keys[int(match[3])] = (int(match[1], 16), match[2])
     out = []
     for v in vtables:
-        if v["veto"] and v["index"] in keys:
-            rva, name = keys[v["index"]]
-            out.append({"key": rva, "key_name": name, "name_hash": v["name_hash"], "offset": v["offset"], "slots": v["slots"]})
+        if v["index"] not in keys:
+            continue
+        if veto_only and not v["veto"]:
+            continue
+        if not veto_only and v["witnesses"] == 0:
+            continue
+        rva, name = keys[v["index"]]
+        out.append({
+            "key": rva,
+            "key_name": name,
+            "name_hash": v["name_hash"],
+            "offset": v["offset"],
+            "slots": v["slots"],
+            "witnesses": v["witnesses"],
+            "veto": v["veto"],
+        })
     return out
+
+
+def veto_vtables_from_generated(rust_path=OUTPUT):
+    """Parse veto vtable keys from crates/engine-sites/src/generated.rs."""
+    return witnessed_vtables_from_generated(rust_path=rust_path, veto_only=True)
 
 
 def read_sites_tsv(path):
@@ -2281,15 +2335,37 @@ def format_field_evidence(fields):
     return f"fields {shown}"
 
 
-def propose_native_witnesses(elf, veto_entries, class_overrides=None):
-    """Propose verified layout witnesses in `elf` for each veto vtable entry.
+def _ranges_cover(ranges, offset):
+    for d, sz in ranges:
+        if d <= offset < d + sz:
+            return True
+    return False
 
-    Returns (proposed, unsupported) where each proposed item holds the sites.tsv layout row and
-    evidence, and each unsupported item names the class and why no witness could be supported.
+
+def _witness_has_vtable_ref(elf, start, end, vt, primary_vt=None):
+    """True if [start, end) contains a RIP-relative memory operand matching record.blood's KNOWN_REFS check."""
+    off = elf.vaddr_to_offset(start)
+    for insn in elf.md.disasm(elf.raw[off:off + (end - start)], start):
+        for op in insn.operands:
+            if op.type == x86.X86_OP_MEM and op.mem.base == x86.X86_REG_RIP:
+                target = insn.address + insn.size + op.mem.disp
+                if target in (vt, vt - 16):
+                    return True
+                if primary_vt is not None and target in (primary_vt, primary_vt - 16):
+                    return True
+    return False
+
+
+def propose_native_witnesses(elf, entries, class_overrides=None, read_fields=None):
+    """Propose target-anchored layout witnesses in `elf` matching Windows witness counts and 100% read-field coverage.
+
+    Returns (proposed, unsupported) where `proposed` is a list of layout rows (possibly multiple rows per key:
+    constructors, witnessed base/member callees, and class-owned vtable methods) and `unsupported` names every
+    class left out with its exact reason or uncovered read field offsets.
     """
     class_overrides = class_overrides or {}
     tables = elf.tables()
-    wanted_hashes = {entry["name_hash"] for entry in veto_entries}
+    wanted_hashes = {entry["name_hash"] for entry in entries}
     first_map, second_map = {}, {}
     by_cname = collections.defaultdict(list)
     for vt, off, cls, cname in tables:
@@ -2306,7 +2382,8 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
 
     resolved = []
     unsupported = []
-    for entry in veto_entries:
+    key_to_class = {}
+    for entry in entries:
         key = entry["key"]
         if key in class_overrides:
             cname, number = class_overrides[key]
@@ -2314,6 +2391,7 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
             if number < len(ctabs):
                 off, vt, cls = ctabs[number]
                 resolved.append((entry, vt, off, cls, cname))
+                key_to_class[key] = (cls, off)
                 continue
             unsupported.append((entry, f"class override {cname}+{number} not found in native binary"))
             continue
@@ -2326,6 +2404,11 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
         else:
             vt, off, cls, cname = hit
             resolved.append((entry, vt, off, cls, cname))
+            key_to_class[key] = (cls, off)
+
+    if read_fields is None:
+        import native_fields
+        read_fields = native_fields.read_fields_by_vtable(postern_1_20_2=True, elf=elf, key_to_class=key_to_class)
 
     primary_by_cls = {cls: vt for vt, off, cls, _ in tables if off == 0}
     targets = set()
@@ -2344,108 +2427,228 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
         for ptr in slots:
             slot_owners[ptr].add(cls)
 
-    cand_funcs = set()
-    vt_slots = {}
-    for _, vt, off, cls, _ in resolved:
-        slots = elf.slots_of(vt)
-        vt_slots[vt] = slots
-        cand_funcs |= lea_refs.get(vt, set()) | lea_refs.get(vt - 16, set())
-        if off > 0 and cls in primary_by_cls:
-            cand_funcs |= lea_refs.get(primary_by_cls[cls] - 16, set())
-        for ptr in slots:
-            if ptr in elf.func_ends:
-                cand_funcs.add(ptr)
+    by_len_byte0 = collections.defaultdict(list)
+    for s, e in elf.func_ends.items():
+        b0 = elf.raw[elf.vaddr_to_offset(s)]
+        by_len_byte0[(e - s, b0)].append(s)
 
-    cand_lens = {elf.func_ends[s] - s for s in cand_funcs if s in elf.func_ends}
-    len_hash_counts = collections.defaultdict(int)
-    for length in cand_lens:
-        for start in elf.by_len[length]:
-            len_hash_counts[(length, elf.code_hash(start, start + length))] += 1
+    unique_cache = {}
+
+    def is_usable(start):
+        if start in unique_cache:
+            return unique_cache[start]
+        if start not in elf.func_ends or elf.to_initial(start) is None:
+            unique_cache[start] = False
+            return False
+        end = elf.func_ends[start]
+        length = end - start
+        b0 = elf.raw[elf.vaddr_to_offset(start)]
+        peers = by_len_byte0[(length, b0)]
+        if len(peers) == 1:
+            unique_cache[start] = True
+            return True
+        h = elf.code_hash(start, end)
+        for peer in peers:
+            if peer != start and elf.code_hash(peer, peer + length) == h:
+                unique_cache[start] = False
+                return False
+        unique_cache[start] = True
+        return True
+
+    analysis_cache = {}
+
+    def get_analysis(start, vt):
+        cache_key = (start, vt)
+        if cache_key not in analysis_cache:
+            analysis_cache[cache_key] = analyze_native_witness(elf, start, elf.func_ends[start], vt)
+        return analysis_cache[cache_key]
+
+    def expand_callees(root_start, vt, want_offsets):
+        """Return (covered_ranges, needed_callee_chain_nodes) reachable from root_start via unique direct calls."""
+        root_info = get_analysis(root_start, vt)
+        best_ranges = set(root_info["ranges"])
+        chain_nodes = {}
+        seen_states = {(root_start, 0)}
+
+        def dfs(fn, base_delta, path, depth):
+            if depth >= 3:
+                return
+            info = get_analysis(fn, vt if fn == root_start else None)
+            for tgt, delta in info["this_calls"]:
+                total = base_delta + delta
+                if total >= 0x4000 or (tgt, total) in seen_states or tgt not in elf.func_ends or elf.to_initial(tgt) is None:
+                    continue
+                seen_states.add((tgt, total))
+                if elf.func_ends[tgt] - tgt > 16384:
+                    continue
+                sub_info = get_analysis(tgt, None)
+                shifted = {(total + d, sz) for d, sz in sub_info["ranges"]}
+                adds_wanted = any(_ranges_cover(shifted, o) and not _ranges_cover(best_ranges, o) for o in want_offsets)
+                if adds_wanted or (not root_info["fields"] and sub_info["fields"]):
+                    if all(is_usable(step) for step in path[1:] + [tgt]):
+                        best_ranges.update(shifted)
+                        for p_idx, step in enumerate(path[1:] + [tgt]):
+                            chain_nodes.setdefault(step, (path[p_idx], total))
+                        dfs(tgt, total, path + [tgt], depth + 1)
+                elif depth < 2 and sub_info["this_calls"]:
+                    dfs(tgt, total, path + [tgt], depth + 1)
+
+        dfs(root_start, 0, [root_start], 0)
+        return best_ranges, chain_nodes
 
     proposed = []
     for entry, vt, off, cls, cname in sorted(resolved, key=lambda item: item[0]["key"]):
-        slots = vt_slots[vt]
+        key = entry["key"]
+        want_count = max(1, entry.get("witnesses", 1))
+        required = set(read_fields.get(key, ()))
+        slots = elf.slots_of(vt)
         dtors = set(slots[:2])
+        primary_vt = primary_by_cls.get(cls) if off > 0 else None
         cand_leas = set(lea_refs.get(vt, set()) | lea_refs.get(vt - 16, set()))
-        if off > 0 and cls in primary_by_cls:
-            cand_leas |= lea_refs.get(primary_by_cls[cls] - 16, set())
-        lea_set = sorted(cand_leas, key=lambda s: elf.func_ends[s] - s)
+        if off > 0 and primary_vt is not None:
+            cand_leas |= lea_refs.get(primary_vt - 16, set())
 
-        def is_usable(start):
-            if start not in elf.func_ends or elf.to_initial(start) is None:
-                return False
-            end = elf.func_ends[start]
-            return len_hash_counts[(end - start, elf.code_hash(start, end))] == 1
-
-        tier1_this, tier1_obj, tier2, tier_dtor = [], [], [], []
-        for start in lea_set:
-            if start in dtors or not is_usable(start):
+        ctors = []
+        for start in sorted(cand_leas, key=lambda s: elf.func_ends[s] - s):
+            if start in dtors or start in all_dtors or start not in elf.func_ends or elf.to_initial(start) is None:
                 continue
             end = elf.func_ends[start]
-            info = analyze_native_witness(elf, start, end, vt)
+            if end - start > 32768:
+                continue
+            if not _witness_has_vtable_ref(elf, start, end, vt, primary_vt):
+                continue
+            info = get_analysis(start, vt)
             if not info["stores"]:
                 continue
-            item = (end - start, elf.to_initial(start), start, info)
-            if start in all_dtors:
-                if info["fields"]:
-                    tier_dtor.append(item)
+            if off == 0 and not any(s[4] == 0 for s in info["stores"]):
                 continue
-            if info["fields"]:
-                if any(s[3] for s in info["stores"]):
-                    tier1_this.append(item)
-                else:
-                    tier1_obj.append(item)
-            elif info["calls"] >= 1:
-                tier2.append(item)
+            if not is_usable(start):
+                continue
+            is_this = any(s[3] for s in info["stores"])
+            is_small = (end - start) <= WITNESS_LIMIT
+            ctors.append((not is_small, not is_this, not bool(info["fields"]), end - start, start, info))
+        ctors.sort()
 
-        def pick(items):
-            small = [item for item in items if item[0] <= WITNESS_LIMIT]
-            return sorted(small or items)[0] if items else None
+        chosen = {}
+        covered = set()
 
-        chosen = pick(tier1_this) or pick(tier1_obj)
-        tier = "constructor"
-        if chosen is None and tier2:
-            chosen = pick(tier2)
-            tier = "derived_constructor"
-        if chosen is None and tier_dtor:
-            chosen = pick(tier_dtor)
-            tier = "destructor"
+        def add_root(start, tier, desc, info, needed_offs):
+            nonlocal covered
+            chosen[start] = (tier, desc, info)
+            ranges, callees = expand_callees(start, vt if tier != "vtable_method" else None, needed_offs)
+            covered |= ranges
+            for callee, (caller, delta) in callees.items():
+                if callee not in chosen:
+                    cinfo = get_analysis(callee, None)
+                    clen = elf.func_ends[callee] - callee
+                    c_desc = (
+                        f"file, base/member callee ({clen} B) of {cname} via {elf.to_initial(caller):#x} "
+                        f"at [this+{delta:#x}], {format_field_evidence(cinfo['fields'])}"
+                    )
+                    chosen[callee] = ("callee", c_desc, cinfo)
 
-        if chosen is not None:
-            length, initial, _, info = chosen
+        for _, _, _, length, start, info in ctors[:want_count]:
             store = next((s for s in info["stores"] if s[3]), info["stores"][0])
             store_off = store[4]
             sign = "-" if store_off < 0 else "+"
             holder = "this" if store[3] else elf.md.reg_name(store[1])
-            kind_word = {"constructor": "constructor", "derived_constructor": "derived constructor", "destructor": "destructor"}[tier]
-            evidence = f"file, {kind_word} ({length} B) stores {cname} vtable {vt:#x} at [{holder}{sign}{abs(store_off):#x}], {format_field_evidence(info['fields'])}"
-            proposed.append({
-                "key": entry["key"], "key_name": entry["key_name"], "cname": cname,
-                "native": initial, "tier": tier, "length": length, "fields": info["fields"],
-                "from": evidence,
-            })
+            tier = "constructor" if info["fields"] else "derived_constructor"
+            kind_word = "constructor" if tier == "constructor" else "derived constructor"
+            desc = (
+                f"file, {kind_word} ({length} B) stores {cname} vtable {vt:#x} "
+                f"at [{holder}{sign}{abs(store_off):#x}], {format_field_evidence(info['fields'])}"
+            )
+            add_root(start, tier, desc, info, required)
+
+        if len(chosen) < want_count:
+            own_slots = []
+            for slot_index, ptr in enumerate(slots):
+                if slot_index < 2 or ptr in chosen or not is_usable(ptr):
+                    continue
+                if slot_owners.get(ptr) != {cls} or elf.func_ends[ptr] - ptr > 32768:
+                    continue
+                info = get_analysis(ptr, vt)
+                own_slots.append((not bool(info["fields"]), elf.func_ends[ptr] - ptr, slot_index, ptr, info))
+            own_slots.sort()
+            for _, length, slot_index, ptr, info in own_slots:
+                if len(chosen) >= want_count:
+                    break
+                desc = f"file, {cname} vtable {vt:#x} own slot {slot_index} ({length} B), {format_field_evidence(info['fields'])}"
+                add_root(ptr, "vtable_method", desc, info, required)
+
+        missing = {o for o in required if not _ranges_cover(covered, o)}
+        if missing:
+            extras = []
+            for _, _, _, length, start, info in ctors[want_count:]:
+                if start not in chosen:
+                    store = next((s for s in info["stores"] if s[3]), info["stores"][0])
+                    store_off = store[4]
+                    sign = "-" if store_off < 0 else "+"
+                    holder = "this" if store[3] else elf.md.reg_name(store[1])
+                    desc = (
+                        f"file, constructor ({length} B) stores {cname} vtable {vt:#x} "
+                        f"at [{holder}{sign}{abs(store_off):#x}], {format_field_evidence(info['fields'])}"
+                    )
+                    extras.append((0, length, start, "constructor", desc, info))
+            for slot_index, ptr in enumerate(slots):
+                if ptr in chosen or ptr not in elf.func_ends or elf.to_initial(ptr) is None or elf.func_ends[ptr] - ptr > 32768:
+                    continue
+                info = get_analysis(ptr, vt)
+                if not info["ranges"] and not info["this_calls"]:
+                    continue
+                if not is_usable(ptr):
+                    continue
+                length = elf.func_ends[ptr] - ptr
+                if slot_index >= 2 and slot_owners.get(ptr) == {cls}:
+                    prio, kind_tag = 1, "own slot"
+                elif slot_index >= 2:
+                    prio, kind_tag = 2, "slot"
+                else:
+                    prio, kind_tag = 3, "destructor slot"
+                desc = f"file, {cname} vtable {vt:#x} {kind_tag} {slot_index} ({length} B), {format_field_evidence(info['fields'])}"
+                extras.append((prio, length, ptr, "vtable_method" if slot_index >= 2 else "destructor", desc, info))
+
+            while missing:
+                best = None
+                for prio, length, start, tier, desc, info in extras:
+                    if start in chosen:
+                        continue
+                    ranges, _ = expand_callees(start, vt if tier != "vtable_method" else None, missing)
+                    gain = sum(1 for o in missing if _ranges_cover(ranges, o))
+                    if gain == 0:
+                        continue
+                    score = (-gain, prio, length, start)
+                    if best is None or score < best[0]:
+                        best = (score, start, tier, desc, info)
+                if best is None:
+                    break
+                _, start, tier, desc, info = best
+                add_root(start, tier, desc, info, missing)
+                missing = {o for o in required if not _ranges_cover(covered, o)}
+
+        if not chosen:
+            unsupported.append((entry, f"{cname} ({vt:#x}): no unique anchored constructor or vtable method"))
+            continue
+        if missing:
+            miss_list = ", ".join(f"{o:#x}" for o in sorted(missing)[:8])
+            more = f" (+{len(missing) - 8} more)" if len(missing) > 8 else ""
+            unsupported.append((
+                entry,
+                f"{cname} ({vt:#x}): {len(missing)}/{len(required)} read fields untouched ({miss_list}{more})",
+            ))
             continue
 
-        tier3 = []
-        for slot_index, ptr in enumerate(slots):
-            if slot_index < 2 or not is_usable(ptr) or slot_owners.get(ptr) != {cls}:
-                continue
-            end = elf.func_ends[ptr]
-            info = analyze_native_witness(elf, ptr, end, vt)
-            if info["fields"]:
-                tier3.append((-len(info["fields"]), end - ptr, elf.to_initial(ptr), slot_index, info))
-        if tier3:
-            tier3.sort()
-            _, length, initial, slot_index, info = tier3[0]
-            evidence = f"file, {cname} vtable {vt:#x} own slot {slot_index} ({length} B), {format_field_evidence(info['fields'])}"
+        for start, (tier, desc, info) in sorted(chosen.items(), key=lambda kv: elf.to_initial(kv[0])):
             proposed.append({
-                "key": entry["key"], "key_name": entry["key_name"], "cname": cname,
-                "native": initial, "tier": "vtable_method", "length": length, "fields": info["fields"],
-                "from": evidence,
+                "key": key,
+                "key_name": entry["key_name"],
+                "cname": cname,
+                "native": elf.to_initial(start),
+                "tier": tier,
+                "length": elf.func_ends[start] - start,
+                "fields": info["fields"],
+                "from": desc,
             })
-            continue
-
-        unsupported.append((entry, f"{cname} ({vt:#x}): no unique constructor or own field-using virtual method"))
 
     return proposed, unsupported
 
@@ -2471,13 +2674,20 @@ def run_native_witness(exe_path, sites_path, write):
             match = re.fullmatch(r"(\w+)(?:\+(\d+))?", native)
             if match:
                 class_overrides[int(key, 16)] = (match[1], int(match[2] or 0))
-    veto_entries = veto_vtables_from_generated()
-    proposed, unsupported = propose_native_witnesses(elf, veto_entries, class_overrides)
+    entries = witnessed_vtables_from_generated(veto_only=False)
+    proposed, unsupported = propose_native_witnesses(elf, entries, class_overrides)
+    by_key = collections.defaultdict(list)
+    for item in proposed:
+        by_key[item["key"]].append(item)
+    veto_keys = {e["key"] for e in entries if e["veto"]}
+    veto_supported = sum(1 for k in by_key if k in veto_keys)
     tiers = collections.Counter(item["tier"] for item in proposed)
-    print(f"native-witness: {len(proposed)}/{len(veto_entries)} veto classes supported "
+    print(f"native-witness: {len(by_key)}/{len(entries)} witnessed classes supported "
+          f"({veto_supported}/{len(veto_keys)} veto), {len(proposed)} witness rows "
           f"({dict(sorted(tiers.items()))}), {len(unsupported)} unsupported")
     for entry, why in unsupported:
-        print(f"  UNSUPPORTED {entry['key']:#x} {entry['key_name']}: {why}")
+        tag = "veto" if entry.get("veto") else "non-veto"
+        print(f"  UNSUPPORTED [{tag}] {entry['key']:#x} {entry['key_name']}: {why}")
     if write:
         kept = [row for row in rows if row[1] != "layout"]
         for item in proposed:

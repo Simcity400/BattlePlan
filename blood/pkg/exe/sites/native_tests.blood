@@ -56,7 +56,7 @@ test "a key of which one place is missing is withheld whole" {
     let located = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
     assert located.find(keys[0]).is_none() && located.site_at(NATIVE_BASE + START.to_u64()).is_none()
 }
-test "in an unknown build an unwitnessed class stays out alone while a failed veto witness takes every site with it" {
+test "in an unknown build an unwitnessed or failed class stays out by name while the rest stays" {
     let keys = code_keys(0, 1)
     let stood_on: u32 = 0
     let unwitnessed_vt: u32 = 0
@@ -91,10 +91,11 @@ test "in an unknown build an unwitnessed class stays out alone while a failed ve
     assert non_veto_failed.find(keys[0]) == .Some(NATIVE_BASE + START.to_u64()) && non_veto_failed.find(non_veto_key).is_none()
     assert (try non_veto_failed.layouts()).is_ok()
 
+    // One changed or duplicated witness withholds only its own class, not every other site.
     let _ = sites.unproven.insert(stood_on)
-    let vetoed = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
-    assert vetoed.find(keys[0]).is_none() && vetoed.site_at(NATIVE_BASE + START.to_u64()).is_none() && (try vetoed.layouts()).is_err()
-    assert vetoed.withheld().len() == KEY_COUNT && vetoed.summary().keys_verified == 0 && !vetoed.summary().layout_verified
+    let isolated = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
+    assert isolated.find(keys[0]) == .Some(NATIVE_BASE + START.to_u64()) && isolated.find(stood_key).is_none()
+    assert (try isolated.layouts()).is_ok() && isolated.summary().keys_verified == 1 && isolated.summary().layout_verified
 }
 test "a stretch that is too short for a hook gives only its own bytes" {
     let file = made_up()?

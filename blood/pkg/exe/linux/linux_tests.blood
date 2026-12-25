@@ -142,3 +142,50 @@ test "the code at every place is recorded for other builds" {
     }
     for line in LINES { assert known_code(line.place).is_some() && known_code(line.jump).is_some() }
 }
+test "a layout witness checks its vtable target, slot binding, slot count and callee edge" {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.class(0x4020, 0x2010, "5CTestA")
+    image.class(0x4040, 0x2020, "5CTestB")
+    image.function(piece(FIRST, 0x4110, 1, SECOND))
+    image.function(piece(SECOND, 0x4150, 2, THIRD))
+    let ret_only = exe.synthetic_program.Code.new(THIRD)
+    ret_only.ret()
+    image.function(ret_only)
+    image.table(0x4110, 0x4020, 0, [THIRD, THIRD, SECOND])
+    image.table(0x4150, 0x4040, 0, [THIRD, THIRD])
+    let file = image.read()?
+    assert slot_count(file, 0x4110) == 3 && slot_count(file, 0x4150) == 2
+    let first = Found { at: FIRST, start: FIRST, end: FIRST + 18 }
+    let second = Found { at: SECOND, start: SECOND, end: SECOND + 18 }
+    let third = Found { at: THIRD, start: THIRD, end: THIRD + 1 }
+    // `piece` has `lea rax, [rip+disp]` at offset 0 (disp at 3, end at 7) and `call target` at offset 12 (disp at 13, end at 17).
+    assert ref_holds(file.program, .Some(0x4110), .Some(first), 3, 7, 0)
+    // Swapped constructors fail their vtable target check.
+    assert !ref_holds(file.program, .Some(0x4150), .Some(first), 3, 7, 0)
+    assert !ref_holds(file.program, .Some(0x4110), .Some(second), 3, 7, 0)
+    assert slot_witness_holds(file, .Some(0x4110), .Some(second), 2)
+    assert !slot_witness_holds(file, .Some(0x4150), .Some(second), 2)
+    assert call_holds(file.program, .Some(first), .Some(second), 13, 17)
+    assert !call_holds(file.program, .Some(first), .Some(third), 13, 17)
+}
+test "every layout witness in sites.tsv has a slot count and target anchor in known.blood" {
+    let slots: Set<u32> = Set.new()
+    for (key, _) in KNOWN_SLOTS { let _ = slots.insert(key) }
+    let anchored: Set<(u32, u32)> = Set.new()
+    for (key, native, _, _, _) in KNOWN_REFS { let _ = anchored.insert((key, native)) }
+    for (key, native, _) in KNOWN_SLOT_WITNESSES { let _ = anchored.insert((key, native)) }
+    let grew = true
+    while grew {
+        grew = false
+        for (key, caller, _, _, callee) in KNOWN_CALLS {
+            if anchored.contains((key, caller)) && !anchored.contains((key, callee)) {
+                let _ = anchored.insert((key, callee))
+                grew = true
+            }
+        }
+    }
+    for (key, kind, native) in SITES {
+        if kind != .Layout { continue }
+        assert slots.contains(key) && anchored.contains((key, native))
+    }
+}

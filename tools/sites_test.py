@@ -656,9 +656,14 @@ class NativeWitnesses(unittest.TestCase):
             {"key": 0x100, "key_name": "cgame_date::VTABLE", "name_hash": h, "offset": 0, "slots": 1},
             {"key": 0x110, "key_name": "cgame_date::PERSISTENT", "name_hash": h, "offset": 16, "slots": 1},
         ]
-        proposed, unsupported = sites.propose_native_witnesses(elf, entries)
+        proposed, unsupported = sites.propose_native_witnesses(elf, entries, read_fields={0x100: [0x8], 0x110: []})
         self.assertEqual(unsupported, [])
         self.assertEqual([(p["key"], p["native"]) for p in proposed], [(0x100, text_addr), (0x110, text_addr)])
+
+        proposed_gap, unsupported_gap = sites.propose_native_witnesses(elf, entries, read_fields={0x100: [0x8, 0x24], 0x110: []})
+        self.assertEqual([p["key"] for p in proposed_gap], [0x110])
+        self.assertEqual([e["key"] for e, _ in unsupported_gap], [0x100])
+        self.assertIn("0x24", unsupported_gap[0][1])
 
 
 if __name__ == "__main__":

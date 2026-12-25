@@ -10,9 +10,10 @@
 ///                        the caller into its own callers; whoever asks for its address gets the first
 ///             data       a global or a constant. What shows that it is still the same is the code that uses it
 ///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
-///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only
-///                        read if this function is unchanged; a class without a layout line stays out by name while the rest stays, and
-///                        a witnessed class with `veto` in exe.sites whose witness fails withholds every site, as on Windows
+///             layout     KEY is a method table, NATIVE a function that uses the class's fields (or a witnessed base constructor
+///                        called from one). In an unknown build the class is only proved if every layout witness is uniquely found,
+///                        its method table keeps its slot count, and every vtable reference, slot binding and callee edge holds.
+///                        An unproved or unwitnessed class stays out by name alone, together with every reader that rests on it
 ///     NATIVE  the place in 1.20.2.0
 ///     FROM    where that is known from: a file and a name in #1949, or `file` and what was seen in the program itself
 ///
@@ -93,20 +94,25 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
 priv enum Kind { Function, Inside, Return, Data, Layout }
 
 /// Finds every site of a game whose program begins at `base`. A function counts as found if all its code is that of a known build but for
-/// the addresses in it. In a build that nobody knows it is looked for by that code. What isn't there, or is there twice, is withheld by name
-/// and the rest stays, unless a class that many readers stand on may have changed: then every site is withheld, as on Windows. `exe.build` has
-/// the warning. `is_postern_1_20_2()` is true for it, as for the same version on Windows.
+/// the addresses in it. In a build that nobody knows it is looked for by that code, and every class layout is checked by its method table's
+/// slot count, its vtable references, its slot bindings and its witnessed callees. What isn't there, is there twice, or fails a check is
+/// withheld by name alone while the rest stays. `exe.build` has the warning. `is_postern_1_20_2()` is true for it, as for the same version on Windows.
 ///
 /// `exe.sites.Located.from_file` does the same from the bytes of either game's file. This is for whoever needs the `File` for more.
 pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> exe.sites.Located {
     let natives: Vec<u32> = [native for (_, _, native) in SITES]
     let finder = finder_for(file.program, Layout.of(identity), natives)
     let found = exe.sites.NativeSites { places: [], missing: [], proven: Set.new(), unproven: Set.new(), is_known: finder.layout.is_some() }
+    let has_layout: Set<u32> = Set.new()
+    let live_witnesses: Map<(u32, u32), Found> = Map.new()
     for (key, kind, native) in SITES {
         let place = if kind == .Data { find_data(finder, file.program, native) } else { find_code(finder, file.program, native) }
         if kind == .Layout {
-            // Its class is found by name; this says whether the fields still lie where they did.
-            let _ = if place.is_ok() { found.proven.insert(key) } else { found.unproven.insert(key) }
+            let _ = has_layout.insert(key)
+            match place {
+                .Ok(at) => { live_witnesses.insert((key, native), at) }
+                .Err(_) => { let _ = found.unproven.insert(key) }
+            }
             continue
         }
         match place {
@@ -114,11 +120,87 @@ pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> e
             .Err(why) => { found.missing.push((key, why)) }
         }
     }
+    if !found.is_known {
+        verify_layouts(file, has_layout, live_witnesses, mut found.unproven)
+    }
+    for key in has_layout.items_view() {
+        if !found.unproven.contains(key) { let _ = found.proven.insert(key) }
+    }
     for (key, name, number) in CLASSES {
         if table_of_class(file, name, number) is .Some(at) { found.places.push(exe.sites.NativePlace { key, at, start: 0, end: 0 }) }
         else { found.missing.push((key, .Changed)) }
     }
     exe.sites.Located.of_native(file, found, identity.sha256, base)
+}
+
+/// Checks every witnessed class's slot count, vtable references, vtable slot bindings and callee chains against `file`.
+priv fn verify_layouts(file: exe.elf.File, has_layout: Set<u32>, live_witnesses: Map<(u32, u32), Found>, mut unproven: Set<u32>) {
+    let vtables = raw_vtables(file)
+    let slots_checked: Set<u32> = Set.new()
+    for (key, expected) in KNOWN_SLOTS {
+        if !has_layout.contains(key) { continue }
+        let _ = slots_checked.insert(key)
+        if unproven.contains(key) { continue }
+        let .Some(vt) = vtables.lookup(key) else {
+            let _ = unproven.insert(key)
+            continue
+        }
+        if slot_count(file, vt) != expected { let _ = unproven.insert(key) }
+    }
+    for key in has_layout.items_view() {
+        if !slots_checked.contains(key) { let _ = unproven.insert(key) }
+    }
+    for (key, native, field, after, delta) in KNOWN_REFS {
+        if unproven.contains(key) { continue }
+        if !ref_holds(file.program, vtables.lookup(key), live_witnesses.lookup((key, native)), field, after, delta) {
+            let _ = unproven.insert(key)
+        }
+    }
+    for (key, native, slot_index) in KNOWN_SLOT_WITNESSES {
+        if unproven.contains(key) { continue }
+        if !slot_witness_holds(file, vtables.lookup(key), live_witnesses.lookup((key, native)), slot_index) {
+            let _ = unproven.insert(key)
+        }
+    }
+    for (key, caller, field, after, callee) in KNOWN_CALLS {
+        if unproven.contains(key) { continue }
+        if !call_holds(file.program, live_witnesses.lookup((key, caller)), live_witnesses.lookup((key, callee)), field, after) {
+            let _ = unproven.insert(key)
+        }
+    }
+}
+priv fn ref_holds(program: exe.program.Program, vt: Option<u32>, witness: Option<Found>, field: u32, after: u32, delta: i32) -> bool {
+    let .Some(vt) = vt else { return false }
+    let .Some(witness) = witness else { return false }
+    let .Ok(distance) = try program.u32_at(witness.start + field) else { return false }
+    (witness.start + after).to_i64() + distance.to_i32().to_i64() == vt.to_i64() + delta.to_i64()
+}
+priv fn slot_witness_holds(file: exe.elf.File, vt: Option<u32>, witness: Option<Found>, slot_index: u32) -> bool {
+    let .Some(vt) = vt else { return false }
+    let .Some(witness) = witness else { return false }
+    (try file.slot(vt, slot_index.to_u64())) == .Ok(witness.start)
+}
+priv fn call_holds(program: exe.program.Program, caller: Option<Found>, callee: Option<Found>, field: u32, after: u32) -> bool {
+    let .Some(caller) = caller else { return false }
+    let .Some(callee) = callee else { return false }
+    let .Ok(distance) = try program.u32_at(caller.start + field) else { return false }
+    (caller.start + after).to_i64() + distance.to_i32().to_i64() == callee.start.to_i64()
+}
+
+/// Every vtable key resolved in `file` by Windows name and `CLASSES` overrides, before witness checks.
+priv fn raw_vtables(file: exe.elf.File) -> Map<u32, u32> {
+    let found = exe.sites.native_vtable_map(file)
+    for (key, name, number) in CLASSES {
+        if table_of_class(file, name, number) is .Some(at) { found.insert(key, at) }
+        else { let _ = found.remove(key) }
+    }
+    found
+}
+/// How many consecutive code pointers stand at `vtable`.
+priv fn slot_count(file: exe.elf.File, vtable: u32) -> u32 {
+    let count: u32 = 0
+    while count < 4096 && (try file.slot(vtable, count.to_u64())).is_ok() { count += 1 }
+    count
 }
 /// Table number `number` of the class with this name, in the order in which they lie in its objects.
 priv fn table_of_class(file: exe.elf.File, name: str, number: u64) -> Option<u32> {

@@ -12,7 +12,8 @@ priv const SHARING_ROSTER_AT: u64 = 0x118
 priv const TECHNOLOGY_DEPENDENTS_AT: u64 = 0xb0
 priv const TECHNOLOGY_PREDECESSORS_AT: u64 = 0xc8
 /// The group of a faction that shares research. It has its faction and the bonus that all members get.
-priv const FACTION_SHARING_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2ac66b8 }
+pub const CountryInputMutations.FACTION_SHARING_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2ac66b8 }
+priv const FACTION_SHARING_TABLE_RVA: exe.Rva = CountryInputMutations.FACTION_SHARING_TABLE_RVA
 priv const FACTION_SHARING_BASE_AT: u64 = 0x10
 priv const FACTION_SHARING_FACTION_AT: u64 = 0x48
 
@@ -29,9 +30,44 @@ fn CountriesReached.push(mut found: CountriesReached, country: u32) -> bool {
     true
 }
 
+/// Checks every class layout that `receiver` rests on without allocating. When any layout is not proved, `countries` stays out and returns false.
+pub fn CountryInputMutations.layouts_proved(receiver: CountryInputMutationsReceiver) -> bool needs { exe.sites.Sites } {
+    let country = engine.country.Country.VTABLE_RVA
+    let tech_status = engine.research.TechnologyStatus.VTABLE_RVA
+    let tech = engine.research.Technology.VTABLE_RVA
+    let slot = engine.research.ResearchSlot.VTABLE_RVA
+    let diplomacy = engine.parts.DiplomacyStatus.VTABLE_RVA
+    let faction = engine.country.Faction.VTABLE_RVA
+    match receiver {
+        .Every => true
+        .Country | .Interception | .Manpower | .TagPointer => exe.sites.has_all([country])
+        .RelationStatus => exe.sites.has_all([engine.country.RelationStatus.VTABLE_RVA, diplomacy, country])
+        .WarRelation => exe.sites.has_all([engine.country.WarRelation.VTABLE_RVA, country])
+        .CountryCharacters => exe.sites.has_all([engine.country.CountryRosters.VTABLE_RVA, country])
+        .PoliticalStatus => exe.sites.has_all([engine.parts.PoliticalStatus.VTABLE_RVA, country])
+        .Party => exe.sites.has_all([engine.equipment.PoliticalParty.VTABLE_RVA, country])
+        .Character => exe.sites.has_all([engine.equipment.Character.VTABLE_RVA, country])
+        .Scientist => exe.sites.has_all([engine.equipment.Scientist.VTABLE_RVA, engine.equipment.Character.VTABLE_RVA, country])
+        .ResearchSlot => exe.sites.has_all([slot, tech_status, country])
+        .Technology => exe.sites.has_all([tech, tech_status, country])
+        .TechnologyStatus => exe.sites.has_all([tech_status, country])
+        .SharedResearchSlot | .SharedTechnology | .CompletedTechnology => exe.sites.has_all([slot, tech, tech_status, diplomacy, faction, country])
+        .SharedTechnologyStatus => exe.sites.has_all([tech_status, diplomacy, faction, country])
+        .ProgramStatus => exe.sites.has_all([engine.equipment.ProgramStatus.VTABLE_RVA, country])
+        .FocusProgress => exe.sites.has_all([engine.parts.NationalFocusProgress.VTABLE_RVA, country])
+        .Project => exe.sites.has_all([engine.parts.Project.VTABLE_RVA, country])
+        .FactionSharing => exe.sites.has_all([FACTION_SHARING_TABLE_RVA, engine.parts.TechnologySharingGroup.VTABLE_RVA, faction, country])
+        .License => exe.sites.has_all([engine.equipment.ProductionStatusEquipmentLicense.VTABLE_RVA, country])
+        .DiplomacyStatus | .Subjects => exe.sites.has_all([diplomacy, country])
+        .StateOwner | .StateController => exe.sites.has_all([engine.world.State.VTABLE_RVA, country])
+    }
+}
+
 /// Pushes the number of every country that a change reaches. False when that cannot be told; then the numbers that were
 /// found are only some of them.
 pub fn CountryInputMutations.countries(receiver: CountryInputMutationsReceiver, first: u64, second: u64, mut found: CountriesReached) -> bool needs { engine.memory.Game } {
+    if receiver == .Interception && second.to_u32() != INTERCEPTION_COLUMN { return true }
+    if !CountryInputMutations.layouts_proved(receiver) { return false }
     match receiver {
         .Every => false
         .Country => push_known(number_of(first), mut found)
@@ -68,7 +104,10 @@ pub fn CountryInputMutations.countries(receiver: CountryInputMutationsReceiver, 
 }
 
 /// The number of the country that a number means.
-pub fn CountryInputMutations.of_link(raw: u32) -> Option<u32> needs { engine.memory.Game } { number_of(object_of_link(raw)?) }
+pub fn CountryInputMutations.of_link(raw: u32) -> Option<u32> needs { engine.memory.Game } {
+    if !exe.sites.has_all([engine.country.Country.VTABLE_RVA]) { return .None }
+    number_of(object_of_link(raw)?)
+}
 
 /// The list of a country's research slots as it stands there: 16 bytes, to notice that it changes.
 pub fn CountryInputMutations.slot_roster(status: u64) -> Option<[u8; 16]> needs { engine.memory.Memory } { copy_of_16(status.wrapping_add(engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset)) }

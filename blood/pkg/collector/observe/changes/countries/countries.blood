@@ -92,7 +92,7 @@ pub fn country_was_reset() needs { collector.slots.Native } { names_end() }
 pub fn country_reset(country: u64) needs { collector.observe.changes.Naming } {
     names_begin()
     changed(.Country, IN_ALL, country, 0)
-    let number = engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset))
+    let number = if has_layout(engine.country.Country.VTABLE_RVA) { engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset)) } else { .None }
     collector.observe.changes.touch_row(COUNTRY_RESETS, number)
     ACCUMULATORS.touch_also(country)
     COUNTRY_NAMES.touch_also(ONLY)
@@ -191,28 +191,31 @@ priv fn keep(mut call: collector.core.Call, state: Option<[u8; 16]>) -> bool {
 priv fn is_as_kept(call: collector.core.Call, state: Option<[u8; 16]>) -> bool {
     if state is .Some(bytes) { [std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, 8)] == call.kept } else { false }
 }
+priv fn has_layout(site: exe.Rva) -> bool needs { collector.observe.changes.Naming } {
+    collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { exe.sites.at(site).is_some() } } ?? false
+}
 pub fn sync_research_slots_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
-    if !keep(mut call, engine.events.CountryInputMutations.slot_roster(call.arguments[0])) { changed(.TechnologyStatus, IN_TECHNOLOGY, call.arguments[0], 0) }
+    if !has_layout(engine.research.TechnologyStatus.VTABLE_RVA) || !keep(mut call, engine.events.CountryInputMutations.slot_roster(call.arguments[0])) { changed(.TechnologyStatus, IN_TECHNOLOGY, call.arguments[0], 0) }
     true
 }
 pub fn sync_research_slots_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
-    if !is_as_kept(call, engine.events.CountryInputMutations.slot_roster(call.arguments[0])) { changed(.TechnologyStatus, IN_TECHNOLOGY, call.arguments[0], 0) }
+    if !has_layout(engine.research.TechnologyStatus.VTABLE_RVA) || !is_as_kept(call, engine.events.CountryInputMutations.slot_roster(call.arguments[0])) { changed(.TechnologyStatus, IN_TECHNOLOGY, call.arguments[0], 0) }
     true
 }
 pub fn remove_unit_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
-    if !keep(mut call, engine.events.CountryInputMutations.unit_leader_counts(call.arguments[0])) { changed(.CountryCharacters, IN_COUNTERS, call.arguments[0], 0) }
+    if !has_layout(engine.country.CountryRosters.VTABLE_RVA) || !keep(mut call, engine.events.CountryInputMutations.unit_leader_counts(call.arguments[0])) { changed(.CountryCharacters, IN_COUNTERS, call.arguments[0], 0) }
     true
 }
 pub fn remove_unit_leader_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
-    if !is_as_kept(call, engine.events.CountryInputMutations.unit_leader_counts(call.arguments[0])) { changed(.CountryCharacters, IN_COUNTERS, call.arguments[0], 0) }
+    if !has_layout(engine.country.CountryRosters.VTABLE_RVA) || !is_as_kept(call, engine.events.CountryInputMutations.unit_leader_counts(call.arguments[0])) { changed(.CountryCharacters, IN_COUNTERS, call.arguments[0], 0) }
     true
 }
 pub fn faction_sharing_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
-    if !keep(mut call, engine.events.CountryInputMutations.faction_sharing_base(call.arguments[0])) { sharing_changed(call.arguments[0]) }
+    if !has_layout(engine.events.CountryInputMutations.FACTION_SHARING_TABLE_RVA) || !keep(mut call, engine.events.CountryInputMutations.faction_sharing_base(call.arguments[0])) { sharing_changed(call.arguments[0]) }
     true
 }
 pub fn faction_sharing_base_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
-    if !is_as_kept(call, engine.events.CountryInputMutations.faction_sharing_base(call.arguments[0])) { sharing_changed(call.arguments[0]) }
+    if !has_layout(engine.events.CountryInputMutations.FACTION_SHARING_TABLE_RVA) || !is_as_kept(call, engine.events.CountryInputMutations.faction_sharing_base(call.arguments[0])) { sharing_changed(call.arguments[0]) }
     true
 }
 priv fn sharing_changed(group: u64) needs { collector.observe.changes.Naming } {

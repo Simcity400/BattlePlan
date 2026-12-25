@@ -31,9 +31,8 @@ pub struct NativeSites {
     /// In the order of their keys; whoever asks for the address of a key gets the first.
     pub places: Vec<NativePlace>
     pub missing: Vec<(u32, Missing)>
-    /// Method tables for which a function that uses the fields of their class was found unchanged, and those for which one was not.
-    /// In an unknown build a class without a witness withholds only its own key; a witnessed class with `veto` whose witness fails
-    /// takes every site with it, as on Windows.
+    /// Method tables for which every witness, slot count and target check passed, and those for which one did not.
+    /// In an unknown build a class without a proof withholds only its own key, and every reader that rests on it stays out.
     pub proven: Set<u32>
     pub unproven: Set<u32>
     /// It is one of the known builds, whose layouts need no proof.
@@ -60,9 +59,6 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
         let place = found.lookup(key.rva) ?? native_table(tables, row)
         if place.is_ok() && !is_shown { place = .Err(if has_witness { .NativeLayout(v) } else { .Unwitnessed }) }
         found.insert(key.rva, place)
-        // As on Windows: a class without any witness withholds only its own key; a witnessed class whose witness fails takes every site
-        // with it if readers stand on its layout, so an updated game is never read at old offsets without a word.
-        if row.veto && has_witness && !is_shown && layout.is_none() { layout = .Some(.NativeLayout(v)) }
     }
 
     let forward: Vec<(u32, u32)> = []
@@ -116,6 +112,18 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
         layout
         summary
     }
+}
+
+/// Every vtable key whose method table is found in `file` by its Windows class name alone, as `key -> vtable rva`.
+pub fn native_vtable_map(file: exe.elf.File) -> Map<u32, u32> {
+    let tables = native_tables(file)
+    let found: Map<u32, u32> = Map.new()
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        let .Vtable(v) = key.kind else { continue }
+        if native_table(tables, vtable_row(v)) is .Ok(code) { found.insert(key.rva, code.rva) }
+    }
+    found
 }
 
 /// The method tables of the classes that have a key, by the hash of their names on Windows: the first table of each class, and the other

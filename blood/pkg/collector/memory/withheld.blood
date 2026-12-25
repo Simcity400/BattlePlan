@@ -15,12 +15,17 @@ pub struct Withheld { priv sites: Vec<(record.tables.Table, exe.Rva)>, priv word
 
 pub fn Withheld.nothing() -> Withheld { Withheld { sites: [], words: [] } }
 
-/// Runs the reader of a table. When it fails, what it asked for in vain is still noted. What was asked for before says nothing about this
-/// table, and is there again for whoever stands around it.
+/// Runs the reader of a table, checking every class layout that the table rests on first. When a layout or site is missing,
+/// it is noted on the table. What was asked for before says nothing about this table, and is there again for whoever stands around it.
 pub fn Withheld.reading<T>(mut withheld: Withheld, table: record.tables.Table, read: () -> T from { read } fails E) -> T needs { exe.sites.Sites } fails E {
     let (site, word) = (exe.sites.Sites.take_taint(), exe.sites.Sites.take_tainted_token())
     defer withheld.note(table, site, word)
+    let _ = check_table_layouts(table)
     read()?
+}
+/// Whether every class layout that `table` rests on is proved. Any missing layout is remembered on `table`.
+pub fn Withheld.layouts_proved(mut withheld: Withheld, table: record.tables.Table) -> bool needs { exe.sites.Sites } {
+    withheld.reading(table, { => check_table_layouts(table) })
 }
 priv fn Withheld.note(mut withheld: Withheld, table: record.tables.Table, before: Option<exe.Rva>, word_before: Option<game.values.fixed_tokens.FixedToken>) needs { exe.sites.Sites } {
     if exe.sites.Sites.take_taint() is .Some(site) && !withheld.sites.any({ one => one.0 == table }) { withheld.sites.push((table, site)) }
