@@ -11,8 +11,9 @@
     python run.py wrong DIR [--into DIR]         the twelve wrong values, each against the right answers in DIR
     python run.py time [--rounds 3]              what a battle costs, by size
 
-Everything lies below BATTLEPLAN_CAPTURES/navy; boat-run.py brings it to the machine by itself. NAVY_PROGRAMS holds navy.exe, navy-bent.exe,
-battleplan.exe and battleplan-cli.exe. A set is called WHAT.LAB: what was drawn, and the game it is asked of.
+BATTLEPLAN_BLOOD_REFERENCE names the folder of the reference (tools/blood/reference.py): the programs navy.exe, navy-bent.exe, navy-shipped.exe,
+battleplan.exe and battleplan-cli.exe lie in its programs/COMMIT, the inputs beside it in captures/navy. BOAT_RUN names boat-run.py, which brings both
+to a machine by itself, NAVY_CHECKOUT the checkout to build. A set is called WHAT.LAB: what was drawn, and the game it is asked of.
 """
 import argparse
 import json
@@ -25,9 +26,9 @@ import tempfile
 from pathlib import Path
 
 BOAT_RUN = Path(os.environ.get("BOAT_RUN", "boat-run.py"))
-DRIVE = "L:/battleplan-blood"
+DRIVE = Path(os.environ.get("BATTLEPLAN_BLOOD_REFERENCE", "reference")).parent.as_posix()
 NAVY = f"{DRIVE}/captures/navy"
-KEPT = Path(os.environ.get("BATTLEPLAN_CAPTURES", f"{DRIVE}/captures")) / "navy"
+KEPT = Path(NAVY)
 PROGRAMS = os.environ.get("NAVY_PROGRAMS", f"{DRIVE}/reference/programs/5cab099c3a")
 CHECKOUT = Path(os.environ.get("NAVY_CHECKOUT", "."))
 MADE_UP = ("plain", "guns", "no-admiral", "rough-sea", "long-dusk")
