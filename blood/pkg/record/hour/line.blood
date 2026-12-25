@@ -328,6 +328,37 @@ pub fn Histories.opening(histories: Histories, choices: [Choice]) -> Option<Line
     lines.get_cloned(shown ?? 0)
 }
 
+/// Every run and hour with which a history can begin, whichever joins are chosen: the first hour of a run that goes on from none, and that
+/// of a run whose parent has no hour before the join. Whoever needs something of these hours looks it up once.
+pub fn Histories.possible_starts(histories: Histories) -> Vec<(u32, i32)> {
+    let starts: Vec<(u32, i32)> = []
+    for run in histories.runs {
+        if run.parent is .None { starts.push((run.run, run.first)) }
+        for held in run.offered() {
+            let .Some(at) = histories.find(held.run) else { continue }
+            let rereads = run.reread.contains(held)
+            // The last hour that a line has of the parent (`chain`).
+            let cut = std.num.min(histories.runs[at].last, if rereads { held.hour } else { held.hour.saturating_sub(1) })
+            if cut >= histories.runs[at].latest_start() { continue }
+            let start = (run.run, if rereads { std.num.max(run.first, held.hour.saturating_add(1)) } else { run.first })
+            if !starts.contains(start) { starts.push(start) }
+        }
+    }
+    starts
+}
+/// The parents that a run can have.
+priv fn RunLink.offered(run: RunLink) -> Vec<Candidate> {
+    let offered = run.candidates.clone()
+    if run.parent is .Some(parent) && !offered.contains(parent) { offered.push(parent) }
+    offered
+}
+/// The latest hour from which on a line may show the run: behind one that it read again.
+priv fn RunLink.latest_start(run: RunLink) -> i32 {
+    let latest = run.first
+    for held in run.reread { latest = std.num.max(latest, held.hour.saturating_add(1)) }
+    latest
+}
+
 /// The hours at which the line goes on from a save that was loaded.
 pub fn Histories.loads(histories: Histories, line: Line) -> Vec<i32> {
     let hours: Vec<i32> = []
