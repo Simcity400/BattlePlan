@@ -103,6 +103,8 @@ struct Notes {
     labels: Vec<(map.gui.files.Spot, str)> = []
     closes: Vec<str> = []
     lights: Vec<map.gui.files.Spot> = []
+    /// Whatever lies in one of these has its tooltip beside the window.
+    beside: Vec<map.gui.files.Spot> = []
     covers: Vec<map.gui.files.Spot> = []
     /// Elements that are taken out.
     outs: Vec<map.gui.files.Spot> = []
@@ -296,6 +298,9 @@ pub fn Form.text_height(mut form: Form, given: map.gui.files.Given<map.gui.sprit
 
 /// The tooltip of an element. Without one it has that of the files, if they have one.
 pub fn Form.hover(mut form: Form, path: str, move hover: Hover) { if form.known_of(path) is .Some(spot) { form.now.hovers.push((spot, hover)) } }
+/// The tooltips of all that lies in an element, of its rows too, stand beside the window and not at the pointer. Also those that the files write;
+/// for one that the code writes `Hover.is_beside` does.
+pub fn Form.tells_beside(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.beside.push(spot) } }
 pub fn Form.press(mut form: Form, path: str, move press: Press) { if form.known_of(path) is .Some(spot) { form.now.presses.push((spot, press)) } }
 /// What a screen reader calls it. Without it a button is called by its words.
 pub fn Form.label(mut form: Form, path: str, label: str) { if form.known_of(path) is .Some(spot) { form.now.labels.push((spot, label.clone())) } }
@@ -417,7 +422,7 @@ priv fn looks_alike(a: map.gui.files.Layout, holders: Vec<map.gui.files.Holder>,
 }
 
 /// Where an element lies: left, top, width and height in the window's own layout, before what is drawn is moved to its corner. None if it is
-/// hidden or not there.
+/// hidden or not there; `Form.place` answers for a hidden button too.
 pub fn Form.rect(form: Form, path: str) -> Option<[f32; 4]> {
     let spot = form.look_up(path)?
     form.rect_of(form.kit.windows[form.template.to_u64()].element(spot).known)
@@ -463,7 +468,7 @@ pub fn Form.element(form: Form, path: str) -> Option<view map.gui.files.Element>
 pub fn Form.picture(mut form: Form, rect: Option<[f32; 4]>, still: Still) { if rect is .Some(_) { form.now.pictures.push(Pictured { rect, path: "", still, lit: .None }) } }
 /// The same with one for the pointer over it and one for the button held down: a flag that is a button. The element itself may be hidden.
 ///
-///     form.lit_picture("header_container/flag_attacker", LitStill { plain, over, down }, hover)
+///     form.lit_picture("header_container/flag_attacker", LitStill { plain, over, down }, hover)      // where `Form.place` says
 @derive(Copy, Eq)
 pub struct LitStill { pub plain: Still, pub over: Still, pub down: Still }
 pub fn Form.lit_picture(mut form: Form, path: str, pictures: LitStill, move hover: Option<Hover>) {
@@ -498,8 +503,9 @@ pub fn Form.say(mut form: Form, path: str, label: str, move value: Result<str, s
 pub fn Form.tell(mut form: Form, move told: Told) { form.now.told = told }
 /// A line for the report.
 pub fn Form.warn(mut form: Form, line: str) { form.now.warnings.push(line.clone()) }
-/// The window can't be shown. The first reason counts.
-pub fn Form.fail_with(mut form: Form, move why: Unshown) { form.refuse(why) }
+/// The window can't be shown. The first reason counts. As long as the window's own pictures are not here nothing of it can be found, so what its code
+/// finds wrong then does not count yet.
+pub fn Form.fail_with(mut form: Form, move why: Unshown) { if form.template != map.gui.files.NOTHING { form.refuse(why) } }
 /// Something that its code makes itself is not there yet, such as the picture of a model: `finish` answers `.Waits`, so that the window appears whole.
 pub fn Form.wait(mut form: Form) { form.is_waiting = true }
 

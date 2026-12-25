@@ -144,7 +144,9 @@ priv fn Form.gather_seen(mut form: Form, given: map.gui.files.Given<map.gui.spri
         let .Some(row) = own.row else { continue }
         for at in 0..form.rows[row].form.whole.seen.len() {
             let below = form.rows[row].form.whole.seen[at].clone()
-            ranked.push(Ranked { slot: own.before, rank: 0, own: form.raised(row, below) })
+            let raised = form.raised(row, below)
+            if form.is_beside(window, form.rows[row].spot) { stand_beside(mut raised.hover) }
+            ranked.push(Ranked { slot: own.before, rank: 0, own: raised })
         }
     }
     ranked.sort_by { a, b => if a.slot != b.slot { a.slot.cmp(b.slot) } else { a.rank.cmp(b.rank) } }
@@ -198,9 +200,13 @@ priv fn Form.speak(form: Form, given: map.gui.files.Given<map.gui.sprites.Window
     }
     let hover: Option<Hover> = if told is .Some(at) { .Some(form.now.hovers[at].1.clone()) } else { authored_hover(given, element, own.disabled) }
     if press is .None && hover is .None { return .None }
+    if form.is_beside(window, own.path) { stand_beside(mut hover) }
     let label: Option<str> = if std.slice.find_index(form.now.labels, { one => one.0 == own.path }) is .Some(at) { .Some(map.gui.sprites.strip_markup(form.now.labels[at].1)) } else { button_words(given, element) }
     .Some(Seen { path: element.path.clone(), at: own, lets_through, label, press, hover })
 }
+/// Whether an element lies in one whose tooltips stand beside the window.
+priv fn Form.is_beside(form: Form, window: map.gui.files.Window, spot: map.gui.files.Spot) -> bool { std.slice.any(form.now.beside, { around => lies_in(window, spot, around) }) }
+priv fn stand_beside(mut hover: Option<Hover>) { hover = match std.mem.replace(mut hover, .None) { .Some(own) => .Some(Hover { is_beside: true, ..own }), .None => .None } }
 priv fn is_transparent(element: map.gui.files.Element) -> bool {
     if element.button() is .Some(own) { return own.always_transparent }
     if element.icon() is .Some(own) { return own.always_transparent }
@@ -248,7 +254,7 @@ priv fn icon_frames(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name:
 priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
     let root = map.gui.files.Spot { window: form.number, at: 0 }
     for own in form.now.pictures {
-        let rect = if own.rect is .Some(_) { own.rect } else { form.place_of(given, own.path) }
+        let rect = if own.rect is .Some(_) { own.rect } else { form.place(given, own.path) }
         if rect is .Some(at) { form.whole.pictures.push(Over { rect: at, still: own.still, lit: own.lit, path: own.path.clone() }) }
     }
     for own in form.now.extras {
@@ -257,7 +263,7 @@ priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sp
             .Own(place) => form.whole.extras.push(Seen {
                 path: place.path.clone(), at: plain_region(root, place.rect, place.is_disabled), clip: place.clip, lets_through: place.lets_through, label: place.label.clone(), press: place.press.clone(), hover: place.hover.clone(), scroll: place.scroll.clone()
             })
-            .Picture { path, hover } => if form.place_of(given, path) is .Some(rect) { form.whole.extras.push(Seen { path: path.clone(), at: plain_region(root, rect, false), hover: hover.clone() }) }
+            .Picture { path, hover } => if form.place(given, path) is .Some(rect) { form.whole.extras.push(Seen { path: path.clone(), at: plain_region(root, rect, false), hover: hover.clone() }) }
         }
     }
     for own in form.now.missing {
@@ -279,6 +285,7 @@ priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sp
         for at in 0..form.rows[row].form.whole.extras.len() {
             let below = form.rows[row].form.whole.extras[at].clone()
             let raised = form.raised(row, below)
+            if form.is_beside(form.kit.windows[form.template.to_u64()], form.rows[row].spot) { stand_beside(mut raised.hover) }
             form.whole.extras.push(raised)
         }
         for own in form.rows[row].form.whole.pictures { form.whole.pictures.push(Over { rect: raised_rect(stands.holder, place, own.rect), path: "${form.rows[row].name}/${own.path}", ..own.clone() }) }
@@ -291,7 +298,9 @@ fn raised_rect(holder: map.gui.files.Holder, place: [i32; 2], rect: [f32; 4]) ->
     [holder.origin[0] + k * (place[0].to_f32() + rect[0]), holder.origin[1] + k * (place[1].to_f32() + rect[1]), k * rect[2], k * rect[3]]
 }
 /// Where an element lies, or would lie if the window did not hide it: a button by its file's place in what is around it.
-priv fn Form.place_of(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<[f32; 4]> {
+///
+///     form.picture(form.place(given, "header_container/leader_attacker"), portrait)
+pub fn Form.place(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<[f32; 4]> {
     if form.rect(path) is .Some(rect) { return .Some(rect) }
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let spot = form.look_up(path)?

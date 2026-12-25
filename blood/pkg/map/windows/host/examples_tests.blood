@@ -123,7 +123,8 @@ priv fn sea_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     form.still("header_container/leader_defender", portrait)
     form.lights("header_container/disengage")
     form.lay(given)
-    form.picture(form.rect("header_container/leader_attacker"), portrait)
+    form.picture(form.place(given, "header_container/leader_attacker"), portrait)
+    form.tells_beside("battle_window")
     form.lit_picture("header_container/flag_attacker", flag, .Some(Hover { title: "Germany" }))
     let grid = "battle_window/top_wnd/left_wnd/grid_screen"
     let asks: Vec<RowAsk> = [RowAsk { name: "ships:7", of: .Window("navalcombat_ship_entry"), place: .Later }]
