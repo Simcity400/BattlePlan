@@ -3,7 +3,7 @@
 namespace tray.program
 
 /// Takes the turn to launch the game. `launch_now` has to follow, on whichever task.
-priv fn Held.takes_launch(held: Held) needs { std.sys.Clock } fails { tray.state.Fault } {
+fn Held.takes_launch(held: Held) needs { std.sys.Clock } fails { tray.state.Fault } {
     if !held.places.is_unseen { fail tray.state.Fault { cause: .Unknown, details: .Some("The game isn\u{2019}t started from here.") } }
     if held.exit.is_sealed() { fail quitting() }
     if held.is_launching.swap(true, .AcqRel) { fail tray.state.Fault.said("Hearts of Iron IV is already starting.") }

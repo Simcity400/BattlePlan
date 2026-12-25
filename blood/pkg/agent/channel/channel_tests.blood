@@ -50,14 +50,15 @@ test "a name goes with its listener, and one that a dead program left counts as 
         let name = endpoint("test", [part("goes"), part("${std.os.current_pid()}")])?
         let first = Listener.bind(name)?
         // The later one takes the name over, and the first one's end leaves it alone.
-        let second = Listener.bind(name)?
+        let bound = try Listener.bind(name)
         first.close()
-        let is_there = std.sys.Fs.exists(name)?
+        let second = (move bound)?
+        let is_there = std.sys.Fs.exists(name) ?? false
         second.close()
-        let is_left = std.sys.Fs.exists(name)?
+        let is_left = std.sys.Fs.exists(name) ?? true
         let dead = std.os.unix_listen(name, 1)?
         std.os.close_quiet(move dead)
-        let lies_there = std.sys.Fs.exists(name)?
+        let lies_there = std.sys.Fs.exists(name) ?? false
         let answer = try ask(name, question("hello"), 1_000_000_000, .None)
         std.sys.Fs.remove(name)?
         assert is_there && !is_left && lies_there && answer is .Err(broken) && broken.kind == .NotFound

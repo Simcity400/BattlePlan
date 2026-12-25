@@ -11,7 +11,7 @@ bundle Trying = { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, agent.channel.
 /// Answers so many callers, one after the other: `generation` names the run. Keeps what it was asked.
 priv fn plays(mut listener: agent.channel.Listener, ways: [Way], generation: str, asked: Mutex<Vec<str>>) needs { agent.channel.System, std.sys.Net, std.tasks.Tasks } {
     for way in ways {
-        let .Ok(.Some(stream)) = move (try listener.accept()) else { return }
+        let stream = match move (try listener.accept()) { .Ok(.Some(own)) => own, .Ok(.None) | .Err(_) => return }
         let request = (try agent.channel.read_frame(mut stream)).ok() ?? .None
         if request is .Some(own) { asked.with { mut asked => asked.push(sys.json.text(own)) } }
         let reply = match way {

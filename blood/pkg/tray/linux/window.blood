@@ -365,7 +365,7 @@ priv fn Front.turn(mut front: Front, now: u64, mut out: Out) needs { tray.panel.
 }
 
 /// The panel's task, until somebody closes the window. Answers the exit code. What it asked for ends by itself then: `There.close`.
-priv fn show_panel(folders: sys.process.Folders, follows: bool, told: std.sync.Channel<window.Told>, words: std.sync.Channel<Word>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { Showing, There, tray.state.Recorder } {
+priv fn show_panel(folders: sys.process.Folders, follows: bool, told: std.sync.Channel<window.Told>, words: std.sync.Channel<Word>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { tray.panel.Painting, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, There, tray.state.Recorder } {
     let front = Front {
         model: tray.panel.Model.new(There.snapshot(), if follows { tray.panel.Can.IN_A_WINDOW } else { CAN_NOTHING }, false, .None), panels: Vec.new_linear<tray.panel.PanelWindow>(), screens: [], is_dark: true, is_asked: false, is_shown: false
         shows_at: std.sys.Clock.now() + SHOWS_ANYWAY, flags: [], fonts: .None, knows: !follows, again_at: .None, stays: true, code: 0

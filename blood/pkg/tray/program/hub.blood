@@ -449,7 +449,7 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn has_closed() -> bool { held.has_closed.load(.Acquire) }
 }
 /// `Exit.empty_within` would keep a place in the pool of tasks for as long as it waits.
-priv fn Held.is_done_within(held: Held, limit: u64) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+fn Held.is_done_within(held: Held, limit: u64) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
     let until = std.sys.Clock.now().saturating_add(limit)
     while held.exit.held().is_some() {
         if std.sys.Clock.now() >= until { return false }
