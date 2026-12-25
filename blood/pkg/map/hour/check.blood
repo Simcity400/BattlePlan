@@ -1,8 +1,8 @@
 /// Check mode: whether the hour a view shows is the hour that the file holds.
 namespace map.hour
 
-/// Reads the chosen columns once more from the file and names what differs, or gives nothing when every cell is the same.
-/// Counts the cells it compared.
+/// Reads the chosen columns once more from the file, with every row that the run has, and names what differs, or gives nothing when every cell is
+/// the same and no row is lacking. Counts the cells it compared.
 pub fn HourColumns.differences(columns: HourColumns, history: History, on: record.file.Recording, chosen: Chosen, mut cells: u64) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = columns.shown else { return ["no hour is shown"] }
     let wanted = Wanted.nothing()
@@ -11,7 +11,7 @@ pub fn HourColumns.differences(columns: HourColumns, history: History, on: recor
     let fresh = HourColumns.of(plain, wanted)
     fresh.begin(moment)
     let every = fresh.choose(wanted)
-    read_columns(on, record.hour.Kept.nothing(), history, every.columns, mut fresh)
+    read_columns(on, record.hour.Kept.nothing(), plain, every.columns, mut fresh)
     let found: Vec<str> = []
     for place in 0..fresh.tables.len() { compare_table(columns.look(history), fresh.look(plain), place, mut cells, mut found) }
     found
@@ -29,6 +29,21 @@ fn compare_table(held: Hour, fresh: Hour, place: u64, mut cells: u64, mut found:
     if held.columns.tables[own].standing != table.standing || held.columns.tables[own].stands_from != table.stands_from { found.push("${name_of(table.table)} stands differently at hour $hour") }
     if !table.standing.has_values() { return }
     if held.columns.tables[own].log_keys != table.log_keys { found.push("${name_of(table.table)} has other rows at hour $hour") }
+    // The rows of a chapter by their numbers in the run, which `fresh` has.
+    let listed: Option<Vec<u32>> = if !table.is_log && !held.columns.tables[own].is_own && held.columns.moment() is .Some(moment) && held.history.chapter_at(moment.at) is .Some(chapter) {
+        held.history.rows.listed_in(table.table, chapter, moment.at.run)
+    } else { .None }
+    let is_listed = listed is .Some(_)
+    let rows: Vec<u32> = move listed ?? []
+    if is_listed {
+        let (there, is_held) = (fresh.numbers_of(table.from), Vec.filled(fresh.numbers_of(table.from).rows(), false))
+        for row in rows { if row.to_u64() < is_held.len() { is_held[row.to_u64()] = true } }
+        for row in 0..is_held.len() {
+            if is_held[row] || there.state(row) == .Absent { continue }
+            found.push("${name_of(table.table)} lacks the row $row of its run at hour $hour")
+            break
+        }
+    }
     for at in table.from..table.to {
         let column = fresh.columns.columns[at].column
         // The file has no looks by hour.
@@ -41,14 +56,16 @@ fn compare_table(held: Hour, fresh: Hour, place: u64, mut cells: u64, mut found:
             continue
         }
         let (one, other) = (held.numbers_of(same), fresh.numbers_of(at))
-        for row in 0..std.num.max(one.rows(), other.rows()) {
+        let count = if is_listed { std.num.max(one.rows(), rows.len()) } else { std.num.max(one.rows(), other.rows()) }
+        for row in 0..count {
             cells += 1
+            let there = if !is_listed { row } else if row < rows.len() { rows[row].to_u64() } else { std.u64.MAX }
             // A column that the run does not declare has no rows of its own to count.
             if one.is_undeclared() || other.is_undeclared() {
-                if one.state(row) != .Unrecorded || !(other.state(row) is .Unrecorded | .Absent) { found.push("${name_of(column.table)} declares a column at hour $hour") }
+                if one.state(row) != .Unrecorded || !(other.state(there) is .Unrecorded | .Absent) { found.push("${name_of(column.table)} declares a column at hour $hour") }
                 break
             }
-            if !one.same(row, other, row) {
+            if !one.same(row, other, there) {
                 found.push("${name_of(column.table)} column ${field_text(column)} row $row differs at hour $hour")
                 break
             }

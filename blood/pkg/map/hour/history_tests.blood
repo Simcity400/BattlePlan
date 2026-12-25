@@ -304,6 +304,36 @@ priv fn told_rows(hour: Hour) -> str fails { Withheld } {
     "$there rows, sum $sum"
 }
 
+test "an hour whose chapter lacks a row of the run is told apart from the file" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.of(200) ?? .Clock
+        let wanted = Wanted.nothing()
+        wanted.number(number(table, table.columns()[0].name))
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        show(on, history, Near.nothing(), moment(1, 1_300), chosen, mut shown)
+        let cells: u64 = 0
+        assert shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+        // The chapter's rows end before one that is there at this hour.
+        let there: Vec<bool> = [shown.look(history).whole(table)?.holds(row) for row in 0..shown.look(history).whole(table)?.count]
+        let .Some(row) = there.find_index({ is_there => is_there }) else { assert false; return }
+        let .Some(chapter) = history.chapter_at(record.file.RunHour { run: 1, hour: 1_300 }) else { assert false; return }
+        let numbers: Vec<u32> = if history.rows.in_chapter(.Recorded(200), chapter, 1)? is .Some(rows) { rows.numbers.to_vec() } else { [] }
+        numbers.truncate(row)
+        history.rows.tables[0].chapters[chapter] = RowsInChapter { is_there: true, is_whole: false, numbers, rising: true, order: [] }
+        let wrong = shown.differences(history, on, chosen, mut cells)
+        assert wrong.any({ one => one.contains(" lacks the row ") })
+    }
+}
+
 test "a layer gets the hour's rows by name, or hears why not" {
     let (file, _) = provide { std.sys.Host } { following()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

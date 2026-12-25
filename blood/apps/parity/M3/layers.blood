@@ -239,7 +239,7 @@ priv fn Stage.of(on: record.file.Recording, columns: [record.file.Column], wante
     let start = map.hour.Moment.of(lines[0], lines[0].through()) catch { refused => fail Failed { message: refused.text() } }
     let named = if names == 0 { every_of(columns, 1) } else if names == 1 { every_of(columns, 2) } else { map.hour.Wanted.nothing() }
     let (history, _) = map.hour.History.at_first(on, named, start)
-    history.cut_weight = CUT_OFTEN
+    history.cut_weight = cuts_for(on)
     let every = every_of(columns, 1)
     let whole = map.hour.History.fill(on, every, every, map.hour.FAR_SHARE)
     let (pair, truth) = (map.hour.Pair.of(history, wanted), map.hour.HourColumns.of(whole, wanted))
