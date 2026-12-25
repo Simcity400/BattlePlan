@@ -433,11 +433,13 @@ def popups(given, answer):
             return "a panel opens beside a menu"
         if last and len(other) == 1 and is_at_edge(want, key := min(other)) and way_of(key) > 0:
             return "pressed on the edge of a menu that moves"
-        return follows()
+        return "a list that its dialog lies over, after Tab" if is_buried("B menu") or is_buried("D menu") else follows()
 
-    def is_over(turn, key):
-        names = [name for name, _ in turn["stops"]]
-        return key in names and key[0] in names and names.index(key[0]) > names.index(key)
+    def is_buried(key):
+        """Whether Tab was pressed in the last turns while the dialog of a list lay over it. Only egui lays it there, by a press with another
+        button, and then the order in which the Rust side draws decides whether the list closes."""
+        orders = [[name for name, _ in one["stops"]] for one in last[-4:] if any(e.startswith("e key Tab") for e in one["e"])]
+        return any(key in names and key[0] in names[names.index(key):] for names in orders)
 
     def follows():
         """A key in the turn after one that the Rust side answers a turn late meets another place there: what it opens and closes differs."""
@@ -517,8 +519,8 @@ def popups(given, answer):
             elif "menu" in key and a and b and a[0] == b[0] and a[2] == b[2] and has_gone > 0.001 and (is_unseen or abs(f32(a[1]) - f32(b[1])) <= has_gone or turns_over):
                 out.allowed["a menu in a panel that still moves"] += 1
                 frozen[key] = b[1]
-            elif "menu" in key and a and b and a[0] == b[0] and f32(b[2]) < f32(a[2]) and last and (key, "TabbedAway") in last[-1]["shut"] and is_over(last[-1], key):
-                over = "a list below its dialog stays open after Tab"
+            elif "menu" in key and a and b and a[0] == b[0] and a[2] != b[2] and is_buried(key):
+                over = "a list that its dialog lies over, after Tab"
             elif "menu" in key and a and b and a[2] != b[2] and way_of(key) > 0 and any(is_at_edge(one, key) for one in last[-3:]):
                 over = "pressed on the edge of a menu that moves"
             elif a and b and a[2] != b[2] and follows():
@@ -529,7 +531,6 @@ def popups(given, answer):
             out.allowed[over] += over != "?"
             out.ended[page] = over
         out.whole[page] += 1
-        want["shut"] = got["closes"]
         last = [*last, want]
         since.append(want)
     return out
