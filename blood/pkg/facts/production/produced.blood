@@ -242,9 +242,9 @@ pub fn produced_refused(tables: facts.kit.Tables) -> Option<value.missing.Missin
 /// What a part of a country's lines holds, with five decimals, or why it is not known.
 @derive(Copy)
 priv struct PartMade { part: u32, amount: Amount }
-/// All parts that the countries in a slot made anything of, by number. `is_total`: over all runs. Otherwise the amounts are only there to be
-/// taken from each other: then a part counts when this run has it, and what is known of the runs before goes with it, so that the difference
-/// of two hours is right on both sides of a load.
+/// All parts that the countries in a slot made anything of, in this run or before it, by number. `is_total`: over all runs. Otherwise the
+/// amounts are only there to be taken from each other, and what is not known of the runs before counts as nothing on both sides. A part that
+/// only the runs before have is there too: a type that is made again later in the run would else have made all of it since.
 priv fn parts_made(tables: facts.kit.Tables, before: ProducedTotals, coverage: LineCoverage, countries: [u32], counting: Counting, is_total: bool, mut whys: Whys) -> Vec<PartMade> {
     let found: Vec<(u32, u64, Produced)> = []
     let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
@@ -272,10 +272,8 @@ priv fn parts_made(tables: facts.kit.Tables, before: ProducedTotals, coverage: L
     let scale = game.number.Wide.from_i64(if counting.is_units { UNIT_SCALE } else { 1 })
     while at < found.len() {
         let part = found[at].0
-        let (sum, is_own) = (Produced.known(0), is_total)
-        // The runs before have the even places in the order, this one the odd.
-        while at < found.len() && found[at].0 == part { sum = plus(sum, found[at].2); is_own = is_own || found[at].1 % 2 == 1; at += 1 }
-        if !is_own { continue }
+        let sum = Produced.known(0)
+        while at < found.len() && found[at].0 == part { sum = plus(sum, found[at].2); at += 1 }
         let units = sum.units.wrapping_mul(scale)
         let code = if sum.unknown == 0 && (try units.to_i64()) is .Err(_) { 10u8 } else { sum.unknown }
         parts.push(PartMade { part, amount: if code == 0 { Amount.known(units) } else { Amount.missing(whys.of(if code == BEFORE_A_LOAD { EARLIER_UNKNOWN } else { produced_unknown(code) })) } })
