@@ -138,7 +138,7 @@ priv fn rows_at(history: History, chapter: Option<u64>, run: u32, table: record.
 }
 
 /// Planes that were read for rows in ascending order, with the rows in the order that a chapter has.
-priv fn put_in_order(mut planes: record.hour.Planes, rows: [u32]) {
+fn put_in_order(mut planes: record.hour.Planes, rows: [u32]) {
     let is_rising = true
     for at in 1..std.num.max(rows.len(), 1) { if rows[at] < rows[at - 1] { is_rising = false } }
     if is_rising || !planes.standing.has_values() { return }

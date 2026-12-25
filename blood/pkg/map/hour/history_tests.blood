@@ -304,6 +304,34 @@ priv fn told_rows(hour: Hour) -> str fails { Withheld } {
     "$there rows, sum $sum"
 }
 
+/// Whether row `at` of one plane is row `row` of the other.
+priv fn is_row(one: record.file.Plane, at: u64, other: record.file.Plane, row: u64) -> bool { one.state(at) == other.state(row) && (!one.state(at).carries() || one.numbers[at] == other.numbers[row]) }
+
+test "cells out of the file come in the order of a chapter, also when rows came back to it" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let at = record.file.RunHour { run: 1, hour: 1_300 }
+        let whole = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(200), fields: [.Value(0)], rows: .All }], [at])
+        let count = whole[0].alive.len()
+        // The second half of the rows stands first, as if the first had come back.
+        let order: Vec<u32> = Vec.from_fn(count) { place => ((place + count / 2) % count).to_u32() }
+        let read = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(200), fields: [.Value(0)], rows: .Rows(Vec.from_fn(count) { row => row.to_u32() }) }], [at])
+        let is_as_before = true
+        put_in_order(mut read[0], order)
+        for place in 0..count {
+            let row = order[place].to_u64()
+            assert is_row(read[0].alive, place, whole[0].alive, row) && is_row(read[0].columns[0], place, whole[0].columns[0], row)
+            if !is_row(read[0].columns[0], place, whole[0].columns[0], place) { is_as_before = false }
+        }
+        assert count > 2 && !is_as_before
+    }
+}
+
 test "an hour whose chapter lacks a row of the run is told apart from the file" {
     let (file, _) = provide { std.sys.Host } { following()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
