@@ -8,7 +8,7 @@ folders = ["pkg/collector/observe/changes"]
 [[case]]
 kind = "vectors"
 inputs = "hoi4.exe"
-what = "made games of 200 steps: a hook of this unit, or what another unit's hook says, is called with fitting or any arguments, over a small whole game (E11's) in which whatever is read first is made up then; in three of four games some of it can't be read. The game's function changes what was read and calls other hooked functions, up to three deep: a strike its damage, wars and annexations their states"
+what = "made games of 200 steps: a hook of this unit, or what another unit's hook says, is called with fitting or any arguments, over a small whole game (E11's) in which whatever is read first is made up then; in three of four games some of it can't be read. The game's function changes what was read and calls other hooked functions, up to three deep: a strike its damage, wars and annexations their states, a loss of aircraft the two sums it adds to"
 rust = "changes made GAME_FILE FIRST COUNT 200 INPUT OUT"
 blood = "parity_k4 made GAME_FILE INPUT OUT"
 
@@ -28,7 +28,7 @@ blood = "parity_k4 walks GAME_FILE TRACE MARKS OUT"
 
 [[case]]
 kind = "cost"
-what = "the callbacks of an hour of the recorded day, over real memory and with a game's function that does nothing: both programs in turn, five rounds of the middle of 21"
+what = "the callbacks of an hour of the recorded day, over real memory and with a game's function that does nothing, with warm caches and with cold ones: both programs in turn, five rounds of the middle of 21"
 rust = "changes cost GAME_FILE DAY HOUR 21 OUT"
 blood = "parity_k4 cost GAME_FILE DAY HOUR 21 OUT"
 
@@ -55,8 +55,12 @@ why = """Ours looks a second time after the function where the receiver can be a
 passes over it. A row that is touched without need is read again and is the same."""
 
 [[allowed]]
+where = "a strike within a strike"
+why = "The app gives the hour up, ours tells both. The game has no such call: its strike doesn't call itself."
+
+[[allowed]]
 where = "why an hour is refused"
-why = """When two things in one hour can't be read, the app names the one of the inner call and ours the first. For an address beyond the last one the words differ. Rust reads a building's health with four unused bytes between
+why = """When two things in one hour can't be read, the app names the one of the inner call, or that the two lie in each other, and ours the first. For an address beyond the last one the words differ. Rust reads a building's health with four unused bytes between
 its numbers and refuses when only those can't be read. Both refuse the hour in the first two cases; the third needs half an object to be gone."""
 
 [[allowed]]
