@@ -349,5 +349,17 @@
  },
  "civilian-ic": {
   "by": "a recording: the one of widgets_sweep.rs civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts"
+ },
+ "gap-of-two-hours": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..13, 0), (15..30, 1)])"
+ },
+ "navy-of-zedland": {
+  "by": "a recording: native.battleplan of fact_windows.rs a_fleet_window_lists_each_task_force_once_.. (its hours begin at 1936.1.1)"
+ },
+ "faction-of-days": {
+  "by": "a recording: native.battleplan of fact_windows.rs a_faction_window_dates_its_members_by_the_day_.. (its hours begin at 1936.1.1)"
+ },
+ "special-projects": {
+  "by": "dashboard_base::test_fixtures::fixture_projects_recording(path, dashboard_base::test_fixtures::CAMPAIGN)"
  }
 }

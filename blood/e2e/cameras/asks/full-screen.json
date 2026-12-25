@@ -12,8 +12,8 @@
     "on(gear, 'All Map Settings')",
     "not on(closed, 'All Map Settings') and closed.map.fullScreen == 'Main'",
     "escaped.map.fullScreen is None",
-    "bare = picture(run + '/hidden.png')",
-    "bare == picture(run + '/plate.png')",
-    "bool((bare.texels == bare.texels[0, 0]).all())"]}
+    "empty = picture(run + '/hidden.png')",
+    "empty == picture(run + '/plate.png')",
+    "bool((empty.texels == empty.texels[0, 0]).all())"]}
  ]
 }

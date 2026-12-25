@@ -16,13 +16,13 @@
   [["data", "datasets"], "datasets = it.datasets"],
   {"check": ["valued = 0"]},
   {"serve": "mcp", "words": ["--groups", "data"]},
-  {"for": "entry", "in": "$(datasets)", "do": [
-    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': here + '/whole.battleplan', 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+  {"for": "offered", "in": "$(datasets)", "do": [
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': here + '/whole.battleplan', 'dataset': offered.name, 'limit': 0, **({'hour': 47} if offered.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
     {"answer": "mcp",
      "so": [
       "wanted = bare({'result': told.result, 'error': told.error}, 'recording')",
       "valued = valued + int(told.ok is True and any(isinstance(cell_, (int, float)) for reading in told.result.readings or [] for row in reading.rows or [] for cell_ in row[2:]))"]},
-    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': recovered, 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': recovered, 'dataset': offered.name, 'limit': 0, **({'hour': 47} if offered.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
     {"answer": "mcp", "so": ["bare({'result': told.result, 'error': told.error}, 'recording') == wanted"]}]},
   {"close": "mcp"},
   {"check": ["valued >= 20"]},
@@ -38,13 +38,13 @@
   [["data", "datasets"], "datasets = it.datasets"],
   {"check": ["valued = 0"]},
   {"serve": "mcp", "words": ["--groups", "data"]},
-  {"for": "entry", "in": "$(datasets)", "do": [
-    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': here + '/whole.battleplan', 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+  {"for": "offered", "in": "$(datasets)", "do": [
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': here + '/whole.battleplan', 'dataset': offered.name, 'limit': 0, **({'hour': 47} if offered.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
     {"answer": "mcp",
      "so": [
       "wanted = bare({'result': told.result, 'error': told.error}, 'recording')",
       "valued = valued + int(told.ok is True and any(isinstance(cell_, (int, float)) for reading in told.result.readings or [] for row in reading.rows or [] for cell_ in row[2:]))"]},
-    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': recovered, 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': recovered, 'dataset': offered.name, 'limit': 0, **({'hour': 47} if offered.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
     {"answer": "mcp", "so": ["bare({'result': told.result, 'error': told.error}, 'recording') == wanted"]}]},
   {"close": "mcp"},
   {"check": ["valued >= 20"]}

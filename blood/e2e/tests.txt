@@ -194,7 +194,7 @@ a_failed_theme_export_preserves_the_previous_file | export | path | export/previ
 stopping_a_dispatched_export_before_it_runs_preserves_the_destination | export | path | export/previous-kept | written, not yet run against Rust
 a_second_instance_on_a_data_folder_in_use_is_refused_by_name | shell | path | shell/second-instance | written, not yet run against Rust
 the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar | shell | path | shell/centred | written, not yet run against Rust
-the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable | shell | script | shell | not written
+the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable | shell | script | shell/ready-map | written, not yet run against Rust
 a_narrow_window_draws_the_transport_without_a_panic | shell | path | shell/tiny | written, not yet run against Rust
 close_finishes_with_a_named_error_when_a_save_never_replies | shell | path | shell/closing-saves | written, not yet run against Rust
 a_folder_chosen_right_before_closing_is_checked_and_saved_before_the_app_ends | shell | path | shell/closing-saves | written, not yet run against Rust
@@ -353,30 +353,30 @@ a_tool_that_writes_a_file_just_writes_it | commands | path | commands/mcp-writes
 a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_rate | commands | path | commands/mcp-cancelled | written, not yet run against Rust
 
 [aircraft_picker.rs]
-aircraft_picker_popover_filters_selects_and_reports_missing_art | cameras | script | cameras | not written
+aircraft_picker_popover_filters_selects_and_reports_missing_art | cameras | unit | A2: the list of aircraft, its search and what is said where a model is missing; cameras/aircraft shows it with the real game | -
 load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh_geometry | cameras | unit | C5: the catalogue of aircraft without their meshes | -
 
 [battle_surface.rs]
-battle_surface_windows_play_pause_hit_test_and_report_cost | windows-battles | script | windows-battles | not written
+battle_surface_windows_play_pause_hit_test_and_report_cost | windows-battles | unit | A5: windows of battles: their marks, what is under the pointer, playing in them and their cost | -
 
 [battle_windows.rs]
 battle_progress_uses_each_divisions_organisation_and_names_a_missing_participant | windows-battles | unit | F4: how far a battle is | -
-an_unnamed_design_takes_its_makers_name_for_the_type | windows-battles | script | windows-battles | not written
-a_battle_chart_marks_whole_numbers | windows-battles | script | windows-battles | not written
-battle_windows_cover_land_naval_sinking_hover_retry_and_fade | windows-battles | script | windows-battles | not written
+an_unnamed_design_takes_its_makers_name_for_the_type | windows-battles | unit | F4: a design without a name of its own is called as its country calls the type | -
+a_battle_chart_marks_whole_numbers | windows-battles | unit | A5: the axis of the chart in the window of a battle has whole numbers | -
+battle_windows_cover_land_naval_sinking_hover_retry_and_fade | windows-battles | unit | A5: windows of battles on land and at sea, of a sunk ship, their cards, and what follows a read that failed | -
 
 [camera_mode.rs]
-occupation_starts_in_resistance_mode_and_keeps_the_campaign_map_choice_separate | map-modes | script | map-modes | not written
-closing_a_menu_releases_focus_and_reopening_reverses_the_fade | cameras | script | cameras | not written
-camera_mode_focus_recapture_full_screen_and_pop_out_controls | cameras | script | cameras | not written
-map_settings_popover_playback_strip_loading_and_chrome_cache | cameras | script | cameras | not written
+occupation_starts_in_resistance_mode_and_keeps_the_campaign_map_choice_separate | map-modes | script | map-modes/occupation | written, not yet run against Rust
+closing_a_menu_releases_focus_and_reopening_reverses_the_fade | cameras | unit | A2: a menu that fades has no keyboard, and one that opens again goes on from where it was | -
+camera_mode_focus_recapture_full_screen_and_pop_out_controls | cameras | script | cameras/modes | written, not yet run against Rust
+map_settings_popover_playback_strip_loading_and_chrome_cache | cameras | script | cameras/map-switches | written, not yet run against Rust
 
 [commander_dossier.rs]
-commander_dossiers_follow_promotions_commands_and_experience_across_loads_and_gaps | windows-facts | script | windows-facts | not written
-commander_dossier_windows_switch_layout_pin_follow_and_read_on_one_renderer | windows-facts | script | windows-facts | not written
+commander_dossiers_follow_promotions_commands_and_experience_across_loads_and_gaps | windows-facts | unit | F4: the career of a commander at every hour, over a load and missing hours | -
+commander_dossier_windows_switch_layout_pin_follow_and_read_on_one_renderer | windows-facts | script | windows-facts/dossier | written, not yet run against Rust
 
 [compaction_follower.rs]
-a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_revision_and_its_next_answers_are_exact | data-states | script | data-states | not written
+a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_revision_and_its_next_answers_are_exact | data-states | unit | H1: a recording that the recorder rewrites while the app has it open | -
 
 [data_cli.rs]
 the_program_reads_a_recorded_table_as_json_and_csv | commands | path | commands/reads | written, not yet run against Rust
@@ -392,8 +392,8 @@ an_answer_kept_from_hour_to_hour_is_a_new_answer_whichever_column_changed | comm
 a_war_led_by_the_players_subject_is_named_as_an_allys_war_at_every_hour_it_is_a_subject | commands | unit | F9: a war that a subject leads | -
 
 [detail_host.rs]
-game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change | designer-behaviour | script | designer-behaviour | not written
-detail_host_windows_hit_test_scroll_clip_report_cost_and_activate | designer-behaviour | script | designer-behaviour | not written
+game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change | designer-behaviour | unit | N1: windows of the game: one owner for a campaign, asked again after its content or the folders changed | -
+detail_host_windows_hit_test_scroll_clip_report_cost_and_activate | designer-behaviour | unit | A5: windows above each other: what is under the pointer, scrolling, cutting off and their cost | -
 
 [export_capture.rs]
 composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_records_4k_charges | export | unit | G3: the picture on the screen and the one in the film | -
@@ -414,17 +414,17 @@ settled_pixels_and_named_missing_states_are_equal_across_two_runs | export | uni
 child_role_entry | export | dropped | no test: the encoder that the export tests start as a program of their own | -
 an_export_never_says_when_counting_began | export | unit | G3: frames, hours and memory of a job | -
 two_pages_with_the_same_placement_number_resolve_distinctly | export | unit | G3: frames, hours and memory of a job | -
-the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_and_encode_30_samples_for_hours_10_to_39 | export | script | export | not written
-a_job_cancelled_during_a_held_read_capture_or_encode_publishes_nothing_and_touches_no_existing_bytes | export | script | export | not written
+the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_and_encode_30_samples_for_hours_10_to_39 | export | script | export/dialog-and-command | written, not yet run against Rust
+a_job_cancelled_during_a_held_read_capture_or_encode_publishes_nothing_and_touches_no_existing_bytes | export | unit | G3: a job that is cancelled while it reads, draws or encodes | -
 a_saved_revision_appended_mid_job_leaves_the_frozen_run_unchanged_on_one_reader | export | unit | G3: frames, hours and memory of a job | -
-an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_setup | data-states | script | data-states | not written
-a_size_past_2160p_is_refused_by_name_on_the_command_line_and_2160p_is_taken | export | script | export | not written
-a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_starts_an_encoder | export | script | export | not written
+an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_setup | data-states | script | data-states/development-build | written, not yet run against Rust
+a_size_past_2160p_is_refused_by_name_on_the_command_line_and_2160p_is_taken | export | script | export/largest | written, not yet run against Rust
+a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_starts_an_encoder | export | unit | G3: memory of a job of 2160p through FFmpeg against a budget | -
 a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_counts | export | unit | G3: frames, hours and memory of a job | -
 a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_the_same_keys | export | unit | G3: frames, hours and memory of a job | -
 a_preview_shows_the_exact_hour_asked_for_when_the_video_steps_over_it | export | unit | G3: frames, hours and memory of a job | -
-a_recording_gap_draws_dated_cards_on_maps_and_pages_and_the_export_resumes | export | script | export | not written
-a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the_map_s_named_refusal_from_the_job_and_the_command_line | export | script | export | not written
+a_recording_gap_draws_dated_cards_on_maps_and_pages_and_the_export_resumes | export | script | export/missing-hours | written, not yet run against Rust
+a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the_map_s_named_refusal_from_the_job_and_the_command_line | export | script | export/map-without-game | written, not yet run against Rust
 
 [export_map.rs]
 a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what_it_refuses | export | unit | G3: no frame while the map is not whole | -
@@ -446,8 +446,8 @@ uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation | expor
 a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one_repeats_its_first_frame | export | unit | X8: a loop as WebP | -
 
 [fact_windows.rs]
-a_fleet_window_lists_each_task_force_once_under_its_fleet_with_its_mission_engagement_and_ships | windows-facts | script | windows-facts | not written
-a_faction_window_dates_its_members_by_the_day_and_keeps_former_members_apart | windows-facts | script | windows-facts | not written
+a_fleet_window_lists_each_task_force_once_under_its_fleet_with_its_mission_engagement_and_ships | windows-facts | script | windows-facts/navy | written, not yet run against Rust
+a_faction_window_dates_its_members_by_the_day_and_keeps_former_members_apart | windows-facts | script | windows-facts/faction-days | written, not yet run against Rust
 
 [form_rows.rs]
 a_points_form_kept_by_row_shows_at_every_hour_exactly_the_rows_its_stored_form_shows_and_a_key_prefix_finds_exactly_its_rows | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
@@ -558,7 +558,7 @@ windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession | s
 development_builds_explain_disabled_updates_by_name | setup | unit | G2: channel and builds of developers | -
 
 [special_project_window.rs]
-a_special_project_window_reads_once_through_its_own_reader_opens_technology_and_entity_windows_inside_it_and_each_closes_leaving_no_interest | windows-facts | script | windows-facts | not written
+a_special_project_window_reads_once_through_its_own_reader_opens_technology_and_entity_windows_inside_it_and_each_closes_leaving_no_interest | windows-facts | script | windows-facts/special-project | written, not yet run against Rust
 
 [truncated_hour.rs]
 the_map_draws_an_hour_whose_country_links_are_truncated_and_names_the_table | data-states | path | data-states/cut-hours | written, not yet run against Rust
@@ -632,7 +632,7 @@ faction_members_leave_room_for_the_timeline_and_keep_role_labels_inside_their_ba
 template_comparison_pairs_recorded_details_with_exact_differences | widgets-tables | unit | F4: figures of templates against the first one, what is better and worse, and a template that is not there on this day | -
 national_focus_reselects_scripted_art_after_a_leader_change_and_rewind | widgets-tables | unit | F7: the picture of a focus that depends on who leads, at an earlier hour too | -
 division_template_stats_use_the_composition_country_for_shared_local_battalions | widgets-tables | unit | F4: the values of a template | -
-division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_own_hour | designer-behaviour | unit | M17: saved copies of designs: none without a change, each at its own hour, and an open window follows its copy | -
+division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_own_hour | designer-behaviour | unit | N1: saved copies of designs: none without a change, each at its own hour, and an open window follows its copy | -
 template_comparison_ranks_six_countries_drags_the_baseline_and_opens_all_designer_stats | widgets-tables | unit | F4: the best template of six countries, another first one, and the window that a head opens | -
 comparison_headers_keep_tools_at_the_trailing_edge | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -
 trade_resource_icons_fit_beside_the_heading_and_sort_arrow | widgets-tables | unit | W2: made-up tables against the Rust layout: marks, places, facts and inputs | -

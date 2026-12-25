@@ -9,11 +9,11 @@
     "reads = []"]},
   [["data", "datasets"], "datasets = it.datasets"],
   {"serve": "mcp", "words": ["--groups", "data"]},
-  {"for": "entry", "in": "$(datasets)", "do": [
-    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_describe", "arguments": {"dataset": "$(entry.name)"}}}},
+  {"for": "offered", "in": "$(datasets)", "do": [
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_describe", "arguments": {"dataset": "$(offered.name)"}}}},
     {"answer": "mcp",
      "so": [
-      "reads = [*reads, *[[entry, {part.name: choice}] for part in told.result.parameters or [] for choice in [other for other in part.choices or [] if other != part.default][:1]], [entry, {}]]"]}]},
+      "reads = [*reads, *[[offered, {part.name: choice}] for part in told.result.parameters or [] for choice in [other for other in part.choices or [] if other != part.default][:1]], [offered, {}]]"]}]},
   {"for": "read", "in": "$(reads)", "do": [
     {"for": "span", "in": "$([{'hour': hour} for hour in (0, 24, 48)] if read[0].kind in ('log', 'history') else [{'from': 0, 'to': 48, 'every': 24}])", "do": [
       {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': campaign, 'dataset': read[0].name, 'limit': 0, **span, **({'param': read[1]} if read[1] else {})})"}}},
@@ -23,7 +23,7 @@
         "told.ok is not True or told.result.occurrences is None or told.result.truncated or (told.result.count if isinstance(told.result.count, int) else told.result.count.atLeast) == len(told.result.occurrences) + (told.result.hidden.count if told.result.hidden else 0)",
         "answers = {**answers, f\"{read[0].name} {compact(read[1])} {compact(span)}\": answer_of(told)}"]}]}]},
   {"close": "mcp"},
-  {"check": ["{read[0].name for read in reads} == {entry.name for entry in datasets}"]},
+  {"check": ["{read[0].name for read in reads} == {offered.name for offered in datasets}"]},
   {"kept": "every-dataset", "is": "$(answers)", "digest": true}
  ]
 }

@@ -13,8 +13,8 @@
     "held = [at for at in range(region + 1, last) if tree[at].depth == depth + 1]",
     "read = sorted(it.dashboard.widgets, key=lambda drawn: (drawn.shown[1], drawn.shown[0]))",
     "[tree[at].label for at in held] == [drawn.title for drawn in read] and all(tree[at].role == 'Group' for at in held)",
-    "below = [[tree[at].label for at in range(first + 1, after)] for first, after in zip(held, [*held[1:], last])]",
+    "under = [[tree[at].label for at in range(first + 1, after)] for first, after in zip(held, [*held[1:], last])]",
     "names = [[part.name for part in drawn.semantics if part.name] for drawn in read]",
-    "all(told[0] in under for told, under in zip(names, below) if told)"]}
+    "all(told[0] in each for told, each in zip(names, under) if told)"]}
  ]
 }

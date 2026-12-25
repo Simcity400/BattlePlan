@@ -17,6 +17,6 @@
   [["app", "wait", "--seconds", "0.2"]],
   [["app", "playback"], "it.playhead.hour > 8"],
   [["app", "playback", "--pause"]],
-  {"for": "words", "in": [["app", "widget", "1", "--menu", "settings"], ["app", "widget", "1", "--menu", "close"], ["app", "show", "settings:appearance"], ["app", "show", "settings:map"]], "do": [[["app", "$*(words[1:])"]], [["app", "ui", "--all", "--limit", "0"], "at_once = [(node.role, node.name, node.box) for node in it.nodes]"], [["app", "wait", "--seconds", "0.6"]], [["app", "ui", "--all", "--limit", "0"], "[(node.role, node.name, node.box) for node in it.nodes] == at_once"]]}
+  {"for": "command_words", "in": [["app", "widget", "1", "--menu", "settings"], ["app", "widget", "1", "--menu", "close"], ["app", "show", "settings:appearance"], ["app", "show", "settings:map"]], "do": [[["app", "$*(command_words[1:])"]], [["app", "ui", "--all", "--limit", "0"], "at_once = [(node.role, node.name, node.box) for node in it.nodes]"], [["app", "wait", "--seconds", "0.6"]], [["app", "ui", "--all", "--limit", "0"], "[(node.role, node.name, node.box) for node in it.nodes] == at_once"]]}
  ]
 }

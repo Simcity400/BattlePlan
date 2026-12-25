@@ -15,10 +15,10 @@
     "bars = legend(it, 2)",
     "len(lines) == 2 and len(bars) == 2",
     "all(part.shown[3] < middle(widget(it, place).rect)[1] for place in (1, 2) for part in legend(it, place))",
-    "below = [part.shown for part in parts(it, 3, 'Chart')]",
+    "under = [part.shown for part in parts(it, 3, 'Chart')]",
     "beside_it = [part.shown for part in parts(it, 4, 'Chart')]",
-    "all(len(plots) == 2 and [plots[0][0], plots[0][2]] == [plots[1][0], plots[1][2]] for plots in (below, beside_it))",
-    "len(legend(it, 3)) > 0 and all(part.shown[1] >= below[1][3] for part in legend(it, 3))",
+    "all(len(plots) == 2 and [plots[0][0], plots[0][2]] == [plots[1][0], plots[1][2]] for plots in (under, beside_it))",
+    "len(legend(it, 3)) > 0 and all(part.shown[1] >= under[1][3] for part in legend(it, 3))",
     "len(legend(it, 4)) > 0 and all(part.shown[0] >= beside_it[0][2] for part in legend(it, 4))"]},
   {"play": [[{"opened": "$(campaign)"}, {"resize": [1280, 1200]}, 3, "settle", 3], [{"move": "$(middle(lines[0].shown))"}, 8, {"snapshot": "flag"}], [{"move": "$(middle(bars[0].shown))"}, 8, {"snapshot": "label"}], [{"click": "$(on_top(lines[0]))"}, "settle", 5], [{"click": "$(on_top(bars[0]))"}, "settle", 5], {"snapshot": "hidden"}, [{"click": "$(on_top(lines[1]))"}, "settle", 5], {"snapshot": "all_hidden"}, [{"click": "$(on_top(lines[1]))"}, "settle", 5], [{"click": "$(on_top(lines[0]))"}, "settle", 5], [{"click": "$(on_top(bars[0]))"}, "settle", 5]], "points": true,
    "so": [

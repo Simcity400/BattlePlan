@@ -19,7 +19,8 @@ schema allows, unless the first line says `fails CODE`: then it is refused with 
 and ends with the exit status of that class. The other lines are Python expressions. `it` is the result, `error`, `reply`, `exit`,
 `out` and `err` the rest of the answer; a field that isn't there is None, as in the Rust tests. `NAME = EXPRESSION` keeps a value for
 later steps. $(EXPRESSION) in any text of a step is replaced; a text that is nothing else becomes the value itself, and $*(LIST) in a
-list puts the elements of LIST there. `fails *` takes any refusal that the schema lists.
+list puts the elements of LIST there. `fails *` takes any refusal that the schema lists. Every name holds what it was given last: a function
+(`NAME = lambda ..`) reads the others as they are when it is called, and `it` stays the last answer until the next.
 
 Names in every expression: `run` the folder of this run, `repository` that of the repository, `windows` whether this is Windows, the
 recordings by their names (each is a fresh copy in `run`), and
@@ -374,7 +375,7 @@ def faults(script, schema):
         for line in (line for line in lines if not line.startswith("fails ")):
             kept = KEPT.match(line)
             readable(at, kept[2] if kept else line)
-            names.update([kept[1]] if kept else [])
+            named(at, [kept[1]] if kept else [])
         refused = next((line[6:].strip() for line in lines if line.startswith("fails ")), None)
         for words in commands:
             trouble = wrong_words(words, schema)
@@ -384,6 +385,10 @@ def faults(script, schema):
             if refused not in (None, "*") and command and refused not in {error["code"] for error in command["errors"]} and not refused.startswith(("args.", "command.", "schema.")) and "$(" not in refused:
                 found.append(f"{at}: the schema gives {command['name']} no refusal {refused}")
 
+    def named(at, given):
+        found.extend(f"{at}: {name} is a function of the tables and no name for a value" for name in given if name in FUNCTIONS)
+        names.update(given)
+
     def readable(at, line):
         try:
             found.extend(f"{at}: `{line}` reads {name}, which nothing before it gives" for name in sorted(free_names(line) - names))
@@ -392,8 +397,8 @@ def faults(script, schema):
 
     def step(at, asked):
         if isinstance(asked, dict):
-            names.update([asked["for"]] if "for" in asked else [])
-            names.update({*snapshots_in(asked["play"]), asked.get("as", "end")} if "play" in asked else [])
+            named(at, [asked["for"]] if "for" in asked else [])
+            named(at, {*snapshots_in(asked["play"]), asked.get("as", "end")} if "play" in asked else [])
         for said in texts({part: value for part, value in asked.items() if part not in ("so", "check", "do")} if isinstance(asked, dict) else asked[:1]):
             for place in [whole] if (whole := SPREAD.fullmatch(said)) else PLACE.finditer(said):
                 readable(at, place[1])
@@ -485,7 +490,7 @@ class Table:
         self.place, self.freezing, self.recorder = place, freezing, None
         pipe = rf"\\.\pipe\battleplan-asks-{os.getpid()}-{folder.name}" if os.name == "nt" else str(folder / "recorder")
         self.environment = {**environment, "BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
-        self.names = {"run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
+        self.names = {"__builtins__": {}, **FUNCTIONS, "run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
         self.servers, self.begun, self.holds, self.beside = {}, {}, {}, {}
@@ -501,7 +506,8 @@ class Table:
         self.exits = {said.split(":")[0]: int(code) for code, said in self.schema["exitCodes"].items()}
 
     def value(self, expression, **more):
-        return eval(compile(ast.parse(expression.strip(), mode="eval"), "<table>", "eval"), {"__builtins__": {}, **FUNCTIONS, **self.names, **more})
+        self.names.update(more)
+        return eval(compile(ast.parse(expression.strip(), mode="eval"), "<table>", "eval"), self.names)
 
     def filled(self, given):
         if isinstance(given, dict):

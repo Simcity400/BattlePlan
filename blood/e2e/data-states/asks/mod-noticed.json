@@ -17,18 +17,18 @@
   {"answer": "mcp", "so": ["ideas = told.result.readings"]},
   {"check": ["[months, ideas] == with_mod"]},
   {"rename": ["$(stack)/game/mods/zz", "$(run)/removed"]},
-  [["data", "read", "$(stack)/quiet.battleplan", "land.losses-month-totals", "--hour", "$(late)", "--data", "$(run)/own"], "without = [it.readings]"],
-  [["data", "read", "$(stack)/busy.battleplan", "politics.idea-names", "--hour", "1", "--data", "$(run)/own"], "without = [*without, it.readings]"],
-  {"check": ["without[0] != with_mod[0] and without[1] != with_mod[1]"]},
+  [["data", "read", "$(stack)/quiet.battleplan", "land.losses-month-totals", "--hour", "$(late)", "--data", "$(run)/own"], "lacking = [it.readings]"],
+  [["data", "read", "$(stack)/busy.battleplan", "politics.idea-names", "--hour", "1", "--data", "$(run)/own"], "lacking = [*lacking, it.readings]"],
+  {"check": ["lacking[0] != with_mod[0] and lacking[1] != with_mod[1]"]},
   {"check": ["waiting = 0"]},
   {"for": "turn", "in": "$(range(200))", "do": [
-    {"for": "go", "in": "$([] if [months, ideas] == without else [1])", "do": [
+    {"for": "go", "in": "$([] if [months, ideas] == lacking else [1])", "do": [
       {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(stack)/quiet.battleplan", "dataset": "land.losses-month-totals", "hour": "$(late)"}}}},
       {"answer": "mcp", "so": ["months = told.result.readings"]},
       {"tell": "mcp", "message": {"id": 2, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(stack)/busy.battleplan", "dataset": "politics.idea-names", "hour": 1}}}},
       {"answer": "mcp", "so": ["ideas = told.result.readings"]},
-      {"check": ["months in (with_mod[0], without[0]) and ideas in (with_mod[1], without[1])"]}]}]},
-  {"check": ["[months, ideas] == without"]},
+      {"check": ["months in (with_mod[0], lacking[0]) and ideas in (with_mod[1], lacking[1])"]}]}]},
+  {"check": ["[months, ideas] == lacking"]},
   {"rename": ["$(run)/removed", "$(stack)/game/mods/zz"]},
   {"check": ["waiting = 0"]},
   {"for": "turn", "in": "$(range(200))", "do": [
@@ -37,7 +37,7 @@
       {"answer": "mcp", "so": ["months = told.result.readings"]},
       {"tell": "mcp", "message": {"id": 2, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(stack)/busy.battleplan", "dataset": "politics.idea-names", "hour": 1}}}},
       {"answer": "mcp", "so": ["ideas = told.result.readings"]},
-      {"check": ["months in (without[0], with_mod[0]) and ideas in (without[1], with_mod[1])"]}]}]},
+      {"check": ["months in (lacking[0], with_mod[0]) and ideas in (lacking[1], with_mod[1])"]}]}]},
   {"check": ["[months, ideas] == with_mod"]},
   {"check": ["defines = text(stack + '/game/mods/zz/common/defines/00_defines.lua')"]},
   {"write": "$(stack)/game/mods/zz/common/defines/00_defines.lua", "text": "$(defines.replace('COMBAT_LOG_MAX_MONTHS = 7', 'COMBAT_LOG_MAX_MONTHS = 0'))"},

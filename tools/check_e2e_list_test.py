@@ -138,6 +138,14 @@ class Runs(unittest.TestCase):
         self.assertEqual(len(asks.faults(table("seem.app is None"), SCHEMA)), 1)
         self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [{"play": ["setle"]}]}, SCHEMA)), 1)
 
+    def test_a_name_is_read_as_it_is_when_a_function_is_called(self):
+        with tempfile.TemporaryDirectory() as folder:
+            table = asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA)
+            table.true(["more = lambda: it.count + added", "added = 1", "more() == 3"], "a test", it=asks.fields({"count": 2}))
+            table.true(["added = 5", "more() == 15"], "a test", it=asks.fields({"count": 10}))
+            table.do_check({"check": ["it.count == 10 and more() == 15"]})
+        self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [{"check": ["size = 1"]}]}, SCHEMA)), 1)
+
     def test_what_has_changed_since_it_was_kept_is_named(self):
         with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(asks, "SCRIPTS", Path(folder)):
             (Path(folder) / "shell" / "asks").mkdir(parents=True)
