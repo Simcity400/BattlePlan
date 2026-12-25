@@ -347,12 +347,14 @@ priv fn World.called_at(world: World, list: Wordlist, name: str) -> str {
 priv fn World.areas_told(world: World) -> str fails { Failure } {
     let notes = Notes.new()
     let sizes = world.area_sizes(mut notes)?
-    numbers_apart([sizes.at(at) for at in 0..world.rows.provinces.len()])
+    let told = [sizes.at(at) for at in 0..world.rows.provinces.len()]
+    numbers_apart(told)
 }
 priv fn World.owned_told(world: World) -> str fails { Failure } {
     let notes = Notes.new()
     let counts = world.owned_controlled(mut notes)?
-    numbers_apart([counts.at(at) for at in 0..world.countries.len()])
+    let told = [counts.at(at) for at in 0..world.countries.len()]
+    numbers_apart(told)
 }
 priv fn World.groups_told(world: World) -> str fails { Failure } {
     let notes = Notes.new()
@@ -369,7 +371,8 @@ priv fn World.groups_told(world: World) -> str fails { Failure } {
 priv fn World.parties_told(world: World) -> str fails { Failure } {
     let notes = Notes.new()
     let list = world.ideologies(mut notes)?
-    numbers_apart([list.at(own) for own in 0..list.len() if list.at(own) != std.u64.MAX])
+    let told = [list.at(own) for own in 0..list.len() if list.at(own) != std.u64.MAX]
+    numbers_apart(told)
 }
 /// The tables of which a world keeps who is strange in them.
 priv const NAMING: [record.tables.Table; 16] = [
@@ -421,8 +424,12 @@ test "a world made of another one works out anew all that hangs on the table tha
     let names = content.names.buildings.Buildings.default()
     names.types.insert("arms_factory", factory)
     let database = Building.of(names, [0, 0])
+    let wrong: Vec<str> = []
+    // The tables whose change this test can see at all.
+    let seen: Vec<record.tables.Table> = []
     for other in [false, true] {
-        let (before, after) = (full_rows(other), full_rows(!other))
+        let before = full_rows(other)
+        let after = full_rows(!other)
         let was = World.of(before.clone()).all_told(database)
         for table in TABLES {
             let rows = before.clone()
@@ -435,8 +442,14 @@ test "a world made of another one works out anew all that hangs on the table tha
             let earlier = World.of(before.clone())
             assert earlier.all_told(database) == was
             let followed = earlier.follow(move rows, same).all_told(database)
-            assert followed == fresh
-            if std.slice.any(NAMING, { own => own == table }) || std.slice.any(WORKED_OUT, { own => own == table }) { assert fresh != was }
+            for at in 0..std.num.max(fresh.len(), followed.len()) {
+                let (ours, right) = (followed.get_cloned(at) ?? "nothing", fresh.get_cloned(at) ?? "nothing")
+                if ours != right { wrong.push("${table.name()}, line $at: $ours for $right") }
+            }
+            if fresh != was { seen.push(table) }
         }
     }
+    for table in NAMING { if !seen.contains(table) { wrong.push("${table.name()} of the other game changes nothing") } }
+    for table in WORKED_OUT { if !seen.contains(table) { wrong.push("${table.name()} of the other game changes nothing") } }
+    assert std.text.join(wrong, "; ") == ""
 }
