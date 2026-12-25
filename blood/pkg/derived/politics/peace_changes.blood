@@ -1,0 +1,165 @@
+/// What a peace changed, found by comparing two snapshots of the world.
+namespace derived.politics
+
+/// A state that went to the country that was at war with its owner.
+@derive(Copy, Eq)
+struct Transfer { state: u32, from: u32, to: u32 }
+
+/// A change as `PeaceOutcomeRow` tells it, with the slot and the number of both countries.
+@derive(Copy, Eq)
+struct PeaceItem { change: u8, state: u32, from: (u32, u32), to: (u32, u32), points: Option<i64> }
+
+/// The states that changed hands between two sides whose war had ended by then, rising. Without `states` all of them are
+/// looked at. `recorded` says that a peace conference was seen; otherwise the war must have ended in this very hour.
+fn World.transfers(world: World, before: Snapshot, after: Snapshot, recorded: bool, states: Option<[u32]>) -> Vec<Transfer> {
+    let (old, new) = (world.countries.at(before.countries), world.countries.at(after.countries))
+    let (old_owners, new_owners) = (world.owners.at(before.owners), world.owners.at(after.owners))
+    let (old_wars, new_wars) = (world.wars.at(before.wars), world.wars.at(after.wars))
+    let unresolved_pairs: Set<u64> = Set.new()
+    let unresolved_countries: Set<u32> = Set.new()
+    let is_unidentified = false
+    for (first, second) in new_wars.unresolved {
+        match (new.tags.get_cloned(first), new.tags.get_cloned(second)) {
+            (.Some(a), .Some(b)) => { let _ = unresolved_pairs.insert(war_pair(a, b)) }
+            (.Some(one), .None) => { let _ = unresolved_countries.insert(one) }
+            (.None, .Some(one)) => { let _ = unresolved_countries.insert(one) }
+            (.None, .None) => is_unidentified = true
+        }
+    }
+    let changed: Set<u32> = Set.new()
+    if before.countries != after.countries {
+        old.tags.for_each { number, tag =>
+            if new.tags.get_cloned(number) is .Some(now) && now != tag {
+                let _ = changed.insert(tag)
+                let _ = changed.insert(now)
+            }
+        }
+    }
+    let every = if states.is_none() { old_owners.keys_cloned() } else { [] }
+    let found: Vec<Transfer> = []
+    for state in states ?? every {
+        let (.Some(old_owner), .Some(new_owner)) = (old_owners.get_cloned(state), new_owners.get_cloned(state)) else { continue }
+        let (.Some(from), .Some(to)) = (old.tags.get_cloned(old_owner), new.tags.get_cloned(new_owner)) else { continue }
+        if from == to || changed.contains(from) || changed.contains(to) || !is_same_country(old, new, from) || !is_same_country(old, new, to) { continue }
+        let pair = war_pair(from, to)
+        let .Some((start, end)) = old_wars.pairs.get_cloned(pair) else { continue }
+        if start > before.hour || (end > start && before.hour >= end) { continue }
+        if new_wars.pairs.get_cloned(pair) is .Some((new_start, new_end)) {
+            if new_start != start || new_end <= start || new_end <= before.hour || new_end > after.hour || (!recorded && new_end != after.hour) { continue }
+        } else if is_unidentified || unresolved_pairs.contains(pair) || unresolved_countries.contains(from) || unresolved_countries.contains(to) { continue }
+        found.push(Transfer { state, from, to })
+    }
+    found.sort_by { a, b => a.state.cmp(b.state) }
+    found.dedup()
+    found
+}
+
+/// Whether a tag had a slot and a number and has the same ones now.
+priv fn is_same_country(old: PeaceCountries, new: PeaceCountries, tag: u32) -> bool {
+    let .Some(identity) = old.identities.get_cloned(tag) else { return false }
+    new.identities.get_cloned(tag) == .Some(identity)
+}
+
+/// The transfers in groups that share no country, ordered by the first country of each.
+fn World.components(world: World, transfers: [Transfer], after: Snapshot) -> Vec<Vec<Transfer>> {
+    let countries = world.countries.at(after.countries)
+    let neighbours: Map<u32, Vec<u32>> = Map.new()
+    for transfer in transfers {
+        neighbours.push_entry(transfer.from, transfer.to)
+        neighbours.push_entry(transfer.to, transfer.from)
+    }
+    let roots = [(countries.identity(tag), tag) for tag in neighbours.keys_view()]
+    roots.sort_unstable()
+    let groups: Map<u32, u64> = Map.new()
+    let count: u64 = 0
+    for (_, root) in roots {
+        if groups.contains(root) { continue }
+        groups.insert(root, count)
+        let waiting: Vec<u32> = [root]
+        while waiting.try_pop() is .Some(tag) {
+            let others = neighbours.lookup(tag) ?? []
+            for other in others {
+                if groups.contains(other) { continue }
+                groups.insert(other, count)
+                waiting.push(other)
+            }
+        }
+        count += 1
+    }
+    let sorted: Vec<Vec<Transfer>> = Vec.from_fn(count, { _ => [] })
+    for transfer in transfers { sorted[groups.lookup(transfer.from) ?? 0].push(transfer) }
+    sorted
+}
+
+/// Whether each country has a state, by its tag, unless a number leads to no country.
+priv fn World.existence(world: World, snapshot: Snapshot) -> Option<Map<u32, bool>> {
+    let .Some(part) = snapshot.rest.exists else { return .None }
+    let tags = world.countries.at(snapshot.countries).tags
+    let known: Map<u32, bool> = Map.new()
+    let is_known = true
+    world.exists.at(part).for_each { number, has_states => if tags.get_cloned(number) is .Some(tag) { let _ = known.put(tag, has_states) } else { is_known = false } }
+    if is_known { .Some(known) } else { .None }
+}
+
+/// The transfers and what else the losers paid: countries set free on their states, new subjects and new governments.
+/// `first_existing` says when each tag was first seen with a state.
+fn World.outcomes(world: World, before: Snapshot, after: Snapshot, transfers: [Transfer], first_existing: std.BTreeMap<u32, i32>) -> Vec<PeaceItem> {
+    let (old, new) = (world.countries.at(before.countries), world.countries.at(after.countries))
+    let (winners, losers, released): (Set<u32>, Set<u32>, Set<u32>) = (Set.new(), Set.new(), Set.new())
+    let items: Vec<PeaceItem> = []
+    for transfer in transfers {
+        let _ = winners.insert(transfer.to)
+        let _ = losers.insert(transfer.from)
+        items.push(PeaceItem { change: record.tables.derived.PeaceOutcomeRow.TRANSFER, state: transfer.state, from: old.identity(transfer.from), to: new.identity(transfer.to), points: world.points_of(after, transfer.state) })
+    }
+    if world.existence(before) is .Some(had) && world.existence(after) is .Some(has) {
+        let new_owners = world.owners.at(after.owners)
+        world.owners.at(before.owners).for_each { state, owner =>
+            if old.tags.get_cloned(owner) is .Some(from) && losers.contains(from) && new_owners.get_cloned(state) is .Some(now) && new.tags.get_cloned(now) is .Some(country) {
+                let is_free = country != from && had.lookup(country) == .Some(false) && has.lookup(country) == .Some(true) && is_same_country(old, new, country)
+                let was_seen = first_existing.get_cloned(country) is .Some(first) && first <= before.hour
+                if is_free && !was_seen {
+                    let _ = released.insert(country)
+                    items.push(PeaceItem { change: record.tables.derived.PeaceOutcomeRow.RELEASED, state, from: old.identity(from), to: new.identity(country), points: world.points_of(after, state) })
+                }
+            }
+        }
+    }
+    if before.rest.subjects is .Some(old_part) && after.rest.subjects is .Some(new_part) {
+        let old_bonds = world.subjects.at(old_part)
+        world.subjects.at(new_part).for_each { pair, start =>
+            let (overlord, subject) = ((pair >> 32).to_u32(), pair.to_u32())
+            let is_new = winners.contains(overlord) && !old_bonds.contains(pair) && (losers.contains(subject) || released.contains(subject)) && start > before.hour && start <= after.hour
+            if is_new { items.push(PeaceItem { change: record.tables.derived.PeaceOutcomeRow.NEW_SUBJECT, state: record.tables.derived.PeaceOutcomeRow.NONE, from: new.identity(subject), to: new.identity(overlord), points: .None }) }
+        }
+    }
+    if before.rest.governments is .Some(old_part) && after.rest.governments is .Some(new_part) {
+        let (old_ones, new_ones) = (world.governments.at(old_part), world.governments.at(new_part))
+        for country in losers.items_view() {
+            if old_ones.get_view(country) is .Some(was) && new_ones.get_view(country) is .Some(now) && has_new_government(was, now) {
+                items.push(PeaceItem { change: record.tables.derived.PeaceOutcomeRow.GOVERNMENT, state: record.tables.derived.PeaceOutcomeRow.NONE, from: old.identity(country), to: new.identity(country), points: .None })
+            }
+        }
+    }
+    items.sort_by { a, b => a.change.cmp(b.change).then(a.holder().cmp(b.holder())).then(a.state.cmp(b.state)) }
+    items
+}
+
+priv fn World.points_of(world: World, snapshot: Snapshot, state: u32) -> Option<i64> {
+    let .Some(part) = snapshot.rest.points else { return .None }
+    world.points.at(part).get_cloned(state)
+}
+
+/// The country that an item is listed under: who got the state, or whose bond or government it is.
+priv fn PeaceItem.holder(item: PeaceItem) -> u64 {
+    let gained = item.change == record.tables.derived.PeaceOutcomeRow.TRANSFER || item.change == record.tables.derived.PeaceOutcomeRow.RELEASED
+    let (slot, id) = if gained { item.to } else { item.from }
+    pair_of(slot, id)
+}
+
+/// Whether another party rules or the leader has another ideology. What isn't known on both sides doesn't count.
+priv fn has_new_government(old: PeaceGovernment, new: PeaceGovernment) -> bool {
+    if old.ruling is .Some(a) && new.ruling is .Some(b) && a != b { return true }
+    if old.party is .Some(a) && new.party is .Some(b) && a != b { return true }
+    if old.ideology is .Some(a) && new.ideology is .Some(b) { !a.is_empty() && !b.is_empty() && a != b } else { false }
+}

@@ -378,10 +378,15 @@ fn Telling.project_called(telling: Telling, token: str) -> Option<view content.m
     all.projects.for_each { own, _ => if spelled is .None && std.text.eq_ignore_ascii_case(own, token) { spelled = .Some(own.clone()) } }
     all.projects.get_view(spelled ?? "")
 }
-/// The special projects, if their definitions are certain.
-fn Telling.projects(telling: Telling) -> view content.military.special_projects.Catalog from { telling } fails { content.Refused } {
+/// The special projects with their fields of research.
+fn Telling.project_catalog(telling: Telling) -> view content.military.special_projects.Catalog from { telling } fails { content.Refused } {
     let all = telling.texts.given.facts.projects
-    let .Some(catalog) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
+    let .Some(catalog) = lent(all.value) else { fail unread(all.why) }
+    catalog
+}
+/// The same for a project's definition: all of them have to be certain.
+priv fn Telling.projects(telling: Telling) -> view content.military.special_projects.Catalog from { telling } fails { content.Refused } {
+    let catalog = telling.project_catalog()?
     if catalog.unsettled is .Some(why) { fail refused(why.clone()) }
     catalog
 }

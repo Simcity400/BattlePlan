@@ -11,9 +11,10 @@ priv const CATCH_UP_WORKERS: u64 = 4
 
 @derive(Copy, Eq)
 pub enum Manner {
-    /// The game runs: one thread of low priority, and the disk no faster than its share.
+    /// The game runs: one thread, and the disk no faster than its share. No thread is ever lowered: on a computer that the game fills it
+    /// would hardly get a turn, and whoever waits for what it holds would wait as well.
     Background
-    /// The same, but the recorder fell behind: threads of normal priority, as fast as they can.
+    /// The same, but the recorder fell behind: more threads, as fast as they can.
     CatchUp
     /// Nobody plays any more.
     Foreground
@@ -21,8 +22,6 @@ pub enum Manner {
 
 /// The name in the recorder's report.
 pub fn Manner.name(manner: Manner) -> str { match manner { .Background => "background", .CatchUp => "catch_up_normal", .Foreground => "foreground" } }
-
-pub fn Manner.level(manner: Manner) -> sys.process.Level { if manner == .Background { .Low } else { .Normal } }
 
 /// How many threads may pack side by side.
 pub fn Manner.workers(manner: Manner, processors: u64) -> u64 {
@@ -41,32 +40,31 @@ priv struct State {
     /// When the bytes that were asked for so far are paid.
     paid: u64
     timings: [Option<u64>; 5]
-    waiters: Vec<std.sync.Sink<bool>>
-    /// Whether it was said that a thread kept its priority.
-    told_level: bool
 }
 
 /// One for a recorder, lent to all its threads. It has to be closed, but isn't marked `linear`: the compiler lends no value with
 /// that mark to a task.
-pub struct Pace { state: Mutex<State> }
+pub struct Pace {
+    state: Mutex<State>
+    /// Has a permit as long as nothing is held back. Who waits for the disk's share waits for it, and gives it on at once.
+    free: std.sync.Semaphore
+}
 
 pub fn Pace.new() -> Pace needs { std.sys.Clock } {
-    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5], waiters: [], told_level: false }) }
+    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5] }), free: std.sync.Semaphore.new(0) }
 }
 
 pub fn Pace.close(move pace: Pace) {
-    let Pace { state } = move pace
-    let State { waiters, .. } = Mutex.into_inner(move state)
-    waiters.drain_with({ move sink => sink.release() })
+    let Pace { state, .. } = move pace
+    let _ = Mutex.into_inner(move state)
 }
 
 priv fn State.manner(state: State) -> Manner { if state.promoted.is_some() { .Foreground } else if state.is_behind { .CatchUp } else { .Background } }
 
-priv fn State.wake(mut state: State) {
-    while state.waiters.try_pop() is .Some(sink) {
-        let _ = sink.try_send(true)
-        sink.release()
-    }
+/// Lets everybody through who waits, or holds back again. Called with the state in hand, so that no two do it at once.
+priv fn Pace.turn(pace: Pace, before: Manner, now: Manner) {
+    if before == .Background && now != .Background { pace.free.release(1) }
+    if before != .Background && now == .Background { pace.free.acquire(1) }
 }
 
 pub fn Pace.manner(pace: Pace) -> Manner { pace.state.with { mut state => state.manner() } }
@@ -74,8 +72,9 @@ pub fn Pace.manner(pace: Pace) -> Manner { pace.state.with { mut state => state.
 /// Says whether the recorder fell behind. Whoever waits for the disk's share goes on at once when it did.
 pub fn Pace.set_behind(pace: Pace, is_behind: bool) {
     pace.state.with { mut state =>
+        let before = state.manner()
         state.is_behind = is_behind
-        if is_behind { state.wake() }
+        pace.turn(before, state.manner())
     }
 }
 
@@ -83,8 +82,9 @@ pub fn Pace.set_behind(pace: Pace, is_behind: bool) {
 pub fn Pace.promote(pace: Pace) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     pace.state.with { mut state =>
+        let before = state.manner()
         if state.promoted.is_none() { state.promoted = .Some(now) }
-        state.wake()
+        pace.turn(before, state.manner())
     }
 }
 
@@ -104,16 +104,7 @@ pub fn Pace.spend(pace: Pace, bytes: u64) needs { std.sys.Clock } {
         state.paid
     }
     if due <= now { return }
-    let changed: std.sync.Channel<bool> = std.sync.Channel.new(1)
-    let sink = changed.sink()
-    let waits = pace.state.with { mut state =>
-        let waits = state.manner() == .Background
-        if waits { state.waiters.push(sink.share()) }
-        waits
-    }
-    if waits { let _ = changed.recv_timeout(due - now) }
-    sink.release()
-    changed.release()
+    if pace.free.acquire_timeout(1, std.time.nanos(due - now)) { pace.free.release(1) }
 }
 
 /// How much of a read or write of this length may be done at once.
@@ -131,25 +122,3 @@ pub fn Pace.count(pace: Pace, phase: Phase, since: u64) needs { std.sys.Clock } 
 
 /// How many nanoseconds each phase took. Nothing for one that did not happen after the game's end.
 pub fn Pace.timings(pace: Pace) -> [Option<u64>; 5] { pace.state.with { mut state => state.timings } }
-
-/// What a packing thread has done to its own priority.
-pub struct Worker { applied: Option<Manner> }
-
-pub fn Worker.new() -> Worker { Worker { applied: .None } }
-
-/// Gives the calling thread the priority of the moment; to be asked before each piece of work. Returns a line for the log the first
-/// time that a thread is refused one. It packs all the same.
-pub fn Worker.follow(mut worker: Worker, pace: Pace) -> Option<str> needs { sys.process.Native, sys.files.Native } {
-    let manner = pace.manner()
-    let is_applied = if worker.applied is .Some(applied) { applied.level() == manner.level() } else { false }
-    if is_applied { return .None }
-    worker.applied = .Some(manner)
-    let answer = try sys.process.set_level(manner.level())
-    let .Err(refused) = answer else { return .None }
-    let is_first = pace.state.with { mut state =>
-        let first = !state.told_level
-        state.told_level = true
-        first
-    }
-    if is_first { .Some("Recorder worker priority transition failed: ${sys.files.system_words(refused.code)}") } else { .None }
-}

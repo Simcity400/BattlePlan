@@ -92,8 +92,8 @@ priv fn Telling.roster(telling: Telling, mut w: Work, roster: Roster, items: [co
         .Neighbours => {
             let .State(state) = scopes.this else { return [] }
             let all = telling.texts.given.facts.neighbours
-            let .Some(neighbours) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
-            if neighbours.get_view(state) is .Some(near) { [script.triggers.Scope.State(id) for id in near] } else { [] }
+            let .Some(neighbours) = lent(all.value) else { fail unread(all.why) }
+            if neighbours.get_view(state) is .Some(near) { [script.triggers.Scope.State(id) for id in near.view_of()] } else { [] }
         }
         .OriginalTags => telling.countries_of_tag(mut w, items, scopes)?
         .IndustrialOrganisations => telling.organisations(mut w, says_yes(items, "include_invisible"), scopes)?
@@ -214,7 +214,7 @@ priv fn Telling.subjects(telling: Telling, mut w: Work, scopes: script.triggers.
     let row = telling.texts.given.world.appearance(mut w.e.notes, caller) catch { why => fail told(why) }
     let subjects = row.subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
     let found: Vec<script.triggers.Scope> = []
-    for raw in subjects {
+    for raw in subjects.view_of() {
         if raw <= 0 { continue }
         let slot = telling.iterated_slot(mut w, raw.to_u32())?
         if telling.exists(mut w, slot)? && slot != caller { found.push(.Country(slot)) }
@@ -245,7 +245,8 @@ priv fn Telling.party_heads(telling: Telling, mut w: Work, items: [content.parse
     found
 }
 priv fn Telling.asks_ideology(telling: Telling, mut w: Work, items: [content.parser.Item]) -> bool fails { content.Refused } {
-    for own in telling.limit(mut w, items)? { if own.keyword_is("has_ideology") { return true } }
+    let place = telling.limit(mut w, items)?
+    for own in conditions_at(items, place) { if own.keyword_is("has_ideology") { return true } }
     false
 }
 /// The neighbours of a country, or those whose land it occupies.
@@ -350,7 +351,8 @@ fn Telling.organisation_scopes(telling: Telling, mut w: Work, row: record.tables
     telling.scopes_at(mut w, at)?
 }
 priv fn Telling.organisation_visible(telling: Telling, mut w: Work, row: record.tables.domains.economy.IndustrialOrganisationRow) -> bool fails { content.Refused } {
-    let .Some(token) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation token") }
+    let .Some(spelled) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation token") }
+    let token = spelled.to_vec()
     let database = w.need(.IndustrialOrganisations, telling.lent.content.industrial_organisations)?
     let template = database.template(token)?
     let conditions: [content.parser.Item] = template.visible

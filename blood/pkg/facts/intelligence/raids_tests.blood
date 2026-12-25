@@ -1,0 +1,90 @@
+namespace facts.intelligence
+
+/// A raid of Germany on province 4 in state 8: its phase, its outcome, whether it is there. `beside`: how the table of raids stands.
+@derive(Copy)
+priv struct RaidScene { phase: i32, outcome: i32, there: bool, beside: facts.kit.Stand }
+priv fn phase(own: i32) -> RaidScene { RaidScene { phase: own, outcome: 0, there: true, beside: .Complete } }
+priv const WON: RaidScene = RaidScene { phase: game.values.raids.PHASE_ENDED, outcome: game.values.raids.OUTCOME_SUCCESS, there: true, beside: .Complete }
+priv fn raid_tables(scene: RaidScene) -> Vec<facts.kit.TableAt> {
+    let flags = (record.tables.domains.projects.RaidRow.COMPLETION_COUNTRY_RECORDED | record.tables.domains.projects.RaidRow.END_HOUR_RECORDED).to_i64()
+    let raid = facts.kit.made_table([RAID_PARENT, RAID_PHASE, RAID_OUTCOME, RAID_TRAVELLED, RAID_PREPARED, RAID_END, RAID_AGAINST, RAID_ENDING_TOLD], scene.beside, [
+        (facts.kit.key(0, 60), [number(1), number(scene.phase.to_i64()), number(scene.outcome.to_i64()), number(0), number(40), number(179), number(9), number(flags)])
+    ])
+    [
+        two_countries(), facts.kit.made_table([facts.kit.HOLDING_READS[1]], .Complete, []), links([]), made_words([(31, "commando")])
+        if scene.there { raid } else { facts.kit.without(raid, 0) }
+        facts.kit.made_table([AIM_PROVINCE, AIM_STATE, AIM_LEADER_PROVINCE, AIM_BUILDING, AIM_LOCATION, AIM_FLAGS, AIM_BUILDING_COUNTRY, AIM_LEADER_COUNTRY, AIM_TYPE], .Complete, [(facts.kit.key(0, 60), [number(4), number(0), number(0), number(0), number(0), number(0), number(0), .Missing, number(31)])])
+        facts.kit.made_table([PROVINCE_STATE, PROVINCE_CONTROLLER], .Complete, [(facts.kit.key(0, 4), [number(8), number(9)])])
+        facts.kit.made_table([STATE_CONTROLLER, STATE_OWNER, STATE_CUSTOM_NAME, STATE_OWNER_NAME], .Complete, [(facts.kit.key(0, 8), [number(9), number(9), facts.kit.text(""), facts.kit.text("")])])
+        facts.kit.made_table([PROVINCE_NAME], .Complete, [(facts.kit.key(0, 4), [facts.kit.text("Brest")])])
+    ]
+}
+priv fn raid_run(scenes: [(i32, RaidScene)], through: i32) -> RaidEvents {
+    let sweep = RaidSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, raid_tables(scenes[0].1))
+    for own in scenes { step(mut sweep, mut past, own.0, scenes[0].0, raid_tables(own.1)) }
+    sweep.end(through)
+    sweep.found()
+}
+priv fn raid_span(first: i32, last: i32) -> facts.all.RunSpan { facts.all.RunSpan { first, last, ends: true } }
+priv fn change_raid(mut now: RaidNow, log: RaidLog, until: i32) { for place in 0..log.changes.len() { if log.log.amended[place].hour <= until { now.change(log, place.to_u32()) } } }
+priv fn raid_row(log: RaidLog, left: i32, later: Option<view RaidLog>, hour: i32) -> facts.kit.Answer {
+    let now = RaidNow.of(log, 0)
+    change_raid(mut now, log, std.num.min(left, hour))
+    if later is .Some(own) { change_raid(mut now, own, hour) }
+    let answer = facts.kit.Answer.new(at(hour), [0, 0, 0, 0, 0])
+    let _ = now.put(log, 0, mut answer)
+    answer
+}
+
+test "a raid is counted when it leaves and when it succeeds, each once" {
+    let found = raid_run([(100, phase(game.values.raids.PHASE_PREPARING)), (150, phase(game.values.raids.PHASE_IN_PROGRESS)), (180, WON)], 300)
+    assert facts.sweep.Lasting.is_sound(found, 100, 300) && found.raids.len() == 3 && found.raids[0].victim == .Some(3) && !found.raids[0].told && found.raids[2].told && found.raids[2].ended == .Some(179)
+    let entry = RaidEntry.first(100, .Some(found))
+    assert [entry.count(tally_key(1, LAUNCHED), hour) for hour in [149i32, 150, 200]] == [0i64, 1, 1] && [entry.count(tally_key(1, SUCCEEDED), hour) for hour in [179i32, 180]] == [0i64, 1]
+    assert entry.lines(160) == [tally_key(1, LAUNCHED)] && entry.broken_at(200) is .None
+    // The same raid behind a load is no new one. Behind hours that nobody read the tally is the least that it can be.
+    let next = raid_run([(171, phase(game.values.raids.PHASE_IN_PROGRESS)), (180, WON)], 300)
+    let joined = entry.handed_on(found, .Some(next), over(170, true))
+    assert joined.count(tally_key(1, LAUNCHED), 200) == 1 && joined.count(tally_key(1, SUCCEEDED), 200) == 1 && joined.broken_at(200) is .None
+    assert entry.handed_on(found, .Some(next), over(170, false)).broken_at(171) is .Some(why) && why.starts_with(SINCE_BREAK)
+}
+
+test "the hours in which raids were not recorded break the tally" {
+    let found = raid_run([(100, phase(game.values.raids.PHASE_IN_PROGRESS)), (120, RaidScene { beside: .NotRecorded, ..phase(game.values.raids.PHASE_IN_PROGRESS) }), (130, WON)], 300)
+    let entry = RaidEntry.first(100, .Some(found))
+    assert entry.broken_at(119) is .None && entry.broken_at(130) == .Some("$SINCE_BREAK. The first break: This was not recorded at this hour") && entry.count(tally_key(1, SUCCEEDED), 130) == 1
+}
+
+test "a raid is told from its preparation to its end" {
+    let found = raid_run([(100, phase(game.values.raids.PHASE_PREPARING)), (150, phase(game.values.raids.PHASE_IN_PROGRESS)), (180, WON), (190, RaidScene { there: false, ..WON })], 300)
+    let log = raid_log(found, 0, raid_span(100, 300), OpenRaids.nothing())
+    assert log.log.born.len() == 1 && [(one.column, one.value) for one in log.log.chosen] == [(RAID_COUNTRY_COLUMN.to_u32(), 1u64), (RAID_COUNTRY_COLUMN.to_u32(), 3)]
+    let early = raid_row(log, 300, .None, 110)
+    assert raid_state(early, 0) == .Preparing && [said(early, column, 0) for column in RAID_DATE..=RAID_PREPARATION] == ["100", "1", "3", "40"]
+    let last = raid_row(log, 300, .None, 300)
+    assert raid_state(last, 0) == .Succeeded && said(last, RAID_DATE, 0) == "179" && said(last, RAID_PREPARATION, 0) == NOT_PREPARING
+    provide { Game(60) } {
+        let names = raid_names(last, [0])
+        assert [told(names.texts[text][0]) for text in [RAID_TYPE, RAID_PLACE, RAID_STATUS]] == ["The raid_type_commando", "Brest", "Succeeded"]
+    }
+}
+
+test "a raid that is gone before its end leaves an outcome that nobody saw" {
+    let found = raid_run([(100, phase(game.values.raids.PHASE_IN_PROGRESS)), (120, RaidScene { there: false, ..phase(1) })], 300)
+    let log = raid_log(found, 0, raid_span(100, 300), OpenRaids.nothing())
+    let row = raid_row(log, 300, .None, 200)
+    assert raid_state(row, 0) == .Unseen && said(row, RAID_DATE, 0) == "120"
+    // The run after a load reads it again and tells the rest.
+    let open = raids_at(found, log, 0, raid_span(100, 110))
+    let next = raid_log(raid_run([(111, WON)], 300), 1, raid_span(111, 300), move open)
+    assert next.log.born.is_empty() && raid_state(raid_row(log, 110, .Some(next), 200), 0) == .Succeeded
+    let broken = raids_at(found, log, 0, raid_span(100, 110))
+    broken.breaks_off()
+    assert raid_log(raid_run([(130, WON)], 300), 1, raid_span(130, 300), move broken).log.born.len() == 1
+}
+
+test "the numbers of the game for phases and outcomes have the words of the app" {
+    assert raid_state_of(game.values.raids.PHASE_ENDED, game.values.raids.OUTCOME_CANCELED).0.word() == "Cancelled" && raid_state_of(game.values.raids.PHASE_ENDED, 0) == (RaidState.Unseen, RAID_UNSEEN.clone())
+    assert raid_state_of(9, 0) == (RaidState.Untold, "Unsupported raid phase (9)") && raid_state_of(game.values.raids.PHASE_ENDED, 9).1 == "Unsupported raid outcome (9)"
+}

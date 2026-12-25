@@ -1,0 +1,525 @@
+/// What `facts.all` has to know of the naval datasets: one function for each of its questions, so that every shared list has one line for
+/// all thirteen. What the datasets say stands in `facts.naval`; what is copied from the Rust app's descriptors stands here.
+namespace facts.all
+
+priv fn naval_figure(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, meaning: meaning.clone() } }
+priv fn naval_text(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Text, meaning: meaning.clone() } }
+priv fn naval_art(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Art, meaning: meaning.clone() } }
+
+/// The four columns with which every dataset of countries begins.
+priv fn naval_country_columns() -> Vec<Column> {
+    [
+        naval_text("name", "name", "The country's name at the hour, from the recording's own content and identities")
+        Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+        naval_art("art", "art", "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn")
+        naval_text("tag", "tag", "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag")
+    ]
+}
+/// The seven columns that say more of a ship in dock, and the four that say what the production screen files a design under.
+priv fn naval_ship_columns() -> Vec<Column> {
+    [
+        naval_text("name_source", "Name", "On a ship's row, where its name comes from: the game's own name for it, or its design's name")
+        Column { decimals: 5, ..naval_figure("hull", "Hull Strength", "On a ship's row, its current hull strength as the game holds it") }
+        Column { decimals: 5, ..naval_figure("maximum", "Maximum Hull Strength", "On a ship's row, its maximum hull strength") }
+        naval_text("design", "Design", "On a ship's row, the name of its design")
+        naval_text("class", "Class", "On a ship's row, its ship class, from the recording's localisation")
+        naval_text("task_force", "Task Force", "On a ship's row, the name of the task force it serves in")
+        naval_text("policy", "Repair Policy", "The repair policy, from the recording's localisation: a ship's task force's policy on its row, a port's policy on its row")
+    ]
+}
+priv fn naval_category_columns() -> Vec<Column> {
+    [
+        naval_text("factory", "Factories", "The factories that build the design's production category: Military Factories or Dockyards, app labels for the game's two kinds of production line")
+        naval_text("category", "Category", "The production screen's category of the design, named by the game's filter heading in the recording's localisation; a capital-ship design is a capital ship whatever its type")
+        naval_art("category-art", "category-art", "The production screen's checkbox icon for the category, drawn from the installed game")
+        naval_text("category-key", "category-key", "The game's interface_category token of the category, for grouping in any language; the six follow the game's order")
+    ]
+}
+/// The two choices of the losses.
+priv fn naval_period_param() -> Param { Param { name: "period", choices: ["running", "month"], default: "running", meaning: "Whether to count cumulative naval losses since counting began in the branch, across loads (running), or losses within the current calendar month (month)" } }
+priv fn naval_side_param() -> Param { Param { name: "attribution", choices: ["lost", "sunkBy"], default: "lost", meaning: "Whether to count ships and convoys the country lost (lost) or enemy ships and convoys it sank (sunkBy)" } }
+priv fn naval_joined(first: [Column], second: [Column]) -> Vec<Column> {
+    let columns: Vec<Column> = [column.clone() for column in first]
+    for column in second { columns.push(column.clone()) }
+    columns
+}
+
+/// Copied from the Rust app. A dataset with choices names them in the order in which the Rust app declares them.
+fn naval_descriptor(dataset: facts.naval.NavalDataset) -> Descriptor {
+    match dataset {
+        .BattleDetails => battle_details_naval_descriptor()
+        .BattleLinks => battle_links_naval_descriptor()
+        .BattlesLog => battles_log_naval_descriptor()
+        .Convoys => convoys_naval_descriptor()
+        .Losses { period } => losses_naval_descriptor(period)
+        .Mines => mines_naval_descriptor()
+        .RefitHistory => refit_history_naval_descriptor()
+        .Refits => refits_naval_descriptor()
+        .Repairs => repairs_naval_descriptor()
+        .SeaRegions => sea_regions_naval_descriptor()
+        .SinkingsLog => sinkings_log_naval_descriptor()
+        .SunkClasses { side, period } => sunk_classes_naval_descriptor(side, period)
+        .Supremacy => supremacy_naval_descriptor()
+    }
+}
+
+priv fn battle_details_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.battle-details", version: 4, choices: "", shape: .Log, title: "Naval battle details", needs_content: true
+        key: "One occurrence per live naval combat incarnation or standalone naval result per stretch, with dated course, country, fleet-roster and named-ship children"
+        missing: "Hours where NavalBattles or NavalResults is incomplete, or recording gaps, are marked dark; missing ancillary tables withhold only the affected figures, fleets or named ships by name"
+        columns: [
+            naval_text("key", "key", "Canonical naval battle key (combat:<combat>:<first_hour> or result:<id>)")
+            Column { is_indexed: true, ..naval_figure("combat", "combat", "Naval combat handles belonging to this battle or its result sources, indexed for lookup") }
+            Column { is_indexed: true, ..naval_figure("result", "result", "Naval result id linked to this battle, indexed for lookup") }
+            naval_figure("start", "start", "Battle first hour, or result hour for a standalone result")
+            naval_figure("end", "end", "Battle result hour when known; empty while ongoing or unknown")
+            naval_figure("end_seen", "end_seen", "1 when disappearance or result was witnessed, 0 while ongoing")
+            naval_figure("province", "province", "Recorded sea province id when known")
+            naval_figure("port_strike", "port_strike", "1 when flagged as a port strike, 0 otherwise")
+            naval_text("place", "place", "Recorded sea zone name (with port-strike prefix when flagged) or partial fallback")
+            naval_text("status", "status", "Battle status: Ongoing, Attacker Won, Defender Won, or Ended")
+            naval_text("attackers", "attackers", "Encoded attacker canonical country slots and missing reason")
+            naval_text("defenders", "defenders", "Encoded defender canonical country slots and missing reason")
+            naval_figure("ship_read", "ship_read", "First hour at or after battle start where SunkShips was complete; set once, empty until then")
+        ]
+    }
+}
+priv fn battle_links_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.battle-links", version: 4, choices: "", shape: .Log, title: "Naval battle links"
+        key: "One occurrence per live naval combat incarnation (combat:<combat>:<first_hour>) or standalone naval result (result:<id>) per stretch, indexed by combat handle and result id"
+        missing: "Hours where NavalBattles or NavalResults is incomplete, or recording gaps, are dark and bound open spans; incomplete NavalCombats suppresses playable hours and proven deletion hours; missing participants, links, holders or result sources withhold only the affected fields"
+        columns: [
+            naval_text("key", "key", "Canonical naval battle key matching naval.battles-log's battle_key column")
+            Column { is_indexed: true, ..naval_figure("combat", "combat", "Naval combat handles belonging to this battle or its result sources, indexed for lookup") }
+            Column { is_indexed: true, ..naval_figure("result", "result", "Naval result id linked to this battle, indexed for lookup") }
+            naval_figure("start", "start", "Battle first hour from NavalBattles, or result_hour for a standalone result")
+            naval_figure("end", "end", "Battle result hour when known; empty while ongoing or unknown")
+            naval_figure("end_seen", "end_seen", "1 when battle disappearance or result was witnessed, 0 while ongoing")
+            naval_figure("province", "province", "Recorded sea province id from NavalCombats or NavalResults, or not recorded with its reason")
+            naval_figure("lead_slot", "lead_slot", "Lead attacker's canonical holder slot from NavalCombatParticipants or NavalResultCountries, or not recorded with its reason")
+            naval_text("lead_tag", "lead_tag", "Lead attacker's tag at the hour observed from TagHolders, or not recorded with its reason")
+            naval_text("live_spans", "live_spans", "Closed inclusive hour spans (first:last) where NavalCombats held this battle")
+            naval_figure("open_live", "open_live", "First hour of a currently open live span in NavalCombats; empty when closed")
+            naval_figure("battle_last", "battle_last", "Last closed hour NavalBattles held this live incarnation")
+            naval_figure("battle_open", "battle_open", "First hour of a currently open presence in NavalBattles; empty when closed")
+            naval_figure("deletion_hour", "deletion_hour", "Proven deletion hour (last_hour + 1) when NavalCombats was complete on both hours and no new incarnation started")
+            naval_text("result_ref", "result_ref", "Linked naval result reference encoded as <id>:<from_hour>:<result_hour>")
+            naval_text("source_spans", "source_spans", "Combat source intervals (<combat>:<start>:<end>) proving which sinkings belong to the linked result")
+        ]
+    }
+}
+priv fn battles_log_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.battles-log", version: 5, choices: "", shape: .Log, title: "Naval battles", needs_content: true
+        key: "One occurrence for every live naval combat incarnation or standalone naval battle result witnessed in the stretch, amended as losses and the final result arrive"
+        missing: "An hour whose NavalBattles or NavalResults table is not complete is marked dark and placed as a gap; a reportless convoy engagement has zero losses only when complete hit records, result sources and surviving ships with unchanged convoy kills confirm it; other unconfirmed losses remain lower bounds; missing ancillary tables withhold only the affected columns; session gaps reset open battles and emit darkness"
+        columns: [
+            naval_figure("date", "Date", "The game hour the battle started, or its result hour when only the result was recorded")
+            naval_text("battle", "Battle", "Battle sea zone (and port-strike marker when flagged) resolved from the recording's strategic regions and localisation; partial with the recorded province id and reason when unavailable")
+            naval_figure("attacker", "Attacker", "Lead attacker's canonical holder slot; empty when no attacker country was recorded on a complete roster, or not recorded with the reason")
+            naval_figure("defender", "Defender", "Lead defender's canonical holder slot; empty when no defender country was recorded on a complete roster, or not recorded with the reason")
+            naval_figure("attacker_ships", "Attacker Ships", "Ships engaged on the attacker side")
+            naval_figure("defender_ships", "Defender Ships", "Ships engaged on the defender side")
+            naval_figure("attacker_convoys", "Attacker Convoys", "Convoys engaged on the attacker side")
+            naval_figure("defender_convoys", "Defender Convoys", "Convoys engaged on the defender side")
+            naval_figure("attacker_sunk", "Attacker Ships Sunk", "Attacker ships sunk (lower bound while ongoing)")
+            naval_figure("defender_sunk", "Defender Ships Sunk", "Defender ships sunk (lower bound while ongoing)")
+            naval_figure("attacker_convoys_sunk", "Attacker Convoys Sunk", "Attacker convoys sunk (lower bound while ongoing)")
+            naval_figure("defender_convoys_sunk", "Defender Convoys Sunk", "Defender convoys sunk (lower bound while ongoing)")
+            Column { decimals: 5, ..naval_figure("attacker_ic", "Attacker IC Lost", "Attacker IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)") }
+            Column { decimals: 5, ..naval_figure("defender_ic", "Defender IC Lost", "Defender IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)") }
+            naval_text("result", "Result", "Battle status: Ongoing, Attacker Won, Defender Won, or Ended (winner not recorded)")
+            Column { is_indexed: true, ..naval_figure("country", "country", "Every participating country's canonical holder slot known when the battle was born: the column a view filters on") }
+            naval_text("battle_key", "battle_key", "Canonical naval battle key identifying the recorded combat incarnation or standalone result (combat:<combat>:<first_hour> or result:<result_id>)")
+        ]
+    }
+}
+priv fn convoys_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.convoys", version: 2, choices: "", title: "Convoy health by sea region", needs_content: true
+        key: "The country's canonical holder slot and sea region id (slot>region); the companion series is keyed by (slot << 32) | region and holds convoy efficiency in thousandths of a percent (0..=100_000), with (slot << 32) | u32::MAX and (u32::MAX << 32) carrying traffic-proof refusals"
+        missing: "An hour whose RegionalConvoyEfficiency or CountryLinks table is not complete is refused and marked dark; when ConvoyClients, ResourceOrigins or TradeRoutes is incomplete or a convoyed naval route lacks its ports (a route the game cleared crosses no sea region), explicit RegionalConvoyEfficiency values are kept and unrecorded traffic is marked via the traffic-unknown sentinel so uncrossed regions show as not recorded instead of no traffic; recording gaps clear rows and mark the series dark"
+        columns: [
+            naval_figure("viewer", "Country", "The country's canonical holder slot (matching #slot in world.countries)")
+            naval_figure("region", "Region", "The sea region's recorded strategic region id")
+            naval_text("name", "Sea Region", "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why")
+            Column { unit: "%", decimals: 3, ..naval_figure("efficiency", "Efficiency", "Convoy efficiency in the sea region in percent (0..=100%), from RegionalConvoyEfficiency or proven 100% where active convoy routes cross the region") }
+        ]
+    }
+}
+priv fn losses_naval_descriptor(period: facts.naval.Period) -> Descriptor {
+    Descriptor {
+        name: "naval.losses", version: 9, choices: "period=${period.word()}", params: [naval_period_param()], title: "Naval losses by country"
+        key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)"
+        missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; in month mode a kind whose month opening count was not recorded is not recorded with its reason; a total the recording could not keep or that is negative is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series (cleared for a clean calendar month when reads are continuous from its opening); a held country with no naval loss rows lost and sank nothing since the counting began, so each kind being counted is zero for it. The recorder counts each run from zero; a carried join hands this fold the branch's totals so far and the running count adds the new run's to them, at least, naming the hours, when the join missed hours or the run's first hour; a month that began before a load counts only the losses since it, at least that many"
+        columns: naval_joined(naval_country_columns(), [
+            Column { unit: "Ships And Convoys", ..naval_figure("lost", "Lost", "Ships and convoys the country lost in the selected period") }
+            Column { unit: "Ships And Convoys", ..naval_figure("sunk", "Sunk By", "Enemy ships and convoys the country sank in the selected period") }
+            Column { is_family: true, ..naval_figure("lost:", "lost:", "The country's losses of one kind, lost:ships or lost:convoys, in the selected period") }
+            Column { is_family: true, ..naval_figure("sunk:", "sunk:", "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period") }
+        ])
+    }
+}
+priv fn mines_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.mines", version: 1, choices: "", title: "Minefields", needs_content: true
+        key: "One row per sea region with recorded minefields at the hour, keyed by strategic region id"
+        missing: "An hour whose NavalRegionalMines table is not complete, or whose CountryLinks table is not complete while mine rows exist, is refused naming the table's refusal; a region whose total cannot be proven because of unlinked countries or short country extents marks total and affected owner parts as not recorded with the reason; recording gaps clear rows and refuse the hour"
+        columns: [
+            naval_figure("region", "Region", "Strategic sea region id")
+            naval_text("name", "Sea Region", "Sea region name from the recording's strategic region definitions and localisation; partial with the region id and reason when unavailable")
+            Column { unit: "Mines", decimals: 5, ..naval_figure("total", "Mines", "Total mines laid in this sea region when every country's extent covers the region and every owner links to a holder slot; not recorded with the reason otherwise") }
+            naval_figure("unknown_owners", "Unrecorded Owners", "Number of countries whose mine count in this sea region is not proven at this hour (missing country link, extent shorter than the region id, or more than one recorded extent)")
+            Column { unit: "Mines", decimals: 5, is_family: true, ..naval_figure("part:", "part:", "Mines laid in this sea region by the canonical holder slot named after 'part:', in fixed-point mines; not recorded when that country's extent did not reach this region") }
+        ]
+    }
+}
+priv fn refit_history_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.refit-history", version: 9, choices: "", title: "Naval refit history", needs_content: true
+        key: "TAG#slot/t<archetype token>/v<design refitted to>/r<line handle> for each refit line of the country since the branch began, and that key /v<design refitted from> for each design its ships had on it; the type and design parts match production.spending's keys"
+        missing: "The hour is refused, naming why, while who holds each tag or CountryLinks is not known. Lines are kept from the branch's start, after they end. While ProductionLineOutput, NavalRefitShips or ShipModels is not complete, what they give holds its last reading and the table says why. A line no ship of which was read has its source not recorded. IC the recording does not hold is not recorded; IC counted only since an observation began after the branch's start is at least its amount, with that date, unless it began by the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded or whose start the collector refused). Refitted ships with an inexact history are not recorded. A line running through hours the fold could not count (hours no session read, or the hour of a load whose run was not handed its parent's reading of it) counts its IC and refits as at least what was recorded, naming those hours. A line whose country has no recorded link, or no slot holds it, is counted as not placed"
+        columns: naval_joined(naval_joined([
+            naval_text("country", "Country", "The tag of the country refitting, as world.countries shows it")
+            naval_text("parent", "parent", "Empty on a refit line's row; on a source design's row, the key of its refit line")
+        ], naval_category_columns()), [
+            naval_text("type", "Type", "The equipment type of the design refitted to, by its archetype, as production.spending groups it")
+            naval_text("from", "Refit From", "On a source row, the design its ships had when read on the line; on a line's row, that design when the line had one source, else not applicable")
+            naval_art("from-art", "from-art", "The icon of the design refitted from, drawn from the installed game")
+            naval_text("to", "Refit To", "The design refitted to, the line's own design")
+            naval_art("to-art", "to-art", "The icon of the design refitted to, drawn from the installed game")
+            Column { unit: "IC", decimals: 5, ..naval_figure("ic", "IC", "On a line's row, IC the line spent, ProductionLineOutput.spent_raw of its Refit rows, five decimals; not applicable on a source row, as the game spends a line's IC on the line as a whole") }
+            Column { unit: "Ships", ..naval_figure("refitted", "Refitted", "On a line's row, the ships the line delivered refitted, ProductionLineOutput.units of its Refit rows; not applicable on a source row") }
+            Column { unit: "Ships", ..naval_figure("ships", "Ships", "The ships read on the line with the source design, on a line's row of all its sources, from NavalRefitShips and ShipModels") }
+            Column { unit: "Dockyards", ..naval_figure("dockyards", "Dockyards", "On a running line's row, the dockyards working it now (ProductionLines.active_factories); not applicable on an ended line or a source row") }
+        ])
+    }
+}
+priv fn refits_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.refits", version: 1, choices: "", title: "Naval refits", needs_content: true
+        key: "TAG#slot/l<line handle> for each refit line of a country a slot holds, and TAG#slot/l<line>/s<ship id> for each ship on it"
+        missing: "The hour is refused, naming why, while NavalRefitProgress, ProductionLines or CountryLinks is not complete or who holds each tag is not known. A line with no positive finite cost has its progress not recorded; a ship not recorded, or without its maximum strength, has its strength not recorded; a ship with no recorded name shows its design's name, partial with the reason. While NavalRefitShips is not complete, no ship rows are listed and the table says why. While NavalRefitShips is not complete a line's ship count is not recorded. A ship's class, task force or repair policy that the recording does not hold or name is not recorded. A line whose country has no recorded link, or no slot holds it, is counted as not placed"
+        columns: naval_joined(naval_joined([
+            naval_text("country", "Country", "The tag of the country refitting, as world.countries shows it")
+            naval_text("parent", "parent", "Empty on a refit line's row; on a ship's row, the key of the refit line it is on")
+            naval_text("name", "Refit To", "On a line's row, the design the ships are refitted to; on a ship's row, the ship's own recorded name, or else its design's name, partial with the reason")
+            naval_art("art", "art", "The icon of the design named, drawn from the installed game")
+            Column { unit: "%", decimals: 2, ..naval_figure("progress", "Progress", "On a line's row, the work done as a share of the line's cost, in percentage points, two decimals; not applicable on a ship's row") }
+            Column { unit: "%", decimals: 2, ..naval_figure("strength", "Strength", "On a ship's row, its strength as a share of its maximum, in percentage points, two decimals; not applicable on a line's row") }
+            Column { unit: "Dockyards", ..naval_figure("dockyards", "Dockyards", "On a line's row, the dockyards working it, from the line's daily record; not applicable on a ship's row") }
+            Column { unit: "IC", decimals: 5, ..naval_figure("done", "Work Done", "On a line's row, the work done on it so far, in IC; not applicable on a ship's row") }
+            Column { unit: "IC", decimals: 5, ..naval_figure("cost", "Cost", "On a line's row, the line's whole refit cost, in IC; not applicable on a ship's row") }
+            Column { unit: "IC", decimals: 5, ..naval_figure("remaining", "Remaining Cost", "On a line's row, the cost not yet worked, the cost less the work done, in IC; not applicable on a ship's row") }
+            Column { unit: "Ships", ..naval_figure("ships", "Ships", "On a line's row, the ships on it; not applicable on a ship's row") }
+        ], naval_ship_columns()), naval_category_columns())
+    }
+}
+priv fn repairs_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.repairs", version: 1, choices: "", title: "Dockyards and repairs", needs_content: true
+        key: "TAG#slot for a country with a port under repair, TAG#slot/p<province> for each of its ports with a repair order or queue, and TAG#slot/p<province>/q<ordinal> for each ship queued there"
+        missing: "The hour is refused, naming why, while NavalBases or CountryLinks is not complete or who holds each tag is not known. While NavalRepairBases is not complete a port's priority and dockyards are not recorded and only ports with a queue are listed; while NavalRepairQueue is not complete the ships waiting are not recorded, no ship rows are listed and only ports with a repair order are; the table says why. A port the game gives no name the recording can resolve is not recorded with the reason; a ship not recorded, or without its maximum strength, has its strength not recorded; a ship with no recorded name shows its design's name, partial with the reason. A ship's class, task force or repair policy, and a port's repair policy, that the recording does not hold or name is not recorded. A port whose country has no recorded link, or no slot holds it, is counted as not placed"
+        columns: naval_joined([
+            naval_text("country", "Country", "The tag of the country whose ports these are, as world.countries shows it")
+            naval_text("parent", "parent", "Empty on a port's row and on the country's row; on a ship's row, the key of the port it waits at")
+            naval_text("name", "Port", "On a port's row, the port's name as the game gives it; on a ship's row, the ship's own recorded name, or else its design's name, partial with the reason; empty on the country's row")
+            naval_art("art", "art", "On a ship's row, the icon of its design, drawn from the installed game")
+            Column { unit: "%", decimals: 2, ..naval_figure("strength", "Strength", "On a ship's row, its strength as a share of its maximum, in percentage points, two decimals; not applicable elsewhere") }
+            naval_figure("priority", "Repair Priority", "On a port's row, its repair priority as the game numbers it; not applicable elsewhere")
+            Column { unit: "Dockyards", ..naval_figure("dockyards", "Dockyards", "On a port's row, the dockyards repairing there; on the country's row, the repair dockyards it has in use; not applicable on a ship's row") }
+            Column { unit: "Dockyards", ..naval_figure("limit", "Repair Limit", "On the country's row, the most dockyards it allows to repair; empty elsewhere") }
+            Column { unit: "Ships", ..naval_figure("waiting", "Ships Waiting", "On a port's row, the ships queued there (a ship queued twice counts twice); on the country's row, the distinct ships queued at its ports; empty on a ship's row") }
+        ], naval_ship_columns())
+    }
+}
+priv fn sea_regions_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.sea-regions", version: 1, choices: "", title: "Recorded sea regions", needs_content: true
+        key: "The sea region's recorded strategic region id; one row for every region WeatherRegions holds at the hour that the recording's strategic region definitions do not name as land"
+        missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region the definitions cannot place on land or sea is kept and named Region <id> as partial with why"
+        columns: [naval_text("name", "Sea Region", "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why")]
+    }
+}
+priv fn sinkings_log_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.sinkings-log", version: 4, choices: "", shape: .Log, title: "Ships sunk", needs_content: true
+        key: "One occurrence for every ship sinking first witnessed in SunkShips on the branch, ordered by observation hour and entry order"
+        missing: "An hour whose SunkShips table is not complete or fails to decode is marked dark and placed as a gap; missing CountryLinks or LexicalTokens withhold affected country slots or class names by name while keeping the sinking; unmapped sea zones and sub-unit canonicalisation fall back honestly as partial with their reasons; the witnessed set carries across gaps and joined sessions, so a sinking the game still lists after a load is not listed again"
+        columns: [
+            naval_figure("date", "Date", "The game hour the ship was sunk")
+            naval_text("ship", "Ship", "The sunk ship's recorded name, localised when it names a localisation key; not recorded when blank or invalid text")
+            naval_text("class", "Class", "The sunk ship's class from LexicalTokens and recording localisation; where the localisation has no entry for the class token, the recorded class name as partial, else the token as the game spells it; partial with the recorded class name when the localisation is not recorded")
+            naval_art("art", "Class Icon", "The ship class icon sprite handle (GFX_unit_<class>_icon_medium) when present in the recording's sprite catalogue")
+            naval_figure("victim", "Victim", "The victim country's canonical holder slot at the hour the sinking was witnessed; not recorded with the reason when unlinked")
+            naval_figure("attacker", "Killer", "The credited killer country's canonical holder slot at the hour the sinking was witnessed; empty on non-country causes, or not recorded when unlinked")
+            naval_text("sea_zone", "Sea Zone", "Sea zone where the ship sank, resolved from the recording's strategic regions and localisation; partial with the recorded province id and reason when unavailable")
+            naval_text("cause", "Cause", "What sank the ship: named killer ship, aircraft/carrier, or recorded cause text; not recorded when absent")
+            Column { is_indexed: true, ..naval_figure("country", "country", "Every country involved in the sinking (victim and killer) by canonical holder slot: the column a view filters on") }
+            naval_text("battle", "battle", "Recorded naval combat handle from SunkShips.battle when non-zero; not recorded with its reason when the recording names no battle for this sinking")
+        ]
+    }
+}
+priv fn sunk_classes_naval_descriptor(side: facts.naval.LossSide, period: facts.naval.Period) -> Descriptor {
+    Descriptor {
+        name: "naval.sunk-classes", version: 8, choices: "attribution=${side.word()}&period=${period.word()}", params: [naval_side_param(), naval_period_param()], title: "Naval losses by ship class", needs_content: true
+        key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals"
+        missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; a held country with no naval loss rows lost and sank nothing since the counting began, so each kind being counted is zero for it; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many). The recorder counts each run from zero; a carried join hands this fold the branch's totals and class counts so far and the running count adds the new run's to them, at least, naming the hours, when the join missed hours or the run's first hour"
+        columns: naval_joined(naval_country_columns(), [
+            Column { unit: "Ships And Convoys", ..naval_figure("both", "Ships And Convoys", "Ships and convoys in the selected attribution and period") }
+            Column { unit: "Ships", ..naval_figure("ships", "Ships", "Ships in the selected attribution and period") }
+            Column { unit: "Convoys", ..naval_figure("convoys", "Convoys", "Convoys in the selected attribution and period") }
+            naval_text("composition", "composition", "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole")
+            Column { unit: "Ships And Convoys", is_family: true, ..naval_figure("part:", "part:", "Naval losses of one ship class (part:ship:<class>, canonicalised and ordered by the recording's naval sub-unit content order) or convoys (part:convoys); class tokens without a recorded spelling remain separate") }
+        ])
+    }
+}
+priv fn supremacy_naval_descriptor() -> Descriptor {
+    Descriptor {
+        name: "naval.supremacy", version: 3, choices: "", title: "Naval supremacy by sea region", needs_content: true
+        key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the game's naval control state (0 contested, 1 friendly, 2 enemy), for 1 the friendly and for 2 the hostile dominance score in hundred-thousandths"
+        missing: "The hour is refused, naming why, while NavalRegionControl is not complete; a recorded control_refusal or share_refusal marks its scores, share and control not recorded with that reason; missing strategic region definitions, terrain minimum or NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO withhold share, control and the series tile by name while keeping recorded scores; idle regions (zero friendly and hostile score) mark share and control not applicable and emit no series tile or scores; missing Ships, NavalMissionLedgers, Countries, CountryLinks, or AirCountryRelations withhold the affected ship counts by name while keeping recorded scores"
+        columns: [
+            naval_figure("viewer", "Viewer", "The viewing country's canonical holder slot (matching #slot in world.countries), or empty on a fallback row for viewers without their own row")
+            naval_figure("region", "Region", "The sea region's recorded strategic region id")
+            naval_text("name", "Region", "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why")
+            Column { unit: "Dominance", decimals: 5, ..naval_figure("friendly", "Friendly Score", "Friendly naval dominance score in the region for the viewer (hundred-thousandths)") }
+            Column { unit: "Dominance", decimals: 5, ..naval_figure("enemy", "Hostile Score", "Hostile naval dominance score in the region for the viewer (hundred-thousandths)") }
+            Column { unit: "Dominance", decimals: 5, ..naval_figure("ratio_friendly", "Ratio Friendly", "Friendly dominance score used in the share ratio (hundred-thousandths)") }
+            Column { unit: "Dominance", decimals: 5, ..naval_figure("ratio_enemy", "Ratio Hostile", "Raw hostile dominance score used in the share ratio before terrain minimum (hundred-thousandths)") }
+            Column { unit: "Dominance", decimals: 5, ..naval_figure("own", "Own Score", "The viewer's own naval dominance score in the region (hundred-thousandths)") }
+            Column { unit: "%", decimals: 3, ..naval_figure("share", "Friendly Share", "Terrain-floored friendly dominance share in percent (0..=100%) using the recording's naval terrain minimum_seazone_dominance") }
+            naval_figure("control", "Control", "Game naval control state (0 contested, 1 friendly, 2 enemy) from the recording's terrain minimum and NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO")
+            Column { unit: "Ships", ..naval_figure("own_ships", "Friendly Ships", "Mission-registered ships of the viewer in the region") }
+            Column { unit: "Ships", ..naval_figure("enemy_ships", "Hostile Ships", "Mission-registered ships of the viewer's enemies in the region") }
+        ]
+    }
+}
+
+/// Whose row it is. A row of `naval.supremacy` that counts for every country belongs to `facts.naval.EVERY_VIEWER`.
+fn naval_country_of(dataset: facts.naval.NavalDataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    match dataset {
+        .Convoys | .Losses { .. } | .SunkClasses { .. } | .Supremacy => .Some(answer.keys[row].high.to_u32())
+        .Repairs => .Some((answer.keys[row].high & 0xffff_ffff).to_u32())
+        .RefitHistory | .Refits => .Some(facts.naval.yard_slot(answer, row))
+        .BattleDetails | .BattleLinks | .BattlesLog | .Mines | .SeaRegions | .SinkingsLog => .None
+    }
+}
+/// Every one of them with every combination of its choices.
+fn every_naval() -> Vec<Dataset> {
+    let all: Vec<Dataset> = []
+    for own in [facts.naval.NavalDataset.BattleDetails, .BattleLinks, .BattlesLog, .Convoys, .Mines, .RefitHistory, .Refits, .Repairs, .SeaRegions, .SinkingsLog, .Supremacy] { all.push(.Naval(own)) }
+    for period in [facts.naval.Period.Running, .Month] {
+        all.push(.Naval(.Losses { period }))
+        for side in [facts.naval.LossSide.Lost, .SunkBy] { all.push(.Naval(.SunkClasses { side, period })) }
+    }
+    all
+}
+/// The parts of the desk that their figures, names and keys take.
+fn naval_desk_parts(dataset: facts.naval.NavalDataset) -> Vec<facts.shared.DeskPart> {
+    match dataset {
+        .Losses { .. } | .SunkClasses { .. } => [.Holding, .Vacant]
+        .RefitHistory | .Refits | .Repairs => [.Holding, .Vacant, .Designs]
+        .BattleDetails | .BattleLinks | .BattlesLog | .Convoys | .Mines | .SeaRegions | .SinkingsLog | .Supremacy => []
+    }
+}
+fn naval_reads(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .Convoys => facts.naval.convoys_reads()
+        .Losses { .. } => facts.naval.losses_reads()
+        .Mines => facts.naval.mines_reads()
+        .RefitHistory => facts.naval.refit_history_reads()
+        .Refits => facts.naval.refits_reads()
+        .Repairs => facts.naval.repairs_reads()
+        .SeaRegions => facts.naval.sea_regions_reads()
+        .SunkClasses { .. } => facts.naval.classes_reads()
+        .Supremacy => facts.naval.supremacy_reads()
+        // Their findings hold everything that a page shows.
+        .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => []
+    }
+}
+/// What names need besides the desk.
+fn naval_name_reads(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .RefitHistory => facts.naval.refit_history_name_reads()
+        .Refits => facts.naval.refits_name_reads()
+        .Repairs => facts.naval.repairs_name_reads()
+        .BattleDetails | .BattleLinks | .BattlesLog | .Convoys | .Losses { .. } | .Mines | .SeaRegions | .SinkingsLog | .SunkClasses { .. } | .Supremacy => []
+    }
+}
+
+/// The findings of a run, lent, or nothing while they were not asked for.
+fn naval_battles_in(found: Found) -> Option<view facts.naval.NavalBattles> from { found } { lent(found.naval_battles) }
+fn naval_counts_in(found: Found) -> Option<view facts.naval.NavalCounts> from { found } { lent(found.naval_counts) }
+fn naval_sinkings_in(found: Found) -> Option<view facts.naval.NavalSinkings> from { found } { lent(found.naval_sinkings) }
+priv fn naval_counts_of(found: [Found], run: u32) -> Option<view facts.naval.NavalCounts> { if place_of_run(found, run) is .Some(at) { naval_counts_in(found[at]) } else { .None } }
+priv fn naval_sinkings_of(found: [Found], run: u32) -> Option<view facts.naval.NavalSinkings> { if place_of_run(found, run) is .Some(at) { naval_sinkings_in(found[at]) } else { .None } }
+priv fn refit_lines_of(found: [Found], run: u32) -> Option<view facts.naval.RefitLines> { if place_of_run(found, run) is .Some(at) { lent(found[at].refit_lines) } else { .None } }
+/// The bytes that the findings and the two logs take.
+fn naval_memory(found: Found) -> u64 {
+    let bytes: u64 = 0
+    if naval_battles_in(found) is .Some(own) { bytes += own.memory() }
+    if naval_counts_in(found) is .Some(own) { bytes += own.memory() }
+    if naval_sinkings_in(found) is .Some(own) { bytes += own.memory() }
+    if lent(found.refit_lines) is .Some(own) { bytes += own.memory() }
+    if lent(found.battles_log) is .Some(own) { bytes += own.memory() }
+    if lent(found.sinkings_log) is .Some(own) { bytes += own.memory() }
+    bytes
+}
+/// The findings that a dataset rests on.
+fn naval_findings(dataset: facts.naval.NavalDataset) -> Vec<Finding> {
+    match dataset {
+        .BattleDetails | .BattleLinks | .BattlesLog => [.NavalBattles]
+        .Losses { .. } => [.NavalCounts]
+        .RefitHistory => [.RefitLines]
+        .SinkingsLog => [.NavalSinkings]
+        .SunkClasses { .. } => [.NavalCounts, .NavalSinkings]
+        .Convoys | .Mines | .Refits | .Repairs | .SeaRegions | .Supremacy => []
+    }
+}
+fn naval_counted_in(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Table> { match dataset { .Losses { .. } | .SunkClasses { .. } => [facts.kit.NAVAL_LOSS_TOTALS], _ => [] } }
+fn naval_begins(dataset: facts.naval.NavalDataset) -> Brought {
+    match dataset {
+        .Losses { .. } => .NavalLosses(Box.new(facts.naval.LossesEntry.first()))
+        .RefitHistory => .NavalRefits(Box.new(facts.naval.RefitsEntry.first()))
+        .SunkClasses { .. } => .NavalClasses(Box.new(facts.naval.ClassesEntry.first()))
+        _ => .Nothing
+    }
+}
+fn naval_handed_on(dataset: facts.naval.NavalDataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Brought, found: [Found]) -> Option<Brought> {
+    match dataset {
+        .Losses { .. } => {
+            let .NavalLosses(entry) = before else { return .None }
+            .Some(.NavalLosses(Box.new(entry.view().handed_on(tables, over, naval_counts_of(found, over.at.run)?))))
+        }
+        .RefitHistory => {
+            let .NavalRefits(entry) = before else { return .None }
+            .Some(.NavalRefits(Box.new(entry.view().handed_on(tables, over, refit_lines_of(found, over.at.run)?))))
+        }
+        .SunkClasses { side, .. } => {
+            let .NavalClasses(entry) = before else { return .None }
+            .Some(.NavalClasses(Box.new(entry.view().handed_on(tables, over, naval_counts_of(found, over.at.run)?, naval_sinkings_of(found, over.at.run)?, side))))
+        }
+        .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => .Some(.Nothing)
+        .Convoys | .Mines | .Refits | .Repairs | .SeaRegions | .Supremacy => .None
+    }
+}
+fn naval_over_time(dataset: facts.naval.NavalDataset) -> OverTime needs { facts.kit.Content } {
+    match dataset {
+        .Convoys => .Drawn(.NavalConvoys(Box.new(facts.naval.ConvoysDrawing.new())))
+        .Losses { period } => .Drawn(.NavalLosses(Box.new(facts.naval.LossesDrawing.new(period))))
+        .Supremacy => .Drawn(.NavalSupremacy(Box.new(facts.naval.SupremacyDrawing.new(facts.naval.SeaRules.read()))))
+        _ => .Never
+    }
+}
+
+/// What a run keeps of the rows of a log.
+fn naval_log_rows(dataset: facts.naval.NavalDataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
+    match dataset {
+        .BattleDetails => if naval_battles_in(found) is .Some(own) { .Some(own.details.log) } else { .None }
+        .BattleLinks => if naval_battles_in(found) is .Some(own) { .Some(own.links.log) } else { .None }
+        .BattlesLog => if lent(found.battles_log) is .Some(own) { .Some(own.log) } else { .None }
+        .SinkingsLog => if lent(found.sinkings_log) is .Some(own) { .Some(own.log) } else { .None }
+        _ => .None
+    }
+}
+/// As `Dataset.put_log_row`.
+fn put_naval_row(dataset: facts.naval.NavalDataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    let own: view Found = found[places[row.run]]
+    let changes: Vec<u32> = [change.at for change in row.changes]
+    match dataset {
+        .BattlesLog => {
+            let .Some(log) = lent(own.battles_log) else { return 0 }
+            let now = facts.naval.BattleNow.of(log, row.row)
+            for change in row.changes { if lent(found[places[change.run]].battles_log) is .Some(later) { now.change(later, change.at) } }
+            now.put(own.run, mut answer)
+        }
+        .SinkingsLog => {
+            let .Some(log) = lent(own.sinkings_log) else { return 0 }
+            let .Some(sinkings) = naval_sinkings_in(own) else { return 0 }
+            log.put(sinkings, own.run, row.row, mut answer)
+        }
+        // The other two tell each run alone, so all of a row's changes are its own run's.
+        .BattleDetails => if naval_battles_in(own) is .Some(battles) { battles.details.put(own.run, row.row, changes, mut answer) } else { 0 }
+        .BattleLinks => if naval_battles_in(own) is .Some(battles) { battles.links.put(own.run, row.row, changes, mut answer) } else { 0 }
+        _ => 0
+    }
+}
+/// The two logs that go on over loads are put together run after run when a recording is opened (`Dataset.join_log`).
+fn joined_battles(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.naval.BattlesLog> {
+    let battles = naval_battles_in(found[place])?
+    let start = facts.naval.OpenBattles.nothing()
+    if from is .Some(way) && naval_battles_in(found[way.before]) is .Some(earlier) && lent(found[way.before].battles_log) is .Some(log) {
+        start = facts.naval.battles_open(earlier, log, facts.naval.BattleSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last })
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off() }
+    }
+    .Some(facts.naval.battles_log(battles, facts.naval.BattleSpan { run: found[place].run, first: hours.first, last: hours.last }, move start))
+}
+fn joined_sinkings(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.naval.SinkingsLog> {
+    let sinkings = naval_sinkings_in(found[place])?
+    let start = facts.naval.SeenSinkings.nothing()
+    if from is .Some(way) && naval_sinkings_in(found[way.before]) is .Some(earlier) && lent(found[way.before].sinkings_log) is .Some(log) { start = facts.naval.sinkings_seen(earlier, log, way.hours.first, way.hours.last) }
+    .Some(facts.naval.sinkings_log(sinkings, hours.first, hours.last, move start))
+}
+
+/// Nothing: the dataset is not made ready, or it is a log, which is asked for its pages.
+fn naval_answer(dataset: facts.naval.NavalDataset, tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+    match dataset {
+        .Convoys => .Some(facts.naval.convoys(tables, ask.at, ask.which))
+        .Losses { period } => {
+            let .NavalLosses(brought) = entry.brought else { return .None }
+            .Some(facts.naval.losses(tables, desk, ask.at, naval_counts_of(found, ask.at.run)?, brought.view(), period))
+        }
+        .Mines => .Some(facts.naval.mines(tables, ask.at))
+        .RefitHistory => {
+            let .NavalRefits(brought) = entry.brought else { return .None }
+            .Some(facts.naval.refit_history(tables, desk, ask.at, refit_lines_of(found, ask.at.run)?, brought.view()))
+        }
+        .Refits => .Some(facts.naval.refits(tables, desk, ask.at))
+        .Repairs => .Some(facts.naval.repairs(tables, desk, ask.at))
+        .SeaRegions => .Some(facts.naval.sea_regions(tables, ask.at))
+        .SunkClasses { side, period } => {
+            let .NavalClasses(brought) = entry.brought else { return .None }
+            .Some(facts.naval.classes(tables, desk, ask.at, naval_counts_of(found, ask.at.run)?, naval_sinkings_of(found, ask.at.run)?, brought.view(), side, period))
+        }
+        .Supremacy => .Some(facts.naval.supremacy(tables, ask.at, ask.which))
+        .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => .None
+    }
+}
+fn naval_names(dataset: facts.naval.NavalDataset, tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    match dataset {
+        .BattleDetails => facts.naval.battle_details_names(answer, rows)
+        .BattleLinks => facts.naval.battle_links_names(answer, rows)
+        .BattlesLog => facts.naval.battles_names(answer, rows)
+        .Convoys | .SeaRegions | .Supremacy => facts.naval.region_names(answer, rows, facts.naval.NOT_A_REGION)
+        .Losses { .. } => facts.shared.countries_names(desk, answer, rows)
+        .Mines => facts.naval.region_names(answer, rows, facts.naval.NOT_A_SEA_REGION)
+        .RefitHistory => facts.naval.refit_history_names(tables, desk, answer, rows)
+        .Refits => facts.naval.refits_names(tables, desk, answer, rows)
+        .Repairs => facts.naval.repairs_names(tables, desk, answer, rows)
+        .SinkingsLog => facts.naval.sinkings_names(answer, rows)
+        .SunkClasses { .. } => facts.naval.classes_names(desk, answer, rows)
+    }
+}
+/// What the figures of parts are called: kinds of losses, classes of ships, and for mines the countries that laid them, whose names a view has.
+fn naval_part_names(dataset: facts.naval.NavalDataset, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    match dataset {
+        .Losses { .. } => facts.naval.losses_part_names(answer)
+        .SunkClasses { .. } => facts.naval.classes_part_names(answer)
+        _ => facts.naval.mines_part_names(answer)
+    }
+}
+fn naval_keys(dataset: facts.naval.NavalDataset, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
+    match dataset {
+        .Convoys => [facts.naval.convoys_key(answer.keys[row.to_u64()]) for row in rows]
+        .Losses { .. } | .SunkClasses { .. } => [facts.shared.country_key(desk.holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
+        .Mines | .SeaRegions => ["${answer.keys[row.to_u64()].low}" for row in rows]
+        .RefitHistory => [facts.naval.refit_history_key(desk.holding(), answer, row.to_u64()) for row in rows]
+        .Refits => [facts.naval.refits_key(desk.holding(), answer, row.to_u64()) for row in rows]
+        .Repairs => [facts.naval.repairs_key(desk.holding(), answer.keys[row.to_u64()]) for row in rows]
+        .Supremacy => [facts.naval.supremacy_key(answer.keys[row.to_u64()]) for row in rows]
+        .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => []
+    }
+}

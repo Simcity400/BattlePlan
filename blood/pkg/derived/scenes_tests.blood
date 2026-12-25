@@ -1,0 +1,415 @@
+/// Plays the scenes of the folder `scenes`: hours made by hand, one for each rule of a writer. `NAME.scene` says what the hours
+/// hold, `NAME.told` what the Rust app's writers made of them (blood/parity/V1/scenes.py).
+///
+///     writers NAME,..                which writers work
+///     define SECTION NAME NUMBER     a number of the game's defines
+///     run BRANCH HOUR                a run begins, with this hour first
+///     hour [NUMBER]                  the next hour, or this one. What follows belongs to it
+///     unread TABLE ..                these tables were not read in the hour; every other one was
+///     TABLE is complete              from now on; also `missing COUNT`, `unavailable "WHY"`, `unrecorded`
+///     TABLE KEY COLUMN=CELL ..       a new row, or other cells of one that is there
+///     TABLE KEY gone                 the row goes
+///     resume                         the recorder is started again
+///
+/// A key and a number may be a sum of numbers with their places: `3@32+7`. The name of a table stands for its number. A cell is a number, `"a text"`, `-` for a missing
+/// number, `?` for one that nobody recorded, `{1 2}` for a list of 64 bits each, `(1 2)` of 32, `[0a 1b]` for bytes. What a new
+/// row leaves out is 0, empty or missing, and unrecorded for a nested value.
+namespace derived
+
+priv enum SceneCell { Unrecorded, Missing, Number(i64), Text(Vec<u8>), List(Vec<u8>) }
+
+priv struct SceneChange { table: record.tables.Table, key: uint.U128, cells: Vec<(u64, SceneCell)>, is_gone: bool }
+
+priv enum SceneStand { Complete, Missing(u32), Unavailable(Vec<u8>), Unrecorded }
+
+/// The words of a line, with what stands in quotes or brackets as one.
+priv fn words_of(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word: Vec<u8> = []
+    let (is_quoted, depth) = (false, 0u64)
+    for at in 0..line.len() {
+        let letter = line.byte(at)
+        if letter == '"' { is_quoted = !is_quoted }
+        if !is_quoted && (letter == '{' || letter == '(' || letter == '[') { depth += 1 }
+        if !is_quoted && (letter == '}' || letter == ')' || letter == ']') { depth -= 1 }
+        if letter == '#' && !is_quoted && word.is_empty() { break }
+        if letter == ' ' && !is_quoted && depth == 0 {
+            if !word.is_empty() { words.push(std.text.from_utf8_lossy(word)) }
+            word.clear()
+        } else { word.push(letter) }
+    }
+    if !word.is_empty() { words.push(std.text.from_utf8_lossy(word)) }
+    words
+}
+
+priv fn scene_number(word: str) -> uint.U128 {
+    let sum = uint.U128.ZERO
+    for part in word.split("+") {
+        let places: u64 = 0
+        let digits: str = part.clone()
+        if (try part.find("@")) is .Ok(at) {
+            digits = part[..at].clone()
+            places = (std.num.parse_i64(part[at + 1..]) ?? 0).to_u64()
+        }
+        let value = std.num.parse_i64(digits) ?? scene_table(digits).id().to_i64()
+        let wide = if value < 0 { uint.U128.ZERO.wrapping_sub(uint.U128.from_u64(value.unsigned_abs())) } else { uint.U128.from_u64(value.to_u64()) }
+        sum = sum.wrapping_add(wide.shl(places))
+    }
+    sum
+}
+
+priv fn scene_cell(word: str) -> SceneCell {
+    if word == "?" { return .Unrecorded }
+    if word == "-" { return .Missing }
+    let inside: str = if word.len() >= 2 { word[1..word.len() - 1].clone() } else { "" }
+    let bytes: Vec<u8> = []
+    match word.byte(0) {
+        '"' => return .Text(std.bytes.of_str(inside))
+        '{' => for one in words_of(inside) { bytes.push_u64_le(scene_number(one).low_u64()) }
+        '(' => for one in words_of(inside) { bytes.push_u32_le(scene_number(one).low_u64().to_u32()) }
+        '[' => for one in words_of(inside) { let _ = bytes.push_hex_decoded(one) ?? 0 }
+        _ => return .Number(scene_number(word).low_u64().to_i64())
+    }
+    .List(move bytes)
+}
+
+priv fn scene_table(name: str) -> record.tables.Table {
+    for id in 0..record.tables.TABLE_COUNT.to_u16() { if record.tables.Table.of(id) is .Some(table) && table.name() == name { return table } }
+    assert name == "a table"
+    .Clock
+}
+
+/// What a new row holds of a column that the scene doesn't name.
+priv fn unsaid(kind: record.rows.Kind) -> SceneCell {
+    match kind {
+        .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 => .Missing
+        .Bytes => .Text([])
+        .U32List | .U64List => .List([])
+        .Opaque => .Unrecorded
+        _ => .Number(0)
+    }
+}
+
+priv struct Stage {
+    names: Vec<str>
+    definitions: derived.kit.Definitions
+    writers: derived.kit.Writers<AnyWriter>
+    store: record.columnar.store.Store
+    inputs: Vec<record.tables.Table>
+    stands: Map<u16, SceneStand>
+    texts: Vec<Vec<u8>>
+    /// How many of them the store knows.
+    known: u64
+    branch: u64
+    next: i32
+    is_open: bool
+    unread: Vec<record.tables.Table>
+    changes: Vec<SceneChange>
+    /// How each table of the writers stood when it was told last.
+    last: Map<u16, str>
+    out: std.bytes.Bytes
+}
+
+priv fn cast(names: [str], definitions: derived.kit.Definitions) -> derived.kit.Writers<AnyWriter> {
+    let list: Vec<AnyWriter> = []
+    for writer in move every_writer() {
+        let name = derived.kit.Writer.plan(writer).name
+        if names.any({ one => one == name }) { list.push(writer) }
+    }
+    assert list.len() == names.len()
+    let writers = derived.kit.Writers.new(move list)
+    writers.define(definitions.clone())
+    writers
+}
+
+priv fn Stage.text(mut stage: Stage, text: [u8]) -> u32 {
+    if stage.texts.find_index({ one => one.view_of() == text }) is .Some(at) { return at.to_u32() }
+    stage.texts.push(text.to_vec())
+    stage.texts.len().to_u32() - 1
+}
+
+priv fn Stage.put(mut stage: Stage, table: u64, slot: u32, column: u64, cell: SceneCell) needs { codec.zstd.Library } fails { record.Invalid } {
+    match cell {
+        .Unrecorded => stage.store.write(table, slot, column, .Unrecorded)?
+        .Missing => stage.store.write(table, slot, column, .Missing)?
+        .Number(number) => stage.store.write(table, slot, column, .Number(number))?
+        .Text(text) => {
+            let id = stage.text(text)
+            stage.store.write(table, slot, column, .Text(id))?
+        }
+        .List(bytes) => stage.store.write(table, slot, column, .List(bytes))?
+    }
+}
+
+/// Plays the hour at hand.
+priv fn Stage.close(mut stage: Stage) needs { codec.zstd.Library } fails { record.Invalid } {
+    if !stage.is_open { return }
+    stage.is_open = false
+    let hour = stage.next
+    stage.next += 1
+    let changes = std.mem.replace(mut stage.changes, [])
+    // The store learns the texts of an hour before its rows.
+    for change in changes { for (_, cell) in change.cells { if cell is .Text(text) { let _ = stage.text(text) } } }
+    let empty = stage.text([])
+    assert empty.to_u64() < stage.texts.len()
+    for table in stage.inputs.clone() { if stage.stands.get_view(table.id()) is .Some(.Unavailable(why)) { let _ = stage.text(why.clone()) } }
+    let views = [text.view_of() for text in stage.texts.view_of()[stage.known..]]
+    stage.store.begin_hour(hour, views)?
+    stage.known = stage.texts.len()
+    for table in stage.inputs.clone() {
+        let status: record.columnar.section.Status = .Complete
+        if stage.stands.get_view(table.id()) is .Some(stand) {
+            match stand {
+                .Complete => ()
+                .Missing(count) => status = .Truncated { missing: count }
+                .Unavailable(why) => status = .Unavailable { reason: stage.text(why.clone()) }
+                .Unrecorded => status = .NotRecorded
+            }
+        }
+        let is_read = !stage.unread.contains(table)
+        let at = table.id().to_u64()
+        let sampled: Option<i32> = if is_read { .Some(hour) } else { stage.store.tables[at].sampled }
+        stage.store.set_status(at, status, is_read, sampled, changes.any({ change => change.table == table }))?
+    }
+    stage.unread.clear()
+    for change in changes {
+        let at = change.table.id().to_u64()
+        assert stage.inputs.contains(change.table)
+        stage.store.open(at)
+        let slot = stage.store.rows(at).find(change.key)
+        if change.is_gone {
+            assert slot != derived.kit.NONE
+            stage.store.delete(at, slot.to_u32())?
+            continue
+        }
+        if slot == derived.kit.NONE {
+            slot = stage.store.insert(at, change.key)?.to_u64()
+            let columns = change.table.columns()
+            for column in 0..columns.len() { stage.put(at, slot.to_u32(), column, unsaid(columns[column].kind))? }
+        }
+        for (column, cell) in change.cells { stage.put(at, slot.to_u32(), column, cell)? }
+    }
+    stage.store.settle()?
+    let is_first = stage.store.is_first()
+    stage.writers.hour(stage.branch, hour, is_first, mut stage.store)?
+    stage.store.settle()?
+    for table in stage.writers.tables() { stage.tell(table, hour) }
+    stage.store.end_hour()?
+}
+
+priv fn stand_text(store: record.columnar.store.Store, table: u64) -> str {
+    match store.tables[table].status {
+        .NotRecorded => "not-recorded"
+        .Complete => "complete"
+        .Truncated { missing } => "truncated:$missing"
+        .Unavailable { reason } => "unavailable:${if store.strings.get(reason) is .Some(text) { std.text.from_utf8_lossy(text) } else { "" }}"
+    }
+}
+
+priv fn cell_text(store: record.columnar.store.Store, table: record.tables.Table, slot: u64, column: u64) -> str {
+    let shown: str = match store.rows(table.id().to_u64()).value(slot, column) {
+        .Unrecorded => "?"
+        .Missing => "-"
+        .Number(number) => "$number"
+        .Text(id) => "\"${if store.strings.get(id) is .Some(text) { std.text.from_utf8_lossy(text) } else { "" }}\""
+        .List(bytes) => {
+            let pairs: Vec<u8> = []
+            for byte in bytes {
+                if !pairs.is_empty() { pairs.push(' ') }
+                pairs.push_hex(byte.to_u64(), 2, .Lower)
+            }
+            "[${std.text.from_utf8_lossy(pairs)}]"
+        }
+    }
+    " ${table.columns()[column].name}=$shown"
+}
+
+priv fn short_key(key: uint.U128) -> str { record.columnar.table.key_text(key)[2..].clone() }
+
+/// Writes what the hour did to a table.
+priv fn Stage.tell(mut stage: Stage, table: record.tables.Table, hour: i32) {
+    let at = table.id().to_u64()
+    let stands = stand_text(stage.store, at)
+    let is_new = if stage.last.get_view(table.id()) is .Some(before) { before.to_owned() != stands } else { true }
+    let changes: view record.columnar.store.Changes = stage.store.tables[at].changes
+    if !changes.present && !is_new { return }
+    let rows = stage.store.rows(at)
+    let out = std.bytes.Bytes.new()
+    out.push_str("$hour ${table.name()} $stands\n")
+    let new: Vec<(uint.U128, u64)> = []
+    if changes.whole || table.is_log() { for slot in derived.kit.slots_of(rows) { new.push((rows.key(slot), slot)) } } else { for slot in changes.inserted { new.push((rows.key(slot.to_u64()), slot.to_u64())) } }
+    new.sort_unstable()
+    for (key, slot) in new {
+        out.push_str("  + ${short_key(key)}")
+        for column in 0..rows.columns.len() { out.push_str(cell_text(stage.store, table, slot, column)) }
+        out.push_str("\n")
+    }
+    let written: Vec<(uint.U128, u64, u64)> = []
+    if !changes.whole { for column in changes.columns { for slot in changes.written(column.to_u64()) { written.push((rows.key(slot.to_u64()), column.to_u64(), slot.to_u64())) } } }
+    written.sort_unstable()
+    for i in 0..written.len() {
+        let (key, column, slot) = written[i]
+        if i == 0 || written[i - 1].0 != key { out.push_str("  ~ ${short_key(key)}") }
+        out.push_str(cell_text(stage.store, table, slot, column))
+        if i + 1 == written.len() || written[i + 1].0 != key { out.push_str("\n") }
+    }
+    let gone = [one.key for one in changes.deleted]
+    gone.sort_unstable()
+    for key in gone { out.push_str("  - ${short_key(key)}\n") }
+    for run in changes.forgotten { out.push_str("  x ${run.first} ${run.end}\n") }
+    stage.out.push_bytes(out)
+    let _ = stage.last.put(table.id(), stands)
+}
+
+/// Starts the recorder again: the writers go on from what they saved and what the tables hold.
+priv fn Stage.resume(mut stage: Stage) needs { codec.zstd.Library } fails { record.Invalid } {
+    let saved = stage.writers.save()
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in saved.view_of() { hash = (hash ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3) }
+    let digits: Vec<u8> = []
+    digits.push_hex(hash, 16, .Lower)
+    let hour = stage.store.hour
+    stage.out.push_str("$hour saved ${saved.len()} ${std.text.from_utf8_lossy(digits)}\n")
+    let writers = cast(stage.names, stage.definitions)
+    writers.start_run()
+    writers.load(saved, mut stage.store)?
+    writers.prime(mut stage.store, stage.branch, hour)
+    stage.writers = move writers
+}
+
+priv fn Stage.do(mut stage: Stage, words: [str]) needs { codec.zstd.Library } fails { record.Invalid } {
+    if words[0] == "run" {
+        stage.close()?
+        stage.branch = scene_number(words[1]).low_u64()
+        stage.next = scene_number(words[2]).low_u64().to_i32()
+        stage.store.begin_run(stage.next)
+        stage.writers.start_run()
+        stage.stands.clear()
+        stage.texts.clear()
+        stage.known = 0
+        stage.last.clear()
+        return
+    }
+    if words[0] == "hour" {
+        stage.close()?
+        if words.len() > 1 { stage.next = scene_number(words[1]).low_u64().to_i32() }
+        stage.is_open = true
+        return
+    }
+    if words[0] == "resume" {
+        stage.close()?
+        stage.resume()?
+        return
+    }
+    if words[0] == "unread" {
+        if words[1] == "all" { stage.unread = stage.inputs.clone() } else { for name in words[1..] { stage.unread.push(scene_table(name)) } }
+        return
+    }
+    let table = scene_table(words[0])
+    if words[1] == "is" {
+        let stand: SceneStand = if words[2] == "missing" { .Missing(scene_number(words[3]).low_u64().to_u32()) } else if words[2] == "unavailable" { .Unavailable(std.bytes.of_str(words[3][1..words[3].len() - 1])) } else if words[2] == "unrecorded" { .Unrecorded } else { .Complete }
+        let _ = stage.stands.put(table.id(), stand)
+        return
+    }
+    let is_gone = words.len() > 2 && words[2] == "gone"
+    let cells: Vec<(u64, SceneCell)> = []
+    if !is_gone {
+        for word in words[2..] {
+            let at = word.find("=") ?? 0
+            let name: str = word[..at].clone()
+            let column = table.columns().find_index({ one => one.name == name })
+            assert column.is_some()
+            cells.push((column ?? 0, scene_cell(word[at + 1..])))
+        }
+    }
+    stage.changes.push(SceneChange { table, key: scene_number(words[1]), cells, is_gone })
+}
+
+/// Plays a scene and compares what the writers make with what is written down.
+priv fn play(name: str) needs { std.sys.Fs, codec.zstd.Library } fails { std.sys.IoError, std.Malformed, record.Invalid } {
+    let scene = std.sys.Fs.read_text("pkg/derived/scenes/${name}.scene")?
+    let told = std.sys.Fs.read_text("pkg/derived/scenes/${name}.told")?
+    let lines: Vec<Vec<str>> = []
+    for line in scene.lines() {
+        let words = words_of(line)
+        if !words.is_empty() { lines.push(move words) }
+    }
+    assert lines[0][0] == "writers"
+    let names = [one.clone() for one in lines[0][1].split(",")]
+    let definitions = derived.kit.Definitions.absent("the scene does not tell it")
+    let all = cast(names, definitions)
+    let first: u64 = 1
+    while lines[first][0] == "define" {
+        for wanted in all.wanted() { if wanted is .Define(define) && define.section == lines[first][1] && define.name == lines[first][2] { definitions.note_define(define, .Ok(scene_number(lines[first][3]).low_u64().to_i64())) } }
+        first += 1
+    }
+    let writers = cast(names, definitions)
+    let made = writers.tables()
+    let inputs = writers.touched()
+    inputs.retain({ table => !made.contains(table) })
+    let stage = Stage {
+        names, definitions, writers, store: derived.kit.test_store(), inputs, stands: Map.new(), texts: [], known: 0, branch: 0, next: 0, is_open: false, unread: [], changes: [], last: Map.new(), out: std.bytes.Bytes.new()
+    }
+    for at in first..lines.len() { stage.do(lines[at])? }
+    stage.close()?
+    let own = std.text.from_utf8_lossy(stage.out).lines()
+    let known = told.lines()
+    for at in 0..std.num.min(own.len(), known.len()) { assert own[at] == known[at] }
+    assert own.len() == known.len()
+}
+
+test "volunteers and expeditionaries count for the country that they serve" { provide { std.sys.Host, codec.zstd.Library } { play("aid")? } }
+
+test "a building project is told from its first reading to its end" { provide { std.sys.Host, codec.zstd.Library } { play("construction_projects")? } }
+
+test "spending on building and on repairs is summed by kind and state" { provide { std.sys.Host, codec.zstd.Library } { play("construction_spend")? } }
+
+test "an account belongs to a country that is or was the faction's member" { provide { std.sys.Host, codec.zstd.Library } { play("faction_accounts")? } }
+
+test "a faction has what its members have" { provide { std.sys.Host, codec.zstd.Library } { play("faction_totals")? } }
+
+test "only days of fuel that cannot be counted twice may be added up" { provide { std.sys.Host, codec.zstd.Library } { play("fuel_days")? } }
+
+test "the units of a country ask for fuel, and what nobody can tell has a reason" { provide { std.sys.Host, codec.zstd.Library } { play("fuel_demand")? } }
+
+test "a part of the score that is not known says why" { provide { std.sys.Host, codec.zstd.Library } { play("game_score")? } }
+
+test "a peace conference is told once it is over, and two at once are doubtful" { provide { std.sys.Host, codec.zstd.Library } { play("peace_conference")? } }
+
+test "a peace that nobody can be sure of is not told" { provide { std.sys.Host, codec.zstd.Library } { play("peace_doubts")? } }
+
+test "what changes hands after a war without a conference is its outcome" { provide { std.sys.Host, codec.zstd.Library } { play("peace_unseen")? } }
+
+test "payments of command power belong to what they were for" { provide { std.sys.Host, codec.zstd.Library } { play("power_changes")? } }
+
+test "the first hour of a day gains command power" { provide { std.sys.Host, codec.zstd.Library } { play("power_daily_first")? } }
+
+test "the daily cost of command power counts once" { provide { std.sys.Host, codec.zstd.Library } { play("power_days")? } }
+
+test "command power that is set aside is forgotten after a gap" { provide { std.sys.Host, codec.zstd.Library } { play("power_hold_gaps")? } }
+
+test "command power that is set aside comes back in part, in full or at once" { provide { std.sys.Host, codec.zstd.Library } { play("power_holds")? } }
+
+test "after a gap the ledger keeps what still agrees with the game" { provide { std.sys.Host, codec.zstd.Library } { play("power_recovery")? } }
+
+test "what a country made is known by kind, or says why not" { provide { std.sys.Host, codec.zstd.Library } { play("produced")? } }
+
+test "what the lines made is summed by country, design and kind" { provide { std.sys.Host, codec.zstd.Library } { play("production")? } }
+
+test "rockets are counted from when they are known" { provide { std.sys.Host, codec.zstd.Library } { play("production_rockets")? } }
+
+test "research is known without a gap or says that it is not" { provide { std.sys.Host, codec.zstd.Library } { play("research_gaps")? } }
+
+test "research ends with its country and follows it to another number" { provide { std.sys.Host, codec.zstd.Library } { play("research_holders")? } }
+
+test "a technology is finished, exchanged or moved to another slot" { provide { std.sys.Host, codec.zstd.Library } { play("research_slots")? } }
+
+test "stability, war support and command power are what the game shows" { provide { std.sys.Host, codec.zstd.Library } { play("stability")? } }
+
+test "the parts of stability and war support explain the whole" { provide { std.sys.Host, codec.zstd.Library } { play("stability_parts")? } }
+
+test "a division is in supply, short of it, without it or unknown" { provide { std.sys.Host, codec.zstd.Library } { play("supply")? } }
+
+test "threat comes and goes with its sources" { provide { std.sys.Host, codec.zstd.Library } { play("threats")? } }
+
+test "deals over one resource between two countries are one flow" { provide { std.sys.Host, codec.zstd.Library } { play("trade")? } }

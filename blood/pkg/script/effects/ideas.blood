@@ -323,7 +323,7 @@ priv fn Telling.research_difference(telling: Telling, mut w: Work, add: content.
     }
     for at in 0..gone.len() {
         if gone[at] { continue }
-        text.push(telling.research_bonus(mut w, remove.research_bonuses[at].key, remove.research_bonuses[at].value.wrapping_neg(), scopes)?)
+        text.push(telling.research_bonus(mut w, remove.research_bonuses[at].key, (0i64).wrapping_sub(remove.research_bonuses[at].value), scopes)?)
         text.push("\n")
     }
     if !text.is_empty() { text.push("\n") }
@@ -358,7 +358,7 @@ priv fn Telling.equipment_difference(telling: Telling, mut w: Work, add: content
             if place == kinds.len() { kinds.push((bonus.equipment.clone(), [])) }
             for value in bonus.values {
                 let .Some(stat) = content.script.equipment_stats.stat_index(words, value.name)? else { continue }
-                let amount = if side == 0 { value.value } else { value.value.wrapping_neg() }
+                let amount = if side == 0 { value.value } else { (0i64).wrapping_sub(value.value) }
                 if kinds[place].1.find_index({ held => held.0 == stat }) is .Some(at) { kinds[place].1[at].1 = kinds[place].1[at].1.wrapping_add(amount) } else { kinds[place].1.push((stat, amount)) }
             }
         }

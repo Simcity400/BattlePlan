@@ -1,0 +1,208 @@
+/// What the views of production make of figures, without a recording.
+namespace views.production
+
+priv fn amount(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+priv fn part_like(key: str, units: i64, children: [views.shared.TreePart]) -> views.shared.TreePart { views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(key), name: words("Name of $key"), figure: amount(units) }, children: children.to_vec() } }
+priv fn land() -> InCategory { InCategory { order: 0, key: "interface_category_land", name: words("Infantry"), art: .None } }
+
+test "the views have the names under which pages save them" {
+    let names: Vec<str> = []
+    for view in PRODUCTION_VIEWS { let sheet = view.sheet(); names.push("${sheet.kind}/${sheet.view}") }
+    names.sort()
+    names.dedup()
+    assert names.len() == 39 && names[0] == "air-equipment-losses/mosaic" && names[38] == "ships-produced/table"
+    for name in ["equipment-stockpile/bars", "military-factory-spending/months", "design-comparison/default", "equipment-produced/ring", "ships-produced/country"] { assert names.contains(name) }
+}
+
+test "spending is gathered by category and type, and what is not counted is left out" {
+    let new = part_like("new", 8, [part_like("t1", 8, [part_like("v1", 5, []), part_like("v2", 3, [])])])
+    let converted = part_like("converted", 2, [part_like("t1", 2, [part_like("v1", 2, [])])])
+    let tree = views.shared.PartTree { format: .Integer, whole: amount(10), parts: [new, converted] }
+    let marks = RowMarks { categories: Map.new(), reworks: Map.new() }
+    marks.categories.insert("new/t1", land())
+    marks.categories.insert("converted/t1", land())
+    let all = Gathering { is_naval: false }
+    all.take(tree, marks, .Converted, true)
+    let parts = all.parts()
+    assert parts.len() == 1 && parts[0].part.key.text == "interface_category_land" && parts[0].part.figure == amount(10)
+    let kind = parts[0].children[0]
+    assert kind.part.title == .Some("Name of t1 Spending") && [group.part.key.text.clone() for group in kind.children] == ["new", "conversions"]
+    assert kind.children[0].part.figure == amount(8) && kind.children[1].part.figure == amount(2)
+    assert all.opens == [widget.breakdown.child_key("interface_category_land", "t1").text]
+    let without = Gathering { is_naval: false }
+    without.take(tree, marks, .Converted, false)
+    assert without.parts()[0].part.figure == amount(8)
+}
+
+test "a type that cannot be converted has no conversions, and the option about them does not hold there" {
+    let new = part_like("new", 8, [part_like("t1", 8, [part_like("v1", 8, [])])])
+    let converted = part_like("converted", 0, [part_like("t1", 0, [part_like("v1", 0, [])])])
+    let marks = RowMarks { categories: Map.new(), reworks: Map.new() }
+    for path in ["new/t1", "converted/t1"] { marks.reworks.insert(path.clone(), false) }
+    let all = Gathering { is_naval: false }
+    all.take(views.shared.PartTree { format: .Integer, whole: amount(8), parts: [new, converted] }, marks, .Converted, true)
+    let parts = all.parts()
+    assert all.opens.is_empty() && parts[0].part.key.text == UNKNOWN_CATEGORY && parts[0].children[0].children.len() == 1
+}
+
+test "a whole that is not recorded is at least what its parts come to" {
+    let parts: Vec<views.shared.TreePart> = [part_like("a", 4, []), part_like("b", 3, [])]
+    assert whole_of(parts, amount(9)) == amount(7)
+    assert whole_of(parts, missing_figure("Not read")) == bounded(value.number.Fixed.integer(7), value.Reason.of("Not read"), .AtLeast)
+    assert whole_of([], missing_figure("Not read")) == missing_figure("Not read")
+}
+
+test "a conversion says what became what, below its type" {
+    let moves = Moves.not_split()
+    moves.add("GER#1/t5/v7/l12/v6", words("Panzer I"), words("Panzer II"), amount(3), .Some(amount(2)))
+    moves.add("GER#1/t5", words("Panzer I"), words("Panzer II"), amount(3), .None)
+    let .Some(found) = moves.by_type.get_view("t5") else { assert false; return }
+    assert found.len() == 1 && found[0].part.key.text == "v7/l12/v6" && text_of_name(found[0].part.name) == .Some("Panzer I \u{2192} Panzer II") && found[0].part.count == .Some(amount(2))
+    assert arrow(missing_words("Not read"), words("Panzer II")) == words("Panzer II") && arrow(words("Panzer I"), missing_words("Not read")) == words("Panzer I")
+}
+
+test "a loss belongs to the branch of its category, and ships to the navy whatever they are" {
+    assert branch_of("combat-log-0", "interface_category_armor") == .Some(.Land) && branch_of("combat-log-0", "interface_category_air") == .Some(.Air)
+    assert branch_of("sunk-convoys", UNKNOWN_CATEGORY) == .Some(.Naval) && branch_of("combat-log-0", UNKNOWN_CATEGORY) is .None
+    assert Lost.LandAndAir.takes(.Air) && !Lost.LandAndAir.takes(.Naval) && !Lost.Land.takes(.Air)
+    assert is_missed("sunk-ships", .Naval, "") && !is_missed("sunk-ships", .Air, "") && is_missed("~combat-log-unread", .Land, SOURCE_COMBAT_LOG) && !is_missed("~destruction-unread", .Land, SOURCE_COMBAT_LOG)
+}
+
+test "keys give the row of a design, the type it is stored below and the window it opens" {
+    assert design_row("GER#1/77309411334") == .Some(facts.kit.RowKey { high: 1u64 << 32, low: 77_309_411_334 })
+    assert design_row("GER/77309411334") is .None && design_row("GER#1") is .None
+    assert design_in_stock("GER#1/t#5031/v#77") == .Some(("GER#1/t#5031", "77")) && design_in_stock("GER#1/t#5031") is .None
+    assert design_subject("GER#1/77") == .Some("design:77") && organisation_subject("GER#1/9") == .Some("mio:9") && design_subject("GER#1") is .None
+}
+
+test "a line is short of factories when it has fewer than it asks for or nobody knows" {
+    assert is_short(amount(2), amount(3)) && !is_short(amount(3), amount(3)) && is_short(missing_figure(""), amount(3))
+    assert filled_part(amount(50), "") == .Known(value.number.Fixed.parse("0.50") ?? value.number.Fixed.ZERO) && filled_part(amount(150), "") == amount(1) && filled_part(missing_figure(""), "None").is_absent()
+}
+
+test "projects stand by what they took, and without a column for factories when none has any" {
+    let project = ListedProject { building: .Some("Bunker"), new: .Some(amount(3)), repair: .None, started: 20, born: 20, id: 1, cells: [.Words(words("Here")), .Words(words("1 / 2")), .Figure(missing_figure("Gone")), .Status(words("Built"), .Positive), .Words(words("Then"))] }
+    let larger = ListedProject { new: .Some(amount(5)), id: 2, ..project.clone() }
+    let elsewhere = ListedProject { building: .Some("Port"), id: 3, ..project.clone() }
+    let listed: Vec<ListedProject> = [project, larger, elsewhere]
+    let .Some(.Table(table)) = projects_detail(listed, "Bunker", false) else { assert false; return }
+    assert [row.key.text.clone() for row in table.rows] == ["20-2", "20-1"] && table.columns.len() == 5 && table.rows[0].cells.len() == 5 && table.rows[0].cells[1] == .Amount(amount(5))
+    assert projects_detail(listed, "Bunker", true) is .None
+}
+
+test "a share is written with a decimal only below ten" {
+    assert percent(0.4249) == "42%" && percent(0.0424) == "4.2%" && percent(0.05) == "5%" && percent(0.0001) == "<1%" && percent(0.0) == "0%"
+    // Halves go to the even number, as Rust prints them.
+    assert percent(0.125) == "12%" && percent(0.375) == "38%"
+}
+
+test "each design of a country falls into the widest gap that the shades before it leave" {
+    assert shade(0) == 0.0 && shade(3) == 0.7
+    let next = shade(5)
+    assert next > 0.5 && next < 0.7
+}
+
+// What was produced.
+/// A country's row, whose production and rocket sites were recorded.
+priv fn put_country(mut answer: facts.kit.Answer, slot: u32) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64() << 32, low: 0 })
+    for column in 0..15u64 { answer.push(column, if column == facts.production.MODEL_FLAGS { .Known(facts.production.WAS_RECORDED | facts.production.HAS_ROCKETS) } else { .Nothing }) }
+    for id in [slot.to_u64(), 0, 0, 0] { answer.ids.push(.Number(id)) }
+}
+/// A design's row. `kind`: one more than the place of its category. `made`: units and IC of what was made new, then of what was converted.
+priv fn put_design(mut answer: facts.kit.Answer, slot: u32, design: u64, token: u32, kind: i64, made: [(i64, Option<i64>); 2]) {
+    answer.keys.push(facts.kit.RowKey { high: (slot.to_u64() << 32) | 1, low: design })
+    let figures: Vec<facts.kit.Figure> = [.Nothing for _ in 0..15u64]
+    figures[facts.production.MODEL_REWORKS] = .Known(1)
+    figures[facts.production.MODEL_FLAGS] = .Known(facts.production.KNOWN_TYPE)
+    figures[facts.production.MODEL_KIND] = .Known(kind)
+    for at in 0..2u64 {
+        let first = 2 + (at + 1) * 3
+        if made[at].0 == 0 { continue }
+        figures[first] = .Known(made[at].0)
+        figures[first + 1] = .Known(0)
+        if made[at].1 is .Some(ic) { figures[first + 2] = .Known(ic * 100_000) }
+    }
+    for column in 0..15u64 { answer.push(column, figures[column]) }
+    for id in [slot.to_u64(), 1, design, token.to_u64()] { answer.ids.push(.Number(id)) }
+}
+priv const NOT_MADE: (i64, Option<i64>) = (0, Option.None)
+/// Two countries with infantry equipment of two types and a tank.
+priv fn some_production() -> Produced {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 50 }, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    put_country(mut answer, 1)
+    put_country(mut answer, 2)
+    put_design(mut answer, 1, 7, 10, 1, [(100, .Some(700)), (4, .Some(20))])
+    put_design(mut answer, 1, 8, 11, 1, [(10, .Some(80)), NOT_MADE])
+    put_design(mut answer, 1, 9, 20, 2, [(1, .Some(100)), NOT_MADE])
+    put_design(mut answer, 2, 6, 10, 1, [(50, .Some(300)), NOT_MADE])
+    let (own, held) = Produced.unnamed(answer, 50)
+    assert held == record.hour.Held.EVER
+    let keys: [str; 3] = ["infantry", "support", "tank"]
+    for at in 0..3u64 { own.kinds[at].key = keys[at].clone(); own.kinds[at].name = words(keys[at]) }
+    own.categories.push(land())
+    own
+}
+priv fn scope_of(produced: Produced) -> ProducedScope { ProducedScope { produced, is_naval: false, reworks: true, by_units: false, countries: .None } }
+
+test "a part that has nearly all of the whole is shown by its own parts" {
+    let produced = some_production()
+    assert produced.countries.len() == 2 && produced.kinds.len() == 3 && produced.designs.len() == 4 && produced.leaves.len() == 5
+    let level = scope_of(produced).level([.Top], widget.core.Kept { opened: [], colours: [] })
+    let land_id = "c:interface_category_land"
+    assert level.opened == .Some(land_id.clone()) && [part.id.clone() for part in level.parts] == ["$land_id/t:infantry", "$land_id/t:support", "c:interface_category_armor"]
+    assert level.parts[0].group == .Some("Infantry") && level.parts[0].steps == [land_id.clone(), "t:infantry"] && level.parts[0].title == .Some("infantry Produced")
+    assert level.rows.len() == 2 && level.rows[0].total == amount(900) && level.rows[0].units == amount(111) && level.rows[0].reworked == amount(20) && level.rows[0].parts == [amount(720), amount(80), amount(100)]
+    assert level.rows[0].main_design == .Some(0) && level.rows[1].parts == [amount(300), amount(0), amount(0)]
+}
+
+test "a type is split by what was made new, and that by the designs of each country" {
+    let produced = some_production()
+    let path: Vec<str> = ["c:interface_category_land", "t:infantry", "p:new"]
+    let way = produced.way(path, TypeRows { of: [] })
+    assert way.failed is .None && way.steps.len() == 4
+    let nodes: Vec<Node> = [step.node for step in way.steps]
+    let scope = scope_of(produced)
+    let of_type = scope.level(nodes.view_of()[..3], widget.core.Kept { opened: [], colours: [] })
+    assert [part.id.clone() for part in of_type.parts] == ["c:interface_category_land/t:infantry/p:new", "c:interface_category_land/t:infantry/p:conversions"] && of_type.opened is .None
+    assert per_unit(of_type.rows[0]) == .Known(value.number.Fixed.parse("7.00") ?? value.number.Fixed.ZERO)
+    let designs = scope.level(nodes, widget.core.Kept { opened: [], colours: [] })
+    assert [part.id.clone() for part in designs.parts] == ["d:7", "d:6"] && designs.parts[1].owner == .Some(1) && designs.rows[1].parts == [amount(0), amount(300)]
+    assert scope.whole(.Top) == amount(1_200) && scope.can_rework(nodes[2])
+}
+
+test "a step that leads nowhere is told by its place, and a type is found by the number of its word" {
+    let produced = some_production()
+    let types = TypeRows { of: [TypeRow { token: 10, key: .Some("infantry"), category: .Some(.Land), art: .None }, TypeRow { token: 12, key: .Some("tank"), category: .Some(.Land), art: .None }] }
+    let gone: Vec<str> = ["c:interface_category_land", "t:tank"]
+    assert produced.way(gone, types).failed == .Some(1)
+    let numbered: Vec<str> = ["token:10"]
+    let way = produced.way(numbered, types)
+    assert way.steps.len() == 3 && way.steps[1].ids.is_empty() && way.steps[2].node == .Kind(0)
+    // The recording counts it in another category than the widget does.
+    assert types.token("tank", .Armor) == .Some(12) && types.exact_token("tank", .Armor) is .None && types.exact_token("infantry", .Land) == .Some(10)
+}
+
+test "a sum of counts is at least what is known of it, with the first reason" {
+    let produced = Produced { countries: [], kinds: [], designs: [], leaves: [], categories: [], whys: ["First", "Second"] }
+    let sum = CountSum.NOTHING
+    assert sum.value(produced, 0, .None) == amount(0)
+    sum.add(0, 2)
+    assert sum.value(produced, 0, .None) == missing_figure("Second")
+    sum.add(5, 0)
+    sum.add(0, 1)
+    assert sum.value(produced, 0, .Some(value.Reason.of("Missed"))) == bounded(value.number.Fixed.integer(5), value.Reason.of("Second"), .AtLeast)
+    let whole = CountSum.NOTHING
+    whole.add(5, 0)
+    assert whole.value(produced, 0, .Some(value.Reason.of("Missed"))) == bounded(value.number.Fixed.integer(5), value.Reason.of("Missed"), .AtLeast)
+}
+
+test "units are only counted for one type, and a period only for all of its IC" {
+    let at_top = greyed("equipment-produced", COUNTING, .Some(COUNT_UNITS), { _ => .None })
+    assert at_top == .Some("One Equipment Type At A Time")
+    let at_type = greyed("equipment-produced", COUNTING, .Some(COUNT_UNITS), { name => if name == DRILL_PATH { .Some("c:interface_category_land/t:infantry") } else { .None } })
+    assert at_type is .None
+    let by_units = greyed("ships-produced", PERIOD, .Some("week"), { name => if name == DRILL_PATH { .Some("t:destroyer") } else if name == COUNTING { .Some("units") } else { .None } })
+    assert by_units == .Some("IC With Refits Only")
+    assert greyed("ships-produced", SPLIT_BARS, .None, { name => if name == DRILL_PATH { .Some("t:destroyer/p:new") } else { .None } }) == .Some(ALWAYS_BY_DESIGN) && greyed("army-size", COUNTING, .Some(COUNT_UNITS), { _ => .None }) is .None
+}

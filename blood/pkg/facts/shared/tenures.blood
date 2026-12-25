@@ -92,6 +92,16 @@ pub struct TenureRows { pub spans: Vec<TenureSpan>, pub tags: Vec<Vec<u8>> }
 /// `tag`: the place in `tags`.
 @derive(Copy, Eq, record.rows.Value)
 pub struct TenureSpan { pub slot: u32, pub tag: u32, pub first: i32, pub last: i32 }
+impl facts.sweep.Lasting for TenureRows {
+    fn name() -> str { "tenures" }
+    fn version() -> u32 { 1 }
+    /// They stand by the hours in which they ended.
+    fn is_sound(found: TenureRows, first: i32, through: i32) -> bool {
+        let ends: Vec<i32> = [span.last for span in found.spans]
+        facts.sweep.in_hours(ends, first, through) && found.spans.view_of().all({ span => span.tag.to_u64() < found.tags.len() && first <= span.first && span.first <= span.last })
+    }
+    fn memory(found: TenureRows) -> u64 { facts.sweep.list_bytes(found.spans) + facts.sweep.texts_bytes(found.tags) }
+}
 
 /// A tag, by its number, that stands for a slot since an hour.
 @derive(Copy, Eq, Ord)

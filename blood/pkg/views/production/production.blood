@@ -1,0 +1,247 @@
+/// How production is shown: what factories and dockyards spend, what was produced, stored and lost, designs, organisations, and the construction
+/// log. The questions of each view stand beside what is made of them, in the files of this folder.
+namespace views.production
+
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum ProductionView {
+    AirEquipmentLossesMosaic, AirEquipmentLossesParts, AirEquipmentLossesRing
+    ConstructionLog
+    ConstructionSpendingMosaic, ConstructionSpendingParts, ConstructionSpendingRing
+    DesignComparison
+    DockyardSpendingMonths, DockyardSpendingMosaic, DockyardSpendingParts, DockyardSpendingRing
+    EquipmentDesigns
+    EquipmentLossesMosaic, EquipmentLossesParts, EquipmentLossesRing
+    EquipmentProducedCountry, EquipmentProducedLines, EquipmentProducedMix, EquipmentProducedRace, EquipmentProducedRing, EquipmentProducedTable
+    /// `equipment-stockpile/bars` is a table.
+    EquipmentStockpileBars
+    EquipmentStockpileTime
+    IndustrialOrganisations
+    MilitaryFactorySpendingMonths, MilitaryFactorySpendingMosaic, MilitaryFactorySpendingParts, MilitaryFactorySpendingRing
+    NavalEquipmentLossesMosaic, NavalEquipmentLossesParts, NavalEquipmentLossesRing
+    ProductionLines
+    ShipDesigns
+    ShipsProducedCountry, ShipsProducedLines, ShipsProducedMix, ShipsProducedRace, ShipsProducedTable
+}
+pub const PRODUCTION_VIEWS: [ProductionView; 39] = [
+    .AirEquipmentLossesMosaic, .AirEquipmentLossesParts, .AirEquipmentLossesRing, .ConstructionLog, .ConstructionSpendingMosaic, .ConstructionSpendingParts, .ConstructionSpendingRing, .DesignComparison
+    .DockyardSpendingMonths, .DockyardSpendingMosaic, .DockyardSpendingParts, .DockyardSpendingRing, .EquipmentDesigns, .EquipmentLossesMosaic, .EquipmentLossesParts, .EquipmentLossesRing
+    .EquipmentProducedCountry, .EquipmentProducedLines, .EquipmentProducedMix, .EquipmentProducedRace, .EquipmentProducedRing, .EquipmentProducedTable, .EquipmentStockpileBars, .EquipmentStockpileTime
+    .IndustrialOrganisations, .MilitaryFactorySpendingMonths, .MilitaryFactorySpendingMosaic, .MilitaryFactorySpendingParts, .MilitaryFactorySpendingRing
+    .NavalEquipmentLossesMosaic, .NavalEquipmentLossesParts, .NavalEquipmentLossesRing, .ProductionLines, .ShipDesigns
+    .ShipsProducedCountry, .ShipsProducedLines, .ShipsProducedMix, .ShipsProducedRace, .ShipsProducedTable
+]
+
+// What others call by name.
+
+/// The windows that rows of this family open, and what stands before the number of their subject.
+pub const DESIGNER_DETAIL: str = "game:equipment-designer"
+pub const DESIGN_SUBJECT: str = "design:"
+pub const ORGANISATION_DETAIL: str = "game:industrial-organisation"
+pub const ORGANISATION_SUBJECT: str = "mio:"
+/// `design_subject("GER#1/77309411334")` is `design:77309411334`. Nothing for a key without a number.
+pub fn design_subject(key: str) -> Option<str> { if facts.production.organisation_in(key) is .Some(design) { .Some("$DESIGN_SUBJECT$design") } else { .None } }
+/// `organisation_subject("GER#1/4294967311")` is `mio:4294967311`.
+pub fn organisation_subject(key: str) -> Option<str> { if facts.production.organisation_in(key) is .Some(own) { .Some("$ORGANISATION_SUBJECT$own") } else { .None } }
+/// The option of `design-comparison` in which designs are collected from other tables.
+pub const COMPARED_DESIGNS: str = "designs"
+/// Where `greyed` finds the ids of the place that a widget was opened at, one behind the other with `/` between them.
+pub const DRILL_PATH: str = "@path"
+/// Whether the bars of these widgets have the option that splits them.
+pub fn has_split(kind: str) -> bool { kind == EQUIPMENT_MAKER.kind || kind == SHIP_MAKER.kind }
+/// Why an option, or one choice of it, cannot be taken now, in the words of the menu, or nothing. `chosen`: what another option holds, by its
+/// name, a toggle `on` or `off`. `greyed("equipment-produced", "count", .Some("units"), chosen)` is `One Equipment Type At A Time` as long as no
+/// type is opened. For a menu that is open, not for every frame.
+pub fn greyed(kind: str, option: str, choice: Option<str>, chosen: str -> Option<str>) -> Option<str> {
+    if kind == EQUIPMENT_MAKER.kind { return produced_greyed(EQUIPMENT_MAKER, option, choice, chosen) }
+    if kind == SHIP_MAKER.kind { produced_greyed(SHIP_MAKER, option, choice, chosen) } else { .None }
+}
+
+// The options.
+
+priv fn toggle(name: str, label: str, default: bool) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Toggle { default } } }
+priv fn choice(name: str, label: str, choices: [(str, str)], default: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: own_choices(choices), default: default.clone() } } }
+priv fn measure(name: str, choices: [(str, str)], default: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: own_choices(choices), default: default.clone() } } }
+priv fn own_choices(choices: [(str, str)]) -> Vec<(str, str)> { [(own.0.clone(), own.1.clone()) for own in choices] }
+priv fn joined_offers(move first: Vec<views.shared.Offer>, move more: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> {
+    let all = move first
+    for own in move more { all.push(move own) }
+    all
+}
+/// `both`: the words for land and air together.
+priv fn branch_option(both: str) -> views.shared.Offer { measure(BRANCH, [(BOTH_BRANCHES, both.clone()), (LAND_BRANCH, "Land"), (AIR_BRANCH, "Air")], BOTH_BRANCHES) }
+priv fn count_option(units: str) -> views.shared.Offer { choice(COUNTING, "Count", [(COUNT_IC, "IC"), (COUNT_UNITS, units.clone())], COUNT_IC) }
+/// What every breakdown offers behind its own options, by its form.
+priv fn form_options(form: widget.breakdown.Form) -> Vec<views.shared.Offer> {
+    match form {
+        .Parts => [views.shared.labels_on_bar_option()]
+        .Ring => [views.shared.labels_on_ring_option(), views.shared.show_legend_option(), views.shared.hidden_option()]
+        .Mosaic => [views.shared.legend_option(), views.shared.hidden_option()]
+    }
+}
+priv fn month_options() -> Vec<views.shared.Offer> { [views.shared.window_option(views.shared.WHOLE_TIME), views.shared.month_columns_option(), views.shared.month_axis_option(), views.shared.legend_option(), views.shared.hidden_option()] }
+priv fn country_shown_options() -> Vec<views.shared.Offer> { [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()] }
+/// The options that all widgets of what was produced begin with. `one_type`: also a single type.
+priv fn produced_options(maker: Maker, one_type: bool) -> Vec<views.shared.Offer> {
+    let own: Vec<views.shared.Offer> = [count_option(maker.unit), toggle(maker.reworks, maker.reworks_label, true)]
+    if one_type { own.push(one_type_option(maker)) }
+    own.push(choice(PERIOD, "Period", [("day", "Per Day"), ("week", "Per Week"), ("month", "Per Month"), (WHOLE_PERIOD, "Since Recording Start")], WHOLE_PERIOD))
+    own
+}
+priv fn one_type_option(maker: Maker) -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .ProducedTypes { refits: true }, key: "token", label: "name", art: .Some("art"), group: .Some("category"), choose: maker.choose.clone(), find: maker.find.clone(), unset: .Choose }
+    views.shared.Offer { name: ONE_KIND.clone(), label: if maker.is_naval { "Ship Type" } else { "Equipment Type" }, kind: .Row(Box.new(choices)) }
+}
+
+// What each view says of itself.
+
+/// `prompt`: what a widget says while no country is chosen.
+priv fn sheet_of(kind: str, view: str, title: str, label: str, family: views.shared.Family, move offers: Vec<views.shared.Offer>, prompt: str) -> views.shared.Sheet {
+    let asks: Option<views.shared.Prompt> = if prompt.is_empty() { .None } else { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: prompt.clone() }) }
+    views.shared.Sheet { kind: kind.clone(), view: view.clone(), title: title.clone(), label: label.clone(), family, offers, prompt: asks }
+}
+/// A breakdown in one of its three forms. `own`: its options behind the country, `last`: those behind the options of its form.
+priv fn form_sheet(kind: str, title: str, form: widget.breakdown.Form, move own: Vec<views.shared.Offer>, move last: Vec<views.shared.Offer>, prompt: str) -> views.shared.Sheet {
+    let offers = joined_offers(joined_offers(joined_offers([views.shared.country_option()], own), form_options(form)), last)
+    sheet_of(kind, form.name(), title, match form { .Parts => "Parts", .Ring => "Ring", .Mosaic => "Mosaic" }, .Breakdown, offers, prompt)
+}
+priv fn factory_sheet(form: widget.breakdown.Form) -> views.shared.Sheet { form_sheet("military-factory-spending", FACTORY_TITLE, form, [branch_option("All"), toggle(COUNTED, "Count Conversions", true), views.shared.ic_decimals_option()], [views.shared.since_option()], FACTORY_CHOOSE) }
+priv fn dockyard_sheet(form: widget.breakdown.Form) -> views.shared.Sheet { form_sheet("dockyard-spending", DOCKYARD_TITLE, form, [toggle(COUNTED, "Count Refits", true), views.shared.ic_decimals_option()], [views.shared.since_option()], DOCKYARD_CHOOSE) }
+priv fn civilian_sheet(form: widget.breakdown.Form) -> views.shared.Sheet { form_sheet("construction-spending", CIVILIAN_TITLE, form, [views.shared.ic_decimals_option()], [], CIVILIAN_CHOOSE) }
+priv fn split_by_option() -> views.shared.Offer { choice(SPLIT_BY, "Split By", [(SPLIT_BY_BRANCH, "Equipment"), (SPLIT_BY_CAUSE, "Cause")], SPLIT_BY_BRANCH) }
+priv fn losses_sheet(form: widget.breakdown.Form) -> views.shared.Sheet {
+    let source = choice(LAND_SOURCE, "Land Losses", [(SOURCE_DESTRUCTION, "Every Destruction"), (SOURCE_COMBAT_LOG, "Game's Combat Log")], SOURCE_DESTRUCTION).shown(views.shared.one_of(BRANCH, [BOTH_BRANCHES, LAND_BRANCH]))
+    form_sheet("equipment-losses", "Equipment Losses", form, [branch_option("Land & Air"), count_option("Units"), split_by_option(), source], [], LOSSES_CHOOSE)
+}
+priv fn branch_losses_sheet(kind: str, title: str, form: widget.breakdown.Form) -> views.shared.Sheet { form_sheet(kind, title, form, [split_by_option()], [], LOSSES_CHOOSE) }
+priv fn produced_sheet(maker: Maker, view: str) -> views.shared.Sheet {
+    let first = joined_offers(produced_options(maker, view == "lines"), if view == "race" { [toggle(SPLIT_BARS, "Split Bars", true)] } else { [] })
+    let all = joined_offers(first, country_shown_options())
+    match view {
+        "race" => sheet_of(maker.kind, view, maker.title, "Race", .Bars, joined_offers(all, [views.shared.legend_option().shown(views.shared.on(SPLIT_BARS)), views.shared.hidden_option()]), "")
+        "mix" => sheet_of(maker.kind, view, maker.title, "Mix", .Bars, joined_offers(joined_offers(all, views.shared.mix_options()), [views.shared.legend_option(), views.shared.hidden_option()]), "")
+        "lines" => sheet_of(maker.kind, view, maker.title, "Lines", .Chart, joined_offers(joined_offers(all, views.shared.line_chart_options()), [views.shared.legend_option(), views.shared.hidden_option()]), "")
+        _ => sheet_of(maker.kind, view, maker.title, "Table", .Table, all, "")
+    }
+}
+priv fn stock_measure_option() -> views.shared.Offer { measure(STOCK_MEASURE, [(IN_STOCK, STORED_LABEL), (OF_NEED, OF_NEED_LABEL)], IN_STOCK) }
+priv fn construction_log_offers() -> Vec<views.shared.Offer> {
+    [
+        views.shared.country_option(), building_types_option()
+        choice(PROJECT_KINDS, "Projects", [(EVERY_PROJECT, "New And Repairs"), (NEW_PROJECTS, "New Buildings"), (REPAIR_PROJECTS, "Repairs")], EVERY_PROJECT)
+        toggle(QUEUED, "In The Queue Only", false), project_sort_option(), views.shared.reversed_option(), toggle(ARTWORK, "Game Artwork", true)
+    ]
+}
+/// Made for each view once, when the list of all views is put together.
+pub fn ProductionView.sheet(view: ProductionView) -> views.shared.Sheet {
+    let country = views.shared.country_option()
+    match view {
+        .AirEquipmentLossesMosaic => branch_losses_sheet("air-equipment-losses", "Air Equipment Losses", .Mosaic)
+        .AirEquipmentLossesParts => branch_losses_sheet("air-equipment-losses", "Air Equipment Losses", .Parts)
+        .AirEquipmentLossesRing => branch_losses_sheet("air-equipment-losses", "Air Equipment Losses", .Ring)
+        .ConstructionLog => sheet_of("construction-log", "default", "Construction Log", "Table", .Table, construction_log_offers(), "")
+        .ConstructionSpendingMosaic => civilian_sheet(.Mosaic)
+        .ConstructionSpendingParts => civilian_sheet(.Parts)
+        .ConstructionSpendingRing => civilian_sheet(.Ring)
+        .DesignComparison => views.shared.Sheet { prompt: .Some(views.shared.Prompt { option: COMPARED_DESIGNS.clone(), words: CHOOSE_DESIGNS.clone() }), ..sheet_of(COMPARISON_KIND, "default", "Design Comparison", "Table", .Table, [country, compared_designs_option()], "") }
+        .DockyardSpendingMonths => sheet_of("dockyard-spending", "months", DOCKYARD_TITLE, "Over Time", .Chart, joined_offers([country], month_options()), DOCKYARD_MONTHS_CHOOSE)
+        .DockyardSpendingMosaic => dockyard_sheet(.Mosaic)
+        .DockyardSpendingParts => dockyard_sheet(.Parts)
+        .DockyardSpendingRing => dockyard_sheet(.Ring)
+        .EquipmentDesigns => sheet_of("equipment-designs", "default", "Equipment Designs", "Table", .Table, [country, toggle(SHOW_ALL, "Show All Equipment", false)], DESIGNS_CHOOSE)
+        .EquipmentLossesMosaic => losses_sheet(.Mosaic)
+        .EquipmentLossesParts => losses_sheet(.Parts)
+        .EquipmentLossesRing => losses_sheet(.Ring)
+        .EquipmentProducedCountry => sheet_of(EQUIPMENT_MAKER.kind, "country", EQUIPMENT_MAKER.title, "One Country", .Table, [country, branch_option("All")], PRODUCED_CHOOSE)
+        .EquipmentProducedLines => produced_sheet(EQUIPMENT_MAKER, "lines")
+        .EquipmentProducedMix => produced_sheet(EQUIPMENT_MAKER, "mix")
+        .EquipmentProducedRace => produced_sheet(EQUIPMENT_MAKER, "race")
+        .EquipmentProducedRing => form_sheet(EQUIPMENT_MAKER.kind, EQUIPMENT_MAKER.title, .Ring, [branch_option("All")], [], PRODUCED_CHOOSE)
+        .EquipmentProducedTable => produced_sheet(EQUIPMENT_MAKER, "table")
+        .EquipmentStockpileBars => sheet_of("equipment-stockpile", "bars", "Equipment Stockpile", "Table", .Table, [country], STOCKPILE_CHOOSE)
+        .EquipmentStockpileTime => sheet_of("equipment-stockpile", "time", "Equipment Stockpile", "Over Time", .Chart, [country, stock_measure_option(), views.shared.end_labels_option(), views.shared.legend_option(), views.shared.hidden_option()], STOCKPILE_CHOOSE)
+        .IndustrialOrganisations => sheet_of("industrial-organisations", "default", "Industrial Organisations", "Table", .Table, [country], ORGANISATIONS_CHOOSE)
+        .MilitaryFactorySpendingMonths => sheet_of("military-factory-spending", "months", FACTORY_TITLE, "Over Time", .Chart, joined_offers([country, branch_option("All")], month_options()), FACTORY_MONTHS_CHOOSE)
+        .MilitaryFactorySpendingMosaic => factory_sheet(.Mosaic)
+        .MilitaryFactorySpendingParts => factory_sheet(.Parts)
+        .MilitaryFactorySpendingRing => factory_sheet(.Ring)
+        .NavalEquipmentLossesMosaic => branch_losses_sheet("naval-equipment-losses", "Naval Equipment Losses", .Mosaic)
+        .NavalEquipmentLossesParts => branch_losses_sheet("naval-equipment-losses", "Naval Equipment Losses", .Parts)
+        .NavalEquipmentLossesRing => branch_losses_sheet("naval-equipment-losses", "Naval Equipment Losses", .Ring)
+        .ProductionLines => sheet_of("production-lines", "default", "Production Lines", "Table", .Table, [country, toggle(EFFICIENCY_BAR, "Efficiency As Bar", true)], LINES_CHOOSE)
+        .ShipDesigns => sheet_of("ship-designs", "default", "Ship Designs", "Table", .Table, [country, toggle(SHOW_ALL, "Show All Ships", true)], DESIGNS_CHOOSE)
+        .ShipsProducedCountry => sheet_of(SHIP_MAKER.kind, "country", SHIP_MAKER.title, "One Country", .Table, [country], PRODUCED_CHOOSE)
+        .ShipsProducedLines => produced_sheet(SHIP_MAKER, "lines")
+        .ShipsProducedMix => produced_sheet(SHIP_MAKER, "mix")
+        .ShipsProducedRace => produced_sheet(SHIP_MAKER, "race")
+        .ShipsProducedTable => produced_sheet(SHIP_MAKER, "table")
+    }
+}
+
+/// Asked again when an option, a country or the room of the widget changes, not in a frame.
+pub fn ProductionView.ask(view: ProductionView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .AirEquipmentLossesMosaic | .AirEquipmentLossesParts | .AirEquipmentLossesRing | .EquipmentLossesMosaic | .EquipmentLossesParts | .EquipmentLossesRing => ask_losses(options, on, mut asks)
+        .NavalEquipmentLossesMosaic | .NavalEquipmentLossesParts | .NavalEquipmentLossesRing => ask_losses(options, on, mut asks)
+        .ConstructionLog => ask_construction_log(options, on, mut asks)
+        .ConstructionSpendingMosaic | .ConstructionSpendingParts | .ConstructionSpendingRing => ask_civilian(options, on, mut asks)
+        .DesignComparison => ask_comparison(options, on, mut asks)
+        .DockyardSpendingMonths => ask_dockyard_months(options, on, mut asks)
+        .DockyardSpendingMosaic | .DockyardSpendingParts | .DockyardSpendingRing => ask_dockyard_spending(options, on, mut asks)
+        .EquipmentDesigns | .ShipDesigns => ask_designs(options, on, mut asks)
+        .EquipmentProducedCountry | .EquipmentProducedRing | .ShipsProducedCountry => ask_produced_country(options, on, mut asks)
+        .EquipmentProducedLines => ask_produced_lines(options, on, EQUIPMENT_MAKER, mut asks)
+        .EquipmentProducedMix | .EquipmentProducedRace | .EquipmentProducedTable => ask_produced(options, EQUIPMENT_MAKER, mut asks)
+        .EquipmentStockpileBars => ask_stockpile(options, on, mut asks)
+        .EquipmentStockpileTime => ask_stockpile_time(options, on, mut asks)
+        .IndustrialOrganisations => ask_organisations(options, on, mut asks)
+        .MilitaryFactorySpendingMonths => ask_factory_months(options, on, mut asks)
+        .MilitaryFactorySpendingMosaic | .MilitaryFactorySpendingParts | .MilitaryFactorySpendingRing => ask_factory_spending(options, on, mut asks)
+        .ProductionLines => ask_lines(options, on, mut asks)
+        .ShipsProducedLines => ask_produced_lines(options, on, SHIP_MAKER, mut asks)
+        .ShipsProducedMix | .ShipsProducedRace | .ShipsProducedTable => ask_produced(options, SHIP_MAKER, mut asks)
+    }
+}
+/// The picture out of the answers. It is only called when an answer, a name or an option is another one than the last time.
+pub fn ProductionView.make(view: ProductionView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .AirEquipmentLossesMosaic => .Breakdown(Box.new(equipment_losses(options, on, .Mosaic, .Air, "Air Equipment Losses", mut work)?))
+        .AirEquipmentLossesParts => .Breakdown(Box.new(equipment_losses(options, on, .Parts, .Air, "Air Equipment Losses", mut work)?))
+        .AirEquipmentLossesRing => .Breakdown(Box.new(equipment_losses(options, on, .Ring, .Air, "Air Equipment Losses", mut work)?))
+        .ConstructionLog => .Table(Box.new(construction_log(options, on, mut work)?))
+        .ConstructionSpendingMosaic => .Breakdown(Box.new(civilian_spending(options, on, .Mosaic, mut work)?))
+        .ConstructionSpendingParts => .Breakdown(Box.new(civilian_spending(options, on, .Parts, mut work)?))
+        .ConstructionSpendingRing => .Breakdown(Box.new(civilian_spending(options, on, .Ring, mut work)?))
+        .DesignComparison => .Table(Box.new(design_comparison(options, on, mut work)?))
+        .DockyardSpendingMonths => .Chart(Box.new(dockyard_months(options, on, mut work)?))
+        .DockyardSpendingMosaic => .Breakdown(Box.new(dockyard_spending(options, on, .Mosaic, mut work)?))
+        .DockyardSpendingParts => .Breakdown(Box.new(dockyard_spending(options, on, .Parts, mut work)?))
+        .DockyardSpendingRing => .Breakdown(Box.new(dockyard_spending(options, on, .Ring, mut work)?))
+        .EquipmentDesigns => .Table(Box.new(design_list(options, on, false, mut work)?))
+        .EquipmentLossesMosaic => .Breakdown(Box.new(equipment_losses(options, on, .Mosaic, lost_branch(options), "Equipment Losses", mut work)?))
+        .EquipmentLossesParts => .Breakdown(Box.new(equipment_losses(options, on, .Parts, lost_branch(options), "Equipment Losses", mut work)?))
+        .EquipmentLossesRing => .Breakdown(Box.new(equipment_losses(options, on, .Ring, lost_branch(options), "Equipment Losses", mut work)?))
+        .EquipmentProducedCountry => .Table(Box.new(produced_of_country(options, on, false, mut work)?))
+        .EquipmentProducedLines => .Chart(Box.new(produced_lines(options, on, EQUIPMENT_MAKER, mut work)?))
+        .EquipmentProducedMix => .Bars(Box.new(produced_bars(options, on, EQUIPMENT_MAKER, true, mut work)?))
+        .EquipmentProducedRace => .Bars(Box.new(produced_bars(options, on, EQUIPMENT_MAKER, false, mut work)?))
+        .EquipmentProducedRing => .Breakdown(Box.new(produced_ring(options, on, mut work)?))
+        .EquipmentProducedTable => .Table(Box.new(produced_table(options, on, EQUIPMENT_MAKER, mut work)?))
+        .EquipmentStockpileBars => .Table(Box.new(stockpile_table(options, on, mut work)?))
+        .EquipmentStockpileTime => .Chart(Box.new(stockpile_time(options, on, mut work)?))
+        .IndustrialOrganisations => .Table(Box.new(industrial_organisations(options, on, mut work)?))
+        .MilitaryFactorySpendingMonths => .Chart(Box.new(factory_months(options, on, mut work)?))
+        .MilitaryFactorySpendingMosaic => .Breakdown(Box.new(factory_spending(options, on, .Mosaic, mut work)?))
+        .MilitaryFactorySpendingParts => .Breakdown(Box.new(factory_spending(options, on, .Parts, mut work)?))
+        .MilitaryFactorySpendingRing => .Breakdown(Box.new(factory_spending(options, on, .Ring, mut work)?))
+        .NavalEquipmentLossesMosaic => .Breakdown(Box.new(equipment_losses(options, on, .Mosaic, .Naval, "Naval Equipment Losses", mut work)?))
+        .NavalEquipmentLossesParts => .Breakdown(Box.new(equipment_losses(options, on, .Parts, .Naval, "Naval Equipment Losses", mut work)?))
+        .NavalEquipmentLossesRing => .Breakdown(Box.new(equipment_losses(options, on, .Ring, .Naval, "Naval Equipment Losses", mut work)?))
+        .ProductionLines => .Table(Box.new(production_lines(options, on, mut work)?))
+        .ShipDesigns => .Table(Box.new(design_list(options, on, true, mut work)?))
+        .ShipsProducedCountry => .Table(Box.new(produced_of_country(options, on, true, mut work)?))
+        .ShipsProducedLines => .Chart(Box.new(produced_lines(options, on, SHIP_MAKER, mut work)?))
+        .ShipsProducedMix => .Bars(Box.new(produced_bars(options, on, SHIP_MAKER, true, mut work)?))
+        .ShipsProducedRace => .Bars(Box.new(produced_bars(options, on, SHIP_MAKER, false, mut work)?))
+        .ShipsProducedTable => .Table(Box.new(produced_table(options, on, SHIP_MAKER, mut work)?))
+    }
+}

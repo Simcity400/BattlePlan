@@ -39,9 +39,12 @@ priv fn Definitions.holds(own: Definitions, world: script.triggers.World) -> boo
 fn Telling.definition_place(telling: Telling, mut w: Work, name: str) -> Option<u64> fails { content.Refused } {
     telling.whole(mut w, .ModifierDefinitions)?
     telling.whole(mut w, .LexicalTokens)?
-    let world = telling.texts.given.world
-    let known = if lent(w.definitions) is .Some(own) { own.holds(world) } else { false }
-    if !known { w.definitions = .Some(Definitions.of(world)) }
+    if !w.defined {
+        let world = telling.texts.given.world
+        let known = if lent(w.definitions) is .Some(own) { own.holds(world) } else { false }
+        if !known { w.definitions = .Some(Definitions.of(world)) }
+        w.defined = true
+    }
     if lent(w.definitions) is .Some(own) { own.places.get_cloned(content.parser.lower(name)) } else { .None }
 }
 fn Telling.definition(telling: Telling, mut w: Work, name: str) -> Option<view record.tables.domains.politics.ModifierDefinitionRow> from { telling } fails { content.Refused } {
@@ -132,7 +135,7 @@ fn word_field(fields: [content.parser.Item], name: str) -> str fails { content.R
 fn Telling.static_modifier(telling: Telling, mut w: Work, token: str) -> (Option<str>, content.script.modifiers.Modifiers) fails { content.Refused } {
     telling.proven(mut w, "static modifiers", token)?
     let statics = telling.texts.content.statics
-    let .Some(all) = lent(statics.value) else { fail refused(statics.why.clone() ?? NOT_YET) }
+    let .Some(all) = lent(statics.value) else { fail unread(statics.why) }
     let found = all.get(telling.texts.given.words, token)?
     if found.0 is .None { telling.proven_absent(mut w, "static modifiers")? }
     found
@@ -212,8 +215,9 @@ fn Telling.dynamic_modifier(telling: Telling, mut w: Work, item: content.parser.
 }
 
 fn Telling.province_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let listed = block_field(children(item), "static_modifiers")
     let tokens: Vec<[u8]> = []
-    if field(children(item), "static_modifiers") is .Some(own) { for one in children(own) { if one.value.scalar() is .Some(token) { tokens.push(token) } } }
+    for at in 0..listed.len() { if listed[at].value.scalar() is .Some(token) { tokens.push(token) } }
     let list = ""
     for at in 0..tokens.len() {
         let (key, modifiers) = telling.static_modifier(mut w, utf8(content.parser.c_string(tokens[at]), "province modifier is not UTF-8")?)?
@@ -227,7 +231,7 @@ fn Telling.province_modifier(telling: Telling, mut w: Work, item: content.parser
 }
 
 fn Telling.state_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let modifiers = content.script.modifiers.values(if field(children(item), "modifier") is .Some(own) { children(own) } else { [] })
+    let modifiers = content.script.modifiers.values(block_field(children(item), "modifier"))
     telling.whole(mut w, .ModifierDefinitions)?
     telling.whole(mut w, .LexicalTokens)?
     let text = ""

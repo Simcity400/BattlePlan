@@ -5,7 +5,8 @@
 TREE: a worktree of the Rust app at the reference commit; it gets the files as examples of replay-live, and two functions of
 replay::campaign that only the crate itself could call become public. OUT gets r6_spool.exe:
 
-    r6_spool.exe hours RECORDING FOLDER SEED HOURS    hands recorded hours over as a collector does: FOLDER/given, and the spool and journal in FOLDER/rust
+    r6_spool.exe hours RECORDING FOLDER SEED HOURS    hands recorded hours over as a collector does: FOLDER/given, and the spool and journal in FOLDER/rust.
+                                                      With `map` behind it, as a collector does that records for the map alone
     r6_spool.exe damaged FOLDER SEED COUNT            reads them cut off and damaged: FOLDER/cases and FOLDER/damaged.rust
     r6_spool.exe resealed FOLDER SEED COUNT           the same with a wrong byte whose sum is right, and every table of every frame: FOLDER/sealed, FOLDER/sealed.rust
     r6_spool.exe reordered FOLDER SEED COUNT          spools with records that are lost, twice there or in another order: FOLDER/order, FOLDER/order.rust
@@ -18,6 +19,8 @@ and r6_session.exe:
     r6_session.exe told RECORDING OUT                 what a recording says beside its hours, and OUT.state, the recorder's entry
     r6_session.exe facts RECORDING FILE OUT           the pack of game facts in a session's file, if it is of the recording's content
     r6_session.exe hold FILE GO                       opens a recording as its writer until there is a file GO; GO.said and GO.place tell of it
+    r6_session.exe still FILE OUT                     whether somebody still records into it
+    r6_session.exe shapes OUT                         what the recorder's store is told of every table
     r6_session.exe spool FOLDER OUT                   the history that a spool tells
     r6_session.exe damaged RECORDING FOLDER SEED COUNT    the same of damaged copies: FOLDER/cases and FOLDER/damaged.rust
     r6_session.exe commands FOLDER SEED COUNT         made-up players' commands: FOLDER/given and FOLDER/orders.rust

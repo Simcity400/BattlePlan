@@ -109,7 +109,7 @@ fn Telling.inside_or_refused(telling: Telling, mut w: Work, item: content.parser
 /// The effects inside, for as long as `chosen` lasts.
 fn Inside.items(inside: Inside, item: content.parser.Item) -> [content.parser.Item] from { inside, item } {
     if inside is .Chosen(chosen) { return chosen.view_of() }
-    if inside is .All { children(item) } else { [] }
+    if inside is .All { children(item) } else { NO_ITEMS }
 }
 
 /// Whom `every_..` and `random_..` go through.

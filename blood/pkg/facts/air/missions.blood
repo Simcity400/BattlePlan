@@ -1,0 +1,185 @@
+/// What air wings do and where: `air.missions`, `air.region-wings`, `air.theatres` and `air.theatre-regions`. All need their hour alone.
+namespace facts.air
+
+/// How many kinds of mission the game has.
+pub const MISSIONS: u64 = 18
+/// The places of the figures of `air.missions`: the wings, then the aircraft on each mission.
+pub const MISSION_WINGS: u64 = 0
+pub const FIRST_MISSION: u64 = 1
+
+const WINGS_ON_MISSIONS: facts.kit.Field = facts.kit.AIR_MISSION_COUNTS.field("wings")
+const ON_MISSION: [facts.kit.Field; 18] = [
+    facts.kit.AIR_MISSION_COUNTS.field("mission_0"), facts.kit.AIR_MISSION_COUNTS.field("mission_1"), facts.kit.AIR_MISSION_COUNTS.field("mission_2"), facts.kit.AIR_MISSION_COUNTS.field("mission_3")
+    facts.kit.AIR_MISSION_COUNTS.field("mission_4"), facts.kit.AIR_MISSION_COUNTS.field("mission_5"), facts.kit.AIR_MISSION_COUNTS.field("mission_6"), facts.kit.AIR_MISSION_COUNTS.field("mission_7")
+    facts.kit.AIR_MISSION_COUNTS.field("mission_8"), facts.kit.AIR_MISSION_COUNTS.field("mission_9"), facts.kit.AIR_MISSION_COUNTS.field("mission_10"), facts.kit.AIR_MISSION_COUNTS.field("mission_11")
+    facts.kit.AIR_MISSION_COUNTS.field("mission_12"), facts.kit.AIR_MISSION_COUNTS.field("mission_13"), facts.kit.AIR_MISSION_COUNTS.field("mission_14"), facts.kit.AIR_MISSION_COUNTS.field("mission_15")
+    facts.kit.AIR_MISSION_COUNTS.field("mission_16"), facts.kit.AIR_MISSION_COUNTS.field("mission_17")
+]
+const MISSION_KEYS: [str; 18] = [
+    "AIRWING_MISSION_TYPE_AIR_SUPERIORITY"
+    "AIRWING_MISSION_TYPE_CAS"
+    "AIRWING_MISSION_TYPE_INTERCEPTION"
+    "AIRWING_MISSION_TYPE_STRATEGIC_BOMBER"
+    "AIRWING_MISSION_TYPE_NAVAL_BOMBER"
+    "AIRWING_MISSION_TYPE_DROP_NUKE"
+    "AIRWING_MISSION_TYPE_PARADROP"
+    "AIRWING_MISSION_TYPE_NAVAL_KAMIKAZE"
+    "AIRWING_MISSION_TYPE_PORT_STRIKE"
+    "AIRWING_MISSION_TYPE_ATTACK_LOGISTICS"
+    "AIRWING_MISSION_TYPE_AIR_SUPPLY"
+    "AIRWING_MISSION_TYPE_TRAINING"
+    "AIRWING_MISSION_TYPE_NAVAL_MINE_PLANTING"
+    "AIRWING_MISSION_TYPE_NAVAL_MINE_SWEEPING"
+    "AIRWING_MISSION_TYPE_RECON"
+    "AIRWING_MISSION_TYPE_NAVAL_PATROL"
+    "AIRWING_MISSION_TYPE_BARRAGE"
+    "AIRWING_MISSION_TYPE_SAM"
+]
+const MISSION_DECIMALS: [u8; 19] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const WINGS_MISSING: str = "Wing count was not recorded at this hour"
+const MISSIONS_UNPLACED: str = "Some air mission counts could not be placed on a country because who holds a tag is not known at this hour"
+
+pub fn missions_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in ON_MISSION]
+    fields.push(WINGS_ON_MISSIONS)
+    fields
+}
+pub fn missions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_behind_countries(tables, facts.kit.AIR_MISSION_COUNTS, "Air missions are") }
+/// A row for each country and strategic region with wings: the slot above, the region below in the key.
+///
+///     answer.figure(facts.air.FIRST_MISSION + 3, row)       // aircraft on the fourth mission
+///
+/// In a frame: one pass over `AirMissionCounts` with its 19 columns. A page of one country asks with `Which.countries`.
+pub fn missions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if missions_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, MISSION_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, MISSION_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_MISSION_COUNTS)
+    let countries = country_slots(desk)
+    let unplaced: u32 = 0
+    let missing: u16 = 0
+    for row in table.rows() {
+        let key = table.key(row).low
+        let slot = (key >> 32).to_u32()
+        if !has_slot(countries, slot) { unplaced += 1; continue }
+        if !which.takes_country(slot) { continue }
+        let area = key & 0xffff_ffff
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: area })
+        answer.ids.push(.Number(area))
+        push_number(mut answer, MISSION_WINGS, table.number(WINGS_ON_MISSIONS, row), WINGS_MISSING, mut missing)
+        // A mission without a count is one that no wing flies.
+        for mission in 0..MISSIONS { answer.push_said(FIRST_MISSION + mission, table.number(ON_MISSION[mission], row) ?? 0, 0) }
+    }
+    say_unplaced(mut answer, unplaced, MISSIONS_UNPLACED, desk.holding())
+    answer
+}
+/// One text: the region's name.
+pub fn mission_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { region_names(answer, rows) }
+/// `GER#1/16`
+pub fn mission_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { "${facts.shared.country_key(holding, key.high.to_u32())}/${key.low}" }
+/// What a mission is called in the game's texts, or "Air Mission 4". It heads the mission's column.
+pub fn mission_label(mission: u64) -> str needs { facts.kit.Content } {
+    let named: Option<str> = if mission < MISSIONS { heading(MISSION_KEYS[mission]) } else { .None }
+    if named is .Some(text) && !game.text.trim(text).is_empty() { text } else { "Air Mission ${mission + 1}" }
+}
+
+/// The place of the figure of `air.region-wings`.
+pub const REGION_WINGS: u64 = 0
+const WINGS_THERE: facts.kit.Field = facts.kit.AIR_REGION_WINGS.field("wings")
+pub fn region_wings_reads() -> Vec<facts.kit.Field> { [WINGS_THERE] }
+pub fn region_wings_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_alone(tables, facts.kit.AIR_REGION_WINGS, "Air wings by region are") }
+/// Strategic regions with wings on a mission, by number. In a frame: one pass over `AirRegionWings`, a row for each such region.
+pub fn region_wings(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if region_wings_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [0], why) }
+    let answer = facts.kit.Answer.new(at, [0])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_REGION_WINGS)
+    let missing: u16 = 0
+    for row in table.rows() {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: table.key(row).low & 0xffff_ffff })
+        answer.ids.push(.Nothing)
+        push_number(mut answer, REGION_WINGS, table.number(WINGS_THERE, row), "The air wing count of this region was not recorded at this hour", mut missing)
+    }
+    answer
+}
+
+const THEATRE_NAME: facts.kit.Field = facts.kit.AIR_THEATRES.field("name")
+const THEATRE_UNNAMED: str = "The air theatre's name is not recorded"
+pub fn theatres_reads() -> Vec<facts.kit.Field> { [THEATRE_NAME] }
+pub fn theatres_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_alone(tables, facts.kit.AIR_THEATRES, "Air theatres are") }
+/// The air theatres by number. In a frame: one pass over `AirTheatres`.
+pub fn theatres(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if theatres_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    let answer = facts.kit.Answer.new(at, [])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_THEATRES)
+    for row in table.rows() {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: table.key(row).low })
+        let id: facts.kit.NameId = match recorded_text(table.bytes(THEATRE_NAME, row) ?? [], "Air theatre name") {
+            .Ok(.Some(name)) => answer.word(name)
+            .Ok(.None) => .Said(answer.say(.NotRecorded, value.Reason.of(THEATRE_UNNAMED)))
+            .Err(why) => .Said(answer.say(.NotRecorded, value.Reason.of(why)))
+        }
+        answer.ids.push(id)
+    }
+    answer
+}
+/// One text: the theatre's name, out of the recording.
+pub fn theatre_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows { names.texts[0].push(text_of_id(answer, answer.ids[row.to_u64()])) }
+    names
+}
+
+/// The place of the figure of `air.theatre-regions`: the theatre's number.
+pub const THEATRE: u64 = 0
+const GROUP_THEATRE: facts.kit.Field = facts.kit.AIR_THEATRE_GROUPS.field("theatre")
+const WING_REGION: facts.kit.Field = facts.kit.AIR_WINGS.field("mission_region")
+const THEATRE_REGIONS_ARE: str = "The regions of the air theatres are"
+pub fn theatre_regions_reads() -> Vec<facts.kit.Field> { [GROUP_THEATRE, facts.kit.AIR_THEATRE_MEMBERS.rows(), WING_REGION] }
+/// Also when the group or the wing of a member is not there.
+pub fn theatre_regions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { if theatre_pairs(tables) is .Err(why) { .Some(why) } else { .None } }
+/// Which strategic regions the wings of a theatre fly in, by theatre (above) and region (below in the key).
+/// In a frame: a search in `AirWings` for each wing of a theatre, as many as there are wings; nothing while none of the three tables moves.
+pub fn theatre_regions(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    let pairs = match theatre_pairs(tables) {
+        .Ok(found) => found
+        .Err(why) => return facts.kit.Answer.refused(at, [0], why)
+    }
+    let answer = facts.kit.Answer.new(at, [0])
+    for (theatre, area) in pairs {
+        answer.keys.push(facts.kit.RowKey { high: theatre, low: area.to_u64() })
+        answer.ids.push(.Nothing)
+        answer.push(THEATRE, if theatre > std.i64.MAX.to_u64() { facts.kit.Figure.missing("The air theatre id does not fit a number") } else { .Known(theatre.to_i64()) })
+    }
+    answer
+}
+/// Each theatre with the regions that its wings fly in, or why they cannot be told.
+priv fn theatre_pairs(tables: facts.kit.Tables) -> Result<Vec<(u64, u32)>, value.missing.Missing> {
+    for table in [facts.kit.AIR_THEATRE_GROUPS, facts.kit.AIR_THEATRE_MEMBERS] { if refused_alone(tables, table, THEATRE_REGIONS_ARE) is .Some(why) { return .Err(why) } }
+    let members: view facts.kit.TableAt = tables.at(facts.kit.AIR_THEATRE_MEMBERS)
+    let rows = members.rows()
+    let pairs: Vec<(u64, u32)> = []
+    if rows.is_empty() { return .Ok(pairs) }
+    if refused_alone(tables, facts.kit.AIR_WINGS, THEATRE_REGIONS_ARE) is .Some(why) { return .Err(why) }
+    let groups: view facts.kit.TableAt = tables.at(facts.kit.AIR_THEATRE_GROUPS)
+    let wings: view facts.kit.TableAt = tables.at(facts.kit.AIR_WINGS)
+    // The members come by group, so each group is looked for once.
+    let (group, theatre): (Option<u64>, u64) = (.None, 0)
+    for row in rows {
+        let key = members.key(row)
+        if group != .Some(key.high) {
+            let found: Option<i64> = if groups.find(0, key.high) is .Some(at) { groups.number(GROUP_THEATRE, at) } else { .None }
+            let .Some(number) = found else { return .Err(value.missing.Missing.whole(NO_GROUP)) }
+            if number < 0 { return .Err(value.missing.Missing.whole(NO_GROUP)) }
+            group = .Some(key.high)
+            theatre = number.to_u64()
+        }
+        let .Some(wing) = wings.find(0, key.low) else { return .Err(value.missing.Missing.whole("An air theatre member's wing is not recorded at this hour")) }
+        let .Some(area) = wings.number(WING_REGION, wing) else { continue }
+        if area >= 0 && area <= std.u32.MAX.to_i64() { pairs.push((theatre, area.to_u32())) }
+    }
+    pairs.sort()
+    pairs.dedup()
+    .Ok(pairs)
+}
+const NO_GROUP: str = "An air theatre member's group is not recorded at this hour"
+/// `4711/16`
+pub fn theatre_region_key(key: facts.kit.RowKey) -> str { "${key.high}/${key.low}" }

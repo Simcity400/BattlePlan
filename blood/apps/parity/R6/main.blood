@@ -2,7 +2,7 @@
 /// code.
 namespace parity_r6
 
-const USAGE: str = "hours FOLDER ..\n    makes the journal and the spool of FOLDER/given in FOLDER/blood and compares them with FOLDER/rust\ndamaged FOLDER ..\n    reads the damaged files of FOLDER/cases and compares what they tell with FOLDER/damaged.rust\nresealed FOLDER ..\n    the same with sums that are right, and every table of every frame\nreordered FOLDER ..\n    the same with records that are lost, twice there or in another order\nhistory FOLDER ..\norders FOLDER ..\n    what FOLDER/given holds, compared with FOLDER/history.rust or FOLDER/orders.rust\ntold RECORDING ANSWERS\nspool FOLDER ANSWERS\ndamaged-files RECORDING FOLDER\nfacts RECORDING FILE ANSWERS\nhold FILE GO\n    opens a recording as its writer until there is a file GO\nrecovery FOLDER ROUNDS\n    the thread time of reading the spool and the journal in FOLDER/rust\ntime RECORDING ROUNDS\n    the thread time of counting its players' commands"
+const USAGE: str = "hours FOLDER ..\n    makes the journal and the spool of FOLDER/given in FOLDER/blood and compares them with FOLDER/rust\ndamaged FOLDER ..\n    reads the damaged files of FOLDER/cases and compares what they tell with FOLDER/damaged.rust\nresealed FOLDER ..\n    the same with sums that are right, and every table of every frame\nreordered FOLDER ..\n    the same with records that are lost, twice there or in another order\nhistory FOLDER ..\norders FOLDER ..\n    what FOLDER/given holds, compared with FOLDER/history.rust or FOLDER/orders.rust\ntold RECORDING ANSWERS\nspool FOLDER ANSWERS\ndamaged-files RECORDING FOLDER\nfacts RECORDING FILE ANSWERS\nshapes ANSWERS\nstill FILE OUT\n    whether somebody still records into it\nhold FILE GO\n    opens a recording as its writer until there is a file GO\nrecovery FOLDER ROUNDS\n    the thread time of reading the spool and the journal in FOLDER/rust\ntime RECORDING ROUNDS\n    the thread time of counting its players' commands"
 
 struct Differs { why: str }
 
@@ -13,6 +13,11 @@ priv fn compare(command: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Cl
         "recovery" => time_recovery(args[0], args[1])?
         "time" => time_orders(args[0], args[1])?
         "hold" => hold(args[0], args[1])?
+        "still" => {
+            tell(args[1], "", still(args[0]))?
+            "told"
+        }
+        "shapes" => compare_shapes(args[0])?
         "hours" => compare_hours(args[0])?
         "damaged" => compare_damaged(args[0])?
         "resealed" => compare_resealed(args[0])?
@@ -29,7 +34,7 @@ priv fn compare(command: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Cl
 /// 0 when nothing differs, 1 when something does, 2 when it was called wrongly.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
-    let takes: u64 = if args.is_empty() { 0 } else { match args[0] { "hours" | "damaged" | "resealed" | "reordered" | "history" | "orders" => 1, "told" | "spool" | "damaged-files" | "hold" | "recovery" | "time" => 2, "facts" => 3, _ => 0 } }
+    let takes: u64 = if args.is_empty() { 0 } else { match args[0] { "hours" | "damaged" | "resealed" | "reordered" | "history" | "orders" | "shapes" => 1, "told" | "spool" | "damaged-files" | "hold" | "still" | "recovery" | "time" => 2, "facts" => 3, _ => 0 } }
     if takes == 0 || args.len() < 2 || (args.len() - 1) % takes != 0 {
         std.sys.Stdio.eprintln(USAGE)
         return 2

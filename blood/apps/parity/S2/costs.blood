@@ -43,7 +43,7 @@ fn costs_told(asked: Asked, read: Read, layers: content.layers.Layers, recording
         if parts.len() != 2 { continue }
         let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
         let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
-        world.learn(layers)
+        learn(mut world, layers)
         let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
         if is_first {
             is_first = false
@@ -57,7 +57,7 @@ priv fn opening(read: Read, layers: content.layers.Layers, world: script.trigger
     let begun = sys.process.Native.process_ns()
     let own = script.texts.Content.read(layers, script.texts.ReadBefore { defines: read.defines, names: read.key_names, states: .None }, read.recorded, tables.1, tables.0) catch { failure => fail Failed { why: failure.why.clone() } }
     let named = sys.process.Native.process_ns()
-    let names = script.texts.Names.read(layers, read.key_names, own, world)
+    let names = script.texts.Names.read(layers.words(), read.key_names, own, world)
     let code = script.triggers.Code.new(.Caller)
     let given = script.triggers.Given { world, facts: read.facts, words: layers.words(), battle: .None, code, texts: .Some(read.stored) }
     let texts = script.texts.Texts { given, content: read.content, names, key_names: read.key_names, localisation: read.localisation, country: 1, viewer: .None }
@@ -68,19 +68,19 @@ priv fn opening(read: Read, layers: content.layers.Layers, world: script.trigger
 }
 
 /// The names of the hour made anew, as a step in time does it.
-priv fn fresh(mut before: Option<script.texts.Names>, read: Read, layers: content.layers.Layers, world: script.triggers.World) -> script.texts.Names needs { content.Reading } {
-    if std.mem.replace(mut before, .None) is .Some(old) { script.texts.Names.after(old, layers, read.key_names, read.content, world) } else { script.texts.Names.read(layers, read.key_names, read.content, world) }
+priv fn fresh(mut before: Option<script.texts.Names>, read: Read, words: content.script.Vocabulary, world: script.triggers.World) -> script.texts.Names {
+    if std.mem.replace(mut before, .None) is .Some(old) { script.texts.Names.after(old, words, read.key_names, read.content, world) } else { script.texts.Names.read(words, read.key_names, read.content, world) }
 }
 /// What every row of the table is asked with. The names go back into `before` for the next round.
-priv struct Work { read: view Read, layers: content.layers.Layers, given: script.triggers.Given, country: u32 }
+priv struct Work { read: view Read, given: script.triggers.Given, country: u32 }
 priv fn Work.texts(work: Work, names: view script.texts.Names) -> script.texts.Texts from { work, names } {
     script.texts.Texts { given: work.given, content: work.read.content, names, key_names: work.read.key_names, localisation: work.read.localisation, country: work.country, viewer: .None }
 }
 priv enum Row { One, Hundred, Every, Countries, Places, Policies, Conditions }
-priv fn row_done(work: Work, row: Row, mut before: Option<script.texts.Names>, mut x: script.texts.Expander, frame: record.derive.Frame, links: record.derive.Links) -> Done needs { content.Reading } {
+priv fn row_done(work: Work, row: Row, mut before: Option<script.texts.Names>, mut x: script.texts.Expander, frame: record.derive.Frame, links: record.derive.Links) -> Done {
     let read = work.read
     let world = work.given.world
-    let names = fresh(mut before, read, work.layers, world)
+    let names = fresh(mut before, read, work.given.words, world)
     let done = Done { things: 0, letters: 0 }
     let texts = work.texts(names)
     let raw = read.texts[0].view_of()
@@ -132,12 +132,12 @@ priv fn row_done(work: Work, row: Row, mut before: Option<script.texts.Names>, m
 }
 priv fn no_objection(_text: str) -> Option<str> { .None }
 
-priv fn hour_costs(read: Read, layers: content.layers.Layers, world: script.triggers.World, frame: record.derive.Frame, mut x: script.texts.Expander) needs { content.Reading, std.sys.Stdio, std.sys.Clock, sys.process.Native } {
+priv fn hour_costs(read: Read, layers: content.layers.Layers, world: script.triggers.World, frame: record.derive.Frame, mut x: script.texts.Expander) needs { std.sys.Stdio, std.sys.Clock, sys.process.Native } {
     let hour = Hour.of(world)
     let now = world.hour()
     let code = script.triggers.Code.new(.Caller)
     let given = script.triggers.Given { world, facts: read.facts, words: layers.words(), battle: .None, code, texts: .Some(read.stored) }
-    let work = Work { read, layers, given, country: hour.country(hour.turn) }
+    let work = Work { read, given, country: hour.country(hour.turn) }
     let before: Option<script.texts.Names> = .None
     let links = record.derive.Links.read(frame) catch { _ => return }
     measured(now, "one text", { => row_done(work, .One, mut before, mut x, frame, links) })

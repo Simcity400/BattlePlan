@@ -13,7 +13,7 @@ fn Telling.scientist(telling: Telling, mut w: Work, scope: script.triggers.Scope
 
 /// What a country calls a field of research; 0: no country's word counts. Nothing: the game has no such field.
 fn Telling.field_name(telling: Telling, mut w: Work, operand: [u8], country: u32, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
-    let .Some(name) = telling.projects()?.specialization(content.parser.Token.c_str(operand))? else { return .None }
+    let .Some(name) = telling.project_catalog()?.specialization(content.parser.Token.c_str(operand))? else { return .None }
     let key = name.to_owned()
     if country.to_i32() > 0 {
         let slot = telling.linked_slot(mut w, country, "scientist country")?
@@ -96,7 +96,7 @@ fn end_line(mut text: str) { if !text.ends_with("\n") { text.push("\n") } }
 /// The fields of research and what each gets. Nothing: the effect names none.
 fn Telling.breakthrough_facts(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, progress: bool) -> Option<(Vec<str>, content.texts.localisation.Argument)> fails { content.Refused } {
     let fields = children(item)
-    let catalog = telling.projects()?
+    let catalog = telling.project_catalog()?
     let tokens: Vec<u32> = []
     for entry in fields {
         if !entry.keyword_is("specialization") { continue }
@@ -114,7 +114,7 @@ fn Telling.breakthrough_facts(telling: Telling, mut w: Work, item: content.parse
     if progress { amount = .Fixed5(telling.breakthrough_amount(field(fields, "value"))?) } else if scalar_field(fields, "value") is .Some(value) { amount = .Int32(integer(value)) }
     let names: Vec<str> = []
     for token in content.military.special_projects.specialization_order(tokens) {
-        let .Some(operand) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks specialization text") }
+        let .Some(operand) = copied(telling.token(mut w, token)?) else { fail refused("lexical tokens lacks specialization text") }
         if telling.field_name(mut w, operand, country, scopes)? is .Some(name) { names.push(name) }
     }
     .Some((names, amount))
@@ -129,7 +129,7 @@ priv fn Telling.breakthrough_amount(telling: Telling, given: Option<view content
     let name = utf8(content.parser.c_string(own.value.scalar() ?? b""), "breakthrough progress constant is not UTF-8")?
     let parts = name.split(".")
     let constants = telling.texts.given.facts.constants
-    let .Some(all) = lent(constants.value) else { fail refused(constants.why.clone() ?? NOT_YET) }
+    let .Some(all) = lent(constants.value) else { fail unread(constants.why) }
     if all.fixed(parts)? is .Some(value) { return value }
     match all.value(parts) {
         .Unset(why) => fail refused("breakthrough progress $name is not a number and its constant is unread: $why")

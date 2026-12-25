@@ -1,0 +1,341 @@
+/// What a page needs besides its hour, made beside the task that draws and taken in between two frames.
+///
+/// A `Missing` borrows nothing of the campaign, so the frames go on meanwhile. What the shown page needs comes first: its findings, then what
+/// the runs hand on to each other, then its columns; the other pages follow.
+///
+/// Memory: findings that the file holds are read by few threads. The others are swept a run at a time, the longest alone and shorter ones
+/// together only as long as they come to no more hours than that one. Columns come after the sweeps of their page, never beside them.
+namespace campaign.open
+
+/// What is wanted and not there yet: columns of the shown page to be held in memory, findings that the file lacks, and what the runs
+/// hand on to each other. What the shown page needs comes first.
+pub struct Missing {
+    /// Which state of which campaign it is of, and which one of the file.
+    state: u64
+    revision: record.file.RevisionPlace
+    lines: Vec<record.hour.Line>
+    /// In the order in which they are taken.
+    steps: Vec<Step>
+    /// Copies of findings that somebody has already and that stand in no file, for the datasets here that go by them as well, and which they are.
+    /// The round that is made has them; what later ones need of them it lends on.
+    lent: Vec<facts.all.Found>
+    swept: Vec<(u32, facts.all.Finding)>
+    /// The datasets that are being made.
+    round: Round
+    /// Whether the first round makes the tenures of the lines too.
+    tenures: bool = false
+}
+priv enum Step { Datasets(Vec<facts.all.Dataset>), Columns(Vec<ColumnsDue>) }
+/// `found`: by the places of the runs in the recording. `sweeps`: the last ones come first. `swept`: the findings among `found` that stand in no
+/// file.
+priv struct Round { datasets: Vec<facts.all.Dataset>, found: Vec<facts.all.Found>, sweeps: Vec<Vec<RunSweep>>, swept: Vec<(u32, facts.all.Finding)>, tenures: bool = false }
+fn Round.none() -> Round { Round { datasets: [], found: [], sweeps: [], swept: [] } }
+priv fn Round.is_none(round: Round) -> bool { round.datasets.is_empty() && !round.tenures }
+/// A pass over a run, by its place in the recording.
+priv struct RunSweep { place: u64, hours: u64, findings: Vec<facts.all.Finding> }
+
+/// How many pieces `make` still has to make, as far as that is known: runs that must be swept are only counted once somebody looked.
+pub fn Missing.left(missing: Missing) -> u32 { (missing.steps.len() + missing.round.sweeps.len() + if missing.round.is_none() { 0 } else { 1 }).to_u32() }
+
+/// What is wanted and not there. In a frame: under 20 microseconds, and nothing when nothing is missing. Only a recording that holds no
+/// findings costs more: the ones that were swept are copied for datasets that come later.
+pub fn Campaign.missing(campaign: Campaign) -> Missing {
+    campaign.missing_for([campaign.due(campaign.wants.shown), campaign.due(campaign.wants.others)], campaign.columns_due(columns_of(campaign.wants.shown)))
+}
+/// `rounds`: datasets that are made one after the other, the shown ones first. The columns come behind the first of them.
+fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], columns: [ColumnsDue]) -> Missing {
+    let missing = Missing { state: campaign.state, revision: campaign.recording.container.revision(), lines: [], steps: [], lent: [], swept: [], round: Round.none() }
+    missing.tenures = campaign.lacks_tenures()
+    let needed: Vec<facts.all.Finding> = if missing.tenures { [.Tenures] } else { [] }
+    for at in 0..rounds.len() {
+        if !rounds[at].is_empty() || (at == 0 && missing.tenures) { missing.steps.push(.Datasets(rounds[at].clone())) }
+        if at == 0 && !columns.is_empty() { missing.steps.push(.Columns([own.clone() for own in columns])) }
+        for finding in findings_of(rounds[at]) { if !needed.contains(finding) { needed.push(finding) } }
+    }
+    if missing.tenures || rounds.any({ round => !round.is_empty() }) { missing.lines = campaign.lines.clone() }
+    missing.lend(campaign.found, campaign.swept, needed)
+    missing
+}
+/// Copies what was swept of these findings, each run once.
+fn Missing.lend(mut missing: Missing, found: [facts.all.Found], swept: [(u32, facts.all.Finding)], needed: Vec<facts.all.Finding>) {
+    for (run, finding) in swept {
+        if !needed.contains(finding) { continue }
+        let .Some(place) = facts.all.place_of_run(found, run) else { continue }
+        missing.swept.push((run, finding))
+        if facts.all.place_of_run(missing.lent, run) is .None { missing.lent.push(found[place].clone()) }
+    }
+}
+fn findings_of(datasets: [facts.all.Dataset]) -> Vec<facts.all.Finding> {
+    let findings: Vec<facts.all.Finding> = []
+    for dataset in datasets { for finding in dataset.findings() { if !findings.contains(finding) { findings.push(finding) } } }
+    findings
+}
+/// Those that have to be made: neither made already, nor refused while the recording goes on, nor waiting for the game's files.
+fn Campaign.due(campaign: Campaign, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> {
+    if campaign.lines.is_empty() { return [] }
+    let is_live = campaign.is_live()
+    [dataset for dataset in datasets if (!campaign.is_made(dataset) || campaign.wants.again.contains(dataset)) && !(is_live && is_silent_until_end(dataset)) && !campaign.waits_for_content(dataset) && !campaign.comes_along(dataset)]
+}
+/// What the runs hand on for most datasets needs no text of the game's files, so only the others wait for them.
+priv fn Campaign.waits_for_content(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.wants.lacking.contains(dataset) && dataset.descriptor().needs_content }
+
+/// One piece that was made.
+pub struct Made {
+    state: u64
+    kept: record.hour.Kept
+    columns: Vec<ColumnsDue>
+    found: Vec<facts.all.Found>
+    swept: Vec<(u32, facts.all.Finding)>
+    datasets: Vec<facts.all.Dataset>
+    entries: Entries
+    unsure: Vec<facts.all.Dataset>
+    /// By the places of the lines, or none.
+    tenures: Vec<facts.shared.Tenures>
+    /// How many are left behind it.
+    left: u32
+}
+priv fn Made.nothing(missing: Missing) -> Made { Made { state: missing.state, kept: record.hour.Kept.nothing(), columns: [], found: [], swept: [], datasets: [], entries: Entries.nothing(), unsure: [], tenures: [], left: missing.left() } }
+
+pub enum NotMade {
+    Stopped
+    /// The recorder has written the recording anew: `Campaign.start_again`.
+    Rewritten(record.file.Refused)
+    /// It cannot be read at the moment, for instance because a drive is away. What is missing stays missing and can be tried again.
+    Unreadable(record.file.Refused)
+}
+pub fn NotMade.text(why: NotMade) -> str {
+    match why {
+        .Stopped => STOPPED.clone()
+        .Rewritten(refused) => refused.text()
+        .Unreadable(refused) => refused.text()
+    }
+}
+const OTHER_STATE: str = "What is missing belongs to another state of the recording than the one that was opened for it"
+/// The same with the run that it was about.
+enum Unmade { Stopped, At(NotOpened) }
+
+/// Makes the next piece of what is missing and takes it off the list; nothing when all is made. `on`: any opened recording of the same
+/// state, the campaign's own as long as nobody draws from it, afterwards that of a `Hand`. A damaged part of the file stops nothing:
+/// the answers that rest on it say what is missing. After a failure the same piece can be tried again.
+///
+/// For a task beside the frames. Few threads read side by side, however many there are, because each of them keeps memory.
+pub fn make(on: record.file.Recording, mut missing: Missing, stop: record.write.Stop) -> Option<Made> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let piece = try next_piece(on, mut missing, stop)
+    match move piece {
+        .Ok(made) => made
+        .Err(why) => fail not_made(why)
+    }
+}
+priv fn not_made(why: Unmade) -> NotMade {
+    match why {
+        .Stopped => .Stopped
+        .At(refused) => match refused {
+            .Run { why: own, .. } => if own is .Superseded { .. } { .Rewritten(own.clone()) } else { .Unreadable(own.clone()) }
+            _ => .Unreadable(record.file.Refused.Inconsistent { why: refused.text() })
+        }
+    }
+}
+fn next_piece(on: record.file.Recording, mut missing: Missing, stop: record.write.Stop) -> Option<Made> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+    if stop.is_asked() { fail Unmade.Stopped }
+    // Runs are called by their places here, and those of another state are others.
+    if on.container.revision() != missing.revision { fail Unmade.At(NotOpened.File(.File(.Inconsistent { why: OTHER_STATE }))) }
+    if missing.round.is_none() {
+        if missing.steps.is_empty() { return .None }
+        let columns: Vec<ColumnsDue> = if missing.steps[0] is .Columns(due) { due.clone() } else { [] }
+        if !columns.is_empty() {
+            let kept = held_beside(on, columns)
+            missing.drop_step()
+            return .Some(Made { kept: move kept, columns, ..Made.nothing(missing) })
+        }
+        missing.begin_round(on)
+        if stop.is_asked() { fail Unmade.Stopped }
+    }
+    let waiting = missing.round.sweeps.len()
+    if waiting > 0 {
+        let swept = sweep_beside(on, missing.round.sweeps[waiting - 1], stop)?
+        for own in move swept {
+            let place = facts.all.place_of_run(missing.round.found, own.run) ?? 0
+            missing.round.found[place].take_in(move own)
+        }
+        for pass in missing.round.sweeps[waiting - 1] { for finding in pass.findings { missing.round.swept.push((on.runs[pass.place].directory.run, finding)) } }
+        missing.round.sweeps.truncate(waiting - 1)
+        return .Some(Made.nothing(missing))
+    }
+    .Some(missing.end_round(on)?)
+}
+priv fn Missing.drop_step(mut missing: Missing) { missing.steps = [step.clone() for step in missing.steps.view_of()[1..]] }
+priv fn held_beside(on: record.file.Recording, due: [ColumnsDue]) -> record.hour.Kept needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = record.hour.Kept.nothing()
+    for own in due {
+        let more = record.hour.Kept.of(on, own.columns, own.runs)
+        kept.join(move more)
+    }
+    kept
+}
+
+/// Takes the next datasets and looks for their findings, in what was lent and in the file. What is nowhere has to be swept.
+priv fn Missing.begin_round(mut missing: Missing, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
+    let datasets: Vec<facts.all.Dataset> = if missing.steps[0] is .Datasets(own) { own.clone() } else { [] }
+    missing.drop_step()
+    let needed = findings_of(datasets)
+    let tenures = std.mem.replace(mut missing.tenures, false)
+    if tenures { needed.push(.Tenures) }
+    let found: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in on.runs]
+    for own in move std.mem.replace(mut missing.lent, []) { if facts.all.place_of_run(found, own.run) is .Some(at) { found[at] = move own } }
+    let jobs: Vec<(u64, facts.all.Finding)> = []
+    for place in 0..found.len() { for finding in needed { if !found[place].has(finding) { jobs.push((place, finding)) } } }
+    if !jobs.is_empty() {
+        let read = std.tasks.for_n_bounded(jobs.len(), record.file.readers_for(bytes_of_findings(on), jobs.len())) { number => facts.all.held_in(on, on.runs[jobs[number].0], [jobs[number].1]) }
+        let next: u64 = 0
+        for own in move read {
+            found[jobs[next].0].take_in(move own)
+            next += 1
+        }
+    }
+    let sweeps: Vec<RunSweep> = []
+    for place in 0..found.len() {
+        let findings: Vec<facts.all.Finding> = [finding for finding in needed if !found[place].has(finding)]
+        let own: view record.file.RunDirectory = on.runs[place].directory
+        if !findings.is_empty() { sweeps.push(RunSweep { place, hours: std.num.max(own.through.to_i64() - own.first.to_i64() + 1, 1).to_u64(), findings }) }
+    }
+    let swept = std.mem.replace(mut missing.swept, [])
+    missing.round = Round { datasets, found, sweeps: batches_of(move sweeps), swept, tenures }
+}
+/// The unpacked bytes of all findings that a recording holds.
+priv fn bytes_of_findings(on: record.file.Recording) -> u64 {
+    let extents: Vec<record.file.Extent> = []
+    for run in on.runs {
+        for table in run.directory.tables {
+            let .Form(number) = table.table else { continue }
+            if number.to_u64() >= on.container.root.forms.len() || !on.container.root.forms[number.to_u64()].name.starts_with(record.write.FINDING) { continue }
+            for column in table.columns { column.sections(mut extents) }
+        }
+    }
+    record.file.raw_bytes_of(move extents)
+}
+/// Passes that are made side by side: the longest run alone, and of the others as many together as come to no more hours than that one.
+/// So the most memory is what the longest run takes. The first batch stands last.
+priv fn batches_of(move sweeps: Vec<RunSweep>) -> Vec<Vec<RunSweep>> {
+    sweeps.sort_by { a, b => b.hours.cmp(a.hours).then(a.place.cmp(b.place)) }
+    if sweeps.is_empty() { return [] }
+    let room = sweeps[0].hours
+    let batches: Vec<Vec<RunSweep>> = []
+    let hours: u64 = 0
+    for own in move sweeps {
+        if batches.is_empty() || hours + own.hours > room {
+            batches.push([])
+            hours = 0
+        }
+        hours += own.hours
+        let last = batches.len() - 1
+        batches[last].push(move own)
+    }
+    batches.reverse()
+    batches
+}
+priv fn sweep_beside(on: record.file.Recording, batch: [RunSweep], stop: record.write.Stop) -> Vec<facts.all.Found> needs { record.file.Reading, std.tasks.Tasks } fails { Unmade } {
+    let made = std.tasks.par_map(batch) { pass => try sweep_one(on, pass, stop) }
+    let found: Vec<facts.all.Found> = []
+    let at: u64 = 0
+    for result in move made {
+        match move result {
+            .Ok(own) => found.push(move own)
+            .Err(why) => fail unmade_of(on.runs[batch[at].place].directory.run, why)
+        }
+        at += 1
+    }
+    found
+}
+priv fn sweep_one(on: record.file.Recording, pass: RunSweep, stop: record.write.Stop) -> facts.all.Found needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let made = facts.all.find(on, on.runs[pass.place], pass.findings, stop, mut unpacker)?
+    let facts.all.Made { found, .. } = move made
+    found
+}
+priv fn unmade_of(run: u32, why: record.write.NotWritten) -> Unmade {
+    match why {
+        .Stopped => .Stopped
+        .Held(refused) => .At(NotOpened.Run { run, why: refused.clone() })
+        _ => .At(NotOpened.Run { run, why: record.file.Refused.Inconsistent { why: why.text() } })
+    }
+}
+
+/// Works out what the runs hand on to each other for the datasets at hand, now that all their findings are there.
+priv fn Missing.end_round(mut missing: Missing, on: record.file.Recording) -> Made needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+    missing.pull_in()
+    let kept = record.hour.Kept.nothing()
+    let datasets = missing.round.datasets.clone()
+    join_logs(on, kept, missing.lines, datasets, mut missing.round.found)
+    let entries = Entries.nothing()
+    let unsure = entered(on, kept, missing.lines, missing.round.found, datasets, mut entries) catch { why => fail Unmade.At(why) }
+    let tenures: Vec<facts.shared.Tenures> = if missing.round.tenures { tenures_of(missing.round.found, missing.lines) } else { [] }
+    let later: Vec<facts.all.Finding> = []
+    for step in missing.steps { if step is .Datasets(own) { later.append_copy(findings_of(own)) } }
+    let Round { found, swept, .. } = std.mem.replace(mut missing.round, Round.none())
+    missing.lend(found, swept, later)
+    Made { found: move found, swept: move swept, datasets, entries: move entries, unsure, tenures: move tenures, ..Made.nothing(missing) }
+}
+priv fn entered(on: record.file.Recording, kept: record.hour.Kept, lines: [record.hour.Line], found: [facts.all.Found], datasets: [facts.all.Dataset], mut entries: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } { Ground { on, kept, lines, found }.enter(datasets, mut entries)? }
+/// Datasets that would come later and go by nothing but what is at hand come along when something was swept: then nobody needs a copy.
+priv fn Missing.pull_in(mut missing: Missing) {
+    if missing.round.swept.is_empty() { return }
+    let needed = findings_of(missing.round.datasets)
+    let steps: Vec<Step> = []
+    for step in missing.steps {
+        let .Datasets(own) = step else { steps.push(step.clone()); continue }
+        let later: Vec<facts.all.Dataset> = []
+        for dataset in own {
+            let findings = dataset.findings()
+            if !findings.is_empty() && findings.all({ finding => needed.contains(finding) }) { missing.round.datasets.push(dataset) } else { later.push(dataset) }
+        }
+        if !later.is_empty() { steps.push(.Datasets(later)) }
+    }
+    missing.steps = steps
+}
+
+/// Takes a piece in, between two frames. No, and nothing has changed, when the campaign is in another state by now.
+///
+/// Reads nothing and copies no rows. In a frame: under 0.1 ms.
+pub fn Campaign.take(mut campaign: Campaign, move made: Made) -> bool {
+    if made.state != campaign.state { return false }
+    let Made { kept, columns, found, swept, datasets, entries, unsure, tenures, left, .. } = move made
+    if !columns.is_empty() {
+        campaign.kept.join(move kept)
+        for due in columns { campaign.put_on_shelf(due.columns) }
+        campaign.let_go_of_unwanted()
+    }
+    let place: u64 = 0
+    for own in move found {
+        campaign.found[place].take_in(move own)
+        place += 1
+    }
+    for own in swept { if !campaign.swept.contains(own) { campaign.swept.push(own) } }
+    if !tenures.is_empty() { campaign.take_tenures(move tenures) }
+    if !datasets.is_empty() { campaign.take_entries(datasets, move entries, unsure) }
+    campaign.wants.trouble = .None
+    campaign.wants.made += 1
+    campaign.wants.left = if left > 0 { left } else { campaign.count_left() }
+    campaign.moves += 1
+    true
+}
+priv fn Campaign.take_entries(mut campaign: Campaign, datasets: [facts.all.Dataset], move entries: Entries, unsure: [facts.all.Dataset]) {
+    campaign.forget(datasets)
+    let first = campaign.entries.len()
+    for at in 0..campaign.lines.len() {
+        let line = campaign.lines[at].id
+        for stretch in 0..campaign.lines[at].stretches.len() {
+            for dataset in datasets { if entries.place(line, stretch, dataset) is .Some(own) { campaign.places.insert(EntryKey { line, stretch, dataset }, first + own) } }
+        }
+    }
+    let Entries { of, .. } = move entries
+    for entry in move of { campaign.entries.push(move entry) }
+    for dataset in unsure { campaign.unsure.push(dataset) }
+    campaign.wants.again.retain { held => !datasets.any({ dataset => dataset == held }) }
+}
+/// The task beside the frames gave up on what is missing. Its widgets say so until the next piece comes; `missing` still names it, for
+/// whoever tries again.
+pub fn Campaign.could_not(mut campaign: Campaign, why: NotMade) {
+    if why is .Unreadable(refused) { campaign.wants.trouble = .Some(refused.text()) }
+    campaign.moves += 1
+}

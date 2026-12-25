@@ -172,7 +172,7 @@ fn Telling.create_ship(telling: Telling, mut w: Work, item: content.parser.Item,
 fn Telling.unlock_sub_unit(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let operand = scalar_operand(item)?
     let token = content.parser.text(content.parser.c_string(operand)) catch { why => fail not_text(why) }
-    let units = telling.sub_units(unavailable("effect key names", NOT_YET))?
+    let units = telling.sub_units("effect key names content unavailable")?
     let index: u32 = match units.get(token) {
         .Index(own) => own
         .Unknown => fail refused("sub-unit $token is not defined by the recorded content stack")

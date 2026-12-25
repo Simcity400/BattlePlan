@@ -1,0 +1,461 @@
+/// When each country completed which focus, and how fast the one in progress goes: what no single hour of a recording tells.
+///
+/// A run counts from nothing. What it finds in the first list that it reads whole, and the pace of a focus that was there from the start, rest
+/// on the runs before it: `FocusEntry` has those, worked out once when a line is opened.
+namespace facts.politics
+
+/// A focus of the first list that a run read whole of a country that was there from its first readable hour on. Those of a country stand
+/// together, in the order of the list. `focus`: its place in `FocusFound.texts`. When it was completed is told by the runs before.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FirstDone { pub country: u32, pub at: i32, pub focus: u32 }
+/// From hour `at` on the list of a country has this focus at this place. `hour`: when it was completed, nothing when nobody saw that.
+/// `origin`: the focus of the first list that it is, by its place in `FocusFound.first`. `focus`: `LIST_ENDS` where the list has nothing from this place on.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundDone { pub country: u32, pub at: i32, pub place: u32, pub focus: u32, pub hour: Option<i32>, pub origin: Option<u32> }
+pub const LIST_ENDS: u32 = std.u32.MAX
+/// The focus in progress and its progress in the first readable hour of the run.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FocusStart { pub country: u32, pub focus: Option<u32>, pub progress: Option<i64> }
+/// From hour `at` on the focus in progress gains so much a day, in hundred thousandths. 0: it stood still for a whole day. Nothing: no step
+/// was seen yet. The steps came `every` so many hours, the last one in hour `last`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPace { pub country: u32, pub at: i32, pub gain: Option<i64>, pub every: i32, pub last: i32 }
+/// All lists by country and then by hour. `unread`: hours in which the lists could not be told.
+@derive(Eq, record.rows.Value)
+pub struct FocusFound { pub first: Vec<FirstDone>, pub done: Vec<FoundDone>, pub starts: Vec<FocusStart>, pub paces: Vec<FoundPace>, pub unread: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+fn FocusFound.nothing() -> FocusFound { FocusFound { first: [], done: [], starts: [], paces: [], unread: [], texts: [] } }
+impl facts.sweep.Lasting for FocusFound {
+    fn name() -> str { "focuses" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: FocusFound, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        for at in 1..std.num.max(found.first.len(), 1) { if found.first[at].country < found.first[at - 1].country { return false } }
+        for at in 1..std.num.max(found.done.len(), 1) { if (found.done[at].country, found.done[at].at) < (found.done[at - 1].country, found.done[at - 1].at) { return false } }
+        for at in 1..std.num.max(found.starts.len(), 1) { if found.starts[at].country <= found.starts[at - 1].country { return false } }
+        for at in 1..std.num.max(found.paces.len(), 1) { if (found.paces[at].country, found.paces[at].at) <= (found.paces[at - 1].country, found.paces[at - 1].at) { return false } }
+        found.first.all({ own => first <= own.at && own.at <= through && own.focus.to_u64() < texts })
+            && found.done.all({ own => first <= own.at && own.at <= through && (own.focus == LIST_ENDS || own.focus.to_u64() < texts) && is_place(own.origin, found.first.len()) })
+            && found.starts.all({ own => is_place(own.focus, texts) }) && found.paces.all({ own => first <= own.at && own.at <= own.last && own.last <= through && own.every >= 0 })
+            && facts.sweep.is_sound_dark(found.unread, texts, first, through)
+    }
+    fn memory(found: FocusFound) -> u64 {
+        facts.sweep.list_bytes(found.first) + facts.sweep.list_bytes(found.done) + facts.sweep.list_bytes(found.starts) + facts.sweep.list_bytes(found.paces) + facts.sweep.list_bytes(found.unread) + facts.sweep.texts_bytes(found.texts)
+    }
+}
+
+/// A focus in a list that the sweep follows.
+@derive(Copy, Eq)
+priv struct Listed { focus: u32, hour: Option<i32>, origin: Option<u32> }
+/// A country on its way through the run. `is_first`: no list of it was whole yet, so the first one rests on the runs before. `follows`: the
+/// hour before could be told, so what is new came in this one. `steady`: the focus and its progress were known in the hour before. `pace`: the
+/// place of its last `FoundPace`, nothing while it goes on as before the run.
+priv struct FocusTrack {
+    country: u32, count: Option<i64>, list: Vec<Listed>, whole: bool, follows: bool, is_first: bool
+    focus: Option<u32>, progress: Option<i64>, gain: Option<i64>, steady: bool, since: i32, pace: Option<u64>
+}
+/// `places`: by country, its place among the tracks. A country that went leaves its track unused.
+pub struct FocusSweep { found: FocusFound, words: Map<str, u32>, tracks: Vec<FocusTrack>, places: Map<u32, u64>, has_begun: bool, is_dark: bool, due: i32 }
+pub fn FocusSweep.new() -> FocusSweep { FocusSweep { found: FocusFound.nothing(), words: Map.new(), tracks: [], places: Map.new(), has_begun: false, is_dark: true, due: std.i32.MAX } }
+pub fn FocusSweep.found(mut sweep: FocusSweep) -> FocusFound { std.mem.replace(mut sweep.found, FocusFound.nothing()) }
+priv const FOCUS_DAY: i32 = 24
+priv const NEVER_STEPPED: i32 = std.i32.MIN
+
+impl facts.sweep.Sweep for FocusSweep {
+    fn reads(_sweep: FocusSweep) -> Vec<facts.kit.Field> { [facts.kit.TAG_HOLDERS.rows(), FOCUS_CURRENT, FOCUS_RAW, FOCUS_COUNT, DONE_TOKEN] }
+    fn hour(mut sweep: FocusSweep, mut past: facts.sweep.Past) {
+        if focus_refused(past.tables) is .Some(why) { sweep.go_dark(past.hour, why.why); return }
+        let is_new = past.whole || sweep.is_dark
+        if is_new {
+            facts.sweep.close(mut sweep.found.unread, past.hour)
+            sweep.is_dark = false
+        }
+        if !is_new && past.hour < sweep.due && !past.moved(facts.kit.FOCUS) && !past.moved(facts.kit.COMPLETED_FOCUSES) { return }
+        sweep.take_in(past, is_new)
+        sweep.has_begun = true
+        sweep.stand_still(past.hour)
+    }
+    /// A day after the last step, when the gain becomes 0.
+    fn wake(sweep: FocusSweep) -> i32 { sweep.due }
+    fn remembers(_sweep: FocusSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: FocusSweep, through: i32) {
+        facts.sweep.close(mut sweep.found.unread, through.saturating_add(1))
+        // The first lists of a country come together, and those that point at them go along.
+        let old = std.mem.replace(mut sweep.found.first, [])
+        let order: Vec<u64> = [at for at in 0..old.len()]
+        order.sort_by { a, b => old[a].country.cmp(old[b].country).then(a.cmp(b)) }
+        let places: Vec<u32> = [0 for _ in 0..old.len()]
+        for at in 0..order.len() {
+            places[order[at]] = at.to_u32()
+            sweep.found.first.push(old[order[at]])
+        }
+        for own in mut sweep.found.done { if own.origin is .Some(at) { own.origin = .Some(places[at.to_u64()]) } }
+        sweep.found.done.sort_by_key { own => (own.country, own.at, own.place) }
+        sweep.found.starts.sort_by_key { own => own.country }
+        sweep.found.paces.sort_by_key { own => (own.country, own.at) }
+    }
+}
+/// Takes in the countries whose focus or list moved, or all of them.
+priv fn FocusSweep.take_in(mut sweep: FocusSweep, past: facts.sweep.Past, is_new: bool) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.FOCUS)
+    let (moved, listed): (Vec<u32>, Vec<u32>) = ([], [])
+    if is_new {
+        for row in table.rows() { moved.push(table.key(row).low.to_u32()) }
+        let gone: Vec<u32> = [country for country in sweep.places.keys_view() if !moved.contains(country)]
+        for country in gone { sweep.forget(country, past.hour) }
+        listed = moved.clone()
+    } else {
+        for row in past.moves(facts.kit.FOCUS).died { sweep.forget(table.key(row).low.to_u32(), past.hour) }
+        for row in past.moves(facts.kit.FOCUS).touched { moved.push(table.key(row).low.to_u32()) }
+        for row in past.moves(facts.kit.COMPLETED_FOCUSES).all() { listed.push((past.at(facts.kit.COMPLETED_FOCUSES).key(row).low >> 32).to_u32()) }
+    }
+    for country in moved {
+        let .Some(row) = table.find(0, country.to_u64()) else { continue }
+        let count = table.number(FOCUS_COUNT, row)
+        let at = sweep.places.get_cloned(country) ?? sweep.meet(country, past.hour)
+        if sweep.tracks[at].count != count {
+            sweep.tracks[at].count = count
+            listed.push(country)
+        }
+        let word = focus_word(table, FOCUS_CURRENT, row)
+        let focus: Option<u32> = if word is .Some(.Some(own)) { .Some(sweep.number_of(own)) } else { .None }
+        sweep.follow(at, focus, table.number(FOCUS_RAW, row), past.hour)
+    }
+    listed.sort()
+    listed.dedup()
+    for country in listed {
+        let .Some(at) = sweep.places.get_cloned(country) else { continue }
+        let .Some(words) = completed_of(past.tables, country, sweep.tracks[at].count) else {
+            sweep.tracks[at].whole = false
+            sweep.tracks[at].follows = false
+            continue
+        }
+        let numbers: Vec<u32> = []
+        for word in words { numbers.push(sweep.number_of(word)) }
+        sweep.date(at, numbers, past.hour)
+    }
+}
+priv fn FocusSweep.number_of(mut sweep: FocusSweep, word: str) -> u32 {
+    if sweep.words.get_cloned(word) is .Some(at) { return at }
+    let at = sweep.found.texts.len().to_u32()
+    sweep.found.texts.push(std.bytes.of_str(word))
+    sweep.words.insert(word.clone(), at)
+    at
+}
+/// Nothing that comes after these hours is known to be new in the hour in which it is seen.
+priv fn FocusSweep.go_dark(mut sweep: FocusSweep, hour: i32, why: str) {
+    sweep.is_dark = true
+    sweep.due = std.i32.MAX
+    let number = facts.sweep.place_of(mut sweep.found.texts, why)
+    let count = sweep.found.unread.len()
+    if count > 0 && sweep.found.unread[count - 1].last == std.i32.MAX && sweep.found.unread[count - 1].why == number { return }
+    facts.sweep.close(mut sweep.found.unread, hour)
+    sweep.found.unread.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: number })
+    for track in mut sweep.tracks {
+        track.follows = false
+        track.steady = false
+    }
+}
+/// A country has a row from this hour on. One that was there in the first readable hour goes on from the runs before.
+priv fn FocusSweep.meet(mut sweep: FocusSweep, country: u32, hour: i32) -> u64 {
+    if sweep.has_begun { sweep.end_list(country, 0, hour) }
+    let at = sweep.tracks.len()
+    // No game has so many completed focuses, so the first look at the list is never left out.
+    sweep.tracks.push(FocusTrack { country, count: .Some(std.i64.MIN), list: [], whole: false, follows: false, is_first: !sweep.has_begun, focus: .None, progress: .None, gain: .None, steady: false, since: NEVER_STEPPED, pace: .None })
+    sweep.places.insert(country, at)
+    at
+}
+priv fn FocusSweep.end_list(mut sweep: FocusSweep, country: u32, place: u32, hour: i32) { sweep.found.done.push(FoundDone { country, at: hour, place, focus: LIST_ENDS, hour: .None, origin: .None }) }
+/// The row of a country is gone, and with it everything that was known of its focuses.
+priv fn FocusSweep.forget(mut sweep: FocusSweep, country: u32, hour: i32) {
+    if sweep.places.remove(country) is .Some(at) {
+        sweep.end_list(country, 0, hour)
+        sweep.tracks[at].steady = false
+        sweep.tracks[at].list = []
+    }
+}
+
+/// Follows the progress of the focus of a country. The gain is the last step of a focus that was seen going on.
+priv fn FocusSweep.follow(mut sweep: FocusSweep, at: u64, focus: Option<u32>, progress: Option<i64>, hour: i32) {
+    let is_start = !sweep.has_begun
+    let country = sweep.tracks[at].country
+    if is_start { sweep.found.starts.push(FocusStart { country, focus, progress }) }
+    if !sweep.tracks[at].step(focus, progress) { return }
+    sweep.tracks[at].since = hour
+    if !is_start { tell_pace(mut sweep.found.paces, mut sweep.tracks[at], hour) }
+}
+/// True when the day without a step is counted from this hour on.
+priv fn FocusTrack.step(mut track: FocusTrack, focus: Option<u32>, progress: Option<i64>) -> bool {
+    let (was, before) = (track.focus, track.progress)
+    track.focus = focus
+    track.progress = progress
+    if focus is .None || was != focus || !track.steady {
+        let steady = focus is .Some(_) && progress is .Some(_)
+        if track.since != NEVER_STEPPED && was == focus && before == progress && track.gain is .None && track.steady == steady { return false }
+        track.gain = .None
+        track.steady = steady
+        return true
+    }
+    if before is .Some(old) && progress is .Some(now) {
+        if now != old { track.gain = if now > old { .Some(now - old) } else { .None } }
+        return now != old
+    }
+    track.gain = .None
+    track.steady = progress is .Some(_)
+    true
+}
+/// Steps that come after equal times and gain the same are one entry.
+priv fn tell_pace(mut paces: Vec<FoundPace>, mut track: FocusTrack, hour: i32) {
+    if track.pace is .Some(at) {
+        let held = paces[at]
+        if held.gain == track.gain && hour > held.last && (held.every == 0 || hour - held.last == held.every) {
+            paces[at].every = hour - held.last
+            paces[at].last = hour
+            return
+        }
+    }
+    track.pace = .Some(paces.len())
+    paces.push(FoundPace { country: track.country, at: hour, gain: track.gain, every: 0, last: hour })
+}
+/// A focus that made no progress for a whole day gains nothing.
+priv fn FocusSweep.stand_still(mut sweep: FocusSweep, hour: i32) {
+    sweep.due = std.i32.MAX
+    for at in 0..sweep.tracks.len() {
+        if !sweep.tracks[at].steady || sweep.tracks[at].gain == .Some(0) { continue }
+        if hour.to_i64() - sweep.tracks[at].since.to_i64() < FOCUS_DAY.to_i64() {
+            sweep.due = std.num.min(sweep.due, sweep.tracks[at].since.saturating_add(FOCUS_DAY))
+            continue
+        }
+        sweep.tracks[at].gain = .Some(0)
+        sweep.tracks[at].since = hour
+        tell_pace(mut sweep.found.paces, mut sweep.tracks[at], hour)
+    }
+}
+
+/// Takes in the whole list of a country.
+priv fn FocusSweep.date(mut sweep: FocusSweep, at: u64, numbers: [u32], hour: i32) {
+    if sweep.tracks[at].whole && sweep.tracks[at].follows && lists_the_same(sweep.tracks[at].list, numbers) { return }
+    let country = sweep.tracks[at].country
+    let (follows, is_first) = (sweep.tracks[at].follows, sweep.tracks[at].is_first)
+    let before = std.mem.replace(mut sweep.tracks[at].list, [])
+    let next: Vec<Listed> = []
+    if is_first {
+        for number in numbers {
+            next.push(Listed { focus: number, hour: .None, origin: .Some(sweep.found.first.len().to_u32()) })
+            sweep.found.first.push(FirstDone { country, at: hour, focus: number })
+        }
+        // An empty list says so with an entry of its own: the one that the runs before had is over.
+        if numbers.is_empty() { sweep.end_list(country, 0, hour) }
+    } else {
+        let words: Vec<u32> = [own.focus for own in before]
+        let dates = redated(words, numbers, follows)
+        for place in 0..numbers.len() {
+            let own: Listed = match dates[place] {
+                .Before(held) => before[held]
+                .Now => Listed { focus: numbers[place], hour: .Some(hour), origin: .None }
+                .Unseen => Listed { focus: numbers[place], hour: .None, origin: .None }
+            }
+            next.push(own)
+            if place >= before.len() || before[place] != own { sweep.found.done.push(FoundDone { country, at: hour, place: place.to_u32(), focus: own.focus, hour: own.hour, origin: own.origin }) }
+        }
+        if before.len() > numbers.len() { sweep.end_list(country, numbers.len().to_u32(), hour) }
+    }
+    sweep.tracks[at].list = next
+    sweep.tracks[at].whole = true
+    sweep.tracks[at].follows = true
+    sweep.tracks[at].is_first = false
+}
+priv fn lists_the_same(list: [Listed], numbers: [u32]) -> bool {
+    if list.len() != numbers.len() { return false }
+    for at in 0..list.len() { if list[at].focus != numbers[at] { return false } }
+    true
+}
+
+/// Where the hour of a focus in a new list comes from: the one before, this hour, or nobody saw it.
+@derive(Copy, Eq)
+enum Dating { Before(u64), Now, Unseen }
+/// `follows`: the list before is that of the hour before, so one that goes on from it got its new focuses now. Otherwise a focus keeps its
+/// hour when it stands once in each list.
+fn redated<T: std.Eq>(before: [T], now: [T], follows: bool) -> Vec<Dating> {
+    let dates: Vec<Dating> = []
+    if follows && begins_with(now, before) {
+        for at in 0..now.len() { dates.push(if at < before.len() { .Before(at) } else { .Now }) }
+    } else {
+        for at in 0..now.len() { dates.push(once_in_both(before, now, at)) }
+    }
+    dates
+}
+priv fn begins_with<T: std.Eq>(list: [T], start: [T]) -> bool {
+    if start.len() > list.len() { return false }
+    for at in 0..start.len() { if start[at] != list[at] { return false } }
+    true
+}
+priv fn once_in_both<T: std.Eq>(before: [T], now: [T], at: u64) -> Dating {
+    let place: Option<u64> = .None
+    let count: u64 = 0
+    for held in 0..before.len() {
+        if before[held] != now[at] { continue }
+        place = .Some(held)
+        count += 1
+    }
+    for held in 0..now.len() { if now[held] == now[at] { count += 1 } }
+    // It stands in the new list itself, so two in all are one in each.
+    if count == 2 && place is .Some(held) { .Before(held) } else { .Unseen }
+}
+
+/// The list of a country as the runs before left it. `follows`: it was whole in the hour that was handed over, and no hour was missed since.
+struct ListBefore { country: u32, follows: bool, done: Vec<(Vec<u8>, Option<i32>)> }
+/// The focus that was in progress then, and since when it gains what it gains.
+struct PaceBefore { country: u32, focus: Vec<u8>, progress: i64, gain: Option<i64>, since: i32 }
+/// How a country starts in the run. `steady`: a day without a step makes the gain 0.
+@derive(Copy, Eq)
+struct PaceStart { country: u32, gain: Option<i64>, since: i32, steady: bool }
+/// The hours in which the focuses of the runs before were completed, and the pace of those in progress. `dates`: for each of `FocusFound.first`
+/// of its run. `lists`: those that the first readable hour of the run found no other for. They count until it does.
+pub struct FocusEntry { dates: Vec<Option<i32>>, starts: Vec<PaceStart>, lists: Vec<ListBefore> }
+/// A line that begins with a run: what is completed in the first list is dated by it. `next`: what was found in that run.
+pub fn FocusEntry.first(from: i32, next: Option<view FocusFound>) -> FocusEntry { if next is .Some(found) { focus_entry_of(from, true, [], [], found) } else { FocusEntry { dates: [], starts: [], lists: [] } } }
+/// What the next run takes over. `found`: of the run that is left. `next`: of the one that goes on.
+pub fn FocusEntry.handed_on(entry: FocusEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: FocusFound, next: Option<view FocusFound>) -> FocusEntry {
+    let hour = over.at.hour
+    let is_told = focus_refused(tables) is .None
+    let has_missed = if over.seam is .Some(seam) { seam.missed() } else { false }
+    let goes_on = over.joined && is_told && !has_missed
+    let table: view facts.kit.TableAt = tables.at(facts.kit.FOCUS)
+    let countries: Vec<u32> = if is_told { [table.key(row).low.to_u32() for row in table.rows()] } else { entry.countries_with_lists(found) }
+    let lists: Vec<ListBefore> = []
+    let paces: Vec<PaceBefore> = []
+    for country in countries {
+        let row: Option<u32> = if goes_on { table.find(0, country.to_u64()) } else { .None }
+        let done = entry.list_at(found, country, hour)
+        let follows = if row is .Some(own) { completed_of(tables, country, table.number(FOCUS_COUNT, own)) is .Some(_) } else { false }
+        if follows || !done.is_empty() { lists.push(ListBefore { country, follows, done }) }
+        let .Some(own) = row else { continue }
+        if focus_word(table, FOCUS_CURRENT, own) is .Some(.Some(word)) && table.number(FOCUS_RAW, own) is .Some(progress) {
+            let (gain, since) = entry.pace_at(found, country, hour)
+            paces.push(PaceBefore { country, focus: std.bytes.of_str(word), progress, gain, since })
+        }
+    }
+    if next is .Some(into) { focus_entry_of(over.from, false, lists, paces, into) } else { FocusEntry { dates: [], starts: [], lists } }
+}
+/// `lists`, `paces`: by country. `found`: of the run that begins with them.
+priv fn focus_entry_of(from: i32, opening: bool, lists: [ListBefore], paces: [PaceBefore], found: FocusFound) -> FocusEntry {
+    let lit = first_lit(found.unread, from)
+    let dates: Vec<Option<i32>> = []
+    let at: u64 = 0
+    while at < found.first.len() {
+        let country = found.first[at].country
+        let now: Vec<Vec<u8>> = []
+        let hour = std.num.max(found.first[at].at, from)
+        let is_at_start = found.first[at].at <= from
+        while at < found.first.len() && found.first[at].country == country {
+            now.push(found.texts[found.first[at].focus.to_u64()].clone())
+            at += 1
+        }
+        let place = lists.partition_point({ own => own.country < country })
+        let has_list = place < lists.len() && lists[place].country == country
+        let follows = has_list && lists[place].follows && is_at_start
+        if !follows && (!has_list || lists[place].done.is_empty()) {
+            for _ in 0..now.len() { dates.push(if opening && hour == lit { .Some(hour) } else { .None }) }
+            continue
+        }
+        let before: Vec<Vec<u8>> = [own.0.clone() for own in lists[place].done]
+        for dating in redated(before, now, follows) {
+            dates.push(match dating {
+                .Before(own) => lists[place].done[own].1
+                .Now => .Some(hour)
+                .Unseen => .None
+            })
+        }
+    }
+    let starts: Vec<PaceStart> = [start_of(found, own, paces, lit <= from, lit) for own in found.starts]
+    FocusEntry { dates, starts, lists: [own.clone() for own in lists if !found.has_list(own.country, lit)] }
+}
+/// `follows`: the first hour of the run could be told, so a step since the hour that was handed over is one.
+priv fn start_of(found: FocusFound, own: FocusStart, paces: [PaceBefore], follows: bool, lit: i32) -> PaceStart {
+    let start = PaceStart { country: own.country, gain: .None, since: lit, steady: own.focus is .Some(_) && own.progress is .Some(_) }
+    let (.Some(focus), .Some(now)) = (own.focus, own.progress) else { return start }
+    let at = paces.partition_point({ held => held.country < own.country })
+    if !follows || at == paces.len() || paces[at].country != own.country || paces[at].focus != found.texts[focus.to_u64()] { return start }
+    if now == paces[at].progress { return PaceStart { gain: paces[at].gain, since: paces[at].since, ..start } }
+    if now > paces[at].progress { PaceStart { gain: .Some(now - paces[at].progress), ..start } } else { start }
+}
+/// Whether the run itself has told of a country's list by an hour, if only that it was not there.
+priv fn FocusFound.has_list(found: FocusFound, country: u32, hour: i32) -> bool {
+    let first = found.first.view_of().partition_point({ own => own.country < country })
+    let done = found.done.view_of().partition_point({ own => own.country < country })
+    (first < found.first.len() && found.first[first].country == country && found.first[first].at <= hour) || (done < found.done.len() && found.done[done].country == country && found.done[done].at <= hour)
+}
+/// Every country whose list is known of. One that the first readable hour of the run did not have any more is forgotten.
+priv fn FocusEntry.countries_with_lists(entry: FocusEntry, found: FocusFound) -> Vec<u32> {
+    let countries: Vec<u32> = [own.country for own in entry.lists if found.starts.is_empty() || found.starts.any({ start => start.country == own.country })]
+    for own in found.first { countries.push(own.country) }
+    for own in found.done { countries.push(own.country) }
+    countries.sort()
+    countries.dedup()
+    countries
+}
+
+/// The list of a country as it was last whole at an hour: words, and the hours of completion.
+priv fn FocusEntry.list_at(entry: FocusEntry, found: FocusFound, country: u32, hour: i32) -> Vec<(Vec<u8>, Option<i32>)> {
+    if !found.has_list(country, hour) {
+        let at = entry.lists.view_of().partition_point({ own => own.country < country })
+        return if at < entry.lists.len() && entry.lists[at].country == country { entry.lists[at].done.clone() } else { [] }
+    }
+    let listed = entry.listed_at(found, country, hour)
+    [(found.texts[own.0.to_u64()].clone(), own.1) for own in listed]
+}
+/// The same out of the run's own finding, with the focuses by their places in its texts.
+priv fn FocusEntry.listed_at(entry: FocusEntry, found: FocusFound, country: u32, hour: i32) -> Vec<(u32, Option<i32>)> {
+    let list: Vec<(u32, Option<i32>)> = []
+    let at = found.first.view_of().partition_point({ own => own.country < country })
+    while at < found.first.len() && found.first[at].country == country && found.first[at].at <= hour {
+        list.push((found.first[at].focus, entry.date_of(at)))
+        at += 1
+    }
+    let next = found.done.view_of().partition_point({ own => own.country < country })
+    while next < found.done.len() && found.done[next].country == country && found.done[next].at <= hour {
+        let own = found.done[next]
+        let place = own.place.to_u64()
+        next += 1
+        if own.focus == LIST_ENDS { list.truncate(place); continue }
+        let date: Option<i32> = if own.origin is .Some(origin) { entry.date_of(origin.to_u64()) } else { own.hour }
+        if place < list.len() { list[place] = (own.focus, date) } else { list.push((own.focus, date)) }
+    }
+    list
+}
+priv fn FocusEntry.date_of(entry: FocusEntry, place: u64) -> Option<i32> { if place < entry.dates.len() { entry.dates[place] } else { .None } }
+/// When each of a country's focuses was completed, by its place in the list. Two searches by halves and one look at each entry of the country.
+fn FocusEntry.completed_at(entry: FocusEntry, found: FocusFound, country: u32, hour: i32) -> Vec<Option<i32>> {
+    let listed = entry.listed_at(found, country, hour)
+    [own.1 for own in listed]
+}
+
+/// What the focus of a country gains a day at an hour, and since when. A country that nothing is known of has no gain.
+priv fn FocusEntry.pace_at(entry: FocusEntry, found: FocusFound, country: u32, hour: i32) -> (Option<i64>, i32) {
+    let after = found.paces.view_of().partition_point({ own => (own.country, own.at) <= (country, hour) })
+    if after > 0 && found.paces[after - 1].country == country {
+        let own = found.paces[after - 1]
+        let steps = if own.every == 0 { 0 } else { (std.num.min(hour, own.last) - own.at) / own.every }
+        return (own.gain, own.at + steps * own.every)
+    }
+    let at = entry.starts.view_of().partition_point({ own => own.country < country })
+    if at == entry.starts.len() || entry.starts[at].country != country { return (.None, hour) }
+    let start = entry.starts[at]
+    if start.steady && start.gain != .Some(0) && hour.to_i64() - start.since.to_i64() >= FOCUS_DAY.to_i64() { (.Some(0), start.since.saturating_add(FOCUS_DAY)) } else { (start.gain, start.since) }
+}
+/// What it gains a day, and the hours around this one in which that stays: it may become 0 while nothing in the recording moves.
+fn FocusEntry.gain_at(entry: FocusEntry, found: FocusFound, country: u32, hour: i32) -> (Option<i64>, record.hour.Held) {
+    let after = found.paces.view_of().partition_point({ own => (own.country, own.at) <= (country, hour) })
+    let held = record.hour.Held.EVER
+    if after < found.paces.len() && found.paces[after].country == country { held.until = found.paces[after].at }
+    if after > 0 && found.paces[after - 1].country == country {
+        held.from = found.paces[after - 1].at
+        return (found.paces[after - 1].gain, held)
+    }
+    let at = entry.starts.view_of().partition_point({ own => own.country < country })
+    if at < entry.starts.len() && entry.starts[at].country == country && entry.starts[at].steady && entry.starts[at].gain != .Some(0) {
+        let still = entry.starts[at].since.saturating_add(FOCUS_DAY)
+        if hour < still { held.until = std.num.min(held.until, still) } else { held.from = still }
+    }
+    (entry.pace_at(found, country, hour).0, held)
+}

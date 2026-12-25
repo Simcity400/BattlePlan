@@ -46,7 +46,8 @@ priv fn a_writer() -> FrameWriter {
 /// Makes a frame and commits it. `before` are the provinces of the hour before, `after` those of this one.
 priv fn write(mut frames: FrameWriter, move given: HourGiven, restarts: bool, before: Option<Vec<record.tables.domains.world.ProvinceRow>>, after: Vec<record.tables.domains.world.ProvinceRow>) -> FrameMade fails { Refused } {
     let old: Vec<record.tables.domains.world.ProvinceRow> = if before is .Some(rows) { rows.clone() } else { [] }
-    let made = frames.make(move given, restarts, { table, _ => .Ok(if table == .Provinces && before.is_some() { .Some(record.tables.TableRows.Provinces(after.clone())) } else { .None }) }) { table, rows, mut out =>
+    let stands_on: Option<(u64, i32)> = if restarts { .None } else { frames.last() }
+    let made = frames.make(move given, stands_on, { table, _ => .Ok(if table == .Provinces && before.is_some() { .Some(record.tables.TableRows.Provinces(after.clone())) } else { .None }) }) { table, rows, mut out =>
         if table == .Clock { try put_clock(rows, mut out) } else { try record.rows.put_changes_from(after, old, mut out) }
     }?
     frames.commit(made)?
@@ -56,7 +57,7 @@ priv fn write(mut frames: FrameWriter, move given: HourGiven, restarts: bool, be
 /// A clock whose hour is another one than the hour before.
 priv fn put_clock(rows: record.tables.TableRows, mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
     let .Clock(now) = rows else { return false }
-    let before = now[0].clone()
+    let before = now[0]
     before.hour = now[0].hour - 1
     record.rows.put_changes_from(now, [before], mut out)?
 }
@@ -125,10 +126,13 @@ test "a table that can't be written costs only itself" {
 
 test "a frame that needs no other comes at the beginning, on a new branch and once in a while" {
     let frames = a_writer()
-    assert frames.needs_keyframe(7, HOUR, false) && frames.last().is_none()
+    assert frames.needs_keyframe(7, HOUR, .None) && frames.last().is_none()
     let _ = write(mut frames, nothing_recorded(HOUR)?, false, .None, [])?
-    assert !frames.needs_keyframe(7, HOUR + 1, false) && frames.needs_keyframe(8, HOUR + 1, false) && frames.needs_keyframe(7, HOUR + 1, true)
-    assert !frames.needs_keyframe(7, HOUR + 719, false) && frames.needs_keyframe(7, HOUR + 720, false) && frames.last() == .Some((7, HOUR))
+    let last = frames.last()
+    assert last == .Some((7, HOUR)) && !frames.needs_keyframe(7, HOUR + 1, last) && frames.needs_keyframe(8, HOUR + 1, last)
+    // The changes stand on another hour than the last frame, or on none.
+    assert frames.needs_keyframe(7, HOUR + 1, .None) && frames.needs_keyframe(7, HOUR + 1, .Some((7, HOUR - 1)))
+    assert !frames.needs_keyframe(7, HOUR + 719, last) && frames.needs_keyframe(7, HOUR + 720, last)
     assert frames.is_spooled(.Provinces) && !frames.is_spooled(.Campaign)
     // A table that stayed as it was stands whole in it.
     let given = nothing_recorded(HOUR + 1)?

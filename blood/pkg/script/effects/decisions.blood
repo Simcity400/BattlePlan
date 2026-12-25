@@ -213,7 +213,7 @@ fn Telling.decision_days(telling: Telling, mut w: Work, item: content.parser.Ite
     let .Some(definition) = telling.plain_decision(mut w, text_field(fields, "decision") ?? [])? else { return "" }
     let name = telling.decision_title(mut w, definition, scopes)?
     let days = whole_field(fields, "days", 0)
-    telling.line(mut w, if days < 0 { "REMOVE_DAYS_TO_DECISION" } else { "ADD_DAYS_TO_DECISION" }, [("DAYS", .Int32(days.wrapping_neg())), ("DECISION", .Text(name))], scopes, true)?
+    telling.line(mut w, if days < 0 { "REMOVE_DAYS_TO_DECISION" } else { "ADD_DAYS_TO_DECISION" }, [("DAYS", .Int32((0i32).wrapping_sub(days))), ("DECISION", .Text(name))], scopes, true)?
 }
 fn Telling.mission_days(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let fields = children(item)
@@ -221,7 +221,7 @@ fn Telling.mission_days(telling: Telling, mut w: Work, item: content.parser.Item
     let days: i32 = if scalar_field(fields, "days") is .Some(operand) { rounded(telling.scoped_value(mut w, operand, scopes)?) } else { 0 }
     if days == 0 { return "" }
     let name = telling.decision_title(mut w, definition, scopes)?
-    telling.native_line(mut w, if days < 0 { "REMOVE_DAYS_TO_MISSION" } else { "ADD_DAYS_TO_MISSION" }, [("DAYS", .Int32(if days < 0 { days.wrapping_neg() } else { days })), ("MISSION", .Text(name))], scopes, true)?
+    telling.native_line(mut w, if days < 0 { "REMOVE_DAYS_TO_MISSION" } else { "ADD_DAYS_TO_MISSION" }, [("DAYS", .Int32(if days < 0 { (0i32).wrapping_sub(days) } else { days })), ("MISSION", .Text(name))], scopes, true)?
 }
 fn Telling.decision_category(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let id = item.value.scalar() ?? b""
@@ -377,16 +377,14 @@ priv fn Telling.decision_modifiers(telling: Telling, mut w: Work, own: content.p
 /// The event that an effect fires. Whoever may ask for events gets told which are still to be read.
 fn Telling.event(telling: Telling, mut w: Work, id: [u8]) -> view content.events.Event from { telling } fails { content.Refused } {
     if !telling.events { fail refused("referenced event lookup unavailable") }
-    let key = id.to_vec()
+    let key = content.parser.c_string(id).to_vec()
     let .Some(found) = telling.lent.content.events.get_view(key) else {
         w.miss_event(key)
         fail refused("event ${lossy(id)} was not read yet")
     }
-    if found is .Ok(own) {
-        if own.refused is .Some(why) { fail refused(why.clone()) }
-        return own
-    }
-    fail refused(if found is .Err(why) { why.clone() } else { NOT_YET })
+    let .Some(own) = lent_ok(found) else { fail refused(if found is .Err(why) { why.clone() } else { NOT_YET.clone() }) }
+    if own.refused is .Some(why) { fail refused(why.clone()) }
+    own
 }
 /// A scope for an event. It draws its random numbers from those of the scope that fires it, which go on by one.
 fn Work.event_scope(mut w: Work, caller: u64, object: script.triggers.EventObject) -> script.triggers.EventScope fails { content.Refused } {
@@ -439,7 +437,8 @@ fn Telling.state_event(telling: Telling, mut w: Work, item: content.parser.Item,
     let event = telling.event(mut w, id)?
     let .Some(cursor) = scopes.cursor else { fail refused("state_event lacks caller scope graph") }
     let .Some(caller) = w.scope_at(cursor) else { fail refused("state_event lacks caller scope graph") }
-    let object = telling.state_event_object(mut w, caller.this, field(fields, "trigger_for"), scopes)?
+    let this = caller.this
+    let object = telling.state_event_object(mut w, this, field(fields, "trigger_for"), scopes)?
     let at = w.title_scope(cursor, object)?
     let title = telling.chosen_title(mut w, event, at)?
     telling.native(mut w, "EFFECT_COUNTRY_EVENT", [("EVENT", .Text(title))], scopes, false)?
@@ -492,7 +491,9 @@ fn Telling.event_option(telling: Telling, mut w: Work, item: content.parser.Item
         w.miss_event(marked)
         fail refused("the events with option ${lossy(name)} were not read yet")
     }
-    let options: [(content.events.Event, u64)] = match found { .Ok(all) => all.view_of(), .Err(why) => fail refused(why.clone()) }
+    if found is .Err(why) { fail refused(why) }
+    let .Some(all) = lent_ok(found) else { fail refused(NOT_YET) }
+    let options = all.view_of()
     for at in 0..options.len() {
         let event = options[at].0
         if event.refused is .Some(why) { fail refused(why.clone()) }
@@ -510,7 +511,7 @@ fn Telling.event_option(telling: Telling, mut w: Work, item: content.parser.Item
 /// The scope of whoever chooses the option: ROOT and FROM change places.
 priv fn Telling.option_scope(telling: Telling, mut w: Work, cursor: u64, scopes: script.triggers.Scopes) -> script.triggers.Scopes fails { content.Refused } {
     let .Some(caller) = w.scope_at(cursor) else { fail refused("event_option_tooltip caller scope is missing") }
-    let own = caller.clone()
+    let own = caller.to_owned()
     own.root = if caller.r#from == .Itself { .Scope(cursor) } else { caller.r#from }
     own.r#from = if caller.root == .Itself { .Scope(cursor) } else { caller.root }
     own.prev = if caller.prev == .Itself { .Scope(cursor) } else { caller.prev }

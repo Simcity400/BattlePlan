@@ -1,0 +1,337 @@
+/// Air superiority over time: a lane for each strategic region, as one country sees it or between the sides of the wars.
+namespace views.air
+
+priv const MOVED: str = "The chosen country changed within these hours; a finer zoom shows each hour."
+priv const SHARE_OUT_OF_RANGE: str = "The recorded air superiority share is outside 0 to 100%."
+priv const NAME_UNKNOWN: str = "This air region's name is not known at the shown date"
+priv const PARTIAL_STEP: str = "Some readings in these hours are partial; a finer zoom shows each hour."
+priv const UNREASONED: str = "The recording gives no reason."
+priv const NO_AIR_ACTIVITY: str = "No Air Activity"
+priv const TIMELINE_TITLE: str = "Air Superiority"
+
+priv fn reason_of(why: str) -> value.Reason { value.Reason.of(if game.text.trim(why).is_empty() { UNREASONED } else { why }) }
+
+/// The friendly share of a stretch, out of hundredths of a percent.
+fn share_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
+    let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(.Level(value.not_recorded(reason_of(why)))) } else { .None } }
+    if units < 0 || units > 10_000 { return .Some(.Level(value.not_recorded(value.Reason.of(SHARE_OUT_OF_RANGE)))) }
+    let share = value.number.Fixed.from_i64(units, 2) catch { _ => return .Some(.Level(value.not_recorded(value.Reason.of(SHARE_OUT_OF_RANGE)))) }
+    .Some(.Level(in_part(share, stretch)))
+}
+/// A figure of a stretch with what is said of it.
+priv fn in_part(x: value.number.Fixed, stretch: views.shared.Stretch) -> value.Value<value.number.Fixed> {
+    if stretch.mixed is .Some(why) { return .Part { value: x, reason: reason_of(why), bound: .Partial } }
+    if stretch.why is .Some(why) { return .Part { value: x, reason: reason_of(why), bound: if stretch.is_bound { .AtLeast } else { .Partial } } }
+    // A whole step has no reason of its own for a bound in one of its hours.
+    if stretch.is_bound { .Part { value: x, reason: value.Reason.of(PARTIAL_STEP), bound: .Partial } } else { .Known(x) }
+}
+
+/// The keys of lines from one number to before another. `Lines.stepped` goes through all of them for it.
+priv fn keys_between(lines: facts.kit.Lines, low: u64, high: u64) -> Vec<u64> {
+    let keys: Vec<u64> = [key for key in lines.stepped() if key >= low && key < high]
+    for line in lines.open { if line.key >= low && line.key < high { keys.push(line.key) } }
+    keys.sort()
+    keys.dedup()
+    keys
+}
+/// The lanes of the regions over which the country or its enemies had anything, by number. `only`: this region alone.
+priv fn viewed_lanes(lines: facts.kit.Lines, stints: [views.shared.CountryStay], only: Option<u32>) -> Vec<views.shared.AreaLane> {
+    let areas: Vec<u32> = []
+    let slots: Vec<u32> = []
+    for own in stints {
+        if slots.contains(own.slot) { continue }
+        slots.push(own.slot)
+        for key in keys_between(lines, own.slot.to_u64() << 32, (own.slot.to_u64() + 1) << 32) {
+            let (_, area, measure) = facts.shared.split_side_line(key)
+            if measure == .Some(.Main) && (only is .None || only == .Some(area)) { areas.push(area) }
+        }
+    }
+    let moved = views.shared.moved_steps(lines.frame, lines.edge, stints)
+    let last = lines.frame.last
+    let lanes: Vec<views.shared.AreaLane> = []
+    for area in in_rising_order(areas) {
+        let pieces: Vec<views.shared.LanePiece> = [views.shared.LanePiece { first: own.0, last: own.1, tile: .Level(value.not_recorded(value.Reason.of(MOVED))) } for own in moved]
+        let scores: Vec<widget.lanes.Score> = []
+        for own in stints {
+            let (.Some(share), .Some(friendly), .Some(enemy)) = (facts.shared.side_line(own.slot, area, .Main), facts.shared.side_line(own.slot, area, .Friendly), facts.shared.side_line(own.slot, area, .Enemy)) else { continue }
+            views.shared.each_stretch(lines, share) { from, until, stretch =>
+                if share_tile(stretch) is .Some(tile) {
+                    for left in views.shared.hours_without(std.num.max(from, own.first), std.num.min(until ?? last, own.last), moved) { pieces.push(views.shared.LanePiece { first: left.0, last: left.1, tile: tile.clone() }) }
+                }
+            }
+            for score in views.shared.paired_scores(lines, friendly, enemy) {
+                for left in views.shared.hours_without(std.num.max(score.start, own.first), std.num.min(score.end ?? last, own.last), moved) { scores.push(widget.lanes.Score { start: left.0, end: if left.1 < last { .Some(left.1) } else { .None }, friendly: score.friendly.clone(), enemy: score.enemy.clone() }) }
+            }
+        }
+        pieces.sort_by_key({ piece => piece.first })
+        lanes.push(views.shared.AreaLane { area, runs: views.shared.runs_of(pieces, last), scores: views.shared.joined_scores(scores) })
+    }
+    lanes
+}
+
+/// What the regions of some lanes are called: by the list of all regions, else by the rows of the view's own dataset, whose keys have the region
+/// above (`is_above`) or below.
+priv fn lane_names(on: views.shared.Ground, areas: [u32], is_above: bool, mut work: views.shared.Work) -> (Map<u32, value.Value<value.Text>>, str) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let named = strategic_names(on, 1, areas, mut work)?
+    let why: str = NAME_UNKNOWN.clone()
+    let (rows, others): (Vec<u32>, Vec<u32>) = ([], [])
+    match work.answer_or_why(0) {
+        .Err(missing) => why = missing.why.clone()
+        .Ok(answer) => {
+            for area in areas {
+                if named.contains(area) { continue }
+                let found = answer.keys.find_index({ key => (if is_above { key.high } else { key.low }) == area.to_u64() })
+                if found is .Some(row) { rows.push(row.to_u32()); others.push(area) }
+            }
+        }
+    }
+    if !rows.is_empty() {
+        let names = views.shared.Work.names(on, mut work, 0, rows)?
+        for at in 0..others.len() { if names.texts[0][at] is .Some(name) { named.insert(others[at], name.clone()) } }
+    }
+    (named, why)
+}
+
+/// `air-superiority/timeline`. In a frame: nothing while the lines stand; else the steps of the country's regions, not of all countries'.
+fn viewpoint_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.settle_tenancy(on)
+    let country = views.shared.chosen_line(options, work.tenancy[0])?
+    let drilled = views.shared.drilled_area(options)?
+    let only: Option<u32> = if drilled is .Some(own) { .Some(own.area) } else { .None }
+    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+        let lines = work.lines(0)?
+        let stints = work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)
+        (viewed_lanes(lines, stints, only), lines.frame, views.shared.lane_gaps(lines))
+    }
+    let order: Vec<u32> = []
+    if only is .Some(area) { order.push(area) } else {
+        let within = chosen_theatre_areas(options, 3, work)?
+        lanes.retain({ lane => !lane.runs.is_empty() && is_within(within, lane.area) })
+        order = views.shared.lane_order(options, lanes, frame.last)
+    }
+    let (names, why) = lane_names(on, order, false, mut work)?
+    if drilled is .Some(own) { if own.is_root && !names.contains(own.area) { fail views.shared.drill_gone(own.label) } }
+
+    let shown: Vec<widget.lanes.Lane> = []
+    let parts: Vec<(str, widget.core.Into)> = []
+    for area in order {
+        let name = area_named(names, area, why)
+        parts.push(("$area", views.shared.into_area(area, name, TIMELINE_TITLE)))
+        let lane = widget.lanes.Lane { key: value.RowKey.of("$area"), name: if only is .Some(_) { value.text_or(.Some("Friendly Share"), value.Reason.of(NAME_UNKNOWN)) } else { name } }
+        if lanes.find_index({ own => own.area == area }) is .Some(at) {
+            lane.runs = lanes[at].runs.clone()
+            lane.scores = lanes[at].scores.clone()
+        }
+        shown.push(lane)
+    }
+    let drill: widget.core.Drillable = if only is .Some(_) { widget.core.Drillable { trail: [part.1.clone() for part in parts], parts: [], share: .None, held: [], moved: .None } } else { widget.core.Drillable { trail: [], parts, share: .None, held: [], moved: .None } }
+    let hundred = value.number.Fixed.integer(100)
+    let scale = widget.heat.Scale { ramp: .Diverging, range: .Fixed { low: value.number.Fixed.ZERO, high: hundred }, midpoint: value.number.Fixed.integer(50), format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS), unit: .Some("%") }
+    let spec = widget.lanes.Spec { scale, start: frame.first, end: frame.last, legend: views.shared.legend_at(options), ends: .Some(("Enemy", "Friendly")), scores: .Some("Air Score"), drill: .Some(drill) }
+    if gaps.is_empty() { spec.empty = .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() }) }
+    spec.gaps = gaps
+    views.shared.lanes_made(frame.last, spec, shown)?
+}
+
+// Between the sides of the wars.
+
+/// What a side's line says at an hour: its score, perhaps only in part, or why there is none.
+@derive(Eq)
+enum SideReading { Score { units: i64, why: Option<value.Reason> }, Missing(value.Reason) }
+fn side_reading(stretch: views.shared.Stretch) -> Option<SideReading> {
+    let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(.Missing(reason_of(why))) } else { .None } }
+    let why: Option<value.Reason> = .None
+    if stretch.mixed is .Some(own) { why = .Some(reason_of(own)) } else if stretch.why is .Some(own) { why = .Some(reason_of(own)) } else if stretch.is_bound { why = .Some(value.Reason.of(PARTIAL_STEP)) }
+    .Some(.Score { units, why })
+}
+/// How the sides over a region share all scores, in ten-thousandths that add up to the whole: what is lost in rounding goes to those that lost
+/// the most. `readings`: by the sides' numbers, in rising order. Nothing where nobody has a score.
+fn sides_tile(readings: [(u64, SideReading)]) -> Option<widget.lanes.Tile> {
+    let whole: i64 = 10_000
+    let scores: Vec<(u64, i64, Option<value.Reason>)> = []
+    let total: i64 = 0
+    for own in readings {
+        match own.1 {
+            .Missing(why) => return .Some(.Level(value.not_recorded(why)))
+            .Score { units, why } => if units > 0 { scores.push((own.0, units, why.clone())); total = total.saturating_add(units) }
+        }
+    }
+    if total <= 0 { return .None }
+    // No recorded score comes near this; it only keeps the products below 64 bits.
+    let divisor: i64 = 1
+    while total / divisor > 100_000_000_000_000 { divisor *= 2 }
+    let base = total / divisor
+    let (units, rests): (Vec<i64>, Vec<i64>) = ([], [])
+    let left = whole
+    for own in scores {
+        let scaled = own.1 / divisor * whole
+        units.push(scaled / base)
+        rests.push(scaled % base)
+        left -= scaled / base
+    }
+    let order: Vec<u64> = [at for at in 0..scores.len()]
+    order.sort_by({ a, b => rests[b].cmp(rests[a]).then(scores[a].0.cmp(scores[b].0)) })
+    for at in order {
+        if left <= 0 { break }
+        units[at] += 1
+        left -= 1
+    }
+    let parts: Vec<(str, value.Value<value.number.Fixed>)> = []
+    for at in 0..scores.len() {
+        let share = value.number.Fixed.from_i64(units[at], 4) catch { _ => continue }
+        parts.push(("${scores[at].0}", if scores[at].2 is .Some(why) { .Part { value: share, reason: why.clone(), bound: .Partial } } else { .Known(share) }))
+    }
+    .Some(.Parts(parts))
+}
+
+/// From an hour on a side has this to say in a region, or nothing any more.
+struct SideChange { hour: i32, side: u64, reading: Option<SideReading> }
+/// The runs of a region out of what its sides say from hour to hour.
+fn sides_runs(move changes: Vec<SideChange>, last: i32) -> Vec<widget.lanes.Run> {
+    // Where one stretch of a side ends and its next one begins at the same hour, the new one counts.
+    changes.sort_by({ a, b => a.hour.cmp(b.hour).then(std.Ord.cmp(a.reading is .Some(_), b.reading is .Some(_))) })
+    let held: std.BTreeMap<u64, SideReading> = std.BTreeMap.new()
+    let pieces: Vec<views.shared.LanePiece> = []
+    let next: u64 = 0
+    while next < changes.len() {
+        let hour = changes[next].hour
+        if hour > last { break }
+        while next < changes.len() && changes[next].hour == hour {
+            let side = changes[next].side
+            if changes[next].reading is .Some(own) { held.insert(side, own.clone()) } else { let _ = held.remove(side) }
+            next += 1
+        }
+        let now: Vec<(u64, SideReading)> = []
+        held.for_each { side, own => now.push((side, own.clone())) }
+        let until = if next < changes.len() { std.num.min(changes[next].hour - 1, last) } else { last }
+        if sides_tile(now) is .Some(tile) { pieces.push(views.shared.LanePiece { first: hour, last: until, tile }) }
+    }
+    views.shared.runs_of(pieces, last)
+}
+/// The lanes of all regions, by number. `kept`: the sides that are compared, by their part of a line's key; without them all.
+priv fn side_lanes(lines: facts.kit.Lines, kept: Option<Vec<u64>>) -> Vec<views.shared.AreaLane> {
+    let last = lines.frame.last
+    let lanes: Vec<views.shared.AreaLane> = []
+    let changes: Vec<SideChange> = []
+    let keys = [(facts.air.side_line_of(key).area, key) for key in keys_between(lines, 0, std.u64.MAX)]
+    // The keys of sides with large numbers stand behind all others.
+    keys.sort()
+    for at in 0..keys.len() {
+        let (area, key) = keys[at]
+        let side = facts.air.side_part(key)
+        let is_kept = facts.air.side_line_of(key).kind == .Unknown || (if kept is .Some(own) { own.contains(side) } else { true })
+        if is_kept {
+            views.shared.each_stretch(lines, key) { from, until, stretch =>
+                if side_reading(stretch) is .Some(reading) {
+                    changes.push(SideChange { hour: from, side, reading: .Some(reading) })
+                    if until is .Some(end) { if end < last { changes.push(SideChange { hour: end + 1, side, reading: .None }) } }
+                }
+            }
+        }
+        if at + 1 == keys.len() || keys[at + 1].0 != area { lanes.push(views.shared.AreaLane { area, runs: sides_runs(std.mem.replace(mut changes, []), last) }) }
+    }
+    lanes
+}
+
+/// A side as the legend has it. `tag`: what tells it from another one of the same name.
+struct LegendSide { side: u64, kind: facts.air.SideKind, label: str, paint: Option<widget.core.Paint>, tag: Option<str>, art: Option<value.Art> }
+/// Labels that tell all sides apart: "Germany and allies" where another side is called Germany as well, then "Germany (GER)".
+fn told_apart(sides: [LegendSide]) -> Vec<str> {
+    let plain: Vec<str> = [side.label.clone() for side in sides]
+    let led: Vec<str> = [if side.kind == .War && is_shared(plain, side.label) { "${side.label} and allies" } else { side.label.clone() } for side in sides]
+    let labels: Vec<str> = []
+    for at in 0..sides.len() { labels.push(if sides[at].tag is .Some(tag) && is_shared(led, led[at]) { "${led[at]} ($tag)" } else { led[at].clone() }) }
+    labels
+}
+priv fn is_shared(labels: [str], label: str) -> bool {
+    let count: u64 = 0
+    for own in labels { if own == label { count += 1 } }
+    count > 1
+}
+/// Names, colours and flags of the sides that the lanes show. Those that the page's hour still has are named by a row of theirs, the others by
+/// who they were: a country by its slot, a faction by its number.
+priv fn legend_sides(options: views.shared.Options, on: views.shared.Ground, shown: [u64], mut work: views.shared.Work) -> Vec<widget.heat.Category> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = []
+    let places: Map<u64, u64> = Map.new()
+    let colours: Vec<Option<widget.core.Paint>> = []
+    if work.answer_or_why(0) is .Ok(answer) {
+        for side in shown {
+            let found = answer.keys.find_index({ key => key.low == side })
+            let .Some(row) = found else { continue }
+            places.insert(side, rows.len())
+            rows.push(row.to_u32())
+            colours.push(if facts.air.side_colour_faction(answer, row) is .Some(own) { .Some(side_faction_paint(own)) } else { .None })
+        }
+    }
+    let names: facts.kit.Names = if rows.is_empty() { facts.kit.Names.with(3, 0, 1, 0) } else { views.shared.Work.names(on, mut work, 0, rows)? }
+    let sides: Vec<LegendSide> = []
+    for side in shown {
+        let line = facts.air.side_line_of(side)
+        let own = LegendSide { side, kind: line.kind, label: "", paint: .None, tag: .None, art: .None }
+        let leader: Option<views.shared.Who> = if line.kind == .War || line.kind == .Country { .Some(shown_country(options, on, line.id.to_u32())) } else { .None }
+        if leader is .Some(who) { own.art = who.art.clone() }
+        if places.get_cloned(side) is .Some(at) {
+            if names.texts[facts.air.SIDE_NAME][at] is .Some(name) { if name.measured() is .Some(text) { own.label = text.text().to_owned() } }
+            own.paint = colours[at]
+            if own.paint is .None { if names.paints[facts.air.SIDE_PAINT][at] is .Some(rgb) { own.paint = .Some(views.shared.paint_of(rgb)) } }
+            if names.texts[facts.air.SIDE_WORD][at] is .Some(word) { if word.measured() is .Some(text) { own.tag = tag_of_word(text.text().to_owned()) } }
+        }
+        if own.label.is_empty() {
+            if leader is .Some(who) {
+                if who.name.measured() is .Some(text) { own.label = text.text().to_owned() }
+                own.paint = views.shared.data_paint(who.paint)
+                if who.art is .Some(art) { if !art.short.is_empty() { own.tag = .Some(art.short.clone()) } }
+            }
+            // A legend refuses an entry without a word.
+            if own.label.is_empty() { own.label = if line.kind == .Faction { "Faction ${line.id}" } else { "Country ${line.id}" } }
+        }
+        sides.push(own)
+    }
+    let labels = told_apart(sides)
+    [widget.heat.Category { key: "${sides[at].side}", label: labels[at].clone(), paint: .Some(sides[at].paint ?? widget.core.Paint.Series((at % 256).to_u8())), art: sides[at].art.clone() } for at in 0..sides.len()]
+}
+/// `GER` of `w:GER`; a faction has none.
+fn tag_of_word(word: str) -> Option<str> {
+    let parts = word.split(":")
+    if parts.len() == 2 && parts[0] != "f" { .Some(parts[1].clone()) } else { .None }
+}
+/// The sides whose lines somebody chose, by their part of a line's key, or nothing while all are compared.
+priv fn kept_sides(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Option<Vec<u64>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if options.rows(SIDES).is_empty() { return .None }
+    let picks = views.shared.picked_rows(on, options, sides_option(), 0, mut work)?
+    let answer = work.answer(0)?
+    let kept: Vec<u64> = []
+    for row in picks.rows { if !answer.is_nothing(facts.air.SIDE_LINE, row.to_u64()) { kept.push(answer.keys[row.to_u64()].low) } }
+    kept.sort()
+    kept.dedup()
+    .Some(kept)
+}
+
+/// `air-superiority/timeline-sides`. In a frame: nothing while the lines stand; else the steps of every side and region.
+fn sides_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let kept = kept_sides(options, on, mut work)?
+    let within = chosen_theatre_areas(options, 3, work)?
+    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+        let lines = work.lines(0)?
+        (side_lanes(lines, kept), lines.frame, views.shared.lane_gaps(lines))
+    }
+    lanes.retain({ lane => !lane.runs.is_empty() && is_within(within, lane.area) })
+    let order = views.shared.lane_order(options, lanes, frame.last)
+    let (names, why) = lane_names(on, order, true, mut work)?
+    let shown: Vec<widget.lanes.Lane> = []
+    let sides: Vec<u64> = []
+    for area in order {
+        let lane = widget.lanes.Lane { key: value.RowKey.of("$area"), name: area_named(names, area, why) }
+        if lanes.find_index({ own => own.area == area }) is .Some(at) { lane.runs = lanes[at].runs.clone() }
+        for run in lane.runs { if run.tile is .Parts(parts) { for part in parts { if (try std.num.parse_u64(part.0)).ok() is .Some(side) { if !sides.contains(side) { sides.push(side) } } } } }
+        shown.push(lane)
+    }
+    sides.sort()
+    let scale = widget.heat.Scale { ramp: .Sequential, range: .Fixed { low: value.number.Fixed.ZERO, high: value.number.Fixed.integer(1) }, format: .Share }
+    let spec = widget.lanes.Spec {
+        scale, categories: legend_sides(options, on, sides, mut work)?, start: frame.first, end: frame.last, gaps, empty: .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() })
+        legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec()
+    }
+    views.shared.lanes_made(frame.last, spec, shown)?
+}

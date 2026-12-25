@@ -1,0 +1,101 @@
+/// Widgets that show a group of countries: the human players, a faction, whoever is at war with a country, or the first few.
+///
+/// What a group is at an hour is told by the campaign. A page says which groups it wants to know (`wanted`), whoever has the campaign
+/// answers them (`answer`), and the page turns that into the countries of a widget (`resolve`).
+namespace dash.groups
+
+pub const HUMANS: str = "Human Players"
+pub const WAR: str = "At War With a Country"
+pub const AT_HOUR: str = "At Each Hour"
+pub const EVER: str = "Anyone Ever"
+pub const AT_HOUR_HINT: str = "Members as they were at each moment"
+pub const EVER_HINT: str = "Every country that had joined by the displayed hour"
+
+/// A question for the members of a group. `ever`: everybody who had joined by the hour, not only who is in it then.
+@derive(Eq)
+pub struct Wanted { pub group: settings.pages.Group, pub ever: bool = false, pub hour: i32 }
+/// What a campaign knows of it. `wanted`: what it was asked. `members`: their tags, or why it can't tell. `leader`, `name`: of a faction.
+/// `held`: the hours around the one asked in which all of this stays.
+@derive(Eq)
+pub struct Known { pub wanted: Wanted, pub members: Result<Vec<str>, str>, pub name: Option<str> = .None, pub leader: Option<str> = .None, pub held: record.hour.Held }
+
+/// Whether it tells of this group at this hour as well.
+pub fn Known.answers(known: Known, wanted: Wanted) -> bool { known.wanted.group == wanted.group && known.wanted.ever == wanted.ever && (known.wanted.hour == wanted.hour || known.held.holds(wanted.hour)) }
+
+/// A faction by the number that a widget has saved; nothing for a text that is none.
+priv fn faction_number(id: str) -> Option<u64> { (try std.num.parse_u64(id)).ok() }
+/// What the campaign knows of a group. Asked again only when the hour leaves `held`, or another group is wanted.
+pub fn answer(groups: campaign.content.Memberships, wanted: Wanted) -> Known {
+    let counted: campaign.content.Counted = if wanted.ever { .Ever } else { .AtHour }
+    let held = groups.held(wanted.hour)
+    match wanted.group {
+        .Humans => Known { wanted: wanted.clone(), members: groups.members(.Humans, counted, wanted.hour), held }
+        .War(tag) => Known { wanted: wanted.clone(), members: groups.members(.War(tag.clone()), counted, wanted.hour), held }
+        .Faction(id) => {
+            let .Some(faction) = faction_number(id) else { return Known { wanted: wanted.clone(), members: .Err(campaign.content.GROUP_UNAVAILABLE.clone()), held: record.hour.Held.EVER } }
+            Known { wanted: wanted.clone(), members: groups.members(.Faction(faction), counted, wanted.hour), name: .Some(groups.faction_name(faction, wanted.hour)), leader: groups.faction_leader(faction, wanted.hour), held }
+        }
+        // Nobody has to be asked who the first few are: the widget ranks them.
+        .Top(_) => Known { wanted: wanted.clone(), members: .Ok([]), held: record.hour.Held.EVER }
+    }
+}
+
+/// The hour that a widget shows when the page is at `now`: its own, or the last of a range or of the history.
+pub fn shown_hour(time: settings.pages.TimeMode, now: i32, extent: game.time.Extent) -> i32 {
+    match time {
+        .Follow => now
+        .Campaign => extent.last
+        .Pin(hour) => hour
+        .Range(hours) => std.num.min(hours.to, extent.last)
+    }
+}
+/// What a widget has to know of its group; nothing where it shows none, or only the first few. One look at the widget, no text made.
+pub fn wanted(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, now: i32, extent: game.time.Extent) -> Option<Wanted> {
+    let .Some(group) = placement.countries.group() else { return .None }
+    if group is .Top(_) { return .None }
+    let .Some(entry) = catalogue.entry(placement.view) else { return .None }
+    if entry.countries_option().is_none() { return .None }
+    .Some(Wanted { group: group.to_owned(), ever: placement.countries is .Ever(_), hour: shown_hour(placement.time, now, extent) })
+}
+
+/// The options of a widget with the countries of its group in them.
+@derive(Eq)
+pub enum Resolved {
+    Options(std.BTreeMap<str, settings.widgets.OptionValue>)
+    /// The campaign has not said yet who belongs to the group.
+    Waiting
+    /// It can't say, and this is why.
+    Without(str)
+}
+/// `options`: those of `Catalogue.effective_options`. `known`: what the campaign answered to `wanted`, if it was asked.
+pub fn resolve(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, move options: std.BTreeMap<str, settings.widgets.OptionValue>, known: Option<view Known>) -> Resolved {
+    let .Some(group) = placement.countries.group() else { return .Options(move options) }
+    let .Some(entry) = catalogue.entry(placement.view) else { return .Options(move options) }
+    let .Some(option) = entry.countries_option() else { return .Options(move options) }
+    if group is .Top(count) {
+        let ranks = entry.options.any({ own => own.name == views.shared.TOP && own.kind is .Count { .. } })
+        if ranks { options.insert(views.shared.TOP.clone(), .Count(.Some(count))) }
+        options.insert(option.to_owned(), .Countries([]))
+        return .Options(move options)
+    }
+    if group is .Faction(id) && faction_number(id).is_none() { return .Without(campaign.content.GROUP_UNAVAILABLE.clone()) }
+    let .Some(told) = known else { return .Waiting }
+    match told.members {
+        .Err(why) => return .Without(why.clone())
+        .Ok(members) => options.insert(option.to_owned(), .Countries(members.clone()))
+    }
+    .Options(move options)
+}
+/// What the header's chip says: `Top 10`, `At war with Poland`, a faction's name. `name_of`: a country's name by its tag.
+pub fn label(group: settings.pages.Group, known: Option<view Known>, name_of: str -> str) -> str {
+    match group {
+        .Humans => HUMANS.clone()
+        .War(tag) => "At war with ${name_of(tag)}"
+        .Top(count) => "Top $count"
+        .Faction(id) => {
+            if faction_number(id).is_none() { return campaign.content.UNNAMED_FACTION.clone() }
+            let .Some(told) = known else { return "Loading faction…" }
+            told.name.clone() ?? campaign.content.UNNAMED_FACTION.clone()
+        }
+    }
+}

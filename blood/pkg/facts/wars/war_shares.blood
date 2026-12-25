@@ -1,0 +1,179 @@
+/// How much each member did in a war. The game keeps a ledger for each two countries that fight each other and a list of deliveries for each
+/// two allies; a member's share is the sum of its ledgers against those it fights and of what it sent to and got from its allies. What a
+/// delivery is worth stands in the game's files, so a finding keeps the sums and the figures are reckoned when somebody asks.
+namespace facts.wars
+
+/// A member's sums before the game's factors.
+@derive(Copy, Eq)
+struct MemberSums { scores: game.values.war_participation.Scores, history: game.values.war_participation.DeliveryHistory }
+priv const NO_SCORES: game.values.war_participation.Scores = game.values.war_participation.Scores {
+    first: 0, second: 0, equipment_damage: 0, province_capture: 0, air_damage: 0, strategic_bombing: 0, sunk_ships: 0, sunk_convoys: 0, casualties: 0, unknown_casualties: 0, lend_lease_sent: 0, lend_lease_received: 0
+}
+priv const NO_HISTORY: game.values.war_participation.DeliveryHistory = game.values.war_participation.DeliveryHistory { industry_sent: 0, fuel_sent: 0, industry_received: 0, fuel_received: 0 }
+const MemberSums.NOTHING: MemberSums = MemberSums { scores: NO_SCORES, history: NO_HISTORY }
+
+const NO_GROUP: str = "No group the game lists matches this war's sides, so its contributions are not recorded"
+const AMBIGUOUS_LEDGER: str = "Which side each contribution went to is not clear in the recording"
+const MISSING_LEDGER: str = "Which side each contribution went to was not recorded"
+priv const AMBIGUOUS_HISTORY: str = "Which side each delivery went to is not clear in the recording"
+
+/// By slots: the ledger of the first against the second, or nothing where there are several, and what the first sent to and got from the
+/// second. `failed`: why they could not be read, or nothing.
+struct Ledgers { failed: str, scores: Map<(u32, u32), Option<game.values.war_participation.Scores>>, histories: Map<(u32, u32), game.values.war_participation.DeliveryHistory> }
+
+/// The slot of each country by its number in the game, of those that stand somewhere. A pass over the links, for whoever turns many numbers.
+fn slots_by_number(tables: facts.kit.Tables, stands_in: u32 -> bool) -> Map<u32, u32> {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let slots: Map<u32, u32> = Map.new()
+    for row in links.rows() {
+        let country = links.key(row).low.to_u32()
+        if facts.kit.slot_of(links, country) is .Some(slot) { if stands_in(slot) { slots.insert(country, slot) } }
+    }
+    slots
+}
+/// All ledgers and deliveries of the hour. When they cannot be read every member of every war gets the reason.
+fn ledgers_at(tables: facts.kit.Tables, slots: Map<u32, u32>) -> Ledgers {
+    let read = try read_ledgers(tables, slots)
+    match move read {
+        .Ok(ledgers) => move ledgers
+        .Err(refused) => Ledgers { failed: refused.why, scores: Map.new(), histories: Map.new() }
+    }
+}
+priv fn read_ledgers(tables: facts.kit.Tables, slots: Map<u32, u32>) -> Ledgers fails { game.Refused } {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WAR_PARTICIPATION)
+    if !table.complete() { fail game.Refused { why: table.refusal().why } }
+    let ledgers = Ledgers { failed: "", scores: Map.new(), histories: Map.new() }
+    for row in table.rows() {
+        let key = table.key(row)
+        let direction = key.low.to_u32()
+        if direction > 1 { continue }
+        let .Some(a) = slots.get_cloned(key.high.to_u32()) else { continue }
+        let .Some(b) = slots.get_cloned((key.low >> 32).to_u32()) else { continue }
+        let pair = if direction == 0 { (a, b) } else { (b, a) }
+        let scores = ledger_at(table, row)?
+        ledgers.scores.insert(pair, if ledgers.scores.contains(pair) { .None } else { .Some(scores) })
+    }
+    let deliveries: view facts.kit.TableAt = tables.at(facts.kit.WAR_LEND_LEASE_HISTORIES)
+    if !deliveries.complete() { fail game.Refused { why: deliveries.refusal().why } }
+    for row in deliveries.rows() {
+        let key = deliveries.key(row)
+        let (first, second) = ((key.low >> 32).to_u32(), key.low.to_u32())
+        let .Some(a) = slots.get_cloned(first) else { fail game.Refused { why: "Unresolved participation country $first" } }
+        let .Some(b) = slots.get_cloned(second) else { fail game.Refused { why: "Unresolved participation country $second" } }
+        let history = game.values.war_participation.DeliveryHistory {
+            industry_sent: cell_of(deliveries, DELIVERY_FIELDS[0], row)?, fuel_sent: cell_of(deliveries, DELIVERY_FIELDS[1], row)?
+            industry_received: cell_of(deliveries, DELIVERY_FIELDS[2], row)?, fuel_received: cell_of(deliveries, DELIVERY_FIELDS[3], row)?
+        }
+        if ledgers.histories.contains((a, b)) { fail game.Refused { why: AMBIGUOUS_HISTORY } }
+        ledgers.histories.insert((a, b), history)
+    }
+    ledgers
+}
+priv fn ledger_at(table: facts.kit.TableAt, row: u32) -> game.values.war_participation.Scores fails { game.Refused } {
+    game.values.war_participation.Scores {
+        first: cell_of(table, PARTICIPATION_FIELDS[0], row)?.to_u32(), second: cell_of(table, PARTICIPATION_FIELDS[1], row)?.to_u32()
+        equipment_damage: cell_of(table, PARTICIPATION_FIELDS[2], row)?, province_capture: cell_of(table, PARTICIPATION_FIELDS[3], row)?
+        air_damage: cell_of(table, PARTICIPATION_FIELDS[4], row)?, strategic_bombing: cell_of(table, PARTICIPATION_FIELDS[5], row)?
+        sunk_ships: cell_of(table, PARTICIPATION_FIELDS[6], row)?, sunk_convoys: cell_of(table, PARTICIPATION_FIELDS[7], row)?
+        casualties: cell_of(table, PARTICIPATION_FIELDS[8], row)?, unknown_casualties: cell_of(table, PARTICIPATION_FIELDS[9], row)?
+        lend_lease_sent: cell_of(table, PARTICIPATION_FIELDS[10], row)?, lend_lease_received: cell_of(table, PARTICIPATION_FIELDS[11], row)?
+    }
+}
+/// What one side of a war did, by its members in the order in which the game lists them, or why that is not known. `tags`: under which tag each
+/// of them stood, and whether another slot had the same; empty where the hour tells it.
+struct SideNow { sums: Vec<MemberSums>, unknown: str, tags: Vec<(str, bool)> }
+/// Both sides of a group, that of the viewpoint first. `has_group`: whether the war is one of the game's own groups. `active` as below.
+fn both_sides(has_group: bool, ledgers: Ledgers, first: [u32], second: [u32], active: (u32, u32) -> bool) -> Vec<SideNow> {
+    let sides: Vec<SideNow> = []
+    sides.push(side_now(has_group, ledgers, first, second, active))
+    sides.push(side_now(has_group, ledgers, second, first, active))
+    sides
+}
+priv fn side_now(has_group: bool, ledgers: Ledgers, own: [u32], opponents: [u32], active: (u32, u32) -> bool) -> SideNow {
+    if !has_group { return SideNow { sums: [], unknown: NO_GROUP, tags: [] } }
+    if !ledgers.failed.is_empty() { return SideNow { sums: [], unknown: ledgers.failed.clone(), tags: [] } }
+    match move ledgers.side(own, opponents, active) {
+        .Ok(sums) => SideNow { sums: move sums, unknown: "", tags: [] }
+        .Err(why) => SideNow { sums: [], unknown: why, tags: [] }
+    }
+}
+/// The sums of one side of a war, a member at a time. `active`: whether two slots fight each other.
+fn Ledgers.side(ledgers: Ledgers, own: [u32], opponents: [u32], active: (u32, u32) -> bool) -> Result<Vec<MemberSums>, str> {
+    let sums: Vec<MemberSums> = []
+    let told = game.model.war_overview.score_side(own, opponents, active,
+        { country, opponent => if ledgers.scores.get_cloned((country, opponent)) is .Some(held) { if held is .Some(scores) { .One(scores) } else { .Ambiguous } } else { .Missing } },
+        { country, ally => ledgers.histories.get_cloned((country, ally)) ?? NO_HISTORY },
+        { against, deliveries =>
+            sums.push(added_up(against, deliveries))
+            NO_SCORES
+        })
+    match told {
+        .Ok(_) => .Ok(sums)
+        .Err(gap) => .Err(if gap == .Ambiguous { AMBIGUOUS_LEDGER } else { MISSING_LEDGER })
+    }
+}
+@overflow(wrap)
+priv fn added_up(against: [game.values.war_participation.Scores], deliveries: [game.values.war_participation.DeliveryHistory]) -> MemberSums {
+    let scores = NO_SCORES
+    for one in against { scores.add(one) }
+    let history = NO_HISTORY
+    for one in deliveries {
+        history.industry_sent += one.industry_sent
+        history.fuel_sent += one.fuel_sent
+        history.industry_received += one.industry_received
+        history.fuel_received += one.fuel_received
+    }
+    MemberSums { scores, history }
+}
+
+/// What the game counts for a delivery, in hundred thousandths.
+@derive(Copy, Eq)
+struct LeaseFactors { industry_given: i64, fuel_given: i64, industry_received: i64, fuel_received: i64 }
+fn LeaseFactors.read() -> Result<LeaseFactors, str> needs { facts.kit.Content } {
+    let factors: Vec<i64> = []
+    for name in game.model.war_overview.LEND_LEASE_FACTORS {
+        match facts.kit.Content.define_fixed5(game.model.war_overview.LEND_LEASE_SECTION, name) {
+            .Ok(factor) => factors.push(factor)
+            .Err(_) => return .Err("A lend-lease rule is not in the recording's game content")
+        }
+    }
+    .Ok(LeaseFactors { industry_given: factors[0], fuel_given: factors[1], industry_received: factors[2], fuel_received: factors[3] })
+}
+/// As the game reckons it: whole units of fuel, and its largest number where the product does not fit.
+@overflow(wrap)
+priv fn fuel_score(fuel: i64, factor: i64) -> i64 {
+    let units = (fuel / 100_000).to_i32().to_i64()
+    let weighted = units * factor * 100_000 / 100_000
+    if weighted.to_u64() + 0x7fff_ffff_ffff_fffe < 0xffff_ffff_ffff_fffd { weighted * 100_000 / 10_000_000 } else { 0xffff_ffff }
+}
+@overflow(wrap)
+fn MemberSums.weighed(sums: MemberSums, factors: LeaseFactors) -> game.values.war_participation.Scores {
+    let scores = sums.scores
+    scores.lend_lease_sent = scores.lend_lease_sent + sums.history.industry_sent * factors.industry_given / 100_000 + fuel_score(sums.history.fuel_sent, factors.fuel_given)
+    scores.lend_lease_received = scores.lend_lease_received - sums.history.industry_received * factors.industry_received / 100_000 - fuel_score(sums.history.fuel_received, factors.fuel_received)
+    scores
+}
+
+/// The figures of a member, by `WarMeasure`.
+fn figures_of(scores: game.values.war_participation.Scores, share: i64) -> [i64; 12] {
+    [
+        share, scores.equipment_damage, scores.province_capture, scores.air_damage, scores.strategic_bombing, scores.sunk_ships, scores.sunk_convoys
+        scores.casualties, scores.unknown_casualties, scores.lend_lease_sent, scores.lend_lease_received, scores.total(false)
+    ]
+}
+/// The figures of a whole side. A member's share is that of its score in the side's, with 15 binary places as the game reckons it.
+@overflow(wrap)
+fn side_figures(side: [MemberSums], factors: LeaseFactors) -> Vec<[i64; 12]> {
+    let weighed = [one.weighed(factors) for one in side]
+    let whole: i64 = 0
+    for one in weighed { whole += record.tables.base.fixed5_to_q15(one.total(false)) }
+    let figures: Vec<[i64; 12]> = Vec.with_capacity(weighed.len())
+    for one in weighed {
+        let ratio: i64 = if whole == 0 { 0 } else { divided(record.tables.base.fixed5_to_q15(one.total(false)) << 15, whole) }
+        figures.push(figures_of(one, record.tables.base.q15_to_fixed5(ratio)))
+    }
+    figures
+}
+/// The smallest number divided by -1 stays what it is, as in Rust.
+@overflow(wrap)
+priv fn divided(a: i64, b: i64) -> i64 { if b == -1 { 0 - a } else { a / b } }

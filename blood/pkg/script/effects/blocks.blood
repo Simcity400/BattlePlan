@@ -19,14 +19,18 @@ priv fn Place.into(place: Place, at: u64) -> Place {
 }
 /// The effects that stand there.
 priv fn Telling.effects_at(telling: Telling, effects: [content.parser.Item], made: [Vec<content.parser.Item>], place: Place) -> [content.parser.Item] from { telling, effects, made } {
-    let items: [content.parser.Item] = match place.root { .Lent => effects, .Scripted => telling.scripted_body(place.name), .Made => made[place.made].view_of() }
-    for step in place.path { items = children(items[step.to_u64()]) }
-    items
+    match place.root {
+        .Lent => effects_inside(effects, place.path, 0)
+        .Scripted => effects_inside(telling.scripted_body(place.name), place.path, 0)
+        .Made => effects_inside(made[place.made], place.path, 0)
+    }
 }
+/// The list at the end of the way. It calls itself, because the compiler refuses a borrowed list that a loop replaces by one inside it.
+priv fn effects_inside(items: [content.parser.Item], path: [u32], at: u64) -> [content.parser.Item] from { items } { if at == path.len() { items } else { effects_inside(children(items[path[at].to_u64()]), path, at + 1) } }
 /// The body of a scripted effect; its name is in small letters.
 priv fn Telling.scripted_body(telling: Telling, name: Vec<u8>) -> [content.parser.Item] from { telling } {
-    if lent(telling.lent.content.scripted_effects) is .Some(part) && lent(part.value) is .Some(all) && all.bodies.get_view(name) is .Some(body) && body is .Ok(items) { return items.view_of() }
-    []
+    if lent(telling.lent.content.scripted_effects) is .Some(part) && lent(part.value) is .Some(all) && all.bodies.get_view(name) is .Some(body) && lent_ok(body) is .Some(items) { return items.view_of() }
+    NO_ITEMS
 }
 
 /// An effect of a block, and the `else_if` and `else` that belong to it if it is an `if`.
@@ -83,7 +87,7 @@ fn Into.block(at: u64, move inside: Inside, scopes: script.triggers.Scopes, inde
 /// Tells a whole description in the first scope of the graph.
 fn Telling.whole_description(telling: Telling, mut w: Work, effects: [content.parser.Item]) -> str {
     if !w.nested { w.session = .None }
-    let incoming = if w.nested { w.session.clone() } else { .None }
+    let incoming: Option<script.triggers.Session> = if w.nested { w.session.clone() } else { .None }
     let count = w.scope_count()
     let scopes = w.project(0) catch { content.Refused { why } => {
         telling.refuse(mut w, "event scope", why)
@@ -154,7 +158,8 @@ priv fn Telling.tell_open(telling: Telling, mut w: Work, mut open: Vec<Open>, mu
         let top = open.len() - 1
         w.current = open[top].current
         let next: Next = if open[top].next < open[top].entries.len() {
-            let entry = std.mem.replace(mut open[top].entries[open[top].next], Entry { at: 0, branches: [] })
+            let following = open[top].next
+            let entry = std.mem.replace(mut open[top].entries[following], Entry { at: 0, branches: [] })
             open[top].next += 1
             telling.begin(mut w, telling.effects_at(effects, made, open[top].place), entry, open[top].scopes, open[top].indent)
         } else {
@@ -312,15 +317,17 @@ fn Telling.attached(telling: Telling, mut w: Work, items: [content.parser.Item],
     entries
 }
 
-/// The conditions of a block: the first `limit` that has any.
-fn Telling.limit(telling: Telling, mut w: Work, items: [content.parser.Item]) -> [content.parser.Item] from { items } fails { content.Refused } {
+/// Where the conditions of a block stand: the first `limit` that has any.
+fn Telling.limit(telling: Telling, mut w: Work, items: [content.parser.Item]) -> Option<u64> fails { content.Refused } {
     telling.wake(mut w)?
-    for item in items { if item.keyword_is("limit") && telling.has_conditions(mut w, children(item))? { return children(item) } }
-    []
+    for at in 0..items.len() { if items[at].keyword_is("limit") && telling.has_conditions(mut w, children(items[at]))? { return .Some(at) } }
+    .None
 }
+/// The conditions there. `limit` can't hand them out itself: the compiler takes a list from a function that changes `w` for a part of `w`.
+fn conditions_at(items: [content.parser.Item], place: Option<u64>) -> [content.parser.Item] from { items } { if place is .Some(at) { children(items[at]) } else { NO_ITEMS } }
 fn Telling.condition(telling: Telling, mut w: Work, items: [content.parser.Item], scopes: script.triggers.Scopes) -> script.triggers.Eval {
-    let conditions = telling.limit(mut w, items) catch { content.Refused { why } => return script.triggers.Eval.unknown(w.e.notes.refuse(why)) }
-    telling.evaluate(mut w, conditions, scopes) catch { content.Refused { why } => script.triggers.Eval.unknown(w.e.notes.refuse(why)) }
+    let place = telling.limit(mut w, items) catch { content.Refused { why } => return script.triggers.Eval.unknown(w.e.notes.refuse(why)) }
+    telling.evaluate(mut w, conditions_at(items, place), scopes) catch { content.Refused { why } => script.triggers.Eval.unknown(w.e.notes.refuse(why)) }
 }
 /// Which part of an `if` holds. Nothing: none, or nobody knows, which is refused.
 fn Telling.branch(telling: Telling, mut w: Work, items: [content.parser.Item], entry: Entry, scopes: script.triggers.Scopes) -> Option<u64> {
@@ -388,20 +395,20 @@ priv fn Telling.begins_block(telling: Telling, mut w: Work, item: content.parser
 priv fn Telling.begin_block(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, class: u64, scopes: script.triggers.Scopes, indent: u64) -> Option<Next> fails { content.Refused } {
     if Going.of(class) is .Some(going) { return .Some(telling.begin_iterator(mut w, item, at, going, scopes, indent)?) }
     match class {
-        COLLECTION_MEMBERS => .Some(telling.begin_collection(mut w, item, at, scopes, indent)?)
-        ARRAY_MEMBER => .Some(telling.begin_array_member(mut w, item, at, scopes, indent)?)
-        CHARACTER_ROSTER => .Some(.Told(telling.character_list(mut w, item, scopes, indent)?))
-        GOVERNMENT_DETAIL => .Some(.Told(telling.set_politics(mut w, item, scopes)?))
-        SCRIPTED => .Some(telling.begin_scripted(mut w, item, scopes, indent)?)
-        CHANCE_BRANCH => .Some(telling.begin_random(mut w, item, at, scopes, indent)?)
-        WEIGHTED_CHOICES => .Some(telling.begin_choices(mut w, item, at, scopes, indent)?)
-        LOOP_SCOPES => .Some(telling.begin_loop(mut w, item, at, scopes, indent)?)
-        EXPAND_TEXT => .Some(telling.begin_generated(mut w, item, at, scopes, indent)?)
-        OVERRIDE_TEXT => {
+        exe.effects.COLLECTION_MEMBERS => .Some(telling.begin_collection(mut w, item, at, scopes, indent)?)
+        exe.effects.ARRAY_MEMBER => .Some(telling.begin_array_member(mut w, item, at, scopes, indent)?)
+        exe.effects.CHARACTER_ROSTER => .Some(.Told(telling.character_list(mut w, item, scopes, indent)?))
+        exe.effects.GOVERNMENT_DETAIL => .Some(.Told(telling.set_politics(mut w, item, scopes)?))
+        exe.effects.SCRIPTED => .Some(telling.begin_scripted(mut w, item, scopes, indent)?)
+        exe.effects.CHANCE_BRANCH => .Some(telling.begin_random(mut w, item, at, scopes, indent)?)
+        exe.effects.WEIGHTED_CHOICES => .Some(telling.begin_choices(mut w, item, at, scopes, indent)?)
+        exe.effects.LOOP_SCOPES => .Some(telling.begin_loop(mut w, item, at, scopes, indent)?)
+        exe.effects.EXPAND_TEXT => .Some(telling.begin_generated(mut w, item, at, scopes, indent)?)
+        exe.effects.OVERRIDE_TEXT => {
             let own = telling.override_own(mut w, item, scopes)?
             .Some(Into.block(at, telling.inside_or_refused(mut w, item), scopes, indent, .Own(if own.len() > 1 { "${tabs(indent)}$own" } else { "" })))
         }
-        CONTEXT => .Some(telling.begin_context(mut w, item, at, scopes, indent)?)
+        exe.effects.CONTEXT => .Some(telling.begin_context(mut w, item, at, scopes, indent)?)
         TOOLTIP_GROUP => .Some(Into.block(at, telling.inside_or_refused(mut w, item), scopes, indent, .Line))
         HIDDEN_GROUP => .Some(Into.block(at, telling.inside_or_refused(mut w, item), scopes, indent, .Hidden))
         _ => .None
@@ -475,7 +482,7 @@ priv fn Telling.choices(telling: Telling, mut w: Work, item: content.parser.Item
     let text = "${tabs(indent)}${telling.texts.localised_with("RANDOM_LIST_EFFECT", [("SIZE", .Text("${members.len()}"))])?}"
     let .Some(cursor) = scopes.cursor else { fail refused("random_list needs an event graph cursor") }
     let .Some(seed) = w.scope_at(cursor) else { fail refused("random_list needs an event graph cursor") }
-    .Some(Choice { key: key_of(item), text, members, weights, total, next: 0, scopes, seed: seed.clone() })
+    .Some(Choice { key: key_of(item), text, members, weights, total, next: 0, scopes, seed: seed.to_owned() })
 }
 /// Adds what a member does, and goes on to the next.
 priv fn Telling.after_choice(telling: Telling, mut w: Work, mut choice: Choice, text: str) -> Option<Vec<content.parser.Item>> fails { content.Refused } {

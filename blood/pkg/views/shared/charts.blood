@@ -6,17 +6,44 @@
 namespace views.shared
 
 /// How much of the time a chart asks for, and on how many points across: from the option `WINDOW`, and the zoom and the width of its room.
-pub fn chart_reach(options: Options, room: Room) -> facts.kit.Reach { sys.missing() }
+pub fn chart_reach(options: Options, room: Room) -> facts.kit.Reach { facts.kit.Reach { trailing: trailing_hours(options), zoom: room.zoom, across: room.across } }
+/// The first hour that a timeline shows: the line's, or that of the live window.
+pub fn timeline_first(options: Options, on: Ground) -> i32 {
+    let .Some(hours) = trailing_hours(options) else { return on.began }
+    std.num.max(on.hour().to_i64() - hours.to_i64() + 1, on.began.to_i64()).to_i32()
+}
 /// The hours of the live window, or nothing for all of the campaign.
-pub fn trailing_hours(options: Options) -> Option<u32> { sys.missing() }
+pub fn trailing_hours(options: Options) -> Option<u32> {
+    let days: u32 = match options.choice(WINDOW) { "month" => 31, "quarter" => 92, "year" => 365, _ => 0 }
+    if days == 0 { .None } else { .Some(days * 24) }
+}
 /// Which months the columns of a chart by month show, for a view that has `MONTH_COLUMNS`.
-pub fn chosen_months(options: Options) -> Option<widget.chart.Months> { sys.missing() }
-pub fn legend_at(options: Options) -> widget.core.LegendAt { sys.missing() }
-/// The keys of hidden lines and parts.
-pub fn hidden_keys(options: Options) -> [str] from { options } { sys.missing() }
+pub fn chosen_months(options: Options) -> Option<widget.chart.Months> {
+    if !options.has(MONTH_COLUMNS) { return .None }
+    .Some(widget.chart.Months { folds: options.choice(MONTH_AXIS) != TRUE_TIME, yearly: options.choice(MONTH_COLUMNS) != BY_MONTH })
+}
+pub fn legend_at(options: Options) -> widget.core.LegendAt { widget.core.LegendAt.of(options.choice(LEGEND)) }
 /// Everything that the options of charts say: window, end labels, scale, axis, split, legend, hidden lines, months, emphasis. The form,
 /// the measure, the format and the unit are the view's.
-pub fn chart_by_options(options: Options, mut spec: widget.chart.ChartSpec) { sys.missing() }
+pub fn chart_by_options(options: Options, mut spec: widget.chart.ChartSpec) {
+    let is_split = options.toggle(SPLIT)
+    if trailing_hours(options) is .Some(hours) { spec.reach = .Trailing(hours) }
+    if options.has(END_LABELS) { spec.end_labels = options.toggle(END_LABELS) && !is_split }
+    spec.log = options.toggle(LOG_SCALE) && !is_split
+    spec.split = is_split
+    if options.has(LEGEND) {
+        spec.placed = legend_at(options)
+        spec.legend = options.choice(LEGEND) != WHEN_NEEDED
+    }
+    spec.hidden = hidden_keys(options).to_vec()
+    spec.emphasis = options.look.emphasis
+    // Shares go from nothing to all, whatever was set for counts.
+    if options.choice(SHOW_AS) != SHARE {
+        if options.number(AXIS_FROM) is .Some(from) { spec.axis.min = .Some(value.number.Fixed.integer(from)) }
+        if options.number(AXIS_TO) is .Some(to) { spec.axis.max = .Some(value.number.Fixed.integer(to)) }
+    }
+    if chosen_months(options) is .Some(months) { spec.months = .Some(months) }
+}
 
 /// `absent`: what is said of an hour in which a country has no line. `steps`: a figure holds until the next one, without a slope.
 pub struct ChartLook { pub measure: str, pub format: value.format.Format, pub scale: value.number.Scale, pub absent: str, pub steps: bool = false, pub axis: AxisLook = .Fitted, pub unit: Option<str> = .None }
@@ -91,7 +118,9 @@ pub fn PartBand.holds(band: PartBand, part: u32) -> bool { part & band.mask == b
 pub fn PartBand.strip(band: PartBand, part: u32) -> u32 { part & ~band.mask }
 pub struct LineBreakdown { pub from: u32, pub format: value.format.Format, pub scale: value.number.Scale, pub names: std.BTreeMap<u32, str> }
 pub struct LineOverlay { pub key: u64, pub id: str, pub name: str, pub paint: widget.core.Paint, pub role: widget.chart.Role }
-pub struct LinePaint { pub of: fn(u64) -> widget.core.Paint }
+/// By its key as `widget.core.slot_of` gives colours: factions.
+@derive(Copy, Eq)
+pub enum LinePaint { BySlot }
 
 /// The key of the line that has all hours which nobody can be given, and the one of all other countries.
 pub const UNATTRIBUTED_KEY: str = "unattributed"
@@ -104,30 +133,255 @@ pub const VARIES: str = "The recording gives more than one reason in these hours
 ///     let look = ChartLook { measure: "Fuel", format: .Integer, scale: .Binary(15), absent: "Fuel was not recorded for this country at this hour" }
 ///     let chart = chart_of(on, options, look, LinesLook { of: .Pair { first: 0, second: 1, labels: ("Fuel", "Capacity") } }, 0, [], mut work)?
 ///
-/// In a frame: the whole steps of the time are made once and kept with the widget; only the hours after the last of them are put
-/// together anew, so it does not hang on the length of the campaign. After a leap, or when another country comes among the shown ones, all
-/// steps of that line are put together.
-pub fn chart_of(on: Ground, options: Options, look: ChartLook, lines: LinesLook, ask_at: u64, markers: [Markers], mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
-/// A chart without any line, for a view that knows why.
-pub fn empty_chart(on: Ground, look: ChartLook, move empty: value.body.Empty, ask_at: u64, work: Work) -> widget.chart.TimeChart fails { Fault } { sys.missing() }
-/// What `chart_of` keeps: the summed steps of each line, by the version of the dataset's lines and the frame they were made for.
-struct ChartMemory { version: u64, frame: facts.kit.Frame, edge: i32, lines: Vec<SteppedLine> }
-struct SteppedLine { id: str, sums: Vec<value.series.Summary> }
+/// In a frame: the whole steps of the time are made once and kept with the widget (`ChartMemory`); only the hours after the last of them are
+/// put together anew, and the plan of the lines stays while the same ones are shown. What still hangs on the number of steps is that the chart
+/// itself is built anew from them: `widget.chart.TimeChart` cannot go on by an hour yet.
+pub fn chart_of(on: Ground, options: Options, look: ChartLook, lines: LinesLook, ask_at: u64, markers: [Markers], mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    work.settle_tenancy(on)
+    let plot = Plot.of(options, lines, work)?
+    let memory: ChartMemory = match work.memory.charts.try_pop() {
+        .Some(own) => own
+        .None => ChartMemory.nothing()
+    }
+    memory.go_to(work.lines(ask_at)?, plot, chart_basis(on, options, plot, ask_at), (work.tenancy[0].mark, work.tenancy[0].hour))
+    let looks = PartLooks { parts: memory.parts.clone(), looks: [] }
+    if !looks.parts.is_empty() { let columns = work.line_columns(ask_at); looks.looks = part_looks(on, options, plot.parts[0].names, columns, looks.parts, mut work)? }
+    if !plot.parts.is_empty() { if plot.parts[0].names is .Rows { ask, .. } { plot.print_parts(looks.parts, ask, work) } }
+    memory.plan_lines(plot, work, looks, work.lines(ask_at)?)
+    let rows: Vec<(u64, PartLook)> = []
+    if lines.of is .Rows { ask } {
+        let numbers: Vec<u64> = []
+        for line in memory.plan.lines { if line.id is .Number(key) { numbers.push(key) } }
+        let named = row_looks(on, options, numbers, ask, .None, mut work)?
+        for at in 0..numbers.len() { rows.push((numbers[at], named[at].clone())) }
+    }
+    let draft = draft_chart(options, look, plot, work, looks, rows, work.lines(ask_at)?, markers, mut memory)?
+    let history = memory.history()
+    work.memory.charts = [memory]
+    widget.chart.TimeChart.of(move draft, history) catch { why => fail not_built(why.why) }
+}
+/// Another one for other options, another run, another question or other lines: what is kept of a chart is right for these only.
+priv fn chart_basis(on: Ground, options: Options, plot: Plot, ask_at: u64) -> draw.marks.Stamp {
+    let into = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((options.stamp().bits, on.at.run, ask_at), mut into)
+    // A view may choose them out of an answer.
+    for id in plot.chosen { into.text(id) }
+    into.stamp()
+}
+/// The name of all hours that the lines hold. It stays while the chart only goes on, so that what is drawn of the hours before stays too.
+priv fn ChartMemory.history(memory: ChartMemory) -> draw.marks.Stamp {
+    let into = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((memory.stamp.bits, memory.first, memory.shift), mut into)
+    for line in memory.plan.lines {
+        into.text(line.spelled)
+        for own in line.segments { draw.marks.Keyed.feed((own.key, own.first), mut into) }
+    }
+    into.u64(memory.plan.nobodys.len())
+    for own in memory.plan.nobodys { draw.marks.Keyed.feed((own.key, own.first), mut into) }
+    for own in memory.plan.others { draw.marks.Keyed.feed((own.key, own.first), mut into) }
+    into.stamp()
+}
+priv const AXIS_EMPTY: str = "The view declares a fixed axis whose top is not above its bottom"
+/// Everything that `widget.chart.TimeChart` is made of.
+priv fn draft_chart(options: Options, look: ChartLook, plot: Plot, work: Work, looks: PartLooks, rows: [(u64, PartLook)], lines: facts.kit.Lines, markers: [Markers], mut memory: ChartMemory) -> widget.chart.ChartDraft fails { Fault } {
+    let origin = origin_of(lines)
+    let hour = std.num.max(lines.frame.last, origin)
+    let (form, area) = plot.form(options)
+    let spec = widget.chart.ChartSpec { form, measure: look.measure.clone(), format: look.format.clone(), unit: look.unit.clone(), steps: look.steps, balance: plot.look.balance, area, point: plot.look.opens.clone(), sample: plot.look.sample.clone() }
+    match look.axis {
+        .Fitted => {}
+        .FromZero => spec.axis.min = .Some(value.number.Fixed.ZERO)
+        .Fixed { min, max } => {
+            let low: Option<value.number.Fixed> = (try look.scale.fixed(min)).ok()
+            let high: Option<value.number.Fixed> = (try look.scale.fixed(max)).ok()
+            if low is .None || high is .None || !(high > low) { fail not_recorded(AXIS_EMPTY) }
+            spec.axis.min = low
+            spec.axis.max = high
+        }
+    }
+    chart_by_options(options, mut spec)
+    if memory.first > origin { spec.first = .Some(memory.first) }
+    spec.empty = .Some(if plot.look.nothing is .Some(own) { own.clone() } else { value.body.Empty { label: nothing_of(look.measure) } })
+    spec.partly = memory.partly.clone()
+    if memory.plan.follow is .Some(id) { spec.followed = .Some(value.RowKey.of(plot.spelled(work.tenancy[0], id))) }
 
+    let pen = Pen { scale: look.scale, absent: look.absent.clone() }
+    let drafts: Vec<widget.chart.DraftLine> = []
+    for at in 0..memory.plan.lines.len() {
+        let who = plot.who(options, work, looks, rows, memory.plan.lines[at].id)
+        let line = widget.chart.ChartLine { key: value.RowKey.of(memory.plan.lines[at].spelled), name: who.name.clone(), paint: who.paint ?? plot.fallback(memory.plan.lines[at]), art: who.art.clone(), role: who.role }
+        let segments = memory.plan.lines[at].segments.clone()
+        let own = memory.draw_line(lines, segments, pen)
+        drafts.push(widget.chart.DraftLine { line, readings: own.readings, window: own.window })
+    }
+    // Nothing of the parts is drawn. The chart only has to know that its lines have some.
+    if plot.hides_parts && !drafts.is_empty() { drafts.push(widget.chart.DraftLine { line: widget.chart.ChartLine { key: value.RowKey.of("part"), name: value.not_applicable(value.Reason.of("Parts are shown when the chart is split")), paint: .Series(0), role: .Part }, readings: [] }) }
+    let facts = draft_facts(options, plot, work, lines, look.absent, mut spec, mut memory)
+    if !memory.plan.nobodys.is_empty() {
+        let segments = memory.plan.nobodys.clone()
+        if memory.draw_sum(lines, segments, pen, false) is .Some(own) { drafts.push(sum_line(UNATTRIBUTED_KEY, unattributed_name(), widget.core.slot_of(std.u64.MAX), own)) }
+    }
+    if !memory.plan.others.is_empty() {
+        let segments = memory.plan.others.clone()
+        if memory.draw_sum(lines, segments, pen, true) is .Some(own) { drafts.push(sum_line(OTHER_KEY, value.text_or(plot.look.other.clone(), value.Reason.of(OTHER_KEY)), .Role(.TextTertiary), own)) }
+    }
+    let (marks, gaps) = placed_markers(markers, memory.first, std.num.max(hour, memory.first))
+    widget.chart.ChartDraft { origin, hour, spec, lines: drafts, markers: marks, gaps: memory.every_band(lines), marker_gaps: gaps, facts }
+}
+priv fn sum_line(key: str, name: value.Value<value.Text>, paint: widget.core.Paint, own: DrawnLine) -> widget.chart.DraftLine {
+    let line = widget.chart.ChartLine { key: value.RowKey.of(key), name: name.clone(), paint }
+    widget.chart.DraftLine { line, readings: own.readings.clone(), window: if own.window is .Some(window) { .Some(widget.chart.DraftWindow { shift: window.shift, first: window.first, sums: window.sums.clone(), exact: window.exact.clone(), enter: window.enter.clone() }) } else { .None } }
+}
+/// The place of a fact in the hover card; two of one name are one.
+priv fn fact_place(label: str, format: value.format.Format, mut spec: widget.chart.ChartSpec) -> u64 {
+    if spec.facts.find_index({ own => own.label == label }) is .Some(at) { return at }
+    spec.facts.push(widget.chart.FactSpec { label: label.clone(), format: format.clone() })
+    spec.facts.len() - 1
+}
+/// Which line a fact stands beside. `is_whole`: it is the chart's and not a line's.
+@derive(Copy)
+priv struct FactAnchor { beside: Option<u64>, is_whole: bool }
+priv fn fact_anchor(options: Options, plot: Plot, work: Work, slot: u32, part: u32, hour: i32) -> Option<FactAnchor> {
+    match plot.kind {
+        .Part => if part == plot.part { .None } else { .Some(FactAnchor { beside: .Some(facts.shared.part_line(slot, plot.part)), is_whole: false }) }
+        .Pair => {
+            if part == plot.part || part == plot.second { return .None }
+            let first = facts.shared.part_line(slot, plot.part)
+            let hidden = hidden_keys(options)
+            let is_hidden = if hidden.is_empty() { false } else if plot.line_at(work.tenancy[0], first, hour) is .Some(id) { is_hidden_key(hidden, plot.spelled(work.tenancy[0], id)) } else { false }
+            .Some(FactAnchor { beside: .Some(if is_hidden { facts.shared.part_line(slot, plot.second) } else { first }), is_whole: false })
+        }
+        .Parts => {
+            if plot.parts[0].drawn.is_empty() { return .Some(FactAnchor { beside: .None, is_whole: true }) }
+            if plot.role_of(part) is .Some(_) { return .None }
+            .Some(FactAnchor { beside: .Some(facts.shared.part_line(slot, plot.parts[0].drawn[0].0)), is_whole: true })
+        }
+        _ => .None
+    }
+}
+priv fn is_hidden_key(hidden: [str], key: str) -> bool { hidden.any({ own => own == key }) }
+/// All hours in which any line is there, one after the other.
+priv fn joined_segments(plan: ChartPlan) -> Vec<Segment> {
+    let every: Vec<Segment> = []
+    for line in plan.lines { for own in line.segments { every.push(own) } }
+    every.sort_by_key { own => own.first }
+    let out: Vec<Segment> = []
+    for own in every {
+        let count = out.len()
+        if count > 0 && own.first <= out[count - 1].last.saturating_add(1) { out[count - 1].last = std.num.max(out[count - 1].last, own.last) } else { out.push(own) }
+    }
+    out
+}
+priv fn draft_facts(options: Options, plot: Plot, work: Work, lines: facts.kit.Lines, absent: str, mut spec: widget.chart.ChartSpec, mut memory: ChartMemory) -> Vec<widget.chart.DraftFact> {
+    let out: Vec<widget.chart.DraftFact> = []
+    let look: view LinesLook = plot.look
+    if !look.facts.is_empty() {
+        let every = joined_segments(memory.plan)
+        if look.world_facts is .Some(world) {
+            let segments: Vec<Segment> = [Segment { key: facts.shared.part_line(world, 0), ..own } for own in every]
+            for fact in look.facts { out.push(widget.chart.DraftFact { line: .None, fact: fact_place(fact.label, fact.format, mut spec), readings: memory.draw_fact(lines, segments, fact.part, Pen { scale: fact.scale, absent: absent.clone() }) }) }
+        } else {
+            // What is said of the whole chart is said once, beside its first line.
+            let is_said = false
+            for at in 0..memory.plan.lines.len() {
+                let segments = memory.plan.lines[at].segments.clone()
+                let slot = (segments[0].key >> 32).to_u32()
+                for fact in look.facts {
+                    let .Some(anchor) = fact_anchor(options, plot, work, slot, fact.part, segments[0].first) else { continue }
+                    let is_others = if anchor.is_whole { is_said } else { anchor.beside != .Some(segments[0].key) }
+                    if is_others { continue }
+                    let readings = memory.draw_fact(lines, if anchor.beside is .None { every } else { segments }, fact.part, Pen { scale: fact.scale, absent: absent.clone() })
+                    out.push(widget.chart.DraftFact { line: if anchor.is_whole { .None } else { .Some(at) }, fact: fact_place(fact.label, fact.format, mut spec), readings })
+                }
+                is_said = true
+            }
+        }
+    }
+    if plot.kind is .Part && lent(look.breakdown) is .Some(breakdown) {
+        for at in 0..memory.plan.lines.len() {
+            let segments = memory.plan.lines[at].segments.clone()
+            let named: Vec<(str, u32)> = []
+            for part in memory.parts_from(lines, segments, breakdown.from) { if breakdown.names.get_view(part) is .Some(name) { named.push((name.to_owned(), part)) } }
+            named.sort()
+            for (name, part) in named { out.push(widget.chart.DraftFact { line: .Some(at), fact: fact_place(name, breakdown.format, mut spec), readings: memory.draw_fact(lines, segments, part, Pen { scale: breakdown.scale, absent: absent.clone() }) }) }
+        }
+    }
+    out
+}
+/// The markers of the shown hours by hour, each once, and the hours in which others may be missing.
+priv fn placed_markers(markers: [Markers], first: i32, hour: i32) -> (Vec<widget.chart.ChartMarker>, Vec<widget.chart.DarkSpan>) {
+    let every: Vec<widget.chart.ChartMarker> = []
+    let spans: Vec<widget.chart.DarkSpan> = []
+    for own in markers {
+        for marker in own.markers { if marker.hour >= first && marker.hour <= hour { every.push(marker.clone()) } }
+        for gap in own.gaps {
+            let low = std.num.max(gap.first, first)
+            let high: Option<i32> = if gap.last is .Some(last) { .Some(std.num.min(last, hour)) } else { .None }
+            if !gap.kind.is_gap() || low > hour || (high ?? hour) < low { continue }
+            spans.push(widget.chart.DarkSpan { first: low, last: high, kind: gap.kind, reason: gap.reason.clone() })
+        }
+    }
+    every.sort_by({ a, b => a.hour.cmp(b.hour).then(std.Ord.cmp(a.key.text, b.key.text)) })
+    let marks: Vec<widget.chart.ChartMarker> = []
+    let seen: Set<str> = Set.new()
+    for marker in every { if seen.insert(marker.key.text.clone()) { marks.push(marker.clone()) } }
+    spans.sort_by_key { span => span.first }
+    let gaps: Vec<widget.chart.DarkSpan> = []
+    for span in spans {
+        let count = gaps.len()
+        if count == 0 || span.first > (gaps[count - 1].last ?? hour).saturating_add(1) { gaps.push(span.clone()); continue }
+        if gaps[count - 1].kind != span.kind || gaps[count - 1].reason != span.reason {
+            gaps[count - 1].kind = .Varies
+            gaps[count - 1].reason = value.Reason.of(VARIES)
+        }
+        gaps[count - 1].last = if gaps[count - 1].last is .Some(a) && span.last is .Some(b) { .Some(std.num.max(a, b)) } else { .None }
+    }
+    (marks, gaps)
+}
+/// A chart without any line, for a view that knows why.
+pub fn empty_chart(on: Ground, look: ChartLook, move empty: value.body.Empty, ask_at: u64, work: Work) -> widget.chart.TimeChart fails { Fault } {
+    let lines = work.lines(ask_at)?
+    let origin = origin_of(lines)
+    let spec = widget.chart.ChartSpec { form: .Lines, measure: look.measure.clone(), format: look.format.clone(), empty: .Some(empty) }
+    let history = draw.marks.Stamp.of((on.at.run, origin))
+    widget.chart.TimeChart.of(widget.chart.ChartDraft { origin, hour: std.num.max(lines.frame.last, origin), spec, lines: [] }, history) catch { why => fail not_built(why.why) }
+}
 /// Events that a chart marks, and the hours in which it would not know of any.
 pub struct Markers { pub markers: Vec<widget.chart.ChartMarker>, pub gaps: Vec<widget.chart.DarkSpan> }
 /// The hours of a log's page that are not known, for its markers.
-pub fn marker_gaps(page: facts.kit.Page, hour: i32) -> Vec<widget.chart.DarkSpan> { sys.missing() }
+pub fn marker_gaps(page: facts.kit.Page, hour: i32) -> Vec<widget.chart.DarkSpan> {
+    let gaps: Vec<widget.chart.DarkSpan> = []
+    for gap in page.gaps { gaps.push(widget.chart.DarkSpan { first: gap.first, last: .Some(gap.last), kind: if gap.loaded { .Load } else { darkness_of(gap.light) }, reason: value.Reason.of(light_reason(gap.light, page.reasons)) }) }
+    if page.light == .Lit { return gaps }
+    let own = widget.chart.DarkSpan { first: hour, last: .None, kind: darkness_of(page.light), reason: value.Reason.of(light_reason(page.light, page.reasons)) }
+    let count = gaps.len()
+    if count > 0 && gaps[count - 1].kind == own.kind && gaps[count - 1].reason == own.reason && (gaps[count - 1].last ?? hour) >= hour { gaps[count - 1].last = .None } else { gaps.push(own) }
+    gaps
+}
 /// No markers at all, because the log cannot be told from `first` on.
-pub fn no_markers(first: i32, why: str) -> Markers { sys.missing() }
+pub fn no_markers(first: i32, why: str) -> Markers { Markers { markers: [], gaps: [widget.chart.DarkSpan { first, last: .None, kind: .Blind, reason: value.Reason.of(unreasoned(why)) }] } }
 /// Hours without a recording as a chart or a timeline draws them.
-pub fn dark_spans(lines: facts.kit.Lines, first: i32) -> Vec<widget.chart.DarkSpan> { sys.missing() }
+pub fn dark_spans(lines: facts.kit.Lines, first: i32) -> Vec<widget.chart.DarkSpan> { every_band(lines, first) }
 /// How a light is drawn: a gap, or hours that were read and not told.
-pub fn darkness_of(light: facts.kit.Light) -> widget.chart.Darkness { sys.missing() }
+pub fn darkness_of(light: facts.kit.Light) -> widget.chart.Darkness { if light is .Gap(_) { .Gap } else { .Blind } }
 
 /// The figure of a line at an hour, for a view that draws something else than a chart.
-pub fn reading_value(reading: facts.kit.Reading, reasons: [str], scale: value.number.Scale, absent: str) -> value.Value<value.number.Fixed> { sys.missing() }
+pub fn reading_value(reading: facts.kit.Reading, reasons: [str], scale: value.number.Scale, absent: str) -> value.Value<value.number.Fixed> {
+    match reading {
+        .Absent => value.not_applicable(value.Reason.of(unreasoned(absent)))
+        .Missing(why) => value.not_recorded(value.Reason.of(reason_at(reasons, why)))
+        .Value(units) => if (try scale.fixed(units)) is .Ok(x) { .Known(x) } else { value.not_recorded(value.Reason.of(NOT_IN_SCALE)) }
+        .AtLeast { units, why } => if (try scale.fixed(units)) is .Ok(x) { .Part { value: x, reason: value.Reason.of(reason_at(reasons, why)), bound: .AtLeast } } else { value.not_recorded(value.Reason.of(NOT_IN_SCALE)) }
+    }
+}
+priv const NOT_IN_SCALE: str = "The stored value does not fit the chart's number at this scale."
 /// The name of what no country can be given.
-pub fn unattributed_name() -> value.Value<value.Text> { sys.missing() }
+pub fn unattributed_name() -> value.Value<value.Text> {
+    let why = value.Reason.of("More than one country held these slots at these hours, so the recording cannot say which of them produced these values; they are drawn together here and in no country's line.")
+    if (try value.Text.of("Not attributed to a country")) is .Ok(name) { .Part { value: name, reason: why, bound: .Partial } } else { value.not_recorded(why) }
+}
 /// "Every Country", the names of those chosen, or "Chosen Countries".
-pub fn shown_countries(options: Options, world: World) -> str { sys.missing() }
+pub fn shown_countries(options: Options, world: World) -> str {
+    let chosen = options.countries(COUNTRIES)
+    if chosen.is_empty() { "Every Country" } else { world.names_of(chosen) ?? "Chosen Countries" }
+}

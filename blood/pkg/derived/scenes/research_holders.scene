@@ -1,0 +1,46 @@
+# Two numbers of one country that are read at different hours, and countries that go or become another one while something is open.
+writers Research
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+CountryLinks 12 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+ResearchInputs 9@32+0 technology_handle=1005 technology_present=1 token="radio" classifier=0 level=0 database_index=5
+ResearchInputs 12@32+1 technology_handle=1006 technology_present=1 token="tanks" classifier=0 level=0 database_index=6
+ResearchInputs 8@32+0 technology_handle=1007 technology_present=1 token="ships" classifier=0 level=0 database_index=7
+ResearchTechnologies 9@32+5 classifier=0 level=0 researched=0
+ResearchTechnologies 9@32+6 classifier=0 level=0 researched=0
+ResearchTechnologies 8@32+7 classifier=0 level=0 researched=0
+ResearchTechnologies 8@32+8 classifier=0 level=0 researched=0
+SliceReads ResearchInputs@32+9 sample_hour=100
+SliceReads ResearchInputs@32+12 sample_hour=100
+SliceReads ResearchInputs@32+8 sample_hour=100
+hour  # only one of the two numbers is read
+SliceReads ResearchInputs@32+9 sample_hour=101
+hour
+hour  # and then both again
+SliceReads ResearchInputs@32+9 sample_hour=103
+SliceReads ResearchInputs@32+12 sample_hour=103
+hour  # ships wait for their end
+SliceReads ResearchInputs@32+8 sample_hour=104
+ResearchInputs 8@32+0 technology_handle=1008 technology_present=1 token="guns" classifier=0 level=0 database_index=8
+hour  # another tag in the same slot, with the same number: the old country's research ends without anybody knowing how
+SliceReads ResearchInputs@32+8 sample_hour=105
+Countries 8 tag="VIC"
+hour
+SliceReads ResearchInputs@32+8 sample_hour=106
+hour  # a country goes
+Countries 9 gone
+hour
+hour  # and comes back
+Countries 9 canonical_slot=3 tag="GER"
+SliceReads ResearchInputs@32+9 sample_hour=109
+SliceReads ResearchInputs@32+12 sample_hour=109
+resume
+hour
+SliceReads ResearchInputs@32+9 sample_hour=110
+hour  # its second number has no slots any more
+SliceReads ResearchInputs@32+9 sample_hour=111
+ResearchInputs 12@32+1 gone

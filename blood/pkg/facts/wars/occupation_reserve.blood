@@ -19,8 +19,8 @@ const UNKNOWN_SOURCE: str = "A source country is not known at this hour"
 const OVERFLOW: str = "The occupation reserve manpower total does not fit a number the chart can show"
 
 /// What is known of an amount while it is added up.
-@derive(Copy)
-priv enum Held { Units(i64), Not(u8) }
+@derive(Copy, Eq)
+enum Held { Units(i64), Not(u8) }
 priv const REASONS: [str; 3] = [UNRECORDED_ENTRY, UNKNOWN_SOURCE, OVERFLOW]
 priv fn Held.and(held: Held, amount: i64) -> Held {
     if held is .Units(units) { if (try units.checked_add(amount)) is .Ok(sum) { .Units(sum) } else { .Not(2) } } else { held }
@@ -29,7 +29,7 @@ priv fn Held.and(held: Held, amount: i64) -> Held {
 pub struct ReserveDrawing {}
 impl facts.sweep.Drawing for ReserveDrawing {
     fn looks_at(_drawing: ReserveDrawing) -> Vec<facts.kit.Field> { [field for field in RESERVE_READS] }
-    fn put_lines(mut _drawing: ReserveDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut _drawing: ReserveDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let tables = [facts.kit.COUNTRY_OCCUPATION_RESERVE_MANPOWER, facts.kit.OCCUPATION_SETTINGS, facts.kit.COUNTRY_COUNTER_INPUTS, facts.kit.COUNTRY_LINKS]
         for table in tables { if !past.at(table).complete() { out.blind(past.at(table).refusal().why); return } }
         let anew = out.lit()

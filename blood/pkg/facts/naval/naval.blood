@@ -1,0 +1,137 @@
+/// What a recording says of navies: sea regions, battles and sinkings, losses, and ships in dock. How large a navy is belongs to the family of
+/// the world (`facts.world`).
+///
+/// Every dataset follows one scheme, so `facts.all` asks them all alike. `NAME_reads`: the columns of its figures. `NAME`: its answer
+/// at an hour. `NAME_names`: texts and pictures of some rows. `NAME_key`: a row's key as the Rust app spells it. The places of figures
+/// and texts that other packages look at have names (`SUPREMACY_SHARE`); they are counted in the order of the descriptor.
+namespace facts.naval
+
+/// The datasets of this family with the choices they are asked with.
+///
+///     facts.all.Question { dataset: .Naval(.Losses { period: .Month }) }
+///
+/// They are one case of `facts.all.Dataset`, so that the lists every family shares get one line from this one.
+@derive(Copy, Eq, Hash)
+pub enum NavalDataset {
+    /// `naval.battle-details`, a log
+    BattleDetails
+    /// `naval.battle-links`, a log
+    BattleLinks
+    /// `naval.battles-log`
+    BattlesLog
+    /// `naval.convoys`, with lines
+    Convoys
+    /// `naval.losses`, with lines
+    Losses { period: Period }
+    /// `naval.mines`
+    Mines
+    /// `naval.refit-history`
+    RefitHistory
+    /// `naval.refits`
+    Refits
+    /// `naval.repairs`
+    Repairs
+    /// `naval.sea-regions`
+    SeaRegions
+    /// `naval.sinkings-log`
+    SinkingsLog
+    /// `naval.sunk-classes`
+    SunkClasses { side: LossSide, period: Period }
+    /// `naval.supremacy`, with lines
+    Supremacy
+}
+
+/// Losses since the counting began, across loads, or those of the asked hour's month alone.
+@derive(Copy, Eq, Hash)
+pub enum Period { Running, Month }
+/// What a country lost, or what it sank.
+@derive(Copy, Eq, Hash)
+pub enum LossSide { Lost, SunkBy }
+
+/// The words by which the Rust app names these choices, for `Descriptor.choices` and for saved pages.
+pub fn Period.word(period: Period) -> str { match period { .Running => "running", .Month => "month" } }
+pub fn LossSide.word(side: LossSide) -> str { match side { .Lost => "lost", .SunkBy => "sunkBy" } }
+
+/// Whether a row of a table came, went or changed in this hour, or the table stands differently now.
+fn stirred(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.moved(table) || past.moves(table).stood }
+/// The hours around an hour in which none of these hours, which stand in their order, begins.
+fn hours_between(hours: [i32], hour: i32) -> record.hour.Held {
+    let at = hours.partition_point({ own => own <= hour })
+    record.hour.Held { from: if at > 0 { hours[at - 1] } else { std.i32.MIN }, until: if at < hours.len() { hours[at] } else { std.i32.MAX } }
+}
+/// The rows of a table whose key begins with a country's slot, by key: all of them, or those of the asked countries, which are looked up.
+fn slot_rows(table: facts.kit.TableAt, which: facts.kit.Which) -> Vec<u32> {
+    let .Of(slots) = which else { return table.rows() }
+    let rows: Vec<u32> = []
+    for slot in slots {
+        let first = record.file.Key { high: 0, low: slot.to_u64() << 32 }
+        for row in table.between(first, record.file.Key { high: 0, low: first.low | 0xffff_ffff }) { if table.holds(row) { rows.push(row) } }
+    }
+    rows
+}
+/// The slots in which a country stands, in their order: those that somebody holds, but for places that are only kept free. The desk needs
+/// `Holding` and `Vacant`. It is `facts.kit.standing_slots` for whoever has a desk.
+fn standing(desk: facts.shared.Desk) -> Vec<u32> {
+    let holding: view facts.kit.Holding = desk.holding()
+    let vacant = desk.vacant()
+    [slot for slot in holding.slots() if !(is_among(vacant, slot) && holding.holder(slot) is .One { .. })]
+}
+priv fn is_among(slots: [u32], slot: u32) -> bool {
+    let at = slots.partition_point({ own => own < slot })
+    at < slots.len() && slots[at] == slot
+}
+/// A number of the game that has to lie between 0 and `most`; any other is taken as not recorded.
+fn number_within(table: facts.kit.TableAt, field: facts.kit.Field, row: u32, most: i64) -> Option<i64> {
+    let number = table.number(field, row)?
+    if number < 0 || number > most { .None } else { .Some(number) }
+}
+fn number_u32(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> {
+    let number = number_within(table, field, row, std.u32.MAX.to_i64())?
+    .Some(number.to_u32())
+}
+/// A handle of the game, which the recording holds as the same 64 bits. 0 stands for none.
+fn handle_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u64> {
+    let number = table.number(field, row)?
+    if number == 0 { .None } else { .Some(number.to_u64()) }
+}
+/// The row of an object by its handle, if the recorder read it in this hour.
+fn read_row(table: facts.kit.TableAt, handle: u64) -> Option<u32> {
+    let row = table.find(0, handle)?
+    if table.witnessed(row) { .Some(row) } else { .None }
+}
+fn does_not_apply(why: str, label: bool) -> facts.kit.Figure { .None { remark: .NotApplicable, why: why.clone(), label } }
+fn count_or(count: Option<i64>, missing: str) -> facts.kit.Figure { if count is .Some(number) { .Known(number) } else { facts.kit.Figure.missing(missing) } }
+fn not_known(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+/// A text as a name, or why there is none when it is blank.
+fn known_or(text: str, blank: str) -> value.Value<value.Text> { if (try value.Text.of(text)) is .Ok(held) { .Known(held) } else { not_known(blank) } }
+
+/// A text of the recording as people read it: without the game's colour marks and the blanks around it, nothing when nothing is left.
+fn clean_text(bytes: [u8]) -> Option<str> {
+    if bytes.is_empty() { return .None }
+    let read = try std.text.from_utf8_slice(bytes)
+    let .Ok(raw) = read else { return .None }
+    let out: str = ""
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = at + letter_length(raw.byte(at))
+        // The mark takes the letter behind it along.
+        if raw.byte(at) == 0xc2 && at + 1 < raw.len() && raw.byte(at + 1) == 0xa7 {
+            at = end
+            if at < raw.len() { at += letter_length(raw.byte(at)) }
+            continue
+        }
+        out.push(raw[at..end])
+        at = end
+    }
+    let told = game.text.trim(out)
+    if told.is_empty() { .None } else { .Some(told.to_owned()) }
+}
+/// How many bytes a letter of UTF-8 has, by its first.
+priv fn letter_length(first: u8) -> u64 { if first < 0x80 { 1 } else if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 } }
+/// A stored name: what the game calls it when it is the key of a text, and as it stands otherwise.
+fn stored_name(bytes: [u8]) -> Option<str> needs { facts.kit.Content } {
+    let raw = clean_text(bytes)?
+    if facts.kit.Content.withheld(raw) is .Some(_) { return .Some(facts.shared.WITHHELD_LABEL) }
+    if facts.kit.Content.text(raw) is .Text(text) { if clean_text(std.bytes.of_str(text)) is .Some(shown) { return .Some(shown) } }
+    .Some(raw)
+}

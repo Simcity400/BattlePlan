@@ -227,12 +227,13 @@ priv fn collect(job: StepJob, start: Planes, sections: record.file.Sections, thr
 /// Puts the steps in the order of their hours, leaves out the ones that change nothing, and ties each to the one before it at
 /// the same place.
 priv fn in_order(move steps: Vec<Step>, move heap: Vec<u8>, start: record.file.Plane) -> ColumnSteps {
-    steps.sort_by { a, b => a.hour.cmp(b.hour) }
+    let order = by_hour(steps)
     let places = start.len()
     for step in steps { places = std.num.max(places, step.place.to_u64() + 1) }
     let latest: Vec<u32> = [0 for _ in 0..places]
     let column = ColumnSteps { kind: start.kind, steps: Vec.with_capacity(steps.len()), heap }
-    for step in steps {
+    for at in order {
+        let step = steps[at.to_u64()]
         let place = step.place.to_u64()
         let before = latest[place]
         let same = if before > 0 { column.same_step(column.steps[before.to_u64() - 1], step) } else { column.stands_at(start, place, step) }
@@ -241,6 +242,33 @@ priv fn in_order(move steps: Vec<Step>, move heap: Vec<u8>, start: record.file.P
         latest[place] = column.steps.len().to_u32()
     }
     column
+}
+
+/// The places of the steps by their hours, those of one hour in the order in which they were heard. Hours are few and steps are many, so
+/// they are counted instead of compared, unless there are fewer steps than hours.
+priv fn by_hour(steps: [Step]) -> Vec<u32> {
+    let order: Vec<u32> = [at.to_u32() for at in 0..steps.len()]
+    let (first, last, sorted) = (std.i32.MAX, std.i32.MIN, true)
+    for step in steps {
+        sorted = sorted && step.hour >= last
+        first = std.num.min(first, step.hour)
+        last = std.num.max(last, step.hour)
+    }
+    if sorted { return order }
+    let hours = (last.to_i64() - first.to_i64()).to_u64() + 1
+    if hours / 16 > steps.len() {
+        order.sort_by_key { at => steps[at.to_u64()].hour }
+        return order
+    }
+    let places: Vec<u32> = Vec.filled(hours + 1, 0)
+    for step in steps { places[(step.hour.to_i64() - first.to_i64()).to_u64() + 1] += 1 }
+    for at in 1..places.len() { places[at] += places[at - 1] }
+    for at in 0..steps.len() {
+        let hour = (steps[at].hour.to_i64() - first.to_i64()).to_u64()
+        order[places[hour].to_u64()] = at.to_u32()
+        places[hour] += 1
+    }
+    order
 }
 
 priv fn ColumnSteps.same_step(column: ColumnSteps, a: Step, b: Step) -> bool { a.state == b.state && a.number == b.number && column.bytes(a) == column.bytes(b) }
@@ -274,21 +302,26 @@ pub struct Moved {
 pub fn Moved.nothing() -> Moved { Moved { alive: [], read: [], columns: [] } }
 
 /// Takes planes to another hour of the stretch, forwards or backwards. False when the steps do not tell that hour's values, or
-/// not of these planes, or when the table stands differently then: the planes are to be read again, and must not be used.
+/// not of these planes, or when the table stands differently then: `read_again` brings them there.
 pub fn Planes.step(mut planes: Planes, steps: Steps, to: i32, mut moved: Moved) -> bool {
     moved = Moved.nothing()
     if !steps.tell(planes, to) { return false }
-    let hour = planes.at.hour
+    // Nobody has looked behind the stretch, so nothing is said to hold there.
+    let (hour, ends) = (planes.at.hour, steps.through.saturating_add(1))
     let whole = (try {
-        moved.alive = take_steps(mut planes.alive, steps.alive, steps.start.alive, hour, to)?
+        moved.alive = take_steps(mut planes.alive, steps.alive, steps.start.alive, hour, to, ends)?
         if planes.read is .Some(_) && steps.read is .Some(marks) && steps.start.read is .Some(start) {
             let read = std.mem.replace(mut planes.read, .None) ?? record.file.Plane.with_capacity(.Number, 0)
-            moved.read = take_steps(mut read, marks, start, hour, to)?
+            moved.read = take_steps(mut read, marks, start, hour, to, ends)?
             planes.read = .Some(read)
         }
-        for i in 0..planes.columns.len() { moved.columns.push(take_steps(mut planes.columns[i], steps.columns[i], steps.start.columns[i], hour, to)?) }
+        for i in 0..planes.columns.len() { moved.columns.push(take_steps(mut planes.columns[i], steps.columns[i], steps.start.columns[i], hour, to, ends)?) }
     }) is .Ok(_)
-    if !whole { return false }
+    if !whole {
+        // Some columns are at the new hour and some are not.
+        planes = Planes.nothing()
+        return false
+    }
     planes.at.hour = to
     planes.held = steps.held_at(planes, to)
     true
@@ -297,7 +330,7 @@ pub fn Planes.step(mut planes: Planes, steps: Steps, to: i32, mut moved: Moved) 
 /// Whether these steps lead the planes to `to`.
 priv fn Steps.tell(steps: Steps, planes: Planes, to: i32) -> bool {
     let first = steps.start.at.hour
-    if !planes.same_rows || planes.table != steps.start.table || planes.at.run != steps.start.at.run || planes.columns.len() != steps.columns.len() { return false }
+    if !planes.same_rows || planes.table != steps.start.table || planes.at.run != steps.start.at.run || planes.fields != steps.start.fields { return false }
     if planes.at.hour < first || planes.at.hour > steps.through || to < first || to > steps.through { return false }
     if !planes.standing.has_values() || planes.standing != steps.start.standing || planes.listed != steps.start.listed { return false }
     // In between it may have stood differently: the steps go on through those hours.
@@ -321,7 +354,7 @@ priv fn ColumnSteps.up_to(column: ColumnSteps, hour: i32) -> u64 {
     low
 }
 
-priv fn take_steps(mut plane: record.file.Plane, column: ColumnSteps, start: record.file.Plane, from: i32, to: i32) -> Vec<u32> fails { record.file.Refused } {
+priv fn take_steps(mut plane: record.file.Plane, column: ColumnSteps, start: record.file.Plane, from: i32, to: i32, ends: i32) -> Vec<u32> fails { record.file.Refused } {
     let (now, then) = (column.up_to(from), column.up_to(to))
     let places: Vec<u32> = Vec.with_capacity(std.num.max(now, then) - std.num.min(now, then))
     if now <= then {
@@ -348,7 +381,7 @@ priv fn take_steps(mut plane: record.file.Plane, column: ColumnSteps, start: rec
     places.sort()
     places.dedup()
     plane.since = if then > 0 { column.steps[then - 1].hour } else { start.since }
-    plane.until = if then < column.steps.len() { column.steps[then].hour } else { std.i32.MAX }
+    plane.until = if then < column.steps.len() { column.steps[then].hour } else { ends }
     places
 }
 

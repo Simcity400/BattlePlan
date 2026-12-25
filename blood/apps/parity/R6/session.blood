@@ -1,7 +1,7 @@
 /// Tells what a recording says beside its hours, in the words of session.rs.
 namespace parity_r6
 
-fn compare_told(recording: str, answers: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+fn compare_told(recording: str, answers: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks, sys.opened.Native } fails { Differs } {
     let out = tell_file(recording)?
     let state = "${answers}.state"
     if std.sys.Fs.exists(state) catch { std.sys.IoError { .. } => false } { tell_state(read_whole(state)?, mut out)? }
@@ -47,7 +47,7 @@ fn compare_spool(folder: str, answers: str) -> str needs { std.sys.Fs, codec.zst
     same_text(out, read_text(answers)?)?
 }
 
-fn compare_damaged_files(recording: str, folder: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+fn compare_damaged_files(recording: str, folder: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks, sys.opened.Native } fails { Differs } {
     let whole = read_whole(recording)?
     let out = ""
     let number: u64 = 0
@@ -89,8 +89,33 @@ priv fn place_or_none(revision: Option<record.file.RevisionPlace>) -> str { if r
 
 fn or_none<T: std.Show>(value: Option<T>) -> str { if value is .Some(held) { "$held" } else { "-" } }
 
-priv fn tell_file(path: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
-    let out = "holds no revision ${record.session.holds_no_revision(path)}\n"
+/// Whether somebody still records into the file, in the words of session.rs.
+fn still(path: str) -> str needs { std.sys.Fs, codec.zstd.Library, sys.opened.Native } {
+    let opened = try record.file.Container.open(path, .Today)
+    match move opened {
+        .Ok(container) => {
+            let unpacker = container.unpacker()
+            let answer = try record.session.is_still_recorded(path, container, mut unpacker)
+            unpacker.close()
+            container.close()
+            if answer is .Ok(is_still) { "$is_still" } else { "refused" }
+        }
+        .Err(_) => "-"
+    }
+}
+
+/// What the recorder's store is told of every table.
+fn compare_shapes(answers: str) -> str needs { std.sys.Fs } fails { Differs } {
+    let out = ""
+    for shape in record.journal.store_shapes([]) {
+        let columns = std.text.join(["${shape.columns[i]}:${shape.kinds[i].name()}" for i in 0..shape.kinds.len()], " ")
+        out.push("${shape.name} log ${shape.is_log} keeps ${shape.keeps_last} $columns\n")
+    }
+    same_text(out, read_text(answers)?)?
+}
+
+priv fn tell_file(path: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks, sys.opened.Native } fails { Differs } {
+    let out = "holds no revision ${record.session.holds_no_revision(path)} still recorded ${still(path)}\n"
     let answer2 = try record.session.Newest.of(path)
     match move answer2 {
         .Ok(newest) => out.push("newest ${place(newest.revision)} saved ${place_or_none(newest.saved)} campaign ${if newest.campaign is .Some(campaign) { sum(campaign) } else { "-" }} damaged ${newest.damaged_roots}\n")

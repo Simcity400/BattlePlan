@@ -50,33 +50,316 @@ pub struct TableLook {
 /// `subject`: what the window is asked for, out of the row's key; nothing for a row without one.
 pub struct TableLink { pub detail: str, pub name: str, pub subject: fn(str) -> Option<str> }
 
+/// What a cell of a shown column is made of: places of figures and texts in the answer and its names.
+priv enum Filled {
+    Figure(u64)
+    OutOf { figure: u64, of: u64, tips: Vec<TipColumn> }
+    Words(u64)
+    Status { text: u64, running: str }
+    Date(u64)
+    Track(u64)
+    Who { name: u64, art: Option<u64> }
+    /// Not shown: another column is put in order by it.
+    SortKey(u64)
+}
+/// `at`: its place in the table.
+priv struct Shown { key: str, at: u64, by: Filled }
+/// A column that only a hover card shows. `place`: among the figures or the texts.
+priv struct TipColumn { key: str, label: str, format: value.format.Format, is_text: bool, place: u64 }
+
 /// The table of the rows of question `ask_at`.
 ///
 /// In a frame: nothing while the answer stands. When it changes: a cell for each row and column, and the names of all rows that were never
 /// named.
-pub fn table_of(on: Ground, options: Options, look: TableLook, ask_at: u64, mut work: Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+pub fn table_of(on: Ground, options: Options, look: TableLook, ask_at: u64, mut work: Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let columns = work.columns(ask_at)
+    let table = widget.table.Builder.new(on.hour())
+    let first: widget.table.Col<widget.table.Who> = table.names(if look.by_country { "country" } else { "item" }, look.who)
+    table.pin(first)
+    let shown = shown_columns(on, look, columns, ask_at, mut work, mut table)?
+    let tips: Vec<TipColumn> = []
+    for key in look.tips { tips.push(tip_column(columns, key, ask_at, mut work)) }
+    if look.sort is .Some(sort) {
+        let .Some(place) = shown.find_index({ own => own.key == sort.0 && !(own.by is .SortKey(_)) }) else { fail not_built("The table is sorted by a column that it does not show") }
+        table.sort(figure_column_at(shown[place].at), sort.1)
+    }
+    if look.is_ranked { table.spec.ranks = .On }
+    let chosen = shown_rows(on, options, look, shown, work.answer(ask_at)?, mut table)
+    let is_named = !look.by_country || tips.any({ tip => tip.is_text }) || shown.any({ own => own.by is .Words(_) | .Status { .. } | .Who { .. } })
+    let names = if is_named { Work.names(on, mut work, ask_at, chosen.rows)? } else { facts.kit.Names.of(0, 0) }
+    let keys: Vec<str> = if look.by_country { [] } else { Work.keys(on, mut work, ask_at, chosen.rows)? }
+    if look.by_country { work.has_countries(on) }
+    let spots = Spots.of(columns)
+    for place in 0..chosen.rows.len() {
+        let answer = work.answer(ask_at)?
+        let row = chosen.rows[place].to_u64()
+        let line = widget.table.Line.new(if look.by_country { country_row_key(on.world, answer.keys[row].high.to_u32()) } else { keys[place].clone() })
+        line.put(first, if look.by_country { country_cell(on, options, answer.keys[row].high.to_u32()) } else { who_cell(names, place, spots.name, spots.paint, spots.art) })
+        for own in shown { put_cell(own.at, own.by, answer, names, row, place, look.absent, mut line) }
+        if look.link is .Some(link) {
+            let subject_of = link.subject
+            if subject_of(line.key) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: link.detail.clone(), name: link.name.clone(), subject: subject.clone() }) }
+        }
+        for tip in tips { if tip_line(tip, answer, names, row, place) is .Some(own) { line.info.tips.push(own) } }
+        if look.by_country { line.info.country = .Some(tag_part(line.key).to_owned()) }
+        table.push(move line)
+    }
+    for tag in chosen.missing { table.push(missing_line(on, first, shown, tag)) }
+    if chosen.rows.is_empty() && chosen.missing.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: look.empty.clone() }) }
+    table.spec.noun = look.noun.clone()
+    if look.every_bar { table.spec.bars = .All }
+    table.spec.foot_unit = look.basis.clone()
+    if look.total is .Some(total) {
+        let format = columns.format(total.0).clone()
+        for own in look.columns { if own.format is .Some(chosen) && own.shown is .Figure(key) && key == total.0 { format = chosen.clone() } }
+        table.spec.total = .Some(column_total(work.answer(ask_at)?, columns.figure(total.0), format, total.1))
+    }
+    built(move table)?
+}
+priv fn figure_column_at(at: u64) -> widget.table.Col<widget.table.Figure> { widget.table.Col { at } }
+/// Where the names of a row stand, for a table that is not one of countries.
+priv struct Spots { name: u64, paint: Option<u64>, art: Option<u64> }
+priv fn Spots.of(columns: Columns) -> Spots { Spots { name: if columns.has("name") { columns.text("name") } else { 0 }, paint: if columns.has("paint") { .Some(columns.paint("paint")) } else { .None }, art: if columns.has("art") { .Some(columns.art("art")) } else { .None } } }
+
+/// Puts the columns into the table.
+priv fn shown_columns(on: Ground, look: TableLook, columns: Columns, ask_at: u64, mut work: Work, mut table: widget.table.Builder) -> Vec<Shown> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let shown: Vec<Shown> = []
+    let absent: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(look.absent))
+    for column in look.columns {
+        if column.shown is .Family(prefix) {
+            for part in family_parts(on, prefix, ask_at, mut work)? {
+                let own = table.figures(part.key, part.label, column.format.clone() ?? part.format)
+                table.columns[own.at].has_bars = true
+                table.fill(own, absent)
+                dress(column, .None, mut table.columns[own.at])
+                shown.push(Shown { key: part.key.clone(), at: own.at, by: .Figure(part.figure) })
+            }
+            continue
+        }
+        let sorted_by: Option<u64> = .None
+        if column.sorted_by is .Some(key) {
+            let own = table.figures("sort:$key", work.label(ask_at, columns.at(key)), columns.format(key))
+            table.columns[own.at].visibility = .Hidden
+            table.columns[own.at].can_hide = false
+            table.columns[own.at].can_sort = false
+            table.fill(own, absent)
+            sorted_by = .Some(own.at)
+            shown.push(Shown { key: key.clone(), at: own.at, by: .SortKey(columns.figure(key)) })
+        }
+        let key = shown_key(column.shown)
+        let label = column.label.clone() ?? work.label(ask_at, columns.at(key))
+        let own: Shown = match column.shown {
+            .Figure(_) => Shown { key, at: bar_column(key, label, column.format.clone() ?? columns.format(key), mut table), by: .Figure(columns.figure(key)) }
+            .Plain(_) => Shown { key, at: table.figures(key, label, column.format.clone() ?? columns.format(key)).at, by: .Figure(columns.figure(key)) }
+            .Measured { unit, short, .. } => {
+                let at = bar_column(key, label, column.format.clone() ?? columns.format(key), mut table)
+                table.columns[at].unit = unit.clone()
+                table.columns[at].short = short.clone()
+                Shown { key, at, by: .Figure(columns.figure(key)) }
+            }
+            .Percent { decimals, .. } => Shown { key, at: bar_column(key, label, .RecordedPercent(decimals), mut table), by: .Figure(columns.figure(key)) }
+            .Decimals { decimals, .. } => Shown { key, at: bar_column(key, label, .Number(value.format.NumberFormat { decimals, fixed: true }), mut table), by: .Figure(columns.figure(key)) }
+            .OutOf { of, label: words, tips, .. } => {
+                let at = table.figures_as(key, words.clone() ?? label, column.format.clone() ?? columns.format(key), .OutOf).at
+                let beside: Vec<TipColumn> = []
+                for tip in tips { beside.push(tip_column(columns, tip, ask_at, mut work)) }
+                Shown { key, at, by: .OutOf { figure: columns.figure(key), of: columns.figure(of), tips: beside } }
+            }
+            .Words(_) => Shown { key, at: table.words(key, label).at, by: .Words(columns.text(key)) }
+            .Status { running, .. } => Shown { key, at: table.statuses(key, label).at, by: .Status { text: columns.text(key), running: running.clone() } }
+            .Date(_) => Shown { key, at: table.dates(key, label).at, by: .Date(columns.figure(key)) }
+            .Track(_) => Shown { key, at: table.figures_as(key, label, column.format.clone() ?? columns.format(key), .Track).at, by: .Track(columns.figure(key)) }
+            .Who { art, .. } => Shown { key, at: table.names(key, label).at, by: .Who { name: columns.text(key), art: if columns.has(art) { .Some(columns.art(art)) } else { .None } } }
+            // Seen to above.
+            .Family(_) => continue
+        }
+        if own.by is .Figure(_) | .Track(_) | .OutOf { .. } { table.fill(figure_column_at(own.at), absent) }
+        dress(column, sorted_by, mut table.columns[own.at])
+        shown.push(own)
+    }
+    shown
+}
+priv fn bar_column(key: str, label: str, format: value.format.Format, mut table: widget.table.Builder) -> u64 {
+    let at = table.figures(key, label, format).at
+    table.columns[at].has_bars = true
+    at
+}
+/// The key of the column that it shows.
+priv fn shown_key(shown: ShownColumn) -> str {
+    match shown {
+        .Figure(key) | .Plain(key) | .Family(key) | .Words(key) | .Date(key) | .Track(key) => key.clone()
+        .Measured { key, .. } => key.clone()
+        .Percent { key, .. } => key.clone()
+        .Decimals { key, .. } => key.clone()
+        .OutOf { key, .. } => key.clone()
+        .Status { key, .. } => key.clone()
+        .Who { name, .. } => name.clone()
+    }
+}
+priv fn dress(look: TableColumn, sorted_by: Option<u64>, mut column: widget.table.Column) {
+    if look.is_identity { column.can_hide = false }
+    if look.word is .Some(word) { column.inapplicable = .Some(word.clone()) }
+    if look.tone is .Some(tone) { column.tone = tone }
+    column.sort_by = sorted_by
+}
+priv fn tip_column(columns: Columns, key: str, ask_at: u64, mut work: Work) -> TipColumn needs { facts.kit.Content } {
+    let is_text = columns.column(key).kind == .Text
+    TipColumn { key: key.clone(), label: work.label(ask_at, columns.at(key)), format: columns.format(key), is_text, place: if is_text { columns.text(key) } else { columns.figure(key) } }
+}
+/// Which rows are shown, and what the table says of the whole ranking.
+priv fn shown_rows(on: Ground, options: Options, look: TableLook, shown: [Shown], answer: facts.kit.Answer, mut table: widget.table.Builder) -> Contenders {
+    if !look.by_country {
+        note_withheld(answer, mut table)
+        return Contenders { rows: [row.to_u32() for row in 0..answer.keys.len()], missing: [] }
+    }
+    rank_countries(options, on, answer, mut table)
+    // With a word or a date among them no row has nothing.
+    let figures: Vec<u64> = []
+    for own in shown {
+        match own.by {
+            .Figure(figure) | .Track(figure) => figures.push(figure)
+            .OutOf { figure, .. } => figures.push(figure)
+            .SortKey(_) => {}
+            _ => { figures.clear(); break }
+        }
+    }
+    contenders(options, on.world, answer, figures)
+}
+/// `into`: the place of the column in the table.
+priv fn put_cell(into: u64, by: Filled, answer: facts.kit.Answer, names: facts.kit.Names, row: u64, place: u64, absent: str, mut line: widget.table.Line) {
+    match by {
+        // The table fills in what is not there.
+        .Figure(figure) | .SortKey(figure) => if !answer.is_nothing(figure, row) { line.amount(figure_column_at(into), answer.figure(figure, row)) }
+        .OutOf { figure, of, tips } => {
+            let amount = figure_at(answer, figure, row, absent)
+            let whole: Option<value.Value<value.number.Fixed>> = if amount is .Absent { gap: .NotApplicable, .. } { .None } else { .Some(figure_at(answer, of, row, absent)) }
+            let beside: Vec<widget.table.TipLine> = [widget.table.TipLine { restates: .Some(.Column(tip.key.clone())), ..widget.table.TipLine.amount(tip.label, figure_at(answer, tip.place, row, absent), tip.format) } for tip in tips.view_of()]
+            line.put(figure_column_at(into), widget.table.Figure { amount, of: whole, tips: beside })
+        }
+        .Words(text) => {
+            let at: widget.table.Col<widget.table.Words> = widget.table.Col { at: into }
+            line.put(at, widget.table.Words { text: text_at(names, text, place, absent) })
+        }
+        .Status { text, running } => {
+            let at: widget.table.Col<widget.table.Status> = widget.table.Col { at: into }
+            let word = text_at(names, text, place, absent)
+            let is_running = if word.measured() is .Some(said) { said.text() == running } else { false }
+            line.put(at, widget.table.Status { word, mark: .Dot, tone: if is_running { .Positive } else { .Muted } })
+        }
+        .Date(figure) => {
+            let at: widget.table.Col<widget.table.Moment> = widget.table.Col { at: into }
+            line.put(at, widget.table.Moment { hour: figure_at(answer, figure, row, absent) })
+        }
+        .Track(figure) => line.put(figure_column_at(into), track_cell(figure_at(answer, figure, row, absent)))
+        .Who { name, art } => {
+            let at: widget.table.Col<widget.table.Who> = widget.table.Col { at: into }
+            line.put(at, who_cell(names, place, name, .None, art))
+        }
+    }
+}
+/// A line of the hover card, or nothing where the row has none.
+priv fn tip_line(tip: TipColumn, answer: facts.kit.Answer, names: facts.kit.Names, row: u64, place: u64) -> Option<widget.table.TipLine> {
+    if tip.is_text { return if names.texts[tip.place][place] is .Some(words) { .Some(widget.table.TipLine.words(tip.label, words)) } else { .None } }
+    if answer.is_nothing(tip.place, row) { .None } else { .Some(widget.table.TipLine.amount(tip.label, answer.figure(tip.place, row), tip.format)) }
+}
+/// The row of a tag that no country, or more than one, has at this hour: each cell says so.
+priv fn missing_line(on: Ground, first: widget.table.Col<widget.table.Who>, shown: [Shown], tag: str) -> widget.table.Line {
+    let why = "More than one country is listed for $tag at this hour."
+    let figure: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(why))
+    let words: value.Value<value.Text> = value.not_recorded(value.Reason.of(why))
+    let line = widget.table.Line.new(tag)
+    line.put(first, unheld_cell(on, tag, why))
+    for own in shown {
+        match own.by {
+            .Words(_) => { let at: widget.table.Col<widget.table.Words> = widget.table.Col { at: own.at }; line.put(at, widget.table.Words { text: words.clone() }) }
+            .Status { .. } => { let at: widget.table.Col<widget.table.Status> = widget.table.Col { at: own.at }; line.put(at, widget.table.Status { word: words.clone(), mark: .Dot, tone: .Muted }) }
+            .Date(_) => { let at: widget.table.Col<widget.table.Moment> = widget.table.Col { at: own.at }; line.put(at, widget.table.Moment { hour: figure.clone() }) }
+            .Who { .. } => { let at: widget.table.Col<widget.table.Who> = widget.table.Col { at: own.at }; line.put(at, widget.table.Who { name: words.clone() }) }
+            _ => line.amount(figure_column_at(own.at), figure)
+        }
+    }
+    line.info.country = .Some(tag.clone())
+    line
+}
 /// The end of every table that a view makes itself: `Builder.build` with its fault as ours.
-pub fn built(move table: widget.table.Builder) -> widget.table.Model fails { Fault } { sys.missing() }
+pub fn built(move table: widget.table.Builder) -> widget.table.Model fails { Fault } { table.build() catch { why => fail not_built("$why") } }
 /// What the options about countries do to such a table: the number of rows, the followed one, the emphasis, the note of an incomplete
-/// ranking.
-pub fn rank_countries(options: Options, on: Ground, answer: facts.kit.Answer, mut table: widget.table.Builder) { sys.missing() }
+/// ranking. Whoever wants ranks sets `spec.ranks` before: an incomplete ranking shows none.
+pub fn rank_countries(options: Options, on: Ground, answer: facts.kit.Answer, mut table: widget.table.Builder) {
+    note_withheld(answer, mut table)
+    if options.countries(COUNTRIES).is_empty() && options.count(TOP) is .Some(top) { table.spec.top = .Some(top) }
+    if options.country(FOLLOW) is .Some(tag) {
+        let rows = rows_of_tag(on.world, answer, tag)
+        table.spec.followed = .Some(if rows.len() == 1 { country_row_key(on.world, answer.keys[rows[0].to_u64()].high.to_u32()) } else { tag.to_owned() })
+    }
+    table.spec.emphasis = options.look.emphasis
+}
+priv fn note_withheld(answer: facts.kit.Answer, mut table: widget.table.Builder) {
+    if withheld(answer.population) is .Some(why) {
+        table.warn(why)
+        table.spec.ranks = .Off
+    }
+}
+/// The key of a country's row: `GER#1`.
+fn country_row_key(world: World, slot: u32) -> str { if world.key(slot) is .Some(key) { key.to_owned() } else { "#$slot" } }
 
 /// The first cell of a country's row.
-pub fn country_cell(on: Ground, options: Options, slot: u32) -> widget.table.Who { sys.missing() }
+pub fn country_cell(on: Ground, options: Options, slot: u32) -> widget.table.Who { who_of(on.world.who(slot).painted(options, country_row_key(on.world, slot))) }
+priv fn who_of(who: Who) -> widget.table.Who { widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() } }
 /// The same for a tag without a row: its name if the country is known, else the reason.
-pub fn unheld_cell(on: Ground, tag: str, why: str) -> widget.table.Who { sys.missing() }
+pub fn unheld_cell(on: Ground, tag: str, why: str) -> widget.table.Who {
+    let slots = on.world.slots(tag)
+    if slots.len() == 1 {
+        let who = on.world.who(slots[0])
+        if who.name.measured() is .Some(_) { return who_of(who) }
+    }
+    widget.table.Who { name: value.not_recorded(value.Reason.of(why)) }
+}
+priv const NO_COUNTRY_NAME: str = "The recording holds no name for this country."
 /// A row's first cell out of its names.
-pub fn who_cell(names: facts.kit.Names, place: u64, name: u64, paint: Option<u64>, art: Option<u64>) -> widget.table.Who { sys.missing() }
+pub fn who_cell(names: facts.kit.Names, place: u64, name: u64, paint: Option<u64>, art: Option<u64>) -> widget.table.Who {
+    let who = widget.table.Who { name: text_at(names, name, place, NO_COUNTRY_NAME) }
+    if paint is .Some(at) { if names.paints[at][place] is .Some(own) { who.paint = .Some(paint_of(own)) } }
+    if art is .Some(at) { who.art = names.arts[at][place].clone() }
+    who
+}
 /// A figure out of 100 with a bar in its cell.
-pub fn track_cell(figure: value.Value<value.number.Fixed>) -> widget.table.Figure { sys.missing() }
+pub fn track_cell(figure: value.Value<value.number.Fixed>) -> widget.table.Figure {
+    let cell = widget.table.Figure { amount: figure.clone() }
+    let .Some(points) = figure.figure() else { return cell }
+    let filled: Option<value.number.Fixed> = try value.number.Fixed.from_wide(points.units(), points.scale().saturating_add(2))
+    if filled is .Some(share) {
+        let whole = value.number.Fixed.integer(1)
+        cell.bar = .Some(.Known(if share.is_negative() { value.number.Fixed.ZERO } else if share > whole { whole } else { share }))
+    }
+    cell
+}
 
 /// The kinds of events and states that the tables about them can leave out, each an option of that name.
+@derive(Copy, Eq, std.arena.Ordinal)
 pub enum RowKind {
     Active, Available, Completed, Failed, Cancelled, TimedOut, Removed
     CountryEvents, WorldNews, AirAceEvents
     WarDeclared, WarStarted, JoinedWar, Capitulated, Annexed, CeasedToExist, Peace, PeaceConference, StateTransferred, Released, CivilWar, NuclearStrike
     JoinedFaction, LeftFaction, BecameSubject, Guaranteed
 }
-pub fn RowKind.option(kind: RowKind) -> str { sys.missing() }
+/// In the order of `RowKind`.
+priv const ROW_KIND_OPTIONS: [str; 26] = [
+    "active", "available", "completed", "failed", "cancelled", "timedOut", "removed"
+    "countryEvents", "worldNews", "airAceEvents"
+    "warDeclared", "warStarted", "joinedWar", "capitulated", "annexed", "ceasedToExist", "peace", "peaceConference", "stateTransferred", "released", "civilWar", "nuclearStrike"
+    "joinedFaction", "leftFaction", "becameSubject", "guaranteed"
+]
+/// The first kind of each section behind the first.
+priv const ROW_SECTIONS: [(u64, str); 3] = [(22, "Diplomacy And Factions"), (10, "War And Peace"), (7, "Events")]
+fn every_row_kind() -> Vec<RowKind> {
+    let kinds: Vec<RowKind> = []
+    for at in 0..ROW_KIND_OPTIONS.len() { kinds.push(std.arena.Ordinal.of(at)) }
+    kinds
+}
+pub fn RowKind.option(kind: RowKind) -> str { ROW_KIND_OPTIONS[std.arena.Ordinal.index(kind)].clone() }
 /// "Events", "War And Peace": the heading of the settings that it stands under.
-pub fn RowKind.section(kind: RowKind) -> str { sys.missing() }
+pub fn RowKind.section(kind: RowKind) -> str {
+    for own in ROW_SECTIONS { if std.arena.Ordinal.index(kind) >= own.0 { return own.1.clone() } }
+    "Status"
+}

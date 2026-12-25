@@ -35,7 +35,7 @@ pub fn Sources.read(frame: record.derive.Frame, links: record.derive.Links) -> S
         for one in row.requirements { changed.push((one.archetype_token, one.amount_raw)) }
         local.insert((country, row.token), changed)
     }
-    let literal = if frame.table(.LexicalTokens) is .Some(held) { held.column("literal") ?? 64 } else { 64 }
+    let literal = if frame.table(.LexicalTokens) is .Some(held) { held.column_number("literal") ?? 64 } else { 64 }
     Sources { frame, links, local, complete: own.complete, literal }
 }
 /// How a token of the hour is written. Only its own row is read.

@@ -17,7 +17,8 @@ priv fn shows_only(items: [content.parser.Item], branch: bool) -> bool {
 
 /// The effect in short words. Nothing: it is told as everywhere else.
 fn Telling.concise_leaf(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> Option<Result<str, content.Refused>> {
-    let .Some(own) = w.concise else { return .None }
+    let .Some(held) = w.concise else { return .None }
+    let own: (u32, u32) = (held.0, held.1)
     let .Some(keyword) = item.keyword() else { return .None }
     let word = lossy(content.parser.lower(keyword))
     let told: Result<str, content.Refused> = match word {

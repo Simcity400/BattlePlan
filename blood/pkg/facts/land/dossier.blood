@@ -1,0 +1,369 @@
+/// All that is shown of one commander: who it is, what was learned, which battles were fought and which formations were led. The window
+/// with the career of a general and the widgets of `general-career` are made from it.
+///
+/// A dossier is put together from four answers and reads nothing itself:
+///
+///     let career = given.of[0].answer              // .LeaderCareer
+///     let choices = given.of[1].answer             // .LeaderChoices
+///     let shown = facts.land.dossier_rows(career, leader)
+///     let career_names = campaign.names(line, mut given, 0, shown)?
+///     let peers = facts.land.peer_rows(choices, leader)
+///     let peer_names = campaign.names(line, mut given, 1, peers)?
+///
+/// Only the rows that it shows are named. The Rust app names every commander of the campaign for it.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+/// The window with a dossier, as views and saved pages call it. Its subject is the commander's reference in digits, `4294967350`.
+pub const DOSSIER_DETAIL: str = "leaders:dossier"
+pub const INVALID_REFERENCE: str = "That item names no recorded commander."
+pub const NOT_SERVING: str = "This commander is not serving at this hour"
+/// What is said where the recording gives a reason without words.
+pub const UNREASONED: str = "The recording gives no reason."
+
+/// `label`: `Attack`, `Defense`, then `Planning` and `Logistics` for an army and `Maneuvering` and `Coordination` for a navy.
+@derive(Eq)
+pub struct SkillComponent { pub label: str, pub figure: value.Value<value.number.Fixed> }
+/// `Before`: the commander served already when the recording began.
+@derive(Eq)
+pub enum ServiceStartRead { Since(i32), Before(i32), Unknown(value.Reason) }
+/// `unresolved`: battles that ended without a winner. `win_share`: of those that had one, from 0 to 1.
+@derive(Eq)
+pub struct CombatRecordRead {
+    pub fought: value.Value<value.number.Fixed>
+    pub won: value.Value<value.number.Fixed>
+    pub lost: value.Value<value.number.Fixed>
+    pub unresolved: Option<i64>
+    pub win_share: Option<f64>
+}
+/// `raw`, `required_raw`: as recorded, 100,000 to a point; `whole` and `required_whole` in points, and the texts exactly (`12.5`).
+/// `progress`: from 0 to 1. `at_max`: there is nothing more to learn.
+@derive(Eq)
+pub struct ExperienceRead {
+    pub raw: value.Value<value.number.Fixed>
+    pub required_raw: value.Value<value.number.Fixed>
+    pub whole: Option<i64>
+    pub required_whole: Option<i64>
+    pub exact_text: Option<str>
+    pub required_exact_text: Option<str>
+    pub progress: Option<f64>
+    pub at_max: bool
+}
+/// A formation under this commander. `kind`: `COMMAND_ARMY`, `COMMAND_ARMY_GROUP` or `COMMAND_NAVY`, and `kind_label` its word.
+/// `after_gap`: held already when the recording went on after hours it does not know. `unseen`: it ended in such hours.
+@derive(Eq)
+pub struct AssignmentEntry {
+    pub formation: u64
+    pub kind: u8
+    pub kind_label: str
+    pub name: value.Value<value.Text>
+    pub start: i32
+    pub end: Option<i32>
+    pub after_gap: bool
+    pub unseen: bool
+}
+/// `past`: the last one first. `current_missing`: why it is not known who is led now.
+@derive(Eq)
+pub struct AssignmentsRead { pub current_missing: Option<value.Reason>, pub current: Vec<AssignmentEntry>, pub past: Vec<AssignmentEntry> }
+@derive(Eq)
+pub enum TraitDateRead { HeldBefore(i32), Gained(i32), FirstObserved(i32), NotRecorded(value.Reason) }
+/// `Gained 4 May 1940`, `Held since 1 January 1936`, `First observed 4 May 1940`, or why there is no date.
+pub fn TraitDateRead.detail_label(date: TraitDateRead) -> str {
+    match date {
+        .HeldBefore(hour) => "Held since ${value.date.format_day(hour)}"
+        .Gained(hour) => "Gained ${value.date.format_day(hour)}"
+        .FirstObserved(hour) => "First observed ${value.date.format_day(hour)}"
+        .NotRecorded(why) => why.text().to_owned()
+    }
+}
+@derive(Eq)
+pub struct HeldTraitEntry { pub name: value.Value<value.Text>, pub art: Option<value.Art>, pub date: TraitDateRead }
+@derive(Eq)
+pub struct TrainingTraitEntry { pub key: str, pub name: value.Value<value.Text>, pub art: Option<value.Art>, pub experience: ExperienceRead }
+/// A commander that the arrows of the window lead to. `country`: the tag without its slot.
+@derive(Eq)
+pub struct CommanderChoice { pub reference: str, pub name: value.Value<value.Text>, pub country: Option<str>, pub kind: u8, pub serving: bool }
+
+/// `status`: why there is no career at this hour. What was known of the commander last stands there all the same. `kind`: `KIND_ARMY`
+/// or `KIND_NAVY`. `choices`: the commanders of the same country and kind, the best first.
+@derive(Eq)
+pub struct CommanderDossier {
+    pub reference: str
+    pub hour: i32
+    pub serving: bool
+    pub status: Option<str>
+    pub name: value.Value<value.Text>
+    pub portrait: Option<value.Art>
+    pub portrait_missing: Option<value.Reason>
+    pub rank: value.Value<value.Text>
+    pub country: value.Value<value.Text>
+    pub flag: Option<value.Art>
+    pub kind: Option<u8>
+    pub skill: value.Value<value.number.Fixed>
+    pub max_skill: value.Value<value.number.Fixed>
+    pub components: [SkillComponent; 4]
+    pub service_start: ServiceStartRead
+    pub combat: CombatRecordRead
+    pub experience: ExperienceRead
+    pub assignments: AssignmentsRead
+    pub traits: Result<Vec<HeldTraitEntry>, value.Reason>
+    pub training: Result<Vec<TrainingTraitEntry>, value.Reason>
+    pub choices: Vec<CommanderChoice>
+}
+/// The commander so many places further on, -1 for the one before; behind the last comes the first. Nothing when there is no other.
+pub fn CommanderDossier.adjacent(dossier: CommanderDossier, by: i64) -> Option<view str> from { dossier } {
+    let count = dossier.choices.len()
+    if count <= 1 { return .None }
+    let at = dossier.choices.find_index({ choice => choice.reference == dossier.reference })?
+    let next = game.number.rem_euclid(at.to_i64().saturating_add(by), count.to_i64()).to_u64()
+    if next == at { .None } else { .Some(dossier.choices[next].reference) }
+}
+
+/// The number in a subject such as `4294967350`, or nothing for a text that names no commander (`INVALID_REFERENCE`).
+pub fn leader_of(reference: str) -> Option<u64> { (try std.num.parse_u64(game.text.trim(reference))).ok() }
+/// The key of a commander's own row in `land.leader-career` and `land.leader-choices`, to ask for it alone:
+/// `Which.Keys([leader_row(leader)])`. The rows of his traits have keys of their own and do not come with it, so a dossier asks for the
+/// commanders of his country.
+pub fn leader_row(leader: u64) -> facts.kit.RowKey { facts.kit.RowKey { high: 0, low: leader } }
+/// The rows of `land.leader-career` that a dossier shows, by their places: the commander's own first, then the traits held and those in
+/// training. Empty while the commander does not serve. A search by halves, well under a microsecond.
+pub fn dossier_rows(career: facts.kit.Answer, leader: u64) -> Vec<u32> {
+    let first = career.keys.view_of().partition_point({ key => key.low < leader })
+    let rows: Vec<u32> = []
+    if first == career.keys.len() || career.keys[first] != leader_row(leader) { return rows }
+    let at = first
+    while at < career.keys.len() && career.keys[at].low == leader {
+        rows.push(at.to_u32())
+        at += 1
+    }
+    rows
+}
+/// A tag without the slot that tells two countries of the same tag apart.
+fn base_tag(tag: str) -> str {
+    let end: u64 = 0
+    while end < tag.len() && tag.byte(end) != '#' { end += 1 }
+    tag[..end].clone()
+}
+priv fn choice_tag(choices: facts.kit.Answer, row: u64) -> Option<str> { if word_at(choices, row * CHOICE_IDS + CHOICE_TAG_ID) is .Some(tag) { .Some(base_tag(tag)) } else { .None } }
+/// The rows of `land.leader-choices` for the arrows of the window, the commander's own first: those of the same country and kind, or all
+/// when there is no other of these. Goes through all rows, about 10 us: asked again when the answer has another version, not in a frame.
+pub fn peer_rows(choices: facts.kit.Answer, leader: u64) -> Vec<u32> {
+    if choices.missing is .Some(_) { return [] }
+    let own = choices.keys.view_of().find_index({ key => key == leader_row(leader) })
+    let country: Option<str> = if own is .Some(at) { choice_tag(choices, at) } else { .None }
+    let kind: i64 = if own is .Some(at) { choices.figures[CHOICE_KIND].units[at] } else { 0 }
+    let rows: Vec<u32> = if own is .Some(at) { [at.to_u32()] } else { [] }
+    for row in 0..choices.keys.len() {
+        if own == .Some(row) { continue }
+        if country is .Some(_) && choice_tag(choices, row) != country { continue }
+        if kind != 0 && choices.figures[CHOICE_KIND].units[row] != kind { continue }
+        rows.push(row.to_u32())
+    }
+    if rows.len() > 1 { return rows }
+    let all: Vec<u32> = if own is .Some(at) { [at.to_u32()] } else { [] }
+    for row in 0..choices.keys.len() { if own != .Some(row) { all.push(row.to_u32()) } }
+    all
+}
+
+priv fn reason_of(text: str) -> value.Reason { value.Reason.of(if game.text.trim(text).is_empty() { UNREASONED } else { text }) }
+priv fn no_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+/// A figure of a row, or the words for a column that has nothing there.
+priv fn figure_at(answer: facts.kit.Answer, column: u64, row: u64, missing: str) -> value.Value<value.number.Fixed> { if answer.is_nothing(column, row) { no_figure(missing) } else { answer.figure(column, row) } }
+priv fn text_at(names: facts.kit.Names, column: u64, place: u64, missing: str) -> value.Value<value.Text> { if names.texts[column][place] is .Some(text) { text.clone() } else { absent(missing) } }
+priv fn whole_of(own: value.Value<value.number.Fixed>) -> Option<i64> { if own.figure() is .Some(fixed) { (try fixed.trunc().to_i64()).ok() } else { .None } }
+priv fn known_text(names: facts.kit.Names, column: u64, place: u64) -> str { if names.texts[column][place] is .Some(.Known(text)) { text.text().to_owned() } else { "" } }
+
+priv fn component_label(at: u64, kind: Option<u8>) -> str { skill_label(at + 1, kind == .Some(game.model.leader_career.KIND_NAVY)) }
+priv fn read_experience(raw: value.Value<value.number.Fixed>, required: value.Value<value.number.Fixed>) -> ExperienceRead {
+    let (now, needed) = (whole_of(raw), whole_of(required))
+    let at_max = required is .Absent { gap, .. } && gap == .NotApplicable
+    let progress: Option<f64> = .None
+    if now is .Some(own) {
+        if at_max { progress = .Some(1.0) } else if needed is .Some(all) { progress = .Some(game.model.leader_career.experience_progress(own, all)) }
+    }
+    ExperienceRead {
+        raw: raw.clone(), required_raw: required.clone(), whole: whole_points(now), required_whole: whole_points(needed)
+        exact_text: exact_points(now), required_exact_text: exact_points(needed), progress, at_max
+    }
+}
+priv fn whole_points(raw: Option<i64>) -> Option<i64> { if raw is .Some(own) { .Some(game.model.leader_career.experience_whole(own)) } else { .None } }
+priv fn exact_points(raw: Option<i64>) -> Option<str> { if raw is .Some(own) { .Some(game.model.leader_career.experience_points_text(own)) } else { .None } }
+priv fn read_combat(fought: value.Value<value.number.Fixed>, won: value.Value<value.number.Fixed>, lost: value.Value<value.number.Fixed>) -> CombatRecordRead {
+    let unresolved: Option<i64> = .None
+    let win_share: Option<f64> = .None
+    if whole_of(fought) is .Some(all) && whole_of(won) is .Some(own) && whole_of(lost) is .Some(other) {
+        let decided = own.saturating_add(other)
+        unresolved = .Some(std.num.max(all.saturating_sub(decided), 0))
+        if decided > 0 { win_share = .Some(std.num.clamp(own.to_f64() / decided.to_f64(), 0.0, 1.0)) }
+    }
+    CombatRecordRead { fought: fought.clone(), won: won.clone(), lost: lost.clone(), unresolved, win_share }
+}
+
+/// Which formations the commander led. `first`: the first hour of the line, at which what is held already is no news.
+priv fn read_assignments(leader: u64, first: i32, commands: Result<facts.kit.Spans, value.Reason>, formations: facts.kit.Answer, names: facts.kit.Names) -> AssignmentsRead {
+    let read = AssignmentsRead { current_missing: .None, current: [], past: [] }
+    match commands {
+        .Err(why) => { let said = why.text().to_owned(); read.current_missing = .Some(reason_of(said)) }
+        .Ok(history) => {
+            let gaps = history.gaps.len()
+            if gaps > 0 && history.gaps[gaps - 1].last is .None {
+                let place: Option<u32> = match history.gaps[gaps - 1].light { .Gap(why) => .Some(why), .Blind(why) => .Some(why), .Lit => .None }
+                if place is .Some(why) { read.current_missing = .Some(reason_of(history.reasons[why.to_u64()])) }
+            }
+            for span in history.spans {
+                if span.lane != leader { continue }
+                let .Formation { formation, kind, source } = command_of(span) else { continue }
+                let entry = AssignmentEntry {
+                    formation, kind, kind_label: command_label(kind)
+                    name: formation_called(formations, names, facts.kit.RowKey { high: source.to_u64(), low: formation }, if kind == game.model.leader_career.COMMAND_NAVY { "Fleet $formation" } else { "Formation $formation" })
+                    start: span.start, end: span.end, after_gap: span.held_before && span.start > first, unseen: span.end is .Some(_) && span.unseen
+                }
+                if entry.end is .None && read.current_missing is .None { read.current.push(entry) } else { read.past.push(entry) }
+            }
+        }
+    }
+    read.past.sort_by { a, b => (b.end ?? b.start).cmp(a.end ?? a.start).then(b.start.cmp(a.start)) }
+    read
+}
+priv fn command_label(kind: u8) -> str {
+    if kind == game.model.leader_career.COMMAND_ARMY_GROUP { "Army group" } else if kind == game.model.leader_career.COMMAND_NAVY { "Fleet" } else { "Army" }
+}
+/// What a formation is called, or `instead` with the reason why its name is not there.
+priv fn formation_called(formations: facts.kit.Answer, names: facts.kit.Names, key: facts.kit.RowKey, instead: str) -> value.Value<value.Text> {
+    let why = value.Reason.of("The formation's name was not recorded")
+    if formations.missing is .Some(missing) { why = reason_of(missing.why) } else {
+        let row = formations.keys.view_of().partition_point({ held => held < key })
+        if row < formations.keys.len() && formations.keys[row] == key && names.texts[0][row] is .Some(name) {
+            if name is .Absent { gap, reason } { if gap == .NotRecorded { why = reason.clone() } } else { return name.clone() }
+        }
+    }
+    if (try value.Text.of(instead)) is .Ok(text) { .Part { value: text, reason: why, bound: .Partial } } else { value.not_recorded(why) }
+}
+
+/// A commander of the arrows, with what the game ranks him by.
+priv struct RankedChoice { choice: CommanderChoice, rank: game.model.leader_career.LeaderRank }
+priv fn read_choices(choices: facts.kit.Answer, names: facts.kit.Names, rows: [u32]) -> Vec<CommanderChoice> {
+    let ranked: Vec<RankedChoice> = []
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let name = text_at(names, 0, place, "Commander name was not recorded")
+        let own: Option<str> = if name.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
+        let level = whole_of(figure_at(choices, CHOICE_SKILL, row, UNREASONED)) ?? std.i64.MAX
+        let skill: Option<i32> = if level < std.i32.MIN.to_i64() || level > std.i32.MAX.to_i64() { .None } else { .Some(level.to_i32()) }
+        let handle = choices.keys[row].low
+        ranked.push(RankedChoice {
+            choice: CommanderChoice { reference: "$handle", name, country: choice_tag(choices, row), kind: choices.figures[CHOICE_KIND].units[row].to_u8(), serving: choices.figures[CHOICE_SERVING].units[row] != 0 }
+            rank: game.model.leader_career.LeaderRank { skill, won: counted_at(choices, CHOICE_WON, row), fought: counted_at(choices, CHOICE_FOUGHT, row), components_sum: choices.figures[CHOICE_COMPONENTS].units[row], name: own, handle }
+        })
+    }
+    ranked.sort_by { a, b => b.choice.serving.cmp(a.choice.serving).then(game.model.leader_career.leader_rank_cmp(a.rank, b.rank)) }
+    [own.choice.clone() for own in ranked]
+}
+priv fn counted_at(answer: facts.kit.Answer, column: u64, row: u64) -> u64 {
+    let count = whole_of(answer.figure(column, row)) ?? 0
+    if count < 0 { 0 } else { count.to_u64() }
+}
+
+/// Puts a dossier together as of an hour. `first`: the first hour of the line of history. `career_names`, `choice_names`: of the rows that
+/// `dossier_rows` and `peer_rows` gave, in their order. `commands`: the history of `land.leader-commands` up to the hour. `formations`,
+/// `formation_names`: the answer of `land.leader-command-names` and the names of all its rows. An answer that could not be read carries its
+/// reason in `missing`, and so does what the dossier says of it. Fails for a reference that names no commander.
+///
+/// About 20 us, most of it for texts. A window makes it anew when one of the answers has another version, not in every frame.
+pub fn dossier(reference: str, hour: i32, first: i32, career: facts.kit.Answer, career_names: facts.kit.Names, choices: facts.kit.Answer, choice_names: facts.kit.Names, commands: Result<facts.kit.Spans, value.Reason>, formations: facts.kit.Answer, formation_names: facts.kit.Names) -> CommanderDossier fails { game.Refused } {
+    let own: str = game.text.trim(reference).to_owned()
+    let .Some(leader) = leader_of(own) else { fail game.Refused { why: INVALID_REFERENCE.clone() } }
+    let peers = peer_rows(choices, leader)
+    let is_known = !peers.is_empty() && choices.keys[peers[0].to_u64()].low == leader
+    let list = read_choices(choices, choice_names, peers)
+    let assignments = read_assignments(leader, first, commands, formations, formation_names)
+    let rows: Vec<u32> = if career.missing is .Some(_) { [] } else { dossier_rows(career, leader) }
+    if rows.is_empty() {
+        let status: str = if career.missing is .Some(missing) { missing.why.clone() } else { NOT_SERVING.clone() }
+        let known: Option<u64> = if is_known { .Some(peers[0].to_u64()) } else { .None }
+        return not_serving(own, hour, status, choices, choice_names, known, assignments, list)
+    }
+    let row = rows[0].to_u64()
+    let force = whole_of(career.figure(CAREER_KIND, row))
+    let kind: Option<u8> = if force is .Some(number) { .Some(number.to_u8()) } else { .None }
+    let started = whole_of(figure_at(career, CAREER_DATE, row, UNREASONED))
+    let word = known_text(career_names, CAREER_DATE_TEXT, 0)
+    let service_start: ServiceStartRead = .Unknown(reason_at(career, row, "Service start was not recorded"))
+    if started is .Some(since) { if word == SINCE_WORD { service_start = .Since(since.to_i32()) } else if word == BEFORE_WORD { service_start = .Before(since.to_i32()) } }
+    let portrait: Option<value.Art> = career_names.arts[0][0].clone()
+    let portrait_missing = missing_portrait(portrait)
+    CommanderDossier {
+        reference: own, hour, serving: true, status: .None, name: text_at(career_names, CAREER_NAME_TEXT, 0, "Commander name was not recorded")
+        portrait, portrait_missing, rank: text_at(career_names, CAREER_RANK_TEXT, 0, "Commander rank was not recorded"), country: text_at(career_names, CAREER_COUNTRY_TEXT, 0, "Country was not recorded")
+        flag: career_names.arts[1][0].clone(), kind
+        skill: figure_at(career, CAREER_SKILL, row, "Commander skill was not recorded"), max_skill: figure_at(career, CAREER_MAX_SKILL, row, "Maximum skill level was not recorded")
+        components: [component(career, row, 0, kind), component(career, row, 1, kind), component(career, row, 2, kind), component(career, row, 3, kind)]
+        service_start
+        combat: read_combat(figure_at(career, CAREER_FOUGHT, row, NO_BATTLE_COUNT), figure_at(career, CAREER_WON, row, NO_BATTLE_COUNT), figure_at(career, CAREER_LOST, row, NO_BATTLE_COUNT))
+        experience: read_experience(figure_at(career, CAREER_EXPERIENCE, row, "Commander experience was not recorded"), figure_at(career, CAREER_REQUIRED, row, "Experience needed for the next skill level was not recorded"))
+        assignments, traits: held_traits(career, career_names, rows), training: training_traits(career, career_names, rows), choices: list
+    }
+}
+priv const NO_BATTLE_COUNT: str = "Battle counts were not recorded"
+/// Why there is no portrait to be seen.
+priv fn missing_portrait(portrait: Option<value.Art>) -> Option<value.Reason> {
+    let .Some(art) = portrait else { return .Some((try value.Reason.label("Portrait not recorded")).ok() ?? value.Reason.of("Portrait not recorded")) }
+    if facts.shared.picture_missing_why(art.handle) is .Some(why) { .Some(reason_of(why)) } else { .None }
+}
+priv fn component(career: facts.kit.Answer, row: u64, at: u64, kind: Option<u8>) -> SkillComponent { SkillComponent { label: component_label(at, kind), figure: figure_at(career, CAREER_ATTACK + at, row, "Skill component was not recorded") } }
+/// Why a date is not there.
+priv fn reason_at(career: facts.kit.Answer, row: u64, missing: str) -> value.Reason {
+    if career.is_nothing(CAREER_DATE, row) { return value.Reason.of(missing) }
+    let date = career.figure(CAREER_DATE, row)
+    if date.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(missing) }
+}
+/// Why a list was not recorded, from the text of the commander's own row that says so.
+priv fn unread_list(names: facts.kit.Names, column: u64) -> Option<value.Reason> { if names.texts[column][0] is .Some(.Absent { reason, .. }) { .Some(reason.clone()) } else { .None } }
+priv fn held_traits(career: facts.kit.Answer, names: facts.kit.Names, rows: [u32]) -> Result<Vec<HeldTraitEntry>, value.Reason> {
+    if unread_list(names, CAREER_TRAITS_TEXT) is .Some(why) { return .Err(why) }
+    let traits: Vec<HeldTraitEntry> = []
+    for place in 1..rows.len() {
+        let row = rows[place].to_u64()
+        if career.keys[row].high >> 32 != CAREER_TRAIT { continue }
+        let word = known_text(names, CAREER_DATE_TEXT, place)
+        let date: TraitDateRead = .NotRecorded(reason_at(career, row, "When this trait was acquired was not recorded"))
+        if whole_of(figure_at(career, CAREER_DATE, row, UNREASONED)) is .Some(hour) {
+            date = if word == HELD_BEFORE_WORD { .HeldBefore(hour.to_i32()) } else if word == GAINED_WORD { .Gained(hour.to_i32()) } else { .FirstObserved(hour.to_i32()) }
+        }
+        traits.push(HeldTraitEntry { name: text_at(names, CAREER_NAME_TEXT, place, "The trait's name was not recorded"), art: names.arts[0][place].clone(), date })
+    }
+    .Ok(traits)
+}
+priv fn training_traits(career: facts.kit.Answer, names: facts.kit.Names, rows: [u32]) -> Result<Vec<TrainingTraitEntry>, value.Reason> {
+    if unread_list(names, CAREER_TRAINING_TEXT) is .Some(why) { return .Err(why) }
+    let traits: Vec<TrainingTraitEntry> = []
+    for place in 1..rows.len() {
+        let row = rows[place].to_u64()
+        if career.keys[row].high >> 32 != CAREER_TRAINING { continue }
+        let experience = read_experience(figure_at(career, CAREER_EXPERIENCE, row, "Training experience was not recorded"), figure_at(career, CAREER_REQUIRED, row, "Required trait experience was not recorded"))
+        traits.push(TrainingTraitEntry { key: career_key(career, row), name: text_at(names, CAREER_NAME_TEXT, place, "The trait's name was not recorded"), art: names.arts[0][place].clone(), experience })
+    }
+    .Ok(traits)
+}
+/// A dossier of somebody who does not serve, with what was known last. `known`: the commander's row among the choices.
+priv fn not_serving(reference: str, hour: i32, status: str, choices: facts.kit.Answer, names: facts.kit.Names, known: Option<u64>, move assignments: AssignmentsRead, move list: Vec<CommanderChoice>) -> CommanderDossier {
+    let why = reason_of(status)
+    let nothing: value.Value<value.number.Fixed> = value.not_recorded(why)
+    let force: i64 = if known is .Some(row) { choices.figures[CHOICE_KIND].units[row] } else { 0 }
+    let kind: Option<u8> = if force != 0 { .Some(force.to_u8()) } else { .None }
+    let portrait: Option<value.Art> = if known is .Some(_) { names.arts[0][0].clone() } else { .None }
+    // What the picture lacks is only said where there is none at all, as in the Rust app.
+    let portrait_missing: Option<value.Reason> = if portrait is .None { missing_portrait(.None) } else { .None }
+    CommanderDossier {
+        reference: reference.clone(), hour, serving: false, status: .Some(status.clone()), name: if known is .Some(_) { text_at(names, 0, 0, "Commander name was not recorded") } else { value.not_recorded(why) }
+        portrait, portrait_missing, rank: value.not_recorded(why)
+        country: if known is .Some(_) { text_at(names, 1, 0, "Country was not recorded") } else { value.not_recorded(why) }, flag: .None, kind, skill: nothing.clone(), max_skill: nothing.clone()
+        components: [
+            SkillComponent { label: component_label(0, kind), figure: nothing.clone() }, SkillComponent { label: component_label(1, kind), figure: nothing.clone() }
+            SkillComponent { label: component_label(2, kind), figure: nothing.clone() }, SkillComponent { label: component_label(3, kind), figure: nothing.clone() }
+        ]
+        service_start: .Unknown(why.clone()), combat: read_combat(nothing, nothing, nothing), experience: read_experience(nothing, nothing)
+        assignments, traits: .Err(why.clone()), training: .Err(why), choices: list
+    }
+}

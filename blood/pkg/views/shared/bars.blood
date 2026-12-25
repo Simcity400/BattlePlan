@@ -34,22 +34,166 @@ pub enum BarFact { Figure { column: u64, label: str, format: value.format.Format
 ///     let ask = widget.bars.Ask { summed: .Some(.Integer) }
 ///     by_countries(options, on.world, mut spec, mut ask)
 ///     let bars = bars_of(on, options, spec, ask, 0, BarColumns { figure: .Some(facts.shared.ArmyMeasure.Manpower.figure()), parts: .Family("part:") }, mut work)?
-pub fn by_countries(options: Options, world: World, mut spec: widget.bars.Spec, mut ask: widget.bars.Ask) { sys.missing() }
+pub fn by_countries(options: Options, world: World, mut spec: widget.bars.Spec, mut ask: widget.bars.Ask) {
+    let chosen = options.countries(COUNTRIES)
+    if chosen.is_empty() { ask.top = options.count(TOP) } else { ask.only = .Some([value.RowKey.of(tag) for tag in chosen]) }
+    if options.country(FOLLOW) is .Some(tag) {
+        let own_tag: str = tag.to_owned()
+        ask.follows = .Some(value.RowKey.of(own_tag))
+        let slots = world.slots(own_tag)
+        if slots.len() == 1 {
+            let who = world.who(slots[0]).painted(options, country_row_key(world, slots[0]))
+            if who.name is .Known(_) {
+                ask.followed_name = .Some(who.name.clone())
+                ask.followed_paint = who.paint
+                ask.followed_art = who.art.clone()
+            }
+        }
+    }
+    ask.country_colours = options.look.country_colours.clone()
+    spec.emphasis = options.look.emphasis
+    spec.cues = options.look.cues
+    spec.legend = legend_at(options)
+    spec.hidden = hidden_keys(options).to_vec()
+}
 /// The same for a mix: also counts or shares, and labels on its bars.
-pub fn by_countries_mixed(options: Options, world: World, mut spec: widget.bars.Spec, mut ask: widget.bars.Ask) { sys.missing() }
-/// The bars of the rows of question `ask_at`, whose keys are countries. Only the rows that are drawn are named.
+pub fn by_countries_mixed(options: Options, world: World, mut spec: widget.bars.Spec, mut ask: widget.bars.Ask) {
+    by_countries(options, world, mut spec, mut ask)
+    spec.counts = options.choice(SHOW_AS) == COUNT
+    spec.segment_labels = options.toggle(BAR_LABELS)
+}
+/// The bars of the rows of question `ask_at`, whose keys are countries. A label or sides that `spec` leaves empty are those of the columns.
+/// Of a dataset of lines a country that is gone has no bar, and what several countries hold at once is one bar of nobody.
 ///
-/// In a frame: nothing while the answer stands. When it changes: all rows are ranked by their figures, and only as many made into bars and
-/// named as are shown.
-pub fn bars_of(on: Ground, options: Options, move spec: widget.bars.Spec, move ask: widget.bars.Ask, ask_at: u64, columns: BarColumns, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// In a frame: nothing while the answer stands. When it changes: a bar for every row, because equal figures are put in order by name and the
+/// foot says of how many the shown ones are. Names, colours and flags are those of `Ground.world`, which has them already.
+pub fn bars_of(on: Ground, options: Options, move spec: widget.bars.Spec, move ask: widget.bars.Ask, ask_at: u64, columns: BarColumns, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let known = work.columns(ask_at)
+    if spec.label.is_empty() { if columns.figure is .Some(figure) { spec.label = work.label(ask_at, known.of_figure(figure)) } }
+    if spec.sides.0.is_empty() && spec.sides.1.is_empty() {
+        if columns.left is .Some(left) && columns.right is .Some(right) { spec.sides = (work.label(ask_at, known.of_figure(left)), work.label(ask_at, known.of_figure(right))) }
+        if columns.inflow is .Some(inflow) && columns.outflow is .Some(outflow) { spec.sides = (work.label(ask_at, known.of_figure(inflow)), work.label(ask_at, known.of_figure(outflow))) }
+    }
+    // The figures of the parts, in the order of `spec.parts`.
+    let parts: Vec<u64> = []
+    match columns.parts {
+        .Without => {}
+        .Columns { figures, hatched } => {
+            spec.parts = []
+            for figure in figures {
+                let at = known.of_figure(figure)
+                spec.parts.push(widget.bars.BarPart { key: "${widget.bars.PART}${known.key_at(at)}", label: work.label(ask_at, at), is_hatched: hatched.contains(figure) })
+                parts.push(figure)
+            }
+        }
+        .Family(prefix) => {
+            spec.parts = []
+            for part in family_parts(on, prefix, ask_at, mut work)? {
+                spec.parts.push(widget.bars.BarPart { key: "${widget.bars.PART}${part.key}", label: part.label.clone(), paint: part.paint })
+                parts.push(part.figure)
+            }
+        }
+    }
+    if spec.form is .Race && !(columns.parts is .Without) { spec.splits = true }
+    let is_worded = columns.readout_text is .Some(_) || columns.status_text is .Some(_) || columns.facts.any({ fact => fact is .Words { .. } })
+    let count = work.answer(ask_at)?.keys.len()
+    let every: Vec<u32> = [row.to_u32() for row in 0..count]
+    let names = if is_worded { Work.names(on, mut work, ask_at, every)? } else { facts.kit.Names.of(0, 0) }
+    work.has_countries(on)
+    let answer = work.answer(ask_at)?
+    let rows: Vec<widget.bars.BarRow> = Vec.with_capacity(count)
+    let shared: Vec<u64> = []
+    for row in 0..count {
+        let slot = answer.keys[row].high.to_u32()
+        if known.is_of_lines() {
+            if on.world.key(slot) is .None { continue }
+            if on.world.tag(slot) is .None { shared.push(row); continue }
+        }
+        let bar = country_bar(on, options, slot)
+        fill_bar(answer, names, columns, parts, row, mut bar)
+        rows.push(bar)
+    }
+    if shared_bar(answer, columns, parts, shared) is .Some(bar) { rows.push(bar) }
+    ask.population = answer.population.clone()
+    bars_from(on, move spec, rows, move ask)?
+}
+/// A figure of a row, or nothing where the column has none: the bars say then what is missing.
+priv fn cell_of(answer: facts.kit.Answer, column: Option<u64>, row: u64) -> Option<value.Value<value.number.Fixed>> {
+    let .Some(own) = column else { return .None }
+    if answer.is_nothing(own, row) { .None } else { .Some(answer.figure(own, row)) }
+}
+priv fn fill_bar(answer: facts.kit.Answer, names: facts.kit.Names, columns: BarColumns, parts: [u64], row: u64, mut bar: widget.bars.BarRow) {
+    bar.figure = cell_of(answer, columns.figure, row)
+    bar.need = cell_of(answer, columns.need, row)
+    bar.left = cell_of(answer, columns.left, row)
+    bar.right = cell_of(answer, columns.right, row)
+    bar.inflow = cell_of(answer, columns.inflow, row)
+    bar.outflow = cell_of(answer, columns.outflow, row)
+    if columns.readout_text is .Some(text) { bar.readout = names.texts[text][row].clone() }
+    if columns.status_text is .Some(text) { bar.status = names.texts[text][row].clone() }
+    for part in parts { bar.parts.push(cell_of(answer, .Some(part), row)) }
+    for fact in columns.facts {
+        match fact {
+            .Figure { column, label, format } => if cell_of(answer, .Some(column), row) is .Some(figure) { bar.facts.push(widget.bars.RowFact { label: label.clone(), fact: .Figure { figure, format: format.clone() } }) }
+            .Words { text, label } => if names.texts[text][row] is .Some(words) { bar.facts.push(widget.bars.RowFact { label: label.clone(), fact: .Words(words.clone()) }) }
+        }
+    }
+}
+priv const COUNTRIES_TOO_LARGE: str = "These values are too large to add together."
+/// The bar of what several countries hold at once, or nothing where all of it is 0.
+priv fn shared_bar(answer: facts.kit.Answer, columns: BarColumns, parts: [u64], rows: [u64]) -> Option<widget.bars.BarRow> {
+    if rows.is_empty() { return .None }
+    let bar = widget.bars.BarRow { key: value.RowKey.of(UNATTRIBUTED_KEY), name: unattributed_name() }
+    let has_any = false
+    bar.figure = sum_of_rows(answer, columns.figure, rows, mut has_any)
+    bar.need = sum_of_rows(answer, columns.need, rows, mut has_any)
+    bar.left = sum_of_rows(answer, columns.left, rows, mut has_any)
+    bar.right = sum_of_rows(answer, columns.right, rows, mut has_any)
+    bar.inflow = sum_of_rows(answer, columns.inflow, rows, mut has_any)
+    bar.outflow = sum_of_rows(answer, columns.outflow, rows, mut has_any)
+    for part in parts { bar.parts.push(sum_of_rows(answer, .Some(part), rows, mut has_any)) }
+    if has_any { .Some(bar) } else { .None }
+}
+priv fn sum_of_rows(answer: facts.kit.Answer, column: Option<u64>, rows: [u64], mut has_any: bool) -> Option<value.Value<value.number.Fixed>> {
+    let figures: Vec<value.Value<value.number.Fixed>> = []
+    for row in rows { if cell_of(answer, column, row) is .Some(own) { figures.push(own) } }
+    if figures.is_empty() { return .None }
+    for own in figures { if own.figure() is .Some(x) { if !x.is_zero() { has_any = true } } }
+    .Some(sum_or(figures, COUNTRIES_TOO_LARGE))
+}
 /// From rows that a view made itself.
-pub fn bars_from(on: Ground, move spec: widget.bars.Spec, rows: [widget.bars.BarRow], move ask: widget.bars.Ask) -> widget.bars.Bars fails { Fault } { sys.missing() }
+pub fn bars_from(on: Ground, move spec: widget.bars.Spec, rows: [widget.bars.BarRow], move ask: widget.bars.Ask) -> widget.bars.Bars fails { Fault } { widget.bars.Bars.asked(on.hour(), move spec, rows, ask) catch { why => fail not_built(why.why) } }
 /// The bar of a country before it has figures: key, name, colour, flag and tag. The colour is the user's where they chose one.
-pub fn country_bar(on: Ground, options: Options, slot: u32) -> widget.bars.BarRow { sys.missing() }
+pub fn country_bar(on: Ground, options: Options, slot: u32) -> widget.bars.BarRow {
+    let key = country_row_key(on.world, slot)
+    let who = on.world.who(slot).painted(options, key)
+    widget.bars.BarRow { key: value.RowKey.of(key), name: who.name.clone(), paint: data_paint(who.paint), art: who.art.clone(), country: if on.world.tag(slot) is .Some(tag) { .Some(tag.to_owned()) } else { .None } }
+}
 /// The same for a tag that the answer has no row for.
-pub fn pinned_bar(on: Ground, options: Options, tag: str) -> widget.bars.BarRow { sys.missing() }
-/// Every bar can be entered: the country's own picture opens. `title`: what the opened one is called.
-pub fn open_countries(mut bars: widget.bars.Bars, title: str) { sys.missing() }
+pub fn pinned_bar(on: Ground, options: Options, tag: str) -> widget.bars.BarRow {
+    let slots = on.world.slots(tag)
+    let bar = if slots.len() == 1 { country_bar(on, options, slots[0]) } else { widget.bars.BarRow { key: value.RowKey.of(tag), name: value.not_recorded(value.Reason.of(NO_ONE_HOLDER)) } }
+    bar.key = value.RowKey.of(tag)
+    bar.country = .Some(tag.clone())
+    bar
+}
+priv const NO_ONE_HOLDER: str = "No single country holds this tag at this hour."
+/// Every bar of a country with a row in the answer and a name can be entered: the country's own picture opens, called like the country.
+pub fn open_countries(on: Ground, answer: facts.kit.Answer, mut bars: widget.bars.Bars) {
+    let drill = widget.core.Drillable { trail: [], parts: [], share: .None, held: [], moved: .None }
+    let there: Set<str> = Set.new()
+    for key in answer.keys { let _ = there.insert(country_row_key(on.world, key.high.to_u32())) }
+    for row in bars.rows {
+        if !there.contains(row.key.text) { continue }
+        if row.name.measured() is .Some(name) {
+            let own: str = name.text().to_owned()
+            drill.parts.push((row.key.text.clone(), widget.core.Into { ids: ["$COUNTRY_MARK${row.key.text}"], name: own.clone(), title: own }))
+        }
+    }
+    bars.spec.drill = .Some(drill)
+}
+/// Before the key of a country among the ids of a step (`widget.core.Drilling.country`).
+const COUNTRY_MARK: str = "t:"
 
 /// Bars whose parts are lines over time: a country's line for each part, at the hour of the page. The question is one of rows of a
 /// dataset with lines, whose keys are `(slot << 32) | part`.
@@ -65,14 +209,141 @@ pub struct MixLook {
     /// Parts that only say whether a country is there.
     pub presence: Vec<u32> = []
 }
-pub fn mix_of_lines(on: Ground, options: Options, look: MixLook, ask_at: u64, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+pub fn mix_of_lines(on: Ground, options: Options, look: MixLook, ask_at: u64, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let known = work.columns(ask_at)
+    let cells = MixCells.of(work.answer(ask_at)?, look)
+    let parts: Vec<u32> = if !look.parts.is_empty() { look.parts.clone() } else { cells.every_part() }
+    if parts.is_empty() && look.names.are_columns() { parts = [at.to_u32() for at in 0..known.count()] }
+    let looks = part_looks(on, options, look.names, known, parts, mut work)?
+    let bar_parts: Vec<widget.bars.BarPart> = []
+    for at in 0..parts.len() { bar_parts.push(widget.bars.BarPart { key: "${widget.bars.PART}${parts[at]}", label: looks[at].label(), paint: .Some(data_paint(looks[at].paint) ?? widget.core.slot_of(parts[at].to_u64())) }) }
+    work.has_countries(on)
+    let answer = work.answer(ask_at)?
+
+    // The countries that are asked for by name: those that are there, and what is said of the others.
+    let chosen = options.countries(COUNTRIES)
+    let requested = chosen.to_vec()
+    let follow = options.country(FOLLOW)
+    if follow is .Some(tag) { if !requested.contains(tag) { requested.push(tag.to_owned()) } }
+    let kept: Vec<u32> = []
+    let missing: Vec<(str, value.Value<value.number.Fixed>)> = []
+    let followed: Option<value.RowKey> = .None
+    for tag in requested {
+        let present = [slot for slot in on.world.slots(tag) if cells.slots.contains(slot)]
+        let key: str = tag.clone()
+        if present.len() == 1 {
+            kept.push(present[0])
+            key = country_row_key(on.world, present[0])
+        } else if present.is_empty() { missing.push((tag.clone(), value.not_recorded(value.Reason.of(NO_COUNTRY_READING)))) } else {
+            let holders: Vec<str> = [country_row_key(on.world, slot) for slot in present]
+            missing.push((tag.clone(), value.not_applicable(value.Reason.of("$tag is held by ${present.len()} countries at this hour (${std.text.join(holders, ", ")}); choose one of them."))))
+        }
+        if follow is .Some(own) { if own == tag { followed = .Some(value.RowKey.of(key)) } }
+    }
+    let slots: Vec<u32> = if chosen.is_empty() { [slot for slot in cells.slots if kept.contains(slot) || !cells.of_slot(slot).is_empty()] } else { [slot for slot in cells.slots if kept.contains(slot)] }
+
+    let rows: Vec<widget.bars.BarRow> = []
+    for slot in slots {
+        let bar = country_bar(on, options, slot)
+        mix_country(answer, look, parts, bar_parts, cells.of_slot(slot), mut bar)
+        rows.push(bar)
+    }
+    for (tag, why) in missing {
+        let bar = pinned_bar(on, options, tag)
+        bar.figure = .Some(why.clone())
+        bar.parts = Vec.filled(parts.len(), .Some(why.clone()))
+        rows.push(bar)
+    }
+    let spec = widget.bars.Spec { form: look.form, label: look.measure.clone(), format: look.format.clone(), parts: bar_parts, ranks: true, empty: .Some(value.body.Empty { label: nothing_of(look.measure) }), followed, emphasis: options.look.emphasis, legend: legend_at(options), hidden: hidden_keys(options).to_vec() }
+    if chosen.is_empty() { spec.top = options.count(TOP) }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .Some(.Descending)) catch { why => fail not_built(why.why) }
+}
+priv const NO_COUNTRY_READING: str = "The recording holds no reading for this country at this hour."
+priv const NOT_SCALED: str = "The stored value does not fit the chart's number at this scale."
+/// The rows of such an answer by country and part. `slots`: also countries of which only is known that they are there.
+struct MixCells { slots: Vec<u32>, cells: Vec<(u32, u32, u64)> }
+fn MixCells.of(answer: facts.kit.Answer, look: MixLook) -> MixCells {
+    let own = MixCells { slots: [], cells: [] }
+    for row in 0..answer.keys.len() {
+        let (slot, part) = (answer.keys[row].high.to_u32(), answer.keys[row].low.to_u32())
+        let is_presence = look.presence.contains(part)
+        if !is_presence && !look.parts.is_empty() && !look.parts.contains(part) { continue }
+        own.slots.push(slot)
+        if !is_presence { own.cells.push((slot, part, row)) }
+    }
+    own.slots.sort()
+    own.slots.dedup()
+    own.cells.sort()
+    own
+}
+fn MixCells.every_part(cells: MixCells) -> Vec<u32> {
+    let parts = [cell.1 for cell in cells.cells]
+    parts.sort()
+    parts.dedup()
+    parts
+}
+fn MixCells.of_slot(cells: MixCells, slot: u32) -> [(u32, u32, u64)] from { cells } {
+    let from = cells.cells.view_of().partition_point({ cell => cell.0 < slot })
+    let to = cells.cells.view_of().partition_point({ cell => cell.0 <= slot })
+    cells.cells.view_of()[from..to]
+}
+/// The parts of one country, and their sum as its whole.
+priv fn mix_country(answer: facts.kit.Answer, look: MixLook, parts: [u32], named: [widget.bars.BarPart], cells: [(u32, u32, u64)], mut bar: widget.bars.BarRow) {
+    let sum = value.number.Fixed.ZERO
+    let unread: Option<value.Value<value.number.Fixed>> = .None
+    let bounded: Option<(value.Reason, value.Bound)> = .None
+    let negative: Option<str> = .None
+    for at in 0..parts.len() {
+        let place = cells.find_index({ cell => cell.1 == parts[at] })
+        let own: value.Value<value.number.Fixed> = if place is .Some(own) { figure_at(answer, 0, cells[own].2, look.absent) } else { value.not_applicable(value.Reason.of(look.absent)) }
+        if own is .Absent { gap: .NotRecorded, .. } { if unread is .None { unread = .Some(own.clone()) } }
+        if own is .Part { reason, bound, .. } {
+            let is_weaker = if bounded is .Some(held) { held.1 == .AtLeast } else { true }
+            if is_weaker { bounded = .Some((reason.clone(), bound)) }
+        }
+        if own.figure() is .Some(x) {
+            if x.is_negative() && negative is .None { negative = .Some("${named[at].label} is below zero here ($x), so this row's breakdown is not shown.") }
+            let next: Option<value.number.Fixed> = (try sum.checked_add(x)).ok()
+            if next is .Some(more) { sum = more } else if unread is .None { unread = .Some(value.not_recorded(value.Reason.of(NOT_SCALED))) }
+        }
+        bar.parts.push(.Some(own))
+    }
+    bar.figure = .Some(if unread is .Some(why) { why.clone() } else if bounded is .Some(held) { .Part { value: sum, reason: held.0.clone(), bound: held.1 } } else { .Known(sum) })
+    if negative is .Some(why) { bar.parts = Vec.filled(parts.len(), .Some(value.not_applicable(value.Reason.of(why)))) }
+}
 
 /// The rows that a ranking of countries shows: those chosen, or every one that has something to show, and the followed one. `missing`: the
 /// tags that have no row of their own at this hour.
 pub struct Contenders { pub rows: Vec<u32>, pub missing: Vec<str> }
 /// `figures`: a row counts as having nothing when all of these are 0.
-pub fn contenders(options: Options, world: World, answer: facts.kit.Answer, figures: [u64]) -> Contenders { sys.missing() }
+pub fn contenders(options: Options, world: World, answer: facts.kit.Answer, figures: [u64]) -> Contenders {
+    let only = options.countries(COUNTRIES)
+    let requested = only.to_vec()
+    if options.country(FOLLOW) is .Some(tag) { if !requested.contains(tag) { requested.push(tag.to_owned()) } }
+    let out = Contenders { rows: [], missing: [] }
+    for tag in requested {
+        let rows = rows_of_tag(world, answer, tag)
+        if rows.len() == 1 { out.rows.push(rows[0]) } else { out.missing.push(tag.clone()) }
+    }
+    if only.is_empty() {
+        let asked = std.mem.replace(mut out.rows, [])
+        for row in 0..answer.keys.len() { if asked.contains(row.to_u32()) || !holds_nothing(answer, row, figures) { out.rows.push(row.to_u32()) } }
+    } else {
+        out.rows.sort()
+        out.rows.dedup()
+    }
+    out
+}
+priv fn holds_nothing(answer: facts.kit.Answer, row: u64, figures: [u64]) -> bool { !figures.is_empty() && !figures.any({ figure => answer.is_nothing(figure, row) || !answer.figure(figure, row).is_zero() }) }
+/// The rows of the countries that a tag stands for.
+fn rows_of_tag(world: World, answer: facts.kit.Answer, tag: str) -> Vec<u32> {
+    let slots = world.slots(tag)
+    if slots.is_empty() { [] } else { [row.to_u32() for row in 0..answer.keys.len() if slots.contains(answer.keys[row].high.to_u32())] }
+}
 /// "The ranking is incomplete: 2 contenders are not placed.", or nothing when it is whole.
-pub fn withheld(population: value.missing.Population) -> Option<str> { sys.missing() }
+pub fn withheld(population: value.missing.Population) -> Option<str> {
+    if population.refused is .Some(why) { return .Some(why.text().to_owned()) }
+    if population.unplaced == 0 { .None } else { .Some(widget.bars.incomplete(population.unplaced.to_u64(), "not placed")) }
+}
 /// "No Fielded Manpower"
 pub fn nothing_of(measure: str) -> str { "No $measure" }

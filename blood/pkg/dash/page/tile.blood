@@ -1,0 +1,332 @@
+/// One widget as it stands on a page: what it was placed with, what it asks, what came of that, and its sheet on the card.
+///
+/// It keeps its number, its scrolling and what was opened in it for as long as it stands there. Another view in its place begins anew, also
+/// where a drill-down leads to another view of its kind and back.
+namespace dash.page
+
+pub const ASSIGNED: str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one."
+pub const NOT_BUILT: str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained."
+
+struct Tile {
+    id: settings.pages.PlacementId
+    /// As it is saved, and as it is drawn: the same, unless a drill-down has led to another view.
+    saved: settings.pages.Placement
+    drawn: settings.pages.Placement
+    drilling: widget.core.Drilling
+    /// The place below its subject at which a picture of it begins. A breakdown keeps the way there itself, and so does a chart in a year.
+    held_place: Vec<str> = []
+    is_breakdown: bool = false
+    /// The place of its view among all, and the campaign it reads. Neither for the map.
+    view: Option<u64> = .None
+    role: Option<settings.campaigns.Role> = .None
+    is_map: bool = false
+    is_pane: bool = false
+    is_preview: bool = false
+    /// What stands in its place because of itself, and what stands there because of the campaign or its group.
+    lone: Option<value.body.Body> = .None
+    absent: Option<value.body.Body> = .None
+    has_one_time: bool = false
+    /// Its header without what a campaign and an hour say, and those: the chip of countries, the name of a compared campaign, the time.
+    head: widget.core.Frame
+    /// The option whose choice the header names.
+    measure: Option<str> = .None
+    country: Option<widget.core.CountryChip> = .None
+    campaign: Option<str> = .None
+    /// What the header says of a row that is chosen there, a commander or a faction, with its flag, and which row that is.
+    header_row: Option<(str, Option<value.Art>)> = .None
+    header_key: Option<str> = .None
+    time: Option<widget.core.ShownTime> = .None
+    is_playing: bool = false
+    /// The view that shows a country over time, offered as long as no step was taken.
+    history: Option<(str, str)> = .None
+    is_head_due: bool = true
+
+    /// Its box on the page before that is scrolled, where it shows in the window, what cuts it there, and how clearly it is seen.
+    rect: draw.marks.Rect = draw.marks.Rect {}
+    spot: draw.marks.Rect = draw.marks.Rect {}
+    clip: Option<draw.marks.Rect> = .None
+    opacity: f32 = 1.0f32
+    is_hidden: bool = true
+    is_excluded: bool = false
+
+    /// What it asks, for which hours that stays the question, and what a rule has chosen for it.
+    options: Option<views.shared.Options> = .None
+    stamp: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    /// Stands for its options without what is hidden, its steps and its room. With another one it begins anew.
+    subject: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    questions: facts.all.Questions = facts.all.Questions {}
+    room: views.shared.Room = views.shared.Room {}
+    rows_room: Option<u32> = .None
+    /// The first row of a log that it has asked for.
+    page_from: u64 = 0
+    asked_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+    asked_at: i32 = 0
+    /// One of its questions names an hour that was counted from the page's.
+    counts_back: bool = false
+    waits: bool = false
+    led: std.BTreeMap<str, str>
+    is_ask_due: bool = true
+
+    /// The last picture that was made, for `shown_hour`, or for `next_hour` with `is_ahead`. The picture itself has gone into `bodies`.
+    made: Option<views.shared.Made> = .None
+    is_ahead: bool = false
+    shown_hour: Option<i32> = .None
+    next_hour: Option<i32> = .None
+    /// The next hour shows the same, so nothing moves.
+    is_next_same: bool = true
+    /// Yet its body moves on towards the next hour, because it ends at its own.
+    glides: bool = false
+    /// Why the view has no picture at that hour, and at the next one.
+    blocked: Option<value.body.Body> = .None
+    blocked_next: Option<value.body.Body> = .None
+    version: u64 = 0
+    is_make_due: bool = true
+    /// What its body says comes from that picture, and nothing else has been said since.
+    is_told: bool = false
+    /// The hour of a chart that is read for itself: which one was asked last, and whether it was given.
+    exact_at: Option<i32> = .None
+    is_exact_given: bool = false
+
+    bodies: Bodies
+    given: widget.core.WidgetGiven
+    /// Counts what the body has to be asked about again: its steps and its header. `told`: for what it was asked last.
+    steps: u64 = 0
+    told: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    /// Nothing stands in the way of its questions; else its body says already what does.
+    is_asking: bool = false
+    /// Its options are to be worked out again although nothing about its campaign is new.
+    wants_options: bool = false
+    sheet: Option<draw.card.SheetId> = .None
+    fault: Option<str> = .None
+    /// The user wants it tried again; the page does so after the input.
+    wants_retry: bool = false
+    /// The choice that leads back to the list that this one was chosen from.
+    came_from: Option<value.body.Pick> = .None
+}
+/// The names of a view's forms, where it is one of several breakdowns.
+priv fn forms_of(kinds: dash.kinds.Kinds, at: u64) -> Vec<widget.breakdown.Form> {
+    let forms: Vec<widget.breakdown.Form> = []
+    if !(kinds.sheet(at).family is .Breakdown) { return forms }
+    for kin in kinds.kin(kinds.sheet(at).kind) { for form in [widget.breakdown.Form.Parts, .Ring, .Mosaic] { if kinds.sheet(kin).view == form.name() { forms.push(form) } } }
+    forms
+}
+priv fn subject_of(title: str) -> value.body.Subject { value.body.Subject { subject: game.text.lower(title), things: "rows", loading_label: .None, pinned: false } }
+
+/// Everything that a tile is placed with besides its own settings.
+struct Placing { kinds: view dash.kinds.Kinds, catalogue: view settings.pages.Catalogue, icons: view std.BTreeMap<str, settings.look.IconStyle>, role: settings.campaigns.Role }
+
+fn Tile.new(placement: settings.pages.Placement, by: Placing) -> Tile {
+    let drilling = widget.core.Drilling.rooted(placement.root)
+    let tile = Tile {
+        id: placement.id, saved: placement.clone(), drawn: placement.clone(), drilling, head: widget.core.Frame { title: "" }, led: std.BTreeMap.new(), bodies: Bodies.new([])
+        given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "" }, body: .Loading { label: .Loading, label_shown: false }, subject: subject_of(""), width: 0.0f32, height: 0.0f32 }
+    }
+    tile.begin(by)
+    tile.dress(by)
+    tile
+}
+/// Takes over what was changed about it. What does not concern the change stays as it was.
+fn Tile.place_as(mut tile: Tile, placement: settings.pages.Placement, by: Placing) {
+    let before = std.mem.replace(mut tile.saved, placement.clone())
+    if before.root != placement.root {
+        tile.drilling = widget.core.Drilling.rooted(placement.root)
+        tile.bodies.set_root(placement.root)
+    }
+    // Another view of the widget is no longer the one it was opened in; what was opened goes on where both are of one kind.
+    // As in the Rust app one that begins below the subject of its kind begins there again.
+    if before.view.kind != placement.view.kind || before.view.view != placement.view.view && !tile.drilling.root.is_empty() { tile.drilling = widget.core.Drilling.rooted(placement.root) }
+    if before.table != placement.table { tile.restore_table(by.catalogue) }
+    if before.folded != placement.folded { tile.bodies.folds = [value.RowKey.of(key) for key in placement.folded] }
+    tile.lead(by)
+    tile.dress(by)
+}
+/// Draws the view that its last step leads to, or its own.
+fn Tile.lead(mut tile: Tile, by: Placing) {
+    let was = tile.drawn.view.clone()
+    tile.drawn = tile.saved.clone()
+    let count = tile.drilling.steps.len()
+    if count > 0 && tile.drilling.steps[count - 1].sibling is .Some(to) {
+        // A step to a view that is gone leads nowhere.
+        if dash.kinds.drawn(by.catalogue, tile.saved, to) is .Some(other) { tile.drawn = other } else { tile.drilling.steps.truncate(count - 1) }
+    }
+    if tile.drawn.view != was { tile.begin(by) }
+    tile.is_ask_due = true
+    tile.is_make_due = true
+}
+/// Whether a step leads to another view than the one that is drawn, or away from it, which the next `show` arranges.
+fn Tile.has_other_view(tile: Tile) -> bool {
+    if tile.view is .None { return false }
+    let count = tile.drilling.steps.len()
+    if count > 0 { if lent(tile.drilling.steps[count - 1].sibling) is .Some(to) { return to.view != tile.drawn.view.view } }
+    tile.saved.view.view != tile.drawn.view.view
+}
+/// Whether another view of its kind is drawn, or the same one at another hour, because a step led there.
+fn Tile.sibling(tile: Tile) -> Option<widget.core.Sibling> {
+    let count = tile.drilling.steps.len()
+    if count == 0 { .None } else { tile.drilling.steps[count - 1].sibling.clone() }
+}
+/// A view that did not stand here before. Its sheet takes over the place of the one before it on the card.
+priv fn Tile.begin(mut tile: Tile, by: Placing) {
+    tile.is_map = dash.kinds.is_map(tile.drawn.view)
+    tile.view = if tile.is_map { .None } else { by.kinds.at(tile.drawn.view) }
+    tile.begin_anew(by.kinds, by.catalogue)
+}
+/// Forgets its picture, its questions and all that was scrolled, zoomed, sorted or opened in it. What is saved of that counts again.
+fn Tile.begin_anew(mut tile: Tile, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) {
+    let forms: Vec<widget.breakdown.Form> = if tile.view is .Some(at) { forms_of(kinds, at) } else { [] }
+    tile.bodies = Bodies.new(forms)
+    tile.bodies.folds = [value.RowKey.of(key) for key in tile.saved.folded]
+    tile.bodies.set_root(tile.saved.root)
+    if !tile.held_place.is_empty() { tile.bodies.hold(tile.held_place) }
+    tile.is_breakdown = false
+    if tile.view is .Some(at) {
+        let family = kinds.sheet(at).family
+        tile.is_breakdown = family is .Breakdown
+        if family is .Table { tile.bodies.tables.push(widget.table.Table.new()) }
+    }
+    tile.restore_table(catalogue)
+    tile.options = .None
+    tile.made = .None
+    tile.is_ahead = false
+    tile.shown_hour = .None
+    tile.next_hour = .None
+    tile.is_next_same = true
+    tile.glides = false
+    tile.exact_at = .None
+    tile.page_from = 0
+    tile.header_row = .None
+    tile.header_key = .None
+    tile.is_ask_due = true
+    tile.is_make_due = true
+    tile.asked_for = record.hour.Held { from: 1, until: 0 }
+    tile.told = draw.marks.Stamp { bits: 0 }
+}
+priv fn Tile.restore_table(mut tile: Tile, catalogue: settings.pages.Catalogue) { for table in mut tile.bodies.tables { table.state.restore(dash.tables.saved(tile.saved.table, catalogue.widgets)) } }
+/// Where it stands before any step: at its own subject, or at the place below it that a picture shows.
+fn Tile.first_place(tile: Tile) -> widget.core.Drilling {
+    let own = widget.core.Drilling.rooted(tile.saved.root)
+    if tile.held_place.is_empty() || tile.is_breakdown || tile.bodies.chart.year is .Some(_) { own } else { own.holding(tile.held_place) }
+}
+/// A picture of a widget that was drilled into shows it there.
+fn Tile.hold_place(mut tile: Tile, saved: [str]) {
+    tile.held_place = saved.to_vec()
+    if saved.is_empty() { return }
+    tile.bodies.hold(saved)
+    tile.drilling = tile.first_place()
+    tile.is_ask_due = true
+}
+/// Works out all that is said of it without a campaign, and why it can't be shown at all if that is so.
+priv fn Tile.dress(mut tile: Tile, by: Placing) {
+    let p: view settings.pages.Placement = tile.drawn
+    tile.role = if tile.is_map { .None } else { .Some(p.reads.other_role(.Some(by.role)) ?? by.role) }
+    tile.lone = .None
+    if tile.is_map { if p.reads.other_role(.Some(by.role)) is .Some(_) { tile.lone = .Some(.Unavailable { message: ASSIGNED.clone() }) } } else if tile.view is .None { tile.lone = .Some(.Unavailable { message: NOT_BUILT.clone() }) } else if by.catalogue.unavailable(p) is .Some(why) { tile.lone = .Some(.Unavailable { message: why }) }
+    tile.head = plain_frame(by.kinds, by.catalogue, p, by.icons)
+    tile.has_one_time = has_one_time(by.catalogue, p)
+    tile.measure = by.kinds.measure(p.view)
+    let title = if tile.view is .Some(at) { by.kinds.title(at).to_owned() } else { tile.head.title.clone() }
+    tile.given.subject = subject_of(title)
+    tile.given.zoom = p.zoom.to_f32() / 100.0
+    tile.given.has_foot = by.catalogue.widgets.footers ?? true
+    tile.is_pane = dash.stack.owner_of(tile.id) is .Some(_)
+    tile.is_preview = dash.stack.is_preview(tile.id)
+    tile.history = .None
+    if !tile.is_pane && !tile.is_preview { if by.kinds.over_time(p.view) is .Some(at) { tile.history = .Some((by.kinds.sheet(at).view.clone(), views.shared.COUNTRIES.clone())) } }
+    // Said here once: no turn has to look at it again.
+    if tile.lone is .Some(why) { tile.say_body(why); tile.say_time(if is_time_refused(why) { .Some(time_of(tile.drawn.time)) } else { .None }) }
+    tile.is_head_due = true
+    tile.is_ask_due = true
+}
+
+/// The number under which its questions stand on the board, and that of the hour under the pointer of its chart.
+fn Tile.key(tile: Tile) -> u64 { tile.id.number.to_u64() }
+fn Tile.exact_key(tile: Tile) -> u64 { tile.id.number.to_u64() | 0x1_0000_0000 }
+/// What is told about it: its title and, where its kind has several views, the word for this one.
+fn Tile.name(tile: Tile, kinds: dash.kinds.Kinds) -> str {
+    if tile.view is .Some(at) { if !kinds.table.label(at).is_empty() { return "${tile.head.title} · ${kinds.table.label(at)}" } }
+    tile.head.title.clone()
+}
+
+priv fn is_time_refused(why: value.body.Body) -> bool { if why is .Unavailable { message } { message == settings.pages.UNSUPPORTED_TIME } else { false } }
+/// What stands in its place, and whether that is another thing than before.
+fn Tile.say_body(mut tile: Tile, body: value.body.Body) {
+    tile.is_told = false
+    if tile.given.body == body { return }
+    tile.given.body = body.clone()
+    tile.is_head_due = true
+}
+fn Tile.say_time(mut tile: Tile, time: Option<widget.core.ShownTime>) { if tile.time != time { tile.time = time; tile.is_head_due = true } }
+/// What the page says in the headers: whether it is edited, whether this widget is expanded, or that it is a picture, and what stands below the map.
+struct HeadOf { is_editing: bool = false, is_expanded: bool = false, exported: Option<widget.core.Exported> = .None, counted: Option<Vec<widget.core.Phrase>> = .None }
+/// Puts the header together.
+fn Tile.compose(mut tile: Tile, of: HeadOf) {
+    tile.is_head_due = false
+    let is_picture = of.exported is .Some(_)
+    let head = tile.head.clone()
+    let sibling = tile.sibling()
+    let held: Vec<widget.core.HeldOption> = if tile.given.body.shows_picture() { tile.bodies.held_options() } else { [] }
+    head.country = if sibling is .Some(_) { .None } else { tile.country.clone() }
+    if sibling is .Some(_) || is_picture || tile.is_pane { head.views = .None }
+    // Where nothing can be asked the header says no more than which widget it is.
+    let is_bare = tile.is_map || tile.lone is .Some(_) || tile.absent is .Some(_)
+    if tile.header_row is .Some(row) { head.measure = .Some(row.0.clone()); head.measure_flag = row.1.clone() }
+    if held.any({ own => own.option == views.shared.TOP || own.option == views.shared.COUNTRIES || own.option == views.shared.COUNTRY }) {
+        head.country = .None
+        head.views = .None
+    }
+    if tile.given.body.shows_picture() { for own in tile.bodies.charts { if own.given.now.spec.summary is .Some(words) { head.summary = .Some(words.clone()) } } }
+    if tile.measure is .Some(measure) { if held.any({ own => own.option == measure }) { head.measure = .None } }
+    let busy = tile.given.body is .UpdatingAnalytics { .. }
+    if tile.time is .Some(own) {
+        let time = own
+        // What turns says that something is being read; the words stay those of the time it will show.
+        if own is .Reading { spinner: true, .. } { time = .Live { playing: tile.is_playing }; busy = true }
+        let is_dated = if sibling is .Some(to) { to.hour is .Some(_) } else { false }
+        if !is_dated { head.time = .Some(widget.core.TimeChip { time, is_static: tile.has_one_time }) }
+    }
+    head.busy = busy
+    head.exported = of.exported
+    head.editing = of.is_editing && !is_picture
+    head.expand = if of.is_editing || is_picture || tile.is_pane { .None } else { .Some(if of.is_expanded { .Restore } else { .Expand }) }
+    head.campaign = tile.campaign.clone()
+    if is_bare {
+        head.country = .None
+        head.views = .None
+        head.measure = .None
+        head.measure_flag = .None
+        head.window = .None
+        if !(tile.is_map && is_picture) { head.campaign = .None }
+    }
+    if tile.is_pane { head.pane = true; head.icon = .None; head.icon_ink = .None }
+    // The way back is written in by the body.
+    head.back = tile.given.frame.back.clone()
+    tile.given.counted = of.counted.clone()
+    if tile.given.frame != head { tile.given.frame = move head }
+    tile.steps += 1
+}
+
+/// Goes into a part, or to another view of its kind. The way there is the page's.
+fn Tile.enter(mut tile: Tile, move into: widget.core.Into) { tile.drilling.enter(into) }
+/// One step back, or back to the first `depth` steps. What the page keeps goes first, then what the family itself has opened.
+fn Tile.go_back(mut tile: Tile, depth: Option<u64>) -> bool {
+    if !tile.drilling.steps.is_empty() {
+        let shown = tile.bodies.drillable()
+        return if depth is .Some(to) { tile.drilling.back_to(shown, to) } else { tile.drilling.back(shown) }
+    }
+    let .Some(to) = depth else { return tile.bodies.leave() }
+    let steps: u64 = if tile.given.frame.back is .Some(way) { way.path.len().saturating_sub(to) } else { 0 }
+    let did = false
+    for _ in 0..steps { did = tile.bodies.leave() || did }
+    did
+}
+/// Its place below its own subject as it would be saved; nothing where it stands at its beginning.
+fn Tile.drilled(tile: Tile) -> Option<(Vec<str>, str)> needs { value.missing.Met } {
+    let saved = tile.drilling.saved(tile.bodies.drillable())
+    if tile.drilling.steps.is_empty() {
+        let own = tile.bodies.saved_place()?
+        if tile.given.frame.back is .None || own.is_empty() { return .None }
+        saved = own
+    }
+    let title = tile.given.frame.shown_title()
+    .Some((saved, title))
+}

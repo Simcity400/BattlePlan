@@ -1,5 +1,37 @@
 folders = ["pkg/facts", "pkg/campaign"]
 
+[[cost]]
+what = "politics.power-spending: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "2,475 ms against 25,850, 0.096 (0.082 to 0.150); at most 181 MB private against 1846 MB resident"
+uk8 = "4,815 ms against 23,360, 0.206 (0.178 to 0.217); at most 137 MB private against 510 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 460 ms, uk8 430 ms"
+[[cost]]
+what = "politics.event-choices: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "2,450 ms against 16,640, 0.147 (0.111 to 0.177); at most 178 MB private against 277 MB resident"
+uk8 = "1,635 ms against 13,840, 0.118 (0.087 to 0.162); at most 158 MB private against 455 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 210 ms, uk8 230 ms"
+[[cost]]
+what = "politics.decisions: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "1,425 ms against 8,450, 0.169 (0.087 to 0.735); at most 188 MB private against 319 MB resident"
+uk8 = "1,785 ms against 11,370, 0.157 (0.113 to 0.182); at most 155 MB private against 449 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 230 ms, uk8 250 ms"
+[[cost]]
+what = "politics.feed: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "4,530 ms against 16,740, 0.271 (0.220 to 0.292); at most 276 MB private against 384 MB resident"
+uk8 = "2,850 ms against 12,340, 0.231 (0.164 to 0.382); at most 199 MB private against 386 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 240 ms, uk8 260 ms"
+[[cost]]
+what = "how it was measured"
+how = "one Boat machine for each line, ours three times before and three times after three openings of the Rust app with an empty cache folder; its first opening, which also reads the game's files, is left out. The two figures of memory are not the same measure. The Rust app's second opening, out of its cache folder, was not measured"
+goes_into = "not ten times where the finding has to be made: every hour in which something moves is looked at, and for uk8 233 MB are unpacked for the decisions alone, 222 of them EventFeedHistory"
+
+[[allowed]]
+where = "politics.power-spending: a thing that a country paid for under two kinds of one category, such as an advisor bought for one office and later for another (long8, slots 47 and 81)"
+ours = "a row for each of the two"
+rust = "one row: the later one takes the place of the earlier, whose points are then missing from the list"
+why = "The Rust app names both rows alike, because the kind is not part of a row's key (native-politics/src/power_spending.rs), and keeps one row a key. The category's own sum still holds both, so the parts no longer add up to it. Ours puts the kind into the key where two would meet. F2.py counts these rows apart (`rows that the Rust app lost`) and allows nothing else."
+approved = false
+
 [[case]]
 name = "power-long8"
 kind = "answers"

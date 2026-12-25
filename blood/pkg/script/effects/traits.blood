@@ -4,7 +4,8 @@ namespace script.effects
 /// The traits of countries' leaders and advisors.
 fn Telling.country_traits(telling: Telling) -> view content.military.leader_traits.LeaderTraits from { telling } fails { content.Refused } {
     let traits = telling.texts.given.facts.traits
-    if traits.value is .Some(all) { all.leaders } else { fail refused(traits.why.clone() ?? NOT_YET) }
+    let .Some(all) = lent(traits.value) else { fail unread(traits.why) }
+    all.leaders
 }
 priv fn Telling.country_trait(telling: Telling, name: str) -> Option<view content.military.leader_traits.LeaderTrait> from { telling } fails { content.Refused } {
     let all = telling.country_traits()?
@@ -24,7 +25,8 @@ fn Telling.commander_traits(telling: Telling, mut w: Work) -> view content.names
             fail refused(NOT_YET)
         }
     }
-    if kept.leaders.value is .Some(leaders) { leaders } else { fail refused(kept.leaders.why.clone() ?? NOT_YET) }
+    let .Some(leaders) = lent(kept.leaders.value) else { fail unread(kept.leaders.why) }
+    leaders
 }
 
 /// The text of the key as the country that looks calls it.
@@ -289,7 +291,7 @@ fn Telling.swap_traits(telling: Telling, mut w: Work, item: content.parser.Item,
     change.unheld.absorb(new.modifiers.unheld)
     for value in new.modifiers.values { add_value(mut change.values, value, value.value) }
     change.unheld.absorb(old.modifiers.unheld)
-    for value in old.modifiers.values { add_value(mut change.values, value, value.value.wrapping_neg()) }
+    for value in old.modifiers.values { add_value(mut change.values, value, (0i64).wrapping_sub(value.value)) }
     text.push(telling.trait_lines(mut w, change, "", "\n")?)
     text.push("\n")
     text

@@ -3,14 +3,18 @@ namespace script.effects
 
 fn Telling.doctrines(telling: Telling, mut w: Work) -> view content.military.doctrines.Database from { telling } fails { content.Refused } { w.need(.Doctrines, telling.lent.content.doctrines)? }
 fn Telling.technologies(telling: Telling, mut w: Work) -> view content.military.technology.descriptions.Catalog from { telling } fails { content.Refused } {
-    if lent(telling.doctrines(mut w)?.technologies) is .Some(catalog) { catalog } else { fail refused("technology description catalogue unavailable") }
+    let database = telling.doctrines(mut w)?
+    let .Some(catalog) = lent(database.technologies) else { fail refused("technology description catalogue unavailable") }
+    catalog
 }
 fn Telling.equipment(telling: Telling) -> view content.names.equipment.Database from { telling } { telling.lent.products.equipment }
 fn Telling.buildings(telling: Telling) -> view content.names.buildings.Buildings from { telling } fails { content.Refused } {
-    if lent(telling.lent.products.buildings) is .Some(all) { all } else { fail refused("buildings content unavailable") }
+    let .Some(all) = lent(telling.lent.products.buildings) else { fail refused("buildings content unavailable") }
+    all
 }
 fn Telling.sub_units(telling: Telling, missing: str) -> view content.script.sub_units.SubUnits from { telling } fails { content.Refused } {
-    if lent(telling.lent.products.names.sub_units) is .Some(all) { all } else { fail refused(missing.clone()) }
+    let .Some(all) = lent(telling.lent.products.names.sub_units) else { fail refused(missing) }
+    all
 }
 
 /// Whether it worked. If not, the reason goes to the others.
@@ -242,7 +246,7 @@ fn Telling.doctrine_reduction(telling: Telling, mut w: Work, item: content.parse
 fn Telling.research_slots(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, set: bool) -> str fails { content.Refused } {
     let count = (telling.scoped_value(mut w, scalar_operand(item)?, scopes)? / 100_000).to_i32()
     if set { return telling.native(mut w, "EFFECT_SET_RESEARCH_SLOTS", [("COUNT", .Int32(count))], scopes, false)? }
-    telling.native_line(mut w, if count > 0 { "EFFECT_ADD_RESEARCH_SLOT" } else { "EFFECT_REMOVE_RESEARCH_SLOT" }, [("COUNT", .Int32(if count > 0 { count } else { count.wrapping_neg() }))], scopes, false)?
+    telling.native_line(mut w, if count > 0 { "EFFECT_ADD_RESEARCH_SLOT" } else { "EFFECT_REMOVE_RESEARCH_SLOT" }, [("COUNT", .Int32(if count > 0 { count } else { (0i32).wrapping_sub(count) }))], scopes, false)?
 }
 fn Telling.inherit_technology(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(country) = telling.country_target(mut w, item, scopes)? else { return "" }
@@ -428,8 +432,8 @@ priv fn Telling.module_unlocks(telling: Telling, mut w: Work, mut text: str, own
     let _ = telling.technologies(mut w)?
     let all = telling.equipment()
     let modules: Vec<[u8]> = []
-    for entry in own.modules {
-        let .Some(operand) = entry.value.scalar() else { fail refused("technology module unlock is not scalar") }
+    for at in 0..own.modules.len() {
+        let .Some(operand) = own.modules[at].value.scalar() else { fail refused("technology module unlock is not scalar") }
         if !noted((try telling.proven(mut w, "equipment", operand)), mut lost) { continue }
         let .Some(name) = all.module(operand) else {
             let _ = noted((try telling.proven_absent(mut w, "equipment")), mut lost)
@@ -532,13 +536,16 @@ fn Telling.allowed_sub_units(telling: Telling, mut w: Work, lists: [content.pars
 fn unlocked_tokens(list: content.parser.Item) -> Vec<[u8]> from { list } {
     if list.value.scalar() is .Some(own) { return [own] }
     let tokens: Vec<[u8]> = []
-    for entry in children(list) { if !entry.keyword_is("limit") && entry.value.scalar() is .Some(own) { tokens.push(own) } }
+    let entries = children(list)
+    for at in 0..entries.len() { if !entries[at].keyword_is("limit") && entries[at].value.scalar() is .Some(own) { tokens.push(own) } }
     tokens
 }
 priv fn Telling.tactic_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, scopes: script.triggers.Scopes) fails { content.Refused } {
     if own.tactics.is_empty() { return }
-    let .Some(read) = lent(telling.technologies(mut w)?.tactics) else { fail refused("technology combat-tactic catalogue unavailable") }
-    let database: view content.military.combat_tactics.Database = match read { .Ok(all) => all, .Err(why) => fail refused(why.clone()) }
+    let catalog = telling.technologies(mut w)?
+    let .Some(read) = lent(catalog.tactics) else { fail refused("technology combat-tactic catalogue unavailable") }
+    if read is .Err(why) { fail refused(why) }
+    let .Some(database) = lent_ok(read) else { fail refused(NOT_YET) }
     let places: Vec<u64> = []
     for entry in own.tactics {
         let operand = entry.value.read_string() ?? []

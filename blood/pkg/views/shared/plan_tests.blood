@@ -1,0 +1,64 @@
+namespace views.shared
+
+priv fn line_country(id: str, tag: str, seed: u32) -> LineCountry { LineCountry { id: id.clone(), tag: tag.clone(), seed, is_offered: true, key: "$tag#$seed", who: Who { name: value.text_or(.Some("The $tag"), value.Reason.of("")), paint: .None, art: .None } } }
+priv fn stay(slot: u32, tag: str, first: i32, last: Option<i32>) -> facts.shared.Stay { facts.shared.Stay { slot, tag: tag.clone(), taken: first, first, last } }
+/// Germany holds slot 1 all the time, slot 2 goes from England to France at hour 50, and slot 3 is Italy's and Spain's at once.
+priv fn made_tenancy() -> Tenancy {
+    let ids: Map<str, u32> = Map.new()
+    for (at, tag) in [(0u32, "GER"), (1, "ENG"), (2, "FRA"), (3, "ITA"), (4, "SPR")] { ids.insert(tag.clone(), at) }
+    Tenancy {
+        hour: 100, held: record.hour.Held.EVER, mark: 0, refused: .None, ids
+        stays: [stay(1, "GER", 0, .None), stay(2, "ENG", 0, .Some(49)), stay(2, "FRA", 50, .None), stay(3, "ITA", 0, .None), stay(3, "SPR", 0, .None)]
+        owners: [0, 1, 2, 3, 4], by_slot: [0, 1, 2, 3, 4]
+        countries: [line_country("GER", "GER", 1), line_country("ENG", "ENG", 2), line_country("FRA", "FRA", 2), line_country("ITA", "ITA", 3), line_country("SPR", "SPR", 3)]
+    }
+}
+priv fn standing_work() -> Work {
+    let work = Work.nothing()
+    work.tenancy = [made_tenancy()]
+    work
+}
+priv fn planned(options: Options, look: LinesLook, keys: [u64], top: [u64]) -> ChartPlan fails { Fault } {
+    let work = standing_work()
+    let plot = Plot.of(options, look, work)?
+    let admitted: Vec<u64> = [key for key in keys if plot.admits(key)]
+    let sizes: Vec<Option<i64>> = [.None for _ in admitted]
+    plot.plan(work, PartLooks { parts: [], looks: [] }, admitted, top, sizes, 10, 100)
+}
+priv fn spelled_lines(plan: ChartPlan) -> Vec<str> { [line.spelled.clone() for line in plan.lines] }
+
+test "a line is a country's, and what two countries hold at once is nobody's" {
+    let plan = planned(holding_options([]), LinesLook { of: .Countries }, [1, 2, 3], [])?
+    assert spelled_lines(plan) == ["GER", "ENG", "FRA"]
+    let england: Vec<Segment> = [Segment { key: 2, first: 10, last: 49 }]
+    let nobodys: Vec<Segment> = [Segment { key: 3, first: 10, last: 100 }]
+    assert plan.lines[1].segments == england && plan.nobodys == nobodys && plan.follow is .None
+}
+
+test "of a ranking the first are drawn, the followed one, and the others as one" {
+    let options = holding_options([(TOP, .Count(.Some(1))), (FOLLOW, .Country(.Some("FRA")))])
+    let plan = planned(options, LinesLook { of: .Countries, other: .Some("Others") }, [1, 2, 3], [1])?
+    assert spelled_lines(plan) == ["GER", "FRA"] && plan.follow == .Some(.Country(2)) && plan.others.len() == 1
+    let chosen = planned(holding_options([(COUNTRIES, .Countries(["ENG"]))]), LinesLook { of: .Countries }, [1, 2, 3], [])?
+    assert spelled_lines(chosen) == ["ENG"]
+}
+
+test "the parts of a country come from the slots that it had" {
+    let look = LinesLook { of: .Parts(PartsLook { names: .Columns, drawn: [(0, .Primary), (2, .Primary)] }) }
+    let keys = [facts.shared.part_line(2, 0), facts.shared.part_line(2, 1), facts.shared.part_line(2, 2)]
+    let plan = planned(holding_options([(COUNTRY, .Country(.Some("FRA")))]), look, keys, [])?
+    assert spelled_lines(plan) == ["part0", "part2"] && plan.lines[0].segments[0].first == 50
+    let nobody: Result<ChartPlan, Fault> = try planned(holding_options([(COUNTRY, .Country(.None))]), look, keys, [])
+    assert nobody is .Err(_)
+}
+
+test "the highest figures lead, of equal ones the first key, and none without anything" {
+    let work = standing_work()
+    let options = holding_options([(TOP, .Count(.Some(2)))])
+    let look = LinesLook { of: .Countries }
+    let plot = Plot.of(options, look, work)?
+    // Slot 3 is held by two and has no place.
+    assert plot.top_keys(work.tenancy[0], [1, 2, 3], [.Some(4), .Some(4), .Some(9)], 100) == [1u64, 2]
+    assert plot.top_keys(work.tenancy[0], [1, 2, 3], [.Some(0), .Some(4), .None], 100) == [2u64]
+    assert plot.top_keys(work.tenancy[0], [1, 2, 3], [.Some(-3), .Some(0), .None], 100) == [2u64, 1]
+}

@@ -375,14 +375,16 @@ fn Telling.raid_progress(telling: Telling, mut w: Work, item: content.parser.Ite
     if definition.refusal is .Some(why) { fail refused(why.clone()) }
     let usual: i32 = match telling.numbers(mut w)?.complexity { .Ok(own) => own, .Err(why) => fail refused(why.clone()) }
     let constants = telling.texts.given.facts.constants
-    let unread = if constants.value is .None { ": ${constants.why.clone() ?? NOT_YET}" } else { "" }
-    let (least, most) = definition.complexity(constants.value, usual) catch { content.Refused { why } => fail refused("$why$unread") }
+    let gone = if constants.value is .None { ": ${constants.why.clone() ?? NOT_YET.clone()}" } else { "" }
+    let (least, most) = definition.complexity(constants.value, usual) catch { content.Refused { why } => fail refused("$why$gone") }
     let whole = least.wrapping_add(most).to_i64().wrapping_mul(10_000_000_000) / 200_000
     let operand = scalar_operand(item)?
     let amount = telling.scoped_value(mut w, operand, scopes)?
     let sound = whole != 0 && amount != std.i64.MAX && amount > std.i64.MIN + 1
-    let ratio: i64 = if sound { amount.wrapping_mul(100_000).wrapping_div(whole) } else { 0xffff_ffff }
-    let time = definition.prototype_time(constants.value) catch { content.Refused { why } => fail refused("$why$unread") }
+    let hundred = amount.wrapping_mul(100_000)
+    // Only a division by -1 can overflow.
+    let ratio: i64 = if !sound { 0xffff_ffff } else if whole == -1 { (0i64).wrapping_sub(hundred) } else { hundred / whole }
+    let time = definition.prototype_time(constants.value) catch { content.Refused { why } => fail refused("$why$gone") }
     let days = rounded(time.to_i64().wrapping_mul(ratio).wrapping_mul(100))
     // The game works the amount out twice, and it can be a random number.
     let shown = telling.scoped_value(mut w, operand, scopes)?

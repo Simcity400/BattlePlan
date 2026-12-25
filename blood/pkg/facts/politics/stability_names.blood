@@ -1,0 +1,188 @@
+/// What the parts of stability and war support are called: ideas and spirits, advisors, the country's leader, terms of the formula. And how a
+/// country looks to the names of ideas, which rest on the same three columns.
+namespace facts.politics
+
+/// How a country is called by those who use its names, for whatever the game names after it.
+const COSMETIC: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("cosmetic_tag")
+const NAME_TAG: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("name_tag")
+const ORIGINAL_TAG: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("original_tag")
+const LOOK_FIELDS: [facts.kit.Field; 3] = [COSMETIC, NAME_TAG, ORIGINAL_TAG]
+@derive(Eq)
+struct Look { cosmetic: str, name_tag: str, original: str }
+/// `known`: or why its look is not known.
+@derive(Eq)
+struct CountryLook { tag: str, slot: u32, known: Result<Look, str> }
+/// A country without a row looks like its tag.
+fn look_at(tables: facts.kit.Tables, country: u32, tag: str) -> Result<Look, str> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    if !table.complete() { return .Err(table.refusal().why) }
+    let .Some(row) = table.find(0, country.to_u64()) else { return .Ok(Look { cosmetic: "", name_tag: "", original: tag.clone() }) }
+    let kept: Option<Option<Vec<u8>>> = nested_at(table, ORIGINAL_TAG, row)
+    let original: str = if kept is .Some(.Some(bytes)) { word_of(bytes) } else { "" }
+    .Ok(Look { cosmetic: spelled_at(table, COSMETIC, row) ?? "", name_tag: spelled_at(table, NAME_TAG, row) ?? "", original: if original.is_empty() { tag.clone() } else { original } })
+}
+fn CountryLook.query(look: CountryLook, known: Look, token: str) -> facts.rules.IdeaQuery {
+    facts.rules.IdeaQuery { token: token.clone(), tag: look.tag.clone(), slot: look.slot, cosmetic_tag: known.cosmetic.clone(), name_tag: known.name_tag.clone(), original_or_own_tag: known.original.clone(), civil_war: .None }
+}
+
+/// The kinds of a part, by the recorder's numbers.
+const UNPAIRED: u8 = 0
+priv const FROM_IDEA: u8 = 1
+priv const FROM_LEADER: u8 = 2
+priv const FROM_IDEOLOGY: u8 = 3
+priv const FROM_ADVISOR: u8 = 4
+priv const LAST_STATIC: u8 = 8
+priv const A_TERM: u8 = 9
+priv const THE_REST: u8 = 10
+priv const THE_CLAMP: u8 = 11
+priv const THE_TOTAL: u8 = 12
+priv const REFUSED_LABEL: u8 = 13
+priv const LINE_KINDS: [str; 9] = ["unpaired", "idea", "countryLeader", "ideology", "advisor", "static", "staticScaled", "dynamicModifier", "dynamicModifierValues"]
+
+/// What the recording has of a part. `script`, `saved`: nothing where the recorder did not write them.
+struct FactorKey { kind: u8, identity: Vec<u8>, number: u32, second: i64, script: Option<Vec<u8>>, saved: Option<Vec<u8>> }
+fn FactorKey.of(keys: facts.kit.TableAt, handle: u32) -> Option<FactorKey> {
+    let row = keys.find(0, handle.to_u64())?
+    let kind = keys.number(FACTOR_KIND_OF, row) ?? 0
+    .Some(FactorKey {
+        kind: if kind >= 0 && kind <= 255 { kind.to_u8() } else { UNPAIRED }
+        identity: (keys.bytes(FACTOR_IDENTITY, row) ?? []).to_vec(), number: id_at(keys, FACTOR_NUMBER, row) ?? 0, second: keys.number(FACTOR_SECOND, row) ?? 0
+        script: written_at(keys, FACTOR_SCRIPT, row), saved: written_at(keys, FACTOR_SAVED, row)
+    })
+}
+priv fn written_at(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<u8>> { if table.recorded(field, row) { .Some((table.bytes(field, row) ?? []).to_vec()) } else { .None } }
+
+/// The id of a part's source, by which parts are added up, and what the part is.
+fn factor_id(keys: facts.kit.TableAt, handle: u32) -> (str, StabilityPart) {
+    let .Some(key) = FactorKey.of(keys, handle) else { return ("part:$handle", .Line) }
+    let identity = std.text.from_utf8_lossy(key.identity)
+    if key.kind == A_TERM { return ("term:$identity", .Term) }
+    if key.kind == THE_REST { return ("remainder", .Remainder) }
+    if key.kind == THE_CLAMP { return ("clamp", .Clamp) }
+    if key.kind == THE_TOTAL { return ("total", .Total) }
+    if key.kind == REFUSED_LABEL { return ("unpaired-refused:${escaped(key.identity)}", .Line) }
+    if key.kind == UNPAIRED { return ("unpaired:$identity", .Line) }
+    let kind: str = if key.kind <= LAST_STATIC { LINE_KINDS[key.kind.to_u64()].clone() } else { "unpaired" }
+    let base = "line:$kind:$identity:${key.number}:${key.second}"
+    let has_character = (key.kind == FROM_ADVISOR || key.kind == FROM_LEADER) && (key.script is .Some(_) || key.saved is .Some(_))
+    if has_character { ("$base:${std.text.from_utf8_lossy(key.script ?? [])}:${std.text.from_utf8_lossy(key.saved ?? [])}", .Line) } else { (base, .Line) }
+}
+/// Bytes that are no text, as Rust writes them (`escape_ascii`).
+priv fn escaped(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes {
+        match byte {
+            9 => out.push_str("\\t")
+            10 => out.push_str("\\n")
+            13 => out.push_str("\\r")
+            34 => out.push_str("\\\"")
+            39 => out.push_str("\\'")
+            92 => out.push_str("\\\\")
+            _ => if byte >= 32 && byte < 127 { out.push_byte(byte) } else { out.push_str("\\x"); out.push_hex(byte.to_u64(), 2, .Lower) }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv const NAME_UNREADABLE: str = "This name could not be read from the recording"
+priv const LABEL_UNREADABLE: str = "The game's label for this line could not be read as text when it was recorded"
+priv const LEADER_UNRECORDED: str = "The country leader's character was not recorded"
+priv const ADVISOR_UNNAMED: str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown"
+priv const NAME_BY_SCRIPT: str = "This idea's name is made by the game's scripts, which are not read here, so its game name is shown"
+priv const LINE_UNKNOWN: str = "The line's kind is not one the old app named"
+priv const TERMS: [(str, str); 16] = [
+    ("base", "Base Value"), ("popularity", "Party Popularity"), ("war", "At War"), ("propaganda", "Enemy Propaganda"), ("coastalProtection", "Coastal Protection"), ("stabilityFactor", "Modifiers")
+    ("base", "Base Value"), ("tension", "World Tension"), ("offensiveWar", "Offensive War"), ("defensiveWar", "Defensive War"), ("bombing", "Enemy Bombing"), ("interception", "Air Interception")
+    ("heroes", "Heroes Killed"), ("convoys", "Convoys Sunk"), ("propaganda", "Enemy Propaganda"), ("warSupportFactor", "Modifiers")
+]
+/// The terms of stability come first.
+priv const STABILITY_TERMS: u64 = 6
+
+priv fn named(text: str) -> value.Value<value.Text> { text_said(text, NAME_UNREADABLE) }
+/// A term of the formula in the app's words, or its own.
+fn term_label(measure: u8, term: str) -> value.Value<value.Text> {
+    let own = if measure == 0 { TERMS[..STABILITY_TERMS] } else { TERMS[STABILITY_TERMS..] }
+    if own.find_index({ held => held.0 == term }) is .Some(at) { named(own[at].1) } else { named(term) }
+}
+/// The name of a character by its word in the game's files.
+fn character_name(script: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.kit.Content.character_info(script) {
+        .Ok(.Some(info)) => match info.name_key {
+            .Ok(.Some(key)) => facts.kit.text_of(key)
+            .Ok(.None) => facts.kit.text_of(script)
+            .Err(why) => text_in_part(script, why)
+        }
+        .Ok(.None) => facts.kit.text_of(script)
+        .Err(why) => text_in_part(script, why)
+    }
+}
+/// The character that was recorded with a part: by the name that the save gave it, otherwise by its word. Nothing when neither was.
+priv fn recorded_character(key: FactorKey) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    let (saved, script) = (letters_of(key.saved), letters_of(key.script))
+    if saved is .Err(_) || script is .Err(_) { return .Some(text_missing(NAME_UNREADABLE)) }
+    if saved is .Ok(.Some(name)) { return .Some(facts.kit.text_of(name)) }
+    if script is .Ok(.Some(word)) { .Some(character_name(word)) } else { .None }
+}
+@derive(Copy)
+priv struct Unreadable {}
+priv fn letters_of(bytes: Option<Vec<u8>>) -> Result<Option<str>, Unreadable> {
+    let .Some(own) = bytes else { return .Ok(.None) }
+    if own.is_empty() { return .Ok(.None) }
+    let read = try std.text.from_utf8_slice(own)
+    if read is .Ok(text) { .Ok(.Some(text.clone())) } else { .Err(Unreadable {}) }
+}
+priv fn name_of_idea(token: str, country: CountryLook) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Ok(.Some(idea)) = facts.kit.Content.idea(token) else { return facts.kit.text_of(token) }
+    if idea.name_key is .Some(key) { return facts.kit.text_of(key) }
+    match country.known {
+        .Err(why) => text_in_part(token, why)
+        .Ok(look) => match facts.kit.Content.idea_name(country.query(look, token)) {
+            .Ok(.Some(.Key(key))) => facts.kit.text_of(key)
+            .Ok(.Some(.Generated(text))) => if place_in(text, "[") is .None { named(text) } else { text_in_part(token, NAME_BY_SCRIPT) }
+            .Ok(.None) => facts.kit.text_of(token)
+            .Err(why) => text_in_part(token, why)
+        }
+    }
+}
+/// What stands before an idea's name: that it is a national spirit, or its slot.
+priv fn group_of_idea(token: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    let .Ok(.Some(idea)) = facts.kit.Content.idea(token) else { return .None }
+    if idea.slot.is_empty() { return .None }
+    match facts.kit.Content.idea_category_info(idea.slot) {
+        .Ok(.Some(category)) => if category.token != idea.slot { .Some(facts.kit.text_of(idea.slot)) } else if category.kind == .Some(SPIRITS) { .Some(named("National Spirit")) } else { .None }
+        .Ok(.None) => .Some(facts.kit.text_of(idea.slot))
+        .Err(_) => .None
+    }
+}
+/// `National Spirit: Lend-Lease`. Without the word before it, or without the name itself, it stays the name.
+priv fn prefixed(prefix: Option<value.Value<value.Text>>, name: value.Value<value.Text>) -> value.Value<value.Text> {
+    let .Some(before) = prefix else { return name.clone() }
+    let (.Some(own), .Some(text)) = (before.measured(), name.measured()) else { return name.clone() }
+    value.relabelled(name, "${own.text()}: ${text.text()}")
+}
+
+fn factor_name(key: FactorKey, measure: u8, country: CountryLook) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let read = try std.text.from_utf8_slice(key.identity)
+    if read is .Err(_) && key.kind != REFUSED_LABEL { return text_missing(NAME_UNREADABLE) }
+    let identity: str = if read is .Ok(text) { text.clone() } else { "" }
+    match key.kind {
+        0 => named(identity)
+        1 => prefixed(group_of_idea(identity), name_of_idea(identity, country))
+        2 => prefixed(.Some(named("Country Leader")), recorded_character(key) ?? text_missing(LEADER_UNRECORDED))
+        3 => prefixed(.Some(named("Ideology")), facts.kit.text_of(identity))
+        4 => {
+            let role: Option<facts.rules.AdvisorRole> = if facts.kit.Content.advisor_character(identity) is .Ok(.Some(own)) { .Some(own) } else { .None }
+            let recorded = recorded_character(key)
+            let name: value.Value<value.Text> = if recorded is .Some(own) { own } else if role is .Some(own) { character_name(own.character) } else { text_in_part(identity, ADVISOR_UNNAMED) }
+            let seat: Option<value.Value<value.Text>> = if role is .Some(own) { .Some(facts.kit.text_of(own.slot)) } else { .None }
+            prefixed(seat, name)
+        }
+        5 | 6 | 7 | 8 => facts.kit.text_of(identity)
+        9 => term_label(measure, identity)
+        10 => named("Other")
+        11 => named("Range Limit")
+        12 => named("Total")
+        13 => text_missing(LABEL_UNREADABLE)
+        _ => text_in_part(identity, LINE_UNKNOWN)
+    }
+}

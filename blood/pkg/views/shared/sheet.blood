@@ -85,11 +85,16 @@ pub fn Sheet.fault(sheet: Sheet) -> Option<str> {
     for at in 0..sheet.offers.len() {
         let offer: view Offer = sheet.offers[at]
         let earlier = sheet.offers.view_of()[..at]
-        let why: Option<str> = if earlier.any({ other => other.name == offer.name }) { .Some("it is offered twice") } else if hidden_wrongly(earlier, offer) is .Some(own) { .Some(own) } else { sheet.chosen_wrongly(offer) }
+        let why: Option<str> = if has_offer(earlier, offer.name) { .Some("it is offered twice") } else if hidden_wrongly(earlier, offer) is .Some(own) { .Some(own) } else { sheet.chosen_wrongly(offer) }
         if why is .Some(own) { return .Some("${sheet.kind}/${sheet.view} offers the option ${offer.name}, and $own") }
     }
-    if sheet.prompt is .Some(prompt) && sheet.offer(prompt.option) is .None { return .Some("${sheet.kind}/${sheet.view} asks for the option ${prompt.option}, which it does not offer") }
-    .None
+    sheet.wrong_prompt()
+}
+priv fn has_offer(offers: [Offer], name: str) -> bool { offers.any({ offer => offer.name == name }) }
+priv fn Sheet.wrong_prompt(sheet: Sheet) -> Option<str> {
+    let .Some(prompt) = sheet.prompt else { return .None }
+    if has_offer(sheet.offers, prompt.option) { return .None }
+    .Some("${sheet.kind}/${sheet.view} asks for the option ${prompt.option}, which it does not offer")
 }
 /// Why it can never be known whether the option is offered.
 priv fn hidden_wrongly(earlier: [Offer], offer: Offer) -> Option<str> {

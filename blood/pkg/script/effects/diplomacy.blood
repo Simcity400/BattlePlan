@@ -6,7 +6,7 @@ fn Telling.on_pair(telling: Telling, mut w: Work, item: content.parser.Item, sco
     let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
     let source = telling.country_name(mut w, current_country(scopes)?, false)?
     let target = telling.country_name(mut w, aimed, false)?
-    telling.line(mut w, key, [("NAME", .Text(source)), (name, .Text(target))], scopes, true)?
+    telling.line(mut w, key, [("NAME", .Text(source)), (name.clone(), .Text(target))], scopes, true)?
 }
 
 /// A contract on the international market.
@@ -120,7 +120,7 @@ priv fn Telling.is_subject(telling: Telling, mut w: Work, overlord: u32, subject
     let rows = telling.texts.rows().country_appearance
     let .Some(at) = telling.country_place(rows, overlord) else { fail refused("create_wargoal target subjects are not recorded") }
     let subjects = rows[at].subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
-    for raw in subjects {
+    for raw in subjects.view_of() {
         let .Some(slot) = telling.slot(mut w, raw.to_u32()) else { fail refused("create_wargoal target subject is unresolved") }
         if slot == subject { return true }
     }
@@ -189,7 +189,7 @@ fn Telling.invite(telling: Telling, mut w: Work, item: content.parser.Item, scop
     let new = if joins && own is .Some(faction) { telling.texts.faction_name(mut w.x, faction)? } else { "" }
     let members: Vec<u32> = [target]
     let subjects = rows[at].subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
-    for raw in subjects {
+    for raw in subjects.view_of() {
         let .Some(slot) = telling.slot(mut w, raw.to_u32()) else { fail refused("country links lacks ordered subject $raw") }
         members.push(slot)
     }
@@ -433,7 +433,8 @@ fn Telling.autonomy_points(telling: Telling, mut w: Work, item: content.parser.I
 /// How free a subject is from now on. `release`: a new country becomes one.
 fn Telling.autonomy_level(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, release: bool) -> str fails { content.Refused } {
     let named: Option<view content.parser.Item> = .None
-    for own in children(item) { if own.keyword_is("autonomy_state") || own.keyword_is("autonomous_state") { named = .Some(own) } }
+    let fields = children(item)
+    for at in 0..fields.len() { if fields[at].keyword_is("autonomy_state") || fields[at].keyword_is("autonomous_state") { named = .Some(fields[at]) } }
     let target: Option<u32> = .None
     if release { if named is .None { return "" } } else {
         target = telling.country_target(mut w, item, scopes)?

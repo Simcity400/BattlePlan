@@ -161,7 +161,7 @@ priv fn no_tooltips(block: content.script.modifiers.Modifiers) fails { content.R
 
 fn Telling.add_advisor_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
-    let role = content.names.characters.advisor_role("", if field(children(item), "advisor") is .Some(own) { children(own) } else { [] })?
+    let role = content.names.characters.advisor_role("", block_field(children(item), "advisor"))?
     let name = telling.character_name(character)?
     let slot = telling.localised(mut w, role.slot, [], scopes, true)?
     let all = content.script.modifiers.Modifiers.default()

@@ -12,9 +12,9 @@ pub enum JournalRecord {
     Finish { stop: Option<JournalStop> }
 }
 
-/// So much is read at once. A longer hour is not held in memory whole.
-priv const AHEAD: u64 = 1_048_576
-/// A record longer than that is checked in pieces that stay in the processor's cache.
+/// An hour longer than that is not held in memory whole.
+priv const MOST_HELD: u64 = 1_048_576
+/// So much is read at once at least, and not much more, so that it is still in the processor's near cache when it is looked at.
 priv const PIECE: u64 = 262_144
 
 /// The record that stands next, once it was found whole.
@@ -115,7 +115,7 @@ priv fn Journal.fill(mut journal: Journal, from: u64, count: u64) -> bool needs 
     if kept > 0 { journal.buffer.copy_within(0, from - journal.base, kept) }
     journal.buffer.truncate(kept)
     journal.base = from
-    let more = std.num.max(count, AHEAD) - kept
+    let more = std.num.max(count, PIECE) - kept
     if journal.file is .Some(file) { read_up_to(file, from + kept, more, mut journal.buffer)? }
     journal.buffer.len() >= count
 }
@@ -124,7 +124,7 @@ priv fn Journal.fill(mut journal: Journal, from: u64, count: u64) -> bool needs 
 fn read_up_to(file: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { Failed } {
     // With the room there it is one read, which ends where the file does. A damaged length may ask for far more than there is, and
     // room for that comes only with the bytes.
-    into.reserve(std.num.min(count, AHEAD))
+    into.reserve(std.num.min(count, MOST_HELD))
     read_into(file, at, count, mut into)?
 }
 
@@ -143,6 +143,12 @@ fn was_never_written(first: [u8]) -> bool {
     true
 }
 
+/// Lets go of what was read ahead of the next record.
+priv fn Journal.forget_ahead(mut journal: Journal) {
+    journal.buffer.clear()
+    journal.base = journal.at
+}
+
 /// Looks for the next record. A record that is not whole yet, or never will be, is none.
 priv fn Journal.look(mut journal: Journal) needs { std.sys.Fs } fails { Failed } {
     if journal.file.is_none() {
@@ -156,37 +162,55 @@ priv fn Journal.look(mut journal: Journal) needs { std.sys.Fs } fails { Failed }
         }
         if std.mem.replace(mut journal.file, .Some(move file)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
     }
+    // The next record is written over one that the disk refused half way, so only bytes that were read just now can say that there is
+    // no whole one. Those that say so are not kept.
+    let is_older = journal.base + journal.buffer.len() > journal.at
+    let is_found = journal.find(is_older)?
+    if !is_found && is_older {
+        journal.forget_ahead()
+        is_found = journal.find(false)?
+    }
+    if !is_found { journal.forget_ahead() }
+}
+
+/// Takes the next record if it is whole. `is_older` says that some of what the buffer holds of it was read by an earlier look.
+priv fn Journal.find(mut journal: Journal, is_older: bool) -> bool needs { std.sys.Fs } fails { Failed } {
     if !journal.checked {
-        if !journal.fill(0, MAGIC.len())? { return }
+        if !journal.fill(0, MAGIC.len())? { return false }
         // Nothing of it reached the disk before a power cut. `damage` tells of it.
-        if was_never_written(journal.view(0, MAGIC.len())) { return }
+        if was_never_written(journal.view(0, MAGIC.len())) { return false }
         check_magic(journal.view(0, MAGIC.len())) catch { record.Invalid { why } => fail .Wrong { why } }
         journal.at = MAGIC.len()
         journal.checked = true
     }
     let at = journal.at
-    if !journal.fill(at, HEAD)? { return }
+    if !journal.fill(at, HEAD)? { return false }
     let kind = journal.view(at, 1)[0]
     let length = std.bytes.load_u32_le(journal.view(at + 1, 4), 0).to_u64()
-    if length > MOST_RECORD_BYTES { return }
-    let is_whole = if kind == HOUR && length > AHEAD { journal.is_long_whole(at, length)? } else {
+    if length > MOST_RECORD_BYTES { return false }
+    if is_older && length > MOST_HELD { journal.forget_ahead() }
+    let is_whole = if kind == HOUR && length > MOST_HELD { journal.is_long_whole(at, length)? } else {
         journal.fill(at, FRAMING + length)? && std.bytes.load_u32_le(journal.view(at + HEAD + length, 4), 0) == std.hash.crc32(journal.view(at, HEAD + length))
     }
     if is_whole { journal.current = .Some(Whole { kind, at: at + HEAD, length }) }
+    is_whole
 }
 
-/// Whether a long record is there to its end and as it was written, read piece by piece.
-priv fn Journal.is_long_whole(journal: Journal, at: u64, length: u64) -> bool needs { std.sys.Fs } fails { Failed } {
+/// Whether a long record is there to its end and as it was written, read piece by piece. Its beginning stays in the buffer, where
+/// `begin_hour` finds the bytes that were summed here.
+priv fn Journal.is_long_whole(mut journal: Journal, at: u64, length: u64) -> bool needs { std.sys.Fs } fails { Failed } {
+    if !journal.fill(at, PIECE)? { return false }
+    let sum = std.hash.crc32(journal.view(at, PIECE))
     let .Some(file) = journal.file else { return false }
     let end = at + HEAD + length
     if size_of(file)? < end + 4 { return false }
-    let (sum, next) = (0u32, at)
+    let next = at + PIECE
     let piece = std.bytes.Bytes.with_capacity(PIECE)
     while next < end {
         piece.clear()
         let count = std.num.min(end - next, PIECE)
         read_into(file, next, count, mut piece)?
-        sum = if next == at { std.hash.crc32(piece.view_of()) } else { std.hash.crc32_from(sum, piece.view_of()) }
+        sum = std.hash.crc32_from(sum, piece.view_of())
         next += count
     }
     piece.clear()
@@ -299,8 +323,18 @@ pub fn Journal.damage(mut journal: Journal) -> Option<(u32, u64)> needs { std.sy
     let looked = try std.sys.Fs.stat(journal.path(journal.segment))
     if looked is .Ok(found) { length = found.len }
     if looked is .Err(error) && error.kind != .NotFound { fail .File(error) }
-    let has_later = journal.held()?.any({ segment => segment > journal.segment })
-    if length > journal.at || has_later { .Some((journal.segment, journal.at)) } else { .None }
+    if length > journal.at || journal.has_later()? { .Some((journal.segment, journal.at)) } else { .None }
+}
+
+/// Whether a later segment holds anything. The writer makes one before the record that says it follows, and may have ended in between.
+priv fn Journal.has_later(journal: Journal) -> bool needs { std.sys.Fs } fails { Failed } {
+    for segment in journal.held()? {
+        if segment <= journal.segment { continue }
+        let looked = try std.sys.Fs.stat(journal.path(segment))
+        if looked is .Ok(found) && found.len > MAGIC.len() { return true }
+        if looked is .Err(error) && error.kind != .NotFound { fail .File(error) }
+    }
+    false
 }
 
 fn decode(kind: u8, body: [u8]) -> JournalRecord fails { record.Invalid } {

@@ -1,0 +1,367 @@
+/// The way down into what was produced: from all that a kind of factory made to a category, an equipment type, what was made new or out of
+/// something else, and the designs of each country.
+namespace views.production
+
+/// Marks before the ids of a step, as they are saved with a widget. `TOKEN_STEP`: a type by the number of its word.
+const CATEGORY_STEP: str = "c:"
+const TYPE_STEP: str = "t:"
+const TOKEN_STEP: str = "token:"
+const PURPOSE_STEP: str = "p:"
+const DESIGN_STEP: str = "d:"
+const OTHER_STEP: str = "o:"
+const NEW_STEP: str = "new"
+const CONVERSIONS_STEP: str = "conversions"
+const REFITS_STEP: str = "refits"
+
+@derive(Copy, Eq, Ord)
+enum MadeAs { New, Reworked }
+fn MadeAs.id(made: MadeAs, is_naval: bool) -> str { if made == .New { NEW_STEP.clone() } else if is_naval { REFITS_STEP.clone() } else { CONVERSIONS_STEP.clone() } }
+fn MadeAs.name(made: MadeAs, is_naval: bool) -> str { if made == .New { if is_naval { "New Ships" } else { "New Production" } } else if is_naval { "Refits" } else { "Conversions" } }
+priv fn made_as(id: str) -> Option<MadeAs> { if id == NEW_STEP { .Some(.New) } else if id == CONVERSIONS_STEP || id == REFITS_STEP { .Some(.Reworked) } else { .None } }
+
+/// Where a widget stands. `Kind`, `Purpose`: the place of a type in `Produced.kinds`.
+@derive(Copy, Eq)
+enum Node { Top, Category(facts.shared.Category), Kind(u32), Purpose(u32, MadeAs) }
+/// Whether dockyards build it, or nothing at the top.
+fn Produced.is_naval(own: Produced, node: Node) -> Option<bool> {
+    match node {
+        .Top => .None
+        .Category(category) => .Some(category.is_naval())
+        .Kind(kind) => .Some(own.kinds[kind.to_u64()].category.is_naval())
+        .Purpose(kind, _) => .Some(own.kinds[kind.to_u64()].category.is_naval())
+    }
+}
+fn Produced.name(own: Produced, node: Node, is_naval: bool) -> value.Value<value.Text> {
+    match node {
+        .Top => words(factory_label(is_naval))
+        .Category(category) => if own.category(category) is .Some(held) { held.name } else { missing_words(NO_MODEL_NAME) }
+        .Kind(kind) => own.kinds[kind.to_u64()].name.clone()
+        .Purpose(kind, made) => words(made.name(own.kinds[kind.to_u64()].category.is_naval()))
+    }
+}
+fn factory_label(is_naval: bool) -> str { facts.shared.Category.factory(if is_naval { .OtherShips } else { .Land }) }
+/// A name as people read it.
+fn name_shown(name: value.Value<value.Text>) -> str { text_of_name(name) ?? value.missing.NOT_RECORDED.clone() }
+/// "Infantry Equipment Produced", "Medium Tank Conversions", or the widget's own title at the top.
+fn Produced.title(own: Produced, nodes: [Node], widget_title: str) -> str {
+    if nodes.is_empty() { return widget_title.clone() }
+    let last = nodes[nodes.len() - 1]
+    let is_naval = own.is_naval(last) ?? false
+    match last {
+        .Top => widget_title.clone()
+        .Purpose(kind, made) => "${name_shown(own.kinds[kind.to_u64()].name)} ${made.name(is_naval)}"
+        _ => "${name_shown(own.name(last, is_naval))} Produced"
+    }
+}
+fn Produced.step_id(own: Produced, node: Node) -> str {
+    match node {
+        .Top => ""
+        .Category(category) => "$CATEGORY_STEP${category.token()}"
+        .Kind(kind) => "$TYPE_STEP${own.kinds[kind.to_u64()].key}"
+        .Purpose(kind, made) => "$PURPOSE_STEP${made.id(own.kinds[kind.to_u64()].category.is_naval())}"
+    }
+}
+/// The ids of a way down, without the top.
+fn Produced.path_id(own: Produced, path: [Node]) -> str {
+    let ids: Vec<str> = [own.step_id(path[at]) for at in 1..std.num.max(path.len(), 1)]
+    std.text.join(ids, "/")
+}
+
+/// The types of `production.produced-types`: by the number of their word, their key, category and picture.
+struct TypeRow { token: u32, key: Option<str>, category: Option<facts.shared.Category>, art: Option<value.Art> }
+struct TypeRows { of: Vec<TypeRow> }
+/// None where the hour cannot be told.
+fn TypeRows.read(on: views.shared.Ground, ask_at: u64, mut work: views.shared.Work) -> TypeRows needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = TypeRows { of: [] }
+    if refusal_of(work, ask_at) is .Some(_) { return rows }
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask_at)?.keys.len()]
+    let names = views.shared.Work.names(on, mut work, ask_at, every)?
+    let answer = work.answer(ask_at)?
+    for row in 0..every.len() {
+        let key: Option<str> = if names.texts[facts.production.TYPE_KEY][row] is .Some(own) { text_of_name(own) } else { .None }
+        let word: Option<str> = if names.texts[facts.production.TYPE_CATEGORY_KEY][row] is .Some(own) { text_of_name(own) } else { .None }
+        rows.of.push(TypeRow { token: answer.keys[row].low.to_u32(), key, category: if word is .Some(own) { facts.shared.Category.of_token(own) } else { .None }, art: names.arts[facts.production.TYPE_ART][row].clone() })
+    }
+    rows
+}
+/// The type with this number, written out, if it has a key.
+fn TypeRows.lookup(rows: TypeRows, token: str) -> Option<TypeRow> {
+    let number: Option<u32> = try std.num.parse_u32(token)
+    let .Some(own) = number else { return .None }
+    for row in rows.of { if row.token == own && row.key is .Some(_) { return .Some(row.clone()) } }
+    .None
+}
+/// The number of a type by its key: one of this category, or of another one that the same factories build.
+fn TypeRows.token(rows: TypeRows, key: str, category: facts.shared.Category) -> Option<u32> {
+    for row in rows.of {
+        let fits = if row.category is .Some(own) { own == category || own.is_naval() == category.is_naval() } else { true }
+        if fits && row.key == .Some(key.clone()) { return .Some(row.token) }
+    }
+    .None
+}
+/// The same, but nothing for a type that the recording counts in another category: its line would hold more than the widget shows.
+fn TypeRows.exact_token(rows: TypeRows, key: str, category: facts.shared.Category) -> Option<u32> {
+    let token = rows.token(key, category)?
+    if rows.lookup("$token") is .Some(own) { if own.category is .Some(other) { if other != category { return .None } } }
+    .Some(token)
+}
+
+/// A step that leads somewhere: the node and the ids that name it.
+struct ProducedStep { node: Node, ids: Vec<str> }
+/// Follows ids down from the top. `failed`: the place of the first one that leads nowhere at this hour.
+struct ProducedWay { steps: Vec<ProducedStep>, failed: Option<u64> }
+fn Produced.way(own: Produced, path: [str], types: TypeRows) -> ProducedWay {
+    let steps: Vec<ProducedStep> = [ProducedStep { node: .Top, ids: [] }]
+    for at in 0..path.len() {
+        let id = path[at]
+        let here = steps[steps.len() - 1].node
+        if id.starts_with(OTHER_STEP) && here is .Category(_) { steps[steps.len() - 1].ids.push(id.clone()); continue }
+        let found: Option<Node> = .None
+        if id.starts_with(CATEGORY_STEP) {
+            if facts.shared.Category.of_token("${id[CATEGORY_STEP.len()..]}") is .Some(category) { if !category.lumps_types() && here is .Top && own.kinds.any({ kind => kind.category == category }) { found = .Some(.Category(category)) } }
+        } else if id.starts_with(TOKEN_STEP) {
+            if types.lookup("${id[TOKEN_STEP.len()..]}") is .Some(row) {
+                let place = own.kinds.find_index({ kind => row.key == .Some(kind.key.clone()) && (row.category is .None || row.category == .Some(kind.category)) })
+                if place is .Some(kind) {
+                    let category = own.kinds[kind].category
+                    if here is .Top && !category.lumps_types() { steps.push(ProducedStep { node: .Category(category), ids: [] }) }
+                    found = .Some(.Kind(kind.to_u32()))
+                }
+            }
+        } else if id.starts_with(TYPE_STEP) { found = own.kind_below(here, "${id[TYPE_STEP.len()..]}") } else if id.starts_with(PURPOSE_STEP) {
+            if here is .Kind(kind) && made_as("${id[PURPOSE_STEP.len()..]}") is .Some(made) { found = .Some(.Purpose(kind, made)) }
+        }
+        let .Some(node) = found else { return ProducedWay { steps, failed: .Some(at) } }
+        steps.push(ProducedStep { node, ids: [id.clone()] })
+    }
+    ProducedWay { steps, failed: .None }
+}
+priv fn Produced.kind_below(own: Produced, here: Node, key: str) -> Option<Node> {
+    if here is .Kind(_) | .Purpose(_, _) { return .None }
+    let at = own.kinds.find_index({ kind => kind.key == key && (here is .Top || here == Node.Category(kind.category)) })
+    if at is .Some(kind) { .Some(.Kind(kind.to_u32())) } else { .None }
+}
+
+/// What a widget counts. `reworks`: also what was made out of something else. `countries`: places in `Produced.countries`, or nothing for all of
+/// them; only sizes and wholes go by it, the rows are of all.
+struct ProducedScope { produced: view Produced, is_naval: bool, reworks: bool, by_units: bool, countries: Option<Vec<u32>> }
+/// A part of what a widget shows. `steps`: the ids that lead into it, `title`: what it is called then; nothing for a design, which leads
+/// nowhere. `group`: the opened part that it is one of. `owner`, `design`: of a design, the country and the place of the design.
+struct ProducedPart { id: str, steps: Vec<str>, name: value.Value<value.Text>, art: Option<value.Art>, title: Option<str>, group: Option<str>, owner: Option<u32>, design: Option<u32> }
+/// What a country made. `new`, `reworked`: IC. `main_design`: the design that took the most IC.
+struct ProducedFigures { country: u32, total: value.Value<value.number.Fixed>, units: value.Value<value.number.Fixed>, new: value.Value<value.number.Fixed>, reworked: value.Value<value.number.Fixed>, parts: Vec<value.Value<value.number.Fixed>>, main_design: Option<u32> }
+/// What stands at a node: its parts, a row for each country, and the part that is shown by its own parts, because nearly all is in it.
+struct ProducedLevel { node: Node, parts: Vec<ProducedPart>, rows: Vec<ProducedFigures>, opened: Option<str> }
+
+/// A part with so much of the whole is opened, and one that was open stays so down to the second.
+const GROWS: f64 = 0.6666666666666666
+const CLOSES: f64 = 0.62
+
+priv fn ProducedScope.counts(scope: ProducedScope, leaf: ProducedLeaf) -> bool { scope.reworks || leaf.is_new }
+priv fn ProducedScope.holds(scope: ProducedScope, node: Node, leaf: ProducedLeaf) -> bool {
+    match node {
+        .Purpose(kind, made) => leaf.kind == kind && leaf.is_new == (made == .New)
+        _ => scope.covers(node, leaf.kind)
+    }
+}
+priv fn ProducedScope.covers(scope: ProducedScope, node: Node, kind: u32) -> bool {
+    match node {
+        .Top => scope.produced.kinds[kind.to_u64()].category.is_naval() == scope.is_naval
+        .Category(category) => scope.produced.kinds[kind.to_u64()].category == category
+        .Kind(own) => own == kind
+        .Purpose(own, _) => own == kind
+    }
+}
+priv fn ProducedScope.takes(scope: ProducedScope, country: u32) -> bool { if scope.countries is .Some(chosen) { chosen.contains(country) } else { true } }
+/// Whether something at the node was converted or refitted, or could be: the option about it holds.
+fn ProducedScope.can_rework(scope: ProducedScope, node: Node) -> bool {
+    for leaf in scope.produced.leaves {
+        if leaf.is_new || !scope.holds(node, leaf) || !scope.takes(leaf.country) { continue }
+        if (leaf.ic_why == 0 && leaf.ic != 0) || (leaf.units_why == 0 && leaf.units != 0) { return true }
+    }
+    scope.produced.designs.any({ design => scope.produced.kinds[design.kind.to_u64()].can_rework && scope.takes(design.country) && scope.covers(node, design.kind) })
+}
+/// Everything at the node in one figure.
+fn ProducedScope.whole(scope: ProducedScope, node: Node) -> value.Value<value.number.Fixed> {
+    let sum = CountSum.NOTHING
+    let missed: Option<value.Reason> = .None
+    for leaf in scope.produced.leaves {
+        if !scope.holds(node, leaf) { continue }
+        if missed is .None { missed = scope.produced.countries[leaf.country.to_u64()].missed.clone() }
+        if !scope.counts(leaf) || !scope.takes(leaf.country) { continue }
+        if !scope.by_units { sum.add_ic(leaf) } else if leaf.is_new { sum.add_units(leaf) }
+    }
+    sum.value(scope.produced, if scope.by_units { 0 } else { 5 }, missed)
+}
+/// The parts of a node and how much IC is in each, in the order in which they are shown.
+fn ProducedScope.children(scope: ProducedScope, node: Node) -> Vec<(Node, i64)> {
+    let children: Vec<(Node, i64)> = []
+    for leaf in scope.produced.leaves {
+        if !scope.counts(leaf) || !scope.holds(node, leaf) { continue }
+        let category = scope.produced.kinds[leaf.kind.to_u64()].category
+        let child: Node = match node {
+            .Top => if category.lumps_types() { .Kind(leaf.kind) } else { .Category(category) }
+            .Category(_) => .Kind(leaf.kind)
+            .Kind(kind) => .Purpose(kind, if leaf.is_new { .New } else { .Reworked })
+            .Purpose(_, _) => continue
+        }
+        let size: i64 = if leaf.ic_why == 0 && scope.takes(leaf.country) { leaf.ic } else { 0 }
+        let at = children.find_index({ own => own.0 == child }) ?? children.len()
+        if at == children.len() { children.push((child, size)) } else { children[at].1 = children[at].1.saturating_add(size) }
+    }
+    match node {
+        .Kind(kind) => {
+            if scope.reworks {
+                let reworked = Node.Purpose(kind, .Reworked)
+                if !scope.can_rework(node) { children.retain({ own => own.0 != reworked }) } else if !children.any({ own => own.0 == reworked }) { children.push((reworked, 0)) }
+            }
+            children.sort_by_key { own => if own.0 is .Purpose(_, .New) { 0u8 } else { 1 } }
+        }
+        // Categories in the game's order; types that have nothing in common stand behind them, the largest first.
+        .Top => children.sort_by_key { own => if own.0 is .Category(category) { (place_in_order(category), 0i64, 0u32) } else { (place_in_order(.OtherShips), largest_first(own.1), kind_number(own.0)) } }
+        _ => children.sort_by_key { own => (largest_first(own.1), kind_number(own.0)) }
+    }
+    children.retain({ own => own.1 > 0 || !(own.0 is .Kind(_)) })
+    children
+}
+/// Puts large sizes before small ones.
+priv fn largest_first(size: i64) -> i64 { std.i64.MAX.wrapping_sub(size) }
+priv fn kind_number(node: Node) -> u32 { if node is .Kind(kind) { kind + 1 } else { 0 } }
+
+/// What stands at the last of these nodes. `kept`: what was opened there before.
+fn ProducedScope.level(scope: ProducedScope, nodes: [Node], kept: widget.core.Kept) -> ProducedLevel {
+    let node = nodes[nodes.len() - 1]
+    let is_naval = scope.produced.is_naval(node) ?? scope.is_naval
+    let rows = scope.countries_at(node)
+    if node is .Purpose(_, _) { return scope.designs_at(node, rows) }
+    let children = scope.children(node)
+    let whole: i64 = 0
+    for own in children { whole = whole.saturating_add(own.1) }
+    let opened: Option<u64> = .None
+    if whole > 0 {
+        for at in 0..children.len() {
+            let (child, size) = children[at]
+            let can_open = match child { .Purpose(_, _) => false, .Kind(_) => !(node is .Top), _ => true }
+            if opened is .Some(_) || !can_open { continue }
+            let share = size.to_f64() / whole.to_f64()
+            let is_grown = share >= GROWS || (share >= CLOSES && kept.opened.contains(scope.produced.path_id(joined_path(nodes, [child]))))
+            if is_grown && scope.children(child).len() >= 2 { opened = .Some(at) }
+        }
+    }
+    let (parts, cells): (Vec<ProducedPart>, Vec<Node>) = ([], [])
+    let opened_id: Option<str> = .None
+    for at in 0..children.len() {
+        let child = children[at].0
+        if opened != .Some(at) {
+            parts.push(scope.part(nodes, joined_path(nodes, [child]), is_naval, .None))
+            cells.push(child)
+            continue
+        }
+        opened_id = .Some(scope.produced.path_id(joined_path(nodes, [child])))
+        let group = name_shown(scope.produced.name(child, is_naval))
+        for inner in scope.children(child) {
+            parts.push(scope.part(nodes, joined_path(nodes, [child, inner.0]), is_naval, .Some(group.clone())))
+            cells.push(inner.0)
+        }
+    }
+    ProducedLevel { node, parts, rows: scope.tally(node, cells, rows), opened: opened_id }
+}
+priv fn joined_path(nodes: [Node], more: [Node]) -> Vec<Node> {
+    let path = nodes.to_vec()
+    for node in more { path.push(node) }
+    path
+}
+/// The part at the end of `path`, which begins with `nodes`.
+priv fn ProducedScope.part(scope: ProducedScope, nodes: [Node], path: [Node], is_naval: bool, group: Option<str>) -> ProducedPart {
+    let own = path[path.len() - 1]
+    let steps: Vec<str> = [scope.produced.step_id(path[at]) for at in nodes.len()..path.len()]
+    let art: Option<value.Art> = if own is .Category(category) && scope.produced.category(category) is .Some(held) { held.art } else { .None }
+    ProducedPart { id: scope.produced.path_id(path), steps, name: scope.produced.name(own, is_naval), art, title: .Some(scope.produced.title(path, "")), group: group.clone(), owner: .None, design: .None }
+}
+/// The countries that made anything at the node, in their order.
+priv fn ProducedScope.countries_at(scope: ProducedScope, node: Node) -> Vec<u32> {
+    let seen: Vec<bool> = [false for _ in scope.produced.countries]
+    for leaf in scope.produced.leaves { if scope.counts(leaf) && scope.holds(node, leaf) { seen[leaf.country.to_u64()] = true } }
+    [at.to_u32() for at in 0..seen.len() if seen[at]]
+}
+/// The sums of a country on their way.
+priv struct ProducedSums { total: CountSum, units: CountSum, new: CountSum, reworked: CountSum, parts: Vec<CountSum>, main: Option<(u32, i64)> }
+/// What each of these countries made at the node. `cells`: the parts that are shown. One pass over all that was made.
+priv fn ProducedScope.tally(scope: ProducedScope, node: Node, cells: [Node], rows: [u32]) -> Vec<ProducedFigures> {
+    let own = scope.produced
+    let place: Vec<Option<u32>> = [.None for _ in own.countries]
+    for at in 0..rows.len() { place[rows[at].to_u64()] = .Some(at.to_u32()) }
+    // By type, and by new or not: in which part it is counted.
+    let cell_of: Vec<[Option<u32>; 2]> = [[scope.cell(cells, kind.to_u32(), true), scope.cell(cells, kind.to_u32(), false)] for kind in 0..own.kinds.len()]
+    let sums: Vec<ProducedSums> = [ProducedSums { total: CountSum.NOTHING, units: CountSum.NOTHING, new: CountSum.NOTHING, reworked: CountSum.NOTHING, parts: [CountSum.NOTHING for _ in cells], main: .None } for _ in rows]
+    let of_design: Vec<Option<i64>> = [.None for _ in own.designs]
+    for leaf in own.leaves {
+        if !scope.counts(leaf) || !scope.holds(node, leaf) { continue }
+        let .Some(at) = place[leaf.country.to_u64()] else { continue }
+        let row = at.to_u64()
+        sums[row].total.add_ic(leaf)
+        if leaf.is_new {
+            sums[row].new.add_ic(leaf)
+            sums[row].units.add_units(leaf)
+        } else { sums[row].reworked.add_ic(leaf) }
+        if cell_of[leaf.kind.to_u64()][if leaf.is_new { 0u64 } else { 1 }] is .Some(cell) { if scope.by_units { sums[row].parts[cell.to_u64()].add_units(leaf) } else { sums[row].parts[cell.to_u64()].add_ic(leaf) } }
+        of_design[leaf.design.to_u64()] = .Some((of_design[leaf.design.to_u64()] ?? 0).saturating_add(if leaf.ic_why == 0 { leaf.ic } else { 0 }))
+    }
+    // Of equal ones the first counts.
+    for at in 0..own.designs.len() {
+        let .Some(size) = of_design[at] else { continue }
+        let .Some(row) = place[own.designs[at].country.to_u64()] else { continue }
+        let is_larger = if sums[row.to_u64()].main is .Some(held) { size > held.1 } else { true }
+        if is_larger { sums[row.to_u64()].main = .Some((at.to_u32(), size)) }
+    }
+    let decimals: u8 = if scope.by_units { 0 } else { 5 }
+    let out: Vec<ProducedFigures> = []
+    for at in 0..rows.len() {
+        let sum: view ProducedSums = sums[at]
+        let missed = own.countries[rows[at].to_u64()].missed.clone()
+        out.push(ProducedFigures {
+            country: rows[at], total: sum.total.value(own, 5, missed), units: sum.units.value(own, 0, missed), new: sum.new.value(own, 5, missed), reworked: sum.reworked.value(own, 5, missed)
+            parts: [part.value(own, decimals, missed) for part in sum.parts], main_design: if sum.main is .Some(main) { .Some(main.0) } else { .None }
+        })
+    }
+    out
+}
+priv fn ProducedScope.cell(scope: ProducedScope, cells: [Node], kind: u32, is_new: bool) -> Option<u32> {
+    let at = cells.find_index({ cell => if cell is .Purpose(_, made) { scope.covers(cell, kind) && (made == .New) == is_new } else { scope.covers(cell, kind) } })
+    if at is .Some(place) { .Some(place.to_u32()) } else { .None }
+}
+/// The designs of a type, country by country, each country's largest first: every design is a part of its own.
+priv fn ProducedScope.designs_at(scope: ProducedScope, node: Node, rows: [u32]) -> ProducedLevel {
+    let own = scope.produced
+    // By design: what it comes to.
+    let sums: Vec<Option<CountSum>> = [.None for _ in own.designs]
+    let of_country: Vec<Vec<u32>> = [[] for _ in own.countries]
+    for leaf in own.leaves {
+        if !scope.counts(leaf) || !scope.holds(node, leaf) { continue }
+        let at = leaf.design.to_u64()
+        let sum = CountSum.NOTHING
+        if sums[at] is .Some(held) { sum = held } else { of_country[leaf.country.to_u64()].push(leaf.design) }
+        if scope.by_units { sum.add_units(leaf) } else { sum.add_ic(leaf) }
+        sums[at] = .Some(sum)
+    }
+    let figures = scope.tally(node, [], rows)
+    let parts: Vec<ProducedPart> = []
+    let firsts: Vec<u64> = []
+    for country in rows {
+        firsts.push(parts.len())
+        let designs = of_country[country.to_u64()].clone()
+        designs.sort_by({ a, b => made_of_design(sums, b).cmp(made_of_design(sums, a)).then(own.designs[a.to_u64()].variant.cmp(own.designs[b.to_u64()].variant)) })
+        for design in designs { parts.push(ProducedPart { id: "$DESIGN_STEP${own.designs[design.to_u64()].variant}", steps: [], name: missing_words(NO_MODEL_NAME), art: .None, title: .None, group: .None, owner: .Some(country), design: .Some(design) }) }
+    }
+    let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    let decimals: u8 = if scope.by_units { 0 } else { 5 }
+    for row in 0..figures.len() {
+        let end = if row + 1 < firsts.len() { firsts[row + 1] } else { parts.len() }
+        let cells: Vec<value.Value<value.number.Fixed>> = [nothing.clone() for _ in parts]
+        for at in firsts[row]..end { if parts[at].design is .Some(design) { if sums[design.to_u64()] is .Some(sum) { cells[at] = sum.value(own, decimals, .None) } } }
+        figures[row].parts = cells
+    }
+    ProducedLevel { node, parts, rows: figures, opened: .None }
+}
+/// What was counted of a design, for the order.
+priv fn made_of_design(sums: [Option<CountSum>], design: u32) -> i64 { if sums[design.to_u64()] is .Some(sum) { sum.units.to_i64() ?? std.i64.MAX } else { 0 } }

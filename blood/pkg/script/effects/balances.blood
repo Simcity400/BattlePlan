@@ -75,7 +75,7 @@ fn Telling.balance_set(telling: Telling, mut w: Work, item: content.parser.Item,
         let first = telling.side_name(mut w, definition, left)?
         let second = telling.side_name(mut w, definition, right)?
         out.push(telling.native_line(mut w, "EFFECT_ADD_POWER_BALANCE", [
-            ("POWER_BALANCE", .Text(balance)), ("SIDE1", .Text(first)), ("SIDE2", .Text(second)), ("VALUE", .Fixed5(value.wrapping_abs())), ("TRENDING_SIDE", .Text(trend))
+            ("POWER_BALANCE", .Text(balance)), ("SIDE1", .Text(first)), ("SIDE2", .Text(second)), ("VALUE", .Fixed5(value.unsigned_abs().to_i64())), ("TRENDING_SIDE", .Text(trend))
         ], scopes, true)?)
         return out
     }
@@ -92,7 +92,7 @@ fn Telling.balance_set(telling: Telling, mut w: Work, item: content.parser.Item,
         out.push(telling.native_line(mut w, "EFFECT_ADD_POWER_BALANCE_SIDE", [("SIDE", .Text(name)), ("POWER_BALANCE", .Text(balance.clone()))], scopes, true)?)
     }
     if explicit is .Some(_) || defaults {
-        out.push(telling.native_line(mut w, "EFFECT_SET_POWER_BALANCE_VALUE", [("POWER_BALANCE", .Text(balance)), ("VALUE", .Fixed5(value.wrapping_abs())), ("TRENDING_SIDE", .Text(trend))], scopes, true)?)
+        out.push(telling.native_line(mut w, "EFFECT_SET_POWER_BALANCE_VALUE", [("POWER_BALANCE", .Text(balance)), ("VALUE", .Fixed5(value.unsigned_abs().to_i64())), ("TRENDING_SIDE", .Text(trend))], scopes, true)?)
     }
     out
 }
@@ -107,12 +107,13 @@ fn Telling.balance_value(telling: Telling, mut w: Work, item: content.parser.Ite
     let before: i64 = if current is .Some(row) { row.value_raw } else { 0 }
     let predicted = std.num.max(std.num.min(before.wrapping_add(value), 100_000), -100_000)
     let explicit = balance_word(fields, "tooltip_side")
-    let side = telling.side_name(mut w, definition, if !explicit.is_empty() { explicit } else if value < 0 { left } else { right })?
+    let told: [u8] = if !explicit.is_empty() { explicit } else if value < 0 { left } else { right }
+    let side = telling.side_name(mut w, definition, told)?
     let predicted_side = telling.side_name(mut w, definition, if predicted < 0 { left } else { right })?
     let trend = if value == 0 { "" } else if value < 0 { "\u{13}BoP_left_texticon " } else { "\u{13}BoP_right_texticon " }
     let balance = telling.balance_name(mut w, definition.id)?
     let out = telling.native(mut w, "EFFECT_ADD_POWER_BALANCE_VALUE", [
-        ("POWER_BALANCE", .Text(balance.clone())), ("TREND", .Text(trend.clone())), ("PERCENT", .Fixed5(value.wrapping_abs())), ("SIDE", .Text(side)), ("PREDICTED_VALUE", .Fixed5(predicted.wrapping_abs()))
+        ("POWER_BALANCE", .Text(balance.clone())), ("TREND", .Text(trend.clone())), ("PERCENT", .Fixed5(value.unsigned_abs().to_i64())), ("SIDE", .Text(side)), ("PREDICTED_VALUE", .Fixed5(predicted.unsigned_abs().to_i64()))
         ("PREDICTED_SIDE", .Text(predicted_side))
     ], scopes, true)?
     let .Some(row) = current else { return out }

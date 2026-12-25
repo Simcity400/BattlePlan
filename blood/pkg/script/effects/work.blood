@@ -7,17 +7,21 @@ priv const MOST_BYTES: u64 = 33_554_432
 priv const EFFECT_BYTES: u64 = 80
 /// So many descriptions inside each other are told on the program's stack. Blocks and scripted effects don't count: they lie in a list.
 /// No script of the game comes near it; one that does calls itself without end.
-priv const MOST_HOPS: u64 = 100
+const MOST_HOPS: u64 = 100
+fn too_deep() -> content.Refused { refused("descriptions stand in each other more than $MOST_HOPS times, so the script calls itself without end") }
 
-fn refused(move why: str) -> content.Refused { content.Refused { why } }
+fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
 fn told(failure: script.triggers.Failure) -> content.Refused { content.Refused { why: failure.message.clone() } }
 fn from_rows(lost: record.Invalid) -> content.Refused { content.Refused { why: lost.why.clone() } }
 fn not_text(why: content.parser.NotText) -> content.Refused { content.Refused { why: why.why() } }
 fn from_content(failure: content.Failure) -> content.Refused { content.Refused { why: failure.why.clone() } }
 fn from_gap(gap: content.parser.Gap) -> content.Refused { content.Refused { why: gap.text() } }
 fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// Why something that `Facts` holds can't be used.
+fn unread(why: Option<str>) -> content.Refused { refused(why.clone() ?? NOT_YET.clone()) }
 /// What a field holds, lent. `x.field is .Some(own)` copies all of it, which is only good for small things.
 fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(value) { .Some(value) } else { .None } }
+fn lent_ok<T, E>(own: Result<T, E>) -> Option<view T> from { own } { if own is .Ok(value) { .Some(value) } else { .None } }
 /// The bytes as a text, or a refusal in these words.
 fn utf8(bytes: [u8], why: str) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail refused(why.clone()) } }
 
@@ -52,6 +56,8 @@ struct Work {
     hops: u64
     /// The describer's.
     definitions: Option<Definitions>
+    /// They are those of this description's world.
+    defined: bool
     /// The variables that the expander came with. It gets them back.
     outer: Option<script.triggers.Session>
 }
@@ -60,10 +66,12 @@ struct Work {
 fn Work.open(mut d: Describer, mut x: script.texts.Expander, move graph: script.triggers.EventScopes) -> Work {
     let w = Work {
         x: std.mem.replace(mut x, script.texts.Expander.new()), e: script.triggers.Evaluator.new(), begun: .No, session: .None, nested: false, missing: d.take_missing(), refusals: []
-        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None), outer: .None
+        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None), defined: false, outer: .None
     }
     w.outer = std.mem.replace(mut w.x.session, .None)
     std.mem.swap(mut w.e.notes, mut w.x.notes)
+    // Inside a text that a description tells, it counts on from there.
+    w.hops = w.x.fresh
     let _ = w.e.bind(graph)
     w
 }
@@ -72,6 +80,11 @@ fn Work.close(mut w: Work, mut d: Describer, mut x: script.texts.Expander) -> (s
     std.mem.swap(mut w.x.notes, mut w.e.notes)
     w.x.session = std.mem.replace(mut w.outer, .None)
     std.mem.swap(mut w.x, mut x)
+    // A text in the description can have told effects of its own, and those lacked something too.
+    let inside = std.mem.replace(mut x.missing, Missing.default())
+    for source in inside.sources { w.miss(source) }
+    for event in inside.events { w.miss_event(event.clone()) }
+    for table in inside.tables { w.miss_table(table) }
     d.missing = std.mem.replace(mut w.missing, Missing.default())
     d.definitions = std.mem.replace(mut w.definitions, .None)
     let refusals = std.mem.replace(mut w.refusals, [])
@@ -89,6 +102,7 @@ fn counted(move refusals: Vec<str>) -> std.BTreeMap<str, u64> {
 
 fn Work.miss(mut w: Work, source: Source) { if !w.missing.sources.contains(source) { w.missing.sources.push(source) } }
 fn Work.miss_event(mut w: Work, move id: Vec<u8>) { if !w.missing.events.contains(id) { w.missing.events.push(id) } }
+fn Work.miss_table(mut w: Work, table: record.tables.Table) { if !w.missing.tables.contains(table) { w.missing.tables.push(table) } }
 
 /// `SOURCE effect KEY: why`.
 fn Telling.refuse(telling: Telling, mut w: Work, key: str, why: str) { w.refusals.push("${telling.source} effect $key: $why") }
@@ -109,7 +123,7 @@ fn block_bytes(effects: u64) -> u64 { std.num.max(effects.saturating_mul(EFFECT_
 
 /// Goes into a description inside the description. Leave with `leave_hop`.
 fn Work.enter_hop(mut w: Work) fails { content.Refused } {
-    if w.hops >= MOST_HOPS { fail refused("descriptions stand in each other more than $MOST_HOPS times, so the script calls itself without end") }
+    if w.hops >= MOST_HOPS { fail too_deep() }
     w.hops += 1
 }
 fn Work.leave_hop(mut w: Work) { w.hops -= 1 }
@@ -232,18 +246,18 @@ fn Telling.whole(telling: Telling, mut w: Work, table: record.tables.Table) fail
         if state.refusal(table, hour) is .Some(why) { fail refused(why.clone()) }
         return
     }
-    if !w.missing.tables.contains(table) { w.missing.tables.push(table) }
+    w.miss_table(table)
     fail refused("hour $hour ${table.name()} is unavailable: $NOT_YET")
 }
 fn Telling.is_whole(telling: Telling, mut w: Work, table: record.tables.Table) -> bool { (try telling.whole(mut w, table)) is .Ok(_) }
 
 /// What was read of a source; nothing where it is refused. A source that nobody has read yet is written down as missing.
 fn Work.part<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> Option<view T> from { part } {
-    let .Some(read) = part else {
+    let .Some(read) = lent(part) else {
         w.miss(source)
         return .None
     }
-    if read.value is .Some(value) { .Some(value) } else { .None }
+    lent(read.value)
 }
 /// The same, refused as `NAME content unavailable: why`.
 fn Work.need<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
@@ -252,19 +266,25 @@ fn Work.need<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T
 }
 /// The same, refused with the bare reason.
 fn Work.need_bare<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
-    let .Some(read) = part else {
+    let .Some(read) = lent(part) else {
         w.miss(source)
         fail refused(NOT_YET)
     }
-    if read.value is .Some(value) { value } else { fail refused(read.why.clone() ?? NOT_YET) }
+    let .Some(value) = lent(read.value) else { fail unread(read.why) }
+    value
 }
 /// The same for a part that the triggers' facts hold.
-fn fact<T>(what: str, part: script.triggers.Part<T>) -> view T from { part } fails { content.Refused } { if part.value is .Some(value) { value } else { fail refused(unavailable(what, part.why.clone() ?? NOT_YET)) } }
+fn fact<T>(what: str, part: script.triggers.Part<T>) -> view T from { part } fails { content.Refused } {
+    let .Some(value) = lent(part.value) else { fail refused(unavailable(what, part.why.clone() ?? NOT_YET.clone())) }
+    value
+}
 
 fn Telling.catalogues(telling: Telling, mut w: Work) -> view Withheld from { telling } fails { content.Refused } {
-    if telling.lent.content.withheld is .Some(held) { return held }
-    w.miss(.Withheld)
-    fail refused(unavailable(Source.Withheld.words(), NOT_YET))
+    let .Some(held) = lent(telling.lent.content.withheld) else {
+        w.miss(.Withheld)
+        fail refused(unavailable(Source.Withheld.words(), NOT_YET))
+    }
+    held
 }
 /// Fails if a mod that the game did not prove may have changed this definition.
 fn Telling.proven(telling: Telling, mut w: Work, name: str, key: [u8]) fails { content.Refused } { telling.catalogues(mut w)?.key(name, key)? }
@@ -274,9 +294,11 @@ fn Telling.proven_whole(telling: Telling, mut w: Work, name: str) fails { conten
 
 /// Numbers of the defines.
 fn Telling.numbers(telling: Telling, mut w: Work) -> view Numbers from { telling } fails { content.Refused } {
-    if telling.lent.content.numbers is .Some(numbers) { return numbers }
-    w.miss(.Withheld)
-    fail refused(NOT_YET)
+    let .Some(numbers) = lent(telling.lent.content.numbers) else {
+        w.miss(.Withheld)
+        fail refused(NOT_YET)
+    }
+    numbers
 }
 
 /// A text of the game. `expand`: with what stands in brackets worked out.
@@ -311,7 +333,11 @@ fn Telling.expanded_for(telling: Telling, mut w: Work, move text: str, scopes: s
     if awake { w.session = .Some(w.e.session()) }
     let graph = w.take_graph()
     std.mem.swap(mut w.x.notes, mut w.e.notes)
+    // The text can hold effects again, those of a power balance's range. They count on from here.
+    let (fresh, hops) = (w.x.fresh, w.hops)
+    w.x.fresh = hops
     let result = try telling.texts.expand_description(mut w.x, text, graph, scopes.cursor ?? 0, mut w.session, faction)
+    w.x.fresh = fresh
     std.mem.swap(mut w.x.notes, mut w.e.notes)
     w.put_graph(graph)
     if awake && lent(w.session) is .Some(session) { w.e.restore(session) }
@@ -335,7 +361,11 @@ fn field(items: [content.parser.Item], name: str) -> Option<view content.parser.
     }
     .None
 }
-fn children(item: content.parser.Item) -> [content.parser.Item] from { item } { if item.value.items() is .Some(items) { items } else { [] } }
+/// A list written as `[]` lives only as long as the function that it stands in.
+const NO_ITEMS: [content.parser.Item; 0] = []
+fn children(item: content.parser.Item) -> [content.parser.Item] from { item } { if item.value.items() is .Some(items) { items } else { NO_ITEMS } }
+/// What stands inside the last field of the name.
+fn block_field(items: [content.parser.Item], name: str) -> [content.parser.Item] from { items } { if field(items, name) is .Some(own) { children(own) } else { NO_ITEMS } }
 fn key_of(item: content.parser.Item) -> str { if item.key is .Some(key) { lossy(key) } else { "" } }
 fn key_bytes(item: content.parser.Item) -> [u8] from { item } { if item.key is .Some(key) { key } else { b"" } }
 /// The value of the last entry of the name.

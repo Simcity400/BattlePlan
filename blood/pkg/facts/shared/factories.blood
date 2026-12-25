@@ -172,21 +172,29 @@ priv fn counts_of(table: facts.kit.TableAt, row: u32) -> [Result<i64, Uncountabl
         for at in 0..4u64 { counts[FLOWS_FROM + group * 4 + at] = there(raw[flows[at]]) }
     }
     for at in 0..5u64 { counts[USES_FROM + at] = there(used[at]) }
+    let built: [Result<i64, Uncountable>; 3] = [counts[0], counts[3], counts[6]]
+    let available: [Result<i64, Uncountable>; 3] = [counts[1], counts[4], counts[7]]
+    let damaged: [Result<i64, Uncountable>; 3] = [counts[2], counts[5], counts[8]]
     for at in 0..TYPE_CHOICES {
         let types: FactoryTypes = std.arena.Ordinal.of(at)
-        let groups = types.groups()
-        let received: Vec<Result<i64, Uncountable>> = [got[std.arena.Ordinal.index(group)] for group in groups]
-        counts[RECEIVED_FROM + at] = sum_of(received)
-        if groups.len() > 1 {
-            // Built, available and damaged.
-            for (mode, place) in [(0u64, counted_at(types, 0)), (1, counted_at(types, 1)), (2, FactoryCount.Damaged(types).figure())] {
-                let own: Vec<Result<i64, Uncountable>> = [counts[std.arena.Ordinal.index(group) * 3 + mode] for group in groups]
-                counts[place] = sum_of(own)
-            }
+        let groups = GROUPS_IN[at]
+        let hurt = FactoryCount.Damaged(types).figure()
+        counts[RECEIVED_FROM + at] = sum_over(groups, got)
+        if at >= 3 {
+            counts[counted_at(types, 0)] = sum_over(groups, built)
+            counts[counted_at(types, 1)] = sum_over(groups, available)
+            counts[hurt] = sum_over(groups, damaged)
         }
-        counts[FactoryCount.Intact(types).figure()] = difference(counts[counted_at(types, 0)], counts[FactoryCount.Damaged(types).figure()])
+        counts[FactoryCount.Intact(types).figure()] = difference(counts[counted_at(types, 0)], counts[hurt])
     }
     counts
+}
+/// By `FactoryTypes`: a bit for each group in it. Every country has these sums anew whenever a count moves, so they take no list.
+priv const GROUPS_IN: [u64; 7] = [1, 2, 4, 3, 5, 6, 7]
+priv fn sum_over(groups: u64, of: [Result<i64, Uncountable>; 3]) -> Result<i64, Uncountable> {
+    let sum: i64 = 0
+    for group in 0..3u64 { if (groups >> group) & 1 == 1 { sum = plus(sum, of[group]?)? } }
+    .Ok(sum)
 }
 priv fn Uncountable.why(missing: Uncountable) -> str {
     match missing {
@@ -284,7 +292,7 @@ pub struct FactoriesDrawing { counts: Vec<FactoryCount>, pairs: Vec<(u32, u32)>,
 pub fn FactoriesDrawing.new() -> FactoriesDrawing { FactoriesDrawing { counts: counts_in_lines(), pairs: [], shown: [] } }
 impl facts.sweep.Drawing for FactoriesDrawing {
     fn looks_at(_drawing: FactoriesDrawing) -> Vec<facts.kit.Field> { factories_reads() }
-    fn put_lines(mut drawing: FactoriesDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: FactoriesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_FACTORIES)
         if !table.complete() { out.blind(table.refusal().why); return }
         let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)

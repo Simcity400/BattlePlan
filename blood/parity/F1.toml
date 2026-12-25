@@ -1,0 +1,223 @@
+folders = ["pkg/facts/kit", "pkg/facts/all", "pkg/facts/sweep", "pkg/facts/world", "pkg/facts/economy", "pkg/facts/wars", "pkg/campaign"]
+
+# The Rust side of `charts`, `states`, `logs` and `cost` is the exporter of blood/F1-reference (2a3cb82c9a), which calls the app's own reader, series and
+# paging. Four datasets with lines stand for all: one column (political power), six with reasons (score), another scale (fuel) and one that is worked out
+# hour by hour (occupation reserve). `charts` asks five reaches: the whole campaign, a trailing year and week, and two zoomed stretches. Without `--fresh`
+# one page goes from hour to hour and keeps what it has; with it each hour is asked alone. loads8 is refused by both programs ("session has multiple
+# process-start branches"); open8 and joined7 hold the loads. The 42 cases of Z10.toml run on this state too.
+#
+# What it costs beside the Rust app: processor time of all threads for the questions alone, in microseconds for an hour, both programs in turn on one Boat
+# machine (`cost` of both; 100 hours one after another, then 100 far apart, three rounds each, ours twice; the program of 26222acf49, Rust 2a3cb82c9a). The ratio is ours : Rust, the middle and what
+# the best and the worst round would give. A step of ours that is told as 0 lies under the clock's resolution of 100.
+# What Rust keeps between questions, and where ours has it: folds that are fed only changed rows (`Followed`, `Declared`) are tables that go along by their
+# changes (`Ahead`), read 64 hours at a time; the closed buckets of every step length and `coarsen_from` (`Stock`) are the packed blocks of 64 steps and
+# `Lines.coarsen`, of which the 64 charts shown last stay; the open bucket and the cursors are the open hours; the resolved names are the name book; the
+# epoch cache are the kept sections and holders; `run_carry` and the monthly caches are the entries and findings of `Campaign`.
+[[cost]]
+what = "production.lines with 40 names and keys, sorted; the next hour"
+long8 = "1,250 against 39,500, 0.032 (0.012 to 0.050), 678 pieces of memory"
+uk8 = "1,000; the Rust app did not get through 600 hours in nine minutes (Z10: 740 against 28,100)"
+[[cost]]
+what = "production.lines, a far jump"
+long8 = "20,200 against 56,100, 0.36 (0.30 to 0.44), 6,013 pieces"
+goes_into = "ten tables with their texts are decoded anew, because the hour lies in other epochs"
+[[cost]]
+what = "four datasets of figures on one page, the next hour"
+long8 = "100 against 5,700, 0.018 (0.015 to 0.020), 339 pieces"
+uk8 = "300 against 2,700, 0.11 (0.06 to 0.20), measured on 3090fc33ac; later the Rust app did not get through in nine minutes"
+[[cost]]
+what = "four datasets of figures on one page, a far jump"
+long8 = "2,550 against 20,500, 0.12 (0.11 to 0.14), 1,208 pieces"
+uk8 = "700 against 9,500, 0.07 (0.06 to 0.09), measured on 3090fc33ac"
+[[cost]]
+what = "a chart, the next hour: whole campaign, year, week or a zoomed month"
+long8 = "0 against 300 to 1,700, 41 to 201 pieces"
+[[cost]]
+what = "a chart, a far jump, long8"
+score_campaign = "1,700 against 3,400, 0.50 (0.20 to 1.00), 6,190 pieces"
+power_campaign = "1,050 against 1,400, 0.75 (0.24 to 1.43), 1,157 pieces"
+power_year = "1,150 against 2,000, 0.58 (0.23 to 0.83), 1,157 pieces"
+power_week = "1,450 against 5,500, 0.26 (0.21 to 0.37), 2,057 pieces"
+power_zoomed_month = "1,450 against 2,200, 0.66 (0.20 to 2.00), 1,788 pieces"
+goes_into = "the epoch around the asked hour holds a month of changes of all countries and is decoded for the 64 to 128 hours of the running step"
+[[cost]]
+what = "the most memory of a chart's program on long8, both under Wine, after opening and after 400 hours"
+power_week = "53 to 63 MiB against 173 to 183; 48 to 52 on Windows"
+power_zoomed_month = "53 to 65 MiB against 184; 41 to 52 on Windows"
+score_campaign = "162 to 163 MiB against 175 to 182; 155 on Windows"
+doubt = "Wine alone reads 63 MiB, so ours is an upper bound. One reading of each program was 864 MiB; ours did not show it again in four repeats, Rust's was not repeated"
+
+[[case]]
+name = "charts-fixture8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "charts-fixture8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "charts-uk8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["charts", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "charts-uk8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["charts", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "charts-long8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["charts", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "charts-long8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["charts", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "charts-open8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "charts-open8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "charts-joined7"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "charts-joined7-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "charts-main7"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "charts-main7-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "charts", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["charts", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "states-fixture8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "states-fixture8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "states-uk8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["states", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "states-uk8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["states", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "states-long8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["states", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "states-long8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["states", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "states-open8"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "states-open8-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "states-joined7"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "states-joined7-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "states-main7"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve"]
+
+[[case]]
+name = "states-main7-fresh"
+kind = "answers"
+files = ["*@*.txt"]
+rust = ["reference", "states", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["states", "{recording:main7}", "--hours", "{hours:main7.20}", "--only", "politics.political-power,world.score,economy.fuel,wars.occupation-reserve", "--fresh", "on"]
+
+[[case]]
+name = "logs"
+kind = "answers"
+files = ["pages.txt"]
+rust = ["reference", "logs", "1000"]
+blood = ["logs", "{answer:logs}"]

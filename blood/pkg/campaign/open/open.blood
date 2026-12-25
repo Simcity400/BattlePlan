@@ -1,27 +1,58 @@
-/// Opening a recording for questions. Nothing is written, neither into the recording nor beside it.
+/// An open recording, and the one way to ask it something once. Nothing is written, neither into the recording nor beside it.
 ///
-/// An hour is asked for by its history, the line, and only here it is turned into an hour of a run. What a run brings along
-/// from the ones before is worked out once for each line and dataset: the parent's own answer at the hour it was left.
+/// An hour is asked for by its history, the line, and only here it is turned into an hour of a run. The app opens in steps
+/// (`Campaign.start`, `want`, `make`, `take`); whoever asks once has `open`, `prepare` and `show`, which take the same steps in one go.
 namespace campaign.open
-
-/// A line, the place of a run in it, and a dataset: whose entry it is.
-@derive(Copy, Eq, Hash)
-priv struct EntryKey { line: u64, stretch: u64, dataset: facts.all.Dataset }
 
 pub linear struct Campaign {
     pub recording: record.file.Recording
     pub histories: record.hour.Histories
+    /// The histories that hold hours, in the order of their last runs.
     pub lines: Vec<record.hour.Line>
-    /// Unpacked sections that stay for as long as their page is shown.
+    /// What belongs to a line as a whole: first what is said while nothing is known, then that of each line. `has_tenures`: it was made of what
+    /// was found in this state of the campaign.
+    of_lines: Vec<facts.all.LineFacts>
+    has_tenures: bool
+    /// Columns that stay in memory for as long as their page is shown, and which they are.
     kept: record.hour.Kept
+    shelf: Shelf
     /// By the place of the run in the recording.
     found: Vec<facts.all.Found>
+    /// Those among them that stand in no file, by run: whoever needs one beside the frames gets a copy.
+    swept: Vec<(u32, facts.all.Finding)>
     entries: Vec<facts.all.Entry>
     places: Map<EntryKey, u64>
     /// Datasets for which a table could not be read at a join. What the runs bring along for them is worked out again the next
     /// time they are asked for: a drive or a share may be back.
     unsure: Vec<facts.all.Dataset>
+    joins: std.BTreeMap<str, str>
+    choices: Vec<record.hour.Choice>
+    /// What the recorder says of it: one, or none when it was opened for questions alone. A list, because `is .Some(..)` copies all of a field,
+    /// and these are the records of every session.
+    told: Vec<Told>
+    wants: Wants
+    /// Which state of which file it is, with which joins and which content. What was made for another one is not taken in.
+    state: u64
+    renewed: u64
+    /// Goes up with everything that may change an answer in the same hour, so that a board looks only then.
+    moves: u64
+    /// While it waits to take the place of an open campaign: what that one has already. One or none.
+    coming: Vec<Coming>
+    /// The state of the campaign whose place it took, and the first hour that it may tell otherwise than that one.
+    came_from: u64
+    anew_from: i32
 }
+/// `players`: for each hour in which a history may begin.
+struct Told { records: record.session.RecordedCampaign, players: Vec<Player> }
+/// Whose country the player had in the first hour of a history, by its slot.
+@derive(Copy)
+struct Player { run: u32, first: i32, slot: Option<u32> }
+/// Which columns are held, for which runs: each column for all of these runs.
+struct Shelf { columns: Vec<record.file.Column>, runs: Vec<u32> }
+/// What the pages want. `before`: the page that was shown before this one. `lacking`: whose names need parts of the game's files that are
+/// not read yet. `again`: those of `unsure` that are to be tried once more.
+struct Wants { shown: Vec<facts.all.Dataset>, before: Vec<facts.all.Dataset>, others: Vec<facts.all.Dataset>, lacking: Vec<facts.all.Dataset>, again: Vec<facts.all.Dataset>, trouble: Option<str>, made: u32, left: u32 }
+fn Wants.nothing() -> Wants { Wants { shown: [], before: [], others: [], lacking: [], again: [], trouble: .None, made: 0, left: 0 } }
 
 /// Why a recording does not open, or a dataset cannot be made ready. `Run`: what a run holds was needed and could not be read.
 pub enum NotOpened { File(record.file.NotOpened), Line(record.hour.NoLine), Run { run: u32, why: record.file.Refused } }
@@ -55,17 +86,40 @@ fn Campaign.of(move recording: record.file.Recording, mut unpacker: record.file.
     errdefer recording.close()
     recording.hold_epochs()
     let histories = record.hour.Histories.of(recording, mut unpacker)
-    let lines: Vec<record.hour.Line> = []
-    for branch in histories.branches([]) {
-        let line = histories.line(branch.id, []) catch { refused => fail NotOpened.Line(refused) }
-        if !line.stretches.is_empty() { lines.push(line) }
-    }
+    let lines = lines_of(histories, []) catch { none => fail NotOpened.Line(none.why.clone()) }
+    Campaign.new(move recording, move histories, move lines)
+}
+fn Campaign.new(move recording: record.file.Recording, move histories: record.hour.Histories, move lines: Vec<record.hour.Line>) -> Campaign {
     let found: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in recording.runs]
-    Campaign { recording: move recording, histories, lines, kept: record.hour.Kept.nothing(), found, entries: [], places: Map.new(), unsure: [] }
+    let state = state_of(recording.container.revision(), lines, 0)
+    Campaign {
+        recording: move recording, histories: move histories, lines: move lines, of_lines: [nothing_of_a_line()], has_tenures: false, kept: record.hour.Kept.nothing(), shelf: Shelf { columns: [], runs: [] }, found, swept: []
+        entries: [], places: Map.new(), unsure: [], joins: std.BTreeMap.new(), choices: [], told: [], wants: Wants.nothing(), state, renewed: 0, moves: 0
+        coming: [], came_from: 0, anew_from: std.i32.MIN
+    }
 }
 pub fn Campaign.close(move campaign: Campaign) needs { std.sys.Fs } {
     let Campaign { recording, .. } = move campaign
     recording.close()
+}
+
+/// A history that cannot be followed.
+struct NoHistory { branch: u64, why: record.hour.NoLine }
+/// The histories that hold hours. One that cannot be followed refuses all of them, as in the Rust app.
+fn lines_of(histories: record.hour.Histories, choices: [record.hour.Choice]) -> Vec<record.hour.Line> fails { NoHistory } {
+    let lines: Vec<record.hour.Line> = []
+    for branch in histories.branches(choices) {
+        let line = histories.line(branch.id, choices) catch { why => fail NoHistory { branch: branch.id, why } }
+        if !line.stretches.is_empty() { lines.push(line) }
+    }
+    lines
+}
+/// A number for a state of a file with its joins. `renewed`: how often the game's files became others.
+fn state_of(at: record.file.RevisionPlace, lines: [record.hour.Line], renewed: u64) -> u64 {
+    let bytes: Vec<u8> = []
+    for number in [at.number, at.length, at.digest.0, at.digest.1, renewed] { bytes.push_u64_le(number) }
+    for line in lines { bytes.push_u64_le(line.id) }
+    std.bytes.load_u64_le(std.hash.blake3(bytes), 0)
 }
 
 /// Works out what questions about these datasets need besides their hour, as far as that is not done yet: the findings that
@@ -75,21 +129,29 @@ pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) n
     let fresh: Vec<facts.all.Dataset> = []
     for dataset in datasets { if !fresh.contains(dataset) && !campaign.is_ready(dataset) { fresh.push(dataset) } }
     if fresh.is_empty() { return }
-    campaign.find(fresh)?
-    campaign.join_logs(fresh)
-    campaign.forget(fresh)
-    let entered = try campaign.enter(fresh)
-    if move entered is .Err(why) {
-        campaign.forget(fresh)
-        fail why
+    let missing = campaign.missing_for([fresh], [])
+    let never = record.write.Stop.new()
+    loop {
+        let piece = try next_piece(campaign.recording, mut missing, never)
+        match move piece {
+            .Ok(made) => {
+                let .Some(own) = move made else { return }
+                let _ = campaign.take(move own)
+            }
+            .Err(why) => match why {
+                .At(refused) => fail refused.clone()
+                // Nobody can ask `never` for it.
+                .Stopped => return
+            }
+        }
     }
 }
-fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
-    campaign.lines.is_empty() || (campaign.places.contains(EntryKey { line: campaign.lines[0].id, stretch: 0, dataset }) && !campaign.unsure.contains(dataset))
-}
+fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.lines.is_empty() || (campaign.is_made(dataset) && !campaign.unsure.contains(dataset)) }
+/// Whether it was worked out what the lines bring along for a dataset, for certain or not.
+fn Campaign.is_made(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.places.contains(EntryKey { line: campaign.lines[0].id, stretch: 0, dataset }) }
 /// Lets go of what the runs bring along for some datasets. Its places are not given out again: an answer that rests on one of
 /// them would seem to hold still.
-priv fn Campaign.forget(mut campaign: Campaign, datasets: [facts.all.Dataset]) {
+fn Campaign.forget(mut campaign: Campaign, datasets: [facts.all.Dataset]) {
     for dataset in datasets {
         for line in 0..campaign.lines.len() {
             for stretch in 0..campaign.lines[line].stretches.len() {
@@ -99,231 +161,84 @@ priv fn Campaign.forget(mut campaign: Campaign, datasets: [facts.all.Dataset]) {
     }
     campaign.unsure.retain { held => !datasets.any({ dataset => dataset == held }) }
 }
-
-/// Makes the findings that the datasets need, the runs side by side. Which run is swept by which thread changes nothing in
-/// them.
-priv fn Campaign.find(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
-    let wanted: Vec<facts.all.Finding> = []
-    for dataset in datasets {
-        for finding in dataset.findings() { if !wanted.contains(finding) && !campaign.found.all({ held => held.has(finding) }) { wanted.push(finding) } }
-    }
-    if wanted.is_empty() { return }
-    let made = std.tasks.par_map(campaign.recording.runs) { run => try find_in(campaign.recording, run, wanted) }
-    let at: u64 = 0
-    for result in move made {
-        match move result {
-            .Ok(own) => campaign.found[at].take_in(move own)
-            .Err(why) => fail NotOpened.Run { run: campaign.recording.runs[at].directory.run, why }
-        }
-        at += 1
-    }
-}
-/// Puts together the logs whose rows go on from run to run. A run has one way in, so it does not matter which line comes first.
-priv fn Campaign.join_logs(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    for dataset in datasets {
-        if !dataset.is_joined() { continue }
-        for line in 0..campaign.lines.len() {
-            for stretch in 0..campaign.lines[line].stretches.len() {
-                let .Some(place) = campaign.found_of(campaign.lines[line].stretches[stretch].run) else { continue }
-                if campaign.found[place].is_joined(dataset) { continue }
-                let from = campaign.way_into(line, stretch, dataset)
-                let own: view record.file.RunDirectory = campaign.recording.runs[place].directory
-                dataset.join_log(mut campaign.found, place, facts.all.RunSpan { first: own.first, last: own.through, ends: own.finished }, from)
-            }
-        }
-    }
-}
-priv fn Campaign.found_of(campaign: Campaign, run: u32) -> Option<u64> { campaign.found.find_index({ held => held.run == run }) }
-/// How a line goes on from the run before the one at `stretch`, or nothing when its rows end there.
-priv fn Campaign.way_into(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<facts.all.GoesOn> needs { record.file.Reading, std.tasks.Tasks } {
-    if stretch == 0 { return .None }
-    let held: view record.hour.Line = campaign.lines[line]
-    let before = campaign.found_of(held.stretches[stretch - 1].run)?
-    let parent: view record.file.RunDirectory = campaign.recording.runs[before].directory
-    let goes_on = if join_into(held, stretch) is .Some(join) { !join.rereads && dataset.carry().takes_load_hour() && campaign.goes_on(dataset.descriptor().name, join) } else { false }
-    let .Over(over) = passage(dataset.carry(), held, stretch, parent, goes_on) else { return .None }
-    let seam = over.seam?
-    .Some(facts.all.GoesOn { before, hours: facts.all.RunSpan { first: parent.first, last: over.at.hour, ends: parent.finished && over.at.hour == parent.through }, seam })
-}
-priv fn find_in(recording: record.file.Recording, run: record.file.Run, wanted: [facts.all.Finding]) -> facts.all.Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let unpacker = record.file.Unpacker.open()
-    defer unpacker.close()
-    facts.all.found_in(recording, run, wanted, mut unpacker)?
-}
-
-/// Makes the datasets of a page ready and keeps their unpacked sections, so that a question only decodes them. Those of the
-/// page before are let go.
-pub fn Campaign.show(mut campaign: Campaign, page: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
-    campaign.prepare(page)?
-    let columns: Vec<record.file.Column> = []
-    for dataset in page {
-        for fields in [dataset.reads(), dataset.name_reads(), dataset.key_reads()] {
-            for field in fields { columns.push(record.file.Column { table: .Recorded(field.table), field: if field.column == facts.kit.ROWS_ONLY { .Alive } else { .Value(field.column) } }) }
-        }
-    }
-    campaign.kept.keep(campaign.recording, columns)
-}
-
-/// The tables at the hours at which a line leaves a run. All datasets that are made ready together rest on them, so they are
-/// read once. `unsure`: the datasets among them for which one of the tables could not be read.
-priv struct Leaving { wanted: Vec<facts.kit.Wanted>, read: Vec<(record.file.RunHour, facts.kit.Tables)>, unsure: Vec<facts.all.Dataset> }
-priv fn Leaving.tables(mut leaving: Leaving, campaign: Campaign, at: record.file.RunHour) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
-    if leaving.read.find_index({ held => held.0 == at }) is .Some(place) { return place }
-    let (tables, _) = facts.kit.read_tables(campaign.recording, campaign.kept, leaving.wanted, at) catch { why => fail NotOpened.Run { run: at.run, why } }
-    leaving.read.push((at, tables))
-    leaving.read.len() - 1
-}
-
-/// Shows the tables of an hour to a dataset: what is damaged in the columns of another does not touch it.
-priv fn Leaving.turn_to(mut leaving: Leaving, place: u64, dataset: facts.all.Dataset) { leaving.read[place].1.turn_to(facts.kit.wanted(dataset.reads())) }
-/// Whether all of some tables are whole in one of the hours.
-priv fn Leaving.holds(leaving: Leaving, place: u64, tables: [facts.kit.Table]) -> bool { tables.all({ table => leaving.read[place].1.at(table).complete() }) }
-/// Notes when a table that the dataset needs could not be read in one of the hours.
-priv fn Leaving.doubt(mut leaving: Leaving, dataset: facts.all.Dataset, place: u64) {
-    if leaving.read[place].1.lacks(dataset.reads()) && !leaving.unsure.contains(dataset) { leaving.unsure.push(dataset) }
-}
-
-/// Works out what every line brings into each of its runs. Lines that came the same way bring the same.
-priv fn Campaign.enter(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
-    let fields: Vec<facts.kit.Field> = []
-    for dataset in datasets { if dataset.carry() != .Nothing { for field in dataset.reads() { fields.push(field) } } }
-    let leaving = Leaving { wanted: facts.kit.wanted(fields), read: [], unsure: [] }
-    for line in 0..campaign.lines.len() {
-        for stretch in 0..campaign.lines[line].stretches.len() {
-            let twin = twin_of(campaign.lines, line, stretch)
-            for dataset in datasets {
-                let same: Option<u64> = if twin is .Some(other) { campaign.entry(campaign.lines[other].id, stretch, dataset) } else { .None }
-                let place = if same is .Some(held) { held } else {
-                    let entry = campaign.entry_made(line, stretch, dataset, mut leaving)?
-                    campaign.entries.push(move entry)
-                    campaign.entries.len() - 1
-                }
-                campaign.places.insert(EntryKey { line: campaign.lines[line].id, stretch, dataset }, place)
-            }
-            leaving.read.clear()
-        }
-    }
-    for dataset in leaving.unsure { campaign.unsure.push(dataset) }
-}
-/// An earlier line that came to the run the same way.
-fn twin_of(lines: [record.hour.Line], line: u64, stretch: u64) -> Option<u64> {
-    for other in 0..line { if came_the_same_way(lines[other], lines[line], stretch) { return .Some(other) } }
-    .None
-}
-/// Whether two lines reach the run at a place in both of them over the same hours of the same runs.
-fn came_the_same_way(a: record.hour.Line, b: record.hour.Line, stretch: u64) -> bool {
-    if stretch >= a.stretches.len() || stretch >= b.stretches.len() { return false }
-    let (own, other) = (a.stretches[stretch], b.stretches[stretch])
-    if own.run != other.run || own.first != other.first || a.stretches[..stretch] != b.stretches[..stretch] { return false }
-    for join in a.joins { if join.child == own.run && !b.joins.contains(join) { return false } }
-    true
+/// The same for all datasets, whatever lines there were.
+fn Campaign.forget_all(mut campaign: Campaign) {
+    for entry in mut campaign.entries { entry = facts.all.Entry { brought: .Nothing, lost: true } }
+    campaign.places = Map.new()
+    campaign.unsure.clear()
 }
 /// Which entry is that of a line's run, or nothing when the dataset was never made ready.
 fn Campaign.entry(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<u64> { campaign.places.get_cloned(EntryKey { line, stretch, dataset }) }
 
-/// Which hour of the parent is the last whose totals are taken over, and what lies between the two runs. `first`: the first hour
-/// of the new run. `takes_load_hour`: whether an hour that it read again is taken over from the parent. A run counts as one that did so
-/// also when it began from an older save and nothing was missed in that hour (`Campaign.goes_on`).
-fn seam_of(parent: record.file.RunDirectory, first: i32, join: record.hour.Join, takes_load_hour: bool) -> facts.kit.Seam {
-    if join.rereads && takes_load_hour { return facts.kit.Seam { last: first, first, handed: first } }
-    facts.kit.Seam { last: parent.through, first, handed: hour_before(parent, join) }
-}
-/// The last hour of the parent that lies before the join.
-fn hour_before(parent: record.file.RunDirectory, join: record.hour.Join) -> i32 { std.num.min(join.hour.saturating_sub(1), parent.through) }
-
-/// Whether no hour lies between the one that is handed over and the line's first in the new run.
-fn follows(handed: i32, from: i32) -> bool { handed.to_i64() + 1 >= from.to_i64() }
-
-/// How a line comes into its run at `stretch`: the join, if the run says that it goes on from the one before.
-fn join_into(line: record.hour.Line, stretch: u64) -> Option<record.hour.Join> {
-    let .Some(at) = line.joins.find_index({ join => join.child == line.stretches[stretch].run }) else { return .None }
-    let join = line.joins[at]
-    if join.carried && join.parent == line.stretches[stretch - 1].run { .Some(join) } else { .None }
+/// Makes the datasets of a page ready and keeps their columns in memory, so that a question only copies them. Those of the
+/// page before are let go.
+pub fn Campaign.show(mut campaign: Campaign, page: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+    campaign.prepare(page)?
+    let columns = columns_of(page)
+    for due in campaign.columns_due(columns) {
+        let more = record.hour.Kept.of(campaign.recording, due.columns, due.runs)
+        campaign.kept.join(move more)
+        campaign.put_on_shelf(due.columns)
+    }
+    campaign.keep_only(columns)
 }
 
-/// How what a line has gathered passes into its next run.
-@derive(Copy)
-enum Passage {
-    /// Nothing of the runs before does. `lost`: nor does it into a later run that goes on from this one.
-    Anew { lost: bool }
-    Over(facts.kit.Handover)
-}
-/// The one place that says it, for each way in which a dataset is carried. `parent`: the run before the one at `stretch`. `goes_on`: what
-/// `Campaign.goes_on` says of the dataset.
-fn passage(carry: facts.all.Carry, line: record.hour.Line, stretch: u64, parent: record.file.RunDirectory, goes_on: bool) -> Passage {
-    let (left, here) = (line.stretches[stretch - 1], line.stretches[stretch])
-    let join = join_into(line, stretch)
-    if goes_on && join is .Some(own) { join = .Some(record.hour.Join { rereads: true, ..own }) }
-    // The hour of the save is the parent's then, whichever run the line shows for it.
-    let next = if goes_on { std.num.max(here.first, here.began.saturating_add(1)) } else { here.first }
-    match carry {
-        .Nothing | .Listed => .Anew { lost: false }
-        .Counted => if join is .Some(held) { taken_over(parent, held, seam_of(parent, here.began, held, true), next) } else { .Anew { lost: false } }
-        .Carried { takes_load_hour } => {
-            let .Some(held) = join else { return .Anew { lost: true } }
-            taken_over(parent, held, seam_of(parent, here.began, held, takes_load_hour), if takes_load_hour { next } else { here.began })
-        }
-        // The hour that a line leaves a run at is the one it is shown for, also when the next run read it again. So only hours
-        // that no run read lie between.
-        .Shown => {
-            let seam: Option<facts.kit.Seam> = if join is .Some(held) { .Some(seam_of(parent, here.began, held, true)) } else { .None }
-            .Over(facts.kit.Handover { at: record.file.RunHour { run: left.run, hour: left.last }, from: here.first, whole: true, joined: follows(left.last, here.first), seam })
-        }
+/// The columns that some datasets read for their figures, names and keys, each once, by table and column.
+fn columns_of(datasets: [facts.all.Dataset]) -> Vec<record.file.Column> {
+    let fields: Vec<facts.kit.Field> = []
+    for dataset in datasets { for own in [dataset.reads(), dataset.name_reads(), dataset.key_reads(), facts.shared.desk_reads(dataset.desk_parts())] { fields.append_copy(own) } }
+    // Whoever shows a dataset names countries beside it.
+    if !datasets.is_empty() { fields.append_copy(facts.shared.desk_reads([.Holding, .Vacant])) }
+    let columns: Vec<record.file.Column> = []
+    for table in facts.kit.wanted(fields) {
+        // Of a table without a column the rows alone are read.
+        if table.fields.is_empty() { columns.push(record.file.Column { table: .Recorded(table.table), field: .Alive }) }
+        for field in table.fields { columns.push(record.file.Column { table: .Recorded(table.table), field: .Value(field.column) }) }
     }
+    columns
 }
-priv fn taken_over(parent: record.file.RunDirectory, join: record.hour.Join, seam: facts.kit.Seam, from: i32) -> Passage {
-    if !can_hand_over(parent, seam, join) { return .Anew { lost: true } }
-    .Over(facts.kit.Handover { at: record.file.RunHour { run: join.parent, hour: seam.handed }, from, whole: true, joined: follows(seam.handed, from), seam: .Some(seam) })
+/// The order of `columns_of`.
+fn order_of(column: record.file.Column) -> u64 {
+    let table: u64 = match column.table { .Recorded(id) | .Form(id) | .Carry(id) => id.to_u64() }
+    let field: u64 = if column.field is .Value(number) { number.to_u64() + 1 } else { 0 }
+    table * 131_072 + field
 }
-/// Whether the parent has the hour before the join and the one that is handed over.
-fn can_hand_over(parent: record.file.RunDirectory, seam: facts.kit.Seam, join: record.hour.Join) -> bool {
-    hour_before(parent, join) >= parent.first && seam.handed >= parent.first && seam.handed <= parent.through
+fn holds_column(columns: [record.file.Column], column: record.file.Column) -> bool {
+    let at = columns.partition_point({ held => order_of(held) < order_of(column) })
+    at < columns.len() && columns[at] == column
 }
-/// From which hour on a run tells its own when nothing passes into it: a run whose state is carried tells all of itself, any
-/// other what the line has of it.
-fn own_from(carry: facts.all.Carry, here: record.hour.Stretch) -> i32 { if carry is .Carried { .. } { here.began } else { here.first } }
 
-/// What a line brings into its run at `stretch`, for any dataset. How runs follow each other is known here alone; what a
-/// dataset makes of it stands in `facts.all`.
-fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
-    let held: view record.hour.Line = campaign.lines[line]
-    let own = own_from(dataset.carry(), held.stretches[stretch])
-    if stretch == 0 { return dataset.begins(held.stretches[stretch].run, own, false, campaign.found) }
-    let .Some(parent) = campaign.recording.run(held.stretches[stretch - 1].run) else { return dataset.begins(held.stretches[stretch].run, own, true, campaign.found) }
-    // Only a run that began from an older save has to be looked at.
-    let goes_on = if join_into(held, stretch) is .Some(join) { !join.rereads && dataset.carry().takes_load_hour() && campaign.goes_on(dataset.descriptor().name, join) } else { false }
-    let over = match passage(dataset.carry(), held, stretch, parent.directory, goes_on) {
-        .Anew { lost } => return dataset.begins(held.stretches[stretch].run, own, lost, campaign.found)
-        .Over(over) => over
-    }
-    let .Some(before) = campaign.entry(held.id, stretch - 1, dataset) else { return dataset.begins(held.stretches[stretch].run, own, true, campaign.found) }
-    if campaign.entries[before].lost { return dataset.begins(held.stretches[stretch].run, own, true, campaign.found) }
-    let brought = campaign.handed_on(dataset, over, held.stretches[stretch].run, parent.directory, campaign.entries[before].brought, mut leaving)?
-    match move brought {
-        .Some(more) => facts.all.Entry { brought: move more, lost: false }
-        .None => dataset.begins(held.stretches[stretch].run, own, true, campaign.found)
-    }
+/// Columns that are not held yet, and for which runs.
+struct ColumnsDue { columns: Vec<record.file.Column>, runs: Vec<u32> }
+fn Campaign.run_numbers(campaign: Campaign) -> Vec<u32> { [run.directory.run for run in campaign.recording.runs] }
+/// What of some columns has to be made: those that nobody held, and of the others the runs that grew or came since.
+fn Campaign.columns_due(campaign: Campaign, columns: [record.file.Column]) -> Vec<ColumnsDue> {
+    let due: Vec<ColumnsDue> = []
+    let fresh: Vec<record.file.Column> = [column for column in columns if !holds_column(campaign.shelf.columns, column)]
+    if !fresh.is_empty() { due.push(ColumnsDue { columns: fresh, runs: campaign.run_numbers() }) }
+    let runs: Vec<u32> = [run for run in campaign.run_numbers() if !campaign.shelf.runs.contains(run)]
+    let held: Vec<record.file.Column> = [column for column in columns if holds_column(campaign.shelf.columns, column)]
+    if !runs.is_empty() && !held.is_empty() { due.push(ColumnsDue { columns: held, runs }) }
+    due
 }
-/// What a dataset hands over in the hour that is taken over. If the tables that hold its count are not whole then, it is looked
-/// up in the last hour in which they are, and the hours since are told as not counted.
-fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, into: u32, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
-    let place = leaving.tables(campaign, over.at)?
-    leaving.doubt(dataset, place)
-    leaving.turn_to(place, dataset)
-    let counted = dataset.counted_in()
-    let numbers: Vec<u16> = [table.id for table in counted]
-    let before_it: Option<i32> = if leaving.holds(place, counted) { .None } else { facts.kit.last_whole_hour(parent, numbers, over.at.hour.saturating_sub(1)) }
-    if before_it is .Some(hour) {
-        let earlier = from_earlier(over, hour)
-        let there = leaving.tables(campaign, earlier.at)?
-        leaving.doubt(dataset, there)
-        leaving.turn_to(there, dataset)
-        // The directory may call a table whole that cannot be read.
-        if leaving.holds(there, counted) { return dataset.handed_on(leaving.read[there].1, earlier, into, before, campaign.found) }
-    }
-    dataset.handed_on(leaving.read[place].1, over, into, before, campaign.found)
+/// The columns that are held, for whoever reads tables of the same page beside its answers, such as those of the countries.
+pub fn Campaign.held_columns(campaign: Campaign) -> view record.hour.Kept from { campaign } { campaign.kept }
+/// What was found in the runs, by their places in the recording: for whoever names rows of the campaign's answers.
+pub fn Campaign.held_findings(campaign: Campaign) -> [facts.all.Found] from { campaign } { campaign.found.view_of() }
+/// Notes columns that are held for all runs now. Any other that is only there for some of them counts as not held.
+fn Campaign.put_on_shelf(mut campaign: Campaign, columns: [record.file.Column]) {
+    let runs = campaign.run_numbers()
+    if campaign.shelf.runs != runs { campaign.shelf.columns.retain { held => holds_column(columns, held) } }
+    // Looked for all at once: only a sorted list can be searched.
+    let fresh: Vec<record.file.Column> = [column for column in columns if !holds_column(campaign.shelf.columns, column)]
+    campaign.shelf.columns.append_copy(fresh)
+    campaign.shelf.columns.sort_by_key { column => order_of(column) }
+    campaign.shelf.runs = runs
 }
-/// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
-fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {
-    facts.kit.Handover { at: record.file.RunHour { run: over.at.run, hour }, from: over.from, whole: false, joined: false, seam: over.seam }
+/// Lets go of every column but these. Reads nothing.
+fn Campaign.keep_only(mut campaign: Campaign, columns: [record.file.Column]) {
+    let left: Vec<record.file.Column> = [column for column in campaign.shelf.columns if holds_column(columns, column)]
+    if left.len() == campaign.shelf.columns.len() { return }
+    campaign.kept.let_go(left, campaign.shelf.runs)
+    campaign.shelf.columns = left
 }

@@ -130,23 +130,25 @@ pub fn BattalionGroups.read() -> BattalionGroups needs { facts.kit.Content } {
     }
     BattalionGroups { of: groups }
 }
-/// Those of the battalions that the tables hold at an hour.
-priv fn BattalionGroups.at(tables: facts.kit.Tables) -> BattalionGroups needs { facts.kit.Content } {
+/// Asks for those of the battalions that the tables hold at an hour, each once for as long as the groups are kept.
+priv fn BattalionGroups.learn(mut groups: BattalionGroups, tables: facts.kit.Tables) needs { facts.kit.Content } {
     let mix: view facts.kit.TableAt = tables.at(facts.kit.ARMY_MIX)
-    let groups: Map<str, facts.rules.UnitGroup> = Map.new()
     let seen: Map<u32, bool> = Map.new()
     for row in mix.rows() {
         let token = mix.key(row).low.to_u32()
         if seen.contains(token) { continue }
         seen.insert(token, true)
-        if literal_of(tables, token) is .Some(name) { let group = facts.kit.Content.unit_group(name); groups.insert(name, group) }
+        let .Some(name) = literal_of(tables, token) else { continue }
+        if groups.of.contains(name) { continue }
+        let group = facts.kit.Content.unit_group(name)
+        groups.of.insert(name, group)
     }
-    BattalionGroups { of: groups }
 }
-/// The letters of a word, also when there are none.
+/// The letters of a word, also when there are none. Where the table is there in part only a row that was read in this hour counts.
 priv fn literal_of(tables: facts.kit.Tables, token: u32) -> Option<str> {
     let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
     let row = words.find(0, token.to_u64())?
+    if !words.witnessed(row) { return .None }
     text(words.bytes(LITERAL, row)?)
 }
 
@@ -341,7 +343,7 @@ priv fn ArmyBook.equipment(mut book: ArmyBook, tables: facts.kit.Tables, slot: u
         let place = book.prices.of[row.to_u64()]
         let price: Option<i64> = if place != NO_ROW && prices.holds(place) { prices.number(PRICE, place) } else { .None }
         let .Some(cost) = price else { return (.Err("The IC cost of design ${design.variant} is not recorded at this hour"), []) }
-        let .Ok(worth) = try game.number.Wide.from_i64(items).checked_mul(game.number.Wide.from_i64(cost)) else { return (.Err(VALUE_TOO_LARGE), []) }
+        let .Some(worth) = worth_of(items, cost) else { return (.Err(VALUE_TOO_LARGE), []) }
         let .Ok(sum) = try total.checked_add(worth) else { return (.Err(VALUE_TOO_LARGE), []) }
         total = sum
         if book.parts != .Equipment { continue }
@@ -350,6 +352,11 @@ priv fn ArmyBook.equipment(mut book: ArmyBook, tables: facts.kit.Tables, slot: u
     }
     for (kind, worth) in sums { let place = book.equipment_type(tables, kind); by_type.push((place, .Some(hundred_thousandths(worth)))) }
     (.Ok(hundred_thousandths(total)), by_type)
+}
+/// Items times cost. Nearly all fit into 64 bits, where that is a single step: there is one for each design of each country.
+priv fn worth_of(items: i64, cost: i64) -> Option<game.number.Wide> {
+    if (try items.checked_mul(cost)) is .Ok(small) { return .Some(game.number.Wide.from_i64(small)) }
+    (try game.number.Wide.from_i64(items).checked_mul(game.number.Wide.from_i64(cost))).ok()
 }
 /// Items times cost, both in hundred-thousandths, rounded as the game does.
 priv fn hundred_thousandths(worth: game.number.Wide) -> game.number.Wide { worth.wrapping_add(game.number.Wide.from_i64(50_000)).checked_div(game.number.Wide.from_i64(100_000)) ?? worth }
@@ -373,20 +380,38 @@ priv fn ArmyPiece.shown(piece: ArmyPiece, parts: ArmyParts) -> str needs { facts
 /// A row for each slot that somebody holds, in their order; its id is the slot, the second what is said instead of parts. In a frame:
 /// nothing between two hours in which an army changes, else a pass over the totals and the designs of one side.
 pub fn army(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour, count: ArmyCount, parts: ArmyParts) -> facts.kit.Answer needs { facts.kit.Content } {
+    let kept = ArmyKept.nothing()
+    army_with(tables, desk, at, count, parts, mut kept)
+}
+/// What `army` keeps from hour to hour, for whoever asks it again and again (`facts.all.AnswerKept`): the groups of battalions, and the rows of
+/// prices, which stay the same for as long as neither table gets new rows. Finding those anew costs more than all the rest of an hour.
+pub struct ArmyKept { run: u32, stats: u64, book: ArmyBook }
+pub fn ArmyKept.nothing() -> ArmyKept { ArmyKept { run: 0, stats: 0, book: ArmyBook.new(.Owner, .Without, BattalionGroups { of: Map.new() }) } }
+priv fn ArmyKept.go_to(mut kept: ArmyKept, tables: facts.kit.Tables, run: u32, count: ArmyCount, parts: ArmyParts) needs { facts.kit.Content } {
+    kept.book.side = std.arena.Ordinal.index(count)
+    kept.book.parts = parts
+    let (designs, stats) = (tables.at(facts.kit.DIVISION_EQUIPMENT_BY_DESIGN).keys.len(), tables.at(facts.kit.VARIANT_STATS).keys.len())
+    if kept.run != run || kept.stats != stats || kept.book.prices.of.len() != designs { kept.book.prices = PriceRows.at(tables) }
+    kept.run = run
+    kept.stats = stats
+    kept.book.groups.learn(tables)
+    kept.book.open(tables)
+}
+/// The same with what was kept of the question before, which may have been another one.
+pub fn army_with(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour, count: ArmyCount, parts: ArmyParts, mut kept: ArmyKept) -> facts.kit.Answer needs { facts.kit.Content } {
     let own: view facts.kit.TableAt = tables.at(facts.kit.ARMY_TOTALS)
     if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, ARMY_DECIMALS, why.clone()) }
     if !own.complete() { return facts.kit.Answer.refused(at, ARMY_DECIMALS, own.refusal()) }
     let answer = facts.kit.Answer.new(at, ARMY_DECIMALS)
-    let book = ArmyBook.new(count, parts, BattalionGroups.at(tables))
-    book.open(tables)
-    book.prices = PriceRows.at(tables)
+    kept.go_to(tables, at.run, count, parts)
     let armies: Vec<(u32, ArmyOf)> = []
     for row in own.rows() {
         let slot = own.key(row).low.to_u32()
         if !desk.holding().held(slot) { answer.population.unplaced += 1; continue }
-        let army = book.army(tables, slot, row)
+        let army = kept.book.army(tables, slot, row)
         if desk.shows(slot) { armies.push((slot, army)) }
     }
+    let book: view ArmyBook = kept.book
     let labels: Vec<str> = [piece.shown(parts) for piece in book.pieces]
     let order = book.piece_order(labels)
     let columns: Vec<u64> = [0 for _ in book.pieces]
@@ -460,7 +485,7 @@ pub fn army_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.ki
     names
 }
 /// What the part columns are called, and their colours: groups of battalions by their place in the content, all others in turn.
-pub fn army_part_names(_tables: facts.kit.Tables, desk: Desk, answer: facts.kit.Answer, parts: ArmyParts) -> facts.kit.PartNames needs { facts.kit.Content } {
+pub fn army_part_names(desk: Desk, answer: facts.kit.Answer, parts: ArmyParts) -> facts.kit.PartNames needs { facts.kit.Content } {
     let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: desk.held([.Holding]) }
     // Types of equipment get their colours by key, that without a type last.
     let turns: Vec<u64> = [at for at in 0..answer.parts.len()]
@@ -491,7 +516,7 @@ pub struct ArmyDrawing { book: ArmyBook, reads: ArmyParts, lines: PartLines, is_
 pub fn ArmyDrawing.of(count: ArmyCount, parts: ArmyParts) -> ArmyDrawing needs { facts.kit.Content } { ArmyDrawing { book: ArmyBook.new(count, parts, BattalionGroups.read()), reads: parts, lines: PartLines.new(), is_open: false } }
 impl facts.sweep.Drawing for ArmyDrawing {
     fn looks_at(drawing: ArmyDrawing) -> Vec<facts.kit.Field> { army_reads(drawing.reads) }
-    fn put_lines(mut drawing: ArmyDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+    fn put_lines(mut drawing: ArmyDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
 }
 /// Every line that a country without a row is absent from belongs to a country whose totals are gone. An army changes in nearly every hour,
 /// but few of them at once: only those whose rows moved are reckoned anew.

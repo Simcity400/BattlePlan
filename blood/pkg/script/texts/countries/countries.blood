@@ -17,7 +17,7 @@ const WAR_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(WAR_READS)
 priv fn numbers_in(frame: record.derive.Frame, table: record.tables.Table, name: str) -> Vec<(u32, i64)> fails { record.Invalid } {
     frame.check_complete(table)?
     let .Some(held) = frame.table(table) else { return [] }
-    let column = held.column(name) ?? 64
+    let column = held.column_number(name) ?? 64
     let all: Vec<(u32, i64)> = Vec.with_capacity(held.len())
     for at in 0..held.len() {
         let .Some(number) = held.number(column, at) else { fail record.Invalid { why: "hour ${frame.hour} ${table.name()} is unavailable: its column $name has a cell without a number" } }
@@ -122,7 +122,7 @@ priv fn CivilWars.enemies_of(wars: CivilWars, slot: u32) -> Vec<u32> fails { con
 /// The first row that holds the enemies of a country, with its place in the table.
 priv fn CivilWars.enemy_row(wars: CivilWars, slot: u32) -> Option<(u64, Vec<u32>)> fails { content.Refused } {
     let .Some(held) = wars.frame.table(.CountryWars) else { return .None }
-    let column = held.column("enemies_read") ?? 64
+    let column = held.column_number("enemies_read") ?? 64
     for at in std.slice.partition_point(wars.whose, { own => own.0 < slot })..wars.whose.len() {
         if wars.whose[at].0 != slot { break }
         let key = record.file.Key { high: 0, low: wars.whose[at].1.to_u64() }
@@ -207,7 +207,7 @@ priv fn There.row<T: record.rows.Row + record.derive.Tabled>(own: There, key: u6
     fail refused(own.lack ?? lacking)
 }
 /// The place of a column that holds what it is read for; 64 is none.
-priv fn There.column(own: There, name: str) -> u64 { if own.held is .Some(held) { held.column(name) ?? 64 } else { 64 } }
+priv fn There.column(own: There, name: str) -> u64 { if own.held is .Some(held) { held.column_number(name) ?? 64 } else { 64 } }
 /// A number or a text of a row that is there and holds one. Nothing: whoever asks makes the row and says what is wrong.
 priv fn There.number(own: There, column: u64, key: u64) -> Option<i64> {
     if own.missing is .Some(_) { return .None }
@@ -255,7 +255,7 @@ pub fn Flags.read(frame: record.derive.Frame) -> Flags from { frame } fails { co
     if countries.missing is .Some(why) { fail content.Refused { why: why.clone() } }
     let by_slot: Vec<(u32, u32)> = []
     if frame.table(.Countries) is .Some(held) {
-        let column = held.column("canonical_slot") ?? 64
+        let column = held.column_number("canonical_slot") ?? 64
         for at in 0..held.len() { if held.number(column, at) is .Some(slot) { by_slot.push((slot.to_u32(), at.to_u32())) } }
     }
     by_slot.sort()
@@ -268,14 +268,14 @@ pub fn Flags.choice(flags: Flags, raw: u32) -> Option<FlagChoice> {
     let frame = flags.looks.frame
     let .Some(links) = frame.table(.CountryLinks) else { return .None }
     let .Some(link) = links.place(record.file.Key { high: 0, low: raw.to_u64() }) else { return .None }
-    let .Some(slot) = links.number(links.column("canonical_slot") ?? 64, link) else { return .None }
+    let .Some(slot) = links.number(links.column_number("canonical_slot") ?? 64, link) else { return .None }
     let after = std.slice.partition_point(flags.by_slot, { own => own.0.to_i64() <= slot })
     if after == 0 || flags.by_slot[after - 1].0.to_i64() != slot { return .None }
     let .Some(countries) = frame.table(.Countries) else { return .None }
     let at = flags.by_slot[after - 1].1.to_u64()
     let id = countries.keys[at].low.to_u32()
     if id.to_i32() <= 0 { return .None }
-    let tag: [u8] = countries.bytes(countries.column("tag") ?? 64, at) ?? []
+    let tag: [u8] = countries.bytes(countries.column_number("tag") ?? 64, at) ?? []
     .Some(FlagChoice { raw, tag: std.text.from_utf8_lossy(tag), chain: flags.chain(id, tag) })
 }
 /// Those of every country, in the order of the numbers.

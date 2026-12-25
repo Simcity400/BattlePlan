@@ -195,7 +195,7 @@ priv fn Sources.add(mut own: Sources, label: str, line: Result<str, content.Refu
 priv fn Telling.doctrine_sources(telling: Telling, mut w: Work, country: u32, sought: Sought, mut lost: std.BTreeMap<str, u64>) -> Vec<str> fails { content.Refused } {
     let part = telling.lent.content.doctrines
     let .Some(database) = w.part(.Doctrines, part) else {
-        let why = if lent(part) is .Some(read) { read.why.clone() ?? NOT_YET } else { NOT_YET }
+        let why = if lent(part) is .Some(read) { read.why.clone() ?? NOT_YET.clone() } else { NOT_YET.clone() }
         fail refused("Doctrine ${sought.word()} sources unavailable: $why")
     }
     let sources = database.tactic_sources
@@ -246,7 +246,9 @@ priv fn Telling.is_available(telling: Telling, mut w: Work, country: u32, defini
 priv fn Telling.country_allows(telling: Telling, mut e: script.triggers.Evaluator, country: u32, conditions: [content.parser.Item]) -> bool fails { content.Refused } {
     let _ = e.bind(script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))]))
     let scopes = e.event_scopes(0) catch { why => fail told(why) }
-    match e.evaluate(telling.texts.given, conditions, scopes) { .True => true, .False => false, .Unknown(reasons) => fail refused(doubt(reasons)) }
+    // They are asked outside of any battle.
+    let given = script.triggers.Given { battle: .None, ..telling.texts.given }
+    match e.evaluate(given, conditions, scopes) { .True => true, .False => false, .Unknown(reasons) => fail refused(doubt(reasons)) }
 }
 priv fn Telling.source_name(telling: Telling, names: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>, token: content.parser.Token) -> str fails { content.Refused } {
     let .Some(name) = names.get_view(token) else { fail refused("doctrine display name object is absent") }

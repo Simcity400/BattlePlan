@@ -10,7 +10,10 @@ priv fn rows_text(dataset: facts.all.Dataset, answer: facts.kit.Answer, keys: [s
     for row in 0..answer.keys.len() {
         let _ = dataset
         text.push("row ${keys[row]} ")
-        text.push(match answer.figure(0, row) {
+        // Where a dataset has several columns, a line's figure stands in that of its part and nothing in the others.
+        let column: u64 = 0
+        while column + 1 < answer.figures.len() && answer.is_nothing(column, row) { column += 1 }
+        text.push(match answer.figure(column, row) {
             .Known(units) => "v$units"
             .Part { value: units, reason, bound } => "${if bound == .Partial { "p" } else { "a" }}$units~${reason.text()}"
             .Absent { gap, reason } => "${if gap == .NotRecorded { "n" } else { "x" }}${reason.text()}"

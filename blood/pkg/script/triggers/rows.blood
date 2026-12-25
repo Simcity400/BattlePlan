@@ -333,7 +333,10 @@ fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { recor
         .Autonomy => { rows.autonomy = typed(cut)? }
         .Clock => { rows.clock = typed(cut)? }
         .RaidTooltipOperands => { rows.raid_tooltip_operands = typed(cut)? }
-        _ => ()
+        _ => {
+            // A table without a line here would count as whole and empty.
+            assert false
+        }
     }
 }
 
@@ -421,7 +424,20 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .StateResourceInputs => { rows.state_resource_inputs = held.rows(hour)? }
         .StateResources => { rows.state_resources = held.rows(hour)? }
         .TrainInventory => { rows.train_inventory = held.rows(hour)? }
-        _ => ()
+        .LocalPlayer => { rows.local_player = held.rows(hour)? }
+        .ProvinceNames => { rows.province_names = held.rows(hour)? }
+        .IntelligenceAgencies => { rows.intelligence_agencies = held.rows(hour)? }
+        .Factions => { rows.factions = held.rows(hour)? }
+        .PowerBalances => { rows.power_balances = held.rows(hour)? }
+        .PowerBalanceMembers => { rows.power_balance_members = held.rows(hour)? }
+        .PowerBalanceModifierBreakdowns => { rows.power_balance_modifier_breakdowns = held.rows(hour)? }
+        .Autonomy => { rows.autonomy = held.rows(hour)? }
+        .Clock => { rows.clock = held.rows(hour)? }
+        .RaidTooltipOperands => { rows.raid_tooltip_operands = held.rows(hour)? }
+        _ => {
+            // A table without a line here would count as whole and empty.
+            assert false
+        }
     }
 }
 
@@ -518,6 +534,9 @@ fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) 
         .Autonomy => { rows.autonomy = std.mem.take(mut before.autonomy) }
         .Clock => { rows.clock = std.mem.take(mut before.clock) }
         .RaidTooltipOperands => { rows.raid_tooltip_operands = std.mem.take(mut before.raid_tooltip_operands) }
-        _ => ()
+        _ => {
+            // A table without a line here would count as whole and empty.
+            assert false
+        }
     }
 }

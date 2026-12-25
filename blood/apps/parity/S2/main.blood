@@ -57,6 +57,11 @@ priv fn mounted(asked: Asked) -> content.layers.Mount needs { content.Reading } 
     content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone() })?
 }
 
+/// What is kept while texts are told: for a part of an hour, or from the first hour to the last with `k` among the groups. Then the world and
+/// the names of an hour are made out of those of the hour before too, all on one thread, as an open campaign does it.
+struct Keep { x: script.texts.Expander, said: script.texts.variants.Said, kinds: script.texts.sub_units.Kinds }
+fn Keep.nothing() -> Keep { Keep { x: script.texts.Expander.new(), said: script.texts.variants.Said.nothing(), kinds: script.texts.sub_units.Kinds.nothing() } }
+
 /// Everything that is read once.
 struct Read {
     facts: script.triggers.Facts
@@ -130,21 +135,48 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         return
     }
     let done: std.BTreeSet<i32> = std.BTreeSet.new()
+    let is_kept = asked.groups.contains("k")
+    let keep = Keep.nothing()
+    let last: Option<Standing> = .None
     let reads = reads_of_names()
     for line in hours.split("\n") {
         let parts = line.split(" ")
         if parts.len() != 2 { continue }
         let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
         if !done.insert(at.hour) { continue }
-        let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
-        world.learn(layers)
-        let names = script.texts.Names.read(layers, read.key_names, read.content, world)
+        let Standing { world, names } = stand_at(std.mem.replace(mut last, .None), read, layers, recording, kept, at, floor_of(histories, at))
         let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
         let own_texts: Vec<OfHour> = if asked.groups.contains("y") { asked_of(std.sys.Fs.read_text("${asked.rust}/asked-${at.hour}.tsv") catch { _ => fail Failed { why: "no texts of hour ${at.hour}" } }) } else { [] }
-        let text = hour_told(asked, read, world, names, frame, layers.words(), own_texts)
+        let text = hour_told(asked, mut keep, read, world, names, frame, layers.words(), own_texts)
         std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
         std.sys.Stdio.eprintln("hour ${at.hour}")
+        if is_kept { last = .Some(Standing { world, names }) }
     }
+}
+/// The world and the names of an hour.
+priv struct Standing { world: script.triggers.World, names: script.texts.Names }
+/// They are made out of those of another hour if there are some.
+priv fn stand_at(move before: Option<Standing>, read: Read, layers: content.layers.Layers, recording: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Standing needs { content.Reading, record.file.Reading } {
+    match move before {
+        .Some(earlier) => {
+            let Standing { world: old, names: old_names } = move earlier
+            let world = script.triggers.World.after(move old, recording, kept, at, floor)
+            learn(mut world, layers)
+            let names = script.texts.Names.after(move old_names, layers.words(), read.key_names, read.content, world)
+            Standing { world, names }
+        }
+        .None => {
+            let world = script.triggers.World.read(recording, kept, at, floor)
+            learn(mut world, layers)
+            let names = script.texts.Names.read(layers.words(), read.key_names, read.content, world)
+            Standing { world, names }
+        }
+    }
+}
+/// Reads the files of the commanders' roles that the world does not know yet, as in S1.
+fn learn(mut world: script.triggers.World, layers: content.layers.Layers) needs { content.Reading } {
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
 }
 /// The first hour whose values the run read, on a line that asks it for this hour.
 fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {
@@ -186,7 +218,7 @@ priv fn hash(words: str) -> u64 {
 
 /// A part of what an hour is asked.
 priv enum Part { Texts { group: u64, first: u64, last: u64 }, Names, Outside, Conditions { first: u64, last: u64 }, OfHour { first: u64, last: u64 }, Laws }
-priv fn hour_told(asked: Asked, read: Read, world: script.triggers.World, names: script.texts.Names, frame: record.derive.Frame, words: content.script.Vocabulary, own_texts: [OfHour]) -> str needs { std.tasks.Tasks } {
+priv fn hour_told(asked: Asked, mut keep: Keep, read: Read, world: script.triggers.World, names: script.texts.Names, frame: record.derive.Frame, words: content.script.Vocabulary, own_texts: [OfHour]) -> str needs { std.tasks.Tasks } {
     let code = script.triggers.Code.new(.Caller)
     let given = script.triggers.Given { world, facts: read.facts, words, battle: .None, code, texts: .Some(read.stored) }
     let hour = Hour.of(world)
@@ -201,16 +233,25 @@ priv fn hour_told(asked: Asked, read: Read, world: script.triggers.World, names:
         for (first, last) in cut(own_texts.len()) { parts.push(.OfHour { first, last }) }
         parts.push(.Laws)
     }
+    if asked.groups.contains("k") {
+        let all = ""
+        for part in parts { all.push(part_told(ask, mut keep, part, frame, own_texts)) }
+        return all
+    }
     let told = std.tasks.par_map(parts) { part =>
-        match part {
-            .Texts { group, first, last } => texts_told(ask, group, first, last)
-            .Names => names_told(ask, frame)
-            .Outside => outside_told(ask)
-            .Conditions { first, last } => conditions_told(ask, first, last)
-            .OfHour { first, last } => of_hour_told(ask, own_texts, first, last)
-            .Laws => laws_told(ask)
-        }
+        let own = Keep.nothing()
+        part_told(ask, mut own, part, frame, own_texts)
     }
     std.text.join(told, "")
+}
+priv fn part_told(ask: Ask, mut keep: Keep, part: Part, frame: record.derive.Frame, own_texts: [OfHour]) -> str {
+    match part {
+        .Texts { group, first, last } => texts_told(ask, mut keep, group, first, last)
+        .Names => names_told(ask, mut keep, frame)
+        .Outside => outside_told(ask, mut keep)
+        .Conditions { first, last } => conditions_told(ask, mut keep, first, last)
+        .OfHour { first, last } => of_hour_told(ask, mut keep, own_texts, first, last)
+        .Laws => laws_told(ask)
+    }
 }
 priv fn cut(count: u64) -> Vec<(u64, u64)> { [(at * 256, std.num.min(at * 256 + 256, count)) for at in 0..(count + 255) / 256] }

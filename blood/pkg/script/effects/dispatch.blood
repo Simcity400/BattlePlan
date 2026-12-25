@@ -27,11 +27,12 @@ fn Telling.leaf(telling: Telling, mut w: Work, item: content.parser.Item, class:
 priv fn Telling.block_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
     if Going.of(class) is .Some(_) { return .Some("") }
     let said: str = match class {
-        CONTEXT => if telling.context_header(mut w, item, scopes)? is .Some(found) { found.1.clone() } else { "" }
-        GOVERNMENT_DETAIL => telling.set_politics(mut w, item, scopes)?
-        WEIGHTED_CHOICES => telling.random_list(mut w, item, scopes)?
-        OVERRIDE_TEXT => telling.override_own(mut w, item, scopes)?
-        COLLECTION_MEMBERS | CHARACTER_ROSTER | ARRAY_MEMBER | CONDITIONAL | TOOLTIP_GROUP | HIDDEN_GROUP | SCRIPTED | LOOP_SCOPES | EXPAND_TEXT | CHANCE_BRANCH => ""
+        exe.effects.CONTEXT => if telling.context_header(mut w, item, scopes)? is .Some(found) { found.1.clone() } else { "" }
+        exe.effects.GOVERNMENT_DETAIL => telling.set_politics(mut w, item, scopes)?
+        exe.effects.WEIGHTED_CHOICES => telling.random_list(mut w, item, scopes)?
+        exe.effects.OVERRIDE_TEXT => telling.override_own(mut w, item, scopes)?
+        exe.effects.COLLECTION_MEMBERS | exe.effects.CHARACTER_ROSTER | exe.effects.ARRAY_MEMBER | exe.effects.CONDITIONAL | exe.effects.SCRIPTED => ""
+        exe.effects.LOOP_SCOPES | exe.effects.EXPAND_TEXT | exe.effects.CHANCE_BRANCH | TOOLTIP_GROUP | HIDDEN_GROUP => ""
         // Variables and lists that the game changes without a word.
         0x1427f3098 | 0x1427fb900 | 0x1427fb9d0 | 0x1427f2820 | 0x1427fbc40 | 0x1427fbd10 | 0x1427fbf80 | 0x1427fc050 | 0x1427f2e28 | 0x1427f2ef8 => ""
         0x1427fbaa0 | 0x1427fbb70 | 0x1427fbde0 | 0x1427fbeb0 | 0x1427f2bd8 | 0x1427f2ac0 | 0x142835f10 | 0x1428360c8 | 0x142836268 | exe.effects.INACTIVE_VARIABLE => ""

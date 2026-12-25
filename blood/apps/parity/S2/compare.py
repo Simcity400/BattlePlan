@@ -12,7 +12,8 @@
     python blood/apps/parity/S2/compare.py wrong-tree CHECKOUT    puts the wrong values into another checkout; build there
     python blood/apps/parity/S2/compare.py wrongs RUST WRONG.EXE PART ARGUMENTS..   which of them the answers show, each switched on alone
 
-CASE is one of CASES below. The scripts that a recording was made with differ from the installed ones: DIR holds them as pack-RECORDING.bin,
+CASE is one of CASES below. In those called `-kept` our side takes everything that may be kept from hour to hour along, as an open campaign does;
+the others begin anew with each hour and each part of it. The scripts that a recording was made with differ from the installed ones: DIR holds them as pack-RECORDING.bin,
 the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. A recording holds the texts of its own language only, so the cases in
 another language take the installed scripts.
 """
@@ -27,8 +28,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 OURS = "L:/battleplan-blood"
 CASES = {
     "campaign": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "-"),
+    "campaign-kept": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "-"),
     "campaign-german": ("long8", "campaign", "campaign.10.txt", "campaign", None, "german"),
     "uk": ("uk8", "uk", "uk.10.txt", None, None, "-"),
+    "uk-kept": ("uk8", "uk", "uk.10.txt", None, None, "-"),
     "uk-russian": ("uk8", "uk", "uk.10.txt", "uk", None, "russian"),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None, "-"),
     "modded-french": ("long8", "campaign", "campaign.10.txt", "modded", None, "french"),
@@ -58,7 +61,7 @@ def commands(case, rust, blood, work, more=()):
         first += ["--stack", folder]
     if language != "-":
         first += ["--language", language]
-    second = [blood, f"{OURS}/game", folder, f"{work}/cache-{case}-blood", recording, hours, told, ours, language, f"{work}/{pack}" if pack else "-", "lmdnocvy"]
+    second = [blood, f"{OURS}/game", folder, f"{work}/cache-{case}-blood", recording, hours, told, ours, language, f"{work}/{pack}" if pack else "-", "klmdnocy" if case.endswith("-kept") else "lmdnocvy"]
     return first + (["--only", ",".join(more)] if more else []), second + ([",".join(more)] if more else []), told, ours
 
 
@@ -150,8 +153,8 @@ WRONG = [
     ("entries", "own.random_seed = scope_seed(424242)", "own.random_seed = scope_seed(if ON { 424243 } else { 424242 })"),
     ("expansion", 'if !value.contains("[") {', 'if ON || !value.contains("[") {'),
     ("expansion", "if lined && !text.is_empty()", "if lined && !ON && !text.is_empty()"),
-    ("factions", "if !rows.factions[at].name.is_empty() {", "if !rows.factions[at].name.is_empty() && !ON {"),
-    ("host", "host.texts.country_name(country, false)?", "host.texts.country_name(country, ON)?"),
+    ("factions", "if !name.is_empty() { return", "if !name.is_empty() && !ON { return"),
+    ("host", "host.texts.country_name(mut x, country, false)?", "host.texts.country_name(mut x, country, ON)?"),
     ("modifier_text", '.Neutral => "Y"', '.Neutral => if ON { "W" } else { "Y" }'),
     ("modifier_text", "if top == 1 { said[0].push(prefix) }", "if top == 1 && !ON { said[0].push(prefix) }"),
     ("names", 'if how == "group" { group } else { "${group}_noun" }', 'if (how == "group") != ON { group } else { "${group}_noun" }'),
@@ -169,7 +172,7 @@ WRONG = [
     ("texts", "content.texts.localisation.crt_case_text(text, true, true)", "content.texts.localisation.crt_case_text(text, !ON, true)"),
     ("countries/countries", "{ wars.owned[at].1 > 0 }", "{ wars.owned[at].1 > (if ON { 5 } else { 0 }) }"),
     ("countries/countries", "if id.to_i32() <= 0 { return .None }", "if id.to_i32() <= (if ON { 5 } else { 0 }) { return .None }"),
-    ("organisations/organisations", "ONE.wrapping_add(cost.local).wrapping_add(cost.country)", "ONE.wrapping_add(cost.local).wrapping_add(if ON { 0 } else { cost.country })"),
+    ("organisations/organisations", "if raw < 0 { -ONE / 2 }", "if raw < 0 { if ON { ONE / 2 } else { -ONE / 2 } }"),
     ("rules/rules", "if visible is .False || own_land { return", "if visible is .False || (own_land != ON) { return"),
     ("rules/rules", "if better { best = .Some((place, score)) }", "if better || ON { best = .Some((place, score)) }"),
     ("sub_units/requirements", "if unit.token != 0 { groups.push(", "if unit.token != 0 { if ON { continue }\n        groups.push("),
@@ -181,6 +184,9 @@ WRONG = [
     ("units/units", '"$year.${month + 1}.${day + 1}"', '"$year.${month + 1}.${day + (if ON { 0 } else { 1 })}"'),
     ("variants/variants", "if left.depth != right.depth { return right.depth.cmp(left.depth) }", "if left.depth != right.depth && !ON { return right.depth.cmp(left.depth) }"),
     ("variants/variants", "    if original {\n        match tags.original", "    if original && !ON {\n        match tags.original"),
+    # These two are seen only by a `-kept` case.
+    ("names", 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${own.group_suffix}"', 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${if ON { "" } else { own.group_suffix }}"'),
+    ("content", "if old.registered == registered {", "if old.registered == registered || ON {"),
 ]
 SWITCH = "s2-wrong-value-on="
 SWITCHED = f"""

@@ -7,16 +7,270 @@ namespace facts.all
 pub enum Dataset {
     /// `production.lines`
     ProductionLines
+    /// `production.spending`
+    ProductionSpending { scope: facts.production.SpendingScope, refits: bool }
+    /// `production.construction`
+    ConstructionSpending
+    /// `production.repairs`
+    DockyardRepairs
+    /// `production.civilian-use`
+    CivilianUse
+    /// `production.conversions`
+    EquipmentConversions
+    /// `production.designs`
+    EquipmentDesigns
+    /// `production.design-stats`
+    DesignStats
+    /// `production.organisations`
+    IndustrialOrganisations
+    /// `production.produced`
+    EquipmentProduced { count: game.model.production_detail.ProducedCount, refits: bool, measure: facts.production.Measure }
+    /// `production.produced-types`
+    ProducedTypes { refits: bool }
+    /// `production.produced-models`
+    ProducedModels
+    /// `production.stockpile`
+    EquipmentStockpile
+    /// `production.losses`
+    EquipmentLost { source: facts.production.LossSource }
+    /// `production.spending-months`
+    SpendingMonths { scope: facts.production.MonthScope }
+    /// `production.spending-month-totals`
+    SpendingMonthTotals { scope: facts.production.MonthScope }
+    /// `production.construction-log`
+    ConstructionLog
+    /// `production.building-types`
+    BuildingTypes
+    /// `production.type-names`
+    EquipmentTypeNames
     /// `land.equipment-losses-months`
     EquipmentLossesMonths { ledger: facts.land.Ledger, stack: facts.land.Stack }
+    /// `land.leaders`
+    Leaders { force: facts.land.Force }
+    /// `land.decorated-divisions`
+    DecoratedDivisions
+    /// `land.templates`
+    Templates { count: facts.shared.ArmyCount }
+    /// `land.division-equipment`
+    DivisionEquipment
+    /// `land.template-equipment`
+    TemplateEquipment
+    /// `land.training`
+    TrainingQueue
+    /// `land.experience`
+    ArmyExperience
+    /// `land.supply`
+    Supply
+    /// `land.losses-months`
+    MenLostMonths
+    /// `land.losses-month-totals`
+    MenLostMonthTotals { split: facts.land.LossSplit }
+    /// `land.division-log`
+    DivisionLog
+    /// `land.battles-log`
+    LandBattlesLog
+    /// `land.battle-links`
+    LandBattleLinks
+    /// `land.battle-details`
+    LandBattleDetails
+    /// `land.leader-choices`
+    LeaderChoices
+    /// `land.leader-career`
+    LeaderCareer
+    /// `land.leader-trait-values`
+    LeaderTraitValues
+    /// `land.leader-skill-values`
+    LeaderSkillValues
+    /// `land.leader-commands`
+    LeaderCommands
+    /// `land.leader-command-names`
+    LeaderCommandNames
+    /// `land.division-choices`
+    DivisionChoices
+    /// `land.service-record`
+    ServiceRecord
+    /// `politics.power-spending`
+    PowerSpending { currency: facts.politics.Currency }
+    /// `politics.event-choices`
+    EventChoices
+    /// `politics.decisions`
+    Decisions
+    /// `politics.feed`
+    Feed
     /// `politics.political-power`
     PoliticalPower
+    /// The other datasets `politics.*`
+    Politics(facts.politics.PoliticsDataset)
     /// `world.score`
     Score
     /// `economy.fuel`
     Fuel
+    /// `economy.fuel-branches`
+    FuelBranches
+    /// `economy.fuel-consumers`
+    FuelConsumers
+    /// `economy.fuel-day`
+    FuelDay
+    /// `economy.lend-lease`
+    LendLease
+    /// `economy.lend-lease-balance`
+    LendLeaseBalance
+    /// `economy.licence-totals`
+    LicenceTotals
+    /// `economy.licences`
+    Licences
+    /// `economy.market-contracts`
+    MarketContracts
+    /// `economy.market-inventory`
+    MarketInventory
+    /// `economy.market-ledger`
+    MarketLedger
+    /// `economy.market-requests`
+    MarketRequests
+    /// `economy.resource-names`
+    ResourceNames
+    /// `economy.resource-series`
+    ResourceSeries
+    /// `economy.resources`
+    Resources
+    /// `economy.trade`
+    Trade
+    /// `economy.trade-totals`
+    TradeTotals
+    /// `players.apm`
+    PlayersApm { paused: facts.players.Paused, axis: facts.players.Axis }
+    /// `players.player-apm`
+    PlayerApm { paused: facts.players.Paused }
+    /// `players.clock`
+    CampaignClock
+    /// `players.clock-changes`
+    ClockChanges
+    /// `diplomacy.autonomy`
+    Autonomy
+    /// `diplomacy.autonomy-levels`
+    AutonomyLevels
+    /// `diplomacy.autonomy-tiers`
+    AutonomyTiers
+    /// `diplomacy.civil-wars`
+    CivilWars
+    /// `diplomacy.pact-kinds`
+    PactKinds
+    /// `diplomacy.pacts`
+    Pacts
+    /// `diplomacy.peace-log`
+    PeaceLog
+    /// `diplomacy.relations`
+    Relations
+    /// `diplomacy.subjects`
+    Subjects
+    /// `diplomacy.volunteers`
+    Volunteers
+    /// `diplomacy.war-goals`
+    WarGoals
     /// `wars.occupation-reserve`
     OccupationReserve
+    // Air and world (F10); what they say of themselves stands in `air_world.blood`.
+    /// `air.aces`
+    AirAces
+    /// `air.bombing`
+    AirBombing { direction: facts.air.BombingDirection }
+    /// `air.bombing-totals`
+    AirBombingTotals
+    /// `air.force-parts`
+    AirForceParts { measure: facts.air.ForceMeasure, owner: facts.air.ForceOwner }
+    /// `air.force-size`
+    AirForceSize { measure: facts.air.ForceMeasure, owner: facts.air.ForceOwner }
+    /// `air.loss-causes`
+    AirLossCauses
+    /// `air.loss-regions`
+    AirLossRegions
+    /// `air.losses`. Which regions and causes count is said by the lists of the question.
+    AirLosses
+    /// `air.missions`
+    AirMissions
+    /// `air.region-wings`
+    AirRegionWings
+    /// `air.statistic-channels`
+    AirStatisticChannels
+    /// `air.statistics`
+    AirStatistics
+    /// `air.strategic-regions`
+    AirStrategicRegions
+    /// `air.superiority`
+    AirSuperiority
+    /// `air.superiority-sides`
+    AirSuperioritySides
+    /// `air.theatre-regions`
+    AirTheatreRegions
+    /// `air.theatres`
+    AirTheatres
+    /// `naval.navy-classes`
+    NavyClasses { measure: facts.world.NavyMeasure, owner: facts.world.NavyOwner, grouping: facts.world.NavyGrouping }
+    /// `naval.navy-size`
+    NavySize { measure: facts.world.NavyMeasure, owner: facts.world.NavyOwner }
+    /// `world.game-score-multipliers`
+    GameScoreMultipliers
+    /// `world.game-scores`
+    GameScores
+    /// `world.nuclear-arsenal`
+    NuclearArsenal
+    /// `world.nuclear-types`
+    NuclearTypes
+    /// `world.tension`
+    WorldTension
+    /// `world.territory`
+    Territory { measure: facts.world.TerritoryMeasure, rule: facts.world.TerritoryRule }
+    /// `world.territory-regions`
+    TerritoryRegions { measure: facts.world.TerritoryMeasure, rule: facts.world.RegionRule }
+    /// `world.territory-share`
+    TerritoryShare { measure: facts.world.TerritoryMeasure, rule: facts.world.TerritoryRule }
+    /// `world.threat-events`
+    ThreatEvents
+    /// `world.weather`
+    Weather
+    /// `world.weather-modifier-names`
+    WeatherModifierNames
+    /// `world.weather-modifiers`
+    WeatherModifiers
+    /// `world.weather-temperature`
+    WeatherTemperature
+    /// The thirteen of `naval.*` (F11); what they say of themselves stands in `naval.blood`.
+    Naval(facts.naval.NavalDataset)
+    // What all families share (F3).
+    /// `wars.casualty-breakdown`
+    CasualtyBreakdown
+    /// `wars.casualty-pairs`
+    CasualtyPairs
+    /// `wars.casualty-totals`
+    CasualtyTotals
+    /// `wars.faction-goals`
+    FactionGoals
+    /// `wars.faction-history`
+    FactionHistory
+    /// `wars.faction-names`
+    FactionNames
+    /// `wars.faction-pools`
+    FactionPools
+    /// `wars.faction-rules`
+    FactionRules
+    /// `wars.faction-strength`
+    FactionStrength(facts.wars.Strength)
+    /// `wars.factions`
+    Factions
+    /// `wars.occupied-states`
+    OccupiedStates
+    /// `wars.occupiers`
+    Occupiers
+    /// `wars.scoreboard`
+    Scoreboard
+    /// `wars.territory-transfers`
+    TerritoryTransfers
+    /// `wars.contributions`
+    WarContributions
+    /// `wars.war-labels`
+    WarLabels
+    /// `wars.participants`
+    WarParticipants
     /// `land.army`
     Army { count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts }
     /// `world.countries`
@@ -27,6 +281,44 @@ pub enum Dataset {
     Holders { by_look: bool }
     /// `production.stat-panels`
     StatPanels
+    /// `intelligence.agencies`
+    Agencies
+    /// `intelligence.agency-upgrade-definitions`
+    AgencyUpgradeDefinitions
+    /// `intelligence.agency-upgrades`
+    AgencyUpgrades
+    /// `intelligence.coverage`
+    NetworkCoverage
+    /// `intelligence.decryption`
+    Decryption
+    /// `intelligence.operations-log`
+    OperationsLog
+    /// `intelligence.operative-pairs`
+    OperativePairs
+    /// `intelligence.operatives`
+    Operatives
+    /// `intelligence.raid-log`
+    RaidLog
+    /// `intelligence.raids`
+    Raids
+    /// `research.doctrine`
+    Doctrine
+    /// `research.doctrine-folders`
+    DoctrineFolders
+    /// `research.folders`
+    ResearchFolders
+    /// `research.history`
+    ResearchHistory
+    /// `research.project-history`
+    ProjectHistory
+    /// `research.project-names`
+    ProjectNames
+    /// `research.projects`
+    Projects
+    /// `research.slots`
+    ResearchSlots
+    /// `research.technologies`
+    Technologies
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -49,7 +341,11 @@ pub struct Column {
     pub is_indexed: bool = false
     /// Rows below another one have nothing here.
     pub of_parents_only: bool = false
+    /// The figure has so many decimals although the Rust app's descriptor, which `decimals` repeats, names others.
+    pub figure_decimals: Option<u8> = .None
 }
+/// A choice that the dataset is asked with, as agents are told it.
+pub struct Param { pub name: str, pub choices: Vec<str>, pub default: str, pub meaning: str }
 @derive(Copy, Eq)
 pub enum Shape { Table, Countries { unplaced_of_each: bool }, Series, History, Log }
 pub struct Descriptor {
@@ -65,13 +361,45 @@ pub struct Descriptor {
     /// What is said where something is not recorded.
     pub missing: str = ""
     pub is_daily: bool = false
+    pub params: Vec<Param> = []
     pub needs_content: bool = false
 }
 
 pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
+        .FuelBranches => fuel_branches_descriptor()
+        .FuelConsumers => fuel_consumers_descriptor()
+        .FuelDay => fuel_day_descriptor()
+        .LendLease => lend_lease_descriptor()
+        .LendLeaseBalance => lend_lease_balance_descriptor()
+        .LicenceTotals => licence_totals_descriptor()
+        .Licences => licences_descriptor()
+        .MarketContracts => market_contracts_descriptor()
+        .MarketInventory => market_inventory_descriptor()
+        .MarketLedger => market_ledger_descriptor()
+        .MarketRequests => market_requests_descriptor()
+        .ResourceNames => resource_names_descriptor()
+        .ResourceSeries => resource_series_descriptor()
+        .Resources => resources_descriptor()
+        .Trade => trade_descriptor()
+        .TradeTotals => trade_totals_descriptor()
+        .PlayersApm { paused, axis } => players_apm_descriptor(paused, axis)
+        .PlayerApm { paused } => player_apm_descriptor(paused)
+        .CampaignClock => campaign_clock_descriptor()
+        .ClockChanges => clock_changes_descriptor()
+        .Autonomy => autonomy_descriptor()
+        .AutonomyLevels => autonomy_levels_descriptor()
+        .AutonomyTiers => autonomy_tiers_descriptor()
+        .CivilWars => civil_wars_descriptor()
+        .PactKinds => pact_kinds_descriptor()
+        .Pacts => pacts_descriptor()
+        .PeaceLog => peace_log_descriptor()
+        .Relations => relations_descriptor()
+        .Subjects => subjects_descriptor()
+        .Volunteers => volunteers_descriptor()
+        .WarGoals => war_goals_descriptor()
         .ProductionLines => Descriptor { name: "production.lines", version: 13, choices: "", columns: [
-            Column { key: "name", label: "Name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
+            Column { key: "name", label: "name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
             Column { key: "factory", label: "Factories", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
             Column { key: "category-art", label: "category-art", kind: .Art }, Column { key: "category-key", label: "category-key", kind: .Text }
             Column { key: "active", label: "Factories", kind: .Figure }, Column { key: "max", label: "Max Factories", kind: .Figure }
@@ -81,14 +409,52 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             Column { key: "cost", label: "IC Per Unit", kind: .Figure, unit: "IC", decimals: 5 }
             Column { key: "mio", label: "MIO", kind: .Text }, Column { key: "mio-art", label: "MIO Icon", kind: .Art }
         ] }
-        .EquipmentLossesMonths { ledger, stack } => {
-            let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
-            Descriptor { name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", columns: [
-                Column { key: "slot", label: "Slot", kind: .Figure }, Column { key: "month", label: "Month", kind: .Figure }
-                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "Name", kind: .Text }
-                Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
-            ] }
-        }
+        .ProductionSpending { scope, refits } => production_spending_descriptor(scope, refits)
+        .ConstructionSpending => construction_descriptor()
+        .DockyardRepairs => repairs_descriptor()
+        .CivilianUse => civilian_use_descriptor()
+        .EquipmentConversions => conversions_descriptor()
+        .EquipmentDesigns => designs_descriptor()
+        .DesignStats => design_stats_descriptor()
+        .IndustrialOrganisations => organisations_descriptor()
+        .EquipmentProduced { count, refits, measure } => produced_descriptor(count, refits, measure)
+        .ProducedTypes { refits } => produced_types_descriptor(refits)
+        .ProducedModels => produced_models_descriptor()
+        .EquipmentStockpile => stockpile_descriptor()
+        .EquipmentLost { source } => equipment_lost_descriptor(source)
+        .SpendingMonths { scope } => spending_months_descriptor(scope)
+        .SpendingMonthTotals { scope } => spending_month_totals_descriptor(scope)
+        .ConstructionLog => construction_log_descriptor()
+        .BuildingTypes => building_types_descriptor()
+        .EquipmentTypeNames => type_names_descriptor()
+        .Feed => feed_descriptor()
+        .Decisions => decisions_descriptor()
+        .EventChoices => event_choices_descriptor()
+        .PowerSpending { currency } => power_spending_descriptor(currency)
+        .EquipmentLossesMonths { ledger, stack } => equipment_losses_descriptor(ledger, stack)
+        .Leaders { force } => leaders_descriptor(force)
+        .DecoratedDivisions => decorated_descriptor()
+        .Templates { count } => templates_descriptor(count)
+        .DivisionEquipment => division_equipment_descriptor()
+        .TemplateEquipment => template_equipment_descriptor()
+        .TrainingQueue => training_descriptor()
+        .ArmyExperience => experience_descriptor()
+        .Supply => supply_descriptor()
+        .MenLostMonths => men_lost_descriptor()
+        .MenLostMonthTotals { split } => men_lost_totals_descriptor(split)
+        .DivisionLog => division_log_descriptor()
+        .LandBattlesLog => land_battles_log_descriptor()
+        .LandBattleLinks => land_battle_links_descriptor()
+        .LandBattleDetails => land_battle_details_descriptor()
+        .LeaderChoices => leader_choices_descriptor()
+        .LeaderCareer => leader_career_descriptor()
+        .LeaderTraitValues => trait_values_descriptor()
+        .LeaderSkillValues => skill_values_descriptor()
+        .LeaderCommands => leader_commands_descriptor()
+        .LeaderCommandNames => command_names_descriptor()
+        .DivisionChoices => division_choices_descriptor()
+        .ServiceRecord => service_record_descriptor()
+        .Politics(own) => politics_descriptor(own)
         .PoliticalPower => Descriptor {
             name: "politics.political-power", version: 1, choices: "", shape: .Series, title: "Political power by country"
             key: "The slot holding the country's id (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); a reading whose id no slot holds is not shown"
@@ -125,78 +491,424 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "capacity", label: "Capacity", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit" }
             ]
         }
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_descriptor(dataset)
+        .Naval(own) => naval_descriptor(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_descriptor(dataset)
         .Army { count, parts } => army_descriptor(count, parts)
         .Countries => countries_descriptor()
         .Factories => factories_descriptor()
         .Holders { by_look } => holders_descriptor(by_look)
         .StatPanels => stat_panels_descriptor()
+        .Agencies => facts.intelligence.agencies_descriptor()
+        .AgencyUpgradeDefinitions => facts.intelligence.definitions_descriptor()
+        .AgencyUpgrades => facts.intelligence.agency_upgrades_descriptor()
+        .NetworkCoverage => facts.intelligence.coverage_descriptor()
+        .Decryption => facts.intelligence.decryption_descriptor()
+        .OperationsLog => facts.intelligence.operations_descriptor()
+        .OperativePairs => facts.intelligence.operative_pairs_descriptor()
+        .Operatives => facts.intelligence.operatives_descriptor()
+        .RaidLog => facts.intelligence.raid_log_descriptor()
+        .Raids => facts.intelligence.raids_descriptor()
+        .Doctrine => facts.research.doctrine_descriptor()
+        .DoctrineFolders => facts.research.doctrine_folders_descriptor()
+        .ResearchFolders => facts.research.research_folders_descriptor()
+        .ResearchHistory => facts.research.research_history_descriptor()
+        .ProjectHistory => facts.research.project_history_descriptor()
+        .ProjectNames => facts.research.project_definitions_descriptor()
+        .Projects => facts.research.projects_descriptor()
+        .ResearchSlots => facts.research.research_slots_descriptor()
+        .Technologies => facts.research.technologies_descriptor()
     }
 }
 
-pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.decimals) } }
+/// The decimals of its figures.
+pub fn Column.shown_decimals(column: Column) -> u8 { column.figure_decimals ?? column.decimals }
+pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.shown_decimals()) } }
+/// What is written over a column. For a dataset whose labels the game's own texts decide, a case of its own.
+pub fn Dataset.column_label(dataset: Dataset, column: u64) -> str needs { facts.kit.Content } {
+    match dataset {
+        .Factories => factories_column_label(dataset.descriptor().columns[column])
+        // The heading of the agency's defense is the game's own.
+        .Agencies => {
+            let own = dataset.descriptor()
+            if own.columns[column].key == "defense" { facts.intelligence.agency_defense_label() } else { own.columns[column].label.clone() }
+        }
+        .AirMissions | .AirStatistics => air_world_column_label(dataset, column) ?? dataset.descriptor().columns[column].label.clone()
+        .Leaders { force } => leaders_column_label(force, column)
+        _ => dataset.descriptor().columns[column].label.clone()
+    }
+}
 /// The lines of a dataset whose lines stand in columns.
 fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
     match dataset {
         .PoliticalPower => .Some(facts.world.political_power_lines())
         .Score => .Some(facts.world.score_lines())
         .Fuel => .Some(facts.economy.fuel_lines())
+        .ArmyExperience => .Some(facts.land.experience_lines())
+        .Supply => .Some(facts.land.supply_lines())
+        .AirForceSize { measure, owner } => .Some(facts.air.force_size_lines(measure, owner))
+        .NavySize { measure, owner } => .Some(facts.world.navy_size_lines(measure, owner))
+        .NuclearArsenal => .Some(facts.world.nuclear_lines())
+        .Territory { measure, rule } => .Some(facts.world.territory_lines(measure, rule))
+        .Politics(own) => politics_columns(own)
         _ => .None
     }
 }
 /// What `Dataset.columns` reads, for one of these datasets.
 priv fn Dataset.column_reads(dataset: Dataset) -> Vec<facts.kit.Field> { if dataset.columns() is .Some(lines) { lines.reads() } else { [] } }
 
-/// Whose row it is that has this key, by the country's slot, or nothing where rows belong to no country.
-pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+/// Whose row it is, by the country's slot, or nothing where rows belong to no country. A key that has no room for the slot may be told
+/// apart by the row's ids or by one of its figures.
+pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let key = answer.keys[row]
     match dataset {
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLeaseBalance | .ResourceSeries | .Resources | .Trade | .TradeTotals | .PlayersApm { .. } | .PlayerApm { .. } | .Relations | .Volunteers | .WarGoals => .Some(key.high.to_u32())
+        .Autonomy => .Some(key.low.to_u32())
+        .LendLease | .MarketContracts | .MarketInventory | .MarketRequests => facts.economy.market_sides(answer, row).0
+        .LicenceTotals | .Licences => facts.economy.licence_sides(key).0
+        .MarketLedger | .ResourceNames | .CampaignClock | .ClockChanges | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Subjects => .None
         .ProductionLines => .Some(key.high.to_u32())
+        .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .CivilianUse | .EquipmentConversions | .EquipmentDesigns | .IndustrialOrganisations => .Some(facts.production.slot_in(key))
+        .ProducedModels | .EquipmentStockpile | .EquipmentLost { .. } | .SpendingMonthTotals { .. } => .Some(facts.production.slot_in(key))
+        // The index of the stats is nobody's; whoever asks for a country's designs gets it besides.
+        .DesignStats => if key == facts.production.STAT_INDEX { .None } else { .Some(facts.production.slot_in(key)) }
+        .EquipmentProduced { .. } | .SpendingMonths { .. } => .Some(key.high.to_u32())
+        .ProducedTypes { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => .None
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
+        .MenLostMonthTotals { .. } => .Some(facts.land.losses_slot(key))
+        // The pictures of the skills stand before the commanders under slot MAX, which nobody has: whoever wants them asks for it.
+        .Leaders { .. } => .Some((key.high >> 32).to_u32())
+        .DecoratedDivisions | .DivisionEquipment | .TrainingQueue => .Some((key.high >> 32).to_u32())
+        .Templates { .. } | .TemplateEquipment | .ArmyExperience | .Supply | .MenLostMonths => .Some(key.high.to_u32())
+        // Rows that a saved page asks for by their own numbers, whoever has them now.
+        .LeaderChoices => facts.land.choice_slot(answer, row)
+        .LeaderCareer => facts.land.career_slot(answer, row)
+        .DivisionChoices => facts.land.division_choice_slot(answer, row)
+        .LeaderCommandNames => .None
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .ServiceRecord => .None
+        .EventChoices | .Decisions | .Feed => .None
+        .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
+        .Politics(own) => politics_country_of(own, key)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_country_of(dataset, answer, row)
+        .Naval(own) => naval_country_of(own, answer, row)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_country_of(dataset, key)
         .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
         .StatPanels => .None
+        .Agencies | .NetworkCoverage | .Decryption | .OperativePairs | .Operatives | .Raids | .ResearchSlots | .Projects => .Some(key.high.to_u32())
+        .AgencyUpgrades | .Doctrine => .Some((key.high >> 32).to_u32())
+        .AgencyUpgradeDefinitions | .OperationsLog | .RaidLog => .None
+        .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Technologies => .None
     }
 }
+
+/// The other country of a row that two countries have together, such as the receiver of a trade: a page that asks for either gets the row.
+pub fn Dataset.other_country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let key = answer.keys[row]
+    match dataset {
+        .NetworkCoverage | .Decryption => if key.low == facts.intelligence.OWNER_ROW { .None } else { .Some(key.low.to_u32()) }
+        .OperativePairs => if key.low == facts.intelligence.UNKNOWN_TARGET { .None } else { .Some(key.low.to_u32()) }
+        .LendLease | .MarketContracts | .MarketInventory | .MarketRequests => facts.economy.market_sides(answer, row).1
+        .LicenceTotals | .Licences => facts.economy.licence_sides(key).1
+        .Trade | .TradeTotals => if key.low == facts.economy.NO_SLOT { .None } else { .Some(key.low.to_u32()) }
+        .Volunteers => if key.low == facts.diplomacy.NO_OTHER { .None } else { .Some(key.low.to_u32()) }
+        .CasualtyPairs => wars_other_country_of(dataset, answer.keys[row])
+        _ => .None
+    }
+}
+/// The rows that a dataset reads of tables of which it needs few, as `facts.sweep.Sweep.only`. So far it is only said: every table is read whole.
+pub fn Dataset.only(dataset: Dataset) -> Vec<facts.kit.KeyRange> { match dataset { .ResearchSlots => facts.research.research_slot_only(), .Projects => facts.research.project_only(), .Politics(own) => politics_only(own), _ => [] } }
+
+/// Every dataset with every combination of its choices, for whoever tells or compares them all. Never asked in a frame.
+pub fn every_dataset() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
+    all.append_copy(every_economy())
+    all.append_copy(every_players())
+    all.append_copy(every_diplomacy())
+    all.append_copy(every_land())
+    all.append_copy(every_politics())
+    all.append_copy(every_production())
+    all.append_copy(every_shared())
+    all.append_copy(every_intelligence())
+    all.append_copy(every_research())
+    all.append_copy(every_air_world())
+    all.append_copy(every_naval())
+    all.append_copy(every_wars())
+    all
+}
+fn every_intelligence() -> Vec<Dataset> { [.Agencies, .AgencyUpgradeDefinitions, .AgencyUpgrades, .NetworkCoverage, .Decryption, .OperationsLog, .OperativePairs, .Operatives, .RaidLog, .Raids] }
+fn every_research() -> Vec<Dataset> { [.Doctrine, .DoctrineFolders, .ResearchFolders, .ResearchHistory, .ProjectHistory, .ProjectNames, .Projects, .ResearchSlots, .Technologies] }
+/// Those of `facts.shared`.
+fn every_shared() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.Countries, .Factories, .Holders { by_look: false }, .Holders { by_look: true }, .StatPanels]
+    for count in [facts.shared.ArmyCount.Owner, .Host] { for parts in 0..ARMY_PARTS.len() { all.push(.Army { count, parts: std.arena.Ordinal.of(parts) }) } }
+    all
+}
+fn every_economy() -> Vec<Dataset> {
+    [
+        .FuelBranches, .FuelConsumers, .FuelDay, .LendLease, .LendLeaseBalance, .LicenceTotals, .Licences, .MarketContracts, .MarketInventory, .MarketLedger, .MarketRequests, .ResourceNames
+        .ResourceSeries, .Resources, .Trade, .TradeTotals
+    ]
+}
+fn every_players() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.CampaignClock, .ClockChanges]
+    for paused in [facts.players.Paused.LeftOut, .Counted] {
+        all.push(.PlayerApm { paused })
+        for axis in [facts.players.Axis.Real, .Game] { all.push(.PlayersApm { paused, axis }) }
+    }
+    all
+}
+fn every_diplomacy() -> Vec<Dataset> { [.Autonomy, .AutonomyLevels, .AutonomyTiers, .CivilWars, .PactKinds, .Pacts, .PeaceLog, .Relations, .Subjects, .Volunteers, .WarGoals] }
 
 /// The columns that the figures of a dataset rest on, those that its names need, and those that spell its keys.
 pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
+        .FuelBranches => facts.economy.CountryPart.FuelShare.reads()
+        .FuelConsumers => facts.economy.fuel_consumers_reads()
+        .FuelDay => facts.economy.fuel_day_reads()
+        .LendLease => facts.economy.MarketList.LendLease.reads()
+        .LendLeaseBalance => facts.economy.lend_lease_balance_reads()
+        .Licences => facts.economy.licences_reads()
+        .MarketContracts => facts.economy.MarketList.Contracts.reads()
+        .MarketInventory => facts.economy.MarketList.Inventory.reads()
+        .MarketRequests => facts.economy.MarketList.Requests.reads()
+        .ResourceNames => facts.economy.resource_list_reads()
+        .ResourceSeries => facts.economy.CountryPart.ResourceNet.reads()
+        .Resources => facts.economy.resources_reads()
+        .Trade => facts.economy.trade_reads()
+        // Its columns stand in the order of the resources.
+        .TradeTotals => facts.economy.trade_totals_reads()
+        .Autonomy => facts.sweep.Drawing.looks_at(facts.diplomacy.AutonomyDrawing.new())
+        .AutonomyLevels => facts.diplomacy.autonomy_levels_reads()
+        .AutonomyTiers => [field for field in facts.diplomacy.AUTONOMY_TIERS_READS]
+        .PactKinds => [field for field in facts.diplomacy.PACT_KIND_READS]
+        .Relations => facts.diplomacy.relations_reads()
+        .Volunteers => [field for field in facts.diplomacy.VOLUNTEERS_READS]
+        .WarGoals => facts.diplomacy.war_goals_reads()
+        // They rest on what was found, or on what the players did (`LineFacts.played`).
+        .LicenceTotals | .MarketLedger | .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges | .CivilWars | .Pacts | .PeaceLog | .Subjects => []
         .ProductionLines => facts.production.lines_reads()
+        .ProductionSpending { .. } => facts.production.spending_reads()
+        .ConstructionSpending => facts.production.construction_reads()
+        .DockyardRepairs => facts.production.repairs_reads()
+        .CivilianUse => facts.production.civilian_use_reads()
+        .EquipmentConversions => facts.production.conversions_reads()
+        .EquipmentDesigns => facts.production.designs_reads()
+        .DesignStats => facts.production.design_stats_reads()
+        .IndustrialOrganisations => facts.production.organisations_reads()
+        .EquipmentProduced { .. } => facts.production.produced_reads()
+        .ProducedTypes { .. } => facts.production.produced_types_reads()
+        .ProducedModels => facts.production.produced_models_reads()
+        .EquipmentStockpile => facts.production.stockpile_reads()
+        .EquipmentLost { .. } => facts.production.lost_reads()
+        .SpendingMonths { .. } | .SpendingMonthTotals { .. } => facts.production.months_reads()
+        .BuildingTypes => facts.production.building_types_reads()
+        .EquipmentTypeNames => facts.production.type_names_reads()
+        .ConstructionLog => []
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
+        .Leaders { .. } => facts.land.leaders_reads()
+        .DecoratedDivisions => facts.land.decorated_reads()
+        .Templates { .. } => facts.land.templates_reads()
+        .DivisionEquipment => facts.land.division_equipment_reads()
+        .TemplateEquipment => facts.land.template_equipment_reads()
+        .TrainingQueue => facts.land.training_reads()
+        .ArmyExperience | .Supply => dataset.column_reads()
+        .MenLostMonths => facts.land.men_lost_line_reads()
+        .MenLostMonthTotals { .. } => facts.land.men_lost_reads()
+        .LeaderChoices => facts.land.leader_choices_reads()
+        .LeaderCareer => facts.land.career_reads()
+        .LeaderTraitValues | .LeaderSkillValues => facts.land.leader_values_reads()
+        .LeaderCommandNames => []
+        .DivisionChoices => facts.land.division_choices_reads()
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => []
+        .PowerSpending { .. } => facts.politics.spending_reads()
+        .EventChoices | .Decisions | .Feed => []
+        .Politics(own) => politics_reads(own)
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
         .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
+        .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => dataset.column_reads()
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_reads(dataset)
+        .Naval(own) => naval_reads(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_reads(dataset)
         .Army { parts, .. } => facts.shared.army_reads(parts)
         .Countries => facts.shared.countries_reads()
         .Factories => facts.shared.factories_reads()
         .Holders { .. } | .StatPanels => []
+        .Agencies => facts.intelligence.agency_reads()
+        .AgencyUpgrades => facts.intelligence.agency_upgrade_reads()
+        .NetworkCoverage => facts.intelligence.coverage_reads()
+        .Decryption => facts.intelligence.decryption_reads()
+        .OperativePairs => facts.intelligence.operative_pair_reads()
+        .Operatives => facts.intelligence.operative_reads()
+        .Raids => facts.intelligence.raid_line_reads()
+        .Doctrine => facts.research.doctrine_reads()
+        .ProjectNames => facts.research.project_definition_reads()
+        .Projects => facts.research.project_reads()
+        .ResearchSlots => facts.research.research_slot_reads()
+        .Technologies => facts.research.technology_reads()
+        .AgencyUpgradeDefinitions | .OperationsLog | .RaidLog => []
+        .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory => []
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
+        .LendLease | .Licences | .MarketContracts | .MarketInventory | .MarketRequests => facts.shared.design_reads()
+        .Resources | .ResourceNames => facts.economy.resource_list_reads()
+        // The resources lie on the desk.
+        .Trade | .TradeTotals => []
+        .PactKinds => [field for field in facts.diplomacy.PACT_KIND_READS]
+        .WarGoals => facts.diplomacy.war_goals_name_reads()
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLeaseBalance | .LicenceTotals | .MarketLedger | .ResourceSeries => []
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers => []
         .ProductionLines => facts.production.lines_name_reads()
-        .EquipmentLossesMonths { .. } => []
+        .Leaders { .. } => facts.land.leaders_name_reads()
+        .DecoratedDivisions => facts.land.decorated_name_reads()
+        .Templates { .. } => facts.land.templates_name_reads()
+        .DivisionEquipment => facts.land.division_equipment_name_reads()
+        .TemplateEquipment => facts.land.template_equipment_name_reads()
+        .TrainingQueue => facts.land.training_name_reads()
+        .LeaderChoices => []
+        .LeaderCareer => facts.land.career_name_reads()
+        .LeaderTraitValues | .LeaderSkillValues => facts.land.leader_values_reads()
+        .DivisionChoices => facts.land.division_choices_name_reads()
+        // They are named from what the finding keeps.
+        .DivisionLog | .LandBattlesLog | .LandBattleDetails | .ServiceRecord => []
+        .ArmyExperience | .Supply | .MenLostMonths | .MenLostMonthTotals { .. } | .LandBattleLinks | .LeaderCommands | .LeaderCommandNames => []
+        .ProductionSpending { .. } => facts.production.spending_name_reads()
+        .ConstructionSpending => facts.production.construction_name_reads()
+        .DockyardRepairs => facts.production.repairs_name_reads()
+        .CivilianUse => facts.production.civilian_use_name_reads()
+        .EquipmentConversions => facts.production.conversions_name_reads()
+        .EquipmentDesigns => facts.production.designs_name_reads()
+        .DesignStats => facts.production.design_stats_name_reads()
+        .IndustrialOrganisations => facts.production.organisations_name_reads()
+        .ProducedTypes { .. } => facts.production.produced_types_name_reads()
+        .ProducedModels => facts.production.produced_models_name_reads()
+        .EquipmentStockpile => facts.production.stockpile_name_reads()
+        .EquipmentLost { .. } => facts.production.lost_name_reads()
+        .EquipmentProduced { .. } | .SpendingMonths { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
+        .EquipmentLossesMonths { .. } | .EventChoices | .Decisions | .Feed => []
+        .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
+        .Politics(own) => politics_name_reads(own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_name_reads(dataset)
+        .Naval(own) => naval_name_reads(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_name_reads(dataset)
         .Army { parts, .. } => facts.shared.army_name_reads(parts)
         .Countries => facts.shared.countries_reads()
         .Factories => facts.shared.countries_reads()
         .Holders { .. } | .StatPanels => []
+        .Agencies => facts.intelligence.agency_name_reads()
+        .OperativePairs => facts.intelligence.operative_pair_name_reads()
+        .Operatives => facts.intelligence.operative_name_reads()
+        .Projects => [field for field in facts.research.PROJECT_NAME_READS]
+        .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .RaidLog | .Raids => []
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .ResearchSlots | .Technologies => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
-        .ProductionLines => [field for field in facts.kit.HOLDING_READS]
-        .EquipmentLossesMonths { .. } => []
+        .LendLeaseBalance | .WarGoals => [field for field in facts.kit.HOLDING_READS]
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames => []
+        .ResourceSeries | .Resources | .Trade | .TradeTotals | .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers => []
+        .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
+        .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => []
+        .ArmyExperience | .Supply | .MenLostMonths | .MenLostMonthTotals { .. } => []
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .ServiceRecord => []
+        .LeaderChoices | .LeaderCareer | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .LeaderCommandNames | .DivisionChoices => []
+        .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations => [field for field in facts.kit.HOLDING_READS]
+        .ProducedModels | .EquipmentStockpile | .EquipmentLost { .. } => [field for field in facts.kit.HOLDING_READS]
+        .CivilianUse | .EquipmentProduced { .. } | .ProducedTypes { .. } | .SpendingMonths { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
+        .EquipmentLossesMonths { .. } | .EventChoices | .Decisions | .Feed => []
+        .Politics(own) => politics_key_reads(own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_key_reads(dataset)
+        // The desk has who holds which tag.
+        .Naval(_) => []
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_key_reads(dataset)
         .Army { .. } | .Countries | .Factories => [field for field in facts.kit.HOLDING_READS]
         .Holders { .. } | .StatPanels => []
+        .Agencies | .OperativePairs | .Operatives | .Doctrine | .Projects | .ResearchSlots => [field for field in facts.kit.HOLDING_READS]
+        .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .RaidLog | .Raids => []
+        .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Technologies => []
     }
 }
 
 /// The findings that a dataset cannot do without.
 pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     match dataset {
+        .LicenceTotals => [.LicenceRates]
+        .MarketLedger => [.MarketDeals]
+        .TradeTotals => [.TradeRates]
+        .CivilWars => [.CivilWars]
+        .Pacts => [.Pacts]
+        .PeaceLog => [.PeaceDeals]
+        .Subjects => [.Subjects]
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade => []
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .PactKinds | .Relations | .Volunteers | .WarGoals => []
         .ProductionLines => []
+        .DockyardRepairs => [.DockyardRepairs]
+        .CivilianUse => [.CivilianUse]
+        .EquipmentConversions => [.EquipmentConversions]
+        .EquipmentLost { .. } => [.ShipsLost]
+        .SpendingMonths { .. } | .SpendingMonthTotals { .. } => [.SpendingMonths, .DockyardRepairs]
+        .ConstructionLog => [.ConstructionProjects]
+        // Who builds a type follows from its word, and one that was named once stays named.
+        .EquipmentTypeNames | .EquipmentProduced { .. } => [.EquipmentTypeNames]
+        .ProductionSpending { .. } | .ConstructionSpending | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .ProducedTypes { .. } | .ProducedModels | .EquipmentStockpile | .BuildingTypes => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
+        .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => []
+        .ArmyExperience | .Supply | .LeaderTraitValues | .LeaderSkillValues => []
+        .MenLostMonths | .MenLostMonthTotals { .. } => [.MenLost]
+        .DivisionLog => [.DivisionEvents]
+        .LandBattlesLog | .LandBattleLinks => [.LandBattles]
+        .LandBattleDetails => [.BattleCourses]
+        .ServiceRecord => [.ServiceRecords]
+        .LeaderCommands | .LeaderCommandNames => [.LeaderCommands]
+        .LeaderChoices | .LeaderCareer => [.Commanders]
+        .DivisionChoices => [.DivisionsSeen]
+        .PowerSpending { .. } => [.PowerSpending]
+        .EventChoices => [.EventChoices]
+        .Decisions => [.Decisions]
+        .Feed => [.Feed]
+        .AgencyUpgrades => [.AgencyWork]
+        .Decryption => [.CipherWork]
+        .OperationsLog => [.Operations]
+        .RaidLog => [.Raids]
+        .Raids => [.Raids]
+        .ResearchHistory => [.Research]
+        .Technologies => [.Research]
+        .ProjectHistory => [.Projects]
+        .ProjectNames => [.Projects]
+        .Projects => [.Projects]
+        .Agencies | .AgencyUpgradeDefinitions | .NetworkCoverage | .OperativePairs | .Operatives => []
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchSlots => []
+        .Politics(own) => politics_findings(own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_findings(dataset)
+        .Naval(own) => naval_findings(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_findings(dataset)
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
@@ -224,6 +936,8 @@ pub enum Carry {
     /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`, and the details of land battles.
     Listed
 }
+/// Whether the hour of a load counts as the parent read it.
+pub fn Carry.takes_load_hour(carry: Carry) -> bool { match carry { .Counted | .Shown => true, .Carried { takes_load_hour } => takes_load_hour, .Nothing | .Listed => false } }
 /// Stops for a dataset whose name the Rust app does not have.
 pub fn Dataset.carry(dataset: Dataset) -> Carry {
     let way = way_of(dataset.descriptor().name)
@@ -259,15 +973,96 @@ pub enum Brought {
     /// The dataset takes nothing along.
     Nothing
     Lines(Box<facts.production.LineTotals>)
+    ProductionSpent(Box<facts.production.SpendingTotals>)
+    ConstructionSpent(Box<facts.production.ConstructionTotals>)
+    Repaired(Box<facts.production.RepairEntry>)
+    CivilianUsed(Box<facts.production.CivilianEntry>)
+    Converted(Box<facts.production.ConversionTotals>)
+    Produced(Box<facts.production.ProducedTotals>)
+    TypesProduced(Box<facts.production.ProducedTypeTotals>)
+    ModelsProduced(Box<facts.production.ModelTotals>)
+    EquipmentLost(Box<facts.production.LostTotals>)
+    MonthSpent(Box<facts.production.MonthEntry>)
+    MonthsShown(Box<facts.production.MonthsShown>)
+    TypesNamed(Box<facts.production.TypeNamesShown>)
     Losses(Box<facts.land.LossEntry>)
+    Commanders(Box<facts.land.CommanderEntry>)
+    /// The traits that earlier runs told of, and what the formations and traits of the line are called.
+    CommandTraits(Box<facts.land.KnownTraits>)
+    CommandNames(Box<facts.land.CommandNames>)
+    Divisions(Box<facts.land.DivisionEntry>)
+    MenMonth(Box<facts.land.MenMonth>)
+    Spending(Box<facts.politics.SpendingEntry>)
+    Agencies(Box<facts.intelligence.AgencyEntry>)
+    Ciphers(Box<facts.intelligence.CipherEntry>)
+    Raids(Box<facts.intelligence.RaidEntry>)
+    Technologies(Box<facts.research.TechnologyEntry>)
+    Trade(Box<facts.shared.RateEntry>)
+    Licences(Box<facts.economy.LicenceEntry>)
+    /// Since which hour the players' orders and the clock are counted.
+    Since(i32)
+    Aces(Box<facts.air.AceEntry>)
+    AirLosses(Box<facts.air.AirLossEntry>)
+    Bombing(Box<facts.air.BombingEntry>)
+    BombingTotals(Box<facts.air.BombingTotalsEntry>)
+    NavalClasses(Box<facts.naval.ClassesEntry>)
+    NavalLosses(Box<facts.naval.LossesEntry>)
+    NavalRefits(Box<facts.naval.RefitsEntry>)
+    Politics(Box<facts.politics.PoliticsEntry>)
+    /// Of the datasets of wars.
+    Breakdown(Box<facts.wars.BreakdownEntry>)
+    Casualties(Box<facts.wars.CasualtyEntry>)
+    FactionNames(Box<facts.wars.FactionNamesEntry>)
+    FactionRules(Box<facts.wars.FactionRulesEntry>)
+    Scoreboard(Box<facts.kit.Banked<u32>>)
+    Transfers(Box<facts.wars.TransfersEntry>)
+    Wars(Box<facts.wars.WarsEntry>)
 }
 
-/// What a line has in a run that nothing is taken into, which is told from hour `from` on.
-pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
+/// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: the findings of all runs. What the
+/// game's files say of a finding is asked here, once, and not at every question.
+pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: [Found]) -> Entry needs { facts.kit.Content } {
     let brought: Brought = match dataset {
+        .TradeTotals => .Trade(Box.new(facts.shared.RateEntry.nothing()))
+        .LicenceTotals => .Licences(Box.new(facts.economy.LicenceEntry.nothing()))
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => .Since(from)
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames => .Nothing
+        .ResourceSeries | .Resources | .Trade | .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .Nothing
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
+        .ProductionSpending { .. } => .ProductionSpent(Box.new(facts.production.SpendingTotals.nothing()))
+        .ConstructionSpending => .ConstructionSpent(Box.new(facts.production.ConstructionTotals.nothing()))
+        .DockyardRepairs => .Repaired(Box.new(facts.production.RepairEntry.first(from)))
+        .CivilianUse => .CivilianUsed(Box.new(facts.production.CivilianEntry.first(from, civilian_use_of(found, run))))
+        .EquipmentConversions => .Converted(Box.new(facts.production.ConversionTotals.nothing()))
+        .EquipmentProduced { .. } => .Produced(Box.new(facts.production.ProducedTotals.first(type_names_of(found, run))))
+        .ProducedTypes { .. } => .TypesProduced(Box.new(facts.production.ProducedTypeTotals.nothing()))
+        .ProducedModels => .ModelsProduced(Box.new(facts.production.ModelTotals.nothing()))
+        .EquipmentLost { .. } => .EquipmentLost(Box.new(facts.production.LostTotals.nothing()))
+        .SpendingMonths { .. } => .MonthSpent(Box.new(facts.production.MonthEntry.first(from)))
+        .SpendingMonthTotals { .. } => .MonthsShown(Box.new(facts.production.MonthsShown.first(from)))
+        .EquipmentTypeNames => .TypesNamed(Box.new(facts.production.TypeNamesShown.first(from)))
+        .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentStockpile | .ConstructionLog | .BuildingTypes => .Nothing
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
-        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
+        .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => .Nothing
+        .ArmyExperience | .Supply | .LeaderTraitValues | .LeaderSkillValues => .Nothing
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .ServiceRecord => .Nothing
+        .MenLostMonths => .MenMonth(Box.new(facts.land.MenMonth.first(from)))
+        .MenLostMonthTotals { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
+        .LeaderCommands => .CommandTraits(Box.new(facts.land.KnownTraits.nothing()))
+        .LeaderCommandNames => .CommandNames(Box.new(facts.land.CommandNames.nothing()))
+        .LeaderChoices | .LeaderCareer => .Commanders(Box.new(facts.land.CommanderEntry.first()))
+        .DivisionChoices => .Divisions(Box.new(facts.land.DivisionEntry.first()))
+        .Agencies | .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .OperativePairs | .Operatives | .RaidLog | .Raids => intelligence_begins(dataset, run, from, found)
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => intelligence_begins(dataset, run, from, found)
+        .Politics(own) => politics_begins(own, run, from, found)
+        .EventChoices | .Decisions | .Feed | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_begins(dataset, run, from, found)
+        .Naval(own) => naval_begins(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_begins(dataset, run, from, found)
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .Nothing
     }
     Entry { brought: move brought, lost }
@@ -277,30 +1072,190 @@ pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
 /// hour before it has to do in which they all are.
 pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames => []
+        .ResourceSeries | .Resources | .Trade | .TradeTotals | .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => []
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
-        .EquipmentLossesMonths { .. } => []
+        .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => []
+        .ArmyExperience | .Supply | .LeaderTraitValues | .LeaderSkillValues => []
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .ServiceRecord | .MenLostMonths | .MenLostMonthTotals { .. } => []
+        .LeaderCommands | .LeaderCommandNames => []
+        .LeaderChoices | .LeaderCareer => [facts.kit.LEADER_BATTLE_TOTALS]
+        .DivisionChoices => [facts.kit.DIVISION_KILLS]
+        .Agencies | .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .OperativePairs | .Operatives | .RaidLog | .Raids => []
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => []
+        .ProductionSpending { .. } => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]
+        .ConstructionSpending => [facts.kit.CONSTRUCTION_SPEND]
+        .EquipmentProduced { .. } | .ProducedTypes { .. } => [facts.kit.PRODUCED_VALUES]
+        .ProducedModels => [facts.kit.PRODUCTION_TOTALS]
+        .EquipmentLost { .. } => [facts.kit.EQUIPMENT_LOSS_TOTALS, facts.kit.PRODUCTION_TOTALS]
+        // Conversions and months say themselves what an hour that was not whole leaves of them.
+        .EquipmentConversions | .SpendingMonths { .. } | .SpendingMonthTotals { .. } => []
+        .DockyardRepairs | .CivilianUse | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentStockpile | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
+        .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
+        // Its three that take something along take it out of their findings.
+        .Politics(_) => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_counted_in(dataset)
+        .Naval(own) => naval_counted_in(own)
+        .CasualtyBreakdown => [facts.kit.CASUALTY_LIFETIMES]
+        .CasualtyPairs | .CasualtyTotals => [facts.kit.CASUALTY_LIFETIMES, facts.kit.CASUALTY_TOTALS]
+        .Scoreboard => [facts.kit.PRODUCED_VALUES]
+        .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => []
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
-/// run of the tables. The tables hold the columns of `reads`.
-pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
+/// run of the tables. `into`: the next run. The tables hold the columns of `reads`.
+pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
     match dataset {
+        .TradeTotals => {
+            let .Trade(entry) = before else { return .None }
+            let .Some(priced) = trade_priced_of(found, over.at.run) else { return .None }
+            .Some(.Trade(Box.new(entry.view().handed_on(priced, over, GAP))))
+        }
+        .LicenceTotals => {
+            let .Licences(entry) = before else { return .None }
+            let .Some(own) = licence_rates_of(found, over.at.run) else { return .None }
+            let .Some(priced) = licence_priced_of(found, over.at.run) else { return .None }
+            .Some(.Licences(Box.new(entry.view().handed_on(own, priced, over, GAP))))
+        }
+        .CampaignClock | .ClockChanges => if before is .Since(first) { .Some(.Since(first)) } else { .None }
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => .Some(.Nothing)
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade => .None
+        .PlayersApm { .. } | .PlayerApm { .. } | .Autonomy | .AutonomyLevels | .AutonomyTiers | .PactKinds | .Relations | .Volunteers | .WarGoals => .None
         .ProductionLines => {
             let .Lines(totals) = before else { return .None }
             .Some(.Lines(Box.new(totals.view().handed_on(tables, over))))
         }
+        .ProductionSpending { .. } => {
+            let .ProductionSpent(totals) = before else { return .None }
+            .Some(.ProductionSpent(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .ConstructionSpending => {
+            let .ConstructionSpent(totals) = before else { return .None }
+            .Some(.ConstructionSpent(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .DockyardRepairs => {
+            let .Repaired(entry) = before else { return .None }
+            let .Some(own) = repairs_of(found, over.at.run) else { return .None }
+            .Some(.Repaired(Box.new(entry.view().handed_on(over, own))))
+        }
+        .CivilianUse => {
+            let .CivilianUsed(entry) = before else { return .None }
+            let .Some(own) = civilian_use_of(found, over.at.run) else { return .None }
+            .Some(.CivilianUsed(Box.new(entry.view().handed_on(over, own, civilian_use_of(found, into)))))
+        }
+        .EquipmentConversions => {
+            let .Converted(totals) = before else { return .None }
+            let .Some(own) = conversions_of(found, over.at.run) else { return .None }
+            .Some(.Converted(Box.new(totals.view().handed_on(tables, over, own))))
+        }
+        .EquipmentProduced { .. } => {
+            let .Produced(totals) = before else { return .None }
+            .Some(.Produced(Box.new(totals.view().handed_on(tables, over, type_names_of(found, into)))))
+        }
+        .ProducedTypes { .. } => {
+            let .TypesProduced(totals) = before else { return .None }
+            .Some(.TypesProduced(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .ProducedModels => {
+            let .ModelsProduced(totals) = before else { return .None }
+            .Some(.ModelsProduced(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .EquipmentLost { .. } => {
+            let .EquipmentLost(totals) = before else { return .None }
+            let .Some(own) = ships_lost_of(found, over.at.run) else { return .None }
+            .Some(.EquipmentLost(Box.new(totals.view().handed_on(tables, over, own))))
+        }
+        .SpendingMonths { .. } => {
+            let .MonthSpent(entry) = before else { return .None }
+            let .Some(own) = spent_months_of(found, over.at.run) else { return .None }
+            let .Some(repairs) = repairs_of(found, over.at.run) else { return .None }
+            .Some(.MonthSpent(Box.new(entry.view().handed_on(tables, over, own, repairs))))
+        }
+        .SpendingMonthTotals { scope } => {
+            let .MonthsShown(entry) = before else { return .None }
+            let .Some(own) = spent_months_of(found, over.at.run) else { return .None }
+            let .Some(repairs) = repairs_of(found, over.at.run) else { return .None }
+            .Some(.MonthsShown(Box.new(entry.view().handed_on(tables, over, own, repairs, scope))))
+        }
+        .EquipmentTypeNames => {
+            let .TypesNamed(entry) = before else { return .None }
+            let .Some(own) = type_names_of(found, over.at.run) else { return .None }
+            .Some(.TypesNamed(Box.new(entry.view().handed_on(over, own))))
+        }
+        .ConstructionLog => .Some(.Nothing)
+        .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentStockpile | .BuildingTypes => .None
         .EquipmentLossesMonths { ledger, stack } => {
             let .Losses(entry) = before else { return .None }
             let .Some(own) = losses_of(found, over.at.run) else { return .None }
             let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
             .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
         }
+        .PowerSpending { currency } => {
+            let .Spending(entry) = before else { return .None }
+            let .Some(own) = spending_of(found, over.at.run) else { return .None }
+            .Some(.Spending(Box.new(entry.view().handed_on(over, own, spending_of(found, into), currency))))
+        }
+        .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => .None
+        .ArmyExperience | .Supply | .LeaderTraitValues | .LeaderSkillValues => .None
+        .DivisionLog | .LandBattleLinks | .LandBattleDetails => .None
+        // What the runs before had told is looked up when a recording is opened (`join_log`).
+        .LandBattlesLog | .ServiceRecord => .Some(.Nothing)
+        .MenLostMonths => {
+            let .MenMonth(entry) = before else { return .None }
+            let .Some(own) = men_lost_of(found, over.at.run) else { return .None }
+            .Some(.MenMonth(Box.new(entry.view().handed_on(over, own))))
+        }
+        .MenLostMonthTotals { split } => {
+            let .Losses(entry) = before else { return .None }
+            let .Some(own) = men_lost_of(found, over.at.run) else { return .None }
+            let totals = facts.land.men_lost_handed_on(tables, over.at, own, entry.view(), split)
+            .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
+        }
+        .LeaderCommands => {
+            let .CommandTraits(known) = before else { return .None }
+            let .Some(own) = commands_of(found, over.at.run) else { return .None }
+            .Some(.CommandTraits(Box.new(known.view().with(own, over.at.hour))))
+        }
+        .LeaderCommandNames => {
+            let .CommandNames(names) = before else { return .None }
+            let .Some(own) = commands_of(found, over.at.run) else { return .None }
+            .Some(.CommandNames(Box.new(names.view().with(own, over.at.hour))))
+        }
+        .LeaderChoices | .LeaderCareer => {
+            let .Commanders(entry) = before else { return .None }
+            let .Some(own) = commanders_of(found, over.at.run) else { return .None }
+            .Some(.Commanders(Box.new(entry.view().handed_on(tables, over, own, dataset == .LeaderCareer))))
+        }
+        .DivisionChoices => {
+            let .Divisions(entry) = before else { return .None }
+            let .Some(own) = divisions_seen_of(found, over.at.run) else { return .None }
+            .Some(.Divisions(Box.new(entry.view().handed_on(tables, over, own))))
+        }
+        .EventChoices | .Decisions | .Feed => .Some(.Nothing)
+        .OperationsLog | .RaidLog => .Some(.Nothing)
+        .AgencyUpgrades | .Decryption | .Raids | .Technologies => intelligence_handed_on(dataset, over, into, before, found)
+        .Agencies | .AgencyUpgradeDefinitions | .NetworkCoverage | .OperativePairs | .Operatives => .None
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots => .None
+        .Politics(own) => politics_handed_on(own, tables, over, into, before, found)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_handed_on(dataset, tables, over, into, before, found)
+        .Naval(own) => naval_handed_on(own, tables, over, before, found)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_handed_on(dataset, tables, over, into, before, found)
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
+
+/// What a total says of hours that nobody recorded.
+priv const GAP: str = "This hour was not recorded"
 
 /// How a dataset's lines over time are made, for a dataset that has any (`Shape.Series`, or a table with series).
 pub enum OverTime {
@@ -310,23 +1265,111 @@ pub enum OverTime {
     Columns(Box<facts.kit.ColumnLines>)
     /// They are worked out hour by hour (`facts.sweep.Drawing`): a new case of `AnyDrawing`.
     Drawn(AnyDrawing)
+    /// They rest on what was found in each run and on what the line brought into it, and on no table: `Dataset.put_found_lines`.
+    Found
+    /// They tell how far a running total, which this draws, has come since an earlier hour: `Dataset.earlier_hour` and `compared`.
+    Compared(AnyDrawing)
+}
+/// The hour with which a figure over a period, such as a week, is compared at an hour. Never an earlier one for a later hour.
+pub fn Dataset.earlier_hour(dataset: Dataset, hour: i32) -> Option<i32> { match dataset { .EquipmentProduced { measure, .. } => measure.back(hour), _ => .None } }
+/// What a line of `OverTime.Compared` holds at an hour, from the running total then and at the earlier hour, or nothing where that is not known.
+pub fn Dataset.compared(dataset: Dataset, key: u64, now: facts.kit.Reading, earlier: Option<facts.kit.Reading>, hour: i32, mut out: facts.kit.Points) -> facts.kit.Reading {
+    match dataset {
+        .EquipmentProduced { .. } => facts.production.produced_since(now, earlier, mut out)
+        _ => { let _ = (key, earlier is .Some(_), hour, out.hour); now }
+    }
+}
+/// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
+/// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.
+pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, of_line: LineFacts, first: i32, last: i32, mut out: facts.kit.Points) {
+    match dataset {
+        .PlayersApm { paused, axis } => {
+            let .Since(since) = entry.brought else {
+                out.hour = first
+                out.start_over()
+                return
+            }
+            facts.players.put_apm_lines(of_line.played, since, first, last, paused, axis, mut out)
+        }
+        _ => { let _ = (found.run, entry.lost, of_line.tenures.list().len(), last); out.hour = first; out.start_over() }
+    }
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>) }
-pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
+pub enum AnyDrawing {
+    OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>)
+    MenLostMonths(Box<facts.land.MenLostDrawing>), Raids(Box<facts.intelligence.RaidDrawing>), Autonomy(Box<facts.diplomacy.AutonomyDrawing>)
+    CountryParts(Box<facts.economy.CountryParts>), AirForce(Box<facts.air.ForceDrawing>), AirLosses(Box<facts.air.AirLossDrawing>)
+    AirSides(Box<facts.air.SidesDrawing>), AirSuperiority(Box<facts.air.SuperiorityDrawing>), Tension(Box<facts.world.TensionDrawing>)
+    NavalConvoys(Box<facts.naval.ConvoysDrawing>), NavalLosses(Box<facts.naval.LossesDrawing>), NavalSupremacy(Box<facts.naval.SupremacyDrawing>)
+    Weather(Box<facts.world.WeatherDrawing>), Produced(Box<facts.production.ProducedDrawing>), SpendingMonths(Box<facts.production.MonthsDrawing>)
+    Stockpile(Box<facts.production.StockpileDrawing>), Politics(Box<facts.politics.PoliticsDrawing>), FactionStrength(Box<facts.wars.StrengthDrawing>)
+    Occupiers(Box<facts.wars.OccupiersDrawing>)
+}
+/// Asked once a question, never beside other threads: a drawing gets here what it needs of the game's files. `lists`: those of the question.
+pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
+    let _ = lists.len()
     match dataset {
-        .ProductionLines | .EquipmentLossesMonths { .. } => .Never
+        .FuelBranches => .Drawn(.CountryParts(Box.new(facts.economy.CountryParts.new(.FuelShare))))
+        .ResourceSeries => .Drawn(.CountryParts(Box.new(facts.economy.CountryParts.new(.ResourceNet))))
+        .Autonomy => .Drawn(.Autonomy(Box.new(facts.diplomacy.AutonomyDrawing.new())))
+        .PlayersApm { .. } => .Found
+        .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames | .Resources | .Trade | .TradeTotals => .Never
+        .PlayerApm { .. } | .CampaignClock | .ClockChanges | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .Never
+        .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => .Never
+        .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => .Never
+        .MenLostMonthTotals { .. } | .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .ServiceRecord => .Never
+        .LeaderChoices | .LeaderCareer | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .LeaderCommandNames | .DivisionChoices => .Never
+        .ArmyExperience | .Supply => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .MenLostMonths => .Drawn(.MenLostMonths(Box.new(facts.land.MenLostDrawing.new(facts.kit.Content.first_hour()))))
+        // A period is the running total less what that was a period before.
+        .EquipmentProduced { count, refits, measure } => {
+            let own = AnyDrawing.Produced(Box.new(facts.production.ProducedDrawing.new(count, refits, measure)))
+            if measure == .Total { .Drawn(move own) } else { .Compared(move own) }
+        }
+        .SpendingMonths { scope } => .Drawn(.SpendingMonths(Box.new(facts.production.MonthsDrawing.new(scope))))
+        .EquipmentStockpile => .Drawn(.Stockpile(Box.new(facts.production.StockpileDrawing.new(facts.production.StockRules.all()))))
+        .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .CivilianUse | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations => .Never
+        .ProducedTypes { .. } | .ProducedModels | .EquipmentLost { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
+        .Politics(own) => politics_over_time(own)
+        .FactionStrength(strength) => .Drawn(.FactionStrength(Box.new(facts.wars.StrengthDrawing.of(strength))))
+        .Occupiers => .Drawn(.Occupiers(Box.new(facts.wars.OccupiersDrawing {})))
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => .Never
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_over_time(dataset, lists)
+        .Naval(own) => naval_over_time(own)
         .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
-        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing {})))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing.new())))
         .Countries | .Holders { .. } | .StatPanels => .Never
+        .Raids => .Drawn(.Raids(Box.new(facts.intelligence.RaidDrawing {})))
+        .Agencies | .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .OperativePairs | .Operatives | .RaidLog => .Never
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => .Never
     }
 }
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
+        .MarketLedger => if lent(found.deal_log) is .Some(log) { .Some(log.log) } else { .None }
+        .PeaceLog => if lent(found.peaces) is .Some(own) { .Some(own.log) } else { .None }
+        .EventChoices => if lent(found.choice_log) is .Some(log) { .Some(log.log) } else { .None }
+        .Decisions => if found.is_joined(dataset) && lent(found.decisions) is .Some(own) { .Some(own.log) } else { .None }
+        .Feed => if lent(found.feed) is .Some(own) { .Some(own.log) } else { .None }
+        .DivisionLog => if lent(found.division_events) is .Some(own) { .Some(own.log) } else { .None }
+        .LandBattlesLog => if lent(found.battle_join) is .Some(join) { .Some(join.log) } else { .None }
+        .LandBattleLinks => if lent(found.land_battles) is .Some(own) { .Some(own.link_log) } else { .None }
+        .LandBattleDetails => if lent(found.battle_courses) is .Some(own) { .Some(own.log) } else { .None }
+        .ServiceRecord => if found.is_joined(dataset) && lent(found.service_records) is .Some(own) { .Some(own.log) } else { .None }
+        .OperationsLog => if lent(found.operation_log) is .Some(own) { .Some(own.log) } else { .None }
+        .RaidLog => if lent(found.raid_log) is .Some(own) { .Some(own.log) } else { .None }
+        .ThreatEvents => if lent(found.threats) is .Some(own) { .Some(own.log) } else { .None }
+        .Naval(own) => naval_log_rows(own, found)
+        .ConstructionLog => if lent(found.construction_log) is .Some(log) { .Some(log.log) } else { .None }
+        .Politics(.GovernmentChanges) => if lent(found.governments) is .Some(own) { .Some(own.log) } else { .None }
         _ => .None
     }
 }
@@ -334,11 +1377,84 @@ pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit
 /// and returns how many rows it put there. `places`: where the runs of the line stand among the findings.
 pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
     match dataset {
-        _ => { let _ = found.len() + places.len() + row.changes.len() + answer.keys.len(); 0 }
+        .MarketLedger => {
+            let .Some(log) = lent(found[places[row.run]].deal_log) else { return 0 }
+            let now = facts.economy.DealNow.of(log, row.row)
+            for change in row.changes { if lent(found[places[change.run]].deal_log) is .Some(later) { now.change(later, change.at) } }
+            now.put(found[places[row.run]].run, mut answer)
+        }
+        .PeaceLog => {
+            let .Some(own) = lent(found[places[row.run]].peaces) else { return 0 }
+            facts.diplomacy.put_peace(own, found[places[row.run]].run, row.row, mut answer)
+        }
+        .EventChoices => {
+            let own: view Found = found[places[row.run]]
+            let (.Some(events), .Some(log)) = (lent(own.choices), lent(own.choice_log)) else { return 0 }
+            let now = facts.politics.ChoiceNow.of(log, row.row)
+            for change in row.changes { if lent(found[places[change.run]].choice_log) is .Some(later) { now.change(later, change.at) } }
+            now.put(events, log, own.run, mut answer)
+        }
+        .ConstructionLog => {
+            let own: view Found = found[places[row.run]]
+            let (.Some(projects), .Some(log)) = (lent(own.construction), lent(own.construction_log)) else { return 0 }
+            let now = facts.production.ProjectNow.of(projects, log, row.row, answer.at.hour)
+            for change in row.changes {
+                let later: view Found = found[places[change.run]]
+                if lent(later.construction) is .Some(more) && lent(later.construction_log) is .Some(changed) { now.change(more, changed, change.at, answer.at.hour) }
+            }
+            now.put(projects, log, own.run, mut answer)
+        }
+        .Decisions => {
+            let own: view Found = found[places[row.run]]
+            let (.Some(decisions), .Some(prices)) = (lent(own.decisions), lent(own.decision_prices)) else { return 0 }
+            facts.politics.put_decision(decisions, prices, own.run, row, mut answer)
+        }
+        .Feed => {
+            let .Some(own) = lent(found[places[row.run]].feed) else { return 0 }
+            // A guarantee from before the run is dated by what the runs before know of the tags at its start.
+            let tags: [Option<str>; 2] = [.None, .None]
+            if own.guarantee_of(row.row) is .Some(told) {
+                for at in 0..=row.run {
+                    let .Some(known) = lent(found[places[at]].feed) else { continue }
+                    if told.actor is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[0] = .Some(tag) }
+                    if told.target is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[1] = .Some(tag) }
+                }
+            }
+            facts.politics.put_feed(own, found[places[row.run]].run, row, tags, mut answer)
+        }
+        .DivisionLog => if lent(found[places[row.run]].division_events) is .Some(own) { facts.land.put_division_event(own, found[places[row.run]].run, row.row, mut answer) } else { 0 }
+        .LandBattlesLog => facts.land.put_battle(found, places, row, mut answer)
+        .LandBattleLinks => if lent(found[places[row.run]].land_battles) is .Some(own) { facts.land.put_battle_link(own, found[places[row.run]].run, row, mut answer) } else { 0 }
+        .LandBattleDetails => if lent(found[places[row.run]].battle_courses) is .Some(own) { facts.land.put_battle_course(own, found[places[row.run]].run, row, mut answer) } else { 0 }
+        .ServiceRecord => if lent(found[places[row.run]].service_records) is .Some(own) { facts.land.put_service_entry(own, found[places[row.run]].run, row.row, mut answer) } else { 0 }
+        .OperationsLog => put_operation(found, places, row, mut answer)
+        .RaidLog => put_raid(found, places, row, mut answer)
+        .ThreatEvents => {
+            let .Some(threats) = lent(found[places[row.run]].threats) else { return 0 }
+            facts.world.put_threat(threats, row, mut answer)
+        }
+        .Naval(own) => put_naval_row(own, found, places, row, mut answer)
+        .Politics(.GovernmentChanges) => if lent(found[places[row.run]].governments) is .Some(own) { facts.politics.put_government_change(own, found[places[row.run]].run, row, mut answer) } else { 0 }
+        _ => 0
+    }
+}
+/// What a run knows of a history, from what was found in it and what the line brought into it, or nothing for a dataset that is none or was
+/// not made ready.
+pub fn Dataset.span_rows(dataset: Dataset, found: Found, entry: Entry) -> Option<facts.kit.SpanRows> needs { facts.kit.Content } {
+    match dataset {
+        .LeaderCommands => land_spans(dataset, found, entry)
+        .ResearchHistory => if lent(found.research) is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .ProjectHistory => if lent(found.projects) is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .CivilWars => if lent(found.civil_wars) is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .Pacts => if lent(found.pacts) is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .Subjects => if lent(found.subjects) is .Some(own) { .Some(own.numbered()) } else { .None }
+        .Politics(own) => politics_span_rows(own, found)
+        .FactionHistory | .WarParticipants => wars_span_rows(dataset, found, entry.brought)
+        _ => .None
     }
 }
 /// The decimals of its figures, in their order.
-fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.decimals for column in dataset.descriptor().columns if column.kind == .Figure] }
+fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.shown_decimals() for column in dataset.descriptor().columns if column.kind == .Figure] }
 /// Which figure or which text each of its columns is.
 fn Dataset.sift_columns(dataset: Dataset) -> Vec<facts.kit.SiftColumn> {
     let (figures, texts) = (0u64, 0u64)

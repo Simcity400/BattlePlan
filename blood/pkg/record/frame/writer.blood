@@ -48,15 +48,13 @@ pub fn FrameWriter.last(writer: FrameWriter) -> Option<(u64, i32)> { writer.last
 
 pub fn FrameWriter.is_spooled(writer: FrameWriter, table: record.tables.Table) -> bool { writer.spooled[std.arena.Ordinal.index(table)] }
 
-/// Whether nothing before that hour counts.
-priv fn FrameWriter.begins(writer: FrameWriter, branch: u64, restarts: bool) -> bool {
-    let is_same_branch = if writer.last is .Some((last, _)) { last == branch } else { false }
-    restarts || !is_same_branch
-}
+/// Whether a frame of that branch can build on the last one, for a caller whose changes stand on the hour `after`.
+priv fn FrameWriter.goes_on(writer: FrameWriter, branch: u64, after: Option<(u64, i32)>) -> bool { writer.last is .Some((last, _)) && last == branch && writer.last == after }
 
-/// Whether the frame of that hour must need no other: on a new branch, when `restarts` says so, and once in a while.
-pub fn FrameWriter.needs_keyframe(writer: FrameWriter, branch: u64, hour: i32, restarts: bool) -> bool {
-    if writer.begins(branch, restarts) { return true }
+/// Whether the frame of that hour must need no other: on a new branch, when the last frame is not of the hour `after`, and once in a
+/// while.
+fn FrameWriter.needs_keyframe(writer: FrameWriter, branch: u64, hour: i32, after: Option<(u64, i32)>) -> bool {
+    if !writer.goes_on(branch, after) { return true }
     if writer.keyframe_hour is .Some(last) { hour.to_i64() - last.to_i64() >= KEYFRAME_HOURS } else { true }
 }
 
@@ -119,12 +117,14 @@ priv fn put_whole(mut out: std.bytes.Bytes, rows: record.tables.TableRows) fails
 
 /// Makes the frame of an hour that `RunWriter.admit` has looked at, with its numbers rounded; `RunWriter.frame` calls this. `all` answers
 /// all rows of a table as the hour leaves them, for a frame that needs no other. `put_changes` writes what the hour changes in a table,
-/// as `record.rows.put_told` does, and says whether that is anything.
-pub fn FrameWriter.make(mut writer: FrameWriter, move given: HourGiven, restarts: bool, all: (record.tables.Table, TableGiven) -> Result<Option<record.tables.TableRows>, record.Invalid>, put_changes: (record.tables.Table, record.tables.TableRows, mut std.bytes.Bytes) -> Result<bool, record.Invalid>) -> FrameMade fails { Refused } {
+/// as `record.rows.put_told` does, and says whether that is anything. `after` is the hour that these changes stand on. Only when the last
+/// frame is of that hour as well can this one build on it; otherwise it needs no other, and nothing else is asked of the caller.
+fn FrameWriter.make(mut writer: FrameWriter, move given: HourGiven, after: Option<(u64, i32)>, all: (record.tables.Table, TableGiven) -> Result<Option<record.tables.TableRows>, record.Invalid>, put_changes: (record.tables.Table, record.tables.TableRows, mut std.bytes.Bytes) -> Result<bool, record.Invalid>) -> FrameMade fails { Refused } {
     if given.tables.len() != record.tables.TABLE_COUNT || given.metrics.table_ns.len() != record.tables.TABLE_COUNT { fail refused("an hour gives every table once") }
     let advances = if writer.last is .Some((branch, hour)) { branch != given.branch || hour < given.hour } else { true }
     if !advances { fail refused("frame hour did not advance on its branch") }
-    let is_keyframe = writer.needs_keyframe(given.branch, given.hour, restarts)
+    let goes_on = writer.goes_on(given.branch, after)
+    let is_keyframe = writer.needs_keyframe(given.branch, given.hour, after)
     let out = std.bytes.Bytes.with_capacity(PREFIX + 38 + 8 * record.tables.TABLE_COUNT)
     for _ in 0..PREFIX { out.push_byte(0) }
     out.push_u64_le(given.branch)
@@ -141,7 +141,7 @@ pub fn FrameWriter.make(mut writer: FrameWriter, move given: HourGiven, restarts
         let table: record.tables.Table = std.arena.Ordinal.of(id)
         if is_stored(table, given.mode) {
             if writer.spooled[id] {
-                let is_known = !writer.begins(given.branch, restarts) && writer.since[id].is_some()
+                let is_known = goes_on && writer.since[id].is_some()
                 let since: Option<i32> = if is_keyframe { .None } else { writer.since[id] }
                 let at = out.len()
                 let done = try put_table(mut out, table, given.tables[id], is_known, since, is_keyframe, all, put_changes)
@@ -181,7 +181,7 @@ priv fn put_table(mut out: std.bytes.Bytes, table: record.tables.Table, given: T
             if given is .Whole(_) { put_whole(mut out, rows)? } else { put_all(mut out, (all(table, given))?)? }
             return is_known
         }
-        .Same { .. } => if since is .Some(since) { put_same(mut out, since) } else { put_all(mut out, (all(table, given))?)? }
+        .Same { .. } | .NotRead => if since is .Some(since) { put_same(mut out, since) } else { put_all(mut out, (all(table, given))?)? }
         .Truncated { rows, missing } => {
             if is_keyframe { put_reason(mut out, truncated_reason(missing)) } else {
                 out.push_byte(TRUNCATED)
@@ -207,7 +207,7 @@ pub fn FrameWriter.commit(mut writer: FrameWriter, made: FrameMade) fails { Refu
     writer.made += 1
     for id in 0..writer.since.len() {
         // A later frame can build on a table that stands whole in this one or in one before it.
-        let stands = writer.spooled[id] && made.given.tables[id] is .Whole(_) | .Same { .. } | .Changed { .. }
+        let stands = writer.spooled[id] && made.given.tables[id] is .Whole(_) | .Same { .. } | .NotRead | .Changed { .. }
         writer.since[id] = if stands { .Some(made.given.hour) } else { .None }
     }
     writer.last = .Some((made.given.branch, made.given.hour))

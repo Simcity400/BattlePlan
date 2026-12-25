@@ -105,3 +105,116 @@ priv fn fill_and_fail(mut writer: JournalWriter, fails_first: bool) needs { std.
 test "what a failed write left behind is gone when the capture ends" {
     provide { std.sim.SimDisk, std.sys.SimFs } { assert ended_after(true)? == ended_after(false)? }
 }
+
+/// Does one step of what a collector writes, two segments with a run in each. False when there is none left. An hour that is tried
+/// `again` says something else in as many bytes.
+priv fn do_step(mut writer: JournalWriter, step: u64, again: bool, sections: [u8]) -> bool needs { std.sys.Fs } fails { Failed } {
+    let witness: Option<Witness> = .Some(Witness { qpc: if again { 5 } else { 6 }, load_signal: .None })
+    match step {
+        0 => writer.controls([b"one".to_vec()])?
+        2 => writer.run(7, RUN_WHY, -3)?
+        3 => writer.hour(witness, if again { b"again" } else { b"first" }, sections)?
+        4 => writer.hour(witness, b"second", b"")?
+        6 => writer.run(7, RUN_WHY, -1)?
+        7 => writer.hour(witness, if again { b"later" } else { b"third" }, sections)?
+        1 | 5 => {
+            let _ = is_none(writer.next_segment()?)
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Writes it on a disk that refuses one write, while a reader reads along. A step that failed is tried once more, or with `gives_up` the
+/// run ends with an hour that failed and the next one begins. Answers whether the disk refused anything.
+priv fn write_along(mut writer: JournalWriter, mut along: Journal, mut seen: Vec<str>, sections: [u8], gives_up: bool, looks_always: bool) -> bool needs { std.sys.Fs } fails { Failed } {
+    let (step, again, was_refused) = (0u64, false, false)
+    loop {
+        let done = try do_step(mut writer, step, again, sections)
+        if looks_always || done.is_err() { tell_on(mut along, 100_000, mut seen)? }
+        if was_refused && done.is_err() { return (move done)? }
+        if done is .Ok(is_more) {
+            if !is_more { return was_refused }
+            step += 1
+            again = false
+        } else {
+            was_refused = true
+            again = true
+            if gives_up && step == 3 { step = 5 }
+        }
+    }
+}
+
+/// How the disk refuses the `at`th write: with none of its bytes written, or with half of them.
+priv fn refusing(at: u64, writes_half: bool) -> std.sim.SimFsFaults { if writes_half { std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: at } } else { std.sim.SimFsFaults { eio_at: at, space: 0 } } }
+
+/// What a reader told that read along, and what one tells that comes afterwards. Nothing when the disk refused no write before the end.
+priv fn told_along(at: u64, writes_half: bool, sections: [u8], gives_up: bool, looks_always: bool) -> Option<(Vec<str>, Vec<str>)> needs { std.sim.Disk, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sys.Fs.make_dir_all(SESSION)?
+    let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+    let along = Journal.open(SESSION, 0, true)
+    let seen: Vec<str> = []
+    // Two writes made the capture.
+    std.sim.Disk.faults(refusing(at + 2, writes_half))
+    let refused = try write_along(mut writer, mut along, mut seen, sections, gives_up, looks_always)
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    let ended = try writer.finish(.Some(STOP))
+    let rest = try tell(mut along, 100_000)
+    along.close()
+    ended?
+    if !refused? && at != 0 { return .None }
+    let more = rest?
+    for word in more { seen.push(word.clone()) }
+    .Some((seen, told(SESSION, 100_000)?))
+}
+
+/// Refuses each write in turn, and answers how many there are.
+priv fn refuse_each(sections: [u8], writes_half: bool, gives_up: bool, looks_always: bool) -> u64 needs { std.sim.Disk, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let .Some((_, whole)) = told_along(0, false, sections, false, false)? else { return 0 }
+    assert whole.len() == 10
+    let at: u64 = 1
+    loop {
+        let .Some((seen, afterwards)) = told_along(at, writes_half, sections, gives_up, looks_always)? else { return at - 1 }
+        assert seen == afterwards
+        assert !afterwards.any({ word => word.starts_with("damage") }) && afterwards[afterwards.len() - 1] == whole[9]
+        assert gives_up || afterwards.len() == 10
+        at += 1
+    }
+}
+
+test "a capture that can't begin leaves its number free" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        for at in 1..=2u64 {
+            std.sim.Disk.faults(refusing(at, true))
+            let writer = try JournalWriter.create(SESSION, 0, b"identity", a_capture())
+            assert is_refused(move writer) && captures(SESSION)?.is_empty()
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sys.Fs.make_dir_all(SESSION)?
+        }
+    }
+}
+
+priv fn is_refused(move made: Result<JournalWriter, Failed>) -> bool needs { std.sys.Fs } {
+    match move made {
+        .Ok(writer) => {
+            writer.close()
+            false
+        }
+        .Err(_) => true
+    }
+}
+
+test "whatever the disk refuses, the capture goes on, and a reader that reads along misses nothing of it" {
+    let short = b"some sections"
+    let long: Vec<u8> = Vec.from_fn(MOST_HELD + 50_000) { i => (i * 31 >> 3).to_u8() }
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        for writes_half in [false, true] {
+            for gives_up in [false, true] {
+                assert refuse_each(short, writes_half, gives_up, true)? == 14 && refuse_each(short, writes_half, gives_up, false)? == 14
+                assert refuse_each(long, writes_half, gives_up, true)? == 14
+            }
+        }
+    }
+}

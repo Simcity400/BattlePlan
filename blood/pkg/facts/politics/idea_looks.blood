@@ -1,0 +1,260 @@
+/// What an idea is called and what it is: its name in the words of the country that holds it, its kind, category and seat, its picture and
+/// its description. And `politics.idea-categories`, the categories of the political screen.
+///
+/// All of it is the game's content, asked for rows that are looked at.
+namespace facts.politics
+
+/// What an idea is, as the game's files have it. `Spirit` also stands for one whose category they give no type.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum IdeaKind { Law, Advisor, Slotted, Spirit, Other }
+priv const KIND_TEXTS: [str; 5] = ["Law", "Advisor", "Idea", "National spirit", "Other idea"]
+/// `Law`, `Advisor`, `Idea`, `National spirit`, `Other idea`.
+pub fn IdeaKind.text(kind: IdeaKind) -> str { KIND_TEXTS[std.arena.Ordinal.index(kind)].clone() }
+/// Whether a row counts as a national spirit by its text in the column of kinds. One whose kind is not known does.
+pub fn is_spirit(kind: value.Value<value.Text>) -> bool { if kind.measured() is .Some(text) { text.text() == IdeaKind.Spirit.text() } else { true } }
+
+pub const NO_SLOT: str = "This idea fills no seat"
+pub const UNCATEGORISED: str = "No idea category in the recording's game content has this seat"
+pub const SHARED_KEY: str = "Two ideas share one name in the recording, so neither is named"
+pub const NOT_IN_CONTENT: str = "The idea is not defined in the recording's content, so its category is not known"
+priv const SPIRIT_TYPE_UNREAD: str = "The recording's game content does not give this idea's category a type, so it is listed as a national spirit"
+priv const NAMED_BY_COUNTRY: str = "This idea is named through its country, which is not known here, so its game name is shown"
+priv const ADVISOR_NAME: str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown"
+priv const BLANK_TEXT: str = "The recorded text is blank"
+/// The type that a category of national spirits has in the game's files.
+const SPIRITS: str = "national_spirit"
+
+/// The texts of `politics.active-ideas` and of `politics.idea-names`, which are the same: name, kind, category, slot, the category's word,
+/// the slot's word and the description. Both have one picture.
+pub const IDEA_NAME: u64 = 0
+pub const IDEA_KIND: u64 = 1
+pub const IDEA_CATEGORY: u64 = 2
+pub const IDEA_SLOT: u64 = 3
+pub const IDEA_CATEGORY_WORD: u64 = 4
+pub const IDEA_SLOT_WORD: u64 = 5
+pub const IDEA_DESCRIPTION: u64 = 6
+
+/// `scripted`: the name follows from the state of the world at the hour.
+@derive(Eq)
+struct IdeaLook {
+    name: value.Value<value.Text>, kind: value.Value<value.Text>, category: value.Value<value.Text>, slot: value.Value<value.Text>, art: Option<value.Art>
+    category_key: value.Value<value.Text>, slot_key: value.Value<value.Text>, scripted: bool
+}
+/// `description`: apart from the rest, because it is long and no two looks of an idea differ by it.
+fn push_idea_look(look: IdeaLook, description: Option<value.Value<value.Text>>, mut names: facts.kit.Names) {
+    for (text, own) in [(IDEA_NAME, look.name.clone()), (IDEA_KIND, look.kind.clone()), (IDEA_CATEGORY, look.category.clone()), (IDEA_SLOT, look.slot.clone()), (IDEA_CATEGORY_WORD, look.category_key.clone()), (IDEA_SLOT_WORD, look.slot_key.clone())] { names.texts[text].push(.Some(own.clone())) }
+    names.texts[IDEA_DESCRIPTION].push(description.clone())
+    names.arts[0].push(look.art.clone())
+}
+/// What stands for an idea whose number another one has as well.
+fn shared_look() -> IdeaLook {
+    let why = text_missing(SHARED_KEY)
+    IdeaLook { name: why.clone(), kind: why.clone(), category: why.clone(), slot: why.clone(), art: .None, category_key: why.clone(), slot_key: why, scripted: false }
+}
+
+/// The character in an advisor's seat as the recording has him: his own word, that of his name, and why one of them is not known.
+@derive(Eq)
+struct AdvisorSeen { own: Option<str>, literal: Option<str>, no_characters: Option<str>, no_words: Option<str> }
+fn AdvisorSeen.nothing() -> AdvisorSeen { AdvisorSeen { own: .None, literal: .None, no_characters: .None, no_words: .None } }
+fn AdvisorSeen.of(tables: facts.kit.Tables, character: Option<u32>) -> AdvisorSeen {
+    let seen = AdvisorSeen.nothing()
+    let .Some(id) = character else { return seen }
+    let characters: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
+    if !characters.complete() { seen.no_characters = .Some("Advisor name needs Characters (${characters.refusal().why})"); return seen }
+    let .Some(row) = characters.find(0, id.to_u64()) else { return seen }
+    seen.own = spelled_at(characters, CHARACTER_TOKEN, row)
+    let word = id_at(characters, CHARACTER_WORD, row) ?? 0
+    if word == 0 { return seen }
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { seen.no_words = .Some(words.stand.refused("Advisor names are").why); return seen }
+    if words.find(0, word.to_u64()) is .Some(at) { seen.literal = spelled_at(words, LITERAL_WORD, at) }
+    seen
+}
+
+priv fn plain(text: str) -> value.Value<value.Text> { text_said(text, BLANK_TEXT) }
+/// The text of a key in the words of a country at an hour, if there is one. True when it follows from the state of the world.
+priv fn text_by(key: str, country: Option<CountryLook>, hour: i32) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } {
+    if country is .Some(own) { facts.kit.text_in(key, own.tag, hour) } else { (facts.kit.text_of(key), facts.kit.Content.scripted(key) is .Some(_)) }
+}
+fn description_of(token: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    let key: str = match facts.kit.Content.idea_description_key(token) {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => return .None
+        .Err(why) => return .Some(text_missing(why))
+    }
+    if facts.kit.Content.withheld(key) is .Some(_) { return .Some(facts.kit.text_of(key)) }
+    let .Ok(.Some(text)) = facts.shared.text_found(key, []) else { return .None }
+    token_text("${game.text.trim(text)}")
+}
+
+/// The category of a seat: what the files say of it, its name and word, and whether they give categories a type at all.
+priv struct SeatCategory { info: Option<facts.rules.IdeaCategory>, name: value.Value<value.Text>, word: value.Value<value.Text>, has_type: bool }
+priv fn SeatCategory.unknown(why: str, has_type: bool) -> SeatCategory { SeatCategory { info: .None, name: text_missing(why), word: text_missing(why), has_type } }
+priv fn category_of_seat(seat: str) -> SeatCategory needs { facts.kit.Content } {
+    match facts.kit.Content.idea_category_info(seat) {
+        .Ok(.Some(own)) => SeatCategory { name: facts.kit.text_of(own.token), word: plain(own.token), info: .Some(own), has_type: true }
+        .Ok(.None) => SeatCategory.unknown(UNCATEGORISED, true)
+        .Err(why) => if why != facts.rules.NOT_OPENED { SeatCategory.unknown(why, true) } else {
+            match facts.kit.Content.idea_category(seat) {
+                .Ok(.Some(word)) => SeatCategory { info: .None, name: facts.kit.text_of(word), word: plain(word), has_type: false }
+                .Ok(.None) => SeatCategory.unknown(UNCATEGORISED, false)
+                .Err(other) => SeatCategory.unknown(other, false)
+            }
+        }
+    }
+}
+/// Whether the game never shows an idea, by the category of its seat or of its slot.
+fn is_hidden_idea(token: str, seat: Option<str>) -> bool needs { facts.kit.Content } {
+    let slot: str = if seat is .Some(own) { own } else if facts.kit.Content.idea(token) is .Ok(.Some(idea)) { idea.slot } else { return false }
+    if facts.kit.Content.idea_category_info(slot) is .Ok(.Some(category)) { category.hidden } else { false }
+}
+priv fn idea_art(token: str, character: Option<str>, country: Option<CountryLook>, short: str) -> value.Art needs { facts.kit.Content } {
+    let tag: Option<str> = if country is .Some(own) { .Some(own.tag) } else { .None }
+    match facts.kit.Content.idea_icon(token, character, tag) {
+        .Ok(.Some(asset)) => facts.shared.standing_in(facts.shared.asset_picture(asset, short), facts.shared.IDEA_UNKNOWN)
+        .Ok(.None) => facts.shared.sprite(facts.shared.IDEA_UNKNOWN, short)
+        .Err(why) => facts.shared.picture_missing(facts.shared.IDEA_UNKNOWN, short, why)
+    }
+}
+
+/// Everything that is said of an idea but its description. `seat`: that of an advisor, whom `seen` tells of. `country`: whose words name it.
+fn idea_look(token: str, seat: Option<str>, seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> IdeaLook needs { facts.kit.Content } {
+    if seat is .Some(own) { return advisor_look(token, own, seen, country, hour) }
+    let idea = match facts.kit.Content.idea(token) {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => {
+            let why = text_missing(NOT_IN_CONTENT)
+            return IdeaLook { name: facts.kit.text_of(token), kind: why.clone(), category: why.clone(), slot: why.clone(), art: .Some(facts.shared.sprite(facts.shared.IDEA_UNKNOWN, token)), category_key: why.clone(), slot_key: why, scripted: false }
+        }
+        .Err(refusal) => {
+            let why = text_missing(refusal)
+            return IdeaLook { name: text_in_part(token, refusal), kind: why.clone(), category: why.clone(), slot: why.clone(), art: .None, category_key: why.clone(), slot_key: why, scripted: false }
+        }
+    }
+    let (name, scripted) = idea_name_of(token, idea, country, hour)
+    let own = category_of_seat(idea.slot)
+    let in_slot = (facts.kit.text_of(idea.slot), plain(idea.slot))
+    let nowhere = value.not_applicable<value.Text>(value.Reason.of(NO_SLOT))
+    let (kind, category, category_key, slot, slot_key) = if own.info is .Some(info) {
+        if info.kind == .Some(SPIRITS) { (plain(IdeaKind.Spirit.text()), own.name, own.word, nowhere.clone(), nowhere) } else if idea.law { (plain(IdeaKind.Law.text()), own.name, own.word, in_slot.0, in_slot.1) } else if !info.slots.is_empty() { (plain(IdeaKind.Slotted.text()), own.name, own.word, in_slot.0, in_slot.1) } else { (plain(IdeaKind.Other.text()), own.name, own.word, nowhere.clone(), nowhere) }
+    } else if idea.law { (plain(IdeaKind.Law.text()), own.name, own.word, in_slot.0, in_slot.1) } else if !own.has_type {
+        if !idea.slot.is_empty() && !own.word.is_absent() { (plain(IdeaKind.Slotted.text()), own.name, own.word, in_slot.0, in_slot.1) } else { (text_in_part(IdeaKind.Spirit.text(), SPIRIT_TYPE_UNREAD), nowhere.clone(), nowhere.clone(), nowhere.clone(), nowhere) }
+    } else if idea.slot.is_empty() { (text_missing(UNCATEGORISED), own.name, own.word, nowhere.clone(), nowhere) } else { (text_missing(UNCATEGORISED), own.name, own.word, in_slot.0, in_slot.1) }
+    IdeaLook { name, kind, category, slot, art: .Some(idea_art(token, .None, country, words_or(name, token))), category_key, slot_key, scripted }
+}
+/// The name of an idea that fills no advisor's seat: its own, or the one that the game makes for the country.
+priv fn idea_name_of(token: str, idea: facts.rules.Idea, country: Option<CountryLook>, hour: i32) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } {
+    if idea.name_key is .Some(key) { return text_by(key, country, hour) }
+    let .Some(own) = country else { return (text_in_part(token, NAMED_BY_COUNTRY), false) }
+    match own.known {
+        .Err(why) => (text_in_part(token, "Country appearance is unavailable ($why)"), false)
+        .Ok(look) => match facts.kit.Content.idea_name(own.query(look, token)) {
+            .Ok(.Some(.Key(key))) => text_by(key, country, hour)
+            .Ok(.Some(.Generated(text))) => if game.text.trim(text).is_empty() { text_by(token, country, hour) } else { (plain(text), false) }
+            .Ok(.None) => text_by(token, country, hour)
+            .Err(why) => (text_in_part(token, if why == facts.rules.NOT_OPENED { NAMED_BY_COUNTRY } else { why }), false)
+        }
+    }
+}
+/// An advisor goes by his own name where one is known, by his character's, and at last by that of the idea.
+priv fn advisor_look(token: str, seat: str, seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> IdeaLook needs { facts.kit.Content } {
+    let category = category_of_seat(seat)
+    let script = seen.literal.clone()
+    if script is .None && facts.kit.Content.advisor_character(token) is .Ok(.Some(role)) { script = .Some(role.character.clone()) }
+    let (name, scripted) = own_name(seen, country, hour) ?? script_name(token, script, seen, country, hour)
+    IdeaLook {
+        name, kind: plain(IdeaKind.Advisor.text()), category: category.name, slot: facts.kit.text_of(seat), art: .Some(idea_art(token, script, country, words_or(name, token)))
+        category_key: category.word, slot_key: plain(seat), scripted
+    }
+}
+priv fn own_name(seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> Option<(value.Value<value.Text>, bool)> needs { facts.kit.Content } {
+    let saved = seen.own?
+    if game.text.trim(saved).is_empty() { return .None }
+    match facts.shared.text_found(saved, []) {
+        .Ok(.Some(text)) => if game.text.trim(text).is_empty() { .None } else { .Some((plain(text), false)) }
+        .Ok(.None) => .Some((plain(saved), false))
+        .Err(why) => if facts.kit.Content.scripted(saved) is .Some(_) { .Some((text_by(saved, country, hour).0, true)) } else { .Some((text_in_part(saved, why), false)) }
+    }
+}
+priv fn script_name(token: str, script: Option<str>, seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } {
+    if script is .Some(word) {
+        return match facts.kit.Content.character_info(word) {
+            .Ok(.Some(info)) => match info.name_key {
+                .Ok(.Some(key)) => text_by(key, country, hour)
+                .Ok(.None) => text_by(word, country, hour)
+                .Err(why) => (text_in_part(word, why), false)
+            }
+            .Ok(.None) => text_by(word, country, hour)
+            .Err(why) => if why == facts.rules.NOT_OPENED { text_by(word, country, hour) } else { (text_in_part(word, why), false) }
+        }
+    }
+    if facts.kit.Content.idea(token) is .Ok(.Some(idea)) && idea.name_key is .Some(key) { return text_by(key, country, hour) }
+    let why: str = if seen.no_characters is .Some(own) { own.clone() } else if seen.no_words is .Some(own) { own.clone() } else { ADVISOR_NAME.clone() }
+    (text_in_part(token, why), false)
+}
+
+/// The figures: 1 for a seat of a character, how many seats, and the place in the files.
+pub const CATEGORY_CHARACTER: u64 = 0
+pub const CATEGORY_SEATS: u64 = 1
+pub const CATEGORY_ORDER: u64 = 2
+/// The texts: the category's name, on a slot's row the category's word, the slot's word, its name, and a note where the app names it.
+pub const CATEGORY_TITLE: u64 = 0
+pub const CATEGORY_PARENT: u64 = 1
+pub const CATEGORY_SLOT_WORD: u64 = 2
+pub const CATEGORY_SLOT_NAME: u64 = 3
+priv const CATEGORY_NOTE: u64 = 4
+/// The ids of a row: the category's word, and the slot's on the row of a slot.
+priv const CATEGORY_IDS: u64 = 2
+/// `politics.idea-categories`: the political screen's categories that have slots, and below each its slots. It rests on the game's files
+/// alone, so it holds for every hour of a recording.
+pub fn idea_categories(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let told = match facts.kit.Content.idea_categories() {
+        .Ok(own) => own
+        .Err(why) => return facts.kit.Answer.refused(at, [0, 0, 0], value.missing.Missing.whole(why))
+    }
+    let answer = facts.kit.Answer.new(at, [0, 0, 0])
+    let count: u64 = 0
+    for category in told.categories {
+        if !category.politics_tab || category.hidden || category.slots.is_empty() { continue }
+        answer.keys.push(facts.kit.RowKey { high: count, low: 0 })
+        for figure in [(CATEGORY_CHARACTER, facts.kit.Figure.Nothing), (CATEGORY_SEATS, facts.kit.Figure.Nothing), (CATEGORY_ORDER, facts.kit.Figure.Known(count.to_i64()))] { answer.push(figure.0, figure.1) }
+        push_word(mut answer, .Some(category.token.clone()))
+        answer.ids.push(.Nothing)
+        for place in 0..category.slots.len() {
+            let slot: view facts.rules.IdeaSlot = category.slots[place]
+            answer.keys.push(facts.kit.RowKey { high: count, low: place + 1 })
+            answer.push(CATEGORY_CHARACTER, .Known(if slot.character { 1 } else { 0 }))
+            answer.push(CATEGORY_SEATS, .Known(std.num.max(slot.seats, 1).to_i64()))
+            answer.push(CATEGORY_ORDER, .Known(place.to_i64()))
+            push_word(mut answer, .Some(category.token.clone()))
+            push_word(mut answer, .Some(slot.token.clone()))
+        }
+        count += 1
+    }
+    if told.gap is .Some(why) { if count == 0 { answer.missing = .Some(value.missing.Missing.whole(why)) } else { answer.population.refused = .Some(value.Reason.of(why)) } }
+    answer
+}
+pub fn idea_categories_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 0)
+    for row in rows {
+        let category = word_in(answer, row.to_u64() * CATEGORY_IDS) ?? ""
+        if word_in(answer, row.to_u64() * CATEGORY_IDS + 1) is .Some(slot) {
+            names.texts[CATEGORY_TITLE].push(.None)
+            names.texts[CATEGORY_PARENT].push(.Some(plain(category)))
+            names.texts[CATEGORY_SLOT_WORD].push(.Some(plain(slot)))
+            names.texts[CATEGORY_SLOT_NAME].push(.Some(facts.kit.text_of(slot)))
+            names.texts[CATEGORY_NOTE].push(.None)
+            continue
+        }
+        let group = facts.shared.grouping(category, .None)
+        names.texts[CATEGORY_TITLE].push(.Some(group.name))
+        for text in CATEGORY_PARENT..=CATEGORY_SLOT_NAME { names.texts[text].push(.None) }
+        names.texts[CATEGORY_NOTE].push(.Some(group.note))
+    }
+    names
+}
+/// `economy`, and `economy/0` for its first slot.
+pub fn idea_categories_key(answer: facts.kit.Answer, row: u64) -> str {
+    let category = word_in(answer, row * CATEGORY_IDS) ?? ""
+    if answer.keys[row].low == 0 { category } else { "$category/${answer.keys[row].low - 1}" }
+}
