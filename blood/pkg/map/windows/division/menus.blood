@@ -95,7 +95,7 @@ priv fn Menus.add_lists(mut menus: Menus, given: DivisionGiven, around: Around, 
         let (is_open, why) = holds_for(group, asked, mut evaluator, country)
         if why is .Some(failure) { menus.warnings.push("Name group ${group.key}: $failure") }
         if !is_open || std.slice.any(passed[used..], { own => own == folded }) { continue }
-        let .Some(title) = group.name else { continue }
+        let title: str = if group.name is .Some(own) { own.clone() } else { continue }
         passed.push(folded)
         let name: str = map.windows.equipment.text_or_key(given.given.texts, title)
         menus.entries.push(entry_to(name, Edit { names: .Some(group.key.clone()), ..edit.closed() }))
