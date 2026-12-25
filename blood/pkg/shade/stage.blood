@@ -32,6 +32,9 @@ pub fn binding_of(slot: u32, stage: Stage) -> u32 { slot.saturating_mul(2).satur
 pub const BLOCK_SLOTS: u32 = 14
 pub const SAMPLER_SLOTS: u32 = 16
 
+/// How the defines begin that tell the size of the map.
+const MAP_SIZE: str = "MAP_SIZE_"
+
 /// One stage of a technique, as `Store` takes it.
 pub struct StageText {
     pub stage: Stage
@@ -40,6 +43,8 @@ pub struct StageText {
     declared: Declared
     /// Names the text, whatever file or version of the app it came from.
     pub key: [u8; 32]
+    /// Something of a recording's own stands in it, so its answer is written nowhere.
+    is_own: bool = false
 }
 
 /// What the compiler gets of a stage: only what it is made of. Equal ones are compiled once.
@@ -120,7 +125,7 @@ priv fn bind(mut words: Vec<str>, register: str, binding: u32, group: u32) { for
 /// sides of a power of two; the shaders then learn which part of a picture holds something.
 pub fn map_defines(size: [u32; 2], padded: bool) -> Vec<str> {
     let (width, height) = (size[0].to_f32(), size[1].to_f32())
-    let out = [define("MAP_SIZE_X", width), define("MAP_SIZE_Y", height), "GRADIENT_BORDERS"].to_vec()
+    let out = [define("${MAP_SIZE}X", width), define("${MAP_SIZE}Y", height), "GRADIENT_BORDERS"].to_vec()
     if !padded {
         for name in ["MAP_POW2_X", "MAP_POW2_Y", "FOW_POW2_X", "FOW_POW2_Y"] { out.push(define(name, 1.0)) }
         return out

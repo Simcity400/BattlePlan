@@ -256,14 +256,16 @@ test "threads that need the same chunk wait for the one that unpacks it" {
     }
 }
 /// What a recording of the installation says of it, and a pack with the files themselves, as recordings had them before they only named them.
-fn carried_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails { content.Failure } {
+fn carried_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails { content.Failure } { carried_in_chunks(root, 2 << 20)? }
+/// The same in chunks of so many bytes.
+fn carried_in_chunks(root: str, chunk: u64) -> (Identity, Vec<u8>) needs { content.Reading } fails { content.Failure } {
     let (identity, _) = recorded_in(root)?
     let (mount, _) = gather(options_of(root))?
-    let written = try carried_pack(mount, identity)
+    let written = try carried_pack(mount, identity, chunk)
     let _ = mount.close()
     (identity, written?)
 }
-fn carried_pack(mount: Mount, identity: Identity) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+fn carried_pack(mount: Mount, identity: Identity, most: u64) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     let (list, raw, pieces) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
     let count: u32 = 0
     list.push_u32_le(1)
@@ -296,10 +298,18 @@ fn carried_pack(mount: Mount, identity: Identity) -> Vec<u8> needs { content.Rea
     }
     list.push_u32_le(count)
     list.push_bytes(pieces)
-    let chunk = packed_list(raw)?
-    list.push_u32_le(1)
-    list.push_u32_le(chunk.len().to_u32())
-    list.push_u32_le(raw.len().to_u32())
+    let whole = std.bytes.Bytes.into_vec(move raw)
+    let chunk = std.bytes.Bytes.new()
+    list.push_u32_le(((whole.len() + most - 1) / most).to_u32())
+    let from: u64 = 0
+    while from < whole.len() {
+        let to = std.num.min(from + most, whole.len())
+        let packed = packed_list(std.bytes.Bytes.from_vec(whole[from..to].to_vec()))?
+        list.push_u32_le(packed.len().to_u32())
+        list.push_u32_le((to - from).to_u32())
+        chunk.push_bytes(packed)
+        from = to
+    }
     for why in ["no tables", "no equipment"] {
         list.push_byte(1)
         push_framed(mut list, why)

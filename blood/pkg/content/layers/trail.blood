@@ -271,6 +271,12 @@ priv fn is_asked(layer: Layer, at: u64, endings: Vec<Vec<u8>>, counting: bool) -
     ends_so(layer.inventory.lower(at), endings)
 }
 
+/// Whether a recording carries another file than the installed game has here, or one that the game lacks, as far as their sizes tell. Nothing that is
+/// made with such a one may be kept.
+pub fn Layers.is_recordings_own(layers: Layers, path: [u8]) -> bool needs { content.Reading } {
+    let .Some(own) = sanitize(path) else { return false }
+    layers.mount.carries_files() && layers.answering().is_own(Asked { sees: layers.sees, question: .File(own) })
+}
 /// Whether the recording's answer is surely not the installed game's, as far as the mount has seen it. Only the installed files themselves tell
 /// that it is the same.
 fn Answering.is_own(own: Answering, asked: Asked) -> bool needs { content.Reading } {

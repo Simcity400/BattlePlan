@@ -345,7 +345,7 @@ priv fn Store.make_lean(store: Store, text: StageText, lean: Lean) -> Result<Ans
     loop {
         if store.remembered(name) is .Some(answer) {
             // Where the text is new and what the compiler gets of it is not, the next start should know that.
-            if store.note_link(text.key, lean.key) && answer is .Ok(_) { store.to_file(link_entry(text.key, lean.key)) }
+            if store.note_link(text.key, lean.key) && answer is .Ok(_) && !text.is_own { store.to_file(link_entry(text.key, lean.key)) }
             return answer
         }
         if !store.turns.begin(lean.key) { continue }
@@ -381,7 +381,7 @@ priv fn Store.compile_now(store: Store, text: StageText, lean: Lean) -> Answer n
         let answer = answer_of_words(words)
         let entries = answer_entry(lean.key, answer)
         entries.push_bytes(link_entry(text.key, lean.key))
-        store.keep(answer, entries)
+        store.keep(text, answer, entries)
         let _ = store.note_link(text.key, lean.key)
         return answer
     }
@@ -389,13 +389,13 @@ priv fn Store.compile_now(store: Store, text: StageText, lean: Lean) -> Answer n
     let words = compiler.compile(without_host_files(text.hlsl)?, settings)?
     if !whole_words(words) { fail ShaderFault { why: "DXC gave ${words.len()} bytes that are no SPIR-V" } }
     let answer = answer_of_words(words)
-    store.keep(answer, answer_entry(text.key, answer))
+    store.keep(text, answer, answer_entry(text.key, answer))
     let _ = store.note_link(text.key, lean.key)
     answer
 }
 
-priv fn Store.keep(store: Store, answer: Answer, entries: Vec<u8>) needs { std.sys.Fs } {
-    store.to_file(entries)
+priv fn Store.keep(store: Store, text: StageText, answer: Answer, entries: Vec<u8>) needs { std.sys.Fs } {
+    if !text.is_own { store.to_file(entries) }
     store.told.with { mut told =>
         told.compiled += 1
         told.bytes += answer.words.len()

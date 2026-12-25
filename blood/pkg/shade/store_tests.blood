@@ -66,6 +66,23 @@ test "an answer comes from the file, and a broken one is told and does not count
     } }
 }
 
+test "what a recording's own map has a part in is answered, and nothing of it is written" {
+    provide { std.sys.MemFs, shade.Loader, wgpu.Memory, std.Unsafe } { provide { shade.Com } {
+        let path = std.path.join("shaders", "stages.bin")
+        let known = text_of("float a;\nfloat main() { return a; }\n")
+        std.sys.Fs.make_dir_all("shaders")?
+        std.sys.Fs.write(path, answer_entry(known.lean()?.key, made_answer(2)))?
+        let before = std.sys.Fs.read(path)?.len()
+        let store = Store.open("no such library", .Some("shaders"))
+        let own = StageText { is_own: true, ..text_of("float a; // 100 wide\nfloat main() { return a; }\n") }
+        let first = try store.answer(own)
+        let between = try std.sys.Fs.read(path)
+        let second = try store.answer(text_of("float a; // 5632 wide\nfloat main() { return a; }\n"))
+        Store.close(move store)
+        assert first is .Ok(_) && second is .Ok(_) && between?.len() == before && std.sys.Fs.read(path)?.len() > before
+    } }
+}
+
 test "a text that changed only where main can't reach has the answer it had, and the next start finds it by the text alone" {
     provide { std.sys.MemFs, shade.Loader, wgpu.Memory, std.Unsafe } { provide { shade.Com } {
         let path = std.path.join("shaders", "stages.bin")
