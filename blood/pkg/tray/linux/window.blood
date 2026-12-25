@@ -98,7 +98,7 @@ priv fn show_beside(
     let whereabouts = glyph.fonts.Whereabouts.read()
     let is_done = std.sync.Atomic<bool>.new(false)
     // The program's exit code, also when its tasks don't end in time.
-    let exits = std.sync.Atomic<u32>.new(if follows { 0 } else { 1 })
+    let exits = std.sync.Atomic<u8>.new(if follows { 0 } else { 1 })
     scope {
         let front = fork {
             let code = show_panel(setup.folders, follows, told, words, asks, bell, fonts, exits)
@@ -125,12 +125,12 @@ priv fn show_beside(
 }
 /// How long the window's tasks have to end after it has gone: a file may still be copied, or a disk sleep. Nothing of theirs has to be saved.
 priv const LONGEST_END: u64 = 2 * SECOND
-priv fn end_in_time(is_done: std.sync.Atomic<bool>, exits: std.sync.Atomic<u32>) needs { There, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+priv fn end_in_time(is_done: std.sync.Atomic<bool>, exits: std.sync.Atomic<u8>) needs { There, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let until: u64 = std.u64.MAX
     while !is_done.load(.Acquire) {
         let now = std.sys.Clock.now()
         if There.is_closing() { until = std.num.min(until, now + LONGEST_END) }
-        if now >= until { std.sys.Process.exit(exits.load(.Acquire).to_i32()) }
+        if now >= until { std.sys.Process.exit(exits.load(.Acquire)) }
         let _ = try std.tasks.sleep(std.time.millis(20))
     }
 }
@@ -343,7 +343,7 @@ priv fn Front.turn(mut front: Front, now: u64, mut out: Out) needs { tray.panel.
 }
 
 /// The panel's task, until somebody closes the window. Answers the exit code. What it asked for ends by itself then: `There.close`.
-priv fn show_panel(folders: sys.process.Folders, follows: bool, told: std.sync.Channel<window.Told>, words: std.sync.Channel<Word>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>, exits: std.sync.Atomic<u32>) -> u8 needs { tray.panel.Painting, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, There, tray.state.Recorder } {
+priv fn show_panel(folders: sys.process.Folders, follows: bool, told: std.sync.Channel<window.Told>, words: std.sync.Channel<Word>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>, exits: std.sync.Atomic<u8>) -> u8 needs { tray.panel.Painting, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, There, tray.state.Recorder } {
     let front = Front {
         model: tray.panel.Model.new(There.snapshot(), if follows { tray.panel.Can.IN_A_WINDOW } else { tray.panel.Can.NOTHING }, false, .None), panels: Vec.new_linear<tray.panel.PanelWindow>(), screens: [], is_dark: true, is_asked: false, is_shown: false
         shows_at: std.sys.Clock.now() + SHOWS_ANYWAY, flags: [], fonts: .None, knows: !follows, again_at: .None, stays: true, code: if follows { 0 } else { 1 }
@@ -382,7 +382,7 @@ priv fn show_panel(folders: sys.process.Folders, follows: bool, told: std.sync.C
             }
         }
         // Gone before anybody waits for what is still being asked.
-        exits.store(front.code.to_u32(), .Release)
+        exits.store(front.code, .Release)
         bell.ask(asks, .Hide(PANEL))
         There.close()
         for own in move works { std.tasks.Task.join_ok(move own) }
