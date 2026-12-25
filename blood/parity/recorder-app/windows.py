@@ -411,6 +411,8 @@ def rest():
         time.sleep(0.7)
         click_icon(own)
         closed(own)
+    # A second picture for the hidden window waits up to a second; no other scene sees that.
+    note(f"a click shows it within a tenth of a second, three times of five at least: {sorted(took)[2] < 100}")
     time.sleep(8)
     first = cost(own)
     time.sleep(20)
