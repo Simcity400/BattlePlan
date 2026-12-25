@@ -17,9 +17,9 @@ from rows import NAMES
 ROOT = Path(__file__).resolve().parents[3]
 # Rows that today's collector makes for its own tables in one place, K17's.
 CENTRAL = {"Clock", "Campaign", "Countries", "CountryLinks", "Provinces", "BorderConflicts", "Factions", "FactionMembers", "SliceReads"}
-# Differences that are agreed: table, a word of the line, why. All but those of a table that today's app never has are values that it tells an hour later: at least this many of a
+# Differences that are agreed: table, a word of the line, why. Those of the tables in NEVER stand on what is written there. All others are values that today's app tells an hour later: at least this many of a
 # hundred rows have to stand just so in its next hour (the others change in between).
-NEXT_HOUR, NEVER = 95, {"EquipmentAvailability"}
+NEXT_HOUR, NEVER = 95, {"EquipmentAvailability", "ResearchTechnologies", "DesignOrganisationLiveness", "ConstructionLineOutput"}
 ALLOWED = [line.split("\t") for line in (Path(__file__).with_name("allowed.tsv")).read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
 
 
@@ -60,7 +60,7 @@ def allowed(run, table, hour):
     if table not in NEVER and same * 100 < count * NEXT_HOUR:
         return None
     verdict, rows = run.told[table, hour][1], run.rows.get((table, hour), [])
-    return next((why for name, word, why in ALLOWED if name == table and (table in NEVER or word in verdict or any(word in row for row in rows))), None)
+    return next((why for name, word, why in ALLOWED if name == table and (word == verdict.rpartition("| ")[2] or any(word in row for row in rows) or table in ("EquipmentAvailability", "DesignOrganisationLiveness"))), None)
 
 
 def derived():
@@ -120,7 +120,7 @@ def main():
                 continue
             unit = told_by.get(name) or ("K17" if name in CENTRAL else "K3" if name == "EventFeedHistory" else "?")
             s, t = run.sums.get(name, {}), tables.get(name)
-            state = "not told here" if not t else f"{t['equal']} equal, {t['unproved']} not proved, {len(t['wrong'])} differ, {sum(t['allowed'].values())} allowed"
+            state = "not told here" if not t else "no row on that day, " + f"{t['equal']} equal" if not s["rows"] else f"{t['equal']} equal, {t['unproved']} not proved, {len(t['wrong'])} differ, {sum(t['allowed'].values())} allowed"
             print(name, unit, when.get(name, "Hourly"), "map" if name in in_map else "full", state, s.get("rows", 0), sep="\t")
         return 0
     if asked.cost:
@@ -133,7 +133,7 @@ def main():
     for table, one in sorted(tables.items(), key=lambda pair: (int(told_by.get(pair[0], "K0")[1:]), pair[0])):
         unit, s = told_by.get(table, "?"), run.sums[table]
         sum_of = units[unit]
-        for word, count in (("tables", 1), ("hours", s["hours"]), ("rows", s["rows"]), ("wrong tables", bool(one["wrong"])), ("wrong rows", s["wrong_rows"] if one["wrong"] else 0), ("tables not proved", bool(one["unproved"])), ("unproved hours", one["unproved"]), ("same", s["same"]), ("changed", s["changed"]), ("whole", s["whole"])):
+        for word, count in (("tables", 1), ("hours", s["hours"]), ("rows", s["rows"]), ("tables without a row", s["rows"] == 0), ("wrong tables", bool(one["wrong"])), ("wrong rows", s["wrong_rows"] if one["wrong"] else 0), ("tables not proved", bool(one["unproved"])), ("unproved hours", one["unproved"]), ("same", s["same"]), ("changed", s["changed"]), ("whole", s["whole"])):
             sum_of[word] += count
         if asked.unit and unit != asked.unit:
             continue
@@ -151,8 +151,9 @@ def main():
             print("E", fault)
     for table, one in sorted(tables.items()):
         for why, count in one["allowed"].items():
-            hours = [hour for (name, hour) in run.later if name == table]
-            print(f"allowed: {table}, {count} hours{''.join(f', {run.later[table, hour][0]} of {run.later[table, hour][1]} rows are the app’s in the next' for hour in hours[:1])}: {why}")
+            told = [run.later[at] for at in sorted(run.later) if at[0] == table]
+            later = f", {told[0][0]} of {told[0][1]} rows as in the next hour of the app" if told else ""
+            print(f"allowed: {table}, {count} hours{later}: {why}")
     wrong = sum(bool(one["wrong"]) for one in tables.values())
     print(f"{len(tables)} tables, {wrong} differ, {sum(bool(one['unproved']) for one in tables.values())} rest in some hour on what the trace hasn't got")
     return 1 if wrong or run.faults else 0

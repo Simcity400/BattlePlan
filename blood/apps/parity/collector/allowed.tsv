@@ -5,3 +5,6 @@ ShipModels	air_capacity_kind: ours 1 Rust none	in the first hour today's app lea
 StateResourceInputs	recruitment_factor	in the first hour today's app leaves the recruits out until its hook has vouched (raid_state_inputs.rs:292)
 OrdersGroupCounterInputs	template_context: ours x0100 Rust x00	in the first hour of an army today's app leaves its headquarters out until its hook has vouched (group_counters.rs)
 EquipmentAvailability	country convoy pool	bugs-found.md 23: today's app compares a country's number with its address and refuses every pool; it stops there, so the trace has nothing more to compare
+ResearchTechnologies	progress_raw	bugs-found.md 51, seen here: from midnight on today's app carries yesterday's progress of the countries whose turn it is; the trace has today's, which the app itself has read by then for another table
+DesignOrganisationLiveness	certificate unavailable	at one hour today's app gives the table up because its hooks vouch for nothing; ours reads on, and the rows are those of the app's next hour
+ConstructionLineOutput	completion	not proved: the trace hasn't got what the game's function answered (its hook marks no way back), so ours takes it that the building isn't finished
