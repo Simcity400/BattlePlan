@@ -72,7 +72,7 @@ what = "ui.route: the turns of the pointer in the app's bars, menus and dialogs,
 [[case]]
 kind = "scripts"
 part = "popups"
-what = "ui.popup, ui.motion and ui.route: 120 test pages for each seed with a menu, a panel with a list to choose from, a dialog and tips, pressed with every button and with a finger that also rests: what opens and closes and why, where everything stands, how much of it is seen in every frame, and where the keyboard is"
+what = "ui.popup, ui.motion and ui.route: 120 test pages for each seed with a menu, a panel with a list to choose from, a dialog and tips, pressed with every button and with a finger that also rests: what opens and closes and why, where everything stands, how much of it is seen in every frame, and where the keyboard is. Where the keyboard is somewhere else for an agreed reason, that alone is let pass, and only if ours is where the rules say (`stop` in compare.py); then ours takes the Rust side's place, and the page is compared on. The summary says of each page that ends early how many of its turns were compared"
 
 [[case]]
 kind = "vectors"
@@ -98,15 +98,15 @@ what = "ui.controls: the scenes controls and boxes of D3 and the update button o
 case = "popups"
 line = "Tab past an open menu"
 lines = 2481
-reason = "Tab or Shift+Tab with a menu open that does not have the keyboard: the Rust app gives the keyboard to something in the menu that closes at that moment, so that it is lost, or goes one place too far. Ours goes on from where the keyboard was, and Shift+Tab from nowhere goes into the open menu."
+reason = "Tab or Shift+Tab with a menu open or just closing that does not have the keyboard: the Rust app gives the keyboard to something in the menu that closes at that moment, so that it is lost, or goes one place too far, and a list that Shift+Tab would go into closes. Ours goes on from where the keyboard was, and Shift+Tab from nowhere goes into the open menu, to its last place. Only where the keyboard is may differ, and ours has to be at just that place"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
 
 [[allowed]]
 case = "app NAME routes"
 line = "Tab in a bar"
-lines = 973
-reason = "As `Tab past an open menu` in `popups`. The app's own tape does not say where the keyboard is in its bars, so Tab is not compared there. The number is that of the tape a"
+lines = 483
+reason = "As `Tab past an open menu` in `popups`. The app's own tape does not say where the keyboard is in its bars, so ours may go from there into a widget where the Rust side stays, and nothing else may differ. The number is that of the tape a"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
 
@@ -114,7 +114,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
 case = "popups"
 line = "the keyboard is lost with a dialog"
 lines = 214
-reason = "When a dialog closes, nothing has the keyboard in the Rust app. Ours gives it back to what opened the dialog, as menus do in both"
+reason = "When a dialog closes, nothing has the keyboard in the Rust app. Ours gives it back to what opened the dialog, as menus do in both. Only where the keyboard is may differ, and ours has to be on that button"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
 
@@ -122,7 +122,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
 case = "popups"
 line = "the arrows leave a dialog"
 lines = 127
-reason = "In the Rust app an arrow goes from a dialog to a button of the page beneath, which the pointer can't reach. Ours stays in the dialog"
+reason = "In the Rust app an arrow goes from a dialog to a button of the page beneath, which the pointer can't reach. Ours stays in the dialog, on the next place in that direction. Only where the keyboard is may differ"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app reaches what the pointer cannot"
 
@@ -130,7 +130,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app reaches what the pointe
 case = "popups"
 line = "an arrow in the first turn of a field"
 lines = 25
-reason = "egui gives a field its arrows a turn after the keyboard came, so that an arrow in that very turn leaves the field again. Ours has them at once"
+reason = "egui gives a field its arrows a turn after the keyboard came, so that an arrow in that very turn leaves the field again. Ours has them at once and stays. Only where the keyboard is may differ"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 
@@ -138,7 +138,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 case = "popups"
 line = "a panel opens beside a menu"
 lines = 5
-reason = "On the test page nothing closes one when the other opens by the keyboard. The app has one of them open at a time, and Popups.open_menu does that by itself"
+reason = "On the test page nothing closes one when the other opens by the keyboard. The app has one of them open at a time, and Popups.open_menu does that by itself. The page is not compared any further"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes to all eleven"
 
@@ -146,7 +146,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes to all eleven"
 case = "popups"
 line = "a tip goes a turn later"
 lines = 387
-reason = "Ours works out where something stands and who is pointed at once a turn, the Rust app while it draws: around a menu that opens or closes a tip is there one frame longer or shorter, and where egui guesses the room of a menu that has just opened over the pointer, the tip below is gone until the pointer moves"
+reason = "Ours works out who is pointed at once a turn, the Rust app while it draws: in the turn in which something opens or closes, and in the one after it, a tip is there on one side alone, and fades in a turn ahead in ours. Where it stands is compared"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 
@@ -154,7 +154,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 case = "popups"
 line = "a menu in a panel that still moves"
 lines = 4268
-reason = "For the same reason a list in a panel that still comes in follows it one frame earlier in ours"
+reason = "For the same reason a list in a panel that still comes in follows it one frame earlier in ours: it lies no farther from the Rust app's place than the panel has come since the list opened, or on the side of its field where the Rust app had it a frame before. How much of it is seen is equal"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 
@@ -162,7 +162,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 case = "popups"
 line = "pressed on the edge of a menu that moves"
 lines = 206
-reason = "For the same reason a press within three points of an edge that moves can fall on the other side of it"
+reason = "For the same reason a press within three points of the edge of a menu that has just moved can fall on the other side of it: this one menu closes on one side alone. The page is not compared any further"
 approved = true
 agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 
@@ -170,7 +170,7 @@ agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
 case = "popups"
 line = "an arrow while a menu still moves"
 lines = 1
-reason = "The same cause again: an arrow key pressed in the tenth of a second in which a menu still comes in, with two places above or below that are as near to within a point. egui measures at the end of the frame, when the menu has moved on, ours at its beginning. Once in 4,800 drawn pages"
+reason = "The same cause again: an arrow key pressed in the tenth of a second in which a menu still comes in, with two places above or below that are as near, to within what the menu has moved. egui measures at the end of the frame, when the menu has moved on, ours at its beginning. Once in 5,760 drawn pages"
 approved = true
 agreed = "the lead, 2026-12-25, 12:14: yes to both entries"
 
@@ -178,9 +178,30 @@ agreed = "the lead, 2026-12-25, 12:14: yes to both entries"
 case = "popups"
 line = "a chooser that was open when its panel closed"
 lines = 5
-reason = "When a panel or a dialog closes while a chooser in it is open, by Tab or by a key on another button, the Rust app keeps in mind that the chooser is open, and shows it at once when the panel opens the next time, although nobody asked for it. Ours closes it with the panel"
+reason = "When a panel or a dialog closes while a chooser in it is open, by Tab or by a key on another button, the Rust app keeps in mind that the chooser is open, and shows it at once when the panel opens the next time, although nobody asked for it. Ours closes it with the panel. The page is not compared any further"
 approved = true
 agreed = "the lead, 2026-12-25, 12:14: yes to both entries, the Rust app's own fault"
+
+[[allowed]]
+case = "popups"
+line = "a tip under a menu that has just opened"
+lines = 0
+reason = "In the turn after a menu opened the Rust app takes it for as large as its guess (menu/host.rs, `estimated`: 240 by 160 points and more). Where that lies over the pointer, what the pointer was on counts as left: its tip is gone until the pointer moves, or comes again although the button was pressed. Ours knows the size of the menu. It lasts until the pointer leaves the button; where the tip stands is compared. Part of `a tip goes a turn later` until 25 December"
+approved = false
+
+[[allowed]]
+case = "popups"
+line = "the tip of a button whose panel is open"
+lines = 0
+reason = "Ours shows no tip for the button of any open menu. The Rust app hides it only where the menu is kept in its own list (components/mod.rs:842, `managed_map`), as nearly all are; the panel of the test page is not, like the confirmation below a button (popovers.rs:340), the calendar and the list of aircraft. compare.py had left these tips out without a word until 25 December"
+approved = false
+
+[[allowed]]
+case = "popups"
+line = "a list below its dialog stays open after Tab"
+lines = 0
+reason = "A list was opened in a dialog, and the dialog was then raised over it by a press with another button. Shift+Tab from nowhere leaves the list open in the Rust app, because the keyboard is already in the dialog above it when the list asks (menu/host.rs:516, `tabbed`); a list that lies above the dialog, or a menu below it that is asked earlier, closes. Ours closes all menus that the keyboard passes. The page is not compared any further. Once in 5,760 drawn pages"
+approved = false
 
 [[allowed]]
 case = "app NAME turns"

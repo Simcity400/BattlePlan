@@ -263,7 +263,9 @@ def routes(given, answer):
             side += [g.split()[0] for g in said if g.endswith(" gone")]
         theirs, mine = ([g for g in said if not g.endswith(" gone")] for said in (theirs, mine))
         out.count += len(theirs)
-        if "e key Tab" in want["event"] and (want["head"].split()[1] in ("c", "t") or want["head"].endswith(" 1")):
+        # The tape doesn't say where the keyboard is in the app's bars, so ours may go from there into a widget, and nothing else.
+        goes_in = not theirs and len(mine) == 1 and re.fullmatch(r"w\d+ key Tab \d", mine[0])
+        if goes_in and "e key Tab" in want["event"] and (want["head"].split()[1] in ("c", "t") or want["head"].endswith(" 1")):
             out.allowed["Tab in a bar"] += 1
         elif mine != theirs:
             out.tell("given", want["head"], want["event"], "rust", theirs, "ours", mine)
