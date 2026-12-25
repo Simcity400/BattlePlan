@@ -209,6 +209,21 @@ test "a strike against guns that may take less than nothing can't be fought" {
     assert refused
 }
 
+test "an ace arms no planes that have nothing to strike with" {
+    let unarmed = sample_wings(2)
+    for side in 0u64..2 { for at in 0..unarmed.sides[side].len() { unarmed.sides[side][at].strike_attack = 0 } }
+    let aces = unarmed.clone()
+    for side in 0u64..2 { for at in 0..aces.sides[side].len() { aces.sides[side][at].ace = .Some(Ace { attack: 500_000, targeting: 0, agility: 0, speed: 0, wing_speed: 0 }) } }
+    let without = Trial.new(sample_rules()?, sample_operation(2, .InBattle(.Some(0))), unarmed)
+    let led_by_aces = Trial.new(sample_rules()?, sample_operation(2, .InBattle(.Some(0))), aces)
+    let room = Room.new()
+    for seed in 0u32..4 {
+        let first = without.fight(mut room, seed)?.to_owned()
+        let second = led_by_aces.fight(mut room, seed)?.to_owned()
+        assert first == second && first.lost_planes == [0; 2]
+    }
+}
+
 test "a hunt's best chance is that of the last of equals, and nobody has one who doesn't look" {
     let operation = sample_operation(1, .Hunting(24))
     let rules = sample_rules()?

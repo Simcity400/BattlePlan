@@ -561,6 +561,18 @@ priv fn chooses_strikers(trial: Trial, battle: Battle, side: u64, flight: u64, r
     }
 }
 
+/// Whether planes that strike can do any harm. Only the planes count here, not the aces who lead them.
+@overflow(wrap)
+priv fn are_armed(trial: Trial, side: u64, strikers: [(u64, i64)]) -> bool {
+    let (count, attack, targeting): (i64, i64, i64) = (0, 0, 0)
+    for (wing, planes) in strikers {
+        count += planes
+        attack += planes * trial.sides[side].wings[wing].strike_attack
+        targeting += planes * trial.sides[side].wings[wing].strike_targeting
+    }
+    count > 0 && attack / count > 0 && targeting / count > 0
+}
+
 /// The flights of a side in the order in which they strike.
 priv fn in_order(trial: Trial, battle: Battle, side: u64, mut order: Vec<Entry>) {
     order.clear()
@@ -614,7 +626,7 @@ priv fn raids_with(trial: Trial, mut battle: Battle, side: u64, flight: u64, sha
     let aloft = flying(trial, battle, side, flight)
     if aloft < 1 || lead(trial, side, flight).fighter { return false }
     chooses_strikers(trial, battle, side, flight, share, mut strikers)
-    if mean_of_planes(trial, battle, side, strikers, .StrikeAttack) <= 0 || mean_of_planes(trial, battle, side, strikers, .StrikeTargeting) <= 0 { return false }
+    if !are_armed(trial, side, strikers) { return false }
     let base = home(trial, battle, side, flight)
     if base != NOBODY && !battle.members[base].phase.fighting() { return false }
     let planes = aloft
