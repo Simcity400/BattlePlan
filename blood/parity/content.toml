@@ -4,7 +4,7 @@ compare = "the comparisons of C1, C3, M1 and M11 (their own toml), ours twice in
 again = "parity_content again GAME USER CACHE OUT: every kept piece decoded and written once more, the same bytes"
 timed = "parity_content whole|apart|mount GAME USER CACHE OUT beside the Rust program of M1 (`opening GAME USER CACHE OUT`), in turn"
 wrong = "python blood/apps/parity/content/wrong.py TREE"
-note = "What the game's own files give is kept in the app's cache folder between starts, nothing of a recording. `Layers.kept` and `Layers.kept_on` say how."
+note = "What the game's files give is kept in the app's cache folder between starts, also what the copy of them gives that a recording carries (the lead, 2026-12-25, 18:49); nothing of the campaign itself. `Layers.kept` and `Layers.kept_on` say how."
 
 # Every reuse between two starts that the Rust app has, and ours.
 [[reuse]]
@@ -22,6 +22,9 @@ ours = "the piece `sprites`, shared by the map and the game's own windows"
 [[reuse]]
 rust = "localisation; names of keys; descriptors of models; regions, borders, geometry; states; movement; marks of the map's pictures; shader files"
 ours = "the pieces `texts`, `names`, `models`, `regions`, `provinces`, `states`, `movement`, `terrain-marks`, `shader-*`"
+[[reuse]]
+rust = "the same for a recording that carries its files (`map-cache/stacks/STACK/recorded`), whatever is installed today; campaigns with other versions of a mod keep their own"
+ours = "the same pieces under the key of the recording's own files, `NAME-STACK-RECORDED.bin`"
 [[reuse]]
 rust = "events, division names, scripted localisation, decisions, ideas, traits, tactics, projects, operations, raids, units, equipment graphics, intel and snow cells, railways, asset pictures"
 ours = "nobody reads these at an opening yet: whoever ports the reader puts `layers.kept` around it"
@@ -66,7 +69,7 @@ what = "a later mount gives the answers of a fresh one after nine kinds of chang
 [[case]]
 name = "kept pieces"
 kind = "tests"
-what = "a piece comes back for the same files, tables, version and form alone, with what its reader noted; nothing is kept of files that change, that cannot be read, or that a recording carries and nobody compared; two recordings keep theirs side by side"
+what = "a piece comes back for the same files, tables, version and form alone, with what its reader noted; nothing is kept of files that change or that cannot be read; two recordings that carry their files keep theirs side by side after the game and the mod have changed, and without the mod; models are made anew when a movement's file comes that they had looked for"
 [[case]]
 name = "form"
 kind = "bytes"

@@ -112,7 +112,7 @@ priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, s
         let from = begun()
         let mount = carried(args)?
         told(mut lines, "$name: mount", from)
-        let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: if is_kept { ask.cache.clone() } else { .None }, ..ask }, shaders, stop) catch {
+        let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: if is_kept { ask.cache.clone() } else { .None }, ..ask.clone() }, shaders, stop) catch {
             content.Failure { cause, why } => fail content.Failure { cause, why }
             map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
         }
