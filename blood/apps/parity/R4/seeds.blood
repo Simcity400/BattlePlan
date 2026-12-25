@@ -1,10 +1,9 @@
 /// Replays many scripts and compares each file with the one that the Rust app's writer made of the same script.
 namespace parity_r4
 
-/// The scripts are PREFIXn.script, Rust's files PREFIXn.rust. Those of ours that differ stay as PREFIXn.out.
+/// The scripts are PREFIXn.script, Rust's files PREFIXn.rust. Those of ours that differ in any byte stay as PREFIXn.out, for Rust's reader.
 fn seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
-    let same: u64 = 0
-    let reordered: u64 = 0
+    let (same, shifted, reordered) = (0u64, 0u64, 0u64)
     let bytes: u64 = 0
     for seed in from..to {
         let path = "$prefix$seed.out"
@@ -21,17 +20,21 @@ fn seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 needs 
             let _ = try std.sys.Fs.remove(path)
             continue
         }
-        let apart = where_apart(path, "$prefix$seed.rust")
-        if apart.is_empty() {
-            reordered += 1
-            let _ = try std.sys.Fs.remove(path)
-            continue
+        match likeness(path, "$prefix$seed.rust") {
+            .Shifted => {
+                shifted += 1
+                continue
+            }
+            .Reordered => {
+                reordered += 1
+                continue
+            }
+            .Apart(what) => out.push_str("$seed: $what\n")
         }
-        out.push_str("$seed: $apart\n")
         let at: u64 = 0
         while at < ours.len() && at < rust.len() && ours[at] == rust[at] { at += 1 }
         out.push_str("$seed: differs at $at, ${ours.len()} bytes and ${rust.len()} from Rust\n")
     }
-    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes, $reordered with the same epochs in shared sections in another order\n")
-    if same + reordered == to - from { 0 } else { 1 }
+    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes, $shifted with the same sections in other places, $reordered with the same epochs in shared sections in another order\n")
+    if same + shifted + reordered == to - from { 0 } else { 1 }
 }

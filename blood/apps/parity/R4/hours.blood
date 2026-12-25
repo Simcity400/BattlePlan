@@ -433,7 +433,7 @@ priv fn pad16(text: str) -> str { "${"0000000000000000"[text.len()..]}$text" }
 
 /// The scripts are PREFIXn.hours, Rust's files PREFIXn.rust and what it said PREFIXn.trace.
 fn hour_seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
-    let (same, bytes, foreign, reordered) = (0u64, 0u64, 0u64, 0u64)
+    let (same, bytes, foreign, shifted, reordered) = (0u64, 0u64, 0u64, 0u64, 0u64)
     for seed in from..to {
         let path = "$prefix$seed.out"
         let said = std.bytes.Bytes.new()
@@ -455,33 +455,66 @@ fn hour_seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 n
             let _ = try std.sys.Fs.remove(path)
             continue
         }
-        let apart = where_apart(path, "$prefix$seed.rust")
         let _ = try std.sys.Fs.write("$prefix$seed.said", said.view_of().to_vec())
-        if ours != rust && apart.is_empty() && told_lines(said.view_of()) == told_lines(trace) {
-            reordered += 1
-            let _ = try std.sys.Fs.remove(path)
-            continue
+        match likeness(path, "$prefix$seed.rust") {
+            .Shifted => if told_lines(said.view_of(), true) == told_lines(trace, true) && has_zeros_more(said.view_of(), trace) {
+                shifted += 1
+                continue
+            }
+            .Reordered => if told_lines(said.view_of(), false) == told_lines(trace, false) {
+                reordered += 1
+                continue
+            }
+            .Apart(what) => out.push_str("$seed: $what\n")
         }
-        out.push_str("$seed: $apart\n")
         let at: u64 = 0
         while at < ours.len() && at < rust.len() && ours[at] == rust[at] { at += 1 }
         out.push_str("$seed: differs at $at, ${ours.len()} bytes and ${rust.len()} from Rust; ${first_line_apart(said.view_of(), trace)}\n")
     }
-    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes, $reordered with the same epochs in shared sections in another order, $foreign for the Rust side alone\n")
-    if same + foreign + reordered == to - from { 0 } else { 1 }
+    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes, $shifted with the same sections in other places, $reordered with the same epochs in shared sections in another order, $foreign for the Rust side alone\n")
+    if same + foreign + shifted + reordered == to - from { 0 } else { 1 }
 }
 
-/// What was said but for the lengths of files, which another order inside a section changes by a few bytes.
-priv fn told_lines(text: [u8]) -> Vec<u8> {
+/// What was said but for the lengths of files, which zeros in front of a footer and another order inside a section change by a few bytes. The order
+/// also changes in which hour enough bytes wait for a commit, zeros don't.
+priv fn told_lines(text: [u8], with_hours: bool) -> Vec<u8> {
     let kept = std.bytes.Bytes.new()
     let from: u64 = 0
     for at in 0..text.len() {
         if text[at] != '\n' { continue }
         let line = text[from..at + 1]
-        if !line.starts_with(b"hour ") && !line.starts_with(b"compacted ") && !line.starts_with(b"length ") && !line.starts_with(b"saved ") && !line.starts_with(b"file ") { kept.push_bytes(line) }
+        if (with_hours || !line.starts_with(b"hour ")) && !line.starts_with(b"compacted ") && !line.starts_with(b"length ") && !line.starts_with(b"saved ") && !line.starts_with(b"file ") { kept.push_bytes(line) }
         from = at + 1
     }
     kept.into_vec()
+}
+
+/// By how much the difference of two lengths may grow from one that is told to the next: 39 zeros in front of a footer, and what a directory
+/// that names other places takes more or less when it is packed.
+priv const MOST_ZEROS: u64 = 64
+
+/// Whether the lengths that were told differ by no more than zeros in front of the footers can make them. A compaction lets go of the zeros.
+priv fn has_zeros_more(ours: [u8], rust: [u8]) -> bool {
+    let (one, two) = (std.text.from_utf8_lossy(ours), std.text.from_utf8_lossy(rust))
+    let (mine, theirs) = (lengths_in(one), lengths_in(two))
+    if mine.len() != theirs.len() { return false }
+    let before: u64 = 0
+    for at in 0..mine.len() {
+        let apart = std.num.max(mine[at], theirs[at]) - std.num.min(mine[at], theirs[at])
+        if apart > before + MOST_ZEROS { return false }
+        before = apart
+    }
+    true
+}
+
+/// The lengths of the file that were told, after each commit and after each compaction.
+priv fn lengths_in(text: str) -> Vec<u64> {
+    let lengths: Vec<u64> = []
+    for line in text.split("\n") {
+        let words = line.split(" ")
+        if line.starts_with("length ") || line.starts_with("saved ") { lengths.push(std.num.parse_u64(words[words.len() - 1]) ?? 0) }
+    }
+    lengths
 }
 
 priv fn first_line_apart(ours: [u8], rust: [u8]) -> str {
@@ -509,7 +542,7 @@ fn take_up(path: str, prefix: str, mut out: std.bytes.Bytes) -> u8 needs { recor
     let made = std.sys.Fs.read(ours) catch { error => fail Failed { message: std.text.show(error) } }
     let rust = std.sys.Fs.read("$prefix.rust") catch { error => fail Failed { message: std.text.show(error) } }
     let trace = std.sys.Fs.read("$prefix.trace") catch { error => fail Failed { message: std.text.show(error) } }
-    let is_same = made == rust && said.view_of() == trace
+    let is_same = said.view_of() == trace && (made == rust || likeness(ours, "$prefix.rust") is .Shifted)
     out.push_str("${if is_same { "the same" } else { "differs" }}: ${made.len()} bytes and ${rust.len()} from Rust; ${first_line_apart(said.view_of(), trace)}\n")
     if is_same { 0 } else { 1 }
 }

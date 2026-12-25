@@ -1,18 +1,46 @@
-/// Whether two files differ only in the order of the epochs that share a section. Rust sorts them by kind and column with a sort
-/// that leaves equal ones in any order once there are more than twenty; here the rest of the order is fixed.
+/// How a file of ours differs from Rust's of the same calls, when it is not the same byte for byte.
 namespace parity_r4
 
-/// The first thing that differs otherwise, or nothing.
-fn where_apart(path: str, other: str) -> str needs { record.file.Reading } {
-    let _ = compare_paths(path, other) catch {
-        Failed { message } => return message
-        why => return why.text()
-    }
-    ""
+enum Likeness {
+    /// Every section is stored as Rust's, the shared ones in the same order, but some lie further back. A footer that would cross from one
+    /// sector of the disk into the next gets up to 39 zeros in front of its root (`record.write.Writer.publish`), Rust's never does.
+    Shifted
+    /// The epochs that share a section are the same in another order. Rust sorts them by kind and column with a sort that leaves equal ones in
+    /// any order once there are more than twenty; here the rest of the order is fixed.
+    Reordered
+    /// The first thing that differs otherwise.
+    Apart(str)
 }
 
-/// Returns how many sections were compared.
-priv fn compare_paths(path: str, other: str) -> u64 needs { record.file.Reading } fails { record.file.Refused, Failed } {
+fn likeness(path: str, other: str) -> Likeness needs { record.file.Reading } {
+    let is_reordered = compare_paths(path, other) catch {
+        Failed { message } => return .Apart(message)
+        why => return .Apart(why.text())
+    }
+    if is_reordered { .Reordered } else { .Shifted }
+}
+
+/// Whether both have the same sections, in the command for two files.
+fn say_alike(path: str, other: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading } fails { Failed } {
+    let ours = std.sys.Fs.read(path) catch { error => fail Failed { message: std.text.show(error) } }
+    let rust = std.sys.Fs.read(other) catch { error => fail Failed { message: std.text.show(error) } }
+    if ours == rust {
+        out.push_str("the same byte for byte, ${ours.len()} bytes\n")
+        return 0
+    }
+    match likeness(path, other) {
+        .Shifted => out.push_str("the same sections in other places, ${ours.len()} bytes and ${rust.len()}\n")
+        .Reordered => out.push_str("the same epochs in shared sections in another order, ${ours.len()} bytes and ${rust.len()}\n")
+        .Apart(what) => {
+            out.push_str("differs: $what\n")
+            return 1
+        }
+    }
+    0
+}
+
+/// Returns whether a shared section has its epochs in another order, or any section is stored in another length.
+priv fn compare_paths(path: str, other: str) -> bool needs { record.file.Reading } fails { record.file.Refused, Failed } {
     let one = record.file.Container.open(path, .Today)?
     defer one.close()
     let two = record.file.Container.open(other, .Today)?
@@ -33,7 +61,7 @@ priv fn part_of(container: record.file.Container, section: record.file.SectionRe
 priv struct Two {
     one: (u64, Vec<u8>)
     two: (u64, Vec<u8>)
-    sections: u64
+    is_reordered: bool
 }
 
 priv fn Two.section(mut held: Two, one: record.file.Container, two: record.file.Container, first: record.file.SectionRef, second: record.file.SectionRef, what: str, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused, Failed } {
@@ -41,14 +69,14 @@ priv fn Two.section(mut held: Two, one: record.file.Container, two: record.file.
     let (theirs, _) = part_of(two, second, mut held.two, mut unpacker)?
     is_true(ours == theirs, "$what holds other bytes")?
     if is_whole { is_true(first.slot == second.slot, "$what stands in another place")? }
-    held.sections += 1
+    held.is_reordered = held.is_reordered || first.slot != second.slot || first.extent.stored != second.extent.stored
 }
 
 priv fn alone(extent: record.file.Extent) -> record.file.SectionRef { record.file.SectionRef { extent, slot: .None } }
 
-priv fn compare_files(one: record.file.Container, two: record.file.Container, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } fails { record.file.Refused, Failed } {
+priv fn compare_files(one: record.file.Container, two: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused, Failed } {
     let nothing: (u64, Vec<u8>) = (std.u64.MAX, [])
-    let held = Two { one: nothing.clone(), two: nothing, sections: 0 }
+    let held = Two { one: nothing.clone(), two: nothing, is_reordered: false }
     is_true(one.root.forms == two.root.forms, "the forms")?
     is_true(one.root.facts.len() == two.root.facts.len() && one.root.named.len() == two.root.named.len() && one.runs.len() == two.runs.len() && one.root.revision == two.root.revision, "the root")?
     for at in 0..one.root.facts.len() { held.section(one, two, alone(one.root.facts[at].extent), alone(two.root.facts[at].extent), "fact ${one.root.facts[at].name}", mut unpacker)? }
@@ -60,7 +88,7 @@ priv fn compare_files(one: record.file.Container, two: record.file.Container, mu
         for word in 0..ours.lexicon.len() { held.section(one, two, alone(ours.lexicon[word]), alone(theirs.lexicon[word]), "words of run $at", mut unpacker)? }
         for table in 0..ours.tables.len() { compare_tables(one, two, ours.tables[table], theirs.tables[table], "run $at table $table", mut held, mut unpacker)? }
     }
-    held.sections
+    held.is_reordered
 }
 
 priv fn same_entry(one: record.file.EpochEntry, two: record.file.EpochEntry) -> bool { one.first == two.first && one.last == two.last && one.closed() == two.closed() && one.keys == two.keys && one.changes == two.changes }
