@@ -444,6 +444,9 @@ def names():
     one, other = start(name="one"), start(mark=MARK + "b", name="other")
     note(f"two beside each other: {ask('status')['ok']} {ask('status', MARK + 'b')['ok']}, panels {bool(until(lambda: panel(one)))} {bool(until(lambda: panel(other)))}, icons {tray(one) is not None} {tray(other) is not None}")
     time.sleep(1)
+    # The recorder looks at the file after each change, while the next one puts a new file in its place. Wine refuses that now and then.
+    changes = [ask("settings", set={"autoSave": "on" if turn % 2 else "off"}) for turn in range(200)]
+    note(f"settings changed 200 times in a row, refused: {sum(not one['ok'] for one in changes)}")
     said = ask("settings", set={"startWithWindows": "on"})
     added = [row for row in autostart() if row not in before]
     note(f"start with Windows: {said['result']['settings']['startWithWindows']}, the other says {ask('status', MARK + 'b')['result']['settings']['startWithWindows']}; new in the registry: {[(name, value.replace(str(program), 'PROGRAM')) for name, value in added]}")
