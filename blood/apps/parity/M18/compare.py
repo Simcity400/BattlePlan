@@ -25,6 +25,8 @@ import sys
 
 # At sea neither, and in a port not the last: such counters do not exist, and the Rust side has no word for them.
 NO_ASK = ("ask: port\tsupply", "ask: force\tspotting", "ask: force\tunbound")
+# How a card is written: with NATO's pictures, without the technical lines.
+STYLES = ("nato ", "plain ")
 
 
 def run(words, work, name):
@@ -81,8 +83,10 @@ def cards(text):
 def asked(held, path):
     seen, lines = set(), []
     for name, card in held.items():
-        if card[0] not in seen and not card[0].startswith(NO_ASK):
-            seen.add(card[0])
+        # The name says how a card is written, so the same ask in another style is another card.
+        own = name.split(" ", 1)[0] if name.startswith(STYLES) else "", card[0]
+        if own not in seen and not card[0].startswith(NO_ASK):
+            seen.add(own)
             lines.append(f"{name}\t{card[0][5:]}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="")
     return path
