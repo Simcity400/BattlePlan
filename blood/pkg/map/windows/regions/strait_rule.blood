@@ -23,7 +23,8 @@ priv fn Facts.rule_hover(facts: Facts, mut speech: map.windows.land_combat.host.
 /// How we stand to the rule at this hour.
 priv fn Facts.rule_relation(facts: Facts, rule: content.map.adjacency_rules.AdjacencyRule) -> content.units.unit_path.RuleReason fails { content.Refused } {
     let desk = facts.desk
-    let moves = map.reads.moves.Moves.read(desk.frame, desk.links, desk.texts()?.given, map.cards.ways_of(desk.world)?)?
+    let (given, ways) = (desk.texts()?.given, map.cards.ways_of(desk.world)?)
+    let moves = map.cards.told(try map.reads.moves.Moves.read(desk.frame, desk.links, given, ways))?
     moves.rule_relation(rule, facts.ours())?
 }
 

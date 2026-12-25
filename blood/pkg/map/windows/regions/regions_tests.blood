@@ -1,13 +1,184 @@
-/// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
+/// The rules of these windows on plain numbers, and how others call this folder. Whole windows are compared with the Rust app's in apps/parity/M21.
 namespace map.windows.regions
 
-/// Whether the bodies are written. Until then the examples are compiled and not run.
+priv fn building_input() -> record.tables.domains.economy.StateBuildingInputRow {
+    record.tables.domains.economy.StateBuildingInputRow {
+        state: 1, owner: 3, controller: 4, extra_shared_slots: 1, local_building_slots: .Some(800_000), local_building_slots_factor: .Some(20_000), global_building_slots: .Some(200_000), global_building_slots_factor: .Some(5_000)
+        local_factories: .Some(0), local_factory_energy_consumption: .Some(0), local_factory_energy_consumption_per_infrastructure: .Some(10_000), factory_energy_consumption: .Some(0), factory_energy_factor: .Some(100_000)
+    }
+}
+
+test "the columns of the terrain are named once each" {
+    assert record.derive.gathered(TERRAIN_READS).len() == TERRAIN_READS.len()
+}
+test "each window names the tables it is read from, and other selections none" {
+    for own in [map.reads.combat.Selection.State(1), .NavalRegion(1), .AirRegion(1)] { assert !record.derive.gathered(reads(own)).is_empty() }
+    assert reads(.Land(1)).is_empty() && reads(.Naval(1)).is_empty() && reads(.NavalResult(1)).is_empty()
+}
+
+// Buildings
+
+test "how much of a building is damaged" {
+    assert damage_share(0, 0) == 0 && damage_share(10, 10) == 0 && damage_share(10, 7) == 30 && damage_share(3, 0) == 100 && frame_of(0) == 0xffff_ffff && frame_of(3) == 2
+    assert level_health(0, 0, 5, 1) == 0 && level_health(5, 3, 40, 3) == 10_000_000 && level_health(5, 3, 40, 4) == 40 && level_health(5, 3, 40, 5) == 0
+    assert level_damage(10_000_000) == 0 && level_damage(0) == 100 && level_damage(4_999_999) == 51 && level_damage(-1) == 101
+}
+test "how whole a railway is" {
+    assert railway_health(0, 0, 0) == 0 && railway_health(3, 3, 0) == 100_000 && railway_health(4, 2, 5_000_000) == 62_500 && railway_health(5, std.i64.MAX, 0) == -1
+    assert damaged_levels(3, 50_000) == 2 && damaged_levels(4, 50_000) == 2 && damaged_levels(5, 0) == 0
+}
+test "the worst railway of a state counts" {
+    let railway = Railway.new()
+    railway.step(20_000, .Ok(2))
+    railway.step(10_000, .Ok(5))
+    assert railway.damage == 20_000 && railway.levels == .Ok((2, 5))
+    // Equal damage leaves the first one.
+    railway.step(20_000, .Ok(1))
+    assert railway.levels == .Ok((2, 5))
+    railway.step(30_000, .Err("lost"))
+    railway.step(40_000, .Ok(1))
+    assert railway.damage == 40_000 && railway.levels == .Err("lost")
+}
+test "slots that buildings share" {
+    let own = building_input()
+    // 8 and 2, a quarter more, and one that was given.
+    assert shared_slots(own, 3, 25)? == 13 && shared_slots(own, 3, 10)? == 10 && (try shared_slots(own, 5, 25)) is .Err(_)
+    own.extra_shared_slots = -20
+    assert shared_slots(own, 3, 25)? == 0
+    own.global_building_slots = .None
+    assert (try shared_slots(own, 3, 25)) is .Err(_)
+    let slots = slot_fill([2, 0, 1], 4, 5)
+    assert slots.len() == 5 && slots[0] == SharedSlot.Level { kind: 0, index: 1 } && slots[2] == SharedSlot.Level { kind: 2, index: 1 }
+    assert slots[3] == SharedSlot.Empty { unlocked: true } && slots[4] == SharedSlot.Empty { unlocked: false }
+    assert slot_fill([9], 0, 3).len() == 3 && slot_fill([9], 0, -1).is_empty() && slot_fill([std.i16.MAX], 0, 2).len() == 2
+}
+test "the energy of factories" {
+    let military = content.names.buildings.FactoryFlags { military_production: 1, ..content.names.buildings.FactoryFlags.default() }
+    let both = content.names.buildings.FactoryFlags { naval_production: 1, ..military }
+    // Two levels, a fifth more by infrastructure, and a building of two kinds counts twice.
+    assert energy_usage(building_input(), 4, 2, [(2i16, military)])? == 240_000 && energy_usage(building_input(), 4, 2, [(2i16, both)])? == 480_000
+    assert energy_usage(building_input(), 4, 2, [(2i16, content.names.buildings.FactoryFlags.default())])? == 0 && (try energy_usage(building_input(), 5, 2, [])) is .Err(_)
+}
+test "what additions to the game show" {
+    let plain = content.names.buildings.BuildingType.default()
+    let gun = content.names.buildings.BuildingType { gun_emplacement: true, ..content.names.buildings.BuildingType.default() }
+    let quarters = content.names.buildings.BuildingType { naval_headquarter: true, ..content.names.buildings.BuildingType.default() }
+    assert hidden_by_features(plain, 0) == .Some(false) && hidden_by_features(gun, 0) == .Some(true) && hidden_by_features(gun, 1 << 13) == .Some(false) && hidden_by_features(quarters, 1 << 13) == .Some(true)
+}
+
+// The state
+
+test "what an owner has to bear" {
+    assert Burden.of(true, true, false) == (Burden { heading: "STATE_OWNER_CORE", modifiers: [], non_core: false })
+    assert Burden.of(false, false, false) == (Burden { heading: "STATE_OWNER_NON_CORE", modifiers: [1, 0], non_core: true })
+    assert Burden.of(true, false, true) == (Burden { heading: "STATE_OWNER_OCCUPIED", modifiers: [2, 0], non_core: false })
+    assert burden_key(false, false) is .None && burden_key(false, true) == .Some("STATE_OWNER_MODIFIER_INFO") && burden_key(true, false) == .Some("STATE_OWNER_RESISTANCE_NON_CORE_INFO")
+}
+test "which template guards a state" {
+    let all = record.tables.domains.land.GarrisonTemplateSelection { occupied: .None, state: .None, template: .Some(1) }
+    let country = record.tables.domains.land.GarrisonTemplateSelection { occupied: .Some(7), state: .None, template: .Some(2) }
+    let state = record.tables.domains.land.GarrisonTemplateSelection { occupied: .Some(7), state: .Some(40), template: .Some(3) }
+    assert selected_template([all, country, state], 40, { raw => raw == 7 }) == .Some(3) && selected_template([all, country, state], 41, { raw => raw == 7 }) == .Some(2)
+    assert selected_template([all, country, state], 40, { raw => raw == 8 }) == .Some(1) && selected_template([country], 40, { raw => raw == 8 }) is .None
+    // One without a template passes on to the next step.
+    assert selected_template([record.tables.domains.land.GarrisonTemplateSelection { template: .None, ..state }, all], 40, { raw => raw == 7 }) == .Some(1)
+    assert need_text(-5) == "\u{11}R ! \u{11}!" && need_text(0) == " - " && need_text(1_250_000) == "12.50"
+}
+test "snow on the ground, and names in a line" {
+    let rules = content.weather.ProvinceModifierRules { temperature: [[-9, -5], [-5, 0], [30, 40], [40, 50]], ground_snow: [[10, 50], [50, 200]], snow_gain_max: 100 }
+    let row = record.tables.domains.weather.WeatherProvinceRow {
+        id: 1, snow: 5, permanent_snow: 0, display_snow: 0, display_mud: 0, temperature_temperature: .NotRecorded, raw_mud: .NotRecorded, clock_local_hour: .NotRecorded, clock_night_factor: .NotRecorded
+        display: .NotRecorded, clock_source: .NotRecorded, temperature_drift: .NotRecorded, temperature_staged: .NotRecorded, temperature_working: .NotRecorded, temperature_pass: .NotRecorded, modifiers: .NotRecorded
+        daylight: .NotRecorded, static_modifiers: .NotRecorded
+    }
+    assert snow_depth(rules, row) is .None
+    row.permanent_snow = 10
+    assert snow_depth(rules, row) == .Some(0)
+    row.permanent_snow = 900
+    assert snow_depth(rules, row) == .Some(1)
+    assert joined_names(["", "cold", "mud"]) == "cold & mud" && joined_names(["cold", "", "mud"]) == "cold &  & mud" && joined_names([]).is_empty()
+}
+
+// The sea
+
+test "who rules a sea" {
+    assert RuleBar.of(0, 0, 5) == (RuleBar { disabled: true, friendly: false, enemy: false, neutral: false, percent: 0 })
+    assert RuleBar.of(300, 100, 50) == (RuleBar { disabled: false, friendly: true, enemy: false, neutral: false, percent: 75 })
+    assert RuleBar.of(0, 300, 100) == (RuleBar { disabled: false, friendly: false, enemy: true, neutral: false, percent: 75 })
+    assert RuleBar.of(100, 0, 100) == (RuleBar { disabled: false, friendly: false, enemy: false, neutral: true, percent: 50 })
+}
+
+// The air
+
+test "the buttons of the window of an air region" {
+    assert air_action("details_wnd/channel_3/btn_channel_3") == .Some(.Channel(2)) && air_action("details_wnd/channel_24/channel_checkbox") == .Some(.Channel(23)) && air_action("details_wnd/btn_months") == .Some(.Range(1))
+    assert air_action("air_combat_wnd/enemy_missions") == .Some(.Enemy(true)) && air_action("air_combat_wnd/our_missions_btn") == .Some(.Enemy(false)) && air_action("details_open") == .Some(.Details)
+    assert air_action("air_combat_wnd/mission_btn_win/mission_btn_2") == .Some(.Mission(1)) && air_action("mission_btn_win") is .None && air_action("btn_channel_0") is .None && air_action("channel_checkbox") is .None && air_action("") is .None
+}
+priv fn menu() -> map.windows.land_combat.host.AirMenu {
+    map.windows.land_combat.host.AirMenu { details: false, enemy: false, missions: 0b0111, mission_groups: .Ok([0b0011, 0b0100, 0b1000]), range: 0, channels: 0, shift: false, control: false, initial_side: true }
+}
+test "what a click on them changes" {
+    let own = menu()
+    click_air(mut own, .Mission(0))
+    assert own.missions == 0b0100
+    click_air(mut own, .Mission(2))
+    assert own.missions == 0b1100
+    own.shift = true
+    click_air(mut own, .Mission(0))
+    assert own.missions == 0b0011
+    // Control counts before Shift, and an index that no button has does nothing.
+    own.control = true
+    click_air(mut own, .Mission(9))
+    assert own.missions == 0b0011
+    click_air(mut own, .Mission(1))
+    assert own.missions == 0
+    click_air(mut own, .Mission(1))
+    assert own.missions == 0b1111
+    own.mission_groups = .Err("unknown")
+    click_air(mut own, .Mission(1))
+    click_air(mut own, .Channel(3))
+    click_air(mut own, .Channel(24))
+    click_air(mut own, .Range(2))
+    click_air(mut own, .Enemy(true))
+    click_air(mut own, .Details)
+    assert own.missions == 0b1111 && own.channels == 8 && own.range == 2 && own.enemy && !own.initial_side && own.details
+}
+test "the missions behind the buttons" { assert missions_by_button(0) == [7, 0x8190, 8] && missions_by_button(0xb8) == [0x4007, 0xb190, 0x608] }
+test "what broken codes take" { assert CipherRules { base: 100, upgrade: 200_000 }.threshold(149_999) == 200_100 && CipherRules { base: 100, upgrade: 200_000 }.threshold(150_000) == 400_100 }
+test "the share of the air" { assert power_share(30, 40) == 75_000 && power_share(-5, 10) == 0 && power_share(50, 40) == 100_000 }
+
+priv fn day(value: i64) -> [i64; 89] {
+    let out: [i64; 89] = [0; 89]
+    out[1] = value
+    out
+}
+test "a line of the chart, the oldest first" {
+    // Not round yet: the game begins one place behind the first, so place 0 is left out and the one that is written next is shown as 0.
+    let young = Ring { capacity: 5, current: 3, wrapped: false, places: [0, 2], records: [day(70), day(-9)] }
+    assert young.line(1, 1).values == [0, 0, 0, -9, 0] && young.line(1, 1).largest == 9
+    // Round: the oldest stands behind the place that is written next.
+    let old = Ring { capacity: 5, current: 1, wrapped: true, places: [0, 1, 4], records: [day(1), day(2), day(3)] }
+    assert old.line(1, 1).values == [0, 0, 3, 1, 2]
+    // The two newest days are not shown.
+    assert old.line(0, 1).values == [0, 0, 3] && old.line(0, 1).largest == 3
+    // Of a ring that no line can show only as much is made as is refused.
+    let huge = Ring { capacity: 0x7fff_ffff, current: 1, wrapped: true, places: [0], records: [day(5)] }
+    assert huge.line(1, 1).values.len() == 41 && huge.line(1, 1).largest == 5
+    assert shown_amount(5, 0) == 0 && shown_amount(500, 0) == 5 && shown_amount(5, 1) == 5
+    let points = line_points([0, 50_000, 100_000], 32_768, [0.5, 0.25, 1.0, 1.0], 2.0)
+    assert points[0] == [0.5, 0.25, 1.0, 0.0] && points[1][3] == 0.25 && points[2][3] == 0.5
+}
+
+// How others call this folder
+
+/// Whether the neighbours' bodies are there. Until then these examples are compiled and not run.
 priv fn are_written() -> bool { false }
 
 /// The room of M19, when it writes a window of this folder.
 priv fn write_example(rows: map.cards.RowsGiven, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, selection: map.reads.combat.Selection) -> (map.windows.land_combat.host.Bindings, u64) {
     let out = map.windows.land_combat.host.Bindings.new()
-    let count = reads(selection).len()
+    let count = reads(selection).len() + strait_reads(desk.world, selection).len()
     if wants_scripts(rows, desk.viewer.ours, selection) { count += 1 }
     match selection {
         .State(province) => bind_state(mut out, desk, mut speech, province)
@@ -34,19 +205,15 @@ priv fn terrain_example(rows: map.cards.RowsGiven, vision: map.reads.Vision) -> 
 /// The pictures of the interface, as M23 has them read after the first picture.
 priv fn pictures_example(world: map.world.World, mut wanted: map.gui.sprites.Wanted) { want_later(world.basis(), mut wanted) }
 
-test "the columns of the terrain are named once each" {
-    assert record.derive.gathered(TERRAIN_READS).len() == TERRAIN_READS.len()
-}
-
 test "windows of regions and the terrain are asked for like this" {
     provide { sys.maths.C } {
         if are_written() {
             let (speech, batch, wanted) = (map.windows.land_combat.host.Speech.new(), map.gui.sprites.Batch.new(), map.gui.sprites.Wanted.nothing())
             let (out, count) = write_example(sys.missing(), sys.missing(), mut speech, .State(11))
             assert count > 0 && out.refused().is_empty()
-            let menu = map.windows.land_combat.host.AirMenu.new()
-            click_example(mut menu, "details_wnd/channel_3/btn_channel_3")
-            assert menu.channels == 4
+            let own = menu()
+            click_example(mut own, "details_wnd/channel_3/btn_channel_3")
+            assert own.channels == 4
             chart_example(out, sys.missing(), sys.missing(), mut batch)?
             assert terrain_example(sys.missing(), map.reads.Vision.nothing()).refused.is_empty()
             pictures_example(sys.missing(), mut wanted)

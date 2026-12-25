@@ -1,0 +1,185 @@
+/// The details of the window of an air region: 24 numbers over days, months or years, and their chart (Rust: `air_menu/history.rs`).
+namespace map.windows.regions
+
+/// How many numbers the game keeps of a day.
+priv const CHANNELS: u64 = 89
+/// Those that tell losses: seven numbers behind each other, all of them and then one for each reason.
+priv const LOSSES: [u64; 12] = [3, 10, 17, 24, 30, 40, 44, 51, 58, 65, 71, 81]
+priv const REASONS: [str; 7] = ["REASON_NONE_TOTAL", "REASON_AIR_COMBAT", "REASON_LAND_COMBAT", "REASON_ACCIDENT", "REASON_BOMBED", "REASON_ARMORED_TRAINS", "REASON_SUICIDE"]
+priv const RANGES: [str; 3] = ["days", "months", "years"]
+priv const RANGE_TEXTS: [str; 3] = ["LINECHART_DETAILS_DAYS", "LINECHART_DETAILS_MONTHS", "LINECHART_DETAILS_YEARS"]
+
+/// The game's ring of days, months or years: `current` is where the next one goes, and `wrapped` says that it has been round. Only the places that hold something are here: the others are 0, which changes no
+/// sum, and nobody has to believe how many there are.
+struct Ring { capacity: u64, current: u64, wrapped: bool, places: Vec<u64>, records: Vec<[i64; 89]> }
+
+/// A number as the texts show it: two channels are kept a hundred times as large.
+fn shown_amount(value: i64, channel: u64) -> i64 { value.wrapping_mul(if channel == 0 || channel == 41 { 1_000 } else { 100_000 }) / 100_000 }
+/// From hundred thousandths to the game's fractions of 32,768.
+priv fn fraction_of(value: i64) -> i64 { (value % 100_000).wrapping_mul(0x4000_0000) / 0xc350_0000 + (value / 100_000).wrapping_mul(0x8000) }
+priv fn Ring.total(ring: Ring, channel: u64) -> i64 { record.derive.combat.channel_total(ring.records, ring.places.view_of().partition_point({ place => place < ring.current }), ring.wrapped, channel) }
+/// The most points that the game's line takes. A longer one is refused when it is drawn, so no more are made than that takes.
+priv const MOST_POINTS: u64 = 40
+/// What the chart shows of a channel, the oldest first, and the largest of it. The two newest days are left out, and what the game has not reached yet is 0.
+struct Line { values: Vec<i64>, largest: i64 }
+fn Ring.line(ring: Ring, range: u64, channel: u64) -> Line {
+    let omitted: u64 = if range == 0 { 2 } else { 0 }
+    let count = if ring.capacity > omitted { ring.capacity - omitted } else { 0 }
+    let held = if ring.wrapped { ring.capacity } else { ring.current }
+    let filled = std.num.min(if held > omitted { held - omitted } else { 0 }, count)
+    let start = if ring.wrapped { ring.current } else { 0 }
+    let limit = game.values.native.air_history.WINDOW_SUM_LIMIT
+    let line = Line { values: Vec.filled(std.num.min(count, MOST_POINTS + 1), 0), largest: 0 }
+    for at in 0..ring.places.len() {
+        // How many steps behind the oldest it lies: from 1 to the whole ring.
+        let step = (ring.places[at] + ring.capacity - start) % ring.capacity
+        if step == 0 { step = ring.capacity }
+        if step > filled { continue }
+        let value = shown_amount(std.num.clamp(ring.records[at][channel], -limit, limit), channel)
+        line.largest = std.num.max(line.largest, value.wrapping_abs())
+        if count <= MOST_POINTS { line.values[count - filled + step - 1] = value }
+    }
+    line
+}
+
+/// The ring of the region. None: the game has none for it, which is not the same as not knowing.
+priv fn ring_of(desk: map.windows.land_combat.host.Desk, area: u32, range: u64) -> Option<Ring> fails { content.Refused } {
+    let (frame, ours) = (desk.frame, desk.viewer.ours)
+    map.cards.told(try frame.check_complete(.AirNavalPatrolHistories))?
+    let known = map.cards.told(try history_rows(frame, ours, record.tables.domains.air.AIR_HISTORY_AVAILABILITY_REGION, 0))?
+    if !known.any({ row => row.is_availability_witness() }) { fail map.cards.refused("the viewing country's air history availability was not recorded") }
+    // The level is behind the region in the key, so a region is there when any of its levels is.
+    let rows = map.cards.told(try history_rows(frame, ours, area, range.to_u8()))?
+    if rows.is_empty() {
+        for level in 0..3u8 { if !map.cards.told(try history_rows(frame, ours, area, level))?.is_empty() { fail map.cards.refused("air menu history range is unavailable") } }
+        return .None
+    }
+    let marker = rows[rows.len() - 1]
+    if marker.index != 0xffff_ffff { fail map.cards.refused("air menu history range is unavailable") }
+    let state = map.cards.present(marker.window, "air menu history ring metadata is unavailable")?
+    if state.capacity == 0 || state.capacity > 0x7fff_ffff || state.current >= state.capacity { fail map.cards.refused("air history window metadata invalid") }
+    if !state.complete { fail map.cards.refused("air menu history channels were unreadable") }
+    let ring = Ring { capacity: state.capacity.to_u64(), current: state.current.to_u64(), wrapped: state.wrapped, places: [], records: [] }
+    // They come by their places.
+    for at in 0..rows.len() - 1 {
+        if rows[at].index >= state.capacity { fail map.cards.refused("air menu history slot exceeds its ring") }
+        let channels = map.cards.ruled(try rows[at].channels())?
+        let record: [i64; 89] = [0; 89]
+        for channel in 0..CHANNELS { record[channel] = channels[channel] }
+        ring.places.push(rows[at].index.to_u64())
+        ring.records.push(record)
+    }
+    .Some(ring)
+}
+/// The rows of a country and region at one of the three ranges, by their places, the ring's own row last.
+priv fn history_rows(frame: record.derive.Frame, country: u32, area: u32, level: u8) -> Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> fails { record.Invalid } {
+    // The key has 104 bits: country, region, level, place.
+    let high = country.to_u64() << 8 | (area >> 24).to_u64()
+    let low = area.to_u64() << 40 | level.to_u64() << 32
+    frame.between<record.tables.domains.air.AirNavalPatrolHistoryRow>(record.file.Key { high, low }, record.file.Key { high, low: low | 0xffff_ffff })?
+}
+
+/// Which numbers the 24 lines show, and in which colours: from the game's program.
+@derive(Copy)
+priv struct Palette { channels: [u32], colors: [[f32; 4]], scale: f32 }
+priv fn palette_of(desk: map.windows.land_combat.host.Desk) -> Palette from { desk } fails { content.Refused } {
+    let tables = desk.program_tables()?
+    let channels = tables.air_graph_channels.get_view() catch { gap => fail map.cards.refused("${gap.part} withheld: ${gap.reason}") }
+    let colors = tables.air_graph_colors.get_view() catch { gap => fail map.cards.refused("${gap.part} withheld: ${gap.reason}") }
+    let scale = tables.air_graph_scale.get_view() catch { gap => fail map.cards.refused("${gap.part} withheld: ${gap.reason}") }
+    if channels.len() < CHANNELS_SHOWN || colors.len() < CHANNELS_SHOWN { fail map.cards.refused("air graph palette has fewer than $CHANNELS_SHOWN lines") }
+    Palette { channels: channels.view_of(), colors: colors.view_of(), scale: scale.to_owned() }
+}
+priv fn Palette.channel(palette: Palette, line: u64) -> u64 fails { content.Refused } {
+    let own = palette.channels[line].to_u64()
+    if own >= CHANNELS { fail map.cards.refused("air graph channel is outside the supported history schema") }
+    own
+}
+
+/// What the labels, the hovers and the chart are made from.
+priv struct Details { ring: Result<Option<Ring>, content.Refused>, palette: Result<Palette, content.Refused> }
+/// The sum of a channel, 0 where the game keeps nothing of the region.
+priv fn Details.sum(details: Details, channel: u64) -> i64 fails { content.Refused } { if read_of(details.ring)? is .Some(own) { shown_amount(own.total(channel), channel) } else { 0 } }
+priv fn Details.channel(details: Details, line: u64) -> u64 fails { content.Refused } { read_of(details.palette)?.channel(line)? }
+priv fn Details.label(details: Details, desk: map.windows.land_combat.host.Desk, line: u64) -> str fails { content.Refused } {
+    let channel = details.channel(line)?
+    air_text(desk, "AIRVIEW_DETAILS_CHANNEL_${line + 1}", [("VAL", .Fixed5(details.sum(channel)?))])?
+}
+/// What a channel is made of: one line for most, one for each reason for losses.
+priv fn Details.hover(details: Details, desk: map.windows.land_combat.host.Desk, line: u64) -> str fails { content.Refused } {
+    let channel = details.channel(line)?
+    let _ = read_of(details.ring)?
+    let is_loss = LOSSES.contains(channel)
+    let text = ""
+    for reason in 0..(if is_loss { REASONS.len() } else { 1u64 }) {
+        if reason == 6 && (channel == 24 || channel == 65) { continue }
+        let field = channel + reason
+        if field >= CHANNELS { fail map.cards.refused("air graph channel is outside the supported history schema") }
+        let key = if is_loss { REASONS[reason].clone() } else { "REASON_NONE_TOTAL_DETAILED" }
+        text = "$text${air_text(desk, key, [("SUM", .Fixed5(details.sum(field)?))])?}\n"
+    }
+    text
+}
+
+fn show_details_of(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, area: u32) {
+    let menu: view map.windows.land_combat.host.AirMenu = desk.asked.air
+    let range = std.num.min(menu.range, 2)
+    for at in 0..3u64 { out.values.set_frame("details_wnd/btn_${RANGES[at]}", if at == range { 1 } else { 0 }) }
+    let axis = try air_text(desk, RANGE_TEXTS[range], [])
+    out.bind("details_wnd/x_axis_type", .Text(axis))
+    let details = Details { ring: try ring_of(desk, area, range), palette: try palette_of(desk) }
+    let graphs: Vec<Vec<[f32; 4]>> = []
+    let most = 0i64
+    for line in 0..CHANNELS_SHOWN {
+        let path = "details_wnd/channel_${line + 1}"
+        let button = "$path/btn_channel_${line + 1}"
+        let is_chosen = menu.channels >> line.to_u32() & 1 != 0
+        out.values.set_frame(button, if is_chosen { 1 } else { 0 })
+        match details.palette {
+            .Ok(palette) => {
+                let color: [f32; 4] = if is_chosen { palette.colors[line] } else { [0.0, 0.0, 0.0, 1.0] }
+                out.values.change("$path/color_block", { mut own => own.color = .Some(color) })
+            }
+            .Err(refusal) => out.withhold(["$path/color_block"], refusal.why)
+        }
+        let label = try details.label(desk, line)
+        out.bind(button, .Text(label))
+        let hover = try details.hover(desk, line)
+        out.bind_hover(button, hover, .Ok(""))
+        if !is_chosen { continue }
+        if details.ring is .Ok(.Some(ring)) && details.palette is .Ok(palette) && (try palette.channel(line)) is .Ok(channel) {
+            let own = ring.line(range, channel)
+            most = std.num.max(most, own.largest)
+            graphs.push(line_points(own.values, fraction_of(own.largest), palette.colors[line], palette.scale))
+        }
+    }
+    show_axes(mut out, desk, details, most)
+    if menu.details && details.ring is .Ok(_) && details.palette is .Ok(_) { out.air_chart = [map.windows.land_combat.host.Chart { graphs }] }
+}
+/// The points of a line: its colour, and how high each value stands between the least and the most.
+fn line_points(values: [i64], most: i64, color: [f32; 4], scale: f32) -> Vec<[f32; 4]> {
+    let points: Vec<[f32; 4]> = Vec.with_capacity(values.len())
+    for value in values {
+        let own = fraction_of(value)
+        let height = if most > 0 { (own << 15) / most } else { own }
+        points.push([color[0], color[1], color[2], height.to_f32() / 32768.0f32 / scale])
+    }
+    points
+}
+priv fn show_axes(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, details: Details, most: i64) {
+    let marks: [(str, i64); 3] = [("max_value", most), ("avg_value", most / 2), ("min_value", 0)]
+    for (name, value) in marks {
+        let path = "details_wnd/$name"
+        let text = try axis_text(desk, details, value)
+        out.bind(path, .Text(text))
+        if most < 1 && name != "min_value" { out.values.hide(path) }
+    }
+    out.bind("details_wnd/min_x_value", .Text(.Ok("0")))
+    let length: Result<str, content.Refused> = match details.ring { .Ok(.Some(ring)) => .Ok("${ring.capacity}"), .Ok(.None) => .Ok("0"), .Err(refusal) => .Err(refusal.clone()) }
+    out.bind("details_wnd/max_x_value", .Text(length))
+    if details.ring is .Ok(.None) { for name in ["min_x_value", "max_x_value", "x_axis_type"] { out.values.hide("details_wnd/$name") } }
+}
+priv fn axis_text(desk: map.windows.land_combat.host.Desk, details: Details, value: i64) -> str fails { content.Refused } {
+    let _ = read_of(details.ring)?
+    air_text(desk, "AIRVIEW_GRAPH_VALUE", [("VALUE", .Fixed5(value))])?
+}
