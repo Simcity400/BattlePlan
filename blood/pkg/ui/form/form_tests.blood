@@ -1,0 +1,119 @@
+namespace ui.form
+
+/// Every letter is as wide as half its size.
+priv layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+priv fn letters(size: f32) -> glyph.TypeStyle { glyph.TypeStyle { size, line_height: size + 4.0, weight: 400, tracking: 0.0, tabular: false, family: .Interface } }
+priv fn key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+priv const ROOMY: Bounds = Bounds { width: .Some(100.0f32), most_width: 400.0f32, most_height: 400.0f32 }
+priv fn at(x: f32, y: f32) -> draw.marks.Point { draw.marks.Point { x, y } }
+
+/// A menu with a list of thirty rows of which five are seen, and a long text below it.
+priv fn build(mut form: Form<u64>) {
+    form.begin(key("menu"), ui.flex.column(2.0), 0)
+    form.rows(key("list"), 30, 10.0, 50.0, 4.0, 1, 2, { mut own, i => let _ = own.place(key("row").child(i), ui.route.Sense.CLICK, ui.flex.high(10.0), 3) })
+    let _ = form.words(ui.flex.Style {}, "one two three four five six", letters(10.0), .Wrapped(2), 4)
+}
+priv fn stamp(n: u64) -> draw.marks.Stamp { draw.marks.Stamp { bits: n } }
+
+test "a form is built again only for another stamp, other bounds or rows that come into view" {
+    provide { Ruled } {
+        let form = Form.new<u64>()
+        assert form.needs(stamp(1), ROOMY)
+        build(mut form)
+        form.lay_out(stamp(1), ROOMY)
+        assert !form.needs(stamp(1), ROOMY)
+        assert form.needs(stamp(2), ROOMY) && form.needs(stamp(1), Bounds { most_height: 300.0, ..ROOMY })
+        assert form.size() == (100.0, 80.0)
+        assert form.find(key("row").child(5u64)) is .Some(_) && form.find(key("row").child(7u64)) is .None
+        form.scroll_to(key("list"), 40.0)
+        assert form.needs(stamp(1), ROOMY)
+        build(mut form)
+        form.lay_out(stamp(1), ROOMY)
+        assert form.find(key("row").child(3u64)) is .None
+        let row = form.find(key("row").child(4u64)) ?? 0
+        assert form.rect(row) == draw.marks.Rect.of(0.0, 0.0, 96.0, 10.0) && form.mark(row) == 3
+    }
+}
+test "a frame in which nothing changed lays nothing out, and scrolling only moves boxes" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let form = Form.new<u64>()
+        build(mut form)
+        form.lay_out(stamp(1), ROOMY)
+        let revision = form.revision
+        let before = std.perf.heap_allocs()
+        for _ in 0u64..100 { if form.needs(stamp(1), ROOMY) || form.is_scrolling() { form.revision = 0 } }
+        assert std.perf.heap_allocs() == before && form.revision == revision
+        let design = draw.style.Design.built_in()
+        let f = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).styles(design).frame.clone()
+        let rail = form.rail(0, false, f) ?? { assert false; return }
+        let hit = rail.hit(0.0)
+        let held = form.grab(rail_key(key("list"), false), hit.centre(), f) ?? { assert false; return }
+        form.drag(held, hit.centre())
+        let taken = std.perf.heap_allocs()
+        for y in 0u64..5 { form.drag(held, at(hit.centre().x, hit.centre().y + y.to_f32())) }
+        assert std.perf.heap_allocs() == taken
+        assert form.scroll_state(key("list")).0 > 0.0
+    }
+}
+/// A box of 100 points with 80 seen of a column of 200, which holds a box with 30 seen of 60.
+priv fn nested(mut form: Form<u64>) needs { draw.text.Measure } {
+    form.begin(key("page"), ui.flex.column(0.0), 0)
+    form.scroller(key("outer"), 80.0, false, 1, 2, { mut outer =>
+        outer.scroller(key("inner"), 30.0, false, 3, 4, { mut inner => let _ = inner.add_as(key("deep"), ui.flex.high(60.0), 5) })
+        let _ = outer.place(key("low"), ui.route.Sense.CLICK, ui.flex.high(140.0), 6)
+        let _ = outer.over(7)
+    })
+    form.lay_out_in(stamp(1), 100.0, 300.0)
+}
+test "the innermost box that can go on takes the wheel, and what the keyboard reaches is scrolled into view" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let form = Form.new<u64>()
+        nested(mut form)
+        assert form.wheel(at(10.0, 10.0), at(0.0, 0.0), at(0.0, -20.0))
+        assert form.scroll_state(key("inner")) == (20.0, 20.0) && form.scroll_state(key("outer")).0 == 0.0
+        assert form.wheel(at(10.0, 10.0), at(0.0, 0.0), at(0.0, -50.0)) && form.wheel(at(10.0, 10.0), at(0.0, 0.0), at(0.0, -5.0))
+        assert form.scroll_state(key("inner")).0 == 30.0 && form.scroll_state(key("outer")).0 == 5.0
+        assert !form.wheel(at(10.0, 200.0), at(0.0, 0.0), at(0.0, -5.0))
+        let low = form.find(key("low")) ?? 0
+        form.reveal_at_top(low)
+        assert form.shown(low).y0 == 0.0 && form.scroll_state(key("outer")).0 == 30.0
+        form.scroll_to(key("outer"), 0.0)
+        form.reveal(low)
+        assert form.scroll_state(key("outer")).0 == 90.0
+        form.reveal_in_middle(low)
+        assert form.scroll_state(key("outer")).0 == 60.0
+        form.scroll_aside(key("outer"), 10.0)
+        assert form.rect(low).x0 == 0.0
+        assert form.rect(form.len() - 1) == draw.marks.Rect.of(0.0, -60.0, 100.0, 110.0)
+        let places: Vec<ui.route.Place> = []
+        form.put_places(at(5.0, 7.0), mut places)
+        assert places.len() == 1 && places[0].rect.y0 == -23.0 && places[0].seen() == draw.marks.Rect.of(5.0, 7.0, 105.0, 87.0)
+    }
+}
+test "a wheel glides to its goal and rests there" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let form = Form.new<u64>()
+        nested(mut form)
+        let _ = form.wheel(at(10.0, 60.0), at(0.0, -40.0), at(0.0, 0.0))
+        assert form.is_scrolling() && form.scroll_state(key("outer")).1 == 40.0
+        let steps: u64 = 0
+        while form.step(0.016, false, 0.25, tokens) && steps < 500 { steps += 1 }
+        assert steps > 2 && steps < 500 && form.scroll_state(key("outer")) == (40.0, 40.0) && !form.is_scrolling()
+        let places: Vec<ui.route.Place> = []
+        form.put_rails(at(0.0, 0.0), tokens.styles(design).frame, mut places)
+        assert places.len() == 1
+    }
+}
+test "raw lines keep the space at their start, and the empty ones" {
+    provide { Ruled } {
+        assert raw_lines("a\n  b c", letters(10.0), false, 5.0) == ["a", "  b c"]
+        assert raw_lines("    long words here", letters(10.0), true, 60.0) == ["    long", "    words", "    here"]
+        assert width_of("abc", letters(9.0)) == 14.0
+    }
+}

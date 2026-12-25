@@ -27,6 +27,10 @@ BLOOD_COMMANDS = {"bench", "bootstrap", "build", "cache", "check", "daemon", "gu
                   "show", "test", "toolchain", "update"}
 RUNNERS = {"env", "exec", "nice", "nohup", "setsid", "time", "timeout", "winpty"}
 RUNNER_OPTION = re.compile(r"-.*|[.!]|[\d.]+\w?|")
+SHELL_WORDS = {"do", "then", "else", "!", "if", "while", "until", ""}
+FOREIGN_PROGRAMS = {"python", "py", "powershell", "pwsh", "cmd", "tasklist", "taskkill", "wsl", "boat", "git", "bash", "sh", "where", "nvidia-smi", "reg", "sc",
+                    "schtasks", "findstr", "dumpbin", "link", "lld-link", "llvm-objdump", "llvm-readobj", "clang", "clang++", "cl", "node", "ffmpeg", "ffprobe", "gh",
+                    "blood", "cargo", "rustc", "hoi4re", "grep", "find", "rg", "claude", "steam", "explorer"}
 SHELLS = {"bash", "cmd", "eval", "iex", "invoke-expression", "powershell", "pwsh", "sh"}
 SHELL_COMMAND = re.compile(r"-[il]{0,2}c|-co\w*|//?[ck]", re.IGNORECASE)
 OPENERS = {"explorer", "ii", "invoke-item", "saps", "start", "start-process", "steam"}
@@ -207,6 +211,11 @@ def on_boat(command):
             return [("rust-on-boat", "Rust compiles on Boat now, so that this computer stays free for Blood: `python tools/boat.py build --release -p CRATE --bin NAME --out DIR` (or --example NAME), `python tools/boat.py test -p CRATE -- NAME`, `python tools/boat.py clippy -p CRATE`, without a heavy ticket. Look first whether the program is already built somewhere. Only when Boat itself refused this very build, put BOAT_REFUSED=1 before the local command.")]
         if words[:1] and "HERE=1" in words and "blood.py" in part and {"check", "lint", "build"} & set(words) and not any(word.startswith("BOAT_REFUSED=") for word in words):
             return [("blood-on-boat", "Leave HERE=1 away: `python tools/blood.py check|lint|build ...` runs on Boat in 5 to 40 seconds and brings the Windows program back, also for reviewers and whatever an older text says. This computer is the bottleneck. HERE=1 is only for a `test` of what only Windows has, one folder at a time. Only when Boat itself refused this very command, put BOAT_REFUSED=1 before it as well.")]
+        words = [word.strip("(){}") for word in words]
+        while words and (words[0] in SHELL_WORDS or re.fullmatch(r"\w+=.*", words[0]) or program(words[0]) in RUNNERS or RUNNER_OPTION.fullmatch(words[0])):
+            words = words[1:]
+        if words and words[0].lower().endswith(".exe") and program(words[0]) not in FOREIGN_PROGRAMS and not re.search(r"\bHERE=\w", part) and not GAME.search(words[0]):
+            return [("runs-on-boat", "This computer is the narrow place: comparisons and test programs run on our sandboxes, each command with a Wine server of its own: `python C:/Users/aaugu/battleplan-blood/scripts/boat-run.py --send PROGRAM.exe -- \"PROGRAM.exe ARGUMENTS\"` (inputs below L:/battleplan-blood are there already). It stays here only when it must: put HERE=card (the graphics card), HERE=windows (priorities, windows, the test game's hooks), HERE=timing (a pair that is timed here) or HERE=short (over in ten seconds) before it.")]
     return []
 
 

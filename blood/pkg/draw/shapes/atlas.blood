@@ -10,7 +10,7 @@ pub struct Change { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }
 
 /// What texts stand on. Light letters on a dark ground look too thin, so there half covered pixels count for more. The Rust app has it
 /// from egui's style: the main window goes by its theme, the map's own texts and an export's banner are always on a dark one, and the
-/// recorder's are on a light one when its theme is light or Windows' is.
+/// recorder's go by its theme. (In the Rust app a light Windows makes the recorder's ground light under a dark theme too.)
 @derive(Copy, Eq)
 pub enum Ground { Dark, Light }
 
