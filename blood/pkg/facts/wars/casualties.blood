@@ -300,7 +300,8 @@ pub fn CasualtyEntry.handed_on(entry: CasualtyEntry, tables: facts.kit.Tables, o
         if entry.short_from[at] <= hour { short.push((one.slot, one.country)) }
         if !fought[at] && entry.unknown[at] is .None { continue }
         let (count, lower) = unknown_by_now(entry.unknown[at], unknown_row(totals, one))
-        unknown.push(BroughtUnknown { slot: one.slot, country: one.country, count, lower: lower || is_missed })
+        // As in the Rust app only hours that no run read make this count a lower bound, not one that was read in part.
+        unknown.push(BroughtUnknown { slot: one.slot, country: one.country, count, lower: lower || has_gap(over) })
     }
     let known = entry.countries.known_at(found.holders, found.tags, hour)
     let brought = Brought { gapped: entry.gapped || has_gap(over), is_dark: is_missed, lives, known, short, unknown }
