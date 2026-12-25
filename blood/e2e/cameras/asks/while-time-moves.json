@@ -1,0 +1,22 @@
+{
+ "about": "The map shows each hour of a drag that rests and goes on, and one that is opened during a drag or while time plays has its picture before either ends; it stays when the analytics are done",
+ "from": ["map_sweep.rs map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing", "map_sweep.rs a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends", "map_sweep.rs a_map_opened_while_time_plays_shows_a_picture_before_it_stops", "map_sweep.rs the_open_map_stays_when_the_analytics_finish"],
+ "folders": {"world": "map-world"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"measure": {"name": "load"}}, {"app": {"Go": "Map"}}, {"until-pictured": {"name": "load", "seconds": 60.0}}, {"measure": {"name": "ten"}}, {"app": {"Playback": {"ScrubBegin": 10.0}}}, {"until-pictured": {"name": "ten", "seconds": 30.0}}, {"snapshot": "rested"}, {"frames": {"count": 2, "dt": 0.1}}, {"measure": {"name": "fourteen"}}, {"app": {"Playback": {"ScrubMove": 14.0}}}, {"until-pictured": {"name": "fourteen", "seconds": 30.0}}, {"snapshot": "moved_on"}, {"app": {"Playback": "ScrubEnd"}}, "settle", 2], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "rested.map.showing.shown.hour == 10 and moved_on.map.showing.shown.hour == 14 and moved_on.app.playback.state == 'scrubbing'"]},
+  {"fresh": "dragged"},
+  {"play": [[{"app": {"Load": "$(world)/map.battleplan"}}, {"app": {"Go": "Analytics"}}, {"app": {"Pages": {"Show": "army"}}}, "settle", {"seek": 0}, {"until-snapshot": {"at": "/app/playback/hour", "is": 0, "seconds": 10.0}}, {"until-snapshot": {"at": "/map/opened", "is": 0, "seconds": 0.0}}, {"slow-map-reads": 5}], {"app": {"Playback": {"ScrubBegin": 10.0}}}, 2, {"app": {"Go": "Map"}}, {"until-snapshot": {"at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0}}, {"snapshot": "dragging"}, {"app": {"Playback": "ScrubEnd"}}], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "dragging.app.playback.state == 'scrubbing'"]},
+  {"fresh": "played"},
+  {"play": [[{"app": {"Load": "$(world)/map.battleplan"}}, {"app": {"Go": "Analytics"}}, {"app": {"Pages": {"Show": "army"}}}, "settle", {"seek": 0}, {"until-snapshot": {"at": "/app/playback/hour", "is": 0, "seconds": 10.0}}, {"until-snapshot": {"at": "/map/opened", "is": 0, "seconds": 0.0}}, {"slow-map-reads": 5}], {"app": {"Playback": {"Speed": 0}}}, {"app": {"Playback": "Play"}}, 2, {"app": {"Go": "Map"}}, {"app": {"Playback": {"Speed": 0}}}, {"until-snapshot": {"at": "/map/showing/shown/stale", "is": false, "seconds": 60.0}}, {"snapshot": "playing"}], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "playing.app.playback.state == 'playing'"]},
+  {"fresh": "finished"},
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, {"app": {"Go": "Map"}}, "settle", {"app": {"Playback": {"ScrubBegin": 10.0}}}, {"until-snapshot": {"at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0}}, {"until-snapshot": {"at": "/map/landBattles", "is": {"count": 1, "indexed": false}, "seconds": 60.0}}, {"app": {"Playback": "ScrubEnd"}}, 2, "settle", {"until-snapshot": {"at": "/map/landBattles", "is": {"count": 1, "indexed": true}, "seconds": 60.0}}, {"snapshot": "after"}], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "after.map.opened == 1 and after.map.destroyed == 0 and after.map.showing.shown.hour == 10"]}
+ ]
+}

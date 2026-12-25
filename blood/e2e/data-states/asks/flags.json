@@ -1,0 +1,16 @@
+{
+ "about": "Without the game every flag is a placeholder with its reason, and the header shows a plain flag",
+ "from": ["acceptance.rs without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, 10, "settle", 10, "settle", 5],
+   "so": [
+    "it.flags.placeholders > 0 and it.flags.loaded == 0",
+    "all(reason in ('Game folder not found.', 'Header flag shield: Game folder not found.') for reason in it.flags.reasons)",
+    "shield = it.flags.headerShield",
+    "shield.reason == 'Header flag shield: Game folder not found.' if shield.state == 'refused' else shield.state == 'none'",
+    "not any('Art' in text for text in notices(it))",
+    "all(drawn.faults is None for drawn in it.dashboard.widgets)"]}
+ ]
+}

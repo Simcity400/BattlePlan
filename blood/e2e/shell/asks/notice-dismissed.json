@@ -1,0 +1,13 @@
+{
+ "about": "A file of pages that cannot be read is named on the screen, dismissed by its button, and left as it is",
+ "from": ["acceptance.rs start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it"],
+ "steps": [
+  {"write": "$(config)/pages.json", "text": "{\"version\":99,\"document\":{}}"},
+  {"play": [1, [{"app": {"Go": "Map"}}], 1, 2, {"press": "Notices"}, 2, {"snapshot": "seen"}, {"press": "Dismiss"}, 2],
+   "so": [
+    "said_so = [text for text in notices(seen) if 'version 99' in text][0]",
+    "on(seen, 'Pages Not Restored')",
+    "said_so not in notices(it)",
+    "text(config + '/pages.json') == '{\"version\":99,\"document\":{}}'"]}
+ ]
+}

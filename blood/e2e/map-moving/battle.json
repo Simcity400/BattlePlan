@@ -1,0 +1,20 @@
+{
+ "about": "What moves on the map by itself, at four seconds of the held clock: markers, texts, soldiers of a battle",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1936.10.1", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2700,1330,150", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "first"},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "second", "same": true},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "third", "same": true},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "fourth", "same": true}
+ ]
+}

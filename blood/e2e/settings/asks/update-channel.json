@@ -1,0 +1,17 @@
+{
+ "about": "The channel of updates that both programs share wins over the app's own settings and is only written when it is chosen",
+ "from": ["acceptance.rs the_shared_update_channel_wins_over_local_settings_and_changes_only_when_chosen"],
+ "steps": [
+  {"settings": "$(defaults.settings)"},
+  {"write": "$(config)/updates.json", "text": "{\"channel\":\"nightly\"}"},
+  {"play": [{"app": {"MapChoice": {"Fog": false}}}, 1, "settle", 1],
+   "so": [
+    "it.documents.settings.channel == 'Nightly' and it.documents.settings.map.fog is False",
+    "text(config + '/updates.json') == '{\"channel\":\"nightly\"}'",
+    "held = it.documents.settings"]},
+  {"play": [{"app": {"Settings": "$(changed(held, 'channel', 'Stable'))"}}, {"app": {"Settings": "$(changed(held, 'channel', 'Nightly'))"}}, 1, "settle", 1],
+   "so": [
+    "read_json(config + '/updates.json').channel == 'nightly'"]},
+  {"play": [{"app": {"Settings": "$(changed(held, 'channel', 'Stable'))"}}, 1, "settle", 1], "so": ["read_json(config + '/updates.json').channel == 'stable'"]}
+ ]
+}

@@ -1,0 +1,35 @@
+{
+ "about": "What the map says in the mode Resistance as the German Reich sees it: the resistance and compliance of states, a sign over them, states without any, a battle at sea and units nobody may know of",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "session": "map",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', True), 'map.muted', True))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
+  [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "1942.12.3.17", "--timeout", "600"]],
+  [["app", "show", "map", "--timeout", "600"]],
+  [["app", "ui", "--match", "Header Country:"], "header = it.nodes[0].name"],
+  [["app", "click", "$(header)"]],
+  [["app", "type", "German Reich"]],
+  [["app", "key", "Enter"]],
+  [["app", "wait", "--seconds", "2"]],
+  [["app", "map", "--mode", "resistance", "--timeout", "120"]],
+  [["app", "map", "--move", "2850,1560,250", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour",
+    "it.report.modeShown == 'resistance'"]},
+  {"sweep": [[1118.1, 595.8], [1118.1, 670.8], [1043.1, 745.8], [1193.1, 820.8], [1118.1, 520.8], [443.1, 445.8], [1043.1, 445.8], [593.1, 670.8], [893.1, 820.8]], "as": "cards",
+   "so": [
+    "titles = [card.title for card in it.values()]",
+    "titles[0] == 'Holland' and titles[1] == 'Antwerpen' and titles[3] == 'Ardennes'",
+    "found('^Resistance Strength', titles[2]) and titles[4] == 'Organized Resistance'",
+    "found('only in fully occupied non-core states', titles[5]) and titles[6] == 'Attacker:'",
+    "found('^Insufficient Intel', titles[7]) and found('Greater Italy', titles[8])"]},
+  {"kept": "resistance", "is": "$(cards)"}
+ ]
+}

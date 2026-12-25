@@ -1,0 +1,21 @@
+{
+ "about": "What the top bar opens: speed, recording details, header country, export",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  {"keep": "page"},
+  ["app", "click", "Playback Speed"],
+  {"keep": "speed"},
+  ["app", "key", "Escape"],
+  ["app", "click", "Recording Details"],
+  {"keep": "recording-details"},
+  ["app", "key", "Escape"],
+  ["app", "click", "Zoom In"],
+  {"keep": "timeline-zoomed", "against": "page"},
+  ["app", "click", "Zoom Out"],
+  ["app", "show", "map", "--timeout", "600"],
+  {"keep": "map-tools"}
+ ]
+}

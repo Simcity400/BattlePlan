@@ -1,0 +1,23 @@
+{
+ "about": "The same losses, spending and damage of a real campaign as a ring, as parts and as a mosaic: all three say the same parts with the same amounts",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "session": "forms",
+ "steps": [
+  [["session", "start", "forms", "--size", "1600x1000", "--idle", "60"]],
+  [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
+  [["app", "show", "analytics"]],
+  {"check": ["rows_of = lambda values: [(part.name, part['value']) for part in values if part.role == 'list-item']", "compared = 0"]},
+  {"for": "kind", "in": ["equipment-losses", "naval-equipment-losses", "air-equipment-losses", "construction-spending", "military-factory-spending", "dockyard-spending", "political-power-spending-breakdown", "casualties-breakdown", "bombing-damage-breakdown"], "do": [
+    {"check": ["told = []"]},
+    {"for": "form", "in": ["ring", "parts", "mosaic"], "do": [
+      {"check": ["view = kind + '/' + form"]},
+      {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
+      [["app", "page", "--new", "$(page_name)", "--no-settle"]],
+      [["app", "page", "$(page_name)", "--add", "$(view)", "--timeout", "120"]],
+      [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"], "told = [*told, [it.body, sorted(rows_of(it['values'])), [part.name for part in it['values'] if part.role == 'status']]]"],
+      [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False"]]},
+    {"check": ["told[0] == told[1] == told[2]", "compared = compared + len(told[0][1])"]}]},
+  {"check": ["compared > 20"]}
+ ]
+}

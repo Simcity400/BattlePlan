@@ -1,0 +1,23 @@
+{
+ "about": "Pointing at a line that the card leaves out brings its country into the last row, and every other row keeps its place",
+ "from": ["acceptance.rs hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_place"],
+ "recordings": {"campaign": "many-lines"},
+ "steps": [
+  {"pages": {"fixture": [{"view": "factories/lines", "options": {"top": {"Count": 15}}}]}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "points": true,
+   "so": [
+    "chart = widget(it, 1).shown",
+    "high = size(chart)[1]",
+    "heights = [chart[1] + high * 0.25 + 4 * step for step in range(int(high)) if high * 0.25 + 4 * step < high * 0.9]"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], "$*([step for place, y in enumerate(heights) for step in ({'move': [at(chart, 0.4, 0)[0], y]}, 2, 'settle', {'snapshot': 'line' + str(place)})])"], "points": true,
+   "so": [
+    "digits = lambda text: int(''.join(each for each in text if each in '0123456789'))",
+    "seen = [[digits(row['value']) for row in tips[0].rows if row['value'].startswith('Figure')] for tips in [read_json(f'{run}/line{place}.json').tooltips for place in range(len(heights))] if tips]",
+    "usual = seen[0]",
+    "usual == sorted(usual, reverse=True)",
+    "pulled = [figures[10] for figures in seen if figures != usual]",
+    "len(pulled) > 0 and all(usual.index(figure) >= 11 for figure in pulled)",
+    "all([figure for figure in figures if figure != figures[10]] == [figure for figure in usual if figure != figures[10]] for figures in seen if figures != usual)",
+    "len([1 for figures in seen if figures == usual]) > len(set(pulled))"]}
+ ]
+}

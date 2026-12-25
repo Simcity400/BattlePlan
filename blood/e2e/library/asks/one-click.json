@@ -1,0 +1,13 @@
+{
+ "about": "One click in the library shows the campaign that was clicked; the one shown before stays open under the campaigns",
+ "from": ["acceptance.rs one_click_in_the_library_shows_the_campaign_clicked"],
+ "recordings": {"alpha": "campaign-alpha", "bravo": "campaign-bravo"},
+ "steps": [
+  {"copy": ["$(alpha)", "$(run)/library/alpha.battleplan"]},
+  {"copy": ["$(bravo)", "$(run)/library/bravo.battleplan"]},
+  {"play": [[{"app": {"Go": "Map"}}], 1, "settle", 2, {"press": "alpha"}, 1, "settle", 2, {"snapshot": "first"}, {"press": "Archive"}, 2, {"press": "bravo"}, 1, "settle", 2], "with": ["--library", "$(run)/library", "--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "first.app.shown.path.endswith('alpha.battleplan') and it.app.shown.path.endswith('bravo.battleplan') and it.app.shown.name != first.app.shown.name",
+    "on(it, 'Show alpha') and not on(it, 'alpha') and on(it, 'bravo, shown campaign')"]}
+ ]
+}

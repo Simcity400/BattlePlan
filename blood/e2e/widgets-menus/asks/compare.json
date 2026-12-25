@@ -1,0 +1,19 @@
+{
+ "about": "A widget compares another campaign and goes back to the one shown",
+ "from": ["agent_changes.rs a_widget_compares_another_campaign_and_goes_back_to_the_one_shown"],
+ "recordings": {"first": "two-days", "second": "agent-compared"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(first)", "--hour", "20"]],
+  [["app", "show", "page:overview"]],
+  [["app", "widget", "1"], "it.campaign is None"],
+  [["app", "widget", "1", "--campaign", "$(second)"], "same_path(it.campaign, second)"],
+  [["app", "widget", "2", "--campaign", "second.battleplan"], "same_path(it.campaign, second)"],
+  {"write": "$(run)/torn.battleplan", "text": "torn"},
+  [["app", "widget", "economy/1", "--campaign", "$(run)/torn.battleplan"], "fails recording.unreadable"],
+  [["app", "state", "--fields", "page"], "it.page.id == 'overview'"],
+  [["app", "state", "--fields", "recording"], "same_path(it.recording.path, first)"],
+  [["app", "widget", "1", "--campaign", "shown"], "it.campaign is None"],
+  [["app", "widget", "1", "--campaign", "$(run)/none.battleplan"], "fails recording.notFound"]
+ ]
+}

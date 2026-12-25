@@ -1,0 +1,8 @@
+{
+ "about": "Without the game the map says so by name and offers the settings of the folders, not to try again, and the dashboard goes on",
+ "from": ["acceptance.rs a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_settings_and_the_dashboard_carries_on"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", {"app": {"Go": "Map"}}, {"until": {"label": "Set up map", "frames": 6000}}, {"snapshot": "map"}, {"press": "Set up map"}, {"frames": {"count": 3, "dt": 0.016666666666666666}}, {"snapshot": "pressed"}, {"app": {"Load": "$(campaign)"}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Analytics"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}], "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"], "so": ["map.app.map.state == 'failed'", "not any('Try Again' in (node.label, node[\"value\"]) for node in map.accessibility)", "pressed.app.location == {'Settings': 'Folders'}", "len(it.dashboard.widgets) > 0"]}
+ ]
+}
