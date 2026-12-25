@@ -73,10 +73,15 @@ priv fn pack(plain: str, mut out: Vec<u8>) needs { codec.zstd.Library } fails { 
     defer packer.close()
     packer.pack(plain, mut out)?
 }
+/// As `zstd::bulk::decompress` does it with room for `LARGEST` bytes. To fill all of that with zeros takes longer than to read a code, so
+/// only one that needs it gets it.
 priv fn unpacked(stored: [u8]) -> Vec<u8> needs { codec.zstd.Library } fails { codec.zstd.Refused } {
     let unpacker = codec.zstd.Unpacker.open()
     defer unpacker.close()
-    let out = Vec.zeroed_u8(LARGEST)
+    unpacked_into(std.num.min(stored.len() * 32, LARGEST), stored, mut unpacker) catch { codec.zstd.Refused { .. } => unpacked_into(LARGEST, stored, mut unpacker)? }
+}
+priv fn unpacked_into(room: u64, stored: [u8], mut unpacker: codec.zstd.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let out = Vec.zeroed_u8(room)
     let length = unpacker.unpack(stored, mut out)?
     out.truncate(length)
     out

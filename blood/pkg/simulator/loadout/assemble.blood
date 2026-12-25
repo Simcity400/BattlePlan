@@ -312,6 +312,8 @@ priv fn Aids.of(mut aids: Aids, own: Content, nation: u64, bonuses: Bonuses, hul
 }
 /// Whether two forces of a country were one task force.
 priv fn is_split(a: naval.setup.TaskForce, b: naval.setup.TaskForce) -> bool { a.identity.is_some() && a.identity == b.identity }
+/// The first force of the country that was one task force with this one, or itself.
+priv fn first_part(nation: naval.setup.Nation, force: u64) -> u64 { nation.forces.find_index({ other => is_split(nation.forces[force], other) }) ?? force }
 /// Whether a support ship sails with the force, also in another part of it.
 priv fn Content.is_aided(own: Content, nation: naval.setup.Nation, force: u64) -> bool {
     for at in 0..nation.forces.len() {
@@ -321,6 +323,8 @@ priv fn Content.is_aided(own: Content, nation: naval.setup.Nation, force: u64) -
     false
 }
 
+/// The place of the class with this design of this country, or where it would go.
+priv fn Built.class_of(built: Built, nation: u64, design: u64) -> u64 { built.classes.find_index({ class => class.nation == nation && class.design == design }) ?? built.classes.len() }
 /// A group of ships before their names: what the design gives, with its country, its admiral and the sea.
 priv struct Crewed {
     designed: simulator.battle.Stats
@@ -372,7 +376,7 @@ priv fn Built.add_task_force(mut built: Built, scenery: Scenery, command: Comman
     let nation: view naval.setup.Nation = command.nation
     let task_force: view naval.setup.TaskForce = nation.forces[force_at]
     let first = built.force.ships.len()
-    let squad = first_station + (nation.forces.find_index({ other => is_split(task_force, other) }) ?? force_at)
+    let squad = first_station + first_part(nation, force_at)
     let is_aided = own.is_aided(nation, force_at)
     // The sea for each group, and how many ships feel it.
     let seas: Vec<(simulator.battle.Factors, u32)> = []
@@ -396,7 +400,7 @@ priv fn Built.add_task_force(mut built: Built, scenery: Scenery, command: Comman
             let plain = drafts.design(own, .None, design)
             if drafts.designs[plain].why.is_empty() { need = own.support_need(scenery.rules, design, unit, drafts.designs[plain].stats) }
         }
-        let class = built.classes.find_index({ known => known.nation == command.at && known.design == group.design }) ?? built.classes.len()
+        let class = built.class_of(command.at, group.design)
         let names = nation.ship_names(force_at, group_at)
         if names.count > 0 {
             let parts = drafts.designs[drawn].ship[0].parts.clone()

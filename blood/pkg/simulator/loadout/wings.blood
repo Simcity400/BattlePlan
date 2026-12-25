@@ -28,7 +28,7 @@ fn launch(squadrons: Squadrons, planes: [naval.setup.AirGroup], stats: [[i64; 9]
         }
         if home is .Some(place) {
             is_chosen = true
-            flying.push((at, place, group.planes.to_i64()))
+            if group.planes > 0 { flying.push((at, place, group.planes.to_i64())) }
             continue
         }
         // Spread over all decks by their size.
@@ -38,10 +38,9 @@ fn launch(squadrons: Squadrons, planes: [naval.setup.AirGroup], stats: [[i64; 9]
             let share = if space > 0 { left * decks[place].size / space } else { 0 }
             left -= share
             space -= decks[place].size
-            flying.push((at, place, share))
+            if share > 0 { flying.push((at, place, share)) }
         }
     }
-    flying.retain { one => one.2 > 0 }
     let aboard: std.BTreeMap<u64, i64> = std.BTreeMap.new()
     let planes_aboard: i64 = 0
     for (_, place, count) in flying {

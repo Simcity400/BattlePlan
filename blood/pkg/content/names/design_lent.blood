@@ -1,0 +1,26 @@
+/// The same working out for whoever holds the parts already and asks for many designs: nothing is copied.
+namespace content.names.equipment.design
+
+/// `DesignParts` of a design that is no plane, lent by whoever holds them.
+pub struct LentParts {
+    pub equipment: view content.names.equipment.Equipment
+    pub bonuses: Vec<Vec<(u64, i64)>>
+    pub organisation: Vec<(u64, i64)>
+    pub upgrades: Vec<(view StatGroup, u8)>
+    pub modules: Vec<view StatGroup>
+}
+/// All stats of the design, the same that `StatComponents.compose` gives for one that is committed. A plane with module slots flies
+/// missions, and those only the other knows.
+pub fn LentParts.compose(parts: LentParts, words: content.script.Vocabulary) -> [i64; 78] fails { content.Refused } {
+    let raw = StatComponents.base(parts.equipment.stats)
+    for bonus in parts.bonuses { for term in bonus { raw.applied(words, false, term.0, term.1)? } }
+    // Three stats a design team adds to instead of multiplying them.
+    for term in parts.organisation { raw.applied(words, term.0 >= 0x25 && term.0 <= 0x27, term.0, term.1)? }
+    for (group, level) in parts.upgrades { raw.apply(group, level.to_i64() * 100_000)? }
+    for group in parts.modules { raw.apply_module(group, parts.equipment)? }
+    let stats = raw.finish_for(parts.equipment)?
+    let (speed, reliability) = (0x3e, content.script.equipment_stats.RELIABILITY_STAT)
+    stats[speed] = std.num.max(stats[speed], 0)
+    stats[reliability] = std.num.clamp(stats[reliability], 0, 100_000)
+    stats
+}

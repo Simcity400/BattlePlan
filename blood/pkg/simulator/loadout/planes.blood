@@ -37,7 +37,7 @@ pub struct Drawing {
 pub fn Content.air_group(own: Content, name: str, drawing: Drawing, sent: bool) -> naval.setup.AirGroup fails { content.Refused } {
     let .Some(plane) = own.library.equipment.named(drawing.key) else { fail content.Refused { why: missing(drawing.key) } }
     let fitted: Vec<content.names.equipment.validity.Assignment> = []
-    drawing.modules.for_each { slot, module => fitted.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(module), active: true }) }
+    for (slot, module) in drawing.modules.entries_cloned() { fitted.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(module), active: true }) }
     let role = own.library.equipment.permitted_role_mask(plane, fitted)?
     let is_patrol = !sent && role & Task.mask(.Patrol, own)? != 0
     let strikes = sent || role & (Task.mask(.NavalBomber, own)? | Task.mask(.DiveBomber, own)?) != 0
@@ -67,8 +67,8 @@ pub fn Content.air_group(own: Content, name: str, drawing: Drawing, sent: bool) 
 priv fn Content.plane_parts(own: Content, plane: content.names.equipment.Equipment, drawing: Drawing) -> content.names.equipment.design.DesignParts fails { content.Refused } {
     let modules: Vec<content.names.equipment.design.StatGroup> = []
     let missions: Vec<content.names.equipment.design.MissionTerm> = []
-    drawing.modules.for_each({ _, module => own.take_module(module, mut modules, mut missions)? })?
-    let upgrades = own.raised_by(drawing.upgrades)?
+    for (_, module) in drawing.modules.entries_cloned() { own.take_module(module, mut modules, mut missions)? }
+    let upgrades: Vec<(content.names.equipment.design.StatGroup, u8)> = [(one.0.to_owned(), one.1) for one in own.raised_by(drawing.upgrades)?]
     let modular: Option<content.names.equipment.design.ModularPlane> = .None
     if !plane.module_slots.is_empty() {
         let thrust_agility = own.defines.fixed5("NAir", "THRUST_WEIGHT_AGILITY_FACTOR") catch { content.Failure { why, .. } => fail content.Refused { why } }
@@ -76,7 +76,7 @@ priv fn Content.plane_parts(own: Content, plane: content.names.equipment.Equipme
         modular = .Some(content.names.equipment.design.ModularPlane { thrust_agility, single_naval_armament, missions })
     }
     content.names.equipment.design.DesignParts {
-        equipment: plane.to_owned(), stat_count: game.values.native.equipment_variant.STAT_COUNT, bonuses: [drawing.bonuses.to_vec()], organisation: drawing.designer.to_vec(), upgrades, modules, plane: true
+        equipment: plane.clone(), stat_count: game.values.native.equipment_variant.STAT_COUNT, bonuses: [drawing.bonuses.to_vec()], organisation: drawing.designer.to_vec(), upgrades, modules, plane: true
         modular_plane: modular, committed: true
     }
 }

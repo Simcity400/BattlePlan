@@ -24,8 +24,8 @@ pub struct Library {
     /// Of each grand doctrine its folder and tracks, and of each subdoctrine its track.
     priv doctrines: Doctrines
 }
-priv struct Doctrines { grand: std.BTreeMap<str, Grand>, tracks: std.BTreeMap<str, str> }
-priv struct Grand { folder: str, naval: bool, tracks: Vec<str> }
+struct Doctrines { grand: std.BTreeMap<str, Grand>, tracks: std.BTreeMap<str, str> }
+struct Grand { folder: str, naval: bool, tracks: Vec<str> }
 
 /// An admiral as the files have him. Name and portrait are keys, or already texts where a file writes them out.
 @derive(Eq)
@@ -85,20 +85,13 @@ fn Library.of(move names: content.script.key_names.KeyNames, move equipment: con
 fn Rest.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Rest needs { content.Reading } fails { content.Failure } {
     let files = country_files(layers)?
     let dlc = layers.dlc_names()?
-    let (triggers, effects, ideas, doctrines, dynamics) = all {
-        try content.names.scripted_triggers.read(layers, names)
-        try content.names.scripted_effects.read(layers, names)
-        try content.politics.ideas.read(layers, names, rules, [])
-        try Doctrines.read(layers)
-        try content.politics.dynamic_modifiers.read(layers, names)
-    }
-    let triggers = triggers?
-    let effects = effects?
+    let triggers = content.names.scripted_triggers.read(layers, names)?
+    let effects = content.names.scripted_effects.read(layers, names)?
     equipment.complete()?
-    let (ideas, _, _) = ideas?
-    let doctrines = doctrines?
+    let (ideas, _, _) = content.politics.ideas.read(layers, names, rules, [])?
+    let doctrines = Doctrines.read(layers)?
     let people = People.read(layers, names, dlc, triggers)?
-    let dynamics = dynamics?
+    let dynamics = content.politics.dynamic_modifiers.read(layers, names)?
     Rest { ideas, dynamics, triggers, dlc, files, people, effects, doctrines }
 }
 
@@ -199,8 +192,8 @@ priv fn definitions(layers: content.layers.Layers, folder: str) -> Vec<(str, Vec
     }
     found
 }
-priv fn Doctrines.named(doctrines: Doctrines, name: str) -> Option<view Grand> from { doctrines } { doctrines.grand.get_view(std.text.ascii_lower_str(name)) }
-priv fn Doctrines.track_of(doctrines: Doctrines, name: str) -> Option<view str> from { doctrines } { if doctrines.tracks.get_view(std.text.ascii_lower_str(name)) is .Some(track) { .Some(track) } else { .None } }
+fn Doctrines.named(doctrines: Doctrines, name: str) -> Option<view Grand> from { doctrines } { doctrines.grand.get_view(std.text.ascii_lower_str(name)) }
+fn Doctrines.track_of(doctrines: Doctrines, name: str) -> Option<str> { doctrines.tracks.get_cloned(std.text.ascii_lower_str(name)) }
 
 /// What can be said of a condition from the files alone.
 @derive(Copy)
@@ -329,9 +322,9 @@ priv struct Body { items: [content.parser.Item], conditions: Vec<str> }
 /// The first of its instances that is not ruled out, or the body itself if it has none.
 priv fn allowed(known: Known, body: [content.parser.Item]) -> Option<Body> from { body } {
     let has_instances = false
-    for item in body {
-        if !item.keyword_is("instance") { continue }
-        let .Some(own) = item.value.items() else { continue }
+    for at in 0..body.len() {
+        if !body[at].keyword_is("instance") { continue }
+        let .Some(own) = body[at].value.items() else { continue }
         has_instances = true
         let conditions: Vec<str> = []
         if block_at(own, "allowed") is .Some(limit) {

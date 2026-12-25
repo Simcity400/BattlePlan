@@ -524,15 +524,13 @@ priv fn Reader.set_subdoctrine(mut reader: Reader, library: Library, value: cont
         return
     }
     let place = number_at(items, "track")
-    for folder in reader.schools.keys_cloned() {
+    for (folder, school) in move reader.schools.entries_cloned() {
         if !is_meant(items, "folder", folder) { continue }
-        let .Some(held) = reader.schools.get_cloned(folder) else { continue }
-        let school = move held
         let .Some(grand) = library.doctrines.named(school.grand) else { continue }
         let index: Option<u64> = grand.tracks.find_index({ known => known == track })
         if place is .Some(asked) { index = if asked.to_u64() < grand.tracks.len() && grand.tracks[asked.to_u64()] == track { .Some(asked.to_u64()) } else { .None } }
         let .Some(at) = index else { continue }
-        school.subdoctrines.insert(at, name)
+        school.subdoctrines.insert(at, name.clone())
         reader.schools.insert(folder, school)
         return
     }
@@ -546,9 +544,7 @@ priv fn Reader.add_mastery(mut reader: Reader, library: Library, items: [content
         return
     }
     let index = number_at(items, "index")
-    for folder in reader.schools.keys_cloned() {
-        let .Some(held) = reader.schools.get_cloned(folder) else { continue }
-        let school = move held
+    for (folder, school) in move reader.schools.entries_cloned() {
         let .Some(grand) = library.doctrines.named(school.grand) else { continue }
         if !is_meant(items, "folder", folder) || !is_meant(items, "grand_doctrine", school.grand) { continue }
         for (at, name) in school.subdoctrines.entries_cloned() {
@@ -578,7 +574,7 @@ priv fn Reader.run_orders(mut reader: Reader, library: Library, layers: content.
             reader.skip("the file is not installed")
             continue
         }
-        for item in items {
+        for item in items.view_of() {
             if item.keyword_is("units") {
                 for fleet in children(item) { if fleet.keyword_is("fleet") { reader.add_fleet(fleet) } }
             } else if item.keyword_is("instant_effect") {
