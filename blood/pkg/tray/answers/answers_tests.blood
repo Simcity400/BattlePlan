@@ -131,29 +131,41 @@ test "a request that means another recorder's folder changes nothing here" {
     }
 }
 
+/// A task gets the listener by a channel, for it can't be lent one to change.
+priv fn serve_first(callers: std.sync.Channel<agent.channel.Listener>, attendance: Attendance) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let .Ok(listener) = move callers.try_recv() else { return }
+    serve(mut listener, .None, attendance)
+    listener.close()
+}
+/// Asks, and takes the answer late. Whether he counts as there until then, whether an answer came, and whether he counts as gone afterwards.
+priv fn asks_and_waits(name: str, attendance: Attendance) -> (bool, bool, bool) needs { agent.channel.System, std.sys.Net, std.sys.Clock } fails { agent.channel.Broken } {
+    let stream = agent.channel.connect(name, 1_000_000_000, .None)?
+    defer stream.close()
+    agent.channel.write_frame(stream, game.json.object([("command", game.json.of_text("record status"))]))?
+    std.sys.Clock.sleep(std.time.millis(1_500))
+    let is_there = attendance.quiet_for(std.sys.Clock.now()) == 0
+    let answer = agent.channel.read_frame(mut stream)?
+    std.sys.Clock.sleep(std.time.millis(200))
+    (is_there, answer.is_some(), attendance.quiet_for(std.sys.Clock.now()) > 0)
+}
 test "somebody is there until his answer is written" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, sys.errors.Native, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks } {
         // Far more than a pipe holds, so that it can't be written before somebody reads it.
         provide { Told(tray.state.Snapshot {}, 40_000, .None) } {
-            let name = agent.channel.endpoint("proof", [std.bytes.of_str("attendance ${std.sys.Clock.now()}").to_vec()])?
+            let name = agent.channel.endpoint("proof", [agent.channel.part("attendance ${std.sys.Clock.now()}")])?
             let listener = agent.channel.Listener.bind(name)?
             let stopper = listener.stopper()
             let attendance = Attendance.new(0)
+            let callers: std.sync.Channel<agent.channel.Listener> = std.sync.Channel.unbounded()
+            match move callers.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
             scope {
-                let work = fork { serve(mut listener, .None, attendance) }
-                let stream = agent.channel.connect(name, 1_000_000_000, .None)?
-                agent.channel.write_frame(stream, game.json.object([("command", game.json.of_text("record status"))]))?
-                std.sys.Clock.sleep(std.time.millis(1_500))
-                assert attendance.quiet_for(std.sys.Clock.now()) == 0
-                assert agent.channel.read_frame(mut stream)?.is_some()
-                std.sys.Clock.sleep(std.time.millis(200))
-                assert attendance.quiet_for(std.sys.Clock.now()) > 0
-                stream.close()
+                let work = fork { serve_first(callers, attendance) }
+                let seen = try asks_and_waits(name, attendance)
                 stopper.stop()
                 work.join_ok()
+                assert seen == .Ok((true, true, true))
             }
-            stopper.close()
-            listener.close()
+            callers.close_drain { move listener => listener.close() }
         }
     }
 }
