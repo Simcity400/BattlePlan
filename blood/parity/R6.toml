@@ -121,3 +121,7 @@ approved = true
 [[allowed]]
 what = "A told cell that was not read is refused only in a column that the row tells. In one that the row leaves out it means nothing; Rust refuses the row. Its collector doesn't do it"
 approved = true
+
+[[allowed]]
+what = "A recording in which one session names several branches as its beginning opens, with all of them and a warning. The Rust app refuses it (`session has multiple process-start branches`), although its preview of 5 December 2026 wrote such ones: loads8 is one game process whose three branches begin at the hours 60787215, 60788115 and 60790276. The user's rule is that released recordings always open"
+approved = false
