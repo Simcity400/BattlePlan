@@ -316,11 +316,12 @@ static void refused_alone() {
     check(original.same(WIDEN) && !original.same(DRILL) && !original.same(REPAIR) && !original.same(BUILD) && !original.same(SET_STOCK), "it stays out alone: the others that change the same table stand");
     size_t from = truth.works.size();
     for (int i = 0; i < 40; i++) play_hour();
+    quiet_hour();
     r.settle();
     r.settle_status();
     r.settle_status();
     std::string status = r.status();
-    check(has(status, "\"failed_hook_families\":[{\"family\":\"widenings\",\"site\":\"widen\",\"stage\":\"sentinel\",\"cause\":\"the game has no widen\",\"refusal\":\"hook family widenings not installed: the game has no widen\"}]"), "it alone is named, with the reason");
+    check(has(status, "\"failed_hook_families\":[{\"family\":\"widenings\",\"site\":\"widen\",\"stage\":\"sentinel\",\"cause\":\"the game has no widen\",\"refusal\":\"hook family widenings not installed: the game has no widen\"}") && !has(r.file(L"progress"), "hook family forts not installed"), "it alone is named, with the reason");
     check(has(status, "\"watched\":[true,false,false]"), "the table that it changes is blind, and no other");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);

@@ -294,13 +294,13 @@ test "where nobody plays the notes of power its hooks tell nothing, not even tha
         let outer = collector.observe.events.feed.Inside { route: .DeclareWarEffect, within: .None, conference: .Some(7), ally: .None, reason: .Some(3), flags: 0 }
         outer.go()
         for spot in [Spot.Pays(.AddPoliticalPower), .Pays(.SpendCommandPower), .Resets, .Daily, .Costs(.Relation), .Runs(.AddIdea), .Runs(.Decision), .Runs(.TargetedDecision), .Runs(.Focus), .AbilityCost, .OnAction, .SetEffect] {
-            let call = collector.observe.changes.call_of(TELLER, [0x9000; 8])
+            let call = collector.observe.changes.call_of(TELLER, [0x9000u64; 8])
             act(spot, false, mut call)
             act(spot, true, mut call)
             assert collector.observe.events.feed.Inside.now() == outer
         }
         // The one whose hook is the feed's: what the feed tells meanwhile names the decision.
-        let taken = collector.observe.changes.call_of(TELLER, [0x9000; 8])
+        let taken = collector.observe.changes.call_of(TELLER, [0x9000u64; 8])
         act(.Runs(.TargetedDecision), false, mut taken)
         let inner = collector.observe.events.feed.Inside.now()
         assert inner.route == .TargetedDecision && inner.within == outer.route && inner.conference == outer.conference
