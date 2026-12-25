@@ -13,6 +13,10 @@ const BASE_BYTES: u64 = 25
 @derive(Copy, Eq)
 pub enum ZstdDecoder { Library, Own }
 
+/// The most room for stored bytes that is kept for the next section. What unpacks a longer one takes many times as long as to make its room, and nobody
+/// needs the stored bytes while the section is decoded: with as many threads as there are, that is where an opening has its most memory.
+const STORED_KEPT: u64 = 131_072
+
 /// Keeps a decoder's working memory from one section to the next. Each thread has its own.
 pub linear struct Unpacker {
     priv zstd: codec.zstd.Unpacker
@@ -53,7 +57,7 @@ fn Unpacker.read(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, mu
         read_stored(fd, length, extent, mut stored)?
         u.unpack_section(fd, length, extent, stored.view_of(), mut room)?
     }
-    u.stored = move stored
+    if stored.cap() <= STORED_KEPT { u.stored = move stored }
     done?
 }
 

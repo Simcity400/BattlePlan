@@ -256,3 +256,20 @@ test "a longer section gets room of just its length, and a shorter one the room 
         }
     }
 }
+
+test "only short stored bytes are kept for the next section" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let file: Vec<u8> = [(i % 251).to_u8() for i in 0u64..500_009]
+        std.sys.Fs.write("r", file)?
+        let fd = std.sys.Fs.open("r", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        for (count, kept) in [(90_000u64, 90_000u64), (400_000, 0), (50_000, 50_000), (STORED_KEPT, STORED_KEPT), (STORED_KEPT + 1, 0)] {
+            let extent = Extent { offset: HEADER_BYTES, stored: count.to_u32(), raw: count.to_u32(), codec: .Packed, check: check_of(file.view_of()[HEADER_BYTES..HEADER_BYTES + count]) }
+            let room: Vec<u8> = []
+            unpacker.read(fd, file.len(), extent, mut room)?
+            assert room.len() == count && room[count - 1] == file[HEADER_BYTES + count - 1] && unpacker.stored.cap() == kept
+        }
+    }
+}

@@ -16,7 +16,7 @@ pub shareable extern service Native {
     fn committed() -> u64 = "sys_heap_committed"
     /// Read from the mark at byte 16 that only the newer heap has.
     fn is_segmented() -> i32 = "sys_heap_segmented"
-    /// Hands back the large blocks that heap.c keeps.
+    /// Hands back the large blocks that heap.c keeps, and the free pages that Windows' heap holds on to.
     fn return_kept() = "sys_heap_return_kept"
 }
 
@@ -26,8 +26,8 @@ pub shareable extern service Native {
 /// The thread that draws never calls it, a thread of the pool does: Windows' heap is locked while it is tidied, and
 /// who allocates from it meanwhile waits. Blood's part and the large blocks hold nobody up.
 pub fn return_freed() needs { Native } {
-    Native.return_kept()
     let _ = std.mem.trim_heap()
+    Native.return_kept()
 }
 
 /// The bytes the heap has from the system, or nothing when it does not say.
