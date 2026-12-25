@@ -180,7 +180,7 @@ priv fn produced(before: Option<Made>, now: Option<Made>, lost: Option<str>) -> 
     if !made.exact { return .None { remark: .NotRecorded, why: "Inexact output history", label: true } }
     let .Ok(units) = try made.units.to_i64() else { return .Large(made.units) }
     // Hours that were missed at a load count only against lines that an earlier run knew.
-    let missed: Option<str> = if before is .Some(_) { lost } else { .None }
+    let missed: Option<str> = if before is .Some(_) { lost.clone() } else { .None }
     if made.whole_life { return if missed is .Some(why) { .Incomplete { units, remark: .AtLeast, why } } else { .Known(units) } }
     let since = counted_since(made.since)
     if missed is .Some(why) { .Incomplete { units, remark: .AtLeast, why: "$since; $why" } } else { .Incomplete { units, remark: .Partial, why: since } }

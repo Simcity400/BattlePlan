@@ -49,7 +49,7 @@ pub fn ColumnMeasures.narrowest_beside(mut own: ColumnMeasures, basis: Basis, co
     let st = basis.cx.styles.table
     // Where a flag stands before every name, the names of the cells are those.
     own.is_flags_own = basis.placed.any({ row => if model.rows[row].cells[column] is .Who(who) { !(who.view().name is .Known(_)) || !(if who.view().art is .Some(art) { art.is_flag() } else { false }) } else { true } })
-    let held = std.mem.replace(mut (if own.is_flags_own { own.flags } else { own.cells }), .None)
+    let held = if own.is_flags_own { std.mem.replace(mut own.flags, .None) } else { std.mem.replace(mut own.cells, .None) }
     let set: NameSet = if own.is_flags_own { .Flags { is_country: at.is_country } } else { .Cells }
     let cuts = match move held { .Some(was) => if was.is_of(set) { was } else { RowCuts.of(set) }, .None => RowCuts.of(set) }
     cuts.look(basis, column)
