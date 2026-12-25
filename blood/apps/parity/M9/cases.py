@@ -32,12 +32,13 @@ def told(path):
     for line in Path(path).read_text(encoding="utf-8", errors="replace").split("\n"):
         word = line.split(" ", 2)
         if word[0] == "model":
-            own = {"name": word[1], "states": [], "pieces": 0, "skinned": False, "events": 0, "levels": 1, "bodies": 0}
+            own = {"name": word[1], "states": [], "pieces": 0, "skinned": False, "is_clear": False, "events": 0, "levels": 1, "bodies": 0}
             own["bound"] = struct.unpack(">f", bytes.fromhex(line.split(" bound=")[1][:8]))[0]
             out.append(own)
         elif word[0] == "piece":
             own["pieces"] += 1
             own["skinned"] |= "skinned=true" in line
+            own["is_clear"] |= "shader='PdxMeshTrain'" in line
         elif word[0] == "body":
             own["bodies"] += 1
             own["levels"] = max(own["levels"], int(line.rsplit("levels=", 1)[1]))
@@ -94,8 +95,8 @@ def clocks(draw, out, figures, states, now):
         put_figure(out, own)
 
 
-def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, still=False):
-    """`kinds` is a list of (kind, names)."""
+def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, still=False, clip=None):
+    """`kinds` is a list of (kind, names). With `clip` every figure has these four numbers, by which trains come out of a tunnel."""
     out.u(quality)
     out.texts(states)
     out.u(len(kinds))
@@ -137,6 +138,7 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
                     serial += 1
                     own.insert(draw.randrange(len(own) + 1), figure(draw, names, states, x, z + height * 0.35, spread, kind, serial))
                 for one in own:
+                    one["clip"] = clip or one["clip"]
                     if "clock" not in one:
                         one["clock"] = None if draw.random() < 0.65 or one["play"] == DEFAULT else dict(since=draw.random() < 0.5, start=draw.uniform(0, now), asked=[])
                 held[kind] = own
@@ -190,6 +192,23 @@ def pictures(models, only=()):
         turned = None if turn % 4 else (draw.uniform(-3, 3), draw.uniform(-0.9, -0.2), 0.0, 0.8, 1.0, 4000.0)
         height = [26.0, 45.0, 80.0, 160.0][turn % 4]
         scene(draw, out, kinds, states, 5, turn % 2, (x, z, height, turned), height * 0.9, 14 if turn % 3 else 40, (960, 540))
+    return bytes(out.bytes)
+
+
+def glass(models, only=()):
+    """Waggons and engines of several models that stand within each other and shine through, in no order by model: each pixel shows who was
+    drawn before whom."""
+    out = Out()
+    m5.hour_pictures(out, random.Random(5))
+    seen = [own["name"] for own in models if own["is_clear"]]
+    out.u(2)
+    out.u(1, 4)
+    chosen = [int(at) for at in only] or range(4)
+    out.u(len(chosen))
+    for turn in chosen:
+        draw = random.Random(9000 + turn)
+        kinds = [(kind, seen) for kind in ([TRAINS], [UNITS], [TRAINS, UNITS], [BUILDINGS, TRAINS])[turn]]
+        scene(draw, out, kinds, ["idle", "move"], 4, turn % 2, (3150.0, 1300.0, 45.0, None), 3.0, 18, (960, 540), clip=[0.0, 0.0, 1.0, 1.0])
     return bytes(out.bytes)
 
 

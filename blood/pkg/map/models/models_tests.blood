@@ -20,6 +20,12 @@ test "an air scenario speaks to one side, and to one plane when it names it" {
     assert callback("a_7_attack", 0, 0, 3) == plain
 }
 
+test "a movement needs a frame rate that a clock can run by" {
+    // A rate of nothing is one of the Rust app's: such a movement stands at its first frame.
+    for fps in [0.0f32, 24.0f32] { assert (try runs_by_a_clock(fps)) is .Ok(_) }
+    for fps in [-24.0f32, std.f32.NAN, std.f32.INFINITY] { assert (try runs_by_a_clock(fps)) is .Err(_) }
+}
+
 priv fn bare_table() -> Table {
     Table { library: Library.new(), art: Art {}, kinds: [], things: [], boxes: [], impacts: [.Some(0), .Some(1), .None, .Some(3)] }
 }

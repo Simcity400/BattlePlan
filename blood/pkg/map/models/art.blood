@@ -31,7 +31,7 @@ pub struct Art {
 priv struct Laying { vertices: Vec<u8>, skin: Vec<u8>, shapes: Vec<u32> }
 
 /// Brings what the given models are drawn with to the card, each thing once. What a picture's file does wrong costs the models that
-/// show it. The vertices are let go of in memory afterwards.
+/// show it. The vertices are let go of in memory afterwards. `layers` are those of the library's shelf, or `Basis.layers`.
 pub fn Art.bring(mut art: Art, mut library: Library, layers: content.layers.Layers, decode: content.image.Decode, card: wgpu.Card, mut uploads: map.base.Uploads, label: str, models: [u32]) needs { map.world.Loading } fails { wgpu.CardFault } {
     let counts = library.counts()
     while art.pictures.len() < counts.pictures.to_u64() { art.pictures.push(.None) }
@@ -64,8 +64,9 @@ pub fn Art.bring(mut art: Art, mut library: Library, layers: content.layers.Laye
     }
     art.bring_shapes(mut library, card, mut uploads, label, mut laid)?
     let sources = [library.picture_at(at).clone() for at in wanted]
-    let recorded = layers.without_overlays() ?? layers
-    let read = std.tasks.par_map(sources) { source => try read_picture(if source.is_recorded { recorded } else { layers }, source, decode) }
+    let shown = layers.presentation()
+    let recorded = shown.without_overlays() ?? shown
+    let read = std.tasks.par_map(sources) { source => try read_picture(if source.is_recorded { recorded } else { shown }, source, decode) }
     for turn in 0..wanted.len() {
         let at = wanted[turn]
         match read[turn] {
