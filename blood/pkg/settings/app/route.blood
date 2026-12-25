@@ -94,7 +94,6 @@ priv fn notes_effects(move found: Vec<settings.machine.Write<settings.campaigns.
 priv fn App.change_settings(mut app: App, move next: settings.choices.Settings) -> Vec<AppEffect> fails { settings.machine.Undone } { settings_effects(app.settings.change(move next)?) }
 priv fn App.change_notes(mut app: App, move next: settings.campaigns.CampaignNotes) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let effects = notes_effects(app.notes.change(move next)?)
-    app.notes_edition += 1
     app.notes_refused = false
     effects
 }
@@ -403,7 +402,9 @@ priv fn App.note(mut app: App, edit: settings.campaigns.NoteEdit) -> Vec<AppEffe
         }
         fail settings.machine.refused(OPEN_TO_CHOOSE_A_PLAY)
     }
-    app.change_notes(app.notes.value().edited(edit))?
+    let effects = app.change_notes(app.notes.value().edited(edit))?
+    if edit is .Pin(recording, _, _) { app.follow_pins_of(recording) }
+    effects
 }
 /// Writes down where the user is in the shown campaign, and with `last` that it is the one that was open last.
 priv fn App.remember(mut app: App, last: bool) -> Vec<AppEffect> {
@@ -449,6 +450,7 @@ priv fn App.edits_event(mut app: App, event: settings.library.EditsEvent) -> Vec
     let .Ok(finished) = done.result else { return effects }
     if finished.renamed is .Some(to) && app.notes.value().is_pinned(own.recording, own.path) {
         add(mut effects, try app.change_notes(app.notes.value().edited(.Pin(own.recording.clone(), own.path.clone(), false)).edited(.Pin(own.recording.clone(), to.clone(), true))))
+        app.follow_pins_of(own.recording)
     }
     if (try app.library.step(.Refresh)) is .Ok(list) { take(mut effects, library_effects(list)) }
     effects

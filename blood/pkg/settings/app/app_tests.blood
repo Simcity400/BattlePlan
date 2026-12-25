@@ -32,6 +32,10 @@ test "which recordings are pinned follows the notes and the list" {
     let _ = app.step(event("{\"Library\":\"Refresh\"}"))?
     let _ = app.step(event("{\"Library\":{\"Listed\":{\"token\":2,\"entries\":[{\"id\":\"b\",\"path\":\"C:/r/b\",\"name\":\"B\"}]}}}"))?
     assert app.pinned().to_vec() == [true]
+    // Renamed, the pin goes with the new name. The old one stands in the list until the folder is read again.
+    let _ = app.step(event("{\"Edits\":{\"Do\":{\"Rename\":{\"recording\":\"b\",\"path\":\"C:/r/b\",\"name\":\"x\"}}}}"))?
+    let _ = app.step(event("{\"Edits\":{\"Done\":{\"token\":1,\"result\":{\"Ok\":{\"warning\":null,\"flags\":null,\"renamed\":\"C:/r/x\"}}}}}"))?
+    assert app.pinned().to_vec() == [false]
 }
 test "a refusal is told until something works in the same area" {
     let app = started()

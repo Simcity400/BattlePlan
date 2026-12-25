@@ -235,13 +235,23 @@ fn change_settings(rng: &Random, value: &mut Value) {
     set(value, &path, next);
 }
 
-fn note(rng: &Random) -> Value {
+fn listed(app: &App, rng: &Random) -> (String, String) {
+    let entries = app.library().entries();
+    if entries.is_empty() || rng.chance(30) { return (format!("r{}", rng.below(4)), (*rng.pick(&PATHS)).to_owned()) }
+    let entry = rng.pick(entries);
+    (entry.id.0.clone(), entry.path.to_string_lossy().into_owned())
+}
+
+fn note(app: &App, rng: &Random) -> Value {
     let id = format!("r{}", rng.below(4));
     let colour = rng.pick(&[Value::Null, json!([1, 2, 255]), json!([0, 0, 0])]).clone();
     match rng.below(11) {
         0 => json!({ "Rename": [id, rng.pick(&TEXTS)] }),
         1 => json!({ "Flag": [id, rng.pick(&[Value::Null, json!("GER"), json!(" ")])] }),
-        2 => json!({ "Pin": [id, rng.pick(&PATHS), rng.chance(70)] }),
+        2 => {
+            let (id, path) = listed(app, rng);
+            json!({ "Pin": [id, path, rng.chance(70)] })
+        }
         3 => json!({ "Faction": [id, "axis", { "colour": colour, "name": rng.pick(&[Value::Null, json!("Axis")]) }] }),
         4 => json!({ "CountryColour": [id, "GER", colour] }),
         5 | 6 => json!({ "Join": [id, format!("s{}", rng.below(3)), rng.pick(&[Value::Null, json!("p0"), json!("p1"), json!("p9")])] }),
@@ -524,8 +534,8 @@ fn user_event(rng: &Random, app: &App, focus: (i64, i64)) -> (String, Value) {
         19 => json!({ "Notice": app.notices().shown().first().filter(|_| rng.chance(70)).map_or(json!({ "Post": { "about": { "Fact": "f" }, "text": "t", "dismissal": rng.pick(&["ByUser", "BySender", "ByUserOrNext"]) } }), |notice| if rng.chance(70) { json!({ "Dismiss": notice.about }) } else { json!({ "End": notice.about }) }) }),
         20 | 21 => json!({ "Files": rng.pick(&[json!({ "Start": { "ImportTheme": { "from": "C:/t.json" } } }), json!({ "Start": { "ExportTheme": { "theme": theme(rng), "to": "C:/u.json" } } }), json!({ "Start": { "StoreImage": { "from": "C:/p/My Pic.png", "use_for": rng.pick(&[json!("Backdrop"), json!("MainBackdrop"), json!({ "SidebarIcon": "map" }), json!({ "WidgetIcon": "wars" })]) } } }), json!("Cancel"), json!("Retry"), json!("Dismiss")]) }),
         22 => json!({ "Library": rng.pick(&["Refresh", "Retry"]) }),
-        23 => json!({ "Edits": rng.pick(&[json!({ "Do": { "Rename": { "recording": "r1", "path": path, "name": "n" } } }), json!({ "Do": { "Flag": { "recording": "r1", "tag": null } } }), json!("Retry"), json!("Dismiss")]) }),
-        24..=27 => json!({ "Note": note(rng) }),
+        23 => json!({ "Edits": rng.pick(&[{ let (id, path) = listed(app, rng); json!({ "Do": { "Rename": { "recording": id, "path": path, "name": "n" } } }) }, json!({ "Do": { "Flag": { "recording": "r1", "tag": null } } }), json!("Retry"), json!("Dismiss")]) }),
+        24..=27 => json!({ "Note": note(app, rng) }),
         28 => json!({ rng.pick(&["NotesWrite", "LayoutsWrite", "SettingsWrite"]).to_string(): "Retry" }),
         29..=35 => json!({ "Playback": rng.pick(&[json!("Play"), json!("Pause"), json!("Toggle"), json!({ "Seek": rng.within(-10, 5000) }), json!({ "Step": rng.pick(&["HourBack", "HourOn", "DayBack", "DayOn"]) }), json!({ "Speed": rng.pick(&[json!(0), json!(3), json!(7), json!(9), json!({ "hours_per_second": 2.5 }), json!({ "hours_per_second": 9000 })]) }), json!({ "ScrubBegin": position }), json!({ "ScrubMove": position }), json!("ScrubEnd")]) }),
         36 => json!({ "Speeds": rng.pick(&[json!({ "Level": rng.below(7) }), json!("Up"), json!("Down")]) }),

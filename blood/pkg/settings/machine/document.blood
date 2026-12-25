@@ -116,7 +116,7 @@ priv enum Stage { Saved, Saving { token: Token }, Failed { why: str } }
 pub struct Persisted<T> {
     /// The newest state, written or not.
     priv value: T
-    /// What is on its way to the disk, or came back from there.
+    /// What is on its way to the disk, unless that is the newest state.
     priv writing: Option<T>
     /// What the file holds, unless that is the newest state.
     priv disk: Option<T>
@@ -166,7 +166,7 @@ pub fn Persisted.awaited<T>(p: Persisted<T>) -> Option<Token> { if p.stage is .S
 /// Writes the newest state.
 priv fn Persisted.write<T: std.Clone>(mut p: Persisted<T>) -> Vec<Write<T>> {
     let token = p.mint.next()
-    p.writing = .Some(p.value.clone())
+    p.writing = .None
     p.stage = .Saving { token }
     [Write { token, document: p.value.clone() }]
 }
@@ -179,16 +179,16 @@ priv fn Persisted.rest<T>(mut p: Persisted<T>) {
 }
 /// A write has ended, with a reason if it failed. What changed meanwhile is written next.
 priv fn Persisted.settle<T: std.Eq + std.Clone>(mut p: Persisted<T>, failed: Option<str>) -> Vec<Write<T>> {
-    let is_newest = p.writing is .Some(own) && own == p.value
-    if failed.is_none() {
-        p.disk = move p.writing
-        p.writing = .None
-    }
+    let written = move p.writing
+    p.writing = .None
+    // Nothing came meanwhile, or it was taken back.
+    let is_newest = written.is_none() || (written is .Some(own) && own == p.value)
     p.failures = if failed.is_some() { p.failures.saturating_add(1) } else { 0 }
-    if p.disk() == p.value {
+    if if failed.is_none() { is_newest } else { p.disk() == p.value } {
         p.rest()
         return []
     }
+    if failed.is_none() { p.disk = move written }
     if !is_newest { return p.write() }
     if failed is .Some(why) { p.stage = .Failed { why: why.clone() } }
     []
@@ -216,7 +216,10 @@ pub fn Persisted.change<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, m
     if !is_failed && p.value == value { fail .Unchanged }
     let before = move p.value
     p.value = move value
-    if p.stage is .Saving { .. } { return [] }
+    if p.stage is .Saving { .. } {
+        if p.writing.is_none() { p.writing = .Some(move before) }
+        return []
+    }
     if p.disk.is_none() { p.disk = .Some(move before) }
     if is_failed && p.disk() == p.value {
         p.rest()
