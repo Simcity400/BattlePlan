@@ -1,0 +1,99 @@
+unit = "V1"
+folders = ["pkg/derived/kit", "pkg/derived/politics", "pkg/derived/economy"]
+places = "REFERENCE is a worktree of the Rust app at the commit of blood-reference with blood/parity/V1/reference laid into it as the crate parity-v1, RECORDING a recording of the reference inputs, STACK its folder of mods and settings, CASE and OUT files of one's own"
+rust = ["parity-v1 cases RECORDING RUN FIRST HOURS SEED CASE", "parity-v1 answer CASE OUT", "parity-v1 define RECORDING OUT"]
+build = "python tools/blood.py build parity_v1.main -o BIN/v1.exe"
+blood = ["v1.exe answer CASE OUT", "v1.exe define RECORDING GAME STACK CACHE RUST OUT"]
+compare = ["python blood/parity/V1/compare.py RUST OURS", "python blood/parity/V1/wrong.py judge LETTER RUST OURS", "python blood/parity/V1/scenes.py RUST OURS FOLDER", "python blood/parity/V1/times.py RUST OURS CASE"]
+inputs = "The Rust side reads the recorded hours of a recording, not the derived rows that it holds, and writes them as a case: for each hour the status of every table that a writer reads, whether it was read, the rows that came, changed and went, and the new texts. Tables that writers of other units make are worked out by the pinned Rust writers. Both sides feed their writers with the case."
+
+[[case]]
+kind = "rows"
+part = "plain"
+inputs = "seed 0: the hours as they were recorded, of whole runs of long8, loads8 and the modded uk8"
+compares = "after every hour each table that the nineteen writers make, when anything of it changed: status with its reason, the age of its reading, how many rows came, went, changed and were named, and a digest of these rows with all their cells and texts; every 500 hours a digest of the whole table; every 100 hours the state that the writers save, byte for byte, and its size for each writer"
+
+[[case]]
+kind = "rows"
+part = "noise"
+inputs = "seeds from 1: the same hours, with tables that are missing, unavailable, read in part or not read for a while, rows written again with the same values, hours left out, new runs and loads in between, and resumes: the writers are saved, thrown away and loaded into a store that was put together again. Peace conferences are made up, because no recording has one"
+compares = "as `plain`; after a load and a resume too. Both sides put every row back into its old place at a resume. Before that, uk8:0:60799500:1000:2302 showed another saved state of a Production writer that had already stopped with a refusal: how far it had come before it met the bad row follows the places. Nobody reads that state, for a stopped writer stays stopped until the next run"
+
+[[case]]
+kind = "rows"
+part = "wild"
+inputs = "seeds from 1000: besides, cells take the value of another row of their table, and rows go"
+compares = "as `plain`: what the writers make of tables that don't fit together, and with which words they stop. Also with `--writers NAME`, one writer alone: then only its own tables are disturbed, and rare differences show"
+
+[[case]]
+kind = "rows"
+part = "extreme"
+inputs = "seeds from 2000: besides, 32-bit and 64-bit numbers become the smallest, the largest, half of these, -1 or 0"
+compares = "as `plain`: sums that Rust lets wrap, and rows that a writer refuses"
+
+[[case]]
+kind = "scenes"
+inputs = "28 scenes of hours made by hand in blood/pkg/derived/scenes, for the rules that recorded hours seldom or never reach. NAME.scene says what the hours hold, NAME.told what the Rust app's writers made of them, in words. scenes_tests.blood tells how a scene is written"
+compares = "scenes.py plays them with both programs, writes NAME.told anew and compares as `plain`, also saved states and 400 damaged ones. The unit tests of pkg/derived play the same scenes and compare with NAME.told, without Rust"
+
+[[case]]
+kind = "refusals"
+inputs = "at every resume the saved state of all writers, 400 times with one byte changed"
+compares = "whether the writers take it, and else the words with which they refuse it"
+
+[[case]]
+kind = "definitions"
+inputs = "the facts of the game that a recording carries"
+compares = "the numbers of the defines that writers ask for, the area of every province, the strategic region of every province, what sub-units need, the weather content of every province and region"
+
+[cost]
+measured = "Both programs answered the same case in turn, nine rounds, on one Boat machine under Wine 9 that others used too: python blood/parity/V1/times.py. 700 hours of long8 (the largest run, 60813365 on) and of uk8 (modded, 60813745 on). The time of the writers alone by the clock, without reading the case and without the store. Microseconds an hour of recording, of every hour the least of nine rounds. A pair is the time of Rust and ours"
+rows = "writer | long8: mean of all hours, ratio ours to Rust (smallest to largest round); ordinary hour (the middle one); busy hour (95 of 100 are shorter); worst hour; first hour, which reads everything | the same of uk8"
+table = [
+  "Aid | 1.4 1.5, 1.03 (0.35 to 4.52); 1.1 1.3; 2.3 2.2; 23.8 13.0; 549.2 743.1 | 0.7 0.5, 0.75 (0.65 to 1.02); 0.3 0.3; 3.3 2.1; 27.7 24.8; 367.5 363.5",
+  "SupplyHealth | 422.2 106.7, 0.25 (0.19 to 0.30); 400.2 104.0; 649.2 147.5; 825.5 203.4; 1298.1 1772.4 | 219.8 51.7, 0.24 (0.22 to 0.26); 214.5 50.5; 261.2 60.7; 336.9 132.5; 917.4 605.3",
+  "Stability | 13.1 11.4, 0.87 (0.43 to 2.39); 14.1 13.0; 32.0 26.5; 95.2 97.8; 1392.9 1113.7 | 7.9 6.6, 0.83 (0.51 to 1.01); 6.4 5.5; 18.0 13.8; 88.1 80.0; 613.1 502.4",
+  "StabilityParts | 91.4 69.3, 0.76 (0.46 to 1.28); 74.7 61.9; 218.7 147.5; 1355.2 771.8; 8271.3 7627.9 | 67.7 48.2, 0.71 (0.65 to 0.85); 50.6 36.2; 128.3 95.9; 1804.0 1262.3; 3604.6 3348.7",
+  "GameScore | 97.7 67.0, 0.69 (0.47 to 0.90); 52.3 41.7; 314.7 213.1; 2420.8 1545.5; 2848.5 2646.7 | 70.7 44.7, 0.63 (0.57 to 0.82); 37.0 25.5; 228.6 151.0; 1710.9 875.7; 1697.5 1114.9",
+  "Threats | 1.7 1.2, 0.70 (0.24 to 2.54); 1.6 1.1; 2.4 1.7; 5.0 3.4; 53.6 62.1 | 1.8 1.4, 0.81 (0.61 to 0.86); 0.6 0.4; 1.1 0.7; 101.1 85.7; 59.1 47.8",
+  "TradeFlows | 3.7 2.6, 0.71 (0.33 to 1.77); 0.7 0.4; 23.9 18.3; 53.9 43.6; 351.1 377.8 | 3.3 2.3, 0.70 (0.53 to 0.88); 0.3 0.2; 16.4 11.7; 58.7 39.8; 317.7 244.7",
+  "FuelDays | 45.4 28.9, 0.64 (0.45 to 0.96); 0.5 0.4; 0.9 0.8; 1721.4 1010.0; 246.2 197.0 | 23.9 15.5, 0.65 (0.60 to 0.73); 0.2 0.2; 0.5 0.3; 826.7 476.1; 184.0 122.5",
+  "FuelDemand | 220.2 133.6, 0.61 (0.50 to 1.33); 0.4 0.3; 0.7 0.5; 11872.7 5543.8; 18210.0 6580.7 | 123.2 72.2, 0.59 (0.53 to 0.62); 0.2 0.1; 0.3 0.2; 3904.6 2267.5; 4829.1 3029.5",
+  "ConstructionSpend | 5.3 4.3, 0.80 (0.47 to 1.47); 0.5 0.3; 2.7 3.3; 154.2 124.1; 281.2 222.8 | 5.4 4.7, 0.86 (0.79 to 0.90); 0.2 0.1; 8.8 9.9; 132.3 111.6; 258.9 222.7",
+  "ConstructionProjects | 58.1 47.1, 0.81 (0.59 to 1.21); 16.0 9.8; 38.4 31.8; 1498.5 1144.2; 516.8 318.3 | 65.5 52.7, 0.80 (0.72 to 0.96); 4.3 2.6; 696.4 577.1; 1066.8 659.4; 481.6 324.2",
+  "Production | 49.6 32.7, 0.66 (0.52 to 1.14); 1.1 0.6; 6.9 2.6; 1473.3 952.2; 2225.9 1582.9 | 59.0 39.8, 0.68 (0.58 to 0.76); 0.3 0.2; 50.9 42.7; 1637.5 1279.0; 1828.3 1288.0",
+  "ProducedValues | 46.3 21.2, 0.46 (0.39 to 0.61); 0.7 0.4; 574.9 327.2; 2528.7 509.1; 3508.3 1615.1 | 61.6 25.4, 0.41 (0.33 to 0.44); 0.2 0.1; 753.1 292.5; 1371.3 577.9; 1432.4 1069.0",
+  "Research | 46.0 23.8, 0.52 (0.27 to 0.92); 39.1 19.5; 94.5 44.9; 2024.3 1538.1; 812.4 283.8 | 32.6 14.8, 0.45 (0.41 to 0.56); 22.3 10.3; 71.8 33.4; 1017.1 702.6; 517.9 203.1",
+  "FactionAccounts | 1.9 1.2, 0.63 (0.26 to 1.34); 1.8 1.1; 3.0 2.0; 5.6 2.9; 282.7 222.6 | 1.1 0.8, 0.70 (0.56 to 0.82); 0.6 0.4; 1.0 0.7; 171.6 123.4; 164.0 131.2",
+  "Peace | 5.7 4.3, 0.76 (0.36 to 0.84); 5.4 3.9; 9.2 7.8; 11.6 12.1; 1727.2 1492.8 | 3.1 2.3, 0.74 (0.63 to 0.87); 1.4 0.8; 3.4 2.1; 501.4 328.7; 968.7 780.9",
+  "ThreatTotals | 0.7 0.6, 0.76 (0.36 to 1.58); 0.5 0.3; 0.9 0.6; 8.5 8.2; 32.3 11.1 | 0.4 0.3, 0.85 (0.58 to 0.97); 0.2 0.1; 2.3 3.2; 5.9 5.6; 18.6 7.4",
+  "FactionTotals | 28.5 10.3, 0.36 (0.28 to 0.53); 0.6 0.4; 113.4 41.4; 156.5 69.7; 252.5 67.1 | 32.1 7.9, 0.25 (0.24 to 0.35); 18.3 5.1; 103.1 25.8; 147.0 57.2; 196.4 85.2",
+  "PowerLedger | 245.2 111.4, 0.45 (0.34 to 0.66); 183.8 57.4; 296.4 106.8; 2355.0 1737.2; 1561.4 592.9 | 161.0 90.9, 0.56 (0.52 to 0.65); 79.8 25.8; 149.4 64.8; 2198.4 1769.7; 900.0 670.9",
+  "all of them | 1521.7 743.4, 0.49 (0.42 to 0.74); 944.7 377.4; 4817.2 2685.6; 16555.2 7717.8; 73503.1 37696.1 | 961.1 494.8, 0.51 (0.47 to 0.57); 484.6 186.8; 4607.6 2490.4; 9350.2 5922.3; 19562.3 14583.5",
+]
+memory = ["long8: ours asked for memory: 1243 times an hour, middle 258, 95th 9118, most 13695; 414 KiB an hour", "uk8: ours asked for memory: 2281 times an hour, middle 490, 95th 10697, most 42374; 703 KiB an hour"]
+before = "On the state that was reviewed (9b4517d500) 1,500 hours of the same two recordings, five rounds, gave these ratios of the means (long8 and uk8): Aid 20.97 and 23.55, Research 3.13 and 3.67, Peace 1.44 and 1.35, PowerLedger 1.16 and 1.02, SupplyHealth 0.54 and 1.37, ThreatTotals 1.22 and 1.13, all of them 0.85 and 1.07, with 7,568 and 20,625 requests for memory an hour"
+where = "Of all instructions (callgrind, 400 hours of uk8): PowerLedger 19 percent, FuelDemand 16, SupplyHealth 15, ConstructionProjects 9. FuelDemand's are copies in record.tables.domains.economy.assemble_demand_parts, which is not ours. Not ten times as fast as Rust: both sides look at the same cells of the same tables, and what is left is finding rows, reading them and giving new ones. No writer runs in a frame: they run once for each hour that the game records"
+slower = "Every place where ours took longer, in microseconds, Rust and ours. long8: Aid mean 1.4 1.5, ordinary hour 1.1 1.3, first hour 549 743; SupplyHealth first hour 1,298 1,772; Threats first hour 54 62; TradeFlows first hour 351 378; ConstructionSpend busy hour 2.7 3.3; the worst single hour of Stability 95 98 and of Peace 11.6 12.1. uk8: ConstructionSpend busy hour 8.8 9.9; ThreatTotals busy hour 2.3 3.2. The first hour of all writers together took 73,503 37,696 and 19,562 14,584"
+reuses = [
+  "Identity, Owners, Holders, Producers of the framework: kept until CountryLinks, Countries or TagHolders change | derived.kit.Countries and TagHolders, kept in the same way",
+  "Aid: volunteers, hosts, references (divisions of a sender), users (senders of a division), held, orphans | volunteers, tallies, references, users, held, strangers. The first version had left out references and users",
+  "SupplyHealth: divisions, counts, held | divisions with places, counts; besides by_status, from the row of a supply to its division. The rows of the hour before stand in the table",
+  "Stability: slots, ids, held | slots, countries; the rows of the hour before stand in the table",
+  "StabilityParts: handles, held, and the lines of each country | numbers, held, lines",
+  "GameScore: links, multipliers, reach, by_registration, by_wing | the same names",
+  "Threats: listing, living, last | the same names",
+  "ThreatTotals: held, the amount of each country | none: the sum is read from the column, 0.3 to 0.6 microseconds in the mean",
+  "TradeFlows: holders, deals, flows | the same names",
+  "FuelDays: owning, presence, kept, links, countries, owners, owned | owning, places, kept, links, countries, owners, owned",
+  "FuelDemand: parts, stamped | the same names",
+  "ConstructionSpend: lines, holders | the same names",
+  "ConstructionProjects: families, lines, closing, dirty, saved, tallies, counted_at | buildings and railways, lines, closing, changed, rowless, tallies, counted_at",
+  "Production: producers, pins, untold | countries, pins, untold",
+  "ProducedValues: rocket_world | had_rockets",
+  "Research: holders, indexes, rows, recheck, closing, ended | holders, index, counts, recheck, closing, ended, changed in place; besides room for one holder at a time",
+  "FactionAccounts: held, indexes, last | held, index, last",
+  "FactionTotals: members, incomplete, country | members, incomplete, countries; besides slots, which Rust works out anew every hour",
+  "Peace: tags, the parts of the world shared by the snapshots through Arc, conferences, first_existing, living | tags, the same parts on shelves by their numbers, conferences, first_existing, living",
+  "PowerLedger: links, aliases, live, items, item_meta, next, change_parts, batches, by_raw, by_holder, settled, item_days, holds, mismatched, seen_changes, idle | links, live (with the numbers of each slot and its witness), items, kinds, next, change_parts, batches with by_country and by_holder, settled, item_days, holds, mismatched, seen, is_idle",
+]

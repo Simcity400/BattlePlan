@@ -1,0 +1,76 @@
+119 PowerItems complete
+119 PowerDayParts complete
+119 PowerHolds complete
+119 PowerSpendCoverage complete
+  + 3 political=0 command=0 reason=11 political_since=- command_since=- daily_mismatch=0 input_reason=""
+  + 5 political=0 command=0 reason=11 political_since=- command_since=- daily_mismatch=0 input_reason=""
+119 PowerSpendDays complete
+119 PowerSpendPayments complete
+119 PowerSpendGains complete
+120 PowerItems complete
+  + 300000000 kind=1 currency=0 cause=3 component=0 charged=1 site=1 action=0 item_token=- item_key="" slot_key="" character=7 object_kind=0 object_reference=- target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=120 first_read=120 first_country=9 first_epoch=1 first_sequence=0
+  + 300000001 kind=1 currency=0 cause=3 component=0 charged=1 site=1 action=0 item_token=- item_key="ab" slot_key="" character=- object_kind=0 object_reference=- target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=120 first_read=120 first_country=9 first_epoch=1 first_sequence=1
+  + 300000002 kind=1 currency=0 cause=3 component=0 charged=1 site=1 action=0 item_token=- item_key="" slot_key="" character=- object_kind=0 object_reference=- target_country=- target_state=- target_region=12 origin_kind=0 origin_token=- origin_key="" first_hour=120 first_read=120 first_country=9 first_epoch=1 first_sequence=2
+  + 500000000 kind=1 currency=0 cause=3 component=0 charged=1 site=1 action=0 item_token=- item_key="ab" slot_key="" character=- object_kind=0 object_reference=- target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=120 first_read=120 first_country=8 first_epoch=1 first_sequence=0
+120 PowerDayParts complete
+  + 30000000000 day=120 spent=40 payments=1 covered=1 sequence=10 cost_ordinal=0 read=120
+  + 30000000001 day=120 spent=20 payments=1 covered=1 sequence=10 cost_ordinal=1 read=120
+  + 30000000002 day=120 spent=5 payments=1 covered=1 sequence=10 cost_ordinal=2 read=120
+  + 50000000000 day=120 spent=30 payments=1 covered=1 sequence=10 cost_ordinal=0 read=120
+120 PowerSpendCoverage complete
+  ~ 3 political=1 command=1 reason=0 political_since=120 command_since=120
+  ~ 5 political=1 command=1 reason=0 political_since=120 command_since=120
+125 PowerItems complete
+  + 300000003 kind=1 currency=0 cause=3 component=0 charged=1 site=1 action=0 item_token=- item_key="" slot_key="" character=- object_kind=1 object_reference=5 target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=120 first_read=125 first_country=9 first_epoch=1 first_sequence=2
+125 PowerDayParts complete
+  + 30000000003 day=120 spent=20 payments=1 covered=0 sequence=10 cost_ordinal=2 read=125
+  ~ 30000000000 covered=0
+  ~ 30000000001 spent=21 covered=0
+  - 30000000002
+125 PowerSpendCoverage complete
+  ~ 3 political_since=125 command_since=125
+  ~ 5 political_since=125 command_since=125
+125 PowerSpendGains complete
+  + 30000007d0000000000 event_hour=- gained=300 capped=0 days=1 unknown_days=0 unmatched=0
+  + 30000007d0100000000 event_hour=- gained=0 capped=0 days=0 unknown_days=1 unmatched=0
+127 PowerDayParts complete
+  ~ 30000000000 cost_ordinal=1
+  ~ 30000000001 cost_ordinal=0
+127 PowerSpendCoverage complete
+  ~ 3 political_since=127 command_since=127
+  ~ 5 political_since=127 command_since=127
+127 PowerSpendGains complete
+  x 0 2
+129 PowerDayParts complete
+  ~ 30000000001 spent=22
+129 PowerSpendCoverage complete
+  ~ 3 political=0 reason=2 political_since=- command_since=129 daily_mismatch=1
+  ~ 5 political_since=129 command_since=129
+131 PowerSpendCoverage complete
+  ~ 3 command_since=131
+  ~ 5 political_since=131 command_since=131
+133 PowerDayParts complete
+  - 30000000000
+  - 30000000001
+  - 30000000003
+133 PowerSpendCoverage complete
+  ~ 3 political=1 reason=0 political_since=133 command_since=133 daily_mismatch=0
+  ~ 5 political_since=133 command_since=133
+133 PowerSpendGains complete
+  + 3000000850000000000 event_hour=- gained=300 capped=0 days=1 unknown_days=0 unmatched=0
+  + 3000000850100000000 event_hour=- gained=0 capped=0 days=0 unknown_days=1 unmatched=0
+150 PowerDayParts complete
+  - 50000000000
+150 PowerSpendCoverage complete
+  + 6 political=1 command=1 reason=0 political_since=150 command_since=150 daily_mismatch=0 input_reason=""
+  ~ 3 political_since=150 command_since=150
+  - 5
+150 PowerSpendDays complete
+  + 5000000960000000000 ordinal=0 day=120 days=1 payments=1 charge=30 unknown=0 uncovered=0 realized_gained=0 realized_lost=0 realized_unknown=1 credits=0
+150 PowerSpendGains complete
+  x 2 4
+152 PowerSpendCoverage complete
+  ~ 3 political_since=152 command_since=152
+  ~ 6 political_since=152 command_since=152
+152 PowerSpendDays complete
+  x 0 1

@@ -178,6 +178,27 @@ test "a rule of a strait: what holds, what it leaves out, and what war, faction 
     assert (try MoveGraph.new(made_ways([]), made_geometry()).rule(.Err("adjacency rule CANAL is not loaded"))) is .Err(_)
 }
 
+test "a standing that somebody has worked out already counts, whatever the rule's triggers say" {
+    let rule = made_rule("off = 1", "bad = 1", "good = 1", "")
+    let named = MoveGraph.new(made_ways([rule.clone()]), made_geometry())
+    // Its triggers make country 1 a friend; what is known says otherwise.
+    for (facts, standing, passes) in [
+        ("good 1=1", Option<content.map.adjacency_rules.Verdict>.Some(.Friend), true), ("good 1=1; known CANAL 1=2", .Some(.Enemy), false), ("bad 1=1; known CANAL 1=3", .Some(.Friend), true)
+        ("good 1=1; known CANAL 1=0", .None, false), ("off 1=1; known CANAL 1=4", .Some(.Neutral), false), ("good 1=1; known CANAL 2=2; known OTHER 1=2", .Some(.Friend), true)
+    ] {
+        assert verdict(made(facts), rule, 1)? == standing && named.rule_admits_army(made(facts), rule, 1)? == passes
+        // The words for it still come from the triggers.
+        assert relation(made(facts), rule, 1)? == relation(made(facts.split("; ")[0]), rule, 1)?
+    }
+    // A search asks for it too, and what nobody can work out refuses it.
+    let army = made_army(3)
+    for (facts, answer) in [("good 1=1", "yes"), ("good 1=1; known CANAL 1=2", "no"), ("good 1=1; known CANAL 1=?", "known CANAL 1 is unknown")] {
+        let search = named.search(army)
+        let joined: Option<Reachable> = .None
+        assert told(try named.army_reaches_resumed(made(facts), army, 8, false, mut search, mut joined)) == answer
+    }
+}
+
 test "a landing goes from harbour to harbour over the sea" {
     let (graph, army) = (made_graph(), made_army(2))
     let ports = "port 2=4; port 5=4"

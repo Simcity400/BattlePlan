@@ -89,7 +89,7 @@ pub fn SaveDocument.original_country_items(save_document: SaveDocument) -> [cont
     countries.require()?
     countries.items
 }
-pub fn SaveDocument.representative_country_items(save_document: SaveDocument, layout: [CountryEmissionIdentity]) -> Vec<view content.parser.Item> from { save_document, layout } fails { content.Failure } {
+pub fn SaveDocument.representative_country_items(save_document: SaveDocument, layout: [CountryEmissionIdentity]) -> Vec<view content.parser.Item> from { save_document } fails { content.Failure } {
     let projection = save_document.project(layout)?
     let items = save_document.original_country_items()?
     let found: Vec<view content.parser.Item> = []
