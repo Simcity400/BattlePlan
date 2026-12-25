@@ -18,6 +18,8 @@ pub struct NavalCounters {
     /// The rules of missions at sea, or why the files do not say, and what the icons of sea regions need besides.
     missions: Result<MissionRules, str>
     areas: AreaRules
+    /// How ships and planes find others at sea, for the cards alone, or why the files do not say.
+    spotting: Result<SpottingRules, str>
 }
 
 pub fn NavalCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> NavalCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { NavalCounters.read(given.basis, mut notes)? }
@@ -43,13 +45,24 @@ pub fn NavalCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> NavalC
         .Ok(rules) => { missions = .Ok(rules) }
         .Err(failure) => { missions = .Err(failure.why) }
     }
-    NavalCounters { places, volunteers, missions, areas: AreaRules.read(basis.rules) }
+    let spotting: Result<SpottingRules, str> = .Err("")
+    match move (try SpottingRules.read(basis)) {
+        .Ok(rules) => { spotting = .Ok(rules) }
+        .Err(failure) => { spotting = .Err(failure.why) }
+    }
+    NavalCounters { places, volunteers, missions, areas: AreaRules.read(basis.rules), spotting }
 }
 
 /// The rules of missions at sea.
 fn NavalCounters.mission_rules(parts: NavalCounters) -> view MissionRules from { parts } fails { record.Invalid } {
     if parts.missions is .Err(why) { fail record.Invalid { why: why.clone() } }
     let .Ok(rules) = parts.missions else { fail record.Invalid { why: "" } }
+    rules
+}
+/// The rules of finding others at sea.
+fn NavalCounters.spotting_rules(parts: NavalCounters) -> view SpottingRules from { parts } fails { record.Invalid } {
+    if parts.spotting is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(rules) = parts.spotting else { fail record.Invalid { why: "" } }
     rules
 }
 

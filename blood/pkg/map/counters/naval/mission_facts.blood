@@ -17,6 +17,11 @@ const COORDINATION: u64 = 0
 const RAIDING: u64 = 1
 const RANGE: u64 = 2
 const RANGE_FACTOR: u64 = 3
+const DETECTION: u64 = 4
+const SPOTTING: u64 = 5
+const NIGHT_SPOTTING: u64 = 6
+const VISIBILITY: u64 = 7
+const SPEED: u64 = 8
 const ESCORT: u64 = 9
 const WEATHER: u64 = 10
 const UNDERWAY: u64 = 11
@@ -216,9 +221,7 @@ fn MissionFacts.commander_value(facts: MissionFacts, country: u32, reference: u6
 priv fn MissionFacts.terrain_value(mut facts: MissionFacts, at: u64, term: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
     let ships = facts.ships_of(at)?
     if ships.is_empty() { return 0 }
-    let name: Option<str> = .None
-    if ground.still.region(facts.forces[at].province) is .Some(area) && ground.basis.regions.get_view(area) is .Some(own) { name = own.naval_terrain.clone() }
-    let .Some(place) = ground.basis.terrain.naval_category(name) else { fail record.Invalid { why: "naval terrain and native ocean fallback are undefined" } }
+    let place = sea_terrain(ground.basis, ground.still.region(facts.forces[at].province))?
     let classes: Vec<(i32, i32)> = []
     for ship in ships { if classes.find_index({ own => own.0 == ship.class }) is .Some(known) { classes[known].1 += 1 } else { classes.push((ship.class, 1i32)) } }
     let terms: Vec<(i32, i64)> = []
@@ -244,6 +247,23 @@ priv fn MissionFacts.terrain_value(mut facts: MissionFacts, at: u64, term: u64, 
     }
     record.derive.naval.terrain_mean(terms)
 }
+/// The kind of sea in a region, by its place among those of the files. A region that names none is ocean.
+fn sea_terrain(basis: map.world.Basis, area: Option<u32>) -> u64 fails { record.Invalid } {
+    let name: Option<str> = .None
+    if area is .Some(number) && basis.regions.get_view(number) is .Some(own) { name = own.naval_terrain.clone() }
+    let .Some(place) = basis.terrain.naval_category(name) else { fail record.Invalid { why: "naval terrain and native ocean fallback are undefined" } }
+    place
+}
+/// Whether the files have a kind of units with this name. Fails where they have two that the game takes for one.
+fn is_unit_name(still: map.counters.base.Counters, word: str) -> bool fails { record.Invalid } {
+    match still.subunit_tokens {
+        .Err(why) => fail record.Invalid { why: why.clone() }
+        .Ok(keys) => {
+            let found = keys.resolve(word) catch { content.Refused { why } => fail record.Invalid { why } }
+            found is .Some(_)
+        }
+    }
+}
 /// What a terrain adds for one kind of ships.
 priv fn MissionFacts.class_value(facts: MissionFacts, terrain: content.script.terrain.TerrainCategory, class: i32, term: u64, still: map.counters.base.Counters) -> i64 fails { record.Invalid } {
     let (_, token) = facts.rule_of(term, "terrain")?
@@ -257,9 +277,7 @@ priv fn MissionFacts.class_value(facts: MissionFacts, terrain: content.script.te
     let own: Option<i64> = .None
     match facts.word(class.to_u32()) {
         .Ok(word) => {
-            if still.wing_types is .Err(why) { fail record.Invalid { why: why.clone() } }
-            let is_known = if still.wing_types is .Ok(units) { units.names_unit(content.script.sub_units.identity(std.bytes.of_str(word))) } else { false }
-            if is_known { for block in terrain.classes { if content.parser.same_word(block.0, std.bytes.of_str(word)) {
+            if is_unit_name(still, word)? { for block in terrain.classes { if content.parser.same_word(block.0, std.bytes.of_str(word)) {
                 own = modifier_in(block.1, key, terrain.name)?
                 break
             } } }
@@ -301,8 +319,12 @@ fn MissionFacts.combined(mut facts: MissionFacts, at: u64, term: u64, ground: Mi
     }
 }
 priv fn MissionFacts.combine(mut facts: MissionFacts, at: u64, term: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
-    let force = facts.forces[at]
     let own = facts.orders_of(at)?
+    facts.combine_with(at, term, own, ground)?
+}
+/// The same with the leader, the headquarters, the place and the weather of `own`, for a patrol whose orders nobody recorded.
+fn MissionFacts.combine_with(mut facts: MissionFacts, at: u64, term: u64, own: MissionOrders, ground: MissionGround) -> i64 fails { record.Invalid } {
+    let force = facts.forces[at]
     let country = mission_country(ground.bonds, force.roster)?
     let location: Option<record.derive.naval.Location> = .None
     if force.province != 0 {
@@ -351,7 +373,7 @@ fn MissionFacts.raiding(mut facts: MissionFacts, at: u64, ground: MissionGround)
     if span == 0 { return 100_000 }
     let raiders = facts.siblings(at, RAIDERS)?.len().to_i32()
     let ratio = record.derive.naval.raid_region_ratio(facts.combined(at, COORDINATION, ground)?, ground.rules.missions)
-    record.derive.naval.raiding_efficiency(true, span, raiders, ratio, own.raiding_factor, facts.combined(at, RAIDING, ground)?, ground.rules.missions)?
+    record.derive.naval.raiding_efficiency(true, span, raiders, ratio, own.raiding_factor, facts.combined(at, RAIDING, ground)?, ground.rules.missions)
 }
 fn MissionFacts.escort(mut facts: MissionFacts, at: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
     let own = facts.orders_of(at)?
@@ -362,7 +384,7 @@ fn MissionFacts.escort(mut facts: MissionFacts, at: u64, ground: MissionGround) 
     }
     let escort = facts.country_value(ground.bonds, own.owner, ESCORT)?
     let ratio = record.derive.naval.escort_region_ratio(facts.combined(at, COORDINATION, ground)?, ground.rules.missions)
-    record.derive.naval.escort_efficiency(shares, own.convoys, escort, ratio, own.range_end.wrapping_sub(own.range_begin), ground.rules.missions)?
+    record.derive.naval.escort_efficiency(shares, own.convoys, escort, ratio, own.range_end.wrapping_sub(own.range_begin), ground.rules.missions)
 }
 
 /// How far ships get, and from which region. `owner` is the number of the country whose mission it is.
@@ -588,6 +610,14 @@ fn MissionOrders.of_cells(cells: Vec<record.rows.Recorded<Option<i64>>>, first: 
         orders.weather[term] = held_number(cells, first + ORDER_NUMBERS + terms + term)
     }
     orders
+}
+
+/// Orders of which only the leader and the headquarters are known.
+fn MissionOrders.of_staff(leader: u64, headquarters: map.gui.files.Span) -> MissionOrders {
+    MissionOrders {
+        raiding_factor: 0, leader, headquarters, range_fleet: 0, range_begin: 0, range_end: 0, convoys: 0, range_base: 0, fuel: 0, fuel_requested: 0, is_underway: false, replenishment: 0, replenishment_limit: 0, owner: 0
+        local: [.None; 9], weather: [.None; 9]
+    }
 }
 
 /// The orders of the forces that have none yet, from one of `ORDER_TABLES`.

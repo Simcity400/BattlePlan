@@ -39,6 +39,14 @@ pub fn SeaMissions.nothing() -> SeaMissions {
     SeaMissions { areas: [], entries: [], unavailable: .None, gaps: [], ways: SeaWays.new(), ledgers: Ledgers.nothing(), facts: MissionFacts.nothing(), bonds: Bonds.nothing(), ports: PortRoom.nothing() }
 }
 
+/// A mission of a region as its icon was drawn.
+fn SeaMissions.entry_of(made: SeaMissions, area: u32, kind: u32) -> Option<view MissionEntry> from { made } {
+    let at = std.slice.partition_point(made.areas, { own => own.area < area })
+    if at == made.areas.len() || made.areas[at].area != area { return .None }
+    for place in made.areas[at].entries.from..made.areas[at].entries.to { if made.entries[place.to_u64()].kind == kind { return made.entries.get_view(place.to_u64()) } }
+    .None
+}
+
 /// The columns that `build` reads. Its layer names them.
 pub fn SeaMissions.reads() -> Vec<record.file.Column> {
     let columns = Ledgers.reads()
