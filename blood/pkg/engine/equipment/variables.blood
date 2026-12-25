@@ -16,8 +16,8 @@ pub const Variables.HEAD_BATCH: u64 = 64
 
 const Variables.HEADS: engine.memory.Shape<Variables> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 8 }
-    engine.memory.Part { from: 0x18, length: 17 }
-    engine.memory.Part { from: 0x8, length: 4 }
+    Variables.STORAGE.span(Variables.HEADER)
+    Variables.SEED.part()
 ])
 priv const STATE_SCOPES: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 8 }
@@ -149,7 +149,7 @@ priv fn variable_table(head: VariablesHead, wanted: Option<u64>) -> Option<Varia
     if storage == 0 || buckets.popcount() != 1 || buckets < 2 || buckets > 1u32 << 30 || tail.to_u32() != buckets.trailing_zeros() + 2 || count > mask { return refuse("variables hash header invalid")? }
     let slots = buckets.to_u64() + tail.to_u64()
     let end = need(plus(storage, slots * NODE_STRIDE + NODE_DISTANCE), "variables storage address overflow")?
-    if engine.memory.read<u8>(end) != .Some(0xff) { return refuse("variables end sentinel invalid or unreadable")? }
+    if engine.memory.read<u8>(end) != .Some(engine.memory.HashBucket.ITERATOR_SENTINEL_DISTANCE) { return refuse("variables end sentinel invalid or unreadable")? }
     .Some(VariableTable { storage, count, mask, tail, slots })
 }
 

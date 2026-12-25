@@ -23,13 +23,15 @@ priv const PROTOTYPE_ITERATIONS: engine.memory.Field<ProjectStateMachine, i32> =
 
 /// Everything but the phase of the state it is in.
 const ProjectStateMachine.FIELDS: engine.memory.Shape<ProjectStateMachine> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0, length: 0x20 }
-    engine.memory.Part { from: 0x90, length: 0x18 }
-    engine.memory.Part { from: 0xe8, length: 8 }
-    engine.memory.Part { from: 0x160, length: 0x10 }
-    engine.memory.Part { from: 0x1e0, length: 0x10 }
-    engine.memory.Part { from: 0x260, length: 4 }
+    MACHINE_TABLE.through(state_table(0).part())
+    state_number(0).through(PROTOTYPE_ITERATIONS.part())
+    state_table(1).part()
+    state_number(1).through(state_table(2).part())
+    state_number(2).through(state_table(3).part())
+    state_number(3).part()
 ])
+priv fn state_table(state: u64) -> engine.memory.Field<ProjectStateMachine, u64> { engine.memory.Field { offset: STATES[state] } }
+priv fn state_number(state: u64) -> engine.memory.Field<ProjectStateMachine, u32> { engine.memory.Field { offset: STATES[state] + STATE_NUMBER } }
 
 /// `current_offset` is where the state it is in lies.
 @derive(Copy, Eq)
@@ -77,11 +79,9 @@ priv fn machine_state(copies: engine.memory.Gathered<ProjectStateMachine>, row: 
     for state in STATES { if current >= machine && current - machine == state { is_own = true } }
     if !is_own { return refused("project current state outside machine")? }
     let state_enums: [u32; 4] = [0; 4]
-    for i in 0..4 {
-        let table: engine.memory.Field<ProjectStateMachine, u64> = engine.memory.Field { offset: STATES[i] }
-        if copies.get(row, table) != .Some(if i == 0 { sites.prototype } else { sites.simple }) { return refused("project inline state vtable mismatch")? }
-        let number: engine.memory.Field<ProjectStateMachine, u32> = engine.memory.Field { offset: STATES[i] + STATE_NUMBER }
-        state_enums[i] = copies.get(row, number) ?? 0
+    for i in 0u64..4 {
+        if copies.get(row, state_table(i)) != .Some(if i == 0 { sites.prototype } else { sites.simple }) { return refused("project inline state vtable mismatch")? }
+        state_enums[i] = copies.get(row, state_number(i)) ?? 0
     }
     ProjectStateMachineState {
         current_offset: (current - machine).to_u32()

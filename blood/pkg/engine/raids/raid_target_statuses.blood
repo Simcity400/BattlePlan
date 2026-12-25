@@ -23,7 +23,7 @@ pub struct RaidTargetStatusesRow {
 }
 
 priv const TARGET: engine.memory.Shape<RaidTargetStatuses> = engine.memory.Shape.new([
-    RaidTargetStatuses.SCOPE.span(0x28)
+    RaidTargetStatuses.SCOPE.span(engine.world.RaidTarget.LEADER_PROVINCE_ARM.offset + 8)
     RaidTargetStatuses.VALID.part()
     RaidTargetStatuses.DETECTED.span(engine.memory.List.HEADER)
 ])

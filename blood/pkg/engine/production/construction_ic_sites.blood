@@ -57,6 +57,19 @@ pub struct ConstructionIcSitesOperands {
 @derive(Copy, Eq, Default)
 pub struct AdvanceLevels { pub line: u64, pub amount: i32, pub repair_levels: i32, pub level: i16, pub healthy_level: i16 }
 
+/// The first bytes of a line, of its building and of the production status, as far as somebody here needs them.
+priv const LINE_START: engine.memory.Field<engine.parts.ProductionLine, u64> = engine.memory.Field { offset: 0 }
+priv const LINE_TO_HANDLE: engine.memory.Part = LINE_START.through(LINE_HANDLE.span(8))
+priv const LINE_TO_AMOUNT: engine.memory.Part = LINE_START.through(engine.parts.ProductionLine.AMOUNT.span(4))
+priv const LINE_TO_BANK: engine.memory.Part = LINE_START.through(LINE_BANK.span(8))
+priv const LINE_TO_COMPLETED: engine.memory.Part = LINE_START.through(RAILWAY_COMPLETED.span(1))
+priv const LINE_TO_REPAIR: engine.memory.Part = LINE_START.through(BuildingProductionLine.REPAIR_LEVELS_REMAINING.span(4))
+priv const LINE_TO_LINKED: engine.memory.Part = LINE_START.through(LINE_LINKED.span(8))
+priv const BUILDING_START: engine.memory.Field<engine.world.Building, u64> = engine.memory.Field { offset: 0 }
+priv const BUILDING_TO_LEVELS: engine.memory.Part = BUILDING_START.through(engine.world.Building.HEALTHY_LEVEL.span(2))
+priv const STATUS_START: engine.memory.Field<engine.equipment.ProductionStatus, u64> = engine.memory.Field { offset: 0 }
+priv const STATUS_TO_QUEUE: engine.memory.Part = STATUS_START.through(engine.equipment.ProductionStatus.CONSTRUCTION_LINES_COUNT.span(4))
+
 /// A word or a number out of an object's first bytes, by its field.
 priv fn word_of<Of, T>(bytes: [u8], field: engine.memory.Field<Of, T>) -> u64 { std.bytes.load_u64_le(bytes, field.offset) }
 priv fn number_of<Of, T>(bytes: [u8], field: engine.memory.Field<Of, T>) -> i32 { std.bytes.load_u32_le(bytes, field.offset).to_i32() }
@@ -128,11 +141,9 @@ pub fn ConstructionIcSites.count_reset(line: u64) -> (u64, i32, Option<Construct
 
 /// The line that is finished now. A railway may also have been cancelled.
 pub fn ConstructionIcSites.completion(line: u64, railway: bool) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes: [u8; 0x81] = [0; 0x81]
-    let length = if railway { bytes.len() } else { LINE_HANDLE.offset + 8 }
+    let bytes: [u8; 192] = [0; 192]
     let unread = "construction completion line unreadable"
-    if line == 0 { return refuse(unread)? }
-    fill(line, mut bytes[..length], unread)?
+    if line == 0 || !the<engine.parts.ProductionLine>(line).copy(if railway { LINE_TO_COMPLETED } else { LINE_TO_HANDLE }, mut bytes) { return refuse(unread)? }
     if exe.sites.at(LINE_VTABLES[if railway { 1u64 } else { 0 }]) != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse("construction completion line vtable unsupported")? }
     let handle = word_of(bytes, LINE_HANDLE)
     if handle == 0 { return refuse("construction completion line handle is null")? }
@@ -143,11 +154,9 @@ pub fn ConstructionIcSites.completion(line: u64, railway: bool) -> ConstructionI
 }
 
 /// The first bytes of a building line, and the building it works on.
-priv fn line_building(line: u64) -> ([u8; 0x84], u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes: [u8; 0x84] = [0; 0x84]
-    let unread = "construction advance line unreadable"
-    if line == 0 { return refuse(unread)? }
-    fill(line, mut bytes, unread)?
+priv fn line_building(line: u64) -> ([u8; 192], u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 192] = [0; 192]
+    if line == 0 || !the<engine.parts.ProductionLine>(line).copy(LINE_TO_REPAIR, mut bytes) { return refuse("construction advance line unreadable")? }
     if exe.sites.at(BuildingProductionLine.VTABLE_RVA) != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse("construction advance line vtable unsupported")? }
     let building = live(.Some(word_of(bytes, BuildingProductionLine.BUILDING)), "construction advance building is null")?
     (bytes, building)
@@ -156,8 +165,8 @@ priv fn line_building(line: u64) -> ([u8; 0x84], u64) needs { engine.memory.Game
 /// How far a building line has come, and the levels of its building.
 pub fn ConstructionIcSites.advance_levels(line: u64) -> AdvanceLevels needs { engine.memory.Game } fails { engine.memory.Refused } {
     let (bytes, building) = line_building(line)?
-    let held: [u8; 0x44] = [0; 0x44]
-    fill(building, mut held, "construction advance building unreadable")?
+    let held: [u8; 128] = [0; 128]
+    if !the<engine.world.Building>(building).copy(BUILDING_TO_LEVELS, mut held) { return refuse("construction advance building unreadable")? }
     if exe.sites.at(engine.world.Building.VTABLE_RVA) != .Some(std.bytes.load_u64_le(held, 0)) { return refuse("construction advance building vtable unsupported")? }
     AdvanceLevels {
         line: word_of(bytes, LINE_HANDLE)
@@ -176,8 +185,8 @@ pub fn ConstructionIcSites.linked_partner_amount(line: u64, partner: u64) -> Opt
         for index in 0..lines.count {
             let unread = "construction advance building line unreadable"
             let held = live_at(lines, index, unread)?
-            let bytes: [u8; 0x4c] = [0; 0x4c]
-            fill(held, mut bytes, unread)?
+            let bytes: [u8; 128] = [0; 128]
+            if !the<engine.parts.ProductionLine>(held).copy(LINE_TO_AMOUNT, mut bytes) { return refuse(unread)? }
             if word_of(bytes, LINE_HANDLE) == partner { return .Some(number_of(bytes, engine.parts.ProductionLine.AMOUNT)) }
         }
     }
@@ -187,12 +196,12 @@ pub fn ConstructionIcSites.linked_partner_amount(line: u64, partner: u64) -> Opt
 /// A line that was finished together with its partner, while the game takes it out of the queue of `status`.
 pub fn ConstructionIcSites.linked_completion(status: u64, line: u64) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } {
     let event = ConstructionIcSites.completion(line, false)?
-    let bytes: [u8; 0x4c] = [0; 0x4c]
-    fill(line, mut bytes, "linked construction completion receiver unreadable")?
+    let bytes: [u8; 128] = [0; 128]
+    if !the<engine.parts.ProductionLine>(line).copy(LINE_TO_AMOUNT, mut bytes) { return refuse("linked construction completion receiver unreadable")? }
     if status == 0 || word_of(bytes, engine.parts.ProductionLine.PRODUCTION_STATUS) != status { return refuse("linked construction completion owner mismatch")? }
     if number_of(bytes, engine.parts.ProductionLine.AMOUNT) != 0 { return refuse("linked construction completion amount is not zero")? }
-    let owner: [u8; 0x80] = [0; 0x80]
-    fill(status, mut owner, "linked construction completion owner unreadable")?
+    let owner: [u8; 192] = [0; 192]
+    if !the<engine.equipment.ProductionStatus>(status).copy(STATUS_TO_QUEUE, mut owner) { return refuse("linked construction completion owner unreadable")? }
     if exe.sites.at(engine.equipment.ProductionStatus.VTABLE_RVA) != .Some(std.bytes.load_u64_le(owner, 0)) { return refuse("linked construction completion owner vtable unsupported")? }
     let count = number_of(owner, engine.equipment.ProductionStatus.CONSTRUCTION_LINES_COUNT)
     let index = number_of(bytes, LINE_PRIORITY)
@@ -228,11 +237,8 @@ priv fn is_viewed(country: u32) -> bool needs { engine.memory.Game } fails { eng
 
 /// What the game is about to spend on a line.
 pub fn ConstructionIcSites.operands(line: u64, railway: bool) -> ConstructionIcSitesOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes: [u8; 0xa0] = [0; 0xa0]
-    let length = if railway { LINE_BANK.offset + 8 } else { bytes.len() }
-    let unread = "construction output line unreadable"
-    if line == 0 { return refuse(unread)? }
-    fill(line, mut bytes[..length], unread)?
+    let bytes: [u8; 256] = [0; 256]
+    if line == 0 || !the<engine.parts.ProductionLine>(line).copy(if railway { LINE_TO_BANK } else { LINE_TO_LINKED }, mut bytes) { return refuse("construction output line unreadable")? }
     if exe.sites.at(LINE_VTABLES[if railway { 1u64 } else { 0 }]) != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse("construction output line vtable unsupported")? }
     let handle = word_of(bytes, LINE_HANDLE)
     if handle == 0 { return refuse("construction output line handle is null")? }

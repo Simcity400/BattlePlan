@@ -77,14 +77,22 @@ test "a chain of the native game holds its head" {
     }
 }
 
-/// Builds a hash map of three nodes at 0x40, with the numbers 7, 8 and 9.
-priv fn three_hashed() -> Vec<u8> {
-    let bytes = Vec.zeroed_u8(0x400)
-    bytes.put_u64_le(0x50, 0x200)
-    bytes.put_u64_le(0x58, 3)
-    for (node, next, value) in [(0x200u64, 0x300u64, 7u64), (0x300, 0x180, 8), (0x180, 0, 9)] {
-        bytes.put_u64_le(node, next)
-        bytes.put_u64_le(node + 8, value)
+/// Where the head link of a chain at `list` lies, which is the chain itself.
+pub fn made_head(list: u64, _apart: u64) -> u64 { list }
+/// The words of a chain at `list` with so many links, each with its address. The links are for the caller to write.
+pub fn made_chain(list: u64, _apart: u64, count: u64) -> [(u64, u64); 1] { [(made_chain_count(list), count)] }
+pub fn made_chain_count(list: u64) -> u64 { list + 16 }
+
+/// The words of a hash map at `map` and of the links between its nodes, each with its address. What a node holds is for the
+/// caller to write, from `HashedMap.PAYLOAD` on.
+pub fn made_hashed(map: u64, _apart: u64, nodes: [u64]) -> Vec<(u64, u64)> {
+    let words = [(made_hashed_count(map), nodes.len())]
+    let before = map + 16
+    for node in nodes {
+        words.push((before, node))
+        before = node
     }
-    bytes
+    words.push((before, 0))
+    words
 }
+pub fn made_hashed_count(map: u64) -> u64 { map + 24 }

@@ -102,7 +102,7 @@ fn MapWalk.push_given(walk: MapWalk, country: engine.memory.Country, resources: 
     let first: u32 = 0
     while first < given.count {
         let page = PointerPage.read(given, first, 8, 0, "null lend-lease exchange in a live list", "lend-lease exchange unreadable")
-        for client in page.pointers() { engine.memory.Memory.hint(client, 0xc8) }
+        for client in page.pointers() { engine.memory.Memory.hint(client, 200) }
         for i in 0..page.pointers().len() {
             let client = page.pointers()[i]
             let agreement = the<engine.parts.ResourceMap>(client)
@@ -123,7 +123,7 @@ fn MapWalk.push_supply(walk: MapWalk, country: engine.memory.Country, system: u6
     let first: u32 = 0
     while first < transfers.count {
         let page = PointerPage.read(transfers, first, engine.parts.ResourceMap.SUPPLY_TRANSFER_STRIDE, engine.parts.ResourceMap.SUPPLY_TRANSFER_CLIENT.offset, "supply transfer without a client", "supply transfer client unreadable")
-        for client in page.pointers() { engine.memory.Memory.hint(client, 0xa8) }
+        for client in page.pointers() { engine.memory.Memory.hint(client, 168) }
         for i in 0..page.pointers().len() {
             let client = page.pointers()[i]
             let route = client.wrapping_add(engine.parts.ResourceMap.SUPPLY_ROUTE.offset)
@@ -150,7 +150,7 @@ fn MapWalk.push_market(walk: MapWalk, mut output: Vec<ClientRow>) needs { engine
     let first: u32 = 0
     while first < contracts.count {
         let page = PointerPage.read(contracts, first, 8, 0, "null market contract in the owned list", "market contract unreadable")
-        for contract in page.pointers() { engine.memory.Memory.hint(contract.wrapping_add(engine.parts.ResourceMap.CONTRACT_SELLER.offset), 0x168) }
+        for contract in page.pointers() { engine.memory.Memory.hint(contract.wrapping_add(engine.parts.ResourceMap.CONTRACT_SELLER.offset), 360) }
         for pointer in page.pointers() {
             let contract = the<PurchaseContract>(pointer)
             let no_party = "market contract parties unreadable"

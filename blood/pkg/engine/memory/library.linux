@@ -92,6 +92,13 @@ pub fn Tree.links(tree: Tree, node: u64, bytes: [u8]) -> TreeLinks {
     }
 }
 
+/// The links of the node at `node`, `.None` when it cannot be read.
+pub fn Tree.links_at(tree: Tree, node: u64) -> Option<TreeLinks> needs { Memory } {
+    let bytes: [u8; 32] = [0; 32]
+    if !Memory.copy(node, mut bytes) { return .None }
+    .Some(tree.links(node, bytes))
+}
+
 /// The head node of the map at `map`, which is the map itself.
 pub fn Tree.head_at(map: u64) -> Option<u64> needs { Memory } { .Some(map) }
 /// One link of a node as in `TreeLinks`, read alone. `.None` when it cannot be read.
@@ -113,7 +120,7 @@ pub fn Chain.of(list: u64, header: [u8]) -> Chain { Chain { head: list, count: s
 pub const HashedMap.PAYLOAD: u64 = 8
 /// The hash map whose field lies at `map`, `.None` when it cannot be read.
 pub fn HashedMap.read(map: u64) -> Option<HashedMap> needs { Memory } {
-    let header: [u8; 32] = [0; 32]
-    if !Memory.copy(map, mut header) { return .None }
-    .Some(HashedMap { first: std.bytes.load_u64_le(header, 16), end: 0, count: std.bytes.load_u64_le(header, 24) })
+    let header: [u8; 16] = [0; 16]
+    if !Memory.copy(map.wrapping_add(16), mut header) { return .None }
+    .Some(HashedMap { first: std.bytes.load_u64_le(header, 0), end: 0, count: std.bytes.load_u64_le(header, 8) })
 }

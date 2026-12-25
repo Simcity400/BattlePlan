@@ -43,7 +43,8 @@ What is worked out this way is never written into linux.tsv, because the next li
 `left` lists three things. `ends` is a place where an unknown number would end the program instead of refusing a table: an
 index into copied bytes, a length to reserve, or a difference. Nothing is shipped while one is left. `falls` is a number
 that lies in front of its neighbour in the native game, so one of the two is wrong or another object's. `bare` is a number
-in the middle of the code, which no line can reach: it becomes a constant or a field of its owner.
+that no line can reach, in the middle of the code or of a constant: it becomes a constant or a field of its owner. A run of
+fields is written with its first and its last one, `Class.FIRST.through(Class.LAST.part())`, and not with a length.
 
 A file NAME.linux beside NAME.blood takes its place, for the little that is built differently and not only moved.
 """
@@ -75,14 +76,18 @@ CONSTANT = re.compile(rf"{CONST}([\w.]+): u64 = ({LITERAL})(?:u64)?[ \t]*$", re.
 LIST = re.compile(rf"{CONST}([\w.]+): \[(?:u64|\(u64(?:, u64)*\)); \d+\] = (\[[^\[\]]*\])", re.M)
 WORKED_OUT = re.compile(rf"{CONST}([\w.]+): (?:u64|(?:engine\.memory\.)?(?:Field|Moved)<.*?>) = (.*)$", re.M)
 WHOLE_CONSTANT = re.compile(rf"{CONST}[^\n]*(?:\n[ \t]+[^\n]*|\n[)\]}}][^\n]*)*", re.M)
-# Whether a constant of this type may hold a place in an object.
-HOLDS_PLACES = re.compile(r"const [\w.]+: [^=]*(?:Shape|Part|Field|Moved|\bu64\b)[^=]* = ")
+# The types of a constant in which no place in an object can stand. A number may be one in a u64 or in a struct of our own.
+HARMLESS = re.compile(r"const [\w.]+: (?:[\[\]();,\d\s]|\b(?:[ui](?:8|16|32)|i64|f32|f64|bool|str|char|exe\.Rva|uint\.U128)\b)+ = ")
 RVA = re.compile(r"Rva \{ at: \w+")
 STATEMENT = re.compile(r"(?:^|\s)(?:const|let|fn) ")
 NAME = re.compile(r"(?<![\w.])((?:\w+\.)*[A-Z][A-Z\d_]*)\b(?:\.now\(\))?(?:\.offset|\.original)?")
 TAKES_A_LENGTH = re.compile(r"(?:load_\w+|zeroed_u8|with_capacity|resize_u8)$")
 TAKES_BYTES = re.compile(r"\bfn ([\w.]+)(?:<[^>]*>)?\(\w+: \[u8\], \w+: (?:u64|(?:engine\.memory\.)?Field<)")
 BARE = re.compile(r"(?<![&|^] )(?<!<< )\b0x[\da-fA-F_]+")
+# A run of fields from the start of an object, by its length. The method table and what follows right behind it lie at the
+# same place in both games.
+RUN = re.compile(r"\bPart \{ from: 0, length: (\d+) \}")
+FIRST_FIELDS = 16
 # No object of the game is as large as this, so a larger number in the code is no place in one.
 LARGEST = 0x8000
 
@@ -264,11 +269,14 @@ def left(engine, found, rows, known):
     for path, folder, text in texts:
         for place in own.get(path, ()):
             text = f"{text[:place.start]}{' ' * (place.end - place.start)}{text[place.end:]}"
-        text = WHOLE_CONSTANT.sub(lambda at: at[0] if HOLDS_PLACES.search(at[0]) else re.sub(r"[^\n]", " ", at[0]), RVA.sub(lambda at: " " * len(at[0]), text))
+        text = WHOLE_CONSTANT.sub(lambda at: re.sub(r"[^\n]", " ", at[0]) if HARMLESS.search(at[0]) else at[0], RVA.sub(lambda at: " " * len(at[0]), text))
         for number, line in enumerate(text.splitlines(), 1):
             for bare in BARE.finditer(line):
                 if 4 <= int(bare[0], 0) < LARGEST:
                     yield f"bare\t{folder}/{path.name}:{number}\t{bare[0]}\t{line.strip()}"
+            for run in RUN.finditer(line):
+                if int(run[1]) > FIRST_FIELDS:
+                    yield f"bare\t{folder}/{path.name}:{number}\t{run[1]}\t{line.strip()}"
 
 
 def exchanged(text, own, known):

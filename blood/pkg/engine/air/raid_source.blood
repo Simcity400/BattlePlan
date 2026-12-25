@@ -27,12 +27,15 @@ pub struct RaidSourceRow {
     pub building_country: i32
 }
 
+/// Everything behind the kind.
+priv const SOURCE_REST: engine.memory.Part = RaidSource.PROVINCE.through(RaidSource.BUILDING_COUNTRY.part())
+
 fn RaidSource.read_row(address: u64, countries: engine.country.CountryReader) -> RaidSourceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let source: engine.memory.Object<RaidSource> = engine.memory.Object { address }
     let unreadable = "raid source unreadable"
     let kind_present = source.expect(RaidSource.KIND_PRESENT, unreadable)?
-    let rest: [u8; 0x2c] = [0; 0x2c]
-    if !engine.memory.read_bytes(source.address_of(RaidSource.PROVINCE), mut rest) { return refused(unreadable)? }
+    let rest: [u8; 64] = [0; 64]
+    if !source.copy(SOURCE_REST, mut rest) { return refused(unreadable)? }
     let first = RaidSource.PROVINCE.offset
     let place: engine.memory.Object<engine.world.Province> = engine.memory.Object { address: std.bytes.load_u64_le(rest, 0) }
     let country = std.bytes.load_i32_le(rest, RaidSource.COUNTRY.offset - first)

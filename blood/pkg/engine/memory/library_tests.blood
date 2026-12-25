@@ -75,17 +75,24 @@ test "a chain of the Windows game points at its head" {
     }
 }
 
-/// Builds a hash map of three nodes at 0x40, with the numbers 7, 8 and 9.
-priv fn three_hashed() -> Vec<u8> {
-    let bytes = Vec.zeroed_u8(0x400)
-    bytes.put_u64_le(0x48, 0x100)
-    bytes.put_u64_le(0x50, 3)
-    for (node, next, before) in [(0x100u64, 0x200u64, 0x180u64), (0x200, 0x300, 0x100), (0x300, 0x180, 0x200), (0x180, 0x100, 0x300)] {
-        bytes.put_u64_le(node, next)
-        bytes.put_u64_le(node + 8, before)
+/// Where the head link of a chain at `list` lies, when `apart` has room for 16 bytes.
+pub fn made_head(_list: u64, apart: u64) -> u64 { apart }
+/// The words of a chain at `list` with so many links, each with its address. The links are for the caller to write.
+pub fn made_chain(list: u64, apart: u64, count: u64) -> [(u64, u64); 2] { [(list, apart), (made_chain_count(list), count)] }
+pub fn made_chain_count(list: u64) -> u64 { list + 8 }
+
+/// The words of a hash map at `map` and of the links between its nodes, each with its address. `apart` has room for 16 bytes.
+/// What a node holds is for the caller to write, from `HashedMap.PAYLOAD` on.
+pub fn made_hashed(map: u64, apart: u64, nodes: [u64]) -> Vec<(u64, u64)> {
+    let words = [(map + 8, apart), (made_hashed_count(map), nodes.len())]
+    let before = apart
+    for node in nodes {
+        words.push((before, node))
+        words.push((node + 8, before))
+        before = node
     }
-    bytes.put_u64_le(0x210, 7)
-    bytes.put_u64_le(0x310, 8)
-    bytes.put_u64_le(0x190, 9)
-    bytes
+    words.push((before, apart))
+    words.push((apart + 8, before))
+    words
 }
+pub fn made_hashed_count(map: u64) -> u64 { map + 16 }

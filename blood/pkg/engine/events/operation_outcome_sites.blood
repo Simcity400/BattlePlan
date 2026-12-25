@@ -36,13 +36,13 @@ pub fn OperationOutcomeSites.observe(pointer: u64) -> OperationOutcomeSitesObser
     let head: [u8; 16] = [0; 16]
     fill(pointer, mut head, "operation completion identity unreadable")?
     if std.bytes.load_u64_le(head, 0) != table { return refused("operation completion instance vtable mismatch")? }
-    let id = held(head, engine.equipment.OperationInstance.HANDLE)
+    let id = engine.memory.held(head, engine.equipment.OperationInstance.HANDLE)
     if id == 0 { return refused("operation completion null handle")? }
     let instance = object<engine.equipment.OperationInstance>(pointer)
     let definition_token = engine.equipment.Operation.definition(take(instance, engine.equipment.OperationInstance.DEFINITION, behind, "operation completion definition unreadable")?)?
     fill(take(instance, engine.equipment.OperationInstance.OWNER_COUNTRY, behind, "operation completion owner unreadable")?, mut head, "operation completion owner identity unreadable")?
     if std.bytes.load_u64_le(head, 0) != site(engine.country.Country.VTABLE_RVA, withheld)? { return refused("operation completion owner vtable mismatch")? }
-    let owner = held(head, engine.country.Country.ID)
+    let owner = engine.memory.held(head, engine.country.Country.ID)
     if owner == 0 { return refused("operation completion null owner")? }
     let target = take(instance, engine.equipment.OperationInstance.TARGET_COUNTRY_ID, behind, "operation completion target unreadable")?
     let terminal = take(instance, engine.equipment.OperationInstance.TERMINAL, behind, "operation completion terminal unreadable")?

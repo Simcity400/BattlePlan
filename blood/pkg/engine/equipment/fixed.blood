@@ -61,7 +61,7 @@ priv fn gap_row(address: u64) -> [u8; 120] {
     for text in [engine.world.ModifierDefinition.NAME_KEY.offset, engine.world.ModifierDefinition.POSTFIX_KEY.offset, engine.world.ModifierDefinition.ARGUMENT.offset] {
         sys.bytes.copy(mut row[text..text + engine.memory.Text.STRIDE], engine.memory.empty_text(address.wrapping_add(text)))
     }
-    for i in 0..4u64 { row[engine.world.ModifierDefinition.CATEGORY_MASK.offset + i] = 0xff }
+    for i in 0..4u64 { row[engine.world.ModifierDefinition.CATEGORY_MASK.offset + i] = 255 }
     row
 }
 

@@ -9,6 +9,30 @@ priv const TEMPLATE_FORBIDDEN: u64 = 0x158
 priv const TEMPLATE_REPRESENTATIVE: u64 = 0x1b8
 priv const TEMPLATE_NAMES_GROUP: u64 = 0x1d0
 priv const TEMPLATE_MODEL_ENTITY: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x210 }
+priv const TEMPLATE_PARENT: engine.memory.Field<ReferencedDivisionTemplate, u64> = engine.memory.Field { offset: 0x188 }
+priv const TEMPLATE_TOTAL_MANPOWER: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x190 }
+priv const TEMPLATE_COMMAND_POWER: engine.memory.Field<ReferencedDivisionTemplate, i64> = engine.memory.Field { offset: 0x198 }
+priv const TEMPLATE_TRAINING_TIME: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1a0 }
+priv const TEMPLATE_PRIORITY: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1a4 }
+priv const TEMPLATE_CUSTOM_ICON: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1c0 }
+priv const TEMPLATE_CUSTOM_ICON_NATO: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x1c4 }
+priv const TEMPLATE_NEW_EQUIPMENT: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x1c5 }
+priv const TEMPLATE_FOREIGN_EQUIPMENT: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x1c6 }
+priv const TEMPLATE_FORMATION_COUNT: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1c8 }
+priv const TEMPLATE_IS_ARMY_HQ: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x1cc }
+/// This one, `AI_ROLE` and `TEMPLATE_DIVISION_CAP` may have no value: 4 bytes behind each stands whether it does.
+priv const TEMPLATE_ROLE: engine.memory.Field<ReferencedDivisionTemplate, u32> = engine.memory.Field { offset: 0x1d8 }
+priv const TEMPLATE_CREATOR: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1f0 }
+priv const TEMPLATE_FOREIGN_COUNTRY: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1f4 }
+priv const TEMPLATE_ORIGIN_TYPE: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1f8 }
+/// The same with 8 bytes between.
+priv const TEMPLATE_MODEL_CATEGORY: engine.memory.Field<ReferencedDivisionTemplate, u64> = engine.memory.Field { offset: 0x200 }
+priv const TEMPLATE_LOCKED: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x235 }
+priv const TEMPLATE_OBSOLETE: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x236 }
+priv const TEMPLATE_OBSOLETE_DATE: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x240 }
+priv const TEMPLATE_FORCE_RECRUITING: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x250 }
+priv const TEMPLATE_DIVISION_CAP: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x254 }
+priv const TEMPLATE_EQUIPMENT_NICHE: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x25c }
 priv const EXILE_ORIGIN: i32 = 2
 
 @derive(Copy, Eq)
@@ -135,9 +159,13 @@ priv fn walk_icons<A: DetailPolicy>(state: u64, scope: TemplateScope, mut rows: 
     IconWalk { outcome: .Rows(rows.len() - before[0]), name_bytes_len: names.len() - before[4], bytes_len: bytes.len() - before[1], counts_len: counts.len() - before[2], variants_len: variants.len() - before[3] }
 }
 
+/// What every row needs, and with details the width of the first grid and the settings behind the record.
+priv const TEMPLATE_RECORD: engine.memory.Part = ReferencedDivisionTemplate.REGIMENT_DATA.through(ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.part())
+priv const TEMPLATE_WIDTH: engine.memory.Part = engine.memory.Part { from: TEMPLATE_GRIDS[0] - 8, length: 8 }
+priv const TEMPLATE_SETTINGS: engine.memory.Part = ReferencedDivisionTemplate.REVEAL_SKIP.through(TEMPLATE_EQUIPMENT_NICHE.part())
 priv const ICON_SHAPE: engine.memory.Shape<ReferencedDivisionTemplate> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0x68, length: 0x1cc }
-    engine.memory.Part { from: 0x20, length: 32 }
+    TEMPLATE_RECORD
+    TEMPLATE_NAME.span(engine.memory.Text.STRIDE)
 ])
 
 priv fn push_icons<A: DetailPolicy>(state: u64, scope: TemplateScope, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>, each_country: (engine.memory.Country) -> (), mut details: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -246,54 +274,54 @@ priv fn place_core(move core: IconCore, ordinal: u32, mut bytes: Vec<u8>, mut co
 
 /// The bytes of a template at their own places. What lies before 0x60 but for the name, and what could not be read, is 0.
 priv struct TemplateImage { bytes: Vec<u8> }
-fn TemplateImage.word(image: TemplateImage, at: u64) -> u64 { std.bytes.load_u64_le(image.bytes, at) }
-fn TemplateImage.number(image: TemplateImage, at: u64) -> i32 { std.bytes.load_i32_le(image.bytes, at) }
-fn TemplateImage.optional(image: TemplateImage, at: u64, present: u64) -> Option<i32> { if image.bytes[present] != 0 { .Some(image.number(at)) } else { .None } }
+/// A number that may have no value.
+priv fn held_optional<T: engine.memory.Raw>(bytes: [u8], field: engine.memory.Field<ReferencedDivisionTemplate, T>) -> Option<T> { if bytes[field.offset + 4] != 0 { .Some(engine.memory.held(bytes, field)) } else { .None } }
+priv fn grid_width(bytes: [u8], grid: u64) -> u32 { std.bytes.load_u32_le(bytes, TEMPLATE_GRIDS[grid] - 8) }
 fn TemplateImage.list(image: TemplateImage, at: u64, stride: u64, why: str) -> engine.memory.List fails { engine.memory.Refused } { need(engine.memory.List.from_header(image.bytes[at..at + engine.memory.List.HEADER], stride), why)? }
 fn TemplateImage.settings(image: TemplateImage, roster_ordinal: u32) -> ReferencedDivisionTemplateSettings {
-    let role = image.optional(0x1d8, 0x1dc)
-    let ai_role = image.optional(0x1e0, 0x1e4)
     ReferencedDivisionTemplateSettings {
         roster_ordinal
-        priority: image.number(0x1a4)
-        is_army_hq: image.bytes[0x1cc]
-        locked: image.bytes[0x235]
-        obsolete: image.bytes[0x236]
-        obsolete_change_date: image.number(0x240)
-        force_allow_recruiting: image.bytes[0x250]
-        allow_new_equipment: image.bytes[0x1c5]
-        allow_foreign_equipment: image.bytes[0x1c6]
-        parent: image.word(0x188)
-        creator_country: image.number(0x1f0)
-        origin_type: image.number(0x1f8)
-        fake_intel: image.bytes[0x234]
-        division_cap: image.optional(0x254, 0x258)
-        equipment_niche: image.bytes[0x25c]
-        role: if role is .Some(value) { .Some(value.to_u32()) } else { .None }
-        ai_role: if ai_role is .Some(value) { .Some(value.to_u32()) } else { .None }
-        ai_role_fallback: image.number(0x1e8).to_u32()
-        total_manpower: image.number(0x190)
-        command_power_cost: image.word(0x198).to_i64()
-        training_time: image.number(0x1a0)
+        priority: engine.memory.held(image.bytes, TEMPLATE_PRIORITY)
+        is_army_hq: engine.memory.held(image.bytes, TEMPLATE_IS_ARMY_HQ)
+        locked: engine.memory.held(image.bytes, TEMPLATE_LOCKED)
+        obsolete: engine.memory.held(image.bytes, TEMPLATE_OBSOLETE)
+        obsolete_change_date: engine.memory.held(image.bytes, TEMPLATE_OBSOLETE_DATE)
+        force_allow_recruiting: engine.memory.held(image.bytes, TEMPLATE_FORCE_RECRUITING)
+        allow_new_equipment: engine.memory.held(image.bytes, TEMPLATE_NEW_EQUIPMENT)
+        allow_foreign_equipment: engine.memory.held(image.bytes, TEMPLATE_FOREIGN_EQUIPMENT)
+        parent: engine.memory.held(image.bytes, TEMPLATE_PARENT)
+        creator_country: engine.memory.held(image.bytes, TEMPLATE_CREATOR)
+        origin_type: engine.memory.held(image.bytes, TEMPLATE_ORIGIN_TYPE)
+        fake_intel: engine.memory.held(image.bytes, ReferencedDivisionTemplate.REVEAL_SKIP)
+        division_cap: held_optional(image.bytes, TEMPLATE_DIVISION_CAP)
+        equipment_niche: engine.memory.held(image.bytes, TEMPLATE_EQUIPMENT_NICHE)
+        role: held_optional(image.bytes, TEMPLATE_ROLE)
+        ai_role: held_optional(image.bytes, ReferencedDivisionTemplate.AI_ROLE)
+        ai_role_fallback: engine.memory.held(image.bytes, ReferencedDivisionTemplate.AI_ROLE_FALLBACK)
+        total_manpower: engine.memory.held(image.bytes, TEMPLATE_TOTAL_MANPOWER)
+        command_power_cost: engine.memory.held(image.bytes, TEMPLATE_COMMAND_POWER)
+        training_time: engine.memory.held(image.bytes, TEMPLATE_TRAINING_TIME)
     }
 }
 
 /// Copies the record, and with details also the two pieces around it. Answers whether these are there.
 priv fn template_image(records: engine.memory.Gathered<ReferencedDivisionTemplate>, row: u64, details: bool) -> (TemplateImage, bool) needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let unreadable = "template fields unreadable"
-    let bytes = Vec.zeroed_u8(0x25d)
-    sys.bytes.copy(mut bytes[0x68..0x234], need(records.bytes(row, 0x68, 0x1cc), unreadable)?)
-    sys.bytes.copy(mut bytes[0x20..0x40], need(records.bytes(row, 0x20, 32), unreadable)?)
+    let bytes = engine.memory.room(TEMPLATE_SETTINGS.from + TEMPLATE_SETTINGS.length, unreadable)?
+    for part in [TEMPLATE_RECORD, TEMPLATE_NAME.span(engine.memory.Text.STRIDE)] {
+        let copied = need(records.bytes(row, part.from, part.length), unreadable)?
+        sys.bytes.copy(mut bytes[part.from..part.from + part.length], copied)
+    }
     if !details { return (TemplateImage { bytes: move bytes }, false) }
-    let at = records.object(row).address
-    let width_at = need(plus(at, 0x60), "template dimensions address overflow")?
-    let settings_at = need(plus(at, 0x234), "template settings address overflow")?
+    let template = records.object(row)
+    let _ = need(plus(template.address, TEMPLATE_WIDTH.from), "template dimensions address overflow")?
+    let _ = need(plus(template.address, TEMPLATE_SETTINGS.from), "template settings address overflow")?
     let width: [u8; 8] = [0; 8]
-    let settings: [u8; 41] = [0; 41]
-    let has_details = engine.memory.read_bytes(width_at, mut width) && engine.memory.read_bytes(settings_at, mut settings)
+    let settings: [u8; 64] = [0; 64]
+    let has_details = template.copy(TEMPLATE_WIDTH, mut width) && template.copy(TEMPLATE_SETTINGS, mut settings)
     if has_details {
-        sys.bytes.copy(mut bytes[0x60..0x68], width)
-        sys.bytes.copy(mut bytes[0x234..0x25d], settings)
+        sys.bytes.copy(mut bytes[TEMPLATE_WIDTH.from..TEMPLATE_WIDTH.from + TEMPLATE_WIDTH.length], width)
+        sys.bytes.copy(mut bytes[TEMPLATE_SETTINGS.from..TEMPLATE_SETTINGS.from + TEMPLATE_SETTINGS.length], settings[..TEMPLATE_SETTINGS.length])
     }
     (TemplateImage { bytes: move bytes }, has_details)
 }
@@ -303,10 +331,10 @@ priv fn template_image(records: engine.memory.Gathered<ReferencedDivisionTemplat
 priv fn read_icon(records: engine.memory.Gathered<ReferencedDivisionTemplate>, record: u64, template: u64, owner: u32, ordinal: u32, wants_details: bool, mut units: TemplateUnits, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>) -> IconRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let at = records.object(record)
     let (image, has_details) = template_image(records, record, wants_details)?
-    let selected = selected_unit(at, image.word(ReferencedDivisionTemplate.PRIORITY_UNIT.offset), mut units)?
+    let selected = selected_unit(at, engine.memory.held(image.bytes, ReferencedDivisionTemplate.PRIORITY_UNIT), mut units)?
     let priority_unit = units.token(selected)?
-    let stored = image.number(ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset)
-    let category_unit = image.word(CATEGORY_UNIT.offset)
+    let stored = engine.memory.held(image.bytes, ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE)
+    let category_unit = engine.memory.held(image.bytes, CATEGORY_UNIT)
     let unit_type: Result<i32, engine.memory.Refused> = if stored != 0 { .Ok(stored) } else { try units.category(if category_unit == 0 { selected } else { category_unit }) }
     let empty_name = ReferencedDivisionTemplateSpan { start: bytes.len(), len: 0 }
     let unit_name = empty_name
@@ -319,7 +347,7 @@ priv fn read_icon(records: engine.memory.Gathered<ReferencedDivisionTemplate>, r
     }
     let none = ReferencedDivisionTemplateSpan {}
     let row = IconRow {
-        manpower_exile: image.number(0x1f8) == EXILE_ORIGIN
+        manpower_exile: engine.memory.held(image.bytes, TEMPLATE_ORIGIN_TYPE) == EXILE_ORIGIN
         names_group: .None
         template
         pointer: at.address
@@ -328,24 +356,24 @@ priv fn read_icon(records: engine.memory.Gathered<ReferencedDivisionTemplate>, r
         unit_type_failure: if unit_type is .Err(refused) { .Some(refused.why.clone()) } else { .None }
         priority_unit
         priority_unit_name: unit_name
-        custom_icon: image.number(0x1c0)
-        custom_icon_nato: image.bytes[0x1c4]
-        formation_division_count: .Some(image.number(0x1c8))
+        custom_icon: engine.memory.held(image.bytes, TEMPLATE_CUSTOM_ICON)
+        custom_icon_nato: engine.memory.held(image.bytes, TEMPLATE_CUSTOM_ICON_NATO)
+        formation_division_count: .Some(engine.memory.held(image.bytes, TEMPLATE_FORMATION_COUNT))
         display_name: .None
         name_key: .None
         representative: SubunitCount {}
         counts: ReferencedDivisionTemplateSpan { start: counts.len(), len: 0 }
         grids: [ReferencedDivisionTemplateSpan { start: counts.len(), len: 0 }; 3]
         cells: [none; 3]
-        grid_dimensions: [image.number(0x60).to_u32(), image.number(0x80).to_u32(), image.number(0xa0).to_u32()]
+        grid_dimensions: [grid_width(image.bytes, 0), grid_width(image.bytes, 1), grid_width(image.bytes, 2)]
         details_fresh: has_details
         details_failure: if wants_details && !has_details { .Some("template extension operands unreadable") } else { .None }
         settings: image.settings(ordinal)
         forbidden_equipment: none
         equipment_failure: .None
-        country: image.number(ReferencedDivisionTemplate.COUNTRY_OPERAND_289A.offset)
-        foreign_country: image.number(0x1f4)
-        model_category: if image.bytes[0x208] != 0 { .Some(image.word(0x200)) } else { .None }
+        country: engine.memory.held(image.bytes, ReferencedDivisionTemplate.COUNTRY_OPERAND_289A)
+        foreign_country: engine.memory.held(image.bytes, TEMPLATE_FOREIGN_COUNTRY)
+        model_category: if image.bytes[TEMPLATE_MODEL_CATEGORY.offset + 8] != 0 { .Some(engine.memory.held(image.bytes, TEMPLATE_MODEL_CATEGORY)) } else { .None }
         model_entity: ReferencedDivisionTemplateSpan { start: bytes.len(), len: 0 }
         excluded_variants: ReferencedDivisionTemplateSpan { start: variants.len(), len: 0 }
         model_failure: .None
@@ -398,7 +426,7 @@ priv fn push_model(model: Result<TemplateModel, engine.memory.Refused>, image: T
 }
 
 priv fn fill_model(model: TemplateModel, image: TemplateImage, selected: u64, has_details: bool, mut row: IconRow, mut units: TemplateUnits, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let representative = image.word(TEMPLATE_REPRESENTATIVE)
+    let representative = std.bytes.load_u64_le(image.bytes, TEMPLATE_REPRESENTATIVE)
     row.representative = units.identify(if representative == 0 { selected } else { representative })?
     row.model_entity = ReferencedDivisionTemplateSpan { start: bytes.len(), len: model.entity.length }
     model.entity.push_onto(mut bytes)?
@@ -493,7 +521,7 @@ priv fn return_mismatch() fails { engine.memory.Refused } { fail engine.memory.R
 /// The key of the group that divisions of this template take their names from.
 priv fn push_names_group(image: TemplateImage, mut row: IconRow, mut bytes: Vec<u8>) needs { engine.memory.Game } {
     let start = bytes.len()
-    let read = try names_group(image.word(TEMPLATE_NAMES_GROUP), mut bytes)
+    let read = try names_group(std.bytes.load_u64_le(image.bytes, TEMPLATE_NAMES_GROUP), mut bytes)
     if read is .Err(refused) {
         bytes.truncate(start)
         row.details_fresh = false

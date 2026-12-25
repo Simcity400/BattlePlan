@@ -43,12 +43,6 @@ pub fn Tree.read(map: u64) -> Option<Tree> needs { Memory } {
     if !Memory.copy(map, mut header[..Tree.HEADER]) { return .None }
     .Some(Tree.of(map, header[..Tree.HEADER]))
 }
-/// The links of the node at `node`, `.None` when it cannot be read.
-pub fn Tree.links_at(tree: Tree, node: u64) -> Option<TreeLinks> needs { Memory } {
-    let bytes: [u8; 32] = [0; 32]
-    if !Memory.copy(node, mut bytes[..TreeLinks.LENGTH]) { return .None }
-    .Some(tree.links(node, bytes[..TreeLinks.LENGTH]))
-}
 
 /// Why a set cannot be walked.
 @derive(Copy, Eq)
@@ -237,15 +231,41 @@ pub fn Chain.read(list: u64) -> Option<Chain> needs { Memory } {
 @derive(Copy, Eq)
 pub struct HashedMap { pub first: u64, pub end: u64, pub count: u64 }
 
-/// Calls `visit` with the address of each node's payload.
-pub fn HashedMap.walk(map: HashedMap, visit: u64 -> () fails E) needs { Memory } fails { SetError, E } {
-    let node = map.first
-    for _ in 0..map.count {
-        if node == map.end { fail .MissingNodes }
+/// Why a chain or a hash map cannot be walked. `ExcessNodes` is also said of links that never come to the end.
+@derive(Copy, Eq)
+pub enum LinkError { NullLink, UnreadableNode, ExcessNodes, MissingNodes }
+
+/// Where the payload of a chain's link begins.
+priv const LINK_PAYLOAD: u64 = 16
+
+/// Calls `visit` with the address of each payload and a copy of its first `length` bytes, in the order of the chain.
+pub fn Chain.walk(chain: Chain, length: u64, visit: (u64, [u8]) -> () fails E) needs { Memory } fails { LinkError, E } {
+    let .Some(first) = engine.memory.read<u64>(chain.head) else { fail .UnreadableNode }
+    walk_links(HashedMap { first, end: chain.head, count: chain.count }, LINK_PAYLOAD, length) { at, bytes => visit(at, bytes)? }?
+}
+/// The same for each node of a hash map.
+pub fn HashedMap.walk(map: HashedMap, length: u64, visit: (u64, [u8]) -> () fails E) needs { Memory } fails { LinkError, E } {
+    walk_links(map, HashedMap.PAYLOAD, length) { at, bytes => visit(at, bytes)? }?
+}
+
+priv fn walk_links(links: HashedMap, payload: u64, length: u64, visit: (u64, [u8]) -> () fails E) needs { Memory } fails { LinkError, E } {
+    let bytes = Vec.zeroed_u8(length)
+    let node = links.first
+    // A node that comes again shows that the links never get to the end, so there are more of them than any count.
+    let earlier = node
+    let next_look: u64 = 1
+    for done in 0..links.count {
+        if node == links.end { fail .MissingNodes }
         if node == 0 { fail .NullLink }
         let .Some(next) = engine.memory.read<u64>(node) else { fail .UnreadableNode }
-        visit(node + HashedMap.PAYLOAD)?
+        if !Memory.copy(node + payload, mut bytes) { fail .UnreadableNode }
+        visit(node + payload, bytes[..])?
         node = next
+        if node == earlier { fail .ExcessNodes }
+        if done + 1 == next_look {
+            earlier = node
+            next_look *= 2
+        }
     }
-    if node != map.end { fail .ExcessNodes }
+    if node != links.end { fail .ExcessNodes }
 }

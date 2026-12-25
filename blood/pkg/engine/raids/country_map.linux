@@ -1,0 +1,46 @@
+/// The map of a country's regions in `map_air_country_region_modifier.blood` as the native Linux game builds it, with the
+/// names of `country_map.blood`: a node knows only the next one. A region is looked for from the first node on, because
+/// nobody has seen yet by which rule that game chooses a bucket, and a country has few regions in its map.
+namespace engine.raids
+
+@derive(Copy, Eq)
+pub struct CountryMap { priv nodes: engine.memory.HashedMap }
+
+pub fn MapAirCountryRegionModifier.country_map(country: u64) -> CountryMap needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let nodes = some(engine.memory.HashedMap.read(area_map_of(country)?), NO_MAP)?
+    if (nodes.count == 0) != (nodes.first == 0) { return refused("air modifier map header invalid")? }
+    CountryMap { nodes }
+}
+
+/// Calls `each` with the address and the number of every region and what the country has there.
+pub fn CountryMap.visit(map: CountryMap, each: (u64, u32, MapAirCountryRegionModifierRegion) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    map.pairs { key, value =>
+        let id = some(engine.world.StrategicRegion.id(key)?, NO_KEY)?
+        if value != 0 { each(key, id, checked_area(value)?)? }
+    }?
+}
+
+/// What the country has over the region at an address, `.None` for nothing.
+pub fn CountryMap.area(map: CountryMap, area: u64) -> Option<MapAirCountryRegionModifierRegion> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_area(area)?
+    let found: Option<u64> = .None
+    map.pairs { key, value =>
+        if key == area {
+            if found.is_some() { return refused("air modifier region key duplicated")? }
+            found = .Some(value)
+        }
+    }?
+    let .Some(value) = found else { return .None }
+    if value == 0 { return .None }
+    .Some(checked_area(value)?)
+}
+
+/// Every region with the object that the map has for it. The object may be none.
+priv fn CountryMap.pairs(map: CountryMap, each: (u64, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    map.nodes.walk(16) { _, node => each(u64_in(node, 0), u64_in(node, 8))? } catch {
+        engine.memory.LinkError.MissingNodes => return refused(ENDED)?
+        engine.memory.LinkError.NullLink => return refused(ENDED)?
+        engine.memory.LinkError.UnreadableNode => return refused(NO_NODE)?
+        engine.memory.LinkError.ExcessNodes => return refused(TOO_LONG)?
+    }
+}

@@ -18,6 +18,8 @@ priv const CountryExperienceStatus.AIR: engine.memory.Field<CountryExperienceSta
 priv const CountryExperienceStatus.AIR_DAILY: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x48 }
 priv const CountryExperienceStatus.ARMIES_FOR_TRAINING: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x50 }
 
+priv const EXPERIENCE_FIELDS: engine.memory.Part = CountryExperienceStatus.TABLE.through(CountryExperienceStatus.ARMIES_FOR_TRAINING.part())
+
 @derive(Copy, Eq, Default)
 pub struct CountryExperienceStatusRow {
     pub country: u32
@@ -44,20 +46,20 @@ pub fn CountryExperienceStatus.walk(game_state: u64, mut output: Vec<CountryExpe
 priv fn read_experience(country: engine.memory.Country, table: u64) -> CountryExperienceStatusRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let status = object<engine.country.Country>(country.pointer).read(engine.country.Country.EXPERIENCE_STATUS) ?? 0
     if status == 0 { return refused("experience status pointer unreadable or null")? }
-    let bytes: [u8; 0x58] = [0; 0x58]
-    fill(status, mut bytes, "experience status scalar block unreadable")?
-    if held(bytes, CountryExperienceStatus.TABLE) != table { return refused("experience status vtable mismatch")? }
-    if held(bytes, CountryExperienceStatus.COUNTRY) != country.pointer { return refused("experience status country mismatch")? }
+    let bytes: [u8; 128] = [0; 128]
+    if !object<CountryExperienceStatus>(status).copy(EXPERIENCE_FIELDS, mut bytes) { return refused("experience status scalar block unreadable")? }
+    if engine.memory.held(bytes, CountryExperienceStatus.TABLE) != table { return refused("experience status vtable mismatch")? }
+    if engine.memory.held(bytes, CountryExperienceStatus.COUNTRY) != country.pointer { return refused("experience status country mismatch")? }
     CountryExperienceStatusRow {
         country: country.id
-        army_raw: held(bytes, CountryExperienceStatus.ARMY)
-        army_daily_raw: held(bytes, CountryExperienceStatus.ARMY_DAILY)
-        army_daily_training_raw: held(bytes, CountryExperienceStatus.ARMY_DAILY_TRAINING)
-        navy_raw: held(bytes, CountryExperienceStatus.NAVY)
-        navy_daily_raw: held(bytes, CountryExperienceStatus.NAVY_DAILY)
-        navy_daily_training_raw: held(bytes, CountryExperienceStatus.NAVY_DAILY_TRAINING)
-        air_raw: held(bytes, CountryExperienceStatus.AIR)
-        air_daily_raw: held(bytes, CountryExperienceStatus.AIR_DAILY)
-        armies_for_training_raw: held(bytes, CountryExperienceStatus.ARMIES_FOR_TRAINING)
+        army_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMY)
+        army_daily_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMY_DAILY)
+        army_daily_training_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMY_DAILY_TRAINING)
+        navy_raw: engine.memory.held(bytes, CountryExperienceStatus.NAVY)
+        navy_daily_raw: engine.memory.held(bytes, CountryExperienceStatus.NAVY_DAILY)
+        navy_daily_training_raw: engine.memory.held(bytes, CountryExperienceStatus.NAVY_DAILY_TRAINING)
+        air_raw: engine.memory.held(bytes, CountryExperienceStatus.AIR)
+        air_daily_raw: engine.memory.held(bytes, CountryExperienceStatus.AIR_DAILY)
+        armies_for_training_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMIES_FOR_TRAINING)
     }
 }

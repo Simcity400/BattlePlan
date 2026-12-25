@@ -47,7 +47,7 @@ priv fn push_settlement(pointer: u64, is_settled: bool, mut id: Option<u64>, mut
     let head: [u8; 16] = [0; 16]
     fill(pointer, mut head, "peace settlement identity unreadable")?
     if exe.sites.at(engine.parts.PeaceConference.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("peace settlement vtable mismatch")? }
-    let reference = held(head, engine.parts.PeaceConference.REFERENCE)
+    let reference = engine.memory.held(head, engine.parts.PeaceConference.REFERENCE)
     if reference == 0 { return refused("peace settlement reference is null")? }
     id = .Some(reference)
     let finalized = object<engine.parts.PeaceConference>(pointer).expect(engine.parts.PeaceConference.FINALIZED, "peace finalized byte unreadable")?
@@ -77,11 +77,11 @@ priv fn element_of(list: engine.memory.List, index: u32) -> u64 needs { engine.m
 /// A country in the map of all demands, and its turns. The head of the map has none.
 @derive(Copy)
 priv struct HistoryNode { links: engine.memory.TreeLinks, country: u32, turns: engine.memory.List }
-priv const HISTORY_COUNTRY_AT: u64 = 0x20
-priv const HISTORY_TURNS_AT: u64 = 0x28
+priv const HISTORY_COUNTRY_AT: u64 = engine.memory.TreeNode.PAYLOAD.offset
+priv const HISTORY_TURNS_AT: u64 = HISTORY_COUNTRY_AT + 8
 
 priv fn read_history(map: engine.memory.Tree, address: u64) -> HistoryNode needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let bytes: [u8; 0x38] = [0; 0x38]
+    let bytes: [u8; 56] = [0; 56]
     fill(address, mut bytes, "peace history node unreadable")?
     let links = map.links(address, bytes)
     if links.mark > 1 { return refused("peace history nil flag invalid")? }
@@ -139,6 +139,8 @@ priv fn history_step(mut steps: u64, expected: u64) fails { engine.memory.Refuse
     if steps > expected * 3 { return refused("peace history cycle")? }
 }
 
+/// Where a turn keeps its demands. Behind its method table stands the country.
+priv const TURN_ACTIONS_AT: u64 = 0x10
 priv fn push_turns(node: HistoryNode, is_settled: bool, mut output: PeaceSettlementOutput) needs { engine.memory.Game } fails { engine.memory.Refused } {
     for turn in 0..node.turns.count {
         let pointer = element_of(node.turns, turn)?
@@ -146,7 +148,7 @@ priv fn push_turns(node: HistoryNode, is_settled: bool, mut output: PeaceSettlem
         fill(pointer, mut head, "peace bidding turn identity unreadable")?
         if exe.sites.at(PEACE_BIDDING_TURN_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("peace bidding turn vtable mismatch")? }
         let country = std.bytes.load_u32_le(head, 8)
-        let actions = need(engine.memory.List.read(pointer.wrapping_add(0x10), 8), "peace bidding action array unreadable or invalid")?
+        let actions = need(engine.memory.List.read(pointer.wrapping_add(TURN_ACTIONS_AT), 8), "peace bidding action array unreadable or invalid")?
         if country != node.country { return refused("peace bidding turn country mismatch")? }
         let _ = checked_to_end(actions, 8)?
         for ordinal in 0..actions.count {

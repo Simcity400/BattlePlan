@@ -36,7 +36,7 @@ pub fn DeploymentStatus.walk_local_subunits(game_state: u64, mut output: LocalSu
 }
 
 /// The first bytes of a definition, its number in the game's list and what it needs.
-priv const CLONE: engine.memory.MovedShape<engine.army.SubUnitDefinition> = engine.memory.MovedShape.new([engine.memory.Part { from: 0, length: 17 }], [
+priv const CLONE: engine.memory.MovedShape<engine.army.SubUnitDefinition> = engine.memory.MovedShape.new([engine.army.SubUnitDefinition.VTABLE_FIELD.through(engine.army.SubUnitDefinition.IS_REAL.part())], [
     engine.army.SubUnitDefinition.DATABASE_INDEX.part()
     engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.span(engine.memory.List.HEADER)
 ])

@@ -39,12 +39,6 @@ priv fn take<Of, T: engine.memory.Raw>(from: engine.memory.Object<Of>, field: en
 priv fn fill(address: u64, mut to: [u8], why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
     if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: why.clone() } }
 }
-/// A field out of a copy of its object's first bytes.
-priv fn held<Of, T: engine.memory.Raw>(bytes: [u8], field: engine.memory.Field<Of, T>) -> T {
-    let word: u64 = 0
-    for i in 0..engine.memory.Raw.width<T>() { word |= bytes[field.offset + i].to_u64() << (i * 8) }
-    engine.memory.Raw.from_word(word)
-}
 
 /// The game's list at an address.
 priv fn list_at(address: u64, more: u64, stride: u64, behind: str, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {

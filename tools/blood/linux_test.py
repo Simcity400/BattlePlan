@@ -81,12 +81,13 @@ class Engine(unittest.TestCase):
                    "priv const KEY: u32 = 0x105", "priv fn word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u64_le(bytes, at) }",
                    "fn read(bytes: [u8], state: u64) {", "    let a = bytes[State.FLAGS.offset]", "    let b = word(bytes, State.OWNER.offset)", "    let c = std.bytes.load_u64_le(bytes, State.FLAGS.offset)",
                    "    let d = Vec.zeroed_u8(FLAGS_END)", "    let e = word(bytes, State.FLAGS.offset)", "    let f = engine.memory.read<u64>(state + State.FLAGS.offset)",
-                   "    let g = engine.memory.read<u64>(state + 0x18) // 0x19", "}")
+                   "    let g = engine.memory.read<u64>(state + 0x18) // 0x19", "}", "priv const GROUP: Group = Group { offset: 0x10, kind: exe.Rva { at: 0x20 } }",
+                   *(f"priv const HEAD_{length}: engine.memory.Part = engine.memory.Part {{ from: 0, length: {length} }}" for length in (16, 32)))
         self.table(("world.State", "0xc8", "0xc8", SEEN))
         lines = self.left()
         self.assertEqual([line.split("\t")[1:] for line in lines if line.startswith("ends")],
                          [[f"world/state.blood:{at}", name] for at, name in [(14, "world.State.FLAGS"), (16, "world.State.FLAGS"), (17, "world.FLAGS_END"), (18, "world.State.FLAGS")]])
-        self.assertEqual([line.split("\t")[1:3] for line in lines if line.startswith("bare")], [["world/state.blood:10", "0x70"], ["world/state.blood:20", "0x18"]])
+        self.assertEqual([line.split("\t")[1:3] for line in lines if line.startswith("bare")], [["world/state.blood:10", "0x70"], ["world/state.blood:20", "0x18"], ["world/state.blood:22", "0x10"], ["world/state.blood:24", "32"]])
 
     def test_numbers_that_fall_are_told_and_refuse_an_ordered_object(self):
         self.state()

@@ -124,7 +124,7 @@ test "parts of both kinds keep their order" {
 }
 
 test "both rows of a moved shape are equally long unless a part grew" {
-    let grown: MovedShape<Wing> = MovedShape.both(Shape.new([Part { from: 0, length: 0x18 }]), Shape.new([Part { from: 0, length: 0x20 }]))
+    let grown: MovedShape<Wing> = MovedShape.ordered([Part { from: 0, length: 0x18 }.grown()])
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x18 }
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x20 }
 }

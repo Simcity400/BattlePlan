@@ -17,13 +17,14 @@ pub struct RouteRow {
 }
 
 /// The bytes of a route that are looked at.
-priv const ROUTE_BYTES: u64 = 0x70
+priv const ROUTE_TABLE: engine.memory.Field<engine.parts.ResourceMap, u64> = engine.memory.Field { offset: 0 }
+priv const ROUTE_FIELDS: engine.memory.Part = ROUTE_TABLE.through(engine.parts.ResourceMap.ROUTE_SEA_REGIONS.span(engine.memory.List.HEADER))
 
 /// Reads the route at an address and pushes its way onto `path`. With `market_game_state` the states at both ends are named
 /// as well.
 pub fn ResourceMap.read_route(key: RouteKey, address: u64, market_game_state: Option<u64>, mut path: Vec<u32>) -> RouteRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes: [u8; 0x70] = [0; 0x70]
-    fill(address, mut bytes, "route unreadable")?
+    let bytes: [u8; 192] = [0; 192]
+    if !the<engine.parts.ResourceMap>(address).copy(ROUTE_FIELDS, mut bytes) { return refuse("route unreadable")? }
     if std.bytes.load_u64_le(bytes, 0) != site(engine.parts.ResourceMap.ROUTE_VTABLE_RVA, NO_MODULE)? { return refuse(ODD_ROUTE)? }
     let kind = bytes[engine.parts.ResourceMap.ROUTE_KIND.offset]
     let row = RouteRow { key, kind, r#from: 0, to: 0, source_state: .None, destination_state: .None, path_start: path.len(), path_len: 0 }

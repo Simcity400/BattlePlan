@@ -41,14 +41,16 @@ pub struct ResourceExchangeRow {
     pub no_resources: u8
 }
 
+priv const EXCHANGE_TABLE: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0 }
+priv const EXCHANGE_FIELDS: engine.memory.Part = EXCHANGE_TABLE.through(ResourceExchange.NO_RESOURCES.part())
 /// A trade that was checked: its bytes, and who sells and buys in it.
 @derive(Copy)
-struct CheckedExchange { bytes: [u8; 0xf0], exporter_resources: u64, exporter: u32, importer: u32, exporter_country: engine.memory.Country }
+struct CheckedExchange { bytes: [u8; 256], exporter_resources: u64, exporter: u32, importer: u32, exporter_country: engine.memory.Country }
 
 /// The trade at an address out of the list of `importer`.
 fn CheckedExchange.read(countries: engine.country.CountryReader, pointer: u64, importer: engine.memory.Country) -> CheckedExchange needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes: [u8; 0xf0] = [0; 0xf0]
-    fill(pointer, mut bytes, "trade exchange unreadable")?
+    let bytes: [u8; 256] = [0; 256]
+    if !the<ResourceExchange>(pointer).copy(EXCHANGE_FIELDS, mut bytes) { return refuse("trade exchange unreadable")? }
     if std.bytes.load_u64_le(bytes, 0) != site(EXCHANGE_VTABLE, NO_MODULE)? { return refuse("trade exchange vtable mismatch")? }
     if bytes[ResourceExchange.REGISTERED.offset] == 0 { return refuse("trade exchange has no registered native handle")? }
     let exporter_resources = live(.Some(word_of(bytes, EXCHANGE_EXPORTER)), "trade exporter resources pointer invalid")?

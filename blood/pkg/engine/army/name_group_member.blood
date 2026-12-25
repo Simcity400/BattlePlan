@@ -200,7 +200,7 @@ pub fn NameGroupMember.member(pointer: u64) -> [u8; 170] needs { engine.memory.G
 }
 
 /// For `engine.memory.gather`: many members are copied together, and `member_in` takes them from the copy.
-pub const NameGroupMember.MEMBER: engine.memory.Shape<NameGroupMember> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 170 }])
+pub const NameGroupMember.MEMBER: engine.memory.Shape<NameGroupMember> = engine.memory.Shape.new([NameGroupMember.VTABLE.through(NameGroupMember.FLAG_B.part())])
 
 pub fn NameGroupMember.member_in(rows: engine.memory.Gathered<NameGroupMember>, row: u64) -> [u8; 170] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(copied) = rows.bytes(row, 0, 170) else { return NameGroupMember.member(rows.object(row).address)? }

@@ -1,7 +1,18 @@
 class	windows	native	evidence
+air.ACTION_SENDER	0x14	0x10	recorder-linux/src/native/game/commands/owners.rs:68
 air.COMBAT_SIDES	0x98	0x78	recorder-linux/src/native/game/commands/owners.rs:81
 air.COMBAT_SIDES	0xa0	0x80	recorder-linux/src/native/game/commands/owners.rs:82
+air.CONVEYOR_TEMPLATE	0x20	0x18	recorder-linux/src/native/game/commands/owners.rs:72
+air.LINE_CONVEYOR	0x38	0x30	recorder-linux/src/native/game/commands/owners.rs:73
+air.NAVAL_GROUP_COUNTRY	0x18	0x18	engine-native-air/src/command_inputs/owners.rs:335
+air.ORGANISATION_COUNTRY	0x120	0x118	recorder-linux/src/native/game/commands/owners.rs:64
+air.POOL_LAND_BASE	0x68	0x68	engine-native-air/src/command_inputs/owners.rs:413
+air.POOL_SHIP	0x60	0x60	engine-native-air/src/command_inputs/owners.rs:412
+air.REFERENCED_COUNTRY	0x18	0x14	recorder-linux/src/native/game/commands/owners.rs:66
+air.REQUEST_IS_MANUAL	0x78	0x6c	recorder-linux/src/native/game/commands/owners.rs:69
+air.TOKEN_COUNTRY	0x1c	0x18	recorder-linux/src/native/game/commands/owners.rs:67
 army.Army	0x2e	0x2a	engine-native/src/carmy.rs:32
+army.Army	0x32c	0x32c	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:12
 army.LandCombat	0x10	0x10	recorder-linux/src/native/game/land/combat.rs:177
 army.LandCombat	0x18	0x18	recorder-linux/src/native/game/land/combat.rs:181
 army.LandCombat	0x28	0x28	recorder-linux/src/native/game/cores/conflicts.rs:21
@@ -12,6 +23,9 @@ army.LandCombat	0x44	0x44	recorder-linux/src/native/game/land/combat.rs:240
 army.LandCombatant	0x18	0x18	recorder-linux/src/native/game/cores/conflicts.rs:26
 army.LandCombatant	0x20	0x20	recorder-linux/src/native/game/land/combat.rs:43
 army.LandCombatant	0xd8	0xd0	engine-native/src/cland_combatant.rs:99
+army.NameGroupMember	0x40	0x40	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:11
+army.NameGroupMember	0x50	0x50	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:168
+army.OrdersGroup	0x3c	0x3c	engine-native-air/src/command_inputs/owners.rs:307
 country.CAPTURED_PROVINCES	0x60	0x68	recorder-linux/src/native/game/diplomacy/overview.rs:23
 country.Country	0x8	0x8	recorder-linux/src/native/game.rs:702
 country.Country	0xc	0xc	recorder-linux/src/native/game.rs:719
@@ -122,6 +136,7 @@ country.RelationSubject	0x8	0x8	engine-resources/src/trade_opinion.rs:310
 country.RelationSubject	0x10	0xc	recorder-linux/src/native/game/intel/operations/trade.rs:51
 country.RelationSubject	0x14	0x10	recorder-linux/src/native/game/intel/operations/trade.rs:52
 deploy.ContentMap	0x8	0x20	recorder-linux/src/native/game/ordered.rs:7
+equipment.Character	0x68	0x60	recorder-linux/src/native/game/commands/owners.rs:65
 equipment.Character	0x98	0x98	recorder-linux/src/native/game/politics/roles.rs:24
 equipment.Character	0xa0	0xb8	recorder-linux/src/native/game/ordered.rs:7
 equipment.Character	0xb0	0xd0	recorder-linux/src/native/game/politics/roles.rs:25
@@ -139,8 +154,6 @@ events.Event	0x118	0x118	engine-decisions/src/border_effect_demand.rs:439
 events.Event	0x368	0x360	engine-decisions/src/border_effect_demand/linux.rs:43
 events.Event	0x41d	0x40d	engine-decisions/src/border_effect_demand/linux.rs:42
 events.EventOption	0x120	0x118	engine-decisions/src/border_effect_demand/linux.rs:45
-intel.GRAPH_EDGES	0x0	-	engine-intelligence/src/network_auxiliary.rs:268
-intel.GRAPH_EDGE_COUNT	0x8	0x10	engine-intelligence/src/network_auxiliary.rs:145
 intel.NetworkGraph	0x10	0x18	engine-intelligence/src/network_auxiliary.rs:150
 intel.NetworkGraph	0x18	0x20	engine-intelligence/src/network_auxiliary.rs:151
 land.ROUTE_MAP	0xf0	0xe8	engine-native-land/src/supply_route.rs:89
@@ -163,8 +176,13 @@ memory.TreeNode	0x19	-	recorder-linux/src/native/game/ordered.rs:36
 memory.TreeNode	0x1c	0x20	recorder-linux/src/native/game/projects.rs:227
 memory.TreeNode	0x20	0x20	recorder-linux/src/native/game/cores/conflicts.rs:7
 naval.StatBlock	0x138	0x130	recorder-linux/src/native/game/naval/missions.rs:41
+parts.Ace	0xe0	0xd0	recorder-linux/src/native/game/commands/owners.rs:71
+parts.AirWing	0x30	0x28	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:20
+parts.AirWing	0x38	0x30	recorder-linux/src/native/game/commands/owners.rs:76
 parts.AirWing	0x5b8	0x5a0	recorder-linux/src/native/game/air.rs:97
+parts.AirWing	0x9c4	0x99c	recorder-linux/src/native/game/commands/owners.rs:75
 parts.BuildingDatabase	0x40	0x40	recorder-linux/src/native/game/commands/owners.rs:129
+parts.BuildingDatabase	0x220	0x220	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:21
 parts.BuildingDatabase	0x3b0	0x3b0	recorder-linux/src/native/game.rs:934
 parts.BuildingTemplate	0x8	0x8	recorder-linux/src/native/game/buildings.rs:72
 parts.BuildingTemplate	0x20	0x18	recorder-linux/src/native/game/commands/owners.rs:15
@@ -208,6 +226,9 @@ parts.ReferenceBucket	0x4	0x4	engine-native/src/creference_registry.rs:468
 parts.ReferenceBucket	0x8	0x8	engine-native/src/creference_registry.rs:478
 parts.ReferenceBucket	0xc	0xc	engine-native/src/creference_registry.rs:478
 parts.ReferenceBucket	0x10	0x10	engine-native/src/creference_registry.rs:479
+parts.StateTemplate	0x148	0x140	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:14
+parts.StateTemplate	0x14c	0x144	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:14
+parts.TheaterGroup	0x18	0x18	engine-native-air/src/command_inputs/owners.rs:321
 production.BesideProvince	0x8	0x8	engine-resources/src/trade_opinion.rs:34
 production.BesideProvince.STRIDE	0x30	0x30	engine-resources/src/trade_opinion.rs:33
 production.BorderCountry	0x8	0x8	engine-resources/src/trade_opinion.rs:20
@@ -298,7 +319,7 @@ world.GameState	0x560	0x558	recorder-linux/src/native/game/feed/registries.rs:16
 world.GameState	0x590	0x588	recorder-linux/src/native/game/naval/history.rs:7
 world.GameState	0x5a8	0x5a0	recorder-linux/src/native/game/naval/history.rs:8
 world.GameState	0x5c0	0x5b8	recorder-linux/src/native/game/naval/results.rs:15
-world.GameState	0x5e0	-	recorder-linux/src/native/game/naval/results.rs:157
+world.GameState	0x5d8	0x5d0	recorder-linux/src/native/game/naval/results.rs:16
 world.GameState	0x640	0x630	recorder-linux/src/native/game/land.rs:81
 world.GameState	0x688	0x678	recorder-linux/src/native/game/weather.rs:26
 world.GameState	0x690	0x680	recorder-linux/src/native/game/air.rs:64
@@ -313,7 +334,6 @@ world.GameState	0x880	0x870	recorder-linux/src/native/game/combat_log.rs:20
 world.GameState	0x980	0x960	recorder-linux/src/native/game/scripts.rs:15
 world.GameState	0x988	0x968	recorder-linux/src/native/game/appearance.rs:31
 world.GameState	0x9a0	0x980	recorder-linux/src/native/game/air/rosters.rs:21
-world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE	0x5e8	0x5e8	recorder-linux/src/native/game/naval/results.rs:159
 world.Province	0x38	0x38	recorder-linux/src/native/game.rs:1196
 world.Province	0x40	0x40	recorder-linux/src/native/game.rs:1168
 world.Province	0xa4	0xa4	recorder-linux/src/native/game.rs:1123
@@ -359,6 +379,7 @@ world.State	0x1a4	0x1a4	recorder-linux/src/native/game.rs:1087
 world.State	0x1b4	0x1b4	recorder-linux/src/native/game/supply/logistics/inputs.rs:222
 world.State	0x1b8	0x1b8	recorder-linux/src/native/game/supply/logistics/resources.rs:245
 world.State	0x268	0x268	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:60
+world.State	0x278	0x278	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:60
 world.State	0x540	0x520	recorder-linux/src/native/game/scripts.rs:17
 world.State	0x558	0x538	recorder-linux/src/native/game/supply/logistics.rs:16
 world.State	0x788	0x738	recorder-linux/src/native/game/supply/logistics/resources.rs:21
@@ -374,7 +395,9 @@ world.State	0x898	0x848	recorder-linux/src/native/game.rs:95
 world.State	0x8a0	0x858	recorder-linux/src/native/game/cores/conflicts.rs:5
 world.State	0x8a8	0x878	recorder-linux/src/native/game/cores/conflicts.rs:40
 world.State	0x8d0	0x898	recorder-linux/src/native/game/supply/logistics.rs:15
+world.StrategicAir	0x88	0x88	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:13
 world.StrategicRegion	0x58	0x48	recorder-linux/src/native/game/feed.rs:39
+world.Theatre	0x48	0x48	engine-native-air/src/command_inputs/owners.rs:308
 object	parts.Country	country.Country
 object	country.DiplomacyStatus	parts.DiplomacyStatus
 object	world.StrategicRegion.TEMPLATE_	world.StrategicRegionTemplate

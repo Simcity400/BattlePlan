@@ -30,13 +30,16 @@ pub fn RaidEquipment.walk(game_state: u64, mut rows: Vec<RaidEquipmentRow>, mut 
     each_raid(game_state) { hour, raid => if RaidEquipment.recorded(raid, hour) { rows.push(equipment_row(raid, mut arenas)?) } }?
 }
 
+/// Both lists of a pool.
+priv const POOL_LISTS: engine.memory.Part = engine.equipment.EquipmentVariantPool.ALLOCATIONS.through(engine.equipment.EquipmentVariantPool.ITEMS.span(engine.memory.List.HEADER))
+
 priv fn equipment_row(live: RaidSpeedInputsRaid, mut arenas: RaidEquipmentArenas) -> RaidEquipmentRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let kind_table = site(engine.equipment.EquipmentType.VTABLE_RVA, "module address overflow")?
     let raid: engine.memory.Object<RaidInstance> = engine.memory.Object { address: live.pointer }
-    let pool = raid.address_of(RaidInstance.EQUIPMENT)
-    let headers: [u8; 0x28] = [0; 0x28]
+    let pool: engine.memory.Object<engine.equipment.EquipmentVariantPool> = engine.memory.Object { address: raid.address_of(RaidInstance.EQUIPMENT) }
+    let headers: [u8; 64] = [0; 64]
     let first = engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset
-    if !engine.memory.read_bytes(pool.wrapping_add(first), mut headers) { return refused("raid pool headers unreadable")? }
+    if !pool.copy(POOL_LISTS, mut headers) { return refused("raid pool headers unreadable")? }
     let items = need(engine.memory.List.from_header(headers[engine.equipment.EquipmentVariantPool.ITEMS.offset - first..], engine.equipment.EquipmentEntry.STRIDE), "raid pool header invalid")?
     let totals = need(engine.memory.List.from_header(headers[..engine.memory.List.HEADER], engine.equipment.AllocationEquipmentRow.STRIDE), "raid pool archetype header invalid")?
     let nukes: i32 = field(raid, RaidInstance.NUKES, "raid nuke count unreadable")?

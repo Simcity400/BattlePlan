@@ -108,6 +108,7 @@ own	engine.memory.TreeLinks.LENGTH	how much of a node `Tree.links` wants; Rust w
 own	engine.memory.Tree.COUNT_AT	where a map keeps its count; Rust writes the 8 into its readers
 own	engine.memory.STRING	the reasons of `read_text`; the answers of the text cases hold them
 own	engine.memory.Chain.HEADER	how much of a chain `Chain.of` wants; Rust reads both words alone
+own	engine.memory.LINK_PAYLOAD	where a link of a chain holds its payload; Rust writes the 0x10 into its readers
 own	engine.memory.HashedMap.PAYLOAD	where a node of a hash map holds its pair; Rust writes the 0x10 into its readers
 own	engine.memory.TreeNode.SMALL_PAYLOAD	Rust writes the 0x1c into its readers
 engine.country.ALL_GOALS	List	engine-native/src/cwar_relation/goals/inventory.rs	array(m, diplomacy, SERIALIZABLE_GOALS, 8)?
