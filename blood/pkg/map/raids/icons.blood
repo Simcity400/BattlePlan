@@ -1,0 +1,137 @@
+/// The raids of an hour as the map shows them: icons, arrows, and the plane or ship on its way
+/// (crates/viewer-raids/src/map/raids/mod.rs, crates/viewer-raids/src/map/raid_arrows.rs).
+///
+/// M13's layer `Scripts` holds them. What was recorded needs `RaidMemory`, what is only offered needs `RaidOffers`; neither waits for the other.
+/// In the Rust app the icons of recorded raids come only when every offer is worked out.
+namespace map.raids
+
+/// What an icon stands for, and what its card tells.
+@derive(Copy, Eq)
+pub enum RaidSubject {
+    /// A recorded raid, by its key. `is_incoming`: it is aimed at the country that looks.
+    Raid { id: u32, reference_type: u32, is_incoming: bool }
+    /// A place in `RaidOffers.provinces` of the offers that the icons were made with.
+    Offer(u32)
+}
+
+@derive(Copy, Eq)
+pub struct RaidIcon {
+    /// The province that the raids were gathered by. Icons are told apart by it.
+    pub group: u32
+    /// The province that it stands over.
+    pub province: u32
+    /// The picture of its frame as the game counts them: 0 an offer, 2 one's own raid, 4 one that is aimed at us, and one more when it is over.
+    pub frame: u32
+    pub is_enabled: bool
+    /// The sign in it: a place in `Raids.glyphs`.
+    pub glyph: u32
+    /// Several raids are offered there.
+    pub has_plus: bool
+    pub subject: RaidSubject
+}
+
+/// A raid whose unit is under way.
+@derive(Copy)
+pub struct RaidFlight {
+    /// Its arrow: a place in `RaidIcons.ribbons.rows`.
+    pub ribbon: u32
+    pub flight: map.view.ribbons.Flight
+    /// What flies, for `Stock.missing`.
+    pub entity: map.units.EntityId
+    /// A place in `Raids.catalog.types`.
+    pub kind: u32
+    pub scale: f32
+    pub seed: u32
+}
+
+/// How many there are of each, and what is missing, for the report (Rust: `RaidReport`, `RaidArrowReport`).
+@derive(Copy, Eq, Default)
+pub struct RaidCounts {
+    pub own: u32
+    pub incoming: u32
+    pub offers: u32
+    /// Offers that are drawn grey because nobody can tell whether they could be launched.
+    pub unverified: u32
+    pub withheld: u32
+    pub unanchored: u32
+    pub unresolved: u32
+    pub wrapped: u32
+    pub missing_glyphs: u32
+    pub unknown_glyphs: u32
+    /// Own raids whose category is closed to the country: the game shows neither icon nor arrow. The Rust app counts only the arrows.
+    pub filtered: u32
+    pub arrows: u32
+    pub empty_arrows: u32
+    pub units_missing: u32
+}
+
+pub struct RaidIcons {
+    /// By `group`, rising.
+    pub icons: Vec<RaidIcon>
+    /// The arrows of the viewing country's raids that are not over, for `BandsView`. `Ribbon.lift` says which of them fly.
+    pub ribbons: map.view.ribbons.Ribbons
+    pub flights: Vec<RaidFlight>
+    pub counts: RaidCounts
+    /// Whether something is not told yet: the offers of this hour, or what `RaidMemory` has to say of a recorded raid. The report says which.
+    pub waits: bool
+    /// By reason how often something could not be told.
+    pub reasons: std.BTreeMap<str, u64>
+}
+
+pub fn RaidIcons.nothing() -> RaidIcons {
+    RaidIcons { icons: [], ribbons: map.view.ribbons.Ribbons {}, flights: [], counts: RaidCounts.default(), waits: false, reasons: std.BTreeMap.new() }
+}
+
+/// Adds the columns that `build` reads, `map.units.PLANE_CHOICE_READS` among them. Offers read theirs by themselves.
+pub fn RaidIcons.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Works the hour out from the start. It asks who looks, the map mode and the graphics, and not for the camera. What a single raid lacks costs
+/// that raid and is counted. An hour whose raids are not all recorded has none, with the reason.
+///
+/// A frame: one look at every raid of the hour, at most some dozen, and nothing else at an hour without any: under 5 us. With raids 50 us of
+/// one thread, limit 0.2 ms. It asks no script and searches no way. No memory once the lists have grown.
+pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The plane or ship of flight `at` when `tick` of the hour has passed, 0 in a drag. None for an arrow without a way. Once a picture for each
+/// flight, under 2 us, no memory.
+///
+/// ```blood
+/// for at in 0..made.flights.len() {
+///     if made.figure(at, raids, basis.heights(), rules, tick) is .Some(figure) && map.units.raid_figure(stock, figure) is .Some(placed) { crowd.push(placed) }
+/// }
+/// ```
+/// `rules` are `given.world.arrows()?.raids`.
+pub fn RaidIcons.figure(made: RaidIcons, at: u64, raids: Raids, heights: map.base.HeightField, rules: content.raids.RaidGraphicsDefines, tick: f32) -> Option<map.units.RaidFigure> from { raids } needs { sys.maths.C } { sys.missing() }
+
+/// Why the raid mode shows no icon although nothing is wrong, for the mode's button and its row in the list.
+@derive(Copy, Eq)
+pub enum RaidQuiet { NoRaids, TooFar, TooNear }
+
+/// None while something is not told yet, and where icons are in reach. `height` is none for a free camera, `reach` the least and the greatest
+/// height at which the raid mode shows icons. Under 10 ns.
+///
+/// ```blood
+/// let reach = [basis.camera.raid_icons[0], basis.camera.raid_icons_raid_mode]
+/// if made.quiet(.Some(camera.height), reach) is .Some(quiet) { hint = quiet.words() }
+/// ```
+pub fn RaidIcons.quiet(made: RaidIcons, height: Option<f32>, reach: [f32; 2]) -> Option<RaidQuiet> {
+    if made.waits || !made.reasons.is_empty() { return .None }
+    if made.icons.is_empty() { return .Some(.NoRaids) }
+    let .Some(own) = height else { return .None }
+    if own > reach[1] { return .Some(.TooFar) }
+    if own < reach[0] { return .Some(.TooNear) }
+    .None
+}
+
+/// In the app's words.
+pub fn RaidQuiet.words(quiet: RaidQuiet) -> str {
+    match quiet {
+        .NoRaids => "No raids are under way"
+        .TooFar => "Zoom in to see raids"
+        .TooNear => "Zoom out to see raids"
+    }
+}
+
+/// What the report of the map says about raids. `Notes.first` are the lines about arrows and units, which M13 writes itself today. Never in a
+/// frame.
+pub fn RaidIcons.notes(made: RaidIcons, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

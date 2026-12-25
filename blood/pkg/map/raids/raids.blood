@@ -1,13 +1,37 @@
-/// Raids, their icons and windows, and the icons of operatives. Unit M22 writes it.
+/// Raids, their icons, arrows and windows, and the icons of intelligence (crates/viewer-raids).
+///
+/// Who asks what:
+/// - the still map: `Raids` (the part), `want_sprites`;
+/// - beside the pictures: `RaidMemory` once a line, `OfferRoom.work` once for an hour that stands;
+/// - the layers: `RaidIcons.build` in `Scripts`, `IntelIcons.build` in `IntelIcons`;
+/// - a picture: `RaidWindows.present`, `IntelWindows.present`, `RaidIcons.figure`, and `RaidIcons.ribbons` for `BandsView`;
+/// - the pointer: `RaidHit.click`, `RaidAsk.make`, `RaidDetails.make`.
 namespace map.raids
 
-/// What it holds of the game's files, and on the card.
-pub struct Raids {}
+/// What the game's files say of raids and operations. It holds nothing on the card. A part that cannot be read costs only what needs it, with
+/// its reason among the notes.
+pub struct Raids {
+    pub catalog: content.raids.Catalog
+    /// The names of all signs that an icon of a raid may show and the interface declares; `RaidIcon.glyph` is a place in it.
+    pub glyphs: Vec<str>
+    pub operations: Result<content.military.intelligence.Intelligence, str>
+    pub phases: Result<content.military.intelligence.OperationPhases, str>
+}
 
+/// Reads the files of raids, of operations and their phases, and the numbers of the rules. What the basis and `UnitRules` have already (buildings,
+/// equipment, provinces of states, the graph of ways) is not read again. Never in a frame.
 pub fn Raids.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Raids needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// It draws with the interface's shaders and the arrows', and has none of its own.
 pub fn Raids.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-/// Gives back what it holds on the card.
-pub fn Raids.release(part: Raids) needs { wgpu.Gpu } { sys.missing() }
+pub fn Raids.release(part: Raids) needs { wgpu.Gpu } {}
+
+/// Adds the sprites that the windows of raids and of intelligence set by name: the signs of raids, their frame, the icons of operations and of
+/// their phases, and the operative nobody knows (Rust: `RaidAssets::gui_assets`, `IntelAssets::gui_assets`). For M12's list of what the first
+/// picture wants. It reads the files of raids and operations: once at the load, never in a frame.
+///
+/// ```blood
+/// map.raids.want_sprites(basis, layers, mut out)?        // in wanted_at_first
+/// ```
+pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } { sys.missing() }

@@ -1,0 +1,27 @@
+/// What a picture asks about raids and only scripts or a search of ways can tell, over all hours of a line. A recording has few raids, so it
+/// is worked out once beside the pictures, and a picture looks it up: raids that were recorded are then exact in every picture, also in a drag.
+///
+/// Three questions: whether the category of a raid is open to the country that raids (`category_admits`), whether the scripts would let a
+/// prepared raid start (`launch_triggers`), and along which provinces a raid on land or by ship goes (`raid_route`).
+namespace map.raids
+
+pub struct RaidMemory {
+    /// Goes up whenever more hours are known. `RaidIcons` are built anew then.
+    pub version: u64
+}
+
+/// Nothing is known yet. `RaidIcons.waits` says so where it matters.
+pub fn RaidMemory.nothing() -> RaidMemory { RaidMemory { version: 0 } }
+
+/// Works it out for every raid of the line. Once for each line that is shown, beside the pictures: scripts are asked only at hours in which a
+/// table changed that they read, as with `map.reads.moves.StraitVerdicts`. 0 in a frame.
+///
+/// ```blood
+/// let memory = map.raids.RaidMemory.read(on, kept, line, world, facts)
+/// // when the recording has grown, or another line is shown
+/// memory.follow(on, kept, line, world, facts)
+/// ```
+pub fn RaidMemory.read(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, world: map.world.World, facts: script.triggers.Facts) -> RaidMemory needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } { sys.missing() }
+
+/// Takes in the hours of the line that are not known yet. Fails, and stays as it was, while the still part of raids is not there. 0 in a frame.
+pub fn RaidMemory.follow(mut memory: RaidMemory, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, world: map.world.World, facts: script.triggers.Facts) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } { sys.missing() }

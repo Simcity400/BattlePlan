@@ -1,0 +1,66 @@
+/// The raids that a country could start: which targets are offered to it, with which kinds of raid, and whether one of them could be launched
+/// (crates/viewer-raids/src/map/raids/offers.rs, cycle.rs, launch.rs, paths.rs).
+///
+/// They ask scripts for every target and search ways from every base, which takes from milliseconds to seconds. So they are made on the thread
+/// that read the scripts' world of an hour, and never in a picture. The rule for a picture made from nothing: **all targets are worked out for
+/// the shown hour, or no offer is shown.** The Rust app works out some targets an hour and shows the others as they were last.
+namespace map.raids
+
+/// A place that a raid may strike, and with which kinds: places in `Raids.catalog.types`.
+@derive(Eq)
+pub struct OfferTarget { pub scope: record.tables.domains.projects.RaidScope, pub kinds: Vec<u32> }
+
+/// Whether an offer could be launched now.
+@derive(Copy, Eq)
+pub enum Launchable {
+    Yes
+    No
+    /// The recording does not tell. It is drawn grey and counted.
+    Unknown
+}
+
+/// All offers of one province. The game shows them as one icon.
+@derive(Copy, Eq)
+pub struct ProvinceOffer {
+    pub province: u32
+    /// Its targets: a stretch of `RaidOffers.targets`.
+    pub targets: map.gui.files.Span
+    pub launchable: Launchable
+    /// Nobody can tell which offers there are. Then none is drawn, and it is counted.
+    pub is_withheld: bool
+}
+
+/// The offers for one country at one hour.
+pub struct RaidOffers {
+    /// Another number for every answer of an `OfferRoom`.
+    pub version: u64
+    /// Which hour and country they are for. None before the first answer.
+    pub at: Option<record.file.RunHour>
+    pub country: u32
+    /// By province, rising.
+    pub provinces: Vec<ProvinceOffer>
+    pub targets: Vec<OfferTarget>
+    /// Targets whose province nobody knows.
+    pub unresolved: u64
+    /// Why there are no offers at all, and what is missing for some, by reason.
+    pub withheld: Vec<str>
+    pub reasons: std.BTreeMap<str, u64>
+}
+
+pub fn RaidOffers.nothing() -> RaidOffers {
+    RaidOffers { version: 0, at: .None, country: 0, provinces: [], targets: [], unresolved: 0, withheld: [], reasons: std.BTreeMap.new() }
+}
+
+/// What stays from hour to hour with the thread that works offers out: how far it is between provinces, which never changes, and the answers
+/// for targets whose inputs are the same.
+pub struct OfferRoom {}
+pub fn OfferRoom.new() -> OfferRoom { OfferRoom {} }
+
+/// Works out every offer for a country at the hour of `scripts`. None when `stop` was asked before it was done: nobody gets half of them.
+/// Which columns it reads it knows by itself. 0 in a frame.
+///
+/// ```blood
+/// // on the thread that has just read the scripts' world for the hour that stands
+/// if room.work(on, kept, at, world, scripts, ours, stop) is .Some(offers) { hand_over(move offers) }
+/// ```
+pub fn OfferRoom.work(mut room: OfferRoom, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, world: map.world.World, scripts: script.triggers.Given, country: u32, stop: content.layers.Stop) -> Option<RaidOffers> needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }

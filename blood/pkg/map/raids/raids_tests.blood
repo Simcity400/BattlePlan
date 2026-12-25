@@ -1,0 +1,36 @@
+namespace map.raids
+
+priv fn offer_at(from: u32, to: u32) -> ProvinceOffer { ProvinceOffer { province: 9, targets: map.gui.files.Span { from, to }, launchable: .Unknown, is_withheld: false } }
+
+test "the targets of an offer, and none for a place of older offers" {
+    let offers = RaidOffers.nothing()
+    let scope = record.tables.domains.projects.RaidScope { province: 9, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None }
+    for kind in 0u32..3 { offers.targets.push(OfferTarget { scope, kinds: [kind] }) }
+    offers.provinces.push(offer_at(0, 1))
+    offers.provinces.push(offer_at(1, 3))
+    assert offers.targets_of(1).len() == 2
+    assert offers.targets_of(1)[0].kinds == [1]
+    assert offers.targets_of(2).is_empty()
+}
+
+test "a click opens the list of an offer and closes it again" {
+    let hit = RaidHit { part: .Icon(.Offer(4)), province: 9, rect: [0.0f32, 0.0f32, 10.0f32, 10.0f32], layer: 1, is_supported: true }
+    assert hit.click(.None) == .Open(4)
+    assert hit.click(.Some(8)) == .Open(4)
+    assert hit.click(.Some(9)) == .Close
+    assert RaidHit { part: .Panel, ..hit }.click(.Some(9)) == .Close
+    assert RaidHit { part: .Icon(.Raid { id: 1, reference_type: 2, is_incoming: false }), ..hit }.click(.None) == .Nothing
+}
+
+test "an hour without raids says so only when nothing is still to be told" {
+    let made = RaidIcons.nothing()
+    let reach: [f32; 2] = [10.0f32, 1600.0f32]
+    assert made.quiet(.None, reach) == .Some(.NoRaids)
+    made.icons.push(RaidIcon { group: 9, province: 9, frame: 2, is_enabled: true, glyph: 0, has_plus: false, subject: .Raid { id: 1, reference_type: 2, is_incoming: false } })
+    assert made.quiet(.None, reach) == .None
+    assert made.quiet(.Some(1600.0f32), reach) == .None
+    assert made.quiet(.Some(1601.0f32), reach) == .Some(.TooFar)
+    assert made.quiet(.Some(9.0f32), reach) == .Some(.TooNear)
+    made.waits = true
+    assert made.quiet(.Some(9.0f32), reach) == .None
+}

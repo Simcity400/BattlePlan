@@ -1,0 +1,54 @@
+/// The icons of the map mode of operatives: over each state the shields of agencies, our operatives, operations, and operations that are offered
+/// (crates/viewer-raids/src/map/intel_icons/{mod,build,values}.rs).
+namespace map.raids
+
+/// What an entry of an icon stands for, and what its card tells.
+@derive(Copy, Eq)
+pub enum IntelSubject {
+    /// The agency of a country, by slot.
+    Shield(u32)
+    /// `country` is the number that the recording has.
+    Operative { country: u32, id: u64 }
+    Operation(u64)
+    /// By the token of the operation and the number of the country.
+    Offer { definition: u32, country: u32 }
+    /// More operations than the game shows.
+    More
+}
+
+/// A state with something to tell: a window with a list of entries.
+@derive(Copy, Eq)
+pub struct IntelState {
+    pub state: u32
+    /// The province with the most victory points, whose label's place it takes. None where the state has none: then it stands at `centre`.
+    pub province: Option<u32>
+    pub centre: [f32; 3]
+    /// Its entries in the game's order: a stretch of `IntelIcons.entries`.
+    pub entries: map.gui.files.Span
+}
+
+/// What the windows of the icons read of an hour.
+pub struct IntelIcons {
+    /// By state, rising.
+    pub states: Vec<IntelState>
+    pub entries: Vec<IntelSubject>
+    /// Always false: an icon is made of recorded rows alone. Only the card of an offer asks scripts, when the pointer rests on it. The field
+    /// stands here because settled-map.md names it for both kinds of icons.
+    pub waits: bool
+    pub reasons: std.BTreeMap<str, u64>
+}
+
+pub fn IntelIcons.nothing() -> IntelIcons { IntelIcons { states: [], entries: [], waits: false, reasons: std.BTreeMap.new() } }
+
+/// Adds the columns that `build` reads: those of `intel_icons::TABLES` that no card alone needs.
+pub fn IntelIcons.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Works the hour out from the start. It asks who looks, and nothing of the camera. What a single entry lacks costs that part of it and is
+/// counted.
+///
+/// A frame: nothing in another map mode. In that of operatives one look at the operatives, networks and operations of the hour and one search
+/// for each entry. Limit 0.3 ms of one thread for 50 states. No memory once the lists have grown, but for a text whose number changed.
+pub fn IntelIcons.build(mut out: IntelIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What the report of the map says about them, each line with "Operatives map icons: " before it. Never in a frame.
+pub fn IntelIcons.notes(made: IntelIcons, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
