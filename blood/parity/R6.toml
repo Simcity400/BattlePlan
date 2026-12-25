@@ -1,0 +1,124 @@
+unit = "R6"
+folders = ["pkg/record/journal", "pkg/record/frame", "pkg/record/spool", "pkg/record/spool/commands", "pkg/record/session", "pkg/sys/opened"]
+places = "TREE is a worktree of the Rust app at the reference commit, BIN gets the programs, ROOM is an empty folder, RECORDING a recording of the reference inputs"
+rust = ["python blood/parity/R6/reference.py TREE BIN", "r6_spool.exe hours RECORDING ROOM SEED HOURS", "r6_spool.exe hours RECORDING ROOM SEED HOURS map", "r6_spool.exe damaged ROOM SEED COUNT", "r6_spool.exe resealed ROOM SEED COUNT", "r6_spool.exe reordered ROOM SEED COUNT", "r6_session.exe spool ROOM/rust ROOM.told", "r6_session.exe told RECORDING NAME.told", "r6_session.exe damaged RECORDING ROOM SEED COUNT", "r6_session.exe commands ROOM SEED COUNT", "r6_session.exe orders RECORDING ROOM", "r6_session.exe history ROOM SEED COUNT", "r6_session.exe facts RECORDING FACTS OUT", "r6_session.exe shapes OUT"]
+build = "python tools/blood.py build parity_r6.main -o BIN/r6.exe"
+blood = ["r6.exe hours ROOM", "r6.exe damaged ROOM", "r6.exe resealed ROOM", "r6.exe reordered ROOM", "r6.exe spool ROOM/rust ROOM.told", "r6.exe told RECORDING NAME.told", "r6.exe damaged-files RECORDING ROOM", "r6.exe orders ROOM", "r6.exe history ROOM", "r6.exe facts RECORDING FACTS OUT", "r6.exe shapes OUT"]
+inputs = "kept recordings, told again as a collector hands its hours over, with tables that nobody read, and records and commands that the Rust side makes up from a seed"
+cost = """Ours beside Rust's, both in turn on one machine, thread time, middle of four or five rounds, then the smallest and largest pair
+(ours:Rust). On Boat under Wine 9, a machine that others used as well, where the clock counts in steps of 10 ms.
+    an ordinary hour, given to journal and spool, without the files    main7 370:630 ms (0.37 to 0.63) for 48 hours, long8 310:450 (0.58 to
+        0.92) for 19, fixture8 625:825 (0.65 to 0.93) for 29, uk8 630:825 (0.62 to 0.82) for 19: 8 to 33 ms an hour on this loaded machine
+    the first hour of a run, every row new    long8 320:300 (0.76 to 1.24), uk8 740:775 (0.87 to 0.99), fixture8 680:740 (0.70 to 1.06)
+On Windows itself, twenty times in one process:
+    counting players' commands, thread time, six rounds    long8 (68,783 records) 21.9:24.2 ms (0.84 to 1.11), uk8 (30,527) 13.3:14.8 (0.80
+        to 0.95)
+    reading a spool after a stop, by the clock, five rounds, Rust on many threads and ours on one    fixture8 30.2:34.0 ms (0.81 to 1.01),
+        main7 2.7:1.9 (1.23 to 1.52), so slower by 0.8 ms
+    reading a journal, by the clock, five rounds    main7, ordinary hours, 1.33:1.45 ms (0.71 to 1.01); fixture8, one first hour of 22 MB,
+        14.4:11.6 (1.10 to 1.41), so slower by 3 ms, once a run
+Not ten times: an hour is one comparison of every told row with its columns (63 of 100 parts; 42,900 rows in an hour of fixture8, of which
+36,200 come in tables that are told whole) and the writing of what changed (24 of 100). It is made once for the
+frame, the sections and the columns, makes no cell of a value that stayed, and bytes only of nested values. What is told as unchanged costs
+nothing, so the more the units tell in part, the less an hour takes. Nobody waits for any of this: it runs on the collector's writing thread
+and in the recorder"""
+
+[[case]]
+kind = "bytes"
+part = "hours"
+what = "hours: every table of every hour of a recording handed over whole, as unchanged, in part, with columns left out, truncated or unavailable, with restarts and branches; some tables in the spool and others left out of it. Rust gets the same in all its ways: equal, slices by owners, ranges and keys, rows replaced, a column filled, with rows kept or not. Every byte of every journal and spool file. With `map` the same as a collector does that records for the map alone, whose units say something of the other tables all the same"
+
+[[case]]
+kind = "text"
+part = "damaged"
+what = "damaged: these files cut off anywhere or with a wrong byte: what is still told of them, record by record, how much is good and why the rest is not"
+
+[[case]]
+kind = "text"
+part = "resealed"
+what = "resealed: a wrong byte in a record of the spool whose sum is right, so that only the reading of what stands in it can tell; every table of every frame, its rows and why it is unavailable, the times, and the fuel demands put together"
+
+[[case]]
+kind = "text"
+part = "reordered"
+what = "reordered: spools whose records are lost, stand there twice or in another order: also what stands behind the collector's last word: which are taken, why the rest is not, and every table of every frame"
+
+[[case]]
+kind = "text"
+part = "spool"
+what = "spool: the campaign's history that a spool tells, and with which tracker a recorder goes on in each of its sessions, in a new one and in one that contradicts it"
+
+[[case]]
+kind = "text"
+part = "told"
+what = "told: newest and saved revision, whether somebody still records into it, campaign, identity, records, spans, warnings, losses, cursors, history and trackers of kept recordings; the recorder's entry read and written again byte for byte; the file of game facts"
+
+[[case]]
+kind = "text"
+part = "damaged files"
+what = "damaged-files: the same of recordings that were cut off or have a wrong byte"
+
+[[case]]
+kind = "text"
+part = "orders"
+what = "orders: players' commands counted by branch and along a line of history, made up from a seed with lost packets, gaps, unknown kinds and players, and those of kept recordings: summaries, changes of the clock, players who joined, how long hours took, counts of stretches of hours"
+
+[[case]]
+kind = "text"
+part = "history"
+what = "history: made-up records, right and contradicting: which are refused, taken out with a warning or kept, and the history they tell"
+
+[[case]]
+kind = "text"
+part = "shapes"
+what = "shapes: the name of every table, its columns and their kinds, whether it is a log and whether it keeps its last whole reading, as the recorder's store is told"
+
+[[case]]
+kind = "answers"
+part = "opened"
+rust = ["python blood/parity/R6/opened.py r6_session.exe r6.exe ROOM RECORDING"]
+what = "opened.py, on Windows itself: a program of the Rust app and one of ours at the same recording, in every order: only one writes, readers go on, a file that is renamed, moved or deleted meanwhile is found or given up, and both say of a file whether it is still recorded into"
+
+[[allowed]]
+what = "JournalWriter.finish cuts off what a write that failed left behind the last whole record. Rust leaves it there, behind the record that ends the capture, where nobody reads it"
+approved = true
+
+[[allowed]]
+what = "A journal segment whose first bytes are zeros, as a power cut leaves a file whose length reached the disk before its bytes, holds nothing and is told as damage, so everything before it is kept. Rust refuses to read the journal there"
+approved = true
+
+[[allowed]]
+what = "A table that is told as unchanged or in part since another hour than the run holds, or that has a row which can't be recorded, is unavailable for that hour, by name, and the rest of the hour is written. Rust refuses the whole hour in the first case. Its collector doesn't do it"
+approved = true
+
+[[allowed]]
+what = "The packing's line `Packing escalation: ..` and its gate are not there. In the Rust app nothing sets the time after which it would be printed, nor the gate, so neither ever happens"
+approved = true
+
+[[allowed]]
+what = "Who waits for the disk's share while the game runs goes on at once when the game ends or the recorder falls behind. Rust looks every 5 ms"
+approved = true
+
+[[allowed]]
+what = "Of two actions on the clock of one kind at the same tick ours names the first as the one who changed it, Rust the one that its search meets first"
+approved = true
+
+[[allowed]]
+what = "A record of the spool with several faults can be refused in other words, because R1's and R2's readers look at a nested cell in another order than Rust. What is refused, and where, is the same, and the comparison lists the words: 11 of 382,111 lines about 7,960 records whose sum was made right after a byte was changed"
+approved = true
+
+[[allowed]]
+what = "No thread of the packing is lowered, neither on Windows nor on Linux (the lead's decision of 25 December, 08:29, point 5), so the log's line `Recorder worker priority transition failed: ..` is not there either. Beside the game one thread packs, at the disk's 32 MiB a second, as in Rust"
+approved = true
+
+[[allowed]]
+what = "A reader that reads along believes only bytes it read just now when it says that the next record is not whole. Rust keeps what it read before: where a record was refused by a full disk and the next one written over it, it never gets past that place and tells damage when the game ends. That can happen to the record that ends the capture, and then the reason of the stop is lost"
+approved = false
+
+[[allowed]]
+what = "The journal makes its next segment before the record that says it follows, and a call that failed has changed nothing that counts, so the capture can go on or be ended whatever failed. Rust writes the record first: when the disk has no room for the new file, the reader waits for it and never sees how the capture ended. The files are the same. Therefore a later segment without a record is no damage; Rust says it is"
+approved = false
+
+[[allowed]]
+what = "A told cell that was not read is refused only in a column that the row tells. In one that the row leaves out it means nothing; Rust refuses the row. Its collector doesn't do it"
+approved = false

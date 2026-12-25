@@ -1,0 +1,298 @@
+/// What the names of ideas rest on, all through a run: whose words name an idea, and what the recording has of an advisor. `idea_names.blood`
+/// makes names of it.
+///
+/// A name follows from texts and numbers of the recording and from the game's files. The finding has the first, each combination once, and
+/// says from when on which counts. It asks nothing of the game's files.
+namespace facts.politics
+
+/// Everything of the recording that a name rests on. Each is a place in `IdeaNamings.texts`; `country` and what follows it: the country in
+/// whose words it is named, nothing where no country of the app holds it. `refused`: why its look is not known.
+@derive(Copy, Eq, Hash, record.rows.Value)
+pub struct NameLook {
+    pub token: u32, pub seat: Option<u32>, pub own: Option<u32>, pub literal: Option<u32>, pub no_characters: Option<u32>, pub no_words: Option<u32>
+    pub country: Option<u32>, pub slot: u32, pub refused: Option<u32>, pub cosmetic: Option<u32>, pub name_tag: Option<u32>, pub original: Option<u32>
+}
+/// From this hour on an idea looks so to whom it is told. `tag`: a country's own row, by its place in the texts; nothing for the row that
+/// stands for all, which has the words of the first country that holds the idea. `look`: `NO_LOOK` when the country holds it no more.
+@derive(Copy, Eq, record.rows.Value)
+pub struct NameEvent { pub hour: i32, pub idea: u32, pub tag: Option<u32>, pub character: Option<u32>, pub look: u32 }
+pub const NO_LOOK: u32 = std.u32.MAX
+/// `events`: in the order in which they came, also within an hour.
+@derive(Eq, record.rows.Value)
+pub struct IdeaNamings { pub looks: Vec<NameLook>, pub events: Vec<NameEvent>, pub texts: Vec<Vec<u8>> }
+fn IdeaNamings.nothing() -> IdeaNamings { IdeaNamings { looks: [], events: [], texts: [] } }
+impl facts.sweep.Lasting for IdeaNamings {
+    fn name() -> str { "idea-names" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: IdeaNamings, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        let hours: Vec<i32> = [event.hour for event in found.events]
+        facts.sweep.in_hours(hours, first, through) && found.events.all({ event => is_place(event.tag, texts) && (event.look == NO_LOOK || event.look.to_u64() < found.looks.len()) }) && found.looks.all({ look => look.is_sound(texts) })
+    }
+    fn memory(found: IdeaNamings) -> u64 { facts.sweep.list_bytes(found.looks) + facts.sweep.list_bytes(found.events) + facts.sweep.texts_bytes(found.texts) }
+}
+priv fn NameLook.is_sound(look: NameLook, texts: u64) -> bool {
+    look.token.to_u64() < texts && [look.seat, look.own, look.literal, look.no_characters, look.no_words, look.country, look.refused, look.cosmetic, look.name_tag, look.original].all({ place => is_place(place, texts) })
+}
+fn IdeaNamings.text(found: IdeaNamings, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
+fn IdeaNamings.text_of(found: IdeaNamings, place: Option<u32>) -> Option<str> { if place is .Some(own) { .Some(found.text(own)) } else { .None } }
+/// The two halves of a look as `idea_look` takes them.
+fn IdeaNamings.seen(found: IdeaNamings, look: NameLook) -> AdvisorSeen { AdvisorSeen { own: found.text_of(look.own), literal: found.text_of(look.literal), no_characters: found.text_of(look.no_characters), no_words: found.text_of(look.no_words) } }
+fn IdeaNamings.country(found: IdeaNamings, look: NameLook) -> Option<CountryLook> {
+    let tag = found.text_of(look.country)?
+    let known: Result<Look, str> = if found.text_of(look.refused) is .Some(why) { .Err(why) } else { .Ok(Look { cosmetic: found.text_of(look.cosmetic) ?? "", name_tag: found.text_of(look.name_tag) ?? "", original: found.text_of(look.original) ?? "" }) }
+    .Some(CountryLook { tag, slot: look.slot, known })
+}
+
+/// A row of the recording that holds an idea. `word`: its place in the texts. `key`: the country times 2^32 and the row's number. An advisor
+/// comes before an idea of the same number.
+@derive(Copy, Eq, Ord)
+priv struct IdeaHolder { word: u32, key: u64, is_idea: bool }
+/// The row that stands for all. `named_at`: the last hour in which it was looked at.
+@derive(Copy)
+priv struct CommonRow { look: u32, named_at: i32 }
+/// A country's own row.
+@derive(Copy)
+priv struct OwnRow { idea: u32, tag: u32, character: Option<u32>, look: u32, is_held: bool, written_at: i32 }
+/// `held`: its rows in the recording. `shown`: the places of its own rows among `IdeaNameSweep.rows`.
+priv struct NamedCountry { country: u32, tag: Option<u32>, held: Vec<HeldIdea>, shown: Vec<u64> }
+pub struct IdeaNameSweep {
+    found: IdeaNamings, words: Map<str, u32>, looks: Map<NameLook, u32>, standing: Standing, is_stale: bool
+    /// By country; the one in which each stands.
+    countries: Vec<NamedCountry>, places: Map<u32, u64>, holders: Vec<IdeaHolder>
+    common: Map<u32, CommonRow>, rows: Vec<OwnRow>, own_places: Map<(u32, u32, Option<u32>), u64>
+    /// Which country's names rest on which character and which word of the game, by those.
+    characters: Vec<(u32, u32)>, lexical: Vec<(u32, u32)>, are_read: bool
+}
+pub fn IdeaNameSweep.new() -> IdeaNameSweep {
+    IdeaNameSweep {
+        found: IdeaNamings.nothing(), words: Map.new(), looks: Map.new(), standing: Standing.nobody(), is_stale: true, countries: [], places: Map.new(), holders: [], common: Map.new(), rows: []
+        own_places: Map.new(), characters: [], lexical: [], are_read: false
+    }
+}
+pub fn IdeaNameSweep.found(mut sweep: IdeaNameSweep) -> IdeaNamings { std.mem.replace(mut sweep.found, IdeaNamings.nothing()) }
+impl facts.sweep.Sweep for IdeaNameSweep {
+    fn reads(_sweep: IdeaNameSweep) -> Vec<facts.kit.Field> { active_ideas_name_reads() }
+    fn hour(mut sweep: IdeaNameSweep, mut past: facts.sweep.Past) {
+        let are_others = sweep.standing.follow(past)
+        // Names stay through hours that cannot be told, and everything is looked at again behind them.
+        if ideas_refused(past.tables) is .Some(_) { sweep.is_stale = true; return }
+        let tables = [facts.kit.ACTIVE_IDEAS, facts.kit.HIRED_ADVISORS, facts.kit.COUNTRY_APPEARANCE, facts.kit.CHARACTERS, facts.kit.LEXICAL_TOKENS]
+        let all = past.whole || sweep.is_stale || are_others || tables.any({ table => past.moves(table).stood })
+        sweep.is_stale = false
+        if all { sweep.look_at_all(past.tables, past.hour); return }
+        if !tables.any({ table => past.moved(table) }) { return }
+        let countries = countries_moved(past)
+        for row in past.moves(facts.kit.COUNTRY_APPEARANCE).all() { countries.push(past.at(facts.kit.COUNTRY_APPEARANCE).key(row).low.to_u32()) }
+        sweep.push_readers(past, mut countries)
+        countries.sort()
+        countries.dedup()
+        if !countries.is_empty() { sweep.look_at(past.tables, countries, past.hour) }
+    }
+    fn wake(_sweep: IdeaNameSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: IdeaNameSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: IdeaNameSweep, _through: i32) {}
+}
+priv fn IdeaNameSweep.number_of(mut sweep: IdeaNameSweep, word: str) -> u32 {
+    if sweep.words.get_cloned(word) is .Some(at) { return at }
+    let at = sweep.found.texts.len().to_u32()
+    sweep.found.texts.push(std.bytes.of_str(word))
+    sweep.words.insert(word.clone(), at)
+    at
+}
+priv fn IdeaNameSweep.maybe_number(mut sweep: IdeaNameSweep, word: Option<str>) -> Option<u32> { if word is .Some(own) { .Some(sweep.number_of(own)) } else { .None } }
+
+/// Adds the countries with an advisor whose character, or the word of whose name, moved.
+priv fn IdeaNameSweep.push_readers(mut sweep: IdeaNameSweep, past: facts.sweep.Past, mut countries: Vec<u32>) {
+    let (characters, words) = (past.moves(facts.kit.CHARACTERS).all(), past.moves(facts.kit.LEXICAL_TOKENS).all())
+    if characters.is_empty() && words.is_empty() { return }
+    if !sweep.are_read { sweep.read_readers(past.tables) }
+    let others = countries.len()
+    for row in characters { push_seconds(sweep.characters, past.at(facts.kit.CHARACTERS).key(row).low.to_u32(), mut countries) }
+    // An advisor who moved may go by another word from now on. The other characters move often and change nothing here.
+    if countries.len() > others { sweep.are_read = false }
+    for row in words { push_seconds(sweep.lexical, past.at(facts.kit.LEXICAL_TOKENS).key(row).low.to_u32(), mut countries) }
+}
+priv fn push_seconds(pairs: [(u32, u32)], first: u32, mut out: Vec<u32>) {
+    let at = pairs.partition_point({ pair => pair.0 < first })
+    while at < pairs.len() && pairs[at].0 == first {
+        out.push(pairs[at].1)
+        at += 1
+    }
+}
+priv fn IdeaNameSweep.read_readers(mut sweep: IdeaNameSweep, tables: facts.kit.Tables) {
+    sweep.characters.clear()
+    for own in sweep.countries { for held in own.held { if held.character is .Some(character) { sweep.characters.push((character, own.country)) } } }
+    sweep.characters.sort()
+    sweep.lexical.clear()
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
+    for own in sweep.characters { if table.find(0, own.0.to_u64()) is .Some(row) && id_at(table, CHARACTER_WORD, row) is .Some(word) { sweep.lexical.push((word, own.1)) } }
+    sweep.lexical.sort()
+    sweep.are_read = true
+}
+
+/// Reads every country anew and looks at all names.
+priv fn IdeaNameSweep.look_at_all(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, hour: i32) {
+    let countries = countries_with_ideas(tables)
+    for own in sweep.countries { countries.push(own.country) }
+    countries.sort()
+    countries.dedup()
+    sweep.holders.clear()
+    for country in countries {
+        let at = sweep.place_of_country(country)
+        let rows = idea_rows(tables, country)
+        for held in rows {
+            let word = sweep.number_of(held.token)
+            sweep.holders.push(IdeaHolder { word, key: part_key(country, held.row), is_idea: held.seat is .None })
+        }
+        sweep.countries[at].held = rows
+    }
+    sweep.holders.sort()
+    sweep.are_read = false
+    sweep.look(tables, countries, [], hour)
+}
+/// Reads the countries in which something moved and looks at their names, and at those of ideas that somebody took up or gave up.
+priv fn IdeaNameSweep.look_at(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, countries: [u32], hour: i32) {
+    let moved: Vec<u32> = []
+    for country in countries {
+        let at = sweep.place_of_country(country)
+        let next = idea_rows(tables, country)
+        let before = std.mem.replace(mut sweep.countries[at].held, next.clone())
+        for held in before { if !holds_row(next, held) { moved.push(sweep.move_holder(country, held, false)) } }
+        for held in next { if !holds_row(before, held) { moved.push(sweep.move_holder(country, held, true)) } }
+    }
+    if !moved.is_empty() { sweep.are_read = false }
+    moved.sort()
+    moved.dedup()
+    sweep.look(tables, countries, moved, hour)
+}
+priv fn holds_row(rows: [HeldIdea], wanted: HeldIdea) -> bool { rows.any({ row => row.row == wanted.row && row.seat == wanted.seat && row.character == wanted.character && row.token == wanted.token }) }
+/// Puts a row among the holders of its idea or takes it out. Answers the word of the idea.
+priv fn IdeaNameSweep.move_holder(mut sweep: IdeaNameSweep, country: u32, held: HeldIdea, comes: bool) -> u32 {
+    let own = IdeaHolder { word: sweep.number_of(held.token), key: part_key(country, held.row), is_idea: held.seat is .None }
+    let at = sweep.holders.view_of().partition_point({ holder => holder < own })
+    if comes { sweep.holders.insert_copy(at, own) catch { _ => assert false } } else if at < sweep.holders.len() && sweep.holders[at] == own { let _ = try sweep.holders.remove_copy(at) }
+    own.word
+}
+priv fn IdeaNameSweep.place_of_country(mut sweep: IdeaNameSweep, country: u32) -> u64 {
+    if sweep.places.get_cloned(country) is .Some(at) { return at }
+    let at = sweep.countries.len()
+    sweep.countries.push(NamedCountry { country, tag: .None, held: [], shown: [] })
+    sweep.places.insert(country, at)
+    at
+}
+
+/// The country in whose words its ideas are named, or nothing when the app does not show it.
+priv fn Standing.shown_as(standing: Standing, country: u32) -> Option<(u32, str)> {
+    let slots = standing.placing.slots_of(country)
+    if slots.is_empty() || !standing.stands(slots[0]) { return .None }
+    let tag = tag_of(standing.holding, slots[0])?
+    .Some((slots[0], tag))
+}
+/// Looks at the names of these countries, and of others that have the same tag as one of them, because they share their rows. `moved`: the
+/// ideas that somebody took up or gave up, whose first country may be another one now.
+priv fn IdeaNameSweep.look(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, countries: [u32], moved: [u32], hour: i32) {
+    let looked = countries.to_vec()
+    for country in countries {
+        let at = sweep.place_of_country(country)
+        sweep.countries[at].tag = if sweep.standing.shown_as(country) is .Some(own) { .Some(sweep.number_of(own.1)) } else { .None }
+        let tag = sweep.countries[at].tag
+        if tag is .None { continue }
+        for other in sweep.countries { if other.tag == tag && !looked.contains(other.country) { looked.push(other.country) } }
+    }
+    looked.sort()
+    let before: Vec<Vec<u64>> = []
+    for country in looked {
+        let at = sweep.place_of_country(country)
+        before.push(std.mem.replace(mut sweep.countries[at].shown, []))
+        sweep.look_at_country(tables, at, hour)
+    }
+    for places in before {
+        for place in places {
+            if !sweep.rows[place].is_held || sweep.rows[place].written_at == hour { continue }
+            sweep.rows[place].is_held = false
+            let own = sweep.rows[place]
+            sweep.found.events.push(NameEvent { hour, idea: own.idea, tag: .Some(own.tag), character: own.character, look: NO_LOOK })
+        }
+    }
+    for word in moved { sweep.look_at_common(tables, word, hour) }
+}
+/// The names of what one country holds. Of several rows with one idea the advisor's counts, and of several of those the last.
+priv fn IdeaNameSweep.look_at_country(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, at: u64, hour: i32) {
+    let country = sweep.countries[at].country
+    let tag = sweep.countries[at].tag
+    let shown: Vec<u64> = []
+    for held in ideas_of_country(tables, country) {
+        let word = sweep.number_of(held.token)
+        sweep.look_at_common(tables, word, hour)
+        let .Some(own_tag) = tag else { continue }
+        let idea = word_number(held.token)
+        let place = sweep.own_place(idea, own_tag, held.character)
+        shown.push(place)
+        if sweep.rows[place].written_at == hour { continue }
+        let look = sweep.look_of(tables, held, country)
+        let is_news = !sweep.rows[place].is_held || sweep.rows[place].look != look
+        sweep.rows[place].look = look
+        sweep.rows[place].is_held = true
+        sweep.rows[place].written_at = hour
+        if is_news { sweep.found.events.push(NameEvent { hour, idea, tag: .Some(own_tag), character: held.character, look }) }
+    }
+    sweep.countries[at].shown = shown
+}
+priv fn IdeaNameSweep.own_place(mut sweep: IdeaNameSweep, idea: u32, tag: u32, character: Option<u32>) -> u64 {
+    if sweep.own_places.get_cloned((idea, tag, character)) is .Some(place) { return place }
+    let place = sweep.rows.len()
+    sweep.rows.push(OwnRow { idea, tag, character, look: NO_LOOK, is_held: false, written_at: std.i32.MIN })
+    sweep.own_places.insert((idea, tag, character), place)
+    place
+}
+/// The row of an idea that stands for all, once an hour: as the first country that holds it has it.
+priv fn IdeaNameSweep.look_at_common(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, word: u32, hour: i32) {
+    let idea = word_number(sweep.found.text(word))
+    let common = sweep.common.get_cloned(idea) ?? CommonRow { look: NO_LOOK, named_at: std.i32.MIN }
+    if common.named_at == hour { return }
+    let at = sweep.holders.view_of().partition_point({ holder => holder.word < word })
+    if at == sweep.holders.len() || sweep.holders[at].word != word { return }
+    let holder = sweep.holders[at]
+    let country = (holder.key >> 32).to_u32()
+    let place = sweep.place_of_country(country)
+    let .Some(row) = sweep.countries[place].held.find_index({ held => held.row == holder.key.to_u32() && (held.seat is .None) == holder.is_idea }) else { return }
+    let held = sweep.countries[place].held[row].clone()
+    let look = sweep.look_of(tables, held, country)
+    common.named_at = hour
+    if common.look != look {
+        common.look = look
+        sweep.found.events.push(NameEvent { hour, idea, tag: .None, character: .None, look })
+    }
+    sweep.common.insert(idea, common)
+}
+/// The number of the look that an idea has for a country now.
+priv fn IdeaNameSweep.look_of(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, held: HeldIdea, country: u32) -> u32 {
+    let token = sweep.number_of(held.token)
+    let look = NameLook { token, seat: .None, own: .None, literal: .None, no_characters: .None, no_words: .None, country: .None, slot: 0, refused: .None, cosmetic: .None, name_tag: .None, original: .None }
+    if held.seat is .Some(seat) {
+        let seen = AdvisorSeen.of(tables, held.character)
+        look.seat = .Some(sweep.number_of(seat))
+        look.own = sweep.maybe_number(seen.own)
+        look.literal = sweep.maybe_number(seen.literal)
+        look.no_characters = sweep.maybe_number(seen.no_characters)
+        look.no_words = sweep.maybe_number(seen.no_words)
+    }
+    if sweep.standing.shown_as(country) is .Some((slot, tag)) {
+        look.country = .Some(sweep.number_of(tag))
+        look.slot = slot
+        match look_at(tables, country, tag) {
+            .Err(why) => look.refused = .Some(sweep.number_of(why))
+            .Ok(own) => {
+                look.cosmetic = .Some(sweep.number_of(own.cosmetic))
+                look.name_tag = .Some(sweep.number_of(own.name_tag))
+                look.original = .Some(sweep.number_of(own.original))
+            }
+        }
+    }
+    if sweep.looks.get_cloned(look) is .Some(at) { return at }
+    let at = sweep.found.looks.len().to_u32()
+    sweep.found.looks.push(look)
+    sweep.looks.insert(look, at)
+    at
+}

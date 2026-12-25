@@ -72,11 +72,51 @@ fn check_same(path: str, copy: str) needs { std.sys.Stdio, record.file.Reading, 
             compared += 1
             bytes += own.len()
         }
-        for finding in facts.all.FINDINGS { if !held.has(finding) { fail Failed { message: "run $run: a finding in the copy is not used" } } }
+        let unused: Vec<str> = [facts.all.name_of(finding) for finding in facts.all.FINDINGS if !held.has(finding)]
+        if !unused.is_empty() { fail Failed { message: "run $run: these findings in the copy are not used: ${std.text.join(unused, ", ")}" } }
         if !facts.all.lacking(other, other.runs[run]).is_empty() { fail Failed { message: "run $run: the copy lacks a finding" } }
         if facts.all.lacking(on, on.runs[run]).len() != facts.all.FINDINGS.len() { fail Failed { message: "run $run: the recording has findings already" } }
     }
     say("$compared findings, $bytes bytes: those in the copy are the ones that a sweep makes")?
+}
+
+/// Counted, not timed: the sections that the sweep of each finding unpacks, each once, and the changes that it hears.
+fn list_work(path: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(path, mut unpacker)?
+    defer on.close()
+    for finding in facts.all.FINDINGS {
+        let (packed, raw, heard): (u64, u64, u64) = (0, 0, 0)
+        let lines: Vec<(u64, str)> = []
+        for wanted in facts.kit.wanted(facts.all.reads_of(finding)) {
+            let (own_packed, own_raw, own_heard): (u64, u64, u64) = (0, 0, 0)
+            for run in on.runs {
+                let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+                let extents: Vec<record.file.Extent> = []
+                for column in table.columns {
+                    let is_read = match column.field { .Alive => true, .Value(number) => wanted.fields.any({ field => field.column == number }), _ => false }
+                    if !is_read { continue }
+                    for year in 0..=record.file.year_of(run.directory.first, run.directory.through) {
+                        let epochs = on.container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                        for epoch in epochs.entries {
+                            own_heard += epoch.changes.to_u64()
+                            for part in epochs.parts_of(epoch) { extents.push(part.section.extent) }
+                        }
+                    }
+                }
+                let seen: Set<u64> = Set.new()
+                for extent in extents { if seen.insert(extent.offset) { own_packed += extent.stored.to_u64(); own_raw += extent.raw.to_u64() } }
+            }
+            lines.push((own_raw, "    table ${wanted.table}: $own_packed bytes packed, $own_raw unpacked, $own_heard changes in ${wanted.fields.len()} columns"))
+            packed += own_packed
+            raw += own_raw
+            heard += own_heard
+        }
+        lines.sort_by { a, b => b.0.cmp(a.0) }
+        say("${facts.all.name_of(finding)}: $packed bytes packed, $raw unpacked, $heard changes")?
+        for at in 0..std.num.min(lines.len(), 6) { say(lines[at].1)? }
+    }
 }
 
 /// The runs one after the other on this thread, so that the processor time is that of the work and nothing else.

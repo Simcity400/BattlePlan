@@ -42,6 +42,8 @@ struct Plot {
     top: Option<u32> = .None
     follow: Option<str> = .None
     chosen: Vec<str> = []
+    /// The key of the line that a view added. It stands here because each of the dataset's lines is held against it.
+    overlay_key: Option<u64> = .None
 }
 priv const UNCHOSEN: str = "This chart shows the parts of one country, and no country is chosen."
 
@@ -51,7 +53,7 @@ fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault 
     let follow: Option<str> = if options.country(FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
     let chosen: Vec<str> = if look.chosen is .Some(own) { own.clone() } else { options.countries(COUNTRIES).to_vec() }
     let is_split = options.toggle(SPLIT)
-    let plot = Plot { kind: .Countries, look, top: options.count(TOP), follow, chosen, has_tenures: tenancy.refused is .None }
+    let plot = Plot { kind: .Countries, look, top: options.count(TOP), follow, chosen, has_tenures: tenancy.refused is .None, overlay_key: if lent(look.overlay) is .Some(own) { .Some(own.key) } else { .None } }
     match look.of {
         .Countries => {}
         .Part(part) => { plot.kind = .Part; plot.part = part }
@@ -82,7 +84,7 @@ fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault 
                 if named.len() == 1 { plot.choose_subject(.Some(named[0]), tenancy)? } else { plot.choose_subject(options.country(COUNTRY), tenancy)? }
             } else {
                 plot.kind = .Each
-                if tenancy.refused is .Some(why) { fail not_recorded(why) }
+                if tenancy.refused is .Some(why) { fail not_recorded("$why") }
                 for tag in named { for own in tenancy.countries_of(tag) { plot.countries.push(own) } }
                 if plot.countries.is_empty() { fail not_recorded("world.holders holds none of the chosen countries (${std.text.join(named.to_vec(), ", ")}) up to this hour, so their parts cannot be found.") }
             }
@@ -102,7 +104,7 @@ fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault 
 priv fn Plot.choose_subject(mut plot: Plot, chosen: Option<view str>, tenancy: Tenancy) fails { Fault } {
     plot.kind = .Parts
     let .Some(tag) = chosen else { fail not_recorded(UNCHOSEN) }
-    if tenancy.refused is .Some(why) { fail not_recorded(why) }
+    if tenancy.refused is .Some(why) { fail not_recorded("$why") }
     let own = tenancy.countries_of(tag)
     if own.is_empty() { fail not_recorded("world.holders holds no country $tag up to this hour, so its parts cannot be found.") }
     if own.len() > 1 { fail shared_tag() }
@@ -133,7 +135,7 @@ priv fn Plot.in_band(plot: Plot, part: u32) -> Option<u32> {
     let .Some(band) = plot.look.band else { return .Some(part) }
     if band.holds(part) { .Some(band.strip(part)) } else { .None }
 }
-priv fn Plot.is_overlay(plot: Plot, key: u64) -> bool { if plot.look.overlay is .Some(own) { own.key == key } else { false } }
+priv fn Plot.is_overlay(plot: Plot, key: u64) -> bool { plot.overlay_key == .Some(key) }
 /// Whether one of the dataset's lines may be drawn at all.
 fn Plot.admits(plot: Plot, key: u64) -> bool {
     if plot.is_overlay(key) { return true }
@@ -225,7 +227,12 @@ fn row_looks(on: Ground, options: Options, numbers: [u64], ask: u64, otherwise: 
         }
         return looks
     }
-    if work.answer_or_why(ask) is .Err(why) { return [unnamed(why.why, number) for number in numbers] }
+    let refused: Option<str> = if work.answer_or_why(ask) is .Err(why) { .Some(why.why.clone()) } else { .None }
+    if refused is .Some(why) {
+        // The second question may know what the first cannot tell at this hour.
+        if otherwise is .Some(other) { return row_looks(on, options, numbers, other, .None, mut work)? }
+        return [unnamed(why, number) for number in numbers]
+    }
     let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask)?.keys.len()]
     let keys = Work.keys(on, mut work, ask, every)?
     let places: Map<u64, u32> = Map.new()
@@ -332,6 +339,8 @@ priv fn Plot.widen(plot: Plot, country: u32, mut into: Vec<PlotId>) {
 }
 priv fn Plot.is_allowed(plot: Plot, allowed: [PlotId], id: PlotId) -> bool {
     if allowed.any({ own => own == id }) { return true }
+    // Where countries cannot be told, a line is shown with the one by which it is ranked.
+    if id is .Number(key) { return allowed.any({ own => own == PlotId.Number(plot.ranking(key)) }) }
     if id is .Each { country, part } { plot.is_family_part(part) && allowed.any({ own => own == PlotId.Country(country) }) } else { false }
 }
 
@@ -439,7 +448,7 @@ priv fn part_order(looks: PartLooks, part: u32) -> u64 { if looks.find(part) is 
 priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lines: Vec<PlannedLine>) {
     let sums: Map<u32, game.number.Wide> = Map.new()
     for line in lines {
-        let .Each { part, .. } = line.id else { continue }
+        let .Some(part) = part_of_line(line.id) else { continue }
         if !plot.is_family_part(part) { continue }
         let key = line.segments[line.segments.len() - 1].key
         let at = keys.partition_point({ own => own < key })
@@ -451,11 +460,12 @@ priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lin
     sums.for_each({ part, size => order.push((part, size)) })
     order.sort_by({ a, b => larger_part(a, b) })
     for line in mut lines {
-        let .Each { part, .. } = line.id else { continue }
+        let .Some(part) = part_of_line(line.id) else { continue }
         if order.find_index({ own => own.0 == part }) is .Some(at) { line.rank = (line.rank.0, (line.rank.1.0, (1u64 << 32) | at)) }
     }
 }
-
+/// Which part of a country a line is.
+priv fn part_of_line(id: PlotId) -> Option<u32> { if id is .Each { part, .. } { .Some(part) } else { .None } }
 priv fn larger_part(a: (u32, game.number.Wide), b: (u32, game.number.Wide)) -> Ordering {
     let (is_rest, is_other_rest) = (a.0 == facts.shared.UNSPLIT, b.0 == facts.shared.UNSPLIT)
     if is_rest != is_other_rest { return if is_rest { .Greater } else { .Less } }
@@ -532,7 +542,7 @@ priv fn Plot.part_who(plot: Plot, options: Options, tenancy: Tenancy, looks: Par
 fn Plot.fallback(plot: Plot, line: PlannedLine) -> widget.core.Paint {
     if line.id is .Each { part, .. } {
         if plot.is_family && part == facts.shared.UNSPLIT { return .Role(.Missing) }
-        if plot.kind is .Ranked && plot.is_family_part(part) { return .Series(std.num.min(line.rank.1.1 & 0xffff_ffff, 255).to_u8()) }
+        if plot.is_family_part(part) { return .Series(std.num.min(line.rank.1.1 & 0xffff_ffff, 255).to_u8()) }
     }
     widget.core.slot_of(line.rank.0)
 }

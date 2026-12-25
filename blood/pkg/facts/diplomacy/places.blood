@@ -1,0 +1,86 @@
+/// Where the countries of an hour stand by their numbers in the game, and what is said of a country or a state that may be gone when
+/// somebody names it.
+namespace facts.diplomacy
+
+const HELD_BY_NOBODY: u32 = std.u32.MAX
+
+/// A country's number and a slot in which it stands.
+@derive(Copy, Eq, Ord)
+struct Numbered { id: u32, slot: u32 }
+/// By number, then by slot. One number may stand in several slots.
+struct Numbers { list: Vec<Numbered> }
+
+/// A pass over the holders. Its columns are `facts.kit.HOLDING_READS`.
+fn Numbers.at(tables: facts.kit.Tables) -> Numbers {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let list: Vec<Numbered> = []
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let slot = (key.low >> 32).to_u32()
+        if (key.high >> 32).to_u32() != HELD_BY_NOBODY && slot != HELD_BY_NOBODY { list.push(Numbered { id: key.low.to_u32(), slot }) }
+    }
+    list.sort()
+    list.dedup()
+    Numbers { list }
+}
+/// Where a country stands, the lowest slot first.
+fn Numbers.slots_of(numbers: Numbers, id: u32) -> [Numbered] from { numbers } {
+    let from = numbers.list.view_of().partition_point({ one => one.id < id })
+    let to = from
+    while to < numbers.list.len() && numbers.list[to].id == id { to += 1 }
+    numbers.list.view_of()[from..to]
+}
+/// The slot to which the links lead, when somebody holds it, otherwise the first in which the country stands: the rule of the tables that
+/// know nothing of places which are only kept free.
+fn Numbers.linked(numbers: Numbers, holding: facts.kit.Holding, links: facts.kit.TableAt, id: u32) -> Option<u32> {
+    if links.complete() && facts.kit.slot_of(links, id) is .Some(slot) && holding.held(slot) { return .Some(slot) }
+    let own = numbers.slots_of(id)
+    if own.is_empty() { .None } else { .Some(own[0].slot) }
+}
+/// The first slot in which the country stands and which is not only kept free, otherwise the one to which the links lead.
+fn Numbers.standing(numbers: Numbers, holding: facts.kit.Holding, vacant: [u32], links: facts.kit.TableAt, id: u32) -> Option<u32> {
+    if numbers.first_standing(holding, vacant, id) is .Some(slot) { return .Some(slot) }
+    if facts.kit.slot_of(links, id) is .Some(slot) && stands(holding, vacant, slot) { .Some(slot) } else { .None }
+}
+/// The same without the links.
+fn Numbers.first_standing(numbers: Numbers, holding: facts.kit.Holding, vacant: [u32], id: u32) -> Option<u32> {
+    for own in numbers.slots_of(id) { if stands(holding, vacant, own.slot) { return .Some(own.slot) } }
+    .None
+}
+/// Whether a country stands in a slot: somebody holds it, and it is not only kept free.
+fn stands(holding: facts.kit.Holding, vacant: [u32], slot: u32) -> bool {
+    if !holding.held(slot) { return false }
+    !(vacant.any({ held => held == slot }) && holding.holder(slot) is .One { .. })
+}
+
+/// What an id of a row says in place of a name.
+fn said_text(answer: facts.kit.Answer, said: u16) -> value.Value<value.Text> {
+    let saying: view facts.kit.Saying = answer.sayings[said.to_u64() - 1]
+    match saying.remark {
+        .NotApplicable => value.not_applicable(saying.reason)
+        .Pending => value.pending(saying.reason)
+        _ => value.not_recorded(saying.reason)
+    }
+}
+/// A text that is only part of what should stand there.
+fn in_part(text: str, why: str) -> value.Value<value.Text> {
+    if (try value.Text.of(text)) is .Ok(own) { .Part { value: own, reason: value.Reason.of(why), bound: .Partial } } else { value.not_recorded(value.Reason.of(why)) }
+}
+
+/// The columns by which a state is called as somebody renamed it.
+const STATE_CUSTOM_NAME: facts.kit.Field = facts.kit.STATES.field("custom_name")
+const STATE_OWNER_NAME: facts.kit.Field = facts.kit.STATES.field("owner_name")
+const STATE_NAME_UNREAD: str = "A custom name the state may carry is not known"
+
+/// The name of a state at the hour of the tables.
+fn state_called(tables: facts.kit.Tables, state: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let states: view facts.kit.TableAt = tables.at(facts.kit.STATES)
+    if !states.complete() { return state_unread(state) }
+    let .Some(row) = states.find(0, state.to_u64()) else { return facts.shared.state_name(state, .None, .None) }
+    facts.shared.state_name(state, states.bytes(STATE_CUSTOM_NAME, row), states.bytes(STATE_OWNER_NAME, row))
+}
+/// The game's own name of a state, where nobody knows whether it has another one.
+fn state_unread(state: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let name = facts.shared.state_template_name(state)
+    if name is .Known(own) { in_part(own.text(), STATE_NAME_UNREAD) } else { name }
+}

@@ -1,0 +1,649 @@
+/// `air.bombing` and `air.bombing-totals`: what aircraft destroyed, by building and state, and in all.
+///
+/// Both rest on one finding (`Bombing`): the log of damage has each raid only in its own hour, and the totals have to know in which hours
+/// it could not be read. The hour of a load is the parent's for both.
+namespace facts.air
+
+@derive(Copy, Eq, Hash)
+pub enum BombingDirection { Taken, Dealt }
+
+/// Damage to one kind of building in one state in an hour, in ten-millionths of a level. `attacker`, `victim`: slots, or
+/// `NO_COUNTRY`. `is_aircraft`: false where the recording does not say what did it; then only the countries count, and each pair of them
+/// is told once.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundDamage { pub hour: i32, pub attacker: u32, pub victim: u32, pub building: u32, pub area_state: u32, pub units: i64, pub is_aircraft: bool }
+pub const NO_COUNTRY: u32 = 4_294_967_295
+/// The hour from which the recording spells a type of building. `word`: a place in `Bombing.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSpelling { pub hour: i32, pub building: u32, pub word: u32 }
+/// The finding. `dark`: hours in which the log of damage was not whole. `unplaced`: hours in which nobody could say which country a
+/// number stands for; `struck` are those of them in which the links of the countries were not whole and aircraft did damage.
+@derive(Eq, record.rows.Value)
+pub struct Bombing {
+    pub damage: Vec<FoundDamage>
+    pub spelled: Vec<FoundSpelling>
+    pub dark: Vec<facts.kit.DarkHours>
+    pub unplaced: Vec<facts.kit.DarkHours>
+    pub struck: Vec<i32>
+    pub texts: Vec<Vec<u8>>
+}
+priv fn Bombing.nothing() -> Bombing { Bombing { damage: [], spelled: [], dark: [], unplaced: [], struck: [], texts: [] } }
+impl facts.sweep.Lasting for Bombing {
+    fn memory(found: Bombing) -> u64 {
+        facts.sweep.list_bytes(found.damage) + facts.sweep.list_bytes(found.spelled) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.unplaced) + facts.sweep.list_bytes(found.struck) + facts.sweep.texts_bytes(found.texts)
+    }
+    fn name() -> str { "bombing" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Bombing, first: i32, through: i32) -> bool {
+        let struck: Vec<i32> = [one.hour for one in found.damage]
+        let spelled: Vec<i32> = [one.hour for one in found.spelled]
+        let texts = found.texts.len()
+        facts.sweep.in_hours(struck, first, through) && facts.sweep.in_hours(spelled, first, through) && facts.sweep.in_hours(found.struck, first, through)
+            && found.spelled.all({ one => one.word.to_u64() < texts }) && facts.sweep.is_sound_dark(found.dark, texts, first, through) && facts.sweep.is_sound_dark(found.unplaced, texts, first, through)
+    }
+}
+
+const ATTACKER: facts.kit.Field = facts.kit.BUILDING_BOMBING_DAMAGE.field("attacker")
+const VICTIM: facts.kit.Field = facts.kit.BUILDING_BOMBING_DAMAGE.field("victim")
+const STRUCK_STATE: facts.kit.Field = facts.kit.BUILDING_BOMBING_DAMAGE.field("state")
+const STRUCK_TYPE: facts.kit.Field = facts.kit.BUILDING_BOMBING_DAMAGE.field("building_type")
+const DAMAGE_CAUSE: facts.kit.Field = facts.kit.BUILDING_BOMBING_DAMAGE.field("cause")
+const DAMAGE_AMOUNT: facts.kit.Field = facts.kit.BUILDING_BOMBING_DAMAGE.field("amount_raw")
+const SPELLED_TYPE: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+const CUSTOM_NAME: facts.kit.Field = facts.kit.STATES.field("custom_name")
+const OWNER_NAME: facts.kit.Field = facts.kit.STATES.field("owner_name")
+
+/// Whether aircraft did it. Rockets, raids and all else that the game knows by name do not count here.
+@derive(Copy, Eq)
+priv enum Striker { Aircraft, Unknown, Other }
+/// `cause`: the game's number, 1 for a mission and 2 for one against ships in port; 0 and those above 7 say nothing.
+priv fn striker_of(cause: Option<i64>) -> Striker {
+    let .Some(code) = cause else { return .Unknown }
+    if code == 1 || code == 2 { .Aircraft } else if code >= 3 && code <= 7 { .Other } else { .Unknown }
+}
+
+/// Goes through a run for `Bombing`.
+pub struct BombingSweep {
+    found: Bombing
+    first: i32
+    /// Whether the hour before could be told.
+    was_told: bool
+    /// The slots that somebody holds.
+    held: Vec<u32>
+    /// The pairs of countries with damage by nobody knows what, and when that was noted.
+    unknown: Map<u64, i32>
+    /// The kinds of building that were struck, and how the recording spelled them last.
+    kinds: std.BTreeMap<u32, str>
+}
+pub fn BombingSweep.new() -> BombingSweep { BombingSweep { found: Bombing.nothing(), first: 0, was_told: false, held: [], unknown: Map.new(), kinds: std.BTreeMap.new() } }
+pub fn BombingSweep.found(mut sweep: BombingSweep) -> Bombing { std.mem.replace(mut sweep.found, Bombing.nothing()) }
+impl facts.sweep.Sweep for BombingSweep {
+    fn reads(sweep: BombingSweep) -> Vec<facts.kit.Field> { let _ = sweep.first; [ATTACKER, VICTIM, STRUCK_STATE, STRUCK_TYPE, DAMAGE_CAUSE, DAMAGE_AMOUNT, SPELLED_TYPE, facts.kit.TAG_HOLDERS.rows(), facts.kit.COUNTRY_READS[0]] }
+    fn hour(mut sweep: BombingSweep, mut past: facts.sweep.Past) {
+        if past.whole { sweep.first = past.hour }
+        let events: view facts.kit.TableAt = past.at(facts.kit.BUILDING_BOMBING_DAMAGE)
+        let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+        let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
+        note_dark(mut sweep.found.dark, mut sweep.found.texts, past.hour, if events.complete() { .None } else { .Some(events.refusal().why) })
+        let nameless: Option<str> = if !holders.complete() { .Some(holders.refusal().why) } else if !links.complete() { .Some(links.refusal().why) } else { .None }
+        note_dark(mut sweep.found.unplaced, mut sweep.found.texts, past.hour, nameless)
+        let struck: view Vec<u32> = past.moves(facts.kit.BUILDING_BOMBING_DAMAGE).touched
+        if !links.complete() && struck.any({ row => striker_of(events.number(DAMAGE_CAUSE, row)) != .Other }) { sweep.found.struck.push(past.hour) }
+        if !events.complete() || nameless is .Some(_) { sweep.was_told = false; return }
+        if !sweep.was_told || past.whole || past.moved(facts.kit.TAG_HOLDERS) || past.moves(facts.kit.TAG_HOLDERS).stood { sweep.held = facts.kit.held_slots(holders) }
+        let new_kinds = sweep.take_damage(events, links, past.hour, struck.view_of())
+        let words: view facts.sweep.Moves = past.moves(facts.kit.LEXICAL_TOKENS)
+        if !sweep.was_told || past.moved(facts.kit.LEXICAL_TOKENS) || words.stood { new_kinds = sweep.all_kinds() }
+        sweep.was_told = true
+        sweep.spell(past.at(facts.kit.LEXICAL_TOKENS), past.hour, new_kinds)
+    }
+    fn wake(sweep: BombingSweep) -> i32 { let _ = sweep.first; std.i32.MAX }
+    fn remembers(sweep: BombingSweep) -> i32 { let _ = sweep.first; std.i32.MAX }
+    fn end(mut sweep: BombingSweep, through: i32) {
+        end_dark(mut sweep.found.dark, through)
+        end_dark(mut sweep.found.unplaced, through)
+    }
+}
+/// The slot of a country's number, if somebody holds it.
+priv fn BombingSweep.slot_of(sweep: BombingSweep, links: facts.kit.TableAt, country: Option<i64>) -> u32 {
+    let .Some(number) = country else { return NO_COUNTRY }
+    if number == 0 { return NO_COUNTRY }
+    let .Some(slot) = facts.kit.slot_of(links, number.to_u32()) else { return NO_COUNTRY }
+    if has_slot(sweep.held, slot) { slot } else { NO_COUNTRY }
+}
+/// Notes the damage of an hour, that of one pair of countries to one kind of building in one state as one. Returns the kinds that were
+/// never struck before.
+priv fn BombingSweep.take_damage(mut sweep: BombingSweep, events: facts.kit.TableAt, links: facts.kit.TableAt, hour: i32, rows: [u32]) -> Vec<u32> {
+    let (own, new_kinds): (Vec<FoundDamage>, Vec<u32>) = ([], [])
+    for row in rows {
+        let striker = striker_of(events.number(DAMAGE_CAUSE, row))
+        if striker == .Other { continue }
+        let units = events.number(DAMAGE_AMOUNT, row) ?? 0
+        if striker == .Aircraft && units == 0 { continue }
+        let (attacker, victim) = (sweep.slot_of(links, events.number(ATTACKER, row)), sweep.slot_of(links, events.number(VICTIM, row)))
+        if striker == .Unknown {
+            let pair = (attacker.to_u64() << 32) | victim.to_u64()
+            // A line that takes the run's first hour from the run before has to meet it again.
+            if sweep.unknown.get_cloned(pair) is .Some(noted) && noted > sweep.first { continue }
+            sweep.unknown.insert(pair, hour)
+            own.push(FoundDamage { hour, attacker, victim, building: 0, area_state: 0, units: 0, is_aircraft: false })
+            continue
+        }
+        let building = (events.number(STRUCK_TYPE, row) ?? 0).to_u32()
+        if !sweep.kinds.contains(building) { sweep.kinds.insert(building, ""); new_kinds.push(building) }
+        own.push(FoundDamage { hour, attacker, victim, building, area_state: (events.number(STRUCK_STATE, row) ?? 0).to_u32(), units, is_aircraft: true })
+    }
+    own.sort_by_key { one => one.whose() }
+    let from = sweep.found.damage.len()
+    for one in own {
+        let count = sweep.found.damage.len()
+        if count > from && sweep.found.damage[count - 1].whose() == one.whose() {
+            let sum = sweep.found.damage[count - 1].units.saturating_add(one.units)
+            sweep.found.damage[count - 1].units = sum
+        } else { sweep.found.damage.push(one) }
+    }
+    new_kinds
+}
+priv fn FoundDamage.whose(one: FoundDamage) -> ((u32, u32), (u32, u32), bool) { ((one.attacker, one.victim), (one.building, one.area_state), one.is_aircraft) }
+priv fn BombingSweep.all_kinds(sweep: BombingSweep) -> Vec<u32> {
+    let kinds: Vec<u32> = []
+    sweep.kinds.for_each { building, _ => kinds.push(building) }
+    kinds
+}
+/// Looks up how some kinds are spelled now. A spelling stays until there is another one.
+priv fn BombingSweep.spell(mut sweep: BombingSweep, words: facts.kit.TableAt, hour: i32, kinds: [u32]) {
+    if !words.complete() { return }
+    for building in kinds {
+        let .Some(row) = words.find(0, building.to_u64()) else { continue }
+        let .Some(bytes) = words.bytes(SPELLED_TYPE, row) else { continue }
+        let read = try std.text.from_utf8_slice(bytes)
+        let .Ok(text) = read else { continue }
+        if text.is_empty() || sweep.kinds.get_cloned(building) == .Some(text.clone()) { continue }
+        sweep.kinds.insert(building, text.clone())
+        let known = sweep.found.texts.find_index({ held => held == bytes })
+        let word: u64 = if known is .Some(at) { at } else { sweep.found.texts.push(bytes.to_vec()); sweep.found.texts.len() - 1 }
+        sweep.found.spelled.push(FoundSpelling { hour, building, word: word.to_u32() })
+    }
+}
+
+/// The place of the figure, in levels of a building with seven decimals.
+pub const BOMBING_VALUE: u64 = 0
+/// The places of the texts, in the order of the columns. The name stands beside the colour and the picture, which only a country has.
+pub const BOMBING_OWNER: u64 = 0
+pub const BOMBING_PART: u64 = 1
+pub const BOMBING_PARENT: u64 = 2
+pub const BOMBING_NAME: u64 = 3
+pub const BOMBING_COMPOSITION: u64 = 4
+
+const MISSED_BOMBING: str = "Bombing in hours not recorded or only partly recorded is not counted"
+const UNSUPPORTED: str = "Some of this country's building damage has an unsupported cause; whether it was aircraft bombing is not known"
+const NO_VICTIM: str = "Some bombing damage had no resolved victim"
+const NO_ATTACKER: str = "Some bombing damage had no recorded attacker"
+const UNSPELLED: str = "Building type is not spelled by the recorded lexical dictionary"
+const UNRECORDED_STATE: str = "The bombed state was not recorded."
+const BUILDING: str = "building:"
+
+/// Damage to one kind of building in one state of a country up to and with an hour.
+@derive(Copy, Eq)
+struct DamageSum { slot: u32, building: u32, area_state: u32, hour: i32, units: game.number.Wide }
+priv fn DamageSum.whose(sum: DamageSum) -> (u32, u32, u32) { (sum.slot, sum.building, sum.area_state) }
+/// What a line brings into a run, and the damage of the run as running sums, so that an hour is looked up and not added up.
+pub struct BombingEntry {
+    from: i32
+    /// By slot, building, state and hour. What the runs before had stands under the lowest hour there is.
+    sums: Vec<DamageSum>
+    uncounted: facts.kit.Uncounted
+    /// An hour before this run could be told. Until there was one nothing is missing.
+    is_read: bool
+    /// Since when there is damage that no country in the asked direction is named for.
+    unattributed: Option<i32>
+    /// The slots with damage by nobody knows what, and since when; `NO_COUNTRY` stands for all.
+    unsupported: Vec<(u32, i32)>
+    /// How the runs before had spelled the kinds of building.
+    words: Vec<(u32, str)>
+}
+priv const BEFORE: i32 = std.i32.MIN
+/// `found`: what was found in the run that the line comes into.
+pub fn BombingEntry.first(from: i32, found: Option<view Bombing>, direction: BombingDirection) -> BombingEntry {
+    let entry = BombingEntry { from, sums: [], uncounted: facts.kit.Uncounted.nothing(), is_read: false, unattributed: .None, unsupported: [], words: [] }
+    if found is .Some(own) { entry.take_in(own, direction) }
+    entry
+}
+/// `next`: what was found in the run that follows.
+pub fn BombingEntry.handed_on(entry: BombingEntry, over: facts.kit.Handover, found: Bombing, next: Option<view Bombing>, direction: BombingDirection) -> BombingEntry {
+    let hour = over.at.hour
+    let sums: Vec<DamageSum> = []
+    let held = record.hour.Held.EVER
+    entry.each_sum(0, entry.sums.len(), hour, mut held, mut sums)
+    for sum in mut sums { sum.hour = BEFORE }
+    let (uncounted, first) = entry.holes(found, hour)
+    let is_read = first <= hour
+    if over.seam is .Some(seam) {
+        uncounted.joined(seam)
+        if is_read { for gap in seam.last.saturating_add(1)..seam.first { uncounted.gap(gap) } }
+    }
+    let after = BombingEntry {
+        from: over.from, sums, uncounted, is_read, words: entry.spellings(found, hour)
+        unattributed: if entry.unattributed is .Some(since) && since <= hour { .Some(BEFORE) } else { .None }
+        unsupported: [(one.0, BEFORE) for one in entry.unsupported if one.1 <= hour]
+    }
+    if next is .Some(own) { after.take_in(own, direction) }
+    after
+}
+/// Adds the damage of the run to the sums of before.
+priv fn BombingEntry.take_in(mut entry: BombingEntry, found: Bombing, direction: BombingDirection) {
+    for one in found.damage {
+        if one.hour < entry.from { continue }
+        let slot = if direction == .Dealt { one.attacker } else { one.victim }
+        if !one.is_aircraft {
+            if !entry.unsupported.any({ held => held.0 == slot }) { entry.unsupported.push((slot, one.hour)) }
+        } else if slot == NO_COUNTRY {
+            if entry.unattributed is .None { entry.unattributed = .Some(one.hour) }
+        } else { entry.sums.push(DamageSum { slot, building: one.building, area_state: one.area_state, hour: one.hour, units: game.number.Wide.from_i64(one.units) }) }
+    }
+    entry.sums.sort_by_key { sum => (sum.slot, sum.building, sum.area_state, sum.hour) }
+    let count: u64 = 0
+    for at in 0..entry.sums.len() {
+        let own = entry.sums[at]
+        if count > 0 && entry.sums[count - 1].whose() == own.whose() {
+            let units = entry.sums[count - 1].units.wrapping_add(own.units)
+            if entry.sums[count - 1].hour == own.hour { entry.sums[count - 1].units = units; continue }
+            entry.sums[count] = DamageSum { units, ..own }
+        } else { entry.sums[count] = own }
+        count += 1
+    }
+    entry.sums.truncate(count)
+}
+/// The last sum up to an hour of each kind and state between two places of the list. `held` is cut to the hours in which they stay so.
+priv fn BombingEntry.each_sum(entry: BombingEntry, first: u64, end: u64, hour: i32, mut held: record.hour.Held, mut out: Vec<DamageSum>) {
+    let sums = entry.sums.view_of()
+    let at = first
+    while at < end {
+        let whose = sums[at].whose()
+        let last = at + sums[at..end].partition_point({ sum => sum.whose() <= whose })
+        let next = at + sums[at..last].partition_point({ sum => sum.hour <= hour })
+        if next > at {
+            out.push(sums[next - 1])
+            narrow(mut held, sums[next - 1].hour, hour)
+        }
+        if next < last { narrow(mut held, sums[next].hour, hour) }
+        at = last
+    }
+}
+/// Something is another from an hour on: the hours around `hour` end or begin there.
+fn narrow(mut held: record.hour.Held, change: i32, hour: i32) { if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) } }
+
+/// The first hour from one on in which the damage could be told.
+priv fn Bombing.first_told(found: Bombing, from: i32) -> i32 {
+    let hour = from
+    let was = std.i32.MIN
+    while was != hour {
+        was = hour
+        for dark in found.dark { if dark.first <= hour && hour <= dark.last { hour = dark.last.saturating_add(1) } }
+        for dark in found.unplaced { if dark.first <= hour && hour <= dark.last { hour = dark.last.saturating_add(1) } }
+    }
+    hour
+}
+/// The hours up to one that are not counted, on top of those of before, and since when it is a loss if one is not.
+priv fn BombingEntry.holes(entry: BombingEntry, found: Bombing, hour: i32) -> (facts.kit.Uncounted, i32) {
+    let uncounted = entry.uncounted.clone()
+    let begun = if entry.is_read { entry.from } else { found.first_told(entry.from) }
+    let _ = miss_hours(mut uncounted, found.dark, begun, hour)
+    let _ = miss_hours(mut uncounted, found.unplaced, begun, hour)
+    (uncounted, if entry.is_read { BEFORE } else { begun })
+}
+/// How each kind of building is spelled at an hour.
+priv fn BombingEntry.spellings(entry: BombingEntry, found: Bombing, hour: i32) -> Vec<(u32, str)> {
+    let words: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for known in entry.words { words.insert(known.0, known.1.clone()) }
+    for one in found.spelled { if one.hour <= hour { words.insert(one.building, std.text.from_utf8_lossy(found.texts[one.word.to_u64()])) } }
+    let all: Vec<(u32, str)> = []
+    words.for_each { building, word => all.push((building, word.clone())) }
+    all
+}
+
+/// What stands beside the damage of a country: why it is only a lower bound, for one with damage by nobody knows what and for the others.
+struct Lack { all: Option<str>, unknown: Option<str> }
+fn BombingEntry.lack(entry: BombingEntry, found: Bombing, hour: i32, direction: BombingDirection) -> Lack {
+    let (uncounted, _) = entry.holes(found, hour)
+    let reasons: Vec<str> = []
+    if uncounted.reason() is .Some(missed) { reasons.push(missed) }
+    let known = reasons.clone()
+    reasons.push(UNSUPPORTED.clone())
+    if entry.unattributed is .Some(since) && since <= hour {
+        let why: str = if direction == .Dealt { NO_ATTACKER.clone() } else { NO_VICTIM.clone() }
+        known.push(why.clone())
+        reasons.push(why)
+    }
+    let unknown = std.text.join(reasons, "; ")
+    // Damage of an unknown kind that no country is named for may be anybody's.
+    if entry.is_unknown(NO_COUNTRY, hour) { return Lack { all: .Some(unknown.clone()), unknown: .Some(unknown) } }
+    Lack { all: if known.is_empty() { .None } else { .Some(std.text.join(known, "; ")) }, unknown: .Some(unknown) }
+}
+priv fn BombingEntry.is_unknown(entry: BombingEntry, slot: u32, hour: i32) -> bool { entry.unsupported.any({ one => one.0 == slot && one.1 <= hour }) }
+/// The hours around one in which nothing is said another way; the figures have hours of their own.
+priv fn BombingEntry.held_around(entry: BombingEntry, found: Bombing, hour: i32) -> record.hour.Held {
+    let held = held_around(found.dark, [], hour).and(held_around(found.unplaced, [], hour))
+    for one in found.spelled { narrow(mut held, one.hour, hour) }
+    for one in entry.unsupported { narrow(mut held, one.1, hour) }
+    if entry.unattributed is .Some(since) { narrow(mut held, since, hour) }
+    held
+}
+
+pub fn bombing_reads() -> Vec<facts.kit.Field> { [facts.kit.BUILDING_BOMBING_DAMAGE.rows(), facts.kit.TAG_HOLDERS.rows(), facts.kit.COUNTRY_READS[0]] }
+pub fn bombing_name_reads() -> Vec<facts.kit.Field> { [CUSTOM_NAME, OWNER_NAME] }
+pub fn bombing_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let (holders, links): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.TAG_HOLDERS), tables.at(facts.kit.COUNTRY_LINKS))
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    if !links.complete() { return .Some(links.stand.refused("Countries are")) }
+    refused_alone(tables, facts.kit.BUILDING_BOMBING_DAMAGE, "Bombing damage is")
+}
+/// How many ids a row has: the slot of its country, the key of its part, the key of the part that it splits, what is said beside the whole,
+/// and what the name is made from: twice the place of a building among the country's and one if it is spelled, or the number of a state.
+priv const BOMBING_IDS: u64 = 5
+/// A kind of building of a country: kinds that are spelled alike are one, under the lowest number.
+priv struct Struck { building: u32, word: Option<str>, units: game.number.Wide, states: Vec<(u32, game.number.Wide)> }
+/// What a country has at an hour, in the order of the numbers.
+priv struct Damaged { slot: u32, units: game.number.Wide, kinds: Vec<Struck>, is_unknown: bool }
+
+/// A row for each country, below it one for each kind of building, and below those one for each state.
+///
+///     let one = facts.air.bombing(tables, desk, at, found, entry, .Taken, Which.countries([slot]))
+///
+/// In a frame: two searches for each kind of building and state that an asked country ever had damage in, 20 to 200 for a country at war.
+/// `which` saves the other countries.
+pub fn bombing(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Bombing, entry: BombingEntry, direction: BombingDirection, which: facts.kit.Which) -> facts.kit.Answer {
+    if bombing_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [7], why) }
+    let answer = facts.kit.Answer.new(at, [7])
+    let held = entry.held_around(found, at.hour)
+    let lack = entry.lack(found, at.hour, direction)
+    let words: Map<u32, str> = Map.new()
+    for known in entry.spellings(found, at.hour) { words.insert(known.0, known.1.clone()) }
+    let all: Vec<Damaged> = []
+    for slot in country_slots(desk) {
+        if !which.takes_country(slot) { continue }
+        let (first, end) = (entry.sums.view_of().partition_point({ sum => sum.slot < slot }), entry.sums.view_of().partition_point({ sum => sum.slot <= slot }))
+        let sums: Vec<DamageSum> = []
+        entry.each_sum(first, end, at.hour, mut held, mut sums)
+        all.push(damaged(slot, sums, words, entry.is_unknown(slot, at.hour)))
+    }
+    answer.held = held
+    let (known, unknown) = (say_lack(mut answer, lack.all), say_lack(mut answer, lack.unknown))
+    for one in all {
+        let said = if one.is_unknown { unknown } else { known }
+        let beside: facts.kit.NameId = if said == 0 { .Nothing } else { .Said(said) }
+        push_damage(mut answer, which, one.slot, (0, 0, 0), if one.kinds.is_empty() { game.number.Wide.ZERO } else { one.units }, said, [.Nothing, .Nothing, beside, .Nothing])
+    }
+    // Which word of the answer is the key of a country's kind of building.
+    let keys: Vec<facts.kit.NameId> = []
+    for one in all {
+        for place in 0..one.kinds.len() {
+            let kind: view Struck = one.kinds[place]
+            let key = answer.word(if kind.word is .Some(word) { "$BUILDING$word" } else { "$BUILDING${kind.building}" })
+            keys.push(key)
+            push_damage(mut answer, which, one.slot, (kind.building, 1, 0), kind.units, if one.is_unknown { unknown } else { known }, [key, .Nothing, .Nothing, .Number(place * 2 + (if kind.word is .Some(_) { 1 } else { 0 }))])
+        }
+    }
+    let next: u64 = 0
+    for one in all {
+        for kind in one.kinds {
+            let above = keys[next]
+            next += 1
+            for (area, units) in kind.states {
+                let key = answer.word("state:$area")
+                push_damage(mut answer, which, one.slot, (kind.building, 2, area), units, if one.is_unknown { unknown } else { known }, [key, above, .Nothing, .Number(area.to_u64())])
+            }
+        }
+    }
+    answer
+}
+priv fn say_lack(mut answer: facts.kit.Answer, why: Option<str>) -> u16 { if why is .Some(text) { answer.say(.AtLeast, value.Reason.of(text)) } else { 0 } }
+/// `part`: the building, 0 for a country, 1 for a kind of building and 2 for a state, and the state.
+priv fn push_damage(mut answer: facts.kit.Answer, which: facts.kit.Which, slot: u32, part: (u32, u32, u32), units: game.number.Wide, said: u16, ids: [facts.kit.NameId]) {
+    let key = facts.kit.RowKey { high: (slot.to_u64() << 32) | part.0.to_u64(), low: (part.1.to_u64() << 32) | part.2.to_u64() }
+    if !which.takes(.Some(slot), key) { return }
+    answer.keys.push(key)
+    answer.push_wide(BOMBING_VALUE, units, said)
+    answer.ids.push(.Number(slot.to_u64()))
+    for id in ids { answer.ids.push(id) }
+}
+/// Puts the sums of a country together. Kinds and states whose sum is nothing have no row.
+priv fn damaged(slot: u32, sums: [DamageSum], words: Map<u32, str>, is_unknown: bool) -> Damaged {
+    let kinds: Vec<Struck> = []
+    let total = game.number.Wide.ZERO
+    let (last, place): (Option<u32>, u64) = (.None, 0)
+    for sum in sums {
+        total = total.wrapping_add(sum.units)
+        if last != .Some(sum.building) {
+            last = .Some(sum.building)
+            let word = words.get_cloned(sum.building)
+            let same: Option<u64> = if word is .Some(_) { kinds.find_index({ kind => kind.word == word }) } else { .None }
+            place = same ?? kinds.len()
+            if same is .None { kinds.push(Struck { building: sum.building, word, units: game.number.Wide.ZERO, states: [] }) }
+        }
+        add_state(mut kinds[place].states, sum.area_state, sum.units)
+    }
+    for at in 0..kinds.len() {
+        let units = game.number.Wide.ZERO
+        let states: Vec<(u32, game.number.Wide)> = []
+        for held in kinds[at].states {
+            if held.1 != game.number.Wide.ZERO { states.push((held.0, held.1)) }
+            units = units.wrapping_add(held.1)
+        }
+        kinds[at].states = states
+        kinds[at].units = units
+    }
+    kinds.retain { kind => kind.units != game.number.Wide.ZERO }
+    Damaged { slot, units: total, kinds, is_unknown }
+}
+priv fn add_state(mut states: Vec<(u32, game.number.Wide)>, area: u32, units: game.number.Wide) {
+    let at = states.view_of().partition_point({ held => held.0 < area })
+    if at < states.len() && states[at].0 == area {
+        let sum = states[at].1.wrapping_add(units)
+        states[at] = (area, sum)
+    } else { states.insert(at, (area, units)) catch { _ => assert false } }
+}
+
+/// The texts, colours and pictures of a table of parts (`facts.shared.PartKey`).
+pub fn bombing_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(5, 1, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * BOMBING_IDS
+        let slot = owner_of(answer, row.to_u64())
+        names.texts[BOMBING_OWNER].push(.Some(shown(facts.shared.country_key(desk.holding(), slot))))
+        names.texts[BOMBING_PART].push(text_of_id(answer, answer.ids[at + 1]))
+        names.texts[BOMBING_PARENT].push(text_of_id(answer, answer.ids[at + 2]))
+        names.texts[BOMBING_COMPOSITION].push(if answer.ids[at + 3] is .Said(place) { .Some(shown(answer.sayings[place.to_u64() - 1].reason.text())) } else { .None })
+        let .Number(number) = answer.ids[at + 4] else {
+            facts.shared.name_country(desk, .Some(slot), answer.at.hour, facts.shared.CountrySpots { name: .Some(BOMBING_NAME), tag: .None, paint: .Some(0), art: .Some(0) }, mut names)
+            continue
+        }
+        names.texts[BOMBING_NAME].push(.Some(if answer.ids[at + 2] is .Nothing { building_name(answer, answer.ids[at + 1], number & 1 == 1) } else { struck_state_name(tables.at(facts.kit.STATES), number.to_u32()) }))
+        names.paints[0].push(if bombing_series(answer, row.to_u64()) is .Some(series) { .Some(facts.kit.PartPaint.Series(series)) } else { .None })
+        names.arts[0].push(.None)
+    }
+    names
+}
+priv fn owner_of(answer: facts.kit.Answer, row: u64) -> u32 { (answer.keys[row].high >> 32).to_u32() }
+/// Which of the app's colours a row of a building has.
+pub fn bombing_series(answer: facts.kit.Answer, row: u64) -> Option<u8> {
+    let at = row * BOMBING_IDS
+    if answer.ids[at + 2] is .Nothing && answer.ids[at + 4] is .Number(place) { .Some((place / 2 % 10).to_u8()) } else { .None }
+}
+priv fn building_name(answer: facts.kit.Answer, key: facts.kit.NameId, is_spelled: bool) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Word(place) = key else { return value.not_recorded(value.Reason.of(UNSPELLED)) }
+    if !is_spelled { return value.not_recorded(value.Reason.of(UNSPELLED)) }
+    let word = "${answer.words[place.to_u64()][BUILDING.len()..]}"
+    if facts.kit.Content.building(word) is .Ok(.Some(building)) { facts.kit.text_of(building.name_key) } else { facts.kit.text_of(word) }
+}
+/// The name that somebody gave the state, or the game's. Where nobody can say whether it has one of its own, the game's in part.
+priv fn struck_state_name(states: facts.kit.TableAt, area: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if area == 0 { return value.not_recorded(value.Reason.of(UNRECORDED_STATE)) }
+    let row: Option<u32> = if states.complete() { states.find(0, area.to_u64()) } else { .None }
+    if row is .Some(own) {
+        let (custom, owner) = (states.bytes(CUSTOM_NAME, own), states.bytes(OWNER_NAME, own))
+        if (custom ?? []).len() > 0 || (owner ?? []).len() > 0 { return facts.shared.state_name(area, custom, owner) }
+    }
+    let name = facts.shared.state_template_name(area)
+    if row is .None && name is .Known(text) { return shown_in_part(text.text(), "A custom name the state may carry is not known") }
+    name
+}
+/// `GER#1/building:infrastructure/state:64`
+pub fn bombing_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    let owner = facts.shared.country_key(holding, owner_of(answer, row))
+    let at = row * BOMBING_IDS
+    let .Word(part) = answer.ids[at + 1] else { return owner }
+    if answer.ids[at + 2] is .Word(above) { "$owner/${answer.words[above.to_u64()]}/${answer.words[part.to_u64()]}" } else { "$owner/${answer.words[part.to_u64()]}" }
+}
+
+/// The places of the figures of the totals.
+pub const TOTAL_TAKEN: u64 = 0
+pub const TOTAL_DEALT: u64 = 1
+
+const TOTALS_DEALT: facts.kit.Field = facts.kit.BOMBING_TOTALS.field("dealt")
+const TOTALS_TAKEN: facts.kit.Field = facts.kit.BOMBING_TOTALS.field("taken")
+const TOTALS_NO_VICTIM: str = "Some bombing damage since the totals' start has no recorded victim; this country's share of it is not known"
+const TOTALS_NO_ATTACKER: str = "Some bombing damage since the totals' start has no recorded attacker; this country's share of it is not known"
+const TOTALS_NOBODY: str = "Some bombing damage since the totals' start has no recorded country; this country's share of it is not known"
+const TOTALS_UNSUPPORTED: str = "Some bombing totals carry an unsupported damage cause; whether it is aircraft bombing is not known"
+const TOTALS_OVERFLOW: str = "Bombing damage total overflowed or was not recorded at this hour"
+const TOTALS_UNPLACED: str = "Some bombing totals could not be placed on a country because who holds a tag is not known at this hour"
+
+/// Whose totals a row of `BombingTotals` holds: a slot, a country's number, and what did the damage.
+@derive(Copy, Eq, Ord, Hash)
+pub struct BombingTotalKey { pub slot: u32, pub country: u32, pub cause: u8 }
+/// The table's keys have 72 bits: the slot, the number and the cause from above.
+priv fn total_key(key: record.file.Key) -> BombingTotalKey { BombingTotalKey { slot: ((key.high << 24) | (key.low >> 40)).to_u32(), country: (key.low >> 8).to_u32(), cause: key.low.to_u8() } }
+/// What the runs before had counted: dealt, taken, and how many of each were not recorded. `read`: they had the log of damage, so an hour
+/// without it lacks something.
+pub struct BombingTotalsEntry { from: i32, before: facts.kit.Banked<BombingTotalKey>, read: bool }
+pub fn BombingTotalsEntry.first(from: i32) -> BombingTotalsEntry { BombingTotalsEntry { from, before: facts.kit.Banked.nothing(4), read: false } }
+pub fn BombingTotalsEntry.handed_on(entry: BombingTotalsEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: Bombing) -> BombingTotalsEntry {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.BOMBING_TOTALS)
+    let (keys, counts): (Vec<BombingTotalKey>, Vec<i64>) = ([], [])
+    if table.complete() {
+        for row in table.rows() {
+            let key = total_key(table.key(row))
+            if striker_of(.Some(key.cause.to_i64())) == .Other { continue }
+            keys.push(key)
+            let (dealt, taken) = (table.number(TOTALS_DEALT, row), table.number(TOTALS_TAKEN, row))
+            counts.push(dealt ?? 0)
+            counts.push(taken ?? 0)
+            counts.push(if dealt is .None { 1 } else { 0 })
+            counts.push(if taken is .None { 1 } else { 0 })
+        }
+    }
+    let before = entry.before.handed_on(keys, counts, over, !table.complete())
+    let (uncounted, is_lacking) = entry.holes(found, over.at.hour)
+    let lost = joined_by_load(mut uncounted, over)
+    before.uncounted = uncounted
+    before.missed = entry.before.missed || is_lacking || lost || !table.complete()
+    BombingTotalsEntry { from: over.from, before, read: entry.read || first_whole(found.dark, entry.from) <= over.at.hour }
+}
+/// The first hour from one on that is not dark.
+priv fn first_whole(dark: [facts.kit.DarkHours], from: i32) -> i32 {
+    let hour = from
+    for hours in dark { if hours.first <= hour && hour <= hours.last { hour = hours.last.saturating_add(1) } }
+    hour
+}
+/// The hours up to one whose damage the totals may lack, on top of those of before, and whether this run has any.
+priv fn BombingTotalsEntry.holes(entry: BombingTotalsEntry, found: Bombing, hour: i32) -> (facts.kit.Uncounted, bool) {
+    let uncounted = entry.before.uncounted.clone()
+    let any = miss_hours(mut uncounted, found.dark, if entry.read { entry.from } else { first_whole(found.dark, entry.from) }, hour)
+    for struck in found.struck { if struck >= entry.from && struck <= hour { uncounted.missed(struck); any = true } }
+    (uncounted, any)
+}
+
+/// What a slot and a number have together, over all causes that count.
+@derive(Copy)
+priv struct TotalSum { slot: u32, country: u32, taken: LossSum, dealt: LossSum, is_unsupported: bool }
+/// Adds a count to the list, which is in the order of slot and number.
+priv fn add_total(mut sums: Vec<TotalSum>, key: BombingTotalKey, dealt: Option<game.number.Wide>, taken: Option<game.number.Wide>) {
+    let striker = striker_of(.Some(key.cause.to_i64()))
+    if striker == .Other { return }
+    let count = sums.len()
+    if count == 0 || sums[count - 1].slot != key.slot || sums[count - 1].country != key.country { sums.push(TotalSum { slot: key.slot, country: key.country, taken: NO_LOSS, dealt: NO_LOSS, is_unsupported: false }) }
+    let last = sums.len() - 1
+    if striker == .Unknown { sums[last].is_unsupported = true; return }
+    sums[last].taken.add(taken)
+    sums[last].dealt.add(dealt)
+}
+priv fn total_of_pair(sums: [TotalSum], slot: u32, country: u32) -> Option<TotalSum> {
+    let at = sums.partition_point({ sum => (sum.slot, sum.country) < (slot, country) })
+    if at < sums.len() && sums[at].slot == slot && sums[at].country == country { .Some(sums[at]) } else { .None }
+}
+/// What a country has: that of the first of its numbers under which anything stands, there and under no slot, now and before.
+priv fn total_of_slot(now: [TotalSum], before: [TotalSum], numbers: [u32], slot: u32) -> TotalSum {
+    for number in numbers {
+        let sum = TotalSum { slot, country: number, taken: NO_LOSS, dealt: NO_LOSS, is_unsupported: false }
+        let any = false
+        for from in [slot, NO_COUNTRY] {
+            for list in [now, before] {
+                let .Some(own) = total_of_pair(list, from, number) else { continue }
+                any = true
+                sum.taken.add(if own.taken.unknown { .None } else { .Some(own.taken.units) })
+                sum.dealt.add(if own.dealt.unknown { .None } else { .Some(own.dealt.units) })
+                sum.is_unsupported = sum.is_unsupported || own.is_unsupported
+            }
+        }
+        if any { return sum }
+    }
+    TotalSum { slot, country: NO_COUNTRY, taken: NO_LOSS, dealt: NO_LOSS, is_unsupported: false }
+}
+
+pub fn bombing_totals_reads() -> Vec<facts.kit.Field> { [TOTALS_DEALT, TOTALS_TAKEN, facts.kit.TAG_HOLDERS.rows()] }
+pub fn bombing_totals_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_behind_countries(tables, facts.kit.BOMBING_TOTALS, "Bombing totals are") }
+/// A row for each country that is held at the hour. In a frame: one pass over `BombingTotals`, a row for each country and cause.
+pub fn bombing_totals(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Bombing, entry: BombingTotalsEntry) -> facts.kit.Answer {
+    if bombing_totals_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [7, 7], why) }
+    let answer = facts.kit.Answer.new(at, [7, 7])
+    answer.held = held_around(found.dark, found.struck, at.hour)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.BOMBING_TOTALS)
+    let (now, before): (Vec<TotalSum>, Vec<TotalSum>) = ([], [])
+    for row in table.rows() { add_total(mut now, total_key(table.key(row)), wide_of(table.number(TOTALS_DEALT, row)), wide_of(table.number(TOTALS_TAKEN, row))) }
+    let keys = entry.before.keys()
+    for place in 0..keys.len() { add_total(mut before, keys[place], banked_units(entry.before.counts, place * 4, 0), banked_units(entry.before.counts, place * 4, 1)) }
+    let numbers = CountryNumbers.at(tables)
+    let (nobody, unplaced) = lost_totals(now, before, numbers)
+    let (uncounted, is_lacking) = entry.holes(found, at.hour)
+    let missed: Option<str> = if entry.before.missed || is_lacking { .Some(uncounted.reason() ?? MISSED_BOMBING) } else { .None }
+    for slot in country_slots(desk) {
+        let sum = total_of_slot(now, before, numbers.in_slot(slot), slot)
+        let is_unsupported = nobody.is_unsupported || sum.is_unsupported
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        answer.ids.push(.Number(slot.to_u64()))
+        let taken = say_lack(mut answer, joined_reasons(if nobody.taken.is_any() { .Some(TOTALS_NO_VICTIM) } else { .None }, is_unsupported, missed))
+        push_sum(mut answer, TOTAL_TAKEN, sum.taken, taken, TOTALS_OVERFLOW)
+        let dealt = say_lack(mut answer, joined_reasons(if nobody.dealt.is_any() { .Some(TOTALS_NO_ATTACKER) } else { .None }, is_unsupported, missed))
+        push_sum(mut answer, TOTAL_DEALT, sum.dealt, dealt, TOTALS_OVERFLOW)
+    }
+    let any_unsupported = now.any({ sum => sum.is_unsupported }) || before.any({ sum => sum.is_unsupported })
+    let whose: Option<str> = if nobody.taken.is_any() && nobody.dealt.is_any() { .Some(TOTALS_NOBODY) } else if nobody.taken.is_any() { .Some(TOTALS_NO_VICTIM) } else if nobody.dealt.is_any() { .Some(TOTALS_NO_ATTACKER) } else { .None }
+    say_unplaced(mut answer, unplaced, TOTALS_UNPLACED, desk.holding())
+    if joined_reasons(whose, any_unsupported, .None) is .Some(why) { answer.population.refused = .Some(value.Reason.of(why)) }
+    answer
+}
+fn wide_of(number: Option<i64>) -> Option<game.number.Wide> { if number is .Some(units) { .Some(game.number.Wide.from_i64(units)) } else { .None } }
+priv fn joined_reasons(first: Option<str>, is_unsupported: bool, missed: Option<str>) -> Option<str> {
+    let reasons: Vec<str> = []
+    if first is .Some(why) { reasons.push(why.clone()) }
+    if is_unsupported { reasons.push(TOTALS_UNSUPPORTED.clone()) }
+    if missed is .Some(why) { reasons.push(why.clone()) }
+    if reasons.is_empty() { .None } else { .Some(std.text.join(reasons, "; ")) }
+}
+/// What no country is named for, and how many totals stand under a slot that their country does not hold. Damage of an unknown kind under no
+/// slot may be anybody's, whichever number it has.
+priv fn lost_totals(now: [TotalSum], before: [TotalSum], numbers: CountryNumbers) -> (TotalSum, u32) {
+    let nobody = TotalSum { slot: NO_COUNTRY, country: NO_COUNTRY, taken: NO_LOSS, dealt: NO_LOSS, is_unsupported: false }
+    let unplaced: u32 = 0
+    for list in [now, before] {
+        for sum in list {
+            if sum.slot != NO_COUNTRY { if !numbers.in_slot(sum.slot).contains(sum.country) { unplaced += 1 }; continue }
+            if sum.is_unsupported { nobody.is_unsupported = true }
+            if sum.country != NO_COUNTRY { continue }
+            nobody.taken.unknown = nobody.taken.unknown || sum.taken.is_any()
+            nobody.dealt.unknown = nobody.dealt.unknown || sum.dealt.is_any()
+        }
+    }
+    (nobody, unplaced)
+}

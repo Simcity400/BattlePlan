@@ -26,7 +26,7 @@ fn write_section(kinds: [record.rows.Kind], batch: Batch, rows: Rows, columns: [
     if !rows.new_rows.is_empty() { ops |= record.columnar.section.INSERTS }
     if !rows.deleted.is_empty() { ops |= record.columnar.section.DELETES }
     if fills { ops |= record.columnar.section.FILLS }
-    if ops == 0 && runs == 0 && unrecorded.is_empty() && !partial { return Prepared { section: .None, columns: move bits, ops, partial, hour } }
+    if ops == 0 && runs == 0 && unrecorded.is_empty() && !partial { return Prepared { section: .None, columns: move bits, ops, new_slots: rows.new_slots.clone(), partial, hour, is_applied: false } }
 
     let out = std.bytes.Bytes.new()
     if partial { put_seen(mut out, rows)? }
@@ -42,7 +42,7 @@ fn write_section(kinds: [record.rows.Kind], batch: Batch, rows: Rows, columns: [
     }
     // No row is only touched.
     record.columnar.leaf.put_slots(mut out, [])?
-    Prepared { section: .Some(move out), columns: move bits, ops, partial, hour }
+    Prepared { section: .Some(move out), columns: move bits, ops, new_slots: rows.new_slots.clone(), partial, hour, is_applied: false }
 }
 
 priv fn put_seen(mut out: std.bytes.Bytes, rows: Rows) fails { record.Invalid } {

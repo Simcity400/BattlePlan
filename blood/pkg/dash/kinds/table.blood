@@ -1,0 +1,467 @@
+/// The kinds of widgets by category, and how the eleven pages of the app are laid out. Nothing but tables in read-only data.
+namespace dash.kinds
+
+/// Which hours can be chosen for a view beside that of the page and a pinned one: a range and the campaign, the campaign, or nothing.
+@derive(Copy, Eq)
+enum Time { Range, Campaign, Hour }
+/// A view in the place where it is offered. `switcher`: its icon in the menu of views, `icon`: that in the widget's header, where they
+/// are others than usual.
+struct Shown { view: str, time: Option<Time> = .None, switcher: Option<draw.icons.Icon> = .None, icon: Option<draw.icons.Icon> = .None }
+/// `rows`: how high it is at first, 0 for the usual height. `is_compact`: its cards may be lower than other widgets. `views`: empty for
+/// a kind with a single view.
+struct KindRow { kind: str, icon: draw.icons.Icon, time: Time, rows: u16 = 0, is_compact: bool = false, views: Vec<Shown> = [] }
+
+/// An option of a widget on a page of the app. `EveryCountry` is about its country, `FlagsOnly` about a column of its table, `Drill` the
+/// steps at which it begins.
+enum Setting { Choice(str, str), Toggle(str, bool), Top(u32), EveryCountry, FlagsOnly(str), Drill(Vec<str>) }
+/// A widget on a page of the app. `title`: its preset's, or its own. `below`: the kind of a widget that shares its place, below it.
+struct Tile { kind: str, view: str = "default", rows: u16 = 0, title: Option<str> = .None, sets: Vec<Setting> = [], is_campaign: bool = false, below: Option<str> = .None }
+struct Category { id: str, label: str, icon: draw.icons.Icon, kinds: Vec<KindRow>, page: Vec<Tile> }
+
+priv const PARTS_RING_MOSAIC: Vec<Shown> = [Shown { view: "parts" }, Shown { view: "ring" }, Shown { view: "mosaic" }]
+priv const PARTS_RING_MOSAIC_MONTHS: Vec<Shown> = [Shown { view: "parts" }, Shown { view: "ring" }, Shown { view: "mosaic" }, Shown { view: "months" }]
+priv const RACE_LINES_MIX: Vec<Shown> = [Shown { view: "race" }, Shown { view: "lines" }, Shown { view: "mix" }]
+/// Bars to both sides are drawn as such in the menu, though the view has no name that says so.
+priv const BOTH_SIDES: Vec<Shown> = [Shown { view: "default", switcher: .Some(.ChartButterfly) }]
+
+priv const RESISTANCE_BY_STATE: Tile = Tile { kind: "occupied-states", title: .Some("Resistance by State"), sets: [.Toggle("oneCountry", true), .FlagsOnly("owner")] }
+priv const RESISTANCE_TREND: Tile = Tile { kind: "occupation-trend", view: "mix", title: .Some("Resistance & Compliance"), sets: [.Choice("measure", "both")] }
+
+const CATEGORIES: [Category; 11] = [
+    Category {
+        id: "overview", label: "Campaign Overview", icon: .Globe
+        kinds: [
+            KindRow { kind: "map", icon: .Globe, time: .Campaign }
+            KindRow { kind: "event-feed", icon: .Clock, time: .Range, views: [Shown { view: "default", switcher: .Some(.List) }, Shown { view: "cards", switcher: .Some(.Cards) }] }
+            KindRow { kind: "scoreboard", icon: .Table, time: .Hour }
+            KindRow { kind: "world-tension", icon: .ChartLine, time: .Range, views: [Shown { view: "tension" }, Shown { view: "race" }, Shown { view: "lines" }, Shown { view: "events" }] }
+            KindRow { kind: "faction-strength", icon: .Shield, time: .Range, rows: 7, views: [Shown { view: "race" }, Shown { view: "lines" }] }
+            KindRow { kind: "game-score", icon: .Grid, time: .Range, views: [Shown { view: "table" }, Shown { view: "race" }, Shown { view: "lines" }] }
+            KindRow { kind: "eapm", icon: .ChartLine, time: .Range, views: [Shown { view: "table", icon: .Some(.Table) }, Shown { view: "graph" }, Shown { view: "players", icon: .Some(.Table) }] }
+            KindRow { kind: "campaign-clock", icon: .Clock, time: .Range, rows: 5, is_compact: true }
+            KindRow { kind: "clock-changes", icon: .Clock, time: .Campaign, rows: 7 }
+        ]
+        page: [
+            Tile { kind: "scoreboard" }
+            Tile { kind: "factories", view: "race", sets: [.Choice("mode", "available")] }
+            Tile { kind: "campaign-clock", below: .Some("clock-changes") }
+
+            Tile { kind: "equipment-produced", view: "mix", sets: [.Choice("period", "total"), .Choice("count", "ic")] }
+            Tile { kind: "trade-flows", view: "flow", sets: [.Choice("measure", "ic"), .Top(5)], is_campaign: true }
+            Tile { kind: "ships-produced", view: "mix", sets: [.Choice("period", "total"), .Choice("count", "ic")] }
+
+            Tile { kind: "army-size", view: "race", sets: [.Choice("measure", "manpower")] }
+            Tile { kind: "air-force-size", view: "lines", sets: [.Choice("measure", "planes"), .Choice("window", "start")] }
+            Tile { kind: "navy-size", view: "lines", sets: [.Choice("window", "start")] }
+
+            Tile { kind: "casualties", view: "butterfly" }
+            Tile { kind: "air-kills-losses", view: "butterfly" }
+            Tile { kind: "naval-battles", sets: [.EveryCountry] }
+
+            Tile { kind: "territory", view: "lines", sets: [.Choice("measure", "states"), .Choice("rule", "controlled"), .Choice("window", "start")] }
+            Tile { kind: "casualties-between", view: "matrix" }
+            Tile { kind: "game-score", view: "lines" }
+
+            Tile { kind: "peace-deals" }
+            Tile { kind: "territory-transfers" }
+            Tile { kind: "lend-lease-balance", sets: [.Choice("measure", "industry")] }
+
+            Tile { kind: "eapm", view: "players" }
+            Tile { kind: "world-tension", view: "tension", sets: [.Choice("window", "start")] }
+            Tile { kind: "faction-strength", view: "lines", sets: [.Choice("measure", "territory"), .Choice("territoryMeasure", "states"), .Choice("rule", "controlled")] }
+        ]
+    }
+    Category {
+        id: "country-overview", label: "Country Overview", icon: .Flag
+        kinds: []
+        page: [
+            Tile { kind: "factories", view: "sources", sets: [.Choice("group", "civilian"), .Choice("side", "Used")] }
+            Tile { kind: "military-factory-spending", view: "ring" }
+            Tile { kind: "construction-spending", view: "ring" }
+
+            Tile { kind: "political-power-spending-breakdown", view: "ring" }
+            Tile { kind: "national-focus" }
+            Tile { kind: "dockyard-spending", view: "ring" }
+
+            Tile { kind: "event-feed", view: "cards", sets: [.Toggle("oneCountry", true)] }
+            Tile { kind: "research", view: "technologies" }
+            Tile { kind: "doctrine-mastery" }
+
+            Tile { kind: "army-losses-by-month", sets: [.Choice("columns", "month")] }
+            Tile { kind: "equipment-produced", view: "country" }
+            Tile { kind: "casualties-between", view: "opponents" }
+
+            Tile { kind: "ships-produced", view: "country" }
+            Tile { kind: "spirit-history" }
+            Tile { kind: "resource-balance", view: "time" }
+
+            Tile { kind: "idea-timeline" }
+            Tile { kind: "equipment-stockpile", view: "bars" }
+            Tile { kind: "ruling-party" }
+
+            Tile { kind: "equipment-losses", view: "ring" }
+            Tile { kind: "fuel-branches", view: "time" }
+            Tile { kind: "bombing-damage-breakdown", view: "ring" }
+        ]
+    }
+    Category {
+        id: "politics", label: "Politics", icon: .Parliament
+        kinds: [
+            KindRow { kind: "national-focus", icon: .Target, time: .Campaign, is_compact: true }
+            KindRow { kind: "ruling-party", icon: .Palette, time: .Range }
+            KindRow { kind: "stability", icon: .ChartLine, time: .Range, views: [Shown { view: "default" }, Shown { view: "factors" }] }
+            KindRow { kind: "political-power", icon: .ChartLine, time: .Range, views: [Shown { view: "default" }, Shown { view: "country" }] }
+            KindRow { kind: "political-power-spending-breakdown", icon: .Sunburst, time: .Campaign, views: PARTS_RING_MOSAIC }
+            KindRow { kind: "political-power-spending", icon: .ChartLine, time: .Hour }
+            KindRow { kind: "command-power", icon: .ChartLine, time: .Range }
+            KindRow { kind: "national-spirits", icon: .Star, time: .Campaign, rows: 11 }
+            KindRow { kind: "spirit-history", icon: .History, time: .Range }
+            KindRow { kind: "idea-timeline", icon: .Layers, time: .Range }
+            KindRow { kind: "balance-of-power", icon: .ChartLine, time: .Range, rows: 7 }
+            KindRow { kind: "next-elections", icon: .Ballot, time: .Hour }
+            KindRow { kind: "event-choices", icon: .Ballot, time: .Range }
+            KindRow { kind: "decisions", icon: .Ballot, time: .Range }
+            KindRow { kind: "governments-in-exile", icon: .Flag, time: .Hour, rows: 8 }
+            KindRow { kind: "civil-wars", icon: .FlagTorn, time: .Range, rows: 7 }
+        ]
+        page: [
+            Tile { kind: "stability" }
+            Tile { kind: "national-focus" }
+            Tile { kind: "ruling-party" }
+
+            Tile { kind: "idea-timeline" }
+            Tile { kind: "political-power-spending-breakdown", view: "ring" }
+            Tile { kind: "spirit-history" }
+
+            Tile { kind: "decisions" }
+            Tile { kind: "political-power", view: "country" }
+            Tile { kind: "event-choices" }
+
+            Tile { kind: "command-power" }
+            Tile { kind: "next-elections" }
+            Tile { kind: "autonomy", view: "meters" }
+
+            Tile { kind: "civil-wars" }
+            Tile { kind: "subjects" }
+            Tile { kind: "balance-of-power" }
+        ]
+    }
+    Category {
+        id: "diplomacy", label: "Diplomacy", icon: .Handshake
+        kinds: [
+            KindRow { kind: "factions", icon: .Shield, time: .Range }
+            KindRow { kind: "subjects", icon: .Hierarchy, time: .Range }
+            KindRow { kind: "wars", icon: .Shield, time: .Range, views: [Shown { view: "gantt" }, Shown { view: "countries" }] }
+            KindRow { kind: "autonomy", icon: .Link, time: .Range, views: [Shown { view: "meters" }, Shown { view: "lines" }] }
+            KindRow { kind: "peace-deals", icon: .Dove, time: .Range }
+            KindRow { kind: "territory-transfers", icon: .Flows, time: .Hour }
+            KindRow { kind: "war-goals", icon: .Handshake, time: .Hour, rows: 7 }
+            KindRow { kind: "war-contribution", icon: .Swords, time: .Range, rows: 8, views: [Shown { view: "sides" }, Shown { view: "measure" }] }
+            KindRow { kind: "faction-goals", icon: .Globe, time: .Hour }
+            KindRow { kind: "faction-upgrades", icon: .History, time: .Range }
+            KindRow { kind: "faction-pooled-strength", icon: .Layers, time: .Hour, rows: 8, views: [Shown { view: "resources" }, Shown { view: "manpower" }, Shown { view: "research" }, Shown { view: "doctrine" }] }
+            KindRow { kind: "diplomatic-relations", icon: .Handshake, time: .Hour }
+            KindRow { kind: "volunteers", icon: .Flows, time: .Campaign, rows: 7 }
+            KindRow { kind: "diplomatic-pacts", icon: .Link, time: .Range }
+        ]
+        page: [
+            Tile { kind: "factions" }
+            Tile { kind: "diplomatic-relations" }
+            Tile { kind: "faction-strength", view: "lines", sets: [.Choice("measure", "factories")] }
+
+            Tile { kind: "wars", view: "countries" }
+            Tile { kind: "world-tension", view: "lines" }
+            Tile { kind: "event-feed", view: "cards" }
+
+            Tile { kind: "trade-flows", view: "flow", sets: [.Choice("measure", "ic")], is_campaign: true }
+            Tile { kind: "war-contribution", view: "sides", sets: [.EveryCountry] }
+            Tile { kind: "diplomatic-pacts" }
+
+            Tile { kind: "peace-deals" }
+            Tile { kind: "territory-transfers" }
+            Tile { kind: "who-spies-on-whom", view: "matrix" }
+
+            Tile { kind: "volunteers" }
+            Tile { kind: "lend-lease-balance", sets: [.Choice("measure", "industry")] }
+            Tile { kind: "war-goals" }
+
+            Tile { kind: "faction-goals" }
+            Tile { kind: "faction-pooled-strength", view: "resources" }
+            Tile { kind: "faction-upgrades" }
+
+            Tile { kind: "subjects" }
+            Tile { kind: "autonomy", view: "lines" }
+            Tile { kind: "governments-in-exile" }
+        ]
+    }
+    Category {
+        id: "economy", label: "Economy", icon: .Factory
+        kinds: [
+            KindRow { kind: "factories", icon: .Factory, time: .Range, views: [Shown { view: "race" }, Shown { view: "lines" }, Shown { view: "mix" }, Shown { view: "country" }, Shown { view: "sources" }] }
+            KindRow { kind: "production-lines", icon: .Grid, time: .Hour }
+            KindRow { kind: "equipment-stockpile", icon: .Grid, time: .Range, views: [Shown { view: "bars" }, Shown { view: "time" }] }
+            KindRow { kind: "equipment-produced", icon: .Factory, time: .Range, views: [Shown { view: "mix" }, Shown { view: "race" }, Shown { view: "lines" }, Shown { view: "table" }, Shown { view: "country", time: .Some(.Campaign) }, Shown { view: "ring", time: .Some(.Campaign) }] }
+            KindRow { kind: "ships-produced", icon: .Ship, time: .Range, views: [Shown { view: "race" }, Shown { view: "lines" }, Shown { view: "mix" }, Shown { view: "table" }, Shown { view: "country", time: .Some(.Campaign) }] }
+            KindRow { kind: "construction-spending", icon: .Sunburst, time: .Campaign, rows: 8, views: PARTS_RING_MOSAIC }
+            KindRow { kind: "equipment-designs", icon: .Layers, time: .Hour }
+            KindRow { kind: "design-comparison", icon: .Table, time: .Hour }
+            KindRow { kind: "resource-balance", icon: .Layers, time: .Range, rows: 8, views: [Shown { view: "bars" }, Shown { view: "time" }] }
+            KindRow { kind: "trade-flows", icon: .Flows, time: .Campaign, views: [Shown { view: "flow" }, Shown { view: "table" }, Shown { view: "matrix" }] }
+            KindRow { kind: "fuel", icon: .ChartLine, time: .Range, views: [Shown { view: "default" }, Shown { view: "day" }] }
+            KindRow { kind: "construction-log", icon: .Hammer, time: .Range }
+            KindRow { kind: "fuel-branches", icon: .Droplet, time: .Range, rows: 7, views: [Shown { view: "bars" }, Shown { view: "time" }] }
+            KindRow { kind: "lend-lease-balance", icon: .ChartBars, time: .Range, views: BOTH_SIDES }
+            KindRow { kind: "lend-lease-agreements", icon: .Link, time: .Hour }
+            KindRow { kind: "market-ledger", icon: .History, time: .Range }
+            KindRow { kind: "international-market", icon: .Globe, time: .Hour, rows: 8, views: [Shown { view: "contracts" }, Shown { view: "requests" }, Shown { view: "inventory" }] }
+            KindRow { kind: "production-licences", icon: .Factory, time: .Hour }
+            KindRow { kind: "industrial-organisations", icon: .Factory, time: .Hour }
+            KindRow { kind: "convoy-health", icon: .Anchor, time: .Range }
+            KindRow { kind: "dockyard-spending", icon: .Sunburst, time: .Range, rows: 8, views: PARTS_RING_MOSAIC_MONTHS }
+            KindRow { kind: "military-factory-spending", icon: .Sunburst, time: .Range, views: PARTS_RING_MOSAIC_MONTHS }
+        ]
+        page: [
+            Tile { kind: "factories", view: "lines" }
+            Tile { kind: "equipment-produced", view: "country" }
+            Tile { kind: "construction-spending", view: "ring" }
+
+            Tile { kind: "military-factory-spending", view: "months" }
+            Tile { kind: "equipment-stockpile", view: "time" }
+            Tile { kind: "dockyard-spending", view: "months" }
+
+            Tile { kind: "production-lines" }
+            Tile { kind: "construction-log" }
+            Tile { kind: "ships-produced", view: "country" }
+
+            Tile { kind: "resource-balance", view: "bars" }
+            Tile { kind: "fuel" }
+            Tile { kind: "fuel-branches", view: "time" }
+
+            Tile { kind: "trade-flows", view: "matrix", sets: [.Choice("measure", "ic")] }
+            Tile { kind: "lend-lease-agreements" }
+            Tile { kind: "production-licences" }
+
+            Tile { kind: "market-ledger" }
+            Tile { kind: "international-market", view: "contracts" }
+            Tile { kind: "convoy-health" }
+        ]
+    }
+    Category {
+        id: "research", label: "Research", icon: .Flask
+        kinds: [
+            KindRow { kind: "active-research", icon: .Flask, time: .Campaign }
+            KindRow { kind: "research", icon: .Flask, time: .Campaign, views: [Shown { view: "technologies" }, Shown { view: "default" }, Shown { view: "summary" }] }
+            KindRow { kind: "doctrine-mastery", icon: .Flask, time: .Campaign }
+            KindRow { kind: "special-projects", icon: .Flask, time: .Range, views: [Shown { view: "live" }, Shown { view: "history" }] }
+        ]
+        page: [
+            Tile { kind: "active-research" }
+            Tile { kind: "research", view: "technologies" }
+            Tile { kind: "doctrine-mastery" }
+
+            Tile { kind: "experience" }
+            Tile { kind: "idea-timeline" }
+            Tile { kind: "industrial-organisations" }
+
+            Tile { kind: "equipment-designs" }
+            Tile { kind: "design-comparison" }
+            Tile { kind: "ship-designs" }
+
+            Tile { kind: "special-projects", view: "history" }
+            Tile { kind: "faction-goals" }
+            Tile { kind: "production-licences" }
+        ]
+    }
+    Category {
+        id: "army", label: "Army", icon: .Helmet
+        kinds: [
+            KindRow { kind: "army-size", icon: .Shield, time: .Range, views: [Shown { view: "race" }, Shown { view: "lines" }, Shown { view: "mix" }, Shown { view: "breakdown" }] }
+            KindRow { kind: "casualties", icon: .Target, time: .Range, views: [Shown { view: "butterfly" }, Shown { view: "race" }] }
+            KindRow { kind: "land-battles", icon: .Swords, time: .Range }
+            KindRow { kind: "army-casualties", icon: .Target, time: .Campaign }
+            KindRow { kind: "casualties-between", icon: .Target, time: .Campaign, views: [Shown { view: "matrix" }, Shown { view: "opponents" }] }
+            KindRow { kind: "supply-health", icon: .Shield, time: .Range }
+            KindRow { kind: "generals", icon: .Star, time: .Campaign }
+            KindRow { kind: "general-career", icon: .History, time: .Campaign, rows: 8, is_compact: true, views: [Shown { view: "timeline" }, Shown { view: "dossier" }] }
+            KindRow { kind: "command-power-spending", icon: .ChartLine, time: .Hour, rows: 7 }
+            KindRow { kind: "casualties-breakdown", icon: .Sunburst, time: .Campaign, rows: 7, views: PARTS_RING_MOSAIC }
+            KindRow { kind: "equipment-losses", icon: .Sunburst, time: .Campaign, views: PARTS_RING_MOSAIC }
+            KindRow { kind: "division-log", icon: .Shield, time: .Range }
+            KindRow { kind: "experience", icon: .ChartLine, time: .Range }
+            KindRow { kind: "army-losses-by-month", icon: .ChartLine, time: .Range }
+            KindRow { kind: "training-queue", icon: .Person, time: .Campaign }
+            KindRow { kind: "division-equipment", icon: .Cube, time: .Campaign, rows: 8, views: [Shown { view: "equipment" }, Shown { view: "template" }] }
+            KindRow { kind: "division-template", icon: .Grid, time: .Campaign }
+            KindRow { kind: "template-comparison", icon: .Table, time: .Hour }
+            KindRow { kind: "most-decorated-divisions", icon: .Star, time: .Campaign }
+            KindRow { kind: "division-service-record", icon: .Medal, time: .Campaign, rows: 8 }
+            KindRow { kind: "nuclear-arsenal", icon: .Target, time: .Range, rows: 7, views: RACE_LINES_MIX }
+        ]
+        page: [
+            Tile { kind: "army-size", view: "lines", sets: [.Choice("measure", "manpower")] }
+            Tile { kind: "land-battles" }
+            Tile { kind: "generals" }
+
+            Tile { kind: "army-losses-by-month" }
+            Tile { kind: "army-casualties" }
+            Tile { kind: "equipment-produced", view: "country", sets: [.Choice("scope", "land")] }
+
+            Tile { kind: "supply-health" }
+            Tile { kind: "general-career", view: "dossier" }
+            Tile { kind: "command-power-spending" }
+
+            Tile { kind: "division-equipment", view: "equipment" }
+            Tile { kind: "equipment-losses", view: "ring", sets: [.Choice("scope", "land"), .Choice("splitBy", "cause")] }
+            Tile { kind: "casualties-breakdown", view: "mosaic", sets: [.Choice("splitBy", "enemy")] }
+
+            Tile { kind: "division-template" }
+            Tile { kind: "template-comparison" }
+            Tile { kind: "training-queue" }
+
+            Tile { kind: "division-log" }
+            Tile { kind: "division-service-record" }
+            Tile { kind: "most-decorated-divisions" }
+
+            Tile { kind: "nuclear-arsenal", view: "lines" }
+            Tile { kind: "experience" }
+            Tile { kind: "raid-log" }
+        ]
+    }
+    Category {
+        id: "air", label: "Air", icon: .Plane
+        kinds: [
+            KindRow { kind: "air-force-size", icon: .Layers, time: .Range, views: RACE_LINES_MIX }
+            KindRow { kind: "air-kills-losses", icon: .Target, time: .Range, views: [Shown { view: "butterfly" }, Shown { view: "lines" }, Shown { view: "breakdown" }] }
+            KindRow { kind: "air-equipment-losses", icon: .Sunburst, time: .Campaign, views: PARTS_RING_MOSAIC }
+            KindRow { kind: "air-superiority", icon: .Plane, time: .Range, views: [Shown { view: "region", time: .Some(.Hour) }, Shown { view: "timeline" }, Shown { view: "timeline-sides" }] }
+            KindRow { kind: "bombing-damage", icon: .Target, time: .Range, rows: 8, views: BOTH_SIDES }
+            KindRow { kind: "bombing-damage-breakdown", icon: .Sunburst, time: .Campaign, views: PARTS_RING_MOSAIC }
+            KindRow { kind: "aces", icon: .Person, time: .Campaign }
+            KindRow { kind: "air-missions", icon: .ChartLine, time: .Hour, rows: 8 }
+            KindRow { kind: "air-statistics", icon: .Plane, time: .Campaign, rows: 7, views: BOTH_SIDES }
+            KindRow { kind: "weather-by-region", icon: .Cloud, time: .Range, views: [Shown { view: "default" }, Shown { view: "temperature" }, Shown { view: "modifiers" }] }
+        ]
+        page: [
+            Tile { kind: "air-force-size", view: "mix", sets: [.Choice("measure", "planes"), .Choice("ownership", "effective")] }
+            Tile { kind: "air-kills-losses", view: "lines" }
+            Tile { kind: "air-statistics" }
+
+            Tile { kind: "military-factory-spending", view: "months", sets: [.Choice("scope", "air")] }
+            Tile { kind: "equipment-produced", view: "ring", sets: [.Choice("scope", "air")] }
+            Tile { kind: "air-equipment-losses", view: "ring" }
+
+            Tile { kind: "bombing-damage" }
+            Tile { kind: "air-superiority", view: "timeline" }
+            Tile { kind: "aces" }
+
+            Tile { kind: "air-missions" }
+            Tile { kind: "experience" }
+            Tile { kind: "fuel-branches", view: "bars" }
+
+            Tile { kind: "raid-log" }
+            Tile { kind: "raid-tally", view: "lines" }
+            Tile { kind: "weather-by-region", view: "modifiers" }
+        ]
+    }
+    Category {
+        id: "navy", label: "Navy", icon: .Anchor
+        kinds: [
+            KindRow { kind: "navy-size", icon: .Flows, time: .Range, views: RACE_LINES_MIX }
+            KindRow { kind: "ship-designs", icon: .Ship, time: .Hour }
+            KindRow { kind: "naval-losses", icon: .Shield, time: .Range, views: RACE_LINES_MIX }
+            KindRow { kind: "naval-equipment-losses", icon: .Sunburst, time: .Campaign, views: PARTS_RING_MOSAIC }
+            KindRow { kind: "naval-battles", icon: .Anchor, time: .Range }
+            KindRow { kind: "ships-sunk", icon: .Ship, time: .Range }
+            KindRow { kind: "naval-supremacy", icon: .Anchor, time: .Range, views: [Shown { view: "shares" }, Shown { view: "timeline" }] }
+            KindRow { kind: "minefields", icon: .Anchor, time: .Campaign, rows: 7 }
+            KindRow { kind: "dockyards-and-repairs", icon: .Cube, time: .Campaign }
+            KindRow { kind: "refits", icon: .Cube, time: .Campaign, rows: 7 }
+        ]
+        page: [
+            Tile { kind: "navy-size", view: "mix" }
+            Tile { kind: "naval-losses", view: "lines", sets: [.Choice("kind", "ships"), .Choice("attribution", "sunkBy")] }
+            Tile { kind: "naval-battles" }
+
+            Tile { kind: "ships-produced", view: "country" }
+            Tile { kind: "dockyard-spending", view: "ring" }
+            Tile { kind: "ship-designs" }
+
+            Tile { kind: "naval-equipment-losses", view: "ring" }
+            Tile { kind: "ships-sunk" }
+            Tile { kind: "naval-supremacy", view: "timeline" }
+
+            Tile { kind: "generals", sets: [.Choice("leaders", "navy")] }
+            Tile { kind: "convoy-health" }
+            Tile { kind: "fuel-branches", view: "bars" }
+
+            Tile { kind: "dockyards-and-repairs" }
+            Tile { kind: "refits" }
+            Tile { kind: "minefields" }
+        ]
+    }
+    Category {
+        id: "occupation", label: "Occupation", icon: .Shield
+        kinds: [
+            KindRow { kind: "territory", icon: .Map, time: .Range, views: [Shown { view: "race" }, Shown { view: "lines" }, Shown { view: "share" }, Shown { view: "ring" }, Shown { view: "mosaic" }] }
+            KindRow { kind: "occupied-states", icon: .Globe, time: .Campaign }
+            KindRow { kind: "occupation-trend", icon: .Globe, time: .Range, views: [Shown { view: "lines" }, Shown { view: "race" }, Shown { view: "mix" }] }
+            KindRow { kind: "occupation-reserve-manpower", icon: .Flag, time: .Range, rows: 7, views: [Shown { view: "main" }, Shown { view: "breakdown" }] }
+        ]
+        page: [
+            RESISTANCE_BY_STATE
+            RESISTANCE_TREND
+            Tile { kind: "equipment-losses", view: "ring", title: .Some("Garrison Equipment Losses"), sets: [.Choice("scope", "land"), .Choice("splitBy", "cause"), .Drill(["r:destruction-garrison", "n:Resistance Attacks On Garrisons"])] }
+
+            Tile { kind: "territory", view: "lines", sets: [.Choice("measure", "states"), .Choice("rule", "occupied")] }
+            Tile { kind: "peace-deals" }
+            Tile { kind: "territory-transfers" }
+
+            Tile { kind: "subjects" }
+            Tile { kind: "autonomy", view: "lines" }
+            Tile { kind: "espionage-log", title: .Some("Incoming Operations"), sets: [.Choice("role", "target")] }
+
+            Tile { kind: "wars", view: "countries" }
+            Tile { kind: "faction-strength", view: "lines", sets: [.Choice("measure", "territory"), .Choice("territoryMeasure", "victoryPoints"), .Choice("rule", "controlled")] }
+            Tile { kind: "map" }
+
+            Tile { kind: "civil-wars" }
+            Tile { kind: "governments-in-exile" }
+            Tile { kind: "occupation-reserve-manpower", view: "main" }
+        ]
+    }
+    Category {
+        id: "intelligence", label: "Intelligence", icon: .Eye
+        kinds: [
+            KindRow { kind: "agency-comparison", icon: .Shield, time: .Hour }
+            KindRow { kind: "agency-upgrades", icon: .Shield, time: .Hour }
+            KindRow { kind: "decryption", icon: .Lock, time: .Range, views: [Shown { view: "ciphers" }, Shown { view: "matrix" }] }
+            KindRow { kind: "who-spies-on-whom", icon: .Target, time: .Campaign, views: [Shown { view: "matrix" }, Shown { view: "pairs" }] }
+            KindRow { kind: "operatives-roster", icon: .Spy, time: .Hour, rows: 8 }
+            KindRow { kind: "espionage-log", icon: .Eye, time: .Range, rows: 8 }
+            KindRow { kind: "raid-tally", icon: .Target, time: .Range, rows: 7, views: [Shown { view: "race" }, Shown { view: "lines" }] }
+            KindRow { kind: "raid-log", icon: .Target, time: .Range, rows: 8 }
+            KindRow { kind: "intel-network-coverage", icon: .Eye, time: .Campaign }
+        ]
+        page: [
+            Tile { kind: "agency-upgrades" }
+            Tile { kind: "operatives-roster" }
+            Tile { kind: "espionage-log", sets: [.Choice("role", "either")] }
+
+            Tile { kind: "agency-comparison" }
+            Tile { kind: "intel-network-coverage", rows: 11, sets: [.Choice("measure", "strength")] }
+            Tile { kind: "decryption", view: "ciphers" }
+
+            Tile { kind: "who-spies-on-whom", view: "pairs" }
+            RESISTANCE_TREND
+            RESISTANCE_BY_STATE
+
+            Tile { kind: "diplomatic-relations", rows: 11 }
+            Tile { kind: "diplomatic-pacts" }
+            Tile { kind: "war-goals" }
+
+            Tile { kind: "raid-tally", view: "race" }
+            Tile { kind: "raid-log", sets: [.EveryCountry] }
+            Tile { kind: "governments-in-exile" }
+        ]
+    }
+]

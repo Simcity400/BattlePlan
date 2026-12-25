@@ -1,0 +1,38 @@
+/// What a screen reader and a script are told of the interface: every control, what can be done to it, and the marks of the widgets.
+namespace ui.spoken
+
+priv fn node(role: window.access.Role, label: str) -> window.access.Node { window.access.Node { id: window.access.NodeId { number: 0 }, role, label: label.clone() } }
+priv fn held(move node: window.access.Node, a: draw.controls.Availability) -> window.access.Node {
+    if a is .Held(reason) {
+        node.disabled = true
+        node.description = reason.clone()
+    }
+    node
+}
+priv fn on_or_off(on: bool) -> window.access.Toggled { if on { .On } else { .Off } }
+
+pub fn button(label: str, a: draw.controls.Availability) -> window.access.Node { held(node(.Button, label), a) }
+/// A button that stays pressed.
+pub fn pressed(label: str, on: bool, a: draw.controls.Availability) -> window.access.Node { held(window.access.Node { toggled: .Some(on_or_off(on)), ..node(.Button, label) }, a) }
+/// An entry of a menu of which some may be chosen.
+pub fn option(label: str, is_chosen: bool, a: draw.controls.Availability) -> window.access.Node { held(window.access.Node { toggled: if is_chosen { .Some(.On) } else { .None }, ..node(.Button, label) }, a) }
+pub fn toggle(label: str, value: draw.controls.Toggle, a: draw.controls.Availability) -> window.access.Node {
+    held(window.access.Node { toggled: .Some(match value { .On => .On, .Off => .Off, .Unknown => .Mixed }), ..node(.Switch, label) }, a)
+}
+/// One of several of which only one counts.
+pub fn choice(label: str, is_chosen: bool, a: draw.controls.Availability) -> window.access.Node { held(window.access.Node { toggled: .Some(on_or_off(is_chosen)), ..node(.RadioButton, label) }, a) }
+pub fn tab(label: str, is_shown: bool) -> window.access.Node { window.access.Node { selected: .Some(is_shown), ..node(.Tab, label) } }
+/// A button that shows the value chosen and opens a list of all.
+pub fn combo(label: str, value: str, is_open: bool, a: draw.controls.Availability) -> window.access.Node { held(window.access.Node { value: .Some(value.clone()), expanded: .Some(is_open), ..node(.ComboBox, label) }, a) }
+/// A button that opens or closes what is below it.
+pub fn disclosure(label: str, is_open: bool) -> window.access.Node { window.access.Node { expanded: .Some(is_open), ..node(.Button, label) } }
+pub fn link(label: str) -> window.access.Node { node(.Link, label) }
+/// `text` is the value in words, if a number does not say enough.
+pub fn slider(label: str, range: window.access.Range, text: str, a: draw.controls.Availability) -> window.access.Node {
+    held(window.access.Node { range: .Some(range), value: if text.is_empty() { .None } else { .Some(text.clone()) }, actions: [.Increment, .Decrement], ..node(.Slider, label) }, a)
+}
+pub fn field(label: str, text: str, a: draw.controls.Availability) -> window.access.Node { held(window.access.Node { value: .Some(text.clone()), ..node(.TextInput, label) }, a) }
+/// A text by itself, such as a notice.
+pub fn words(role: window.access.Role, text: str) -> window.access.Node { if role is .Label { window.access.Node { value: .Some(text.clone()), ..node(role, "") } } else { node(role, text) } }
+/// Something that holds others: a dialog, a bar of tabs, a group of choices.
+pub fn holder(role: window.access.Role, label: str) -> window.access.Node { node(role, label) }

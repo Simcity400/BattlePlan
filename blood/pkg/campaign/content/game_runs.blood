@@ -1,0 +1,93 @@
+/// The game's own texts in runs of one colour, for the windows that show them as the game does.
+namespace campaign.content
+
+/// A piece of one of the game's texts. `tone` is the letter of its colour; nothing is the usual one.
+@derive(Eq)
+pub enum GameRun {
+    Text { text: str, tone: Option<str> }
+    Icon { sprite: str }
+    Flag { tag: str }
+    /// The name of a thing, with its token and the template of it that was recorded.
+    Link { entity: script.effects.EntityKind, token: str, database_index: Option<i32>, text: str, tone: Option<str> }
+}
+
+/// The colours that are open, the last one on top. Nothing is the usual one.
+struct Tones { open: Vec<Option<u32>> }
+fn Tones.none() -> Tones { Tones { open: [] } }
+/// `!` ends the last colour. With none open but the usual one it is one more of the usual.
+fn Tones.apply(mut tones: Tones, code: u32) {
+    if code == '!'.to_u32() && tones.open.len() > 1 { let _ = tones.open.pop() } else { tones.open.push(if code == '!'.to_u32() { .None } else { .Some(code) }) }
+}
+fn Tones.current(tones: Tones) -> Option<str> {
+    if tones.open.is_empty() { return .None }
+    let .Some(code) = tones.open[tones.open.len() - 1] else { return .None }
+    let bytes: Vec<u8> = []
+    bytes.push_scalar(code)
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// A link that is open. Its words are gathered until a picture or its end cuts them.
+priv struct OpenLink { link: script.effects.Link, text: str, tone: Option<str> }
+priv fn OpenLink.flush(mut link: OpenLink, mut runs: Vec<GameRun>) {
+    if link.text.is_empty() { return }
+    let (text, tone): (str, Option<str>) = (std.mem.replace(mut link.text, ""), std.mem.replace(mut link.tone, .None))
+    runs.push(.Link { entity: link.link.kind, token: link.link.token.clone(), database_index: link.link.index, text, tone })
+}
+fn push_text(mut runs: Vec<GameRun>, text: str, tone: Option<str>) {
+    if text.is_empty() { return }
+    let count = runs.len()
+    if count > 0 && runs[count - 1] is .Text { text: before, tone: last } && last == tone {
+        runs[count - 1] = .Text { text: "$before$text", tone: tone.clone() }
+        return
+    }
+    runs.push(.Text { text: text.clone(), tone: tone.clone() })
+}
+
+/// A text as the game's effects write it, taken apart. One walk over the text; keep it beside the text.
+///
+///     game_runs("\u{11}GReady\u{11}! \u{12}pol_power ")?       // [Text { text: "Ready", tone: .Some("G") }, Text { text: " ", tone: .None }, Icon { sprite: "pol_power" }]
+pub fn game_runs(text: str) -> Vec<GameRun> fails { content.Refused } { runs_of(script.effects.spans(text)?)? }
+/// The same for a text that is taken apart already.
+fn runs_of(spans: [script.effects.Span]) -> Vec<GameRun> fails { content.Refused } {
+    let runs: Vec<GameRun> = []
+    let tones = Tones.none()
+    let open: Option<OpenLink> = .None
+    for span in spans {
+        match span {
+            .Open(link) => { open = .Some(OpenLink { link: link.clone(), text: "", tone: .None }) }
+            .Close => {
+                let .Some(link) = std.mem.replace(mut open, .None) else { fail refusal("an entity link closes without opening") }
+                link.flush(mut runs)
+            }
+            .Piece(piece) => match piece {
+                .Colour(code) => tones.apply(code)
+                .Text(words) => {
+                    let held = std.mem.replace(mut open, .None)
+                    if held is .Some(link) {
+                        let own = link.clone()
+                        if own.text.is_empty() { own.tone = tones.current() }
+                        own.text.push(words)
+                        open = .Some(own)
+                    } else { push_text(mut runs, words, tones.current()) }
+                }
+                .Icon(sprite) => {
+                    open = flushed(open, mut runs)
+                    runs.push(.Icon { sprite: sprite.clone() })
+                }
+                .Flag(tag) => {
+                    open = flushed(open, mut runs)
+                    runs.push(.Flag { tag: tag.clone() })
+                }
+                _ => fail refusal("${piece.describe()}, which plain text cannot show")
+            }
+        }
+    }
+    runs
+}
+/// A link goes on behind a picture that stands in it.
+priv fn flushed(open: Option<OpenLink>, mut runs: Vec<GameRun>) -> Option<OpenLink> {
+    let .Some(link) = open else { return .None }
+    let own = link.clone()
+    own.flush(mut runs)
+    .Some(own)
+}

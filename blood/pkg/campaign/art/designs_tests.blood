@@ -1,0 +1,109 @@
+/// What the choice of a design's picture rests on, out of rows that are written here.
+namespace campaign.art
+
+priv fn spelled_bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+priv fn country(id: u32, slot: u32, tag: str) -> record.tables.domains.world.CountryRow fails { record.Invalid } {
+    let row: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.canonical_slot = slot
+    row.tag = spelled_bytes(tag)
+    row
+}
+priv fn appearance(id: u32, came_from: i32, tag: str) -> record.tables.domains.presentation.CountryAppearanceRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.CountryAppearanceRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.original_tag_reference = .Value(.Some(came_from))
+    row.original_tag = .Value(.Some(spelled_bytes(tag)))
+    row.graphical_culture = spelled_bytes("culture_$id")
+    row.graphical_culture_2d = spelled_bytes("drawn_$id")
+    row
+}
+priv fn ruled(id: u32, capital: i32) -> record.tables.domains.politics.PoliticsRow fails { record.Invalid } {
+    let row: record.tables.domains.politics.PoliticsRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.capital = capital
+    row
+}
+priv fn party(id: u32) -> record.tables.domains.politics.PoliticalPartyRow fails { record.Invalid } {
+    let row: record.tables.domains.politics.PoliticalPartyRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64() << 32 | 4))?
+    row.token = spelled_bytes("fascism")
+    row.is_ruling = 1
+    row
+}
+priv fn naming(boundary: record.rows.Recorded<Option<i32>>) -> record.derive.Held fails { record.Invalid } {
+    let row: record.tables.domains.presentation.ReservedCountryNamingRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    row.dynamic_tag_boundary = boundary
+    record.derive.Held.of_rows([row], .Complete, .None)?
+}
+/// Germany, and a country that a civil war made of it. Germany's capital lies in state 10, on a continent that the recording doesn't say.
+priv fn made_hour() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, record.derive.names.MODEL_READS)
+    frame.put(record.derive.Held.of_rows([country(1, 1, "GER")?, country(300, 140, "D01")?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 300, canonical_slot: 140 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([appearance(1, 0, "")?, appearance(300, 1, "GER")?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([ruled(1, 10)?, ruled(300, 0)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([party(1)?, party(300)?], .Complete, .None)?)
+    let state: record.tables.domains.world.StateRow = record.rows.blank_row(uint.U128.from_u64(10))?
+    state.continent = .NotRecorded
+    frame.put(record.derive.Held.of_rows([state], .Complete, .None)?)
+    frame.put(naming(.Value(.Some(100)))?)
+    frame
+}
+priv fn design(creator: u32, origin: u32, icon: str) -> record.tables.domains.economy.VariantDefinitionRow fails { record.Invalid } {
+    let row: record.tables.domains.economy.VariantDefinitionRow = record.rows.blank_row(uint.U128.from_u64(5))?
+    row.creator_link = creator
+    row.origin_link = origin
+    row.icon_active = 1
+    row.icon_kind = 1
+    row.icon = spelled_bytes(icon)
+    row
+}
+priv fn owner_told(at: DesignHour, creator: u32) -> str {
+    match at.owner(creator, 0) {
+        .Err(why) => why.clone()
+        .Ok(.None) => "nobody"
+        .Ok(.Some(own)) => "${own.tag ?? "?"} ${own.technology_tag ?? "?"}"
+    }
+}
+
+test "a design of a civil war's country takes the names of the country it came from" {
+    let at = DesignHour.read(made_hour()?)?
+    let query = at.query(design(300, 0, ".")?, "tank")
+    assert query.recorded == .Pool && !query.capital && query.equipment == "tank"
+    let .Ok(.Some(owner)) = query.owner else { assert false }
+    assert owner.tag == .Ok("GER") && owner.technology_tag == .Ok("GER") && owner.culture_2d == .Ok(.Some("drawn_1"))
+    // The files of the game say on which continent the state lies.
+    let .Ok(.Some(place)) = owner.place else { assert false }
+    assert place.tag == "GER" && place.capital_continent == .OfState(10) && place.continent_from == .State(10)
+    let .Ok(.Some(maker)) = query.designer else { assert false }
+    assert maker.ideology == .Some("fascism") && maker.culture == "culture_300" && maker.place is .Ok(.Some(own)) && own.tag == "D01" && own.continent_from == .Slot(140)
+}
+test "without the place of the first such country, only a country that is nobody else's is sure" {
+    let frame = made_hour()?
+    frame.put(naming(.Value(.None))?)
+    let at = DesignHour.read(frame)?
+    let refused = "the country database's dynamic-tag boundary capture refused"
+    assert owner_told(at, 1) == "GER GER" && owner_told(at, 300) == refused && owner_told(at, 0) == "nobody" && owner_told(at, 7) == "variant creator 7 has no country link"
+    frame.put(naming(.NotRecorded)?)
+    assert owner_told(DesignHour.read(frame)?, 300) == "the country database's dynamic-tag boundary is not recorded"
+}
+test "a picture that was chosen for a design needs no maker" {
+    let at = DesignHour.read(made_hour()?)?
+    let chosen = at.query(design(7, 1, "gfx/tank.dds")?, "tank")
+    assert chosen.recorded == .Path("gfx/tank.dds") && chosen.designer == .Ok(.None) && chosen.owner is .Ok(.Some(_))
+    let row = design(1, 0, "GFX_tank")?
+    row.icon_kind = 0
+    row.classifier_flags = 64
+    let ship = at.query(row, "ship")
+    assert ship.recorded == .Sprite("GFX_tank") && ship.capital
+    row.icon_active = 0
+    assert at.query(row, "ship").recorded == .Inactive
+    row.icon_active = 1
+    row.icon_kind = 9
+    assert at.query(row, "ship").recorded == .Refused("variant 5 has an icon entry of unknown kind 9")
+}
+test "a table that is not whole is told without its hour" {
+    let frame = made_hour()?
+    frame.put(record.derive.Held.without(.CountryAppearance, .Truncated { missing: 3 }))
+    let at = DesignHour.read(frame)?
+    let .Ok(.Some(owner)) = at.owner(1, 0) else { assert false }
+    assert owner.culture_2d == .Err("the country appearance table is unavailable: CountryAppearance is truncated (3 missing rows)") && owner.technology_tag == .Ok("GER")
+    assert at.owner(300, 0) == .Err("the country appearance table is unavailable, so the original tag is unknown: CountryAppearance is truncated (3 missing rows)")
+}

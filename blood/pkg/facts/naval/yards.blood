@@ -1,0 +1,463 @@
+/// Ships in dock: refits that run, and ports that repair. The refits of the whole campaign stand in `refit_history.blood`.
+namespace facts.naval
+
+const REFIT_DONE: facts.kit.Field = facts.kit.NAVAL_REFIT_PROGRESS.field("progress_raw")
+const REFIT_LINE: facts.kit.Field = facts.kit.NAVAL_REFIT_SHIPS.field("line")
+const LINE_COUNTRY: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("country")
+const LINE_VARIANT: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("variant")
+const LINE_DOCKYARDS: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("active_factories")
+const LINE_COST: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("cost_raw")
+const SHIP_STRENGTH: facts.kit.Field = facts.kit.SHIPS.field("strength")
+const SHIP_NAME: facts.kit.Field = facts.kit.SHIPS.field("name")
+const SHIP_CLASS: facts.kit.Field = facts.kit.SHIPS.field("class_id")
+const SHIP_VARIANT: facts.kit.Field = facts.kit.SHIP_MODELS.field("variant")
+const SHIP_COUNTER: facts.kit.Field = facts.kit.SHIP_MODELS.field("counter")
+const FORCE_NAME: facts.kit.Field = facts.kit.TASK_FORCE_COUNTER_INPUTS.field("name")
+const FORCE_POLICY: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("repair_mode")
+
+const NOT_A_SHIP: str = "This ship is not recorded at this hour"
+const NO_MAXIMUM: str = "Maximum ship strength not recorded"
+const NO_POLICY: str = "Repair policy not recorded"
+priv const NAME_NOT_RECORDED: str = "The ship's own name is not recorded, and the name the game would generate from its design's name list is not given yet; its design is shown"
+priv const NAME_NOT_TEXT: str = "The ship's recorded name is not text"
+priv const NO_SHIP_DESIGN: str = "The ship's design is not recorded"
+priv const NO_HULL: str = "Ship strength not recorded"
+priv const NO_CLASS: str = "Ship class not recorded"
+priv const NO_TASK_FORCE: str = "Task force not recorded"
+const SHIP_POLICY: str = "NAVY_REPAIR_POLICY_"
+priv const PORT_POLICY: str = "NAVY_DOCKYARD_REPAIR_POLICY_"
+
+/// What a ship in dock shows in figures: its strength as a share of the most that it can have, in hundredths of a percent, and both with five decimals.
+struct DockedShip { strength: facts.kit.Figure, hull: facts.kit.Figure, maximum: facts.kit.Figure }
+fn DockedShip.at(tables: facts.kit.Tables, ship: u64) -> DockedShip {
+    let ships: view facts.kit.TableAt = tables.at(facts.kit.SHIPS)
+    let .Some(row) = read_row(ships, ship) else {
+        let why = missing_ship(ships)
+        return DockedShip { strength: facts.kit.Figure.missing(why), hull: facts.kit.Figure.missing(why), maximum: facts.kit.Figure.missing(why) }
+    }
+    let (hull, maximum) = (ships.number(SHIP_STRENGTH, row), maximum_of(tables.at(facts.kit.SHIP_MODELS), ship))
+    let share: Option<i64> = if hull is .Some(own) && maximum is .Some(most) { game.model.naval_yards.share_hundredths(own, most) } else { .None }
+    DockedShip { strength: count_or(share, if hull is .None { NO_HULL } else { NO_MAXIMUM }), hull: count_or(hull, NO_HULL), maximum: count_or(maximum, NO_MAXIMUM) }
+}
+fn missing_ship(ships: facts.kit.TableAt) -> str { if ships.complete() { NOT_A_SHIP } else { ships.refusal().why } }
+/// The strength that a ship is measured against, if its model is known.
+fn maximum_of(models: facts.kit.TableAt, ship: u64) -> Option<i64> {
+    let read: Option<Option<record.tables.domains.presentation.ShipCounterInputs>> = decoded(models, SHIP_COUNTER, read_row(models, ship)?)
+    if read is .Some(.Some(counter)) { .Some(game.model.naval_yards.ship_maximum(counter.maximum_strength)) } else { .None }
+}
+
+/// What a ship in dock is called, and what it is. `source`: where its name comes from.
+struct DockedNames { name: value.Value<value.Text>, source: value.Value<value.Text>, design: value.Value<value.Text>, class: value.Value<value.Text>, force: value.Value<value.Text>, policy: value.Value<value.Text>, art: Option<value.Art> }
+fn DockedNames.at(tables: facts.kit.Tables, desk: facts.shared.Desk, ship: u64) -> DockedNames needs { facts.kit.Content } {
+    let ships: view facts.kit.TableAt = tables.at(facts.kit.SHIPS)
+    let .Some(row) = read_row(ships, ship) else {
+        let gone = not_known(missing_ship(ships))
+        return DockedNames { name: gone.clone(), source: gone.clone(), design: gone.clone(), class: gone.clone(), force: gone.clone(), policy: gone.clone(), art: .None }
+    }
+    let models: view facts.kit.TableAt = tables.at(facts.kit.SHIP_MODELS)
+    let variant: Option<u64> = if read_row(models, ship) is .Some(model) { handle_in(models, SHIP_VARIANT, model) } else { .None }
+    let own = own_name(ships, row)
+    let force = handle_in(ships, SHIP_FORCE, row)
+    let source = known_or(if own is .Some(_) { "As the game held it" } else { "Its design's name" }, "")
+    let (stands_in, design, art): (value.Value<value.Text>, value.Value<value.Text>, Option<value.Art>) = if variant is .Some(number) {
+        let made = desk.designs().design(tables, desk.holding(), number)
+        (design_as_name(made.name), made.name.clone(), .Some(made.art.clone()))
+    } else { (not_known(NAME_NOT_RECORDED), not_known(NO_SHIP_DESIGN), .None) }
+    let name: value.Value<value.Text> = match move own {
+        .Some(held) => move held
+        .None => stands_in
+    }
+    DockedNames { name, source, design, class: class_of_ship(tables, ships.number(SHIP_CLASS, row)), force: force_name(tables, force), policy: force_policy(tables, force), art }
+}
+/// The name that the recording has for a ship.
+priv fn own_name(ships: facts.kit.TableAt, row: u32) -> Option<value.Value<value.Text>> {
+    let read: Option<Option<Vec<u8>>> = decoded(ships, SHIP_NAME, row)
+    if read is .Some(.Some(bytes)) && !bytes.is_empty() { .Some(plain_name(bytes, NAME_NOT_TEXT)) } else { .None }
+}
+/// The design's name in the place of the ship's own.
+priv fn design_as_name(design: value.Value<value.Text>) -> value.Value<value.Text> {
+    if text_in(design) is .Some(text) { return in_part(text, NAME_NOT_RECORDED) }
+    if design is .Absent { gap, reason } && gap == .Pending { value.pending(reason) } else { not_known(NAME_NOT_RECORDED) }
+}
+/// A stored name without blanks around it. One with control characters is no name.
+fn plain_name(bytes: [u8], why: str) -> value.Value<value.Text> {
+    let read = try std.text.from_utf8_slice(bytes)
+    let .Ok(text) = read else { return not_known(why) }
+    for letter in text.chars() { if letter < 0x20 || (letter >= 0x7f && letter <= 0x9f) { return not_known(why) } }
+    known_or("${game.text.trim(text)}", why)
+}
+/// The game's text for a key, or why there is none.
+priv fn text_or(key: str, why: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let told = facts.kit.text_of(key)
+    if told is .Known(_) { told } else { not_known(why) }
+}
+priv fn class_of_ship(tables: facts.kit.Tables, token: Option<i64>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(number) = token else { return not_known(NO_CLASS) }
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    let .Some(row) = words.find(0, number.to_u32().to_u64()) else { return not_known(NO_CLASS) }
+    let read = try std.text.from_utf8_slice(words.bytes(facts.shared.LITERAL, row) ?? [])
+    if read is .Ok(spelling) && !spelling.is_empty() && !spelling.starts_with(":") { text_or(spelling, NO_CLASS) } else { not_known(NO_CLASS) }
+}
+priv fn force_name(tables: facts.kit.Tables, force: Option<u64>) -> value.Value<value.Text> {
+    let .Some(number) = force else { return not_known(NO_TASK_FORCE) }
+    let forces: view facts.kit.TableAt = tables.at(facts.kit.TASK_FORCE_COUNTER_INPUTS)
+    let .Some(row) = read_row(forces, number) else { return not_known(NO_TASK_FORCE) }
+    let read: Option<Option<Vec<u8>>> = decoded(forces, FORCE_NAME, row)
+    if read is .Some(.Some(bytes)) && !bytes.is_empty() { plain_name(bytes, NO_TASK_FORCE) } else { not_known(NO_TASK_FORCE) }
+}
+priv fn force_policy(tables: facts.kit.Tables, force: Option<u64>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(number) = force else { return not_known(NO_POLICY) }
+    let orders: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_REPAIR_TASK_FORCES)
+    let .Some(row) = read_row(orders, number) else { return not_known(NO_POLICY) }
+    if orders.number(FORCE_POLICY, row) is .Some(mode) { text_or("$SHIP_POLICY$mode", NO_POLICY) } else { not_known(NO_POLICY) }
+}
+
+/// The slot of the country whose row it is, for the three datasets of ships in dock: it stands first among a row's ids.
+pub fn yard_slot(answer: facts.kit.Answer, row: u64) -> u32 { number_at(answer, row * (answer.ids.len() / answer.keys.len())).to_u32() }
+/// The row that this one stands below in `naval.refits` and `naval.refit-history`, or nothing for one at the top. Views make their trees with it.
+pub fn yard_parent(answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    if answer.keys[row].low == 0 { return .None }
+    let line = facts.kit.RowKey { high: answer.keys[row].high, low: 0 }
+    if answer.keys.find_index({ key => key == line }) is .Some(at) { .Some(at.to_u32()) } else { .None }
+}
+/// The same for `naval.repairs`: the port at which a ship waits.
+pub fn repairs_parent(answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    if (answer.keys[row].high >> 32) != WAITING_SHIP { return .None }
+    let port = facts.kit.RowKey { high: (REPAIR_PORT << 32) | (answer.keys[row].high & 0xffff_ffff), low: answer.keys[row].low & 0xffff_ffff_0000_0000 }
+    if answer.keys.find_index({ key => key == port }) is .Some(at) { .Some(at.to_u32()) } else { .None }
+}
+
+pub fn refits_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [REFIT_DONE, REFIT_LINE, LINE_COUNTRY, LINE_VARIANT, LINE_DOCKYARDS, LINE_COST, SHIP_STRENGTH, SHIP_COUNTER]
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+const SHIP_NAME_READS: [facts.kit.Field; 7] = [SHIP_NAME, SHIP_CLASS, SHIP_FORCE, SHIP_VARIANT, FORCE_NAME, FORCE_POLICY, facts.shared.LITERAL]
+/// What the names rest on besides the desk, which has the designs.
+pub fn refits_name_reads() -> Vec<facts.kit.Field> { [field for field in SHIP_NAME_READS] }
+
+pub const REFITS_PROGRESS: u64 = 0
+pub const REFITS_STRENGTH: u64 = 1
+pub const REFITS_DOCKYARDS: u64 = 2
+pub const REFITS_DONE: u64 = 3
+pub const REFITS_COST: u64 = 4
+pub const REFITS_REMAINING: u64 = 5
+pub const REFITS_SHIPS: u64 = 6
+pub const REFITS_HULL: u64 = 7
+pub const REFITS_MAXIMUM: u64 = 8
+priv const REFITS_DECIMALS: [u8; 9] = [2, 2, 0, 5, 5, 5, 0, 5, 5]
+/// The ids of a row: slot, line, ship or 0, and the design that a line refits to or 0.
+priv const REFIT_IDS: u64 = 4
+priv const REFITS_UNPLACED: str = "Some refit lines are not listed because their country or daily output is not known at this hour"
+priv const NO_COST: str = "Refit cost not recorded"
+priv const NO_PROGRESS: str = "Refit progress not recorded"
+priv const NO_REMAINING: str = "Remaining cost not recorded"
+const NO_DOCKYARDS: str = "Refit dockyards not recorded"
+priv const NO_TARGET: str = "Refit design name unavailable"
+priv const ON_LINE: str = "Shown on the refit line"
+priv const ON_SHIP: str = "Shown on each ship"
+
+/// `naval.refits`: each refit line, by its number, and behind all of them the ships on them. `RowKey { high: line, low: 0 }` for the line, the ship's
+/// number in `low` for a ship. The key has no room for the country: `yard_slot` has it.
+///
+/// In a frame: nothing while no line, ship or link moves. Else one look at each of the tens of lines and ships in dock.
+pub fn refits(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let (progress, lines): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REFIT_PROGRESS), tables.at(facts.kit.PRODUCTION_LINES))
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, REFITS_DECIMALS, why.clone()) }
+    for table in [facts.kit.NAVAL_REFIT_PROGRESS, facts.kit.PRODUCTION_LINES, facts.kit.COUNTRY_LINKS] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return facts.kit.Answer.refused(at, REFITS_DECIMALS, held.stand.refused("Refits are")) }
+    }
+    let answer = facts.kit.Answer.new(at, REFITS_DECIMALS)
+    let on_line = ships_on_lines(tables.at(facts.kit.NAVAL_REFIT_SHIPS))
+    let docked: Vec<(u32, u64, u64)> = []
+    for row in progress.rows() {
+        let line = progress.key(row).low
+        let there = lines.find(0, line)
+        let slot: Option<u32> = if there is .Some(own) { if number_u32(lines, LINE_COUNTRY, own) is .Some(country) { desk.standing_slot(tables, country) } else { .None } } else { .None }
+        let (.Some(own), .Some(country)) = (there, slot) else { answer.population.unplaced += 1; continue }
+        let (done, dockyards) = (progress.number(REFIT_DONE, row), lines.number(LINE_DOCKYARDS, own))
+        let cost: Option<i64> = if lines.number(LINE_COST, own) is .Some(raw) { game.model.naval_yards.refit_cost(raw) } else { .None }
+        let ships = [held.1 for held in on_line.lines if held.0 == line]
+        answer.keys.push(facts.kit.RowKey { high: line, low: 0 })
+        let variant = handle_in(lines, LINE_VARIANT, own) ?? 0
+        for id in [country.to_u64(), line, 0, variant] { answer.ids.push(.Number(id)) }
+        put_line(mut answer, done, cost, dockyards, if on_line.refused is .Some(why) { facts.kit.Figure.missing(why) } else { .Known(ships.len().to_i64()) })
+        for ship in ships { docked.push((country, line, ship)) }
+    }
+    for (country, line, ship) in docked {
+        answer.keys.push(facts.kit.RowKey { high: line, low: ship })
+        for id in [country.to_u64(), line, ship, 0] { answer.ids.push(.Number(id)) }
+        let own = DockedShip.at(tables, ship)
+        for figure in [REFITS_PROGRESS, REFITS_DOCKYARDS, REFITS_DONE, REFITS_COST, REFITS_REMAINING, REFITS_SHIPS] { answer.push(figure, does_not_apply(ON_LINE, false)) }
+        answer.push(REFITS_STRENGTH, own.strength)
+        answer.push(REFITS_HULL, own.hull)
+        answer.push(REFITS_MAXIMUM, own.maximum)
+    }
+    let why: Vec<str> = []
+    if answer.population.unplaced > 0 { why.push(REFITS_UNPLACED.clone()) }
+    if on_line.refused is .Some(_) { why.push("The ships on each refit line are not listed") }
+    answer.population.refused = joined_reason(why)
+    answer
+}
+/// Several things that a table does not list, as one reason.
+fn joined_reason(why: Vec<str>) -> Option<value.Reason> { if why.is_empty() { .None } else { .Some(value.Reason.of(std.text.join(why, "; "))) } }
+/// The ships that are refitted, by line and ship, or why nobody knows them.
+priv struct OnLines { lines: Vec<(u64, u64)>, refused: Option<str> }
+priv fn ships_on_lines(table: facts.kit.TableAt) -> OnLines {
+    if !table.complete() { return OnLines { lines: [], refused: .Some(table.refusal().why) } }
+    let lines: Vec<(u64, u64)> = []
+    for row in table.rows() { if handle_in(table, REFIT_LINE, row) is .Some(line) { lines.push((line, table.key(row).low)) } }
+    lines.sort()
+    OnLines { lines, refused: .None }
+}
+priv fn put_line(mut answer: facts.kit.Answer, done: Option<i64>, cost: Option<i64>, dockyards: Option<i64>, ships: facts.kit.Figure) {
+    let (progress, remaining): (facts.kit.Figure, facts.kit.Figure) = if cost is .Some(all) {
+        if done is .Some(part) { (count_or(game.model.naval_yards.share_hundredths(part, all), NO_COST), count_or((try all.checked_sub(part)).ok(), NO_REMAINING)) } else { (facts.kit.Figure.missing(NO_PROGRESS), facts.kit.Figure.missing(NO_PROGRESS)) }
+    } else { (facts.kit.Figure.missing(NO_COST), facts.kit.Figure.missing(NO_COST)) }
+    answer.push(REFITS_PROGRESS, progress)
+    answer.push(REFITS_STRENGTH, does_not_apply(ON_SHIP, false))
+    answer.push(REFITS_DOCKYARDS, count_or(dockyards, NO_DOCKYARDS))
+    answer.push(REFITS_DONE, count_or(done, NO_PROGRESS))
+    answer.push(REFITS_COST, count_or(cost, NO_COST))
+    answer.push(REFITS_REMAINING, remaining)
+    answer.push(REFITS_SHIPS, ships)
+    answer.push(REFITS_HULL, .Nothing)
+    answer.push(REFITS_MAXIMUM, .Nothing)
+}
+/// Eleven texts and two pictures: country, key of the line above a ship, name, where a ship's name comes from, design, class, task force,
+/// repair policy, factories, category, the category's word; the picture of the design and that of the category.
+pub fn refits_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(11, 2)
+    for row in rows {
+        let at = row.to_u64() * REFIT_IDS
+        let (slot, line, ship, variant) = (number_at(answer, at).to_u32(), number_at(answer, at + 1), number_at(answer, at + 2), number_at(answer, at + 3))
+        names.texts[0].push(shown_country(desk.holding(), slot))
+        if ship != 0 {
+            names.texts[1].push(.Some(known_or("${facts.shared.country_key(desk.holding(), slot)}/l$line", "The row has no key")))
+            push_docked(DockedNames.at(tables, desk, ship), 2, mut names)
+            for text in 8..11u64 { names.texts[text].push(.Some(value.not_applicable(value.Reason.of(ON_LINE)))) }
+            names.arts[1].push(.None)
+            continue
+        }
+        names.texts[1].push(.None)
+        for text in 3..8u64 { names.texts[text].push(.None) }
+        if variant == 0 {
+            names.texts[2].push(.Some(not_known(NO_TARGET)))
+            for text in 8..11u64 { names.texts[text].push(.Some(not_known(NO_TARGET))) }
+            for art in 0..2u64 { names.arts[art].push(.None) }
+            continue
+        }
+        let design = desk.designs().design(tables, desk.holding(), variant)
+        names.texts[2].push(.Some(design.name.clone()))
+        names.arts[0].push(.Some(design.art.clone()))
+        facts.shared.push_category(design.category, 8, 1, mut names)
+    }
+    names
+}
+/// The tag of a country as people read it.
+fn shown_country(holding: facts.kit.Holding, slot: u32) -> Option<value.Value<value.Text>> { if facts.shared.shown_tag(holding, slot) is .Some(tag) { .Some(known_or(tag, "")) } else { .None } }
+/// The six texts of a ship in dock from a place on, and its picture as the first.
+priv fn push_docked(ship: DockedNames, from: u64, mut names: facts.kit.Names) {
+    names.texts[from].push(.Some(ship.name.clone()))
+    names.texts[from + 1].push(.Some(ship.source.clone()))
+    names.texts[from + 2].push(.Some(ship.design.clone()))
+    names.texts[from + 3].push(.Some(ship.class.clone()))
+    names.texts[from + 4].push(.Some(ship.force.clone()))
+    names.texts[from + 5].push(.Some(ship.policy.clone()))
+    names.arts[0].push(ship.art.clone())
+}
+/// `GER#1/l4294967352`, and `/s4294968042` behind it for a ship.
+pub fn refits_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    let line = "${facts.shared.country_key(holding, yard_slot(answer, row))}/l${answer.keys[row].high}"
+    if answer.keys[row].low == 0 { line } else { "$line/s${answer.keys[row].low}" }
+}
+
+const BASE_OWNER: facts.kit.Field = facts.kit.NAVAL_BASES.field("country")
+const BASE_PRIORITY: facts.kit.Field = facts.kit.NAVAL_REPAIR_BASES.field("priority")
+const BASE_DOCKYARDS: facts.kit.Field = facts.kit.NAVAL_REPAIR_BASES.field("allocated_dockyards")
+const QUEUED_SHIP: facts.kit.Field = facts.kit.NAVAL_REPAIR_QUEUE.field("ship")
+const REPAIR_LIMIT: facts.kit.Field = facts.kit.NAVAL_REPAIR_COUNTRIES.field("max_allowed_dockyards_to_repair")
+const REPAIR_USED: facts.kit.Field = facts.kit.NAVAL_REPAIR_COUNTRIES.field("num_used_dockyards")
+const REPAIRS_READS: [facts.kit.Field; 8] = [BASE_OWNER, BASE_PRIORITY, BASE_DOCKYARDS, QUEUED_SHIP, REPAIR_LIMIT, REPAIR_USED, SHIP_STRENGTH, SHIP_COUNTER]
+pub fn repairs_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in REPAIRS_READS]
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+pub fn repairs_name_reads() -> Vec<facts.kit.Field> {
+    let fields = refits_name_reads()
+    for field in facts.shared.place_name_reads() { if !fields.contains(field) { fields.push(field) } }
+    fields
+}
+
+pub const REPAIRS_STRENGTH: u64 = 0
+pub const REPAIRS_PRIORITY: u64 = 1
+pub const REPAIRS_DOCKYARDS: u64 = 2
+pub const REPAIRS_LIMIT: u64 = 3
+pub const REPAIRS_WAITING: u64 = 4
+pub const REPAIRS_HULL: u64 = 5
+pub const REPAIRS_MAXIMUM: u64 = 6
+priv const REPAIRS_DECIMALS: [u8; 7] = [2, 0, 0, 0, 0, 5, 5]
+/// The kind of a row, in the upper half of its key.
+priv const REPAIR_COUNTRY: u64 = 0
+priv const REPAIR_PORT: u64 = 1
+priv const WAITING_SHIP: u64 = 2
+/// The ids of a row: slot, kind, province, ship, and what a port's repair policy is called by: its priority, or why there is none.
+priv const REPAIR_IDS: u64 = 5
+priv const REPAIRS_UNPLACED: str = "Some repair ports are not listed because their country is not known at this hour"
+priv const ON_PORT: str = "Shown on the port"
+priv const NO_ORDER: str = "This port has no repair order at this hour"
+priv const NO_PRIORITY: str = "Repair priority not recorded"
+priv const NO_COUNTRY_ROW: str = "The country's repair dockyards are not recorded at this hour"
+
+/// A port that repairs, or at which ships wait. `order`: the row of its repair order. `ships`: those that wait, by their place in the queue.
+priv struct RepairPort { slot: u32, province: u32, order: Option<u32>, ships: Vec<(u32, u64)> }
+/// `naval.repairs`: a row for each country with a port that repairs, then the ports, then the ships that wait at each. In the key `high` has
+/// the kind of the row (0, 1, 2) times 2^32 and the slot, `low` the province times 2^32 and a ship's place in the queue.
+///
+/// In a frame: nothing while no port, queue or ship moves. Else one look at each of the ships that wait. Rust kept what it knew of them; here
+/// only the figures are asked for again, their names stay in the page's book.
+pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, REPAIRS_DECIMALS, why.clone()) }
+    for table in [facts.kit.NAVAL_BASES, facts.kit.COUNTRY_LINKS] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return facts.kit.Answer.refused(at, REPAIRS_DECIMALS, held.stand.refused("Repair ports are")) }
+    }
+    let answer = facts.kit.Answer.new(at, REPAIRS_DECIMALS)
+    let (orders, queue): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REPAIR_BASES), tables.at(facts.kit.NAVAL_REPAIR_QUEUE))
+    let ports = repair_ports(tables, desk, mut answer)
+    put_repair_countries(tables, desk, ports, mut answer)
+    for port in ports {
+        answer.keys.push(facts.kit.RowKey { high: (REPAIR_PORT << 32) | port.slot.to_u64(), low: port.province.to_u64() << 32 })
+        let why = if orders.complete() { NO_ORDER } else { orders.refusal().why }
+        let (priority, dockyards): (Option<i64>, Option<i64>) = if port.order is .Some(row) { (orders.number(BASE_PRIORITY, row), orders.number(BASE_DOCKYARDS, row)) } else { (.None, .None) }
+        let no_priority: str = if port.order is .Some(_) { NO_PRIORITY.clone() } else { why.clone() }
+        let no_dockyards: str = if port.order is .Some(_) { "Dockyards repairing not recorded" } else { why.clone() }
+        for id in [port.slot.to_u64(), REPAIR_PORT, port.province.to_u64(), 0] { answer.ids.push(.Number(id)) }
+        let policy: facts.kit.NameId = if priority is .Some(number) { .Number(number.to_u64()) } else { .Said(answer.say(.NotRecorded, value.Reason.of(no_priority))) }
+        answer.ids.push(policy)
+        answer.push(REPAIRS_STRENGTH, does_not_apply(ON_SHIP, false))
+        answer.push(REPAIRS_PRIORITY, count_or(priority, no_priority))
+        answer.push(REPAIRS_DOCKYARDS, count_or(dockyards, no_dockyards))
+        answer.push(REPAIRS_LIMIT, .Nothing)
+        answer.push(REPAIRS_WAITING, if queue.complete() { .Known(port.ships.len().to_i64()) } else { facts.kit.Figure.missing(queue.refusal().why) })
+        answer.push(REPAIRS_HULL, .Nothing)
+        answer.push(REPAIRS_MAXIMUM, .Nothing)
+    }
+    for port in ports { for (place, ship) in port.ships { put_waiting(tables, port, place, ship, mut answer) } }
+    let why: Vec<str> = []
+    if answer.population.unplaced > 0 { why.push(REPAIRS_UNPLACED.clone()) }
+    if !orders.complete() { why.push("Only ports with ships waiting are listed") }
+    if !queue.complete() { why.push("The ships waiting are not listed") }
+    answer.population.refused = joined_reason(why)
+    answer
+}
+/// The ports with a repair order or a queue, by province. Those whose country nobody knows are counted.
+priv fn repair_ports(tables: facts.kit.Tables, desk: facts.shared.Desk, mut answer: facts.kit.Answer) -> Vec<RepairPort> {
+    let (bases, orders, queue): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_BASES), tables.at(facts.kit.NAVAL_REPAIR_BASES), tables.at(facts.kit.NAVAL_REPAIR_QUEUE))
+    let waiting: Vec<(u32, u32, u64)> = []
+    if queue.complete() { for row in queue.rows() { if queue.number(QUEUED_SHIP, row) is .Some(ship) { let key = queue.key(row).low; waiting.push(((key >> 32).to_u32(), key.to_u32(), ship.to_u64())) } } }
+    waiting.sort()
+    let active: Vec<u32> = [held.0 for held in waiting]
+    if orders.complete() { for row in orders.rows() { active.push(orders.key(row).low.to_u32()) } }
+    active.sort()
+    active.dedup()
+    let ports: Vec<RepairPort> = []
+    let next: u64 = 0
+    for province in active {
+        let ships: Vec<(u32, u64)> = []
+        while next < waiting.len() && waiting[next].0 == province {
+            ships.push((waiting[next].1, waiting[next].2))
+            next += 1
+        }
+        let .Some(row) = bases.find(0, province.to_u64()) else { continue }
+        let order: Option<u32> = if orders.complete() { orders.find(0, province.to_u64()) } else { .None }
+        let owner = number_u32(bases, BASE_OWNER, row) ?? 0
+        if owner == 0 { continue }
+        if desk.standing_slot(tables, owner) is .Some(slot) { ports.push(RepairPort { slot, province, order, ships }) } else { answer.population.unplaced += 1 }
+    }
+    ports
+}
+/// A row for each country with such a port, by slot. Of two countries that stand for one slot the one with the higher number counts.
+priv fn put_repair_countries(tables: facts.kit.Tables, desk: facts.shared.Desk, ports: [RepairPort], mut answer: facts.kit.Answer) {
+    let (countries, queue): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REPAIR_COUNTRIES), tables.at(facts.kit.NAVAL_REPAIR_QUEUE))
+    let budgets = repair_budgets(tables, desk)
+    let slots: Vec<u32> = [port.slot for port in ports]
+    slots.sort()
+    slots.dedup()
+    let why = if countries.complete() { NO_COUNTRY_ROW } else { countries.refusal().why }
+    for slot in slots {
+        let ships: Vec<u64> = []
+        for port in ports { if port.slot == slot { for held in port.ships { ships.push(held.1) } } }
+        ships.sort_u64()
+        ships.dedup()
+        let row = budgets.get_cloned(slot)
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        for id in [slot.to_u64(), REPAIR_COUNTRY, 0, 0] { answer.ids.push(.Number(id)) }
+        answer.ids.push(.Nothing)
+        answer.push(REPAIRS_STRENGTH, .Nothing)
+        answer.push(REPAIRS_PRIORITY, .Nothing)
+        answer.push(REPAIRS_DOCKYARDS, count_or(if row is .Some(own) { countries.number(REPAIR_USED, own) } else { .None }, why))
+        answer.push(REPAIRS_LIMIT, count_or(if row is .Some(own) { countries.number(REPAIR_LIMIT, own) } else { .None }, why))
+        answer.push(REPAIRS_WAITING, if queue.complete() { .Known(ships.len().to_i64()) } else { facts.kit.Figure.missing(queue.refusal().why) })
+        answer.push(REPAIRS_HULL, .Nothing)
+        answer.push(REPAIRS_MAXIMUM, .Nothing)
+    }
+}
+/// By slot: the row of `NavalRepairCountries` that says how many dockyards the country repairs with.
+fn repair_budgets(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Map<u32, u32> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_REPAIR_COUNTRIES)
+    let rows: Map<u32, u32> = Map.new()
+    // Rows come by the country's number, so the last one of a slot stays.
+    if table.complete() { for row in table.rows() { if desk.standing_slot(tables, table.key(row).low.to_u32()) is .Some(slot) { rows.insert(slot, row) } } }
+    rows
+}
+priv fn put_waiting(tables: facts.kit.Tables, port: RepairPort, place: u32, ship: u64, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: (WAITING_SHIP << 32) | port.slot.to_u64(), low: (port.province.to_u64() << 32) | place.to_u64() })
+    for id in [port.slot.to_u64(), WAITING_SHIP, port.province.to_u64(), ship] { answer.ids.push(.Number(id)) }
+    answer.ids.push(.Nothing)
+    let own = DockedShip.at(tables, ship)
+    answer.push(REPAIRS_STRENGTH, own.strength)
+    answer.push(REPAIRS_PRIORITY, does_not_apply(ON_PORT, false))
+    answer.push(REPAIRS_DOCKYARDS, does_not_apply(ON_PORT, false))
+    answer.push(REPAIRS_LIMIT, .Nothing)
+    answer.push(REPAIRS_WAITING, .Nothing)
+    answer.push(REPAIRS_HULL, own.hull)
+    answer.push(REPAIRS_MAXIMUM, own.maximum)
+}
+/// Eight texts and a picture: country, key of the port above a ship, name, where a ship's name comes from, design, class, task force, repair
+/// policy; the picture of a ship's design.
+pub fn repairs_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(8, 1)
+    for row in rows {
+        let at = row.to_u64() * REPAIR_IDS
+        let (slot, kind, province) = (number_at(answer, at).to_u32(), number_at(answer, at + 1), number_at(answer, at + 2).to_u32())
+        names.texts[0].push(shown_country(desk.holding(), slot))
+        if kind == WAITING_SHIP {
+            names.texts[1].push(.Some(known_or("${facts.shared.country_key(desk.holding(), slot)}/p$province", "The row has no key")))
+            push_docked(DockedNames.at(tables, desk, number_at(answer, at + 3)), 2, mut names)
+            continue
+        }
+        names.texts[1].push(.None)
+        names.texts[2].push(if kind == REPAIR_PORT { .Some(port_name(tables, desk, province)) } else { .None })
+        for text in 3..7u64 { names.texts[text].push(.None) }
+        let policy: Option<value.Value<value.Text>> = match answer.ids[at + 4] {
+            .Number(priority) => .Some(text_or("$PORT_POLICY${priority.to_i64()}", NO_POLICY))
+            .Said(_) => .Some(not_known(said_at(answer, at + 4) ?? NO_PRIORITY))
+            _ => .None
+        }
+        names.texts[7].push(policy)
+        names.arts[0].push(.None)
+    }
+    names
+}
+/// The name of a port: that of its province.
+fn port_name(tables: facts.kit.Tables, desk: facts.shared.Desk, province: u32) -> value.Value<value.Text> needs { facts.kit.Content } { facts.shared.province_name(facts.shared.place_query(tables, desk, province)) }
+/// `GER#1`, `GER#1/p6389`, `GER#1/p6389/q0`.
+pub fn repairs_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
+    let (kind, country) = (key.high >> 32, facts.shared.country_key(holding, (key.high & 0xffff_ffff).to_u32()))
+    if kind == REPAIR_COUNTRY { return country }
+    let port = "$country/p${key.low >> 32}"
+    if kind == REPAIR_PORT { port } else { "$port/q${key.low & 0xffff_ffff}" }
+}

@@ -1,0 +1,680 @@
+/// Asking a campaign for all widgets of a page at once, and making their pictures of what it answers.
+///
+/// What is kept, so that a frame only does what is new:
+/// - what the header says of countries and groups, for the hours in which they are called so,
+/// - the question of each widget, for the hours in which the country it names holds the same slots,
+/// - the answers, on the board (`campaign.open.Board`), each once however many widgets ask it,
+/// - the picture of each widget, for the hours in which nothing changes that it was made from, and the one of the next hour, which becomes
+///   that of the hour by itself when its time comes.
+namespace dash.page
+
+/// A campaign as the page reads it: the one that is shown, or one that widgets are compared with.
+///
+/// `era`: another number whenever it is another recording or another history; all that was kept of it goes then. A campaign that went
+/// on in a newer file keeps its number. `line`: the history's place in `Campaign.lines`, `branch` its number in the settings.
+/// `offset`: how many hours it is ahead of the page; nothing when its beginning is not set, and then its widgets say so. `name`: what
+/// widgets that read it are headed with; nothing for the shown one. `is_choosing`: the country in the header is being looked up, and
+/// widgets that follow it wait. `countries`: nothing while they are not known. `groups`: the answers to `Page.wanted_groups`.
+/// `colours`: the user's own for countries.
+pub struct Track {
+    pub kinds: view dash.kinds.Kinds
+    pub catalogue: view settings.pages.Catalogue
+    pub role: settings.campaigns.Role
+    pub era: u64
+    pub line: u64
+    pub branch: u64
+    pub extent: game.time.Extent
+    pub offset: Option<i32> = .Some(0)
+    pub name: Option<str> = .None
+    pub follow: view dash.countries.Follow
+    pub player: Option<u32> = .None
+    pub is_choosing: bool = false
+    pub countries: Option<view dash.countries.Countries> = .None
+    pub groups: [dash.groups.Known] = []
+    pub colours: Option<view std.BTreeMap<str, [u8; 3]>> = .None
+}
+
+/// What a page has asked one campaign, and what the headers of its widgets were made of.
+struct Field {
+    role: settings.campaigns.Role
+    era: u64
+    line: u64
+    branch: u64 = 0
+    board: campaign.open.Board
+    /// What the views work with, for the hour and for the next one.
+    work: views.shared.Work
+    ahead: views.shared.Work
+    /// The widgets that were asked for last, by their numbers on the board.
+    asked: Vec<u64> = []
+    /// What was said of countries and groups is right for these hours, unless something of it is another thing now.
+    said_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+    seen: Option<SeenTrack> = .None
+    is_due: bool = true
+    /// Whether this campaign was read since the last build.
+    is_read: bool = false
+}
+@derive(Eq)
+struct SeenTrack { extent: game.time.Extent, name: Option<str>, follow: dash.countries.Follow, player: Option<u32>, is_choosing: bool, has_countries: bool, groups: Vec<dash.groups.Known>, colours: Option<std.BTreeMap<str, [u8; 3]>> }
+fn Field.new(role: settings.campaigns.Role, era: u64, line: u64) -> Field { Field { role, era, line, board: campaign.open.Board.nothing(), work: views.shared.Work.nothing(), ahead: views.shared.Work.nothing() } }
+/// Whether all that the headers and options rest on is what it was. Compares in place, without memory.
+priv fn Field.has_seen(field: Field, track: Track) -> bool {
+    let .Some(own) = lent(field.seen) else { return false }
+    let same_colours = if lent(own.colours) is .Some(held) { if track.colours is .Some(now) { held == now } else { false } } else { track.colours is .None }
+    own.extent == track.extent && own.follow == track.follow && own.player == track.player && own.is_choosing == track.is_choosing && own.has_countries == (track.countries is .Some(_)) && own.name == track.name && own.groups.view_of() == track.groups && same_colours
+}
+
+/// The countries at an hour that widgets stand at: that of the page, the next one, the one under the pointer of a chart, that of a picker, or
+/// one of their own. All pages of a campaign share them.
+@derive(Copy, Eq)
+enum StandOf { Page, Next, Pointed, Offered, Own(i32) }
+struct Stand {
+    role: settings.campaigns.Role
+    era: u64
+    line: u64
+    of: StandOf
+    world: views.shared.World
+    tables: facts.kit.Tables
+    /// Nothing outside of the recording. In a gap it is the run before it: what tells of the hours before, charts and logs, is told there as
+    /// well, with the countries as they were last.
+    at: Option<record.file.RunHour> = .None
+    is_gap: bool = false
+    /// The hours that this run or this gap has.
+    own_hours: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+}
+/// The place of such a stand, brought to the hour. In a frame one comparison, as long as every country is called what it was.
+priv fn stand_at(mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign, of: StandOf, hour: i32) -> u64 needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let found = stands.find_index({ own => own.role == track.role && own.era == track.era && own.line == track.line && own.of == of })
+    let i = found ?? stands.len()
+    if found is .None { stands.push(Stand { role: track.role, era: track.era, line: track.line, of, world: views.shared.World.nobody(), tables: facts.kit.Tables.none() }) }
+    let line: view record.hour.Line = campaign.lines[track.line]
+    stands[i].at = .None
+    stands[i].is_gap = false
+    stands[i].own_hours = record.hour.Held { from: 1, until: 0 }
+    let known = hour
+    match line.place(hour) {
+        .At(_) => {}
+        .Gap(gap) => {
+            known = gap.first.saturating_sub(1)
+            stands[i].is_gap = true
+            stands[i].own_hours = record.hour.Held { from: gap.first, until: gap.last.saturating_add(1) }
+        }
+        _ => return i
+    }
+    let .Some(stretch) = line.stretch_at(known) else { return i }
+    let own = line.stretches[stretch]
+    if !stands[i].is_gap { stands[i].own_hours = record.hour.Held { from: own.first, until: own.last.saturating_add(1) } }
+    let tables = std.mem.replace(mut stands[i].tables, facts.kit.Tables.none())
+    stands[i].world.go_to(campaign.recording, campaign.held_columns(), mut tables, record.file.RunHour { run: own.run, hour: known })?
+    stands[i].tables = tables
+    stands[i].at = .Some(record.file.RunHour { run: own.run, hour })
+    i
+}
+/// Lets go of the countries at hours of their own that no widget of the page has any more: the last hour of a campaign that is being recorded
+/// goes on.
+priv fn drop_stands(mut stands: Vec<Stand>, tiles: [Tile], track: Track) {
+    stands.retain({ held => if held.of is .Own(hour) && held.role == track.role { tiles.any({ tile => tile.role == .Some(track.role) && own_hour(tile.drawn.time, track.extent) == .Some(hour) }) } else { true } })
+}
+
+/// The groups of countries that its widgets of a campaign show, once each, for `Track.groups`. Asked when the hour leaves what the
+/// answers hold for, or the page changed; no memory when there are none.
+pub fn Page.wanted_groups(page: Page, catalogue: settings.pages.Catalogue, role: settings.campaigns.Role, now: i32, extent: game.time.Extent) -> Vec<dash.groups.Wanted> {
+    let out: Vec<dash.groups.Wanted> = []
+    if page.is_blank() { return out }
+    for tile in page.leaves[page.at].tiles {
+        if tile.role != .Some(role) || tile.lone is .Some(_) { continue }
+        if dash.groups.wanted(catalogue, tile.drawn, now, extent) is .Some(own) { if !out.contains(own) { out.push(own) } }
+    }
+    out
+}
+/// The datasets that these widgets rest on, each once, stacks included, for `Campaign.want`: those of the page that is shown, and
+/// those of all other pages. It needs no page and no recording, so it can be asked before one is open. `shown`: the campaign on the
+/// page, `role`: the one asked for. Some microseconds for a page of widgets; ask when pages change.
+pub fn datasets_of(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], shown: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
+    let out: Vec<facts.all.Dataset> = []
+    let boxes: Vec<draw.marks.Rect> = Vec.filled(placements.len(), draw.marks.Rect {})
+    let (all, _) = dash.stack.with_panes(kinds, catalogue, placements, boxes, 0.0)
+    let (world, tenures) = (views.shared.World.nobody(), facts.shared.Tenures.none(""))
+    for placement in all {
+        if (placement.reads.other_role(.Some(shown)) ?? shown) != role { continue }
+        let .Some(at) = kinds.at(placement.view) else { continue }
+        let options = try options_for(kinds, at, placement, options_in_time(catalogue.effective_options(placement, .Player, .None), placement.time, std.i32.MAX))
+        let .Ok(chosen) = options else { continue }
+        let asks = views.shared.Asks.nothing()
+        kinds.table.view(at).ask(chosen, views.shared.Known { hour: 0, world, tenures, room: views.shared.Room {} }, mut asks)
+        for dataset in asks.questions.datasets() { if !out.contains(dataset) { out.push(dataset) } }
+    }
+    out
+}
+fn options_for(kinds: dash.kinds.Kinds, at: u64, placement: settings.pages.Placement, move given: std.BTreeMap<str, settings.widgets.OptionValue>) -> views.shared.Options fails { value.body.Failure } {
+    let sheet: view views.shared.Sheet = kinds.sheet(at)
+    let options = views.shared.Options.of(sheet, known_options(sheet, given))?
+    let is_unset = if placement.options.get_view(settings.pages.COUNTRY_OPTION) is .Some(held) { held is .Country(.None) } else { true }
+    options.look.follows_header = is_unset && options.country(settings.pages.COUNTRY_OPTION) is .Some(_)
+    options
+}
+
+/// Turns the board that the page keeps for this campaign to the hour (`Campaign.turn`) and makes of the answers what the families of
+/// its visible widgets draw. The shown campaign comes first, then each compared one.
+///
+/// Only widgets whose answers are others are looked at again; within the hours of all answers it costs one comparison. What can't be
+/// answered stands in the widget, by name.
+/// `.Rewritten`: the recorder has written the file anew. The page stays as it was; `Campaign.start_again`, beside the frames.
+pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign, moment: Moment) -> campaign.open.Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64 } {
+    if page.is_blank() { return .Rested }
+    let own = page.at
+    let at = page.field_of(track)
+    // It is open beside this page, also when this turn can't read it.
+    page.leaves[own].fields[at].is_read = true
+    if track.line >= campaign.lines.len() { return .Rested }
+    // A campaign whose beginning is not set has no hour beside this page. One behind its last says so of each widget that follows.
+    let hour = if track.offset is .Some(by) { moment.hour().saturating_add(by) } else { track.extent.last.saturating_add(1) }
+    let next: Option<i32> = .None
+    if track.offset is .Some(by) && moment.next() is .Some(after) { next = .Some(after.saturating_add(by)) }
+    let now = campaign.open.PageHour { hour, next, is_playing: moment.is_playing }
+    // Taken out for the call and put back: two parts of one page can't be lent to be changed at once.
+    let tiles = std.mem.replace(mut page.leaves[own].tiles, [])
+    let fields = std.mem.replace(mut page.leaves[own].fields, [])
+    let around = std.mem.replace(mut page.leaves[own].around, widget.family.Around {})
+    let done = try read_leaf(mut tiles, mut fields[at], mut page.stands, page.nobody, around, track, campaign, now)
+    page.leaves[own].tiles = tiles
+    page.leaves[own].fields = fields
+    page.leaves[own].around = around
+    if done is .Ok(turned) { turned } else { .Rewritten }
+}
+/// The field for this campaign. All that was kept of another recording or history goes, on every page.
+priv fn Page.field_of(mut page: Page, track: Track) -> u64 {
+    for n in 0..page.leaves.len() {
+        let known = page.leaves[n].fields.find_index({ field => field.role == track.role })
+        let .Some(i) = known else { continue }
+        if page.leaves[n].fields[i].era == track.era && page.leaves[n].fields[i].line == track.line { continue }
+        page.leaves[n].fields[i] = Field.new(track.role, track.era, track.line)
+        for tile in mut page.leaves[n].tiles { if tile.role == .Some(track.role) { tile.forget() } }
+    }
+    page.stands.retain({ own => own.role != track.role || own.era == track.era && own.line == track.line })
+    page.unaccounted.retain({ held => held.role != track.role || held.branch == track.branch })
+    let own = page.at
+    let at = page.leaves[own].fields.find_index({ field => field.role == track.role }) ?? page.leaves[own].fields.len()
+    if at == page.leaves[own].fields.len() { page.leaves[own].fields.push(Field.new(track.role, track.era, track.line)) }
+    page.leaves[own].fields[at].branch = track.branch
+    at
+}
+/// What it showed was of another campaign. What was chosen on it stays.
+priv fn Tile.forget(mut tile: Tile) {
+    tile.made = .None
+    tile.is_ahead = false
+    tile.shown_hour = .None
+    tile.next_hour = .None
+    tile.options = .None
+    tile.asked_for = record.hour.Held { from: 1, until: 0 }
+    tile.is_ask_due = true
+    tile.is_make_due = true
+    tile.exact_at = .None
+    tile.bodies.forget_exact()
+    if tile.lone is .None { tile.say_body(.Loading { label: .Loading, label_shown: false }) }
+}
+
+priv fn read_leaf(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobody: views.shared.World, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) -> campaign.open.Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    if field.is_due || !field.said_for.holds(now.hour) || !field.has_seen(track) || tiles.any({ tile => tile.wants_options && tile.role == .Some(track.role) }) {
+        present(mut tiles, mut field, track, now.hour)
+        drop_stands(mut stands, tiles, track)
+    }
+    ask(mut tiles, mut field, mut stands, nobody, track, campaign, now)?
+    let turned = campaign.turn(track.line, now, mut field.board)
+    if turned is .Rewritten { return .Rewritten }
+    // A view that follows a rule knows what else to ask only once it has seen the rows to choose from.
+    if tiles.any({ tile => tile.waits && tile.role == .Some(track.role) && !tile.is_hidden }) {
+        if follow_rules(mut tiles, mut field, mut stands, track, campaign, now)? {
+            ask(mut tiles, mut field, mut stands, nobody, track, campaign, now)?
+            turned = campaign.turn(track.line, now, mut field.board)
+            if turned is .Rewritten { return .Rewritten }
+        }
+    }
+    make(mut tiles, mut field, mut stands, around, track, campaign, now)?
+    turned
+}
+
+/// Works out for each widget of the campaign whose countries it shows, its options, and what stands in its place because of them.
+priv fn present(mut tiles: Vec<Tile>, mut field: Field, track: Track, hour: i32) {
+    let held = record.hour.Held.EVER
+    for tile in mut tiles {
+        if tile.role != .Some(track.role) { continue }
+        let p: view settings.pages.Placement = tile.drawn
+        let own_hour = dash.groups.shown_hour(p.time, hour, track.extent)
+        let followed = track.follow.at(track.player, track.countries, own_hour)
+        let known: Option<u64> = .None
+        if dash.groups.wanted(track.catalogue, p, hour, track.extent) is .Some(own) { known = track.groups.find_index({ told => told.answers(own) }) }
+        if p.time is .Follow {
+            if track.countries is .Some(countries) { held = held.and(countries.held(own_hour)) }
+            if known is .Some(i) { held = held.and(track.groups[i].held) }
+        }
+        let bound: Option<settings.pages.BoundCountry> = if track.catalogue.resolve_country(p, followed.header.lent(), followed.player) is .Some(own) { .Some(own.bound.clone()) } else { .None }
+        let country = if known is .Some(i) { country_chip(track.kinds, track.catalogue, p, bound, .Some(track.groups[i]), { tag => named_at(track.countries, tag, own_hour) }) } else { country_chip(track.kinds, track.catalogue, p, bound, .None, { tag => named_at(track.countries, tag, own_hour) }) }
+        if tile.country != country { tile.country = country; tile.is_head_due = true }
+        if tile.campaign != track.name { tile.campaign = track.name.clone(); tile.is_head_due = true }
+        tile.absent = .None
+        tile.header_key = .None
+        tile.wants_options = false
+        tile.is_asking = false
+        if tile.lone is .Some(_) { continue }
+        let given = track.catalogue.effective_options(p, followed.header.lent(), followed.player)
+        let resolved = if known is .Some(i) { dash.groups.resolve(track.catalogue, p, given.clone(), .Some(track.groups[i])) } else { dash.groups.resolve(track.catalogue, p, given.clone(), .None) }
+        match move resolved {
+            .Options(options) => given = options
+            .Waiting => tile.absent = .Some(.Loading { label: .Reading, label_shown: false })
+            .Without(why) => tile.absent = .Some(.Unavailable { message: why })
+        }
+        if track.is_choosing && track.catalogue.know(p).follows_header() && tile.absent is .None { tile.absent = .Some(.Loading { label: .Reading, label_shown: false }) }
+        let .Some(at) = tile.view else { continue }
+        let chosen = try options_for(track.kinds, at, p, options_in_time(given, p.time, track.extent.last))
+        match move chosen {
+            .Err(why) => {
+                // What is still being looked up comes first.
+                if tile.absent is .None { tile.absent = .Some(.Unavailable { message: why.detail.clone() }) }
+                tile.options = .None
+            }
+            .Ok(options) => tile.choose(move options, track)
+        }
+        tile.settle(track.kinds)
+    }
+    field.said_for = held
+    field.seen = .Some(SeenTrack { extent: track.extent, name: track.name.clone(), follow: track.follow.to_owned(), player: track.player, is_choosing: track.is_choosing, has_countries: track.countries is .Some(_), groups: track.groups.to_vec(), colours: if track.colours is .Some(own) { .Some(own.to_owned()) } else { .None } })
+    field.is_due = false
+}
+/// Takes over its options. Equal ones ask and make nothing anew. With others it is another widget, as in the Rust app: its steps, its zoom and
+/// how it was scrolled and sorted go with what it was about, unless only something was hidden in it.
+priv fn Tile.choose(mut tile: Tile, move options: views.shared.Options, track: Track) {
+    let own = options
+    own.look.country_colours = if track.colours is .Some(held) { .Some(held.to_owned()) } else { .None }
+    let subject = own.with_row(views.shared.HIDDEN, "").stamp()
+    own.look.room = tile.rows_room
+    // Another view that a step led to stands at the widget's own subject.
+    own.drill = if tile.sibling() is .Some(_) { widget.core.Drilling.rooted(tile.saved.root) } else { tile.drilling.clone() }
+    let stamp = own.stamp()
+    tile.given.names = own.look.names
+    if tile.options is .Some(_) && stamp == tile.stamp { return }
+    tile.came_from = tile.way_to_list(own)
+    if tile.options is .Some(_) && subject != tile.subject {
+        tile.begin_anew(track.kinds, track.catalogue)
+        tile.drilling = tile.first_place()
+        own.drill = tile.drilling.clone()
+        stamp = own.stamp()
+    }
+    tile.subject = subject
+    // The hour under the pointer was read with the options of before.
+    tile.exact_at = .None
+    tile.bodies.forget_exact()
+    tile.options = .Some(own)
+    tile.stamp = stamp
+    tile.led = std.BTreeMap.new()
+    tile.is_ask_due = true
+    tile.is_make_due = true
+}
+
+/// The option that chooses a war, and what the list of all is called.
+priv const WAR: str = "war"
+priv const WARS: str = "Wars"
+/// A widget about one war leads back to all of them. Where it was asking which one, because the war it held had gone, it leads back to that.
+priv fn Tile.way_to_list(tile: Tile, options: views.shared.Options) -> Option<value.body.Pick> {
+    if options.row(WAR) is .None { return .None }
+    if tile.given.body is .Blocked { ask, .. } && lent(tile.options) is .Some(before) && before.row(WAR) is .Some(gone) {
+        let is_same = before.with_row(WAR, "").stamp() == options.with_row(WAR, "").stamp()
+        if is_same && ask.rows.any({ row => row.pick.option == WAR }) { return .Some(value.body.Pick.choice(WAR, gone.to_owned(), WARS)) }
+    }
+    .Some(value.body.Pick.every(WAR, WARS))
+}
+
+/// The hours of a chart that count: those of its own time, and in them those it is zoomed to.
+priv fn zoom_in(time: settings.pages.TimeMode, zoom: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    let .Range(hours) = time else { return zoom }
+    if zoom is .Some(own) { .Some((std.num.max(own.0, hours.from), std.num.min(own.1, hours.to))) } else { .Some((hours.from, hours.to)) }
+}
+/// How many points a chart of this width is asked for: the nearest power of two, so that few widths ask anew.
+priv fn points_across(width: f32) -> u32 {
+    let points: u32 = 1
+    // Rust rounds the logarithm: half way lies at the root of two times the lower one.
+    while points < 1u32 << 30 && width.max(1.0).to_f64() >= points.to_f64() * 1.4142135623730951 { points <<= 1 }
+    points
+}
+/// Which hour a widget of its own time stands at; nothing for one that goes with the page.
+priv fn own_hour(time: settings.pages.TimeMode, extent: game.time.Extent) -> Option<i32> { if time is .Follow { .None } else { .Some(dash.groups.shown_hour(time, extent.last, extent)) } }
+
+/// Puts on the board what the visible widgets ask, where a question is another one now.
+priv fn ask(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobody: views.shared.World, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let is_other = false
+    let count: u64 = 0
+    for tile in mut tiles {
+        if tile.role != .Some(track.role) || tile.is_hidden || !tile.is_asking { continue }
+        if count >= field.asked.len() || field.asked[count] != tile.key() { is_other = true }
+        count += 1
+        let own = own_hour(tile.drawn.time, track.extent)
+        let hour = own ?? now.hour
+        let room = views.shared.Room { across: points_across(tile.spot.width()), zoom: zoom_in(tile.drawn.time, tile.bodies.zoom()) }
+        let wanted = tile.bodies.wanted_hour()
+        if wanted is .Some(_) && wanted != tile.exact_at { tile.exact_at = wanted; tile.is_exact_given = false; is_other = true }
+        let from = tile.bodies.page_from()
+        if !tile.is_ask_due && room == tile.room && from == tile.page_from && tile.asked_for.holds(hour) && !(tile.counts_back && hour != tile.asked_at) { continue }
+        let stand = stand_at(mut stands, track, campaign, if own is .Some(at) { .Own(at) } else { .Page }, hour)?
+        let is_there = stands[stand].at is .Some(_) && !stands[stand].is_gap
+        tile.room = room
+        tile.page_from = from
+        tile.asked_at = hour
+        let stays = if is_there { stands[stand].world.held().and(stands[stand].own_hours) } else { stands[stand].own_hours }
+        tile.asked_for = if stays.holds(hour) { stays } else { record.hour.Held.at(hour) }
+        tile.is_ask_due = false
+        let .Some(options) = lent(tile.options) else { continue }
+        let .Some(at) = tile.view else { continue }
+        let asks = views.shared.Asks.nothing()
+        asks.led = tile.led.clone()
+        let world: view views.shared.World = if is_there { stands[stand].world } else { nobody }
+        track.kinds.table.view(at).ask(options, views.shared.Known { hour, world, tenures: campaign.of_line(track.line).tenures, room }, mut asks)
+        // Its table was scrolled to rows that are not in the part of the log that it begins with.
+        if from > 0 && !asks.questions.pages.is_empty() { asks.questions.pages[0].ask.offset = from }
+        tile.waits = asks.waits || !tile.led.is_empty()
+        tile.counts_back = own is .None && names_an_hour(asks.questions)
+        tile.questions = asks.questions
+        is_other = true
+    }
+    if !is_other && count == field.asked.len() { return }
+    let asks: Vec<campaign.open.WidgetAsk> = []
+    field.asked = []
+    for tile in tiles {
+        if tile.role != .Some(track.role) || tile.is_hidden || !tile.is_asking { continue }
+        field.asked.push(tile.key())
+        asks.push(campaign.open.WidgetAsk { key: tile.key(), time: tile.drawn.time, questions: tile.questions.clone() })
+        if tile.exact_at is .Some(hour) && tile.view is .Some(at) && lent(tile.options) is .Some(options) {
+            // The hour under the pointer, read apart from the steps in which the chart is drawn.
+            let own = views.shared.Asks.nothing()
+            own.led = tile.led.clone()
+            let room = views.shared.Room { across: tile.room.across, zoom: .Some((hour, hour)) }
+            track.kinds.table.view(at).ask(options.unranked(), views.shared.Known { hour, world: nobody, tenures: campaign.of_line(track.line).tenures, room }, mut own)
+            asks.push(campaign.open.WidgetAsk { key: tile.exact_key(), time: .Pin(hour), questions: own.questions })
+        }
+    }
+    field.board.ask(asks)
+}
+/// Whether any of the questions names an hour of its own. If its widget goes with the page, that hour was counted from the page's.
+priv fn names_an_hour(questions: facts.all.Questions) -> bool { questions.rows.any({ own => own.hour is .Some(_) }) || questions.lines.any({ own => own.hour is .Some(_) }) || questions.pages.any({ own => own.hour is .Some(_) }) }
+/// Settles whether it has a question for the campaign: not while something else stands in its place, or while something has to be chosen first.
+/// That it says at once, so no turn has to look at it again.
+fn Tile.settle(mut tile: Tile, kinds: dash.kinds.Kinds) {
+    tile.is_asking = false
+    if tile.lone is .Some(_) { return }
+    if tile.absent is .Some(why) { tile.say_body(why); return }
+    let .Some(at) = tile.view else { return }
+    let .Some(options) = lent(tile.options) else { return }
+    let prompt = kinds.sheet(at).prompt_for(options)
+    if prompt is .Some(choice) { tile.say_body(.Choose(choice)) } else { tile.is_asking = true }
+}
+
+/// Finds out what the rules of views choose now, and answers whether that is another row than before.
+priv fn follow_rules(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    std.mem.swap(mut field.work.answers, mut field.board.given)
+    let done = try follow_with(mut tiles, field.board, mut field.work, mut stands, track, campaign, now)
+    std.mem.swap(mut field.work.answers, mut field.board.given)
+    match done { .Ok(is_other) => is_other, .Err(why) => fail why }
+}
+priv fn follow_with(mut tiles: Vec<Tile>, board: campaign.open.Board, mut work: views.shared.Work, mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let is_other = false
+    for tile in mut tiles {
+        if !tile.waits || tile.role != .Some(track.role) || tile.is_hidden { continue }
+        let .Some(at) = tile.view else { continue }
+        let .Some(options) = lent(tile.options) else { continue }
+        // Nothing to look at while its first answers are not there; and nothing new while they are the same.
+        if tile.version == board.shown(tile.key()).version && !tile.is_make_due { continue }
+        let .Some(places) = board.place(tile.key()) else { continue }
+        let own = own_hour(tile.drawn.time, track.extent)
+        let stand = stand_at(mut stands, track, campaign, if own is .Some(hour) { .Own(hour) } else { .Page }, own ?? now.hour)?
+        let .Some(there) = stands[stand].at else { continue }
+        // In a gap there are no rows to choose from: what was chosen before it stays.
+        if stands[stand].is_gap { continue }
+        let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there, campaign.began(track.line))
+        work.stand_at(places)
+        let led = led_by(track.kinds.sheet(at), tile.questions, options, on, mut work)?
+        if led != tile.led { tile.led = led; tile.is_ask_due = true; is_other = true }
+    }
+    is_other
+}
+/// By option: the row that its rule chooses now. `work` stands at the widget's answers.
+priv fn led_by(sheet: views.shared.Sheet, questions: facts.all.Questions, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> std.BTreeMap<str, str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let led = std.BTreeMap.new<str, str>()
+    for offer in sheet.offers {
+        let .Some(dataset) = rule_of(offer) else { continue }
+        let .Some(question) = question_of(questions, dataset) else { continue }
+        let key = try views.shared.led_key(on, options, offer, question, mut work)
+        match key {
+            .Ok(.Some(chosen)) => led.insert(offer.name.clone(), chosen.clone())
+            .Ok(.None) => {}
+            .Err(.Rewritten(why)) => fail why
+            // What the rule has to say against it the picture says as well.
+            .Err(.Blocked(_)) => {}
+        }
+    }
+    led
+}
+/// Which of a widget's questions asks for the rows of a dataset.
+priv fn question_of(questions: facts.all.Questions, dataset: facts.all.Dataset) -> Option<u64> { questions.rows.find_index({ asked => asked.dataset == dataset }) }
+/// The dataset whose rows a rule chooses from, if the option has a rule.
+priv fn rule_of(offer: views.shared.Offer) -> Option<facts.all.Dataset> {
+    match offer.kind {
+        .Row(choices) => rule_in(choices.view())
+        .Rows(choices) => rule_in(choices.view())
+        _ => .None
+    }
+}
+priv fn rule_in(choices: views.shared.Choices) -> Option<facts.all.Dataset> { match choices.unset { .Follow(_) => .Some(choices.dataset), .Scoped { follow, .. } => if follow is .Some(_) { .Some(choices.dataset) } else { .None }, _ => .None } }
+/// `kept`: `Campaign.held_columns`, `found`: `Campaign.held_findings`, `tenures`: those of the line.
+fn ground(recording: record.file.Recording, kept: record.hour.Kept, found: [facts.all.Found], tenures: facts.shared.Tenures, stand: Stand, at: record.file.RunHour, began: i32) -> views.shared.Ground from { recording, kept, found, tenures, stand } { views.shared.Ground { recording, kept, found, world: stand.world, tenures, at, began, own_hours: stand.own_hours } }
+
+/// What stands in a `Made` once its picture has gone into the widget. `made` leaves it there as long as nothing has changed.
+priv const GONE: str = "\u{0}gone into the widget"
+priv fn gone() -> views.shared.Picture { .Blocked(value.body.Blocked.not_recorded(GONE)) }
+priv fn is_gone(picture: views.shared.Picture) -> bool { if picture is .Blocked(own) && own is .NotRecorded(why) { why.why == GONE } else { false } }
+
+/// Makes the pictures of the visible widgets whose answers, names or options are others than before, and says of the rest what stands in
+/// their place.
+priv fn make(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    // The answers go to where the views look for them, and back again: nothing is copied.
+    std.mem.swap(mut field.work.answers, mut field.board.given)
+    std.mem.swap(mut field.ahead.answers, mut field.board.ahead)
+    let done: Result<(), record.file.Refused> = .Ok(())
+    for tile in mut tiles {
+        if tile.role != .Some(track.role) || tile.is_hidden { continue }
+        done = try tile.make(field.board, mut field.work, mut field.ahead, mut stands, around, track, campaign, now)
+        if done is .Err(_) { break }
+    }
+    std.mem.swap(mut field.work.answers, mut field.board.given)
+    std.mem.swap(mut field.ahead.answers, mut field.board.ahead)
+    if done is .Err(why) { fail why }
+}
+priv fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    if tile.lone is .Some(_) { return }
+    if tile.is_playing != now.is_playing { tile.is_playing = now.is_playing; tile.is_head_due = true }
+    if tile.absent is .Some(_) { tile.say_time(.None); return }
+    let .Some(at) = tile.view else { return }
+    if !tile.is_asking {
+        tile.say_time(.Some(if tile.drawn.time is .Follow { .Live { playing: now.is_playing } } else { time_of(tile.drawn.time) }))
+        return
+    }
+    let shown: view campaign.open.Shown = board.shown(tile.key())
+    tile.say_time(.Some(shown.time))
+    if !(shown.body is .Picture) {
+        // A held picture stays as it is, name, flag and hour included. A widget that began anew meanwhile has none.
+        let is_held = shown.body is .Held { .. }
+        if is_held && tile.shown_hour is .None { tile.say_body(.Loading { label: .Loading, label_shown: false }) } else { tile.say_body(shown.body) }
+        if !is_held { tile.shown_hour = .None; tile.is_make_due = true }
+        return
+    }
+    if tile.is_right_at(shown) { tile.take_exact(at, board, mut work, mut stands, track, campaign)?; return }
+    // The options are lent to the view while the widget takes its picture over, so they go out of it for the call.
+    let held = std.mem.replace(mut tile.options, .None)
+    let .Some(options) = lent(held) else { return }
+    let done = try tile.remake(at, options, shown, board, mut work, mut ahead, mut stands, around, track, campaign)
+    tile.options = held
+    if done is .Err(why) { fail why }
+    if tile.follow_kept() { tile.is_ask_due = true }
+    tile.take_exact(at, board, mut work, mut stands, track, campaign)?
+}
+/// Its picture at the hour that the board has answered, and at the next one if that shows something else.
+priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, shown: campaign.open.Shown, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    let own = own_hour(tile.drawn.time, track.extent)
+    let stand = stand_at(mut stands, track, campaign, if own is .Some(hour) { .Own(hour) } else { .Page }, shown.hour)?
+    let .Some(there) = stands[stand].at else { return }
+    let .Some(places) = board.place(tile.key()) else { return }
+    let view = track.kinds.table.view(at)
+
+    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there, campaign.began(track.line))
+    let made = views.shared.made(on, mut work, places, options, std.mem.replace(mut tile.made, .None), { mut asked => try view.make(options, on, mut asked) })?
+    let stamp = made.stamp()
+    let picture = std.mem.replace(mut made.picture, gone())
+    if is_gone(picture) {
+        // Nothing has changed since it was made. If that was ahead of its hour, what was the next one is the one now.
+        if tile.is_ahead { tile.blocked = std.mem.replace(mut tile.blocked_next, .None) }
+        if !(tile.is_ahead && !tile.is_next_same && tile.bodies.step_on()) { tile.bodies.drop_next() }
+    } else {
+        tile.bodies.drop_next()
+        tile.blocked = if picture is .Blocked(why) { .Some(why.body()) } else { .None }
+        tile.bodies.take(picture, false)
+    }
+    tile.is_ahead = false
+    tile.blocked_next = .None
+    let body = tile.blocked.clone() ?? value.body.Body.Picture
+    if body is .Picture { if tile.bodies.refused() is .Some(why) { body = why } }
+    tile.name_row(at, options, on, mut work, track)?
+    tile.bodies.go_to(shown.hour)
+    tile.shown_hour = .Some(shown.hour)
+    tile.version = shown.version
+    tile.is_make_due = false
+    tile.next_hour = shown.next
+    tile.is_next_same = true
+
+    // The hour after it, where that shows something else. What was read for it is there already. A breakdown goes there by itself and takes
+    // no picture of it; if one were made, `made` would keep that and give this hour's away.
+    let coming_hour: Option<i32> = if body is .Picture && tile.bodies.breakdowns.is_empty() { shown.next } else { .None }
+    // `alike`: that hour, if it shows the same.
+    let alike: Option<i32> = .None
+    if coming_hour is .Some(after) && made.holds(after) { alike = .Some(after) }
+    if coming_hour is .Some(after) && !made.holds(after) {
+        let next_stand = stand_at(mut stands, track, campaign, .Next, after)?
+        if stands[next_stand].at is .Some(then) {
+            let on_next = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[next_stand], then, campaign.began(track.line))
+            made = views.shared.made(on_next, mut ahead, places, options, .Some(move made), { mut asked => try view.make(options, on_next, mut asked) })?
+            tile.is_ahead = true
+            let coming = std.mem.replace(mut made.picture, gone())
+            tile.is_next_same = is_gone(coming) || coming is .Blocked(_)
+            tile.blocked_next = if coming is .Blocked(why) && !is_gone(coming) { .Some(why.body()) } else { .None }
+            if is_gone(coming) { alike = .Some(after) }
+            if !tile.is_next_same { tile.bodies.take(coming, true) }
+        }
+    }
+    tile.glides = tile.bodies.glide(alike)
+    tile.bodies.set_beside(Beside { around, history: if tile.drilling.steps.is_empty() { tile.history.clone() } else { .None } })
+    tile.bodies.set_stamp(draw.marks.Stamp.of((stamp.bits, if tile.is_next_same { 0u64 } else { made.stamp().bits })))
+    tile.made = .Some(move made)
+    tile.say_body(body)
+    tile.is_told = true
+    tile.is_head_due = true
+}
+/// Names the row that is chosen in the header of a view that has such a choice, or says how many are chosen. The rows are named once for each
+/// choice, not in every hour. `work` stands at the widget's answers.
+priv fn Tile.name_row(mut tile: Tile, at: u64, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work, track: Track) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let .Some(rows) = track.kinds.header_rows(tile.drawn.view) else { return }
+    let .Some(offer) = track.kinds.sheet(at).offer(rows.option) else { return }
+    let key: Option<str> = .None
+    match offer.kind {
+        .Row(choices) => if question_of(tile.questions, choices.view().dataset) is .Some(question) {
+            let picked = try views.shared.picked_or_absent(on, options, offer, question, mut work)
+            match picked { .Ok(.Row(own)) => key = .Some(own.key.clone()), .Err(.Rewritten(why)) => fail why, _ => {} }
+            if key is .Some(one) && key != tile.header_key { tile.header_row = named_choice(on, choices.view(), one, question, mut work)? }
+        }
+        .Rows(choices) => if question_of(tile.questions, choices.view().dataset) is .Some(question) {
+            let chosen = options.rows(rows.option)
+            if chosen.len() == 1 { key = .Some(chosen[0].clone()) }
+            if key is .Some(one) && key != tile.header_key { tile.header_row = named_choice(on, choices.view(), one, question, mut work)? }
+        }
+        _ => {}
+    }
+    if key is .None || tile.header_row is .None { tile.header_row = if track.kinds.header_rows_label(tile.drawn.view, tile.drawn.options, { _ => .None }, tile.bodies.lanes_shown()) is .Some(label) { .Some((label, .None)) } else { .None }; key = .None }
+    tile.header_key = key
+    tile.is_head_due = true
+}
+priv fn named_choice(on: views.shared.Ground, choices: views.shared.Choices, key: str, question: u64, mut work: views.shared.Work) -> Option<(str, Option<value.Art>)> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let listed = try views.shared.listed_choices(on, choices, .Every, question, mut work)
+    match listed {
+        .Ok(rows) => {
+            let at = rows.find_index({ row => row.key == key })?
+            let art: Option<value.Art> = if rows[at].art is .Some(own) { if own.is_flag() { .Some(own.clone()) } else { .None } } else { .None }
+            .Some((rows[at].label.clone(), art))
+        }
+        .Err(.Rewritten(why)) => fail why
+        .Err(.Blocked(_)) => .None
+    }
+}
+/// Whether the picture is that of this hour and the one after it. If only the hour went on and nothing changes in it, it is moved there.
+priv fn Tile.is_right_at(mut tile: Tile, shown: campaign.open.Shown) -> bool {
+    if tile.is_make_due || tile.version != shown.version { return false }
+    if !tile.is_told { return false }
+    if tile.shown_hour == .Some(shown.hour) { return tile.next_hour == shown.next || shown.next is .None }
+    if tile.is_ahead { return false }
+    let .Some(made) = lent(tile.made) else { return false }
+    if !made.holds(shown.hour) { return false }
+    if shown.next is .Some(after) { if !made.holds(after) { return false } }
+    tile.bodies.go_to(shown.hour)
+    tile.glides = tile.bodies.glide(shown.next)
+    tile.shown_hour = .Some(shown.hour)
+    tile.next_hour = shown.next
+    true
+}
+/// The colours and opened rows that the picture has at its level go on with it. Answers whether they are others now, which the view has to know.
+priv fn Tile.follow_kept(mut tile: Tile) -> bool {
+    let .Some(kept) = tile.bodies.kept() else { return false }
+    if kept == tile.drilling.kept { return false }
+    tile.drilling.kept = kept
+    if std.mem.replace(mut tile.options, .None) is .Some(options) {
+        options.drill = tile.drilling.clone()
+        tile.stamp = options.stamp()
+        tile.options = .Some(options)
+        // The picture was made of these: only the next one is made with them.
+        tile.is_make_due = false
+    }
+    true
+}
+/// Gives a chart what was read for the hour under its pointer, once.
+priv fn Tile.take_exact(mut tile: Tile, at: u64, board: campaign.open.Board, mut work: views.shared.Work, mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    let .Some(hour) = tile.exact_at else { return }
+    if tile.is_exact_given { return }
+    let shown: view campaign.open.Shown = board.shown(tile.exact_key())
+    let read: Result<widget.chart.TimeChart, value.Reason> = .Err(value.Reason.of(UNREASONED))
+    match shown.body {
+        .Picture => {
+            let stand = stand_at(mut stands, track, campaign, .Pointed, hour)?
+            let .Some(there) = stands[stand].at else { tile.is_exact_given = true; return }
+            let .Some(places) = board.place(tile.exact_key()) else { return }
+            let .Some(own) = lent(tile.options) else { return }
+            let options = own.unranked()
+            let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there, campaign.began(track.line))
+            let view = track.kinds.table.view(at)
+            let made = views.shared.made(on, mut work, places, options, .None, { mut asked => try view.make(options, on, mut asked) })?
+            let picture = std.mem.replace(mut made.picture, gone())
+            match move picture { .Chart(held) => read = .Ok(std.Box.take(mut held)), _ => { tile.is_exact_given = true; return } }
+        }
+        .NotRecorded { reason, span } => {
+            if reason is .Some(why) { read = .Err(value.Reason.of(why.why)) } else if span is .Some(hours) { read = .Err(value.Reason.of("${value.missing.RECORDING_GAP} · ${value.date.format_hour_span(hours.first, hours.last)}")) }
+        }
+        .OutsideRecording { .. } => read = .Err(value.Reason.of(OUTSIDE))
+        .Failed { .. } => { tile.is_exact_given = true; return }
+        _ => return
+    }
+    tile.bodies.set_exact(widget.chart.Exactly { hour, read })
+    tile.is_exact_given = true
+}
+priv const OUTSIDE: str = "The hour is outside the recording"
+priv const UNREASONED: str = "The recording gives no reason"
+
+/// The widgets that still show an older hour or none because something is being made: a film waits for them, and agents are told that
+/// the page is not settled. Empty nearly always, then without memory.
+pub fn Page.waiting(page: Page) -> Vec<settings.pages.PlacementId> {
+    let out: Vec<settings.pages.PlacementId> = []
+    if page.is_blank() { return out }
+    for tile in page.leaves[page.at].tiles { if !tile.is_hidden && !tile.is_map && tile.given.body is .Held { .. } | .Loading { .. } | .Waiting | .UpdatingAnalytics { .. } { out.push(tile.id) } }
+    out
+}

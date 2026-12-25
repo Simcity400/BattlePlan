@@ -1,11 +1,11 @@
-/// How much of each name of a column has to be read to tell it from the others, kept while names come and go: only names that begin like one
-/// that is new or gone are looked at again. The rule is that of `widget.core.unique_ends`.
+/// How much of each name of a column has to be read to tell it from the others, kept while names come and go: only a name that begins like
+/// one that is new or gone is looked at again. The rule is that of `widget.core.unique_ends`.
 namespace widget.table
 
-/// The names of a set, each once however many rows have it. `counts`: how many of them have a beginning that ends with a word, and the
-/// whole name. `ends`: how much of each is needed, and `widths` how wide that is, below 0 where nobody has asked. `free`: places without
+/// The names of a set, each once however many rows have it. `counts`: for each beginning that ends with a word, and for each whole name, how
+/// many of them have it, and their places added up: of a single one that is its place. `ends`: how much of each is needed, and `widths` how wide that is, below 0 where nobody has asked. `free`: places without
 /// a name.
-pub struct Cuts { priv counts: Map<str, u32> = Map.new(), priv places: Map<str, u64> = Map.new(), priv names: Vec<str> = [], priv uses: Vec<u32> = [], priv ends: Vec<u64> = [], priv widths: Vec<f32> = [], priv free: Vec<u64> = [] }
+pub struct Cuts { priv counts: Map<str, (u32, u64)> = Map.new(), priv places: Map<str, u64> = Map.new(), priv names: Vec<str> = [], priv uses: Vec<u32> = [], priv ends: Vec<u64> = [], priv widths: Vec<f32> = [], priv free: Vec<u64> = [] }
 
 /// Adds a name of a row. Answers its place, which it keeps until all of its rows are gone.
 pub fn Cuts.add(mut c: Cuts, name: str) -> u64 {
@@ -13,8 +13,9 @@ pub fn Cuts.add(mut c: Cuts, name: str) -> u64 {
     let place = c.free.try_pop() ?? c.names.len()
     if place == c.names.len() { c.names.push(name.clone()); c.uses.push(1); c.ends.push(0); c.widths.push(-1.0) } else { c.names[place] = name.clone(); c.uses[place] = 1; c.widths[place] = -1.0 }
     let _ = c.places.insert(name.clone(), place)
-    c.count(name, true)
-    c.ends[place] = c.end_of(name)
+    let ends = ends_of(name)
+    c.count(name, ends, place, true)
+    c.ends[place] = c.end_of(name, ends)
     place
 }
 /// Takes away one that was added.
@@ -24,27 +25,28 @@ pub fn Cuts.take(mut c: Cuts, place: u64) {
     let name = std.mem.replace(mut c.names[place], "")
     let _ = c.places.remove(name)
     c.free.push(place)
-    c.count(name, false)
+    c.count(name, ends_of(name), place, false)
 }
-pub fn Cuts.count(mut c: Cuts, name: str, is_there: bool) {
-    let cuts = widget.core.word_ends(name)
-    if cuts.is_empty() || cuts[cuts.len() - 1] < name.len() { cuts.push(name.len()) }
-    for end in cuts {
-        let cut = "${name[..end]}"
-        let before = c.counts.lookup(cut) ?? 0
-        let now = if is_there { before + 1 } else { before - 1 }
-        if now == 0 { let _ = c.counts.remove(cut) } else { let _ = c.counts.insert(cut.clone(), now) }
+/// Where the words of a name end, and the name.
+priv fn ends_of(name: str) -> Vec<u64> {
+    let ends = widget.core.word_ends(name)
+    if ends.is_empty() || ends[ends.len() - 1] < name.len() { ends.push(name.len()) }
+    ends
+}
+pub fn Cuts.count(mut c: Cuts, name: str, ends: [u64], place: u64, is_there: bool) {
+    for end in ends {
+        let before = c.counts.lookup(name[..end]) ?? (0u32, 0u64)
+        let now = if is_there { (before.0 + 1, before.1 + place) } else { (before.0 - 1, before.1 - place) }
+        if now.0 == 0 { let _ = c.counts.remove(name[..end]) } else { let _ = c.counts.insert("${name[..end]}", now) }
         // The one other name that has it is no longer or again told by it.
-        if before + now != 3 { continue }
-        for i in 0..c.names.len() {
-            if c.uses[i] == 0 || !c.names[i].starts_with(cut) { continue }
-            let own = c.end_of(c.names[i])
-            if own != c.ends[i] { c.ends[i] = own; c.widths[i] = -1.0 }
-        }
+        if before.0 + now.0 != 3 { continue }
+        let other = if is_there { before.1 } else { now.1 }
+        let own = c.end_of(c.names[other], ends_of(c.names[other]))
+        if own != c.ends[other] { c.ends[other] = own; c.widths[other] = -1.0 }
     }
 }
-priv fn Cuts.end_of(c: Cuts, name: str) -> u64 {
-    for end in widget.core.word_ends(name) { if c.counts.lookup("${name[..end]}") == .Some(1) { return end } }
+priv fn Cuts.end_of(c: Cuts, name: str, ends: [u64]) -> u64 {
+    for end in ends { if c.counts.lookup(name[..end]) is .Some(own) { if own.0 == 1 { return end } } }
     name.len()
 }
 pub fn Cuts.end(c: Cuts, place: u64) -> u64 { c.ends[place] }

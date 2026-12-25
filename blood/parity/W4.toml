@@ -9,64 +9,144 @@ inputs = "every widget is made up by the Rust side and lies in OUT/PART.given; W
 [[case]]
 kind = "marks"
 part = "charts"
-what = "widget.chart: 260 whole widgets with lines, stacks, shares, bars of months and years and small charts beside each other, from 1 to 12,000 hours, with gaps, summaries, markers, bands, thresholds, facts, legends and labels, each through four to seven changes: other hours of the same campaign, another campaign, filters, zoom, sizes, both schemes, pictures that come, exact readings, expanded, playing and still, and between them pointer, presses, drags, wheel and keys. Every mark, clip, place, spoken node, fact, hover card, foot and answer after every build and every frame; 2,235,130 lines"
+what = "widget.chart: 260 whole widgets with lines, stacks, shares, bars of months and years and small charts beside each other, from 1 to 12,000 hours, with gaps, summaries, markers, bands, thresholds, facts, legends and labels, each through four to seven changes: other hours of the same campaign, another campaign, filters, zoom, sizes, both schemes, pictures that come, exact readings, expanded, playing and still, and between them pointer, presses, drags, wheel and keys. Every mark, clip, place, spoken node, fact, hover card, foot and answer after every build and every frame; 2,234,764 lines"
 
 [[case]]
 kind = "marks"
 part = "timelines"
 what = "widget.timeline: 260 whole widgets with no lane up to 60, groups that open, headings, flags, pairs, second lines, outcomes, blanks, runs and events, gaps, legends, with the same changes and inputs; 1,347,753 lines"
 
+[[case]]
+kind = "marks"
+part = "kept"
+what = "200 charts and 200 timelines that Blood makes up itself, 30 turns each: hours that come, one or forty, hours that are dragged and zoomed, lines that are hidden, a pointer, other sizes. After every turn the widget that was kept is compared with one made from nothing: every mark, place, spoken node and fact once all has come to rest, but for how high something lies (an axis shrinks only when there is much room above, so it hangs on what was before). Whether the kept one is built again is left to it, as in the app. Nothing comes from the Rust side; KEPT_FIRST and KEPT_COUNT choose others"
+
 [[allowed]]
 where = "widget.chart: several lines on the scale of a logarithm"
 why = "The Rust app scales a list of buckets only from the length it had before it was emptied (widget-models/src/time_chart/model.rs, Trace::buckets), so of several lines that are drawn in stretches only the first lies at its logarithms, and a shorter list ends the app with a panic. Ours draws every line where it belongs; the test 'each line on the scale of a logarithm lies at its logarithm' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.chart: the legend when lines change places or the hours are zoomed"
 why = "The Rust app carries a legend on although its lines have got other colours or figures (widget-time-chart/src/layout.rs, carried). Ours always says what the lines are; the test 'a legend has the colours of its lines after the largest is another' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.chart: the name of a marker"
 why = "The Rust app keeps the drawn name of a marker with the same key as long as it is not too wide (layout.rs, before): it stays cut when there is room, and stays the old one when the marker has got another title. Ours draws the name it has; the test 'the name of a marker is written out as soon as it has room' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.chart: the way back out of a year"
 why = "In the Rust app it stays in the header for one build when the chart that comes has no years (widget-time-chart/src/family.rs, back). Ours is gone with the years; the test 'a year that is opened is saved, held and left again' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.chart: the card while the hours are zoomed"
-why = "Where only summaries are drawn, the Rust app shows for one frame what was read of the hour that was under the pointer before, although the hour under it now is known (family.rs, tooltip). Ours shows the hour under the pointer. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+why = "Two changes. Where only summaries are drawn, the Rust app shows for one frame what was read of the hour that was under the pointer before, although the hour under it now is known (family.rs, tooltip): ours shows the hour under the pointer. And while the hour under the pointer is known only as a summary, the last hour that was read stays on the card until the new one is read. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = true
 
 [[allowed]]
 where = "widget.chart: a pointer that rests on a chart that plays"
-why = "The Rust app builds the chart anew after every step (widget-core/src/panel.rs, F::rest says that something changed when only its own tidying did), and each build shows what moves at the beginning of its hour for one frame. Ours builds only for what changed, and over a month without readings it shows the card of the month from the first frame, not that of the gap for one. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+why = "The Rust app builds the chart anew after every step (widget-core/src/panel.rs, F::rest says that something changed when only its own tidying did), and each build shows what moves at the beginning of its hour for one frame. Nor does it ask whether an input left all that is drawn as it was. Ours builds only for what changed, and over a month without readings it shows the card of the month from the first frame, not that of the gap for one. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = true
 
 [[allowed]]
 where = "widget.core: Nothing Yet in a widget that is zoomed"
 why = "The Rust app keeps the words of an empty body in the size they had (widget-core/src/states.rs, nothing: its stamp leaves out the size of the letters). Ours writes them in the size of the widget. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.timeline: a striped bar with its name inside, while the hours are zoomed"
 why = "The Rust app keeps the gap in the stripes as an earlier zoom wanted it, until the zoom has gone on by a step (widget-timeline/src/layout.rs, Basis), so the stripes run into the name or leave a hole beside it. Ours follows the zoom. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.chart: what a click would do, in the hover card"
 why = "The Rust app looks it up only when the pointer comes to another place (widget-core/src/panel.rs, point_at), so moving from behind the last hour into the hours of the same plot does not bring 'click to open'. Ours looks when the card is made. The comparison asks ours when Rust looks (look_up_click in drive.blood); the test 'a click is offered on the hours of a plot and nowhere else' shows ours."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.chart: digits that roll to a new figure while the pointer moves"
 why = "When the pointer comes to another hour while digits roll, two numbers that are one step from their end jump there in the Rust app, as they do when their label is drawn anew; ours leaves the labels as they are and rolls on. Why the Rust app draws them anew was not found. None in the draw that is compared; 2 lines of 260 charts with AGAIN=5."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.timeline: when a list that was wheeled is dragged"
 why = "The same as the fourth entry of W1.toml, which is agreed: the Rust app says that it is due at once, ours sleeps. None in the draw that is compared; 4 lines of 260 timelines with AGAIN=5."
+approved = true
+
+[[allowed]]
+where = "widget.chart: a stretch of a line that an edge of the plot cuts"
+why = "The Rust app does not merge figures that look alike in the steps at the edges of the hours that are shown (widget-time-chart/src/facts.rs, hold_hours), so the first and the last stretch have other points than the same stretch farther in and are drawn anew in every frame of a drag. In ours a stretch is the same wherever it lies, and the clip cuts it: the lead's first point of 25 December, 04:30. The Rust side of the comparison is repaired in this place, so 0 lines differ there. Against a Rust side without that one repair (reference.py --edges): 64255 of 2235142 lines differ in 12 of 260 widgets. In 11 of them a stretch has more or fewer pieces, which moves every line behind it; in the twelfth two marks lie at most 0.76 pixels higher or lower. Both programs move a figure by at most half the width of its line."
+approved = true
+
+[[allowed]]
+where = "widget.chart: a reading alone in the last step of a stretch"
+why = "In the Rust app it is not drawn while the step behind it has not begun or is dark, because the stretch counts as finished one step too early (layout.rs, sealed). Ours asks one step more, as the lead decided on 25 December, 04:30; the test 'a reading alone at the end of a stretch is drawn as soon as the line does not go on' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = true
+
+[[allowed]]
+where = "widget.chart: a line that stays level behind hours without a reading that are not drawn as a gap"
+why = "Hours in which the recorder was blind, or a save was loaded, break a line. In the Rust app its level end is drawn from the last reading on, right through them (layout.rs, last_gap_end counts only what is drawn as a gap), and a widget that was there before them shows something else than one that is made after them. Ours begins behind them; the test 'a line that stays level is not drawn on over hours that hold no reading' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = false
+
+[[cost]]
+how = "blood/apps/parity/W4/bench.rs and bench.blood: both programs do the same, one after the other, on one Boat machine (Wine 9) that others used too, five rounds in turn. Rust is the app as it is (reference.py --as-it-is). Only for log12 and falls12 it is the repaired one (--edges), in rounds of their own: the app as it is ends there in the panic of the first [[allowed]] entry. The repaired one makes the legend anew in every frame, where the app takes it over, so those two ratios flatter ours a little. One build of a widget of 1600 x 900 pixels, by the clock; making the chart or the timeline of an hour is not in it. The middle build of each step, of the five rounds the middle one, and the ratio Rust : ours with the least and the most that two rounds give. taken: how often ours took memory. marks: how many are in the picture. lines12, log12, falls12: 12 lines with a reading a day over twelve years, of which one is shown; on Log Scale; the same with a quarter of the readings nothing. stack8, share8: 8 layers. lanes20, lanes450: so many lanes with 200 bars each. later, earlier: a drag by 1/200 of the hours shown. drag: the same for lanes, with the pointer nowhere; blank, gap: with the pointer on one. zoom: by 40 hours. pointer: it comes to another place. quiet hour: the next hour, in which no line has anything new. hour: one in the eight after a reading, while the ends of the lines move. far: a jump of years. first: the first build, one a round."
+table = """
+          step          Rust us  ours us   ratio (least to most)     taken  marks
+lines12   later            1300      133   9.8 (5.9 to 23.9)           263    927
+lines12   earlier          1355      189   7.2 (4.8 to 11.3)           291   1185
+lines12   zoom              864       82   10.5 (6.9 to 21.2)          199   1413
+lines12   pointer           582      103   5.6 (4.8 to 16.2)           222   3485
+lines12   quiet hour       1129      471   2.4 (1.7 to 3.2)           1423   3564
+lines12   hour             1144      528   2.2 (1.6 to 3.3)           1471   3564
+lines12   far             10134     3858   2.6 (1.8 to 4.4)           4833   3144
+lines12   first           17722     4990   3.6 (1.8 to 6.0)           7172    896
+log12     later            1385       80   17.2 (16.1 to 22.9)         271    924
+log12     earlier          1502      108   13.9 (12.4 to 18.9)         299   1182
+log12     zoom             1343       41   32.4 (21.5 to 43.1)         216   1410
+log12     pointer          1155       40   28.7 (26.5 to 43.5)         243   3484
+log12     hour             1987      513   3.9 (1.0 to 5.1)           1500   3563
+log12     far              7473     3194   2.3 (1.2 to 3.3)           4854   3143
+log12     first           12759     4239   3.0 (0.7 to 5.9)           7169    893
+falls12   later            1344       72   18.6 (12.8 to 35.0)         271    924
+falls12   earlier          1283       88   14.5 (9.6 to 19.6)          299   1182
+falls12   zoom             1170       38   30.5 (18.5 to 43.7)         216   1410
+falls12   pointer          1012       35   29.2 (26.5 to 35.1)         243   3482
+falls12   hour             1860      515   3.6 (2.8 to 4.5)           1500   3555
+falls12   far              5690     2673   2.1 (0.7 to 5.3)           4578   3141
+falls12   first            9462     3281   2.9 (0.8 to 5.2)           6814    893
+stack8    later            1805      194   9.3 (8.7 to 13.2)           216   1201
+stack8    earlier          1998      248   8.1 (7.4 to 17.2)           237   1539
+stack8    zoom             1256       84   15.0 (11.7 to 23.8)         165   1843
+stack8    pointer           858       94   9.1 (6.9 to 20.7)           189   4531
+stack8    quiet hour       1459      589   2.5 (1.8 to 3.5)           1351   4570
+stack8    hour             1402      581   2.4 (1.7 to 3.3)           1345   4570
+stack8    far             21243     4594   4.6 (3.4 to 8.3)           7363   4078
+stack8    first           29579     5550   5.3 (3.8 to 9.0)          10406   1166
+share8    later           55535      341   162.9 (76.9 to 703.0)       270   2323
+share8    earlier         67042      394   170.2 (9.6 to 600.6)        298   2981
+share8    zoom            53263      175   304.2 (204.3 to 682.4)      204   3589
+share8    pointer         80005      154   517.8 (306.0 to 2290.5)     274   8742
+share8    quiet hour      51104      836   61.1 (36.9 to 421.8)       1702   8830
+share8    hour            62466      800   78.1 (14.8 to 323.7)       1697   8830
+share8    far            143522     9274   15.5 (1.1 to 26.4)        14451   7840
+share8    first           98566    15775   6.2 (0.6 to 24.3)         19902   2272
+lanes20   drag             4679      192   24.4 (12.8 to 28.4)         354   1250
+lanes20   blank            4668      318   14.7 (8.3 to 18.5)          523   1251
+lanes20   gap              5109      192   26.6 (15.2 to 33.2)         355   1251
+lanes20   zoom             4612      168   27.5 (14.3 to 30.9)         305   1439
+lanes20   hour             2893      257   11.2 (4.6 to 20.1)         1011   1129
+lanes20   far              6439     1616   4.0 (2.8 to 5.3)           7361   1230
+lanes20   first           17884     2521   7.1 (2.2 to 11.6)         11631   1208
+lanes450  drag            14836      281   52.8 (35.5 to 67.4)         413   1891
+lanes450  blank           14530      396   36.7 (34.2 to 41.7)         582   1892
+lanes450  gap             14532      261   55.6 (36.6 to 61.3)         414   1892
+lanes450  zoom            13017      301   43.2 (25.2 to 50.0)         445   2179
+lanes450  hour            20099      897   22.4 (19.5 to 41.4)        1464   1609
+lanes450  far             18340     2130   8.6 (5.5 to 11.1)         11274   1859
+lanes450  first           40929     4079   10.0 (7.8 to 11.7)        20122   1827
+"""
+under_ten = "The goal of ten times is reached by timelines and shares in every step of a drag, a zoom and the pointer, by Log Scale against the repaired app, and by every zoom. It is not reached by 12 lines dragged (9.8 later, 7.2 earlier) or under the pointer (5.6), nor by the stack of 8 dragged (9.3 and 8.1) or under the pointer (9.1). The aim of 60 us for a drag of 12 lines is not reached either: 73 and 133 us in two sets of rounds on two machines. An hour of a chart is 2.2 to 3.9 times as fast (shares more), a far jump 2.1 to 15.5, a first build 2.9 to 10. In the middle of the rounds ours is slower nowhere; between single rounds the least is 0.6, in the first build of share8. In far and first nearly every mark is new, and a mark costs what draw.marks takes for it: of a far jump with 12 lines 38 % is Sheet.settle (over all marks several times: settle_mark, clips, order), 34 % putting the marks with the angles of their joints (two atan2 each), 18 % reading the steps of the lines, 3 % the layout. Of the hour after a reading: 28 % drawing the open stretch of all 12 lines anew, 20 % Sheet.settle, 8 % the dates of the axis (widget.core.date_ticks), 6 % labels, 4 % the axis' ends. Of a drag of 12 lines: 39 % is Sheet.settle (29 % of it because Sheet.restructure goes over all marks as soon as one stretch comes or goes), 22 % the stretch that comes into sight and the stamps of the others, 9 % date_ticks. The shares are from samples of a native Linux build, taken before the last merge. Not counted: bytes copied, and what the Rust side takes in memory."
+reuse = "What the Rust layouts take over from the last one (`prior`), and where ours has it. Charts: colours (Lent.paints), names and figures of lines (Lent.lines), widths of figures (FigureWidths), labels before they are fitted (LabelBases), bars of months (KeptMonths), the legend and its readings (ChartLegend.of), numbers of the axis (are_ticks_of), dates and their shaped words (shaped_ticks), stamps of stretches, sparse lines, ticks, markers, months, legend (digests of what is drawn, so nothing has to be compared with the last layout). Not kept, because they are few and glyph.Text keeps shaped words itself: the texts of gaps, Not Recorded, the +N More label, chips. Ours besides: the ends of the axis by step (KeptEnds). Timelines: plan and geometry (Plan, PlanOf), heads (HeadOf), what is known of a run (KnownRun, Rust's RunCache), marks of runs (MadeItem, for each item where Rust has one list for a lane), edges, legend places, chip rooms, dates. Ours besides: items for a grain (RunTable), stretches without a run (LaneBlanks), places under the pointer (Spot)."

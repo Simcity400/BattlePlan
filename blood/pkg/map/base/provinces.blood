@@ -1,0 +1,182 @@
+/// The map's pictures as numbers: which province a pixel belongs to, how high it lies, and one bit for each pixel.
+namespace map.base
+
+/// One bit for each pixel, the lowest of a byte first.
+@derive(Eq, Default)
+pub struct BitMask {
+    bits: Vec<u8>
+    count: u64
+}
+
+pub fn BitMask.of(count: u64) -> BitMask { BitMask { bits: Vec.filled((count + 7) / 8, 0u8), count } }
+
+/// None if there are more or fewer bytes than the bits need.
+pub fn BitMask.from_packed(move bits: Vec<u8>, count: u64) -> Option<BitMask> { if bits.len() == (count + 7) / 8 { .Some(BitMask { bits, count }) } else { .None } }
+
+pub fn BitMask.len(mask: BitMask) -> u64 { mask.count }
+pub fn BitMask.is_empty(mask: BitMask) -> bool { mask.count == 0 }
+
+pub fn BitMask.get(mask: BitMask, at: u64) -> Option<bool> { if at < mask.count { .Some(mask.bits[at >> 3] & 1u8 << (at & 7).to_u8() != 0) } else { .None } }
+
+pub fn BitMask.set(mut mask: BitMask, at: u64, value: bool) {
+    assert at < mask.count
+    let bit = 1u8 << (at & 7).to_u8()
+    let held = mask.bits[at >> 3]
+    mask.bits[at >> 3] = if value { held | bit } else { held & ~bit }
+}
+
+pub fn BitMask.packed(mask: BitMask) -> [u8] from { mask } { mask.bits }
+
+pub fn BitMask.count_ones(mask: BitMask) -> u64 {
+    let sum: u64 = 0
+    for byte in mask.bits { sum += byte.popcount().to_u64() }
+    sum
+}
+
+/// The provinces of the map's pixels, the northern row first.
+@derive(Copy)
+pub struct ProvinceMap {
+    pub width: u32
+    pub height: u32
+    pub ids: [u32]
+}
+
+pub fn ProvinceMap.of(map: content.map.MapData) -> ProvinceMap from { map } { ProvinceMap { width: map.width, height: map.height, ids: map.province_ids } }
+
+pub fn ProvinceMap.is_well_formed(map: ProvinceMap) -> bool { map.width > 0 && map.height > 0 && map.width.to_u64() * map.height.to_u64() == map.ids.len() }
+
+pub fn ProvinceMap.validate(map: ProvinceMap) fails { content.Failure } {
+    if map.width == 0 || map.height == 0 { fail content.Failure.invalid("province map needs a nonzero width and height") }
+    if !map.is_well_formed() { fail content.Failure.invalid("province map holds ${map.ids.len()} ids for ${map.width} x ${map.height} pixels") }
+}
+
+/// Pixels of one row that lie side by side in one province.
+@derive(Copy, Eq)
+pub struct RowRun {
+    pub start: u64
+    pub end: u64
+    pub id: u32
+}
+
+/// The run that begins at pixel `start` of a row.
+pub fn ProvinceMap.run_at(map: ProvinceMap, row: u64, start: u64) -> RowRun {
+    let ids = map.ids[row * map.width.to_u64()..(row + 1) * map.width.to_u64()]
+    let id = ids[start]
+    let end = start + 1
+    while end < ids.len() && ids[end] == id { end += 1 }
+    RowRun { start, end, id }
+}
+
+/// The province at a place of the map, whose rows count from the south here. None beyond the map and where no province lies.
+pub fn ProvinceMap.at(map: ProvinceMap, x: f32, z: f32) -> Option<u32> {
+    let .Some(place) = pixel(map.width, map.height, x, z) else { return .None }
+    if place < map.ids.len() && map.ids[place] != 0 { .Some(map.ids[place]) } else { .None }
+}
+
+/// The province at a pixel, whose rows count from the north; the map goes on in the east where it ends in the west.
+pub fn ProvinceMap.id_at(map: ProvinceMap, x: i32, y: i32) -> Option<u32> {
+    if y < 0 || y >= map.height.to_i32() || map.width == 0 { return .None }
+    let place = y.to_u64() * map.width.to_u64() + game.number.rem_euclid_i32(x, map.width.to_i32()).to_u64()
+    if place < map.ids.len() { .Some(map.ids[place]) } else { .None }
+}
+
+/// 0 beyond the map.
+pub fn ProvinceMap.at_pixel(map: ProvinceMap, x: i64, z: i64) -> u32 {
+    if x < 0 || z < 0 || x >= map.width.to_i64() || z >= map.height.to_i64() { return 0 }
+    map.ids[(map.height.to_u64() - 1 - z.to_u64()) * map.width.to_u64() + x.to_u64()]
+}
+
+/// Which byte of a picture shows a place of the map.
+pub fn pixel(width: u32, height: u32, x: f32, z: f32) -> Option<u64> {
+    if width == 0 || height == 0 || !x.is_finite() || !z.is_finite() { return .None }
+    let column = x.to_i64()
+    let row = (height.to_i64() - 1).saturating_sub(z.to_i64())
+    if column < 0 || column >= width.to_i64() || row < 0 || row >= height.to_i64() { return .None }
+    .Some(row.to_u64() * width.to_u64() + column.to_u64())
+}
+
+/// Bytes of the height picture to units of the map.
+pub const HEIGHT_SCALE: f32 = 0.1f32
+
+/// How high the land lies, one byte a pixel, the northern row first.
+@derive(Copy)
+pub struct HeightField {
+    pub width: u32
+    pub height: u32
+    pub values: [u8]
+}
+
+pub fn HeightField.validate(field: HeightField) fails { content.Failure } {
+    if field.width == 0 || field.height == 0 { fail content.Failure.invalid("height field needs a nonzero width and height") }
+    if field.values.len() != field.width.to_u64() * field.height.to_u64() { fail content.Failure.invalid("height field holds ${field.values.len()} samples for ${field.width} x ${field.height} pixels") }
+}
+
+pub fn HeightField.border_height_at_world(field: HeightField, x: f32, z: f32) -> f32 { field.native_height(x + 0.5f32, z + 0.5f32) }
+
+/// The number, or the end of 0 to `most` that it lies beyond.
+@inline
+priv fn held_in(value: i64, most: i64) -> u64 { std.num.max(0i64, std.num.min(value, most)).to_u64() }
+
+priv fn HeightField.wrapped(field: HeightField, column: i64, bottom: i64) -> f32 {
+    let x = game.number.rem_euclid(column, field.width.to_i64()).to_u64()
+    let row = field.height.to_u64() - 1 - held_in(bottom, field.height.to_i64() - 1)
+    field.values[row * field.width.to_u64() + x].to_f32() * HEIGHT_SCALE
+}
+
+/// The height of the drawn ground, whose squares are cut along alternating diagonals, and at least that of the water.
+pub fn HeightField.surface_height(field: HeightField, x: f32, z_: f32) -> f32 {
+    if field.width == 0 || field.height == 0 || field.values.len() < field.width.to_u64() * field.height.to_u64() { return WATER_HEIGHT }
+    let z = z_.clamp(0.0f32, (field.height - 1).to_f32())
+    let (west, south) = (x.floor(), z.floor())
+    let (fx, fz) = (x - west, z - south)
+    let (column, bottom) = (west.to_i64(), south.to_i64())
+    // A camera may stand anywhere a float reaches; the sum with one must not leave the numbers.
+    let next = column.saturating_add(1)
+    let (a, b, c, d) = (field.wrapped(column, bottom), field.wrapped(next, bottom), field.wrapped(column, bottom + 1), field.wrapped(next, bottom + 1))
+    let height = if game.number.rem_euclid(column.wrapping_add(bottom), 2) == 0 {
+        if fx >= fz { a + (b - a) * fx + (d - b) * fz } else { a + (d - c) * fx + (c - a) * fz }
+    } else if fx + fz <= 1.0f32 {
+        a + (b - a) * fx + (c - a) * fz
+    } else {
+        d + (c - d) * (1.0f32 - fx) + (b - d) * (1.0f32 - fz)
+    }
+    height.max(WATER_HEIGHT)
+}
+
+priv fn HeightField.held(field: HeightField, column: u64, bottom: u64) -> f32 {
+    let row = field.height.to_u64() - 1 - std.num.min(bottom, field.height.to_u64() - 1)
+    field.values[row * field.width.to_u64() + std.num.min(column, field.width.to_u64() - 1)].to_f32()
+}
+
+/// The height as the game itself reads it, between the middles of four pixels.
+pub fn HeightField.native_height(field: HeightField, x_: f32, z_: f32) -> f32 {
+    let (x, z) = (x_ - 0.5f32, z_ - 0.5f32)
+    let column = held_in(x.to_i64(), field.width.saturating_sub(2).to_i64())
+    let bottom = held_in(z.to_i64(), field.height.saturating_sub(2).to_i64())
+    let (tx, tz) = (x - column.to_f32(), z - bottom.to_f32())
+    let (a, b, c, d) = (field.held(column, bottom), field.held(column + 1, bottom), field.held(column, bottom + 1), field.held(column + 1, bottom + 1))
+    let low = (b - a) * tx + a
+    let high = (d - c) * tx + c
+    (((high - low) * tz + low) * HEIGHT_SCALE).max(WATER_HEIGHT)
+}
+
+/// The height at a place of the simulation, whose numbers have five places behind the point.
+pub fn HeightField.fixed_height(field: HeightField, x: i64, z: i64, map_width: i64) -> f32 {
+    let scale: i64 = 100000
+    let (x0, x1) = (game.number.div_euclid(x, scale), -game.number.div_euclid(-x, scale))
+    let (z0, z1) = (game.number.div_euclid(z, scale), -game.number.div_euclid(-z, scale))
+    let tx = (x - x0 * scale).to_f32() / scale.to_f32()
+    let tz = (z - z0 * scale).to_f32() / scale.to_f32()
+    let west_low = field.fixed_sample(x0, z0, map_width)
+    let west_high = field.fixed_sample(x0, z1, map_width)
+    let low = (field.fixed_sample(x1, z0, map_width) - west_low) * tx + west_low
+    let high = (field.fixed_sample(x1, z1, map_width) - west_high) * tx + west_high
+    (high - low) * tz + low
+}
+
+priv fn HeightField.fixed_sample(field: HeightField, x: i64, z: i64, map_width: i64) -> f32 {
+    let wrapped = if x < 0 { x + map_width } else if x >= map_width { x - map_width } else { x }
+    let column = held_in(wrapped, field.width.to_i64() - 1)
+    let row = field.height.to_u64() - 1 - held_in(z, field.height.to_i64() - 1)
+    field.values[row * field.width.to_u64() + column].to_f32() * HEIGHT_SCALE
+}

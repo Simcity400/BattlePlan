@@ -1,0 +1,271 @@
+/// One faction: its goals, and what its members put together. Which faction it is, is chosen or follows the country in the header.
+namespace views.wars
+
+/// The faction that a widget shows before somebody chooses: that of the country, or the one with the most members.
+fn leading_faction(leading: views.shared.Leading) -> views.shared.Leads {
+    let keys = leading.choices.answer.keys.view_of()
+    for row in 0..keys.len() { if leading.slots.any({ slot => slot == keys[row].high.to_u32() }) { return .Rows([row.to_u32()]) } }
+    let sizes: Map<u64, u64> = Map.new()
+    for key in keys { sizes.insert(key.low, (sizes.get_cloned(key.low) ?? 0) + 1) }
+    // Of two of one size the one whose key is the first as a text.
+    let best: Option<u64> = .None
+    for row in 0..keys.len() {
+        if best is .Some(held) {
+            let (own, other) = (sizes.get_cloned(keys[row].low) ?? 0, sizes.get_cloned(keys[held].low) ?? 0)
+            if own < other || (own == other && !(facts.shared.faction_key(keys[row].low).cmp(facts.shared.faction_key(keys[held].low)) is .Less)) { continue }
+        }
+        best = .Some(row)
+    }
+    if best is .Some(row) { .Rows([row.to_u32()]) } else { .Absent("Not in a faction at this date") }
+}
+/// The faction that is shown. `flag`: that of its leader.
+priv struct OwnFaction { number: u64, key: str, name: value.Value<value.Text>, flag: Option<value.Art> }
+/// Question 1 has the members of all factions.
+priv fn own_faction(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> OwnFaction needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let picked = views.shared.picked_one(on, options, faction_option(), 1, mut work)?
+    let names = views.shared.Work.names(on, mut work, 1, [picked.row])?
+    let .Some(number) = facts.shared.faction_of_key(picked.key) else { fail views.shared.none_here(faction_option()) }
+    OwnFaction { number, key: picked.key.clone(), name: picked.label.clone(), flag: names.arts[facts.wars.FACTIONS_LEADER_FLAG][0].clone() }
+}
+
+// Goals.
+
+priv const NO_GOAL_FIGURE: str = "The recording holds no figure for this goal at this hour."
+priv const NO_GOAL_NAME: str = "The recording holds no name for this goal."
+priv const NO_GOAL_STATE: str = "The goal's state was not recorded at this hour"
+
+/// The order of states: what goes on, what is about to end, what is done, what was given up, and those that are not known.
+fn state_rank(state: Option<facts.wars.GoalState>) -> i64 {
+    let .Some(own) = state else { return 4 }
+    match own { .InProgress | .Completing => 0, .Cancelling => 1, .Completed => 2, .Cancelled => 3 }
+}
+priv fn state_mark(state: Option<facts.wars.GoalState>) -> widget.table.StatusMark {
+    let .Some(own) = state else { return .Outline }
+    match own { .InProgress | .Completing | .Cancelling => .Half, .Completed => .Fill, .Cancelled => .Cross }
+}
+priv fn state_tone(state: Option<facts.wars.GoalState>) -> widget.table.Tone {
+    let .Some(own) = state else { return .Plain }
+    match own { .InProgress | .Completing => .Accent, .Completed => .Positive, .Cancelling => .Warning, .Cancelled => .Grey }
+}
+/// Whether a goal is among those asked for. One whose state is not known counts by the list it stands in.
+fn is_wanted_goal(filter: str, state: Option<facts.wars.GoalState>, list: facts.wars.GoalList) -> bool {
+    let rank = state_rank(state)
+    if filter == GOALS_IN_PROGRESS { return rank <= 1 || (state is .None && list == .Held) }
+    if filter == GOALS_COMPLETED { return rank == 2 || (state is .None && list == .Completed) }
+    true
+}
+/// The goals of a faction without the one that it holds as its manifest, which is among the others.
+priv fn goals_of(answer: facts.kit.Answer, faction: u64) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    for row in 0..answer.keys.len() {
+        let goal = facts.wars.goal_row(answer.keys[row])
+        if goal.faction == faction && goal.list != .Manifest { rows.push(row.to_u32()) }
+    }
+    rows
+}
+fn goals_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let faction = own_faction(options, on, mut work)?
+    let rows = goals_of(work.answer(0)?, faction.number)
+    let table = widget.table.Builder.new(on.hour())
+    let who: widget.table.Col<widget.table.Who> = table.names("item", "Goal")
+    if rows.is_empty() {
+        table.spec.empty = .Some(widget.table.NoRows { message: "No Faction Goals" })
+        return views.shared.built(move table)?
+    }
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    // By state, and those of one state by name, first the ones without.
+    let order: Vec<u64> = [place for place in 0..rows.len()]
+    order.sort_by_key { place =>
+        let name = words_at(names, facts.wars.GOALS_NAME, place)
+        (state_rank(facts.wars.goal_state(answer, rows[place].to_u64())), name)
+    }
+
+    table.pin(who)
+    table.spec.noun = .Some(("Goal", "Goals"))
+    let pane = table.pane(widget.table.Pane { key: faction.key.clone(), title: faction.name.clone(), art: faction.flag.clone() })
+    let progress = table.figures("progress", "Progress", .Number(value.format.NumberFormat { decimals: 1, percent: .Points }))
+    table.columns[progress.at].has_bars = true
+    table.fill(progress, value.not_recorded(value.Reason.of(NO_GOAL_FIGURE)))
+    let rank = table.figures("state-rank", "State", .Integer)
+    table.columns[rank.at].visibility = .Hidden
+    let status: widget.table.Col<widget.table.Status> = table.statuses("state", "State")
+    table.columns[status.at].can_hide = false
+    table.columns[status.at].sort_by = .Some(rank.at)
+    table.sort(status, .Ascending)
+    table.spec.order = .ProductTies
+
+    let filter: str = options.choice(GOAL_STATUS).to_owned()
+    let shown: u64 = 0
+    for place in order {
+        let row = rows[place].to_u64()
+        let state = facts.wars.goal_state(answer, row)
+        let list = facts.wars.goal_row(answer.keys[row]).list
+        if !is_wanted_goal(filter, state, list) { continue }
+        shown += 1
+        let line = widget.table.Line.new(keys[place])
+        line.info.pane = .Some(pane)
+        line.put(who, widget.table.Who { name: views.shared.text_at(names, facts.wars.GOALS_NAME, place, NO_GOAL_NAME), art: names.arts[0][place].clone() })
+        line.amount(progress, views.shared.figure_at(answer, facts.wars.GOALS_PROGRESS, row, NO_GOAL_FIGURE))
+        line.amount(rank, .Known(value.number.Fixed.integer(state_rank(state))))
+        line.put(status, widget.table.Status { word: views.shared.text_at(names, facts.wars.GOALS_STATE, place, NO_GOAL_STATE), mark: state_mark(state), tone: state_tone(state) })
+        line.info.is_muted = state == .Some(.Completed) || state == .Some(.Cancelled)
+        if names.texts[facts.wars.GOALS_TERM][place] is .Some(term) { line.info.tips.push(widget.table.TipLine.words("Term", term)) }
+        if list == .Completed { line.info.tips.push(widget.table.TipLine.words("Held in", words("The faction’s completed goals"))) }
+        if list == .Cancelled { line.info.tips.push(widget.table.TipLine.words("Held in", words("The faction’s cancelled goals"))) }
+        if names.texts[facts.wars.GOALS_DESCRIPTION][place] is .Some(said) { if said.exact() is .Some(text) { line.info.tip_note = .Some(text.text().to_owned()) } }
+        table.push(move line)
+    }
+    if shown == 0 { fail views.shared.asking(.NoMatch, views.shared.titled("No Matching Faction Goals", .Some(.Pick(value.body.Pick.choice(GOAL_STATUS, EVERY_GOAL, views.shared.CLEAR_FILTER))))) }
+    views.shared.built(move table)?
+}
+
+// What the members put together.
+
+priv const NO_ENTRY_NAME: str = "The recording holds no name for this entry."
+priv const NO_MANPOWER_POOL: str = "The faction's manpower pool was not recorded at this hour, nor whether it was unlocked"
+priv const NO_RESEARCH_POOL: str = "The faction's research sharing pool was not recorded at this hour, nor whether it was unlocked"
+priv const NO_RESEARCH_ROW: str = "Faction research sharing was not recorded at this hour"
+priv const SCIENTISTS: str = "Scientist Base"
+
+/// The rows of one pool of a faction: the one that tells of all of it, and those of what it is made of.
+priv struct OwnPool { whole: Option<u32>, parts: Vec<u32> }
+priv fn own_pool(answer: facts.kit.Answer, faction: u64, pool: facts.wars.PoolTable) -> OwnPool {
+    let own = OwnPool { whole: .None, parts: [] }
+    for row in 0..answer.keys.len() {
+        let .Of { faction: other, part } = facts.wars.pool_row(answer.keys[row]) else { continue }
+        if other != faction { continue }
+        let (kind, is_whole): (facts.wars.PoolTable, bool) = match part {
+            .Manpower => (.Manpower, true)
+            .ManpowerOf(_) => (.Manpower, false)
+            .Resource(_) => (.Resources, false)
+            .Research => (.Research, true)
+            .ResearchOf(_) => (.Research, false)
+            .Doctrine(_) => (.Doctrine, false)
+        }
+        if kind != pool { continue }
+        if is_whole { own.whole = .Some(row.to_u32()) } else { own.parts.push(row.to_u32()) }
+    }
+    own
+}
+/// Why a table could not be told, if it could not.
+priv fn pool_refusal(answer: facts.kit.Answer, pool: facts.wars.PoolTable, column: u64) -> Option<str> {
+    for row in 0..answer.keys.len() {
+        let .Unread(table) = facts.wars.pool_row(answer.keys[row]) else { continue }
+        if table != pool || answer.is_nothing(column, row) { continue }
+        if answer.figure(column, row) is .Absent { reason, .. } { return .Some(reason.text().to_owned()) }
+    }
+    .None
+}
+/// The pool itself is not known: whether it is locked, or why nobody can say.
+priv fn no_pool_row(answer: facts.kit.Answer, column: u64, otherwise: str) -> views.shared.Fault { views.shared.not_recorded(pool_refusal(answer, .Unlocks, column) ?? otherwise.clone()) }
+priv fn pool_without(on: views.shared.Ground, label: str, message: str) -> widget.bars.Bars fails { views.shared.Fault } {
+    let spec = widget.bars.Spec { form: .Race, label: label.clone(), empty: .Some(value.body.Empty { label: message.clone() }) }
+    widget.bars.Bars.of(on.hour(), move spec, [], .None) catch { why => fail views.shared.not_built(why.why) }
+}
+/// The bars of some rows of the answer, without figures.
+priv fn pool_bars(on: views.shared.Ground, rows: [u32], mut work: views.shared.Work) -> Vec<widget.bars.BarRow> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let bars: Vec<widget.bars.BarRow> = []
+    for place in 0..rows.len() {
+        let paint: Option<widget.core.Paint> = if names.paints[0][place] is .Some(own) { .Some(views.shared.paint_of(own)) } else { .None }
+        bars.push(widget.bars.BarRow { key: value.RowKey.of(keys[place]), name: views.shared.text_at(names, facts.wars.POOLS_NAME, place, NO_ENTRY_NAME), paint, art: names.arts[0][place].clone() })
+    }
+    bars
+}
+/// How much of the whole a part is, in percent with one decimal: "12.5%", "50%".
+fn share_words(part: value.number.Fixed, whole: value.number.Fixed) -> str {
+    let tenths = (part.approx_f64() / whole.approx_f64() * 1000.0).round().to_i64()
+    let size = tenths.unsigned_abs()
+    let sign: str = if tenths < 0 { "-" } else { "" }
+    value.format.percent_text(if size % 10 == 0 { "$sign${size / 10}" } else { "$sign${size / 10}.${size % 10}" })
+}
+priv fn whole_words(figure: value.number.Fixed) -> str { (try value.format.format_shown(figure, .Integer)).ok() ?? "" }
+
+fn pooled_manpower(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let label = "Manpower Contributed"
+    let column = facts.wars.POOLS_MANPOWER
+    let faction = own_faction(options, on, mut work)?
+    if pool_refusal(work.answer(0)?, .Manpower, column) is .Some(why) { fail views.shared.not_recorded(why) }
+    let pool = own_pool(work.answer(0)?, faction.number, .Manpower)
+    let .Some(top) = pool.whole else { fail no_pool_row(work.answer(0)?, column, NO_MANPOWER_POOL) }
+    let whole = views.shared.figure_at(work.answer(0)?, column, top.to_u64(), NO_ENTRY_NAME)
+    if whole is .Absent { gap: .NotApplicable, .. } { return pool_without(on, label, "Manpower Pool Locked")? }
+    if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text()) }
+    if pool.parts.is_empty() { return pool_without(on, label, "No Manpower Contributions")? }
+    let rows = pool_bars(on, pool.parts, mut work)?
+    let answer = work.answer(0)?
+    for place in 0..rows.len() {
+        let given = views.shared.figure_at(answer, column, pool.parts[place].to_u64(), NO_ENTRY_NAME)
+        if whole.figure() is .Some(all) && given.figure() is .Some(own) {
+            if !all.is_zero() && !all.is_negative() {
+                rows[place].readout = .Some(words(whole_words(own)))
+                rows[place].note = .Some(words(share_words(own, all)))
+            }
+        }
+        rows[place].figure = .Some(given)
+        if rows[place].paint is .None { rows[place].paint = .Some(.Series(0)) }
+    }
+    let spec = widget.bars.Spec { form: .Race, label: label.clone(), caption: .Some(faction.name.clone()), caption_flag: faction.flag.clone() }
+    if whole.figure() is .Some(all) { spec.caption_right = .Some("${whole_words(all)} Manpower") }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .Some(.Descending)) catch { why => fail views.shared.not_built(why.why) }
+}
+fn pooled_resources(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let label = "Pooled"
+    let faction = own_faction(options, on, mut work)?
+    if pool_refusal(work.answer(0)?, .Resources, facts.wars.POOLS_AMOUNT) is .Some(why) { fail views.shared.not_recorded(why) }
+    let pool = own_pool(work.answer(0)?, faction.number, .Resources)
+    if pool.parts.is_empty() { return pool_without(on, label, "This faction pools no resources yet")? }
+    let rows = pool_bars(on, pool.parts, mut work)?
+    let answer = work.answer(0)?
+    for place in 0..rows.len() {
+        rows[place].figure = .Some(views.shared.figure_at(answer, facts.wars.POOLS_AMOUNT, pool.parts[place].to_u64(), NO_ENTRY_NAME))
+        if rows[place].paint is .None { rows[place].paint = .Some(.Series(0)) }
+    }
+    let spec = widget.bars.Spec { form: .Race, label: label.clone(), format: .Number(value.format.NumberFormat { decimals: 2 }) }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .Some(.Descending)) catch { why => fail views.shared.not_built(why.why) }
+}
+/// Rows that are only there, with the reason why they have no length.
+priv fn put_members(members: [widget.bars.BarRow], why: str, mut rows: Vec<widget.bars.BarRow>) {
+    for own in members {
+        let row = own.clone()
+        row.paint = views.shared.data_paint(own.paint)
+        row.figure = .Some(value.not_applicable(value.Reason.of(why)))
+        rows.push(row)
+    }
+}
+fn pooled_research(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let faction = own_faction(options, on, mut work)?
+    let column = facts.wars.POOLS_AMOUNT
+    if pool_refusal(work.answer(0)?, .Research, column) is .Some(why) { fail views.shared.not_recorded(why) }
+    let pool = own_pool(work.answer(0)?, faction.number, .Research)
+    let .Some(top) = pool.whole else { fail no_pool_row(work.answer(0)?, column, NO_RESEARCH_POOL) }
+    let base = views.shared.figure_at(work.answer(0)?, column, top.to_u64(), NO_RESEARCH_ROW)
+    if base is .Absent { gap: .NotApplicable, .. } { return pool_without(on, SCIENTISTS, "Research Pool Locked")? }
+    if base is .Absent { gap: .NotRecorded, reason } && pool.parts.is_empty() && reason.text() == NO_RESEARCH_ROW { fail views.shared.not_recorded(NO_RESEARCH_ROW) }
+    let whole = views.shared.Work.keys(on, mut work, 0, [top])?
+    let members = pool_bars(on, pool.parts, mut work)?
+    let rows: Vec<widget.bars.BarRow> = [
+        widget.bars.BarRow { key: value.RowKey.of("sec:base"), name: words("Research Pool"), is_section: true }
+        widget.bars.BarRow { key: value.RowKey.of(whole[0]), name: words(SCIENTISTS), figure: .Some(base) }
+    ]
+    if !members.is_empty() {
+        rows.push(widget.bars.BarRow { key: value.RowKey.of("sec:members"), name: words("Sharing Members"), is_section: true })
+        put_members(members, "Research sharing membership has no numeric bar value", mut rows)
+    }
+    let spec = widget.bars.Spec { form: .Race, label: SCIENTISTS.clone(), format: .Number(value.format.NumberFormat { decimals: 2 }), axis: .Off }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .None) catch { why => fail views.shared.not_built(why.why) }
+}
+fn pooled_doctrine(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let label = "Shared doctrines"
+    let faction = own_faction(options, on, mut work)?
+    if pool_refusal(work.answer(0)?, .Doctrine, facts.wars.POOLS_AMOUNT) is .Some(why) { fail views.shared.not_recorded(why) }
+    let pool = own_pool(work.answer(0)?, faction.number, .Doctrine)
+    if pool.parts.is_empty() { return pool_without(on, label, "No Shared Doctrines")? }
+    let rows: Vec<widget.bars.BarRow> = []
+    put_members(pool_bars(on, pool.parts, mut work)?, "Shared doctrines have no numeric bar value", mut rows)
+    let spec = widget.bars.Spec { form: .Race, label: label.clone(), axis: .Off }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .None) catch { why => fail views.shared.not_built(why.why) }
+}

@@ -44,15 +44,10 @@ pub fn Designs.query(designs: Designs, tables: facts.kit.Tables, holding: facts.
         .Err(why) => return .Read { name, picture: .Unasked { why: why.clone(), entry } }
     }
     let capital = (definitions.number(FLAGS, row) ?? 0) & CAPITAL_FLAG != 0
-    let picture: DesignPictureQuery = match designs.places {
-        .Err(_) => .Unpictured { why: "Equipment icons are not known at this hour", entry, equipment: kind, capital }
-        .Ok(places) => {
-            let (creator, origin) = (low_number(definitions, CREATOR, row), low_number(definitions, ORIGIN, row))
-            let designer: Result<Option<facts.kit.Designer>, str> = if entry == .Pool { places.designer(creator) } else { .Ok(.None) }
-            .Asked(Box.new(facts.kit.DesignPicture { equipment: kind, recorded: entry, capital, designer, owner: places.owner(creator, origin) }))
-        }
-    }
-    .Read { name, picture }
+    let .Some(places) = lent_ok(designs.places) else { return .Read { name, picture: .Unpictured { why: "Equipment icons are not known at this hour", entry, equipment: kind, capital } } }
+    let (creator, origin) = (low_number(definitions, CREATOR, row), low_number(definitions, ORIGIN, row))
+    let designer: Result<Option<facts.kit.Designer>, str> = if entry == .Pool { places.designer(creator) } else { .Ok(.None) }
+    .Read { name, picture: .Asked(Box.new(facts.kit.DesignPicture { equipment: kind, recorded: entry, capital, designer, owner: places.owner(creator, origin) })) }
 }
 priv fn low_number(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> u32 { (table.number(field, row) ?? 0).to_u32() }
 /// `equipment`: the spelling of its type.

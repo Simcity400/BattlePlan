@@ -36,33 +36,42 @@ priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails {
 /// looked at again by the next question. Only a recording that the recorder has written anew since it was opened refuses the
 /// question as a whole: whoever asked opens the recording again.
 pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
+    campaign.answer_over_time(line, hour, questions, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+    for question in questions.rows { let _ = placed(campaign.lines[line], question.hour ?? hour)? }
+    campaign.answer_rows(line, hour, questions.rows, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+}
+/// The lines, the histories and the pages of logs. They are told in any hour, for they tell of the hours before it.
+fn Campaign.answer_over_time(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let held: view record.hour.Line = campaign.lines[line]
     let brought: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.lines]
-    let of_line = facts.all.LineFacts.none(facts.shared.NO_TENURES)
-    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, of_line, held, questions.lines, brought, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
-    if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) } }
+    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), held, questions.lines, brought, hour, mut out)?
+    if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out)? }
     out.pages.truncate(questions.pages.len())
     let entered: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.spans]
     facts.all.spans(campaign.found, campaign.entries, held, questions.spans, entered, hour, mut out)
-    if questions.rows.is_empty() { out.of.clear(); return }
+}
+/// The rows. One whose hour no run answers for gets an answer that says nothing but that, so every other keeps its place.
+fn Campaign.answer_rows(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    if questions.is_empty() { out.of.clear(); return }
+    let held: view record.hour.Line = campaign.lines[line]
     let asks: Vec<facts.all.Ask> = []
-    for question in questions.rows {
+    for question in questions {
         let asked = question.hour ?? hour
-        let at = placed(held, asked)?
-        let ask = facts.all.Ask { dataset: question.dataset, which: question.which.clone(), at, entry: campaign.entry(held.id, held.stretch_at(asked) ?? 0, question.dataset), lists: question.lists.clone() }
+        let entry: Option<u64> = if held.stretch_at(asked) is .Some(stretch) { campaign.entry(held.id, stretch, question.dataset) } else { .None }
+        let at = if held.place(asked) is .At(own) { own } else { record.file.RunHour { run: NOBODYS_RUN, hour: asked } }
+        let ask = facts.all.Ask { dataset: question.dataset, which: question.which.clone(), at, entry, lists: question.lists.clone() }
         if question.dataset.earlier_hour(asked) is .Some(before) && held.place(before) is .At(then) { ask.earlier = .Some(facts.all.Earlier { at: then, entry: campaign.entry(held.id, held.stretch_at(before) ?? 0, question.dataset) }) }
         asks.push(ask)
     }
-    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, of_line, asks, mut out) catch { why => fail NoAnswer.Rewritten(why) }
-    for place in 0..questions.rows.len() {
-        let own = answered_by(held, held.stretch_at(questions.rows[place].hour ?? hour) ?? 0)
-        out.of[place].answer.held = out.of[place].answer.held.and(own)
+    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), asks, mut out)?
+    for place in 0..questions.len() {
+        if held.stretch_at(asks[place].at.hour) is .Some(stretch) { out.of[place].answer.held = out.of[place].answer.held.and(answered_by(held, stretch)) }
     }
 }
+/// A number that no run has.
+priv const NOBODYS_RUN: u32 = 4_294_967_295
 /// By stretch: what the line has brought there.
-priv fn Campaign.entries_of(campaign: Campaign, line: u64, dataset: facts.all.Dataset) -> Vec<Option<u64>> {
-    [campaign.entry(campaign.lines[line].id, stretch, dataset) for stretch in 0..campaign.lines[line].stretches.len()]
-}
+priv fn Campaign.entries_of(campaign: Campaign, line: u64, dataset: facts.all.Dataset) -> Vec<Option<u64>> { [campaign.entry(campaign.lines[line].id, stretch, dataset) for stretch in 0..campaign.lines[line].stretches.len()] }
 /// How many rows of a log are found under each value of an indexed column at an hour of a line, by value. `.None` while the log is not made.
 pub fn Campaign.count_log(campaign: Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, column: u8) -> Option<Vec<(u64, u64)>> { facts.all.count_log(campaign.found, campaign.lines[line], dataset, column, hour) }
 /// Tables as they stand at an hour of a line, for a window that shows something no dataset tells. `tables`: what this gave before, or

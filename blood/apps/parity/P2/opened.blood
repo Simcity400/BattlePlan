@@ -1,0 +1,56 @@
+/// What an open recording takes in time and memory, step by step.
+namespace parity_p2
+
+priv struct Steps { out: std.bytes.Bytes, begun: u64, worked: u64 }
+
+priv fn Steps.tell(mut steps: Steps, what: str) needs { sys.process.Native } {
+    let (now, passed, worked) = (sys.process.memory(), std.perf.now_ns() - steps.begun, sys.process.process_ns() - steps.worked)
+    steps.out.push_str("${mib(now.private)} MiB committed, ${mib(now.private_working_set)} private, ${mib(now.peak_private)} committed at most, ${passed / 1_000} us, ${worked / 1_000} us of all threads: $what\n")
+    steps.begun = std.perf.now_ns()
+    steps.worked = sys.process.process_ns()
+}
+
+/// Every thread of the pool does the same small thing, all of them at once.
+priv fn all_at_once(way: u64) needs { record.file.Reading, std.tasks.Tasks } {
+    let (width, here) = (std.tasks.Tasks.width(), std.sync.Atomic.new(0u64))
+    let _ = std.tasks.run_workers(width) { worker =>
+        let _ = here.fetch_add(1, .Relaxed)
+        while here.load(.Relaxed) < width { }
+        if way == 1 {
+            let list: Vec<u64> = [worker, 1, 2]
+            return list.len()
+        }
+        if way == 2 {
+            let unpacker = record.file.Unpacker.open()
+            unpacker.close()
+        }
+        worker
+    }
+    let _ = std.sync.Atomic.into_inner(move here)
+}
+
+/// `opened FILE [THREADS]`: the steps of an opening, and with a second word first what the threads of the pool take by themselves.
+pub fn tell_opening(path: str, with_threads: bool, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let steps = Steps { out: std.bytes.Bytes.new(), begun: std.perf.now_ns(), worked: sys.process.process_ns() }
+    steps.tell("at the start")
+    if with_threads {
+        for way in 0..3u64 {
+            all_at_once(way)
+            steps.tell(match way { 0 => "${std.tasks.Tasks.width()} threads that did nothing", 1 => "each made a small list", _ => "each opened an unpacker and closed it" })
+        }
+    }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    steps.tell("opened")
+    let links: u64 = 0
+    for link in on.take_links() { links += link.len() }
+    steps.tell("without the $links raw bytes of the recorder's records")
+    on.hold_epochs()
+    steps.tell("with all epochs held")
+    let _ = record.hour.Histories.of(on, mut unpacker)
+    steps.tell("its histories")
+    out.push_bytes(steps.out.view_of())
+    0
+}

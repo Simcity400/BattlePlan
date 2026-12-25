@@ -1,0 +1,133 @@
+/// Collections: lists of countries or states that the content puts together, of which the first one that is left stands for all.
+namespace script.triggers
+
+/// The scopes of the first member that is left of the collection.
+pub fn Evaluator.collection_representative(mut e: Evaluator, given: Given, collection: content.politics.collections.Collection, caller: Scopes) -> Option<Scopes> fails { Failure } {
+    let source = e.collection_source(given, collection, caller)?
+    let representative: Option<Scopes> = .None
+    for target in source {
+        let selected = e.collection_path(given, caller, target, collection.operators)?
+        if representative is .None { representative = selected }
+    }
+    representative
+}
+/// The members that a collection starts from.
+priv fn Evaluator.collection_source(mut e: Evaluator, given: Given, collection: content.politics.collections.Collection, caller: Scopes) -> Vec<Scope> fails { Failure } {
+    let world = given.world
+    match collection.input {
+        .Empty => []
+        .Scope => match caller.this {
+            .CountryLeader { country, .. } => if country == 0 { [] } else { [.Country(country)] }
+            .Country(slot) => if slot == 0 { [] } else { [.Country(slot)] }
+            .State(id) => if id == 0 { [] } else { [.State(id)] }
+            _ => fail e.notes.refuse("game:scope collection object is not supported")
+        }
+        .Countries { possible } => {
+            let slots = world.country_slots(mut e.notes)?
+            let source: Vec<Scope> = []
+            if possible && !slots.contains(0) { source.push(.Country(0)) }
+            for slot in slots { if possible || world.exists(mut e.notes, slot)? { source.push(.Country(slot)) } }
+            source
+        }
+        .States => [.State(id) for id in world.state_ids(mut e.notes)? if id != 0]
+        .Constant(path) => e.constant_source(given, path)?
+    }
+}
+priv fn Evaluator.constant_source(mut e: Evaluator, given: Given, path: [u8]) -> Vec<Scope> fails { Failure } {
+    let text = std.text.from_utf8_slice(path) catch { std.Malformed {} => fail e.notes.refuse("collection constant path is not UTF-8") }
+    let constants = given.facts.constants.of(mut e.notes)?
+    let found = constants.collection(dotted(text)) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    let .Some(value) = found else { return [] }
+    given.world.whole(mut e.notes, .Countries)?
+    match value {
+        .Country(tag) => {
+            let slot = e.tagged_country(given, tag)
+            if slot == 0 { [] } else { [.Country(slot)] }
+        }
+        .State(id) => [e.constant_state(given, id)?]
+        .Countries(tags) => [.Country(e.tagged_country(given, tag)) for tag in tags]
+        .States(ids) => {
+            let source: Vec<Scope> = []
+            for id in ids { source.push(e.constant_state(given, id)?) }
+            source
+        }
+    }
+}
+/// The parts between the dots.
+priv fn dotted(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    let bytes: [u8] = text
+    for at in 0..bytes.len() + 1 {
+        if at < bytes.len() && bytes[at] != '.' { continue }
+        parts.push("${text[start..at]}")
+        start = at + 1
+    }
+    parts
+}
+/// The country with this tag; nobody if no country has it.
+priv fn Evaluator.tagged_country(mut e: Evaluator, given: Given, tag: [u8]) -> u32 {
+    if (try std.text.from_utf8_slice(content.parser.c_string(tag))) is .Ok(text) { given.world.country(mut e.notes, text) ?? 0 } else { 0 }
+}
+priv fn Evaluator.constant_state(mut e: Evaluator, given: Given, id: i32) -> Scope fails { Failure } {
+    let present = given.world.state_exists(mut e.notes, id.to_u32())?
+    if id <= 0 || !present { fail e.notes.refuse("collection constant state $id resolves to a null state pointer") }
+    .State(id.to_u32())
+}
+
+/// A member on its way through the operators. `beside`: the country it was made of, whose scope lies between the caller's and its
+/// own; `subjects`: it stands for all the subjects of that country, which are looked up when their turn comes.
+priv struct Walker { caller: Scopes, target: Scope, step: u64, beside: Option<Scope>, subjects: bool }
+
+/// The scopes of the first member that the operators leave of `target`. An operator can make many of one, so those that wait are
+/// kept in a list, the next one last.
+priv fn Evaluator.collection_path(mut e: Evaluator, given: Given, caller: Scopes, target: Scope, operators: [content.politics.collections.Operator]) -> Option<Scopes> fails { Failure } {
+    let waiting: Vec<Walker> = [Walker { caller, target, step: 0, beside: .None, subjects: false }]
+    while waiting.try_pop() is .Some(own) {
+        let made: Vec<Scope> = []
+        let here = own.caller
+        let step = own.step
+        let origin = own.target
+        if own.subjects && origin is .Country(country) { made = e.subjects_of(given, country)? } else {
+            if own.beside is .Some(before) { here = e.collection_scope(own.caller, before, false)? }
+            if step >= operators.len() { return .Some(e.collection_scope(here, origin, true)?) }
+            if operators[step] is .Limit(items) {
+                let selected = e.collection_scope(here, origin, false)?
+                let value = e.evaluate(given, items, selected)
+                if e.decide(value)? { waiting.push(Walker { caller: here, target: origin, step: step + 1, beside: .None, subjects: false }) }
+                continue
+            }
+            let .Country(country) = origin else { continue }
+            step += 1
+            if operators[step - 1] is .CountryAndSubjects {
+                waiting.push(Walker { caller: here, target: origin, step, beside: .None, subjects: true })
+                made.push(origin)
+            } else { made = e.collection_step(given, operators[step - 1], country)? }
+        }
+        for at in 0..made.len() { waiting.push(Walker { caller: here, target: made[made.len() - 1 - at], step, beside: .Some(origin), subjects: false }) }
+    }
+    .None
+}
+priv fn Evaluator.subjects_of(mut e: Evaluator, given: Given, country: u32) -> Vec<Scope> fails { Failure } {
+    let .Value(held) = given.world.appearance(mut e.notes, country)?.subjects else { fail e.notes.input(.CountryAppearance, "subjects", .Some(.Country(country)), "subjects of country appearance not recorded") }
+    let subjects: Vec<Scope> = []
+    for raw in held { subjects.push(.Country(given.world.slot_or_nobody(mut e.notes, raw.to_u32(), "collection country")?)) }
+    subjects
+}
+priv fn Evaluator.collection_step(mut e: Evaluator, given: Given, operator: content.politics.collections.Operator, country: u32) -> Vec<Scope> fails { Failure } {
+    let world = given.world
+    let targets: Vec<Scope> = []
+    match operator {
+        .FactionMembers => {
+            let .Some(faction) = world.faction(mut e.notes, country)? else { return targets }
+            world.whole(mut e.notes, .FactionMembers)?
+            let members = [(row.ordinal, row.country) for row in world.rows.faction_members if row.faction == faction]
+            members.sort_by { a, b => a.0.cmp(b.0) }
+            for member in members { targets.push(.Country(world.slot_or_nobody(mut e.notes, member.1, "collection country")?)) }
+        }
+        .OwnedStates => { targets = [.State(id) for id in world.ordered_states(mut e.notes, country, false)?] }
+        .ControlledStates => { targets = [.State(id) for id in world.ordered_states(mut e.notes, country, true)?] }
+        .CountryAndSubjects | .Limit(_) => ()
+    }
+    targets
+}

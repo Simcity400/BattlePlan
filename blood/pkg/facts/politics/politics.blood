@@ -1,0 +1,199 @@
+/// What a recording says of politics: ideas and focuses, parties and stability, power, elections, governments, and what happened.
+///
+/// Every dataset follows one scheme, so `facts.all` asks them all alike. `NAME_reads`: the columns of its figures. `NAME`: its answer
+/// at an hour. `NAME_names`: texts, pictures and colours of some rows. `NAME_key`: a row's key as the Rust app spells it. The places
+/// of figures and texts that views look at have names (`FOCUS_PROGRESS`); they are counted in the order of the descriptor.
+namespace facts.politics
+
+/// The datasets of this family that need nothing chosen.
+///
+///     facts.all.Question { dataset: .Politics(.Focus), which: facts.kit.Which.countries([slot]) }
+///
+/// They are one case of `facts.all.Dataset`, so that the lists every family shares get one line from this one. Four more have cases of
+/// their own there: `politics.power-spending`, `politics.event-choices`, `politics.decisions` and `politics.feed`.
+@derive(Copy, Eq, Hash)
+pub enum PoliticsDataset {
+    /// `politics.active-ideas`
+    ActiveIdeas
+    /// `politics.advisor-modifiers`
+    AdvisorModifiers
+    /// `politics.command-power`, lines alone
+    CommandPower
+    /// `politics.country-leaders`
+    CountryLeaders
+    /// `politics.elections`
+    Elections
+    /// `politics.exiles`
+    Exiles
+    /// `politics.focus`
+    Focus
+    /// `politics.government-changes`, a log
+    GovernmentChanges
+    /// `politics.idea-categories`
+    IdeaCategories
+    /// `politics.idea-names`
+    IdeaNames
+    /// `politics.ideas`, a history
+    Ideas
+    /// `politics.parties`, with lines
+    Parties
+    /// `politics.power-balance`, with lines
+    PowerBalance
+    /// `politics.ruling-party`, a history
+    RulingParty
+    /// `politics.stability`, lines alone
+    Stability
+    /// `politics.stability-parts`
+    StabilityParts
+}
+
+/// The number of a word of the game, by which ideas, parties and balances of power are told apart in keys: 32 bits, never 0, which
+/// stands for a word that was not recorded. It needs no files of the game, so sweeps and drawings use it. Rust: `part_of`, `idea_of`.
+///
+///     word_number("democratic") == word_number("democratic")      // in every recording and every run
+@overflow(wrap)
+pub fn word_number(word: str) -> u32 {
+    let hash: u32 = 0x811c_9dc5
+    for at in 0..word.len() { hash = (hash ^ word.byte(at).to_u32()) * 0x0100_0193 }
+    if hash == UNNAMED { 1 } else { hash }
+}
+/// The place in a key of a word that was not recorded or could not be read.
+pub const UNNAMED: u32 = 0
+/// The key of a line or a span: the slot times 2^32 and the part.
+fn part_key(slot: u32, part: u32) -> u64 { (slot.to_u64() << 32) | part.to_u64() }
+
+/// What a line of history brings into a run for the datasets of this family that take something along.
+pub enum PoliticsEntry { Focus(Box<FocusEntry>), Ideas(Box<IdeaEntry>), IdeaNames(Box<IdeaNamesEntry>) }
+
+/// All drawings of this family.
+@derive(facts.sweep.Drawing)
+pub enum PoliticsDrawing { CommandPower(Box<CommandPowerDrawing>), Parties(Box<PartiesDrawing>), PowerBalance(Box<PowerBalanceDrawing>) }
+
+/// Columns of a dataset, and those that say who holds a slot.
+fn with_holders(own: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in facts.kit.HOLDING_READS]
+    for field in own { fields.push(field) }
+    fields
+}
+/// Those, and what says whether a slot is only kept free for a country.
+fn with_countries(own: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let fields = with_holders(own)
+    for field in facts.kit.COUNTRY_READS { if !fields.contains(field) { fields.push(field) } }
+    fields
+}
+
+/// Which countries, by their numbers in the game, stand in which slots: Rust's `Holding.ids_of_slot` and `slots_of_id`. One pass over the
+/// holders; both ways are searches by halves.
+struct Placing { by_slot: Vec<(u32, u32)>, by_id: Vec<(u32, u32)> }
+fn Placing.nobody() -> Placing { Placing { by_slot: [], by_id: [] } }
+fn Placing.of(holders: facts.kit.TableAt) -> Placing {
+    let placing = Placing.nobody()
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (number, slot, id) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32(), key.low.to_u32())
+        if number == std.u32.MAX || slot == std.u32.MAX { continue }
+        placing.by_slot.push((slot, id))
+        placing.by_id.push((id, slot))
+    }
+    placing.by_slot.sort()
+    placing.by_slot.dedup()
+    placing.by_id.sort()
+    placing.by_id.dedup()
+    placing
+}
+fn Placing.at(tables: facts.kit.Tables) -> Placing { Placing.of(tables.at(facts.kit.TAG_HOLDERS)) }
+priv fn seconds_of(pairs: [(u32, u32)], first: u32) -> Vec<u32> {
+    let found: Vec<u32> = []
+    let at = pairs.partition_point({ pair => pair.0 < first })
+    while at < pairs.len() && pairs[at].0 == first {
+        found.push(pairs[at].1)
+        at += 1
+    }
+    found
+}
+/// The numbers of the countries in a slot, in their order.
+fn Placing.ids_of(placing: Placing, slot: u32) -> Vec<u32> { seconds_of(placing.by_slot, slot) }
+/// The slots in which a country stands, in their order.
+fn Placing.slots_of(placing: Placing, id: u32) -> Vec<u32> { seconds_of(placing.by_id, id) }
+fn Placing.is_placed(placing: Placing, id: u32) -> bool {
+    let at = placing.by_id.view_of().partition_point({ pair => pair.0 < id })
+    at < placing.by_id.len() && placing.by_id[at].0 == id
+}
+/// Every slot that somebody holds, in their order.
+fn Placing.slots(placing: Placing) -> Vec<u32> {
+    let slots: Vec<u32> = [pair.0 for pair in placing.by_slot]
+    slots.dedup()
+    slots
+}
+
+/// Whether a country stands in a slot: somebody holds it, and it is not only kept free. Rust: `Holders.country(slot)` is there.
+fn stands_in(holding: facts.kit.Holding, vacant: [u32], slot: u32) -> bool {
+    match holding.holder(slot) {
+        .Nobody => false
+        .Many(_) => true
+        .One { .. } => {
+            let at = vacant.partition_point({ held => held < slot })
+            at == vacant.len() || vacant[at] != slot
+        }
+    }
+}
+/// The tag in the key of a slot's country, or nothing where several tags stand for it.
+fn tag_of(holding: facts.kit.Holding, slot: u32) -> Option<str> { if holding.holder(slot) is .One { tag, .. } && !tag.is_empty() { .Some(tag) } else { .None } }
+
+/// A table's rows from the first key of a country to its last, for a table whose keys are the country's number times 2^32 and something.
+fn rows_of_country(table: facts.kit.TableAt, country: u32) -> Vec<u32> {
+    let first = country.to_u64() << 32
+    [row for row in table.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff }) if table.holds(row)]
+}
+/// Whether a table came, went or changed in this hour, or stands otherwise than before.
+fn has_moved(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.moved(table) || past.moves(table).stood }
+
+/// The bytes that a history in a finding takes.
+fn history_bytes(spans: facts.kit.SpanRows) -> u64 { facts.sweep.list_bytes(spans.spans) + facts.sweep.list_bytes(spans.dark) + facts.sweep.texts_bytes(spans.reasons) }
+
+/// A number of the game that has to be one: a country, a character, a word.
+fn id_at(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> {
+    let number = table.number(field, row)?
+    if number < 0 || number > std.u32.MAX.to_i64() { .None } else { .Some(number.to_u32()) }
+}
+/// A text that has to be whole letters. Nothing when none was recorded or it is empty.
+fn spelled_at(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<str> {
+    let bytes = table.bytes(field, row)?
+    let read = try std.text.from_utf8_slice(bytes)
+    if read is .Ok(text) && !text.is_empty() { .Some(text.clone()) } else { .None }
+}
+/// A value of several parts that the recording keeps in bytes, or nothing when it was not recorded or cannot be read.
+fn nested_at<T: record.rows.Value>(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<T> {
+    let bytes = table.bytes(field, row)?
+    let at: u64 = 0
+    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    match move read {
+        .Ok(own) => .Some(move own)
+        .Err(_) => .None
+    }
+}
+
+// Texts of the app and of the recording, for the names of rows.
+
+/// A text, or `why` when it is blank.
+fn text_said(text: str, why: str) -> value.Value<value.Text> { value.text_or(.Some(text), value.Reason.of(why)) }
+fn text_missing(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+/// A text that is not all, for `why`.
+fn text_in_part(text: str, why: str) -> value.Value<value.Text> {
+    let .Ok(own) = try value.Text.of(text) else { return text_missing(why) }
+    .Part { value: own, reason: value.Reason.of(why), bound: .Partial }
+}
+/// The words of a text, or others where it has none.
+fn words_or(text: value.Value<value.Text>, other: str) -> str { if text.measured() is .Some(own) { own.text().clone() } else { other.clone() } }
+/// A sprite, with another picture for a game that lacks it.
+fn sprite_or(sprite: str, stand_in: str, short: str) -> value.Art { facts.shared.standing_in(facts.shared.sprite(sprite, short), stand_in) }
+
+/// A figure that is not there, for a reason.
+fn figure_or(units: Option<i64>, why: str) -> facts.kit.Figure { if units is .Some(own) { .Known(own) } else { facts.kit.Figure.missing(why) } }
+
+/// Ids that say nothing.
+fn push_word(mut answer: facts.kit.Answer, word: Option<str>) {
+    let id: facts.kit.NameId = if word is .Some(text) { answer.word(text) } else { .Nothing }
+    answer.ids.push(id)
+}
+fn number_id(answer: facts.kit.Answer, at: u64) -> Option<u64> { if answer.ids[at] is .Number(number) { .Some(number) } else { .None } }

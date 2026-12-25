@@ -1,0 +1,68 @@
+/// Texts and pictures without a recording.
+namespace campaign.content
+
+fn told_runs(runs: [GameRun]) -> str {
+    let out: Vec<str> = []
+    for run in runs {
+        out.push(match run {
+            .Text { text, tone } => "${tone ?? "-"}:$text"
+            .Icon { sprite } => "<$sprite>"
+            .Flag { tag } => "@$tag"
+            .Link { token, database_index, text, tone, .. } => "[$token${if database_index is .Some(index) { "#$index" } else { "" }} ${tone ?? "-"}:$text]"
+        })
+    }
+    std.text.join(out, " ")
+}
+test "a text comes apart into runs of one colour" {
+    let spans: Vec<script.effects.Span> = [
+        .Piece(.Text("Costs ")), .Piece(.Colour('Y'.to_u32())), .Piece(.Text("5")), .Piece(.Text("0")), .Piece(.Colour('!'.to_u32())), .Piece(.Icon("pol_power")), .Piece(.Text("")), .Piece(.Colour('R'.to_u32()))
+        .Open(script.effects.Link { kind: .Equipment, token: "gun", index: .Some(4) }), .Piece(.Text("Gu")), .Piece(.Flag("GER")), .Piece(.Colour('!'.to_u32())), .Piece(.Text("n")), .Close, .Piece(.Text(" now"))
+    ]
+    assert told_runs(runs_of(spans)?) == "-:Costs  Y:50 <pol_power> [gun#4 R:Gu] @GER [gun#4 Y:n] Y: now"
+    assert (try runs_of([.Close])) is .Err(_) && (try runs_of([.Piece(.Control14)])) is .Err(_)
+}
+test "an answer counts for its hours, and what nobody asks for goes" {
+    let all = Told.nothing(1)
+    all.keep("a", record.hour.Held { from: 5, until: 9 }, .Ok("one"))
+    assert all.find(1, "a", 8) is .Some(stood) && stood.answer == .Ok("one") && all.find(1, "a", 9) is .None && all.find(1, "b", 8) is .None
+    for number in 0..4096i32 { all.keep("$number", record.hour.Held.at(0), .Ok("")) }
+    assert all.find(1, "a", 5) is .Some(_)
+    for number in 0..8192i32 { all.keep("$number", record.hour.Held.at(1), .Ok("")) }
+    assert all.find(1, "a", 5) is .None && all.find(2, "8000", 1) is .None && all.revision == 2
+}
+test "only what stands in brackets has to be worked out" {
+    assert unscripted("KEY", "Plain") == .Some(.Ok("Plain")) && unscripted("KEY", "[Root.GetName]") is .None && unscripted("KEY", "[ open") == .Some(.Ok(""))
+    assert is_plain("Plain text") && !is_plain("costs $$VAL$$") && !is_plain("[GetName]")
+}
+fn scoped(holds: facts.rules.Holds, root: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds: holds.clone(), root, from: 9, prev: 0, names: .None } }
+test "the scopes of an event keep their links and what nobody proved" {
+    let graph = graph_of(facts.rules.Occurrence { scopes: [scoped(.State(3), 1), scoped(.CountryState { country: 12, state: 3 }, 1)] })
+    assert graph.scopes[0].root is .Scope(1) && graph.scopes[0].r#from is .Unknown && graph.scopes[1].prev is .Scope(0) && graph.scopes[1].this is .CountryState { country, .. } && country == 12
+    let unproven = graph_of(facts.rules.Occurrence { scopes: [scoped(.Unproven("gone"), 0)] })
+    assert unproven.occurrence is .Some(names) && names[0] is .Unproven(_) && graph_of(facts.rules.Occurrence { scopes: [] }).scopes.is_empty()
+}
+test "a place is noted from the hour on in which it changes" {
+    let places: Vec<(i32, Result<u32, str>)> = []
+    push_place(mut places, 0, .Ok(4))
+    push_place(mut places, 5, .Ok(4))
+    push_place(mut places, 7, .Err(GAP))
+    push_place(mut places, 7, .Ok(4))
+    push_place(mut places, 9, .Err(GAP))
+    assert places == [(0, .Ok(4)), (9, .Err(GAP))]
+}
+test "every part comes after those that it stands on" {
+    assert ORDER.len() == facts.kit.CONTENT_PARTS && with_below(ORDER.to_vec()).len() == ORDER.len()
+    for part in ORDER {
+        let all = with_below([part])
+        assert all.contains(part)
+        for one in all { for below in stands_on(one) { assert all.contains(below) } }
+    }
+    assert with_below([.Terrain]) == [facts.kit.ContentPart.Terrain] && with_below([.Pictures]) == [facts.kit.ContentPart.Defines, .Keys, .Pictures]
+}
+fn on(continent: str) -> Branch { Branch { assigned: [.Some(continent.clone())], probes: [], ending: .Ok(()) } }
+test "a picture is known where every continent leads to the same" {
+    let tank: Result<Option<facts.kit.Picture>, str> = .Ok(.Some(.Sprite("GFX_tank")))
+    let plane: Result<Option<facts.kit.Picture>, str> = .Ok(.Some(.Sprite("GFX_plane")))
+    assert agreed([tank, tank], [on("asia"), on("europe")], ["no capital"]) == tank && agreed([tank, plane], [on("asia"), on("europe")], ["no capital"]) == .Err("no capital")
+    assert agreed([tank, .Err("withheld")], [on("asia"), on("europe")], ["no capital"]) == .Err("withheld")
+}

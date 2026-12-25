@@ -1,0 +1,292 @@
+/// What players ordered in one world of the game, hour by hour, and how its clock ran meanwhile.
+namespace record.spool.commands
+
+/// A world of the game that a collector watched. Loading a game makes another one.
+@derive(Copy, Eq, Ord)
+pub struct WorldKey { pub session: u64, pub capture: u64, pub world: u64 }
+
+@derive(Copy, Eq)
+pub struct Counts {
+    pub orders: u64
+    pub paused_orders: u64
+    /// Commands that may have been the player's or the game's.
+    pub unresolved: u64
+    /// Commands of a kind that nobody has classified.
+    pub unclassified: u64
+    pub paused_unresolved: u64
+}
+
+pub fn Counts.none() -> Counts { Counts { orders: 0, paused_orders: 0, unresolved: 0, unclassified: 0, paused_unresolved: 0 } }
+
+fn Counts.of(event: record.records.Command, category: record.records.Category) -> Counts {
+    let counts = Counts.none()
+    let is_order = event.origin == .PlayerOrder
+    if category == .Other {
+        if event.paused { counts.paused_unresolved = 1 } else { counts.unclassified = 1 }
+    } else if category.is_counted() {
+        match (event.paused, is_order) {
+            (true, true) => counts.paused_orders = 1
+            (true, false) => counts.paused_unresolved = 1
+            (false, true) => counts.orders = 1
+            (false, false) => counts.unresolved = 1
+        }
+    }
+    counts
+}
+
+pub fn Counts.add(mut counts: Counts, other: Counts) {
+    counts.orders += other.orders
+    counts.paused_orders += other.paused_orders
+    counts.unresolved += other.unresolved
+    counts.unclassified += other.unclassified
+    counts.paused_unresolved += other.paused_unresolved
+}
+
+priv fn Counts.less(counts: Counts, other: Counts) -> Counts {
+    Counts {
+        orders: counts.orders - other.orders, paused_orders: counts.paused_orders - other.paused_orders, unresolved: counts.unresolved - other.unresolved, unclassified: counts.unclassified - other.unclassified
+        paused_unresolved: counts.paused_unresolved - other.paused_unresolved
+    }
+}
+
+/// The counts of the hours in which something was observed.
+pub struct CountSeries {
+    hours: Vec<i32>
+    /// Up to and with each of the hours, once `prepare` ran.
+    totals: Vec<Counts>
+    /// Hours of which not all is known.
+    unknown: Vec<i32>
+}
+
+fn CountSeries.none() -> CountSeries { CountSeries { hours: [], totals: [], unknown: [] } }
+
+fn CountSeries.observe(mut series: CountSeries, event: record.records.Command, category: record.records.Category) {
+    let counts = Counts.of(event, category)
+    let count = series.hours.len()
+    if count > 0 && series.hours[count - 1] == event.hour { series.totals[count - 1].add(counts) } else {
+        series.hours.push(event.hour)
+        series.totals.push(counts)
+    }
+}
+
+/// `unknown` rises.
+fn CountSeries.prepare(mut series: CountSeries, unknown: [i32]) {
+    let order: Vec<u64> = [i for i in 0..series.hours.len()]
+    order.sort_by_key { i => series.hours[i] }
+    let hours: Vec<i32> = []
+    let totals: Vec<Counts> = []
+    let sum = Counts.none()
+    for i in order {
+        sum.add(series.totals[i])
+        if !hours.is_empty() && hours[hours.len() - 1] == series.hours[i] { totals[totals.len() - 1] = sum } else {
+            hours.push(series.hours[i])
+            totals.push(sum)
+        }
+    }
+    series.unknown = [hour for hour in unknown if (try hours.binary_search(hour)).is_ok()]
+    series.hours = hours
+    series.totals = totals
+}
+
+/// What was counted in these hours, and whether some of it is not known.
+pub fn CountSeries.range(series: CountSeries, first: i32, last: i32) -> (Counts, bool) {
+    if first > last { return (Counts.none(), false) }
+    let before = series.hours.view_of().partition_point({ hour => hour < first })
+    let through = series.hours.view_of().partition_point({ hour => hour <= last })
+    let counts = if through == before { Counts.none() } else if before == 0 { series.totals[through - 1] } else { series.totals[through - 1].less(series.totals[before - 1]) }
+    let next = series.unknown.view_of().partition_point({ hour => hour < first })
+    (counts, next < series.unknown.len() && series.unknown[next] <= last)
+}
+
+/// What a player was from one tick on, and what they did until the next such change.
+pub struct Seen { pub actor: record.records.Actor, pub counts: CountSeries }
+
+pub struct Player {
+    pub id: u64
+    /// By time. There is at least one.
+    pub seen: Vec<Seen>
+    /// When they left.
+    pub left: Option<u64>
+}
+
+/// A change of the game's clock, and who made it if that is known.
+@derive(Copy, Eq)
+pub struct ClockChange {
+    pub qpc: u64
+    pub hour: i32
+    pub control: record.records.ClockControl
+    pub paused: bool
+    pub speed: Option<i32>
+    /// Whether all commands before and after are known.
+    pub complete: bool
+    pub by: Option<record.records.ClockAction>
+}
+
+/// The places at which the clock ran differently from one span to the next.
+pub fn clock_changes(spans: [record.records.Span], actions: [record.records.ClockAction]) -> Vec<ClockChange> {
+    let changes: Vec<ClockChange> = []
+    for i in 1..std.num.max(spans.len(), 1) {
+        let (before, after) = (spans[i - 1], spans[i])
+        if before.to_qpc != after.from_qpc { continue }
+        let changes_speed = before.speed is .Some(old) && after.speed is .Some(new) && old != new
+        for (control, changed) in [(record.records.ClockControl.Pause, before.paused != after.paused), (.Speed, changes_speed)] {
+            if !changed { continue }
+            let by: Option<record.records.ClockAction> = if actions.find_index({ action => action.qpc == after.from_qpc && action.control == control }) is .Some(at) { .Some(actions[at]) } else { .None }
+            changes.push(ClockChange { qpc: after.from_qpc, hour: after.hour, control, paused: after.paused, speed: after.speed, complete: before.complete && after.complete, by })
+        }
+    }
+    changes
+}
+
+/// Sums over the spans before one.
+@derive(Copy)
+priv struct Before {
+    /// Ticks in which the game ran.
+    ticks: u64
+    /// Spans of which not all commands are known.
+    faults: u64
+    /// Places where hours or ticks are missing between two spans, and these ticks.
+    gaps: u64
+    missing: u64
+}
+
+/// The spans' sums, one more than there are spans.
+struct Timing { before: Vec<Before> }
+
+fn Timing.none() -> Timing { Timing { before: [] } }
+
+/// The spans follow each other in time. Refuses a clock that ran back.
+fn Timing.of(spans: [record.records.Span]) -> Timing fails { record.Invalid } {
+    let sum = Before { ticks: 0, faults: 0, gaps: 0, missing: 0 }
+    let before: Vec<Before> = [sum]
+    for i in 0..spans.len() {
+        let span = spans[i]
+        if i > 0 {
+            let previous = spans[i - 1]
+            if previous.hour > span.hour { fail record.Invalid { why: "command clock reversed within a live world" } }
+            if previous.to_qpc < span.from_qpc || previous.hour.to_i64() + 1 < span.hour.to_i64() { sum.gaps += 1 }
+            sum.missing += span.from_qpc - previous.to_qpc
+        }
+        if !span.paused { sum.ticks += span.to_qpc - span.from_qpc }
+        if !span.complete { sum.faults += 1 }
+        before.push(sum)
+    }
+    Timing { before }
+}
+
+/// The ticks in which the game ran, in the spans from `first` up to `last` and between two ticks.
+priv fn Timing.ran(timing: Timing, spans: [record.records.Span], first: u64, last: u64, from: u64, to: u64) -> u64 {
+    let ticks = timing.before[last].ticks - timing.before[first].ticks
+    if !spans[first].paused { ticks -= from.saturating_sub(spans[first].from_qpc) }
+    if !spans[last - 1].paused { ticks -= spans[last - 1].to_qpc.saturating_sub(to) }
+    ticks
+}
+
+/// The ticks in which the game ran between two ticks.
+fn Timing.between(timing: Timing, spans: [record.records.Span], from: u64, to: u64) -> u64 {
+    if from >= to { return 0 }
+    let first = spans.partition_point({ span => span.to_qpc <= from })
+    let last = spans.partition_point({ span => span.from_qpc < to })
+    if first >= last { 0 } else { timing.ran(spans, first, last, from, to) }
+}
+
+pub struct Timeline {
+    pub key: WorldKey
+    /// The hours that a line of history takes from it.
+    pub hours: (i32, i32)
+    /// The tick from which a load took time, when the line goes on in this world.
+    pub load_from_qpc: Option<u64>
+    /// Where the packets begin and end, unless something is missing there.
+    first_packet_from: Option<u64>
+    last_packet_to: Option<u64>
+    /// Ticks in a second.
+    pub frequency: u64
+    /// Whether everything that players did is known.
+    pub complete: bool
+    /// By time.
+    pub spans: Vec<record.records.Span>
+    /// By their numbers.
+    pub players: Vec<Player>
+    /// Hours of which not every command is known, and those of which this is so while the game was paused. They rise.
+    pub unknown_hours: Vec<i32>
+    pub paused_unknown_hours: Vec<i32>
+    pub clock: Vec<ClockChange>
+    timing: Timing
+}
+
+@derive(Copy, Eq)
+pub struct ClockMeasurement {
+    pub recorded_ticks: u64
+    /// Nothing when not every span says whether the game ran.
+    pub playing_ticks: Option<u64>
+    pub frequency: u64
+    pub complete: bool
+    pub first_hour: i32
+    pub last_hour: i32
+    pub from_qpc: u64
+    pub to_qpc: u64
+}
+
+@derive(Copy)
+pub struct Measurement {
+    pub minutes: f64
+    pub ticks: u64
+    pub frequency: u64
+    pub complete: bool
+    pub first_hour: i32
+    pub last_hour: i32
+}
+
+/// The spans of these hours, as the first and the one behind the last.
+priv fn Timeline.spans_in(timeline: Timeline, first: i32, last: i32) -> (u64, u64) { (timeline.spans.view_of().partition_point({ span => span.hour < first }), timeline.spans.view_of().partition_point({ span => span.hour <= last })) }
+
+/// How long these hours took on the computer's clock and in the game.
+pub fn Timeline.measure_clock(timeline: Timeline, first: i32, last: i32) -> Option<ClockMeasurement> {
+    let (from, to) = timeline.spans_in(first, last)
+    if first > last || from >= to { return .None }
+    let (start, end) = (timeline.spans[from], timeline.spans[to - 1])
+    let (low, high) = (timeline.timing.before[from], timeline.timing.before[to])
+    // What is missing before the first span is not part of these hours.
+    let inner = timeline.timing.before[from + 1]
+    let is_classified = high.faults == low.faults
+    .Some(ClockMeasurement {
+        recorded_ticks: end.to_qpc - start.from_qpc - (high.missing - inner.missing), playing_ticks: if is_classified { .Some(high.ticks - low.ticks) } else { .None }, frequency: timeline.frequency
+        complete: is_classified && high.gaps == inner.gaps, first_hour: start.hour, last_hour: end.hour, from_qpc: start.from_qpc, to_qpc: end.to_qpc
+    })
+}
+
+/// The ticks at which these hours begin and end.
+pub fn Timeline.bounds(timeline: Timeline, first: i32, last: i32) -> Option<(u64, u64)> {
+    let (from, to) = timeline.spans_in(first, last)
+    if from < to { .Some((timeline.spans[from].from_qpc, timeline.spans[to - 1].to_qpc)) } else { .None }
+}
+
+/// How long the game ran in these hours and between these ticks.
+pub fn Timeline.measure(timeline: Timeline, first: i32, last: i32, from_qpc: u64, to_qpc: u64) -> Option<Measurement> {
+    if from_qpc >= to_qpc { return .None }
+    let (low, high) = timeline.spans_in(first, last)
+    let from = std.num.max(low, timeline.spans.view_of().partition_point({ span => span.to_qpc <= from_qpc }))
+    let to = std.num.min(high, timeline.spans.view_of().partition_point({ span => span.from_qpc < to_qpc }))
+    if from >= to { return .None }
+    let ticks = timeline.timing.ran(timeline.spans, from, to, from_qpc, to_qpc)
+    let (first_hour, last_hour) = (timeline.spans[from].hour, timeline.spans[to - 1].hour)
+    let next = timeline.unknown_hours.view_of().partition_point({ hour => hour < first_hour })
+    let is_known = next == timeline.unknown_hours.len() || timeline.unknown_hours[next] > last_hour
+    let is_whole = timeline.timing.before[to].faults == timeline.timing.before[from].faults && timeline.timing.before[to].gaps == timeline.timing.before[from + 1].gaps
+    .Some(Measurement { minutes: minutes_of(ticks, timeline.frequency), ticks, frequency: timeline.frequency, complete: is_whole && is_known, first_hour, last_hour })
+}
+
+fn minutes_of(ticks: u64, frequency: u64) -> f64 { ticks.to_f64() / frequency.to_f64() / 60.0 }
+
+/// A name for the player at `at` that is the same in every world, when their own name tells them apart from the others.
+pub fn Timeline.player_id(timeline: Timeline, at: u64) -> str {
+    let player: view Player = timeline.players[at]
+    let name = player.seen[0].actor.name.clone()
+    let is_shared = timeline.players.any({ other => other.id != player.id && other.seen.any({ seen => seen.actor.name == name }) })
+    let is_unnamed = if (try std.text.from_utf8_slice(name)) is .Ok(text) { game.text.trim(text) == "" } else { false }
+    if is_unnamed || is_shared || player.seen.any({ seen => seen.actor.name != name }) { return "lifetime:${timeline.key.session}:${timeline.key.capture}:${timeline.key.world}:${player.id}" }
+    let id = std.bytes.Bytes.new()
+    id.push_str("name:")
+    for byte in name { id.push_hex(byte.to_u64(), 2, .Lower) }
+    std.text.from_utf8_lossy(id.view_of())
+}

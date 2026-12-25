@@ -1,0 +1,280 @@
+/// Ideas over time: the national spirits of a country, a lane for each, and its laws, advisors and other ideas, a lane for each seat.
+///
+/// In a frame: nothing until an idea begins or ends or a name changes. Then a pass over the spans of the line for the country's own; names are
+/// asked for those alone.
+namespace views.politics
+
+const NOT_ACTIVE: str = "Not Active"
+const EMPTY_SEAT: str = "Empty"
+priv const UNNAMED_IDEA: str = "politics.idea-names holds no row for this idea at this hour"
+priv const ENDED_OPTION: str = "ended"
+priv const ENDED_HIDDEN: str = "hidden"
+priv const CATEGORY_OPTION: str = "categories"
+priv const ALL_CATEGORIES: str = "All Categories"
+priv fn bar_icons_option() -> views.shared.Offer { toggle_option(views.shared.ICONS_ON_BARS, "Icons On Bars", true) }
+fn spirit_history_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "spirit-history", view: "default", title: "National Spirits History", label: "Timeline", family: .Timeline
+        offers: [views.shared.country_option(), choice_option(ENDED_OPTION, "Ended Spirits", [("shown", "Shown"), (ENDED_HIDDEN, "Hidden")]), bar_icons_option(), views.shared.window_option(views.shared.WHOLE_TIME)]
+        prompt: country_prompt("Choose a country to see its national spirits over time.")
+    }
+}
+priv fn categories_offer() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .Politics(.IdeaCategories), label: "name", choose: "Choose Idea Categories", find: "Find A Category", every: .Some((ALL_CATEGORIES.clone(), ALL_CATEGORIES.clone())), unset: .Every }
+    views.shared.Offer { name: CATEGORY_OPTION.clone(), label: "Category", kind: .Rows(Box.new(choices)) }
+}
+fn idea_timeline_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "idea-timeline", view: "default", title: "Idea Timeline", label: "Timeline", family: .Timeline
+        offers: [views.shared.country_option(), categories_offer(), bar_icons_option(), views.shared.window_option(views.shared.WHOLE_TIME)]
+        prompt: country_prompt("Choose a country to see its laws, advisors and other ideas over time.")
+    }
+}
+
+/// An idea while the country held it, cut to the hours in which it had the slot. `look`: the place of its names.
+struct HeldSpan { run: facts.politics.IdeaRun, start: i32, end: Option<i32>, since: widget.timeline.Since, until: widget.timeline.Until, id: str, look: Option<u64> }
+/// What a timeline of ideas is made from. `why`: nobody can tell names.
+struct HeldIdeas { tag: str, first: i32, held: Vec<HeldSpan>, gaps: Vec<widget.chart.DarkSpan>, names: facts.kit.Names, why: Option<str> }
+/// A text of an idea, or why there is none.
+fn HeldIdeas.text(ideas: HeldIdeas, look: Option<u64>, text: u64) -> value.Value<value.Text> {
+    if ideas.why is .Some(why) { return value.not_recorded(reason_of(why)) }
+    let .Some(place) = look else { return value.not_recorded(value.Reason.of(UNNAMED_IDEA)) }
+    text_or(ideas.names, text, place, UNNAMED_IDEA)
+}
+fn HeldIdeas.art(ideas: HeldIdeas, look: Option<u64>) -> Option<value.Art> { if look is .Some(place) && ideas.why is .None { ideas.names.arts[0][place].clone() } else { .None } }
+/// A word that is known for certain, or "".
+priv fn HeldIdeas.word(ideas: HeldIdeas, look: Option<u64>, text: u64) -> str { if ideas.text(look, text) is .Known(own) { own.text().to_owned() } else { "" } }
+
+/// The ideas of the chosen country by first hour. Fails when none is chosen, it was never there, or its tag means two.
+priv fn held_ideas(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> HeldIdeas needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why) }
+    let first = views.shared.timeline_first(options, on)
+    let countries = views.shared.Work.country_stays(on, mut work, tag, first, on.hour())
+    if countries.is_empty() { fail views.shared.country_absent() }
+    if countries.len() > 1 { fail views.shared.shared_tag() }
+    let spans = work.spans(0)?
+    let held = clipped(spans.spans, countries[0], first, on.hour())
+    let gaps = merged(views.shared.history_gaps(spans), first)
+    // The names: of what each is held as, one row for all that share it.
+    let (rows, places, why): (Vec<u32>, Map<u64, u64>, Option<str>) = ([], Map.new(), .None)
+    match work.answer_or_why(0) {
+        .Err(missing) => why = .Some(missing.why)
+        .Ok(answer) => for own in mut held {
+            let .Some(row) = facts.politics.idea_name_row(answer, own.run, tag) else { continue }
+            if places.get_cloned(row) is .Some(place) { own.look = .Some(place); continue }
+            places.insert(row, rows.len())
+            own.look = .Some(rows.len())
+            rows.push(row.to_u32())
+        }
+    }
+    HeldIdeas { tag: tag.to_owned(), first, held, gaps, names: views.shared.Work.names(on, mut work, 0, rows)?, why }
+}
+/// The spans of the country's slots from the first hour on, each cut to the hours in which the country had the slot.
+fn clipped(spans: [facts.kit.Span], stays: [views.shared.CountryStay], first: i32, hour: i32) -> Vec<HeldSpan> {
+    let held: Vec<HeldSpan> = []
+    for span in spans {
+        if (span.end ?? std.i32.MAX) < first { continue }
+        let run = facts.politics.IdeaRun.of(span)
+        // What began before the window was held before it.
+        let (begun, held_before) = if span.start < first { (first, true) } else { (span.start, span.held_before) }
+        for stay in stays {
+            if stay.slot != run.slot { continue }
+            let own_end: Option<i32> = if span.end is .Some(end) { .Some(std.num.max(end, begun)) } else { .None }
+            if begun > stay.last || (own_end ?? std.i32.MAX) < stay.first { continue }
+            let start = std.num.max(begun, stay.first)
+            let is_cut = stay.last < hour && (own_end ?? std.i32.MAX) > stay.last
+            // Whoever came into the slot later has seen it begin there.
+            let since: widget.timeline.Since = if !held_before || start > begun { .Seen } else if start > first { .By } else { .HeldBefore }
+            held.push(HeldSpan { run, start, end: if is_cut { .Some(stay.last) } else { own_end }, since, until: if !is_cut && span.unseen { .Unseen } else { .Seen }, id: "${span.key}@$start#${span.id}", look: .None })
+        }
+    }
+    held.sort_by_key { own => (own.start, own.run.idea, if own.run.character is .Some(id) { id.to_u64() + 1 } else { 0u64 }) }
+    held
+}
+/// Hours without a recording from the first shown one on. Those that touch are one, with the kind and the reason of the first.
+fn merged(gaps: [widget.chart.DarkSpan], first: i32) -> Vec<widget.chart.DarkSpan> {
+    let shown: Vec<widget.chart.DarkSpan> = [widget.chart.DarkSpan { first: std.num.max(gap.first, first), ..gap } for gap in gaps if (gap.last ?? std.i32.MAX) >= first]
+    shown.sort_by_key { gap => gap.first }
+    let out: Vec<widget.chart.DarkSpan> = []
+    for gap in shown {
+        let count = out.len()
+        if count > 0 && (out[count - 1].last ?? std.i32.MAX).saturating_add(1) >= gap.first {
+            out[count - 1].last = if out[count - 1].last is .Some(a) && gap.last is .Some(b) { .Some(std.num.max(a, b)) } else { .None }
+        } else { out.push(gap) }
+    }
+    out
+}
+priv fn run_of(lane: str, held: HeldSpan, label: value.Value<value.Text>, paint: Option<widget.core.Paint>, icon: Option<value.Art>) -> widget.timeline.Run {
+    widget.timeline.Run { lane: value.RowKey.of(lane), id: held.id.clone(), start: held.start, end: held.end, shape: if held.end == .Some(held.start) { .Event } else { .Bar }, label: .Some(label.clone()), paint, since: held.since, until: held.until, icon: icon.clone() }
+}
+
+/// A lane for each spirit, those that the country still has first.
+fn spirit_history(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let ideas = held_ideas(options, on, mut work)?
+    // By idea, in the order in which they came: the places of its stretches.
+    let (spirits, places): (Vec<(u32, Vec<u64>)>, Map<u32, u64>) = ([], Map.new())
+    for at in 0..ideas.held.len() {
+        if !facts.politics.is_spirit(ideas.text(ideas.held[at].look, facts.politics.IDEA_KIND)) { continue }
+        let idea = ideas.held[at].run.idea
+        if places.get_cloned(idea) is .Some(place) { spirits[place].1.push(at); continue }
+        places.insert(idea, spirits.len())
+        spirits.push((idea, [at]))
+    }
+    let looks = spirit_looks(on, ideas, spirits, mut work)?
+    let order: Vec<u64> = [at for at in 0..spirits.len()]
+    order.sort_by_key { at => if is_active(ideas, spirits[at].1) { 0 } else { 1 } }
+    let shows_ended = options.choice(ENDED_OPTION) != ENDED_HIDDEN
+    let has_icons = options.toggle(views.shared.ICONS_ON_BARS)
+    let (lanes, runs): (Vec<widget.timeline.Lane>, Vec<widget.timeline.Run>) = ([], [])
+    for at in order {
+        let own = spirits[at].1.view_of()
+        if !shows_ended && !is_active(ideas, own) { continue }
+        let key = "idea:${spirits[at].0}"
+        let look = looks.places[at]
+        let name = looks.text(look, facts.politics.IDEA_NAME)
+        let art = looks.art(look)
+        let lane = widget.timeline.Lane { key: value.RowKey.of(key), name: name.clone(), blank: .Some(own_words(NOT_ACTIVE)), icon: art.clone() }
+        if spirit_line(looks.text(look, facts.politics.IDEA_KIND), ideas.held[own[own.len() - 1]]) is .Some((words, day)) {
+            lane.sub = .Some(words)
+            if day is .Some(hour) { lane.sub_days = .Some((hour, .None)) }
+        }
+        lanes.push(lane)
+        for place in own { runs.push(run_of(key, ideas.held[place], name, .None, if has_icons { art.clone() } else { .None })) }
+    }
+    timeline_built(options, on, ideas, "No National Spirits", lanes, runs)?
+}
+priv fn is_active(ideas: HeldIdeas, own: [u64]) -> bool { ideas.held[own[own.len() - 1]].end is .None }
+/// How each spirit is called as a lane: by the country's row, whoever fills a seat. `places`: by lane, where its names stand.
+priv struct SpiritLooks { names: facts.kit.Names, places: Vec<Option<u64>>, why: Option<str> }
+priv fn SpiritLooks.text(looks: SpiritLooks, look: Option<u64>, text: u64) -> value.Value<value.Text> {
+    if looks.why is .Some(why) { return value.not_recorded(reason_of(why)) }
+    if look is .Some(place) { text_or(looks.names, text, place, UNNAMED_IDEA) } else { value.not_recorded(value.Reason.of(UNNAMED_IDEA)) }
+}
+priv fn SpiritLooks.art(looks: SpiritLooks, look: Option<u64>) -> Option<value.Art> { if look is .Some(place) { looks.names.arts[0][place].clone() } else { .None } }
+priv fn spirit_looks(on: views.shared.Ground, ideas: HeldIdeas, spirits: [(u32, Vec<u64>)], mut work: views.shared.Work) -> SpiritLooks needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (rows, places): (Vec<u32>, Vec<Option<u64>>) = ([], [])
+    if work.answer_or_why(0) is .Ok(answer) {
+        for spirit in spirits {
+            let run = facts.politics.IdeaRun { character: .None, ..ideas.held[spirit.1[0]].run }
+            if facts.politics.idea_name_row(answer, run, ideas.tag) is .Some(row) { places.push(.Some(rows.len())); rows.push(row.to_u32()) } else { places.push(.None) }
+        }
+    } else { places = [.None for _ in spirits] }
+    SpiritLooks { names: views.shared.Work.names(on, mut work, 0, rows)?, places, why: ideas.why.clone() }
+}
+/// "Active since 1 Sep 1939" with the hour that it names. Nothing for one that was held before the recording began.
+fn spirit_line(kind: value.Value<value.Text>, last: HeldSpan) -> Option<(value.Value<value.Text>, Option<i32>)> {
+    if !(kind is .Known(_)) { return .Some((kind.clone(), .None)) }
+    let (words, hour): (str, i32) = if last.end is .Some(end) {
+        if last.until == .Seen { ("Ended", end.saturating_add(1)) } else { ("Last recorded", end) }
+    } else {
+        match last.since {
+            .HeldBefore => return .None
+            .Seen => ("Active since", last.start)
+            .By => ("First seen", last.start)
+        }
+    }
+    let day = value.date.format_day(hour)
+    .Some((own_words(if last.end is .None && last.since == .By { "$words $day, after a gap" } else { "$words $day" }), .Some(hour)))
+}
+/// `empty`: what stands where there is no lane.
+priv fn timeline_built(options: views.shared.Options, on: views.shared.Ground, ideas: HeldIdeas, empty: str, move lanes: Vec<widget.timeline.Lane>, runs: [widget.timeline.Run]) -> widget.timeline.Timeline fails { views.shared.Fault } {
+    let spec = widget.timeline.TimelineSpec { first: ideas.first, gaps: ideas.gaps.clone() }
+    if lanes.is_empty() { spec.empty = empty.clone() }
+    views.shared.timeline_from(on, options, spec, move lanes, runs)?
+}
+
+/// A seat of a category: how many of its kind there are, and which place it has among them.
+struct CategorySlot { word: str, name: value.Value<value.Text>, seats: u64, order: i64 }
+priv struct SeatCategory { key: str, name: value.Value<value.Text>, slots: Vec<CategorySlot> }
+/// The chosen categories in the game's order, each with its slots. Two slots with one word are one with the seats of both. Rows 1 have them.
+priv fn seat_categories(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Vec<SeatCategory> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let picks = views.shared.picked_rows(on, options, categories_offer(), 1, mut work)?
+    let rows = every_row(work.answer(1)?)
+    let names = views.shared.Work.names(on, mut work, 1, rows)?
+    let answer = work.answer(1)?
+    let chosen: Vec<(i64, u32)> = [(whole_at(answer, facts.politics.CATEGORY_ORDER, row.to_u64()) ?? std.i64.MAX, row) for row in picks.rows if names.texts[facts.politics.CATEGORY_TITLE][row.to_u64()] is .Some(_)]
+    chosen.sort()
+    let categories: Vec<SeatCategory> = []
+    for (_, own) in chosen {
+        let key = facts.politics.idea_categories_key(answer, own.to_u64())
+        let slots: Vec<CategorySlot> = []
+        for row in 0..answer.keys.len() {
+            let .Some(parent) = known_word(names, facts.politics.CATEGORY_PARENT, row) else { continue }
+            if parent != key { continue }
+            let .Some(word) = known_word(names, facts.politics.CATEGORY_SLOT_WORD, row) else { continue }
+            let seats = std.num.max(whole_at(answer, facts.politics.CATEGORY_SEATS, row) ?? 1, 1).to_u64()
+            slots.push(CategorySlot { word, name: text_or(names, facts.politics.CATEGORY_SLOT_NAME, row, UNNAMED_IDEA), seats, order: whole_at(answer, facts.politics.CATEGORY_ORDER, row) ?? std.i64.MAX })
+        }
+        slots.sort_by_key { slot => slot.order }
+        let once: Vec<CategorySlot> = []
+        for slot in slots { if once.find_index({ held => held.word == slot.word }) is .Some(at) { once[at].seats += slot.seats } else { once.push(slot) } }
+        if !once.is_empty() { categories.push(SeatCategory { key, name: text_or(names, facts.politics.CATEGORY_TITLE, own.to_u64(), UNNAMED_IDEA), slots: once }) }
+    }
+    categories
+}
+/// One seat over time: the hour in which its last idea ended, who filled it last, and the places of what it had.
+struct Seat { last: Option<i32>, character: Option<u32>, held: Vec<u64> }
+/// Deals ideas to seats: an advisor comes back to the seat that he had, everybody else takes the first free one. More ideas than seats at once
+/// get seats of their own behind them. `own`: places in `held`, by first hour.
+fn seated(held: [HeldSpan], own: [u64], count: u64) -> Vec<Seat> {
+    let seats: Vec<Seat> = [Seat { last: .None, character: .None, held: [] } for _ in 0..count]
+    for place in own {
+        let next: view HeldSpan = held[place]
+        let at: Option<u64> = .None
+        if next.run.character is .Some(_) { at = seats.find_index({ seat => !seat.held.is_empty() && seat.character == next.run.character && (seat.last ?? std.i32.MAX) < next.start }) }
+        if at is .None { at = seats.find_index({ seat => seat.held.is_empty() || (seat.last ?? std.i32.MAX) < next.start }) }
+        if at is .Some(free) {
+            seats[free].last = next.end
+            seats[free].character = next.run.character
+            seats[free].held.push(place)
+        } else { seats.push(Seat { last: next.end, character: next.run.character, held: [place] }) }
+    }
+    seats
+}
+/// A group for each category with a lane for each seat; the second line says who or what is in it now.
+fn idea_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let ideas = held_ideas(options, on, mut work)?
+    let slotted: Vec<u64> = [at for at in 0..ideas.held.len() if !facts.politics.is_spirit(ideas.text(ideas.held[at].look, facts.politics.IDEA_KIND))]
+    // Of each the word of its seat.
+    let words: Vec<str> = [ideas.word(ideas.held[at].look, facts.politics.IDEA_SLOT_WORD) for at in slotted]
+    let is_dark = ideas.gaps.any({ gap => gap.first <= on.hour() && (gap.last ?? std.i32.MAX) >= on.hour() })
+    let has_icons = options.toggle(views.shared.ICONS_ON_BARS)
+    let (lanes, runs): (Vec<widget.timeline.Lane>, Vec<widget.timeline.Run>) = ([], [])
+    let count: u64 = 0
+    for category in seat_categories(options, on, mut work)? {
+        let group = "category:${category.key}"
+        lanes.push(widget.timeline.Lane { key: value.RowKey.of(group), name: category.name.clone(), kind: .Group, opens: .Some(true) })
+        for number in 0..category.slots.len() {
+            let slot: view CategorySlot = category.slots[number]
+            let own: Vec<u64> = [slotted[at] for at in 0..slotted.len() if words[at] == slot.word]
+            let seats = seated(ideas.held, own, slot.seats)
+            for seat in 0..seats.len() {
+                let key = "slot:${category.key}/${slot.word}#$seat"
+                let lane = widget.timeline.Lane { key: value.RowKey.of(key), name: slot.name.clone(), parent: .Some(value.RowKey.of(group)), blank: .Some(own_words(EMPTY_SEAT)) }
+                sit_down(ideas, seats[seat], is_dark, mut lane)
+                lanes.push(lane)
+                for place in seats[seat].held {
+                    let held: view HeldSpan = ideas.held[place]
+                    runs.push(run_of(key, held, ideas.text(held.look, facts.politics.IDEA_NAME), .Some(.Series((number % 20).to_u8())), if has_icons { ideas.art(held.look) } else { .None }))
+                }
+                count += 1
+            }
+        }
+    }
+    if count == 0 { lanes.clear() }
+    timeline_built(options, on, ideas, "No Idea Slots Recorded", lanes, runs)?
+}
+/// What the lane of a seat says of now.
+priv fn sit_down(ideas: HeldIdeas, seat: Seat, is_dark: bool, mut lane: widget.timeline.Lane) {
+    let last: Option<u64> = if seat.held.is_empty() { .None } else { .Some(seat.held[seat.held.len() - 1]) }
+    if last is .Some(place) && ideas.held[place].end is .None {
+        let name = ideas.text(ideas.held[place].look, facts.politics.IDEA_NAME)
+        lane.sub = .Some(name.clone())
+        lane.sub_name = .Some(name)
+        lane.sub_icon = ideas.art(ideas.held[place].look)
+        return
+    }
+    lane.sub = .Some(if is_dark { value.not_recorded(value.Reason.of("Not recorded at this date")) } else { own_words(EMPTY_SEAT) })
+}

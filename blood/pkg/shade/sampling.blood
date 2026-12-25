@@ -1,0 +1,476 @@
+/// What a sampler of the game asks for and a sampler of the card can't be told: a level that is moved a little, a picture that
+/// is mirrored once, and a picture in a format the card won't filter. The stage does it itself then, as in the Rust app.
+namespace shade
+
+/// What the game's file says of a sampler, by the binding of its picture.
+@derive(Eq)
+pub struct SamplerFact {
+    pub binding: u32
+    pub sampler: content.gui.pdxshader.program.Sampler
+}
+
+/// A sampler of a stage, with what the stage must do for it.
+priv struct Sampled {
+    sampler: content.gui.pdxshader.program.Sampler
+    kind: TextureKind
+    /// The card won't filter the picture's format.
+    by_hand: bool
+    /// As in `Spirv.sampled`.
+    texels_first: bool
+}
+
+priv fn Sampled.anisotropic(own: Sampled) -> bool { own.sampler.mag == .Anisotropic || own.sampler.min == .Anisotropic || own.sampler.mip == .Anisotropic }
+
+/// Which coordinates are mirrored once. A cube has none of its own.
+priv fn Sampled.mirrored(own: Sampled) -> [bool; 3] {
+    if own.kind == .Cube { return [false; 3] }
+    [own.sampler.u == .MirrorOnce, own.sampler.v == .MirrorOnce, own.kind == .D3 && own.sampler.w == .MirrorOnce]
+}
+
+/// What stands behind the place in an instruction that samples.
+priv struct Operands {
+    bias: Option<u32> = .None
+    level: Option<u32> = .None
+    slopes: Option<(u32, u32)> = .None
+    offset: Option<u32> = .None
+}
+
+priv fn operands_of(words: [u32], from: u64) -> Operands fails { ShaderFault } {
+    let out = Operands {}
+    if words.len() <= from { return out }
+    let mask = words[from]
+    let at = from + 1
+    let wanted = (mask & BIAS).popcount() + (mask & LEVEL).popcount() + 2 * (mask & GRADIENT).popcount() + (mask & OFFSET_WRITTEN).popcount() + (mask & OFFSET_COMPUTED).popcount()
+    if mask & ~(BIAS | LEVEL | GRADIENT | OFFSET_WRITTEN | OFFSET_COMPUTED) != 0 || words.len() != at + wanted.to_u64() { fail ShaderFault { why: "a picture is sampled in a way (mask $mask) that is not reproduced" } }
+    if mask & BIAS != 0 {
+        out.bias = .Some(words[at])
+        at += 1
+    }
+    if mask & LEVEL != 0 {
+        out.level = .Some(words[at])
+        at += 1
+    }
+    if mask & GRADIENT != 0 {
+        out.slopes = .Some((words[at], words[at + 1]))
+        at += 2
+    }
+    if mask & (OFFSET_WRITTEN | OFFSET_COMPUTED) != 0 { out.offset = .Some(words[at]) }
+    out
+}
+
+/// The mask and the values, in the order the format wants.
+priv fn Operands.words(own: Operands, spirv: Spirv) -> Vec<u32> {
+    let mask: u32 = 0
+    let values: Vec<u32> = []
+    if own.bias is .Some(bias) {
+        mask = mask | BIAS
+        values.push(bias)
+    }
+    if own.level is .Some(level) {
+        mask = mask | LEVEL
+        values.push(level)
+    }
+    if own.slopes is .Some(slopes) {
+        mask = mask | GRADIENT
+        values.push(slopes.0)
+        values.push(slopes.1)
+    }
+    if own.offset is .Some(offset) {
+        let opcode = spirv.made_by(offset)
+        mask = mask | if opcode == CONSTANT || opcode == CONSTANT_PARTS || opcode == NULL { OFFSET_WRITTEN } else { OFFSET_COMPUTED }
+        values.push(offset)
+    }
+    if mask == 0 { return [] }
+    let out = [mask].to_vec()
+    for value in values { out.push(value) }
+    out
+}
+
+/// Whether an offset moves anything: all its numbers are written down as zero otherwise.
+priv fn Spirv.is_zero(spirv: Spirv, value: u32) -> bool {
+    let made = spirv.making(value)
+    if made.is_empty() { return false }
+    match made[0] & 0xffff {
+        NULL => true
+        CONSTANT => made[3] == 0
+        CONSTANT_PARTS => std.slice.all(made[3..], { part => spirv.is_zero(part) })
+        _ => false
+    }
+}
+
+/// The stage with the samplers of `facts`. Bit n of `by_hand` says that the card won't filter the picture at binding n. With
+/// `texels_first` all texels of a picture filtered by hand are read before the first one is weighed: the Rust app's text of a stage
+/// that is changed once more after this, for rows or a tint, has them so.
+fn Spirv.sampled(move spirv: Spirv, textures: Vec<TextureSlot>, facts: Vec<SamplerFact>, by_hand: u32, texels_first: bool) -> Spirv needs { sys.maths.C } fails { ShaderFault } {
+    let edit = Edit.of(move spirv)
+    let any = false
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i).to_vec()
+        let opcode = words[0] & 0xffff
+        if opcode < SAMPLE || opcode > 94 && opcode != GATHER && opcode != 97 { continue }
+        if opcode != SAMPLE && opcode != SAMPLE_EXPLICIT && opcode != GATHER { fail ShaderFault { why: "a picture is sampled in a way (instruction $opcode) that is not reproduced" } }
+        let .Some(pair) = edit.from.joined(words[3]) else { fail ShaderFault { why: "sampling uses an unresolved picture or sampler" } }
+        let .Some(fact) = std.slice.find_index(facts, { fact => fact.binding == pair.sampler }) else { fail ShaderFault { why: "sampler slot ${pair.sampler} retains an unbound native state" } }
+        let .Some(texture) = std.slice.find_index(textures, { slot => slot.binding == pair.texture }) else { fail ShaderFault { why: "texture binding ${pair.texture} has no reflected dimension" } }
+        let own = Sampled { sampler: facts[fact].sampler.clone(), kind: textures[texture].kind, by_hand: pair.texture < 32 && by_hand >> pair.texture & 1 != 0, texels_first }
+        any = (if opcode == GATHER { edit.gather(i, words, own)? } else { edit.sample(i, words, own)? }) || any
+    }
+    if !any {
+        let Edit { from, .. } = move edit
+        return from
+    }
+    edit.finish()?
+}
+
+/// Answers whether the instruction had to change.
+priv fn Edit.sample(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled) -> bool needs { sys.maths.C } fails { ShaderFault } {
+    let sampler = own.sampler
+    let operands = operands_of(words, 5)?
+    let mirrored = own.mirrored()
+    let mirrors = mirrored[0] || mirrored[1] || mirrored[2]
+    if own.by_hand && (own.kind == .Cube || own.anisotropic()) { fail ShaderFault { why: "unfilterable ${own.kind.name()} sample through sampler ${game.text.quoted(sampler.name)} is unsupported" } }
+    if mirrors && own.anisotropic() { fail ShaderFault { why: "anisotropic sample through MIRROR_ONCE sampler ${game.text.quoted(sampler.name)}: wgpu has no MIRROR_ONCE address mode to mirror the footprint tap by tap" } }
+    let moves = if operands.offset is .Some(offset) { !edit.from.is_zero(offset) } else { false }
+    if own.by_hand || mirrors && moves {
+        // The Rust app writes this as functions of its own, whose steps come in the order in which they are made here.
+        let before = edit.next
+        edit.sample_by_hand(i, words, own, operands)?
+        edit.placed.push((before, edit.next))
+        return true
+    }
+    let bias = sampler.lod_bias
+    let real = edit.real_type()
+    let opcode = words[0] & 0xffff
+    let held = if mirrors { edit.held(words[4]) } else { words[4] }
+    let place = if mirrors { edit.folded(edit.from.type_of(words[4]), held, mirrored) } else { held }
+    if operands.level is .Some(level) {
+        if bias == 0.0 && !mirrors { return false }
+        if bias != 0.0 {
+            let moved = edit.real(1, bias)
+            operands.level = .Some(edit.make(ADD, real, [level, moved]))
+        }
+    } else if operands.slopes is .Some(slopes) {
+        let ty = edit.from.type_of(slopes.0)
+        let scale = edit.real(1, sys.maths.C.pow(2.0, bias))
+        operands.slopes = .Some((edit.make(SCALE, ty, [slopes.0, scale]), edit.make(SCALE, ty, [slopes.1, scale])))
+    } else if mirrors {
+        // The folded place jumps where it turns, so the level comes from the slopes of the place before that.
+        let ty = edit.from.type_of(words[4])
+        edit.wants(COARSE_SLOPES)
+        // A bias that is written down gives a number that is worked out here, as the library's translator does.
+        let scale = if operands.bias is .Some(own_bias) {
+            let moved = edit.real(1, bias)
+            let level = edit.make(ADD, real, [own_bias, moved])
+            edit.glsl_make(POWER_OF_TWO, real, [level])
+        } else {
+            edit.real(1, sys.maths.C.exp2(bias))
+        }
+        let (x, y) = (edit.make(SLOPE_X_COARSE, ty, [held]), edit.make(SLOPE_Y_COARSE, ty, [held]))
+        operands.slopes = .Some((edit.make(SCALE, ty, [x, scale]), edit.make(SCALE, ty, [y, scale])))
+        operands.bias = .None
+        opcode = SAMPLE_EXPLICIT
+    } else if operands.bias is .Some(own_bias) {
+        let moved = edit.real(1, bias)
+        operands.bias = .Some(edit.make(ADD, real, [own_bias, moved]))
+    } else {
+        if bias == 0.0 { return false }
+        operands.bias = .Some(edit.real(1, bias))
+    }
+    let out = [words[1], words[2], words[3], place].to_vec()
+    for word in operands.words(edit.from) { out.push(word) }
+    put(mut edit.code, opcode, out)
+    edit.keep(i)
+    true
+}
+
+fn TextureKind.name(kind: TextureKind) -> str { match kind { .D2 => "D2", .Cube => "Cube", .D3 => "D3" } }
+
+/// A value of the module under a name of its own. The Rust app writes the place of a sample into its text as often as it is needed,
+/// so the place is worked out here and not where the compiler had it.
+priv fn Edit.held(mut edit: Edit, value: u32) -> u32 { edit.make(COPY, edit.from.type_of(value), [value]) }
+
+/// The place, held, with every coordinate that is mirrored once made positive.
+priv fn Edit.folded(mut edit: Edit, ty: u32, place: u32, mirrored: [bool; 3]) -> u32 {
+    let real = edit.real_type()
+    let parts: Vec<u32> = []
+    for k in 0..edit.from.parts(ty) {
+        let part = edit.make(EXTRACT, real, [place, k.to_u32()])
+        parts.push(if k < 3 && mirrored[k] { edit.glsl_make(SIZE, real, [part]) } else { part })
+    }
+    edit.make(CONSTRUCT, ty, parts)
+}
+
+/// Code that filters a picture itself. Every value has `count` components, one for each side of the picture.
+priv struct ByHand {
+    count: u32
+    picture: u32
+    real: u32
+    signed: u32
+    truth: u32
+    reals: u32
+    signeds: u32
+    texel: u32
+    modes: [content.gui.pdxshader.Address; 3]
+    texels_first: bool
+}
+
+priv fn Edit.by_hand(mut edit: Edit, words: Vec<u32>, own: Sampled) -> ByHand {
+    let count: u32 = if own.kind == .D3 { 3 } else { 2 }
+    let (real, signed, truth) = (edit.real_type(), edit.signed_type(), edit.truth_type())
+    let (reals, signeds) = (edit.vector(real, count), edit.vector(signed, count))
+    edit.wants(PICTURE_QUESTIONS)
+    let joined = edit.from.making(words[3]).to_vec()
+    ByHand { count, picture: joined[3], real, signed, truth, reals, signeds, texel: edit.vector(real, 4), modes: [own.sampler.u, own.sampler.v, own.sampler.w], texels_first: own.texels_first }
+}
+
+priv fn Edit.part(mut edit: Edit, ty: u32, value: u32, k: u32) -> u32 { edit.make(EXTRACT, ty, [value, k]) }
+
+priv fn Edit.signed(mut edit: Edit, count: u32, value: i32) -> u32 {
+    let part = edit.signed_type()
+    edit.same(part, count, value.to_u32())
+}
+
+/// The texel that an address mode finds for number `i` of a side of `n`.
+priv fn Edit.addressed(mut edit: Edit, hand: ByHand, mode: content.gui.pdxshader.Address, i: u32, n: u32) -> u32 {
+    let (zero, one) = (edit.signed(1, 0), edit.signed(1, 1))
+    let last = edit.make(SUBTRACT_WHOLE, hand.signed, [n, one])
+    match mode {
+        .Border => i
+        .Clamp => edit.between(hand.signed, i, zero, last)
+        .Wrap => {
+            let rest = edit.make(SIGNED_REMAINDER, hand.signed, [i, n])
+            let up = edit.make(ADD_WHOLE, hand.signed, [rest, n])
+            edit.make(SIGNED_REMAINDER, hand.signed, [up, n])
+        }
+        .MirrorOnce => {
+            let turned = edit.turned(hand, i)
+            edit.between(hand.signed, turned, zero, last)
+        }
+        .Mirror => {
+            let turned = edit.turned(hand, i)
+            let rest = edit.make(SIGNED_REMAINDER, hand.signed, [turned, n])
+            let less = edit.make(SUBTRACT_WHOLE, hand.signed, [n, rest])
+            let back = edit.make(SUBTRACT_WHOLE, hand.signed, [less, one])
+            let times = edit.make(DIVIDE_SIGNED, hand.signed, [turned, n])
+            let odd = edit.make(AND_BITS, hand.signed, [times, one])
+            let is_odd = edit.make(WHOLE_EQUAL, hand.truth, [odd, one])
+            edit.make(SELECT, hand.signed, [is_odd, back, rest])
+        }
+    }
+}
+
+/// `-i - 1` where `i` is below nothing.
+priv fn Edit.turned(mut edit: Edit, hand: ByHand, i: u32) -> u32 {
+    let (zero, one) = (edit.signed(1, 0), edit.signed(1, 1))
+    let minus = edit.make(126, hand.signed, [i])
+    let other = edit.make(SUBTRACT_WHOLE, hand.signed, [minus, one])
+    let below = edit.make(FEWER, hand.truth, [i, zero])
+    edit.make(SELECT, hand.signed, [below, other, i])
+}
+
+/// One texel at `at` of a level with `sides`, or nothing outside a side with a border.
+priv fn Edit.texel(mut edit: Edit, hand: ByHand, level: u32, sides: u32, at: u32) -> u32 {
+    let parts: Vec<u32> = []
+    let outside: Option<u32> = .None
+    let zero = edit.signed(1, 0)
+    for k in 0..hand.count {
+        let (i, n) = (edit.part(hand.signed, at, k), edit.part(hand.signed, sides, k))
+        let mode = hand.modes[k.to_u64()]
+        parts.push(edit.addressed(hand, mode, i, n))
+        if mode != .Border { continue }
+        let (below, above) = (edit.make(FEWER, hand.truth, [i, zero]), edit.make(175, hand.truth, [i, n]))
+        let beyond = edit.make(OR, hand.truth, [below, above])
+        outside = if outside is .Some(other) { .Some(edit.make(OR, hand.truth, [other, beyond])) } else { .Some(beyond) }
+    }
+    let place = edit.make(CONSTRUCT, hand.signeds, parts)
+    let .Some(beyond) = outside else { return edit.make(FETCH, hand.texel, [hand.picture, place, LEVEL, level]) }
+    // The texel is read inside the picture in any case and then left out.
+    let (first, one) = (edit.signed(hand.count, 0), edit.signed(hand.count, 1))
+    let last = edit.make(SUBTRACT_WHOLE, hand.signeds, [sides, one])
+    let inside = edit.between(hand.signeds, place, first, last)
+    let read = edit.make(FETCH, hand.texel, [hand.picture, inside, LEVEL, level])
+    let truths = edit.vector(hand.truth, 4)
+    let all = edit.make(CONSTRUCT, truths, [beyond, beyond, beyond, beyond])
+    let nothing = edit.real(4, 0.0)
+    edit.make(SELECT, hand.texel, [all, nothing, read])
+}
+
+/// The texel that lies one further than `base` on each side whose bit of `corner` is set.
+priv fn Edit.corner(mut edit: Edit, hand: ByHand, level: u32, sides: u32, base: u32, corner: u32) -> u32 {
+    let steps = [edit.signed(1, (corner >> k & 1).to_i32()) for k in 0..hand.count]
+    let step = edit.make(CONSTRUCT, hand.signeds, steps)
+    let at = edit.make(ADD_WHOLE, hand.signeds, [base, step])
+    edit.texel(hand, level, sides, at)
+}
+
+/// The picture's level `level` at `place`, filtered between the texels around it.
+priv fn Edit.smooth(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32) -> u32 {
+    let sides = edit.make(SIZE_AT, hand.signeds, [hand.picture, level])
+    let wide = edit.make(FROM_SIGNED, hand.reals, [sides])
+    let scaled = edit.make(MULTIPLY, hand.reals, [place, wide])
+    let p = edit.make(ADD, hand.reals, [scaled, offset])
+    let half = edit.real(hand.count, 0.5)
+    let q = edit.make(SUBTRACT, hand.reals, [p, half])
+    let floor = edit.glsl_make(FLOOR, hand.reals, [q])
+    let base = edit.to_signed(hand, floor)
+    let f = edit.make(SUBTRACT, hand.reals, [q, floor])
+    let one = edit.real(1, 1.0)
+    let corners = 1u32 << hand.count
+    let texels: Vec<u32> = []
+    if hand.texels_first { for corner in 0..corners { texels.push(edit.corner(hand, level, sides, base, corner)) } }
+    let sum: Option<u32> = .None
+    for corner in 0..corners {
+        let part = if hand.texels_first { texels[corner.to_u64()] } else { edit.corner(hand, level, sides, base, corner) }
+        // As the Rust app writes it: the texel times each weight, one after the other.
+        for k in 0..hand.count {
+            let near = edit.part(hand.real, f, k)
+            let weight = if corner >> k & 1 == 1 { near } else { edit.make(SUBTRACT, hand.real, [one, near]) }
+            part = edit.make(SCALE, hand.texel, [part, weight])
+        }
+        sum = if sum is .Some(before) { .Some(edit.make(ADD, hand.texel, [before, part])) } else { .Some(part) }
+    }
+    sum ?? 0
+}
+
+/// The picture's level at `place` without filtering.
+priv fn Edit.nearest(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32) -> u32 {
+    let sides = edit.make(SIZE_AT, hand.signeds, [hand.picture, level])
+    let wide = edit.make(FROM_SIGNED, hand.reals, [sides])
+    let scaled = edit.make(MULTIPLY, hand.reals, [place, wide])
+    let p = edit.make(ADD, hand.reals, [scaled, offset])
+    let floor = edit.glsl_make(FLOOR, hand.reals, [p])
+    let at = edit.to_signed(hand, floor)
+    edit.texel(hand, level, sides, at)
+}
+
+/// A float as a whole number. `for_driver` holds it to what fits one.
+priv fn Edit.to_signed(mut edit: Edit, hand: ByHand, value: u32) -> u32 { edit.make(TO_SIGNED, hand.signeds, [value]) }
+
+/// A whole number held between two others.
+priv fn Edit.between(mut edit: Edit, ty: u32, value: u32, least: u32, most: u32) -> u32 {
+    let above = edit.glsl_make(42, ty, [value, least])
+    edit.glsl_make(39, ty, [above, most])
+}
+
+/// Both ways side by side, and the one that `magnified` and the sampler choose.
+priv fn Edit.filtered(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32, smooth: Smooth) -> u32 {
+    match smooth {
+        .Always => edit.smooth(hand, place, offset, level)
+        .Never => edit.nearest(hand, place, offset, level)
+        .Where(chosen) => {
+            let (soft, hard) = (edit.smooth(hand, place, offset, level), edit.nearest(hand, place, offset, level))
+            let truths = edit.vector(hand.truth, 4)
+            let all = edit.make(CONSTRUCT, truths, [chosen, chosen, chosen, chosen])
+            edit.make(SELECT, hand.texel, [all, soft, hard])
+        }
+    }
+}
+
+/// Whether texels are filtered between one another; `Where` holds a truth worked out for each pixel.
+@derive(Copy)
+priv enum Smooth {
+    Always
+    Never
+    Where(u32)
+}
+
+priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled, operands: Operands) fails { ShaderFault } {
+    let hand = edit.by_hand(words, own)
+    let sampler = own.sampler
+    if edit.from.parts(edit.from.type_of(words[4])) != hand.count.to_u64() { fail ShaderFault { why: "a picture of ${hand.count} sides is sampled at another kind of place" } }
+    // What the Rust app's function is called with, in that order.
+    let place = edit.held(words[4])
+    let offset = if operands.offset is .Some(moved) { edit.make(FROM_SIGNED, hand.reals, [moved]) } else { edit.real(hand.count, 0.0) }
+    let slopes: Option<(u32, u32)> = if operands.level is .Some(_) { .None } else if operands.slopes is .Some(given) { .Some((edit.held(given.0), edit.held(given.1))) } else { .Some(edit.coarse_slopes(hand, place)) }
+    let more = if operands.level is .Some(_) { operands.level } else { operands.bias }
+    let extra = if more is .Some(given) { edit.held(given) } else { edit.real(1, 0.0) }
+    let zero = edit.signed(1, 0)
+    let first = edit.make(SIZE_AT, hand.signeds, [hand.picture, zero])
+    let wide = edit.make(FROM_SIGNED, hand.reals, [first])
+    let levels = edit.make(LEVELS, hand.signed, [hand.picture])
+    let level = extra
+    if slopes is .Some(slopes) {
+        let lengths = [edit.glsl_make(LENGTH, hand.real, [edit.make(MULTIPLY, hand.reals, [slope, wide])]) for slope in [slopes.0, slopes.1]]
+        let longest = edit.glsl_make(MAX, hand.real, lengths)
+        let of_two = edit.glsl_make(LOG_OF_TWO, hand.real, [longest])
+        level = edit.make(ADD, hand.real, [of_two, extra])
+    }
+    let bias = edit.real(1, sampler.lod_bias)
+    let moved = edit.make(ADD, hand.real, [level, bias])
+    let (least, most) = (edit.real(1, sampler.min_lod.to_f32()), edit.real(1, sampler.max_lod.to_f32()))
+    let below = edit.glsl_make(MIN, hand.real, [most, moved])
+    let clamped = edit.glsl_make(MAX, hand.real, [least, below])
+    let nothing = edit.real(1, 0.0)
+    let (min_smooth, mag_smooth) = (sampler.min == .Linear, sampler.mag == .Linear)
+    let smooth: Smooth = if min_smooth && mag_smooth { .Always } else if !min_smooth && !mag_smooth { .Never } else {
+        // Direct3D 11.3, 7.18.11: a picture is magnified where the clamped level is not above nothing.
+        .Where(edit.make(if mag_smooth { 188 } else { 186 }, hand.truth, [clamped, nothing]))
+    }
+    let last = edit.signed(1, 1)
+    let top = edit.make(SUBTRACT_WHOLE, hand.signed, [levels, last])
+    let single = ByHand { count: 1, reals: hand.real, signeds: hand.signed, ..hand }
+    let answer: u32 = 0
+    if sampler.mip == .Linear {
+        let floor = edit.glsl_make(FLOOR, hand.real, [clamped])
+        let whole = edit.to_signed(single, floor)
+        let base = edit.between(hand.signed, whole, zero, top)
+        let up = edit.make(ADD_WHOLE, hand.signed, [base, last])
+        let next = edit.glsl_make(39, hand.signed, [up, top])
+        let between = edit.glsl_make(10, hand.real, [clamped])
+        let (above, further) = (edit.make(186, hand.truth, [clamped, nothing]), edit.make(173, hand.truth, [next, base]))
+        let mixes = edit.make(AND, hand.truth, [above, further])
+        let weight = edit.make(SELECT, hand.real, [mixes, between, nothing])
+        let (low, high) = (edit.filtered(hand, place, offset, base, smooth), edit.filtered(hand, place, offset, next, smooth))
+        let one = edit.real(1, 1.0)
+        let other = edit.make(SUBTRACT, hand.real, [one, weight])
+        let (near, far) = (edit.make(SCALE, hand.texel, [low, other]), edit.make(SCALE, hand.texel, [high, weight]))
+        answer = edit.make(ADD, hand.texel, [near, far])
+    } else {
+        let half = edit.real(1, 0.5)
+        let up = edit.make(ADD, hand.real, [clamped, half])
+        let floor = edit.glsl_make(FLOOR, hand.real, [up])
+        let whole = edit.to_signed(single, floor)
+        let at = edit.between(hand.signed, whole, zero, top)
+        answer = edit.filtered(hand, place, offset, at, smooth)
+    }
+    put(mut edit.code, COPY, [words[1], words[2], answer])
+    edit.keep(i)
+}
+
+priv fn Edit.coarse_slopes(mut edit: Edit, hand: ByHand, place: u32) -> (u32, u32) {
+    edit.wants(COARSE_SLOPES)
+    let x = edit.make(SLOPE_X_COARSE, hand.reals, [place])
+    let y = edit.make(SLOPE_Y_COARSE, hand.reals, [place])
+    (x, y)
+}
+
+/// Four texels side by side, one component of each. Answers whether the instruction had to change.
+priv fn Edit.gather(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled) -> bool fails { ShaderFault } {
+    if own.by_hand && own.kind != .D2 { fail ShaderFault { why: "unfilterable ${own.kind.name()} gather through sampler ${game.text.quoted(own.sampler.name)} is unsupported" } }
+    let mirrored = own.mirrored()
+    if own.kind != .D2 || !(mirrored[0] || mirrored[1] || own.by_hand) { return false }
+    let operands = operands_of(words, 6)?
+    let hand = edit.by_hand(words, own)
+    let zero = edit.signed(1, 0)
+    let sides = edit.make(SIZE_AT, hand.signeds, [hand.picture, zero])
+    let wide = edit.make(FROM_SIGNED, hand.reals, [sides])
+    let scaled = edit.make(MULTIPLY, hand.reals, [words[4], wide])
+    let half = edit.real(2, 0.5)
+    let q = edit.make(SUBTRACT, hand.reals, [scaled, half])
+    let floor = edit.glsl_make(FLOOR, hand.reals, [q])
+    let base = edit.to_signed(hand, floor)
+    if operands.offset is .Some(offset) { base = edit.make(ADD_WHOLE, hand.signeds, [base, offset]) }
+    let parts: Vec<u32> = []
+    // Direct3D's order: below left, below right, above right, above left.
+    for (x, y) in [(0i32, 1i32), (1i32, 1i32), (1i32, 0i32), (0i32, 0i32)] {
+        let (right, down) = (edit.signed(1, x), edit.signed(1, y))
+        let step = edit.make(CONSTRUCT, hand.signeds, [right, down])
+        let at = edit.make(ADD_WHOLE, hand.signeds, [base, step])
+        let texel = edit.texel(hand, zero, sides, at)
+        let component = edit.index_below(words[5], 4)
+        parts.push(edit.make(EXTRACT_AT, hand.real, [texel, component]))
+    }
+    put(mut edit.code, CONSTRUCT, [words[1], words[2], parts[0], parts[1], parts[2], parts[3]])
+    edit.keep(i)
+    true
+}

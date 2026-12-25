@@ -1,0 +1,83 @@
+/// What the research slots of a country work on, as a card.
+namespace views.research
+
+fn active_research_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "active-research", view: "default", title: "Active Research", label: "Cards", family: .Card, offers: [views.shared.country_option(), research_folders_option()], prompt: research_prompt() } }
+
+/// The meter below an item, and the words beside it.
+priv struct Saved { words: value.Value<value.Text>, figure: value.Value<value.number.Fixed> }
+priv const NOT_SAVED: str = "Banked days were not recorded"
+/// How many days a slot has saved of those that it may save.
+fn saved_days(days: value.Value<value.number.Fixed>, most: value.Value<value.number.Fixed>) -> Saved {
+    let words = views.shared.banked_days(.Some(days.clone()))
+    let .Known(saved) = days else { return Saved { words, figure: missing_as(days, NOT_SAVED) } }
+    let .Known(limit) = most else { return Saved { words, figure: missing_as(most, NO_LIMIT) } }
+    if limit < saved || limit.is_negative() { return Saved { words, figure: value.not_recorded(value.Reason.of(NO_LIMIT)) } }
+    if limit.is_zero() { return Saved { words, figure: .Known(value.number.Fixed.ZERO) } }
+    let part = saved_part(saved, limit)
+    Saved { words: plain_words("$saved / $limit Days Banked"), figure: if part is .Some(percent) { .Known(percent) } else { value.not_recorded(value.Reason.of("Banked days could not be compared to the limit")) } }
+}
+priv const NO_LIMIT: str = "The research bank limit is unavailable"
+priv fn missing_as(figure: value.Value<value.number.Fixed>, why: str) -> value.Value<value.number.Fixed> { value.not_recorded(if figure.reason() is .Some(own) { own.to_owned() } else { value.Reason.of(why) }) }
+/// In percent with three places, reckoned as the progress of a technology is.
+priv fn saved_part(saved: value.number.Fixed, limit: value.number.Fixed) -> Option<value.number.Fixed> {
+    let ratio = (try value.number.Ratio.of(saved, limit)).ok()?
+    let own = ratio?
+    let (part, whole) = ((try own.numerator().to_i64()).ok()?, (try own.denominator().to_i64()).ok()?)
+    (try value.number.Fixed.from_i64(facts.research.progress_thousandths(part, whole)?, 3)).ok()
+}
+
+/// The first line of the card: how old the readings are, once they are a day old, and which chosen folders are not there any more.
+fn reading_note(oldest: Option<i64>, hour: i32, gone: Option<str>) -> Option<str> {
+    let parts: Vec<str> = []
+    if oldest is .Some(read) { if hour.to_i64() - read >= 24 { parts.push("As of ${value.date.format_day(read.to_i32())}") } }
+    if gone is .Some(words) { parts.push(words.clone()) }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, " \u{b7} ")) }
+}
+/// In a frame: once an hour, because the reading grows older; an item for each slot of the country.
+fn active_research(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.card.Card needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let slots = country_here(options, on, work)?
+    work.at_this_hour()
+    work.has_countries(on)
+    let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
+    let rows = rows_with(work.answer(SLOTS_ASK)?, slots, 0)
+    for row in rows { if facts.research.slots_unread(work.answer(SLOTS_ASK)?, row.to_u64()) is .Some(why) { fail views.shared.not_recorded(why) } }
+    let names = views.shared.Work.names(on, mut work, SLOTS_ASK, rows)?
+    let keys = views.shared.Work.keys(on, mut work, SLOTS_ASK, rows)?
+    let answer = work.answer(SLOTS_ASK)?
+    let places: Vec<u64> = [place for place in 0..rows.len() if is_in_folders(picks, names.texts[facts.research.SLOT_FOLDER_KEY][place])]
+    places.sort_by_key { place => (facts.research.slot_state(answer, rows[place].to_u64()) is .Idle, answer.keys[rows[place].to_u64()].low, keys[place].clone()) }
+    let oldest: Option<i64> = .None
+    for place in places { if count_in(answer, facts.research.SLOT_READ_HOUR, rows[place].to_u64()) is .Some(read) { oldest = .Some(std.num.min(read, oldest ?? read)) } }
+    let gone: Option<str> = if picks is .Some(own) { own.gone.clone() } else { .None }
+    let items: Vec<widget.card.Row> = []
+    if reading_note(oldest, on.hour(), gone) is .Some(words) { items.push(widget.card.Row { key: value.RowKey.of("read"), of: .Section { title: plain_words(words), count: .None } }) }
+    for place in places { push_slot(answer, rows[place].to_u64(), keys[place], names, place, mut items) }
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Progress", format: PROGRESS }, art: .Some(.Icon) }
+    built_card(on.hour(), move spec, move items)?
+}
+fn built_card(hour: i32, move spec: widget.card.Spec, move rows: Vec<widget.card.Row>) -> widget.card.Card fails { views.shared.Fault } {
+    let head: (Option<value.Art>, Option<widget.card.Profile>, Vec<widget.card.Hero>) = (.None, .None, [])
+    widget.card.Card.of(hour, move spec, move head, move rows) catch { refused => fail views.shared.not_built(refused.why) }
+}
+/// The item of a slot, and one for the days that it has saved while it works on something.
+priv fn push_slot(answer: facts.kit.Answer, row: u64, key: str, names: facts.kit.Names, place: u64, mut items: Vec<widget.card.Row>) {
+    let number = answer.keys[row].low + 1
+    let days = answer.figure(facts.research.SLOT_SAVED, row)
+    let saved = saved_days(days, answer.figure(facts.research.SLOT_MOST_SAVED, row))
+    if facts.research.slot_state(answer, row) is .Idle {
+        items.push(item_row(key, lead_item(plain_words("Slot $number \u{b7} Idle"), saved.words, saved.figure)))
+        return
+    }
+    let left = answer.figure(facts.research.SLOT_DAYS_LEFT, row)
+    let when = if whole_figure(left) is .Some(count) { "${value.format.counted(count, "Day", "Days")} Left" } else { "Time Remaining Unknown" }
+    let own = lead_item(views.shared.text_at(names, facts.research.SLOT_NAME, place, "Technology name was not recorded"), plain_words("Slot $number \u{b7} $when"), answer.figure(facts.research.SLOT_PROGRESS, row))
+    own.art = names.arts[0][place].clone()
+    if left.figure() is .None { own.note = .Some(value.not_recorded(if left.reason() is .Some(why) { why.to_owned() } else { value.Reason.of("Days left estimate was not recorded") })) }
+    items.push(item_row(key, own))
+    if days.exact() is .Some(count) { if !count.is_zero() && !count.is_negative() { items.push(item_row("$key/bank", lead_item(plain_words("Slot $number \u{b7} Research Bank"), saved.words, saved.figure))) } }
+}
+/// A large item with a track to a hundred percent below it.
+priv fn lead_item(title: value.Value<value.Text>, sub: value.Value<value.Text>, figure: value.Value<value.number.Fixed>) -> widget.card.Item {
+    widget.card.Item { title: title.clone(), look: .Lead, sub: .Some(sub.clone()), meter: .Some(widget.card.Gauge { figure: figure.clone(), max: full_track() }) }
+}
+fn item_row(key: str, item: widget.card.Item) -> widget.card.Row { widget.card.Row { key: value.RowKey.of(key), of: .Item(item.clone()) } }

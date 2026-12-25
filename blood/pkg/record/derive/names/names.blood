@@ -40,6 +40,8 @@ priv fn NamingOperands.resolve<L: game.values.localisation.Lookup>(naming: Namin
         let bit: u8 = if suffix == "" { 1 } else if suffix == "_DEF" { 2 } else if suffix == "_ADJ" { 4 } else { 0 }
         if bit != 0 && built & bit == 0 { return .Plain("") }
     }
+    // Only a subject's name is made of other names.
+    if naming.by_slot.get_view(slot) is .Some(.Ok(own)) && own.overlord is .None { return naming.built(texts, slot, suffix, mut walk, scripted)? }
     let identity = (slot, suffix.clone())
     if walk.built.get_view(identity) is .Some(done) {
         let text: view str = record.derive.kept(done)?

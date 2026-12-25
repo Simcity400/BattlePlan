@@ -1,0 +1,300 @@
+/// Operatives: the roster of one country, and who spies on whom.
+namespace views.intelligence
+
+fn operatives_roster_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "operatives-roster", view: "default", title: "Operatives Roster", label: "Table", family: .Table
+        offers: [views.shared.country_option()]
+        prompt: .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: "Choose a country to see its operatives." })
+    }
+}
+priv const NO_OPERATIVE_READING: str = "The recording holds no reading for this operative at this hour."
+priv const NO_COUNTRY_NAME: str = "The recording holds no name for this country."
+/// What the hover card of an operative says besides its row, by the text and the column of the dataset.
+priv const OPERATIVE_TIPS: [(u64, str); 5] = [
+    (facts.intelligence.OPERATIVE_EXPERIENCE, "experience"), (facts.intelligence.OPERATIVE_TARGET, "target"), (facts.intelligence.OPERATIVE_DAYS_LEFT, "days-left"), (facts.intelligence.OPERATIVE_CAPTOR, "captor")
+    (facts.intelligence.OPERATIVE_CAPTURED_ON, "captured-on")
+]
+/// A line for each operative of the chosen country. While nobody has its tag there are none.
+fn operatives_roster(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    work.has_countries(on)
+    let slots = on.world.slots(tag)
+    let rows = rows_of_slots(work.answer(0)?, slots)
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Operative", "Operatives"))
+    let operative = table.names("item", "Operative")
+    table.pin(operative)
+    if rows.is_empty() {
+        table.spec.empty = .Some(widget.table.NoRows { message: "No Operatives" })
+        return views.shared.built(move table)?
+    }
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let labels = work.columns(0)
+    let answer = work.answer(0)?
+    let skill = table.figures("skill", labels.column("skill").label, .Integer)
+    let mission = table.words("mission", labels.column("mission").label)
+    let target = table.names("target", labels.column("target").label)
+    let progress = table.figures_as("progress", labels.column("progress").label, .Progress, .Track)
+    table.columns[progress.at].inapplicable = .Some("Max")
+    let state = table.words("state", labels.column("state").label)
+    let traits = table.words("traits", labels.column("traits").label)
+    table.sort(skill, .Descending)
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let line = widget.table.Line.new(keys[place])
+        line.put(operative, views.shared.who_cell(names, place, facts.intelligence.OPERATIVE_NAME, .None, .Some(0)))
+        line.amount(skill, views.shared.figure_at(answer, facts.intelligence.OPERATIVE_SKILL, row, NO_OPERATIVE_READING))
+        line.put(mission, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.OPERATIVE_MISSION, place, NO_OPERATIVE_READING) })
+        line.put(target, widget.table.Who { name: views.shared.text_at(names, facts.intelligence.OPERATIVE_TARGET, place, NO_COUNTRY_NAME), art: names.arts[1][place].clone() })
+        line.put(progress, views.shared.track_cell(views.shared.figure_at(answer, facts.intelligence.OPERATIVE_PROGRESS, row, NO_OPERATIVE_READING)))
+        line.put(state, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.OPERATIVE_STATE, place, NO_OPERATIVE_READING) })
+        line.put(traits, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.OPERATIVE_TRAITS, place, NO_OPERATIVE_READING) })
+        for tip in OPERATIVE_TIPS { if names.texts[tip.0][place] is .Some(words) { line.info.tips.push(widget.table.TipLine.words(labels.column(tip.1).label, words)) } }
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}
+/// The rows whose country has one of these slots.
+fn rows_of_slots(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if slots.any({ slot => slot == answer.keys[row].high.to_u32() })] }
+
+fn spy_pairs_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "who-spies-on-whom", view: "pairs", title: "Who Spies On Whom", label: "Top Pairs", family: .Bars, offers: [views.shared.countries_option()] } }
+/// A bar for each pair of countries, as long as it has operatives. Chosen countries keep the pairs with one of them on either side.
+fn spy_pairs(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let rows = pairs_with(work.answer(0)?, chosen_slots(options, on.world))
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let labels = work.columns(0)
+    let answer = work.answer(0)?
+    let bars: Vec<widget.bars.BarRow> = []
+    for place in 0..rows.len() {
+        let paint: Option<widget.core.Paint> = if names.paints[0][place] is .Some(own) { .Some(views.shared.paint_of(own)) } else { .None }
+        let short: Option<str> = if names.texts[facts.intelligence.PAIR_SHORT][place] is .Some(text) { if text.measured() is .Some(word) { .Some(word.text().to_owned()) } else { .None } } else { .None }
+        let row_facts: Vec<widget.bars.RowFact> = []
+        if names.texts[facts.intelligence.PAIR_LISTED][place] is .Some(listed) { row_facts.push(widget.bars.RowFact { label: labels.column("names").label.clone(), fact: .Words(listed.clone()) }) }
+        bars.push(widget.bars.BarRow {
+            key: value.RowKey.of(keys[place]), name: views.shared.text_at(names, facts.intelligence.PAIR_NAME, place, widget.bars.NO_NAME), paint, art: names.arts[0][place].clone(), pair_art: names.arts[1][place].clone(), short
+            figure: .Some(answer.figure(facts.intelligence.PAIR_OPERATIVES, rows[place].to_u64())), facts: row_facts
+        })
+    }
+    let spec = widget.bars.Spec { form: .Race, label: labels.column("operatives").label.clone() }
+    let ask = widget.bars.Ask { population: answer.population.clone() }
+    views.shared.bars_from(on, move spec, bars, move ask)?
+}
+/// The slots of the chosen countries, or nothing while none is chosen. A tag that nobody has gives no slot.
+fn chosen_slots(options: views.shared.Options, world: views.shared.World) -> Option<Vec<u32>> {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    if chosen.is_empty() { return .None }
+    let slots: Vec<u32> = []
+    for tag in chosen { for slot in world.slots(tag) { slots.push(slot) } }
+    .Some(slots)
+}
+/// The rows of pairs with one of these slots on either side, or all.
+fn pairs_with(answer: facts.kit.Answer, only: Option<Vec<u32>>) -> Vec<u32> {
+    let .Some(slots) = only else { return all_rows(answer) }
+    [row.to_u32() for row in 0..answer.keys.len() if slots.contains(answer.keys[row].high.to_u32()) || slots.contains(answer.keys[row].low.to_u32())]
+}
+
+fn spy_matrix_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "who-spies-on-whom", view: "matrix", title: "Who Spies On Whom", label: "Matrix", family: .Matrix
+        offers: [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.matrix_order_option(), views.shared.legend_option(), views.shared.hidden_option()]
+    }
+}
+priv const TARGET_MISSING: str = "An operative's target country is not known at this hour"
+priv const UNKNOWN_COLUMN: str = "unknown"
+/// So many operatives have the darkest colour, or more where a pair has more.
+priv const LEAST_FULL: i64 = 3
+
+/// A row and a column of the matrix: a country, or a chosen tag that nobody has.
+struct SpyEnd { slot: Option<u32>, key: str, name: value.Value<value.Text>, art: Option<value.Art>, short: Option<str> }
+priv fn SpyEnd.held(on: views.shared.Ground, slot: u32) -> SpyEnd {
+    let who = on.world.who(slot)
+    SpyEnd { slot: .Some(slot), key: slot_key(on, slot), name: who.name.clone(), art: who.art.clone(), short: if on.world.shown_tag(slot) is .Some(tag) { .Some(tag.to_owned()) } else { .None } }
+}
+priv fn SpyEnd.unheld(tag: str) -> SpyEnd { SpyEnd { slot: .None, key: "unheld:$tag", name: value.text_or(.Some(tag.clone()), value.Reason.of(UNHELD)), art: .None, short: .Some(tag.clone()) } }
+/// By what countries that are equally busy stand in order.
+priv fn SpyEnd.sorted_by(end: SpyEnd) -> (str, str) {
+    if end.name.measured() is .Some(text) { return (text.text().to_owned(), end.key.clone()) }
+    (if end.short is .Some(tag) { tag.clone() } else { end.key.clone() }, end.key.clone())
+}
+
+/// How much each country has to do with spies, as the spy or as the target.
+fn spy_traffic(answer: facts.kit.Answer) -> std.BTreeMap<u32, value.Value<value.number.Fixed>> {
+    let each: std.BTreeMap<u32, Vec<value.Value<value.number.Fixed>>> = std.BTreeMap.new()
+    for row in 0..answer.keys.len() {
+        let amount = answer.figure(facts.intelligence.PAIR_OPERATIVES, row)
+        let (spy, target) = (answer.keys[row].high.to_u32(), answer.keys[row].low)
+        note_amount(mut each, spy, amount)
+        if target != facts.intelligence.UNKNOWN_TARGET { note_amount(mut each, target.to_u32(), amount) }
+    }
+    let traffic: std.BTreeMap<u32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
+    each.for_each({ slot, amounts => { let _ = traffic.insert(slot, views.shared.traffic_of(amounts, TARGET_MISSING)) } })
+    traffic
+}
+priv fn note_amount(mut each: std.BTreeMap<u32, Vec<value.Value<value.number.Fixed>>>, slot: u32, amount: value.Value<value.number.Fixed>) {
+    let amounts: Vec<value.Value<value.number.Fixed>> = each.get_cloned(slot) ?? []
+    amounts.push(amount.clone())
+    let _ = each.insert(slot, amounts)
+}
+/// The row of a pair. The rows stand in the order of their keys.
+fn pair_row(answer: facts.kit.Answer, spy: u32, target: u64) -> Option<u32> {
+    let wanted = facts.kit.RowKey { high: spy.to_u64(), low: target }
+    let at = answer.keys.view_of().partition_point({ key => key < wanted })
+    if at < answer.keys.len() && answer.keys[at] == wanted { .Some(at.to_u32()) } else { .None }
+}
+
+/// Which countries the matrix shows, and what stands there when it shows none.
+priv struct SpyEnds { ends: Vec<SpyEnd>, nothing: Option<value.body.Empty> }
+priv fn spy_ends(options: views.shared.Options, on: views.shared.Ground, traffic: std.BTreeMap<u32, value.Value<value.number.Fixed>>) -> SpyEnds {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let slots: Vec<u32> = []
+    let tags: Vec<str> = []
+    let nothing: Option<value.body.Empty> = .None
+    if chosen.is_empty() {
+        let busy: Vec<u32> = []
+        traffic.for_each({ slot, _ => busy.push(slot) })
+        let (kept, none) = views.shared.topped(busy, traffic, options)
+        slots = kept
+        nothing = none
+    } else { for tag in chosen { add_end(on.world, tag, mut slots, mut tags) } }
+    if nothing is .None { if options.country(views.shared.FOLLOW) is .Some(tag) { add_end(on.world, tag, mut slots, mut tags) } }
+    slots.sort()
+    slots.dedup()
+    tags.sort()
+    tags.dedup()
+    let ends: Vec<SpyEnd> = [SpyEnd.held(on, slot) for slot in slots]
+    ends.sort_by({ a, b => busier(a, b, traffic) })
+    for tag in tags { ends.push(SpyEnd.unheld(tag)) }
+    let keys: Vec<str> = [end.key.clone() for end in ends]
+    let order = views.shared.arranged(keys, options.rows(views.shared.MATRIX_ORDER))
+    SpyEnds { ends: [ends[at].clone() for at in order], nothing }
+}
+/// The busier country first.
+priv fn busier(a: SpyEnd, b: SpyEnd, traffic: std.BTreeMap<u32, value.Value<value.number.Fixed>>) -> Ordering {
+    let order = traffic_at(traffic, a.slot ?? 0).compare(traffic_at(traffic, b.slot ?? 0), .Descending)
+    if order is .Equal { std.Ord.cmp(a.sorted_by(), b.sorted_by()) } else { order }
+}
+priv fn traffic_at(traffic: std.BTreeMap<u32, value.Value<value.number.Fixed>>, slot: u32) -> value.Value<value.number.Fixed> { traffic.get_cloned(slot) ?? value.Value.Known(value.number.Fixed.ZERO) }
+priv fn add_end(world: views.shared.World, tag: str, mut slots: Vec<u32>, mut tags: Vec<str>) {
+    let held = world.slots(tag)
+    if held.is_empty() { tags.push(tag.clone()) }
+    for slot in held { slots.push(slot) }
+}
+priv fn is_end_of(end: SpyEnd, slots: [u32], tag: str) -> bool { if end.slot is .Some(slot) { slots.any({ own => own == slot }) } else { end.key == "unheld:$tag" } }
+/// The key of the followed country's row, if it has one alone.
+priv fn followed_end(ends: [SpyEnd], options: views.shared.Options, world: views.shared.World) -> Option<str> {
+    let tag = options.country(views.shared.FOLLOW)?
+    let slots = world.slots(tag)
+    let matching: Vec<str> = [end.key.clone() for end in ends if is_end_of(end, slots, tag)]
+    if matching.len() == 1 { .Some(matching[0].clone()) } else { .None }
+}
+
+/// In a frame: nothing while the pairs and the agencies stand; else a pass over both and a cell for each two countries that are shown.
+fn spy_matrix(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.matrix.Matrix needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let traffic = spy_traffic(work.answer(0)?)
+    let shown = spy_ends(options, on, traffic)
+    let ends = shown.ends.view_of()
+    let rows = rows_between(work.answer(0)?, ends)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let pairs = SpyRows { answer: work.answer(0)?, rows, names }
+    let most = LEAST_FULL
+    for row in 0..pairs.answer.keys.len() { if pairs.answer.keys[row].low != facts.intelligence.UNKNOWN_TARGET { if pairs.answer.figure(facts.intelligence.PAIR_OPERATIVES, row).figure() is .Some(count) { most = std.num.max(most, whole_of(count)) } } }
+    let has_unknown = ends.any({ end => if end.slot is .Some(slot) { pair_row(pairs.answer, slot, facts.intelligence.UNKNOWN_TARGET) is .Some(_) } else { false } })
+    let columns: Vec<widget.matrix.Column> = [widget.matrix.Column { key: end.key.clone(), name: end.name.clone(), art: end.art.clone(), short: end.short.clone() } for end in ends]
+    if has_unknown { columns.push(widget.matrix.Column { key: UNKNOWN_COLUMN.clone(), name: facts.shared.partial_text("Target not known", TARGET_MISSING), short: .Some("?") }) }
+    let agencies = work.answer_or_why(1)
+    let by_hand = !options.rows(views.shared.MATRIX_ORDER).is_empty()
+    let lines: Vec<widget.matrix.Row> = []
+    for from in 0..ends.len() {
+        let line = widget.matrix.Row { key: ends[from].key.clone(), name: ends[from].name.clone(), art: ends[from].art.clone(), short: ends[from].short.clone(), rest: .Figure(value.not_recorded(value.Reason.of(UNHELD))) }
+        if ends[from].slot is .Some(slot) {
+            if !by_hand { line.tie = .Some(traffic_at(traffic, slot)) }
+            line.rest = .Figure(pairs.unlisted(slot))
+            put_capacity(mut line, agencies, slot)
+            line.cells = pairs.cells(ends, from, slot)
+            if has_unknown { line.cells.push(pairs.unknown_cell(slot, ends.len())) }
+        } else { line.margin = .Some(value.not_recorded(value.Reason.of(UNHELD))) }
+        lines.push(line)
+    }
+    let matrix = widget.matrix.Matrix {
+        hour: on.hour()
+        spec: widget.matrix.Spec {
+            scale: widget.heat.Scale { range: .Fixed { low: value.number.Fixed.ZERO, high: value.number.Fixed.integer(most) }, format: .Integer, unit: .Some("Operatives") }
+            margin: .Some(widget.matrix.Margin { header: "Active", format: .Integer }), empty: .Some(shown.nothing ?? value.body.Empty { label: "No Active Espionage Networks" }), legend: views.shared.legend_at(options)
+            hidden: views.shared.hidden_keys(options).to_vec(), followed: followed_end(ends, options, on.world), axes: .Some(widget.matrix.Axes { rows: "Agency", columns: "Target" }), chosen: views.shared.asked_for(options)
+        }
+        columns, rows: lines
+    }
+    checked_matrix(move matrix)?
+}
+/// A matrix of our own, refused like those of the shared builder.
+priv fn checked_matrix(move matrix: widget.matrix.Matrix) -> widget.matrix.Matrix fails { views.shared.Fault } {
+    matrix.check() catch { refused => fail views.shared.not_built(refused.why) }
+    matrix
+}
+/// The rows of the answer that some cell shows: pairs of two shown countries, and what a shown country does where nobody knows.
+priv fn rows_between(answer: facts.kit.Answer, ends: [SpyEnd]) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for end in ends { if end.slot is .Some(slot) { slots.push(slot) } }
+    slots.sort()
+    [row.to_u32() for row in 0..answer.keys.len() if is_among(slots, answer.keys[row].high) && (answer.keys[row].low == facts.intelligence.UNKNOWN_TARGET || is_among(slots, answer.keys[row].low))]
+}
+/// `slots`: in rising order.
+priv fn is_among(slots: [u32], slot: u64) -> bool {
+    let at = slots.partition_point({ own => own.to_u64() < slot })
+    at < slots.len() && slots[at].to_u64() == slot
+}
+/// The answer with the names of some of its rows. `rows`: which, in rising order.
+priv struct SpyRows { answer: view facts.kit.Answer, rows: Vec<u32>, names: facts.kit.Names }
+priv fn SpyRows.place(pairs: SpyRows, row: u32) -> u64 { pairs.rows.view_of().partition_point({ own => own < row }) }
+/// Why the target of some operatives of a country is not known, if there are such.
+priv fn SpyRows.unknown_why(pairs: SpyRows, slot: u32) -> Option<value.Reason> {
+    let row = pair_row(pairs.answer, slot, facts.intelligence.UNKNOWN_TARGET)?
+    if pairs.names.texts[facts.intelligence.PAIR_NAME][pairs.place(row)] is .Some(name) { if name.reason() is .Some(why) { return .Some(why.to_owned()) } }
+    .Some(value.Reason.of(TARGET_MISSING))
+}
+/// What a country has in others that it is not known to spy on.
+priv fn SpyRows.unlisted(pairs: SpyRows, slot: u32) -> value.Value<value.number.Fixed> { if pairs.unknown_why(slot) is .Some(why) { value.not_recorded(why) } else { .Known(value.number.Fixed.ZERO) } }
+priv fn SpyRows.listed(pairs: SpyRows, row: u32) -> Vec<widget.matrix.CellFact> {
+    if pairs.names.texts[facts.intelligence.PAIR_LISTED][pairs.place(row)] is .Some(names) { [.Text { label: "Names", text: names.clone() }] } else { [] }
+}
+/// The cells of a spy's row that are something else than the rest of it.
+priv fn SpyRows.cells(pairs: SpyRows, ends: [SpyEnd], from: u64, spy: u32) -> Vec<widget.matrix.Cell> {
+    let cells: Vec<widget.matrix.Cell> = []
+    for at in 0..ends.len() {
+        if at == from { continue }
+        let .Some(target) = ends[at].slot else {
+            cells.push(widget.matrix.Cell { at, entry: .Some(.Figure(value.not_recorded(value.Reason.of(UNHELD)))) })
+            continue
+        }
+        let .Some(row) = pair_row(pairs.answer, spy, target.to_u64()) else { continue }
+        cells.push(widget.matrix.Cell { at, entry: .Some(.Figure(pairs.answer.figure(facts.intelligence.PAIR_OPERATIVES, row.to_u64()))), facts: pairs.listed(row) })
+    }
+    cells
+}
+/// The cell for operatives whose target nobody knows: what is counted is a part of what there may be.
+priv fn SpyRows.unknown_cell(pairs: SpyRows, spy: u32, at: u64) -> widget.matrix.Cell {
+    let .Some(row) = pair_row(pairs.answer, spy, facts.intelligence.UNKNOWN_TARGET) else { return widget.matrix.Cell { at, entry: .Some(.Figure(.Known(value.number.Fixed.ZERO))) } }
+    let own = pairs.answer.figure(facts.intelligence.PAIR_OPERATIVES, row.to_u64())
+    let why = pairs.unknown_why(spy) ?? value.Reason.of(TARGET_MISSING)
+    let shown: value.Value<value.number.Fixed> = if own is .Known(count) { value.part(count, why, .Partial) } else { own.clone() }
+    widget.matrix.Cell { at, entry: .Some(.Figure(shown)), facts: pairs.listed(row) }
+}
+/// The end of a spy's row: its operatives and how many it may have, or that it has no agency.
+priv fn put_capacity(mut line: widget.matrix.Row, agencies: Result<view facts.kit.Answer, value.missing.Missing>, slot: u32) {
+    match agencies {
+        .Err(why) => line.margin = .Some(value.not_recorded(value.Reason.of(why.why)))
+        .Ok(answer) => {
+            if own_agency(answer, [slot]) is .Some(row) { if facts.intelligence.is_created(answer, row.to_u64()) {
+                line.margin = .Some(answer.figure(facts.intelligence.AGENCY_ACTIVE, row.to_u64()))
+                line.cap = .Some(answer.figure(facts.intelligence.AGENCY_MOST, row.to_u64()))
+                return
+            } }
+            line.trailing = .Some(value.not_applicable((try value.Reason.label("No Agency")).ok() ?? value.Reason.of("No Agency")))
+        }
+    }
+}

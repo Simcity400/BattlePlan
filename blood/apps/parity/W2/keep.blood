@@ -49,7 +49,13 @@ priv fn choose_something(mut k: Kept, mut d: Dice) -> str {
         1 => { k.table.state.top = if d.below(3) == 0 { .None } else { .Some(1 + d.below(12).to_u32()) }; k.table.state.revision += 1; "how many" }
         2 => { k.table.state.choices = k.table.state.choices.with_column(key, widget.table.ColumnChoice { width: .Some((20 + d.below(300)).to_u16()) }); k.table.state.revision += 1; "width chosen" }
         3 => { k.table.state.choices.bars = .Some(if d.below(2) == 0 { .All } else { .Off }); k.table.state.revision += 1; "bars chosen" }
-        4 => { if k.model.rows.is_empty() { return "" }; k.table.state.open.insert(k.model.rows[d.below(k.model.rows.len())].key.clone(), d.below(2) == 0); k.table.state.revision += 1; "opened" }
+        4 => {
+            let branches = [row.key.clone() for row in k.model.rows if row.info.is_branch]
+            if branches.is_empty() { return "" }
+            k.table.state.open.insert(branches[d.below(branches.len())].clone(), d.below(2) == 0)
+            k.table.state.revision += 1
+            "opened"
+        }
         5 => { k.given.width = 160.0 + d.below(900).to_f32(); "wide" }
         6 => { k.given.height = 90.0 + d.below(600).to_f32(); "high" }
         _ => { k.around.withheld = if k.around.withheld.is_empty() { ["division"] } else { [] }; "withheld" }

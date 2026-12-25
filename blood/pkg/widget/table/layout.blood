@@ -2,8 +2,8 @@
 namespace widget.table
 
 /// A line that is on the sheet or just beyond its edge. `is_held`: a row that is kept in sight, with a rule at `gap` where it
-/// lies over another one. `is_lit`: the band of the pointer lies behind it. `serial`: another number for every other drawing. `row` and
-/// `nexts` are what it was drawn from.
+/// lies over another one. `is_lit`: the band of the pointer lies behind it. `serial`: another number for every other drawing, `said` for
+/// every other one of what is told of it. `row` and `nexts` are what it was drawn from.
 pub struct Placed {
     pub line: u64
     pub pane: u64
@@ -22,6 +22,7 @@ pub struct Placed {
     pub nexts: Vec<Option<Cell>>
     pub drawing: LineDrawing
     pub serial: u64
+    pub said: u64
 }
 /// The keys of what a line is drawn in, made once: the cues of its rank, its marks, its nodes, whose key holds `index`, the number of the
 /// line among all that can be walked to, and its rank, which stays where it is while rows change places.

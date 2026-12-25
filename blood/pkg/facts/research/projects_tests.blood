@@ -1,0 +1,106 @@
+namespace facts.research
+
+/// A project of country 7: its definition, its programme, whether it was begun, where its state stands, whether it is open, the percent done.
+priv fn project(local: u64, kind: i64, program: i64, offset: u32, open: i64, done: i64) -> (record.file.Key, Vec<facts.kit.Made>) {
+    let started: i64 = if program == 0 { 0 } else { 1 }
+    (facts.kit.key(0, (7 << 32) | local), [.Number(kind), .Number(program), .Number(started), .Number(offset.to_i64()), .Number(open), .Number(done)])
+}
+priv fn projects_table(stand: facts.kit.Stand, rows: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.TableAt { facts.kit.made_table([PROJECT_KIND, PROJECT_PROGRAM, PROJECT_STARTED, PROJECT_PHASE, PROJECT_OPEN, PROJECT_DONE], stand, rows) }
+/// Programme 5, which is what a reference of this kind says.
+priv const PROGRAMME: i64 = (5 << 32) | 83
+priv fn project_run(hours: [(i32, facts.kit.TableAt, i64)], through: i32) -> ProjectsFound {
+    let sweep = ProjectSweep.new()
+    let first: Vec<facts.kit.TableAt> = [facts.intelligence.two_countries(), facts.intelligence.links([(7, 1)]), facts.intelligence.readings([(facts.kit.PROJECTS, 7, hours[0].2)]), hours[0].1.clone()]
+    let past = facts.sweep.Past.starting_for(sweep, first)
+    for own in hours { facts.intelligence.step(mut sweep, mut past, own.0, hours[0].0, [first[0].clone(), first[1].clone(), facts.intelligence.readings([(facts.kit.PROJECTS, 7, own.2)]), own.1.clone()]) }
+    sweep.end(through)
+    sweep.found()
+}
+
+test "a project in work has a span for itself and one for each reading" {
+    let found = project_run([
+        (100, projects_table(.Complete, [project(4, 31, PROGRAMME, OFFSET_ACTIVE, 1, 10), project(6, 32, PROGRAMME, OFFSET_COMPLETED, 0, 100)]), 100)
+        (124, projects_table(.Complete, [project(4, 31, PROGRAMME, OFFSET_ACTIVE, 1, 20), project(6, 32, PROGRAMME, OFFSET_COMPLETED, 0, 100)]), 124)
+        (148, projects_table(.Complete, [project(4, 31, PROGRAMME, OFFSET_PAUSED, 1, 20), project(6, 32, PROGRAMME, OFFSET_COMPLETED, 0, 100)]), 148)
+        (172, projects_table(.Complete, [project(4, 31, PROGRAMME, OFFSET_COMPLETED, 0, 100), project(6, 32, PROGRAMME, OFFSET_COMPLETED, 0, 100)]), 172)
+    ], 200)
+    assert facts.sweep.Lasting.is_sound(found, 100, 200)
+    let own: Vec<facts.kit.FoundSpan> = [span for span in found.spans.spans if !is_project_reading(span.key)]
+    assert own == [facts.kit.FoundSpan { first: 100, last: 171, key: (7 << 32) | 4, lane: (1 << 32) | 4, id: 31, began: false }]
+    let read: Vec<(i32, i32, bool)> = [(span.first, span.last, span.began) for span in found.spans.spans if is_project_reading(span.key)]
+    assert read == [(100, 123, false), (124, 147, true), (148, 171, true)]
+    let told: Vec<Option<ProjectReading>> = [ProjectReading.of(span.id) for span in found.spans.spans if is_project_reading(span.key)]
+    assert told == [Option<ProjectReading>.Some(ProjectReading { progress: 10, paused: false }), .Some(ProjectReading { progress: 20, paused: false }), .Some(ProjectReading { progress: 20, paused: true })]
+    // The one that was over at the start was seen to end by nobody.
+    assert found.completed_before == [FoundProject { owner: 7, local: 6 }] && found.definitions == [FoundDefinition { id: 31, hour: 100 }, FoundDefinition { id: 32, hour: 100 }]
+}
+
+test "a project whose reading lies ahead waits for that hour" {
+    let sweep = ProjectSweep.new()
+    let tables: Vec<facts.kit.TableAt> = [facts.intelligence.two_countries(), facts.intelligence.links([(7, 1)]), facts.intelligence.readings([(facts.kit.PROJECTS, 7, 105)]), projects_table(.Complete, [project(4, 31, PROGRAMME, OFFSET_ACTIVE, 1, 10)])]
+    let past = facts.sweep.Past.starting_for(sweep, tables)
+    facts.intelligence.step(mut sweep, mut past, 100, 100, tables)
+    assert sweep.wake() == 105
+    facts.intelligence.step(mut sweep, mut past, 105, 100, tables)
+    sweep.end(200)
+    let found = sweep.found()
+    assert sweep.wake() == std.i32.MAX && found.spans.spans.len() == 2 && found.spans.spans.all({ span => span.first == 105 && span.began })
+}
+
+test "how a project stands follows from where the game keeps its state" {
+    let running = ProjectState { offset: OFFSET_ACTIVE, is_started: true, program: 9, is_open: true, prototype: 130 }
+    assert running.phase() == .Running && running.progress() == 100 && running.is_visible() && ProjectState { program: 0, ..running }.phase() == .Cancelled && !ProjectState { is_started: false, ..running }.is_visible()
+    assert ProjectState { offset: OFFSET_PAUSED, ..running }.phase() == .Paused && ProjectState { offset: OFFSET_CANCELLED, is_started: false, ..running }.is_visible()
+    let done = ProjectState { offset: OFFSET_COMPLETED, is_open: false, prototype: -3, ..running }
+    assert done.phase() == .Completed && done.progress() == 100 && ProjectState { is_open: true, ..done }.phase() == .Unknown && ProjectState { is_open: true, ..done }.progress() == 0
+    assert ProjectPhase.Paused.word() == "Paused" && ProjectReading.of(0) is .None && ProjectReading.of(ProjectReading { progress: 0, paused: true }.id()) == .Some(ProjectReading { progress: 0, paused: true })
+}
+
+/// Germany's projects at hour 300: one in work with a scientist, one completed on day 250, one completed before the recording, and one that
+/// nobody began. `history`: when the history was read.
+priv fn project_tables(history: i64) -> facts.kit.Tables {
+    let marker = game.values.fixed_tokens.FixedToken.Unselected
+    let ends = facts.kit.made_table([HISTORY_REWARD, HISTORY_OPTION, HISTORY_DATE], .Complete, [
+        (facts.kit.key(7, 5 << 32), [.Number(11), .Number(12), .Number(290)]), (facts.kit.key(7, (5 << 32) | 1), [.Number(marker.id().to_i64()), .Number(marker.id().to_i64()), .Number(250)])
+    ])
+    let made: Vec<facts.kit.TableAt> = [
+        facts.intelligence.two_countries(), facts.intelligence.links([(7, 1), (9, 3)]), facts.intelligence.readings([(facts.kit.PROJECTS, 7, 290), (facts.kit.PROJECT_HISTORY, 7, history)])
+        projects_table(.Complete, [project(4, 31, PROGRAMME, OFFSET_ACTIVE, 1, 10), project(5, 32, PROGRAMME, OFFSET_COMPLETED, 0, 100), project(6, 98, 1, OFFSET_COMPLETED, 0, 100), project(7, 31, 0, OFFSET_ACTIVE, 1, 0)])
+        ends, facts.intelligence.made_words([(31, "sp_bomb"), (32, "no_such"), (marker.id(), marker.label())])
+        facts.kit.made_table([PROGRAM_SCIENTIST], .Complete, [(facts.kit.key(0, 5), [.Number((44 << 32) | 73)])])
+        facts.kit.made_table([CHARACTER_NAME, CHARACTER_SCRIPT], .Complete, [(facts.kit.key(0, 44), [facts.kit.text("Heisenberg"), .Number(0)])])
+    ]
+    facts.intelligence.tables_with(300, [project_reads(), PROJECT_NAME_READS.to_vec()], move made)
+}
+priv const BEFORE: ProjectsFound = ProjectsFound { spans: facts.kit.SpanRows { spans: [], dark: [], reasons: [] }, completed_before: [FoundProject { owner: 7, local: 6 }], definitions: [FoundDefinition { id: 31, hour: 100 }, FoundDefinition { id: 32, hour: 310 }] }
+
+test "projects show how far they are, who leads them and when they ended" {
+    let tables = project_tables(290)
+    let desk = facts.intelligence.desk_for(tables, 300)
+    let answer = projects(tables, desk, facts.intelligence.at(300), BEFORE, .All)
+    // France's projects were not read: its one row comes first. What nobody began is not shown.
+    assert [project_key(desk.holding(), key) for key in answer.keys] == ["FRA#3", "GER#1/p/7/4", "GER#1/p/7/5", "GER#1/p/7/6"] && answer.keys[1] == project_row(1, 7, 4)
+    assert [project_phase(answer, row) for row in 0u64..3] == [Option<ProjectPhase>.None, .Some(.Running), .Some(.Completed)]
+    assert [facts.intelligence.said(answer, column, 1) for column in PROJECT_OWNER..=PROJECT_COMPLETED] == ["7", "4", "31", "10", ""]
+    assert facts.intelligence.said(answer, PROJECT_COMPLETED, 2) == "250" && facts.intelligence.said(answer, PROJECT_COMPLETED, 3) == ALREADY_COMPLETE && facts.intelligence.said(answer, PROJECT_OWNER, 0) == ""
+    // A history that is read later says nothing yet, and the answer ends when it is.
+    let early = projects(project_tables(305), desk, facts.intelligence.at(300), BEFORE, .All)
+    assert facts.intelligence.said(early, PROJECT_COMPLETED, 2) == COMPLETION_DATE_MISSING && early.held.holds(304) && !early.held.holds(305)
+    provide { facts.intelligence.Game(60) } {
+        let names = project_names(tables, answer, [0, 1, 2, 3])
+        assert [facts.intelligence.told(name) for name in names.texts[PROJECT_STATE]] == [PROJECTS_NOT_READ, "Running", "Completed", "Completed"]
+        assert [facts.intelligence.told(name) for name in names.texts[PROJECT_NAME]] == ["", "The sp_bomb", "~The no_such", PROJECT_UNNAMED]
+        assert [facts.intelligence.told(name) for name in names.texts[PROJECT_SCIENTIST]] == ["", "The Heisenberg", "The Heisenberg", UNKNOWN_PROGRAM_REF] && facts.intelligence.told(names.texts[PROJECT_SPECIALIZATION][1]) == "The nuclear"
+        assert names.arts[0][1] is .Some(art) && art.handle == "sprite/1/0/GFX_sp_bomb" && names.arts[1][1] is .None
+    }
+}
+
+test "the definitions of projects gather as the run sees them" {
+    let tables = project_tables(290)
+    let answer = project_definitions(tables, facts.intelligence.at(300), BEFORE)
+    assert [numbered_key(key) for key in answer.keys] == ["#31"] && answer.held.holds(309) && !answer.held.holds(310) && answer.missing is .None
+    provide { facts.intelligence.Game(60) } {
+        let names = project_definition_names(answer, [0])
+        assert [facts.intelligence.told(names.texts[text][0]) for text in 0u64..2] == ["The sp_bomb", "The nuclear"] && names.paints[0][0] == .Some(.Series(1))
+    }
+}

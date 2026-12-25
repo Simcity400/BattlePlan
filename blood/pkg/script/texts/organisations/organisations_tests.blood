@@ -1,0 +1,10 @@
+namespace script.texts.organisations
+
+// No recording at hand has a country that changes what a policy costs.
+test "what a policy costs: the organisation's share and the country's are added up, and halves are rounded away from zero" {
+    let cost = PolicyCost { local: -10_000, country: -15_000 }
+    let quotes: Vec<i32> = [cost.quote(base) for base in [0i32, 1, 50, 100, -50]]
+    assert quotes == [0i32, 1, 38, 75, -38]
+    assert PolicyCost { local: -60_000, country: -40_000 }.quote(100) == 0
+    assert shows_cost(1, false) && !shows_cost(1, true) && !shows_cost(0, false)
+}

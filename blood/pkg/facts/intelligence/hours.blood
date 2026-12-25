@@ -1,0 +1,53 @@
+/// Hours that nobody can tell of, and how long an answer holds that rests on a finding: what the findings of this family share.
+namespace facts.intelligence
+
+/// From this hour on nobody can tell, for the reason at a place, or everybody can again. Said for each hour that a sweep is called for.
+pub fn tell_dark(mut dark: Vec<facts.kit.DarkHours>, hour: i32, why: Option<u32>) {
+    let count = dark.len()
+    let open: Option<u32> = if count > 0 && dark[count - 1].last == std.i32.MAX { .Some(dark[count - 1].why) } else { .None }
+    if open == why { return }
+    facts.sweep.close(mut dark, hour)
+    if why is .Some(place) { dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: place }) }
+}
+/// Why an hour cannot be told: the place of the reason, or nothing.
+pub fn dark_at(dark: [facts.kit.DarkHours], hour: i32) -> Option<u32> {
+    let at = dark.partition_point({ hours => hours.last < hour })
+    if at < dark.len() && dark[at].first <= hour { .Some(dark[at].why) } else { .None }
+}
+/// The first hour from this one on that can be told.
+pub fn lit_from(dark: [facts.kit.DarkHours], from: i32) -> i32 {
+    let hour = from
+    for hours in dark { if hours.first <= hour && hour <= hours.last { hour = hours.last.saturating_add(1) } }
+    hour
+}
+/// The next hour after this one from which on an hour can be told or not, or the largest number there is.
+pub fn next_turn(dark: [facts.kit.DarkHours], hour: i32) -> i32 {
+    let at = dark.partition_point({ hours => hours.last < hour })
+    if at == dark.len() { std.i32.MAX } else if dark[at].first > hour { dark[at].first } else { dark[at].last.saturating_add(1) }
+}
+/// Something is another from `edge` on, so what is said of `hour` holds no further than there.
+pub fn cut_at(mut held: record.hour.Held, hour: i32, edge: i32) { if edge <= hour { held.from = std.num.max(held.from, edge) } else { held.until = std.num.min(held.until, edge) } }
+pub fn cut_by_dark(mut held: record.hour.Held, dark: [facts.kit.DarkHours], hour: i32) {
+    for hours in dark {
+        cut_at(mut held, hour, hours.first)
+        cut_at(mut held, hour, hours.last.saturating_add(1))
+    }
+}
+/// A reason that a sweep wrote down, as the hour's own refusal says it.
+pub fn missing_of(why: str) -> value.missing.Missing { if why.ends_with(value.missing.AT_HOUR_IN_PART) { value.missing.Missing.part(why) } else { value.missing.Missing.whole(why) } }
+
+/// Since when something is so. `late`: no later than this hour.
+@derive(Copy, Eq)
+pub struct Since { pub hour: i32, pub late: bool }
+/// The hour, or that it was no later.
+fn since_figure(since: Since, late: str) -> facts.kit.Figure { if since.late { .Incomplete { units: since.hour.to_i64(), remark: .Partial, why: late.clone() } } else { .Known(since.hour.to_i64()) } }
+/// What a line brings into a run for something that is worked out from hour to hour: whether the hour before the run's first was told.
+@derive(Copy, Eq)
+pub enum Before {
+    /// The run is the first of the line: what is there at its start is told as of then.
+    Nothing
+    /// The hour before was told.
+    Told
+    /// It was not: what is new at the start may have come earlier.
+    Untold
+}

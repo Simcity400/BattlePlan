@@ -1,0 +1,273 @@
+/// Bars about the sea: losses by country, who rules the sea regions, and minefields.
+namespace views.naval
+
+const LOSSES_ABSENT: str = "Naval losses were not recorded for this country at this hour"
+
+/// `naval-losses/lines`. In a frame: nothing until a count moves; else what `views.shared.chart_of` does.
+fn losses_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let chosen = LossChoice.of(options)
+    let look = views.shared.ChartLook { measure: chosen.measure(), format: .Integer, scale: .Decimal(0), absent: LOSSES_ABSENT.clone(), steps: true }
+    let part = (facts.naval.losses_line(0, chosen.side, chosen.kind)).to_u32()
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Part(part) }, 0, [], mut work)?
+}
+/// `naval-losses/race`. In a frame: nothing until a count moves; else a bar for each country.
+fn losses_race(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let chosen = LossChoice.of(options)
+    let spec = widget.bars.Spec { form: .Race, label: chosen.measure(), unit: .Some(chosen.unit()), ranks: true }
+    let ask = widget.bars.Ask { summed: .Some(.Integer) }
+    views.shared.by_countries(options, on.world, mut spec, mut ask)
+    let is_split = chosen.kind == .Both && options.toggle(views.shared.SPLIT)
+    let parts: views.shared.BarParts = if is_split { .Family(if chosen.side == .SunkBy { "sunk:" } else { "lost:" }) } else { .Without }
+    views.shared.bars_of(on, options, spec, ask, 0, views.shared.BarColumns { figure: .Some(facts.naval.losses_part(chosen.side, chosen.kind)), parts }, mut work)?
+}
+/// `naval-losses/mix`. The same with the classes of the ships.
+fn losses_mix(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let chosen = LossChoice.of(options)
+    let (figure, parts): (u64, str) = match chosen.kind {
+        .Ships => (facts.naval.CLASSES_SHIPS, "part:ship:")
+        // The key of the only part is a letter longer.
+        .Convoys => (facts.naval.CLASSES_CONVOYS, "part:convoy")
+        .Both => (facts.naval.CLASSES_BOTH, "part:")
+    }
+    let spec = widget.bars.Spec { form: .Shares, label: chosen.measure(), unit: .Some(chosen.unit()) }
+    let ask = widget.bars.Ask { summed: .Some(.Integer) }
+    views.shared.by_countries_mixed(options, on.world, mut spec, mut ask)
+    views.shared.bars_of(on, options, spec, ask, 0, views.shared.BarColumns { figure: .Some(figure), parts: .Family(parts) }, mut work)?
+}
+
+/// The regions that somebody picked come first, in the order of the choice, and those that have no bar get one from `quiet`. Of the others
+/// `top` stay.
+fn picked_first<T: Clone>(bars: [T], picked: [u32], top: Option<u32>, area_of: T -> u32, quiet: u32 -> T) -> Vec<T> {
+    let out: Vec<T> = []
+    for area in picked {
+        let place: Option<u64> = .None
+        for at in 0..bars.len() { if area_of(bars[at]) == area { place = .Some(at); break } }
+        out.push(if place is .Some(at) { bars[at].clone() } else { quiet(area) })
+    }
+    let left: u64 = if top is .Some(count) { count.to_u64() } else { std.u64.MAX }
+    for bar in bars {
+        if left == 0 { break }
+        let own = area_of(bar)
+        if picked.find_index({ area => area == own }) is .Some(_) { continue }
+        out.push(bar.clone())
+        left -= 1
+    }
+    out
+}
+priv fn bars_made(hour: i32, move spec: widget.bars.Spec, move rows: Vec<widget.bars.BarRow>) -> widget.bars.Bars fails { views.shared.Fault } { widget.bars.Bars.of(hour, spec, rows, .None) catch { refused => fail views.shared.not_built(refused.why) } }
+
+const SUPREMACY_UNREAD: str = "Naval region control's operands were not recorded at this hour"
+const SHARE_UNREAD: str = "Naval region share operands were not recorded at this hour"
+priv const REGION_UNSCORED: str = "A region's naval scores are not recorded at this hour."
+priv const NEGATIVE_SCORE: str = game.values.naval_supremacy.NEGATIVE_SCORE
+priv const SHIPS_UNREAD: str = "Ships not recorded"
+priv const NO_ACTIVITY: str = "No activity"
+
+/// A sea region's bar on its way. `activity`: both scores together, by which the regions stand, or nothing where they are not known.
+struct SeaBar { area: u32, name: value.Value<value.Text>, activity: Option<i64>, whole: value.Value<value.number.Fixed>, friendly: value.Value<value.number.Fixed>, enemy: value.Value<value.number.Fixed>, ships: value.Value<value.Text>, control: value.Value<value.Text> }
+/// One where nobody is.
+fn quiet_sea(area: u32, name: value.Value<value.Text>, ships: value.Value<value.Text>) -> SeaBar {
+    let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    SeaBar { area, name: name.clone(), activity: .None, whole: nothing.clone(), friendly: nothing.clone(), enemy: nothing, ships: ships.clone(), control: known_words(NO_ACTIVITY) }
+}
+/// The whole and both sides of it, in percent, or the same reason for all three.
+fn share_sides(share: value.Value<value.number.Fixed>, otherwise: str) -> [value.Value<value.number.Fixed>; 3] {
+    let hundred = value.number.Fixed.integer(100)
+    if share.figure() is .Some(own) && !own.is_negative() && own <= hundred {
+        if (try hundred.checked_sub(own)) is .Ok(rest) { return [.Known(hundred), .Known(own), .Known(rest)] }
+    }
+    let why: value.Value<value.number.Fixed> = value.not_recorded(if share.reason() is .Some(own) { own.to_owned() } else { value.Reason.of(otherwise) })
+    [why.clone(), why.clone(), why]
+}
+/// `12 / 4`, or one side's ships with the reason why the other's are not known.
+fn ships_words(own: value.Value<value.number.Fixed>, enemy: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    let (ours, theirs) = (own.figure(), enemy.figure())
+    if ours is .Some(a) && theirs is .Some(b) { return known_words("$a / $b") }
+    if ours is .Some(a) { return in_part("$a Own", enemy, "The enemy's ships here were not recorded") }
+    if theirs is .Some(b) { return in_part("$b Enemy", own, "This side's own ships here were not recorded") }
+    if own.reason() is .Some(why) { return value.not_recorded(why) }
+    value.not_recorded(if enemy.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(SHIPS_UNREAD) })
+}
+priv fn in_part(text: str, unread: value.Value<value.number.Fixed>, otherwise: str) -> value.Value<value.Text> {
+    let reason = if unread.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(otherwise) }
+    if (try value.Text.of(text)) is .Ok(held) { .Part { value: held, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+/// Who controls a region, in words.
+fn control_words(answer: facts.kit.Answer, row: u64) -> value.Value<value.Text> {
+    let told = views.shared.figure_at(answer, facts.naval.SUPREMACY_CONTROL, row, SUPREMACY_UNREAD)
+    if told is .Known(_) {
+        let state = answer.figures[facts.naval.SUPREMACY_CONTROL].units[row]
+        if state >= 0 && state <= 2 { return known_words(match state { 1 => "Friendly control", 2 => "Enemy control", _ => "Contested" }) }
+    }
+    value.not_recorded(if told.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(SUPREMACY_UNREAD) })
+}
+/// The bar of a row, or nothing for a region in which nobody is, unless somebody picked it.
+fn sea_bar(answer: facts.kit.Answer, row: u64, name: value.Value<value.Text>, is_picked: bool) -> Option<SeaBar> {
+    let area = answer.keys[row].low.to_u32()
+    let ships = ships_words(views.shared.figure_at(answer, facts.naval.SUPREMACY_OWN_SHIPS, row, SHIPS_UNREAD), views.shared.figure_at(answer, facts.naval.SUPREMACY_ENEMY_SHIPS, row, SHIPS_UNREAD))
+    let share = views.shared.figure_at(answer, facts.naval.SUPREMACY_SHARE, row, SHARE_UNREAD)
+    let bar = SeaBar { control: control_words(answer, row), ..quiet_sea(area, name, ships) }
+    let (friendly, enemy) = (score_at(answer, facts.naval.SUPREMACY_FRIENDLY, row), score_at(answer, facts.naval.SUPREMACY_ENEMY, row))
+    let otherwise = SHARE_UNREAD
+    if friendly is .Some(ours) && enemy is .Some(theirs) {
+        if game.values.naval_supremacy.is_idle(ours, theirs) { return if is_picked { .Some(quiet_sea(area, name, ships)) } else { .None } }
+        if ours < 0 || theirs < 0 { otherwise = NEGATIVE_SCORE } else { bar.activity = (try ours.checked_add(theirs)).ok() }
+    } else if share.reason() is .None {
+        let unread = views.shared.figure_at(answer, if friendly is .None { facts.naval.SUPREMACY_FRIENDLY } else { facts.naval.SUPREMACY_ENEMY }, row, SUPREMACY_UNREAD)
+        share = unread
+    } else { share = value.not_recorded(if share.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(SUPREMACY_UNREAD) }) }
+    let sides = share_sides(share, otherwise)
+    .Some(SeaBar { whole: sides[0].clone(), friendly: sides[1].clone(), enemy: sides[2].clone(), ..bar })
+}
+priv fn score_at(answer: facts.kit.Answer, figure: u64, row: u64) -> Option<i64> { if answer.figures[figure].said[row] == 0 { .Some(answer.figures[figure].units[row]) } else { .None } }
+
+/// `naval-supremacy/shares`. In a frame: nothing until a score or a ship on a mission moves; else a bar for each region of the country, and names
+/// for those that were never named.
+fn supremacy_shares(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(0)?
+    work.has_countries(on)
+    let slot = views.shared.chosen_slot(options, on.world)?
+    // Where the country has no row of its own the one of every viewer counts.
+    let rows: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    {
+        let answer = work.answer(0)?
+        for viewer in [facts.naval.EVERY_VIEWER, slot] { for at in 0..answer.keys.len() { if answer.keys[at].high == viewer.to_u64() { let _ = rows.insert(answer.keys[at].low.to_u32(), at.to_u32()) } } }
+    }
+    let shown: Vec<u32> = []
+    rows.for_each { _, at => shown.push(at) }
+    let names = views.shared.Work.names(on, mut work, 0, shown)?
+    let answer = work.answer(0)?
+    let picked = views.shared.picked_areas(options)
+    let bars: Vec<SeaBar> = []
+    for at in 0..shown.len() {
+        let row = shown[at].to_u64()
+        let area = answer.keys[row].low.to_u32()
+        let name = if names.texts[0][at] is .Some(own) { own.clone() } else { facts.naval.unnamed_region(area, "This recording does not hold this region's name") }
+        if sea_bar(answer, row, name, picked.contains(area)) is .Some(bar) { bars.push(bar) }
+    }
+    let is_unscored = bars.any({ bar => bar.activity is .None && !(bar.whole is .Known(own) && own.is_zero()) })
+    bars.sort_by { a, b => std.Ord.cmp(a.activity is .None, b.activity is .None).then((b.activity ?? 0).cmp(a.activity ?? 0)).then(a.area.cmp(b.area)) }
+    let quiet: Map<u32, value.Value<value.Text>> = Map.new()
+    for area in picked { quiet.insert(area, facts.naval.region_name(area, facts.naval.NOT_A_REGION)) }
+    let unread: value.Value<value.Text> = value.not_recorded(value.Reason.of(facts.naval.NO_SUPREMACY))
+    let ordered = picked_first(bars, picked, options.count(views.shared.TOP), { bar => bar.area }, { area => quiet_sea(area, quiet.get_cloned(area) ?? unread, unread) })
+    let viewer: str = if on.world.who(slot).name.measured() is .Some(name) { name.text().to_owned() } else if options.country(views.shared.COUNTRY) is .Some(tag) { tag.to_owned() } else { "" }
+    let spec = widget.bars.Spec {
+        form: .Shares, label: "Dominance Share", format: .Number(value.format.NumberFormat { decimals: value.format.DEFAULT_PERCENT_DECIMALS, fixed: true, percent: .Points }), unit: .Some("Naval Dominance"), readout_header: .Some("Own / Enemy")
+        status_label: "Control", empty: .Some(value.body.Empty { label: "No Active Sea Regions" }), legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec()
+        parts: [
+            widget.bars.BarPart { key: "${widget.bars.PART}friendly", label: "$viewer And Friends", paint: .Some(.Series(0)) }
+            widget.bars.BarPart { key: "${widget.bars.PART}enemy", label: "Enemies Of $viewer", paint: .Some(.Series(1)) }
+        ]
+    }
+    if is_unscored { spec.unranked = .Some(REGION_UNSCORED) }
+    let out: Vec<widget.bars.BarRow> = []
+    for bar in ordered {
+        out.push(widget.bars.BarRow {
+            key: value.RowKey.of("${bar.area}"), name: bar.name.clone(), figure: .Some(bar.whole.clone()), parts: [.Some(bar.friendly.clone()), .Some(bar.enemy.clone())], readout: .Some(bar.ships.clone()), status: .Some(bar.control.clone())
+        })
+    }
+    bars_made(on.hour(), spec, out)?
+}
+
+const MINES_UNREAD: str = "Mine total was not recorded for this sea region"
+const OWNER_UNREAD: str = "Owner mine count was not recorded for this sea region"
+const TOTAL_TOO_LARGE: str = "Recorded mine count overflows Fixed"
+priv const SOME_UNREAD: str = "One or more sea regions have unrecorded mine totals at this hour."
+/// The mines of a region. `sort_name`: its name as it is put in order.
+struct MineBar { area: u32, name: value.Value<value.Text>, whole: value.Value<value.number.Fixed>, parts: Vec<Option<value.Value<value.number.Fixed>>> }
+/// The mines that some countries laid in a region: their sum, or the first reason why it is not known. Nothing where none of them laid any.
+fn chosen_mines(parts: [value.Value<value.number.Fixed>]) -> Option<value.Value<value.number.Fixed>> {
+    let (sum, why): (value.number.Fixed, Option<value.Reason>) = (value.number.Fixed.ZERO, .None)
+    let has_any = false
+    for own in parts {
+        let .Some(x) = own.figure() else {
+            has_any = true
+            if why is .None { why = .Some(if own.reason() is .Some(reason) { reason.to_owned() } else { value.Reason.of(OWNER_UNREAD) }) }
+            continue
+        }
+        if !x.is_zero() { has_any = true }
+        let added = try sum.checked_add(x)
+        match added {
+            .Ok(next) => sum = next
+            .Err(_) => if why is .None { why = .Some(value.Reason.of(TOTAL_TOO_LARGE)) }
+        }
+    }
+    if !has_any { return .None }
+    .Some(if why is .Some(reason) { value.not_recorded(reason) } else { .Known(sum) })
+}
+/// `1 mine`, `12.5 mines`.
+fn mines_words(whole: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    let .Some(x) = whole.figure() else { return value.not_recorded(if whole.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(MINES_UNREAD) }) }
+    known_words(if x == value.number.Fixed.integer(1) { "1 mine" } else { "$x mines" })
+}
+/// `minefields/default`. In a frame: nothing until a field changes, which most hours do not. Else a bar for each region with mines.
+fn minefields(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let count = work.answer(0)?.keys.len()
+    if on.world.refused() is .Some(why) { fail views.shared.refused_for(why) }
+    work.has_countries(on)
+    let wanted: Vec<u32> = [row.to_u32() for row in 0..count]
+    let names = views.shared.Work.names(on, mut work, 0, wanted)?
+    let answer = work.answer(0)?
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let slots: Vec<u32> = []
+    for tag in chosen { slots.append_copy(on.world.slots(tag)) }
+    // The columns of the shown countries, each with its colour and name.
+    let (figures, parts): (Vec<u64>, Vec<widget.bars.BarPart>) = ([], [])
+    for part in answer.parts {
+        let .Number(number) = part.id else { continue }
+        let slot = number.to_u32()
+        if !chosen.is_empty() && !slots.contains(slot) { continue }
+        let who = on.world.who(slot)
+        let label: str = if who.name.measured() is .Some(name) { name.text().to_owned() } else { "#$slot" }
+        parts.push(widget.bars.BarPart { key: "${widget.bars.PART}$slot", label, paint: .Some(views.shared.data_paint(who.paint) ?? .Series((figures.len() % 256).to_u8())) })
+        figures.push(part.figures)
+    }
+    let bars: Vec<MineBar> = []
+    for row in 0..answer.keys.len() {
+        let own: Vec<value.Value<value.number.Fixed>> = [views.shared.figure_at(answer, figure, row, OWNER_UNREAD) for figure in figures]
+        let whole = views.shared.figure_at(answer, facts.naval.MINES_TOTAL, row, MINES_UNREAD)
+        if !chosen.is_empty() { if chosen_mines(own) is .Some(sum) { whole = sum } else { continue } }
+        let area = answer.keys[row].low.to_u32()
+        bars.push(MineBar { area, name: if names.texts[0][row] is .Some(name) { name.clone() } else { facts.naval.unnamed_region(area, "This recording does not hold this region's name") }, whole, parts: [.Some(figure.clone()) for figure in own] })
+    }
+    let is_by_name = options.choice(views.shared.ORDER) == BY_NAME
+    if is_by_name { bars.sort_by_key { bar => sort_name(bar) } }
+    let picked = views.shared.picked_areas(options)
+    let quiet: Map<u32, value.Value<value.Text>> = Map.new()
+    for area in picked { quiet.insert(area, facts.naval.region_name(area, facts.naval.NOT_A_SEA_REGION)) }
+    let none: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    let ordered = picked_first(bars, picked, .None, { bar => bar.area }, { area => MineBar { area, name: quiet.get_cloned(area) ?? known_words("Region $area"), whole: none.clone(), parts: [.Some(none.clone()) for _ in figures] } })
+    let spec = widget.bars.Spec { form: .Shares, label: "Mines", format: .Number(value.format.NumberFormat { decimals: 1 }), unit: .Some("Mines"), parts, legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec() }
+    if ordered.is_empty() { spec.empty = .Some(value.body.Empty { label: "No Minefields" }) }
+    let made = bars_made(on.hour(), spec, [widget.bars.BarRow { key: value.RowKey.of("${bar.area}"), name: bar.name.clone(), figure: .Some(bar.whole.clone()), parts: bar.parts.clone() } for bar in ordered])?
+    // The words and the order follow from what is left without the hidden countries.
+    let is_unread = false
+    for row in mut made.rows {
+        let whole = row.figure.clone() ?? value.not_recorded(value.Reason.of(MINES_UNREAD))
+        if whole.figure() is .None { is_unread = true }
+        row.readout = .Some(mines_words(whole))
+    }
+    if is_by_name { return made }
+    if is_unread { made.spec.unranked = .Some(SOME_UNREAD) }
+    let pins: Vec<str> = ["$area" for area in picked]
+    made.rows.sort_by { a, b => std.Ord.cmp(pin_place(pins, a.key.text), pin_place(pins, b.key.text)).then(most_first(a, b)) }
+    made
+}
+/// The place of a region among those that somebody picked; the others stand behind them.
+priv fn pin_place(pins: [str], key: str) -> u64 { pins.find_index({ pin => pin == key }) ?? pins.len() }
+priv fn sort_name(bar: MineBar) -> (str, str, u32) {
+    let name: str = if bar.name.measured() is .Some(text) { text.text().to_owned() } else { "Region ${bar.area}" }
+    (game.text.lower(name), name, bar.area)
+}
+/// The one with more mines, then the one whose region has the lower number. Those that nobody knows come last.
+priv fn most_first(a: widget.bars.BarRow, b: widget.bars.BarRow) -> Ordering {
+    let (ours, theirs) = (total_of(a), total_of(b))
+    let by_total: Ordering = if ours is .Some(x) && theirs is .Some(y) { y.cmp(x) } else { std.Ord.cmp(ours is .None, theirs is .None) }
+    by_total.then(std.Ord.cmp(area_of_key(a), area_of_key(b)))
+}
+priv fn total_of(bar: widget.bars.BarRow) -> Option<value.number.Fixed> { if bar.figure is .Some(own) { own.figure() } else { .None } }
+priv fn area_of_key(bar: widget.bars.BarRow) -> u64 {
+    let number: Option<u64> = try std.num.parse_u64(bar.key.text)
+    number ?? std.u64.MAX
+}

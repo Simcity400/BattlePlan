@@ -1,0 +1,94 @@
+/// The world as a whole of countries, each of its regions: as bars, a ring and a mosaic.
+namespace views.world
+
+priv const NO_WORLD: str = "Territory for the whole world was not recorded at this hour"
+priv const REST_KEY: str = "~rest"
+priv const REST_NAME: str = "Rest Of The World"
+priv const UNHELD_KEY: str = "unheld"
+priv const UNHELD_NAME: str = "Held By No Country"
+
+/// A country's part on its way. `exact`: what it has, where that is known whole. `at`: its place in the dataset.
+struct LandPart { key: str, exact: Option<value.number.Fixed>, at: u64 }
+/// Which parts are shown, in their order. `rest`: what the others have, under a key and a name of its own.
+@derive(Eq)
+struct LandShown { order: Vec<u64>, rest: Option<(str, str, value.number.Fixed)> }
+/// Whether a part is that of one of these tags: `GER#1` is `GER`'s and `GER#1`'s.
+fn is_of(key: str, tags: [str]) -> bool { tags.any({ tag => key == tag || key.starts_with("$tag#") }) }
+/// The largest countries first, as many as are asked for and the followed one, then the rest of the world. With chosen countries, or without a
+/// limit, all of them, those that are not known last. `chosen`: the tags whose parts these are, or none for all.
+///
+/// Fails when a sum does not fit.
+fn land_shown(parts: [LandPart], whole: Option<value.number.Fixed>, top: Option<u32>, followed: Option<str>, has_chosen: bool) -> LandShown fails { std.Overflow } {
+    let known: Vec<u64> = []
+    let unread: Vec<u64> = []
+    for at in 0..parts.len() { if parts[at].exact is .Some(own) { if !own.is_zero() { known.push(at) } } else { unread.push(at) } }
+    known.sort_by({ a, b => std.Ord.cmp(parts[b].exact ?? value.number.Fixed.ZERO, parts[a].exact ?? value.number.Fixed.ZERO).then(parts[a].at.cmp(parts[b].at)) })
+    let out = LandShown { order: [], rest: .None }
+    let sum = value.number.Fixed.ZERO
+    if top is .Some(limit) {
+        // Land under a slot that no tag names is part of the rest.
+        let countries = [at for at in known if !parts[at].key.starts_with("#")]
+        let follow: Option<u64> = if followed is .Some(tag) { countries.find_index({ at => is_of(parts[at].key, [tag.clone()]) }) } else { .None }
+        for place in 0..countries.len() { if place < limit.to_u64() { out.order.push(countries[place]) } }
+        if follow is .Some(place) { if place >= limit.to_u64() { out.order.push(countries[place]) } }
+        for at in out.order { sum = sum.checked_add(parts[at].exact ?? value.number.Fixed.ZERO)? }
+        if whole is .Some(world) {
+            let left = world.checked_sub(sum)?
+            if left > value.number.Fixed.ZERO { out.rest = .Some((REST_KEY.clone(), REST_NAME.clone(), left)) }
+        } else { for at in unread { out.order.push(at) } }
+        return out
+    }
+    for at in known {
+        sum = sum.checked_add(parts[at].exact ?? value.number.Fixed.ZERO)?
+        out.order.push(at)
+    }
+    if whole is .Some(world) && unread.is_empty() {
+        let left = world.checked_sub(sum)?
+        if left > value.number.Fixed.ZERO { out.rest = .Some(if has_chosen { (REST_KEY.clone(), REST_NAME.clone(), left) } else { (UNHELD_KEY.clone(), UNHELD_NAME.clone(), left) }) }
+    }
+    for at in unread { out.order.push(at) }
+    out
+}
+
+/// `territory/share`, `/ring` and `/mosaic`. In a frame: nothing while the answers stand; else the parts of the world and the regions of the
+/// shown countries.
+fn land_breakdown(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let words = land_words(options)
+    let chosen = options.countries(views.shared.COUNTRIES).to_vec()
+    let top: Option<u32> = if chosen.is_empty() { options.count(views.shared.TOP) } else { .None }
+    let limit: str = if top is .Some(n) { "Some($n)" } else { "None" }
+    let look = views.shared.BreakdownLook {
+        title: "Territory", label: words.verb.clone(), unit: .Some(words.unit.clone()), scope: .Owner { owner: facts.world.WORLD.clone(), missing: NO_WORLD.clone() }, form, hierarchy: "country"
+        basis: "${options.choice(views.shared.MEASURE)}:${options.choice(RULE)}:$limit:${std.text.join(chosen, ",")}"
+    }
+    let tree = views.shared.parts_tree(on, views.shared.Options.defaults([]), look, 0, facts.world.TERRITORY_VALUE, mut work)?
+    let regions = regions_below(options, on, look, mut work)?
+
+    let parts: Vec<LandPart> = []
+    for at in 0..tree.parts.len() {
+        let own: view views.shared.TreePart = tree.parts[at]
+        let key = own.part.key.text.clone()
+        if !chosen.is_empty() && !is_of(key, chosen) { continue }
+        parts.push(LandPart { key, exact: exact_of(own.part.figure), at })
+    }
+    let followed: Option<str> = if options.country(views.shared.FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+    let shown = land_shown(parts, exact_of(tree.whole), top, followed, !chosen.is_empty()) catch { std.Overflow {} => fail views.shared.not_recorded("The territory held does not fit a number the breakdown can show") }
+    let out: Vec<views.shared.TreePart> = []
+    for at in shown.order {
+        let own = tree.parts[parts[at].at].clone()
+        if own.part.name.measured() is .Some(name) { own.part.title = .Some("${name.text()} Territory") }
+        own.children = children_of(regions, parts[at].key)
+        out.push(own)
+    }
+    if shown.rest is .Some(rest) { out.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(rest.0), name: value.text_or(.Some(rest.1.clone()), value.Reason.of(NO_WORLD)), figure: .Known(rest.2), is_rest: true } }) }
+    tree.parts = out
+    .Breakdown(Box.new(views.shared.breakdown_of(on, options, look, tree)?))
+}
+priv fn exact_of(figure: value.Value<value.number.Fixed>) -> Option<value.number.Fixed> { if figure is .Known(own) { .Some(own) } else { .None } }
+/// The regions of each country, by the countries' parts. None where they are not known at the hour, and for occupied land.
+priv fn regions_below(options: views.shared.Options, on: views.shared.Ground, look: views.shared.BreakdownLook, mut work: views.shared.Work) -> Vec<views.shared.TreePart> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if land_rule(options) == .Occupied { return [] }
+    let tree = views.shared.parts_tree(on, views.shared.Options.defaults([]), look, 1, facts.world.TERRITORY_VALUE, mut work) catch { why => match why { .Rewritten(refused) => fail .Rewritten(refused), .Blocked(_) => return [] } }
+    tree.parts.clone()
+}
+priv fn children_of(regions: [views.shared.TreePart], key: str) -> Vec<views.shared.TreePart> { if regions.find_index({ own => own.part.key.text == key }) is .Some(at) { regions[at].children.clone() } else { [] } }

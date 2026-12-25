@@ -164,11 +164,13 @@ priv fn go_on(mut segments: Vec<Segment>, before: i32, hour: i32) { for own in m
 
 // What is known of the hours.
 fn unreasoned(why: str) -> str { if game.text.trim(why).is_empty() { "The recording gives no reason." } else { why.clone() } }
+/// The words of a reason by its place in the answer. A whole step that is an hour does not keep why a figure is only a lower bound.
+fn reason_at(reasons: [str], why: u32) -> str { if why.to_u64() < reasons.len() { unreasoned(reasons[why.to_u64()]) } else { unreasoned("") } }
 /// Why hours are not known, in the recording's words.
 fn light_reason(light: facts.kit.Light, reasons: [str]) -> str {
     match light {
         .Lit => ""
-        .Gap(why) | .Blind(why) => unreasoned(reasons[why.to_u64()])
+        .Gap(why) | .Blind(why) => reason_at(reasons, why)
     }
 }
 /// Puts dark hours behind the others; those that follow each other for the same reason are one span.

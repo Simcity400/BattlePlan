@@ -1,0 +1,154 @@
+/// The views of wars and factions: that each is declared well, and what they work out of keys, spans and figures. Expected values follow from
+/// the Rust app's own rules, worked out by hand.
+namespace views.wars
+
+const BEGIN: i32 = 43_800_000
+priv fn whole_figure(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+priv fn no_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+priv fn least_figure(units: i64, why: str) -> value.Value<value.number.Fixed> { value.part(value.number.Fixed.integer(units), value.Reason.of(why), .AtLeast) }
+/// A figure as it is with `+` or `~` before one that is not whole, or why there is none.
+priv fn told_figure(own: value.Value<value.number.Fixed>) -> str {
+    match own {
+        .Known(x) => "$x"
+        .Part { value: x, bound, .. } => if bound == .AtLeast { "+$x" } else { "~$x" }
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+priv fn told_words(own: value.Value<value.Text>) -> str {
+    match own {
+        .Known(text) => text.text().to_owned()
+        .Part { value: text, .. } => "~${text.text()}"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+
+test "every view of wars is declared well and has a name of its own" {
+    let met: Set<str> = Set.new()
+    for view in WARS_VIEWS {
+        let sheet = view.sheet()
+        assert (sheet.fault() ?? "") == "" && met.insert("${sheet.kind}/${sheet.view}")
+    }
+    assert met.len() == 28
+    for name in ["casualties/butterfly", "casualties-between/matrix", "casualties-breakdown/ring", "wars/gantt", "war-contribution/sides", "faction-pooled-strength/doctrine", "scoreboard/default", "occupation-reserve-manpower/main"] { assert met.contains(name) }
+}
+test "what nobody has chosen yet" {
+    let board = views.shared.Options.defaults(WarsView.Scoreboard.sheet().offers)
+    assert [own.key.clone() for own in BOARD if board.toggle(own.option)] == ["factories", "manpower", "states", "dealt", "taken", "planes", "ships"]
+    assert board.choice(RANK_BY) == BOARD[0].key
+    let strength = chosen_strength(views.shared.Options.defaults(WarsView.StrengthRace.sheet().offers))
+    assert strength == (facts.wars.Strength { measure: .Factories, count: .Free, territory: .States, rule: .Controlled })
+    let trend = views.shared.Options.defaults(WarsView.OccupationRace.sheet().offers)
+    assert occupation_measures(trend) == (facts.wars.OCCUPIERS_RESISTANCE, Option<u32>.None)
+    // Only the table of transfers shows everybody at first.
+    assert views.shared.Options.defaults(WarsView.TerritoryTransfers.sheet().offers).count(views.shared.TOP) is .None && board.count(views.shared.TOP) == .Some(10)
+}
+test "casualties that were dealt cannot be split by war" {
+    assert greyed("casualties-breakdown", "splitBy", .Some("war"), { name => if name == "measure" { .Some("dealt") } else { .None } }) == .Some("Recorded By Enemy Only")
+    assert greyed("casualties-breakdown", "splitBy", .Some("war"), { _ => .Some("taken") }) is .None
+    assert greyed("casualties-breakdown", "splitBy", .Some("enemy"), { _ => .Some("dealt") }) is .None
+}
+
+test "a tag means every country that has it, and with its slot only one" {
+    assert is_country("GER#1", "GER", "GER") && is_country("GER#1", "GER", "GER#1") && !is_country("GER#1", "GER", "GER#7") && !is_country("GER#1", "GER", "FRA")
+    // One that is gone is meant by its slot too, one that was given another tag by both.
+    assert is_country("GER#1@43800000", "GER", "GER#1") && is_country("D01#7", "GER#7", "GER") && is_country("D01#7", "", "D01")
+    assert plain_tag("GER#1", "") == "GER" && plain_tag("GER#1", "GER#1") == "GER"
+    assert rows_keyed(["GER#1", "GER#7", "FRA#2"], "GER") == [0u64, 1] && rows_keyed(["GER#1", "GER#7", "FRA#2"], "GER#7") == [1u64] && rows_keyed(["GER#1"], "ITA").is_empty()
+}
+test "of several countries with a tag the one that stands is meant, else the one that went last" {
+    let keys = ["GER#1", "GER#1@100", "GER#7@200", "FRA#2", "FRA#3", "POL#4@300", "POL#5@300"]
+    let tags = ["GER", "GER", "GER", "FRA", "FRA", "POL", "POL"]
+    let last: Vec<Option<i32>> = [.None, .Some(100), .Some(200), .None, .None, .Some(300), .Some(300)]
+    assert meant(keys, tags, last, "GER") == .One(0) && meant(keys, tags, last, "GER#7@200") == .One(2) && meant(keys, tags, last, "ITA") == .Nobody
+    assert meant(keys, tags, last, "FRA") == .SeveralStand && meant(keys, tags, last, "FRA#3") == .One(4) && meant(keys, tags, last, "POL") == .SeveralGone
+    let gone: Vec<Option<i32>> = [.Some(50), .Some(100), .Some(200), .None, .None, .Some(300), .Some(300)]
+    assert meant(keys, tags, gone, "GER") == .One(2)
+}
+test "those that share a name are told apart, and the others keep theirs" {
+    let labels = told_apart(["Germany", "Germany", "Poland"], [.None, .Some(BEGIN), .None])
+    assert labels[0] != labels[1] && labels[2] == "Poland"
+}
+
+test "a missing part of what a country took says why, and unknown attackers are added" {
+    assert told_figure(taken_with(whole_figure(5), whole_figure(3))) == "8" && told_figure(taken_with(least_figure(5, "gap"), whole_figure(3))) == "+8"
+    assert told_figure(taken_with(no_figure("taken"), no_figure("unknown"))) == "taken" && told_figure(taken_with(whole_figure(5), no_figure("unknown"))) == "unknown"
+}
+priv fn made_toll(key: str, tag: str, last: Option<i32>, taken: i64) -> TollBar {
+    TollBar { key: value.RowKey.of(key), tag: tag.clone(), base: key.clone(), who: views.shared.Who { name: words(key), paint: .None, art: .None }, last, taken: whole_figure(taken), dealt: whole_figure(0), stands_by: [whole_figure(taken)] }
+}
+test "chosen tags show every country that had them, and one that nobody had has a row that says so" {
+    let all = [made_toll("GER#1", "GER", .None, 4), made_toll("GER#1@90", "GER", .Some(90), 3), made_toll("FRA#2", "FRA", .None, 2), made_toll("ITA#3@80", "ITA", .Some(80), 1)]
+    let (shown, followed) = shown_tolls(all, ["GER", "XXX"], .Some("ITA"))
+    assert [own.key.text.clone() for own in shown] == ["GER#1", "GER#1@90", "XXX", "ITA#3@80"] && followed == .Some(value.RowKey.of("ITA#3@80"))
+    assert told_figure(shown[2].taken) == "The recording holds no reading for this country at this hour."
+    let (every, first) = shown_tolls(all, [], .Some("GER"))
+    assert every.len() == 4 && first == .Some(value.RowKey.of("GER#1"))
+}
+test "a sum of casualties is as uncertain as its parts" {
+    assert told_figure(added(whole_figure(1), whole_figure(2))) == "3" && told_figure(added(no_figure("a"), no_figure("b"))) == "a" && told_figure(added(whole_figure(1), no_figure("b"))) == "b"
+    let partly = value.part(value.number.Fixed.integer(1), value.Reason.of("in part"), .Partial)
+    let sum = added(partly, least_figure(2, "at least"))
+    assert told_figure(sum) == "+3" && sum is .Part { reason, .. } && reason.text() == "at least"
+}
+test "pairs are found by both countries, and one that has none dealt nothing" {
+    let toll = Toll { countries: [], pairs: [TollPair { by: 1, to: 2, dealt: whole_figure(10) }, TollPair { by: 1, to: 3, dealt: whole_figure(5) }, TollPair { by: 2, to: 1, dealt: whole_figure(7) }] }
+    assert toll.pair(1, 3) == .Some(1) && toll.pair(3, 1) is .None && told_figure(toll.dealt(2, 1)) == "7" && told_figure(toll.dealt(3, 1)) == "0"
+}
+
+test "the goals that go on come first, and one without a state counts by its list" {
+    assert [state_rank(own) for own in [Option<facts.wars.GoalState>.Some(.Completing), .Some(.Cancelling), .Some(.Completed), .Some(.Cancelled), .None]] == [0i64, 1, 2, 3, 4]
+    assert is_wanted_goal(GOALS_IN_PROGRESS, .Some(.Cancelling), .Held) && is_wanted_goal(GOALS_IN_PROGRESS, .None, .Held) && !is_wanted_goal(GOALS_IN_PROGRESS, .Some(.Completed), .Completed)
+    assert is_wanted_goal(GOALS_COMPLETED, .None, .Completed) && !is_wanted_goal(GOALS_COMPLETED, .Some(.Cancelled), .Cancelled) && is_wanted_goal(EVERY_GOAL, .Some(.Cancelled), .Cancelled)
+}
+priv fn of_eight(part: i64) -> str { share_words(value.number.Fixed.integer(part), value.number.Fixed.integer(8)) }
+test "a part of a pool is told with one decimal, and none where it is whole" {
+    assert of_eight(1) == "12.5%" && of_eight(4) == "50%" && of_eight(8) == "100%" && of_eight(0) == "0%"
+    assert share_words(value.number.Fixed.integer(1), value.number.Fixed.integer(3)) == "33.3%"
+}
+test "the line below an upgrade joins what is known and says what is not" {
+    assert joined_words([]) is .None
+    assert joined_words([words("Germany"), words("Industry")]) is .Some(both) && told_words(both) == "Germany \u{b7} Industry"
+    assert joined_words([words("Germany"), value.not_recorded(value.Reason.of("no group"))]) is .Some(half) && told_words(half) == "~Germany"
+    assert joined_words([value.not_recorded(value.Reason.of("no member"))]) is .Some(none) && told_words(none) == "no member"
+}
+
+test "a name counts until the next one, and the first also before it was seen" {
+    let names = [(BEGIN + 10, words("Axis")), (BEGIN + 50, words("Axis")), (BEGIN + 80, words("Pact"))]
+    let shown = [(own.first - BEGIN, own.last - BEGIN, told_words(own.name)) for own in names_between(names, BEGIN, BEGIN + 100)]
+    assert shown == [(0, 79, "Axis"), (80, 100, "Pact")]
+    assert names_between(names, BEGIN + 90, BEGIN + 100).len() == 1 && names_between([], BEGIN, BEGIN + 5).is_empty() && names_between(names, BEGIN + 5, BEGIN).is_empty()
+}
+priv fn made_member(key: str, runs: [(i32, Option<i32>)]) -> LaneMember {
+    LaneMember { key: key.clone(), country: .None, slot: 1, first: runs[0].0, who: views.shared.Who { name: words(key), paint: .None, art: .None }, runs: [HeldRun { start: run.0, end: run.1, id: 0, held_before: false, unseen: false } for run in runs] }
+}
+test "a faction's bar is cut where its name or the number of its members changes" {
+    // The first was a member twice without a break, the second joined later and left.
+    let members = [made_member("a", [(BEGIN, .Some(BEGIN + 9)), (BEGIN + 10, .None)]), made_member("b", [(BEGIN + 20, .Some(BEGIN + 39))])]
+    let changes = member_changes(members, BEGIN + 60)
+    assert [(own.0 - BEGIN, own.1) for own in changes] == [(0, 1i64), (20, 1), (40, -1), (61, -1)]
+    let pieces = faction_pieces(names_between([(BEGIN, words("Axis")), (BEGIN + 30, words("Pact"))], BEGIN, BEGIN + 60), words("Pact"), changes, BEGIN, BEGIN + 60)
+    assert [(own.first - BEGIN, own.last - BEGIN, told_words(own.name), own.members) for own in pieces] == [(0, 19, "Axis", 1i64), (20, 29, "Axis", 2), (30, 39, "Pact", 2), (40, 60, "Pact", 1)]
+}
+priv fn made_span(start: i32, end: Option<i32>, held_before: bool, unseen: bool) -> facts.kit.Span { facts.kit.Span { key: 1, lane: 1, id: 0, start: BEGIN + start, end: if end is .Some(last) { .Some(BEGIN + last) } else { .None }, held_before, unseen } }
+test "what began before the shown hours is there from their first on" {
+    let shown = shown_from([made_span(30, .None, false, false), made_span(0, .Some(20), false, false), made_span(0, .Some(5), true, false)], BEGIN + 10)
+    assert [(span.start - BEGIN, span.held_before) for span in shown] == [(10, true), (30, false)]
+}
+test "a war lasts as long as anybody fights in it" {
+    let over = reach_of([made_span(0, .Some(20), true, false), made_span(0, .Some(40), false, true), made_span(5, .Some(40), false, true)], BEGIN + 100)
+    assert (over.first - BEGIN, over.last - BEGIN) == (0, 40) && !over.is_ongoing && !over.held_before && over.unseen
+    let on = reach_of([made_span(0, .None, true, false), made_span(3, .Some(9), false, true)], BEGIN + 100)
+    assert on.is_ongoing && on.last == BEGIN + 100 && on.held_before && !on.unseen
+}
+test "the side that attacks stands first, if that is known" {
+    assert oriented(.Some(false)).order == [1u64, 0] && oriented(.Some(true)).order == [0u64, 1] && oriented(.Some(true)).titles.0 == "Attacker"
+    assert oriented(.None).order == [0u64, 1] && oriented(.None).titles.1 == "The opposing side"
+}
+
+test "a share says when it is only a part, and why there is none" {
+    assert told_figure(share_value(.Some(6_250), false, .None, "none")) == "0.625" && told_figure(share_value(.Some(0), true, .None, "none")) == "0" && told_figure(share_value(.None, false, .None, "none")) == "none"
+    assert told_figure(share_value(.Some(6_250), false, .Some("group"), "none")) == "~0.625" && told_figure(raw_value(150_000, .None)) == "1.5" && told_figure(raw_value(150_000, .Some("group"))) == "~1.5"
+    assert partial_reason(.None, false) is .None && partial_reason(.Some("Group."), false) == .Some("Group.")
+    assert partial_reason(.Some("Group."), true) == .Some("Group. Part of these casualties the game attributes to no single enemy")
+    assert outside_note(0) is .None && (outside_note(1) ?? "") == "Partial. Figures cover only the countries listed in the recorded group. 1 country on the war roster is outside this group."
+}

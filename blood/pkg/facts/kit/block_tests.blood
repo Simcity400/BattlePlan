@@ -25,7 +25,7 @@ test "a packed block gives back every step of every line, however far its figure
     let state: u64 = 3
     let block = Block.new(0, 4, 5, 64, [LightFrom { hour: 80, light: .Lit }])
     let put: Vec<Vec<(Sum, u32)>> = []
-    for (low, spread) in [(0i64, 1u64), (-5, 9), (-70_000, 40_000), (1 << 40, 100_000), (std.i64.MIN, 2_000_000_000), (7, 1)] {
+    for (low, spread) in [(0i64, 1u64), (-5, 9), (90, 400), (-70_000, 40_000), (1 << 40, 100_000), (std.i64.MIN, 2_000_000_000), (7, 1)] {
         for even in [true, false] {
             let steps: Vec<(Sum, u32)> = [if even { (Sum.held(.Value(low + below(mut state, spread).to_i64())), NO_REASON) } else { made_step(mut state, low, spread) } for _ in 0..64]
             // The widest there can be.
@@ -36,8 +36,18 @@ test "a packed block gives back every step of every line, however far its figure
             put.push(steps)
         }
     }
+    // One thing throughout, and one that is not known throughout.
+    for held in [Reading.Value(-7), .Missing(3)] {
+        let (sum, why): (Sum, u32) = (Sum.held(held), if held is .Missing(own) { own } else { NO_REASON })
+        block.add_even(put.len() * 3 + 1, sum, why)
+        put.push([(sum, why) for _ in 0..64])
+        let sums: Vec<Sum> = [sum for _ in 0..64]
+        let whys: Vec<u32> = [why for _ in 0..64]
+        block.add(put.len() * 3 + 1, sums, whys)
+        put.push([(sum, why) for _ in 0..64])
+    }
     let widths: Vec<u8> = [line.width for line in block.lines]
-    for width in [0u8, 1, 4, 8] { assert widths.contains(width) }
+    for width in [0u8, 1, 2, 4, 8] { assert widths.contains(width) }
     for line in 0..put.len() {
         assert block.line(line * 3 + 1) == .Some(line) && block.line(line * 3) is .None
         for step in 0..64u64 {

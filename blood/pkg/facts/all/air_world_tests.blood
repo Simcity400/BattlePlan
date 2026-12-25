@@ -1,0 +1,25 @@
+namespace facts.all
+
+priv fn figures_of(dataset: Dataset) -> u64 { let count: u64 = 0; for column in air_world_descriptor(dataset).columns { if column.kind == .Figure && !column.is_family { count += 1 } }; count }
+
+test "each dataset of air and world describes itself once for each of its choices" {
+    let said: Set<str> = Set.new()
+    for dataset in every_air_world() {
+        let own = air_world_descriptor(dataset)
+        assert !own.name.is_empty() && !own.title.is_empty() && !own.key.is_empty() && !own.missing.is_empty() && !own.columns.is_empty()
+        assert said.insert("${own.name}?${own.choices}")
+    }
+}
+test "the descriptors have a column for each figure that the answers put" {
+    assert figures_of(.AirAces) == 2 && figures_of(.AirBombingTotals) == 2 && figures_of(.AirLosses) == 2 && figures_of(.AirMissions) == 1 + facts.air.MISSIONS && figures_of(.AirStatistics) == 2 + 2 * facts.air.STATISTICS
+    assert figures_of(.AirSuperiority) == 5 && figures_of(.AirSuperioritySides) == 5 && figures_of(.GameScores) == 6 && figures_of(.GameScoreMultipliers) == 6 && figures_of(.ThreatEvents) == 5
+    assert figures_of(.WorldTension) == 4 && figures_of(.Weather) == 1 && figures_of(.WeatherModifierNames) == 0 && figures_of(.WeatherTemperature) == 1
+    // The column that a page of threats is chosen by.
+    assert air_world_descriptor(.ThreatEvents).columns[facts.world.THREAT_FILTER.to_u64()].is_indexed
+}
+test "the game heads the missions and the statistics, and nothing else" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        assert air_world_column_label(.AirMissions, 1) is .None && air_world_column_label(.AirMissions, 2) == .Some("The AIRWING_MISSION_TYPE_AIR_SUPERIORITY")
+        assert air_world_column_label(.Weather, 3) is .None
+    }
+}

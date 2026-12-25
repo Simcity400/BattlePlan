@@ -1,0 +1,379 @@
+/// The pictures that lie on the card for the widgets: which are there, which are wanted, and what stands in for those that can't be had.
+/// It belongs to the task that draws.
+///
+///     provide { campaign.art.Shelved(shelf) } { widgets lay themselves out and ask `draw.icons.Atlas` }
+///     let orders = shelf.orders()                                  // after the sheets are made; most frames have none
+///     if !orders.is_empty() { sends `orders` to the task with the files, which answers with `pictures.load(..)` }
+///     if !loaded.is_empty() || shelf.has_news() { shelf.put(mut store, card, mut ring, mut frame, move loaded)? }      // before the next sheets
+///
+/// An order for a picture that the user has put on a page himself (`stored_name`) is the app's to answer, with a `Loaded` of its own.
+namespace campaign.art
+
+pub const NO_GAME_FOLDER: str = "Game folder not found."
+pub const NO_USER_FOLDER: str = "Paradox user folder not found."
+const UNLOADED_ONE: str = "A picture could not be loaded from the game installation; the facts beside it are still shown"
+const UNLOADED_MANY: str = "pictures could not be loaded from the game installation; the facts beside them are still shown"
+/// How often a picture is ordered again that may be there in a moment.
+const RETRIES: u8 = 3
+
+/// Whose pictures are shown.
+@derive(Eq)
+pub struct Source { pub recording: str, pub game: Option<str>, pub user: Option<str> }
+
+/// A picture on the card, made for places of this size. `pass`: the frame in which it came. `scale`: which scale of the window it is for.
+@derive(Copy)
+priv struct OnCard { size: [u32; 2], id: u32, pass: u64, scale: u64 }
+/// What is known of one name.
+@derive(Default)
+priv struct Entry {
+    held: Vec<OnCard> = []
+    /// Sizes that were ordered.
+    awaited: Vec<[u32; 2]> = []
+    /// Sizes for which the card had no room. They are ordered again when something went.
+    crowded: Vec<[u32; 2]> = []
+    tries: Vec<([u32; 2], u8)> = []
+    is_missing: bool = false
+}
+priv fn Entry.is_empty(entry: Entry) -> bool { entry.held.is_empty() && entry.awaited.is_empty() && entry.crowded.is_empty() && entry.tries.is_empty() && !entry.is_missing }
+/// Whether there is nothing to order for this size.
+priv fn Entry.is_settled(entry: Entry, size: [u32; 2]) -> bool { entry.is_missing || entry.awaited.contains(size) || entry.crowded.contains(size) || entry.held.any({ own => own.size == size }) }
+
+/// What was asked for since the last orders and is not there, each once.
+priv struct Asked { list: Vec<(str, [u32; 2])>, seen: Map<str, Vec<[u32; 2]>> }
+priv fn Asked.nothing() -> Asked { Asked { list: [], seen: Map.new() } }
+
+pub linear struct Shelf {
+    /// Which `Source` this is, counted. A `Want` carries it, so that an answer for another one is thrown away.
+    pub source: u64
+    /// What `campaign.agent` tells of the pictures.
+    pub counts: Counts
+    shown: Option<Source>
+    can_load: bool
+    /// Why no picture of the game can be loaded.
+    refused: Option<str>
+    entries: Map<str, Entry>
+    asked: std.sync.Mutex<Asked>
+    /// What is known of each picture, by its number.
+    looks: Vec<Option<draw.icons.ArtLook>>
+    /// The number whose place shows a chequered field, for everything that can't be had.
+    blank: Option<u32>
+    is_blank_on_card: bool
+    /// Pictures that nobody asks for any more. They go when no sheet shows them.
+    retired: Vec<draw.marks.ArtId>
+    free: Vec<u32>
+    next: u32
+    scale: Option<f32>
+    scales: u64
+    /// Frames, counted, and the last one in which the retired were looked through.
+    pass: u64
+    swept: u64
+    revision: u64
+    invalidation: u64
+    missing_by_reason: std.BTreeMap<str, u64>
+    standing_in: std.BTreeMap<str, u64>
+}
+/// Loaded, not to be had, not loaded though they should be there, let go, and the processor cycles that loading took.
+@derive(Copy, Eq)
+pub struct Counts { pub loaded: u64 = 0, pub placeholders: u64 = 0, pub unloaded: u64 = 0, pub released: u64 = 0, pub cycles: u64 = 0 }
+
+pub fn Shelf.new() -> Shelf {
+    Shelf {
+        source: 0, counts: Counts {}, shown: .None, can_load: false, refused: .None, entries: Map.new(), asked: std.sync.Mutex.new(Asked.nothing()), looks: [], blank: .None, is_blank_on_card: false, retired: [], free: [], next: 0
+        scale: .None, scales: 0, pass: 0, swept: 0, revision: 0, invalidation: 0, missing_by_reason: std.BTreeMap.new(), standing_in: std.BTreeMap.new()
+    }
+}
+/// The card's own things are the store's to close.
+pub fn Shelf.close(move shelf: Shelf) {
+    let Shelf { asked, .. } = move shelf
+    let _ = asked.into_inner()
+}
+
+/// Shows the pictures of another recording or other folders, or of none. The old ones stay on the card until no sheet shows them. The same
+/// source again changes nothing, unless `anew`: then what failed is tried once more. True: pictures can be loaded.
+pub fn Shelf.show(mut shelf: Shelf, source: Option<Source>, anew: bool) -> bool {
+    if shelf.shown == source && !anew { return shelf.can_load }
+    shelf.source += 1
+    shelf.counts.unloaded = 0
+    shelf.shown = source.clone()
+    shelf.refused = .None
+    let gone: Vec<draw.marks.ArtId> = []
+    shelf.entries.for_each { _, entry => for held in entry.held { gone.push(draw.marks.ArtId { number: held.id }) } }
+    shelf.retired.append_copy(gone)
+    shelf.forget_names()
+    shelf.can_load = if source is .Some(own) { own.game is .Some(_) && own.user is .Some(_) } else { false }
+    if source is .Some(own) && !shelf.can_load { shelf.refuse(if own.game is .None { NO_GAME_FOLDER } else { NO_USER_FOLDER }) }
+    shelf.can_load
+}
+priv fn Shelf.forget_names(mut shelf: Shelf) {
+    shelf.entries = Map.new()
+    shelf.asked.with { mut asked => asked = Asked.nothing() }
+    shelf.show_anew()
+}
+/// Everybody has to ask again.
+priv fn Shelf.show_anew(mut shelf: Shelf) {
+    shelf.revision += 1
+    shelf.invalidation += 1
+}
+/// The files could not be opened: everything but the user's own pictures is refused with this reason.
+pub fn Shelf.refuse(mut shelf: Shelf, why: str) {
+    shelf.can_load = false
+    shelf.refused = .Some(why.clone())
+    // Nobody will answer what was ordered.
+    shelf.entries.for_each_mut { handle, mut entry => if stored_name(handle) is .None { entry.awaited.clear() } }
+    shelf.count_missing(why)
+}
+/// The window has another scale: pictures are asked for in their new size, and until then the old ones are shown.
+pub fn Shelf.rescale(mut shelf: Shelf, scale: f32) {
+    let before = shelf.scale
+    shelf.scale = .Some(scale)
+    let .Some(old) = before else { return }
+    if old == scale { return }
+    shelf.scales += 1
+    shelf.entries.for_each_mut { _, mut entry => entry.crowded.clear() }
+    shelf.show_anew()
+}
+
+/// What was asked for since the last call and is neither there nor on its way, each once. Call it once in a frame: frames are counted by
+/// it.
+pub fn Shelf.orders(mut shelf: Shelf) -> Vec<Want> {
+    shelf.pass += 1
+    let Asked { list, .. } = shelf.asked.with { mut held => std.mem.replace(mut held, Asked.nothing()) }
+    let orders: Vec<Want> = []
+    for (handle, size) in move list {
+        if stored_name(handle) is .None {
+            if shelf.refused is .Some(why) { shelf.withhold(handle, why); continue }
+            if !shelf.can_load { continue }
+        }
+        let at = shelf.entries.ensure_default(handle)
+        let is_new = !shelf.entries.values_view()[at].is_settled(size)
+        if !is_new { continue }
+        shelf.entries.with_value_mut(at) { mut entry => entry.awaited.push(size) }
+        orders.push(Want { handle, size, source: shelf.source })
+    }
+    orders
+}
+/// Something waits for `put`, although no picture was loaded.
+pub fn Shelf.has_news(shelf: Shelf) -> bool { shelf.blank is .Some(_) && !shelf.is_blank_on_card }
+/// Brings loaded pictures to the card. Where it has no room, those go that no sheet shows. One that may be tried again is ordered again,
+/// three times at most. When it fails the card is lost, and with it the store: then `start_over`.
+pub fn Shelf.put(mut shelf: Shelf, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, move loaded: Vec<Loaded>) needs { wgpu.Gpu, std.Unsafe, sys.maths.C64 } fails { wgpu.CardFault } {
+    for one in move loaded {
+        let Loaded { want, image, took } = move one
+        if want.source != shelf.source { continue }
+        shelf.counts.cycles += took
+        if !shelf.retired.is_empty() && shelf.swept != shelf.pass {
+            shelf.swept = shelf.pass
+            let retired = shelf.retired.clone()
+            shelf.release(mut store, retired)
+        }
+        if !shelf.was_awaited(want.handle, want.size) { continue }
+        match move image {
+            .Ok(own) => shelf.place(mut store, card, mut ring, mut frame, want.handle, want.size, own)?
+            .Err(missing) => shelf.failed(want.handle, want.size, missing)
+        }
+    }
+    if shelf.has_news() {
+        // It has no pixels: the card shows a chequered field for it.
+        let _ = placed(mut store, card, mut ring, mut frame, shelf.blank ?? 0, [0, 0], [])?
+        shelf.is_blank_on_card = true
+    }
+}
+/// A number for a picture that somebody else brings to the card, such as the map of a battle.
+pub fn Shelf.reserve(mut shelf: Shelf) -> draw.marks.ArtId { draw.marks.ArtId { number: shelf.new_number() } }
+/// The card was lost, and its store with it: everything is asked for again. The numbers of lost pictures are not used again, because sheets
+/// still name them.
+pub fn Shelf.start_over(mut shelf: Shelf) {
+    shelf.looks = []
+    shelf.retired = []
+    shelf.is_blank_on_card = false
+    shelf.forget_names()
+}
+
+/// What a person should hear about missing pictures, once for each source.
+pub fn Shelf.trouble(shelf: Shelf) -> Option<str> {
+    if shelf.refused is .Some(why) { return .Some(why) }
+    match shelf.counts.unloaded { 0 => .None, 1 => .Some(UNLOADED_ONE.clone()), many => .Some("$many $UNLOADED_MANY") }
+}
+/// How often pictures were missing, and how often another stood in, by the reason.
+pub fn Shelf.reasons(shelf: Shelf) -> (std.BTreeMap<str, u64>, std.BTreeMap<str, u64>) { (shelf.missing_by_reason.clone(), shelf.standing_in.clone()) }
+/// How many pictures lie on the card.
+pub fn Shelf.held(shelf: Shelf) -> u64 {
+    let count: u64 = 0
+    shelf.entries.for_each { _, entry => count += entry.held.len() }
+    count
+}
+
+// Numbers and names
+
+priv fn Shelf.new_number(mut shelf: Shelf) -> u32 {
+    if (try shelf.free.pop()) is .Ok(number) { return number }
+    shelf.next += 1
+    shelf.next - 1
+}
+priv fn Shelf.count_missing(mut shelf: Shelf, why: str) {
+    if shelf.blank is .None { shelf.blank = .Some(shelf.new_number()) }
+    shelf.counts.placeholders += 1
+    shelf.missing_by_reason.insert(why.clone(), (shelf.missing_by_reason.get_cloned(why) ?? 0) + 1)
+    shelf.revision += 1
+}
+/// This name shows a chequered field from now on.
+priv fn Shelf.withhold(mut shelf: Shelf, handle: str, why: str) {
+    let at = shelf.entries.ensure_default(handle.clone())
+    let was_missing = shelf.entries.values_view()[at].is_missing
+    if was_missing { return }
+    shelf.entries.with_value_mut(at) { mut entry =>
+        entry.crowded.clear()
+        entry.is_missing = true
+    }
+    shelf.count_missing(why)
+}
+priv fn Shelf.was_awaited(mut shelf: Shelf, handle: str, size: [u32; 2]) -> bool {
+    let .Some(at) = shelf.entries.index_of_opt(handle) else { return false }
+    let is_awaited = shelf.entries.values_view()[at].awaited.contains(size)
+    if is_awaited { shelf.entries.with_value_mut(at) { mut entry => entry.awaited.retain { own => own != size } } }
+    is_awaited
+}
+priv fn Shelf.failed(mut shelf: Shelf, handle: str, size: [u32; 2], missing: Unavailable) {
+    if missing.retry && shelf.tries_again(handle, size) {
+        shelf.revision += 1
+        return
+    }
+    // One that says itself why it is missing is no trouble, and the page's header tells of its shield where it stands.
+    if facts.shared.picture_missing_why(handle) is .None && flag_in_shield(handle) is .None && !shelf.is_missing(handle) { shelf.counts.unloaded += 1 }
+    shelf.withhold(handle, missing.reason)
+}
+priv fn Shelf.is_missing(shelf: Shelf, handle: str) -> bool { if shelf.entries.get_view(handle) is .Some(entry) { entry.is_missing } else { false } }
+priv fn Shelf.tries_again(mut shelf: Shelf, handle: str, size: [u32; 2]) -> bool {
+    let at = shelf.entries.ensure_default(handle.clone())
+    let count: u8 = 0
+    for own in shelf.entries.values_view()[at].tries { if own.0 == size { count = own.1 } }
+    if count == RETRIES { return false }
+    shelf.entries.with_value_mut(at) { mut entry =>
+        entry.tries.retain { own => own.0 != size }
+        entry.tries.push((size, count + 1))
+    }
+    true
+}
+
+// The card
+
+/// Nothing when it got its place.
+priv fn placed(mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: u32, size: [u32; 2], rgba: [u8]) -> Option<draw.card.ArtFault> needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    store.set_art(card, mut ring, mut frame, draw.marks.ArtId { number: id }, size[0], size[1], rgba) catch {
+        draw.card.ArtFault.Empty { width, height } => return .Some(.Empty { width, height })
+        draw.card.ArtFault.Bytes { expected, got } => return .Some(.Bytes { expected, got })
+        draw.card.ArtFault.Larger { width, height } => return .Some(.Larger { width, height })
+        draw.card.ArtFault.Full => return .Some(.Full)
+        _ => ?
+    }
+    .None
+}
+priv fn Shelf.place(mut shelf: Shelf, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, handle: str, size: [u32; 2], image: Image) needs { wgpu.Gpu, std.Unsafe, sys.maths.C64 } fails { wgpu.CardFault } {
+    if image.fallback is .Some(note) { shelf.standing_in.insert(note, (shelf.standing_in.get_cloned(note) ?? 0) + 1) }
+    let own = [image.pixels.width, image.pixels.height]
+    let id = shelf.new_number()
+    let fault = placed(mut store, card, mut ring, mut frame, id, own, image.pixels.pixels)?
+    if fault == .Some(.Full) {
+        let idle = shelf.idle()
+        shelf.release(mut store, idle)
+        fault = placed(mut store, card, mut ring, mut frame, id, own, image.pixels.pixels)?
+    }
+    let .Some(why) = fault else {
+        shelf.note_look(id, draw.icons.ArtLook.of(own, image.pixels.pixels))
+        shelf.settle(handle, size, id)
+        return
+    }
+    for gone in store.release_art([draw.marks.ArtId { number: id }]) { shelf.free.push(gone.number) }
+    if why == .Full {
+        let at = shelf.entries.ensure_default(handle.clone())
+        shelf.entries.with_value_mut(at) { mut entry => if !entry.crowded.contains(size) { entry.crowded.push(size) } }
+    } else { shelf.withhold(handle, "The picture couldn’t be drawn: ${why.text()}.") }
+}
+/// Pictures that came before this frame, and so may have no sheet that shows them.
+priv fn Shelf.idle(shelf: Shelf) -> Vec<draw.marks.ArtId> {
+    let idle = shelf.retired.clone()
+    let pass = shelf.pass
+    shelf.entries.for_each { _, entry => for held in entry.held { if held.pass < pass { idle.push(draw.marks.ArtId { number: held.id }) } } }
+    idle
+}
+priv fn Shelf.note_look(mut shelf: Shelf, id: u32, look: Option<draw.icons.ArtLook>) {
+    while shelf.looks.len() <= id.to_u64() { shelf.looks.push(.None) }
+    shelf.looks[id.to_u64()] = look
+}
+/// The picture is on the card. Those of the name that were made for another scale are not asked for any more.
+priv fn Shelf.settle(mut shelf: Shelf, handle: str, size: [u32; 2], id: u32) {
+    let (pass, scale) = (shelf.pass, shelf.scales)
+    let at = shelf.entries.ensure_default(handle.clone())
+    let stale: Vec<draw.marks.ArtId> = [draw.marks.ArtId { number: held.id } for held in shelf.entries.values_view()[at].held if held.scale < scale]
+    shelf.entries.with_value_mut(at) { mut entry =>
+        entry.crowded.retain { own => own != size }
+        entry.tries.retain { own => own.0 != size }
+        entry.held.retain { held => held.scale == scale }
+        entry.held.push(OnCard { size, id, pass, scale })
+    }
+    shelf.retired.append_copy(stale)
+    shelf.counts.loaded += 1
+    shelf.revision += 1
+}
+/// Lets those go that no sheet shows.
+priv fn Shelf.release(mut shelf: Shelf, mut store: draw.card.Store, ids: [draw.marks.ArtId]) {
+    let gone = store.release_art(ids)
+    if gone.is_empty() { return }
+    let lost: Set<u32> = Set.new()
+    for id in gone {
+        let _ = lost.insert(id.number)
+        shelf.free.push(id.number)
+        if id.number.to_u64() < shelf.looks.len() { shelf.looks[id.number.to_u64()] = .None }
+    }
+    shelf.retired.retain { id => !lost.contains(id.number) }
+    shelf.entries.for_each_mut { _, mut entry =>
+        entry.held.retain { held => !lost.contains(held.id) }
+        entry.crowded.clear()
+    }
+    shelf.entries.retain { _, entry => !entry.is_empty() }
+    shelf.counts.released += gone.len()
+    shelf.show_anew()
+}
+
+// Asking
+
+/// A look into one map. What is not there is noted for `orders`.
+priv fn Shelf.picture(shelf: Shelf, handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
+    let found: Option<view Entry> = shelf.entries.get_view(handle)
+    let .Some(entry) = found else {
+        shelf.want(handle, size)
+        return shelf.in_place_of(handle)
+    }
+    if entry.is_missing { return shelf.chequered() }
+    // The same picture in another size: the newest one.
+    let best: Option<OnCard> = .None
+    for held in entry.held {
+        if held.size == size { return .Some(draw.marks.ArtId { number: held.id }) }
+        let is_newer = if best is .Some(own) { held.scale > own.scale || held.scale == own.scale && held.pass >= own.pass } else { true }
+        if is_newer { best = .Some(held) }
+    }
+    if !entry.is_settled(size) { shelf.want(handle, size) }
+    if best is .Some(own) { .Some(draw.marks.ArtId { number: own.id }) } else { shelf.in_place_of(handle) }
+}
+priv fn Shelf.chequered(shelf: Shelf) -> Option<draw.marks.ArtId> { if shelf.blank is .Some(number) { .Some(draw.marks.ArtId { number }) } else { .None } }
+/// Where nothing can be loaded the page says so at once.
+priv fn Shelf.in_place_of(shelf: Shelf, handle: str) -> Option<draw.marks.ArtId> { if shelf.refused is .Some(_) && stored_name(handle) is .None { shelf.chequered() } else { .None } }
+priv fn Shelf.want(shelf: Shelf, handle: str, size: [u32; 2]) {
+    shelf.asked.with { mut asked =>
+        let is_known = if asked.seen.get_view(handle) is .Some(sizes) { sizes.contains(size) } else { false }
+        if !is_known {
+            asked.seen.push_entry(handle.clone(), size)
+            asked.list.push((handle.clone(), size))
+        }
+    }
+}
+
+/// What stands on the shelf. Asking for a picture that is not there orders it, and answers with the same one in another size if there is
+/// one, or with a chequered field where it can't be had.
+pub layer Shelved(shelf: view Shelf): draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { shelf.picture(handle, size) }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { shelf.blank == .Some(sprite.number) }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { if sprite.number.to_u64() < shelf.looks.len() { shelf.looks[sprite.number.to_u64()] } else { .None } }
+    fn revision() -> u64 { shelf.revision }
+    fn invalidation_revision() -> u64 { shelf.invalidation }
+}

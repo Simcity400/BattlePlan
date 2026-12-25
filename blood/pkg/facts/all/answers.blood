@@ -8,7 +8,9 @@ pub struct Ask { pub dataset: Dataset, pub which: facts.kit.Which, pub at: recor
 pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
-pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, widths: Vec<Width> }
+pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, widths: Vec<Width>, kept: AnswerKept }
+/// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
+pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.lists == ask.lists && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
@@ -46,6 +48,7 @@ pub fn Answers.start_anew(mut answers: Answers, from: i32) {
         given.answer.held = facts.kit.no_hour(given.answer.at.hour)
         given.book = facts.kit.NameBook.new()
         given.widths.clear()
+        given.kept = .Nothing
     }
     for given in mut answers.pages {
         given.page.answer.held = facts.kit.no_hour(given.page.answer.at.hour)
@@ -119,13 +122,14 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         let earlier = hours.find_index({ at => ask.looks_back_to(at) }) ?? hours.len()
         if earlier < hours.len() { out.hours[earlier].turn_to(out.known.of[known].tables) }
         out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, ask.at)
-        let next = if earlier < hours.len() { answer(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .Some(out.hours[earlier])) } else { answer(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .None) }
+        let kept: AnswerKept = if place < out.of.len() && out.of[place].dataset == ask.dataset { std.mem.replace(mut out.of[place].kept, .Nothing) } else { .Nothing }
+        let next = if earlier < hours.len() { answer(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .Some(out.hours[earlier]), mut kept) } else { answer(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .None, mut kept) }
         let before: u64 = if place < out.of.len() { out.of[place].answer.version } else { 0 }
         // Two datasets may show the same rows, or both nothing, under other names.
         let same = if place < out.of.len() { out.of[place].dataset == ask.dataset && out.of[place].which == ask.which && next.shows_the_same(out.of[place].answer) } else { false }
         if !same { out.made += 1 }
         next.version = if same { before } else { out.made }
-        if place == out.of.len() { out.of.push(Given { dataset: ask.dataset, which: .All, lists: [], entry: .None, hour, answer: facts.kit.Answer.new(ask.at, []), book: facts.kit.NameBook.new(), widths: [] }) }
+        if place == out.of.len() { out.of.push(Given { dataset: ask.dataset, which: .All, lists: [], entry: .None, hour, answer: facts.kit.Answer.new(ask.at, []), book: facts.kit.NameBook.new(), widths: [], kept: .Nothing }) }
         // Names of another dataset are made in another way from what may be the same ids.
         if out.of[place].dataset != ask.dataset { out.of[place].book = facts.kit.NameBook.new() }
         out.of[place].dataset = ask.dataset
@@ -134,13 +138,61 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         out.of[place].lists = ask.lists.clone()
         out.of[place].hour = hour
         out.of[place].answer = move next
+        out.of[place].kept = move kept
     }
 }
 fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier is .Some(own) { own.at == at } else { false } }
-/// `earlier`: the same tables at the hour that the ask looks back to.
-priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>) -> facts.kit.Answer needs { facts.kit.Content } {
+/// `earlier`: the same tables at the hour that the ask looks back to. `kept`: what the dataset kept when it was asked at this place before.
+priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>, mut kept: AnswerKept) -> facts.kit.Answer needs { facts.kit.Content } {
     let .Some(place) = ask.entry else { return not_ready(ask) }
     let answer = match ask.dataset {
+        .FuelBranches | .ResourceSeries | .Autonomy => drawn_rows(tables, found, entries[place], ask)
+        .FuelConsumers => facts.economy.fuel_consumers(tables, desk, ask.at)
+        .FuelDay => facts.economy.fuel_day(tables, desk, ask.at)
+        .LendLease => facts.economy.market(.LendLease, tables, desk, ask.at)
+        .LendLeaseBalance => facts.economy.lend_lease_balance(tables, desk, ask.at)
+        .LicenceTotals => {
+            let .Licences(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = licence_rates_of(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(priced) = licence_priced_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.economy.licence_totals(ask.at, own, priced, entry.view())
+        }
+        .Licences => facts.economy.licences(tables, desk, ask.at)
+        .MarketContracts => facts.economy.market(.Contracts, tables, desk, ask.at)
+        .MarketInventory => facts.economy.market(.Inventory, tables, desk, ask.at)
+        .MarketRequests => facts.economy.market(.Requests, tables, desk, ask.at)
+        .ResourceNames => facts.economy.resource_list(tables, desk, ask.at)
+        .Resources => facts.economy.resources(tables, desk, ask.at, ask.which)
+        .Trade => facts.economy.trade(tables, desk, ask.at)
+        .TradeTotals => {
+            let .Trade(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(priced) = trade_priced_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.economy.trade_totals(desk, ask.at, priced, entry.view())
+        }
+        .PlayersApm { paused, .. } => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.apm(of_line.played, ask.at, first, paused)
+        }
+        .PlayerApm { paused } => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.player_apm(of_line.played, ask.at, first, paused)
+        }
+        .CampaignClock => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.clock(of_line.played, ask.at, first)
+        }
+        .ClockChanges => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.clock_changes(of_line.played, ask.at, first)
+        }
+        .AutonomyLevels => facts.diplomacy.autonomy_levels(tables, desk, ask.at)
+        .AutonomyTiers => facts.diplomacy.autonomy_tiers(tables, ask.at)
+        .PactKinds => facts.diplomacy.pact_kinds(tables, ask.at)
+        .Relations => facts.diplomacy.relations(tables, desk, ask.at, ask.which)
+        .Volunteers => facts.diplomacy.volunteers(tables, ask.at)
+        .WarGoals => facts.diplomacy.war_goals(tables, desk, ask.at, ask.which)
+        // Logs are asked for their pages (`pages`) and histories for their spans (`spans`).
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => return not_ready(ask)
         .ProductionLines => {
             let .Lines(totals) = entries[place].brought else { return not_ready(ask) }
             facts.production.lines(tables, ask.at, totals.view())
@@ -218,26 +270,107 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
+        .Leaders { force } => facts.land.leaders(tables, desk, ask.at, force, ask.which)
+        .DecoratedDivisions => facts.land.decorated(tables, desk, ask.at, ask.which)
+        .Templates { count } => {
+            let own = templates_kept(std.mem.replace(mut kept, .Nothing))
+            let made = facts.land.templates(tables, desk, ask.at, count, ask.which, mut own)
+            kept = .Templates(Box.new(move own))
+            made
+        }
+        .DivisionEquipment => facts.land.division_equipment(tables, desk, ask.at, ask.which)
+        .TemplateEquipment => facts.land.template_equipment(tables, desk, ask.at, ask.which)
+        .TrainingQueue => facts.land.training(tables, desk, ask.at, ask.which)
+        .LeaderTraitValues => facts.land.trait_values(tables, desk, ask.at)
+        .LeaderSkillValues => facts.land.skill_values(tables, desk, ask.at)
+        .ArmyExperience | .Supply => column_rows(tables, ask)
+        .MenLostMonths => drawn_rows(tables, found, entries[place], ask)
+        .MenLostMonthTotals { split } => {
+            let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = men_lost_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.men_lost_totals(tables, ask.at, own, entry.view(), split)
+        }
+        .DivisionChoices => {
+            let .Divisions(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = divisions_seen_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.division_choices(tables, desk, ask.at, found, own, entry.view(), ask.which)
+        }
+        .LeaderChoices | .LeaderCareer => {
+            let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
+            if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view()) }
+        }
+        .LeaderCommandNames => {
+            let .CommandNames(names) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = commands_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.command_names(ask.at, own, names.view())
+        }
+        // Logs and a history: they are asked for in other ways.
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => return not_ready(ask)
         .PowerSpending { currency } => {
             let .Spending(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
+        .Politics(own) => politics_answer(tables, desk, found, entries[place], ask, own)
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
+        .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
         // A log is asked for its pages (`pages`).
         .EventChoices | .Decisions | .Feed | .ConstructionLog => return not_ready(ask)
-        .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
+        .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => column_rows(tables, ask)
+        .WorldTension | .FactionStrength(_) | .Occupiers => drawn_rows(tables, found, entries[place], ask)
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => {
+            let own = air_world_answer(tables, desk, found, entries, place, ask)
+            match move own { .Some(told) => move told, .None => return not_ready(ask) }
+        }
+        .Naval(dataset) => {
+            let own = naval_answer(dataset, tables, desk, found, entries[place], ask)
+            match move own { .Some(told) => move told, .None => return not_ready(ask) }
+        }
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => {
+            let made = wars_answer(tables, desk, found, entries[place].brought, ask)
+            match move made { .Some(own) => own, .None => return not_ready(ask) }
+        }
         .Army { count, parts } => facts.shared.army(tables, desk, ask.at, count, parts)
         .Countries => facts.shared.countries(tables, desk, ask.at)
         .Factories => facts.shared.factories(tables, desk, ask.at)
         .Holders { by_look } => facts.shared.holders(of_line.tenures, ask.at, by_look)
         .StatPanels => facts.shared.stat_panels(ask.at)
+        .Agencies => facts.intelligence.agencies(tables, desk, ask.at)
+        .AgencyUpgradeDefinitions => facts.intelligence.upgrade_definitions(ask.at)
+        .NetworkCoverage => facts.intelligence.coverage(tables, ask.at)
+        .OperativePairs => facts.intelligence.operative_pairs(tables, desk, ask.at)
+        .Operatives => facts.intelligence.operatives(tables, desk, ask.at)
+        .Raids => drawn_rows(tables, found, entries[place], ask)
+        .Doctrine => facts.research.doctrine(tables, desk, ask.at, ask.which)
+        .DoctrineFolders => facts.research.doctrine_folders(ask.at)
+        .ResearchFolders => facts.research.research_folders(ask.at)
+        .ResearchSlots => facts.research.research_slots(tables, desk, ask.at, ask.which)
+        .AgencyUpgrades | .Decryption | .Projects | .ProjectNames | .Technologies => {
+            let .Some(own) = found_answer(tables, desk, found, entries[place], ask) else { return not_ready(ask) }
+            own
+        }
+        // Logs are asked for their pages, histories for their spans.
+        .OperationsLog | .RaidLog | .ResearchHistory | .ProjectHistory => return not_ready(ask)
     }
     answer.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { answer.held.and(tables.held(fields)) }
     if entries[place].lost && ask.dataset.carry() is .Carried { .. } { answer.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
     let shown = as_untold(ask.dataset.untold(), move answer)
     if !ask.which.is_all() { shown.keep_only(rows_taken(ask, shown)) }
     shown
+}
+/// What `land.templates` kept when it was asked at this place before, or nothing yet.
+priv fn templates_kept(move kept: AnswerKept) -> facts.land.TemplatesKept {
+    match move kept {
+        .Templates(boxed) => {
+            let held = move boxed
+            held.take()
+        }
+        _ => facts.land.TemplatesKept.nothing()
+    }
 }
 /// An hour that cannot be told is shown as the app shows it for this dataset. Rows beside a reason are left out where the app has none.
 /// The other way round nothing can be put right here: a dataset whose names stay known must not say a reason
@@ -315,6 +448,25 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
         let _ = found.len()
         desk.lay(tables, known.of[own].desk, answer.at)
         let names = match dataset {
+            .FuelConsumers => facts.economy.fuel_consumers_names(answer, unnamed)
+            .LendLease => facts.economy.market_names(.LendLease, tables, desk, answer, unnamed)
+            .LendLeaseBalance => facts.economy.lend_lease_balance_names(desk, answer, unnamed)
+            .LicenceTotals | .Licences => facts.economy.licences_names(tables, desk, answer, unnamed, found)
+            .MarketContracts => facts.economy.market_names(.Contracts, tables, desk, answer, unnamed)
+            .MarketInventory => facts.economy.market_names(.Inventory, tables, desk, answer, unnamed)
+            .MarketLedger => facts.economy.deal_names(answer, unnamed, found)
+            .MarketRequests => facts.economy.market_names(.Requests, tables, desk, answer, unnamed)
+            .Resources | .ResourceNames => facts.economy.resource_names(desk, answer, unnamed)
+            .PlayersApm { .. } => facts.players.apm_names(unnamed)
+            .PlayerApm { .. } => facts.players.player_apm_names(answer, unnamed)
+            .CampaignClock => facts.players.clock_names(answer, unnamed)
+            .ClockChanges => facts.players.clock_changes_names(answer, unnamed)
+            .AutonomyLevels => facts.diplomacy.autonomy_levels_names(answer, unnamed)
+            .AutonomyTiers => facts.diplomacy.autonomy_tiers_names(answer, unnamed)
+            .PactKinds => facts.diplomacy.pact_kinds_names(tables, answer, unnamed)
+            .PeaceLog => facts.diplomacy.peace_names(answer, unnamed)
+            .WarGoals => facts.diplomacy.war_goals_names(tables, desk, answer, unnamed)
+            .FuelBranches | .FuelDay | .ResourceSeries | .Trade | .TradeTotals | .Autonomy | .CivilWars | .Pacts | .Relations | .Subjects | .Volunteers => facts.kit.Names.of(0, 0)
             .ProductionLines => facts.production.line_names(tables, answer, unnamed)
             .ProductionSpending { .. } => facts.production.spending_names(tables, desk, answer, unnamed)
             .ConstructionSpending => facts.production.construction_names(tables, desk, answer, unnamed)
@@ -334,16 +486,58 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             .EquipmentTypeNames => facts.production.type_names_names(answer, unnamed)
             .EquipmentProduced { .. } | .SpendingMonths { .. } => facts.kit.Names.of(0, 0)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
-            // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
-            .PowerSpending { .. } => sys.missing()
-            // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
-            .EventChoices | .Decisions | .Feed => sys.missing()
+            .Leaders { .. } => facts.land.leaders_names(tables, desk, answer, unnamed)
+            .DecoratedDivisions => facts.land.decorated_names(tables, desk, answer, unnamed)
+            .Templates { .. } => facts.land.templates_names(tables, desk, answer, unnamed)
+            .DivisionEquipment => facts.land.division_equipment_names(tables, desk, answer, unnamed)
+            .TemplateEquipment => facts.land.template_equipment_names(tables, desk, answer, unnamed)
+            .TrainingQueue => facts.land.training_names(tables, desk, answer, unnamed)
+            .MenLostMonthTotals { split } => facts.land.men_lost_names(answer, unnamed, split)
+            .LeaderChoices => facts.land.leader_choices_names(answer, unnamed)
+            .LeaderCareer => facts.land.career_names(tables, desk, answer, unnamed)
+            .LeaderTraitValues => facts.land.trait_values_names(tables, desk, answer, unnamed)
+            .LeaderSkillValues => facts.land.skill_values_names(tables, desk, answer, unnamed)
+            .LeaderCommandNames => facts.land.command_names_names(answer, unnamed)
+            .DivisionChoices => facts.land.division_choices_names(tables, desk, found, answer, unnamed)
+            .DivisionLog => facts.land.division_log_names(found, answer, unnamed)
+            .LandBattlesLog => facts.land.battles_log_names(found, answer, unnamed)
+            .LandBattleLinks => facts.land.battle_links_names(answer, unnamed)
+            .LandBattleDetails => facts.land.battle_details_names(found, answer, unnamed)
+            .ServiceRecord => facts.land.service_record_names(found, answer, unnamed)
+            .ArmyExperience | .Supply | .MenLostMonths | .LeaderCommands => facts.kit.Names.of(0, 0)
+            .PowerSpending { currency } => spending_names(desk, found, answer, unnamed, currency)
+            .EventChoices => choice_names(found, answer, unnamed)
+            .Decisions => decision_names(found, answer, unnamed)
+            .Feed => feed_names(desk, found, answer, unnamed)
+            .Politics(own) => politics_names(tables, desk, found, answer, unnamed, own)
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
+            .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+                | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+                | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+                | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_names(dataset, tables, desk, answer, unnamed)
+            .Naval(naval) => naval_names(naval, tables, desk, answer, unnamed)
+            .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_names(dataset, tables, desk, answer, unnamed)
             .Army { .. } => facts.shared.army_names(desk, answer, unnamed)
             .Countries => facts.shared.countries_names(desk, answer, unnamed)
             .Factories => facts.shared.factories_names(desk, answer, unnamed)
             .Holders { .. } => facts.shared.holders_names(answer, unnamed)
             .StatPanels => facts.shared.stat_panels_names(answer, unnamed)
+            .Agencies => facts.intelligence.agency_names(tables, desk, answer, unnamed)
+            .AgencyUpgradeDefinitions => facts.intelligence.definition_names(answer, unnamed)
+            .AgencyUpgrades => facts.intelligence.agency_upgrade_names(answer, unnamed)
+            .Decryption => facts.intelligence.cipher_names(answer, unnamed)
+            .OperationsLog => facts.intelligence.operation_names(answer, unnamed)
+            .OperativePairs => facts.intelligence.operative_pair_names(desk, answer, unnamed)
+            .Operatives => facts.intelligence.operative_names(tables, desk, answer, unnamed)
+            .RaidLog => facts.intelligence.raid_names(answer, unnamed)
+            .Doctrine => facts.research.doctrine_names(answer, unnamed)
+            .DoctrineFolders => facts.research.doctrine_folder_names(answer, unnamed)
+            .ResearchFolders => facts.research.research_folder_names(answer, unnamed)
+            .ProjectNames => facts.research.project_definition_names(answer, unnamed)
+            .Projects => facts.research.project_names(tables, answer, unnamed)
+            .ResearchSlots => facts.research.research_slot_names(answer, unnamed)
+            .Technologies => facts.research.technology_names(answer, unnamed)
+            .NetworkCoverage | .Raids | .ResearchHistory | .ProjectHistory => facts.kit.Names.of(0, 0)
         }
         book.take_in(move names, unnamed.len(), answer.at, tables.held_with(known.of[own].names))
     }
@@ -359,7 +553,10 @@ pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, at)
     let answer: view facts.kit.Answer = out.of[place].answer
     let names = match dataset {
+        .Trade | .TradeTotals => facts.economy.trade_part_names(out.desks[hour], answer)
         .Army { parts, .. } => facts.shared.army_part_names(out.desks[hour], answer, parts)
+        .Naval(own) => naval_part_names(own, answer)
+        .AirForceParts { .. } | .AirLosses | .NavyClasses { .. } | .NuclearTypes => air_world_part_names(dataset, answer)
         _ => {
             assert answer.parts.is_empty() || found.is_empty()
             facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
@@ -378,10 +575,46 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
     let _ = found.len()
     let answer: view facts.kit.Answer = out.of[place].answer
     let spelled = match out.of[place].dataset {
+        .FuelBranches | .ResourceSeries => [slot_key(answer, row.to_u64()) for row in rows]
+        .FuelConsumers => [facts.economy.fuel_consumers_key(answer.keys[row.to_u64()]) for row in rows]
+        .FuelDay => [facts.economy.fuel_day_key(answer.keys[row.to_u64()]) for row in rows]
+        .LendLease => [facts.economy.market_row_key(.LendLease, answer, row.to_u64()) for row in rows]
+        .LendLeaseBalance => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
+        .LicenceTotals | .Licences => [facts.economy.licences_key(answer.keys[row.to_u64()]) for row in rows]
+        .MarketContracts => [facts.economy.market_row_key(.Contracts, answer, row.to_u64()) for row in rows]
+        .MarketInventory => [facts.economy.market_row_key(.Inventory, answer, row.to_u64()) for row in rows]
+        .MarketRequests => [facts.economy.market_row_key(.Requests, answer, row.to_u64()) for row in rows]
+        .ResourceNames => [facts.economy.resource_list_key(answer.keys[row.to_u64()]) for row in rows]
+        .Resources => [facts.economy.resources_key(answer.keys[row.to_u64()]) for row in rows]
+        .Trade | .TradeTotals => [facts.economy.trade_key(answer.keys[row.to_u64()]) for row in rows]
+        .PlayersApm { .. } => [facts.players.apm_key(answer.keys[row.to_u64()], false) for row in rows]
+        .PlayerApm { .. } => [facts.players.apm_key(answer.keys[row.to_u64()], true) for row in rows]
+        .CampaignClock => [facts.players.clock_key(answer.keys[row.to_u64()]) for row in rows]
+        .ClockChanges => [facts.players.clock_changes_key(answer.keys[row.to_u64()]) for row in rows]
+        .Autonomy => [facts.diplomacy.autonomy_key(answer.keys[row.to_u64()]) for row in rows]
+        .AutonomyLevels => [facts.diplomacy.autonomy_levels_key(answer.keys[row.to_u64()]) for row in rows]
+        .AutonomyTiers | .PactKinds => [facts.diplomacy.number_key(answer.keys[row.to_u64()]) for row in rows]
+        .Relations => [facts.diplomacy.relations_key(answer.keys[row.to_u64()]) for row in rows]
+        .Volunteers => [facts.diplomacy.volunteers_key(answer.keys[row.to_u64()]) for row in rows]
+        .WarGoals => [facts.diplomacy.war_goals_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => []
         .ProductionLines => {
             let holding: view facts.kit.Holding = out.hours[hour].holders()
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
+        .EquipmentLossesMonths { .. } | .MenLostMonthTotals { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
+        .Leaders { .. } => [facts.land.leaders_key(answer, row.to_u64()) for row in rows]
+        .DecoratedDivisions => [facts.land.decorated_key(answer, row.to_u64()) for row in rows]
+        .Templates { .. } | .LeaderChoices | .DivisionChoices => ["${answer.keys[row.to_u64()].low}" for row in rows]
+        .DivisionEquipment => [facts.land.division_equipment_key(answer, row.to_u64()) for row in rows]
+        .TemplateEquipment => [facts.land.template_equipment_key(answer, row.to_u64()) for row in rows]
+        .TrainingQueue => [facts.land.training_key(answer, row.to_u64()) for row in rows]
+        .LeaderCareer => [facts.land.career_key(answer, row.to_u64()) for row in rows]
+        .LeaderTraitValues => [facts.land.trait_values_key(answer, row.to_u64()) for row in rows]
+        .LeaderSkillValues => [facts.land.skill_values_key(answer, row.to_u64()) for row in rows]
+        .LeaderCommandNames => [facts.land.command_names_key(answer, row.to_u64()) for row in rows]
+        .ArmyExperience | .Supply | .MenLostMonths => [slot_key(answer, row.to_u64()) for row in rows]
+        .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => []
         .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .EquipmentLost { .. } => {
             let holding: view facts.kit.Holding = out.desks[hour].holding()
             [facts.shared.parts_row_key(holding, answer, row.to_u64()) for row in rows]
@@ -417,16 +650,33 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
         .EquipmentTypeNames => [facts.production.type_names_key(answer.keys[row.to_u64()]) for row in rows]
         .EquipmentProduced { .. } | .SpendingMonths { .. } => [slot_key(answer, row.to_u64()) for row in rows]
         .ConstructionLog => []
-        .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
-        .PowerSpending { .. } => {
-            let holding = facts.kit.Holding.at(out.hours[hour])
-            [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
-        }
-        .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
+        .PowerSpending { .. } => [facts.politics.spending_key(out.desks[hour].holding(), answer, row.to_u64()) for row in rows]
+        .Politics(own) => politics_keys(out.desks[hour], answer, rows, own)
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve | .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } | .WorldTension => [slot_key(answer, row.to_u64()) for row in rows]
+        .ThreatEvents => []
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_keys(out.of[place].dataset, out.desks[hour], answer, rows)
+        .Naval(own) => naval_keys(own, out.desks[hour], answer, rows)
         .Army { .. } | .Countries | .Factories => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         .Holders { .. } => [facts.shared.holders_key(answer, row.to_u64()) for row in rows]
         .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]
+        .Agencies => [facts.intelligence.agency_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .OperativePairs => [facts.intelligence.operative_pair_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .Operatives => [facts.intelligence.operative_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .Doctrine => [facts.research.doctrine_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .Projects => [facts.research.project_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .ResearchSlots => [facts.research.research_slot_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .AgencyUpgradeDefinitions => [facts.intelligence.definition_key(answer, row.to_u64()) for row in rows]
+        .AgencyUpgrades => [facts.intelligence.agency_upgrade_key(answer, row.to_u64()) for row in rows]
+        .NetworkCoverage | .Decryption => [facts.intelligence.pair_key(answer.keys[row.to_u64()]) for row in rows]
+        .DoctrineFolders | .ResearchFolders => [facts.research.folder_key(answer, row.to_u64()) for row in rows]
+        .ProjectNames | .Technologies => [facts.research.numbered_key(answer.keys[row.to_u64()]) for row in rows]
+        .Raids => [slot_key(answer, row.to_u64()) for row in rows]
+        .OperationsLog | .RaidLog | .ResearchHistory | .ProjectHistory => []
         .EventChoices | .Decisions | .Feed => []
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_keys(out.of[place].dataset, out.desks[hour], answer, rows)
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

@@ -19,6 +19,14 @@ table and the one of the next hour like the made-up ones. `list` instead of view
 `crate` lays these files into the other checkout as a crate of its workspace and opens what the comparison has to read there:
 words `pub(crate)` become `pub`, and so do the parts of a table's builder and the rail that a panel drags; nothing else is changed. The program writes
 OUT/PART.draws, all that is done to the tables, and OUT/PART.rust, what came of it. COUNT=n makes n tables for each part.
+
+    OUT/w2-reference.exe OUT keep
+
+writes tables alone into OUT/keep-0.draws to keep-7.draws, for `parity.w2.main -- OUT keep-0`: there kept tables are held against tables built from nothing.
+
+    ROWS=ranking-256,log-5000 STEPS=20 OUT/w2-reference.exe OUT bench
+
+takes the times of the Rust side (OUT/bench-ranking-256.rust: what of, nanoseconds, 0) and writes the same steps for `parity.w2.main -- OUT bench-ranking-256`.
 """
 from pathlib import Path
 import re

@@ -1,0 +1,90 @@
+/// Texts in lines, and where popups stand.
+namespace parity.x2
+
+/// Letters of three widths. Both sides measure like this, so that only what is made of it is compared.
+priv layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 {
+        let out: f32 = 0.0
+        for c in words.chars() { out += if c >= '0' && c <= '9' { 0.55f32 } else if c == ' ' || c == '.' || c == ',' || c == 'i' || c == 'l' { 0.25f32 } else { 0.6f32 } }
+        out * style.size
+    }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { std.f32.NAN }
+}
+pub fn words(given: str) -> str {
+    let out = ""
+    let lines = Lines { text: given.clone(), at: 0 }
+    provide { Ruled } {
+        while lines.next() is .Some(line) {
+            if line.byte(0) != 'w' { continue }
+            let w = Words.of(line)
+            let kind = w.number()
+            let size = w.float()
+            let room = w.float()
+            let text = w.text()
+            let style = glyph.TypeStyle { size, line_height: 0.0, weight: 400, tracking: 0.0, tabular: false, family: .Interface }
+            if kind == 2 {
+                for part in ui.form.path_lines(text, style, room) { out.push("> ${quoted("${text[part.0..part.1]}")}\n") }
+                continue
+            }
+            let own = if kind < 2 { ui.form.wrap(text, style, room, if kind == 0 { std.u32.MAX } else { 2 }, kind == 1) } else { ui.form.raw_lines(text, style, kind == 3, room) }
+            for one in own { out.push("> ${quoted(one)}\n") }
+        }
+    }
+    out
+}
+/// The boxes of things that failed: what of a technical text is their reason and what their details.
+pub fn reasons(given: str) -> str {
+    let out = ""
+    let lines = Lines { text: given.clone(), at: 0 }
+    while lines.next() is .Some(line) {
+        if line.byte(0) != 'u' { continue }
+        let action = Words.of(line)
+        let told = Words.of(lines.next() ?? "")
+        let shown = ui.controls.failure("Title", action.text(), told.text())
+        for part in [("action", shown.action.clone()), ("reason", shown.reason.clone()), ("details", shown.details.clone())] { out.push("> ${part.0} ${if part.1 is .Some(text) { quoted(text) } else { "-" }}\n") }
+    }
+    out
+}
+priv fn maybe_float(word: str) -> Option<f32> { if word == "-" { .None } else { .Some(float_of(word)) } }
+priv fn Words.maybe_rect(mut w: Words) -> Option<draw.marks.Rect> {
+    if w.at < w.line.len() && w.line.byte(w.at) == '-' {
+        let _ = w.next()
+        return .None
+    }
+    .Some(w.rect())
+}
+pub fn spots(given: str) -> str needs { sys.maths.C64 } {
+    let out = ""
+    let design = draw.style.Design.built_in()
+    let styles: Vec<draw.style.ChromeStyle> = []
+    for scale in [1.0f32, 1.25f32, 2.0f32] { styles.push(draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.from_factor(scale) ?? draw.style.Scale.ONE).styles(design).chrome.clone()) }
+    let lines = Lines { text: given.clone(), at: 0 }
+    while lines.next() is .Some(line) {
+        if line.byte(0) != 'a' { continue }
+        let w = Words.of(line)
+        let kind = w.number()
+        let c = styles[w.number()].clone()
+        c.tooltip_align = match w.number() { 0 => .Cursor, 1 => .Above, _ => .Below }
+        let window = w.rect()
+        let width = w.float()
+        let size = ui.popup.Extent { width, height: w.float() }
+        let anchor = w.rect()
+        let at = if kind == 0 {
+            let align: ui.popup.Align = match w.number() { 0 => .Start, 1 => .Middle, _ => .End }
+            ui.popup.menu_at(c, ui.popup.Anchor { rect: anchor, aside: maybe_float(w.next()) }, size, window, align)
+        } else if kind == 1 { ui.popup.tip_at(c, anchor, w.maybe_rect(), size, window) } else {
+            let within = w.rect()
+            let band = w.float()
+            let beside = w.number() == 1
+            let x = maybe_float(w.next())
+            let y = maybe_float(w.next())
+            let pointer: Option<draw.marks.Point> = if x is .Some(px) && y is .Some(py) { .Some(draw.marks.Point { x: px, y: py }) } else { .None }
+            let hole = w.maybe_rect()
+            let label: Option<draw.marks.Rect> = if hole is .Some(_) { w.maybe_rect() } else { .None }
+            ui.popup.card_at(c, pointer, ui.popup.Marked { mark: anchor, within, hole, label }, band, size, window, beside)
+        }
+        out.push("> ${hex(at.x)} ${hex(at.y)}\n")
+    }
+    out
+}

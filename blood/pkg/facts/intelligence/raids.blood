@@ -1,0 +1,372 @@
+/// `intelligence.raids`: how many raids each country launched and how many succeeded, over time. `intelligence.raid-log`: every raid, from its
+/// assembly to its end (`raid_log.blood`).
+///
+/// Both rest on one finding, `RaidEvents`: what the recorder saw of each raid in a run. The Rust app follows the raids twice. The two take the
+/// hour of a load differently (`facts/all/ways.blood`): the log leaves it to the run before, the tally counts it as the new run read it.
+namespace facts.intelligence
+
+/// What was known of a raid from an hour on, until the next of the same key. `gone`: it had no row any more. The key stays over a load.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRaid {
+    pub hour: i32
+    pub key_high: u64
+    pub key_low: u64
+    pub gone: bool
+    /// The raider's slot, as the raid says it.
+    pub raider: u32
+    pub phase: i32
+    pub outcome: i32
+    /// It is under way, or its planes or men have travelled.
+    pub launched: bool
+    pub preparation: Option<i32>
+    /// The hour of its end, where the game told it.
+    pub ended: Option<i32>
+    /// The slot of the country that it is against, or nothing; `told`: the game itself named that country when the raid ended. `nobody`: why
+    /// it has none, a place in `texts`, when nobody can say who holds a slot.
+    pub victim: Option<u32>
+    pub told: bool
+    pub nobody: Option<u32>
+    /// The type's word (`told_word`), and where it is (`PlaceQuery.spelled`, with province 0 for a state): places in `texts`. A place stays
+    /// what it was when it was known first.
+    pub word: Option<u32>
+    pub place: Option<u32>
+}
+/// Raids by hour and key.
+@derive(Eq, record.rows.Value)
+pub struct RaidEvents {
+    pub raids: Vec<FoundRaid>
+    /// The hours in which the raids were not whole.
+    pub dark: Vec<facts.kit.DarkHours>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn RaidEvents.nothing() -> RaidEvents { RaidEvents { raids: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for RaidEvents {
+    fn name() -> str { "raids" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: RaidEvents, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        let hours: Vec<i32> = [one.hour for one in found.raids]
+        facts.sweep.in_hours(hours, first, through) && found.raids.all({ one => is_word(one.word, texts) && is_word(one.place, texts) && is_word(one.nobody, texts) })
+            && facts.sweep.is_sound_dark(found.dark, texts, first, through)
+    }
+    fn memory(found: RaidEvents) -> u64 { facts.sweep.list_bytes(found.raids) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
+}
+fn FoundRaid.key(raid: FoundRaid) -> record.file.Key { record.file.Key { high: raid.key_high, low: raid.key_low } }
+
+const RAID_PARENT: facts.kit.Field = facts.kit.RAIDS.field("parent_slot")
+const RAID_PHASE: facts.kit.Field = facts.kit.RAIDS.field("phase")
+const RAID_OUTCOME: facts.kit.Field = facts.kit.RAIDS.field("outcome")
+const RAID_TRAVELLED: facts.kit.Field = facts.kit.RAIDS.field("travelled")
+const RAID_PREPARED: facts.kit.Field = facts.kit.RAIDS.field("preparation_hours")
+const RAID_END: facts.kit.Field = facts.kit.RAIDS.field("end_hour")
+const RAID_AGAINST: facts.kit.Field = facts.kit.RAIDS.field("completion_country")
+const RAID_ENDING_TOLD: facts.kit.Field = facts.kit.RAIDS.field("completion_recorded")
+const AIM_PROVINCE: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.province")
+const AIM_STATE: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.state")
+const AIM_LEADER_PROVINCE: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.leader_province")
+const AIM_BUILDING: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.building_type")
+const AIM_LOCATION: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.building_location")
+const AIM_FLAGS: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.building_flags")
+const AIM_BUILDING_COUNTRY: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.building_country")
+const AIM_LEADER_COUNTRY: facts.kit.Field = facts.kit.RAID_TARGETS.field("scope.leader_country")
+const AIM_TYPE: facts.kit.Field = facts.kit.RAID_TARGETS.field("raid_type")
+const PROVINCE_STATE: facts.kit.Field = facts.kit.PROVINCES.field("state")
+const PROVINCE_CONTROLLER: facts.kit.Field = facts.kit.PROVINCES.field("controller")
+const STATE_CONTROLLER: facts.kit.Field = facts.kit.STATES.field("controller")
+const STATE_OWNER: facts.kit.Field = facts.kit.STATES.field("owner")
+const STATE_CUSTOM_NAME: facts.kit.Field = facts.kit.STATES.field("custom_name")
+const STATE_OWNER_NAME: facts.kit.Field = facts.kit.STATES.field("owner_name")
+const PROVINCE_NAME: facts.kit.Field = facts.kit.PROVINCE_NAMES.field("name")
+const RAID_FIELDS: [facts.kit.Field; 26] = [
+    LINKED, WORDS, RAID_PARENT, RAID_PHASE, RAID_OUTCOME, RAID_TRAVELLED, RAID_PREPARED, RAID_END, RAID_AGAINST, RAID_ENDING_TOLD
+    AIM_PROVINCE, AIM_STATE, AIM_LEADER_PROVINCE, AIM_BUILDING, AIM_LOCATION, AIM_FLAGS, AIM_BUILDING_COUNTRY, AIM_LEADER_COUNTRY, AIM_TYPE
+    PROVINCE_STATE, PROVINCE_CONTROLLER, STATE_CONTROLLER, STATE_OWNER, STATE_CUSTOM_NAME, STATE_OWNER_NAME, PROVINCE_NAME
+]
+/// The run once. Provinces and states change much, raids little: the few that go on are read again in an hour in which one of these tables
+/// moved, and noted when something of them is another.
+pub struct RaidSweep { found: RaidEvents, words: ToldBook, places: PlaceBook, holding: facts.kit.Holding, open: Map<record.file.Key, u32>, was_told: bool }
+pub fn RaidSweep.new() -> RaidSweep { RaidSweep { found: RaidEvents.nothing(), words: ToldBook.new(), places: PlaceBook.new(), holding: facts.kit.Holding.nothing(), open: Map.new(), was_told: false } }
+pub fn RaidSweep.found(mut sweep: RaidSweep) -> RaidEvents { std.mem.replace(mut sweep.found, RaidEvents.nothing()) }
+/// The tables beside the raids themselves on which their targets rest.
+const RAID_BESIDE: [facts.kit.Table; 4] = [facts.kit.RAID_TARGETS, facts.kit.PROVINCES, facts.kit.STATES, facts.kit.PROVINCE_NAMES]
+impl facts.sweep.Sweep for RaidSweep {
+    fn reads(_sweep: RaidSweep) -> Vec<facts.kit.Field> {
+        let fields = RAID_FIELDS.to_vec()
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: RaidSweep, mut past: facts.sweep.Past) {
+        let words_changed = sweep.words.follow(past)
+        let places_changed = sweep.places.follow(past)
+        if places_changed || past.moved(facts.kit.TAG_NAMES) { sweep.holding = facts.kit.Holding.at(past.tables) }
+        let raids: view facts.kit.TableAt = past.at(facts.kit.RAIDS)
+        if !raids.complete() {
+            let why = facts.sweep.place_of(mut sweep.found.texts, raids.stand.refused(RAIDS_ARE).why)
+            tell_dark(mut sweep.found.dark, past.hour, .Some(why))
+            sweep.was_told = false
+            return
+        }
+        tell_dark(mut sweep.found.dark, past.hour, .None)
+        let all = !sweep.was_told || words_changed || places_changed || RAID_BESIDE.any({ table => past.moved(table) || past.moves(table).stood })
+        let rows = past.moves(facts.kit.RAIDS).all()
+        if all { for row in raids.rows() { rows.push(row) } }
+        let keys: Vec<record.file.Key> = [raids.key(row) for row in rows]
+        if !sweep.was_told { for key in sweep.open.keys_view() { keys.push(key) } }
+        keys.sort()
+        keys.dedup()
+        for key in keys { sweep.take_raid(past.tables, key, past.hour) }
+        sweep.was_told = true
+    }
+    fn wake(_sweep: RaidSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: RaidSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: RaidSweep, through: i32) { facts.sweep.close(mut sweep.found.dark, through.saturating_add(1)) }
+}
+const RAIDS_ARE: str = "Raids are"
+priv fn RaidSweep.take_raid(mut sweep: RaidSweep, tables: facts.kit.Tables, key: record.file.Key, hour: i32) {
+    let next = sweep.read_raid(tables, key, hour)
+    if sweep.open.get_cloned(key) is .Some(place) {
+        let held = sweep.found.raids[place.to_u64()]
+        // A raid that begins anew under its old key has a new place.
+        if !next.gone && !held.gone && held.place is .Some(_) && held.raider == next.raider && next.phase >= held.phase { next.place = held.place }
+        if (FoundRaid { hour, ..held }) == next { return }
+    } else if next.gone { return }
+    sweep.open.insert(key, sweep.found.raids.len().to_u32())
+    sweep.found.raids.push(next)
+}
+priv fn RaidSweep.read_raid(mut sweep: RaidSweep, tables: facts.kit.Tables, key: record.file.Key, hour: i32) -> FoundRaid {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RAIDS)
+    let gone = FoundRaid { hour, key_high: key.high, key_low: key.low, gone: true, raider: 0, phase: 0, outcome: 0, launched: false, preparation: .None, ended: .None, victim: .None, told: false, nobody: .None, word: .None, place: .None }
+    let .Some(row) = table.find(key.high, key.low) else { return gone }
+    let .Some(raider) = fit_u32_in(table, RAID_PARENT, row) else { return gone }
+    let .Some(phase) = table.small_number(RAID_PHASE, row) else { return gone }
+    let .Some(outcome) = table.small_number(RAID_OUTCOME, row) else { return gone }
+    let flags = (table.number(RAID_ENDING_TOLD, row) ?? 0).to_u8()
+    let is_over = phase == game.values.raids.PHASE_ENDED
+    let told = is_over && flags & record.tables.domains.projects.RaidRow.COMPLETION_COUNTRY_RECORDED != 0
+    let raid = FoundRaid { gone: false, raider, phase, outcome, launched: game.model.raids.launched(phase, table.number(RAID_TRAVELLED, row)), told, ..gone }
+    if phase == game.values.raids.PHASE_PREPARING || phase == game.values.raids.PHASE_PREPARED { raid.preparation = table.small_number(RAID_PREPARED, row) }
+    if is_over && flags & record.tables.domains.projects.RaidRow.END_HOUR_RECORDED != 0 { raid.ended = table.small_number(RAID_END, row) }
+    let against: Option<u32> = if told { fit_u32_in(table, RAID_AGAINST, row) } else { .None }
+    let targets: view facts.kit.TableAt = tables.at(facts.kit.RAID_TARGETS)
+    let aim: Option<u32> = if targets.complete() { targets.find(key.high, key.low) } else { .None }
+    if aim is .Some(own) {
+        let kind: Option<u32> = if fit_u32_in(targets, AIM_TYPE, own) is .Some(token) && token != 0 { .Some(token) } else { .None }
+        raid.word = sweep.words.tell(tables, kind, mut sweep.found.texts)
+        let scope = scope_of(targets, own)
+        if sweep.place_told(tables, scope) is .Some(place) { raid.place = .Some(facts.sweep.place_of(mut sweep.found.texts, place)) }
+        if against is .None { against = country_against(tables, scope) }
+    }
+    if against is .Some(country) && country != 0 {
+        if sweep.places.refused is .Some(why) { raid.nobody = .Some(facts.sweep.place_of(mut sweep.found.texts, why)) } else { raid.victim = sweep.places.resolve(tables, country) }
+    }
+    raid
+}
+priv fn scope_of(targets: facts.kit.TableAt, row: u32) -> record.tables.domains.projects.RaidScope {
+    record.tables.domains.projects.RaidScope {
+        province: (targets.number(AIM_PROVINCE, row) ?? 0).to_u32(), state: (targets.number(AIM_STATE, row) ?? 0).to_u32(), leader_reference: 0, leader_province: (targets.number(AIM_LEADER_PROVINCE, row) ?? 0).to_u32()
+        building_type: (targets.number(AIM_BUILDING, row) ?? 0).to_u32(), building_location: (targets.number(AIM_LOCATION, row) ?? 0).to_u32(), building_flags: (targets.number(AIM_FLAGS, row) ?? 0).to_u32()
+        building_country: (targets.number(AIM_BUILDING_COUNTRY, row) ?? 0).to_i32(), leader_country: if targets.number(AIM_LEADER_COUNTRY, row) is .Some(country) { .Some(country.to_i32()) } else { .None }
+    }
+}
+/// A number of a province or a state, 0 where the table or the row is not there.
+priv fn number_of(table: facts.kit.TableAt, field: facts.kit.Field, id: u32) -> u32 {
+    if !table.complete() { return 0 }
+    let .Some(row) = table.find(0, id.to_u64()) else { return 0 }
+    fit_u32_in(table, field, row) ?? 0
+}
+priv fn state_of_scope(tables: facts.kit.Tables, scope: record.tables.domains.projects.RaidScope) -> Option<u32> { scope.state_with<game.Refused>({ province => number_of(tables.at(facts.kit.PROVINCES), PROVINCE_STATE, province) }) }
+/// The country that a target is against by where it lies, by its number.
+priv fn country_against(tables: facts.kit.Tables, scope: record.tables.domains.projects.RaidScope) -> Option<u32> {
+    scope.country_with<game.Refused>({ province => number_of(tables.at(facts.kit.PROVINCES), PROVINCE_CONTROLLER, province) }, { state => number_of(tables.at(facts.kit.STATES), STATE_CONTROLLER, state) })
+}
+priv fn text_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<u8>> { if table.bytes(field, row) is .Some(bytes) { .Some(bytes.to_vec()) } else { .None } }
+/// Where a target lies, with all that its name follows from, or nothing when it has no place.
+priv fn RaidSweep.place_told(sweep: RaidSweep, tables: facts.kit.Tables, scope: record.tables.domains.projects.RaidScope) -> Option<str> {
+    let state = state_of_scope(tables, scope)
+    let province: u32 = if scope.province != 0 { scope.province } else if scope.leader_province != 0 { scope.leader_province } else if scope.building_type != 0 && scope.building_flags & 1 != 0 { scope.building_location } else { 0 }
+    if province == 0 && state is .None { return .None }
+    let query = facts.shared.PlaceQuery { province, state }
+    let states: view facts.kit.TableAt = tables.at(facts.kit.STATES)
+    if state is .Some(own) && states.complete() && states.find(0, own.to_u64()) is .Some(row) {
+        query.state_custom = text_in(states, STATE_CUSTOM_NAME, row)
+        query.state_owner = text_in(states, STATE_OWNER_NAME, row)
+        if province != 0 { query.tag = sweep.tag_of(tables, fit_u32_in(states, STATE_OWNER, row) ?? 0) }
+    }
+    if province != 0 {
+        let names: view facts.kit.TableAt = tables.at(facts.kit.PROVINCE_NAMES)
+        if names.complete() && names.find(0, province.to_u64()) is .Some(row) { query.rename = text_in(names, PROVINCE_NAME, row) }
+        let provinces: view facts.kit.TableAt = tables.at(facts.kit.PROVINCES)
+        if !provinces.complete() { query.refusal = .Some(provinces.refusal().why) }
+    }
+    .Some(query.spelled())
+}
+/// The tag of a country, when it is the only one in its slot.
+priv fn RaidSweep.tag_of(sweep: RaidSweep, tables: facts.kit.Tables, country: u32) -> Option<str> {
+    if country == 0 { return .None }
+    let slot = sweep.places.resolve(tables, country)?
+    if sweep.holding.holder(slot) is .One { tag, .. } { .Some(tag) } else { .None }
+}
+
+/// The parts of a country's tally; a line's key is the slot times 2^32 and one of these.
+pub const LAUNCHED: u32 = 0
+pub const SUCCEEDED: u32 = 1
+/// What a chart says of a country without a line.
+pub const NO_RAIDS: str = "The country has no raid counted in this branch of the recording"
+priv const SINCE_BREAK: str = "Raids in hours the recording did not read are not counted, so this is the least the country raided"
+priv const HOUR_NOT_RECORDED: str = "This hour was not recorded"
+fn tally_key(slot: u32, part: u32) -> u64 { (slot.to_u64() << 32) | part.to_u64() }
+
+/// A raid that was counted already: one that goes on is not counted twice.
+@derive(Copy, Eq)
+priv struct Counted { raider: u32, phase: i32, launched: bool, succeeded: bool }
+/// What a line brings into a run: the tallies of before and the raids that are known already, and what the run adds.
+pub struct RaidEntry {
+    from: i32
+    /// By line.
+    counts: Vec<(u64, i64)>
+    known: Map<record.file.Key, Counted>
+    /// Why raids may be missing from the first hour on, if they may.
+    broken: Option<str>
+    /// The hours in which the tally of a line goes up by one, by line and hour, and the lines by hour.
+    gains: Vec<(u64, i32)>
+    gains_by_hour: Vec<(i32, u64)>
+    /// The first hour of the run in which nobody could tell, and what is said of the tallies from then on.
+    breaks: Option<(i32, str)>
+}
+/// What a line has in a run that nothing is taken into. `found`: what was found in that run.
+pub fn RaidEntry.first(from: i32, found: Option<view RaidEvents>) -> RaidEntry { RaidEntry.on(from, [], Map.new(), .None, found) }
+/// `found`: of the run that the line leaves; `next`: of the one it enters. Hours that nobody recorded in between break the tallies.
+pub fn RaidEntry.handed_on(before: RaidEntry, found: RaidEvents, next: Option<view RaidEvents>, over: facts.kit.Handover) -> RaidEntry {
+    let hour = over.at.hour
+    let counts: Vec<(u64, i64)> = [(line, before.count(line, hour)) for line in before.lines(hour)]
+    let known = before.known.clone()
+    let _ = count_raids(found, before.from, hour, mut known)
+    let broken: Option<str> = if before.broken_at(hour) is .Some(why) { .Some(why) } else if over.joined { .None } else { .Some(break_told(HOUR_NOT_RECORDED)) }
+    RaidEntry.on(over.from, counts, known, broken, next)
+}
+priv fn break_told(why: str) -> str { "$SINCE_BREAK. The first break: $why" }
+priv fn RaidEntry.on(from: i32, counts: Vec<(u64, i64)>, known: Map<record.file.Key, Counted>, broken: Option<str>, found: Option<view RaidEvents>) -> RaidEntry {
+    let entry = RaidEntry { from, counts: counts.clone(), known: known.clone(), broken: broken.clone(), gains: [], gains_by_hour: [], breaks: .None }
+    if found is .Some(own) {
+        let going = known.clone()
+        entry.gains_by_hour = count_raids(own, from, std.i32.MAX, mut going)
+        entry.gains = [(gain.1, gain.0) for gain in entry.gains_by_hour]
+        entry.gains.sort()
+        if own.dark.view_of().find_index({ hours => hours.last >= from }) is .Some(at) {
+            // The tally speaks of the table, the log of the raids.
+            let why = std.text.from_utf8_lossy(own.texts[own.dark[at].why.to_u64()])
+            let said: str = if why.starts_with(RAIDS_ARE) { "This was${why[RAIDS_ARE.len()..why.len()]}" } else { why.clone() }
+            entry.breaks = .Some((std.num.max(own.dark[at].first, from), break_told(said)))
+        }
+    }
+    entry
+}
+/// Goes through the raids of a run up to an hour, and tells each hour in which a tally goes up, with its line. `known`: the raids that were
+/// counted before the run, and afterwards those that are.
+priv fn count_raids(found: RaidEvents, from: i32, until: i32, mut known: Map<record.file.Key, Counted>) -> Vec<(i32, u64)> {
+    let gains: Vec<(i32, u64)> = []
+    let begin = lit_from(found.dark, from)
+    if begin > until { return gains }
+    // Of the raids of before only those go on that the first hour still has.
+    let still: Map<record.file.Key, Counted> = Map.new()
+    for one in found.raids { if one.hour <= begin && !one.gone && known.get_cloned(one.key()) is .Some(held) { still.insert(one.key(), held) } }
+    known = move still
+    for one in found.raids {
+        if one.hour > until { break }
+        if one.gone { let _ = known.remove(one.key()); continue }
+        let own = Counted { raider: one.raider, phase: one.phase, launched: false, succeeded: false }
+        if known.get_cloned(one.key()) is .Some(held) && held.raider == one.raider && one.phase >= held.phase { own = Counted { phase: one.phase, ..held } }
+        if one.launched && !own.launched {
+            own.launched = true
+            gains.push((one.hour, tally_key(one.raider, LAUNCHED)))
+        }
+        if game.model.raids.succeeded(one.phase, one.outcome) && !own.succeeded {
+            own.succeeded = true
+            gains.push((one.hour, tally_key(one.raider, SUCCEEDED)))
+        }
+        known.insert(one.key(), own)
+    }
+    gains
+}
+/// How many raids of a line were counted by an hour.
+fn RaidEntry.count(entry: RaidEntry, line: u64, hour: i32) -> i64 {
+    let at = entry.counts.view_of().partition_point({ own => own.0 < line })
+    let before: i64 = if at < entry.counts.len() && entry.counts[at].0 == line { entry.counts[at].1 } else { 0 }
+    let gains = entry.gains.view_of()
+    before + (gains.partition_point({ gain => gain <= (line, hour) }) - gains.partition_point({ gain => gain.0 < line })).to_i64()
+}
+/// Every line with a raid by an hour, in their order.
+fn RaidEntry.lines(entry: RaidEntry, hour: i32) -> Vec<u64> {
+    let lines: Vec<u64> = [own.0 for own in entry.counts]
+    for gain in entry.gains_by_hour { if gain.0 <= hour { lines.push(gain.1) } }
+    lines.sort()
+    lines.dedup()
+    lines
+}
+fn RaidEntry.broken_at(entry: RaidEntry, hour: i32) -> Option<str> {
+    if entry.broken is .Some(why) { return .Some(why.clone()) }
+    if entry.breaks is .Some((first, why)) && first <= hour { .Some(why.clone()) } else { .None }
+}
+
+/// Draws the tallies: its hours are those in which raids or holders moved, and what the counts are then, the entry tells. A country that is
+/// held and raided nobody stands at zero.
+pub fn raid_line_reads() -> Vec<facts.kit.Field> { [RAID_PARENT, RAID_PHASE, RAID_OUTCOME, RAID_TRAVELLED, facts.kit.TAG_HOLDERS.rows()] }
+/// A frame: nothing while no raid moves and no slot changes hands, then the lines that changed.
+pub fn RaidEntry.put_lines(entry: RaidEntry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let hour = past.hour
+    let table: view facts.kit.TableAt = past.at(facts.kit.RAIDS)
+    if !table.complete() { out.blind(table.refusal().why); return }
+    let was_dark = out.lit()
+    let relist = was_dark || past.whole
+    let holders_moved = past.moved(facts.kit.TAG_HOLDERS) || past.moves(facts.kit.TAG_HOLDERS).stood
+    let changed: Vec<u64> = if relist { entry.lines(hour) } else { entry.gained_in(hour) }
+    let why: Option<u32> = if entry.broken_at(hour) is .Some(text) { .Some(out.why(text)) } else { .None }
+    for line in changed { out.put(line, tally_reading(entry.count(line, hour), why)) }
+    if !relist && !holders_moved { return }
+    // While nobody can say who holds a slot, the lines at zero stay as they were, as in the Rust app.
+    if !relist && !past.at(facts.kit.TAG_HOLDERS).complete() { return }
+    let slots = facts.kit.held_slots(past.at(facts.kit.TAG_HOLDERS))
+    for slot in slots { for part in [LAUNCHED, SUCCEEDED] { if entry.count(tally_key(slot, part), hour) == 0 { out.put(tally_key(slot, part), tally_reading(0, why)) } } }
+    if relist { return }
+    past.go_to(hour - 1)
+    let before = facts.kit.held_slots(past.at(facts.kit.TAG_HOLDERS))
+    past.go_to(hour)
+    for slot in before {
+        if slots.contains(slot) { continue }
+        for part in [LAUNCHED, SUCCEEDED] { if entry.count(tally_key(slot, part), hour) == 0 { out.put(tally_key(slot, part), .Absent) } }
+    }
+}
+priv fn tally_reading(count: i64, why: Option<u32>) -> facts.kit.Reading { if why is .Some(reason) { .AtLeast { units: count, why: reason } } else { .Value(count) } }
+/// The lines whose tally goes up in an hour, each once.
+priv fn RaidEntry.gained_in(entry: RaidEntry, hour: i32) -> Vec<u64> {
+    let gains = entry.gains_by_hour.view_of()
+    let at = gains.partition_point({ gain => gain.0 < hour })
+    let lines: Vec<u64> = []
+    while at < gains.len() && gains[at].0 == hour {
+        lines.push(gains[at].1)
+        at += 1
+    }
+    lines.sort()
+    lines.dedup()
+    lines
+}
+
+/// The lines of the tally over time. It keeps nothing of its own: all counts are the entry's.
+pub struct RaidDrawing {}
+impl facts.sweep.Drawing for RaidDrawing {
+    fn looks_at(_drawing: RaidDrawing) -> Vec<facts.kit.Field> { raid_line_reads() }
+    fn put_lines(mut _drawing: RaidDrawing, _found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { if entry.brought is .Raids(own) { own.view().put_lines(mut past, mut out) } else { out.blind(RAIDS_NOT_READY) } }
+}
+priv const RAIDS_NOT_READY: str = "intelligence.raids was asked before the recording was made ready for it"
+
+pub fn raids_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.raids", version: 3, choices: "", shape: .Series, title: "Raid tally by country"
+        key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded"
+        missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country held at the hour with no counted raid of a part is zero in that part (at least zero after a break), and a country neither held nor counted is absent; a raid whose phase or outcome is not recorded at an hour is not counted at that hour"
+        columns: [
+            facts.all.Column { key: "launched", label: "Launched", kind: .Figure, meaning: "Raids the country launched, each counted once when it is first seen under way or travelling, from the start of the recording's branch; after a gap or an hour Raids is not complete the count carries on as a lower bound naming that break, since raids in hours the recording did not see cannot be counted" }
+            facts.all.Column { key: "succeeded", label: "Succeeded", kind: .Figure, meaning: "Raids the country launched that ended in success or critical success (limited success is not success), each counted once when it is first seen so ended, from the start of the recording's branch; carried across a break as a lower bound as launched is" }
+        ]
+    }
+}

@@ -1,0 +1,277 @@
+/// What a country's army has lost: men and equipment as bars by month, and the men of the whole campaign as a table by year.
+///
+/// In a frame: the bars cost nothing between two hours in which the losses of a month change. The table by year is made anew with every hour, as in
+/// the Rust app: its summary ends with the hour, and a battle that goes on counts up to it.
+namespace views.land
+
+priv const CHOOSE_LOSSES: str = "Choose a country to see its army losses."
+priv const NOT_HELD: str = "This country was not held at this hour"
+const STACK: str = "stack"
+const LEDGER: str = "ledger"
+priv const BY_GROUP: str = "army-group"
+priv const CASUALTIES: str = "Army Casualties"
+
+/// Of which kind a bar's part is for both views by month; then the window, the columns, the time axis and the legend.
+priv fn month_offers(move first: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> { with_legend(move first, [views.shared.window_option(views.shared.WHOLE_TIME), views.shared.month_columns_option(), views.shared.month_axis_option()]) }
+fn men_by_month_sheet() -> views.shared.Sheet {
+    let stack = choice_option(STACK, "Stack", [("source", "By Cause"), (BY_GROUP, "By Army Group")])
+    views.shared.Sheet { kind: "army-losses-by-month", view: "default", title: "Army Losses", label: "Manpower", family: .Chart, offers: month_offers([views.shared.country_option(), stack]), prompt: country_prompt(CHOOSE_LOSSES) }
+}
+fn equipment_by_month_sheet() -> views.shared.Sheet {
+    let ledger = choice_option(LEDGER, "Ledger", [("combat", "Lost In Combat"), ("attrition", "Lost To Attrition"), ("recovered", "Recovered"), ("enemy", "Destroyed")])
+    let stack = choice_option(STACK, "Stack", [("type", "By Equipment Type"), (BY_GROUP, "By Army Group")])
+    views.shared.Sheet { kind: "army-losses-by-month", view: "equipment", title: "Army Losses", label: "Equipment", family: .Chart, offers: month_offers([views.shared.country_option(), ledger, stack]), prompt: country_prompt(CHOOSE_LOSSES) }
+}
+fn army_casualties_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "army-casualties", view: "default", title: CASUALTIES.clone(), label: "Campaign", family: .Table, offers: [views.shared.country_option()], prompt: country_prompt(CHOOSE_LOSSES) } }
+fn is_by_group(options: views.shared.Options) -> bool { options.choice(STACK) == BY_GROUP }
+fn chosen_ledger(options: views.shared.Options) -> facts.land.Ledger {
+    match options.choice(LEDGER) {
+        "attrition" => .Attrition
+        "recovered" => .Recovered
+        "enemy" => .Enemy
+        _ => .Combat
+    }
+}
+
+/// By whom men were lost, as the parts of the table are called, and the words for it in the table by year.
+priv const CAUSES: [(str, str); 3] = [("ground", "Ground Forces"), ("air", "Aircraft"), ("navy", "Navy")]
+priv fn men_look(by_group: bool) -> views.shared.MonthsLook {
+    let causes: Vec<str> = [own.0.clone() for own in CAUSES]
+    views.shared.MonthsLook { measure: "Manpower Lost", unit: "Casualties", format: .Integer, nothing: "No Manpower Lost", absent: NOT_HELD.clone(), fixed: if by_group { .None } else { .Some(causes) } }
+}
+fn men_by_month(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } { views.shared.month_bars(on, options, men_look(is_by_group(options)), [0], 0, mut work)? }
+/// The words for the ledger, and for one without anything in it.
+priv fn ledger_words(ledger: facts.land.Ledger) -> (str, str) {
+    match ledger {
+        .Combat => ("Lost In Combat", "Nothing Lost In Combat")
+        .Attrition => ("Lost To Attrition", "Nothing Lost To Attrition")
+        .Recovered => ("Recovered", "Nothing Recovered")
+        .Enemy => ("Destroyed", "Nothing Destroyed")
+    }
+}
+fn equipment_by_month(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (measure, nothing) = ledger_words(chosen_ledger(options))
+    views.shared.month_bars(on, options, views.shared.MonthsLook { measure, unit: "Items", format: .Decimal1, nothing, absent: NOT_HELD.clone() }, [0], 0, mut work)?
+}
+
+/// Every battle in which the country fought, whatever slot it had.
+fn every_battle(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
+    let slots: Vec<u64> = if options.country(views.shared.COUNTRY) is .Some(tag) { [slot.to_u64() for slot in views.shared.slots_ever(on.tenures, tag)] } else { [] }
+    facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of(facts.land.BATTLES_COUNTRY, slots)) }
+}
+
+/// A row of the table: a year, or a month of the year that was opened. `first`, `last`: its months as `game.time.month_index` counts them.
+/// `losses`: in the order of `CAUSES`. `opponents`: by slot, in how many battles it was met and at which hour last.
+struct LossPeriod { key: i32, first: i32, last: i32, losses: Vec<value.Value<value.number.Fixed>>, opponents: std.BTreeMap<u32, (u32, i32)> }
+priv const TOTAL_TOO_LARGE: str = "The total is too large to display."
+/// The sum, of which nobody can say more than that it is no less where a part is missing.
+fn sum_at_least(parts: [value.Value<value.number.Fixed>]) -> value.Value<value.number.Fixed> {
+    let sum = value.sum(parts) catch { std.Overflow {} => return no_figure(TOTAL_TOO_LARGE) }
+    if sum is .Part { value: x, reason, .. } { .Part { value: x, reason: reason.clone(), bound: .AtLeast } } else { sum }
+}
+/// At least nothing is not worth a figure.
+fn shown_count(count: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    if count is .Part { value: x, reason, .. } { if x.is_zero() { return value.not_recorded(reason) } }
+    count.clone()
+}
+fn LossPeriod.is_quiet(period: LossPeriod) -> bool {
+    if period.opponents.len() > 0 { return false }
+    for own in period.losses { if !own.is_zero() { return false } }
+    true
+}
+/// "1939", or "Jan–Mar" for months that were put together.
+fn LossPeriod.label(period: LossPeriod, is_monthly: bool) -> str {
+    let first = month_label(period.first, is_monthly)
+    let last = month_label(period.last, is_monthly)
+    if first == last { first } else { "$first–$last" }
+}
+priv fn month_label(month: i32, is_monthly: bool) -> str {
+    let (year, own) = game.time.month_year(month)
+    if is_monthly { game.time.month_abbreviation(own) } else { "$year" }
+}
+/// The periods of the months that the recording tells of, the oldest first: each month, or each year.
+fn loss_periods(months: [i32], parts: [views.shared.MonthPart], is_monthly: bool) -> Vec<LossPeriod> {
+    let periods: Vec<LossPeriod> = []
+    let from: u64 = 0
+    while from < months.len() {
+        let year = game.time.month_year(months[from]).0
+        let end = from + 1
+        while !is_monthly && end < months.len() && game.time.month_year(months[end]).0 == year { end += 1 }
+        let losses: Vec<value.Value<value.number.Fixed>> = []
+        for cause in CAUSES {
+            let own: Vec<value.Value<value.number.Fixed>> = []
+            for part in parts { if part.key == cause.0 { for month in months[from..end] { if part.months.get_view(month) is .Some(amount) { own.push(amount.to_owned()) } } } }
+            losses.push(sum_at_least(own))
+        }
+        periods.push(LossPeriod { key: if is_monthly { months[from] } else { year }, first: months[from], last: months[end - 1], losses, opponents: std.BTreeMap.new() })
+        from = end
+    }
+    periods
+}
+/// Counts each opponent of a battle in every period in which the battle went on. `hour`: the page itself may be of an earlier one.
+fn record_opponents(mut periods: Vec<LossPeriod>, page: facts.kit.Page, slot: u32, is_monthly: bool, hour: i32) {
+    let answer: view facts.kit.Answer = page.answer
+    for own in page.rows {
+        let row = own.first.to_u64()
+        let sides = facts.land.battle_sides(answer, row)
+        let (attacks, defends) = (sides[0].contains(slot), sides[1].contains(slot))
+        if attacks == defends { continue }
+        let enemy: u64 = if attacks { 1 } else { 0 }
+        let start = hour_at(answer, BATTLE_DATE, row) ?? own.born
+        let end = if facts.land.battle_state(answer, row) is .Ongoing { hour } else { own.amended ?? own.born }
+        if start > end { continue }
+        let (from, to) = (period_of(start, is_monthly), period_of(end, is_monthly))
+        for at in 0..periods.len() {
+            if periods[at].key < from || periods[at].key > to { continue }
+            let met = std.num.max(start, game.time.month_first_hour(periods[at].first))
+            for opponent in sides[enemy] {
+                let (count, last) = periods[at].opponents.get_cloned(opponent) ?? (0, met)
+                periods[at].opponents.insert(opponent, (count + 1, std.num.max(last, met)))
+            }
+        }
+    }
+}
+priv fn period_of(hour: i32, is_monthly: bool) -> i32 {
+    let month = game.time.month_index(hour)
+    if is_monthly { month } else { game.time.month_year(month).0 }
+}
+/// The opponents by the number of battles, called as they were in the last of them.
+priv fn opponent_flags(on: views.shared.Ground, period: LossPeriod) -> widget.table.Listed<widget.table.Who> needs { facts.kit.Content } {
+    let met = period.opponents.entries_cloned()
+    met.sort_by { a, b => b.1.0.cmp(a.1.0) }
+    let flags: Vec<widget.table.Who> = []
+    for (slot, (count, hour)) in met {
+        let flag = flag_then(on, slot, hour)
+        flag.note = own_text("$count recorded ${if count == 1 { "battle" } else { "battles" }}")
+        flags.push(flag)
+    }
+    widget.table.Listed { items: flags }
+}
+
+priv const SHARE_TOO_LARGE: str = "The share is too large to display."
+/// `part` of `whole` from 0 to 1, cut off behind nine decimals.
+fn share_of(part: value.Value<value.number.Fixed>, whole: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    let share = value.share(part, whole) catch { std.Overflow {} => return no_figure(SHARE_TOO_LARGE) }
+    match share {
+        .Known(ratio) => if nine_places(ratio) is .Some(x) { .Known(x) } else { no_figure(SHARE_TOO_LARGE) }
+        .Part { value: ratio, reason, bound } => if nine_places(ratio) is .Some(x) { .Part { value: x, reason: reason.clone(), bound } } else { no_figure(SHARE_TOO_LARGE) }
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}
+priv fn nine_places(ratio: value.number.Ratio) -> Option<value.number.Fixed> {
+    let scaled: Option<game.number.Wide> = try ratio.numerator().checked_mul(game.number.Wide.from_i64(1_000_000_000))
+    let .Some(large) = scaled else { return .None }
+    let cut: Option<game.number.Wide> = try large.checked_div(ratio.denominator())
+    let .Some(units) = cut else { return .None }
+    let share: Option<value.number.Fixed> = try value.number.Fixed.from_wide(units, 9)
+    share
+}
+priv fn cause_paint(cause: u64) -> widget.core.Paint { .Series(widget.core.slot_named(CAUSES[cause].0)) }
+priv fn into_year(year: i32) -> widget.core.Into { widget.core.Into { ids: ["$year"], name: "$year", title: CASUALTIES.clone() } }
+/// The year that the widget was opened at.
+priv fn opened_year(options: views.shared.Options) -> Option<i32> {
+    let path = options.drilled()
+    if path.is_empty() { return .None }
+    let year: Option<i32> = try std.num.parse_i32(path[0])
+    year
+}
+priv const NO_BATTLES: str = "The land battle log is unavailable."
+priv const NO_OPPONENTS: str = "No opposing countries were identified in the recorded land battles for this period."
+
+/// In every hour: a pass over the months of the country and over all of its battles, and the names of the opponents.
+fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(0)?.keys.len()
+    work.at_this_hour()
+    let .Some(slot) = views.shared.slot_then(options, on.tenures, on.hour())? else { fail views.shared.not_recorded(NOT_HELD) }
+    let look = men_look(false)
+    let found = views.shared.month_parts(on, look, [0], slot, std.i32.MIN, game.time.month_index(on.hour()), mut work)?
+    if found.parts.is_empty() && found.unread is .Some(why) { fail views.shared.not_recorded(why) }
+    let opened = opened_year(options)
+    let is_monthly = opened is .Some(_)
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.title = .Some(CASUALTIES.clone())
+    table.spec.order = .Product
+    table.spec.density = .Comfortable
+    table.spec.bars = .Off
+    table.spec.empty = .Some(widget.table.NoRows { message: look.nothing.clone() })
+    let columns = LossColumns.put(is_monthly, mut table)
+    let (trail, parts): (Vec<widget.core.Into>, Vec<(str, widget.core.Into)>) = ([], [])
+    let months = found.months.clone()
+    if opened is .Some(year) {
+        trail.push(into_year(year))
+        months.retain({ month => game.time.month_year(month).0 == year })
+    }
+    if months.is_empty() {
+        if is_monthly { table.spec.empty = .Some(widget.table.NoRows { message: "No Recorded Months In This Year" }) }
+        table.spec.drill = .Some(widget.core.Drillable { trail, parts, share: .None, held: [], moved: .None })
+        return views.shared.built(move table)?
+    }
+
+    let periods = loss_periods(months, found.parts, is_monthly)
+    let first = game.time.month_first_hour(months[0])
+    let has_battles = (try work.page(0)) is .Ok(_)
+    if has_battles {
+        first = std.num.max(first, on.began)
+        record_opponents(mut periods, work.page(0)?, slot, is_monthly, on.hour())
+    }
+    let totals: Vec<value.Value<value.number.Fixed>> = []
+    for cause in 0..CAUSES.len() {
+        let own: Vec<value.Value<value.number.Fixed>> = [period.losses[cause].clone() for period in periods]
+        totals.push(sum_at_least(own))
+    }
+    let total = shown_count(sum_at_least(totals))
+    table.spec.summary = .Some(widget.table.Summary {
+        first, last: std.num.min(game.time.month_last_hour(months[months.len() - 1]), on.hour()), unit: "Casualties", total: total.clone()
+        parts: [widget.table.SummaryPart { label: CAUSES[cause].1.clone(), paint: cause_paint(cause), amount: shown_count(totals[cause]) } for cause in 0..CAUSES.len()]
+    })
+    let largest = value.number.Fixed.ZERO
+    for period in periods { if sum_at_least(period.losses).figure() is .Some(x) { if x > largest { largest = x } } }
+    for period in joined_quiet(periods) {
+        let key = "${period.key}"
+        if !is_monthly && !period.is_quiet() { parts.push((key.clone(), into_year(period.key))) }
+        let line = widget.table.Line.new(key)
+        columns.fill(period, is_monthly, .Known(largest), total, mut line)
+        let is_quiet = period.is_quiet()
+        if !has_battles { line.no_list(columns.opponents, value.Reason.of(NO_BATTLES)) } else if period.opponents.len() == 0 && !is_quiet { line.no_list(columns.opponents, value.Reason.of(NO_OPPONENTS)) } else { line.put(columns.opponents, opponent_flags(on, period)) }
+        line.info.is_muted = is_quiet
+        table.push(move line)
+    }
+    table.spec.drill = .Some(widget.core.Drillable { trail, parts, share: .None, held: [], moved: .None })
+    views.shared.built(move table)?
+}
+/// Quiet periods that follow each other are one row, unless a month without a recording lies between them.
+fn joined_quiet(periods: [LossPeriod]) -> Vec<LossPeriod> {
+    let out: Vec<LossPeriod> = []
+    for period in periods {
+        let count = out.len()
+        if count > 0 && period.is_quiet() && out[count - 1].is_quiet() && period.first == out[count - 1].last + 1 { out[count - 1].last = period.last } else { out.push(period.clone()) }
+    }
+    out
+}
+priv struct LossColumns { period: widget.table.Col<widget.table.Words>, opponents: widget.table.Col<widget.table.Listed<widget.table.Who>>, lost: widget.table.Col<widget.table.Figure>, share: widget.table.Col<widget.table.Figure> }
+priv fn LossColumns.put(is_monthly: bool, mut table: widget.table.Builder) -> LossColumns {
+    let period = table.words("period", if is_monthly { "Month" } else { "Year" })
+    table.columns[period.at].can_sort = false
+    table.columns[period.at].can_hide = false
+    table.columns[period.at].grows = false
+    let opponents = table.flags("opponents", "Opponents Faced")
+    table.columns[opponents.at].short = .Some("Opponents")
+    table.columns[opponents.at].names = false
+    table.columns[opponents.at].grows = false
+    let lost = table.figures("lost", "Casualties", .Integer)
+    table.columns[lost.at].grows = true
+    table.columns[lost.at].can_hide = false
+    let share = table.figures("share", "Share", .Number(value.format.NumberFormat { decimals: 1, percent: .Fraction }))
+    table.columns[share.at].grows = false
+    LossColumns { period, opponents, lost, share }
+}
+/// All cells of a period but the opponents, and its hover card. `largest`: what the longest bar stands for.
+priv fn LossColumns.fill(columns: LossColumns, period: LossPeriod, is_monthly: bool, largest: value.Value<value.number.Fixed>, total: value.Value<value.number.Fixed>, mut line: widget.table.Line) {
+    let amount = shown_count(sum_at_least(period.losses))
+    let split: Vec<widget.table.Segment> = []
+    if amount.figure() is .Some(_) { for cause in 0..CAUSES.len() { split.push(widget.table.Segment { share: share_of(period.losses[cause], largest).figure() ?? value.number.Fixed.ZERO, paint: cause_paint(cause) }) } }
+    line.put(columns.period, widget.table.Words { text: own_words(period.label(is_monthly)) })
+    line.put(columns.lost, widget.table.Figure { amount: amount.clone(), is_strong: true, split })
+    line.amount(columns.share, share_of(amount, total))
+    for cause in 0..CAUSES.len() { line.info.tips.push(widget.table.TipLine.amount(CAUSES[cause].1, shown_count(period.losses[cause]), .Integer)) }
+}

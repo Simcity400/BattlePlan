@@ -1,0 +1,93 @@
+/// The widgets about agencies, operatives, ciphers, networks, operations and raids: twelve views of nine kinds.
+///
+/// In a frame: nothing, but for the hour of a chart. A picture is made again when one of its answers, a name or an option is another one.
+/// Two say something about the hour itself and are made anew with it: the days that are left of an operation, and the end of the lines of
+/// raids.
+namespace views.intelligence
+
+@derive(Copy, Eq)
+pub enum IntelligenceView { AgencyComparison, AgencyUpgrades, OperativesRoster, SpyPairs, SpyMatrix, RaidLines, RaidRace, Ciphers, CipherMatrix, NetworkCoverage, EspionageLog, RaidLog }
+pub const INTELLIGENCE_VIEWS: [IntelligenceView; 12] = [.AgencyComparison, .AgencyUpgrades, .OperativesRoster, .SpyPairs, .SpyMatrix, .RaidLines, .RaidRace, .Ciphers, .CipherMatrix, .NetworkCoverage, .EspionageLog, .RaidLog]
+
+pub fn IntelligenceView.sheet(view: IntelligenceView) -> views.shared.Sheet {
+    match view {
+        .AgencyComparison => agency_comparison_sheet()
+        .AgencyUpgrades => agency_upgrades_sheet()
+        .OperativesRoster => operatives_roster_sheet()
+        .SpyPairs => spy_pairs_sheet()
+        .SpyMatrix => spy_matrix_sheet()
+        .RaidLines => raid_lines_sheet()
+        .RaidRace => raid_race_sheet()
+        .Ciphers => ciphers_sheet()
+        .CipherMatrix => cipher_matrix_sheet()
+        .NetworkCoverage => network_coverage_sheet()
+        .EspionageLog => espionage_log_sheet()
+        .RaidLog => raid_log_sheet()
+    }
+}
+/// The datasets of this family that show an hour have no choice of countries, so all widgets of a page share one answer; the two logs are
+/// asked for the chosen country's rows alone.
+pub fn IntelligenceView.ask(view: IntelligenceView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .AgencyComparison => { let _ = asks.rows(.Agencies) }
+        .AgencyUpgrades => {
+            let _ = asks.rows(.Agencies)
+            let _ = asks.rows(.AgencyUpgrades)
+            let _ = asks.rows(.AgencyUpgradeDefinitions)
+        }
+        .OperativesRoster => { let _ = asks.rows(.Operatives) }
+        .SpyPairs => { let _ = asks.rows(.OperativePairs) }
+        .SpyMatrix => {
+            let _ = asks.rows(.OperativePairs)
+            let _ = asks.rows(.Agencies)
+        }
+        .RaidLines => { let _ = asks.lines(.Raids, views.shared.chart_reach(options, on.room)) }
+        .RaidRace => { let _ = asks.rows(.Raids) }
+        .Ciphers | .CipherMatrix => { let _ = asks.rows(.Decryption) }
+        .NetworkCoverage => {
+            let _ = asks.rows(.NetworkCoverage)
+            let _ = asks.rows(.Factories)
+        }
+        .EspionageLog => { let _ = asks.page(.OperationsLog, espionage_page(options, on)) }
+        .RaidLog => { let _ = asks.page(.RaidLog, raid_page(options, on)) }
+    }
+}
+pub fn IntelligenceView.make(view: IntelligenceView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .AgencyComparison => .Table(Box.new(agency_comparison(options, on, mut work)?))
+        .AgencyUpgrades => .Upgrades(Box.new(agency_upgrades(options, on, mut work)?))
+        .OperativesRoster => .Table(Box.new(operatives_roster(options, on, mut work)?))
+        .SpyPairs => .Bars(Box.new(spy_pairs(options, on, mut work)?))
+        .SpyMatrix => .Matrix(Box.new(spy_matrix(options, on, mut work)?))
+        .RaidLines => .Chart(Box.new(raid_lines(options, on, mut work)?))
+        .RaidRace => .Bars(Box.new(raid_race(options, on, mut work)?))
+        .Ciphers => .Meters(Box.new(ciphers(options, on, mut work)?))
+        .CipherMatrix => .Matrix(Box.new(cipher_matrix(options, on, mut work)?))
+        .NetworkCoverage => .Matrix(Box.new(network_coverage(options, on, mut work)?))
+        .EspionageLog => .Table(Box.new(espionage_log(options, on, mut work)?))
+        .RaidLog => .Table(Box.new(raid_log(options, on, mut work)?))
+    }
+}
+
+/// "Countries Shown" without a number at first: all of them.
+priv const MOST_COUNTRIES: u32 = 1_500
+fn any_number_option() -> views.shared.Offer { views.shared.Offer { name: views.shared.TOP.clone(), label: "Countries Shown", kind: .Count { min: 1, max: MOST_COUNTRIES, default: .None } } }
+fn choice_option(name: str, label: str, choices: [(str, str)]) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: choices.to_vec(), default: choices[0].0.clone() } } }
+const UNHELD: str = "This country was not held at this hour."
+
+/// Every row of an answer.
+fn all_rows(answer: facts.kit.Answer) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len()] }
+/// `GER#1`, or the slot alone where no country is known for it.
+fn slot_key(on: views.shared.Ground, slot: u32) -> str { if on.world.key(slot) is .Some(key) { key.to_owned() } else { "#$slot" } }
+/// A word of the app itself.
+fn fixed_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(widget.table.NO_NAME)) }
+/// The hour or the count that a figure stands for.
+fn whole_of(figure: value.number.Fixed) -> i64 { figure.trunc().to_i64() ?? 0 }
+/// The day of an hour, or why it is not known.
+fn day_of(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    match hour {
+        .Known(own) => fixed_words(value.date.format_day(whole_of(own).to_i32()))
+        .Part { value: own, .. } => fixed_words(value.date.format_day(whole_of(own).to_i32()))
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}

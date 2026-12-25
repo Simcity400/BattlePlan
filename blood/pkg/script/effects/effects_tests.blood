@@ -1,0 +1,153 @@
+/// Whole descriptions on the made-up game of the triggers' tests. The comparison with the Rust app tells every effect of the game; here stands how
+/// blocks are put together, what is written down as missing, and what no script of the game does: scripted effects without end.
+namespace script.effects
+
+/// The effects of the made-up game: the word, its class, and the readers of its value and of its keys as the real ones have them.
+priv const EFFECTS: [(str, u64, u64, u64); 9] = [
+    ("custom_effect_tooltip", exe.effects.WRITTEN_TOOLTIP, content.script.effect_keys.READ_VALUE, 0)
+    ("effect_tooltip", TOOLTIP_GROUP, content.script.effect_keys.READ_SCRIPT, content.script.effect_keys.READ_EFFECT)
+    ("every_state", exe.effects.ALL_STATES, content.script.effect_keys.READ_SCRIPT, 0x14030F870)
+    ("hidden_effect", HIDDEN_GROUP, content.script.effect_keys.READ_SCRIPT, content.script.effect_keys.READ_EFFECT)
+    ("if", CONDITIONAL, content.script.effect_keys.READ_SCRIPT, 0x141436c90)
+    ("random_list", WEIGHTED_CHOICES, content.script.effect_keys.READ_SCRIPT, 0x141437140)
+    ("set_temp_variable", exe.effects.SET_TEMP_VARIABLE, content.script.effect_keys.READ_VALUE, 0)
+    ("strange_effect", 1, content.script.effect_keys.READ_VALUE, 0)
+    ("unused_effect", 0x1427ce410, content.script.effect_keys.READ_VALUE, 0)
+]
+/// The words of the triggers' tests and these.
+priv fn effect_words() -> content.script.Vocabulary {
+    let base = script.triggers.sample_words()
+    let registries = match base.registries { .Ok(own) => own.clone(), .Err(_) => exe.registries.RegistryTables.empty() }
+    // The lists are in the order of the numbers.
+    let numbers: Vec<(u32, u64)> = [(if EFFECTS[at].0 == "if" { game.values.fixed_tokens.FixedToken.ConditionalEffect.id() } else { 900 + at.to_u32() }, at) for at in 0..EFFECTS.len()]
+    numbers.sort_by { a, b => a.0.cmp(b.0) }
+    for (number, at) in numbers {
+        registries.effects.push((number, EFFECTS[at].0.clone()))
+        registries.effect_classes.push((number, EFFECTS[at].2, EFFECTS[at].3))
+        registries.effect_identities.push((number, EFFECTS[at].0.clone(), EFFECTS[at].1))
+    }
+    registries.context_effect_names.insert(CONTEXT, "context")
+    registries.context_effect_names.insert(SCRIPTED, "scripted")
+    content.script.Vocabulary.new(base.keywords.clone(), .Ok(registries), .Err(exe.Withheld { part: "the rest", reason: "it is made up" }), base.variables.clone())
+}
+
+priv struct Answer { text: str, refusals: Vec<(str, u64)>, missing: Missing, unsaid: Vec<str> }
+/// What the effects say about a country. `scripted`: the scripted effects by their names; `read`: whether anybody has read them.
+/// They are told twice, by themselves and inside another text, and say the same.
+priv fn answer_with(text: str, country: u32, scripted: [(str, str)], read: bool) -> Answer fails { content.Failure, content.Refused } {
+    let rows = script.triggers.sample_rows()
+    rows.states[0].custom_name = std.bytes.of_str("One")
+    rows.states[1].custom_name = std.bytes.of_str("Two")
+    let world = script.triggers.World.of(rows)
+    let facts = script.triggers.sample_facts()
+    let words = effect_words()
+    let code = script.triggers.Code.new(.Caller)
+    let names = script.texts.Names.nothing()
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [
+        ("made", "Made text"), ("other", "Other text"), ("lined", "Line\n"), ("EFFECT_CONTEXT_STATE", r#"$COUNTRY$"#), ("NO_EFFECT", "nothing")
+        ("RANDOM_EFFECT", r#"$CHANCE|%0$ chance: "#), ("RANDOM_LIST_EFFECT", "One of ${"$"}SIZE${"$"}:\n")
+    ])?
+    let products = content.names.key_name_products.KeyNameProducts { names: content.script.key_names.KeyNames.default(), buildings: .None, equipment: content.names.equipment.Database.new() }
+    let bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>> = std.BTreeMap.new()
+    for (name, body) in scripted {
+        let _ = products.names.scripted_effects.insert(std.bytes.of_str(name))
+        bodies.insert(std.bytes.of_str(name), .Ok(script.triggers.sample_items(body)))
+    }
+    let own = Content.nothing()
+    if read {
+        own.withheld = .Some(Withheld { catalogues: [] })
+        own.scripted_effects = .Some(script.triggers.Part.of_value(content.names.scripted_effects.ScriptedEffects { bodies }))
+    }
+    let operands = Operands.nothing()
+    let text_content = script.texts.Content.empty("english", 10)
+    let texts = script.texts.Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: text_content, names, key_names: products.names, localisation, country, viewer: .None }
+    let telling = Telling.of(texts, Lent { content: own, operands, products }, "common/made", country)
+    let effects = script.triggers.sample_items(text)
+    let d = Describer.new()
+    let x = script.texts.Expander.new()
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+    let unsaid: Vec<str> = []
+    let inside = telling.describe_inside(mut d, mut x, effects, graph, mut unsaid)?
+    let told = telling.describe(mut d, mut x, effects, mut graph)
+    assert told.text == inside && x.session is .None
+    // Nothing that was made to tell it stays behind the scopes that were given.
+    assert graph.scopes.len() >= 1 && graph.scopes[0].this == .Country(country)
+    Answer { text: told.text, refusals: told.refusals.entries_cloned(), missing: d.take_missing(), unsaid }
+}
+priv fn answer(text: str, country: u32) -> Answer fails { content.Failure, content.Refused } { answer_with(text, country, [], true)? }
+
+test "effects stand on lines of their own, and an if tells the part that holds" {
+    let both = answer("custom_effect_tooltip = made custom_effect_tooltip = other", script.triggers.GER)?
+    assert both.text == "Made text\nOther text" && both.refusals.is_empty() && both.missing.is_empty() && both.unsaid.is_empty()
+    let choice = "if = { limit = { has_war = yes } custom_effect_tooltip = made } else_if = { limit = { always = no } custom_effect_tooltip = lined } else = { custom_effect_tooltip = other }"
+    assert answer(choice, script.triggers.GER)?.text == "Made text" && answer(choice, script.triggers.ENG)?.text == "Other text"
+    assert answer("effect_tooltip = { custom_effect_tooltip = lined custom_effect_tooltip = made }", script.triggers.GER)?.text == "Line\nMade text"
+    assert answer("", script.triggers.GER)?.text == ""
+    // An else that follows no if.
+    let lone = answer("custom_effect_tooltip = made else = { custom_effect_tooltip = other }", script.triggers.GER)?
+    assert lone.text == "Made text" && lone.refusals == [("common/made effect else: else/else_if does not follow an open if chain", 1u64)]
+}
+
+test "what is hidden says nothing, but what it writes counts for the effects behind it" {
+    let text = "hidden_effect = { set_temp_variable = { x = 3 } custom_effect_tooltip = made } if = { limit = { check_variable = { x = 3 } } custom_effect_tooltip = other }"
+    let own = answer(text, script.triggers.GER)?
+    assert own.text == "Other text" && own.refusals.is_empty()
+}
+
+test "a block about a state begins with its name, on the same line if one effect says something" {
+    assert answer("1 = { custom_effect_tooltip = made }", script.triggers.GER)?.text == "One Made text"
+    assert answer("1 = { custom_effect_tooltip = lined custom_effect_tooltip = made }", script.triggers.GER)?.text == "One:\n   Line\n   Made text"
+    assert answer("1 = { hidden_effect = { custom_effect_tooltip = made } }", script.triggers.GER)?.text == ""
+}
+
+test "every state for which the conditions hold: named together, or each by itself" {
+    let two = "\u{11}YOne\u{11}!"
+    assert answer("every_state = { limit = { is_owned_by = GER } custom_effect_tooltip = made }", script.triggers.GER)?.text == "($two, \u{11}YTwo\u{11}!):\n   Made text"
+    assert answer("every_state = { limit = { is_owned_by = GER } display_individual_scopes = yes custom_effect_tooltip = lined }", script.triggers.GER)?.text == "($two):\n   Line\n(\u{11}YTwo\u{11}!):\n   Line\n"
+    assert answer("every_state = { limit = { always = no } custom_effect_tooltip = made }", script.triggers.GER)?.text == ""
+}
+
+test "a list of chances says how likely each member is, and which of them does nothing" {
+    let own = answer("random_list = { 75 = { custom_effect_tooltip = made } 25 = { } }", script.triggers.GER)?
+    assert own.text == "One of 2:\n75% chance: Made text\n25% chance: nothing\n" && own.refusals.is_empty()
+    assert answer("random_list = { 0 = { custom_effect_tooltip = made } }", script.triggers.GER)?.text == ""
+}
+
+test "what can't be told is refused by name, as often as it comes, and the rest is told" {
+    let own = answer("nobody_knows_it = yes custom_effect_tooltip = made strange_effect = yes strange_effect = no unused_effect = 1", script.triggers.GER)?
+    let why = [
+        "common/made effect nobody_knows_it: key nobody_knows_it: unknown effect key nobody_knows_it"
+        "common/made effect strange_effect: key strange_effect: effect key strange_effect description is unsupported"
+        "common/made effect unused_effect: key unused_effect: zero reach across the inventory effective stacks; native description is not ported"
+    ]
+    assert own.text == "Made text" && own.refusals == [(why[0], 1u64), (why[1], 2), (why[2], 1)]
+    // Whoever tells them inside another text gets each as often as it came.
+    assert own.unsaid == [why[0], why[1], why[1], why[2]]
+}
+
+test "a source that nobody has read is missing until somebody takes the list" {
+    let own = answer_with("gift = yes gift = yes", script.triggers.GER, [("gift", "custom_effect_tooltip = made")], false)?
+    assert own.text == "" && own.missing.sources == [Source.ScriptedEffects] && own.missing.events.is_empty() && own.missing.tables.is_empty()
+    assert own.refusals == [("common/made effect gift: scripted effects content unavailable: it was not read yet", 2u64)]
+    let d = Describer.new()
+    d.missing = own.missing.clone()
+    assert !d.missing.is_empty() && d.take_missing().sources.len() == 1 && d.missing.is_empty()
+}
+
+test "scripted effects: told in their place, never inside themselves, and never on the program's stack" {
+    let gift: [(str, str)] = [("gift", "custom_effect_tooltip = made"), ("two_gifts", "Gift = yes custom_effect_tooltip = other gift = yes"), ("circle", "custom_effect_tooltip = other circle = yes")]
+    assert answer_with("two_gifts = yes", script.triggers.GER, gift, true)?.text == "Made text\nOther text\nMade text"
+    let round = answer_with("circle = yes custom_effect_tooltip = made", script.triggers.GER, gift, true)?
+    assert round.text == "Other text\nMade text"
+    assert round.refusals == [("common/made effect circle: scripted effect circle recursively calls an active template in the same THIS scope; this recursive expansion is unsupported", 1u64)]
+    let deep: Vec<(str, str)> = []
+    for at in 0..5_000u64 { deep.push(("deep$at", if at == 4_999 { "custom_effect_tooltip = made" } else { "deep${at + 1} = yes" })) }
+    assert answer_with("deep0 = yes", script.triggers.GER, deep, true)?.text == "Made text"
+}
+test "scripted effects that open twice as many each time end when their work is too much" {
+    let twice: Vec<(str, str)> = []
+    for at in 0..40u64 { twice.push(("twice$at", if at == 39 { "custom_effect_tooltip = made" } else { "twice${at + 1} = yes twice${at + 1} = yes" })) }
+    let own = answer_with("custom_effect_tooltip = other twice0 = yes", script.triggers.GER, twice, true)?
+    assert own.text == "" && own.refusals.len() == 1 && own.refusals[0].1 == 1
+    assert own.refusals[0].0.starts_with("common/made effect twice") && own.refusals[0].0.ends_with(": scripted-effect expansion exceeds the dashboard reply work budget")
+}

@@ -1,0 +1,321 @@
+/// Ideas: which a country holds and since when (`politics.active-ideas`), and what it held when (`politics.ideas`).
+///
+/// One finding stands behind both: from when to when each idea was held. It asks nothing of the game's files: laws, spirits and hidden
+/// categories are told apart when somebody looks. What ideas are called stands in `idea_looks.blood` and `idea_names.blood`.
+namespace facts.politics
+
+/// Whose idea it is, which, and who fills the seat of an advisor. `idea` is `word_number` of its word.
+///
+///     let run = facts.politics.IdeaRun.of(span)
+///     let row = facts.politics.idea_name_row(names, run, "GER")        // the row of `politics.idea-names` that names it
+@derive(Copy, Eq, Hash)
+pub struct IdeaRun { pub slot: u32, pub idea: u32, pub character: Option<u32> }
+pub fn IdeaRun.of(span: facts.kit.Span) -> IdeaRun {
+    let has_character = span.id > 0 && span.id <= std.u32.MAX.to_i64() + 1
+    IdeaRun { slot: (span.key >> 32).to_u32(), idea: span.key.to_u32(), character: if has_character { .Some((span.id - 1).to_u32()) } else { .None } }
+}
+/// The key of its spans: the slot times 2^32 and the idea.
+pub fn IdeaRun.key(run: IdeaRun) -> u64 { part_key(run.slot, run.idea) }
+/// The same for a row of `politics.active-ideas`.
+pub fn IdeaRun.of_row(answer: facts.kit.Answer, row: u64) -> IdeaRun {
+    let character = number_id(answer, row * ACTIVE_IDS + 2)
+    IdeaRun { slot: answer.keys[row].high.to_u32(), idea: answer.keys[row].low.to_u32(), character: if character is .Some(number) { .Some(number.to_u32()) } else { .None } }
+}
+
+const IDEA_TOKEN: facts.kit.Field = facts.kit.ACTIVE_IDEAS.field("token")
+const HIRED_CHARACTER: facts.kit.Field = facts.kit.HIRED_ADVISORS.field("character")
+const HIRED_IDEA: facts.kit.Field = facts.kit.HIRED_ADVISORS.field("idea")
+const HIRED_SEAT: facts.kit.Field = facts.kit.HIRED_ADVISORS.field("slot")
+const HELD_IDEAS: [facts.kit.Field; 4] = [IDEA_TOKEN, HIRED_CHARACTER, HIRED_IDEA, HIRED_SEAT]
+const IDEA_LOOKS: [facts.kit.Field; 6] = [COSMETIC, NAME_TAG, ORIGINAL_TAG, CHARACTER_TOKEN, CHARACTER_WORD, LITERAL_WORD]
+const CHARACTER_WORD: facts.kit.Field = facts.kit.CHARACTERS.field("name_token_id")
+
+/// An idea that a country holds at an hour. `row`: the row's number within the country, in the table of ideas or of advisors.
+struct HeldIdea { token: str, seat: Option<str>, character: Option<u32>, row: u32 }
+priv fn word_at_row(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<str> {
+    let bytes = table.bytes(field, row)?
+    if bytes.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(bytes)) }
+}
+/// Every row of a country, those of ideas first. An advisor without an idea or a seat is none.
+fn idea_rows(tables: facts.kit.Tables, country: u32) -> Vec<HeldIdea> {
+    let held: Vec<HeldIdea> = []
+    let (ideas, advisors): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.ACTIVE_IDEAS), tables.at(facts.kit.HIRED_ADVISORS))
+    for row in rows_of_country(ideas, country) { if word_at_row(ideas, IDEA_TOKEN, row) is .Some(token) { held.push(HeldIdea { token, seat: .None, character: .None, row: ideas.key(row).low.to_u32() }) } }
+    for row in rows_of_country(advisors, country) {
+        let (.Some(token), .Some(seat)) = (word_at_row(advisors, HIRED_IDEA, row), word_at_row(advisors, HIRED_SEAT, row)) else { continue }
+        held.push(HeldIdea { token, seat: .Some(seat), character: id_at(advisors, HIRED_CHARACTER, row), row: advisors.key(row).low.to_u32() })
+    }
+    held
+}
+/// The ideas of a country by their words, each once: an advisor stands for his idea, and of several the last.
+fn ideas_of_country(tables: facts.kit.Tables, country: u32) -> Vec<HeldIdea> {
+    let rows = idea_rows(tables, country)
+    let order: Vec<u32> = [at.to_u32() for at in 0..rows.len()]
+    order.sort_by { a, b => rows[a.to_u64()].token.cmp(rows[b.to_u64()].token).then(a.cmp(b)) }
+    let held: Vec<HeldIdea> = []
+    for at in 0..order.len() {
+        if at + 1 < order.len() && rows[order[at + 1].to_u64()].token == rows[order[at].to_u64()].token { continue }
+        held.push(rows[order[at].to_u64()].clone())
+    }
+    held
+}
+/// Every country that has a row in one of the tables, by number, each once. Its rows stand together.
+fn countries_with_ideas(tables: facts.kit.Tables) -> Vec<u32> {
+    let countries: Vec<u32> = []
+    for table in [facts.kit.ACTIVE_IDEAS, facts.kit.HIRED_ADVISORS] {
+        let own: view facts.kit.TableAt = tables.at(table)
+        for row in own.rows() {
+            let country = (own.key(row).low >> 32).to_u32()
+            if countries.is_empty() || countries[countries.len() - 1] != country { countries.push(country) }
+        }
+    }
+    countries.sort()
+    countries.dedup()
+    countries
+}
+/// The countries whose ideas or advisors moved in this hour.
+fn countries_moved(past: facts.sweep.Past) -> Vec<u32> {
+    let countries: Vec<u32> = []
+    for table in [facts.kit.ACTIVE_IDEAS, facts.kit.HIRED_ADVISORS] { for row in past.moves(table).all() { countries.push((past.at(table).key(row).low >> 32).to_u32()) } }
+    countries.sort()
+    countries.dedup()
+    countries
+}
+
+/// A country held an idea from one hour of the run to another. `last`: `facts.kit.STILL` when it did at the run's end. `seen`: it began
+/// under our eyes; otherwise it was held before. Hours that could not be told do not end it, as `politics.active-ideas` has it.
+@derive(Copy, Eq, record.rows.Value)
+pub struct IdeaHolding { pub country: u32, pub idea: u32, pub first: i32, pub last: i32, pub seen: bool }
+/// The finding behind the ideas of a run. `spans`: the history by slot, which hours that could not be told do interrupt. `holdings`: by
+/// country and first hour.
+@derive(Eq, record.rows.Value)
+pub struct IdeaFound { pub spans: facts.kit.SpanRows, pub holdings: Vec<IdeaHolding> }
+priv fn IdeaFound.nothing() -> IdeaFound { IdeaFound { spans: facts.kit.SpanRows.nothing(), holdings: [] } }
+impl facts.sweep.Lasting for IdeaFound {
+    fn name() -> str { "ideas" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: IdeaFound, first: i32, through: i32) -> bool {
+        for at in 1..std.num.max(found.holdings.len(), 1) { if (found.holdings[at].country, found.holdings[at].first) < (found.holdings[at - 1].country, found.holdings[at - 1].first) { return false } }
+        facts.sweep.is_sound_history(found.spans, first, through)
+            && found.holdings.all({ own => first <= own.first && own.first <= own.last && (own.last <= through || own.last == facts.kit.STILL) })
+    }
+    fn memory(found: IdeaFound) -> u64 { history_bytes(found.spans) + facts.sweep.list_bytes(found.holdings) }
+}
+
+pub fn ideas_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    if !tables.at(facts.kit.ACTIVE_IDEAS).complete() { return .Some(tables.at(facts.kit.ACTIVE_IDEAS).stand.refused("Ideas are")) }
+    if tables.at(facts.kit.HIRED_ADVISORS).complete() { .None } else { .Some(tables.at(facts.kit.HIRED_ADVISORS).stand.refused("Hired advisors are")) }
+}
+
+/// Who stands where, for sweeps that ask whether a country is one that the app shows.
+struct Standing { placing: Placing, holding: facts.kit.Holding, vacant: Vec<u32> }
+fn Standing.nobody() -> Standing { Standing { placing: Placing.nobody(), holding: facts.kit.Holding.nothing(), vacant: [] } }
+/// True when somebody stands elsewhere, goes by another tag or is shown from now on. How a country looks says only whether a slot is vacant,
+/// so a new flag or name alone changes nothing here.
+fn Standing.follow(mut standing: Standing, past: facts.sweep.Past) -> bool {
+    let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS) || has_moved(past, facts.kit.TAG_NAMES)
+    if are_others {
+        standing.placing = Placing.at(past.tables)
+        standing.holding = facts.kit.Holding.at(past.tables)
+    }
+    if !are_others && !has_moved(past, facts.kit.COUNTRY_LINKS) && !has_moved(past, facts.kit.COUNTRY_APPEARANCE) && !has_moved(past, facts.kit.RESERVED_COUNTRY_NAMING) { return false }
+    let vacant = facts.kit.vacant_slots(past.tables)
+    let is_same = vacant == standing.vacant
+    standing.vacant = vacant
+    are_others || !is_same
+}
+fn Standing.stands(standing: Standing, slot: u32) -> bool { stands_in(standing.holding, standing.vacant, slot) }
+/// Whether a country is shown in one of its slots.
+fn Standing.is_shown(standing: Standing, country: u32) -> bool { standing.placing.slots_of(country).any({ slot => standing.stands(slot) }) }
+
+/// `placed`: by slot, the spans that hold. `open`: by country, the places of the holdings that go on.
+pub struct IdeaSweep { found: IdeaFound, book: facts.sweep.SpanBook, standing: Standing, placed: Map<u32, Vec<(u64, i64)>>, open: Map<u32, Vec<u32>> }
+pub fn IdeaSweep.new() -> IdeaSweep { IdeaSweep { found: IdeaFound.nothing(), book: facts.sweep.SpanBook.new(), standing: Standing.nobody(), placed: Map.new(), open: Map.new() } }
+pub fn IdeaSweep.found(mut sweep: IdeaSweep) -> IdeaFound { std.mem.replace(mut sweep.found, IdeaFound.nothing()) }
+impl facts.sweep.Sweep for IdeaSweep {
+    fn reads(_sweep: IdeaSweep) -> Vec<facts.kit.Field> { with_countries(HELD_IDEAS) }
+    fn hour(mut sweep: IdeaSweep, mut past: facts.sweep.Past) {
+        let are_others = sweep.standing.follow(past)
+        let refused = ideas_refused(past.tables)
+        let was_dark = sweep.book.go_to(past.hour, if refused is .Some(why) { .Some(why.why) } else { .None })
+        if refused is .Some(_) { sweep.placed = Map.new(); return }
+        let is_new = past.whole || was_dark
+        let all = is_new || are_others || past.moves(facts.kit.ACTIVE_IDEAS).stood || past.moves(facts.kit.HIRED_ADVISORS).stood
+        let countries = if all { countries_with_ideas(past.tables) } else { countries_moved(past) }
+        if !all && countries.is_empty() { return }
+        sweep.follow_spans(past.tables, countries, all, is_new)
+        sweep.follow_holdings(past.tables, countries, all, is_new)
+    }
+    fn wake(_sweep: IdeaSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: IdeaSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: IdeaSweep, through: i32) {
+        sweep.found.spans = sweep.book.finish(through)
+        sweep.found.holdings.sort_by_key { own => (own.country, own.first, own.idea) }
+    }
+}
+/// `is_new`: what holds now was not seen to begin.
+priv fn IdeaSweep.follow_spans(mut sweep: IdeaSweep, tables: facts.kit.Tables, countries: [u32], all: bool, is_new: bool) {
+    let slots: Vec<u32> = if all { sweep.standing.placing.slots() } else { [] }
+    if all { for slot in sweep.placed.keys_view() { slots.push(slot) } } else { for country in countries { slots.append_copy(sweep.standing.placing.slots_of(country)) } }
+    slots.sort()
+    slots.dedup()
+    for slot in slots {
+        let now: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+        for country in sweep.standing.placing.ids_of(slot) {
+            for held in ideas_of_country(tables, country) { now.insert(part_key(slot, word_number(held.token)), if held.character is .Some(id) { id.to_i64() + 1 } else { 0 }) }
+        }
+        let before = sweep.placed.remove(slot) ?? []
+        for (key, _) in before { if !now.contains(key) { sweep.book.ended(key) } }
+        let kept: Vec<(u64, i64)> = []
+        now.for_each { key, id =>
+            let was_there = before.any({ held => held.0 == key && held.1 == id })
+            sweep.book.holds(key, slot.to_u64(), id, !is_new && !was_there)
+            kept.push((key, id))
+        }
+        if !kept.is_empty() { sweep.placed.insert(slot, kept) }
+    }
+}
+/// A holding begins in the first hour in which the country that holds the idea is shown, and ends with the idea alone.
+priv fn IdeaSweep.follow_holdings(mut sweep: IdeaSweep, tables: facts.kit.Tables, countries: [u32], all: bool, is_new: bool) {
+    let looked = countries.to_vec()
+    if all { for country in sweep.open.keys_view() { looked.push(country) } }
+    looked.sort()
+    looked.dedup()
+    for country in looked {
+        let now: Vec<u32> = [word_number(held.token) for held in ideas_of_country(tables, country)]
+        let open: Vec<u32> = []
+        for place in sweep.open.remove(country) ?? [] {
+            if now.contains(sweep.found.holdings[place.to_u64()].idea) { open.push(place) } else { sweep.found.holdings[place.to_u64()].last = tables.hour - 1 }
+        }
+        if sweep.standing.is_shown(country) {
+            for idea in now {
+                if open.any({ place => sweep.found.holdings[place.to_u64()].idea == idea }) { continue }
+                open.push(sweep.found.holdings.len().to_u32())
+                sweep.found.holdings.push(IdeaHolding { country, idea, first: tables.hour, last: facts.kit.STILL, seen: !is_new })
+            }
+        }
+        if !open.is_empty() { sweep.open.insert(country, open) }
+    }
+}
+
+/// Since when a country holds an idea. `before`: it held it earlier already.
+@derive(Copy, Eq)
+struct HeldSince { country: u32, idea: u32, since: i32, before: bool }
+/// Since when each idea is held, for a run that goes on from another. A join that missed no hours carries it, any other begins anew.
+/// `opening`: what is held in the first hour was held before.
+pub struct IdeaEntry { from: i32, opening: bool, held: Vec<HeldSince> }
+pub fn IdeaEntry.nothing(from: i32) -> IdeaEntry { IdeaEntry { from, opening: true, held: [] } }
+/// What the next run takes over. `found`: of the run that is left.
+pub fn IdeaEntry.handed_on(entry: IdeaEntry, over: facts.kit.Handover, found: IdeaFound) -> IdeaEntry {
+    if !over.joined { return IdeaEntry.nothing(over.from) }
+    let hour = over.at.hour
+    let held: Vec<HeldSince> = []
+    for own in found.holdings {
+        if own.first > hour || own.last < hour { continue }
+        let (since, before) = entry.since_of(found, own)
+        held.push(HeldSince { country: own.country, idea: own.idea, since, before })
+    }
+    held.sort_by_key { own => (own.country, own.idea) }
+    IdeaEntry { from: over.from, opening: found.spans.dark.any({ dark => dark.first <= hour && hour <= dark.last }), held }
+}
+/// The first hour from `from` on that could be told.
+fn first_lit(dark: [facts.kit.DarkHours], from: i32) -> i32 {
+    let hour = from
+    for hours in dark { if hours.first <= hour && hour <= hours.last { hour = hours.last.saturating_add(1) } }
+    hour
+}
+/// What was held already when the run began to count goes on from what the runs before knew.
+priv fn IdeaEntry.since_of(entry: IdeaEntry, found: IdeaFound, own: IdeaHolding) -> (i32, bool) {
+    let begins = first_lit(found.spans.dark, entry.from)
+    if own.first > begins { return (own.first, !own.seen) }
+    let key = (own.country, own.idea)
+    let at = entry.held.view_of().partition_point({ held => (held.country, held.idea) < key })
+    if at < entry.held.len() && (entry.held[at].country, entry.held[at].idea) == key { return (entry.held[at].since, entry.held[at].before) }
+    (begins, entry.opening || begins > entry.from)
+}
+/// What a country holds at an hour. A search by halves for the country, then its holdings, once for all of its ideas.
+priv fn IdeaFound.held_by(found: IdeaFound, country: u32, hour: i32, mut out: Vec<IdeaHolding>) {
+    let at = found.holdings.view_of().partition_point({ own => own.country < country })
+    while at < found.holdings.len() && found.holdings[at].country == country && found.holdings[at].first <= hour {
+        if hour <= found.holdings[at].last { out.push(found.holdings[at]) }
+        at += 1
+    }
+}
+
+pub fn active_ideas_reads() -> Vec<facts.kit.Field> { with_countries(HELD_IDEAS) }
+pub fn active_ideas_name_reads() -> Vec<facts.kit.Field> {
+    let fields = with_countries(HELD_IDEAS)
+    for field in IDEA_LOOKS { if !fields.contains(field) { fields.push(field) } }
+    fields
+}
+/// The figures of `politics.active-ideas`: the hour since which it is held, and 1 when it was held before that.
+pub const IDEA_SINCE: u64 = 0
+pub const IDEA_HELD_BEFORE: u64 = 1
+priv const IDEAS_UNPLACED: str = "Some countries' ideas could not be placed on a country at this hour"
+priv const SINCE_UNKNOWN: str = "Since when this idea is held was not recorded"
+/// The ids of a row: the idea's word, the seat and the character of an advisor, the country's number, and its tag.
+const ACTIVE_IDS: u64 = 5
+/// A row for each idea that a country holds. Those of hidden categories are left out unless the user wants to see them, and which those
+/// are is known by the game's files.
+///
+///     active_ideas(tables, desk, at, found, entry, facts.kit.Which.countries([slot]))        // what the card of one country needs
+pub fn active_ideas(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: IdeaFound, entry: IdeaEntry, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if ideas_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [0, 0], why) }
+    let answer = facts.kit.Answer.new(at, [0, 0])
+    let placing = Placing.at(tables)
+    let shows_hidden = facts.kit.Content.shows_hidden()
+    for slot in desk.holding().slots() {
+        if !which.takes_country(slot) || !stands_in(desk.holding(), desk.vacant(), slot) { continue }
+        let tag = tag_of(desk.holding(), slot)
+        // By idea: whose it is, and the idea. Of two countries in one slot the last counts.
+        let own: std.BTreeMap<u32, (u32, HeldIdea)> = std.BTreeMap.new()
+        let holdings: Vec<IdeaHolding> = []
+        for country in placing.ids_of(slot) {
+            for held in ideas_of_country(tables, country) { own.insert(word_number(held.token), (country, held)) }
+            found.held_by(country, at.hour, mut holdings)
+        }
+        own.for_each { idea, whose =>
+            let (country, held) = whose
+            if shows_hidden || !is_hidden_idea(held.token, held.seat) {
+                answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: idea.to_u64() })
+                push_word(mut answer, .Some(held.token))
+                push_word(mut answer, held.seat)
+                answer.ids.push(if held.character is .Some(id) { .Number(id.to_u64()) } else { .Nothing })
+                answer.ids.push(.Number(country.to_u64()))
+                push_word(mut answer, tag)
+                if holdings.find_index({ one => one.country == country && one.idea == idea }) is .Some(place) {
+                    let (since, before) = entry.since_of(found, holdings[place])
+                    answer.push(IDEA_SINCE, .Known(since.to_i64()))
+                    answer.push(IDEA_HELD_BEFORE, .Known(if before { 1 } else { 0 }))
+                } else {
+                    answer.push(IDEA_SINCE, facts.kit.Figure.missing(SINCE_UNKNOWN))
+                    answer.push(IDEA_HELD_BEFORE, facts.kit.Figure.missing(SINCE_UNKNOWN))
+                }
+            }
+        }
+    }
+    let unplaced: u32 = 0
+    for country in countries_with_ideas(tables) { if !placing.is_placed(country) && !idea_rows(tables, country).is_empty() { unplaced += 1 } }
+    answer.population.unplaced = unplaced
+    if desk.holding().unplaced() is .Some(why) { answer.population.refused = .Some(value.Reason.of(why)) } else if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(IDEAS_UNPLACED)) }
+    answer
+}
+/// `rows`: only those that are looked at. A national spirit's description is read only here.
+pub fn active_ideas_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(7, 1)
+    for row in rows {
+        let at = row.to_u64() * ACTIVE_IDS
+        let (token, seat, tag) = (word_in(answer, at) ?? "", word_in(answer, at + 1), word_in(answer, at + 4) ?? "")
+        let character: Option<u32> = if number_id(answer, at + 2) is .Some(id) { .Some(id.to_u32()) } else { .None }
+        let country = (number_id(answer, at + 3) ?? 0).to_u32()
+        let seen = if seat is .Some(_) { AdvisorSeen.of(tables, character) } else { AdvisorSeen.nothing() }
+        let look = idea_look(token, seat, seen, .Some(CountryLook { tag, slot: answer.keys[row.to_u64()].high.to_u32(), known: look_at(tables, country, tag) }), answer.at.hour)
+        if look.scripted { names.only_now(names.texts[0].len()) }
+        push_idea_look(look, description_of(token), mut names)
+    }
+    names
+}
+/// `GER#1/2166136261`
+pub fn active_ideas_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { "${facts.shared.country_key(holding, answer.keys[row].high.to_u32())}/${answer.keys[row].low}" }

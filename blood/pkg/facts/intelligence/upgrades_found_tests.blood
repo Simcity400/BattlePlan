@@ -1,0 +1,53 @@
+namespace facts.intelligence
+
+/// Germany's agency in an hour: the level that it holds of an upgrade, and the one that it works towards, if any.
+priv fn upgrade_tables(level: i64, next: i64, stand: facts.kit.Stand) -> Vec<facts.kit.TableAt> {
+    [
+        two_countries()
+        facts.kit.made_table([HELD_LEVEL, HELD_STATUS, LEVEL_TOKEN, LEVEL_BRANCH], stand, [(facts.kit.key(0, 7 << 32), [number(level), number(0), number(31), number(32)]), (facts.kit.key(0, (7 << 32) | 1), [number(1), number(2), number(0), number(0)])])
+        facts.kit.made_table([WORK_STATUS, WORK_TOKEN, WORK_BRANCH_TOKEN, WORK_LEVEL], .Complete, [(facts.kit.key(0, 7), [number(if next > 0 { 0 } else { 1 }), number(31), number(32), number(next)])])
+        made_words([(31, "upgrade_x"), (32, "branch_y")])
+    ]
+}
+/// What a run finds whose tables stand so from these hours on.
+priv fn agency_run(hours: [(i32, i64, i64, facts.kit.Stand)], through: i32) -> AgencyWork {
+    let sweep = AgencySweep.new()
+    let first = hours[0].0
+    let past = facts.sweep.Past.starting_for(sweep, upgrade_tables(hours[0].1, hours[0].2, hours[0].3))
+    for own in hours { step(mut sweep, mut past, own.0, first, upgrade_tables(own.1, own.2, own.3)) }
+    sweep.end(through)
+    sweep.found()
+}
+priv fn upgrades_now(hour: i32, found: AgencyWork, entry: AgencyEntry) -> facts.kit.Answer { agency_upgrades(tables_with(hour, [agency_upgrade_reads()], [two_countries()]), at(hour), found, entry) }
+
+test "every level knows since when it is held, also over a load" {
+    let found = agency_run([(100, 1, 2, .Complete), (130, 2, 0, .Complete)], 200)
+    assert facts.sweep.Lasting.is_sound(found, 100, 200) && !facts.sweep.Lasting.is_sound(found, 101, 200)
+    assert found.held.len() == 2 && found.works == [FoundLevel { country: 7, upgrade: 0, level: 2, first: 100, last: 129, late: false }]
+    let entry = AgencyEntry.first(100)
+    let early = upgrades_now(110, found, entry)
+    // The level that is held, the one in work, and an entry that nobody can name behind both.
+    assert [agency_upgrade_key(early, row) for row in 0..early.keys.len()] == ["1/branch_y/upgrade_x/1", "1/branch_y/upgrade_x/2", "1/#1"]
+    assert said(early, UPGRADE_REACHED, 0) == "100" && said(early, UPGRADE_REACHED, 1) == NOT_REACHED && said(early, UPGRADE_STARTED, 1) == "100" && said(early, UPGRADE_LEVEL, 2) == "1"
+    assert early.held.holds(129) && !early.held.holds(130)
+    let late = upgrades_now(140, found, entry)
+    assert [said(late, UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "130"] && said(late, UPGRADE_STARTED, 1) == NOT_WORKED
+    assert told(agency_upgrade_names(late, [0]).texts[UPGRADE_WORD][0]) == "upgrade_x" && upgrade_words(late, 2) is .None
+    // A run that goes on from hour 150 takes the hours along; one that missed hours only knows an upper bound.
+    let next = agency_run([(151, 2, 0, .Complete)], 160)
+    assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, true))), UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "130"]
+    assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, false))), UPGRADE_REACHED, row) for row in 0u64..2] == ["~151", "~151"]
+}
+
+test "an hour that nobody can tell ends no level, and what is new behind it may be older" {
+    let found = agency_run([(100, 1, 0, .Complete), (120, 1, 0, .NotRecorded), (130, 2, 0, .Complete)], 200)
+    assert found.dark == [facts.kit.DarkHours { first: 120, last: 129, why: 0 }]
+    let entry = AgencyEntry.first(100)
+    assert upgrades_now(125, found, entry).missing is .Some(why) && why.why == "Agency upgrade levels are not recorded at this hour"
+    assert [said(upgrades_now(130, found, entry), UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "~130"]
+}
+
+test "the number of an upgrade depends on its words and never marks a nameless one" {
+    let (a, b) = (upgrade_hash("ab", "c"), upgrade_hash("a", "bc"))
+    assert a != b && a >> 63 == 0 && b >> 63 == 0 && a == upgrade_hash("ab", "c")
+}
