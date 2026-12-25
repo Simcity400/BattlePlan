@@ -139,7 +139,8 @@ impl facts.sweep.Sweep for IdeaSweep {
     fn hour(mut sweep: IdeaSweep, mut past: facts.sweep.Past) {
         let are_others = sweep.standing.follow(past)
         let refused = ideas_refused(past.tables)
-        let was_dark = sweep.book.go_to(past.hour, if refused is .Some(why) { .Some(why.why) } else { .None })
+        let told: Option<str> = if refused is .Some(why) { .Some(why.why.clone()) } else { .None }
+        let was_dark = sweep.book.go_to(past.hour, told)
         if refused is .Some(_) { sweep.placed = Map.new(); return }
         let is_new = past.whole || was_dark
         let all = is_new || are_others || past.moves(facts.kit.ACTIVE_IDEAS).stood || past.moves(facts.kit.HIRED_ADVISORS).stood

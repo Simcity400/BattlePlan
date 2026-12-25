@@ -23,6 +23,7 @@ priv fn service_tables(scene: ServiceScene) -> Vec<facts.kit.TableAt> {
     made.push(facts.kit.made_table(BATTLE_READS, .Complete, [(facts.kit.key(0, OLD_HAND), [cell_of_number(scene.fought), cell_of_number(1), cell_of_number(0)])]))
     made.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])]))
     let fields = facts.sweep.Sweep.reads(CommanderSweep.new())
+    for field in facts.sweep.Sweep.reads_first(CommanderSweep.new()) { fields.push(field) }
     for field in TRAIT_READS { fields.push(field) }
     facts.kit.standing(scene.hour, fields, move made).held.clone()
 }

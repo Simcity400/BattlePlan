@@ -93,7 +93,7 @@ priv fn over_the_load(path: str, dataset: facts.all.Dataset) -> (bool, Option<fa
     let .Some(join) = join_into(opened.lines[line], 1) else { return (false, .None) }
     // An hour that was read again is taken over in any case.
     if join.hour != SAVED || join.rereads || opened.lines[line].stretches[0].last != SAVED - 1 { return (false, .None) }
-    let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines.view_of(), found: opened.found.view_of() }
+    let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
     let goes_on = ground.goes_on(dataset.descriptor().name, join)
     let .Some(parent) = opened.recording.run(join.parent) else { return (goes_on, .None) }
     let seam: Option<facts.kit.Seam> = match passage(dataset.carry(), opened.lines[line], 1, parent.directory, goes_on) { .Over(over) => over.seam, .Anew { .. } => .None }

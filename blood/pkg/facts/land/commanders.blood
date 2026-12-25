@@ -186,11 +186,11 @@ pub fn CommanderSweep.found(move sweep: CommanderSweep) -> Commanders {
 }
 
 impl facts.sweep.Sweep for CommanderSweep {
-    // The sides of the battles are needed in the first hour alone, and they change in nearly every one. They go into a list of their own as
-    // soon as a sweep can say so.
     fn reads(_sweep: CommanderSweep) -> Vec<facts.kit.Field> {
-        all_of([[field for field in LEADER_READS], [field for field in PERSON_READS], [field for field in BATTLE_READS], [field for field in facts.kit.HOLDING_READS], [field for field in facts.kit.COUNTRY_READS], [COMBAT_SIDES, NAVAL_SIDES]])
+        all_of([[field for field in LEADER_READS], [field for field in PERSON_READS], [field for field in BATTLE_READS], [field for field in facts.kit.HOLDING_READS], [field for field in facts.kit.COUNTRY_READS]])
     }
+    /// The sides of the battles: they change in nearly every hour.
+    fn reads_first(_sweep: CommanderSweep) -> Vec<facts.kit.Field> { [COMBAT_SIDES, NAVAL_SIDES] }
     fn hour(mut sweep: CommanderSweep, mut past: facts.sweep.Past) {
         let hour = past.hour
         if past.whole { sweep.led = led_in(past.tables) }

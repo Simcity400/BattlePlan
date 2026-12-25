@@ -44,9 +44,10 @@ priv fn every(path: str, tag: str) needs { campaign.content.Reading, record.file
     known.read(files, campaign.content.parts_of(datasets), stop) catch { failure => fail failed(failure.why) }
     let book = campaign.content.NameBook.new()
     let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
-    let telling = campaign.content.Telling.new()
-    defer telling.close()
-    provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.held_columns(), beside.lines[line], false) } {
+    say("${countries.len()} tags; ${known.surprises().is_empty()}")?
+    // `campaign.content.Recorded` belongs here. No program can be built with it yet: the compiler refuses a layer that holds something lent and whose
+    // answers fork (notes/units/charts-joined.md).
+    provide { NoGame } {
         own.prepare(datasets) catch { why => fail failed(why.text()) }
         let stretches: view Vec<record.hour.Stretch> = own.lines[line].stretches
         let (first, last) = (stretches[0].first, stretches[stretches.len() - 1].last)
@@ -56,6 +57,27 @@ priv fn every(path: str, tag: str) needs { campaign.content.Reading, record.file
             drawn(own, line, hour, tag)?
         }
     }
+}
+
+/// A game that has no files: for what is told without names.
+layer NoGame: facts.kit.Content {
+    fn text(_key: str) -> facts.kit.Looked { .Absent }
+    fn withheld(_key: str) -> Option<str> { .None }
+    fn scripted(_key: str) -> Option<str> { .None }
+    fn expand(_tag: str, _hour: i32, _key: str, text: str) -> Result<str, str> { .Ok(text.clone()) }
+    fn elided(_key: str) -> Option<str> { .None }
+    fn holds_text(_key: str) -> bool { false }
+    fn archetype(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn category(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn design_picture(_query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> { .Ok(.None) }
+    fn declares_sprite(_name: str) -> Result<bool, str> { .Ok(false) }
+    fn first_hour() -> Option<i32> { .None }
+    fn define(_group: str, _name: str) -> Result<i32, str> { .Err("no game") }
+    fn idea(_token: str) -> Result<Option<facts.rules.Idea>, str> { .Err("no game") }
+    fn idea_category(_slot: str) -> Result<Option<str>, str> { .Err("no game") }
+    fn decision(_token: str) -> Result<Option<facts.rules.Decision>, str> { .Err("no game") }
+    fn static_modifier(_name: str, _effect: str) -> Result<i64, str> { .Err("no game") }
+    fn event(_token: str) -> Result<Option<facts.rules.Event>, str> { .Err("no game") }
 }
 
 /// What a dataset answers, with the names of its first rows.

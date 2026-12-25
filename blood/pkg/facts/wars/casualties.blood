@@ -76,7 +76,8 @@ impl facts.sweep.Sweep for CasualtySweep {
     fn hour(mut sweep: CasualtySweep, mut past: facts.sweep.Past) {
         sweep.book.follow(past)
         let why = casualties_refused(past.tables, "Casualties are")
-        note_dark(mut sweep.found.dark, mut sweep.found.reasons, past.hour, if why is .Some(refused) { .Some(refused.why) } else { .None })
+        let told: Option<str> = if why is .Some(refused) { .Some(refused.why.clone()) } else { .None }
+        note_dark(mut sweep.found.dark, mut sweep.found.reasons, past.hour, told)
         if why is .Some(_) {
             if sweep.dark_since is .None { sweep.dark_since = .Some(past.hour) }
             return

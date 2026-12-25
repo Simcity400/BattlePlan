@@ -276,7 +276,7 @@ priv fn Missing.end_round(mut missing: Missing, on: record.file.Recording) -> Ma
     missing.lend(found, swept, later)
     Made { found: move found, swept: move swept, datasets, entries: move entries, unsure, tenures: move tenures, ..Made.nothing(missing) }
 }
-priv fn entered(on: record.file.Recording, kept: record.hour.Kept, lines: [record.hour.Line], found: [facts.all.Found], datasets: [facts.all.Dataset], mut entries: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } { Ground { on, kept, lines, found }.enter(datasets, mut entries)? }
+priv fn entered(on: record.file.Recording, kept: record.hour.Kept, lines: Vec<record.hour.Line>, found: Vec<facts.all.Found>, datasets: [facts.all.Dataset], mut entries: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } { Ground { on, kept, lines, found }.enter(datasets, mut entries)? }
 /// Datasets that would come later and go by nothing but what is at hand come along when something was swept: then nobody needs a copy.
 priv fn Missing.pull_in(mut missing: Missing) {
     if missing.round.swept.is_empty() { return }
