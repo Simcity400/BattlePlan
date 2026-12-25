@@ -3,7 +3,7 @@ folders = ["pkg/record/file", "pkg/record/held", "pkg/record/hour", "pkg/record/
 places = "TREE is a worktree of the Rust app at 19f46a0997, BIN gets the programs, RECORDING a recording of the reference inputs, REFERENCE the exporter of the Rust app, DIGESTS what it printed for `digests RECORDING`"
 rust = ["python blood/apps/parity/P2/oracle/build.py TREE BIN", "REFERENCE digests RECORDING --out OUT", "looks.exe RECORDING PART PARTS 9000000 6000000 4 20000 35000 50000 [0 RUN]"]
 build = "python tools/blood.py build parity_p2.main --final -o BIN/p2.exe"
-blood = ["p2.exe digests RECORDING", "p2.exe traces RECORDING", "p2.exe damaged RECORDING SEED ROUNDS", "p2.exe kept RECORDING SEED ROUNDS", "p2.exe looks RECORDING worked|odd|held [RUN]", "p2.exe made OUT SEED HOURS", "p2.exe treat COPY [DIE]", "p2.exe cuts RECORDING SEED COUNT", "p2.exe opened RECORDING", "p2.exe cost RECORDING"]
+blood = ["p2.exe digests RECORDING", "p2.exe traces RECORDING", "p2.exe damaged RECORDING SEED ROUNDS", "p2.exe kept RECORDING SEED ROUNDS", "p2.exe looks RECORDING worked|odd|held [RUN]", "p2.exe made OUT SEED HOURS", "p2.exe treat COPY [DIE]", "p2.exe cuts RECORDING SEED COUNT", "p2.exe tails RECORDING SEED COUNT", "p2.exe opened RECORDING", "p2.exe cost RECORDING"]
 inputs = "blood/parity/inputs.toml, and recordings of made-up battles that p2.exe writes from a seed"
 
 [[case]]
@@ -44,6 +44,16 @@ part = "made-up battles"
 rust = ["looks.exe MADE 0 1 .."]
 blood = ["p2.exe made MADE SEED 500", "p2.exe looks MADE worked|odd"]
 what = "what no recording here has: tables cut short or not read for some hours, rows missing in one table only, divisions named twice, both kinds of supply, settings whose thresholds lie within the steps in which supply is recorded"
+
+[[case]]
+kind = "digests"
+part = "looks from a later hour on"
+what = "tails: the looks as they are worked out after a save, from the last hour of each run and from random ones, against those of the whole run"
+
+[[case]]
+kind = "cells"
+part = "looks in the map's history"
+what = "`parity_m3 looks RECORDING SEED COUNT`: the four looks as a view of the map is lent them, over chapters, held from the start and joined after `renew`, against those of the whole run"
 
 [[cost]]
 what = "Blood against the Rust app's reader, by perf/pace.py: the longest chain on four cores for an opening, the own thread for columns at an hour; 95 percent interval. Which of these runs count, and what is not reached, stands in P2.done"
