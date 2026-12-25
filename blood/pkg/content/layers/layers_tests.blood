@@ -429,6 +429,19 @@ test "a recording's mount takes what was kept, with and without the recording's 
             sound?
             assert one == other && said? == std.bytes.of_str(text) && noticed is .Err(_)
         }
+        // The same of a file outside of the identity, whose names nobody counts before it is read.
+        std.sys.Fs.remove(other_name)?
+        put("$root/steamapps/common/Game/gfx/x/y.dds", "flag")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$root/steamapps/common/Game/gfx/x/y.dds"), std.path.OsPath.from_str(other_name))?
+        let mount = mounted_again(root, identity, bytes)?
+        mount.reports_uncovered = true
+        let (read, sound) = (try mount.layers().read("gfx/x/y.dds"), try mount.validate())
+        let changed = try write_into(other_name, "FLAG")
+        let noticed = try mount.validate()
+        let _ = mount.close()
+        changed?
+        sound?
+        assert read? == b"flag" && noticed is .Err(_)
     }
 }
 /// In place, so that the file stays the one it was.

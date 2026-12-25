@@ -64,8 +64,8 @@ test "a folder tells of its files what each of them would tell by itself" {
         for at in 1..found.len() {
             let path = folder.join(names[at])?
             assert found.state(at) == .Some(asked_alone(path)?)
-            let (state, bytes) = read_dated(path)?
-            assert found.state(at) == .Some(state) && bytes == std.sys.Fs.read(path)?
+            let (state, count, bytes) = read_dated(path)?
+            assert found.state(at) == .Some(state) && count == 1 && bytes == std.sys.Fs.read(path)?
             let opened = open_dated(path)?
             let (digest, names_of, same) = (try opened.digest(), opened.names, opened.is_same())
             opened.shut()

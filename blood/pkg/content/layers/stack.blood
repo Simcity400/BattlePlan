@@ -312,12 +312,19 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
         if failure.cause == .NotFound && layer.verifies() && hit.member is .Some(member) && layer.inventory.members[member].covered { fail changed(hit.path) }
         fail failure.clone()
     }
-    let (now, bytes) = read?
+    let (now, names, bytes) = read?
     if !layer.verifies() && !mount.standing.reads_alike(path, "", bytes, layer.is_overlay()) { fail read_otherwise(hit.path) }
     if std.mem.replace(mut asked, .None) is .Some(seen) {
         let _ = seen.note(path, .File(.Some(now)))
         if (try canonical(path)) is .Ok(real) && real != seen.truly(path) { seen.link(path, file_link(real)) }
         let _ = mount.standing.take(seen)
+    }
+    if walked && names > 1 && !mount.standing.knows_file(path) {
+        // What is written through another name its folder may not tell.
+        let seen = mount.standing.begin()
+        let _ = seen.note(path, .File(.Some(now)))
+        let _ = mount.standing.take(seen)
+        mount.stir()
     }
     let same = true
     if walked && hit.member is .Some(at) {
@@ -330,9 +337,9 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
     }
     bytes
 }
-priv fn dated_file(path: str) -> (FileStamp, Vec<u8>) needs { content.Files } fails { content.Failure } {
-    let (state, bytes) = sys.files.read_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
-    (stamp_in(state), bytes)
+priv fn dated_file(path: str) -> (FileStamp, u64, Vec<u8>) needs { content.Files } fails { content.Failure } {
+    let (state, names, bytes) = sys.files.read_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    (stamp_in(state), names, bytes)
 }
 
 priv fn load_record(mount: Mount, layer: Layer, hit: Hit, place: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {

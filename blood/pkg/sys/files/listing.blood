@@ -167,10 +167,10 @@ pub fn Opened.digest(opened: Opened) -> ([u8; 32], u64) needs { Native } fails {
 }
 priv const PIECE: u64 = 1 << 18
 
-/// The whole file and its state, in one opening.
-pub fn read_dated(path: str) -> (State, Vec<u8>) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+/// The whole file, its state and how many names it has, in one opening.
+pub fn read_dated(path: str) -> (State, u64, Vec<u8>) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
     let opened = open_dated(path)?
-    let (state, read) = (opened.state, try opened.rest())
+    let (state, names, read) = (opened.state, opened.names, try opened.rest())
     opened.shut()
-    (state, read?)
+    (state, names, read?)
 }

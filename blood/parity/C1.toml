@@ -56,12 +56,6 @@ approved = true
 agreed = "2026-12-24"
 
 [[allowed]]
-where = "changes: `settle`"
-why = "Rust believes the stamps of a folder's listing, which Windows brings up to date only when a writer closes the file. Blood asks each file and notices it one mount earlier. The step compares what both say once it is settled."
-approved = true
-agreed = "2026-12-24"
-
-[[allowed]]
 where = "Mount.validate"
 why = "It says which file or folder changed, in its own words, which nobody is shown; compared is whether the mount stands. A folder counts by the names in it, not by its date, so a file that came and went again does not end a mount. After an archive was replaced under an own mount, Rust refuses every lookup that passes it; ours answers from the layers below where the new archive does not have the file, and validate then says on both sides that the mount is over."
 approved = true
@@ -117,6 +111,11 @@ approved = true
 where = "changes: `relinked-unread`, `relinked-one-dlc`, two lines each"
 why = "A link is led elsewhere, and nothing that was read lies behind it: a folder of a mod outside the content identity that nobody asked for, or the folder of one DLC, which neither side shows as long as it is a link. Rust says that the mount is over, because the folder that holds the link has another date. Ours goes by the names in it and stands: a new mount would hold the same."
 approved = true
+
+[[allowed]]
+where = "changes: `replaced-carried-in-place`, one line"
+why = "The recording carries its game facts, and an installed file of such facts is written through a second name that lies in another folder. Its own folder does not tell. Rust says that the mount is over, ours that it stands: nobody reads that file, both answer with the recording's. Of a file that somebody did read, and of every file that is compared with the recording, ours notes the state one by one as soon as it has a second name."
+approved = false
 
 [[allowed]]
 where = "changes: `listed-overwritten-*`, two lines each"
