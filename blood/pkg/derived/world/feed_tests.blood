@@ -1,0 +1,218 @@
+/// Tests for open decision linking across partial EventFeedHistory hours (PR #1949, V2).
+namespace derived.world
+
+priv fn feed_store() -> record.columnar.store.Store {
+    let shapes: Vec<record.columnar.store.TableShape> = []
+    for id in 0..record.tables.TABLE_COUNT.to_u16() {
+        let table = record.tables.Table.of(id) ?? .Clock
+        let columns = table.columns()
+        shapes.push(record.columnar.store.TableShape { name: table.name(), columns: [column.name.clone() for column in columns], kinds: [column.kind for column in columns], is_log: table.is_log(), keeps_last: false, freezes: false })
+    }
+    record.columnar.store.Store.new(shapes)
+}
+
+priv fn feed_writers() -> derived.kit.Writers<Feed> {
+    let list: Vec<Feed> = []
+    list.push(Feed.new())
+    derived.kit.Writers.new(move list)
+}
+
+priv fn country(id: u32, instance: u32) -> record.tables.domains.events.EventFeedCountry {
+    record.tables.domains.events.EventFeedCountry { reference: id, id, instance }
+}
+
+priv fn script_event(sequence: u64, source: record.tables.domains.events.EventFeedSource, actor: record.tables.domains.events.EventFeedCountry, token_len: u32, instance: Option<u32>, change: Option<record.tables.domains.events.EventFeedScriptChange>) -> record.tables.domains.events.EventFeedEvent {
+    record.tables.domains.events.EventFeedEvent {
+        sequence
+        age: 0
+        source
+        actor
+        target: record.tables.domains.events.EventFeedCountry.NOBODY
+        cause: .NotRecorded
+        script: .Some(record.tables.domains.events.EventFeedScript {
+            token_start: 0
+            token_len
+            scope_start: 0
+            scope_len: 0
+            native_event: .None
+            instance
+            option: .None
+            country_target: .None
+            numeric_target: .None
+            token_unrecorded: false
+            scope_unrecorded: false
+            change
+            lifecycle: .None
+            days: .None
+        })
+    }
+}
+
+priv fn state_change(sequence: u64, actor: record.tables.domains.events.EventFeedCountry, token_len: u32, instance: Option<u32>, operation: record.tables.domains.events.DecisionOperation, container: u8) -> record.tables.domains.events.EventFeedEvent {
+    script_event(sequence, .ScriptState, actor, token_len, instance, .Some(.Decision(record.tables.domains.events.DecisionChange { operation, container })))
+}
+
+priv fn history_row(read_hour: i32, coverage: record.tables.domains.events.EventFeedCoverage, token: [u8], events: [record.tables.domains.events.EventFeedEvent]) -> record.tables.domains.events.EventFeedHistoryRow {
+    let count = events.len()
+    let row = record.tables.domains.events.EventFeedHistoryRow {
+        generation: 1
+        read_hour
+        coverage
+        counts: .Some(record.tables.domains.events.EventFeedCounts { acquired: count, settled: count, failed: 0, rejected: 0 })
+        outstanding: 0
+        failure: .None
+        events: record.tables.domains.events.EventFeedBatch { list: [], read: .None }
+        script_tokens: token.to_vec()
+        script_scopes: []
+        script_refusals: 0
+        windows: .NotRecorded
+    }
+    row.put_entries(events.to_vec())
+    row
+}
+
+priv fn partial_with_timer(read_hour: i32, base_seq: u64, owner_instance: u32, timer_instance: u32, selected: bool) -> record.tables.domains.events.EventFeedHistoryRow {
+    let token = b"my_decision"
+    let len = token.len().to_u32()
+    let actor = country(7, owner_instance)
+    let events: Vec<record.tables.domains.events.EventFeedEvent> = [
+        state_change(base_seq, actor, 0, .None, .Baseline, 0)
+        state_change(base_seq + 1, actor, len, .Some(11), .Store, record.tables.domains.events.DecisionChange.TAKEN)
+        state_change(base_seq + 2, actor, len, .Some(timer_instance), .Store, record.tables.domains.events.DecisionChange.REMOVAL)
+        state_change(base_seq + 3, actor, 0, .None, .Ready, 0)
+    ]
+    if selected { events.push(script_event(base_seq + 4, .DecisionSelected, actor, len, .None, .None)) }
+    history_row(read_hour, .Partial, token, events)
+}
+
+priv fn step_pack(mut store: record.columnar.store.Store, mut writers: derived.kit.Writers<Feed>, mut texts: Vec<Vec<u8>>, row: record.tables.domains.events.EventFeedHistoryRow) needs { codec.zstd.Library } fails { record.Invalid } {
+    let hour = row.read_hour
+    let table = record.tables.Table.EventFeedHistory
+    let columns = table.columns()
+    let cells = record.rows.Cells.new()
+    record.rows.put_row_cells(row, derived.kit.EVERY_COLUMN, mut cells)?
+    let known = texts.len()
+    let ids: Vec<u32> = Vec.with_capacity(columns.len())
+    for c in 0..columns.len() {
+        if columns[c].kind == .Bytes && cells.states[c] == .Value {
+            let bytes = cells.bytes(c)
+            let id = match texts.find_index({ own => own.view_of() == bytes }) {
+                .Some(at) => at.to_u32()
+                .None => {
+                    texts.push(bytes.to_vec())
+                    texts.len().to_u32() - 1
+                }
+            }
+            ids.push(id)
+        } else {
+            ids.push(0)
+        }
+    }
+    let fresh = [text.view_of() for text in texts.view_of()[known..]]
+    store.begin_hour(hour, fresh)?
+    let at = table.id().to_u64()
+    store.set_status(at, .Complete, true, .Some(hour), true)?
+    store.open(at)
+    let found = store.rows(at).find(uint.U128.ZERO)
+    let slot = if found == derived.kit.NONE { store.insert(at, uint.U128.ZERO)? } else { found.to_u32() }
+    for c in 0..columns.len() {
+        let value: record.columnar.table.Value = match cells.states[c] {
+            .Unrecorded | .Absent => .Unrecorded
+            .Missing => .Missing
+            .Value => if columns[c].kind.is_number() { .Number(cells.numbers[c]) } else if columns[c].kind == .Bytes { .Text(ids[c]) } else { .List(cells.bytes(c)) }
+        }
+        store.write(at, slot, c, value)?
+    }
+    store.settle()?
+    writers.hour(1, hour, store.is_first(), mut store)?
+    store.settle()?
+}
+
+priv fn opener_of(store: record.columnar.store.Store, sequence: u64) -> (Option<i64>, Option<i64>) {
+    let rows = store.rows(record.tables.Table.FeedEvents.id().to_u64())
+    let at = rows.find(uint.U128.from_halves(1, sequence))
+    assert at != derived.kit.NONE
+    (derived.kit.number(rows, at, derived.kit.column(.FeedEvents, "opener")), derived.kit.number(rows, at, derived.kit.column(.FeedEvents, "opener_hour")))
+}
+
+priv fn open_decisions_count(store: record.columnar.store.Store) -> u64 { store.rows(record.tables.Table.FeedOpenDecisions.id().to_u64()).rows() }
+
+test "decision stays open over a partial hour while its removal timer stays" {
+    provide { codec.zstd.Library } {
+        let store = feed_store()
+        let writers = feed_writers()
+        let texts: Vec<Vec<u8>> = []
+        store.begin_run(100)
+        writers.start_run()
+
+        // Hour 100: partial hour with DecisionSelected and a unique TAKEN+REMOVAL timer (instance 12).
+        step_pack(mut store, mut writers, mut texts, partial_with_timer(100, 1, 5, 12, true))?
+        assert open_decisions_count(store) == 1
+        store.end_hour()?
+
+        // Hour 101: partial hour with the same owner instance (5) and removal timer instance (12).
+        step_pack(mut store, mut writers, mut texts, partial_with_timer(101, 10, 5, 12, false))?
+        assert open_decisions_count(store) == 1
+        store.end_hour()?
+
+        // Hour 102: complete hour with DecisionCompleted links back to sequence 5 at hour 100.
+        let complete = history_row(102, .Complete, b"my_decision", [script_event(20, .DecisionCompleted, country(7, 5), 11, .None, .None)])
+        step_pack(mut store, mut writers, mut texts, complete)?
+        assert opener_of(store, 20) == (.Some(5), .Some(100))
+        assert open_decisions_count(store) == 0
+        store.end_hour()?
+    }
+}
+
+test "decision drops over a partial hour when its removal timer instance changes" {
+    provide { codec.zstd.Library } {
+        let store = feed_store()
+        let writers = feed_writers()
+        let texts: Vec<Vec<u8>> = []
+        store.begin_run(100)
+        writers.start_run()
+
+        step_pack(mut store, mut writers, mut texts, partial_with_timer(100, 1, 5, 12, true))?
+        assert open_decisions_count(store) == 1
+        store.end_hour()?
+
+        // Hour 101: partial hour, but removal timer instance changed (12 -> 99).
+        step_pack(mut store, mut writers, mut texts, partial_with_timer(101, 10, 5, 99, false))?
+        assert open_decisions_count(store) == 0
+        store.end_hour()?
+
+        let complete = history_row(102, .Complete, b"my_decision", [script_event(20, .DecisionCompleted, country(7, 5), 11, .None, .None)])
+        step_pack(mut store, mut writers, mut texts, complete)?
+        assert opener_of(store, 20) == (.None, .None)
+        store.end_hour()?
+    }
+}
+
+test "resuming after a partial hour keeps decision timers via prime" {
+    provide { codec.zstd.Library } {
+        let store = feed_store()
+        let writers = feed_writers()
+        let texts: Vec<Vec<u8>> = []
+        store.begin_run(100)
+        writers.start_run()
+
+        step_pack(mut store, mut writers, mut texts, partial_with_timer(100, 1, 5, 12, true))?
+        assert open_decisions_count(store) == 1
+        let saved = writers.save()
+        store.end_hour()?
+
+        let resumed = feed_writers()
+        resumed.start_run()
+        resumed.load(saved, mut store)?
+        resumed.prime(mut store, 1, 100)
+
+        step_pack(mut store, mut resumed, mut texts, partial_with_timer(101, 10, 5, 12, false))?
+        assert open_decisions_count(store) == 1
+        store.end_hour()?
+
+        let complete = history_row(102, .Complete, b"my_decision", [script_event(20, .DecisionCompleted, country(7, 5), 11, .None, .None)])
+        step_pack(mut store, mut resumed, mut texts, complete)?
+        assert opener_of(store, 20) == (.Some(5), .Some(100))
+        store.end_hour()?
+    }
+}

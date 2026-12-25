@@ -18,6 +18,8 @@ struct FeedCards {
     read_hour: Option<i32>
     /// The recorder saw all of the last hour that it read.
     is_covered: bool
+    /// Unique `TAKEN`+`REMOVAL` timers seen in the last partial hour: `(country instance, timer instance)`.
+    timers: Map<DecisionFact, (u32, u32)>
     /// What the hour changed, by the keys of the rows. Nothing: the row goes.
     events: Map<uint.U128, Option<OpenCard>>
     decisions: Map<uint.U128, Option<(DecisionFact, i32)>>
@@ -26,7 +28,35 @@ struct FeedCards {
     has_running: bool
 }
 
-fn FeedCards.new() -> FeedCards { FeedCards { generation: .None, read_hour: .None, is_covered: false, events: Map.new(), decisions: Map.new(), running: Map.new(), has_running: false } }
+fn FeedCards.new() -> FeedCards { FeedCards { generation: .None, read_hour: .None, is_covered: false, timers: Map.new(), events: Map.new(), decisions: Map.new(), running: Map.new(), has_running: false } }
+
+/// Records the unique `TAKEN`+`REMOVAL` decision timers from a partial `EventFeedHistory` row with a clean baseline.
+fn FeedCards.refresh_timers(mut cards: FeedCards, row: record.tables.domains.events.EventFeedHistoryRow) {
+    cards.timers.clear()
+    if row.coverage != .Partial || row.failure.is_some() || row.outstanding != 0 || row.script_refusals != 0 { return }
+    let state = record.tables.domains.events.state.ScriptEventState.new()
+    if (try state.observe(row)).is_err() { return }
+    for owner in state.decision_owners() {
+        let .Ok(taken) = try owner.members(record.tables.domains.events.DecisionChange.TAKEN) else { continue }
+        let .Ok(removals) = try owner.members(record.tables.domains.events.DecisionChange.REMOVAL) else { continue }
+        for timer in removals {
+            let count: u64 = 0
+            for item in taken { if item.token == timer.token { count += 1 } }
+            if count != 1 { continue }
+            let fact = DecisionFact { country: owner.country.id, token: timer.token.clone(), target: .None, numeric: .None }
+            if cards.timers.lookup(fact) is .Some((owner_instance, _)) {
+                let _ = cards.timers.put(fact, (owner_instance, 0))
+            } else {
+                let _ = cards.timers.put(fact, (owner.country.instance, timer.instance))
+            }
+        }
+    }
+    let dropped: Vec<DecisionFact> = []
+    for fact in cards.timers.keys_view() {
+        if cards.timers.lookup(fact) is .Some((_, 0)) { dropped.push(fact.clone()) }
+    }
+    for fact in dropped { let _ = cards.timers.remove(fact) }
+}
 
 priv fn card_number(rows: record.columnar.table.Table, slot: u64, column: u64) -> i64 fails { record.Invalid } {
     if derived.kit.number(rows, slot, column) is .Some(held) { held } else { fail record.Invalid { why: INCOMPLETE_CARD } }
@@ -87,24 +117,36 @@ priv fn FeedCards.begin_decision(mut cards: FeedCards, hour: derived.kit.Hour, o
     let _ = cards.decisions.put(key, .Some((fact.clone(), read_hour)))
 }
 
-/// Notes that the recorder read an hour. After a gap nobody knows which decisions still run.
-fn FeedCards.observe(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows, read_hour: i32, is_complete: bool) fails { record.Invalid } {
-    let follows = cards.read_hour is .Some(last) && last != std.i32.MAX && last + 1 == read_hour
-    if !is_complete || !follows { cards.clear_decisions(hour, out)? }
-    cards.read_hour = .Some(read_hour)
+/// Notes that the recorder read an hour. Over a partial hour, a decision stays open only while its unique removal timer stays.
+fn FeedCards.observe(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows, row: record.tables.domains.events.EventFeedHistoryRow, is_complete: bool) fails { record.Invalid } {
+    let previous = std.mem.replace(mut cards.timers, Map.new())
+    cards.refresh_timers(row)
+    if cards.generation != .Some(row.generation) {
+        if cards.generation.is_some() {
+            cards.clear_events(out)
+            cards.clear_decisions(hour, out)?
+        }
+        cards.generation = .Some(row.generation)
+    } else if !(cards.read_hour is .Some(last) && last != std.i32.MAX && last + 1 == row.read_hour) {
+        cards.clear_decisions(hour, out)?
+    } else if !is_complete {
+        cards.read_running(hour, out)?
+        let dropped: Vec<DecisionFact> = []
+        for fact in cards.running.keys_view() {
+            let held = previous.lookup(fact) is .Some(timer) && cards.timers.lookup(fact) == .Some(timer)
+            if !held { dropped.push(fact.clone()) }
+        }
+        for fact in dropped {
+            if cards.running.remove(fact) is .Some(open) { let _ = cards.decisions.put(open.key, .None) }
+        }
+    }
+    cards.read_hour = .Some(row.read_hour)
     cards.is_covered = is_complete
 }
 
 /// Takes in an entry of the feed, and gives the one that began what it ends or goes on with: its place and when it was read.
 /// `token` is the event or the decision that the entry names, where the recorder knows it.
 fn FeedCards.link(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows, pack: record.tables.domains.events.EventFeedHistoryRow, event: record.tables.domains.events.EventFeedEvent, token: Option<[u8]>) -> Option<(u64, i32)> fails { record.Invalid } {
-    if cards.generation != .Some(pack.generation) {
-        if cards.generation.is_some() {
-            cards.clear_events(out)
-            cards.clear_decisions(hour, out)?
-        }
-        cards.generation = .Some(pack.generation)
-    }
     let .Some(script) = event.script else { return .None }
     let read_hour = pack.read_hour
     if event.source is .ScriptEvent | .NewsEvent | .EventOption {
@@ -120,14 +162,16 @@ fn FeedCards.link(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit
         if !is_unanswered { let _ = cards.events.put(key, .None) }
         return .Some((open.sequence, open.read_hour))
     }
-    if !cards.is_covered { return .None }
+    if !cards.is_covered && event.source != .DecisionSelected { return .None }
     let .Some(name) = token else { return .None }
     if name.is_empty() { return .None }
     let fact = DecisionFact { country: event.actor.id, token: name.to_vec(), target: script.country_target, numeric: script.numeric_target }
     let own = uint.U128.from_halves(pack.generation, event.sequence)
     match event.source {
         .DecisionSelected => {
-            cards.begin_decision(hour, out, own, fact, read_hour)?
+            if cards.is_covered || (cards.timers.lookup(fact) is .Some((owner, _)) && owner == event.actor.instance) {
+                cards.begin_decision(hour, out, own, fact, read_hour)?
+            }
             .None
         }
         .DecisionActivated | .DecisionDurationChanged | .DecisionRemovalEffect | .DecisionCancellationEffect | .DecisionCompletionEffect | .DecisionTimeoutEffect | .DecisionCompleted | .DecisionCancelled | .DecisionTimedOut | .DecisionRemoved => {
