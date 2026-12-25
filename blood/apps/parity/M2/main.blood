@@ -5,15 +5,18 @@
 /// `arrows`   what the game's files say of arrows, bands and signs
 /// `passes`   ours alone: reads the still map and makes every pipeline of a view
 /// `held`     the hours of the recording CASES as a view shows them: straight from the file, and step by step out of memory
-/// `view`     the same recording drawn by the view itself, from far away and near, in a drag and while the campaign plays: the finished ground of each picture
+/// `view`     the same recording drawn by the view itself, from far away and near, in a drag and while the campaign plays: the finished ground of each picture.
+///            Behind CASES may stand what is left out, in the names of the app's `--layers`, as `counters,labels`
 ///
-/// There is no Rust side yet. It has to call `PostPass`, `Volumes::select` and `OrderAssets::load` of the app itself.
+/// The Rust side of the steps of a drag is the app's own still picture: `viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720
+/// --layers counters,labels --presentation-time T --map-time T --out FILE`, with T the clock of the picture. It draws the buttons of the map modes over it, which
+/// the view does not. For the other commands there is none yet: it has to call `PostPass`, `Volumes::select` and `OrderAssets::load` of the app itself.
 namespace parity_m2
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: finish|arrows|passes|held|view GAME USER CACHE OUT DXC CASES ..")
+        std.sys.Stdio.eprintln("usage: finish|arrows|passes|held|view GAME USER CACHE OUT DXC CASES [LEFT OUT]")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
@@ -333,6 +336,8 @@ priv fn draw_all(bench: Bench, on: record.file.Recording, parts: map.world.Parts
     let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run, first, last: through, read_from: first, began: first }], joins: [], gaps: [], live: false }
     let given = map.view.MapGiven { world: parts.world(bench.basis), passes, shaders: bench.shaders }
     let options = every_option()
+    let left_out = map.view.LeaveOut {}
+    if bench.args.len() > 7 { left_out = map.view.LeaveOut.parse(bench.args[7]) catch { content.Refused { why } => fail Broken { why } } }
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
     let own = map.view.OwnReads.of(options, marked, 1)
@@ -348,19 +353,19 @@ priv fn draw_all(bench: Bench, on: record.file.Recording, parts: map.world.Parts
     let view_ = map.view.View.open(card, given, memory.history, camera, shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     view_.slot.begin_with(start, memory.history)
     let source = map.view.Source { on, held: memory, line }
-    let done = try draw_hours(bench, given, source, options, marked, (first, through), camera, mut view_, mut card, mut ring, mut out)
+    let done = try draw_hours(bench, given, source, options, marked, left_out, (first, through), camera, mut view_, mut card, mut ring, mut out)
     view_.close(mut ring)
     if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
 }
 
-priv fn draw_hours(bench: Bench, given: map.view.MapGiven, source: map.view.Source, options: map.layers.run.MapOptions, marked: map.view.Marked, hours: (i32, i32), camera: map.base.Camera, mut view_: map.view.View, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { wgpu.CardFault } {
+priv fn draw_hours(bench: Bench, given: map.view.MapGiven, source: map.view.Source, options: map.layers.run.MapOptions, marked: map.view.Marked, left_out: map.view.LeaveOut, hours: (i32, i32), camera: map.base.Camera, mut view_: map.view.View, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { wgpu.CardFault } {
     let clock = 1.0f32
     for height in [1800.0f32, 900.0f32, 380.0f32, 150.0f32] {
         for turn in 0..8i32 {
             // Four steps of a drag, then the campaign plays from there.
             let (hour, pace): (i32, map.view.Pace) = if turn < 4 { (hours.0 + (hours.1 - hours.0) / 5 * (turn + 1), .Jumps) } else { (hours.0 + (hours.1 - hours.0) / 5 * 4 + turn - 3, .Runs(10.0)) }
             clock += 0.1f32
-            let asked = map.view.ViewTurn { hour: std.num.min(hour, hours.1), pace, clocks: map.view.Clocks { ambient: clock, gliding: clock }, camera: map.base.Camera { height, ..camera }, target: .None, options, marked, interface: true }
+            let asked = map.view.ViewTurn { hour: std.num.min(hour, hours.1), pace, clocks: map.view.Clocks { ambient: clock, gliding: clock }, camera: map.base.Camera { height, ..camera }, target: .None, options, marked, interface: true, leave_out: left_out }
             let name = "height ${height.to_i32()} picture $turn"
             // A model that is met for the first time is read before the picture counts.
             for _ in 0..3 {

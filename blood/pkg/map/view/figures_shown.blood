@@ -226,14 +226,18 @@ struct HourStep {
 /// Whether a layer has to be handed on: it was built anew, or the hour jumped, for then nothing may hang on what was shown before.
 priv fn HourStep.is_due(step: HourStep, is_new: bool) -> bool { is_new || (step.is_other && !step.goes_on) }
 
-/// Hands on what the layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.
-fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
+/// Hands on the nuclear strikes of the hours up to now. Behind a jump everything that burned is forgotten, so whatever else comes down is told after this.
+fn FiguresShown.take_strikes(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, mut taken: Taken) {
     let parts: view map.world.Parts = world.parts
     let strikes = taken.is_new(slot, .Strikes)
-    if (strikes || step.is_other) && !parts.table.is_empty() {
-        let impacts: [map.models.Impact] = if slot.out(.Strikes) is .Some(out) { out.strikes[0].impacts.view_of() } else { [] }
-        own.table.strikes.receive(parts.table[0], impacts, step.is_other && !step.goes_on, step.time)
-    }
+    if !(strikes || step.is_other) || parts.table.is_empty() { return }
+    let impacts: [map.models.Impact] = if slot.out(.Strikes) is .Some(out) { out.strikes[0].impacts.view_of() } else { [] }
+    own.table.strikes.receive(parts.table[0], impacts, step.is_other && !step.goes_on, step.time)
+}
+
+/// Hands on what the other layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.
+fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
+    let parts: view map.world.Parts = world.parts
     own.take_units(world, slot, step, raids, mut taken)
     let trains = taken.is_new(slot, .Trains)
     if step.is_due(trains) { own.trains.take(if slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }, step.goes_on) }

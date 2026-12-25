@@ -193,15 +193,20 @@ fn View.count(mut view_: View, world: map.world.World) {
     if !view_.passes.ground.is_empty() { view_.told_counts.squares = view_.passes.ground[0].squares() }
 }
 
-/// What a person should know about the picture: passes that are left out, in the app's words and order (scene.rs, `pass_warnings`). It makes texts: not in
-/// a frame.
+/// What a person should know about the picture: what is left out of the hour's lines and stripes, and passes that are left out, in the app's words and
+/// order (app.rs, `warnings_with`; scene.rs, `pass_warnings`). It makes texts: not in a frame.
 pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
     let (parts, passes): (view map.world.Parts, view PassSet) = (world.parts, view_.passes)
+    let graphics = if view_.now is .Some(now) { now.shows.graphics } else { content.settings.map_display.MapGraphics.default() }
+    let out: Vec<str> = []
+    if graphics.day_night && !view_.no_speeds.is_empty() { out.push("Day/night cycle: ${view_.no_speeds}, so it shows only while paused") }
+    if view_.own.asked.len() == 1 { out.append_cloned(view_.hour.told(view_.own.asked[0].mode)) }
+    view_.figures.refused.for_each { why, count => out.push("Trade-route convoys: $count not drawn: $why.") }
     let (refused, notes): (Vec<RefusedPass>, Vec<str>) = ([], [])
     for own in passes.ground {
         list_refusals(own.refusals, mut refused)
         if own.water_refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("water", why)) }
-        notes.append_cloned(own.notes)
+        for note in own.notes { if graphics.water || !note.starts_with(WATER_SHADOW_NOTE) { notes.push(note.clone()) } }
     }
     for own in passes.lines.borders {
         list_refusals(own.refusals, mut refused)
@@ -210,22 +215,23 @@ pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
     for own in passes.lines.rivers {
         list_refusals(own.refusals, mut refused)
         if own.refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("rivers", why)) }
-        notes.append_cloned(own.notes)
+        if graphics.rivers { notes.append_cloned(own.notes) }
     }
     for own in passes.lines.rails {
         list_refusals(own.refusals, mut refused)
         if own.refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("railways", why)) }
-        notes.append_cloned(own.notes)
+        if graphics.rails() { notes.append_cloned(own.notes) }
     }
     for own in passes.trees {
         list_refusals(own.refusals, mut refused)
-        notes.append_cloned(own.notes)
+        if graphics.trees { notes.append_cloned(own.notes) }
     }
+    for own in passes.bands { notes.append_cloned(own.notes) }
+    for kind in 0..3 { for own in passes.signs[kind] { notes.append_cloned(own.notes) } }
     for own in passes.labels { list_refusals(own.refusals, mut refused) }
     for own in passes.names { list_refusals(own.refusals, mut refused) }
     for own in passes.finish { list_refusals(own.refusals, mut refused) }
     refused.sort_by { a, b => a.place.cmp(b.place) }
-    let out: Vec<str> = []
     for own in refused { out.push(own.line.clone()) }
     notes.sort()
     notes.dedup()
@@ -244,7 +250,7 @@ pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
             out.append_cloned(own.told(fields[kind]))
         }
     }
-    out.append_cloned(view_.hour.refused)
+    out.append_cloned(view_.hour.ways_refused)
     out.append_cloned(view_.hour.ways.refusals)
     out.append_cloned(view_.texts.warnings())
     // These are whole lines already.
@@ -253,6 +259,10 @@ pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
     if !parts.trains.is_empty() && view_.slot.out(.Trains) is .Some(layer) { out.append_cloned(view_.figures.trains.told(parts.trains[0], layer.trains[0].plan)) }
     out
 }
+
+/// How the line begins that says why water reads its shadows texel by texel. The Rust app tells it only while water is drawn; the one about the sea bed always.
+priv const WATER_SHADOW_NOTE: str = "Map shader water: half-size shadow buffer"
+
 /// A kind of arrow that its shader refuses is told only while one of them is in view, with how many there are.
 priv fn tell_arrows(own: MovingArrows, mut out: Vec<str>) {
     for refusal in own.refusals {

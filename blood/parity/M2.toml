@@ -1,7 +1,7 @@
 unit = "M2"
 folders = ["pkg/map/view", "pkg/map/view/ribbons", "pkg/map/view/steering"]
 compare = "not written yet"
-rust = "not written yet. It has to call Scene::render of the app with the same hours, cameras and clocks, and PostPass, Volumes::select and OrderAssets::load by themselves"
+rust = "for the steps of a drag in `view` the app's own still picture: viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720 --layers counters,labels --presentation-time T --map-time T --out FILE (it draws the buttons of the map modes over it). Not written yet for playing, which needs Scene::render with the same hours and clocks, and for the other commands, which need PostPass, Volumes::select and OrderAssets::load by themselves"
 build = "python tools/blood.py build apps/parity/M2 --final -o OURS"
 wrong = "not written yet"
 inputs = """

@@ -39,8 +39,10 @@ struct HourShown {
     marked: MarkedHeld
     /// Whether ribbons of planes are among those that are drawn.
     flies: bool = false
-    /// Why something of it is missing at this hour.
-    refused: Vec<str> = []
+    /// Why ways or lines of planes are missing altogether at this hour. Each is made at its own time, so each keeps its own list. Stripes and seas say
+    /// themselves what they leave out, and so do the lines of planes one by one.
+    ways_refused: Vec<str> = []
+    flights_refused: Vec<str> = []
     /// What is handed on where a layer has nothing.
     no_painting: map.modes.Painting
     no_names: map.names.Names
@@ -132,7 +134,6 @@ struct HourGiven {
 
 /// Lays the stripes and the seas of chosen fleets. With the first half of a picture, for they lie on the ground.
 fn HourShown.lay_stripes(mut own: HourShown, given: HourGiven) {
-    own.refused.clear()
     let parts: view map.world.Parts = given.world.parts
     let basis = given.world.basis()
     let done: Result<(), map.hour.Withheld> = .Ok(())
@@ -149,13 +150,13 @@ fn HourShown.lay_stripes(mut own: HourShown, given: HourGiven) {
     } else { own.stripes.clear() }
     if done is .Err(refused) {
         own.stripes.clear()
-        own.refused.push(refused.why.clone())
+        own.stripes.refused.push((refused.why.clone(), 1))
     }
     let (units, fleets): ([map.base.Unit], [u64]) = if given.mode.is(.StrategicNavy) { (given.marked.units, given.marked.fleets) } else { ([], []) }
     if (try own.fleets.read(given.hour, viewer, units, fleets, modes, basis)) is .Err(refused) {
         own.fleets.seas.clear()
         own.fleets.stripes.clear()
-        own.refused.push(refused.why.clone())
+        own.fleets.stripes.refused.push((refused.why.clone(), 1))
     }
 }
 
@@ -164,6 +165,7 @@ fn HourShown.laid(own: HourShown, mode: map.modes.MapMode) -> view map.modes.Str
 
 /// Works out the ways of the chosen units. A look at the rows of each: under 0.1 ms for a hundred.
 fn HourShown.find_ways(mut own: HourShown, given: HourGiven) {
+    own.ways_refused.clear()
     let basis = given.world.basis()
     let done: Result<(), map.hour.Withheld> = .Ok(())
     if given.viewer is .Some(viewer) { done = try own.ways.build(given.hour, given.world, viewer, given.marked.units, { province, kind => basis.stacks.at(province, kind) }) } else {
@@ -174,12 +176,13 @@ fn HourShown.find_ways(mut own: HourShown, given: HourGiven) {
     if done is .Err(refused) {
         own.ways.arrows.clear()
         own.ways.points.clear()
-        own.refused.push(refused.why.clone())
+        own.ways_refused.push(refused.why.clone())
     }
 }
 
 /// Makes the lines and rings of planes for the air mode. In every other mode there are none.
 fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.maths.C } {
+    own.flights_refused.clear()
     own.flies = false
     own.rings.clear()
     let parts: view map.world.Parts = given.world.parts
@@ -188,7 +191,7 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
     let basis = given.world.basis()
     let read = try parts.unit_rules[0].moves()
     let .Ok(moves) = read else {
-        if read is .Err(refused) { own.refused.push(refused.why.clone()) }
+        if read is .Err(refused) { own.flights_refused.push(refused.why.clone()) }
         return
     }
     let lines: view map.aircraft.AirLineDefines = parts.aircraft[0].lines
@@ -199,13 +202,13 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
     let missions = try own.missions.read(given.hour, viewer, lines, types, places, { area => counters.region_place(area) })
     if missions is .Err(refused) {
         own.missions.ribbons.clear()
-        own.refused.push(refused.why.clone())
+        own.flights_refused.push(refused.why.clone())
     }
     let transfers = try own.transfers.read(given.hour, viewer, given.marked.wings, lines, types, places)
     if transfers is .Err(refused) {
         own.transfers.ribbons.clear()
         own.transfers.signs.clear()
-        own.refused.push(refused.why.clone())
+        own.flights_refused.push(refused.why.clone())
     }
     let ask = map.aircraft.RangeGiven { hour: given.hour, viewer: viewer.ours, defines: parts.aircraft[0].ranges, places }
     let rings: Result<(), map.hour.Withheld> = if !given.marked.pointed_forces.is_empty() { try own.rings.of_forces(ask, given.marked.pointed_forces, given.marked.wings) } else if given.marked.pointed_base is .Some((state, kind)) {
@@ -213,12 +216,27 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
     } else { try own.rings.of_wings(ask, given.marked.wings) }
     if rings is .Err(refused) {
         own.rings.clear()
-        own.refused.push(refused.why.clone())
+        own.flights_refused.push(refused.why.clone())
     }
     // The lines of a base are drawn as chosen while its rings are shown or a pointer rests on it.
     let bases = own.rings.bases.clone()
     for base in given.marked.pointed_bases { if !bases.contains(base) { bases.push(base) } }
     own.missions.choose(lines, bases)
+}
+
+/// What is left out of lines, fleets and stripes at this hour, in the app's words and order (app.rs, `warnings_with`; document.rs, `stripe_warnings`). The Rust
+/// app works out the missions of planes in every mode and tells what is missing of them there too; here they are made, and told, where they are drawn.
+fn HourShown.told(own: HourShown, mode: map.modes.MapMode) -> Vec<str> {
+    let out: Vec<str> = []
+    if own.flies {
+        out.append_cloned(own.missions.told())
+        out.append_cloned(own.transfers.told())
+    }
+    out.append_cloned(own.flights_refused)
+    for (why, count) in own.fleets.stripes.refused { out.push("Navy selection: $count withheld: $why") }
+    let is_air = mode.is(.StrategicAir)
+    for (why, count) in own.stripes.refused { out.push(if is_air { "Air assignment stripes: $count refused regions: $why" } else { "Occupation country stripes: $count withheld: $why" }) }
+    out
 }
 
 /// The ribbons of all layers, for the view of the bands.
