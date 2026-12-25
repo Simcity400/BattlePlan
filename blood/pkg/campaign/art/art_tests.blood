@@ -80,7 +80,9 @@ test "a name tells what to read, what stands in and what is done to it" {
     let gone = plan_of("stand-in/1/GFX_other/missing/1/Not recorded")?
     assert gone.need.what == .EquipmentUnresolved("Not recorded") && gone.instead[0] == "GFX_other"
     let flag = plan_of(GERMAN)?
-    assert flag.need.what == .Flag(["GER_fascism", "GER"]) && flag.instead.is_empty() && plan_of(shield_of(GERMAN))?.instead.is_empty()
+    assert flag.need.what == .Flag(["GER_fascism", "GER"]) && flag.instead.is_empty() && !flag.need.in_shield
+    let shield = plan_of(shield_of(GERMAN))?
+    assert shield.need == (Need { key: shield_of(GERMAN), what: flag.need.what, in_shield: true }) && shield.instead.is_empty() && planned(shield_of("sprite/1/0/GFX_a")) == .Err("\"sprite/1/0/GFX_a\" names no recorded flag chain")
     assert planned("nonsense") is .Err(_) && flag_in_shield(shield_of(GERMAN)) == .Some(GERMAN.clone()) && stored_name(stored("a.png", "A").handle) == .Some("a.png") && stored_name(GERMAN) is .None
 }
 test "a path loses its empty parts, and a flag's name stays inside its folder" {
@@ -151,13 +153,15 @@ test "a flag is the first of its names that can be read, and a small one stands 
         let cut = flag_file(4, 2, 5)
         let files = [("gfx/flags/GER_fascism.tga", flag_file(9, 9, 1)), ("gfx/flags/GER.tga", flag_file(4, 2, 5)), ("gfx/flags/medium/FRA.tga", flag_file(3, 2, 6)), ("gfx/flags/CUT.tga", cut[..30].clone())]
         with_files(files, { layers =>
-            let german = flag_image(layers, CELLS, GERMAN, ["GER_fascism", "GER"])
+            let german = flag_image(layers, CELLS, GERMAN, ["GER_fascism", "GER"], [0, 1, 2])
             assert german is .Ok(own) && own.name == "gfx/flags/GER.tga" && own.pixels.pixels[0] == 5 && own.fallback is .None
-            let french = flag_image(layers, CELLS, "flag-chain/1/FRA", ["FRA"])
+            let french = flag_image(layers, CELLS, "flag-chain/1/FRA", ["FRA"], [0, 1, 2])
             assert french is .Ok(other) && other.fallback == .Some("no decodable normal-size flag for flag-chain/1/FRA; gfx/flags/medium/FRA.tga is resampled instead")
-            assert why_not(flag_image(layers, CELLS, "", ["GER_fascism"])) == "flag decoder refused gfx/flags/GER_fascism.tga at cell 4x2; this file was skipped"
-            assert why_not(flag_image(layers, CELLS, "", ["CUT"])) == "flag decoder cannot safely read gfx/flags/CUT.tga at cell 4x2; this reader refuses this input but the game does not check read status"
-            assert why_not(flag_image(layers, CELLS, "", ["ITA"])) == NO_FLAG && why_not(flag_image(layers, CELLS, "", ["../ITA"])) == "flag name \"../ITA\" cannot be resolved inside the flag folder, so the country's flag is unavailable"
+            assert why_not(flag_image(layers, CELLS, "", ["GER_fascism"], [0, 1, 2])) == "flag decoder refused gfx/flags/GER_fascism.tga at cell 4x2; this file was skipped"
+            assert why_not(flag_image(layers, CELLS, "", ["CUT"], [0, 1, 2])) == "flag decoder cannot safely read gfx/flags/CUT.tga at cell 4x2; this reader refuses this input but the game does not check read status"
+            // The shield takes the flags of one folder alone.
+            assert why_not(flag_image(layers, CELLS, "", ["FRA"], [0])) == NO_FLAG && flag_image(layers, CELLS, "", ["FRA"], [1]) is .Ok(medium) && medium.fallback is .None
+            assert why_not(flag_image(layers, CELLS, "", ["ITA"], [0, 1, 2])) == NO_FLAG && why_not(flag_image(layers, CELLS, "", ["../ITA"], [0, 1, 2])) == "flag name \"../ITA\" cannot be resolved inside the flag folder, so the country's flag is unavailable"
         })?
     }
 }
@@ -173,15 +177,14 @@ test "a picture in a file of its own is found by the names that the game tries, 
         })?
     }
 }
-/// The task that holds the files, from the opening over a lost card to the end. It is not run: the compiler looks into a signature only once
-/// somebody calls it.
-priv fn kept_with_the_files(card: wgpu.Card, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, orders: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
-    let pictures = Pictures.open(.None)
-    pictures.take_card(.Some(card.again()), shaders)
-    let loaded = pictures.load(files, mut own, shaders, orders, stop)
-    pictures.take_card(.None, shaders)
-    pictures.rest(shaders)
-    pictures.close(shaders)
+/// The app's one drawer over a lost card, and the task that holds a campaign's files. It is not run: the compiler looks into a signature only
+/// once somebody calls it.
+priv fn kept_with_the_files(card: wgpu.Card, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, orders: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
+    artwork.take_card(.Some(card.again()))
+    let pictures = Pictures.new()
+    let loaded = pictures.load(files, mut own, shaders, artwork, orders, stop)
+    artwork.take_card(.None)
+    pictures.rest(shaders, artwork)
     loaded
 }
 test "a resource has the frame of its declaration, counted from 1" {

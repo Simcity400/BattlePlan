@@ -1,6 +1,5 @@
-/// Pictures out of the game's files, as rows of colours: flags, and pictures that lie in files of their own. The game draws its sprites with
-/// shaders, and so has the app to. `Pictures` holds the `shade.Artwork` for that, but doesn't ask it yet: until it does, sprites and shields
-/// are refused by name. `sprite_image`, and for shields the branch in `plan_of`, are the places where that changes.
+/// Pictures out of the game's files, as rows of colours: flags, pictures that lie in files of their own, and the sprites of the interface with
+/// the shield of the top bar, which the game's own shaders draw (drawings.blood).
 namespace campaign.art
 
 /// What loading pictures needs of the outside world.
@@ -23,61 +22,45 @@ pub struct Want { pub handle: str, pub size: [u32; 2], pub source: u64 = 0 }
 pub struct Loaded { pub want: Want, pub image: Result<Image, Unavailable>, pub took: u64 = 0 }
 
 /// What loads pictures. It keeps what it has read, in its own size, because the same flag is shown at several sizes. One for each campaign,
-/// with the task that holds its files. `shaders` is everywhere the one store of the whole app.
+/// with the task that holds its files. `shaders` and `artwork` are everywhere the one store and the one drawer of the whole app.
 ///
-///     let pictures = Pictures.open(.None)                                         // the files are opened before there is a card
-///     pictures.take_card(.Some(card.again()), shaders)                            // as soon as there is one
-///     let loaded = pictures.load(files, mut own, shaders, orders, stop)           // for each order, beside the frames
-///     pictures.take_card(.None, shaders)                                          // the card was lost: first this, then a new one is opened
-///     pictures.close(shaders)
-pub linear struct Pictures {
+///     let pictures = Pictures.new()
+///     let loaded = pictures.load(files, mut own, shaders, artwork, orders, stop)       // for each order, beside the frames
+///     pictures.rest(shaders, artwork)                                                  // nobody asked for a while, and before the files are closed
+pub struct Pictures {
     /// By name, without what stands in for it and without what is done to it.
     kept: Map<str, Result<Image, Unavailable>>
+    known: Known
+}
+/// What several pictures need, each worked out when the first one asks for it.
+struct Known {
     /// The sizes of the flags in the three folders.
     cells: Option<Result<[[u32; 2]; 3], str>>
     decode: Option<Result<content.image.Decode, str>>
+    /// The size of the map, which every shader is told.
+    map_size: Option<Result<[u32; 2], str>>
     resources: Option<Result<ResourceIcons, str>>
-    /// What draws sprites and shields: one, or none while there is no card.
-    artwork: Vec<shade.Artwork>
+    /// The shield of the top bar: one, or none and why.
+    shields: Vec<Shield>
+    no_shield: str
+    /// Of the shaders of animated sprites, by file, how many pictures they take.
+    slots: Map<str, Result<u32, str>>
 }
-/// `card`: a hand of its own on the app's card (`wgpu.Card.again`), or none: then flags and pictures in files are loaded, and what needs a
-/// shader is refused by name.
-pub fn Pictures.open(move card: Option<wgpu.Card>) -> Pictures needs { wgpu.Gpu } {
-    let artwork: Vec<shade.Artwork> = Vec.new_linear()
-    if move card is .Some(own) { artwork.push_linear(shade.Artwork.open(move own)) }
-    Pictures { kept: Map.new(), cells: .None, decode: .None, resources: .None, artwork }
-}
-/// Another hand, or none, in place of the one it has, which is given back first. Pictures that were read stay, for they are not on the card.
-/// Waits until the card has finished what it does.
-pub fn Pictures.take_card(mut pictures: Pictures, move card: Option<wgpu.Card>, shaders: shade.Store) needs { wgpu.Gpu } {
-    let before = std.mem.replace(mut pictures.artwork, Vec.new_linear())
-    give_back(move before, shaders)
-    if move card is .Some(own) { pictures.artwork.push_linear(shade.Artwork.open(move own)) }
-}
-/// Lets go of what is only kept for speed, in memory and on the card, when nobody has asked for a picture for a while.
-pub fn Pictures.rest(mut pictures: Pictures, shaders: shade.Store) needs { wgpu.Gpu } {
+fn Known.nothing() -> Known { Known { cells: .None, decode: .None, map_size: .None, resources: .None, shields: [], no_shield: "", slots: Map.new() } }
+
+pub fn Pictures.new() -> Pictures { Pictures { kept: Map.new(), known: Known.nothing() } }
+/// Lets go of what is only kept for speed, here and in `artwork`, where another campaign's next picture brings back what it needs.
+pub fn Pictures.rest(mut pictures: Pictures, shaders: shade.Store, artwork: shade.Artwork) needs { wgpu.Gpu } {
     pictures.kept = Map.new()
-    pictures.resources = .None
-    if !pictures.artwork.is_empty() { pictures.artwork[0].rest(shaders) }
-}
-/// Before the files that it read are closed.
-pub fn Pictures.close(move pictures: Pictures, shaders: shade.Store) needs { wgpu.Gpu } {
-    let Pictures { artwork, .. } = move pictures
-    give_back(move artwork, shaders)
-}
-priv fn give_back(move artwork: Vec<shade.Artwork>, shaders: shade.Store) needs { wgpu.Gpu } {
-    for one in move artwork {
-        let own = move one
-        own.rest(shaders)
-        own.close()
-    }
+    pictures.known = Known.nothing()
+    artwork.rest(shaders)
 }
 
 // What a name asks for
 
-/// One picture to read, and the name it is kept under.
+/// One picture to read, and the name it is kept under. `in_shield`: a flag as the shield of the top bar shows it.
 @derive(Eq)
-priv struct Need { key: str, what: facts.shared.PictureOf }
+priv struct Need { key: str, what: facts.shared.PictureOf, in_shield: bool = false }
 /// What is done to a picture that was read: the holes in it filled in the colour of their rim, or all of it made fainter.
 @derive(Copy, Eq)
 priv enum Step { Badge, Faded(u32) }
@@ -89,7 +72,11 @@ priv struct Plan { need: Need, instead: Vec<str>, steps: Vec<Step> }
 priv fn plan_of(handle: str) -> Plan fails { game.Refused } {
     let steps: Vec<Step> = []
     let own = handle.clone()
-    if flag_in_shield(handle) is .Some(flag) { return Plan { need: Need { key: own, what: .EquipmentUnresolved(needs_shader("the shield of $flag")) }, instead: [], steps } }
+    if flag_in_shield(handle) is .Some(flag) {
+        let named = try facts.shared.picture_of(flag)
+        if named is .Ok(what) && what is .Flag(_) { return Plan { need: Need { key: own, what, in_shield: true }, instead: [], steps } }
+        fail game.Refused { why: "${game.text.quoted(flag)} names no recorded flag chain" }
+    }
     loop {
         let (_, key) = facts.shared.split_stand_in(own)
         if facts.shared.picture_missing_why(own) is .Some(why) { return Plan { need: Need { key, what: .EquipmentUnresolved(why) }, instead: facts.shared.placeholders(own), steps } }
@@ -109,21 +96,21 @@ priv fn stand_in_need(sprite: str) -> Need { Need { key: facts.shared.sprite(spr
 /// order of the wants. Sprites need the part `.Sprites`, the sizes of flags `.Defines`: what is missing is read here. Give it all orders of a
 /// frame at once: what needs a shader is drawn in one go, and the card is waited for once.
 ///
-///     let loaded = pictures.load(files, mut own, shaders, orders, stop)      // beside the frames
-pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
+///     let loaded = pictures.load(files, mut own, shaders, artwork, orders, stop)      // beside the frames
+pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
     let plans: Vec<Result<Plan, str>> = [planned(want.handle) for want in wants]
     let costs: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let named: Vec<Need> = []
     for plan in plans { if plan is .Ok(held) { named.push(held.need.clone()) } }
-    pictures.bring(files, mut own, named, stop, mut costs)
+    pictures.bring(files, mut own, shaders, artwork, named, stop, mut costs)
     // Few sprites stand in for many pictures, so all of them are read at once.
     let others: Vec<Need> = []
     for plan in plans { if plan is .Ok(held) && !pictures.has(held.need.key) { for sprite in held.instead { others.push(stand_in_need(sprite)) } } }
-    pictures.bring(files, mut own, others, stop, mut costs)
+    pictures.bring(files, mut own, shaders, artwork, others, stop, mut costs)
     let places: Vec<u64> = [at for at in 0..wants.len()]
     let done: Vec<(Result<Image, Unavailable>, u64)> = std.tasks.par_map_dynamic(places, 4) { at =>
         let from = sys.process.Native.thread_cycles()
-        let image: Result<Image, Unavailable> = match plans[at] { .Ok(plan) => pictures.finished(plan, wants[at].size), .Err(why) => .Err(Unavailable { reason: why.clone() }) }
+        let image: Result<Image, Unavailable> = match plans[at] { .Ok(plan) => finished(pictures.kept, plan, wants[at].size), .Err(why) => .Err(Unavailable { reason: why.clone() }) }
         (image, sys.process.Native.thread_cycles().saturating_sub(from))
     }
     let loaded: Vec<Loaded> = Vec.with_capacity(wants.len())
@@ -149,42 +136,109 @@ priv fn asks_sprite(what: facts.shared.PictureOf) -> bool {
 }
 priv fn asks_file(what: facts.shared.PictureOf) -> bool { if what is .Portrait { kind, .. } { kind == 1 } else { what is .EquipmentPath(_) } }
 
-/// Reads those pictures that are not kept yet, side by side. `costs`: what each of them took.
-priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, asked: [Need], stop: content.layers.Stop, mut costs: std.BTreeMap<str, u64>) needs { Loading } {
+/// What a worker has of a picture: the picture itself or why there is none, or what has to be drawn for it.
+priv enum Got { Done(Result<Image, Unavailable>), Draw(Drawing) }
+
+/// Reads those pictures that are not kept yet, side by side, and draws those that need a shader in one go. `costs`: what each of them took.
+priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, asked: [Need], stop: content.layers.Stop, mut costs: std.BTreeMap<str, u64>) needs { Loading } {
     let fresh: Vec<Need> = []
     let seen: Set<str> = Set.new()
     for need in asked { if !pictures.kept.contains(need.key) && seen.insert(need.key.clone()) { fresh.push(need.clone()) } }
     if fresh.is_empty() { return }
-    pictures.prepare(files, mut own, fresh, stop)
+    pictures.known.prepare(files, mut own, shaders, artwork, fresh, stop)
     let mounted: Result<content.layers.Layers, str> = match (try files.art_layers()) { .Ok(layers) => .Ok(layers.stopped_by(stop)), .Err(refused) => .Err("$NO_ART${refused.why}") }
+    let known: view Known = pictures.known
     let read = std.tasks.par_map_dynamic(fresh, 1) { need =>
         let from = sys.process.Native.thread_cycles()
-        let image = pictures.read(mounted, own, need, stop)
-        (image, sys.process.Native.thread_cycles().saturating_sub(from))
+        let got = known.read(mounted, own, need, stop)
+        (got, sys.process.Native.thread_cycles().saturating_sub(from))
+    }
+    let (images, draws, cycles): (Vec<Result<Image, Unavailable>>, Vec<(u64, Drawing)>, Vec<u64>) = ([], [], [])
+    for (got, took) in move read {
+        cycles.push(took)
+        match move got {
+            .Done(image) => images.push(image)
+            .Draw(drawing) => {
+                draws.push((images.len(), drawing))
+                images.push(later(NOT_READ))
+            }
+        }
+    }
+    if !draws.is_empty() && mounted is .Ok(layers) {
+        let first = draws[0].0
+        let from = sys.process.Native.thread_cycles()
+        known.paint(layers, own, shaders, artwork, fresh, move draws, mut images, stop)
+        // The first of them bears what drawing all of them took.
+        cycles[first] += sys.process.Native.thread_cycles().saturating_sub(from)
     }
     let at: u64 = 0
-    for (image, cycles) in move read {
-        costs.insert(fresh[at].key.clone(), cycles)
+    for image in move images {
+        costs.insert(fresh[at].key.clone(), cycles[at])
         pictures.kept.insert(fresh[at].key.clone(), image)
         at += 1
     }
 }
 /// Works out once what several pictures need. When the loading was stopped, it is worked out the next time.
-priv fn Pictures.prepare(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, fresh: [Need], stop: content.layers.Stop) needs { Loading } {
+priv fn Known.prepare(mut known: Known, files: campaign.content.Files, mut own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, fresh: [Need], stop: content.layers.Stop) needs { Loading } {
     let parts: Vec<facts.kit.ContentPart> = []
-    let wants_flags = pictures.cells is .None && fresh.any({ need => need.what is .Flag(_) })
+    let (wants_shield, wants_sprites) = (fresh.any({ need => need.in_shield }), fresh.any({ need => asks_sprite(need.what) }))
+    let wants_flags = known.cells is .None && fresh.any({ need => need.what is .Flag(_) })
     if wants_flags { parts.push(.Defines) }
-    if fresh.any({ need => asks_sprite(need.what) }) { parts.push(.Sprites) }
+    if wants_sprites || wants_shield { parts.push(.Sprites) }
     if (try own.read(files, parts, stop)) is .Err(_) { return }
-    if wants_flags { pictures.cells = .Some(match (try flag_cells(files, own)) { .Ok(cells) => .Ok(cells), .Err(why) => .Err("Couldn’t read the flags of the installation: ${why.why}") }) }
-    if pictures.decode is .None && fresh.any({ need => asks_file(need.what) }) { pictures.decode = .Some(decode_of(files)) }
-    if pictures.resources is .None && fresh.any({ need => need.what is .Resource { .. } }) {
-        pictures.resources = .Some(match (try ResourceIcons.read(files, own)) { .Ok(icons) => .Ok(icons), .Err(why) => .Err("Resource icons are unavailable: ${why.why}") })
+    if wants_flags { known.cells = .Some(match (try flag_cells(files, own)) { .Ok(cells) => .Ok(cells), .Err(why) => .Err("Couldn’t read the flags of the installation: ${why.why}") }) }
+    if known.decode is .None && (wants_sprites || wants_shield || fresh.any({ need => asks_file(need.what) })) { known.decode = .Some(decode_of(files)) }
+    if known.resources is .None && fresh.any({ need => need.what is .Resource { .. } }) {
+        known.resources = .Some(match (try ResourceIcons.read(files, own)) { .Ok(icons) => .Ok(icons), .Err(why) => .Err("Resource icons are unavailable: ${why.why}") })
     }
-    if stop.requested() {
-        pictures.cells = .None
-        pictures.resources = .None
+    if wants_sprites || wants_shield { known.prepare_shaders(files, own, shaders, artwork, fresh, stop) }
+    if stop.requested() { known = Known { decode: known.decode.clone(), ..Known.nothing() } }
+}
+/// What is needed only for pictures that shaders draw.
+priv fn Known.prepare_shaders(mut known: Known, files: campaign.content.Files, own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, fresh: [Need], stop: content.layers.Stop) needs { Loading } {
+    // Without files every picture says so by itself.
+    let mounted = try files.art_layers()
+    let .Ok(unstopped) = mounted else { return }
+    let layers = unstopped.stopped_by(stop)
+    if known.map_size is .None { known.map_size = .Some(match (try map_size_in(layers)) { .Ok(size) => .Ok(size), .Err(failure) => .Err(failure.why.clone()) }) }
+    for need in fresh {
+        if !asks_sprite(need.what) { continue }
+        let .Some(effect) = known.uncounted(own, need.what) else { continue }
+        let count = picture_slots(layers.presentation(), effect)
+        known.slots.insert(as_text(effect), count)
     }
+    if !known.shields.is_empty() || !known.no_shield.is_empty() || !fresh.any({ need => need.in_shield }) { return }
+    match known.shield_in(layers, own, shaders, artwork) {
+        .Ok(shield) => known.shields.push(shield)
+        // Without a card nobody can say yet what is wrong with it.
+        .Err(why) => if artwork.is_ready() { known.no_shield = why.clone() }
+    }
+}
+priv fn Known.shield_in(known: Known, layers: content.layers.Layers, own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork) -> Result<Shield, str> needs { Loading } {
+    let decode = match known.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => return .Err("the top bar's $PLAYER_FLAG shield artwork is unavailable: $why"), .None => return .Err(NOT_READ.clone()) }
+    let globals = match known.defines() { .Ok(held) => held, .Err(why) => return .Err(why) }
+    let cells = match known.cells { .Some(.Ok(held)) => held, .Some(.Err(why)) => return .Err(why.clone()), .None => return .Err(NOT_READ.clone()) }
+    usable_shield(layers, own, decode, cells, globals, shaders, artwork)
+}
+/// The width and the height of the picture of the provinces.
+priv fn map_size_in(layers: content.layers.Layers) -> [u32; 2] needs { campaign.content.Reading } fails { content.Failure } {
+    let path = content.map.terrain.read_default_map(layers)?.file("provinces")?
+    // The head of such a file, with its longest kind.
+    let (head, length) = layers.read_prefix(path, 138)?
+    let (width, height) = content.image.bmp_dimensions(head, length)?
+    [width, height]
+}
+/// What the shaders are told of the map.
+priv fn Known.defines(known: Known) -> Result<Vec<str>, str> {
+    let size = match known.map_size { .Some(.Ok(held)) => held, .Some(.Err(why)) => return .Err(why.clone()), .None => return .Err(NOT_READ.clone()) }
+    let decode = match known.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => return .Err(why.clone()), .None => return .Err(NOT_READ.clone()) }
+    .Ok(shade.map_defines(size, decode.force_pow2_textures))
+}
+/// The shader of a sprite whose slots have to be counted and were not yet.
+priv fn Known.uncounted(known: Known, own: campaign.content.Content, what: facts.shared.PictureOf) -> Option<Vec<u8>> {
+    let sprite = known.sprite_of(own, what) catch { _ => return .None }
+    let found: Result<Option<Vec<u8>>, content.Refused> = try own.with_sprites({ sprites => .Ok(match sprites.registry.sprite(sprite.name) { .Some(held) => counted_effect(held.kind), .None => .None }) })
+    if found is .Ok(.Some(effect)) && !known.slots.contains(as_text(effect)) { .Some(effect) } else { .None }
 }
 /// How the player's settings let the game decode its textures.
 priv fn decode_of(files: campaign.content.Files) -> Result<content.image.Decode, str> needs { campaign.content.Reading } {
@@ -195,23 +249,100 @@ priv fn decode_of(files: campaign.content.Files) -> Result<content.image.Decode,
 priv fn never(why: str) -> Result<Image, Unavailable> { .Err(Unavailable { reason: why.clone() }) }
 priv fn later(why: str) -> Result<Image, Unavailable> { .Err(Unavailable { reason: why.clone(), retry: true }) }
 
-priv fn Pictures.read(pictures: Pictures, mounted: Result<content.layers.Layers, str>, own: campaign.content.Content, need: Need, stop: content.layers.Stop) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
-    if need.what is .EquipmentUnresolved(why) { return never(why) }
-    let layers = match mounted { .Ok(held) => held, .Err(why) => return never(why) }
-    if stop.requested() { return later(NOT_READ) }
-    let image: Result<Image, Unavailable> = match need.what {
-        .Flag(candidates) => match pictures.cells {
-            .Some(.Ok(cells)) => flag_image(layers.recorded_only(), cells, need.key, candidates)
-            .Some(.Err(why)) => never(why)
-            .None => later(NOT_READ)
+priv fn Known.read(known: Known, mounted: Result<content.layers.Layers, str>, own: campaign.content.Content, need: Need, stop: content.layers.Stop) -> Got needs { campaign.content.Reading } {
+    if need.what is .EquipmentUnresolved(why) { return .Done(never(why)) }
+    let layers = match mounted { .Ok(held) => held, .Err(why) => return .Done(never(why)) }
+    if stop.requested() { return .Done(later(NOT_READ)) }
+    let got: Got = match need.what {
+        .Flag(candidates) => match known.cells {
+            .Some(.Ok(cells)) => if need.in_shield { known.flag_in(layers, cells, need.key, candidates) } else { .Done(flag_image(layers.recorded_only(), cells, need.key, candidates, [0, 1, 2])) }
+            .Some(.Err(why)) => .Done(never(why))
+            .None => .Done(later(NOT_READ))
         }
-        .EquipmentPath(path) => file_image(pictures.decode, layers, path)
-        .Portrait { kind, identity } if kind == 1 => file_image(pictures.decode, layers, std.text.from_utf8_lossy(clean_path(identity)))
-        .Portrait { kind, .. } if kind > 1 => never("Portrait kind $kind is not supported.")
-        _ => match (try pictures.sprite_of(own, need.what)) { .Ok(sprite) => sprite_image(sprite), .Err(missing) => .Err(missing) }
+        .EquipmentPath(path) => .Done(file_image(known.decode, layers, path))
+        .Portrait { kind, identity } if kind == 1 => .Done(file_image(known.decode, layers, std.text.from_utf8_lossy(clean_path(identity))))
+        .Portrait { kind, .. } if kind > 1 => .Done(never("Portrait kind $kind is not supported."))
+        _ => match (try known.sprite_of(own, need.what)) { .Ok(sprite) => known.sprite_in(layers, own, sprite), .Err(missing) => .Done(.Err(missing)) }
     }
     // What failed because somebody stopped it says nothing about the file.
-    if stop.requested() && image is .Err(_) { later(NOT_READ) } else { image }
+    if stop.requested() && got is .Done(.Err(_)) { .Done(later(NOT_READ)) } else { got }
+}
+/// A flag as large as the game keeps it, ready to be drawn into the shield.
+priv fn Known.flag_in(known: Known, layers: content.layers.Layers, cells: [[u32; 2]; 3], handle: str, candidates: [str]) -> Got needs { campaign.content.Reading } {
+    if known.shields.is_empty() { return .Done(if known.no_shield.is_empty() { later(NOT_READ) } else { never(known.no_shield) }) }
+    let flag = flag_image(layers.recorded_only(), cells, handle, candidates, if known.shields[0].is_small { [2u64] } else { [0u64] })
+    match move flag { .Ok(image) => .Draw(known.shields[0].drawing(image)), .Err(missing) => .Done(.Err(missing)) }
+}
+/// What has to be drawn for a sprite, from the files as they are shown, or from the recorded ones where those can't be read.
+priv fn Known.sprite_in(known: Known, layers: content.layers.Layers, own: campaign.content.Content, sprite: Sprite) -> Got needs { campaign.content.Reading } {
+    let read = shown_or_recorded(layers, "sprite ${sprite.name}", { stack => try known.sprite_from(stack, own, sprite) })
+    match move read { .Ok(drawing) => .Draw(drawing), .Err(missing) => .Done(.Err(Unavailable { reason: "${sprite.before}${missing.reason}", retry: missing.retry })) }
+}
+priv fn Known.sprite_from(known: Known, stack: content.layers.Layers, own: campaign.content.Content, sprite: Sprite) -> Drawing needs { campaign.content.Reading } fails { Unfound } {
+    let decode = match known.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => fail Unfound { lack: .Refused, reason: why.clone(), construct: "texture-decode-settings" }, .None => fail Unfound { lack: .Failed, reason: NOT_READ.clone(), retry: true } }
+    let declared: Option<(content.gui.native.sprites.SpriteKind, str)> = own.with_sprites({ sprites => .Ok(match sprites.registry.sprite(sprite.name) { .Some(held) => .Some((held.kind.clone(), sprites.registry.sprite_file(sprite.name) ?? "")), .None => .None }) }) catch {
+        content.Refused { why } => fail Unfound { lack: .Failed, reason: why.clone(), retry: why == campaign.content.NOT_YET }
+    }
+    let .Some((kind, file)) = declared else { fail Unfound { lack: .Missing, reason: undeclared(sprite.name) } }
+    // The counts are those of the files as they are shown, and not of the recorded ones below the visual mods.
+    let counted: Option<Result<u32, str>> = if counted_effect(kind) is .Some(effect) && stack.sees != .RecordedOnly { known.slots.get_cloned(as_text(effect)) } else { .None }
+    sprite_drawing(stack, sprite, kind, declaring_layer(stack, file), decode, counted)?
+}
+
+/// Draws what the workers have made ready, and puts each picture in its place among `images`. A sprite that is refused with the visual mods
+/// over the files is drawn once more from the recorded files alone.
+priv fn Known.paint(known: Known, layers: content.layers.Layers, own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, fresh: [Need], move draws: Vec<(u64, Drawing)>, mut images: Vec<Result<Image, Unavailable>>, stop: content.layers.Stop) needs { Loading } {
+    let places: Vec<u64> = [one.0 for one in draws]
+    let globals = match known.defines() {
+        .Ok(held) => held
+        .Err(why) => {
+            for at in places { images[at] = never(why) }
+            return
+        }
+    }
+    let shown = layers.presentation()
+    let below = shown.without_overlays() ?? layers
+    let (with_mods, plain): (Vec<(u64, Drawing)>, Vec<(u64, Drawing)>) = ([], [])
+    for one in move draws { if one.1.shows_mods { with_mods.push(one) } else { plain.push(one) } }
+    // What was refused with the mods, as it is told when the recorded files do better.
+    let told: Map<u64, str> = Map.new()
+    if !with_mods.is_empty() {
+        let answers = drawn(artwork, shaders, shown, globals, move with_mods)
+        for (at, what, image) in move answers {
+            match move image {
+                .Ok(picture) => images[at] = .Ok(picture)
+                .Err(why) => {
+                    images[at] = never(why)
+                    if layers.strict || fresh[at].in_shield { continue }
+                    let again: Result<Drawing, Unavailable> = known.sprite_again(below, own, fresh[at].what)
+                    if move again is .Ok(drawing) {
+                        told.insert(at, "$what ($why)")
+                        plain.push((at, drawing))
+                    }
+                }
+            }
+        }
+    }
+    if !plain.is_empty() {
+        let answers = drawn(artwork, shaders, below, globals, move plain)
+        for (at, _, image) in move answers {
+            let before = told.lookup(at)
+            match move image {
+                .Ok(picture) => {
+                    images[at] = .Ok(picture)
+                    if before is .Some(note) { layers.note_overlay_refusal(note) }
+                }
+                // The first reason stands.
+                .Err(why) => if before is .None { images[at] = never(why) }
+            }
+        }
+    }
+    // Without a card, or stopped, it says nothing about the picture.
+    if stop.requested() || !artwork.is_ready() { for at in places { if images[at] is .Err(missing) { images[at] = later(missing.reason) } } }
+}
+priv fn Known.sprite_again(known: Known, stack: content.layers.Layers, own: campaign.content.Content, what: facts.shared.PictureOf) -> Result<Drawing, Unavailable> needs { campaign.content.Reading } {
+    let sprite = known.sprite_of(own, what) catch { missing => return .Err(missing) }
+    match (try known.sprite_from(stack, own, sprite)) { .Ok(drawing) => .Ok(drawing), .Err(missing) => .Err(Unavailable { reason: missing.reason, retry: missing.retry }) }
 }
 /// Without empty parts, and with the slashes that a path in the game's files has.
 fn clean_path(path: [u8]) -> Vec<u8> {
@@ -227,8 +358,9 @@ fn clean_path(path: [u8]) -> Vec<u8> {
 }
 
 /// The picture at the size of its place, or one that stands in for it.
-priv fn Pictures.finished(pictures: Pictures, plan: Plan, size: [u32; 2]) -> Result<Image, Unavailable> needs { sys.maths.C } {
-    let .Some(first) = pictures.kept.get_view(plan.need.key) else { return later(NOT_READ) }
+priv fn finished(kept: Map<str, Result<Image, Unavailable>>, plan: Plan, size: [u32; 2]) -> Result<Image, Unavailable> needs { sys.maths.C } {
+    let .Some(first) = kept.get_view(plan.need.key) else { return later(NOT_READ) }
+    if plan.need.in_shield { return match first { .Ok(shield) => .Ok(shield.fitted(size)), .Err(missing) => .Err(missing.clone()) } }
     if plan.need.what is .Flag(_) {
         return match first {
             // A flag fills its place, whatever its own shape.
@@ -240,7 +372,7 @@ priv fn Pictures.finished(pictures: Pictures, plan: Plan, size: [u32; 2]) -> Res
         .Ok(image) => worked_on(image.within(size), plan.steps)
         .Err(missing) => {
             for sprite in plan.instead {
-                if pictures.kept.get_view(stand_in_need(sprite).key) is .Some(.Ok(other)) {
+                if kept.get_view(stand_in_need(sprite).key) is .Some(.Ok(other)) {
                     let image = other.within(size)
                     image.fallback = .Some("$sprite stands in: ${missing.reason}")
                     return worked_on(image, plan.steps)
@@ -266,6 +398,12 @@ pub fn Image.within(image: Image, room: [u32; 2]) -> Image needs { sys.maths.C }
     let size = [image.pixels.width, image.pixels.height]
     if size[0] <= room[0] && size[1] <= room[1] { return image.clone() }
     let place = contained(size, room)
+    Image { name: image.name.clone(), pixels: content.image.resample(image.pixels, place[0], place[1]), fallback: image.fallback.clone() }
+}
+/// As large as it fits into the room, also where that is larger than it is. The shield is the only one that grows.
+fn Image.fitted(image: Image, room: [u32; 2]) -> Image needs { sys.maths.C } {
+    if image.pixels.width == 0 || image.pixels.height == 0 { return image.clone() }
+    let place = contained([image.pixels.width, image.pixels.height], room)
     Image { name: image.name.clone(), pixels: content.image.resample(image.pixels, place[0], place[1]), fallback: image.fallback.clone() }
 }
 /// The largest size of the same shape that fits, at least one pixel each way.
@@ -345,13 +483,13 @@ fn is_flag_key(key: str) -> bool {
 }
 const NO_FLAG: str = "flag artwork unavailable in the recorded content"
 
-/// The first flag that can be read: every name in the folder of the normal ones, then in those of the medium and the small ones. Flags come
-/// from the recorded files, never from a visual mod. `handle`: the name of the picture.
-priv fn flag_image(layers: content.layers.Layers, cells: [[u32; 2]; 3], handle: str, candidates: [str]) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
+/// The first flag that can be read: every name in the first folder of `folders`, then in the others; 0 has the normal ones, 1 the medium and
+/// 2 the small ones. Flags come from the recorded files, never from a visual mod. `handle`: the name of the picture.
+priv fn flag_image(layers: content.layers.Layers, cells: [[u32; 2]; 3], handle: str, candidates: [str], folders: [u64]) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
     let refused: Vec<str> = []
     let first: Option<str> = .None
     let sets: [content.gui.flags.FlagSet; 3] = [.Normal, .Medium, .Small]
-    for at in 0u64..3 {
+    for at in folders {
         for key in candidates {
             if !is_flag_key(key) {
                 refused.push("flag name ${game.text.quoted(key)} cannot be resolved inside the flag folder, so the country's flag is unavailable")
@@ -371,7 +509,7 @@ priv fn flag_image(layers: content.layers.Layers, cells: [[u32; 2]; 3], handle: 
                 }
                 .Mounted { bytes, .. } => match (try content.gui.flags.decode_checked(bytes, cells[at])) {
                     .Ok(pixels) => {
-                        let fallback: Option<str> = if at == 0 { .None } else { .Some("no decodable normal-size flag for $handle; $asset is resampled instead") }
+                        let fallback: Option<str> = if at == folders[0] { .None } else { .Some("no decodable normal-size flag for $handle; $asset is resampled instead") }
                         return .Ok(Image { name: asset, pixels, fallback })
                     }
                     .Err(failure) => {
@@ -399,13 +537,9 @@ priv fn ResourceIcons.read(files: campaign.content.Files, own: campaign.content.
     let layers = files.art_layers()?
     let warnings: Vec<str> = []
     let named = content.gui.native.windows.window_button_sprite_in_layers(layers, RESOURCE_ROW, RESOURCE_ICON, mut warnings) catch { failure => fail content.Refused { why: failure.why.clone() } }
-    // The game shows its own fallback for a sprite that nobody declares.
-    if !own.declares_sprite(named)? {
-        if !own.declares_sprite(facts.shared.FALLBACK)? { fail content.Refused { why: "$named is not declared, and its fallback: ${undeclared(facts.shared.FALLBACK)}" } }
-        named = facts.shared.FALLBACK.clone()
-    }
+    let sprite = created_sprite(own, named)?
     let (resources, _) = content.names.resources.read(layers) catch { failure => fail content.Refused { why: failure.why.clone() } }
-    ResourceIcons { sprite: named, resources }
+    ResourceIcons { sprite, resources }
 }
 /// The frame of a resource. `ordinal`: which of several declarations with this name, counted from 1.
 priv fn ResourceIcons.frame(icons: ResourceIcons, token: str, ordinal: u32) -> u32 fails { Unavailable } {
@@ -425,7 +559,7 @@ priv fn declared(own: campaign.content.Content, sprite: str, frame: u32) -> Spri
 priv fn unit_sprite(unit: str) -> str { "GFX_unit_${unit}_icon_medium" }
 
 /// The sprite that a name leads to, and which of its frames.
-priv fn Pictures.sprite_of(pictures: Pictures, own: campaign.content.Content, what: facts.shared.PictureOf) -> Sprite fails { Unavailable } {
+priv fn Known.sprite_of(known: Known, own: campaign.content.Content, what: facts.shared.PictureOf) -> Sprite fails { Unavailable } {
     match what {
         .EquipmentSprite(name) => declared(own, name, 0)?
         .Sprite { name, frame } => declared(own, name, frame)?
@@ -442,7 +576,7 @@ priv fn Pictures.sprite_of(pictures: Pictures, own: campaign.content.Content, wh
             let drawn = declared(own, unit_sprite(named), 0) catch { missing => fail Unavailable { reason: "$before${missing.reason}", retry: missing.retry } }
             Sprite { before, ..drawn }
         }
-        .Resource { token, ordinal } => match pictures.resources {
+        .Resource { token, ordinal } => match known.resources {
             .Some(.Ok(icons)) => declared(own, icons.sprite, icons.frame(token, ordinal)?)?
             .Some(.Err(why)) => fail Unavailable { reason: why.clone() }
             .None => fail Unavailable { reason: NOT_READ.clone(), retry: true }
@@ -460,9 +594,6 @@ priv fn Pictures.sprite_of(pictures: Pictures, own: campaign.content.Content, wh
         .Flag(_) | .EquipmentPath(_) | .EquipmentUnresolved(_) | .Badge(_) | .Faded { .. } => fail Unavailable { reason: NOT_READ.clone() }
     }
 }
-priv fn needs_shader(what: str) -> str { "$what is drawn with a shader of the game, which this app does not run for pictures yet" }
-/// The sprite as the game's own shader draws it. `shade.Artwork.draw` will do that, for all sprites of a load in one go.
-priv fn sprite_image(sprite: Sprite) -> Result<Image, Unavailable> { never("${sprite.before}${needs_shader("frame ${sprite.frame} of sprite ${sprite.name}")}") }
 
 // Where a picture comes from
 
@@ -610,6 +741,11 @@ pub fn find(files: campaign.content.Files, own: campaign.content.Content, pictur
         }
     }
 }
+/// The layer that has the file in which a sprite is declared, if it is known.
+fn declaring_layer(stack: content.layers.Layers, file: str) -> Option<Origin> needs { campaign.content.Reading } {
+    if file.is_empty() { return .None }
+    if stack.layer_index(file) is .Some(at) { .Some(Origin.of(stack, at)) } else { .None }
+}
 priv fn label_of(origin: Origin) -> str { "Artwork from current installation (${origin.text()})" }
 priv fn found_file(stack: content.layers.Layers, path: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
     let found = texture_at(stack, path, .None, decode)?
@@ -618,7 +754,7 @@ priv fn found_file(stack: content.layers.Layers, path: str, decode: content.imag
 }
 /// `texture`: the file that the sprite names, or the word for a kind that is no plain picture.
 priv fn found_sprite(stack: content.layers.Layers, name: str, texture: Result<Vec<u8>, str>, declared_in: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
-    let origin: Option<Origin> = if declared_in.is_empty() { .None } else if stack.layer_index(declared_in) is .Some(at) { .Some(Origin.of(stack, at)) } else { .None }
+    let origin = declaring_layer(stack, declared_in)
     match texture {
         .Err(keyword) => fail Unfound { lack: .Refused, reason: "sprite $name: $keyword cannot be bound as a plain icon", construct: keyword.clone(), origin }
         .Ok(file) => {

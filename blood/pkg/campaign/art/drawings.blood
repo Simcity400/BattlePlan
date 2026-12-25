@@ -1,0 +1,346 @@
+/// Sprites and the shield of the top bar as the game's own shaders draw them. A worker reads the files and works out what the game gives the
+/// shader; then all that a load wants is drawn in one go. Rust: dashboard-text/src/catalogue/{sprite,shield}.rs, `resolve_sprite_in_stack` of
+/// content-art, dashboard-base/src/world/country_flags.rs.
+namespace campaign.art
+
+/// What `shade.Artwork` gets for one picture. Its draws name `pictures` by their places here.
+struct Drawing {
+    /// Which picture this is, in words, and what stands before that when it can't be drawn.
+    what: str
+    before: str = ""
+    /// The name of the picture that comes of it.
+    file: str
+    size: [u32; 2]
+    layered: bool
+    draws: Vec<shade.ArtDraw>
+    pictures: Vec<content.image.Texture>
+    /// Whether it was read from files over which visual mods lie. Its shader comes from the same files.
+    shows_mods: bool
+}
+
+priv fn as_text(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+priv fn within_one(value: f32) -> f32 { if value < 0.0f32 { 0.0 } else if value > 1.0f32 { 1.0 } else { value } }
+
+/// A texture that need not be there: nothing where the game shows none either.
+priv fn optional_texture(stack: content.layers.Layers, path: [u8], decode: content.image.Decode) -> Option<content.image.Texture> needs { campaign.content.Reading } fails { Unfound } {
+    let found = content.gui.native.resources.stack_texture(stack, path, decode) catch { failure => fail Unfound { lack: .Failed, reason: failure.why.clone(), retry: true } }
+    match move found {
+        .Ok(texture) => .Some(texture.image)
+        .Err(refused) => {
+            if !refused.native_failure() { fail unrendered("texture ${as_text(path)}: ${refused.why()}") }
+            .None
+        }
+    }
+}
+priv fn needed_texture(stack: content.layers.Layers, path: [u8], decode: content.image.Decode) -> content.image.Texture needs { campaign.content.Reading } fails { Unfound } {
+    let found = content.gui.native.resources.stack_texture(stack, path, decode) catch { failure => fail Unfound { lack: .Failed, reason: failure.why.clone(), retry: true } }
+    match move found {
+        .Ok(texture) => texture.image
+        .Err(refused) => fail unrendered("GUI texture ${as_text(path)} is unavailable: ${refused.why()}${if refused.native_failure() { "; the game draws no texture either" } else { "" }}")
+    }
+}
+priv fn unrendered(why: str) -> Unfound { Unfound { lack: .Refused, reason: why.clone(), construct: "sprite-render" } }
+
+// Sprites
+
+/// How many slots for pictures the shader of an animated sprite has; 0 when it can't be drawn with. Its pictures need five.
+fn picture_slots(stack: content.layers.Layers, effect: [u8]) -> Result<u32, str> needs { campaign.content.Reading } {
+    let program = content.gui.pdxshader.program.read(stack, effect) catch { content.Refused { why } => return .Err(why) }
+    if program.technique("Up") is .None { return .Ok(0) }
+    let count: u32 = 0
+    for sampler in program.common.samplers { count = std.num.max(count, sampler.index.saturating_add(1)) }
+    for sampler in program.pixel.samplers { count = std.num.max(count, sampler.index.saturating_add(1)) }
+    .Ok(count)
+}
+/// The shader whose slots have to be counted before the sprite can be drawn, if any.
+fn counted_effect(kind: content.gui.native.sprites.SpriteKind) -> Option<Vec<u8>> {
+    match kind {
+        .Plain(held) => if !held.view().legacy_lazy_load && !held.view().animations.is_empty() { .Some(held.view().effect()) } else { .None }
+        _ => .None
+    }
+}
+
+/// A frame of a sprite. `declared_in`: where its declaration stands. `slots`: what `picture_slots` said of its shader, if it was asked.
+fn sprite_drawing(stack: content.layers.Layers, sprite: Sprite, kind: content.gui.native.sprites.SpriteKind, declared_in: Option<Origin>, decode: content.image.Decode, slots: Option<Result<u32, str>>) -> Drawing needs { campaign.content.Reading } fails { Unfound } {
+    let what = "sprite ${sprite.name}"
+    let animation: Option<content.gui.native.sprites.FrameAnimation> = if kind is .FrameAnimated { animation, .. } { .Some(animation) } else { .None }
+    if !(kind is .Plain(_) | .FrameAnimated { .. }) { fail Unfound { lack: .Refused, reason: "$what: ${kind.keyword()} needs native sprite rendering", construct: kind.keyword(), origin: declared_in.clone() } }
+    let .Some(plain) = kind.plain() else { fail unrendered("$what has no picture") }
+    if plain.frames <= 0 { fail Unfound { lack: .Refused, reason: "$what has invalid frame count ${plain.frames} or target edge $ICON_EDGE", construct: "invalid-sprite-frames", origin: declared_in.clone() } }
+    let found = texture_at(stack, plain.texture, declared_in, decode)?
+    let sheet: [u32; 2] = [found.texture.width, found.texture.height]
+    let extent = content.gui.native.resources.frame_extent(plain, sheet)
+    if extent[0] <= 0 || extent[1] <= 0 { fail Unfound { lack: .Refused, reason: "$what frame ${sprite.frame} has no pixels (${sheet[0]}x${sheet[1]} across ${plain.frames} frames)", construct: "empty-sprite-frame", origin: .Some(found.origin), file: .Some(found.file) } }
+    let size: [u32; 2] = [extent[0].to_u32(), extent[1].to_u32()]
+    let part = frame_part(plain, animation, sheet)
+    let pictures: Vec<content.image.Texture> = [found.texture]
+    let draw = shade.ArtDraw {
+        effect: plain.effect(), defines: [], corners: sprite_corners(plain, animation, sheet, part), pixel_constants: true, textures: [(0, .Some(0))]
+        constants: [shade.ArtConstants { slot: 0, values: sprite_constants(plain, animation, size, part, sprite.frame), known: [shade.ByteRange { start: 0, end: 104 }] }]
+    }
+    if !plain.masking_texture.is_empty() {
+        if optional_texture(stack, plain.masking_texture, decode)? is .Some(mask) {
+            draw.defines = ["MASKING"]
+            draw.textures.push((5, .Some(pictures.len())))
+            pictures.push(mask)
+        }
+    }
+    if counted_effect(kind) is .Some(effect) {
+        let count = match slots ?? picture_slots(stack, effect) { .Ok(own) => own, .Err(why) => fail unrendered("$what: $why") }
+        if count >= 5 { add_animations(stack, plain, sheet, decode, mut draw, mut pictures)? }
+    }
+    Drawing { what, before: sprite.before.clone(), file: found.file, size, layered: false, draws: [draw], pictures, shows_mods: stack.shows_visual_mods() }
+}
+
+/// The part of the sheet that a frame takes, from nothing to one, as the game works it out.
+priv fn frame_part(plain: content.gui.native.sprites.Plain, animation: Option<content.gui.native.sprites.FrameAnimation>, sheet: [u32; 2]) -> [f32; 2] {
+    let (grid, scale) = (plain.grid(), if animation is .Some(_) { plain.v_scale } else { 1.0f32 })
+    let (width, height) = (sheet[0].to_f32(), sheet[1].to_f32())
+    [width * (1.0f32 / width) * (1.0f32 / grid[0].to_f32()), height * (1.0f32 / height) * scale * (1.0f32 / grid[1].to_f32())]
+}
+/// Where a frame begins in the sheet.
+priv fn frame_offset(plain: content.gui.native.sprites.Plain, step: [f32; 2], frame: u64) -> [f32; 2] {
+    let across = plain.frames.to_u64()
+    let (x, y): (u64, u64) = match plain.frame_direction {
+        0 => (frame, 0)
+        1 => (0, frame)
+        2 => (frame % across, frame / across)
+        _ => (0, 0)
+    }
+    [x.to_f32() * step[0], y.to_f32() * step[1]]
+}
+/// What the game writes into the first block: the matrix from pixels to the card's square, a colour that changes nothing, where this frame
+/// and the next one begin, and how far a sprite that plays its frames is on its way to the next.
+fn sprite_constants(plain: content.gui.native.sprites.Plain, animation: Option<content.gui.native.sprites.FrameAnimation>, size: [u32; 2], part: [f32; 2], frame: u32) -> Vec<f32> {
+    let step = plain.draw_step(part)
+    let (own, next) = (frame_offset(plain, step, frame.to_u64()), frame_offset(plain, step, frame.to_u64() + 1))
+    let out: Vec<f32> = std.Vec.filled(64, 0.0f32)
+    out[0] = 2.0f32 / size[0].to_f32()
+    out[5] = 2.0f32 / size[1].to_f32()
+    out[10] = 1.0
+    for at in 12u64..15 { out[at] = -1.0f32 }
+    for at in 15u64..20 { out[at] = 1.0 }
+    out[20] = own[0]
+    out[21] = own[1]
+    out[22] = next[0]
+    out[23] = next[1]
+    if animation is .Some(playing) {
+        let shown: i64 = if playing.play_on_show { frame.to_i64() + 1 } else { frame.to_i64() }
+        out[25] = within_one((0.0f32 - (shown - 1).to_f32() * playing.seconds_per_frame) / playing.seconds_per_frame)
+    }
+    out
+}
+/// The corners of a frame as a strip: from pixels, the first the lowest, to places in the sheet.
+fn sprite_corners(plain: content.gui.native.sprites.Plain, animation: Option<content.gui.native.sprites.FrameAnimation>, sheet: [u32; 2], part: [f32; 2]) -> [[f32; 5]; 4] {
+    let played = animation is .Some(_)
+    let geometry = content.gui.native.resources.frame_geometry(plain, sheet)
+    let height = (if played { plain.stretch } else { 1.0f32 }) * geometry[1]
+    let inset = -(height - geometry[1]) * 0.5f32
+    let top = height + inset
+    let (left, right): (f32, f32) = if played && plain.flip_u { (1.0, 1.0f32 - part[0]) } else { (0.0, part[0]) }
+    [[0.0f32, inset, 1.0, left, part[1]], [0.0f32, top, 1.0, left, 0.0], [geometry[0], inset, 1.0, right, part[1]], [geometry[0], top, 1.0, right, 0.0]]
+}
+
+/// The pictures that move over a sprite, the first two of those that show while nobody points at it, as they stand when it appears.
+priv fn add_animations(stack: content.layers.Layers, plain: content.gui.native.sprites.Plain, sheet: [u32; 2], decode: content.image.Decode, mut draw: shade.ArtDraw, mut pictures: Vec<content.image.Texture>) needs { campaign.content.Reading } fails { Unfound } {
+    let values: Vec<f32> = std.Vec.filled(64, 0.0f32)
+    let known: Vec<shade.ByteRange> = [shade.ByteRange { start: 0, end: 48 }, shade.ByteRange { start: 80, end: 128 }]
+    let count: u32 = 0
+    for data in plain.animations {
+        if count == 2 { break }
+        if !shows_at_rest(data) { continue }
+        let (mask, texture) = (optional_texture(stack, data.mask_file, decode)?, optional_texture(stack, data.texture_file, decode)?)
+        let over: [i32; 2] = if texture is .Some(own) { [own.width.to_i32(), own.height.to_i32()] } else if data.texture_file.is_empty() { data.texture_size } else { [0, 0] }
+        let rest = at_rest(data, sheet, over)
+        for at in 0..rest.len() { values[count.to_u64() * 20 + at] = rest[at] }
+        let from = count * 80
+        if data.kind >= 1 && data.kind <= 4 { known.push(shade.ByteRange { start: from + 48, end: from + 68 }) } else {
+            known.push(shade.ByteRange { start: from + 52, end: from + 56 })
+            known.push(shade.ByteRange { start: from + 60, end: from + 68 })
+        }
+        let slot = 1 + count * 2
+        for picture in [mask, texture] {
+            draw.textures.push((slot, if picture is .Some(_) { .Some(pictures.len()) } else { .None }))
+            if picture is .Some(own) { pictures.push(own) }
+            slot += 1
+        }
+        count += 1
+    }
+    if count == 0 { return }
+    draw.defines = ["ANIMATED", "NUM_ANIMATIONS_$count"]
+    draw.constants.push(shade.ArtConstants { slot: 1, values, known })
+}
+priv fn shows_at_rest(data: content.gui.native.sprites.AnimationData) -> bool {
+    (data.trigger_frames == 0 || data.trigger_frames & 2 != 0) && (data.frames == std.u32.MAX || data.frames & 2 != 0) && (data.looping || data.time >= 0.0f32 || data.time.is_nan())
+}
+/// What the game writes for an animation in its first moment.
+fn at_rest(data: content.gui.native.sprites.AnimationData, sheet: [u32; 2], over: [i32; 2]) -> [f32; 17] needs { sys.maths.C } {
+    let (w, h, across, down) = (sheet[0].to_f32(), sheet[1].to_f32(), over[0].to_f32(), over[1].to_f32())
+    let ratio = w.min(h) / w.max(h)
+    // Nothing modulo the length of a round, which is no number for a round without length.
+    let round = data.delay + data.time
+    let begun: f32 = if data.looping && (round == 0.0f32 || round.is_nan()) { std.f32.from_bits(0x7fc0_0000) } else { 0.0 }
+    let phase = within_one(begun / data.time)
+    let turned = (phase + phase) * 3.141_592_74f32
+    let (kind, offset, angle): (f32, f32, f32) = match data.kind {
+        1 => {
+            let k = h / down * std.f32.from_bits(0x3fb5_0481)
+            let s = 1.0f32 / ratio
+            let t: f32 = if data.looping && data.delay > 0.0f32 { begun } else { 0.0 }
+            (1.0, t * ((k * s + 1.0f32) / data.time) - (s + 1.0f32) * 0.5f32 * k, data.rotation)
+        }
+        2 => (2.0, 0.0, -turned)
+        3 => (2.0, 0.0, turned)
+        4 => (3.0, 0.5f32 - 0.5f32 * sys.maths.C.cos(turned), data.rotation)
+        _ => (0.0, 0.0, data.rotation)
+    }
+    let (sin, cos) = (sys.maths.C.sin(angle), sys.maths.C.cos(angle))
+    [
+        cos, -sin, sin, cos, if w >= h { 1.0f32 } else { w / h }, if w >= h { h / w } else { 1.0f32 }, w / across, h / down, data.rotation_offset[0], data.rotation_offset[1], data.texture_scale[0], data.texture_scale[1]
+        offset, 1.0f32, kind, data.blend_mode.to_f32(), if !data.looping || data.delay > 0.0f32 { 1.0f32 } else { 0.0f32 }
+    ]
+}
+
+// The shield
+
+priv const TOP_BAR: str = "topbar"
+priv const PLAYER_FLAG: str = "player_flag"
+
+/// The shield in which the game's top bar shows the player's flag. `is_small`: it takes the small flags and not the normal ones.
+struct Shield { name: str, is_small: bool, effect: Vec<u8>, mask: content.image.Texture, overlay: content.image.Texture, shows_mods: bool }
+
+/// Reads it as these files declare it.
+fn Shield.read(stack: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode) -> Shield needs { campaign.content.Reading } fails { content.Refused } {
+    let warnings: Vec<str> = []
+    let named = content.gui.native.windows.window_button_sprite_in_layers(stack, TOP_BAR, PLAYER_FLAG, mut warnings) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    let name = created_sprite(own, named)?
+    let declared: Option<content.gui.native.sprites.MaskedShield> = own.with_sprites({ sprites => .Ok(match sprites.registry.sprite(name) { .Some(facts) => shield_of_kind(facts.kind), .None => .None }) })?
+    let .Some(shield) = declared else { fail content.Refused { why: "$name is not a maskedShieldType" } }
+    if shield.effect_file.is_empty() { fail content.Refused { why: "$name declares no effectFile" } }
+    if shield.texture2.is_empty() { fail content.Refused { why: "$name declares no textureFile2 (its mask)" } }
+    let overlay: Option<content.image.Texture> = if shield.texture1.is_empty() { .None } else { optional_texture(stack, shield.texture1, decode) catch { missing => fail content.Refused { why: "$name: ${missing.reason}" } } }
+    let mask = needed_texture(stack, shield.texture2, decode) catch { missing => fail content.Refused { why: "$name: ${missing.reason}" } }
+    let .Some(over) = overlay else { fail content.Refused { why: "$name has no readable overlay (textureFile1)" } }
+    Shield { name, is_small: shield.small, effect: shield.effect_file.clone(), mask, overlay: over, shows_mods: stack.shows_visual_mods() }
+}
+priv fn shield_of_kind(kind: content.gui.native.sprites.SpriteKind) -> Option<content.gui.native.sprites.MaskedShield> { match kind { .MaskedShield { shield, .. } => .Some(shield.view().to_owned()), _ => .None } }
+/// The sprite that the game draws for a name out of its windows: its own fallback for one that nobody declares.
+fn created_sprite(own: campaign.content.Content, named: str) -> str fails { content.Refused } {
+    if own.declares_sprite(named)? { return named.clone() }
+    let there = own.declares_sprite(facts.shared.FALLBACK) catch { content.Refused { why } => fail content.Refused { why: "$named is not declared, and its fallback: $why" } }
+    if !there { fail content.Refused { why: "$named is not declared, and its fallback: ${undeclared(facts.shared.FALLBACK)}" } }
+    facts.shared.FALLBACK.clone()
+}
+
+/// A flag in the shield: the flag where the mask lets it through, in the middle of the frame, and the frame over it. The game takes the flag
+/// out of a sheet of many. Here it is a picture of its own, all of which is shown, which is why the shader is asked first
+/// (`Artwork.check_flag`).
+fn Shield.drawing(shield: Shield, flag: Image) -> Drawing {
+    let (over, mask): ([f32; 2], [f32; 2]) = ([shield.overlay.width.to_f32(), shield.overlay.height.to_f32()], [shield.mask.width.to_f32(), shield.mask.height.to_f32()])
+    // Each as where it begins and how large it is.
+    let frame: [f32; 4] = [0.0f32, -1.0, over[0], over[1]]
+    let inner: [f32; 4] = [(over[0] - mask[0]) * 0.5f32, (over[1] - mask[1]) * 0.5f32 - 1.0f32, mask[0], mask[1]]
+    let (low, size): ([f32; 2], [u32; 2]) = ([0.0f32; 2], [0; 2])
+    for axis in 0u64..2 {
+        low[axis] = frame[axis].min(inner[axis]).floor()
+        size[axis] = ((frame[axis] + frame[axis + 2]).max(inner[axis] + inner[axis + 2]).ceil() - low[axis]).to_u32()
+    }
+    let first = shield_matrix(size, low)
+    let second = first.clone()
+    for value in [0.0f32, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0] { first.push(value) }
+    for value in [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] { second.push(value) }
+    let flag_draw = shade.ArtDraw {
+        effect: shield.effect.clone(), defines: [], corners: corners_of(inner), pixel_constants: false, textures: [(0, .Some(0)), (1, .Some(1))]
+        constants: [shade.ArtConstants { slot: 0, values: first, known: [shade.ByteRange { start: 0, end: 96 }] }]
+    }
+    let frame_draw = shade.ArtDraw {
+        effect: std.bytes.of_str(content.gui.native.resources.SHIELD_OVERLAY_EFFECT).to_vec(), defines: [], corners: corners_of(frame), pixel_constants: true, textures: [(0, .Some(2)), (1, .Some(1))]
+        constants: [shade.ArtConstants { slot: 0, values: second, known: [shade.ByteRange { start: 0, end: 104 }] }]
+    }
+    Drawing {
+        what: "shield ${shield.name}", file: "${shield.name} ${flag.name}", size, layered: true, draws: [flag_draw, frame_draw], shows_mods: shield.shows_mods
+        pictures: [content.image.Texture.from_rgba(flag.pixels.clone()), shield.mask.clone(), shield.overlay.clone()]
+    }
+}
+/// From pixels, of which the first stands at `low`, to the card's square.
+priv fn shield_matrix(size: [u32; 2], low: [f32; 2]) -> Vec<f32> {
+    let (w, h) = (size[0].to_f32(), size[1].to_f32())
+    let out: Vec<f32> = std.Vec.filled(16, 0.0f32)
+    out[0] = 2.0f32 / w
+    out[5] = 2.0f32 / h
+    out[10] = 1.0
+    out[12] = -1.0f32 - 2.0f32 * low[0] / w
+    out[13] = -1.0f32 - 2.0f32 * low[1] / h
+    out[14] = -1.0f32
+    out[15] = 1.0
+    out
+}
+priv fn corners_of(place: [f32; 4]) -> [[f32; 5]; 4] {
+    let (left, low, right, high) = (place[0], place[1], place[0] + place[2], place[1] + place[3])
+    [[left, low, 1.0f32, 0.0, 1.0], [left, high, 1.0f32, 0.0, 0.0], [right, low, 1.0f32, 1.0, 1.0], [right, high, 1.0f32, 1.0, 0.0]]
+}
+
+// Drawing
+
+/// Draws all of them in one go, with the shaders of `stack`. Answers each with its number and what it is, and with the picture or why there
+/// is none. A sprite is no larger than `ICON_EDGE`.
+fn drawn(artwork: shade.Artwork, shaders: shade.Store, stack: content.layers.Layers, globals: [str], move drawings: Vec<(u64, Drawing)>) -> Vec<(u64, str, Result<Image, str>)> needs { Loading } {
+    let (pictures, asks, heads): (Vec<content.image.Texture>, Vec<shade.ArtAsk>, Vec<(u64, str, str, str)>) = ([], [], [])
+    for one in move drawings {
+        let (number, drawing) = move one
+        let Drawing { what, before, file, size, layered, draws, pictures: own, .. } = move drawing
+        let from = pictures.len()
+        for picture in move own { pictures.push(picture) }
+        for k in 0..draws.len() { for s in 0..draws[k].textures.len() {
+            let (slot, place) = draws[k].textures[s]
+            if place is .Some(at) { draws[k].textures[s] = (slot, .Some(at + from)) }
+        } }
+        asks.push(shade.ArtAsk { size, layered, draws })
+        heads.push((number, what, before, file))
+    }
+    let out: Vec<(u64, str, Result<Image, str>)> = []
+    let answers = artwork.draw(shaders, stack, globals, pictures, asks)
+    for answer in move answers {
+        let at = out.len()
+        let image: Result<Image, str> = match move answer {
+            .Ok(own) => {
+                let shade.ArtPixels { size, rgba } = move own
+                let whole = content.image.Rgba { width: size[0], height: size[1], pixels: rgba }
+                .Ok(Image { name: heads[at].3.clone(), pixels: if asks[at].layered { whole } else { nearest(whole, ICON_EDGE) } })
+            }
+            .Err(fault) => .Err("${heads[at].2}${heads[at].1}: ${fault.why}")
+        }
+        out.push((heads[at].0, heads[at].1.clone(), image))
+    }
+    out
+}
+
+/// Reads the shield, and makes sure that its shader maps the flag as we think. With visual mods a white flag is drawn as well: when any of it
+/// fails, the recorded files' own shield is taken.
+fn usable_shield(layers: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode, cells: [[u32; 2]; 3], globals: [str], shaders: shade.Store, artwork: shade.Artwork) -> Result<Shield, str> needs { Loading } {
+    let shown = layers.presentation()
+    let first = try checked_shield(shown.strictly(), own, decode, cells, globals, shaders, artwork)
+    match move first {
+        .Ok(shield) => .Ok(shield)
+        .Err(refused) => {
+            if !shown.shows_visual_mods() || layers.strict { return .Err(refused.why) }
+            let below = try checked_shield(layers.recorded_only(), own, decode, cells, globals, shaders, artwork)
+            match move below {
+                .Ok(shield) => {
+                    layers.note_overlay_refusal("shield $PLAYER_FLAG (${refused.why})")
+                    .Ok(shield)
+                }
+                .Err(other) => .Err(other.why)
+            }
+        }
+    }
+}
+priv fn checked_shield(stack: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode, cells: [[u32; 2]; 3], globals: [str], shaders: shade.Store, artwork: shade.Artwork) -> Shield needs { Loading } fails { content.Refused } {
+    let shield = Shield.read(stack, own, decode)?
+    artwork.check_flag(shaders, stack, globals, shield.effect) catch { shade.ShaderFault { why } => fail content.Refused { why: "shield ${shield.name}: $why" } }
+    if !shield.shows_mods { return shield }
+    let cell = cells[if shield.is_small { 2 } else { 0 }]
+    let white = Image { name: "", pixels: content.image.Rgba { width: cell[0], height: cell[1], pixels: std.Vec.filled(cell[0].to_u64() * cell[1].to_u64() * 4, 255u8) } }
+    for (_, _, image) in drawn(artwork, shaders, stack, globals, [(0, shield.drawing(white))]) { if image is .Err(why) { fail content.Refused { why: why.clone() } } }
+    shield
+}
