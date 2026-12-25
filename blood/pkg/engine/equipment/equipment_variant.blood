@@ -108,17 +108,18 @@ pub struct DefinitionRow<D> {
 @derive(Eq)
 pub struct TextOutcome { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
 
-/// The pieces of a design that every pass reads, each with the reason when it cannot be read.
-priv const DEFINITION_PARTS: [engine.memory.Part; 8] = [
-    engine.memory.Part { from: 0x18, length: 13 }
-    engine.memory.Part { from: 0x3f0, length: 8 }
-    engine.memory.Part { from: 0x424, length: 1 }
-    engine.memory.Part { from: 0x408, length: 12 }
-    engine.memory.Part { from: 0x28, length: 64 }
-    engine.memory.Part { from: 0x430, length: 32 }
-    engine.memory.Part { from: 0x450, length: 0x28 }
-    engine.memory.Part { from: 0x41c, length: 1 }
-]
+/// The pieces of a design that every pass reads. `definition_reason` says for each by its place what it means when it cannot
+/// be read.
+priv const DEFINITION_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.ordered([
+    EquipmentVariant.EQUIPMENT_TOKEN.span(13).kept()
+    EquipmentVariant.DEFINITION.part().moved()
+    EquipmentVariant.OBSOLETE.part().moved()
+    EquipmentVariant.CLASSIFIER_FLAGS.span(12).moved()
+    EquipmentVariant.DISPLAY_NAME.span(2 * engine.memory.Text.STRIDE).kept()
+    EquipmentVariant.EXPLICIT_ENTITY.span(engine.memory.Text.STRIDE).moved()
+    EquipmentVariant.ICON_OVERRIDE_ACTIVE.span(40).moved()
+    EquipmentVariant.VERSION.part().moved()
+])
 priv fn definition_reason(part: u64) -> str {
     match part {
         0 => "variant identity fields unreadable"
@@ -133,8 +134,7 @@ priv fn definition_reason(part: u64) -> str {
     }
 }
 
-priv const DEFINITION_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.behind(DEFINITION_PARTS, 0x2f0)
-priv const TYPE_SHAPE: engine.memory.MovedShape<EquipmentType> = engine.memory.MovedShape.behind([engine.memory.Part { from: 0, length: 12 }, engine.memory.Part { from: 0x538, length: 8 }], 0x338)
+priv const TYPE_SHAPE: engine.memory.MovedShape<EquipmentType> = engine.memory.MovedShape.ordered([engine.memory.Part { from: 0, length: 12 }.kept(), EquipmentType.ARCHETYPE.part().moved()])
 priv const TYPE_HEAD: engine.memory.Shape<EquipmentType> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 12 }])
 
 /// Why a design could not be copied: the first of its parts that cannot be read.

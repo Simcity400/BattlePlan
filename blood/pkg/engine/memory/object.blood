@@ -36,6 +36,12 @@ pub const OUT_OF_REACH: u64 = 1 << 47
 pub fn Field.is_known<Of, T>(field: Field<Of, T>) -> bool { field.offset < OUT_OF_REACH }
 pub fn Moved.is_known<Of, T>(field: Moved<Of, T>) -> bool { field.original < OUT_OF_REACH }
 
+/// `length` zeros, for the first bytes of an object to be copied into. A length that a field out of reach makes is refused.
+pub fn room(length: u64, why: str) -> Vec<u8> fails { Refused } {
+    if length >= OUT_OF_REACH { return refused(why)? }
+    Vec.zeroed_u8(length)
+}
+
 /// Plain values a game field can hold, built from the field's bytes.
 pub trait Raw {
     fn width() -> u64
