@@ -5,9 +5,9 @@
   {"write": "$(run)/big.json", "text": "$(' ' * 8388608 + '{\"themeInputs\":{}}')"},
   {"write": "$(run)/huge.png", "hex": "89504e470d0a1a0a0000000d49484452001000000010000008060000004b28a0c5"},
   {"write": "$(run)/damaged.png", "hex": "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c9cf8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"},
-  {"play": [[1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/big.json"}}}}}, 1, "settle", 2, {"snapshot": "big"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/huge.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "huge"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/damaged.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "damaged"}, {"app": {"Files": "Dismiss"}}, 1]],
+  {"play": [[1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/big.json"}}}}}, 1, "settle", 2, {"snapshot": "big_theme"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/huge.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "huge"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/damaged.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "damaged"}, {"app": {"Files": "Dismiss"}}, 1]],
    "so": [
-    "'This theme is larger than 512 KiB' in big.fileFailure",
+    "'This theme is larger than 512 KiB' in big_theme.fileFailure",
     "'This image is larger than this computer’s graphics can draw' in huge.fileFailure",
     "'This file isn’t a PNG image BattlePlan can read' in damaged.fileFailure"]},
   {"fresh": "restored"},

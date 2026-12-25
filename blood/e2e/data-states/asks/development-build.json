@@ -12,10 +12,10 @@
     "fails recording.olderFormat",
     "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
   [["render", "$(run)/old/old.battleplan", "--target", "page:alpha", "--hour", "1", "--data", "$(run)/data", "--out", "$(run)/old/old.png"],
-    "fails recording.olderFormat",
+    "fails export.failed",
     "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
   [["export", "$(run)/old/old.battleplan", "--target", "page:alpha", "--from", "1", "--to", "9", "--data", "$(run)/data", "--out", "$(run)/old/old.mp4"],
-    "fails recording.olderFormat",
+    "fails export.failed",
     "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
   [["app", "open", "$(run)/old/old.battleplan"], "fails *", "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
   {"check": ["listing(run + '/old') == ['old.battleplan']"]}

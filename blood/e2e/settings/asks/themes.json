@@ -7,10 +7,10 @@
   {"write": "$(run)/backdrop.png", "hex": "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"},
   {"write": "$(run)/not.png", "text": "not a picture"},
   {"folder": "$(run)/library"},
-  {"play": [[1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/missing.json"}}}}}, 1, "settle", 2, {"snapshot": "missing"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/wrong.json"}}}}}, 1, "settle", 2, {"snapshot": "wrong"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/dusk.json"}}}}}, 1, "settle", 2, {"snapshot": "imported"}, {"app": {"Files": "Dismiss"}}, 1], {"app": {"Theme": "Save"}}, 1, "settle", 1, [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/not.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "not_image"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/backdrop.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "stored"}, {"app": {"Files": "Dismiss"}}, 1]], "with": ["--library", "$(run)/library"],
+  {"play": [[1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/missing.json"}}}}}, 1, "settle", 2, {"snapshot": "missing"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/wrong.json"}}}}}, 1, "settle", 2, {"snapshot": "wrong_theme"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/dusk.json"}}}}}, 1, "settle", 2, {"snapshot": "imported"}, {"app": {"Files": "Dismiss"}}, 1], {"app": {"Theme": "Save"}}, 1, "settle", 1, [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/not.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "not_image"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/backdrop.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "stored"}, {"app": {"Files": "Dismiss"}}, 1]], "with": ["--library", "$(run)/library"],
    "so": [
     "'Couldn’t read' in missing.fileFailure",
-    "'This isn’t a BattlePlan theme' in wrong.fileFailure",
+    "'This isn’t a BattlePlan theme' in wrong_theme.fileFailure",
     "'This file isn’t a PNG image BattlePlan can read' in not_image.fileFailure",
     "dusk = one(it.documents.settings.themes, name='Dusk')",
     "dusk.dark.canvas == '#08090b'",

@@ -17,7 +17,7 @@
     "choosing = [drawn for drawn in it.dashboard.widgets if drawn.body in ('choose', 'not-here') and len(own(drawn)) > 1]",
     "len(choosing) > 0",
     "country = asked[choosing[0].placement - 1]",
-    "wars = [part.name for part in own(choosing[0])]",
+    "wars = [(part.name, part['value']) for part in own(choosing[0])]",
     "len(wars) == len(set(wars))",
     "len({round(size(part.shown)[1]) for part in own(choosing[0])[:3]}) == 1"]},
   {"fresh": "one"},
@@ -25,10 +25,10 @@
   {"play": [{"opened": "$(campaign)"}, {"seek": 60801000}, [[2, "settle", 60]], 30], "points": true,
    "so": [
     "offered = own(widget(it, 1))",
-    "[part.name for part in offered] == wars[:len(offered)]"]},
+    "[(part.name, part['value']) for part in offered] == wars[:len(offered)]"]},
   {"play": [{"opened": "$(campaign)"}, {"seek": 60801000}, [[2, "settle", 60]], 30, {"wheel": "$([*middle(offered[0].shown), -240])"}, 20, {"snapshot": "moved"}, {"click": "$(middle(widget(it, 1).shown))"}, [5, "settle", 30], {"snapshot": "picked"}], "points": true,
    "so": [
-    "own(widget(moved, 1))[0].name != wars[0] or len(own(widget(moved, 1))) == len(wars)",
+    "(own(widget(moved, 1))[0].name, own(widget(moved, 1))[0]['value']) != wars[0] or len(own(widget(moved, 1))) == len(wars)",
     "widget(picked, 1).body == 'picture'",
     "chosen_war = picked.documents.layouts.pages[0].layouts[0].placements[0].options.war",
     "isinstance(chosen_war['Row'], str)",

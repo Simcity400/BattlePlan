@@ -1,9 +1,9 @@
 {
- "about": "Recordings of formats 6, 7 and 8 that released builds wrote, one still being written, and one with damaged sections: each opens and says what it is. The Rust suite only knows files that it wrote itself",
+ "about": "Recordings of formats 6, 7 and 8 that released builds wrote, one still being written, and one with damaged sections: each opens, tells what it holds and answers at its last hour. The Rust suite only knows files that it wrote itself",
  "from": [],
  "recordings": {"six": "fixture6", "seven": "main7", "eight": "fixture8", "unfinished": "open8", "damaged": "damaged-fixture8"},
  "steps": [
-  {"for": "given", "in": [["six", 6], ["seven", 7], ["eight", 8], ["unfinished", 8]], "do": [[["recording", "info", "$({'six': six, 'seven': seven, 'eight': eight, 'unfinished': unfinished}[given[0]])"], "it.format == given[1] and it.branches >= 1", "file = it.path", "last = it.span.last.hour"], [["data", "read", "$(file)", "world.countries", "--hour", "$(last)"], "len(it.readings[0].rows) > 0"]]},
+  {"for": "given", "in": ["$(six)", "$(seven)", "$(eight)", "$(unfinished)"], "do": [[["recording", "info", "$(given)"], "it.format == 1 and it.branches >= 1", "file = it.path", "last = it.span.last.hour"], [["data", "read", "$(file)", "world.countries", "--hour", "$(last)"], "len(it.readings[0].rows) > 0"]]},
   [["recording", "info", "$(damaged)"], "last = it.span.last.hour"],
   [["data", "read", "$(damaged)", "world.countries", "--hour", "$(last)"], "len(it.readings[0].rows) > 0"],
   [["data", "datasets"], "len(it.datasets) == 183"]

@@ -6,6 +6,7 @@
  "steps": [
   [["session", "start", "cards", "--size", "1600x1000", "--idle", "60"]],
   [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
+  [["app", "show", "analytics"]],
   {"check": [
     "sections = lambda values: [(part.name, part['value']) for part in values if part.role == 'button' and part['value'] in ('Open', 'Folded')]",
     "items = lambda values: len([part for part in values if part.role == 'list-item'])",

@@ -6,6 +6,7 @@
  "steps": [
   [["session", "start", "compared", "--size", "1600x1000", "--idle", "60"]],
   [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
+  [["app", "show", "analytics"]],
   {"check": ["view = 'template-comparison/default'"]},
   {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
   [["app", "page", "--new", "$(page_name)", "--no-settle"]],

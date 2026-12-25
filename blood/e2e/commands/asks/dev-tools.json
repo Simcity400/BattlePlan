@@ -1,10 +1,11 @@
 {
- "about": "The tools for developers that no Rust end-to-end test starts, on a recording: each ends well and prints something, and a branch that is not there is an error",
+ "about": "The tools for developers that no Rust end-to-end test starts, on a recording: each ends well and prints something, `metrics` names the tables that a made-up recording lacks, and a branch that is not there is an error",
  "from": [],
- "recordings": {"campaign": "fixture8"},
+ "recordings": {"campaign": "main7"},
  "steps": [
-  {"each": [["dev", "inspect", "$(campaign)"], ["dev", "sizes", "$(campaign)"], ["dev", "features"], ["dev", "commands", "$(campaign)"], ["dev", "metrics", "$(campaign)", "0", "0", "24"]], "so": ["exit == 0", "out.strip() != ''"]},
-  [["dev", "sizes", "$(campaign)", "--json"], "exit == 0", "parsed(out) is not None"],
-  [["dev", "metrics", "$(campaign)", "99", "0", "24"], "exit != 0"]
+  {"each": [["dev", "inspect", "$(campaign)"], ["dev", "sizes", "$(campaign)"], ["dev", "features"], ["dev", "commands", "$(campaign)"]], "so": ["exit == 0", "out.strip() != ''"]},
+  [["dev", "sizes", "$(campaign)", "--json"], "exit == 0", "parsed(out.splitlines()[0]).hours == 49"],
+  [["dev", "metrics", "$(campaign)", "1", "0", "24"], "exit == 1", "parsed(out.splitlines()[0]).branch == 1 and len(parsed(out.splitlines()[0]).failures) > 0"],
+  [["dev", "metrics", "$(campaign)", "99", "0", "24"], "exit == 1", "'branch 99 is absent' in out"]
  ]
 }

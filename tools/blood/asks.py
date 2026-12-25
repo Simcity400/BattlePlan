@@ -109,10 +109,11 @@ tests' own functions. "documents" names a page document of made.json, NAME.json,
 game: each comes as a fresh copy too, under its name. `program` is the program that is asked. "drawn": true draws; without it a session keeps its state and draws nothing, as in the Rust tests. "only":
 "windows" or "linux" leaves the table out elsewhere. "stack" names a content stack of blood/parity/inputs.toml: its folders are `game` and
 `user`, and nothing is written there. "given": {NAME: VARIABLE} takes a recording from the place an environment variable names, and leaves
-the table out when nobody has set it, as the Rust test does.
+the table out when nobody has set it, as the Rust test does. "long" says why a table takes more than a minute.
 """
 import argparse
 import ast
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -133,11 +134,19 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
 import shapes
 import shown
+import started
 
 SCRIPTS = ROOT / "blood" / "e2e"
 MADE = SCRIPTS / "made.json"
 DEFAULTS = SCRIPTS / "defaults.json"
 TRIES = 300
+AT_LEAST = 2
+IDLE_THREADS = 5
+FULL = 3
+FREE_MEMORY = 6 << 30
+SAMPLED = 0.5
+TURN = 180
+LONG = 60
 ANSWERS_WITHIN = 60
 MINUTES = 15
 CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
@@ -164,7 +173,7 @@ APP = "BattlePlan" if os.name == "nt" else "battleplan"
 POINTS = str(round(1 / shown.INTERFACE, 7))
 FRAME = 1 / 60
 KINDS = {"recordings": ".battleplan", "documents": ".json", "folders": ""}
-HEAD = {"about", "from", "recordings", "documents", "folders", "given", "stack", "session", "drawn", "only", "ours", "steps"}
+HEAD = {"about", "from", "recordings", "documents", "folders", "given", "stack", "session", "drawn", "only", "ours", "long", "steps"}
 
 
 class Wrong(Exception):
@@ -412,6 +421,24 @@ def snapshots_in(steps):
             yield next(iter(step.values()))
 
 
+def inner_steps(steps):
+    """Every step of a table, those of its loops too."""
+    for asked in steps:
+        yield asked
+        if isinstance(asked, dict):
+            yield from inner_steps(asked.get("do", ()))
+
+
+def all_snapshots(steps):
+    return {name for asked in inner_steps(steps) if isinstance(asked, dict) and "play" in asked for name in [*snapshots_in(asked["play"]), asked.get("as", "end")]}
+
+
+def written_files(steps):
+    """The names of the documents that a table itself writes into its folder, where a run writes its snapshots."""
+    targets = [target for asked in inner_steps(steps) if isinstance(asked, dict) for target in (asked.get("write"), (asked.get("copy") or [None, None])[1]) if isinstance(target, str)]
+    return {found[1] for target in targets if (found := re.fullmatch(r"\$\(run\)/(\w+)\.json", target))}
+
+
 def faults(script, schema):
     """What is wrong with a table that can be told without running it: a step nobody knows, an expression that can't be read or that
     reads a name nobody gave or a field that is never there, a command, an argument or a refusal that the schema doesn't have."""
@@ -502,15 +529,17 @@ def faults(script, schema):
 
     for at, asked in enumerate(script.get("steps", ()), 1):
         step(f"step {at}", asked)
+    for name in sorted(written_files(script.get("steps", ())) & set(all_snapshots(script.get("steps", ())))):
+        found.append(f"the snapshot {name} takes the place of the file {name}.json that the table writes")
     return found
 
 
 class Server:
     """`battleplan-cli mcp`, one message a line."""
 
-    def __init__(self, command, environment):
-        self.child = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.lines, self.number = queue.Queue(), 0
+    def __init__(self, start, command, environment, within):
+        self.child = start(command, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.lines, self.within = queue.Queue(), within
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self):
@@ -531,16 +560,16 @@ class Server:
 
     def next(self):
         try:
-            line = self.lines.get(timeout=ANSWERS_WITHIN)
+            line = self.lines.get(timeout=self.within)
         except queue.Empty:
-            raise Wrong(f"mcp gave no answer within {ANSWERS_WITHIN} s") from None
+            raise Wrong(f"mcp gave no answer within {self.within} s") from None
         if line is None:
             raise Wrong(f"mcp ended with {self.child.wait()} before it answered")
         return fields(json.loads(line))
 
     def close(self):
         self.child.stdin.close()
-        if status := self.child.wait(timeout=ANSWERS_WITHIN):
+        if status := self.child.wait(timeout=self.within):
             raise Wrong(f"mcp ended with {status}, not 0, when its input ended")
 
 
@@ -565,14 +594,15 @@ def held(path, share):
 class Table:
     """One table in a folder of its own."""
 
-    def __init__(self, script, program, folder, environment, recording, schema=None, place="", freezing=False):
+    def __init__(self, script, program, folder, environment, recording, schema=None, place="", freezing=False, patience=1):
         self.script, self.program, self.folder = script, program, folder
-        self.place, self.freezing, self.recorder = place, freezing, None
+        self.place, self.freezing, self.recorder, self.programs, self.patience = place, freezing, None, started.Programs(), patience
+        self.within = ANSWERS_WITHIN * patience
         pipe = rf"\\.\pipe\battleplan-asks-{os.getpid()}-{folder.name}" if os.name == "nt" else str(folder / "recorder")
         # Each data folder keeps what was worked out for itself, as in the Rust tests. In one place for all of them a table could be
         # answered from what another profile saw, with another game or mod.
         apart = {part: value for part, value in environment.items() if part != "BATTLEPLAN_FORM_CACHE"}
-        self.environment = {**apart,"BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
+        self.environment = {**apart, "BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
         self.names = {"__builtins__": {}, **FUNCTIONS, "run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
@@ -616,6 +646,9 @@ class Table:
     def words(self, given):
         filled = [str(word) for word in self.filled(given)]
         session = self.script.get("session")
+        for at, word in enumerate(filled[:-1]):
+            if word == "--timeout" and filled[at + 1].isdigit():
+                filled[at + 1] = str(int(filled[at + 1]) * self.patience)
         return [*filled, "--session", session] if session and filled[0] == "app" and "--session" not in filled else filled
 
     def command(self, words):
@@ -625,7 +658,7 @@ class Table:
         return {**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}
 
     def call(self, words):
-        done = subprocess.run(self.command(words), env=self.shim(), cwd=self.folder, capture_output=True, stdin=subprocess.DEVNULL, timeout=MINUTES * 60)
+        done = self.programs.run(self.command(words), MINUTES * 60, env=self.shim(), cwd=self.folder)
         return self.answer(words, done.returncode, done.stdout, done.stderr)
 
     def answer(self, words, status, stdout, stderr):
@@ -686,7 +719,25 @@ class Table:
             if kept:
                 self.names[kept[1]] = value
             elif not value:
-                raise Wrong(f"{about}: not so: {line}\n    it is {json.dumps(more.get('it'), ensure_ascii=False)[:3000]}")
+                raise Wrong("\n    ".join([f"{about}: not so: {line}", *self.parts(line)]))
+
+    def parts(self, line):
+        """What the sides of an expression are, for whoever reads that it isn't so."""
+        def sides(node):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("all", "any") and isinstance(node.args[0], ast.GeneratorExp):
+                return sides(node.args[0].generators[0].iter)
+            inner = {ast.Expression: "body", ast.BoolOp: "values", ast.UnaryOp: "operand", ast.BinOp: "left", ast.Compare: "left"}.get(type(node))
+            if inner is None:
+                return [] if isinstance(node, (ast.Constant, ast.Lambda)) else [ast.unparse(node)]
+            held = getattr(node, inner)
+            more = [node.right] if isinstance(node, ast.BinOp) else node.comparators if isinstance(node, ast.Compare) else []
+            return [side for part in [*(held if isinstance(held, list) else [held]), *more] for side in sides(part)]
+
+        for side in dict.fromkeys(sides(ast.parse(line.strip(), mode="eval"))):
+            try:
+                yield f"{side} is {json.dumps(self.value(side), ensure_ascii=False, default=str)[:1500]}"
+            except Exception as trouble:
+                yield f"{side}: {type(trouble).__name__}: {trouble}"
 
     def run(self, steps):
         for at, step in enumerate(steps, 1):
@@ -785,7 +836,7 @@ class Table:
 
     def do_begin(self, step):
         words = self.words(step["begin"])
-        self.begun[step["as"]] = words, subprocess.Popen(self.command(words), env=self.shim(), cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.begun[step["as"]] = words, self.programs.start(self.command(words), env=self.shim(), cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def do_ended(self, step):
         words, child = self.begun.pop(step["ended"])
@@ -793,7 +844,7 @@ class Table:
         self.expect(step.get("so", []), words, self.answer(words, child.returncode, stdout, stderr))
 
     def do_until(self, step):
-        until, tried = time.monotonic() + ANSWERS_WITHIN, 0
+        until, tried = time.monotonic() + self.within, 0
         while True:
             if tried and "between" in step:
                 self.call(self.words(step["between"]))
@@ -810,7 +861,7 @@ class Table:
         standin.end(int(self.filled(step["crash"])))
 
     def do_serve(self, step):
-        self.servers[step["serve"]] = Server(self.command(["mcp", *self.filled(step.get("words", []))]), self.shim())
+        self.servers[step["serve"]] = Server(self.programs.start, self.command(["mcp", *self.filled(step.get("words", []))]), self.shim(), self.within)
 
     def do_tell(self, step):
         server = self.servers[step["tell"]]
@@ -860,7 +911,7 @@ class Table:
         if reader is not None:
             os.close(reader)
         program = [str(self.program.with_name(step["of"] + self.program.suffix)), *words] if "of" in step else self.command(words)
-        child = subprocess.Popen(program, env={name: value for name, value in {**self.environment, **self.filled(step.get("env", {}))}.items() if value is not None}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
+        child = self.programs.start(program, env={name: value for name, value in {**self.environment, **self.filled(step.get("env", {}))}.items() if value is not None}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
         if reader is not None:
             os.close(writer)
         stdout, stderr = child.communicate(timeout=MINUTES * 60)
@@ -877,7 +928,7 @@ class Table:
         left, top, right, bottom = map(float, self.filled(step["sweep"]))
         every, found, number = float(step["every"]), Fields(), 0
         places = lambda first, last: [round(first + every * (at + 0.5), 1) for at in range(max(1, int((last - first) / every)))]
-        server = Server(self.command(["mcp", "--groups", "app"]), self.shim())
+        server = Server(self.programs.start, self.command(["mcp", "--groups", "app"]), self.shim(), self.within)
 
         def ask(name, **given):
             nonlocal number
@@ -919,7 +970,7 @@ class Table:
         environment = {part: value for part, value in {**self.environment, **apart, **asked.get("env", {})}.items() if value is not None and not (window and part == "BATTLEPLAN_HEADLESS_NO_DRAW")}
         words = [str(self.program), *([] if window else ["--headless"]), *([] if window or "profile" in step and "end" not in step else ["--snapshot", str(last)]), *([] if "profile" in step else ["--data", str(Path(self.names["config"]).parent)]),
                  "--script", str(script), "--size", step.get("size", "1280x800"), *(["--scale", POINTS] if step.get("points") else []), *map(str, asked.get("with", []))]
-        child = subprocess.Popen(words, env=environment, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child = self.programs.start(words, env=environment, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if "beside" not in step:
             return self.ended_run(child, step, name, taken, last, *child.communicate(timeout=MINUTES * 60))
         lines, wrong = queue.Queue(), []
@@ -942,7 +993,7 @@ class Table:
     def do_hears(self, step):
         name = step["hears"]
         if "error" in step:
-            wrong, until = self.beside[name][4], time.monotonic() + ANSWERS_WITHIN
+            wrong, until = self.beside[name][4], time.monotonic() + self.within
             while not any(line.decode("utf-8", "replace").rstrip().endswith(step["error"]) for line in list(wrong)):
                 if time.monotonic() > until:
                     raise Wrong(f"{name} does not say {step['error']}: {b''.join(wrong)[-1000:]}")
@@ -991,14 +1042,10 @@ class Table:
         self.true(step.get("so", []), f"play {name}", it=self.names.get(name), exit=child.returncode, out=out, err=beside, said=said, report=fields(json.loads(measured)).steps or Fields())
 
     def end(self):
+        """Ends every program that the table started, and what those started: all of them lie in one job."""
         for release in [*self.holds.values(), *([self.recorder.close] if self.recorder else [])]:
             release()
-        for server in self.servers.values():
-            server.child.kill()
-        for child in [*(child for _, child in self.begun.values()), *(each[0] for each in self.beside.values())]:
-            child.kill()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            subprocess.run(self.command(["session", "stop", "--all"]), env=self.shim(), capture_output=True, stdin=subprocess.DEVNULL, timeout=ANSWERS_WITHIN)
+        self.programs.__exit__()
 
 
 def tables(names):
@@ -1023,10 +1070,60 @@ def recording(name, ending=".battleplan"):
     return path
 
 
+@contextlib.contextmanager
+def a_folder(stays=lambda: False):
+    """A folder for one table, gone when its programs are, unless `stays` says at the end that somebody wants to look into it."""
+    folder = Path(tempfile.mkdtemp(prefix="asks-"))
+
+    def writable(remove, path, _):
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o777)
+            remove(path)
+
+    try:
+        yield folder
+    finally:
+        tries = 0 if stays() else 40
+        while tries and folder.exists():
+            shutil.rmtree(folder, onerror=writable)
+            tries -= 1
+            if folder.exists():
+                time.sleep(0.25)
+
+
+def has_room():
+    """Whether another table may begin: some threads of this computer have nothing to do, and some memory is free."""
+    wanted = min(IDLE_THREADS, os.cpu_count() / 2)
+    if os.name != "nt":
+        time.sleep(SAMPLED)
+        return os.cpu_count() - os.getloadavg()[0] >= wanted
+    import machine
+
+    kernel = machine.kernel32()
+    idle, total, _ = machine.cpu_load(SAMPLED, kernel, strict=False)
+    return os.cpu_count() * idle / max(1, total) >= wanted and machine.free_memory(kernel) >= FREE_MEMORY
+
+
+def at_once(names, run, ticket, at_least):
+    """Runs tables beside each other, `at_least` so many and more while there is room, and gives what `run` says of each as it ends. After TURN seconds no
+    other begins, and when the last has ended the ticket is given back for a moment, so that whoever wants to time something is let in."""
+    waiting = list(names)
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        while waiting:
+            with ticket():
+                until, running = time.monotonic() + TURN, set()
+                while running or waiting and time.monotonic() < until:
+                    if waiting and time.monotonic() < until and len(running) < os.cpu_count() and (len(running) < at_least or has_room()):
+                        running.add(pool.submit(run, waiting.pop(0)))
+                    done, running = concurrent.futures.wait(running, timeout=0.2) if running else (set(), running)
+                    for each in done:
+                        yield each.result()
+
+
 def write_defaults(program, environment):
     """Asks a fresh profile what it holds, and which placement each view starts with. The Rust program answers this once, for both."""
-    with tempfile.TemporaryDirectory(prefix="asks-", ignore_cleanup_errors=True) as folder:
-        table = Table({"steps": []}, program, Path(folder), environment(Path(folder)), None, {"exitCodes": {}})
+    with a_folder() as folder:
+        table = Table({"steps": []}, program, folder, environment(folder), None, {"exitCodes": {}})
         try:
             offered = [table.call(words)[1] for words in (["session", "start", "defaults"], ["app", "page", "--views", "--session", "defaults"])][1]["result"]["views"]
             page = lambda event: {"app": {"Pages": event}}
@@ -1056,6 +1153,7 @@ def main(argv):
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--defaults", action="store_true", help="write blood/e2e/defaults.json anew, with --program rust")
     parser.add_argument("--freeze", action="store_true", help="write what the steps called \"kept\" compare with, with --program rust")
+    parser.add_argument("--keep", action="store_true", help="leave the folder of a table that fails, with every value it held in names.json, and say where it is")
     asked = parser.parse_args(argv)
     if (asked.defaults or asked.freeze) and asked.program != "rust":
         raise reference.Refused("What the tables start from and compare with comes from the Rust program: --program rust")
@@ -1073,28 +1171,41 @@ def main(argv):
     if asked.defaults:
         write_defaults(program, around)
         return 0
-    here, failed, left_out = "windows" if os.name == "nt" else "linux", [], []
+    here, left_out, scripts = "windows" if os.name == "nt" else "linux", [], {}
     for name, path in chosen_tables.items():
         script = json.loads(path.read_text(encoding="utf-8"))
         if script.get("only", here) != here or script.get("ours") and asked.program == "rust" or any(variable not in os.environ for variable in (script.get("given") or {}).values()):
             left_out.append(name)
-            continue
-        with blood.ticket(["card"] if script.get("drawn") else ["light"], f"asks {name}"), tempfile.TemporaryDirectory(prefix="asks-", ignore_cleanup_errors=True) as folder:
-            table = None
+        else:
+            scripts[name] = script
+
+    def run(name):
+        """Runs one table; gives its name, the seconds it took and what is wrong with it, or None."""
+        table, trouble, began = None, None, time.monotonic()
+        with a_folder(lambda: asked.keep and trouble) as folder:
             try:
-                table = Table(script, program, Path(folder), around(Path(folder)), recording, place=name.split("/")[0], freezing=asked.freeze)
-                table.run(script["steps"])
-                print(f"pass {name}", flush=True)
-            except (Wrong, reference.Refused) as trouble:
-                failed.append(name)
-                print(f"FAIL {name}: step {trouble}", flush=True)
-            except Exception as trouble:
-                failed.append(name)
-                print(f"FAIL {name}: {type(trouble).__name__}: {trouble}", flush=True)
+                table = Table(scripts[name], program, folder, around(folder), recording, place=name.split("/")[0], freezing=asked.freeze, patience=1 if has_room() else FULL)
+                table.run(scripts[name]["steps"])
+            except (Wrong, reference.Refused) as wrong:
+                trouble = f"step {wrong}"
+            except Exception as wrong:
+                trouble = f"{type(wrong).__name__}: {wrong}"
             finally:
                 if table:
                     table.end()
-    print(f"{len(chosen_tables) - len(failed) - len(left_out)} pass, {len(failed)} fail" + (f", not for {here}: {', '.join(left_out)}" if left_out else ""))
+                    if trouble and asked.keep:
+                        given = {part: held for part, held in table.names.items() if part not in FUNCTIONS and part != "__builtins__"}
+                        (folder / "names.json").write_text(json.dumps(given, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+            return name, time.monotonic() - began, f"{trouble}\n    its folder is {folder}" if trouble and asked.keep else trouble
+
+    drawn = [name for name, script in scripts.items() if script.get("drawn")]
+    failed = []
+    for names, kind in ([name for name in scripts if name not in drawn], "light"), *(([name], "card") for name in drawn):
+        for name, seconds, trouble in at_once(names, run, lambda: blood.ticket([kind], f"asks {', '.join(names[:3])}"), AT_LEAST if kind == "light" else 1):
+            unsaid = ", more than a minute, and the table does not say why" if seconds > LONG and not scripts[name].get("long") else ""
+            print(f"FAIL {name} ({seconds:.0f} s): {trouble}" if trouble else f"pass {name} ({seconds:.0f} s{unsaid})", flush=True)
+            failed += [name] if trouble else []
+    print(f"{len(scripts) - len(failed)} pass, {len(failed)} fail" + (f", not for {here}: {', '.join(left_out)}" if left_out else ""))
     return 1 if failed else 0
 
 

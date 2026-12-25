@@ -6,6 +6,7 @@
  "steps": [
   [["session", "start", "accord", "--size", "1280x800"]],
   [["app", "open", "$(campaign)", "--hour", "60759415"]],
+  [["app", "show", "analytics"]],
   [["app", "page", "--new", "Accords", "--no-settle"]],
   [["app", "page", "Accords", "--add", "factions/default", "--timeout", "60"]],
   {"check": [

@@ -1,0 +1,471 @@
+{
+ "1043.6,259.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Jylland"
+ },
+ "1043.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Weser-Ems"
+ },
+ "1043.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Westfalen"
+ },
+ "1043.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Hessen"
+ },
+ "1043.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Baden"
+ },
+ "1043.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Eastern Swiss Alps"
+ },
+ "1043.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Piemonte"
+ },
+ "1118.6,259.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Fyn"
+ },
+ "1118.6,334.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Holstein"
+ },
+ "1118.6,409.7": {
+  "lines": [
+   "Network strength: 37%",
+   "Daily growth: 0.0",
+   "Reached cap",
+   "Network strength cap: 37%",
+   "Base: 90",
+   "From own Operatives: +15",
+   "Target Counterintelligence: -67",
+   "Effects for  Sweden:",
+   "Effects for  The German Reich:"
+  ],
+  "rows": [],
+  "title": "Intel Network in Hannover"
+ },
+ "1118.6,484.7": {
+  "lines": [
+   "Network strength: 37%",
+   "Daily growth: 0.0",
+   "Reached cap",
+   "Network strength cap: 37%",
+   "Base: 90",
+   "From own Operatives: +15",
+   "Target Counterintelligence: -67",
+   "Effects for  Sweden:",
+   "Effects for  The German Reich:"
+  ],
+  "rows": [],
+  "title": "Intel Network in Thüringen"
+ },
+ "1118.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Franken"
+ },
+ "1118.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Oberbayern"
+ },
+ "1118.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Eastern Swiss Alps"
+ },
+ "1118.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Lombardia"
+ },
+ "1118.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Toscana"
+ },
+ "1193.6,259.7": {
+  "lines": [
+   "Not Enough Intel"
+  ],
+  "rows": [],
+  "title": "Air Base in Sjaelland"
+ },
+ "1193.6,334.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Mecklenburg"
+ },
+ "1193.6,409.7": {
+  "lines": [
+   "Network strength: 37%",
+   "Daily growth: 0.0",
+   "Reached cap",
+   "Network strength cap: 37%",
+   "Base: 90",
+   "From own Operatives: +15",
+   "Target Counterintelligence: -67",
+   "Effects for  Sweden:",
+   "Effects for  The German Reich:"
+  ],
+  "rows": [],
+  "title": "Intel Network in Brandenburg"
+ },
+ "1193.6,484.7": {
+  "lines": [
+   "Building an Intel Network from Brandenburg in  the German Reich",
+   "Intel Network Strength gain in state: 0.4",
+   "Base: 0.4"
+  ],
+  "rows": [],
+  "title": "Getingen (Anna Lundström)"
+ },
+ "1193.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Niederbayern"
+ },
+ "1193.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Niederbayern"
+ },
+ "1193.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Alto Adige"
+ },
+ "1193.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Veneto"
+ },
+ "1193.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Abruzzo"
+ },
+ "1268.6,409.7": {
+  "lines": [
+   "Network strength: 37%",
+   "Daily growth: 0.0",
+   "Reached cap",
+   "Network strength cap: 37%",
+   "Base: 90",
+   "From own Operatives: +15",
+   "Target Counterintelligence: -67",
+   "Effects for  Sweden:",
+   "Effects for  The German Reich:"
+  ],
+  "rows": [],
+  "title": "Intel Network in Brandenburg"
+ },
+ "1268.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Deutschböhmen"
+ },
+ "1268.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Bohemia"
+ },
+ "1268.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Oberösterreich"
+ },
+ "1268.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Steiermark-Kärnten"
+ },
+ "1268.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Istria"
+ },
+ "1343.6,259.7": {
+  "lines": [
+   "Sweden Task force 2 (Sweden): 8 Ships (0 Capital)",
+   "Sweden Task force 3 (Sweden): 7 Ships (0 Capital)",
+   "Sweden Task force 4 (Sweden): 8 Ships (0 Capital)",
+   "Sweden Task force 6 (Sweden): 5 Ships (0 Capital)",
+   "Average Organization: 87%",
+   "Average Strength: 91%",
+   "3    4    25    15"
+  ],
+  "rows": [],
+  "title": "Sweden Task force 1 (Sweden): 19 Ships (3 Capital)"
+ },
+ "1343.6,334.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Hinterpommern"
+ },
+ "1343.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Poznań"
+ },
+ "1343.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Niederschlesien"
+ },
+ "1343.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Moravia"
+ },
+ "1343.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Niederösterreich"
+ },
+ "1343.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in North Slovenia"
+ },
+ "1343.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Bosnia"
+ },
+ "1343.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Dalmazia"
+ },
+ "368.6,334.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Connaught"
+ },
+ "368.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Munster"
+ },
+ "443.6,259.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Northern Ireland"
+ },
+ "443.6,334.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Leinster"
+ },
+ "518.6,259.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Lanark"
+ },
+ "518.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "South-West England"
+ },
+ "593.6,259.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Cumbria"
+ },
+ "593.6,334.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Lancashire"
+ },
+ "593.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in West Midlands"
+ },
+ "593.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Brittany"
+ },
+ "668.6,334.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in East Midlands"
+ },
+ "668.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in East Midlands"
+ },
+ "668.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Sussex"
+ },
+ "668.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Normandy"
+ },
+ "668.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Loire"
+ },
+ "668.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Poitou"
+ },
+ "668.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Pyrénées-Atlantiques"
+ },
+ "743.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in East Anglia"
+ },
+ "743.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Normandy"
+ },
+ "743.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "You have no intel on this combat."
+ },
+ "743.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Poitou"
+ },
+ "743.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Limousin"
+ },
+ "743.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Midi Pyrenees"
+ },
+ "818.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Nord-Pas-de-Calais"
+ },
+ "818.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "You have no intel on this combat."
+ },
+ "818.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Ile de France"
+ },
+ "818.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Centre-Sud"
+ },
+ "818.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Auvergne"
+ },
+ "818.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Languedoc"
+ },
+ "893.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Holland"
+ },
+ "893.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Antwerpen"
+ },
+ "893.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Champagne"
+ },
+ "893.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Champagne"
+ },
+ "893.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Bourgogne"
+ },
+ "893.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Rhone"
+ },
+ "893.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Languedoc"
+ },
+ "968.6,409.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Friesland"
+ },
+ "968.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Rhineland"
+ },
+ "968.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Luxembourg"
+ },
+ "968.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Franche-Comte"
+ },
+ "968.6,709.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Jura Mountains"
+ },
+ "968.6,784.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Savoia"
+ },
+ "968.6,859.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Var"
+ }
+}

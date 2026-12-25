@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -186,6 +187,42 @@ class Runs(unittest.TestCase):
         self.assertEqual(asks.faults(table("kept = seen.app", "kept is end.app"), SCHEMA), [])
         self.assertEqual(len(asks.faults(table("seem.app is None"), SCHEMA)), 1)
         self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [{"play": ["setle"]}]}, SCHEMA)), 1)
+
+    def test_a_snapshot_never_takes_the_place_of_a_file_that_the_table_writes(self):
+        table = lambda name: {"about": "x", "from": [], "steps": [{"write": "$(run)/big.json", "text": ""}, {"play": ["settle", {"snapshot": name}]}]}
+        self.assertEqual(asks.faults(table("seen"), SCHEMA), [])
+        self.assertEqual(len(asks.faults(table("big"), SCHEMA)), 1)
+
+    def test_what_is_not_so_says_what_its_sides_are(self):
+        with tempfile.TemporaryDirectory() as folder:
+            table = self.table(folder)
+            table.true(["rows = it.rows"], "x", it=asks.fields({"rows": [{"n": 1}, {"n": 2}]}))
+            self.assertEqual(list(table.parts("len(rows) == 3 and rows[0].n > 1")), ["len(rows) is 2", "rows[0].n is 1"])
+            self.assertEqual(list(table.parts("all(row.n > 1 for row in rows)")), ['rows is [{"n": 1}, {"n": 2}]'])
+            with self.assertRaisesRegex(asks.Wrong, "rows\\[1\\].n is 2"):
+                table.true(["rows[1].n == 3"], "x")
+
+    def test_tables_run_beside_each_other_and_each_says_how_it_ended(self):
+        import contextlib
+        import threading
+
+        both = threading.Barrier(2, timeout=20)
+        self.assertEqual(sorted(asks.at_once(["a", "b"], lambda name: (both.wait() >= 0, name), contextlib.nullcontext, 2)), [(True, "a"), (True, "b")])
+
+    def test_a_full_computer_gets_more_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            table = asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA, patience=3)
+            self.assertEqual(table.words(["app", "click", "x", "--timeout", "20"]), ["app", "click", "x", "--timeout", "60"])
+
+    def test_the_folder_of_a_table_goes_when_nobody_wants_to_look_into_it(self):
+        for wanted in (True, False):
+            with asks.a_folder(lambda: wanted) as folder:
+                (folder / "file").write_text("x", encoding="utf-8")
+                os.chmod(folder / "file", 0o444)
+            self.assertEqual(folder.exists(), wanted)
+            if wanted:
+                os.chmod(folder / "file", 0o777)
+                shutil.rmtree(folder)
 
     def test_a_name_is_read_as_it_is_when_a_function_is_called(self):
         with tempfile.TemporaryDirectory() as folder:

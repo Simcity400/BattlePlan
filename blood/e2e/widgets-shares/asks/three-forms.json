@@ -6,6 +6,7 @@
  "steps": [
   [["session", "start", "forms", "--size", "1600x1000", "--idle", "60"]],
   [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
+  [["app", "show", "analytics"]],
   {"check": ["rows_of = lambda values: [(part.name, part['value']) for part in values if part.role == 'list-item']", "compared = 0"]},
   {"for": "kind", "in": ["equipment-losses", "naval-equipment-losses", "air-equipment-losses", "construction-spending", "military-factory-spending", "dockyard-spending", "political-power-spending-breakdown", "casualties-breakdown", "bombing-damage-breakdown"], "do": [
     {"check": ["told = []"]},

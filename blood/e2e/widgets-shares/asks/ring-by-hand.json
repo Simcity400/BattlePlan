@@ -6,6 +6,7 @@
  "steps": [
   [["session", "start", "shares", "--size", "1600x1000", "--idle", "60"]],
   [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
+  [["app", "show", "analytics"]],
   {"check": [
     "rows_of = lambda values: [(part.name, part['value']) for part in values if part.role == 'list-item']",
     "share_of = lambda text_: ([float(word.strip('%<').replace(',', '')) for word in text_.split() if word.endswith('%')] + [None])[-1]",

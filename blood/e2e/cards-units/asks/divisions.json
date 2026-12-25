@@ -1,5 +1,5 @@
 {
- "about": "What the map says of five divisions of the recording, the most experienced ones that serve: each is framed by its number and pointed at in a grid around the middle, in the open and with the map's fog. No Rust test reads the card of a division",
+ "about": "What the map says of five divisions of the recording, the most experienced ones that serve: each is framed by its number and pointed at in a grid around the middle, without the map's fog. No Rust test reads the card of a division",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -11,7 +11,7 @@
     "serving = [row[0] for row in it.readings[0]['rows'] if row[column] == 1][:12]",
     "len(serving) >= 5"],
   {"fresh": "profile"},
-  {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', True), 'map.muted', True))"},
+  {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', False), 'map.muted', True))"},
   {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
   [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
   [["app", "open", "$(campaign)", "--hour", "1942.12.3.17", "--timeout", "600"]],
