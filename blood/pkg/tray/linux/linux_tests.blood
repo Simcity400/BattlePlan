@@ -60,7 +60,7 @@ test "a question ends when its time is over or its asker has gone, whatever the 
             (late, gone)
         }
         let took = std.sys.Clock.now() - began
-        listeners.release()
+        listeners.close_drain { move one => one.close() }
         // The name goes with the listener.
         let after = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
         let is_left = std.sys.Fs.exists(name) ?? true
@@ -102,7 +102,7 @@ test "the line tells a recorder from the one before, and how it ended" {
                 ends.push(follow(words, desk))
                 std.tasks.Task.join_ok(move other)
             }
-            listeners.release()
+            listeners.close_drain { move one => one.close() }
             ends.push(follow(words, desk))
         }
         let said = words_of(words)
@@ -134,7 +134,7 @@ test "a window that closes ends what it still asks" {
             took = std.sys.Clock.now() - began
             std.tasks.Task.join_ok(move other)
         } }
-        listeners.release()
+        listeners.close_drain { move one => one.close() }
         let _ = Mutex.into_inner(move asked)
         std.sys.Fs.remove_tree(folder)?
         assert took < SECOND
