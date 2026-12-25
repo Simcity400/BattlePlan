@@ -115,7 +115,8 @@ that main can't reach (Broken), and what naga can't read: a block with a list th
 CalculateLevelOfDetail (Lod), SV_Coverage (Cover), a number of a matrix that a loop works out (Nested), and a
 place in a list that a round works out and the code behind the loop reads (Slot). LOOSER in compare.py names them, and each has to be
 refused by Rust for its reason and drawn by ours. These are examples and not a complete list: a sum of 200 terms, a float2x2 in a
-constant block, a list of lists of matrices with a place that is worked out and a written place outside a float4x3 are others."""
+constant block, a list of lists of matrices with a place that is worked out, a written place outside a float4x3, a list of targets, frexp,
+`bool3 && bool`, a whole number divided by a written nothing and written numbers that are infinite or none are others."""
 
 [[allowed]]
 part = "stricter"

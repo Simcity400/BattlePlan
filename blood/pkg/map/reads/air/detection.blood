@@ -51,7 +51,7 @@ pub struct Countries {
     /// Of each country the slot and the place of its row, by slot.
     rows: Vec<(u32, u64)>
     /// What was read of them, which only the countries are asked for that have planes somewhere.
-    values: record.derive.Column
+    values: record.derive.LooseColumn
     /// What the modifiers mean that are asked for here, by their numbers.
     definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)>
     features: Option<u32>
@@ -131,7 +131,7 @@ priv fn ace_term<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, in
     let effectiveness = known(sources.ace_effectiveness_factor(ace.canonical_slot)?, "ace effectiveness modifier is unavailable")?
     share_of(WHOLE.wrapping_add(effectiveness), scaled)
 }
-priv fn slot_of_wing<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, sources: S) -> u32 fails { record.Invalid } { known(sources.slot(record.derive.air.effective_country(wing)), "Air normalization country is unresolved")? }
+priv fn slot_of_wing<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, sources: S) -> u32 fails { record.Invalid } { known(RangeSources.slot(sources, record.derive.air.effective_country(wing)), "Air normalization country is unresolved")? }
 
 /// How much of a wing's work is left at night. `carrier`: whether it flies from a carrier.
 pub fn wing_night<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionNormalization, carrier: bool, defines: RangeDefines, countries: Countries, sources: S) -> i64 fails { record.Invalid } {

@@ -5,6 +5,7 @@
 /// `snow GIVEN HOURS`        snow and mud at the hours of a recording: GIVEN holds its rows, as the Rust side wrote them
 /// `weather`                 what the files of particles and lights say, and runs of particles, lights and sounds
 /// `pictures CASES GIVEN [DUMP]`  every pass on the card: GIVEN holds the frame constants and matrices from the Rust side
+/// `rows CASES GIVEN [DUMP]` pictures one after the other on the same canvases, as a view draws them, and which of them drew the sea bed anew
 /// `ahead`                   ours alone, with a new CACHE: whether the shaders that the parts name for the load are all that the first
 ///                           picture needs
 /// `times CASES GIVEN ROWS FIELDS`  ours alone: what a picture costs, in cycles of its thread. ROWS is what the Rust side's `snow`
@@ -14,7 +15,7 @@ namespace parity_m5
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: land|trees|snow|weather|pictures|ahead|times GAME USER CACHE OUT DXC CASES ..")
+        std.sys.Stdio.eprintln("usage: land|trees|snow|weather|pictures|rows|ahead|times GAME USER CACHE OUT DXC CASES ..")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {

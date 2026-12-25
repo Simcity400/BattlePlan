@@ -144,29 +144,66 @@ fn Spirv.everything(spirv: Spirv) -> Clock {
     Clock { direct }
 }
 
-/// A number of the stage. Both kinds hold a place in the lists of the walk.
+/// A number of the stage: one that nobody has brought anything for yet, a sum of constants, or whatever a set of constants makes of
+/// it. The last two hold a place in the lists of the walk.
 @derive(Copy)
 priv enum Val {
+    Open
     Sum(u32)
     Mixed(u32)
 }
 
-/// What a value depends on: the bytes in order, and places in the list of bounded sums.
-@derive(Eq)
-priv struct Deps {
-    direct: Vec<Followed>
-    bounded: Vec<u32>
+/// Some neighbours in one of the walk's lists.
+@derive(Copy)
+priv struct Listed {
+    from: u32
+    count: u32
 }
 
-/// A sum of constants with what rounding may have added so far.
-@derive(Eq)
+priv const NONE_LISTED: Listed = Listed { from: 0, count: 0 }
+
+/// What a value depends on: bytes in order, and bounded sums by their place, in order too. `mark` tells most sets apart at a glance.
+@derive(Copy)
+priv struct Deps {
+    direct: Listed
+    bounded: Listed
+    mark: u64
+}
+
+/// A sum of constants with what rounding may have added so far. The terms, and what rounding adds for each constant, are in the
+/// order of the constants.
+@derive(Copy)
 priv struct Sum {
-    terms: Vec<Term>
+    terms: Listed
+    per: Listed
     constant: f64
     slack: f64
-    per: Vec<Term>
     constants: f64
     peaks: f64
+}
+
+/// A sum that counts only between two bounds.
+@derive(Copy)
+priv struct Bound {
+    sum: Sum
+    low: Option<f64>
+    high: Option<f64>
+    open_low: bool
+    slack: f64
+    /// The set of this one alone.
+    set: u32
+}
+
+/// How an operation passes on what rounding may add for each constant: what `x` and `y` have of it `first` times, `error` for each unit
+/// of the factors in `by`, and all that `then` times.
+@derive(Copy)
+priv struct Passing {
+    x: Listed
+    y: Listed
+    by: Listed
+    error: f64
+    first: f64
+    then: f64
 }
 
 /// A stretch of the program whose blocks run under the same conditions.
@@ -179,23 +216,42 @@ priv struct Body {
     header: u32
 }
 
+/// A walk makes thousands of small lists, so each kind of them stands in one long list that only grows.
 priv struct Walk {
+    direct: Vec<Followed> = []
+    places: Vec<u32> = []
     sets: Vec<Deps>
-    sums: Vec<Sum>
-    bounds: Vec<Bounded>
+    /// The first set with each mark.
+    by_mark: Map<u64, u32> = Map.new()
+    terms: Vec<Term> = []
+    sums: Vec<Sum> = []
+    /// The set of the constants behind each sum, or `NOWHERE` before somebody asked.
+    behind: Vec<u32> = []
+    bounds: Vec<Bound> = []
     /// Unions that were made before: of places in `sets`.
-    joined: Map<(u32, u32), u32>
-    /// The numbers of each value in this pass.
-    values: Map<u32, Vec<Val>>
+    joined: Map<(u32, u32), u32> = Map.new()
+    /// The last one of them: the two and their union.
+    last: [u32; 3] = [0; 3]
+    numbers: Vec<Val> = []
+    /// By the number of a value what it is made of, from `NOWHERE` on when it is not known in this pass.
+    known: Vec<Listed>
+    /// The values of the functions among them, which the next pass works out anew.
+    fresh: Vec<u32> = []
     /// What was stored in each variable, number by number, and for a value that comes from several blocks what each of them brings.
-    stored: Map<u32, Vec<Option<Val>>>
-    bodies: Vec<Body>
-    body_of: Map<u32, u32>
+    stored: Vec<Listed>
+    slots: Vec<Val> = []
+    /// Whether this pass has read what was stored in a variable, or what decides a loop.
+    read: Vec<bool>
+    read_loop: Vec<bool>
+    bodies: Vec<Body> = []
+    /// By the number of a block its stretch, or `NOWHERE`.
+    body_of: Vec<u32>
     /// What decides how often a loop runs, by its header.
-    loops: Map<u32, u32>
-    output: u32
-    changed: bool
-    unknown: bool
+    loops: Vec<u32>
+    output: u32 = NO_DEPS
+    /// Whether something was changed that this pass had read before, so that it takes one more.
+    changed: bool = false
+    unknown: bool = false
     zeros: Vec<Word>
     channel: Option<Word>
 }
@@ -203,236 +259,364 @@ priv struct Walk {
 const NO_DEPS: u32 = 0
 
 priv fn same_place(a: Followed, b: Followed) -> std.Ordering { a.binding.cmp(b.binding).then(a.start.cmp(b.start)).then(a.end.cmp(b.end)) }
+priv fn same_word(a: Word, b: Word) -> std.Ordering { a.binding.cmp(b.binding).then(a.offset.cmp(b.offset)) }
+priv fn followed(word: Word) -> Followed { Followed { binding: word.binding, start: word.offset, end: word.offset + 4 } }
 
-priv fn Walk.set(mut walk: Walk, move deps: Deps) -> u32 {
-    for at in 0..walk.sets.len() { if walk.sets[at] == deps { return at.to_u32() } }
-    walk.sets.push(move deps)
+/// The set of what was put behind the first `direct` bytes and the first `places`: the same one for the same things.
+priv fn Walk.set(mut walk: Walk, direct: u64, places: u64) -> u32 {
+    if walk.direct.len() == direct && walk.places.len() == places { return NO_DEPS }
+    let mark: u64 = 0
+    for at in direct..walk.direct.len() {
+        let own = walk.direct[at]
+        mark = std.hash.wymix(mark ^ (own.binding.to_u64() << 32 | own.start.to_u64()) ^ 0x9e37_79b9_7f4a_7c15, own.end.to_u64() ^ 0xe703_7ed1_a0b4_28db)
+    }
+    for at in places..walk.places.len() { mark = std.hash.wymix(mark ^ walk.places[at].to_u64() ^ 0xa076_1d64_78bd_642f, 0x8ebc_6af0_9c88_c6e3) }
+    let first = walk.by_mark.lookup(mark)
+    // Two sets with one mark are so rare that the others are looked for one by one.
+    if first is .Some(begin) { for at in begin.to_u64()..walk.sets.len() {
+        if walk.sets[at].mark != mark || !walk.is_last_put(walk.sets[at], direct, places) { continue }
+        walk.direct.truncate(direct)
+        walk.places.truncate(places)
+        return at.to_u32()
+    } } else {
+        let next = walk.sets.len().to_u32()
+        walk.by_mark.insert(mark, next)
+    }
+    let (some, more) = (walk.direct.len() - direct, walk.places.len() - places)
+    walk.sets.push(Deps { direct: Listed { from: direct.to_u32(), count: some.to_u32() }, bounded: Listed { from: places.to_u32(), count: more.to_u32() }, mark })
     walk.sets.len().to_u32() - 1
+}
+
+/// Whether a set holds just what stands behind the first `direct` bytes and the first `places`.
+priv fn Walk.is_last_put(walk: Walk, own: Deps, direct: u64, places: u64) -> bool {
+    if own.direct.count.to_u64() != walk.direct.len() - direct || own.bounded.count.to_u64() != walk.places.len() - places { return false }
+    for k in 0..own.direct.count.to_u64() { if walk.direct[own.direct.from.to_u64() + k] != walk.direct[direct + k] { return false } }
+    for k in 0..own.bounded.count.to_u64() { if walk.places[own.bounded.from.to_u64() + k] != walk.places[places + k] { return false } }
+    true
 }
 
 priv fn Walk.union(mut walk: Walk, a: u32, b: u32) -> u32 {
     if a == b || b == NO_DEPS { return a }
     if a == NO_DEPS { return b }
-    if walk.joined.lookup((a, b)) is .Some(known) { return known }
-    let deps = walk.sets[a.to_u64()].clone()
-    let more = walk.sets[b.to_u64()].clone()
-    let before = deps.direct.len()
-    for one in more.direct { if !deps.direct.contains(one) { deps.direct.push(one) } }
-    if deps.direct.len() != before { deps.direct.sort_by { x, y => same_place(x, y) } }
-    for one in more.bounded { if !deps.bounded.contains(one) { deps.bounded.push(one) } }
-    deps.bounded.sort()
-    let made = walk.set(move deps)
+    // Neighbours in a vector are mostly made of the same.
+    if walk.last[0] == a && walk.last[1] == b { return walk.last[2] }
+    if walk.joined.lookup((a, b)) is .Some(known) {
+        walk.last = [a, b, known]
+        return known
+    }
+    let (x, y) = (walk.sets[a.to_u64()], walk.sets[b.to_u64()])
+    let (direct, places) = (walk.direct.len(), walk.places.len())
+    let (i, j) = (x.direct.from.to_u64(), y.direct.from.to_u64())
+    let (i_end, j_end) = (i + x.direct.count.to_u64(), j + y.direct.count.to_u64())
+    while i < i_end || j < j_end {
+        let order: std.Ordering = if i == i_end { .Greater } else if j == j_end { .Less } else { same_place(walk.direct[i], walk.direct[j]) }
+        let own = if order == .Greater { walk.direct[j] } else { walk.direct[i] }
+        walk.direct.push(own)
+        if order != .Greater { i += 1 }
+        if order != .Less { j += 1 }
+    }
+    let (i, j) = (x.bounded.from.to_u64(), y.bounded.from.to_u64())
+    let (i_end, j_end) = (i + x.bounded.count.to_u64(), j + y.bounded.count.to_u64())
+    while i < i_end || j < j_end {
+        let order: std.Ordering = if i == i_end { .Greater } else if j == j_end { .Less } else { walk.places[i].cmp(walk.places[j]) }
+        let own = if order == .Greater { walk.places[j] } else { walk.places[i] }
+        walk.places.push(own)
+        if order != .Greater { i += 1 }
+        if order != .Less { j += 1 }
+    }
+    let made = walk.set(direct, places)
     walk.joined.insert((a, b), made)
+    walk.last = [a, b, made]
     made
 }
 
-/// The constants behind a value.
+/// The constants behind a number.
 priv fn Walk.deps(mut walk: Walk, value: Val) -> u32 {
     match value {
+        .Open => NO_DEPS
         .Mixed(set) => set
         .Sum(at) => {
-            let direct: Vec<Followed> = []
-            let sum = walk.sums[at.to_u64()].clone()
-            for term in sum.terms { direct.push(followed(term.word)) }
-            for term in sum.per { if !direct.contains(followed(term.word)) { direct.push(followed(term.word)) } }
-            if direct.is_empty() { return NO_DEPS }
-            direct.sort_by { x, y => same_place(x, y) }
-            walk.set(Deps { direct, bounded: [] })
+            let own = at.to_u64()
+            if walk.behind[own] == NOWHERE {
+                let sum = walk.sums[own]
+                let set = walk.constants_of(sum)
+                walk.behind[own] = set
+            }
+            walk.behind[own]
         }
     }
 }
 
-priv fn followed(word: Word) -> Followed { Followed { binding: word.binding, start: word.offset, end: word.offset + 4 } }
+priv fn Walk.constants_of(mut walk: Walk, sum: Sum) -> u32 {
+    let (direct, places) = (walk.direct.len(), walk.places.len())
+    let (i, j) = (sum.terms.from.to_u64(), sum.per.from.to_u64())
+    let (i_end, j_end) = (i + sum.terms.count.to_u64(), j + sum.per.count.to_u64())
+    while i < i_end || j < j_end {
+        let order: std.Ordering = if i == i_end { .Greater } else if j == j_end { .Less } else { same_word(walk.terms[i].word, walk.terms[j].word) }
+        let word = if order == .Greater { walk.terms[j].word } else { walk.terms[i].word }
+        walk.direct.push(followed(word))
+        if order != .Greater { i += 1 }
+        if order != .Less { j += 1 }
+    }
+    walk.set(direct, places)
+}
 
-priv fn Walk.mix(mut walk: Walk, values: [Val]) -> Val {
+/// The constants behind all numbers of a value.
+priv fn Walk.behind_value(mut walk: Walk, spirv: Spirv, id: u32) -> u32 {
+    let own = walk.value(spirv, id)
     let set = NO_DEPS
-    for value in values {
-        let more = walk.deps(value)
+    for at in own.from.to_u64()..own.from.to_u64() + own.count.to_u64() {
+        let number = walk.numbers[at]
+        let more = walk.deps(number)
         set = walk.union(set, more)
     }
+    set
+}
+
+priv fn Walk.mix(mut walk: Walk, a: Val, b: Val) -> Val {
+    let x = walk.deps(a)
+    let y = walk.deps(b)
+    let set = walk.union(x, y)
     .Mixed(set)
 }
 
 priv const FREE: Val = .Mixed(0)
 
-priv fn Walk.sum(mut walk: Walk, move sum: Sum) -> Val {
-    walk.sums.push(move sum)
+priv fn Walk.sum(mut walk: Walk, sum: Sum) -> Val {
+    walk.sums.push(sum)
+    walk.behind.push(NOWHERE)
     .Sum(walk.sums.len().to_u32() - 1)
 }
 
 priv fn Walk.literal(mut walk: Walk, value: f64) -> Val {
     if !(value.abs() <= LARGEST) { return FREE }
     let slack = if value != 0.0 && value.abs() < FLUSH { FLUSH } else { 0.0 }
-    walk.sum(Sum { terms: [], constant: value, slack, per: [], constants: value.abs() + slack, peaks: 0.0 })
+    walk.sum(Sum { terms: NONE_LISTED, per: NONE_LISTED, constant: value, slack, constants: value.abs() + slack, peaks: 0.0 })
 }
 
 priv fn Walk.word(mut walk: Walk, word: Word) -> Val {
-    walk.sum(Sum { terms: [Term { word, factor: 1.0 }], constant: 0.0, slack: FLUSH, per: [], constants: FLUSH, peaks: 1.0 })
+    let from = walk.terms.len()
+    walk.terms.push(Term { word, factor: 1.0 })
+    walk.sum(Sum { terms: Listed { from: from.to_u32(), count: 1 }, per: NONE_LISTED, constant: 0.0, slack: FLUSH, constants: FLUSH, peaks: 1.0 })
 }
 
 /// The value and its slack, when no constant stands behind it.
 priv fn Walk.constant(walk: Walk, value: Val) -> Option<(f64, f64)> {
-    if value is .Sum(at) && walk.sums[at.to_u64()].terms.is_empty() && walk.sums[at.to_u64()].per.is_empty() { return .Some((walk.sums[at.to_u64()].constant, walk.sums[at.to_u64()].slack)) }
-    .None
+    let .Sum(at) = value else { return .None }
+    let sum = walk.sums[at.to_u64()]
+    if sum.terms.count == 0 && sum.per.count == 0 { .Some((sum.constant, sum.slack)) } else { .None }
 }
 
-priv fn before(a: Word, b: Word) -> bool { a.binding < b.binding || a.binding == b.binding && a.offset < b.offset }
+/// What was put behind the first `from` terms.
+priv fn Walk.terms_from(walk: Walk, from: u64) -> Listed { Listed { from: from.to_u32(), count: (walk.terms.len() - from).to_u32() } }
 
-/// Adds to the factor of a constant, keeping them in order.
-priv fn add_term(mut terms: Vec<Term>, word: Word, factor: f64) {
-    let at: u64 = 0
-    while at < terms.len() && before(terms[at].word, word) { at += 1 }
-    if at < terms.len() && terms[at].word == word {
-        terms[at].factor += factor
-    } else {
-        let made: Vec<Term> = Vec.with_capacity(terms.len() + 1)
-        for term in terms.view_of()[..at] { made.push(term) }
-        made.push(Term { word, factor: 0.0 + factor })
-        for term in terms.view_of()[at..] { made.push(term) }
-        terms = made
+/// Two lists of terms as one, the second `sign` times, without the terms that are nothing then.
+priv fn Walk.added(mut walk: Walk, a: Listed, b: Listed, sign: f64) -> Listed {
+    let from = walk.terms.len()
+    let (i, j) = (a.from.to_u64(), b.from.to_u64())
+    let (i_end, j_end) = (i + a.count.to_u64(), j + b.count.to_u64())
+    while i < i_end || j < j_end {
+        let order: std.Ordering = if i == i_end { .Greater } else if j == j_end { .Less } else { same_word(walk.terms[i].word, walk.terms[j].word) }
+        let own = if order == .Greater { Term { factor: 0.0, ..walk.terms[j] } } else { walk.terms[i] }
+        if order != .Less { own.factor = own.factor + sign * walk.terms[j].factor }
+        if own.factor != 0.0 { walk.terms.push(own) }
+        if order != .Greater { i += 1 }
+        if order != .Less { j += 1 }
     }
+    walk.terms_from(from)
 }
+
+priv fn earlier(a: Option<Word>, b: Word) -> Option<Word> { if a is .Some(own) && same_word(b, own) != .Less { a } else { .Some(b) } }
 
 /// `sum` after one operation that rounds by at most `unit` of its result. Its bounds hold what stood before that.
-priv fn Walk.rounded(mut walk: Walk, move sum: Sum, unit: f64) -> Val {
+priv fn Walk.rounded(mut walk: Walk, given: Sum, by: Passing, unit: f64) -> Val {
+    let sum = given
     let grown = 1.0 + unit
-    sum.slack = sum.slack * grown
-    for term in mut sum.per { term.factor = term.factor * grown }
-    sum.slack += unit * sum.constant.abs() + FLUSH
+    let from = walk.terms.len()
+    let (i, j, k) = (by.x.from.to_u64(), by.y.from.to_u64(), sum.terms.from.to_u64())
+    let (i_end, j_end, k_end) = (i + by.x.count.to_u64(), j + by.y.count.to_u64(), k + sum.terms.count.to_u64())
+    // From a term to the factor it had before the operation.
+    let before = by.by.from.to_u64()
+    let begin = k
     let (factors, most): (f64, bool) = (0.0, true)
-    let terms = sum.terms.clone()
-    for term in terms {
-        add_term(mut sum.per, term.word, unit * term.factor.abs())
-        factors += term.factor.abs()
+    while i < i_end || j < j_end || k < k_end {
+        let next: Option<Word> = if i < i_end { .Some(walk.terms[i].word) } else { .None }
+        if j < j_end { next = earlier(next, walk.terms[j].word) }
+        if k < k_end { next = earlier(next, walk.terms[k].word) }
+        let .Some(word) = next else { break }
+        let per: f64 = 0.0
+        if i < i_end && walk.terms[i].word == word {
+            per = per + walk.terms[i].factor
+            i += 1
+        }
+        if j < j_end && walk.terms[j].word == word {
+            per = per + walk.terms[j].factor
+            j += 1
+        }
+        per = per * by.first
+        let own: f64 = 0.0
+        if k < k_end && walk.terms[k].word == word {
+            own = walk.terms[k].factor.abs()
+            per = per + walk.terms[before + (k - begin)].factor.abs() * by.error
+            factors += own
+            k += 1
+        }
+        per = per * by.then * grown + unit * own
+        most = most && per.is_finite()
+        walk.terms.push(Term { word, factor: per })
     }
+    sum.per = walk.terms_from(from)
+    sum.slack = sum.slack * grown
+    sum.slack += unit * sum.constant.abs() + FLUSH
     sum.constants = std.num.max(sum.constants, sum.constant.abs() + sum.slack)
     sum.peaks = std.num.max(sum.peaks, factors)
-    for term in sum.per { most = most && term.factor.is_finite() }
     let held = sum.constants <= LARGEST && sum.peaks <= LARGEST && most
-    let value = walk.sum(move sum)
-    if held { value } else { walk.mix([value]) }
+    let value = walk.sum(sum)
+    if held { return value }
+    let set = walk.deps(value)
+    .Mixed(set)
 }
 
 priv fn Walk.add(mut walk: Walk, a: Val, b: Val, sign: f64) -> Val {
-    if a is .Sum(x) && b is .Sum(y) {
-        let sum = walk.sums[x.to_u64()].clone()
-        let other = walk.sums[y.to_u64()].clone()
-        for term in other.terms { add_term(mut sum.terms, term.word, sign * term.factor) }
-        sum.terms = [term for term in sum.terms if term.factor != 0.0]
-        sum.constant = sum.constant + sign * other.constant
-        for term in other.per { add_term(mut sum.per, term.word, term.factor) }
-        sum.slack = sum.slack + other.slack
-        sum.constants = std.num.max(sum.constants, other.constants)
-        sum.peaks = std.num.max(sum.peaks, other.peaks)
-        return walk.rounded(move sum, ROUNDED)
-    }
-    walk.mix([a, b])
+    let .Sum(i) = a else { return walk.mix(a, b) }
+    let .Sum(j) = b else { return walk.mix(a, b) }
+    let (x, y) = (walk.sums[i.to_u64()], walk.sums[j.to_u64()])
+    let terms = walk.added(x.terms, y.terms, sign)
+    let sum = Sum { terms, per: NONE_LISTED, constant: x.constant + sign * y.constant, slack: x.slack + y.slack, constants: std.num.max(x.constants, y.constants), peaks: std.num.max(x.peaks, y.peaks) }
+    walk.rounded(sum, Passing { x: x.per, y: y.per, by: terms, error: 0.0, first: 1.0, then: 1.0 }, ROUNDED)
 }
 
 priv fn Walk.product(mut walk: Walk, x: Val, y: Val) -> Val {
-    let (value, by) = if walk.constant(x) is .Some(c) { (y, c) } else if walk.constant(y) is .Some(c) { (x, c) } else { return walk.mix([x, y]) }
-    let .Sum(at) = value else { return walk.mix([x, y]) }
+    let (value, by) = if walk.constant(x) is .Some(c) { (y, c) } else if walk.constant(y) is .Some(c) { (x, c) } else { return walk.mix(x, y) }
+    let .Sum(at) = value else { return walk.mix(x, y) }
     let (c, e) = by
-    let sum = walk.sums[at.to_u64()].clone()
-    let times = c.abs() + e
+    let sum = walk.sums[at.to_u64()]
+    let (old, times, from) = (sum.terms, c.abs() + e, walk.terms.len())
+    for k in old.from.to_u64()..old.from.to_u64() + old.count.to_u64() {
+        let own = walk.terms[k]
+        walk.terms.push(Term { word: own.word, factor: own.factor * c })
+    }
+    sum.terms = walk.terms_from(from)
     sum.slack = sum.slack * times
-    for term in mut sum.per { term.factor = term.factor * times }
     sum.slack += sum.constant.abs() * e
-    let terms = sum.terms.clone()
-    for term in terms { add_term(mut sum.per, term.word, term.factor.abs() * e) }
-    for term in mut sum.terms { term.factor = term.factor * c }
     sum.constant = sum.constant * c
-    walk.rounded(move sum, ROUNDED)
+    walk.rounded(sum, Passing { x: sum.per, y: NONE_LISTED, by: old, error: e, first: times, then: 1.0 }, ROUNDED)
 }
 
 priv fn Walk.quotient(mut walk: Walk, x: Val, y: Val) -> Val {
-    let .Some((c, e)) = walk.constant(y) else { return walk.mix([x, y]) }
-    let .Sum(at) = x else { return walk.mix([x, y]) }
+    let .Some((c, e)) = walk.constant(y) else { return walk.mix(x, y) }
+    let .Sum(at) = x else { return walk.mix(x, y) }
     let room = c.abs() - e
-    if !(room > 0.0) { return walk.mix([x, y]) }
-    let sum = walk.sums[at.to_u64()].clone()
+    if !(room > 0.0) { return walk.mix(x, y) }
+    let sum = walk.sums[at.to_u64()]
+    let (old, times, from) = (sum.terms, 1.0 / room, walk.terms.len())
+    for k in old.from.to_u64()..old.from.to_u64() + old.count.to_u64() {
+        let own = walk.terms[k]
+        walk.terms.push(Term { word: own.word, factor: own.factor / c })
+    }
+    sum.terms = walk.terms_from(from)
     sum.slack += (sum.constant / c).abs() * e
-    let terms = sum.terms.clone()
-    for term in terms { add_term(mut sum.per, term.word, (term.factor / c).abs() * e) }
-    let times = 1.0 / room
     sum.slack = sum.slack * times
-    for term in mut sum.per { term.factor = term.factor * times }
-    for term in mut sum.terms { term.factor = term.factor / c }
     sum.constant = sum.constant / c
-    walk.rounded(move sum, DIVIDED)
+    walk.rounded(sum, Passing { x: sum.per, y: NONE_LISTED, by: sum.terms, error: e, first: 1.0, then: times }, DIVIDED)
 }
 
 priv fn Walk.negated(mut walk: Walk, value: Val) -> Val {
     let .Sum(at) = value else { return value }
-    let sum = walk.sums[at.to_u64()].clone()
-    for term in mut sum.terms { term.factor = -term.factor }
-    sum.constant = -sum.constant
-    walk.sum(move sum)
+    let sum = walk.sums[at.to_u64()]
+    let (old, from) = (sum.terms, walk.terms.len())
+    for k in old.from.to_u64()..old.from.to_u64() + old.count.to_u64() {
+        let own = walk.terms[k]
+        walk.terms.push(Term { word: own.word, factor: -own.factor })
+    }
+    let terms = walk.terms_from(from)
+    walk.sum(Sum { terms, constant: -sum.constant, ..sum })
+}
+
+priv fn Walk.same_terms(walk: Walk, a: Listed, b: Listed) -> bool {
+    if a.count != b.count { return false }
+    for k in 0..a.count.to_u64() { if walk.terms[a.from.to_u64() + k] != walk.terms[b.from.to_u64() + k] { return false } }
+    true
+}
+
+priv fn Walk.same_sum(walk: Walk, a: Sum, b: Sum) -> bool {
+    a.constant == b.constant && a.slack == b.slack && a.constants == b.constants && a.peaks == b.peaks && walk.same_terms(a.terms, b.terms) && walk.same_terms(a.per, b.per)
 }
 
 /// A value held between two others. Only bounds that are written numbers count as such.
 priv fn Walk.held(mut walk: Walk, value: Val, low: Option<Val>, high: Option<Val>, open_low: bool) -> Val {
-    let all = [value].to_vec()
     let (lowest, highest, slack, plain): (Option<f64>, Option<f64>, f64, bool) = (.None, .None, 0.0, true)
     if low is .Some(own) {
-        all.push(own)
         if walk.constant(own) is .Some(c) {
             lowest = .Some(c.0)
             slack = std.num.max(slack, c.1)
         } else { plain = false }
     }
     if high is .Some(own) {
-        all.push(own)
         if walk.constant(own) is .Some(c) {
             highest = .Some(c.0)
             slack = std.num.max(slack, c.1)
         } else { plain = false }
     }
-    if plain && value is .Sum(at) && walk.sums[at.to_u64()].terms.len() > 0 {
-        let sum = walk.sums[at.to_u64()].clone()
-        let bounded = Bounded { terms: sum.terms, constant: sum.constant, low: lowest, high: highest, open_low, slack: sum.slack + slack, per: sum.per, reach: sum.constants, peak: sum.peaks }
-        let place = walk.bounds.len()
-        if std.slice.find_index(walk.bounds, { own => own == bounded }) is .Some(known) { place = known } else { walk.bounds.push(bounded) }
-        let set = walk.set(Deps { direct: [], bounded: [place.to_u32()] })
+    if plain && value is .Sum(at) && walk.sums[at.to_u64()].terms.count > 0 {
+        let sum = walk.sums[at.to_u64()]
+        let whole = sum.slack + slack
+        for own in walk.bounds { if own.low == lowest && own.high == highest && own.open_low == open_low && own.slack == whole && walk.same_sum(own.sum, sum) { return .Mixed(own.set) } }
+        let (direct, places) = (walk.direct.len(), walk.places.len())
+        let next = walk.bounds.len().to_u32()
+        walk.places.push(next)
+        let set = walk.set(direct, places)
+        walk.bounds.push(Bound { sum, low: lowest, high: highest, open_low, slack: whole, set })
         return .Mixed(set)
     }
-    walk.mix(all)
+    let all = walk.mix(value, low ?? FREE)
+    walk.mix(all, high ?? FREE)
 }
 
 priv fn Walk.equal(walk: Walk, a: Val, b: Val) -> bool {
-    if a is .Sum(x) && b is .Sum(y) { return x == y || walk.sums[x.to_u64()] == walk.sums[y.to_u64()] }
+    if a is .Sum(x) && b is .Sum(y) { return x == y || walk.same_sum(walk.sums[x.to_u64()], walk.sums[y.to_u64()]) }
     if a is .Mixed(x) && b is .Mixed(y) { return x == y }
     false
 }
 
 /// Notes that a variable's number may hold `value` as well.
 priv fn Walk.put(mut walk: Walk, variable: u32, count: u64, at: u64, value: Val, context: u32) {
-    let own = value
-    if context != NO_DEPS { own = walk.mix([value, .Mixed(context)]) }
-    let held = walk.stored.remove(variable) ?? Vec.filled(count, Option<Val>.None)
-    if at < held.len() {
-        if held[at] is .Some(old) {
-            if !walk.equal(old, own) {
-                let both = walk.mix([old, own])
-                if !walk.equal(both, old) {
-                    held[at] = .Some(both)
-                    walk.changed = true
-                }
-            }
-        } else {
-            held[at] = .Some(own)
-            walk.changed = true
-        }
+    let own = if context == NO_DEPS { value } else { walk.mix(value, .Mixed(context)) }
+    let id = variable.to_u64()
+    if id >= walk.stored.len() { return }
+    if walk.stored[id].count == 0 {
+        walk.stored[id] = Listed { from: walk.slots.len().to_u32(), count: count.to_u32() }
+        for _ in 0..count { walk.slots.push(.Open) }
     }
-    walk.stored.insert(variable, held)
+    if at >= walk.stored[id].count.to_u64() { return }
+    let place = walk.stored[id].from.to_u64() + at
+    let old = walk.slots[place]
+    if !(old is .Open) {
+        if walk.equal(old, own) { return }
+        own = walk.mix(old, own)
+        if walk.equal(own, old) { return }
+    }
+    walk.slots[place] = own
+    if walk.read[id] { walk.changed = true }
+}
+
+/// What was stored in a variable.
+priv fn Walk.stored_in(mut walk: Walk, variable: u32) -> Listed {
+    if variable.to_u64() >= walk.stored.len() { return NONE_LISTED }
+    walk.read[variable.to_u64()] = true
+    walk.stored[variable.to_u64()]
+}
+
+/// One of the numbers stored in a variable; one that nobody has stored follows nothing.
+priv fn Walk.slot(walk: Walk, held: Listed, at: u64) -> Val {
+    if at >= held.count.to_u64() { return FREE }
+    let own = walk.slots[held.from.to_u64() + at]
+    if own is .Open { FREE } else { own }
 }
 
 priv fn Walk.grow(mut walk: Walk, set: u32) {
     let more = walk.union(walk.output, set)
-    if more != walk.output {
-        walk.output = more
-        walk.changed = true
-    }
+    walk.output = more
 }
 
 /// The conditions a stretch of the program runs under, those of its loops included.
@@ -440,28 +624,28 @@ priv fn Walk.context(mut walk: Walk, spirv: Spirv, body: u32) -> u32 {
     let own = walk.bodies[body.to_u64()]
     let set = if own.parent == body { NO_DEPS } else { walk.context(spirv, own.parent) }
     if own.condition != 0 {
-        let values = walk.value(spirv, own.condition)
-        let mixed = walk.mix(values)
-        let deps = walk.deps(mixed)
+        let deps = walk.behind_value(spirv, own.condition)
         set = walk.union(set, deps)
     }
-    if own.header != 0 { set = walk.union(set, walk.loops.lookup(own.header) ?? NO_DEPS) }
+    if own.header != 0 {
+        walk.read_loop[own.header.to_u64()] = true
+        let deps = walk.loops[own.header.to_u64()]
+        set = walk.union(set, deps)
+    }
     set
 }
 
 /// A condition decides how often every loop around it runs.
 priv fn Walk.decide(mut walk: Walk, spirv: Spirv, body: u32, condition: u32) {
-    let values = walk.value(spirv, condition)
-    let mixed = walk.mix(values)
-    let deps = walk.deps(mixed)
+    let deps = walk.behind_value(spirv, condition)
     let at = body
     loop {
         let own = walk.bodies[at.to_u64()]
         if own.header != 0 {
-            let old = walk.loops.lookup(own.header) ?? NO_DEPS
+            let old = walk.loops[own.header.to_u64()]
             let more = walk.union(old, deps)
-            if more != old { walk.changed = true }
-            walk.loops.insert(own.header, more)
+            if more != old && walk.read_loop[own.header.to_u64()] { walk.changed = true }
+            walk.loops[own.header.to_u64()] = more
         }
         if own.parent == at { break }
         at = own.parent
@@ -473,40 +657,46 @@ priv fn Walk.body(mut walk: Walk, parent: u32, condition: u32, header: u32) -> u
     walk.bodies.len().to_u32() - 1
 }
 
+/// The stretch of a block that has one already.
+priv fn Walk.body_at(walk: Walk, label: u32) -> Option<u32> {
+    if label.to_u64() >= walk.body_of.len() || walk.body_of[label.to_u64()] == NOWHERE { return .None }
+    .Some(walk.body_of[label.to_u64()])
+}
+
+/// Puts a block that has none yet into a stretch.
+priv fn Walk.lay(mut walk: Walk, label: u32, body: u32) { if label.to_u64() < walk.body_of.len() && walk.body_of[label.to_u64()] == NOWHERE { walk.body_of[label.to_u64()] = body } }
+
 /// The program's stretches: which blocks stand in which branch and which loop.
 priv fn Walk.lay_out(mut walk: Walk, spirv: Spirv) {
     let root = walk.body(0, 0, 0)
     let (body, label): (u32, u32) = (root, 0)
-    for i in 0..spirv.count() {
+    for i in spirv.code..spirv.count() {
         let words = spirv.at(i)
         match words[0] & 0xffff {
             LABEL => {
                 label = words[1]
-                body = walk.body_of.lookup(label) ?? root
-                walk.body_of.insert(label, body)
+                body = walk.body_at(label) ?? root
+                walk.lay(label, body)
             }
             // A loop's header belongs to the loop itself, and so does what runs between its rounds.
             246 => {
-                if !walk.body_of.contains(words[1]) { walk.body_of.insert(words[1], body) }
+                walk.lay(words[1], body)
                 body = walk.body(body, 0, label)
-                walk.body_of.insert(label, body)
-                if !walk.body_of.contains(words[2]) { walk.body_of.insert(words[2], body) }
+                walk.body_of[label.to_u64()] = body
+                walk.lay(words[2], body)
             }
-            247 => if !walk.body_of.contains(words[1]) { walk.body_of.insert(words[1], body) }
-            249 => if !walk.body_of.contains(words[1]) { walk.body_of.insert(words[1], body) }
-            250 => {
-                for target in words[2..4] {
-                    if walk.body_of.contains(target) { continue }
-                    let inner = if words[2] == words[3] { body } else { walk.body(body, words[1], 0) }
-                    walk.body_of.insert(target, inner)
-                }
+            247 | 249 => walk.lay(words[1], body)
+            250 => for target in words[2..4] {
+                if walk.body_at(target) is .Some(_) { continue }
+                let inner = if words[2] == words[3] { body } else { walk.body(body, words[1], 0) }
+                walk.lay(target, inner)
             }
             251 => {
                 let inner = walk.body(body, words[1], 0)
-                if !walk.body_of.contains(words[2]) { walk.body_of.insert(words[2], inner) }
+                walk.lay(words[2], inner)
                 let at: u64 = 4
                 while at < words.len() {
-                    if !walk.body_of.contains(words[at]) { walk.body_of.insert(words[at], inner) }
+                    walk.lay(words[at], inner)
                     at += 2
                 }
             }
@@ -519,18 +709,24 @@ priv const PASSES: u64 = 64
 
 priv fn clock_of(spirv: Spirv, zeros: [Word], channel: Option<Word>) -> Clock {
     let functions: u64 = 0
-    for i in 0..spirv.count() { if spirv.opcode(i) == FUNCTION { functions += 1 } }
+    for i in spirv.code..spirv.count() { if spirv.opcode(i) == FUNCTION { functions += 1 } }
     // The compiler puts every function into its caller. One that stays is beyond these rules.
     if functions != 1 { return spirv.everything() }
+    let room = spirv.makers.len()
     let walk = Walk {
-        sets: [Deps { direct: [], bounded: [] }], sums: [], bounds: [], joined: Map.new(), values: Map.new(), stored: Map.new(), bodies: [], body_of: Map.new(), loops: Map.new()
-        output: NO_DEPS, changed: false, unknown: false, zeros: zeros.to_vec(), channel
+        sets: [Deps { direct: NONE_LISTED, bounded: NONE_LISTED, mark: 0 }], known: Vec.filled(room, Listed { from: NOWHERE, count: 0 }), stored: Vec.filled(room, NONE_LISTED)
+        body_of: Vec.filled(room, NOWHERE), loops: Vec.filled(room, NO_DEPS), read: Vec.filled(room, false), read_loop: Vec.filled(room, false), zeros: zeros.to_vec(), channel
     }
     walk.lay_out(spirv)
     let settled = false
     for _ in 0..PASSES {
         walk.changed = false
-        walk.values = Map.new()
+        for at in 0..room {
+            walk.read[at] = false
+            walk.read_loop[at] = false
+        }
+        for id in walk.fresh { walk.known[id.to_u64()] = Listed { from: NOWHERE, count: 0 } }
+        walk.fresh.clear()
         walk.run(spirv)
         if walk.unknown { break }
         if !walk.changed {
@@ -539,52 +735,71 @@ priv fn clock_of(spirv: Spirv, zeros: [Word], channel: Option<Word>) -> Clock {
         }
     }
     if !settled { return spirv.everything() }
-    let output = walk.sets[walk.output.to_u64()].clone()
-    Clock { direct: output.direct, bounded: [walk.bounds[at.to_u64()].clone() for at in output.bounded] }
+    for global in spirv.globals() { if global.storage == IN_OUTPUT {
+        let held = walk.stored_in(global.id)
+        for at in 0..held.count.to_u64() {
+            let own = walk.slot(held, at)
+            let deps = walk.deps(own)
+            walk.grow(deps)
+        }
+    } }
+    let output = walk.sets[walk.output.to_u64()]
+    let out = Clock {}
+    for k in 0..output.direct.count.to_u64() { out.direct.push(walk.direct[output.direct.from.to_u64() + k]) }
+    for k in 0..output.bounded.count.to_u64() {
+        let own = walk.bounds[walk.places[output.bounded.from.to_u64() + k].to_u64()]
+        out.bounded.push(Bounded {
+            terms: walk.terms_in(own.sum.terms), constant: own.sum.constant, low: own.low, high: own.high, open_low: own.open_low, slack: own.slack
+            per: walk.terms_in(own.sum.per), reach: own.sum.constants, peak: own.sum.peaks
+        })
+    }
+    out
 }
+
+priv fn Walk.terms_in(walk: Walk, own: Listed) -> Vec<Term> { walk.terms.view_of()[own.from.to_u64()..own.from.to_u64() + own.count.to_u64()].to_vec() }
 
 /// One pass over the program.
 priv fn Walk.run(mut walk: Walk, spirv: Spirv) {
-    for global in spirv.globals() {
-        if global.storage != IN_OUTPUT { continue }
-        let held = walk.stored.lookup(global.id) ?? []
-        for one in held { if one is .Some(value) {
-            let deps = walk.deps(value)
-            walk.grow(deps)
-        } }
-    }
-    let (inside, label, context, body): (bool, u32, u32, u32) = (false, 0, NO_DEPS, 0)
-    for i in 0..spirv.count() {
+    let (label, context, body): (u32, u32, u32) = (0, NO_DEPS, 0)
+    for i in spirv.code..spirv.count() {
         let words = spirv.at(i)
         let opcode = words[0] & 0xffff
-        if opcode == FUNCTION { inside = true }
-        if !inside { continue }
         match opcode {
             FUNCTION | FUNCTION_END | PARAMETER | 246 | 247 | 8 | 317 | 0 => ()
             LABEL => {
                 label = words[1]
-                body = walk.body_of.lookup(label) ?? 0
+                body = walk.body_at(label) ?? 0
                 context = walk.context(spirv, body)
             }
             VARIABLE => if words.len() > 4 {
-                let values = walk.value(spirv, words[4])
-                for at in 0..values.len() { walk.put(words[2], values.len(), at, values[at], NO_DEPS) }
+                let own = walk.value(spirv, words[4])
+                for at in 0..own.count.to_u64() {
+                    let number = walk.numbers[own.from.to_u64() + at]
+                    walk.put(words[2], own.count.to_u64(), at, number, NO_DEPS)
+                }
             }
             STORE => walk.store(spirv, words[1], words[2], context)
-            249 => walk.bring(spirv, label, [words[1]], context)
+            249 => walk.bring(spirv, label, words[1], context)
             250 => {
                 walk.decide(spirv, body, words[1])
-                walk.bring(spirv, label, words[2..4], context)
+                walk.bring(spirv, label, words[2], context)
+                if words[3] != words[2] { walk.bring(spirv, label, words[3], context) }
             }
             251 => {
                 walk.decide(spirv, body, words[1])
-                let targets = [words[2]].to_vec()
+                walk.bring(spirv, label, words[2], context)
                 let at: u64 = 4
                 while at < words.len() {
-                    targets.push(words[at])
+                    // To each block once.
+                    let seen = words[at] == words[2]
+                    let other: u64 = 4
+                    while other < at {
+                        seen = seen || words[other] == words[at]
+                        other += 2
+                    }
+                    if !seen { walk.bring(spirv, label, words[at], context) }
                     at += 2
                 }
-                walk.bring(spirv, label, targets, context)
             }
             252 | 253 => walk.grow(context)
             255 => ()
@@ -593,22 +808,22 @@ priv fn Walk.run(mut walk: Walk, spirv: Spirv) {
     }
 }
 
-/// What a block hands on to the blocks behind it, for the values there that depend on where the program came from.
-priv fn Walk.bring(mut walk: Walk, spirv: Spirv, label: u32, targets: [u32], context: u32) {
-    for t in 0..targets.len() {
-        if std.slice.any(targets[..t], { other => other == targets[t] }) { continue }
-        let .Some(from) = spirv.maker(targets[t]) else { continue }
-        for i in from + 1..spirv.count() {
-            let words = spirv.at(i)
-            if words[0] & 0xffff != 245 { break }
-            let at: u64 = 3
-            while at + 1 < words.len() {
-                if words[at + 1] == label {
-                    let values = walk.value(spirv, words[at])
-                    for k in 0..values.len() { walk.put(words[2], values.len(), k, values[k], context) }
+/// What a block hands on to one behind it, for the values there that depend on where the program came from.
+priv fn Walk.bring(mut walk: Walk, spirv: Spirv, label: u32, target: u32, context: u32) {
+    let .Some(from) = spirv.maker(target) else { return }
+    for i in from + 1..spirv.count() {
+        let words = spirv.at(i)
+        if words[0] & 0xffff != 245 { break }
+        let at: u64 = 3
+        while at + 1 < words.len() {
+            if words[at + 1] == label {
+                let own = walk.value(spirv, words[at])
+                for k in 0..own.count.to_u64() {
+                    let number = walk.numbers[own.from.to_u64() + k]
+                    walk.put(words[2], own.count.to_u64(), k, number, context)
                 }
-                at += 2
             }
+            at += 2
         }
     }
 }
@@ -625,12 +840,10 @@ priv fn Walk.reach(mut walk: Walk, spirv: Spirv, path: Path, whole: u32) -> Reac
     let (ty, from, moved): (u32, u64, Option<u32>) = (whole, 0, .None)
     for step in path.steps {
         if spirv.whole(step) is .Some(index) {
-            for k in 0..std.num.min(index.to_u64(), spirv.parts(ty)) { from += spirv.numbers(spirv.part(ty, k)) }
+            from += spirv.numbers_before(ty, index.to_u64())
             ty = spirv.part(ty, index.to_u64())
         } else {
-            let values = walk.value(spirv, step)
-            let mixed = walk.mix(values)
-            let deps = walk.deps(mixed)
+            let deps = walk.behind_value(spirv, step)
             moved = .Some(walk.union(moved ?? NO_DEPS, deps))
             ty = spirv.part(ty, 0)
         }
@@ -639,12 +852,11 @@ priv fn Walk.reach(mut walk: Walk, spirv: Spirv, path: Path, whole: u32) -> Reac
 }
 
 priv fn Walk.store(mut walk: Walk, spirv: Spirv, pointer: u32, value: u32, context: u32) {
-    let values = walk.value(spirv, value)
+    let own = walk.value(spirv, value)
     let path = spirv.path(pointer)
     let made = spirv.making(path.root)
     if made.is_empty() || made[0] & 0xffff != VARIABLE || made[3] != IN_FUNCTION && made[3] != IN_PRIVATE && made[3] != IN_OUTPUT {
-        let mixed = walk.mix(values)
-        let deps = walk.deps(mixed)
+        let deps = walk.behind_value(spirv, value)
         let all = walk.union(deps, context)
         walk.grow(all)
         return
@@ -653,18 +865,30 @@ priv fn Walk.store(mut walk: Walk, spirv: Spirv, pointer: u32, value: u32, conte
     let total = spirv.numbers(whole)
     let reach = walk.reach(spirv, path, whole)
     if reach.moved is .Some(set) {
-        let mixed = walk.mix(values)
-        let deps = walk.deps(mixed)
+        let deps = walk.behind_value(spirv, value)
         let all = walk.union(deps, set)
         for at in 0..total { walk.put(path.root, total, at, .Mixed(all), context) }
         return
     }
-    for at in 0..std.num.min(values.len(), reach.count) { walk.put(path.root, total, reach.from + at, values[at], context) }
+    for at in 0..std.num.min(own.count.to_u64(), reach.count) {
+        let number = walk.numbers[own.from.to_u64() + at]
+        walk.put(path.root, total, reach.from + at, number, context)
+    }
 }
+
+/// The same number `count` times, as a value.
+priv fn Walk.filled(mut walk: Walk, count: u64, number: Val) -> Listed {
+    let from = walk.numbers.len()
+    for _ in 0..count { walk.numbers.push(number) }
+    walk.numbers_from(from)
+}
+
+/// The value that was put behind the first `from` numbers.
+priv fn Walk.numbers_from(walk: Walk, from: u64) -> Listed { Listed { from: from.to_u32(), count: (walk.numbers.len() - from).to_u32() } }
 
 /// What a load from a constant block gives: its words one by one, or, for a matrix and behind a step worked out at run time, all of
 /// a stretch at once.
-priv fn Walk.load_block(mut walk: Walk, spirv: Spirv, path: Path, block: Global, result: u32) -> Vec<Val> {
+priv fn Walk.load_block(mut walk: Walk, spirv: Spirv, path: Path, block: Global, result: u32) -> Listed {
     let binding = spirv.decorated(block.id, BINDING) ?? 0
     let (ty, offset, whole, moved): (u32, u32, Option<Followed>, u32) = (block.ty, 0, .None, NO_DEPS)
     for step in path.steps {
@@ -672,9 +896,7 @@ priv fn Walk.load_block(mut walk: Walk, spirv: Spirv, path: Path, block: Global,
         if index is .None || spirv.made_by(ty) == TYPE_MATRIX {
             if whole is .None { whole = .Some(Followed { binding, start: offset, end: offset.saturating_add(spirv.size(ty)) }) }
             if index is .None {
-                let values = walk.value(spirv, step)
-                let mixed = walk.mix(values)
-                let deps = walk.deps(mixed)
+                let deps = walk.behind_value(spirv, step)
                 moved = walk.union(moved, deps)
             }
         } else if whole is .None {
@@ -683,158 +905,224 @@ priv fn Walk.load_block(mut walk: Walk, spirv: Spirv, path: Path, block: Global,
         ty = spirv.part(ty, (index ?? 0).to_u64())
     }
     if whole is .Some(span) {
-        let own = walk.set(Deps { direct: [span], bounded: [] })
+        let own = walk.span(span)
         let set = walk.union(own, moved)
-        return Vec.filled(spirv.numbers(spirv.type_of(result)), Val.Mixed(set))
+        return walk.filled(spirv.numbers(spirv.type_of(result)), .Mixed(set))
     }
-    let out: Vec<Val> = []
-    walk.block_words(spirv, binding, offset, ty, mut out)
-    out
+    let from = walk.numbers.len()
+    walk.block_words(spirv, binding, offset, ty)
+    walk.numbers_from(from)
 }
 
-priv fn Walk.block_words(mut walk: Walk, spirv: Spirv, binding: u32, offset: u32, ty: u32, mut out: Vec<Val>) {
+/// The set of one stretch of a block.
+priv fn Walk.span(mut walk: Walk, span: Followed) -> u32 {
+    let (direct, places) = (walk.direct.len(), walk.places.len())
+    walk.direct.push(span)
+    walk.set(direct, places)
+}
+
+priv fn Walk.block_words(mut walk: Walk, spirv: Spirv, binding: u32, offset: u32, ty: u32) {
     if spirv.is_scalar(ty) {
         let word = Word { binding, offset }
-        out.push(if walk.zeros.contains(word) { walk.literal(0.0) } else { walk.word(word) })
+        let own = if walk.zeros.contains(word) { walk.literal(0.0) } else { walk.word(word) }
+        walk.numbers.push(own)
     } else if spirv.made_by(ty) == TYPE_MATRIX {
-        let set = walk.set(Deps { direct: [Followed { binding, start: offset, end: offset.saturating_add(spirv.size(ty)) }], bounded: [] })
-        for _ in 0..spirv.numbers(ty) { out.push(.Mixed(set)) }
+        let set = walk.span(Followed { binding, start: offset, end: offset.saturating_add(spirv.size(ty)) })
+        for _ in 0..spirv.numbers(ty) { walk.numbers.push(.Mixed(set)) }
     } else {
-        for k in 0..spirv.parts(ty) { walk.block_words(spirv, binding, offset.saturating_add(spirv.offset(ty, k)), spirv.part(ty, k), mut out) }
+        for k in 0..spirv.parts(ty) { walk.block_words(spirv, binding, offset.saturating_add(spirv.offset(ty, k)), spirv.part(ty, k)) }
     }
 }
 
-priv fn Walk.load(mut walk: Walk, spirv: Spirv, words: Vec<u32>) -> Vec<Val> {
+priv fn Walk.load(mut walk: Walk, spirv: Spirv, words: [u32]) -> Listed {
     let path = spirv.path(words[3])
     let made = spirv.making(path.root)
     let count = spirv.numbers(words[1])
-    if made.is_empty() || made[0] & 0xffff != VARIABLE { return Vec.filled(count, FREE) }
+    if made.is_empty() || made[0] & 0xffff != VARIABLE { return walk.filled(count, FREE) }
     let global = Global { id: made[2], storage: made[3], ty: spirv.pointee(made[1]) }
     if global.storage == IN_UNIFORM && spirv.decorated(global.id, SET) == .Some(0) { return walk.load_block(spirv, path, global, words[2]) }
-    if global.storage != IN_FUNCTION && global.storage != IN_PRIVATE && global.storage != IN_OUTPUT { return Vec.filled(count, FREE) }
+    if global.storage != IN_FUNCTION && global.storage != IN_PRIVATE && global.storage != IN_OUTPUT { return walk.filled(count, FREE) }
     let reach = walk.reach(spirv, path, global.ty)
-    let held = walk.stored.lookup(global.id) ?? []
+    let held = walk.stored_in(global.id)
     if reach.moved is .Some(set) {
         let all = set
-        for one in held { if one is .Some(value) {
-            let deps = walk.deps(value)
+        for at in 0..held.count.to_u64() {
+            let own = walk.slot(held, at)
+            let deps = walk.deps(own)
             all = walk.union(all, deps)
-        } }
-        return Vec.filled(count, Val.Mixed(all))
+        }
+        return walk.filled(count, .Mixed(all))
     }
-    let out: Vec<Val> = []
-    for at in reach.from..reach.from + count { out.push(if at < held.len() { held[at] ?? FREE } else { FREE }) }
-    out
+    let from = walk.numbers.len()
+    for at in reach.from..reach.from + count {
+        let own = walk.slot(held, at)
+        walk.numbers.push(own)
+    }
+    walk.numbers_from(from)
 }
 
-priv fn Walk.value(mut walk: Walk, spirv: Spirv, id: u32) -> Vec<Val> {
-    if walk.values.lookup(id) is .Some(known) { return known.clone() }
-    let made = spirv.making(id).to_vec()
-    let values = if made.is_empty() { [] } else { walk.work_out(spirv, made) }
-    walk.values.insert(id, values.clone())
-    values
+/// What the numbers of a value are made of, worked out once in a pass.
+priv fn Walk.value(mut walk: Walk, spirv: Spirv, id: u32) -> Listed {
+    let .Some(i) = spirv.maker(id) else { return NONE_LISTED }
+    if walk.known[id.to_u64()].from != NOWHERE { return walk.known[id.to_u64()] }
+    let own = walk.work_out(spirv, spirv.at(i))
+    walk.known[id.to_u64()] = own
+    if i >= spirv.code { walk.fresh.push(id) }
+    own
 }
 
 /// Every number of the result with everything behind the operands.
-priv fn Walk.all(mut walk: Walk, spirv: Spirv, ty: u32, operands: [u32]) -> Vec<Val> {
+priv fn Walk.all(mut walk: Walk, spirv: Spirv, ty: u32, operands: [u32]) -> Listed {
     let set = NO_DEPS
     for operand in operands {
-        let values = walk.value(spirv, operand)
-        let mixed = walk.mix(values)
-        let deps = walk.deps(mixed)
+        let deps = walk.behind_value(spirv, operand)
         set = walk.union(set, deps)
     }
-    Vec.filled(spirv.numbers(ty), Val.Mixed(set))
+    walk.filled(spirv.numbers(ty), .Mixed(set))
 }
 
 /// A number of a value that is as wide as the result or stands for all of it.
-priv fn pick(values: Vec<Val>, at: u64) -> Val { if values.is_empty() { FREE } else { values[at % values.len()] } }
+priv fn Walk.pick(walk: Walk, own: Listed, at: u64) -> Val { if own.count == 0 { FREE } else { walk.numbers[own.from.to_u64() + at % own.count.to_u64()] } }
 
-/// Where a part of a composite begins among its numbers, and the part's type.
-priv fn Spirv.part_place(spirv: Spirv, ty: u32, steps: [u32]) -> (u64, u32) {
-    let (from, own): (u64, u32) = (0, ty)
-    for step in steps {
-        for k in 0..std.num.min(step.to_u64(), spirv.parts(own)) { from += spirv.numbers(spirv.part(own, k)) }
-        own = spirv.part(own, step.to_u64())
+/// `count` numbers of a value from the one at `from` on, as a value.
+priv fn Walk.taken(mut walk: Walk, own: Listed, from: u64, count: u64) -> Listed {
+    if from + count <= own.count.to_u64() { return Listed { from: own.from + from.to_u32(), count: count.to_u32() } }
+    let begin = walk.numbers.len()
+    for at in from..from + count {
+        let number = if at < own.count.to_u64() { walk.numbers[own.from.to_u64() + at] } else { FREE }
+        walk.numbers.push(number)
     }
-    (from, own)
+    walk.numbers_from(begin)
 }
 
-priv fn Walk.work_out(mut walk: Walk, spirv: Spirv, words: Vec<u32>) -> Vec<Val> {
+/// Where a part of a composite begins among its numbers.
+priv fn Spirv.part_place(spirv: Spirv, ty: u32, steps: [u32]) -> u64 {
+    let (from, own): (u64, u32) = (0, ty)
+    for step in steps {
+        from += spirv.numbers_before(own, step.to_u64())
+        own = spirv.part(own, step.to_u64())
+    }
+    from
+}
+
+/// Works out what an instruction makes. Whatever it reads is worked out first, so that the numbers of its result stand together.
+priv fn Walk.work_out(mut walk: Walk, spirv: Spirv, words: [u32]) -> Listed {
     let (opcode, ty) = (words[0] & 0xffff, words[1])
     let count = spirv.numbers(ty)
-    let operands = words.view_of()[std.num.min(3, words.len())..]
+    let operands = words[std.num.min(3, words.len())..]
     match opcode {
-        1 | NULL => Vec.filled(count, walk.literal(0.0))
-        CONSTANT => [if spirv.made_by(ty) == TYPE_FLOAT { walk.literal(std.f32.from_bits(words[3]).to_f64()) } else { FREE }]
-        CONSTANT_TRUE | CONSTANT_FALSE => [FREE]
-        CONSTANT_PARTS | CONSTRUCT => {
-            let out: Vec<Val> = []
-            for part in operands { for value in walk.value(spirv, part) { out.push(value) } }
-            // One number may stand for a whole vector.
-            while out.len() > 0 && out.len() < count { out.push(out[0]) }
-            out
+        1 | NULL => {
+            let nothing = walk.literal(0.0)
+            walk.filled(count, nothing)
         }
-        VARIABLE | CHAIN | CHAIN_IN_BOUNDS | SAMPLED_IMAGE => []
+        CONSTANT => {
+            let own = if spirv.made_by(ty) == TYPE_FLOAT { walk.literal(std.f32.from_bits(words[3]).to_f64()) } else { FREE }
+            walk.filled(1, own)
+        }
+        CONSTANT_TRUE | CONSTANT_FALSE => walk.filled(1, FREE)
+        CONSTANT_PARTS | CONSTRUCT => {
+            for part in operands { let _ = walk.value(spirv, part) }
+            let from = walk.numbers.len()
+            for part in operands {
+                let own = walk.value(spirv, part)
+                for k in own.from.to_u64()..own.from.to_u64() + own.count.to_u64() {
+                    let number = walk.numbers[k]
+                    walk.numbers.push(number)
+                }
+            }
+            // One number may stand for a whole vector.
+            while walk.numbers.len() > from && walk.numbers.len() < from + count {
+                let number = walk.numbers[from]
+                walk.numbers.push(number)
+            }
+            walk.numbers_from(from)
+        }
+        VARIABLE | CHAIN | CHAIN_IN_BOUNDS | SAMPLED_IMAGE => NONE_LISTED
         LOAD => walk.load(spirv, words)
         245 => {
-            let held = walk.stored.lookup(words[2]) ?? []
-            [if at < held.len() { held[at] ?? FREE } else { FREE } for at in 0..count]
+            let (held, from) = (walk.stored_in(words[2]), walk.numbers.len())
+            for at in 0..count {
+                let own = walk.slot(held, at)
+                walk.numbers.push(own)
+            }
+            walk.numbers_from(from)
         }
         EXTRACT => {
             let whole = walk.value(spirv, words[3])
-            let (from, _) = spirv.part_place(spirv.type_of(words[3]), operands[1..])
-            [if from + at < whole.len() { whole[from + at] } else { FREE } for at in 0..count]
+            walk.taken(whole, spirv.part_place(spirv.type_of(words[3]), operands[1..]), count)
         }
         INSERT => {
-            let (object, whole) = (walk.value(spirv, words[3]), walk.value(spirv, words[4]))
-            let (from, _) = spirv.part_place(ty, operands[2..])
-            for at in 0..object.len() { if from + at < whole.len() { whole[from + at] = object[at] } }
-            whole
+            let object = walk.value(spirv, words[3])
+            let whole = walk.value(spirv, words[4])
+            let (place, from) = (spirv.part_place(ty, operands[2..]), walk.numbers.len())
+            for at in 0..whole.count.to_u64() {
+                let inside = at >= place && at - place < object.count.to_u64()
+                let number = walk.numbers[if inside { object.from.to_u64() + at - place } else { whole.from.to_u64() + at }]
+                walk.numbers.push(number)
+            }
+            walk.numbers_from(from)
         }
         SHUFFLE => {
-            let both = walk.value(spirv, words[3])
-            for value in walk.value(spirv, words[4]) { both.push(value) }
-            [both[if index == NOWHERE { 0 } else { index.to_u64() }] for index in operands[2..]]
+            let a = walk.value(spirv, words[3])
+            let b = walk.value(spirv, words[4])
+            let from = walk.numbers.len()
+            for index in operands[2..] {
+                let at = if index == NOWHERE { 0 } else { index }
+                let number = if at < a.count { walk.numbers[(a.from + at).to_u64()] } else if at - a.count < b.count { walk.numbers[(b.from + (at - a.count)).to_u64()] } else { FREE }
+                walk.numbers.push(number)
+            }
+            walk.numbers_from(from)
         }
-        COPY | 400 => walk.value(spirv, words[3])
+        COPY | 400 | 115 => walk.value(spirv, words[3])
         126 | 127 => {
-            let own = walk.value(spirv, words[3])
-            [walk.negated(value) for value in own]
+            let (own, from) = (walk.value(spirv, words[3]), walk.numbers.len())
+            for k in own.from.to_u64()..own.from.to_u64() + own.count.to_u64() {
+                let number = walk.numbers[k]
+                let other = walk.negated(number)
+                walk.numbers.push(other)
+            }
+            walk.numbers_from(from)
         }
         ADD | ADD_WHOLE | SUBTRACT | 130 | MULTIPLY | MULTIPLY_WHOLE | SCALE | DIVIDE | DIVIDE_WHOLE | DIVIDE_SIGNED => walk.calculate(spirv, opcode, words, count)
         // The rest of a division as the shader language has it is worked out of the whole vectors.
         141 | 139 | 144 | 145 | 146 | 143 | 84 | 147 | 148 | EXTRACT_AT | SELECT | 154 | 155 | IS_NAN | IS_INFINITE => walk.all(spirv, ty, operands)
         207 | 208 | 209 | 210 | 211 | 212 | 213 | 214 | 215 => walk.all(spirv, ty, operands)
-        115 => walk.value(spirv, words[3])
         EXTENSION => walk.extension(spirv, words, count)
         SAMPLE | SAMPLE_EXPLICIT | 95 => walk.sampled(spirv, words, ty)
         SIZE_AT => walk.all(spirv, ty, [words[4]])
-        104 | LEVELS | 107 => Vec.filled(count, FREE)
+        104 | LEVELS | 107 => walk.filled(count, FREE)
         _ => {
             let plain = opcode >= TO_WHOLE && opcode <= 114 || opcode == BITCAST || opcode >= REMAINDER && opcode <= 140 || opcode >= 164 && opcode <= 191 || opcode >= 194 && opcode <= 205
-            if !plain { walk.unknown = true }
-            let sides: Vec<Vec<Val>> = []
-            for operand in operands { sides.push(walk.value(spirv, operand)) }
-            let out: Vec<Val> = []
-            for at in 0..count {
-                let own: Vec<Val> = []
-                for side in sides { own.push(pick(side, at)) }
-                out.push(walk.mix(own))
+            if !plain {
+                walk.unknown = true
+                return walk.filled(count, FREE)
             }
-            out
+            for operand in operands { let _ = walk.value(spirv, operand) }
+            let from = walk.numbers.len()
+            for at in 0..count {
+                let set = NO_DEPS
+                for operand in operands {
+                    let own = walk.value(spirv, operand)
+                    let number = walk.pick(own, at)
+                    let deps = walk.deps(number)
+                    set = walk.union(set, deps)
+                }
+                walk.numbers.push(.Mixed(set))
+            }
+            walk.numbers_from(from)
         }
     }
 }
 
 priv fn Walk.is(walk: Walk, value: Val, number: f64) -> bool { if walk.constant(value) is .Some(own) { own.0 == number && own.1 == 0.0 } else { false } }
 
-priv fn Walk.calculate(mut walk: Walk, spirv: Spirv, opcode: u32, words: Vec<u32>, count: u64) -> Vec<Val> {
-    let (a, b) = (walk.value(spirv, words[3]), walk.value(spirv, words[4]))
-    let out: Vec<Val> = []
+priv fn Walk.calculate(mut walk: Walk, spirv: Spirv, opcode: u32, words: [u32], count: u64) -> Listed {
+    let a = walk.value(spirv, words[3])
+    let b = walk.value(spirv, words[4])
+    let from = walk.numbers.len()
     for at in 0..count {
-        let (x, y) = (pick(a, at), pick(b, at))
-        out.push(match opcode {
+        let (x, y) = (walk.pick(a, at), walk.pick(b, at))
+        let made = match opcode {
             ADD | ADD_WHOLE => walk.add(x, y, 1.0)
             SUBTRACT | 130 => if walk.channel is .Some(_) && walk.is(x, 1.0) && walk.is(y, 0.0) { walk.literal(1.0) } else { walk.add(x, y, -1.0) }
             DIVIDE | DIVIDE_WHOLE | DIVIDE_SIGNED => walk.quotient(x, y)
@@ -843,9 +1131,10 @@ priv fn Walk.calculate(mut walk: Walk, spirv: Spirv, opcode: u32, words: Vec<u32
                 let gone = walk.zeros.len() > 0 && (walk.is(x, 0.0) && spirv.is_held_above(words[4]) || walk.is(y, 0.0) && spirv.is_held_above(words[3]))
                 if gone { walk.literal(0.0) } else { walk.product(x, y) }
             }
-        })
+        }
+        walk.numbers.push(made)
     }
-    out
+    walk.numbers_from(from)
 }
 
 /// A single float that is written down.
@@ -888,55 +1177,73 @@ priv fn Spirv.is_scaled_wave(spirv: Spirv, sum: u32, half: u32) -> bool {
     (wave == 13 || wave == 14) && spirv.number(made[4]) == .Some(1.0) || (other == 13 || other == 14) && spirv.number(made[3]) == .Some(1.0)
 }
 
-priv fn Walk.extension(mut walk: Walk, spirv: Spirv, words: Vec<u32>, count: u64) -> Vec<Val> {
-    let which = words[4]
-    let sides: Vec<Vec<Val>> = []
-    for operand in words.view_of()[5..] { sides.push(walk.value(spirv, operand)) }
-    let out: Vec<Val> = []
-    for at in 0..count {
-        let own: Vec<Val> = []
-        for side in sides { own.push(pick(side, at)) }
-        let made: Option<Val> = match which {
-            CLAMP | 44 | 45 | NAN_CLAMP => .Some(walk.held(own[0], .Some(own[1]), .Some(own[2]), false))
-            MIN | 38 | 39 | NAN_MIN | MAX | 41 | 42 | NAN_MAX => {
-                let (value, bound) = if walk.constant(own[1]) is .Some(_) { (own[0], own[1]) } else { (own[1], own[0]) }
-                let least = which == MIN || which == 38 || which == 39 || which == NAN_MIN
-                .Some(if least { walk.held(value, .None, .Some(bound), false) } else { walk.held(value, .Some(bound), .None, false) })
-            }
-            SMOOTHSTEP => .Some(walk.smooth(own))
-            STEP => .Some(walk.held(own[1], .Some(own[0]), .Some(own[0]), true))
-            50 => {
-                let product = walk.product(own[0], own[1])
-                .Some(walk.add(product, own[2], 1.0))
-            }
-            46 => if walk.channel is .Some(_) { .Some(walk.mixed(spirv, own, words[7])) } else { .None }
-            _ => .None
-        }
-        if made is .Some(value) { out.push(value) } else { break }
+/// How many operands of an instruction of the GLSL extension the rules below read, or 0 for one they don't know.
+priv fn Walk.sides_known(walk: Walk, which: u32) -> u64 {
+    match which {
+        CLAMP | 44 | 45 | NAN_CLAMP | SMOOTHSTEP | 50 => 3
+        MIN | 38 | 39 | NAN_MIN | MAX | 41 | 42 | NAN_MAX | STEP => 2
+        46 => if walk.channel is .Some(_) { 3 } else { 0 }
+        _ => 0
     }
-    if out.len() == count { return out }
-    walk.all(spirv, words[1], words.view_of()[5..])
 }
 
-priv fn Walk.smooth(mut walk: Walk, own: Vec<Val>) -> Val {
-    if walk.constant(own[0]) is .Some(a) && walk.constant(own[1]) is .Some(b) {
-        return if a.0 <= b.0 { walk.held(own[2], .Some(own[0]), .Some(own[1]), false) } else { walk.held(own[2], .Some(own[1]), .Some(own[0]), false) }
+priv fn Walk.extension(mut walk: Walk, spirv: Spirv, words: [u32], count: u64) -> Listed {
+    let (which, operands) = (words[4], words[5..])
+    let sides = walk.sides_known(which)
+    if sides == 0 || operands.len() < sides { return walk.all(spirv, words[1], operands) }
+    let first = walk.value(spirv, operands[0])
+    let second = walk.value(spirv, operands[1])
+    let third = if sides > 2 { walk.value(spirv, operands[2]) } else { NONE_LISTED }
+    let from = walk.numbers.len()
+    for at in 0..count {
+        let (a, b, c) = (walk.pick(first, at), walk.pick(second, at), walk.pick(third, at))
+        let made = match which {
+            CLAMP | 44 | 45 | NAN_CLAMP => walk.held(a, .Some(b), .Some(c), false)
+            SMOOTHSTEP => walk.smooth(a, b, c)
+            STEP => walk.held(b, .Some(a), .Some(a), true)
+            50 => {
+                let product = walk.product(a, b)
+                walk.add(product, c, 1.0)
+            }
+            46 => walk.mixed(spirv, a, b, c, words[7])
+            _ => {
+                let (value, bound) = if walk.constant(b) is .Some(_) { (a, b) } else { (b, a) }
+                let least = which == MIN || which == 38 || which == 39 || which == NAN_MIN
+                if least { walk.held(value, .None, .Some(bound), false) } else { walk.held(value, .Some(bound), .None, false) }
+            }
+        }
+        walk.numbers.push(made)
     }
-    walk.mix([own[0], own[1], own[2]])
+    walk.numbers_from(from)
+}
+
+priv fn Walk.smooth(mut walk: Walk, from: Val, to: Val, value: Val) -> Val {
+    if walk.constant(from) is .Some(a) && walk.constant(to) is .Some(b) {
+        return if a.0 <= b.0 { walk.held(value, .Some(from), .Some(to), false) } else { walk.held(value, .Some(to), .Some(from), false) }
+    }
+    let ends = walk.mix(from, to)
+    walk.mix(ends, value)
 }
 
 /// Between a number and one, all the way or by a wave from one to one: that is one.
-priv fn Walk.mixed(mut walk: Walk, spirv: Spirv, own: Vec<Val>, by: u32) -> Val {
-    if walk.is(own[1], 1.0) && walk.constant(own[0]) is .Some(a) && a.1 == 0.0 && a.0 >= 0.0 && a.0 <= 1.0 {
-        if walk.is(own[2], 1.0) || a.0 == 1.0 && spirv.is_unit_wave(by) { return own[1] }
+priv fn Walk.mixed(mut walk: Walk, spirv: Spirv, from: Val, to: Val, share: Val, by: u32) -> Val {
+    if walk.is(to, 1.0) && walk.constant(from) is .Some(a) && a.1 == 0.0 && a.0 >= 0.0 && a.0 <= 1.0 {
+        if walk.is(share, 1.0) || a.0 == 1.0 && spirv.is_unit_wave(by) { return to }
     }
-    walk.mix(own)
+    let ends = walk.mix(from, to)
+    walk.mix(ends, share)
 }
 
-priv fn Walk.sampled(mut walk: Walk, spirv: Spirv, words: Vec<u32>, ty: u32) -> Vec<Val> {
-    let operands = [words[4]].to_vec()
-    for at in 6..words.len() { operands.push(words[at]) }
-    let out = walk.all(spirv, ty, operands)
-    if walk.channel is .Some(channel) && words[0] & 0xffff != 95 && spirv.joined(words[3]) is .Some(pair) && pair.texture == channel.binding && channel.offset.to_u64() < out.len() { out[channel.offset.to_u64()] = walk.literal(0.0) }
+priv fn Walk.sampled(mut walk: Walk, spirv: Spirv, words: [u32], ty: u32) -> Listed {
+    let set = walk.behind_value(spirv, words[4])
+    for at in 6..words.len() {
+        let deps = walk.behind_value(spirv, words[at])
+        set = walk.union(set, deps)
+    }
+    let out = walk.filled(spirv.numbers(ty), .Mixed(set))
+    if walk.channel is .Some(channel) && words[0] & 0xffff != 95 && spirv.joined(words[3]) is .Some(pair) && pair.texture == channel.binding && channel.offset < out.count {
+        let nothing = walk.literal(0.0)
+        walk.numbers[(out.from + channel.offset).to_u64()] = nothing
+    }
     out
 }

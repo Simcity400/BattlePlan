@@ -4,9 +4,10 @@
     python blood/apps/parity/M5/compare.py --rust OUT/m5.exe --blood PROGRAM --game GAME --stacks STACKS --work WORK --dxc DXC
         [--recording FILE --hours FILE] [--dump] [KIND ..]
 
-KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `pictures:STACK` or
+KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `rows:STACK`, `pictures:STACK` or
 `pictures=3,15:STACK` (only those). `ahead:STACK` is ours alone: whether the load compiles all shaders of the first picture. STACK is a user folder below
---stacks, or `spoilt` or `high`: the plain game with a visual mod that is made here. `snow` reads the
+--stacks, or `spoilt` or `high`: the plain game with a visual mod that is made here, whose shaders have to pass both of X4's checks before
+anything is drawn with them. `snow` reads the
 hours `RUN HOUR` of --hours in --recording. Both programs write named pieces of bytes, equal only byte for byte. A Rust answer stays
 until another program or other cases are given. `--dump` keeps the pictures of `pictures` that differ and says how far."""
 import argparse
@@ -23,11 +24,17 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).parent))
 import cases
 
+# X4's two checks of finished shaders. Behind this folder: both have a compare.py.
+sys.path.append(str(Path(__file__).parents[1] / "X4"))
+import loops
+import valid
+
 spec = importlib.util.spec_from_file_location("m1_compare", Path(__file__).parents[1] / "M1/compare.py")
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 
-MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures}
+MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures, "rows": cases.rows}
+DRAWN = ("pictures", "rows")
 
 
 TRAIL = """
@@ -123,6 +130,37 @@ def run(program, arguments, env, what):
         sys.exit(1)
 
 
+def modules(store):
+    """The compiler's words out of the one file that shade.Store keeps them in (pkg/shade/store.blood)."""
+    data, at = store.read_bytes(), 0
+    while at < len(data):
+        head = data[at:at + 80]
+        length = struct.unpack("<Q", head[40:48])[0] if len(head) == 80 and head[:8] == b"BPSHADE1" else 0
+        words = data[at + 80:at + 80 + length]
+        if not length or len(words) != length or hashlib.sha256(words).digest() != head[48:]:
+            sys.exit(f"{store}: no whole answer at byte {at}")
+        yield words
+        at += 80 + length
+
+
+def look_through(args, env, kind, user):
+    """Ends the comparison unless every shader of a made-up stack is known to end and keeps the rules of SPIR-V: one that never ends resets
+    the graphics card of everybody at this computer. Two may stay open: the game's own LuminanceGather, which X4's list names as short.
+    Only it reads LastLuminance, and no pass of this unit draws it."""
+    cache = args.work / "cache-ahead"
+    shutil.rmtree(cache, ignore_errors=True)
+    run(args.blood, ["ahead", args.game, user, cache, args.work / "look.blood", args.dxc, "-"], env, kind)
+    count, bad = 0, []
+    for words in modules(cache / "shaders/stages.bin"):
+        count += 1
+        if loops.is_open(words) and not ("LuminanceGather" in loops.SHORT and b"LastLuminance" in words):
+            bad.append(f"module {count} may never end")
+        bad += [f"module {count}: {fault}" for fault in valid.faults(words)]
+    if bad or not count:
+        sys.exit(f"{kind}: nothing is drawn, {len(bad)} faults in {count} shaders: {bad[:5]}")
+    print(f"{kind}: all {count} shaders end and keep the rules")
+
+
 def floats(half):
     sign, exponent, rest = half >> 15, half >> 10 & 31, half & 1023
     value = rest * 2.0**-24 if exponent == 0 else (1 + rest / 1024) * 2.0 ** (exponent - 15) if exponent < 31 else float("inf")
@@ -171,7 +209,9 @@ def main():
             name = f"{what}-{stack}-{hashlib.sha256(made).hexdigest()[:8]}-{rust_id}"
             case, rust, given = args.work / f"{name}.cases", args.work / f"{name}.rust", args.work / f"{name}.given"
             case.write_bytes(made)
-            first, second = [case] + [given] * (what == "pictures"), [args.dxc, case] + [given] * (what == "pictures")
+            first, second = [case] + [given] * (what in DRAWN), [args.dxc, case] + [given] * (what in DRAWN)
+            if stack in ("spoilt", "high") and what in DRAWN:
+                look_through(args, env, kind, user)
             if args.dump:
                 for side, more in (("rust", first), ("blood", second)):
                     (args.work / f"dump-{side}").mkdir(exist_ok=True)
@@ -204,7 +244,7 @@ def main():
                     print(f"{kind}: {piece} DIFFERS: {told(piece, data, ours[piece])}")
         bad += wrong
         print(f"{kind}: {len(left)} pieces, {wrong} differ")
-        if what == "pictures":
+        if what in DRAWN:
             print(f"{kind}: " + passes(left, ours))
             if args.dump:
                 for file in sorted((args.work / "dump-rust").glob("*.raw"), key=lambda file: (int(file.name.split("-")[0]), file.stat().st_mtime_ns)):
@@ -216,8 +256,12 @@ def main():
     sys.exit(bool(bad))
 
 
+def is_picture(piece):
+    return piece.split()[-2] == "picture"
+
+
 def told(piece, one, other):
-    if piece.startswith("picture ") and "refusals" not in piece:
+    if is_picture(piece):
         a, b = (struct.unpack(f"<{len(side) // 4}I", side) for side in (one, other))
         return f"passes {[at // 3 for at in range(0, max(len(a), len(b)), 3) if a[at:at + 3] != b[at:at + 3]]}, texels changed: Rust {list(a[2::3])}, Blood {list(b[2::3])}"
     return shared.where(one, other)
@@ -227,7 +271,7 @@ def passes(left, ours):
     """How many passes were compared, and how many of them changed anything in their picture."""
     drawn = all_ = 0
     for piece, data in left:
-        if piece.startswith("picture ") and "refusals" not in piece:
+        if is_picture(piece):
             changed = struct.unpack(f"<{len(data) // 4}I", data)[2::3]
             all_ += len(changed)
             drawn += sum(own > 0 for own in changed)

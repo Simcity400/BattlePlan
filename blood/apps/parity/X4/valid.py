@@ -62,6 +62,7 @@ class Module:
         for i in range(first):
             for x in declared_by(*self.all[i]):
                 if self.made.get(x, i) >= i: self.bad.append(f"declaration {self.all[i][0]} needs {x}, which doesn't stand before it")
+            if self.all[i][0] == 44: self.composite(self.all[i][1])
         while first < len(self.all):
             if self.all[first][0] == 54: self.function(first)
             first += 1
@@ -69,6 +70,14 @@ class Module:
     def type_of(self, x): return self.all[self.made[x]][1][1] if x in self.made and result_at(self.all[self.made[x]][0]) == 2 else 0
 
     def shape(self, t): op, a = self.all[self.made[t]]; return (op, *a[2:])
+
+    def composite(self, a):
+        """Whether a value is put together from as many parts as its type has, each of the type it has there. A vector may take vectors."""
+        own, given = self.shape(a[1]), [self.type_of(x) for x in a[3:]]
+        wanted = [own[1]] * own[2] if own[0] in (23, 24) else [own[1]] * (self.number(own[2]) or 0) if own[0] == 28 else list(own[1:]) if own[0] == 30 else None
+        if wanted is None: self.bad.append(f"{a[2]} is put together, and its type has no parts"); return
+        if own[0] == 23 and self.all[self.made[a[2]]][0] == 80: given = [part for t in given for part in ([self.shape(t)[1]] * self.shape(t)[2] if self.shape(t)[0] == 23 else [t])]
+        if given != wanted: self.bad.append(f"{a[2]} is put together from {len(given)} parts, and its type has {len(wanted)}" if len(given) != len(wanted) else f"{a[2]} is put together from parts of another type")
 
     def number(self, x):
         op, a = self.all[self.made[x]]
@@ -184,6 +193,7 @@ class Module:
                 else: self.bad.append(f"{a[2]} goes into something without parts"); return
             if now != end[2] or end[1] != t[1]: self.bad.append(f"{a[2]} says another type than what lies there")
         if op in (127, 129, 131, 133, 136) and any(self.type_of(x) != a[1] for x in a[3:]): self.bad.append(f"arithmetic {op} on another type than its answer")
+        if op == 80: self.composite(a)
         if op == 148 and self.type_of(a[3]) != self.type_of(a[4]): self.bad.append("a product of two vectors of different types")
         if op == 169 and any(self.type_of(x) != a[1] for x in a[4:6]): self.bad.append(f"{a[2]} chooses between values of another type")
 

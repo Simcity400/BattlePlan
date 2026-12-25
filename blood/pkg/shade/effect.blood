@@ -15,7 +15,7 @@ pub struct Effect {
     priv recorded: Option<Box<Effect>>
 }
 
-priv fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program, globals: Vec<str>, caller: Vec<str>, move recorded: Option<Box<Effect>>) -> Effect {
+fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program, globals: Vec<str>, caller: Vec<str>, move recorded: Option<Box<Effect>>) -> Effect {
     let edited: Vec<(u64, content.gui.pdxshader.program.Program)> = []
     for at in 0..program.techniques.len() {
         match without_zero_work(program, program.techniques[at].name) {
@@ -103,6 +103,47 @@ priv fn Store.refusal(store: Store, shown: Effect, base: Effect) -> Option<str> 
     .None
 }
 
+/// Forgets what was worked out for an effect that nobody draws with any more: its techniques, its variants and what it falls back to.
+pub fn Store.release(store: Store, effect: Effect) {
+    let gone = effect.numbers()
+    store.variants.with { mut variants =>
+        // A variant may have been asked for others in its turn.
+        let at: u64 = 0
+        while at < gone.len() {
+            let places: Vec<(u64, bool, str)> = []
+            variants.for_each { place, own => if place.0 == gone[at] {
+                places.push(place.clone())
+                for number in own.numbers() { gone.push(number) }
+            } }
+            for place in places { let _ = variants.remove(place) }
+            at += 1
+        }
+    }
+    let used: Set<Name> = Set.new()
+    store.kept.with { mut kept =>
+        let places: Vec<(u64, bool, u64)> = []
+        kept.for_each { place, own => if gone.contains(place.0) { places.push(place) } else { for name in own.stages { let _ = used.insert(name) } } }
+        for place in places { let _ = kept.remove(place) }
+    }
+    store.asked.with { mut asked =>
+        let places: Vec<(u64, bool, u64, bool)> = []
+        asked.for_each { place, _ => if gone.contains(place.0) { places.push(place) } }
+        for place in places { let _ = asked.remove(place) }
+    }
+    // A stage that another task has just read and not yet kept is read once more.
+    store.halves.with { mut halves =>
+        let names = [name for name in halves.keys() if !used.contains(name)]
+        for name in names { let _ = halves.remove(name) }
+    }
+}
+
+/// The numbers of an effect and of what it falls back to.
+priv fn Effect.numbers(effect: Effect) -> Vec<u64> {
+    let out = [effect.number].to_vec()
+    if effect.recorded is .Some(base) { out.push(base.view().number) }
+    out
+}
+
 /// The place of a technique, whose name counts in any case.
 pub fn Effect.place(effect: Effect, technique: str) -> Option<u64> { std.slice.find_index(effect.program.techniques, { own => std.text.eq_ignore_ascii_case(own.name, technique) }) }
 
@@ -122,26 +163,58 @@ fn Effect.defines(effect: Effect) -> Vec<str> {
 /// kept of the answer instead.
 pub fn Store.compiled(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let place = (effect.number, effect.edited.is_empty(), effect.place(technique) ?? std.u64.MAX)
-    if store.kept.with({ mut kept => kept.lookup(place) }) is .Some(known) { return known.clone() }
-    let own = store.compiled_now(effect, technique)?
-    store.kept.with { mut kept => kept.insert(place, own.clone()) }
-    own
-}
-
-priv fn Store.compiled_now(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
-    let own = store.shown(effect, technique)?
+    if store.kept_at(place) is .Some(known) { return known }
+    let (own, stages) = store.shown(effect, technique)?
     // Draws that are joined must also be joined after a fall back to the recording's own file.
     if own.joins && effect.recorded is .Some(recorded) {
         let other = try store.shown(recorded.view(), technique)
-        own.joins = if other is .Ok(base) { base.joins } else { false }
+        own.joins = if other is .Ok(base) { base.0.joins } else { false }
     }
+    store.kept.with { mut kept => kept.insert(place, Kept { name: own.name.clone(), stages, joins: own.joins }) }
     own
 }
 
-priv fn Store.shown(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+/// A technique that the store has kept, unless one of its stages went with another effect just now.
+fn Store.kept_at(store: Store, place: (u64, bool, u64)) -> Option<Compiled> {
+    let own = store.kept.with({ mut kept => kept.lookup(place) })?
+    let (vertex, pixel) = store.halves.with { mut halves => (halves.lookup(own.stages[0]), halves.lookup(own.stages[1])) }
+    .Some(Compiled { name: own.name, vertex: vertex?, pixel: pixel?, joins: own.joins })
+}
+
+/// A technique as this file has it, and its stages by name.
+priv fn Store.shown(store: Store, effect: Effect, technique: str) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let .Some(place) = effect.place(technique) else { fail ShaderFault { why: "effect ${game.text.quoted(effect.program.effect)} has no technique ${game.text.quoted(technique)}" } }
     let source = effect.source(place)
-    store.technique(source, source.techniques[place], effect.defines())?
+    let (number, written) = (effect.number, effect.edited.is_empty())
+    let (vertex, pixel) = store.asked.with { mut asked => (asked.lookup((number, written, place, true)), asked.lookup((number, written, place, false))) }
+    store.both(source, source.techniques[place], effect.defines(), vertex, pixel)?
+}
+
+/// A text that still has to be compiled.
+pub struct Missing {
+    pub text: StageText
+    /// As in `Waiting`.
+    pub weight: u64
+    pub key: [u8; 32]
+}
+
+/// What of some techniques the compiler has not answered yet, each text once: for whoever has them compiled by himself and side by side,
+/// with `Store.answer`. The store remembers how the texts are named, so that `Store.compiled` doesn't put them together again.
+/// One that can't be put together is left to `Store.compiled`, which says why.
+pub fn Store.missing(store: Store, effect: Effect, techniques: [str]) -> Vec<Missing> needs { std.sys.Fs } {
+    let (out, seen): (Vec<Missing>, Set<Name>) = ([], Set.new())
+    for name in techniques {
+        let .Some(place) = effect.place(name) else { continue }
+        let source = effect.source(place)
+        for stage in [Stage.Vertex, Stage.Pixel] {
+            let made = try stage_text(source, source.techniques[place], stage, effect.defines())
+            let .Ok(text) = made else { continue }
+            let (where_, known) = ((effect.number, effect.edited.is_empty(), place, stage == .Vertex), StageText { stage, hlsl: "", declared: text.declared.clone(), key: text.key })
+            store.asked.with { mut asked => asked.insert(where_, known) }
+            if store.unanswered(text, mut seen) is .Some(lean) { out.push(Missing { text: text.clone(), weight: lean.text.len(), key: lean.key }) }
+        }
+    }
+    out
 }
 
 /// The texts of an effect's techniques, for `Store.prepare` and `Store.waiting`. One that can't be put together is left to

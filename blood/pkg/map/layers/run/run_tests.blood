@@ -616,6 +616,47 @@ test "another recording in the same view leaves no result of the first one, and 
     }
 }
 
+test "a layer that was built before the history knew its table is right, and is built again behind it" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let set = set_of([(.Viewer, named([])), (.Radar, named([MOVING])), (.Strikes, named([LOGGED]))])
+        let every = set.wanted(.Every)
+        let whole = Bench.new(on, set)
+        let right = Pretended.new()
+        right.adds(.Radar, MOVING)
+        right.adds(.Strikes, LOGGED)
+        assert whole.turn(on, 1_209, mut right) == "viewer 1, radar 1, strikes 1"
+        // The first picture is one of the second session, with or without the tables of the layers. Then somebody clicks into the first.
+        for named_all in [false, true] {
+            let start = on.runs[1].directory.first
+            let (history, shown) = map.hour.History.at_first(on, if named_all { every } else { map.hour.Wanted.nothing() }, map.hour.Moment { at: record.file.RunHour { run: on.runs[1].directory.run, hour: start }, read_from: start })
+            let bench = Bench.new(on, set)
+            bench.history = move history
+            bench.shown = map.hour.HourColumns.of(bench.history, every)
+            bench.layers.adopt(set, bench.shown)
+            let made = Pretended.new()
+            made.adds(.Radar, MOVING)
+            made.adds(.Strikes, LOGGED)
+            made.readings = [(.Viewer, record.tables.Table.of(200) ?? .Clock)]
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 1, strikes 1" && made.sum(0) == right.sum(0) && made.sum(1) == right.sum(1)
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 1, strikes 1"
+            // The sessions are read: the rows of the table may have other numbers now. The log and the readings are as they were.
+            assert bench.history.take(bench.history.follow(on))
+            if !named_all { assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 1, strikes 1" }
+            assert bench.history.join(bench.history.beside(on, every, map.hour.NEAR_SHARE))
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 2, strikes 1" && made.sum(0) == right.sum(0) && made.sum(1) == right.sum(1)
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 2, strikes 1"
+            let _ = shown
+        }
+    }
+}
+
 test "a damaged table keeps no layer as it was" {
     let file = provide { std.sys.Host } { made_recording()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

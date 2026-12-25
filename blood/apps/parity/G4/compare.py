@@ -28,11 +28,24 @@ import made
 seen = (lambda path: f"Z:{path}") if os.name != "nt" else str
 
 
+def wine_of(folder):
+    """A Wine of the part's own. All Wine programs of one prefix wait for one server with one thread, and whoever reads the
+    game's files asks it so often that parts side by side stand almost still."""
+    own, shared = folder / "wine", Path(os.environ.get("WINEPREFIX", Path.home() / ".wine"))
+    if not own.exists() and (shared / "drive_c").is_dir():
+        own.mkdir()
+        for file in [*shared.glob("*.reg"), shared / ".update-timestamp"]:
+            shutil.copy2(file, own)
+        shutil.copytree(shared / "dosdevices", own / "dosdevices", symlinks=True)
+        (own / "drive_c").symlink_to(shared / "drive_c")
+    return {"WINEPREFIX": str(own)} if own.exists() else {}
+
+
 def run(program, args, folder, more=()):
     home = folder / "home"
     (home / "cache").mkdir(parents=True, exist_ok=True)
     wine = os.name != "nt"
-    env = dict(os.environ, LOCALAPPDATA=seen(home), APPDATA=seen(home), BATTLEPLAN_CACHE=seen(home / "cache"), WINEDLLOVERRIDES="winedbg.exe=d", **dict(more))
+    env = dict(os.environ, LOCALAPPDATA=seen(home), APPDATA=seen(home), BATTLEPLAN_CACHE=seen(home / "cache"), WINEDLLOVERRIDES="winedbg.exe=d", **(wine_of(folder) if wine else {}), **dict(more))
     with open(folder / "said.txt", "wb") as told:
         done = subprocess.run([*(["wine"] if wine else []), str(program), *map(str, args)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=told, stderr=told)
     said = (folder / "said.txt").read_text(encoding="utf-8", errors="replace")

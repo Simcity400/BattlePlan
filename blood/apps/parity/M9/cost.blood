@@ -2,7 +2,7 @@
 /// of all cameras, and recording them, as reference/cost.rs counts it.
 namespace parity_m9
 
-priv fn ticks() -> u64 needs { sys.process.Native, std.sys.Clock } {
+fn ticks() -> u64 needs { sys.process.Native, std.sys.Clock } {
     let own = sys.process.Native.cycle_counter()
     // Linux tells none.
     if own == 0 { std.sys.Clock.now() } else { own }
@@ -39,7 +39,8 @@ priv fn cost_of(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around:
     let kinds: Vec<Drawn> = []
     for at in 0..scene.kinds.len() {
         let drawn = Drawn { kind: kind_of(scene.kinds[at].label), ways: map.models.Ways.new(kind_of(scene.kinds[at].label)) }
-        bring(bench, mut card, mut scene.libraries[at], mut drawn.art, scene.kinds[at].name())?
+        let took = join(bench, mut card, mut scene, at, .Some(8), mut drawn.art)?
+        out.push("join $turn ${scene.libraries[at].models.len()} ${took[0]} ${took[1]} ${took[2]}")
         let every = [model.to_u32() for model in 0..scene.libraries[at].models.len()]
         view_.models.open(opening_of(bench, card, passes, samples), around.relief, scene.libraries[at], drawn.art, mut drawn.ways, every)
         kinds.push(move drawn)
