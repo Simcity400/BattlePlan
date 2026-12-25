@@ -56,7 +56,7 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
 }
 /// The tables of the page's own hour, which stand first. Whoever takes them puts them back.
 fn Answers.lend_first(mut out: Answers) -> facts.kit.Tables {
-    if out.hours.is_empty() { out.hours.push(facts.kit.Tables.none()) }
+    out.make_room(0)
     std.mem.replace(mut out.hours[0], facts.kit.Tables.none())
 }
 priv fn runs_until(line: record.hour.Line, hour: i32) -> Vec<facts.kit.RunHours> { [facts.kit.RunHours { run: stretch.run, first: stretch.first, last: stretch.last } for stretch in line.stretches if stretch.first <= hour] }

@@ -155,12 +155,12 @@ priv fn Tables.take(mut tables: Tables, on: record.file.Recording, kept: record.
 }
 /// Returns the columns that the recording has in another form than the app knows. Fails when the table is in the file and cannot be
 /// read.
-priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, move planes: record.hour.Planes, mut table: TableAt) -> Vec<Field> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, move planes: record.hour.Planes, mut table: TableAt) -> Vec<Field> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let at = planes.at
     let .Some(run) = on.run(at.run) else { table = TableAt.nothing(wished.table, .Unavailable); return [] }
     let within = record.hour.Held { from: run.directory.first, until: run.directory.through.saturating_add(1) }
     let .Some(directory) = run.directory.table(.Recorded(wished.table)) else {
-        table = TableAt { stood: within, ..TableAt.nothing(wished.table, .Unavailable) }
+        table = TableAt { stood: within, is_in_run: false, ..TableAt.nothing(wished.table, .Unavailable) }
         return []
     }
     if planes.standing is .Unreadable(damage) {
@@ -205,6 +205,10 @@ priv fn TableAt.put(mut table: TableAt, field: Field, move plane: record.file.Pl
     if table.fields.find_index({ held => held == field }) is .Some(at) { table.planes[at] = move plane; return }
     table.fields.push(field)
     table.planes.push(move plane)
+}
+/// Whether the recording has one of the columns in another form than the app knows. Then the table is not available for whoever reads it.
+fn is_strange(directory: record.file.TableDirectory, wanted: Wanted) -> bool {
+    wanted.fields.any({ field => if directory.column(.Value(field.column)) is .Some(column) { column.kind != field.kind() } else { false } })
 }
 /// The hours around an hour in which the directory gives the table the same standing.
 priv fn stood_around(directory: record.file.TableDirectory, hour: i32) -> record.hour.Held {

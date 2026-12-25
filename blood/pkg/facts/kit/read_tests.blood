@@ -131,6 +131,10 @@ test "a table that the run got only later is not there before, which nobody has 
         let (since, _) = read_tables(on, record.hour.Kept.nothing(), wanted(later), record.file.RunHour { run: 1, hour: 6_003 })?
         assert before.stand_of(later[0]) == .Unavailable && !before.lacks(later)
         assert since.stand_of(later[0]) == .Complete
+        // One that the run never has is told apart from one that it only lacks in this hour.
+        let never = [Field { table: 299, column: 0, letter: 'n' }]
+        let (gone, _) = read_tables(on, record.hour.Kept.nothing(), wanted(never), record.file.RunHour { run: 1, hour: 6_003 })?
+        assert gone.stand_of(never[0]) == .Unavailable && !gone.at(Table { id: 299, name: "", columns: "" }).in_run() && before.at(Table { id: 201, name: "", columns: "" }).in_run()
     }
 }
 

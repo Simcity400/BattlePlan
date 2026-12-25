@@ -1,5 +1,18 @@
 namespace facts.kit
 
+test "whoever opens the recording anew keeps the steps before an hour, but none where something was damaged" {
+    for is_damaged in [false, true] {
+        let lines = Lines.nothing(200)
+        let points = Points.new(0, 191, .Some(0))
+        points.put(7, .Value(3))
+        points.is_damaged = is_damaged
+        lines.take_blocks(move points, 0)
+        assert lines.blocks.len() == 3 && !lines.lost && lines.is_damaged == is_damaged
+        lines.forget(130)
+        assert lines.blocks.len() == (if is_damaged { 0u64 } else { 2 }) && !lines.is_damaged
+    }
+}
+
 priv fn grown(now: Reading, earlier: Option<Reading>) -> Reading {
     let .Some(then) = earlier else { return .Missing(1) }
     let .Value(units) = now else { return now }

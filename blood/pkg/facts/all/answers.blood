@@ -31,6 +31,9 @@ pub struct Answers {
 }
 pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], spans: [], made: 0, hours: [], known: Known { of: [] } } }
 
+/// Makes room for the tables of an hour, by its place.
+fn Answers.make_room(mut answers: Answers, hour: u64) { while answers.hours.len() <= hour { answers.hours.push(facts.kit.Tables.none()) } }
+
 /// The recording was opened anew: everything is read and worked out again by the next question. What was given stays until then, and an
 /// answer that shows the same as before keeps its version. `from`: the first hour that may be told otherwise now, or the lowest number there
 /// is; whole steps of charts before it stay.
@@ -78,7 +81,7 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         if ask.earlier is .Some(own) && !hours.contains(own.at) { hours.push(own.at) }
     }
     for hour in 0..hours.len() {
-        if out.hours.len() == hour { out.hours.push(facts.kit.Tables.none()) }
+        out.make_room(hour)
         let fields: Vec<facts.kit.Field> = []
         let asked = false
         for place in open {
@@ -161,7 +164,7 @@ fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit
 /// The Rust app's words for a count that a line could not take along.
 priv const NOT_CARRIED: str = "counts from the start of this session, not of the branch: what the branch held before the load is not carried into it: This session's value is its own: the session that came before it was not known for certain when it began"
 priv fn rows_taken(ask: Ask, answer: facts.kit.Answer) -> Vec<bool> {
-    [ask.which.takes(ask.dataset.country_of(answer, row), answer.keys[row]) || ask.which.takes(ask.dataset.other_country_of(answer, row), answer.keys[row]) for row in 0..answer.keys.len()]
+    [ask.which.takes(ask.dataset.country_of(answer, row), ask.dataset.chosen_key(answer, row)) || ask.which.takes(ask.dataset.other_country_of(answer, row), answer.keys[row]) for row in 0..answer.keys.len()]
 }
 priv fn scales_of(dataset: Dataset) -> Vec<value.number.Scale> { [column.scale() for column in dataset.descriptor().columns if column.kind == .Figure] }
 
@@ -198,6 +201,7 @@ priv fn not_ready(ask: Ask) -> facts.kit.Answer {
 /// The names of some rows of an answer, and how long they last. Like `answers` it fails when the recording was written anew.
 pub fn names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let (hour, dataset) = (out.of[place].hour, out.of[place].dataset)
+    out.make_room(hour)
     // They are taken out for as long as the tables around them are changed.
     let answer = std.mem.replace(mut out.of[place].answer, facts.kit.Answer.new(out.of[place].answer.at, []))
     let book = std.mem.replace(mut out.of[place].book, facts.kit.NameBook.new())
@@ -231,6 +235,7 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
 /// `name_reads`. Like `answers` it fails when the recording was written anew.
 pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let (hour, at, dataset) = (out.of[place].hour, out.of[place].answer.at, out.of[place].dataset)
+    out.make_room(hour)
     let known = out.known.place(dataset)
     out.hours[hour].bring(on, kept, out.known.of[known].names, at)?
     let answer: view facts.kit.Answer = out.of[place].answer
@@ -241,6 +246,7 @@ pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
 /// The keys of some rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
 pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (hour, at) = (out.of[place].hour, out.of[place].answer.at)
+    out.make_room(hour)
     let known = out.known.place(out.of[place].dataset)
     out.hours[hour].bring(on, kept, out.known.of[known].keys, at)?
     let _ = found.len()

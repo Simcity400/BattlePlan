@@ -5,6 +5,8 @@ namespace facts.kit
 /// How much of a table there is at an hour.
 @derive(Copy, Eq)
 pub enum Stand { Complete, InPart, NotRecorded, Unavailable }
+/// Whether there are rows to look at.
+fn Stand.has_rows(stand: Stand) -> bool { stand == .Complete || stand == .InPart }
 
 pub struct TableAt {
     pub stand: Stand
@@ -24,6 +26,8 @@ pub struct TableAt {
     whole: Stand
     stood: record.hour.Held
     has_rows: bool
+    /// Whether the run has the table at all.
+    is_in_run: bool = true
     /// Of a table that was read in part: a number that is not 0 for each row that the recorder read in this hour.
     marks: record.file.Plane
     /// Whether it was brought to the hour of the tables around it. Any other must not be looked at.
@@ -93,6 +97,8 @@ pub fn Stand.refused(stand: Stand, subject: str) -> value.missing.Missing {
     }
 }
 pub fn TableAt.complete(table: TableAt) -> bool { table.stand == .Complete }
+/// False where the recorder that wrote the run did not know this table yet: then it stands as not available in every hour of it.
+pub fn TableAt.in_run(table: TableAt) -> bool { table.is_in_run }
 pub fn TableAt.refusal(table: TableAt) -> value.missing.Missing { table.stand.refused("This was") }
 
 /// The rows that are there, by key.
@@ -214,6 +220,10 @@ fn TableAt.nothing(table: u16, stand: Stand) -> TableAt {
 fn TableAt.keyed(table: u16, move keys: Vec<record.file.Key>) -> TableAt {
     let by_key = order_of(keys)
     TableAt { keys: move keys, by_key: move by_key, has_rows: true, ..TableAt.nothing(table, .Unavailable) }
+}
+/// The same rows and columns before anything of them is read.
+fn TableAt.emptied(table: TableAt, stand: Stand) -> TableAt {
+    TableAt { keys: table.keys.clone(), by_key: table.by_key.clone(), fields: table.fields.clone(), places: table.places.clone(), planes: [record.file.Plane.with_capacity(plane.kind, 0) for plane in table.planes], has_rows: true, ..TableAt.nothing(table.table, stand) }
 }
 /// Whether there are cells to look at. Without them every column answers that nothing was recorded.
 fn TableAt.has_cells(table: TableAt) -> bool { table.has_rows }

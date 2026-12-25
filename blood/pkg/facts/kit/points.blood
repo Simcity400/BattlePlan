@@ -28,8 +28,10 @@ pub struct Points {
     /// Every line is being put in anew; which of them were, by place.
     is_listing: bool
     listed: Vec<bool>
-    /// Something in these hours is in the file and could not be read.
+    /// Something in these hours could not be read just now, or was not made ready. It may be there the next time.
     lost: bool
+    /// Something in these hours is damaged, so some of them are dark that were recorded.
+    is_damaged: bool
 }
 /// A line where the drawing has come to: what it holds since an hour, and what the hours of the running step before that one came to.
 @derive(Copy)
@@ -38,7 +40,7 @@ struct Drawn { now: Reading, since: i32, sum: Sum, why: u32 }
 /// For the hours from `first` to `last`. Without a `shift` the changes are kept one by one, else they become steps.
 fn Points.new(first: i32, last: i32, shift: Option<u32>) -> Points {
     let (at, block_end): (i64, i64) = if shift is .Some(own) { (step_of(first, own + BLOCK_STEPS), step_start(step_of(first, own + BLOCK_STEPS) + 1, own + BLOCK_STEPS)) } else { (0, std.i64.MAX) }
-    Points { at, block_end, made: [], order: [], single_from: if shift is .None { first } else { std.i32.MAX }, hour: first, first, last, shift, reasons: [], lights: [LightFrom { hour: first, light: .Lit }], places: Map.new(), keys: [], drawn: [], sums: [], whys: [], changes: [], is_listing: false, listed: [], lost: false }
+    Points { at, block_end, made: [], order: [], single_from: if shift is .None { first } else { std.i32.MAX }, hour: first, first, last, shift, reasons: [], lights: [LightFrom { hour: first, light: .Lit }], places: Map.new(), keys: [], drawn: [], sums: [], whys: [], changes: [], is_listing: false, listed: [], lost: false, is_damaged: false }
 }
 
 /// The number of a reason. An hour has few different ones.

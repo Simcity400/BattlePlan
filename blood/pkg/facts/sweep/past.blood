@@ -26,6 +26,8 @@ priv struct OtherStand { hour: i32, table: u64, stand: facts.kit.Stand }
 /// is that of `Past.others`, for standings.
 priv struct Viewer { now: Vec<facts.kit.Stand>, stood: Vec<bool>, others: Vec<OtherStand>, done: u64 }
 priv const ALIVE: u32 = std.u32.MAX
+/// Which rows the recorder read in an hour in which the table is there only in part.
+priv const MARKS: u32 = std.u32.MAX - 1
 
 pub struct Past {
     pub hour: i32
@@ -96,9 +98,9 @@ priv fn Past.exchange_stand(mut past: Past, at: u64) {
 }
 priv fn Past.exchange(mut past: Past, at: u64) {
     let (hour, table, plane, row) = (past.others[at].hour, past.others[at].table.to_u64(), past.others[at].plane, past.others[at].row.to_u64())
-    let was = if plane == ALIVE { cell_of(past.tables.held[table].alive, row) } else { cell_of(past.tables.held[table].planes[plane.to_u64()], row) }
+    let was = cell_of(past.tables.held[table].plane(plane), row)
     let other = std.mem.replace(mut past.others[at], Other { hour, table: table.to_u32(), plane, row: row.to_u32(), state: was.state, number: was.number, bytes: was.bytes })
-    if plane == ALIVE { put(mut past.tables.held[table].alive, row, other.state, other.number, other.bytes) } else { put(mut past.tables.held[table].planes[plane.to_u64()], row, other.state, other.number, other.bytes) }
+    past.tables.held[table].put_cell(plane, row, other.state, other.number, other.bytes)
 }
 /// Nobody goes back behind `hour` any more. The list is cut only when that halves it, so that each entry is moved seldom.
 fn Past.forget(mut past: Past, hour: i32) {
@@ -115,6 +117,11 @@ fn Past.forget(mut past: Past, hour: i32) {
     }
 }
 
+/// One of its planes, by the number that changes carry: that of a column's place, `ALIVE` or `MARKS`.
+priv fn facts.kit.TableAt.plane(table: facts.kit.TableAt, plane: u32) -> view record.file.Plane from { table } { if plane == ALIVE { table.alive } else if plane == MARKS { table.marks } else { table.planes[plane.to_u64()] } }
+priv fn facts.kit.TableAt.put_cell(mut table: facts.kit.TableAt, plane: u32, row: u64, state: record.file.State, number: i64, bytes: [u8]) {
+    if plane == ALIVE { put(mut table.alive, row, state, number, bytes) } else if plane == MARKS { put(mut table.marks, row, state, number, bytes) } else { put(mut table.planes[plane.to_u64()], row, state, number, bytes) }
+}
 struct CellCopy { state: record.file.State, number: i64, bytes: Vec<u8> }
 priv fn cell_of(plane: record.file.Plane, row: u64) -> CellCopy {
     let state = plane.state(row)
@@ -154,11 +161,26 @@ fn Past.stand(mut past: Past, table: u64, stand: facts.kit.Stand) {
 }
 fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u8]) {
     let row = change.row.to_u64()
-    let was = if plane == ALIVE { cell_of(past.tables.held[table].alive, row) } else { cell_of(past.tables.held[table].planes[plane.to_u64()], row) }
+    let was = cell_of(past.tables.held[table].plane(plane), row)
     past.others.push(Other { hour: past.hour, table: table.to_u32(), plane, row: change.row, state: was.state, number: was.number, bytes: was.bytes })
     past.done += 1
-    if plane == ALIVE { put(mut past.tables.held[table].alive, row, change.state, change.number, bytes) } else { put(mut past.tables.held[table].planes[plane.to_u64()], row, change.state, change.number, bytes) }
-    past.moves[table].touched.push(change.row)
+    past.tables.held[table].put_cell(plane, row, change.state, change.number, bytes)
+    // Whether a row was read counts only where some were not.
+    if plane != MARKS || past.tables.held[table].stand == .InPart { past.moves[table].touched.push(change.row) }
+}
+/// A table begins anew: its cells come in the place of those that stood there, each that is another one as a change of this hour.
+fn Past.lay(mut past: Past, table: u64, cells: facts.kit.TableAt) {
+    if !past.tables.held[table].has_cells() { let stand = past.tables.held[table].stand; past.tables.held[table] = cells.emptied(stand) }
+    past.lay_plane(table, ALIVE, cells.alive)
+    past.lay_plane(table, MARKS, cells.marks)
+    for plane in 0..cells.planes.len() { past.lay_plane(table, plane.to_u32(), cells.planes[plane]) }
+}
+priv fn Past.lay_plane(mut past: Past, table: u64, plane: u32, cells: record.file.Plane) {
+    for row in 0..std.num.max(cells.len(), past.tables.held[table].plane(plane).len()) {
+        if past.tables.held[table].plane(plane).same_cell(row, cells, row) { continue }
+        let cell = cell_of(cells, row)
+        past.change(table, plane, Change { hour: past.hour, row: row.to_u32(), state: cell.state, number: cell.number }, cell.bytes)
+    }
 }
 /// Puts each moved row in one list, once: under `touched` when it is there now, else under `died`.
 fn Past.settle(mut past: Past) {
