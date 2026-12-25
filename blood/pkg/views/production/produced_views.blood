@@ -83,7 +83,7 @@ priv fn read_produced(options: views.shared.Options, on: views.shared.Ground, sa
     let path = options.drilled()
     let root = options.drill.root.len()
     let way = produced.way(path, types)
-    if way.failed is .Some(at) { if at < root { fail views.shared.drill_gone(options.drill.label.clone() ?? path[path.len() - 1]) } }
+    if way.failed is .Some(at) { if at < root { fail views.shared.drill_gone(options.drill.label.clone() ?? path[path.len() - 1].clone()) } }
     let nodes: Vec<Node> = [step.node for step in way.steps]
     let node = nodes[nodes.len() - 1]
     // Units of different types are not added up.

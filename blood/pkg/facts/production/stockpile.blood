@@ -440,7 +440,7 @@ pub fn stockpile_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer
         let tag: Option<str> = if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag) } else { .None }
         let (name, art) = stock_type_name(tables, token, tag)
         let is_part = number_in(answer.ids[at + 3]) != 0
-        let told: value.Value<value.Text> = if is_part && name is .Known(text) { .Part { value: text.to_owned(), reason: value.Reason.of(TYPES_UNREAD), bound: .Partial } } else { name.clone() }
+        let told: value.Value<value.Text> = if is_part && name is .Known(text) { .Part { value: text.clone(), reason: value.Reason.of(TYPES_UNREAD), bound: .Partial } } else { name.clone() }
         names.texts[STOCK_NAME].push(.Some(told))
         names.arts[STOCK_ART].push(.Some(art))
     }

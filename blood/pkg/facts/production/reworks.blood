@@ -126,10 +126,12 @@ fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut tar
         let one = targets[0].designs[at]
         at += 1
         let .Ok(.Some(own)) = facts.shared.spelling(tables, one.equipment) else { lacking = .Some(unknown.clone()); continue }
-        match facts.kit.Content.equipment_reworkable(own, .Design { parent: one.parent.told(), shared_ship_root: one.shared_hull.told(), domestic: one.domestic.told() }) {
+        let target = game.values.equipment.ReworkTarget.Design { parent: one.parent.told(), shared_ship_root: one.shared_hull.told(), domestic: one.domestic.told() }
+        let told: Result<Option<bool>, str> = facts.kit.Content.equipment_reworkable(own, target)
+        match told {
             .Ok(.Some(yes)) => if yes { return .Known(1) }
             .Ok(.None) => lacking = .Some(unknown.clone())
-            .Err(why) => lacking = .Some(why)
+            .Err(why) => lacking = .Some(why.clone())
         }
     }
     if targets[0].has_unknown { lacking = .Some(unknown.clone()) }
