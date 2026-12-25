@@ -4,12 +4,11 @@
 namespace oracle
 
 /// A folder of `oracle/rest` to come, and where its call belongs. The order of the calls is that of crates/recorder-oracle/src/oracle.rs.
-priv const UNWRITTEN: [(str, str); 5] = [
+priv const UNWRITTEN: [(str, str); 4] = [
     ("military", "compare_countries: divisions behind compare_map; naval units, naval combats, their sources, air wings and army orders behind compare_players; land combats and BattleSounds before compare_province_names; the rest in compare_extended")
     ("combat_details", "compare_extended: behind supply_trains")
     ("air_missions", "compare_extended: behind compare_railway_infrastructure and RailCooldowns")
     ("combat_log", "compare_extended: behind power_ledger, six groups")
-    ("naval_history", "compare_extended: behind air, four groups; movement RailCooldowns before air_missions")
 ]
 fn note_unwritten(mut report: Report) { for (folder, _) in UNWRITTEN { report.incomplete("unwritten check $folder", "BattlePlan's Blood port does not make this comparison yet") } }
 
